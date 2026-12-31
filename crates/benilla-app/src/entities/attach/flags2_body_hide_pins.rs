@@ -25,9 +25,7 @@ fn app() -> App {
         bevy::transform::TransformPlugin,
         bevy::camera::visibility::VisibilityPlugin,
     ));
-    app.init_asset::<bevy::animation::AnimationClip>()
-        .init_asset::<bevy::animation::graph::AnimationGraph>()
-        .init_asset::<benilla_assets::materials::WowModelMaterial>()
+    app.init_asset::<benilla_assets::materials::WowModelMaterial>()
         .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
         .init_asset::<Mesh>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(

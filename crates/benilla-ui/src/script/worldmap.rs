@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::number_arg;
+use super::binding_abi::ftol_arg;
 
 /// A world position: the `Map.dbc` id and the world `(x, y)`, x north and y west.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1488,7 +1488,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetMapZoom",
         lua.create_function(|lua, (c, z): (Value, Value)| {
             const USAGE: &str = "Usage: SetMapZoom(continentIndex [,zoneIndex])";
-            let c = number_arg(lua, c, USAGE)?.wrapping_sub(1);
+            let c = ftol_arg(lua, c, USAGE)?.wrapping_sub(1);
             let n = with_map(lua, |wm| wm.catalog.continents.len());
             if !(c < 1 || (c as u32 as usize) < n) || c < -2 {
                 return Err(mlua::Error::RuntimeError(format!(
@@ -1509,7 +1509,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetMapByID",
         lua.create_function(|lua, id: Value| {
-            let id = number_arg(lua, id, "Usage: SetMapByID(mapID)")?;
+            let id = ftol_arg(lua, id, "Usage: SetMapByID(mapID)")?;
             let target = with_map(lua, |wm| {
                 let row = wm.row(id)?;
                 for (ci, c) in wm.catalog.continents.iter().enumerate() {
@@ -1670,12 +1670,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetDungeonMapLevel",
         lua.create_function(|lua, level: Value| {
-            let level = number_arg(lua, level, "Usage: SetDungeonMapLevel(level)")?;
+            let level = ftol_arg(lua, level, "Usage: SetDungeonMapLevel(level)")?;
             let target = with_map(lua, |wm| {
                 let s = wm.selection;
                 let row = wm.row(s.direct)?;
                 let level = if row.default_dungeon_floor == -1 {
-                    level - 1
+                    level.wrapping_sub(1)
                 } else {
                     level
                 };

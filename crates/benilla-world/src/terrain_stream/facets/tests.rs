@@ -227,6 +227,7 @@ impl FileMap<'_> {
                             l.tile_flags.clone(),
                         )
                     }),
+                    digests: wmo::Digests::default(),
                 })),
                 _ => None,
             });
@@ -1034,7 +1035,16 @@ fn a_wmo_game_object_answers_with_its_guid_where_it_stands() {
         Vec3::new(7500.0, 2100.0, 610.0),
     );
     let mut map = FacetMap::new(false, |_, _| false);
+    // Each write the ship makes gives the defs a revision none had, which the link casts' memo
+    // keys on; a write that changes nothing keeps it.
+    let mut seen = vec![map.wmo_defs_revision()];
+    let mut written = |map: &FacetMap, what: &str| {
+        let r = map.wmo_defs_revision();
+        assert!(!seen.contains(&r), "{what}: revision {r} again");
+        seen.push(r);
+    };
     map.set_wmo_objects(&[placed(here)], &app);
+    written(&map, "joins");
     assert!(map.holds_wmo_object(GUID));
     assert_eq!(object_ids(&map, column(here), wmo::WMO), vec![GUID]);
     assert!(object_ids(&map, column(there), wmo::WMO).is_empty());
@@ -1055,13 +1065,24 @@ fn a_wmo_game_object_answers_with_its_guid_where_it_stands() {
         ..placed(here)
     };
     map.set_wmo_objects(&[hidden], &app);
+    written(&map, "hidden, its flags alone");
     assert_eq!(floors(&map), 0);
     // It still collides: that is another flag of the def.
     assert_eq!(object_ids(&map, column(here), wmo::WMO), vec![GUID]);
     map.set_wmo_objects(&[placed(here)], &app);
+    written(&map, "shown");
     assert!(floors(&map) > 0, "shown again");
+    let kept = map.wmo_defs_revision();
+    map.set_wmo_objects(&[placed(here)], &app);
+    map.move_wmo_object(GUID, placed(here).matrix, GUID, false);
+    assert_eq!(map.wmo_defs_revision(), kept, "standing as it did");
 
     map.move_wmo_object(GUID, placed(there).matrix, GUID, false);
+    written(&map, "moved");
+    map.move_wmo_object(GUID, placed(there).matrix, GUID, true);
+    written(&map, "hidden where it moved to");
+    map.move_wmo_object(GUID, placed(there).matrix, GUID, false);
+    written(&map, "shown where it moved to");
     assert_eq!(object_ids(&map, column(there), wmo::WMO), vec![GUID]);
     assert!(object_ids(&map, column(here), wmo::WMO).is_empty());
     // Moved in place, it is the def a ship placed there takes: every box and every doodad.
@@ -1070,6 +1091,7 @@ fn a_wmo_game_object_answers_with_its_guid_where_it_stands() {
     assert_eq!(format!("{:?}", map.defs), format!("{:?}", fresh.defs));
 
     map.set_wmo_objects(&[], &app);
+    written(&map, "leaves");
     assert!(!map.holds_wmo_object(GUID));
     assert!(object_ids(&map, column(there), wmo::WMO).is_empty());
 }
@@ -1369,4 +1391,34 @@ fn a_walk_comes_to_a_doodad_no_lower_one_is_ahead_of() {
         check(&levels);
     }
     check(&WalkLevels::new(levels.own.clone()));
+}
+
+/// The defs' revision names what they hold: each map's is its own, and any write, even one that
+/// leaves them as they were, gives a new one that no list had before. The link casts' memo keys on
+/// it (the link casts' per-frame memo).
+#[test]
+fn every_write_to_the_map_objects_gives_them_a_new_revision() {
+    let (mut a, b) = (FacetMap::default(), FacetMap::default());
+    let mut seen = vec![a.wmo_defs_revision(), b.wmo_defs_revision()];
+    assert_ne!(seen[0], seen[1], "two maps");
+    let def = |uid: u32| PlacedWmo {
+        unique_id: uid,
+        ..PlacedWmo::default()
+    };
+    a.mirror_defs(&[], vec![def(1), def(2)]);
+    seen.push(a.wmo_defs_revision());
+    a.mirror_defs(&[1], Vec::new());
+    seen.push(a.wmo_defs_revision());
+    a.mirror_defs(&[], Vec::new());
+    assert_eq!(
+        a.wmo_defs_revision(),
+        seen[3],
+        "no write, the same revision"
+    );
+    a.defs.edit();
+    seen.push(a.wmo_defs_revision());
+    let mut sorted = seen.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), seen.len(), "{seen:?}");
 }

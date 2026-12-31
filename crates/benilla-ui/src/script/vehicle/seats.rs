@@ -6,7 +6,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::super::binding_abi::{number_arg, optional_string};
+use super::super::binding_abi::{ftol_arg, optional_string};
 
 /// One virtual seat (`0x757550`): the vehicle holding it, its slot there, and its occupant.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -267,7 +267,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CanEjectPassengerFromSeat",
         lua.create_function(move |lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: CanEjectPassengerFromSeat(seatIndex)")?;
+            let index = ftol_arg(lua, index, "Usage: CanEjectPassengerFromSeat(seatIndex)")?;
             Ok(super::read_in(lua, |v| {
                 mover_seat(v, index)
                     .is_some_and(|s| s.occupant != 0 && s.under_mover && s.flags_b & 0x20 != 0)
@@ -279,7 +279,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "EjectPassengerFromSeat",
         lua.create_function(move |lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: EjectPassengerFromSeat(seatIndex)")?;
+            let index = ftol_arg(lua, index, "Usage: EjectPassengerFromSeat(seatIndex)")?;
             let occupant = super::read_in(lua, |v| {
                 mover_seat(v, index).map(|s| s.occupant).filter(|&o| o != 0)
             });
@@ -293,7 +293,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetVehicleUIIndicator",
         lua.create_function(move |lua, id: Value| {
-            let id = number_arg(lua, id, "Usage: GetVehicleUIIndicator(indicatorID)")?;
+            let id = ftol_arg(lua, id, "Usage: GetVehicleUIIndicator(indicatorID)")?;
             let Some(ind) = u32::try_from(id)
                 .ok()
                 .and_then(|id| super::read_in(lua, |v| v.indicator(id)))
@@ -311,8 +311,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetVehicleUIIndicatorSeat",
         lua.create_function(move |lua, (id, index): (Value, Value)| {
             const USAGE: &str = "Usage: GetVehicleUIIndicatorSeat(indicatorID, indicatorSeatIndex)";
-            let id = number_arg(lua, id, USAGE)?;
-            let index = number_arg(lua, index, USAGE)?;
+            let id = ftol_arg(lua, id, USAGE)?;
+            let index = ftol_arg(lua, index, USAGE)?;
             let seat = u32::try_from(id)
                 .ok()
                 .and_then(|id| super::read_in(lua, |v| v.indicator(id)))

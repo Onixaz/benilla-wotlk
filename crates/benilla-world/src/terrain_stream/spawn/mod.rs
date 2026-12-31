@@ -1365,8 +1365,6 @@ mod light_tests {
             .init_asset::<Mesh>()
             .init_asset::<Shader>()
             .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
-            .init_asset::<AnimationClip>()
-            .init_asset::<AnimationGraph>()
             .init_asset::<WowModelMaterial>()
             .init_resource::<Placements>()
             .init_resource::<TerrainStreamer>()

@@ -533,7 +533,7 @@ pub(super) fn spawn_wmo_gameobject_props(
                             sort_host: None,
                             link_root: Some(link_root),
                         },
-                        // A placed prop re-rolls its variation every play window, so the emitter
+                        // A placed prop rolls its variation at each pass end, so the emitter
                         // reads the slot and clip time off the host's live player each frame.
                         match host.as_ref().and_then(|h| h.arm) {
                             Some(arm) => particles::EmitClock::Host(arm),

@@ -4,6 +4,7 @@
 //! independently. Predicates are `1` or nil and an unresolved name is nil. `PETITION_SHOW` waits
 //! for every signer name and the record, a deferral `crate::ui_petition` owns.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi;
@@ -313,7 +314,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // unsigned, so 0 or a negative index wraps and answers nil.
     g.set(
         "GetPetitionNameInfo",
-        lua.create_function(|lua, index: i64| {
+        lua.create_function(|lua, index: NumArg| {
+            // `is-number` or the usage error, the inline cast's low dword less 1, tested unsigned
+            // (`0x5cee7b`).
+            let index = i64::from(super::binding_abi::chop_arg(
+                lua,
+                index,
+                "Usage: GetPetitionNameInfo(index)",
+            )?);
             let name = with_petition(lua, |p| {
                 usize::try_from(index)
                     .ok()
@@ -422,7 +430,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetPetitionItemInfo",
         lua.create_function(|lua, index: Value| {
-            let index = (binding_abi::number_arg(lua, index, "Usage: GetPetitionItemInfo(index)")?
+            let index = (binding_abi::ftol_arg(lua, index, "Usage: GetPetitionItemInfo(index)")?
                 as u32)
                 .wrapping_sub(1);
             let item = match super::live::write_live(|l| l.petition_item(index)) {
@@ -450,7 +458,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "BuyPetition",
         lua.create_function(|lua, (index, name): (Value, Value)| {
             let usage = "Usage: BuyPetition(index, name)";
-            let index = (binding_abi::number_arg(lua, index, usage)? as u32).wrapping_sub(1);
+            let index = (binding_abi::chop_arg(lua, index, usage)? as u32).wrapping_sub(1);
             let name = binding_abi::string_arg(lua, name, usage)?;
             match validate_guild_name(&name) {
                 Ok(()) => {
@@ -473,7 +481,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: MultiValue| {
             let mut args: Vec<Value> = args.into_iter().collect();
             args.resize(12, Value::Nil);
-            let team_size = binding_abi::number_arg(
+            let team_size = binding_abi::chop_arg(
                 lua,
                 args[0].clone(),
                 "Usage: TurnInArenaPetition(teamSize)",

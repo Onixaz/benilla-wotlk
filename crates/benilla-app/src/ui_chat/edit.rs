@@ -621,6 +621,15 @@ impl ChannelState {
         event.channel_base = event.channel.clone();
         event.zone_channel_id = self.slot(n).map_or(0, |s| s.id);
         event.channel_number = n;
-        event.channel = format!("{n}. {}", event.channel_base);
+        event.channel = self.numbered(&event.channel_base);
+    }
+
+    /// The add's channel string for `name`: `"N. name"` for a held channel (`0x50a42e`-`0x50a44e`),
+    /// else the name (`0x50a49b`).
+    pub(crate) fn numbered(&self, name: &str) -> String {
+        match self.number_of(name).filter(|_| !name.is_empty()) {
+            Some(n) => format!("{n}. {name}"),
+            None => name.to_string(),
+        }
     }
 }

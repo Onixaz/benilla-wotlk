@@ -513,7 +513,7 @@ pub(crate) fn install_tooltip_methods(lua: &Lua, m: &Table) -> mlua::Result<()> 
             let Some(n) = lua.coerce_number(index)? else {
                 return Err(tooltip_usage(lua, &this, "SetCurrencyToken(index)"));
             };
-            let i = i64::from(super::binding_abi::ftol(n)) - 1;
+            let i = i64::from(super::binding_abi::chop(n)) - 1;
             let item = {
                 let model = read(lua);
                 usize::try_from(i)
@@ -534,7 +534,7 @@ pub(crate) fn install_tooltip_methods(lua: &Lua, m: &Table) -> mlua::Result<()> 
             let Some(n) = lua.coerce_number(index)? else {
                 return Err(tooltip_usage(lua, &this, "SetBackpackToken(index)"));
             };
-            let i = i64::from(super::binding_abi::ftol(n)) - 1;
+            let i = i64::from(super::binding_abi::chop(n)) - 1;
             let item = {
                 let model = read(lua);
                 usize::try_from(i)

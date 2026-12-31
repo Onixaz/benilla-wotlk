@@ -136,10 +136,8 @@ impl PlayerStateLive<'_, '_> {
         let player = self.player.as_deref();
         let flying = player.is_some_and(|p| p.flying);
         Some(match test {
-            PlayerTest::Swimming => player.is_some_and(|p| {
-                p.move_flags()
-                    .intersects(crate::creature_anim::move_flags::SWIMMING)
-            }),
+            // Our body's swim status bit (`0x6124c2`, `0x5efa63`), not the movement word.
+            PlayerTest::Swimming => player.is_some_and(|p| p.swim_status),
             PlayerTest::Mounted => fields.unit_is_mounted(),
             PlayerTest::Flying => flying,
             PlayerTest::FlyingOrVehicle => self.vehicle.flying(player).unwrap_or(flying),
@@ -236,5 +234,42 @@ pub(crate) fn language_learned(
 ) {
     if spells.is_some_and(|s| s.catalog.declared_language(spell_id).is_some()) {
         ui.fire("LANGUAGE_LIST_CHANGED", Vec::new());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    /// `IsSwimming` and `[swimming]` read our body's swim status bit (`0x6124c2`, `0x5efa63`), not
+    /// the movement word: set while a launch still holds the start back, and kept through the
+    /// stopping decision.
+    #[test]
+    fn the_swimming_test_reads_the_swim_status_bit() {
+        let read = |status: bool, word: crate::creature_anim::move_flags::MoveFlags| {
+            let mut world = World::new();
+            let mut player = crate::player::Player::with_move_flags(word);
+            player.swim_status = status;
+            world.insert_resource(player);
+            world
+                .run_system_once(|state: PlayerStateLive| {
+                    let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[]));
+                    let me = Me {
+                        store: &store,
+                        auras: None,
+                    };
+                    state.player_test(PlayerTest::Swimming, Some(me), None, false)
+                })
+                .unwrap()
+        };
+        let swimming = crate::creature_anim::move_flags::SWIMMING;
+        let none = crate::creature_anim::move_flags::MoveFlags::empty();
+        assert_eq!(read(true, none), Some(true), "the bit without the word");
+        assert_eq!(
+            read(false, swimming),
+            Some(false),
+            "the word without the bit"
+        );
     }
 }

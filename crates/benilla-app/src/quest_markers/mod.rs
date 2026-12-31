@@ -449,8 +449,13 @@ fn pose_markers(
     // Optional: a `!` marker's meshes live under the seat, so its root may have no children.
     mut roots: Query<(&mut QuestMarkerRoot, Option<&Children>)>,
     mut cards: Query<&mut BillboardCard, With<MarkerCardPivot>>,
-    mut players: Query<&mut AnimationPlayer>,
+    mut players: Query<&mut benilla_world::rig_anim::AnimPlayer>,
+    anim_clock: Option<Res<benilla_world::rig_anim::AnimClock>>,
 ) {
+    let clock = anim_clock.map_or_else(
+        || benilla_world::rig_anim::AnimClock::from_time(&time),
+        |c| *c,
+    );
     for (mut marker, children) in &mut roots {
         let Some(seat) = marker.seat else {
             continue; // not built yet; posed the frame it builds
@@ -489,12 +494,25 @@ fn pose_markers(
                 card.arm_seq_translation(bob.clone(), arm_ms);
             }
         }
-        // `!`: switch the clip on the anim host, which is the seat entity. `stop_all` first:
-        // `play` adds to the active set, and two live clips blend to a half raise.
+        // `!`: switch the clip on the anim host, which is the seat entity.
         if let Ok(mut player) = players.get_mut(seat) {
-            if let Some(clip) = model.animations.as_ref().and_then(|a| a.find(anim_id)) {
-                player.stop_all();
-                player.play(clip.node).repeat();
+            if let Some((anims, clip_idx)) = model
+                .animations
+                .as_ref()
+                .and_then(|a| a.find_index(anim_id).map(|i| (a, i)))
+            {
+                let clip = &anims.clips[clip_idx as usize];
+                player.arm_bone(
+                    0,
+                    clip_idx,
+                    clip,
+                    benilla_world::rig_anim::ArmParams {
+                        requested_id: Some(anim_id),
+                        blend: false,
+                        ..Default::default()
+                    },
+                    &clock,
+                );
             }
         }
     }

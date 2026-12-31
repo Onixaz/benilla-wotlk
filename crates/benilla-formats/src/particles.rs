@@ -18,8 +18,9 @@ pub enum ParticleShape {
     Spline,
 }
 
-/// Particle blend, file `blendingType` (+0x28), the M2 blend enum. Mod (5) and mod2x (6) have no
-/// modulate path yet and draw as `Alpha`.
+/// Particle blend, file `blendingType` (+0x28), the M2 blend enum, as the reference's loader maps
+/// it to a device blend (the switch at `0x833e21`, table `0x8344dc`). Ribbons fold their
+/// material's blend into the same five.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ParticleBlend {
     /// `4` Add, `(SRC_ALPHA, ONE)`, and `3` NoAlphaAdd, which the reference draws `(ONE, ONE)`
@@ -32,6 +33,11 @@ pub enum ParticleBlend {
     AlphaKey,
     /// `0` Opaque: blending off, depth write on, no alpha test. Also any unknown byte.
     Opaque,
+    /// `5` Mod: device blend 4, `(DST_COLOR, ZERO)`, which reads no source alpha; no depth write.
+    Mod,
+    /// `6` Mod2x: device blend 5, `(DST_COLOR, SRC_COLOR)`, which reads no source alpha; no depth
+    /// write.
+    Mod2x,
 }
 
 /// One over-life channel, 3.3.5a's `M2FakeTrack`: keys at fixed16 fractions of the particle's
@@ -472,8 +478,12 @@ fn le_vec3(b: &[u8], o: usize) -> [f32; 3] {
 fn blend_of(v: u8) -> ParticleBlend {
     match v {
         3 | 4 => ParticleBlend::Add,
-        2 | 5 | 6 => ParticleBlend::Alpha, // 5/6 (mod/mod2x): no modulate path yet
+        2 => ParticleBlend::Alpha,
         1 => ParticleBlend::AlphaKey,
+        // Device blends 4 and 5 (`0x833e5b`, `0x833e64`).
+        5 => ParticleBlend::Mod,
+        6 => ParticleBlend::Mod2x,
+        // Above 6 the switch is skipped and the material keeps device blend 0.
         _ => ParticleBlend::Opaque,
     }
 }
@@ -796,6 +806,28 @@ mod tests {
         assert!(!lit_of(0x0000, 6), "Mod2x never lights");
         // A byte past the 7-entry table folds to `Opaque`, which lights.
         assert!(lit_of(0x0000, 7));
+    }
+
+    /// The loader's switch (`0x833e21`, table `0x8344dc`) gives file blends 5 and 6 device
+    /// blends 4 and 5, Mod and Mod2x; above 6 it is skipped and the material keeps device 0.
+    #[test]
+    fn mod_and_mod2x_bytes_keep_their_blends() {
+        assert_eq!(blend_of(5), ParticleBlend::Mod);
+        assert_eq!(blend_of(6), ParticleBlend::Mod2x);
+        assert_eq!(blend_of(2), ParticleBlend::Alpha);
+        assert_eq!(blend_of(7), ParticleBlend::Opaque);
+    }
+
+    /// `UnstableAffliction_Impact_Chest.m2` emitter 1 is a stock Mod particle (blend 5).
+    #[test]
+    fn the_unstable_affliction_impact_has_a_mod_emitter() {
+        let data = crate::wow_data_or_skip!();
+        let chain = crate::open_chain(&data).expect("open chain");
+        let bytes = crate::read_m2(&chain, "SPELLS\\UnstableAffliction_Impact_Chest.m2")
+            .expect("read UnstableAffliction_Impact_Chest.m2");
+        let defs = parse_m2_particle_emitters(&bytes).expect("parse emitters");
+        assert_eq!(defs[1].blend, ParticleBlend::Mod);
+        assert!(!defs[1].lit, "Mod never lights");
     }
 
     fn track<V: Copy>(times: &[i16], values: &[V]) -> LifeTrack<V> {

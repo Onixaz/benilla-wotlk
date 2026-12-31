@@ -180,7 +180,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLootRollItemLink",
         lua.create_function(|lua, roll_id: Value| {
             let roll_id =
-                super::binding_abi::number_arg(lua, roll_id, "Usage: GetLootRollItemLink(id)")?;
+                super::binding_abi::chop_arg(lua, roll_id, "Usage: GetLootRollItemLink(id)")?;
             let link = {
                 let model = crate::script::model_mut_of(lua);
                 find(&model, i64::from(roll_id)).and_then(|r| r.link)
@@ -200,7 +200,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetLootRollTimeLeft",
         lua.create_function(|lua, roll_id: Value| {
             let roll_id =
-                super::binding_abi::number_arg(lua, roll_id, "Usage: GetLootRollTimeLeft(id)")?;
+                super::binding_abi::chop_arg(lua, roll_id, "Usage: GetLootRollTimeLeft(id)")?;
             let model = crate::script::model_mut_of(lua);
             Ok(find(&model, i64::from(roll_id)).map_or(0, |r| r.time_left_ms))
         })?,

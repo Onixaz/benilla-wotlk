@@ -10,16 +10,13 @@ use bevy::ecs::system::RunSystemOnce;
 /// An app running the scene gate, the clip clock advance and the pose evaluator over a manual
 /// 100 ms clock.
 fn attached_pose_app() -> App {
-    use bevy::animation::graph::AnimationGraph;
-    use bevy::animation::AnimationClip;
     use bevy::time::TimeUpdateStrategy;
 
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
-    app.init_asset::<AnimationClip>()
-        .init_asset::<AnimationGraph>()
-        .init_asset::<benilla_assets::WmoModel>()
-        .init_resource::<ViewDistance>();
+    app.init_asset::<benilla_assets::WmoModel>()
+        .init_resource::<ViewDistance>()
+        .init_resource::<AnimClock>();
     app.add_message::<AnimSoundEvent>();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_millis(100),
@@ -28,18 +25,11 @@ fn attached_pose_app() -> App {
     app.add_systems(
         PostUpdate,
         (
-            bevy::animation::transition::advance_transitions,
-            bevy::animation::advance_animations,
-            bevy::animation::transition::expire_completed_transitions,
+            benilla_world::rig_anim::advance_anim_clock,
+            benilla_world::rig_anim::evaluate_rig_poses,
         )
             .chain()
             .in_set(AnimationSystems),
-    );
-    app.add_systems(
-        PostUpdate,
-        benilla_world::rig_anim::evaluate_rig_poses
-            .in_set(AnimationSystems)
-            .after(bevy::animation::transition::expire_completed_transitions),
     );
     app
 }
@@ -60,10 +50,11 @@ fn slot_track(shown: bool) -> benilla_formats::AttachmentVisibility {
 /// A child model under `parent` at attachment slot `slot`, its looping 4 s clip posing bone 0 at
 /// `translation.x = t` and its own pose buffer.
 fn spawn_animated_child(app: &mut App, parent: Entity, slot: u16) -> Entity {
-    use bevy::animation::graph::AnimationGraph;
-    use bevy::animation::AnimationClip;
-
-    let mut pose = benilla_assets::PoseSource::default();
+    let mut pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1],
+        bone_key_ids: vec![-1],
+        ..Default::default()
+    };
     let mut pose_clip = benilla_assets::PoseClip::default();
     pose_clip.push(benilla_assets::PoseBone {
         bone: 0,
@@ -72,43 +63,28 @@ fn spawn_animated_child(app: &mut App, parent: Entity, slot: u16) -> Entity {
         scale: benilla_assets::PoseTrack::default(),
     });
     pose.clips.push(pose_clip);
-    let mut clip = AnimationClip::default();
-    clip.set_duration(4.0);
-    let clip_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationClip>>()
-        .add(clip);
-    let (graph, node) = AnimationGraph::from_clip(clip_handle);
-    pose.set_node(node, 0, 0);
-    pose.set_node_seq(node, 0);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
-    let mut player = AnimationPlayer::default();
-    player.play(node).repeat();
+    let anim_clip = benilla_assets::AnimClip {
+        anim_id: 0,
+        seq_index: 0,
+        looping: true,
+        duration: 4.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: true,
+        outgoing_clamps: false,
+    };
+    let clock = *app.world().resource::<AnimClock>();
+    let mut player = AnimPlayer::default();
+    player.arm_bone(0, 0, &anim_clip, ArmParams::default(), &clock);
     let anims = benilla_assets::ModelAnimations {
-        graph: graph_handle.clone(),
-        clips: vec![benilla_assets::AnimClip {
-            anim_id: 0,
-            seq_index: 0,
-            node,
-            looping: true,
-            duration: 4.0,
-            move_speed: 0.0,
-            blend_time: 0.0,
-            bounds_center: Vec3::ZERO,
-            bounds_radius: 0.0,
-            bounds_min: Vec3::ZERO,
-            bounds_max: Vec3::ZERO,
-            events: Vec::new().into(),
-            arm_nodes: None,
-            upper_node: None,
-            frequency: 0,
-            replay: (0, 0),
-            poses_bones: true,
-        }],
-        hand_close: [None, None],
+        clips: vec![anim_clip],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -135,7 +111,6 @@ fn spawn_animated_child(app: &mut App, parent: Entity, slot: u16) -> Entity {
             benilla_world::model_fade::ParentModel(parent),
             benilla_world::scene_list::AttachedSlot(slot),
             player,
-            AnimationGraphHandle(graph_handle),
             anims,
         ))
         .id();
@@ -164,9 +139,13 @@ fn an_attached_childs_pose_holds_on_a_hidden_slot_and_while_its_parent_unlinks()
         .id();
     let child = spawn_animated_child(&mut app, parent, 0);
     let clock = |app: &App| -> f32 {
-        let player = app.world().get::<AnimationPlayer>(child).expect("player");
-        let (_, anim) = player.playing_animations().next().expect("clip");
-        anim.seek_time()
+        let now_ms = app.world().resource::<AnimClock>().now_ms;
+        let player = app.world().get::<AnimPlayer>(child).expect("player");
+        player
+            .root()
+            .expect("clip")
+            .current
+            .sample_time_secs(now_ms)
     };
     let bone = |app: &App| -> f32 {
         app.world()
@@ -352,15 +331,12 @@ fn look_along(app: &mut App, dir: [f32; 3]) {
         .unwrap() = frustum;
 }
 
-/// One looping 1 s clip with a `$TST` key at 0.5 s on graph node 0.
+/// One looping 1 s clip with a `$TST` key at 0.5 s.
 fn clip_anims() -> benilla_assets::ModelAnimations {
-    use bevy::animation::graph::AnimationNodeIndex;
     benilla_assets::ModelAnimations {
-        graph: Handle::default(),
         clips: vec![benilla_assets::AnimClip {
             anim_id: 7,
             seq_index: 0,
-            node: AnimationNodeIndex::new(0),
             looping: true,
             duration: 1.0,
             move_speed: 0.0,
@@ -378,13 +354,11 @@ fn clip_anims() -> benilla_assets::ModelAnimations {
                 point: Vec3::ZERO,
             }]
             .into(),
-            arm_nodes: None,
-            upper_node: None,
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
+            outgoing_clamps: false,
         }],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -450,14 +424,14 @@ fn a_doodad_emitter_ticks_behind_the_camera_within_ten_yards_and_freezes_beyond(
     let near = app
         .world_mut()
         .spawn((
-            DoodadAnimHost::staged_map(0.5, near_center, None, 0.0, false).with_box_size(2.0),
+            DoodadAnimHost::staged_map(0.5, near_center, false).with_box_size(2.0),
             GlobalTransform::from_translation(near_center),
         ))
         .id();
     let far = app
         .world_mut()
         .spawn((
-            DoodadAnimHost::staged_map(0.5, far_center, None, 0.0, false).with_box_size(2.0),
+            DoodadAnimHost::staged_map(0.5, far_center, false).with_box_size(2.0),
             GlobalTransform::from_translation(far_center),
         ))
         .id();
@@ -544,10 +518,15 @@ fn a_doodad_emitter_ticks_behind_the_camera_within_ten_yards_and_freezes_beyond(
 #[test]
 fn a_unit_and_gameobject_emitter_follow_the_animate_list() {
     let mut app = effects_app();
-    let mut player = AnimationPlayer::default();
-    player
-        .play(bevy::animation::graph::AnimationNodeIndex::new(0))
-        .repeat();
+    let anims = clip_anims();
+    let mut player = AnimPlayer::default();
+    player.arm_bone(
+        0,
+        0,
+        &anims.clips[0],
+        ArmParams::default(),
+        &AnimClock::at(0),
+    );
     let at = benilla_assets::coords::wow_to_bevy([40.0, 0.0, 0.0]);
     let bounds = SceneBounds {
         bbox: [Vec3::splat(-0.5), Vec3::splat(0.5)],
@@ -557,8 +536,8 @@ fn a_unit_and_gameobject_emitter_follow_the_animate_list() {
         .world_mut()
         .spawn((
             crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
-            clip_anims(),
-            player,
+            anims.clone(),
+            player.clone(),
             Transform::from_translation(at),
             GlobalTransform::from_translation(at),
             bounds,
@@ -566,14 +545,10 @@ fn a_unit_and_gameobject_emitter_follow_the_animate_list() {
             SceneAnimLinked::default(),
         ))
         .id();
-    let mut player = AnimationPlayer::default();
-    player
-        .play(bevy::animation::graph::AnimationNodeIndex::new(0))
-        .repeat();
     let unit = app
         .world_mut()
         .spawn((
-            clip_anims(),
+            anims,
             player,
             AnimDriver::default(),
             Transform::from_translation(at),

@@ -272,7 +272,7 @@ impl FacetMap {
         let Some(slot) = self
             .def_slots
             .get(&h.uid)
-            .and_then(|&at| self.defs.get_mut(at))
+            .and_then(|&at| self.defs.edit().get_mut(at))
         else {
             return;
         };

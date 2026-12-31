@@ -4,7 +4,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::number_arg;
+use super::binding_abi::chop_arg;
 use super::worldmap::WorldMapPoint;
 
 /// One teammate as `GetBattlefieldPosition` reads it (`0x54c2e0`): the point and the full name.
@@ -61,7 +61,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldPosition",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetBattlefieldPosition(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetBattlefieldPosition(index)")?;
             let Some(row) = index0(index)
                 .and_then(|i| super::write_live(|l| l.battlefield_position(i)).flatten())
             else {
@@ -81,7 +81,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldFlagPosition",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetBattlefieldFlagPosition(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetBattlefieldFlagPosition(index)")?;
             let Some(flag) = index0(index).and_then(|i| read(|l| l.battlefield_flag(i)).flatten())
             else {
                 return three(lua, (0.0, 0.0), None);
@@ -129,7 +129,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldVehicleInfo",
         lua.create_function(|lua, index: Value| {
-            number_arg(lua, index, "Usage: GetBattlefieldVehicleInfo(index)")?;
+            chop_arg(lua, index, "Usage: GetBattlefieldVehicleInfo(index)")?;
             Ok(MultiValue::new())
         })?,
     )?;

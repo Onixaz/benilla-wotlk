@@ -6,7 +6,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, flag, number_arg, optional_string};
+use super::binding_abi::{bool_or_default, chop_arg, flag, ftol_arg, optional_string};
 use super::ScriptValue;
 
 /// One gossip option; its 1-based index is its place in [`GossipRead::options`].
@@ -131,7 +131,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SelectGossipOption",
         lua.create_function(|lua, args: MultiValue| {
             let mut args = args.into_iter();
-            let index = number_arg(
+            let index = ftol_arg(
                 lua,
                 args.next().unwrap_or(Value::Nil),
                 "Usage: SelectGossipOption(index)",
@@ -228,7 +228,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SelectGossipAvailableQuest",
         lua.create_function(|lua, i: Value| {
-            let i = number_arg(lua, i, "Usage: SelectGossipAvailableQuest(index)")?;
+            let i = chop_arg(lua, i, "Usage: SelectGossipAvailableQuest(index)")?;
             select_quest(false, i);
             Ok(())
         })?,
@@ -236,7 +236,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SelectGossipActiveQuest",
         lua.create_function(|lua, i: Value| {
-            let i = number_arg(lua, i, "Usage: SelectGossipActiveQuest(index)")?;
+            let i = chop_arg(lua, i, "Usage: SelectGossipActiveQuest(index)")?;
             select_quest(true, i);
             Ok(())
         })?,

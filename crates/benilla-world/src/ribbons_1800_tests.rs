@@ -55,6 +55,7 @@ fn test_ribbon_model(texture: Handle<Image>) -> ModelRibbon {
             texture: None,
             blend: ParticleBlend::Add,
             blend_mode: None,
+            fogged: true,
             color: benilla_formats::RibbonTrack::constant([1.0, 1.0, 1.0]),
             alpha: track(1.0),
             height_above: track(1.0),
@@ -168,24 +169,16 @@ fn ribbons_tick_when_linked_and_draw_only_in_the_draw_set() {
 /// with the overlay clip's time.
 #[test]
 fn a_ribbons_enable_track_samples_the_overlay_on_its_own_bone() {
-    use bevy::animation::graph::AnimationNodeIndex;
+    use crate::rig_anim::{AnimClock, AnimPlayer};
     use bevy::ecs::system::RunSystemOnce;
 
-    let base = AnimationNodeIndex::new(0);
-    let upper = AnimationNodeIndex::new(1);
-    // Bone 0 is the leg outside the upper subtree (mask group 2); bone 1 is in it.
-    let mut pose = benilla_assets::PoseSource {
-        bone_masks: vec![1 << 2, 0],
+    let pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1, 0],
         ..Default::default()
     };
-    pose.set_node(base, 0, 0);
-    pose.set_node(upper, 1, 1 << 2);
-    pose.set_node_seq(base, 0);
-    pose.set_node_seq(upper, 1);
-    let clip = |anim_id: u16, node, seq_index| benilla_assets::AnimClip {
+    let clip = |anim_id: u16, seq_index| benilla_assets::AnimClip {
         anim_id,
         seq_index,
-        node,
         looping: true,
         duration: 4.0,
         move_speed: 0.0,
@@ -195,27 +188,23 @@ fn a_ribbons_enable_track_samples_the_overlay_on_its_own_bone() {
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
-        graph: Handle::default(),
-        clips: vec![clip(0, base, 0), clip(1, upper, 1)],
-        hand_close: [None, None],
+        clips: vec![clip(0, 0), clip(1, 1)],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
         pose: std::sync::Arc::new(pose),
     };
-    let mut player = AnimationPlayer::default();
-    player.play(base).set_weight(8.0);
-    player.animation_mut(base).unwrap().seek_to(0.5);
-    player.play(upper).set_weight(1.0);
-    player.animation_mut(upper).unwrap().seek_to(0.1);
+    let mut player = AnimPlayer::default();
+    let clock = AnimClock::default();
+    player.arm_held(0, 0, &anims.clips[0], 500, &clock);
+    player.arm_held(1, 1, &anims.clips[1], 100, &clock);
 
     let mut app = ribbon_test_app();
     let host = app.world_mut().spawn((player, anims)).id();
@@ -269,24 +258,17 @@ fn a_ribbons_enable_track_samples_the_overlay_on_its_own_bone() {
 /// picks the ribbon bone's state and `0x8307a0` samples the track at it.
 #[test]
 fn a_ribbon_outside_the_overlay_samples_the_gaits_sequence_and_time() {
-    use bevy::animation::graph::AnimationNodeIndex;
+    use crate::rig_anim::{AnimClock, AnimPlayer};
     use bevy::ecs::system::RunSystemOnce;
 
-    let gait = AnimationNodeIndex::new(0);
-    let overlay = AnimationNodeIndex::new(1);
-    // Bone 0 is the hip, in the overlay's subtree (mask group 3); bone 1 is a foot outside it.
-    let mut pose = benilla_assets::PoseSource {
-        bone_masks: vec![0, 1 << 3],
+    // Bone 0 is the root (gait), bone 1 is a foot (inherits bone 0), bone 2 is the upper body.
+    let pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1, 0, 0],
         ..Default::default()
     };
-    pose.set_node(gait, 0, 0);
-    pose.set_node(overlay, 1, 1 << 3);
-    pose.set_node_seq(gait, 0);
-    pose.set_node_seq(overlay, 1);
-    let clip = |anim_id: u16, node, seq_index| benilla_assets::AnimClip {
+    let clip = |anim_id: u16, seq_index| benilla_assets::AnimClip {
         anim_id,
         seq_index,
-        node,
         looping: true,
         duration: 2.0,
         move_speed: 0.0,
@@ -296,27 +278,23 @@ fn a_ribbon_outside_the_overlay_samples_the_gaits_sequence_and_time() {
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
-        graph: Handle::default(),
-        clips: vec![clip(4, gait, 0), clip(5, overlay, 1)],
-        hand_close: [None, None],
+        clips: vec![clip(4, 0), clip(5, 1)],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
         pose: std::sync::Arc::new(pose),
     };
-    let mut player = AnimationPlayer::default();
-    player.play(gait).set_weight(1.0);
-    player.animation_mut(gait).unwrap().seek_to(0.5);
-    player.play(overlay).set_weight(5.0);
-    player.animation_mut(overlay).unwrap().seek_to(0.1);
+    let mut player = AnimPlayer::default();
+    let clock = AnimClock::default();
+    player.arm_held(0, 0, &anims.clips[0], 500, &clock);
+    player.arm_held(2, 1, &anims.clips[1], 100, &clock);
 
     let mut app = ribbon_test_app();
     let host = app.world_mut().spawn((player, anims)).id();
@@ -370,23 +348,16 @@ fn a_ribbon_outside_the_overlay_samples_the_gaits_sequence_and_time() {
 /// alpha, colour and texture-slot blocks after it do the same), not on the trail's spawn age.
 #[test]
 fn a_ribbons_height_samples_its_bones_clip_time_not_the_trails_age() {
-    use bevy::animation::graph::AnimationNodeIndex;
+    use crate::rig_anim::{AnimClock, AnimPlayer};
     use bevy::ecs::system::RunSystemOnce;
 
-    let base = AnimationNodeIndex::new(0);
-    let upper = AnimationNodeIndex::new(1);
-    let mut pose = benilla_assets::PoseSource {
-        bone_masks: vec![1 << 2, 0],
+    let pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1, 0],
         ..Default::default()
     };
-    pose.set_node(base, 0, 0);
-    pose.set_node(upper, 1, 1 << 2);
-    pose.set_node_seq(base, 0);
-    pose.set_node_seq(upper, 1);
-    let clip = |anim_id: u16, node, seq_index| benilla_assets::AnimClip {
+    let clip = |anim_id: u16, seq_index| benilla_assets::AnimClip {
         anim_id,
         seq_index,
-        node,
         looping: true,
         duration: 4.0,
         move_speed: 0.0,
@@ -396,27 +367,23 @@ fn a_ribbons_height_samples_its_bones_clip_time_not_the_trails_age() {
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
-        graph: Handle::default(),
-        clips: vec![clip(0, base, 0), clip(1, upper, 1)],
-        hand_close: [None, None],
+        clips: vec![clip(0, 0), clip(1, 1)],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
         pose: std::sync::Arc::new(pose),
     };
-    let mut player = AnimationPlayer::default();
-    player.play(base).set_weight(8.0);
-    player.animation_mut(base).unwrap().seek_to(0.0);
-    player.play(upper).set_weight(1.0);
-    player.animation_mut(upper).unwrap().seek_to(0.9);
+    let mut player = AnimPlayer::default();
+    let clock = AnimClock::default();
+    player.arm_held(0, 0, &anims.clips[0], 0, &clock);
+    player.arm_held(1, 1, &anims.clips[1], 900, &clock);
     let mut app = ribbon_test_app();
     let host = app.world_mut().spawn((player, anims)).id();
     let owner = spawn_ribbon_owner(&mut app, [10.0, 0.0, 0.0], true);
@@ -472,23 +439,16 @@ fn a_ribbons_height_samples_its_bones_clip_time_not_the_trails_age() {
 /// (`0x82b280`-`0x82b28e`), so a second variation of the same animation id reads its own keys.
 #[test]
 fn a_ribbons_enable_track_reads_its_own_sequence_slot() {
-    use bevy::animation::graph::AnimationNodeIndex;
+    use crate::rig_anim::{AnimClock, AnimPlayer};
     use bevy::ecs::system::RunSystemOnce;
 
-    let first = AnimationNodeIndex::new(0);
-    let second = AnimationNodeIndex::new(1);
-    let mut pose = benilla_assets::PoseSource {
-        bone_masks: vec![0],
+    let pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1],
         ..Default::default()
     };
-    pose.set_node(first, 0, 0);
-    pose.set_node(second, 1, 0);
-    pose.set_node_seq(first, 0);
-    pose.set_node_seq(second, 1);
-    let clip = |node, seq_index| benilla_assets::AnimClip {
+    let clip = |seq_index| benilla_assets::AnimClip {
         anim_id: 0,
         seq_index,
-        node,
         looping: true,
         duration: 4.0,
         move_speed: 0.0,
@@ -498,25 +458,22 @@ fn a_ribbons_enable_track_reads_its_own_sequence_slot() {
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let anims = benilla_assets::ModelAnimations {
-        graph: Handle::default(),
-        clips: vec![clip(first, 0), clip(second, 1)],
-        hand_close: [None, None],
+        clips: vec![clip(0), clip(1)],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
         pose: std::sync::Arc::new(pose),
     };
-    let mut player = AnimationPlayer::default();
-    player.play(second).set_weight(1.0);
-    player.animation_mut(second).unwrap().seek_to(0.1);
+    let mut player = AnimPlayer::default();
+    let clock = AnimClock::default();
+    player.arm_held(0, 1, &anims.clips[1], 100, &clock);
     let mut app = ribbon_test_app();
     let host = app.world_mut().spawn((player, anims)).id();
     let owner = spawn_ribbon_owner(&mut app, [10.0, 0.0, 0.0], true);

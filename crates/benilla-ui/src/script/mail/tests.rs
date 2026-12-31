@@ -62,6 +62,7 @@ fn row(id: u32, slots: &[(usize, MailAttachmentView)]) -> MailInboxRow {
         is_invoice: false,
         invoice: None,
         can_complain: true,
+        body_filtered: false,
     }
 }
 
@@ -213,6 +214,22 @@ fn get_inbox_item_reads_a_slot_or_the_first_filled_one() {
         .eval::<String>("return GetInboxItemLink(1, 3)")
         .unwrap()
         .contains("item:2589"));
+    // `GameTooltip:SetInboxItem` casts the attachment inline (`0x62faa7`): 2^32 + 3 is slot 3, and
+    // -2^31, NaN and 1e300 neither raise nor wrap into a slot.
+    s.run(
+        r#"TT = CreateFrame("GameTooltip", "TT") TT:SetOwner(CreateFrame("Frame"), "ANCHOR_NONE")"#,
+    )
+    .unwrap();
+    assert_eq!(
+        s.eval::<Option<i64>>("return TT:SetInboxItem(1, 4294967299)")
+            .unwrap(),
+        s.eval::<Option<i64>>("return TT:SetInboxItem(1, 3)")
+            .unwrap()
+    );
+    for n in ["-2147483648", "0/0", "1e300"] {
+        s.eval::<Option<i64>>(&format!("return TT:SetInboxItem(1, {n})"))
+            .unwrap_or_else(|e| panic!("{n}: {e}"));
+    }
 }
 
 #[test]
@@ -506,6 +523,35 @@ fn the_attachment_button_swaps_with_the_cursor_and_right_click_clears() {
     );
 }
 
+/// `clearItem` is `lua_toboolean` (`0x57058b`): anything but nil and false clears, `0` and `"0"`
+/// included, where the boolean coercion would read both as false.
+#[test]
+fn the_attachment_clear_flag_is_lua_truthiness() {
+    for (clear, clears) in [
+        ("0", true),
+        ("'0'", true),
+        ("'false'", true),
+        ("0/0", true),
+        ("true", true),
+        ("false", false),
+        ("nil", false),
+    ] {
+        let mut s = opened(vec![]);
+        with_linen(&mut s);
+        s.run("PickupContainerItem(0, 1) ClickSendMailItemButton(3)")
+            .unwrap();
+        assert!(s.eval::<bool>("return GetSendMailItem(3) ~= nil").unwrap());
+        s.run(&format!("ClickSendMailItemButton(3, {clear})"))
+            .unwrap();
+        assert_eq!(
+            s.eval::<bool>("return GetSendMailItem(3) == nil and not CursorHasItem()")
+                .unwrap(),
+            clears,
+            "clearItem {clear}"
+        );
+    }
+}
+
 #[test]
 fn opening_resets_the_form_before_mail_show_and_closing_ends_the_session() {
     let mut s = UiScript::new().unwrap();
@@ -698,4 +744,21 @@ fn packages_and_stationery_answer_like_the_client() {
     assert!(s
         .eval::<bool>("return GetSelectedStationeryTexture() == nil")
         .unwrap());
+}
+
+/// `GetInboxText` masks a player mail's letter at the call (`0x570c97`), and no other body.
+#[test]
+fn the_profanity_filter_masks_a_players_letter_at_the_read() {
+    let letter = |filtered| MailInboxRow {
+        body: Some("you zork".into()),
+        body_filtered: filtered,
+        ..row(7, &[])
+    };
+    let mut s = opened(vec![letter(true), letter(false)]);
+    let read = "a = GetInboxText(1) b = GetInboxText(2)";
+    for (on, masked) in [(true, "you !@#$"), (false, "you zork"), (true, "you !@#$")] {
+        crate::script::calls::in_call::run_masking(&mut s, on, read);
+        assert_eq!(s.eval::<String>("return a").unwrap(), masked);
+        assert_eq!(s.eval::<String>("return b").unwrap(), "you zork");
+    }
 }

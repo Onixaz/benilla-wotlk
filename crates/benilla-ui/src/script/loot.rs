@@ -214,7 +214,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLootSlotInfo",
         lua.create_function(|lua, slot: Value| {
-            let slot = super::binding_abi::number_arg(lua, slot, "Usage: GetLootSlotInfo(slot)")?;
+            let slot = super::binding_abi::chop_arg(lua, slot, "Usage: GetLootSlotInfo(slot)")?;
             let window = {
                 let model = crate::script::model_mut_of(lua);
                 window(&model)
@@ -267,7 +267,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetLootSlotLink",
         lua.create_function(|lua, slot: Value| {
-            let slot = super::binding_abi::number_arg(lua, slot, "Usage: GetLootSlotLink(slot)")?;
+            let slot = super::binding_abi::chop_arg(lua, slot, "Usage: GetLootSlotLink(slot)")?;
             let link = {
                 let model = crate::script::model_mut_of(lua);
                 let window = window(&model);
@@ -287,7 +287,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "LootSlotIsItem",
         lua.create_function(|lua, slot: Value| {
-            let slot = super::binding_abi::number_arg(lua, slot, "Usage: LootSlotIsItem(slot)")?;
+            let slot = super::binding_abi::chop_arg(lua, slot, "Usage: LootSlotIsItem(slot)")?;
             let model = crate::script::model_mut_of(lua);
             let window = window(&model);
             Ok(flag(
@@ -303,7 +303,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "LootSlotIsCoin",
         lua.create_function(|lua, slot: Value| {
-            let slot = super::binding_abi::number_arg(lua, slot, "Usage: LootSlotIsCoin(slot)")?;
+            let slot = super::binding_abi::chop_arg(lua, slot, "Usage: LootSlotIsCoin(slot)")?;
             let model = crate::script::model_mut_of(lua);
             let window = window(&model);
             Ok(flag(
@@ -333,7 +333,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "LootSlot",
         lua.create_function(|lua, slot: Value| {
-            let slot = super::binding_abi::number_arg(lua, slot, LOOT_SLOT_USAGE)?;
+            let slot = super::binding_abi::chop_arg(lua, slot, LOOT_SLOT_USAGE)?;
             if let Some(slot) = one_based(slot) {
                 run_loot(lua, super::LootVerb::Slot(slot));
             }
@@ -347,7 +347,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ConfirmLootSlot",
         lua.create_function(|lua, slot: Value| {
-            let slot = super::binding_abi::number_arg(lua, slot, LOOT_SLOT_USAGE)?;
+            let slot = super::binding_abi::chop_arg(lua, slot, LOOT_SLOT_USAGE)?;
             if let Some(slot) = one_based(slot) {
                 run_loot(lua, super::LootVerb::Confirm(slot));
             }
@@ -376,7 +376,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetMasterLootCandidate",
         lua.create_function(|lua, index: Value| {
             let index =
-                super::binding_abi::number_arg(lua, index, "Usage: GetMasterLootCandidate(index)")?;
+                super::binding_abi::chop_arg(lua, index, "Usage: GetMasterLootCandidate(index)")?;
             let Some(index) = one_based(index).map(|i| i - 1) else {
                 return Ok(None);
             };
@@ -397,8 +397,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GiveMasterLoot",
         lua.create_function(|lua, (slot, candidate): (Value, Value)| {
-            let slot = super::binding_abi::number_arg(lua, slot, GIVE_MASTER_LOOT_USAGE)?;
-            let candidate = super::binding_abi::number_arg(lua, candidate, GIVE_MASTER_LOOT_USAGE)?;
+            let slot = super::binding_abi::chop_arg(lua, slot, GIVE_MASTER_LOOT_USAGE)?;
+            let candidate = super::binding_abi::chop_arg(lua, candidate, GIVE_MASTER_LOOT_USAGE)?;
             if let (Some(slot), Some(candidate)) = (one_based(slot), one_based(candidate)) {
                 run_loot(lua, super::LootVerb::MasterGive { slot, candidate });
             }

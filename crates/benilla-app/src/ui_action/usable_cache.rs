@@ -134,8 +134,6 @@ const ATTR_EX2_STANCE_BAR_EXCLUDE: u32 = 0x2;
 const ATTR_EX2_STANCE_BAR_FORCE: u32 = 0x10;
 /// `AttributesExD & 0x200`: a reactive spell, whose turn to castable floats its name.
 const ATTR_EX4_REACTIVE: u32 = 0x200;
-/// `AttributesExB & 0x40000`: a pet-bar spell the player casts (`0x5a80e0`).
-const ATTR_EX2_CAST_BY_PLAYER: u32 = 0x0004_0000;
 
 /// The registrar's stance admission (`0x542030`): not excluded, and a `MOD_SHAPESHIFT` effect or
 /// the force bit.
@@ -220,6 +218,10 @@ pub(crate) struct UsableWorld<'w> {
     control: Option<Res<'w, crate::net::ControlFlag>>,
     /// The creature cache the target leg's assist check and party test read.
     names: Option<Res<'w, crate::names::NameCache>>,
+    /// `Item.dbc` rows, the ammo search's class and subclass read (`0x707220`, `0x707250`).
+    displays: Option<Res<'w, crate::entities::ItemDisplays>>,
+    /// Our own body's swim status ([`crate::player::Player::swim_status`]), the water legs' read.
+    player: Option<Res<'w, crate::player::Player>>,
 }
 
 /// The tables beside them, one parameter.
@@ -235,6 +237,8 @@ pub(crate) struct UsableTables<'w> {
     commands: Option<Res<'w, NetCommands>>,
     /// `TotemCategory.dbc`, for the token check's tool leg (`0x80923a`).
     totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
+    /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
+    sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
 }
 
 /// Where a walk's reads come from: the update sites' parameters ([`UsableInputs`]) or the view lent
@@ -265,6 +269,8 @@ pub(crate) struct Sources<'a, 'w, 's> {
     pub(crate) commands: Option<&'a NetCommands>,
     /// `TotemCategory.dbc`, for the token check's tool leg (`0x80923a`).
     pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
+    /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
+    pub(crate) sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
 }
 
 /// One walk's reads, borrowed for its length.
@@ -290,16 +296,22 @@ pub(crate) struct Reads<'a, 'w, 's> {
     commands: &'a NetCommands,
     carried: HashMap<u32, u32>,
     tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
+    sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
+    item_dbc: Option<&'a std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
     carried_tools: Vec<u32>,
     rune_check: Option<usable::RuneCheck<'a>>,
     auto_unshift: bool,
     /// Where the player and the pet stand, as their walks' place legs read it.
     place: (usable::UsablePlace, usable::UsablePlace),
+    /// Our own body's swim status, which the player's walk's water legs read (`0x80bbc6`).
+    swim_status: bool,
     /// The player's and the pet's combo points on the target.
     combo: (u8, u8),
     pending: Option<&'a crate::pending_item_ops::PendingItemOps>,
     /// Whether we hold the client's control (`0xbcfb8c`), which a slot with no spell needs.
     control: bool,
+    /// Whether we stand in an arena, for the item slots' arena leg (`0x5a9f03`).
+    in_arena: bool,
     /// `autoSelfCast`, for the target leg's fallback to the player.
     auto_self_cast: bool,
     names: Option<&'a crate::names::NameCache>,
@@ -394,13 +406,17 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             commands,
             carried,
             tool_categories: self.tool_categories,
+            sub_classes: self.sub_classes,
+            item_dbc: self.world.displays.as_deref().map(|d| &d.item_dbc),
             carried_tools,
             rune_check,
             auto_unshift,
             place,
+            swim_status: self.world.player.as_deref().is_some_and(|p| p.swim_status),
             combo,
             pending: self.pending,
             control: self.world.control.as_deref().is_none_or(|c| c.0),
+            in_arena: self.world.in_arena(),
             auto_self_cast: self.world.auto.self_cast(),
             names: self.world.names.as_deref(),
         })
@@ -442,6 +458,7 @@ impl UsableInputs<'_, '_> {
             items: t.items.as_deref(),
             commands: t.commands.as_deref(),
             tool_categories: t.totem_categories.as_deref().map(|c| &c.0),
+            sub_classes: t.sub_classes.as_deref().map(|s| &s.0),
         }
         .reads()?;
         Some(f(&reads))
@@ -490,6 +507,8 @@ impl Reads<'_, '_, '_> {
             cooldowns: self.cooldowns,
             carried: &self.carried,
             tool_categories: self.tool_categories,
+            sub_classes: self.sub_classes,
+            item_dbc: self.item_dbc,
             carried_tools: &self.carried_tools,
             spell_mods: self.mods,
             predicted: self.predicted,
@@ -497,6 +516,7 @@ impl Reads<'_, '_, '_> {
             combo_points: self.combo.0,
             auto_unshift: self.auto_unshift,
             place: self.place.0,
+            swim_status: Some(self.swim_status),
         }
     }
 
@@ -584,24 +604,10 @@ impl Reads<'_, '_, '_> {
         let (kind, id) = match button.kind {
             ACTION_KIND_MACRO => match self.bound.and_then(|b| b.0.get(&button.action)) {
                 Some(BoundSpell::Spell(s)) => (ACTION_KIND_SPELL, *s),
+                // A pet-book spell's macro is the pet's to cast, whatever its record says: the
+                // macro's own pet flag (`0x5a8a3d`), with no record test.
                 Some(BoundSpell::PetSpell(s)) => {
                     return match self.spells.catalog.get(*s) {
-                        Some(d) if d.attributes_ex2 & ATTR_EX2_CAST_BY_PLAYER != 0 => {
-                            let Some((_, store)) = self.me else {
-                                return Usable::default();
-                            };
-                            let ctx = self.ctx(store);
-                            Usable::of_walk(usable::spell_usable(
-                                *s,
-                                d,
-                                self.spells,
-                                &ctx,
-                                self.objects,
-                                self.items,
-                                self.commands,
-                                0,
-                            ))
-                        }
                         Some(d) => self.pet_spell(*s, d),
                         None => Usable::default(),
                     };
@@ -633,8 +639,9 @@ impl Reads<'_, '_, '_> {
                     no_power: false,
                 };
             }
+            // The player casts a pet-bar spell whose record says so (`0x5a8cf5`).
             match self.spells.catalog.get(entry.action()) {
-                Some(d) if d.attributes_ex2 & ATTR_EX2_CAST_BY_PLAYER != 0 => {
+                Some(d) if crate::spell::owner_casts(Some(d)) => {
                     (ACTION_KIND_SPELL, entry.action())
                 }
                 Some(d) => return self.pet_spell(entry.action(), d),
@@ -664,10 +671,8 @@ impl Reads<'_, '_, '_> {
                 ))
             }
             ACTION_KIND_ITEM => {
-                let use_spell = self
-                    .items
-                    .template(id, 0, self.commands)
-                    .and_then(|t| t.use_spell);
+                let template = self.items.template(id, 0, self.commands);
+                let use_spell = template.and_then(|t| t.use_spell);
                 // An item with no use spell is a slot with no spell: it needs our control (`0x5aa063`, `0x5aa0a7`).
                 if use_spell.is_none() && !self.control {
                     return Usable::default();
@@ -681,6 +686,11 @@ impl Reads<'_, '_, '_> {
                         .and_then(|o| o.object_entry())
                         == Some(id)
                 });
+                // The arena leg (`0x5a9f03`-`0x5a9f8d`), as `IsUsableItem`'s. It runs after the
+                // held count and the on-hold test in the reference; each refusal reads the same.
+                if self.in_arena && template.is_some_and(usable::arena_refuses) {
+                    return Usable::default();
+                }
                 let ctx = self.ctx(store);
                 Usable::of_walk(usable::item_usable(
                     id,
@@ -726,11 +736,15 @@ impl Reads<'_, '_, '_> {
             cooldowns: &bar.cooldowns,
             carried: &HashMap::new(),
             tool_categories: None,
+            sub_classes: None,
+            item_dbc: None,
             carried_tools: &[],
             spell_mods: self.mods,
             predicted: self.predicted,
             runes: None,
             place: self.place.1,
+            // The pet's bit is not kept: its walk passes the water legs.
+            swim_status: None,
             combo_points: self.combo.1,
             auto_unshift: false,
         };
@@ -757,15 +771,12 @@ impl Reads<'_, '_, '_> {
                 BoundSpell::Spell(s) => *s,
                 BoundSpell::PetSpell(s) => {
                     let d = self.spells.catalog.get(*s)?;
-                    if d.attributes_ex2 & ATTR_EX2_CAST_BY_PLAYER == 0 {
-                        let bar = self.pet_bar?;
-                        let pet = self
-                            .objects
-                            .entity(bar.spells.pet_guid)
-                            .and_then(|e| self.stores.get(e).ok())?;
-                        return Some(usable::can_afford(d, pet, self.mods, self.predicted));
-                    }
-                    *s
+                    let bar = self.pet_bar?;
+                    let pet = self
+                        .objects
+                        .entity(bar.spells.pet_guid)
+                        .and_then(|e| self.stores.get(e).ok())?;
+                    return Some(usable::can_afford(d, pet, self.mods, self.predicted));
                 }
                 _ => return None,
             },
@@ -776,7 +787,7 @@ impl Reads<'_, '_, '_> {
                     return None;
                 }
                 let d = self.spells.catalog.get(entry.action())?;
-                if d.attributes_ex2 & ATTR_EX2_CAST_BY_PLAYER == 0 {
+                if !crate::spell::owner_casts(Some(d)) {
                     let pet = self
                         .objects
                         .entity(bar.spells.pet_guid)
@@ -1266,6 +1277,58 @@ pub(crate) mod tests {
         );
     }
 
+    /// The player's walks read our body's swim status bit for the water legs (`0x80bbc6`,
+    /// `0x80bbe4`), not the movement word: Aquatic Form lights and Travel Form greys while it is
+    /// set, and the other way round once it clears.
+    #[test]
+    fn the_bar_s_water_legs_read_our_swim_status() {
+        const AQUATIC: u32 = 1066;
+        const TRAVEL: u32 = 783;
+        let form = |flags| SpellDisplay {
+            aura_interrupt_flags: flags,
+            ..Default::default()
+        };
+        let mut world = world(
+            vec![(AQUATIC, form(0x100)), (TRAVEL, form(0x80))],
+            &[AQUATIC, TRAVEL],
+            &[(FIELD_UNIT_HEALTH, 100)],
+        );
+        {
+            let mut slots = world.resource_mut::<crate::ui_action::ActionSlots>();
+            for (slot, action) in [(0, AQUATIC), (1, TRAVEL)] {
+                slots.buttons.insert(
+                    slot,
+                    benilla_protocol::messages::ActionButton {
+                        slot,
+                        action,
+                        kind: ACTION_KIND_SPELL,
+                    },
+                );
+            }
+        }
+        let ready = |world: &mut World, status: bool, word| {
+            let mut player = crate::player::Player::with_move_flags(word);
+            player.swim_status = status;
+            world.insert_resource(player);
+            step(Pass::Full)(world);
+            let slots = &world.resource::<UsableCaches>().slots;
+            (slots[0].ready(), slots[1].ready())
+        };
+        let swimming = crate::creature_anim::move_flags::SWIMMING;
+        let none = crate::creature_anim::move_flags::MoveFlags::empty();
+        assert_eq!(
+            ready(&mut world, true, none),
+            (true, false),
+            "the bit without the word"
+        );
+        assert_eq!(
+            ready(&mut world, false, swimming),
+            (false, true),
+            "the word without the bit"
+        );
+        assert_eq!(ready(&mut world, true, swimming), (true, false));
+    }
+
     /// The registrar's stance list (`0x542030`): admitted by a form or the force bit, never the
     /// exclude bit, ordered by `StanceBarOrder` then id; a supersede replaces in place, a plain
     /// unlearn drops, each edit signalling `UPDATE_SHAPESHIFT_FORMS`.
@@ -1621,6 +1684,73 @@ pub(crate) mod tests {
         );
     }
 
+    /// An `ALL` packet's removal does not count for the reader's `changed` (`0x72fb6e`), so an aura
+    /// with no effect on usability leaves by one with no update; a single update's removal runs one.
+    #[test]
+    fn an_all_packets_removal_runs_no_reader_update() {
+        const AURA: u32 = 6673;
+        for all in [false, true] {
+            let mut app = App::new();
+            populate(
+                app.world_mut(),
+                vec![(AURA, SpellDisplay::default())],
+                &[],
+                &[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                    (FIELD_UNIT_HEALTH, 100),
+                ],
+            );
+            app.world_mut().init_resource::<Time<Real>>();
+            app.world_mut()
+                .insert_resource(crate::net::SelfGuid(Some(ME)));
+            app.world_mut()
+                .insert_resource(crate::ui_cast::UnitCasts::default());
+            app.add_plugins(crate::unit_auras::UnitAurasPlugin);
+            let script = benilla_ui::script::UiScript::new().expect("VM");
+            script
+                .run(
+                    "seen = '' \
+                     local f = CreateFrame('Frame') \
+                     f:RegisterEvent('SPELL_UPDATE_USABLE') \
+                     f:SetScript('OnEvent', function(self, event) \
+                         seen = seen .. event .. ' ' \
+                     end)",
+                )
+                .expect("the listener");
+            app.world_mut().insert_non_send_resource(script);
+            let packet = |all, aura: Option<u32>| {
+                benilla_protocol::SessionEvent::AuraUpdate(benilla_protocol::messages::AuraUpdate {
+                    unit: ME,
+                    all,
+                    slots: vec![(
+                        5,
+                        aura.map(|spell_id| benilla_protocol::messages::AuraRecord {
+                            spell_id,
+                            flags: 1,
+                            level: 80,
+                            stacks: 1,
+                            caster: Some(ME),
+                            duration_ms: None,
+                        }),
+                    )],
+                })
+            };
+            let seen = |app: &mut App| -> String {
+                let script = app
+                    .world()
+                    .non_send_resource::<benilla_ui::script::UiScript>();
+                let seen: String = script.eval("return seen").expect("the record");
+                script.run("seen = ''").expect("the reset");
+                seen
+            };
+            crate::net::handlers::dispatch(app.world_mut(), vec![packet(false, Some(AURA))]);
+            assert_eq!(seen(&mut app), "SPELL_UPDATE_USABLE ");
+            crate::net::handlers::dispatch(app.world_mut(), vec![packet(all, None)]);
+            let want = if all { "" } else { "SPELL_UPDATE_USABLE " };
+            assert_eq!(seen(&mut app), want, "ALL: {all}");
+        }
+    }
+
     /// A type-262 aura's packet runs its full update (`0x724a20`) ahead of the reader's (`0x72fbfb`), flipping the slot's byte.
     #[test]
     fn a_262_aura_moves_the_bar_usable_byte() {
@@ -1721,6 +1851,210 @@ pub(crate) mod tests {
         assert_eq!(
             seen(&mut app),
             "ACTIONBAR_UPDATE_USABLE SPELL_UPDATE_USABLE SPELL_UPDATE_USABLE "
+        );
+    }
+
+    /// A thrown or wand subclass (`ItemSubClass` flags `0x10`) needs no ammo on the button
+    /// (`0x809540`): the bow lights it with the catalog resource and greys it without.
+    #[test]
+    fn the_thrown_or_wand_button_needs_no_ammo() {
+        use benilla_protocol::field::{
+            FIELD_ITEM_DURABILITY, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE,
+            FIELD_PLAYER_INV_SLOT_HEAD,
+        };
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let sub_classes = benilla_formats::load_item_sub_classes(&mut chain).expect("subclasses");
+        let subclass = (0..32)
+            .find(|&s| sub_classes.flags(2, s) & 0x10 != 0)
+            .expect("a weapon subclass flagged 0x10");
+        const SPELL: u32 = 5002;
+        const BOW: u32 = 3002;
+        const BOW_GUID: u64 = 0x4000_0000_0000_00c0;
+        let rows = vec![(
+            SPELL,
+            SpellDisplay {
+                attributes: 0x2,
+                equipped_item_class: 2,
+                equipped_item_subclass_mask: 1 << subclass,
+                ..Default::default()
+            },
+        )];
+        let ranged_slot = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
+        let fields = [
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_POWER1, 500),
+            (ranged_slot, BOW_GUID as u32),
+            (ranged_slot + 1, (BOW_GUID >> 32) as u32),
+        ];
+        let mut world = world(rows, &[SPELL], &fields);
+        world.insert_resource(crate::ui_items::ItemSubClasses(sub_classes));
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                0,
+                benilla_protocol::messages::ActionButton {
+                    slot: 0,
+                    action: SPELL,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        crate::items::test_spawn_item(
+            &mut world,
+            BOW_GUID,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_OBJECT_ENTRY, BOW),
+                (FIELD_ITEM_DURABILITY, 45),
+                (FIELD_ITEM_MAXDURABILITY, 45),
+            ]),
+            false,
+        );
+        {
+            let mut items = world.resource_mut::<Items>();
+            let mut bow = crate::items::test_template("Wand");
+            bow.class = 2;
+            bow.subclass = subclass;
+            bow.ammo_type = 2;
+            items.insert_template(BOW, Some(bow));
+        }
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        );
+        displays.item_dbc.insert(
+            BOW,
+            benilla_formats::ItemDbcRow {
+                class: 2,
+                subclass: subclass as u8,
+                ..Default::default()
+            },
+        );
+        world.insert_resource(displays);
+        let usable = |world: &mut World| {
+            step(Pass::Bar)(world);
+            let fired = fired(world);
+            (
+                world.resource::<UsableCaches>().slots[0].usable,
+                fired.contains(&"ACTIONBAR_UPDATE_USABLE"),
+            )
+        };
+        let (up, fired) = usable(&mut world);
+        assert!(up && fired, "a flagged subclass needs no ammo");
+        world.remove_resource::<crate::ui_items::ItemSubClasses>();
+        let (up, fired) = usable(&mut world);
+        assert!(!up && fired, "without the catalog the ammo leg greys it");
+    }
+
+    /// The ammo search reads class and subclass from `Item.dbc` (`0x707220`, `0x707250`): a carried
+    /// selected arrow with its row and no template lights the button; without the row it greys.
+    #[test]
+    fn the_ammo_button_reads_the_arrow_dbc_row_not_its_template() {
+        use benilla_protocol::field::{
+            FIELD_ITEM_DURABILITY, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE,
+            FIELD_PLAYER_AMMO_ID, FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_PACK_SLOT_1,
+        };
+        const SPELL: u32 = 5003;
+        const BOW: u32 = 3003;
+        const AMMO: u32 = 2512;
+        const BOW_GUID: u64 = 0x4000_0000_0000_00c1;
+        const ARROW_GUID: u64 = 0x4000_0000_0000_00a2;
+        let rows = vec![(
+            SPELL,
+            SpellDisplay {
+                attributes: 0x2,
+                equipped_item_class: 2,
+                equipped_item_subclass_mask: 1 << 2,
+                ..Default::default()
+            },
+        )];
+        let ranged_slot = FIELD_PLAYER_INV_SLOT_HEAD + 2 * 17;
+        let fields = [
+            (FIELD_OBJECT_TYPE, 0x19),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_POWER1, 500),
+            (ranged_slot, BOW_GUID as u32),
+            (ranged_slot + 1, (BOW_GUID >> 32) as u32),
+            (FIELD_PLAYER_PACK_SLOT_1, ARROW_GUID as u32),
+            (FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROW_GUID >> 32) as u32),
+            (FIELD_PLAYER_AMMO_ID, AMMO),
+        ];
+        let mut world = world(rows, &[SPELL], &fields);
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                0,
+                benilla_protocol::messages::ActionButton {
+                    slot: 0,
+                    action: SPELL,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        crate::items::test_spawn_item(
+            &mut world,
+            BOW_GUID,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_OBJECT_ENTRY, BOW),
+                (FIELD_ITEM_DURABILITY, 45),
+                (FIELD_ITEM_MAXDURABILITY, 45),
+            ]),
+            false,
+        );
+        crate::items::test_spawn_item(
+            &mut world,
+            ARROW_GUID,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, 0x2),
+                (FIELD_OBJECT_ENTRY, AMMO),
+            ]),
+            false,
+        );
+        {
+            let mut items = world.resource_mut::<Items>();
+            let mut bow = crate::items::test_template("Bow");
+            bow.class = 2;
+            bow.subclass = 2;
+            bow.ammo_type = 2;
+            items.insert_template(BOW, Some(bow));
+        }
+        let displays = |row: bool| {
+            let mut d = crate::entities::ItemDisplays::icons_for_tests(
+                benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+            );
+            d.item_dbc.insert(
+                BOW,
+                benilla_formats::ItemDbcRow {
+                    class: 2,
+                    subclass: 2,
+                    ..Default::default()
+                },
+            );
+            if row {
+                d.item_dbc.insert(
+                    AMMO,
+                    benilla_formats::ItemDbcRow {
+                        class: 6,
+                        subclass: 2,
+                        ..Default::default()
+                    },
+                );
+            }
+            d
+        };
+        world.insert_resource(displays(true));
+        step(Pass::Bar)(&mut world);
+        assert!(
+            world.resource::<UsableCaches>().slots[0].usable,
+            "the carried arrow's Item.dbc row passes without its template"
+        );
+        world.insert_resource(displays(false));
+        step(Pass::Bar)(&mut world);
+        assert!(
+            !world.resource::<UsableCaches>().slots[0].usable,
+            "without the Item.dbc row the ammo search fails"
         );
     }
 }

@@ -1312,7 +1312,7 @@ pub(crate) struct TorsoAnims<'w, 's> {
         's,
         (
             &'static super::AnimDriver,
-            &'static bevy::animation::transition::AnimationTransitions,
+            &'static benilla_world::rig_anim::AnimPlayer,
             &'static benilla_assets::ModelAnimations,
         ),
     >,
@@ -1320,8 +1320,8 @@ pub(crate) struct TorsoAnims<'w, 's> {
 
 impl TorsoAnims<'_, '_> {
     fn torso(&self, entity: Entity) -> Option<u16> {
-        let (drv, tr, anims) = self.units.get(entity).ok()?;
-        drv.torso_anim(tr, anims)
+        let (drv, player, anims) = self.units.get(entity).ok()?;
+        drv.torso_anim(player, anims)
     }
 }
 

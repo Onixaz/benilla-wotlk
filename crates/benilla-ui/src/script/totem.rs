@@ -3,7 +3,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::number_arg;
+use super::binding_abi::ftol_arg;
 use super::ScriptValue;
 
 /// The slots `GetTotemInfo` accepts.
@@ -28,8 +28,8 @@ fn live_totem(slot: usize) -> Option<TotemView> {
 
 /// The 0-based slot argument; a non-number raises the usage line, a slot past 1..4 the range one.
 fn slot_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<usize> {
-    let slot = number_arg(lua, v, usage)?;
-    usize::try_from(slot - 1)
+    let slot = ftol_arg(lua, v, usage)?;
+    usize::try_from(slot.wrapping_sub(1))
         .ok()
         .filter(|&s| s < MAX_TOTEM_SLOTS)
         .ok_or_else(|| {

@@ -952,7 +952,7 @@ mod tests {
         let center = wow_to_bevy(at);
         app.world_mut()
             .spawn((
-                DoodadAnimHost::staged_map(radius, center, None, 0.0, true).with_box_size(20.0),
+                DoodadAnimHost::staged_map(radius, center, true).with_box_size(20.0),
                 GlobalTransform::from_translation(center),
                 WorldObject {
                     kind: benilla_world::model_render::ModelKind::Doodad,
@@ -1172,8 +1172,7 @@ mod tests {
         let host = app
             .world_mut()
             .spawn((
-                DoodadAnimHost::staged(radius, center, instance, &[0], None, 0.0, true)
-                    .with_box_size(20.0),
+                DoodadAnimHost::staged(radius, center, instance, &[0], true).with_box_size(20.0),
                 GlobalTransform::from_translation(center),
             ))
             .id();
