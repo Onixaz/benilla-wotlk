@@ -113,7 +113,7 @@ impl UnitLiquids<'_, '_> {
     ) -> Option<UnitLiquid> {
         let (net, at, store, no_flags) = self.units.get(unit).ok()?;
         let wow = bevy_to_wow(feet);
-        let claim = world.claim(who);
+        let claim = world.claim_at(who, wow);
         let indoors = matches!(claim, LiquidClaim::Inside { .. });
         let boxed = || {
             let heights = self.sizes.box_heights(net, store, at)?;

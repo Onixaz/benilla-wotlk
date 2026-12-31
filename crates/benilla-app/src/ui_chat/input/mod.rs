@@ -291,7 +291,7 @@ fn chat_arm(
                 return;
             };
             let wow = benilla_assets::coords::bevy_to_wow(feet);
-            let claim = world.claim(benilla_world::world_point::Subject::Player);
+            let claim = world.claim_at(benilla_world::world_point::Subject::Player, wow);
             let eye = world.claim(benilla_world::world_point::Subject::Eye);
             let verdict = world.liquid_at(benilla_world::world_point::Subject::Player, wow);
             let mut lines = vec![
