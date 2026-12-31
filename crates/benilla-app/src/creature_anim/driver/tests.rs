@@ -8,6 +8,7 @@ use benilla_formats::{AnimDataCatalog, AnimEntry};
 use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 
 mod base_refusals;
+mod held_props;
 mod move_events;
 
 use super::super::{
@@ -6850,6 +6851,7 @@ fn put_on_fall_path(app: &mut App, unit: Entity, landed: bool) {
             catmull_rom: false,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
             cycle: None,
+            backward: false,
         });
 }
 
@@ -11076,6 +11078,7 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
                     catmull_rom: false,
                     end_facing: benilla_protocol::MonsterMoveFacing::None,
                     cycle: None,
+                    backward: false,
                 });
             }),
             0,

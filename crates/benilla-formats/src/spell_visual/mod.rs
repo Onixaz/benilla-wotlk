@@ -66,6 +66,10 @@ const FLAG_DEST_ATTACH_IS_ID: u32 = 0x200;
 /// `SpellVisual` flags bit: the missile's model is held on the caster from cast start (`0x7fa41d`).
 const FLAG_PRECAST_MISSILE: u32 = 0x20;
 
+/// `SpellVisual` flags bit: the state kit, a held prop, shows only with the unit's weapons stowed, no
+/// cast held and the playing clip allowing it (`0x720400`).
+const FLAG_STATE_KIT_NEEDS_STOWED: u32 = 0x8;
+
 /// The table index a unit reads as its held weapon (`0x71a823`).
 const HELD_WEAPON_INDEX: u32 = 13;
 
@@ -250,7 +254,7 @@ pub struct VisualStages {
     /// Column 7, `HasMissile`: when set and `Spell.dbc` Speed > 0, `SMSG_SPELL_GO` leaves
     /// [`Self::impact_area_kit`] to the missile's landing (`0x80ef53`).
     pub missile_gate: u32,
-    /// Column 13, the row's flags; [`FLAG_DEST_ATTACH_IS_ID`] is the one read.
+    /// Column 13, the row's flags.
     pub flags: u32,
     /// Column 14, the caster impact kit the ranged merge fills (`0x720f80`).
     pub caster_impact: u32,
@@ -336,6 +340,11 @@ impl VisualStages {
         (self.missile_source_attach != NONE_SENTINEL)
             .then(|| self.unit_effect_attachment(self.missile_source_attach))
             .flatten()
+    }
+
+    /// Whether the state kit follows the unit's weapons and casts ([`FLAG_STATE_KIT_NEEDS_STOWED`]).
+    pub fn state_kit_needs_stowed(&self) -> bool {
+        self.flags & FLAG_STATE_KIT_NEEDS_STOWED != 0
     }
 
     /// The attachment a [`FLAG_PRECAST_MISSILE`] row holds column 8's model at during the cast,

@@ -217,15 +217,14 @@ fn close_window_line(
 }
 
 /// `SMSG_TRADE_STATUS`'s begin-trade leg (`0x5873f9`): the ladder answers inside the packet's
-/// dispatch, as a step right after the status handler stored the request, its line fired as the
-/// step returns.
+/// dispatch, as a step right after the status handler, its line fired as the step returns.
 fn answer_trade_request(In(ev): In<SessionEvent>, world: &mut World) {
     use benilla_protocol::messages::TradeStatus;
     if let SessionEvent::TradeStatus {
-        status: TradeStatus::BeginTrade { .. },
+        status: TradeStatus::BeginTrade { partner },
     } = ev
     {
-        crate::net::handlers::step(world, super::answer_trade_request_ladder, ());
+        crate::net::handlers::step(world, super::answer_trade_request_ladder, partner);
     }
 }
 
@@ -301,7 +300,7 @@ fn on_session_end(
 /// `SMSG_TRADE_STATUS`'s network side, arm for arm the reference's 23-case dispatcher: only
 /// `CANCELED`, `COMPLETE` and `CLOSE_WINDOW` close the window, and the handler's tail then clears the
 /// network cells ([`TradeSession::clear_pending`]). `BEGIN_TRADE` answers busy under our own latch,
-/// else records the request for [`answer_trade_request`], the dispatch's next step. The window's side, the events and the lines, is
+/// else stores the initiator; [`answer_trade_request`] is the dispatch's next step. The window's side, the events and the lines, is
 /// [`on_trade_status`]'s.
 fn trade_status(status: TradeStatus, trade: &mut TradeSession, commands: &NetCommands) {
     bevy::log::info!(target: "trade", "SMSG_TRADE_STATUS {status:?}");

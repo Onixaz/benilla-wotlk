@@ -1665,6 +1665,7 @@ fn driven_move(
         falling.then_some(start[2]),
         facing,
         cycle,
+        spline_flags & benilla_movement::spline::BACKWARD_PATH != 0,
     );
     // The packet's transport on our own unit too, which takes it off a seat (`0x73c926`).
     sc.commands
@@ -2476,6 +2477,7 @@ fn monster_move(
                         falling.then(|| drawn.map_or(start[2], |p| p[2])),
                         facing,
                         cycle,
+                        spline_flags & benilla_movement::spline::BACKWARD_PATH != 0,
                     )
                 })
                 .flatten();
@@ -2523,6 +2525,7 @@ fn monster_move(
             falling.then(|| drawn.map_or(start[2], |p| p[2])),
             facing,
             cycle,
+            spline_flags & benilla_movement::spline::BACKWARD_PATH != 0,
         ) {
             Some(spline) => {
                 commands.entity(e).insert(spline).remove::<SplineStopped>();

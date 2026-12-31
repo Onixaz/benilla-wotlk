@@ -212,6 +212,7 @@ mod tests {
             facing_fixed: false,
             fall_from: None,
             cycle: None,
+            backward: false,
         }
     }
 
