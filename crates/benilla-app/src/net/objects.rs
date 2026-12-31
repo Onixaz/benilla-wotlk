@@ -25,9 +25,9 @@ use super::motion::{
 };
 use super::parked::{self, ParkedObjects, ALLOC_EXPIRE, PARK_EXPIRE};
 use super::{
-    merge_store_fields, ActiveMover, FieldChanged, FreshSpawn, Guid, GuidIndex, MoveEventCue,
-    NetCommands, NetEntity, NetHandlerApp, ObjectStore, RemoteMotion, SelfGuid, SpeedChangeMessage,
-    Spline, UnitMoveModes, UnitSpeeds,
+    merge_store_fields, ActiveMover, ChannelChanged, FieldChanged, FreshSpawn, Guid, GuidIndex,
+    MoveEventCue, NetCommands, NetEntity, NetHandlerApp, ObjectStore, RemoteMotion, SelfGuid,
+    SpeedChangeMessage, Spline, UnitMoveModes, UnitSpeeds,
 };
 use crate::creature_anim::move_event::Repicks;
 use benilla_protocol::{CreateSpline, MoverState, TransportPose};
@@ -101,6 +101,7 @@ pub(crate) struct Scene<'w, 's> {
     /// The world the bodies' hover query sweeps.
     facets: benilla_world::terrain_stream::WorldFacets<'w>,
     field_changes: MessageWriter<'w, FieldChanged>,
+    channel_changes: MessageWriter<'w, ChannelChanged>,
     speed_changes: MessageWriter<'w, SpeedChangeMessage>,
     self_moves: MessageWriter<'w, super::SelfMoveMessage>,
     /// A monster move on the unit we drive, which the mover builds on its own block.
@@ -480,6 +481,9 @@ fn revive(
             false,
             None,
         );
+        if let Some(channel) = merged.channel {
+            sc.channel_changes.write(channel);
+        }
         sc.ui.world(move |world| {
             crate::net::handlers::step(world, revived_watches, (guid, merged));
         });
@@ -3111,6 +3115,9 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         merged.keep_type_handlers();
     }
     stamp_repicks(sc, guid, merged.repicks);
+    if let Some(channel) = merged.channel {
+        sc.channel_changes.write(channel);
+    }
     // The entry watch (`0x707960`), the count watch (`0x707720`), the charges watch (`0x707880`), then the enchant watch (`0x708bd0`), each its own handler in field order.
     if let Some(old) = merged.item_entry {
         item_entry_watch(sc, guid, old);
@@ -4319,7 +4326,7 @@ fn merge_into(
     let copy = store.unit_mount_copy();
     let mut mount_zeroed = false;
     let mut loot_repicks = false;
-    merge_store_fields(store, delta, entity, guid, |e| {
+    merged.channel = merge_store_fields(store, delta, entity, guid, |e| {
         let repicks = crate::creature_anim::field_repicks(&e, own);
         // The loot flag's waits for the update's health.
         if e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS) {
@@ -4608,6 +4615,8 @@ struct Merged {
     combat_moved: Option<bool>,
     /// The unit's charm and summon halves that moved, `(field, old, new)` (`0x6d1970`).
     pet_edges: Vec<(u16, u32, u32)>,
+    /// A unit's channel object or spell moved.
+    channel: Option<ChannelChanged>,
     /// Our flags' taxi bit cleared: a landing.
     taxi_landed: bool,
     /// Our flags' stun bit moved (`0x728f78`).

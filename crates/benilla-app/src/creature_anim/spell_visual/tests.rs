@@ -49,6 +49,7 @@ fn app() -> App {
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -417,6 +418,7 @@ fn precast_kit_sound_rings_once_at_start() {
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -712,7 +714,8 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
     app.add_plugins(MinimalPlugins);
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>();
-    app.add_message::<crate::net::FieldChanged>();
+    app.add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>();
     // The watcher's CharProc and sound writers need their messages; kit 409 carries neither.
     app.add_message::<crate::aura_visual::AuraProc>();
     app.add_message::<super::ChainProcPlay>()
@@ -889,7 +892,8 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
     app.add_plugins(MinimalPlugins);
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>();
-    app.add_message::<crate::net::FieldChanged>();
+    app.add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>();
     app.add_message::<crate::aura_visual::AuraProc>();
     app.add_message::<super::ChainProcPlay>()
         .add_message::<super::ChannelSpellLeft>()
@@ -1037,6 +1041,7 @@ fn a_harmful_go_wounds_each_hit_once_and_a_missile_arrival_always() {
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -1182,6 +1187,7 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -1400,6 +1406,7 @@ fn ground_app(
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -1761,7 +1768,8 @@ fn the_mount_poof_puffs_on_the_build_leg_only() {
     app.add_plugins(MinimalPlugins);
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>();
-    app.add_message::<crate::net::FieldChanged>();
+    app.add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>();
     app.insert_resource(SpellVisuals(
         SpellVisualCatalog::from_tables(HashMap::new(), HashMap::new()).with_hardcoded(
             "HARDCODED Mount Poof",
@@ -2066,6 +2074,7 @@ fn real_shooter(weapon: &RealRanged) -> Option<(App, Entity)> {
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -2303,6 +2312,7 @@ fn an_instant_hit_plays_its_impact_kit_and_no_state_kit() {
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -2434,6 +2444,7 @@ fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::ChainProcPlay>()
         .add_message::<super::ChannelSpellLeft>()
@@ -2514,6 +2525,7 @@ fn a_detection_aura_s_state_kit_follows_our_own_aura_vision() {
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::ChainProcPlay>()
         .add_message::<super::ChannelSpellLeft>()
@@ -3129,7 +3141,8 @@ fn a_go_loot_sparkle_follows_dynamic_bit_8_and_the_model_load() {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
     app.add_message::<SpellKitFx>()
-        .add_message::<crate::net::FieldChanged>();
+        .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>();
     app.insert_resource(SpellVisuals(
         SpellVisualCatalog::from_tables(HashMap::new(), HashMap::new()).with_hardcoded(
             "HARDCODED Loot Art",
@@ -3901,12 +3914,7 @@ fn a_running_channel_cast_again_keeps_its_hold() {
         wire_reason: 0,
         ends_cast: true,
     };
-    let channel = |spell| {
-        crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-            benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,
-            spell,
-        )]))
-    };
+    let channel = |spell| unit_with_channel(spell);
     let anim = |app: &App, unit: Entity| {
         app.world()
             .entity(unit)
@@ -3973,7 +3981,7 @@ fn a_running_channel_cast_again_keeps_its_hold() {
             frames.len()
         );
 
-        app.world_mut().entity_mut(unit).insert(channel(0));
+        update_channel(&mut app, unit, channel(0));
         app.update();
         assert_eq!(anim(&app, unit), None, "the cleared field ends it");
     }
@@ -4040,12 +4048,7 @@ fn a_running_channel_cast_again_keeps_its_models() {
                         (11, "Spells\\Channel.mdx".to_string()),
                     ]),
                 );
-            let store = |spell| {
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-                    benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,
-                    spell,
-                )]))
-            };
+            let store = |spell| unit_with_channel(spell);
             let unit = app.world_mut().spawn(store(SPELL)).id();
             let mut live = Vec::new();
             assert_eq!(step(&mut app, &mut live), [CHANNEL_KIT]);
@@ -4062,7 +4065,7 @@ fn a_running_channel_cast_again_keeps_its_models() {
                 "{end:?}, same frame: {same_frame}"
             );
 
-            app.world_mut().entity_mut(unit).insert(store(0));
+            update_channel(&mut app, unit, store(0));
             assert!(step(&mut app, &mut live).is_empty());
         }
     }
@@ -5135,8 +5138,8 @@ fn a_channel_leaving_the_spell_unstores_its_aura_slots() {
     app.update();
     assert_eq!(
         clears_and_done(&mut app),
-        (vec![(holder, AURA_BEAM_SPELL)], Vec::new()),
-        "the clear, no state-done kit"
+        (Vec::new(), Vec::new()),
+        "no state-done kit; the router clears the effects"
     );
     assert!(
         beam_plays(&mut app).is_empty(),
@@ -5286,10 +5289,10 @@ fn the_channel_poll_reports_the_spell_it_leaves() {
     let unit = app.world_mut().spawn(store(SPELL)).id();
     app.update();
     assert!(left(&mut app).is_empty(), "a rising edge leaves nothing");
-    app.world_mut().entity_mut(unit).insert(store(RANGED_SPELL));
+    update_channel(&mut app, unit, store(RANGED_SPELL));
     app.update();
     assert_eq!(left(&mut app), vec![(unit, SPELL)]);
-    app.world_mut().entity_mut(unit).insert(store(0));
+    update_channel(&mut app, unit, store(0));
     app.update();
     assert_eq!(left(&mut app), vec![(unit, RANGED_SPELL)]);
 }
@@ -5326,14 +5329,10 @@ fn a_new_channel_ends_the_old_ones_loops_before_its_kit() {
             .collect()
     };
     heard(&mut app);
-    app.world_mut()
-        .entity_mut(unit)
-        .insert(unit_with_channel(NEW));
+    update_channel(&mut app, unit, unit_with_channel(NEW));
     app.update();
     assert_eq!(heard(&mut app), [(false, OLD), (true, CHANNEL)]);
-    app.world_mut()
-        .entity_mut(unit)
-        .insert(unit_with_channel(0));
+    update_channel(&mut app, unit, unit_with_channel(0));
     app.update();
     assert_eq!(heard(&mut app), [(false, NEW)]);
 }
@@ -6232,6 +6231,11 @@ fn waiting_kit(id: u32, anim_id: Option<u16>) -> VisualKit {
     }
 }
 
+/// A values update of a streamed unit, merged as the drain does.
+fn update_channel(app: &mut App, unit: Entity, update: crate::net::ObjectStore) {
+    crate::net::apply_fields_for_test(app.world_mut(), unit, update.0);
+}
+
 fn unit_with_channel(channel: u32) -> crate::net::ObjectStore {
     crate::net::ObjectStore(
         // `OBJECT_FIELD_TYPE` object and unit, and `UNIT_CHANNEL_SPELL`.
@@ -6596,6 +6600,7 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::ChainProcPlay>()
         .add_message::<super::ChannelSpellLeft>()
@@ -7488,9 +7493,7 @@ fn a_looping_kit_sound_ends_with_its_own_effect() {
             app.world_mut()
                 .write_message(cast_event(caster, spell, kind));
         }
-        app.world_mut()
-            .entity_mut(caster)
-            .insert(unit_with_channel(field));
+        update_channel(app, caster, unit_with_channel(field));
         crate::unit_auras::set_auras_for_test(app.world_mut(), caster, auras);
         app.update();
         rig.take(
@@ -7683,9 +7686,7 @@ fn channel_object_change_clears_only_the_previous_objects_four_kits() {
     let caster = app.world_mut().spawn(store(0, SPELL)).id();
     app.update();
     let mut change = |object, spell| {
-        app.world_mut()
-            .entity_mut(caster)
-            .insert(store(object, spell));
+        update_channel(&mut app, caster, store(object, spell));
         app.update();
         app.world_mut()
             .resource_mut::<Messages<super::KitEffectClear>>()
@@ -7769,7 +7770,7 @@ fn channel_object_change_stops_the_old_objects_kit_loop() {
     app.world_mut()
         .resource_mut::<Messages<SpellKitSound>>()
         .clear();
-    app.world_mut().entity_mut(caster).insert(channel(12));
+    update_channel(&mut app, caster, channel(12));
     app.update();
     rig.take(
         app.world_mut()
@@ -7850,4 +7851,207 @@ fn a_state_kits_play_says_where_it_re_picks() {
         let recomputes = w.resource::<Messages<super::BaseAnimRecompute>>().len();
         assert_eq!(recomputes, usize::from(repick != KitRepick::None));
     }
+}
+
+/// Spells A, B and C, each with its own channel kit (sound and beam) and state kit; units 11 and 12
+/// as channel objects and a caster channelling A at 11.
+fn channel_edge_rig() -> (App, Entity, [Entity; 2]) {
+    let mut app = app();
+    let mut visuals = HashMap::new();
+    let mut kits = HashMap::new();
+    let mut displays = HashMap::new();
+    for spell in [CHANNEL_A, CHANNEL_B, CHANNEL_C] {
+        let (channel, state) = (spell + 100, spell + 200);
+        visuals.insert(
+            spell,
+            VisualStages {
+                channel,
+                state,
+                ..Default::default()
+            },
+        );
+        let kit = VisualKit {
+            sound: Some(channel),
+            anim_id: Some(HOLD_ANIM),
+            ..beam_kit(channel, 6)
+        };
+        kits.insert(channel, kit);
+        kits.insert(
+            state,
+            VisualKit {
+                id: state,
+                ..Default::default()
+            },
+        );
+        let display = SpellDisplay {
+            visual: spell,
+            ..Default::default()
+        };
+        displays.insert(spell, display);
+    }
+    app.insert_resource(SpellVisuals(SpellVisualCatalog::from_tables(visuals, kits)));
+    app.insert_resource(crate::ui_action::Spells {
+        catalog: SpellCatalog::from_displays(displays),
+        ..crate::ui_action::Spells::empty_for_tests()
+    });
+    let objects = [0; 2].map(|_| app.world_mut().spawn(channel_store(0, 0)).id());
+    let mut index = crate::net::GuidIndex::default();
+    index.0.extend([(11, objects[0]), (12, objects[1])]);
+    app.insert_resource(index);
+    let caster = app.world_mut().spawn(channel_store(11, CHANNEL_A)).id();
+    app.update();
+    channel_frame(&mut app);
+    (app, caster, objects)
+}
+
+const CHANNEL_A: u32 = 1;
+const CHANNEL_B: u32 = 2;
+const CHANNEL_C: u32 = 3;
+
+fn channel_store(object: u32, spell: u32) -> crate::net::ObjectStore {
+    use benilla_protocol::field::*;
+    crate::net::ObjectStore(
+        benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_TYPE, 0x9),
+            (FIELD_UNIT_CHANNEL_OBJECT, object),
+            (FIELD_UNIT_CHANNEL_OBJECT + 1, 0),
+            (FIELD_UNIT_CHANNEL_SPELL, spell),
+        ])
+        .into_created(benilla_protocol::messages::ObjectType::Unit),
+    )
+}
+
+#[derive(Debug, Default, PartialEq)]
+struct ChannelFrame {
+    /// `(true, kit sound)` for a play, `(false, spell)` for a spell's end.
+    sounds: Vec<(bool, u32)>,
+    /// Each beam's spell.
+    beams: Vec<u32>,
+    /// Each kit cleared off a channel object, `(object, kit)`.
+    object_clears: Vec<(Entity, u32)>,
+}
+
+/// What was written since the last call.
+fn channel_frame(app: &mut App) -> ChannelFrame {
+    let world = app.world_mut();
+    let sounds = world
+        .resource_mut::<Messages<SpellKitSound>>()
+        .drain()
+        .filter_map(|s| match s {
+            SpellKitSound::Play { kit_sound, .. } => Some((true, kit_sound)),
+            SpellKitSound::EndSpell { spell_id, .. } => Some((false, spell_id)),
+            _ => None,
+        })
+        .collect();
+    let beams = world
+        .resource_mut::<Messages<super::ChainProcPlay>>()
+        .drain()
+        .map(|p| p.spell_id)
+        .collect();
+    let object_clears = world
+        .resource_mut::<Messages<super::KitEffectClear>>()
+        .drain()
+        .map(|c| (c.entity, c.kit_id))
+        .collect();
+    ChannelFrame {
+        sounds,
+        beams,
+        object_clears,
+    }
+}
+
+const ENDS_A: (bool, u32) = (false, CHANNEL_A);
+const PLAYS_A: (bool, u32) = (true, CHANNEL_A + 100);
+
+/// An end and a start of the same channel in one frame run one after the other (`0x73f4f0`), and
+/// the restart's models come after the end's clears.
+#[test]
+fn an_end_and_a_start_of_one_channel_in_a_frame_restart_its_kit() {
+    let (mut app, caster, [old, _]) = channel_edge_rig();
+    update_channel(&mut app, caster, channel_store(0, 0));
+    update_channel(&mut app, caster, channel_store(11, CHANNEL_A));
+    app.update();
+    let frame = channel_frame(&mut app);
+    assert_eq!(frame.sounds, [ENDS_A, PLAYS_A]);
+    assert_eq!(frame.beams, [CHANNEL_A]);
+    assert_eq!(frame.object_clears, [(old, CHANNEL_A + 200)]);
+    assert_eq!(hold(&app, caster), Some(CHANNEL_A));
+}
+
+/// A to B to C in one frame clears B's kits from B's object, and B, over before the frame is
+/// drawn, leaves no beam.
+#[test]
+fn a_channel_passed_over_within_a_frame_is_cleared_off_its_own_object() {
+    let (mut app, caster, [first, second]) = channel_edge_rig();
+    update_channel(&mut app, caster, channel_store(12, CHANNEL_B));
+    update_channel(&mut app, caster, channel_store(11, CHANNEL_C));
+    app.update();
+    let frame = channel_frame(&mut app);
+    assert_eq!(
+        frame.object_clears,
+        [(first, CHANNEL_A + 200), (second, CHANNEL_B + 200)]
+    );
+    assert_eq!(
+        frame.sounds,
+        [
+            ENDS_A,
+            (true, CHANNEL_B + 100),
+            (false, CHANNEL_B),
+            (true, CHANNEL_C + 100)
+        ]
+    );
+    assert_eq!(frame.beams, [CHANNEL_C]);
+}
+
+/// A change of the object alone ends the spell on the caster and plays its kit again
+/// (`0x73eb50`); a change of both in one update runs once, and in two updates twice.
+#[test]
+fn each_update_of_the_channel_fields_runs_the_handler_once() {
+    let (mut app, caster, [first, _]) = channel_edge_rig();
+    update_channel(&mut app, caster, channel_store(12, CHANNEL_A));
+    app.update();
+    let frame = channel_frame(&mut app);
+    assert_eq!(frame.sounds, [ENDS_A, PLAYS_A]);
+    assert_eq!(frame.beams, [CHANNEL_A]);
+    assert_eq!(frame.object_clears, [(first, CHANNEL_A + 200)]);
+
+    update_channel(&mut app, caster, channel_store(11, CHANNEL_B));
+    app.update();
+    assert_eq!(
+        channel_frame(&mut app).sounds,
+        [ENDS_A, (true, CHANNEL_B + 100)],
+        "object and spell in one update"
+    );
+
+    let (mut app, caster, _) = channel_edge_rig();
+    update_channel(&mut app, caster, channel_store(12, CHANNEL_A));
+    update_channel(&mut app, caster, channel_store(12, CHANNEL_B));
+    app.update();
+    assert_eq!(
+        channel_frame(&mut app).sounds,
+        [ENDS_A, PLAYS_A, ENDS_A, (true, CHANNEL_B + 100)],
+        "the object, then the spell"
+    );
+}
+
+/// A create fires no field handler; a unit that comes into view channelling still shows it, once.
+#[test]
+fn a_new_unit_channelling_plays_its_kit_once() {
+    let (mut app, ..) = channel_edge_rig();
+    let unit = app.world_mut().spawn(channel_store(11, CHANNEL_A)).id();
+    app.update();
+    let frame = channel_frame(&mut app);
+    assert_eq!(
+        (frame.sounds, frame.beams),
+        (vec![PLAYS_A], vec![CHANNEL_A])
+    );
+    assert_eq!(hold(&app, unit), Some(CHANNEL_A));
+    app.update();
+    assert_eq!(channel_frame(&mut app), ChannelFrame::default());
+
+    // Created idle and set in the same frame.
+    let unit = app.world_mut().spawn(channel_store(0, 0)).id();
+    update_channel(&mut app, unit, channel_store(11, CHANNEL_A));
+    app.update();
+    assert_eq!(channel_frame(&mut app).sounds, [PLAYS_A]);
 }
