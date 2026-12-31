@@ -873,6 +873,22 @@ means and records the difference here.
   Neither rect draws a world (`0x4f8f0d`, `0x4f8f1e`).
 - **benilla:** casts no ray through a rect that draws no world.
 
+### World ray: a doodad that was never drawn
+
+- **12340:** The ray's test of a list of models (`0x81d040`) skips one whose last posed frame is
+  still unset (`0x81d043`-`0x81d046`). So a doodad stops neither the camera, the pick nor the rain
+  until the camera has looked at it once, and stops them from then on, on screen or not.
+- **benilla:** a doodad stops a ray as soon as it is loaded.
+
+### Water in a building: a slanted ray over its tiles
+
+- **12340:** The ray's walk over a group's liquid tiles (`0x7c9230`, `0x7c9370`) lists, for each
+  column, the tile in the row the ray enters it by. Where the row changed inside the column before,
+  that column's tile in the new row is due too, but the walk lists the new column's in the old row
+  (`0x7c92e8`, `0x7c9428`); only the last column is put right, after the loop (`0x7c933a`,
+  `0x7c947b`). A slanted ray that meets the water in a tile left out passes through it.
+- **benilla:** tests every tile the ray passes over.
+
 ### Chat bubble: a speaker behind the camera
 
 - **12340:** The bubble's render (`0x56c340`) zeroes its point (`0x56c383`-`0x56c389`), has the
