@@ -1418,9 +1418,8 @@ pub(crate) struct GlueGhostTint(u32);
 #[derive(Component, Clone, PartialEq, Debug)]
 pub(crate) struct GlueKitModels(Vec<GhostEffect>);
 
-/// The visibility of the frame's billboard cards ([`set_shown`]).
-type CardVis<'w, 's> =
-    Query<'w, 's, &'static Visibility, With<benilla_world::billboard::BillboardCard>>;
+/// The visibility of a standing model's roots and billboard cards ([`set_shown`]).
+type ShownVis<'w, 's> = Query<'w, 's, &'static Visibility>;
 
 /// Despawns a standing model: its character and its pet, with their billboard cards in the same
 /// frame, as a frame's copy goes ([`super::CopyCards::retire`]).
@@ -1433,27 +1432,33 @@ fn release(commands: &mut Commands, s: GlueStanding, cards: &super::CopyCards) {
 
 /// Hides or shows a standing model, parking its rigs (the unit's and each posed item's) while
 /// hidden. Its billboard cards are roots of their own, so they take the model's visibility here,
-/// each frame, as the cards of a model still building appear.
+/// each frame, as the cards of a model still building appear. Only a visibility that differs is
+/// written: an insert marks it changed, and every standing model's tree would be walked again each
+/// frame by what follows a change (the parent-to-child visibility pass, the parking sweep). A
+/// root not in the world yet (spawned this frame) takes it.
 fn set_shown(
     commands: &mut Commands,
     s: &mut GlueStanding,
     shown: bool,
     rigs: &super::CopyRigs,
-    (cards, card_vis): (&super::CopyCards, &CardVis),
+    (cards, vis_of): (&super::CopyCards, &ShownVis),
 ) {
     let vis = if shown {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     };
-    commands.entity(s.unit).try_insert(vis);
-    if let Some((seat, _)) = s.pet {
-        commands.entity(seat).try_insert(vis);
+    let roots = [Some(s.unit), s.pet.map(|(seat, _)| seat)];
+    for root in roots.into_iter().flatten() {
+        if vis_of.get(root).is_ok_and(|v| *v == vis) {
+            continue;
+        }
+        commands.entity(root).try_insert(vis);
     }
     let models = [Some(s.unit), s.pet.map(|(seat, _)| seat)];
     for model in models.into_iter().flatten() {
         for card in cards.of(model) {
-            if card_vis.get(card).is_ok_and(|v| *v != vis) {
+            if vis_of.get(card).is_ok_and(|v| *v != vis) {
                 commands.entity(card).try_insert(vis);
             }
         }
@@ -1519,7 +1524,7 @@ pub(super) fn sync_glue_units(
     creatures: Option<Res<Creatures>>,
     mut cams: BoothCams,
     rigs: super::CopyRigs,
-    (cards, card_vis): (super::CopyCards, CardVis),
+    (cards, vis_of): (super::CopyCards, ShownVis),
     mut last: Local<Option<(f32, u64, bool)>>,
 ) {
     use crate::entities::frame_scene::{self, FrameClock};
@@ -1700,7 +1705,7 @@ pub(super) fn sync_glue_units(
     }
     for s in host.standing.iter_mut() {
         let shown = Some(s.key) == host.shown;
-        set_shown(&mut commands, s, shown, &rigs, (&cards, &card_vis));
+        set_shown(&mut commands, s, shown, &rigs, (&cards, &vis_of));
     }
     let shown_unit = host.shown_unit();
     booth.copy = shown_unit;
@@ -3141,6 +3146,52 @@ mod tests {
             standing(&app, root).is_empty(),
             "an empty list frees every record's"
         );
+    }
+
+    /// A frame where no record's selection moves writes no visibility: an insert marks the
+    /// component changed, and every standing model's tree would be walked again each frame by what
+    /// follows a change. The values stand as they were: the shown record's unit and pet seat
+    /// inherit, the hidden record's are hidden.
+    #[test]
+    fn a_quiet_frame_leaves_the_standing_records_visibility_unmarked() {
+        let (mut app, root, pet_root) = glue_host();
+        let pet = GluePetWant {
+            display_id: 4449,
+            scale: 1.0,
+            alpha: 1.0,
+        };
+        let pick = |app: &mut App, guid: u64| {
+            ask(
+                app,
+                Some(select_look(guid, 4449)),
+                Some((frame_look(1, guid as u8), None)),
+                Some(pet),
+            );
+        };
+        pick(&mut app, 1);
+        let a = standing(&app, root)[0];
+        pick(&mut app, 2);
+        let b = *standing(&app, root).iter().find(|&&e| e != a).unwrap();
+        let seats: Vec<Entity> = app.world().get::<Children>(pet_root).unwrap().to_vec();
+        app.update();
+        let written = |app: &App, e: Entity| {
+            app.world()
+                .entity(e)
+                .get_change_ticks::<Visibility>()
+                .expect("a visibility")
+                .changed
+                .get()
+        };
+        let roots: Vec<Entity> = [a, b].into_iter().chain(seats.iter().copied()).collect();
+        let before: Vec<u32> = roots.iter().map(|&e| written(&app, e)).collect();
+        // A frame later, nothing moved: none of them was written in it.
+        app.update();
+        for (&e, was) in roots.iter().zip(before) {
+            assert_eq!(written(&app, e), was, "{e} written on a quiet frame");
+        }
+        let vis = |e: Entity| app.world().get::<Visibility>(e).copied();
+        assert_eq!(vis(a), Some(Visibility::Hidden));
+        assert_eq!(vis(b), Some(Visibility::Inherited));
     }
 
     /// A model's billboard cards are batches of the one model in 12340 but roots of their own here:
