@@ -1236,6 +1236,98 @@ mod tests {
         );
     }
 
+    /// `0x809fcc`-`0x809fe1`, `0x80a05f`: an aimed press is held for its animation when its live, unclamped cast time is at or below zero, and sent at once otherwise.
+    #[test]
+    fn an_aimed_press_is_held_by_its_live_cast_time() {
+        use benilla_protocol::field as f;
+        // Our speed, the mover's, and the mover's pet number.
+        for (name, base_ms, attributes, speeds, pet_number, held) in [
+            ("a cast time", 1500, 0, (1.0f32, 1.0f32), 0, false),
+            ("below zero", -100, 0, (1.0, 1.0), 0, true),
+            ("hasted to nothing", 1, 0, (0.3, 1.0), 0, true),
+            ("a ranged instant", 0, 0x2, (1.0, 1.0), 0, false),
+            ("a numbered mover, our haste", 1, 0, (0.3, 1.0), 7, false),
+            ("a numbered mover, its haste", 1, 0, (1.0, 0.3), 7, true),
+        ] {
+            let (mut app, sent, mover) = trajectory_signal_app(true, true);
+            let world = app.world_mut();
+            {
+                let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+                let def = benilla_formats::SpellDisplay {
+                    visual: SIGNAL_VISUAL,
+                    missile: SIGNAL_MISSILE,
+                    speed: 24.0,
+                    flies_aim: true,
+                    casting_time_index: 7,
+                    attributes,
+                    ..Default::default()
+                };
+                spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                    [(SIGNAL_SHOT, def)].into_iter().collect(),
+                );
+                spells.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(
+                    7,
+                    benilla_formats::SpellCastTime {
+                        base_ms,
+                        per_level_ms: 0,
+                        minimum_ms: -1000,
+                    },
+                )]);
+            }
+            let store = |pairs: &[(u16, u32)]| {
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs))
+            };
+            world.entity_mut(mover).insert(store(&[
+                (f::FIELD_OBJECT_TYPE, 0x9),
+                (f::FIELD_UNIT_PETNUMBER, pet_number),
+                (f::FIELD_UNIT_MOD_CAST_SPEED, speeds.1.to_bits()),
+            ]));
+            let me = world.resource::<crate::net::GuidIndex>().0[&SIGNAL_ME];
+            world.entity_mut(me).insert(store(&[
+                (f::FIELD_OBJECT_TYPE, 0x19),
+                (f::FIELD_UNIT_MOD_CAST_SPEED, speeds.0.to_bits()),
+                (f::FIELD_UNIT_SUMMON, SIGNAL_PET as u32),
+                (f::FIELD_UNIT_SUMMON + 1, (SIGNAL_PET >> 32) as u32),
+            ]));
+            world
+                .resource_mut::<crate::vehicle::TrajectoryCasts>()
+                .0
+                .push(crate::vehicle::TrajectoryCast {
+                    caster: SIGNAL_PET,
+                    spell_id: SIGNAL_SHOT,
+                    count: 1,
+                });
+            app.update();
+            let casts = sent
+                .try_iter()
+                .filter(|c| {
+                    matches!(
+                        c,
+                        ClientCommand::PetCastTrajectory { spell_id, .. } if *spell_id == SIGNAL_SHOT
+                    )
+                })
+                .count();
+            assert_eq!(casts, usize::from(!held), "{name}");
+            app.world_mut()
+                .write_message(crate::creature_anim::AnimSoundEvent {
+                    entity: mover,
+                    ident: *b"$CSL",
+                    data: 0,
+                    anim_id: 0,
+                    pos: None,
+                    effect: None,
+                });
+            app.update();
+            assert_eq!(
+                sent.try_iter()
+                    .filter(|c| matches!(c, ClientCommand::PetCastTrajectory { .. }))
+                    .count(),
+                usize::from(held),
+                "{name}, at the release"
+            );
+        }
+    }
+
     /// `0x808b7f` -> `0x8054f0` -> `0x8055b5`: a refused aimed pet cast runs the selection update for our controlled unit with a non-zero count alone.
     #[test]
     fn a_refused_trajectory_cast_runs_the_selection_update_for_our_controlled_unit() {

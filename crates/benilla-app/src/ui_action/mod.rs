@@ -24,6 +24,8 @@ pub(crate) use drain::{
     attack_icon_in_world, attack_nearest_probe, use_action, ActionPress, AttackPress, UseOutcome,
 };
 #[cfg(test)]
+mod cast_time_path_tests;
+#[cfg(test)]
 mod cast_time_tests;
 #[cfg(test)]
 mod drain_tests;

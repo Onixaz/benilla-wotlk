@@ -8795,6 +8795,428 @@ mod tests {
         }
     }
 
+    /// The caster and the time facts of one [`timed_cast`].
+    #[derive(Clone, Copy)]
+    struct Timed {
+        attributes: u32,
+        base_ms: i32,
+        per_level_ms: i32,
+        /// Our cast speed, then the pet's.
+        speeds: (f32, f32),
+        /// Our ranged attack time, over a worn delay of 3000.
+        attack_ms: u32,
+        /// Our skill in the spell's line.
+        skill: u32,
+        /// The pet's `UNIT_FIELD_PETNUMBER`.
+        pet_number: u32,
+    }
+
+    const TIMED: Timed = Timed {
+        attributes: 0,
+        base_ms: 1500,
+        per_level_ms: 0,
+        speeds: (1.0, 1.0),
+        attack_ms: 0,
+        skill: 0,
+        pet_number: 7,
+    };
+
+    /// Where a cast reads its time: the attempt's moving leg or the send's flying leg.
+    #[derive(Clone, Copy, Debug)]
+    enum TimedLeg {
+        Running,
+        Flying,
+        FlyingClick,
+    }
+
+    const TIMED_LEGS: [TimedLeg; 3] = [TimedLeg::Running, TimedLeg::Flying, TimedLeg::FlyingClick];
+
+    /// Whether our cast, or with `by_pet` our pet's, is refused `0x2e` on `leg`; anything but that or one sent cast fails.
+    fn timed_cast(t: Timed, leg: TimedLeg, by_pet: bool) -> bool {
+        use crate::creature_anim::move_flags::{FLYING, FORWARD};
+        use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellDisplay};
+        use benilla_protocol::field as f;
+        const SPELL: u32 = 5310;
+        const LINE: u32 = 200;
+        const PET: u64 = 0xF140_0000_0000_0020;
+        const BOW: u64 = 0x4000_0000_0000_0042;
+        const BOW_ENTRY: u32 = 3000;
+        let (mut world, rx, me) = sender_world();
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                SPELL,
+                SpellDisplay {
+                    attributes: t.attributes,
+                    interrupt_flags: 0x1,
+                    casting_time_index: 7,
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        spells.cast_times = SpellCastTimeCatalog::from_rows([(
+            7,
+            SpellCastTime {
+                base_ms: t.base_ms,
+                per_level_ms: t.per_level_ms,
+                minimum_ms: -10_000,
+            },
+        )]);
+        world.insert_resource(spells);
+        world.insert_resource(crate::ui_spellbook::SkillLines {
+            catalog: std::sync::Arc::new(benilla_formats::SkillLineCatalog::from_spell_lines([(
+                SPELL, LINE,
+            )])),
+        });
+        world.init_resource::<crate::ui_pet::PetBar>();
+        world
+            .resource_mut::<crate::ui_pet::PetBar>()
+            .spells
+            .pet_guid = PET;
+        world.insert_resource(cast_target::AutoDismount {
+            ground: true,
+            flying: true,
+        });
+        let mut bow = crate::items::test_template("Bow");
+        bow.delay_ms = 3000;
+        world
+            .resource_mut::<Items>()
+            .insert_template(BOW_ENTRY, Some(bow));
+        crate::items::test_spawn_item(
+            &mut world,
+            BOW,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (f::FIELD_OBJECT_TYPE, 0x3),
+                (f::FIELD_OBJECT_ENTRY, BOW_ENTRY),
+            ]),
+            false,
+        );
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
+        );
+        displays.item_dbc.insert(
+            BOW_ENTRY,
+            benilla_formats::ItemDbcRow {
+                display: 8106,
+                ..Default::default()
+            },
+        );
+        world.insert_resource(displays);
+        let flying = !matches!(leg, TimedLeg::Running);
+        let slot =
+            f::FIELD_PLAYER_INV_SLOT_HEAD + 2 * u16::from(crate::items::EQUIPMENT_SLOT_RANGED);
+        // A flown caster keeps a dropped mount, which the flying leg takes and the mounted one passes.
+        let body = |type_mask: u32, speed: f32, more: &[(u16, u32)]| {
+            let mut fields = vec![
+                (f::FIELD_OBJECT_TYPE, type_mask),
+                (f::FIELD_UNIT_HEALTH, 100),
+                (f::FIELD_UNIT_LEVEL, 80),
+                (f::FIELD_UNIT_MOD_CAST_SPEED, speed.to_bits()),
+                (f::FIELD_UNIT_MOUNTDISPLAYID, if flying { 2404 } else { 0 }),
+            ];
+            fields.extend(more);
+            let mut fields = benilla_protocol::ObjectFields::from_pairs(&fields);
+            if flying {
+                fields.drop_mount();
+            }
+            crate::net::ObjectStore(fields)
+        };
+        let ours = body(
+            0x19,
+            t.speeds.0,
+            &[
+                (f::FIELD_UNIT_SUMMON, PET as u32),
+                (f::FIELD_UNIT_SUMMON + 1, (PET >> 32) as u32),
+                (f::FIELD_UNIT_RANGEDATTACKTIME, t.attack_ms),
+                (slot, BOW as u32),
+                (slot + 1, (BOW >> 32) as u32),
+                (f::FIELD_PLAYER_SKILL_INFO_1_1, LINE),
+                (f::FIELD_PLAYER_SKILL_INFO_1_1 + 1, t.skill | 400 << 16),
+            ],
+        );
+        let pets = body(
+            0x9,
+            t.speeds.1,
+            &[
+                (f::FIELD_UNIT_PETNUMBER, t.pet_number),
+                // A pet's ranged attempt needs its virtual ranged item (`0x80d5af`).
+                (f::FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID + 2, BOW_ENTRY),
+            ],
+        );
+        let flags = if flying { FLYING } else { FORWARD };
+        world.insert_resource(crate::player::Player::with_move_flags(flags));
+        world.entity_mut(me).insert(ours.clone());
+        let pet = world
+            .spawn((
+                pets.clone(),
+                crate::net::RemoteMotion {
+                    wow_pos: [0.0; 3],
+                    orientation: 0.0,
+                    flags,
+                    pitch: 0.0,
+                    speed: 0.0,
+                    base_speed: None,
+                    vertical_velocity: 0.0,
+                    air: None,
+                    jump_xy_vel: [0.0; 2],
+                    fall_start_z: None,
+                    fall: None,
+                    pending: Default::default(),
+                    relay: Default::default(),
+                    last_apply_ms: 0.0,
+                    last_apply_pos: [0.0; 3],
+                },
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(PET, pet);
+        let caster: &'static _ = Box::leak(Box::new(if by_pet { pets } else { ours }));
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let mut c = ctx();
+                c.self_guid = Some(if by_pet { PET } else { SENDER });
+                c.rel.self_store = Some(caster);
+                c.self_move_flags = flags;
+                let commit = if by_pet {
+                    CastCommit::Pet { caster: PET }
+                } else {
+                    CastCommit::Spell
+                };
+                match (leg, by_pet) {
+                    (TimedLeg::FlyingClick, _) => {
+                        ladder.commit_targeted(SPELL, commit, TargetedBind::Unit(0x99));
+                    }
+                    (_, true) => ladder.send_pet(SPELL, &c, PET),
+                    (_, false) => ladder.send(SPELL, &c, commit),
+                }
+            })
+            .expect("the ladder runs as a one-shot system");
+        let reasons: Vec<u8> = crate::ui_action::take_refusals(&mut world)
+            .iter()
+            .map(|r| r.reason)
+            .collect();
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        let sent = rx
+            .try_iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    ClientCommand::CastSpell { .. } | ClientCommand::PetCastSpell { .. }
+                )
+            })
+            .count();
+        match (reasons.as_slice(), sent) {
+            ([0x2e], 0) => true,
+            ([], 1) => false,
+            other => panic!("{leg:?}, by the pet {by_pet}: {other:?}"),
+        }
+    }
+
+    /// `0x73a0bb`, `0x80b081`: our cast on the move refuses by the whole cast time, its haste, skill level, ranged 500 ms and weapon scale read, and one at or below zero goes.
+    #[test]
+    fn our_cast_on_the_move_is_refused_by_its_live_cast_time() {
+        for (name, t, refused) in [
+            ("a cast time", TIMED, true),
+            (
+                "one hasted to nothing",
+                Timed {
+                    base_ms: 1,
+                    speeds: (0.3, 1.0),
+                    ..TIMED
+                },
+                false,
+            ),
+            (
+                "the same exempt from haste",
+                Timed {
+                    base_ms: 1,
+                    speeds: (0.3, 1.0),
+                    attributes: 0x10,
+                    ..TIMED
+                },
+                true,
+            ),
+            (
+                "below zero",
+                Timed {
+                    base_ms: -100,
+                    ..TIMED
+                },
+                false,
+            ),
+            (
+                "a ranged instant",
+                Timed {
+                    base_ms: 0,
+                    attributes: 0x2,
+                    ..TIMED
+                },
+                true,
+            ),
+            (
+                "a ranged instant its weapon scales to nothing",
+                Timed {
+                    base_ms: 0,
+                    attributes: 0x2,
+                    attack_ms: 1,
+                    ..TIMED
+                },
+                false,
+            ),
+            (
+                "a per-level time at skill 0",
+                Timed {
+                    base_ms: 0,
+                    per_level_ms: 100,
+                    ..TIMED
+                },
+                false,
+            ),
+            (
+                "a per-level time at skill 5",
+                Timed {
+                    base_ms: 0,
+                    per_level_ms: 100,
+                    skill: 5,
+                    ..TIMED
+                },
+                true,
+            ),
+        ] {
+            for leg in TIMED_LEGS {
+                assert_eq!(timed_cast(t, leg, false), refused, "{name}, {leg:?}");
+            }
+        }
+    }
+
+    /// `0x73a0b2`, `0x80b072`: a pet's cast on the move reads its own speed and level and no weapon while its pet number is set, and ours without one.
+    #[test]
+    fn a_pets_cast_on_the_move_reads_its_own_facts_by_its_pet_number() {
+        let hasted_pet = Timed {
+            base_ms: 1,
+            speeds: (1.0, 0.3),
+            ..TIMED
+        };
+        let hasted_player = Timed {
+            speeds: (0.3, 1.0),
+            ..hasted_pet
+        };
+        let ranged = Timed {
+            base_ms: 0,
+            attributes: 0x2,
+            attack_ms: 1,
+            ..TIMED
+        };
+        let by_level = Timed {
+            base_ms: 0,
+            per_level_ms: 100,
+            ..TIMED
+        };
+        let unnumbered = |t: Timed| Timed { pet_number: 0, ..t };
+        for (name, t, refused) in [
+            ("its haste", hasted_pet, false),
+            ("not our haste", hasted_player, true),
+            ("not our weapon", ranged, true),
+            ("its level", by_level, true),
+            ("unnumbered, not its haste", unnumbered(hasted_pet), true),
+            ("unnumbered, our haste", unnumbered(hasted_player), false),
+            ("unnumbered, our weapon", unnumbered(ranged), false),
+            ("unnumbered, our skill", unnumbered(by_level), false),
+        ] {
+            for leg in TIMED_LEGS {
+                assert_eq!(timed_cast(t, leg, true), refused, "{name}, {leg:?}");
+            }
+        }
+    }
+
+    /// `0x809fcc`-`0x809fe1`: a flown aim with a missile takes the trajectory mark, and so no cast state, when its unclamped cast time is at or below zero.
+    #[test]
+    fn a_flown_aim_is_a_trajectory_by_its_live_cast_time() {
+        use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellDisplay};
+        use benilla_protocol::field as f;
+        use std::collections::HashMap;
+        const AIM: u32 = 901;
+        const VISUAL: u32 = 77;
+        const PET: u64 = 0xF140_0000_0000_0020;
+        // Our speed, the pet's, and the caster's pet number.
+        for (name, base_ms, attributes, speeds, pet_number, trajectory) in [
+            ("a cast time", 1500, 0, (1.0f32, 1.0f32), 0, false),
+            ("below zero", -100, 0, (1.0, 1.0), 0, true),
+            ("hasted to nothing", 1, 0, (0.3, 1.0), 0, true),
+            ("a ranged instant", 0, 0x2, (1.0, 1.0), 0, false),
+            ("a numbered caster, our haste", 1, 0, (0.3, 1.0), 7, false),
+            ("a numbered caster, its haste", 1, 0, (1.0, 0.3), 7, true),
+        ] {
+            let (mut world, _rx, me) = sender_world();
+            world.insert_resource(crate::creature_anim::SpellVisuals(
+                benilla_formats::SpellVisualCatalog::from_tables(
+                    HashMap::from([(
+                        VISUAL,
+                        benilla_formats::VisualStages {
+                            missile_gate: 1,
+                            ..Default::default()
+                        },
+                    )]),
+                    HashMap::new(),
+                ),
+            ));
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
+                AIM,
+                SpellDisplay {
+                    visual: VISUAL,
+                    flies_aim: true,
+                    casting_time_index: 7,
+                    attributes,
+                    ..Default::default()
+                },
+            )]));
+            spells.cast_times = SpellCastTimeCatalog::from_rows([(
+                7,
+                SpellCastTime {
+                    base_ms,
+                    per_level_ms: 0,
+                    minimum_ms: -1000,
+                },
+            )]);
+            world.insert_resource(spells);
+            let store = |pairs: &[(u16, u32)]| {
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs))
+            };
+            world.entity_mut(me).insert(store(&[
+                (f::FIELD_OBJECT_TYPE, 0x19),
+                (f::FIELD_UNIT_PETNUMBER, pet_number),
+                (f::FIELD_UNIT_MOD_CAST_SPEED, speeds.0.to_bits()),
+                (f::FIELD_UNIT_SUMMON, PET as u32),
+                (f::FIELD_UNIT_SUMMON + 1, (PET >> 32) as u32),
+            ]));
+            let pet = world
+                .spawn(store(&[
+                    (f::FIELD_OBJECT_TYPE, 0x9),
+                    (f::FIELD_UNIT_MOD_CAST_SPEED, speeds.1.to_bits()),
+                ]))
+                .id();
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(PET, pet);
+            world
+                .run_system_once(move |mut ecs: Commands| {
+                    start_sent_cast(&mut ecs, None, AIM, 1, true);
+                })
+                .expect("one-shot");
+            assert_eq!(
+                world.get::<crate::creature_anim::Casting>(me).is_none(),
+                trajectory,
+                "{name}"
+            );
+        }
+    }
+
     /// A druid in the air whose cast leaves the flight form: the form's cancel goes out
     /// (`0x80af88`), then its suppressed form refuses the cast time (`0x80b01a`) and no cast follows.
     #[test]
