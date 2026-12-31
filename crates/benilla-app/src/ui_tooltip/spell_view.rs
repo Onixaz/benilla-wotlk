@@ -275,12 +275,24 @@ pub(crate) fn build_view(
     let cast_time = if d.tooltip_omits_cast_line() {
         None
     } else {
-        // The cast-time getter takes the selector too, and its level term is the skill level's.
+        // The cast-time getter takes the selector too: its level is `0x7ff070`'s, the player's
+        // spell rank over five or the pet's level, and `is_pet` picks the pet arm and skips the
+        // ranged weapon scale (`0x7ff2ab`).
+        let is_pet = matches!(caster, ViewCaster::Pet(_));
         let level = match caster {
-            ViewCaster::Player => vctx.store.and_then(|s| s.0.unit_level()).unwrap_or(0),
+            ViewCaster::Player => {
+                crate::spell::player_spell_level(d, spell_id, vctx.store, vctx.skill_lines)
+            }
             ViewCaster::Pet(pet) => pet_level(pet),
         };
-        let base = spells.cast_time_unclamped_ms(d, level, vctx.spell_mods);
+        let facts = crate::spell::CastTimeCaster::gather(
+            level,
+            is_pet,
+            vctx.store,
+            &|g| vctx.objects.object(g),
+            Some(vctx.items),
+        );
+        let base = spells.cast_time(d, vctx.spell_mods, &facts, true);
         // `%.3g` templates: the seconds go over as a real.
         if base > 0 {
             let (key, v) = if base >= 60_000 {

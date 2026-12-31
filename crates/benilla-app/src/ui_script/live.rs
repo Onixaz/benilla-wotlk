@@ -317,6 +317,12 @@ impl LiveView<'_, '_> {
         fields.is_unit().then_some(fields)
     }
 
+    /// A streamed object's fields by guid, the object-manager lookup (`0x4d4db0`).
+    fn object_fields(&self, guid: u64) -> Option<&benilla_protocol::ObjectFields> {
+        let &entity = self.index.as_ref()?.0.get(&guid)?;
+        Some(&self.stores.get(entity).ok()?.0)
+    }
+
     /// Our player object's fields (`0x4d3790` then the type-mask lookup): `Some(None)` with none,
     /// `None` with no object index to read.
     fn active_fields(&self) -> Option<Option<&benilla_protocol::ObjectFields>> {
@@ -500,6 +506,17 @@ impl crate::ui_spell_info::CallReads for LiveView<'_, '_> {
 
     fn link_line(&self, spell_id: u32) -> Option<u32> {
         self.trade_live.link_line(spell_id)
+    }
+
+    fn cast_time_state(&self, is_pet: bool) -> (f32, u32, u32) {
+        let Some((_, player)) = self.me() else {
+            return (1.0, 0, 0);
+        };
+        let lookup = |guid: u64| self.object_fields(guid);
+        let (attack, delay) =
+            crate::spell::ranged_cast_facts(Some(&player.0), &lookup, self.items.as_deref());
+        let speed = crate::spell::haste_cast_speed(Some(&player.0), &lookup, is_pet);
+        (speed, attack, delay)
     }
 }
 

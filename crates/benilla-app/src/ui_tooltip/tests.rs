@@ -2423,3 +2423,225 @@ fn a_late_item_record_rebuilds_the_held_plate_in_place() {
     assert_eq!(quest_lines(&app), ["Quest 1", " - Egg needed: 0/1"]);
     assert_eq!(eval(&mut app, "return anchored"), anchored);
 }
+
+/// The cast cell reads `0x7ff180`: the cast-speed multiply on the active player, the pet's own
+/// unit for a pet view (`0x7ff22c`-`0x7ff24f`), and the player's spell skill for its level term
+/// (`0x7ff070`, `0x6dc330`).
+#[test]
+fn the_cast_cell_reads_the_cast_time_getter_of_its_caster() {
+    use benilla_formats::{
+        SkillLineCatalog, SpellCastTime, SpellCastTimeCatalog, SpellCatalog, SpellDisplay,
+    };
+    use benilla_protocol::field as f;
+    let _data = benilla_formats::wow_data_or_skip!();
+    const HASTED: u32 = 900_101;
+    const LEVELED: u32 = 900_102;
+    const ROW_1500: u32 = 7;
+    const ROW_LEVELED: u32 = 8;
+    const LINE: u32 = 200;
+    const PET: u64 = 0xF140_0000_0000_0020;
+
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [
+            (
+                HASTED,
+                SpellDisplay {
+                    name: "Hasted".into(),
+                    casting_time_index: ROW_1500,
+                    ..Default::default()
+                },
+            ),
+            (
+                LEVELED,
+                SpellDisplay {
+                    name: "Leveled".into(),
+                    base_level: 10,
+                    casting_time_index: ROW_LEVELED,
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    spells.cast_times = SpellCastTimeCatalog::from_rows([
+        (
+            ROW_1500,
+            SpellCastTime {
+                base_ms: 1500,
+                per_level_ms: 0,
+                minimum_ms: 0,
+            },
+        ),
+        (
+            ROW_LEVELED,
+            SpellCastTime {
+                base_ms: 1000,
+                per_level_ms: 100,
+                minimum_ms: 0,
+            },
+        ),
+    ]);
+    let mut t = TestCtx::new();
+    t.skill_lines = Some(SkillLineCatalog::from_spell_lines([
+        (HASTED, LINE),
+        (LEVELED, LINE),
+    ]));
+    let mut objs = no_objects();
+    let pet_fields = benilla_protocol::ObjectFields::from_pairs(&[
+        (f::FIELD_OBJECT_TYPE, 0x9),
+        (f::FIELD_UNIT_LEVEL, 50),
+        (f::FIELD_UNIT_MOD_CAST_SPEED, 0.7f32.to_bits()),
+    ]);
+    objs.spawn_unit(PET, pet_fields.clone());
+    let player = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+        (f::FIELD_UNIT_LEVEL, 80),
+        (f::FIELD_UNIT_MOD_CAST_SPEED, 0.5f32.to_bits()),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1, LINE),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1 + 1, 350 | 300 << 16),
+        (f::FIELD_UNIT_CHARM, PET as u32),
+        (f::FIELD_UNIT_CHARM + 1, (PET >> 32) as u32),
+    ]));
+    let objects = objs.get();
+    let player_cell = |t: &mut TestCtx, id: u32| {
+        spell_tooltip_view(
+            id,
+            &spells,
+            &mut t.ctx_for(&objects, 0, None, Some(&player)),
+        )
+        .expect("the player's view")
+        .cast_time
+    };
+    let pet_cell = |t: &mut TestCtx, id: u32| {
+        spell_tooltip_view(
+            id,
+            &spells,
+            &mut t.pet_ctx(&objects, Some(&player), Some(&pet_fields)),
+        )
+        .expect("the pet's view")
+        .cast_time
+    };
+    // The player's 0.5 halves 1500; the pet view takes the pet unit's 0.7, not the player's speed.
+    assert_eq!(
+        player_cell(&mut t, HASTED).as_deref(),
+        Some("0.75 sec cast")
+    );
+    assert_eq!(pet_cell(&mut t, HASTED).as_deref(), Some("1.05 sec cast"));
+    // The level is the skill rank over five: skill 350 is level 70, 1000 + 100 * (70 - 10) = 7000,
+    // halved by the player's 0.5 speed to 3500.
+    assert_eq!(
+        player_cell(&mut t, LEVELED).as_deref(),
+        Some("3.5 sec cast")
+    );
+    // Without the skill line the level reads 0, so the per-level term takes the time to zero.
+    let mut no_skill = TestCtx::new();
+    let objects = objs.get();
+    let view = spell_tooltip_view(
+        LEVELED,
+        &spells,
+        &mut no_skill.ctx_for(&objects, 0, None, Some(&player)),
+    )
+    .expect("the level-0 view");
+    assert_eq!(view.cast_time.as_deref(), Some("Instant"));
+}
+
+/// `GameTooltip:SetSpellByID` through the VM with the live view lent: its cast line is the hasted
+/// `0x7ff180` time (`0x624471`).
+#[test]
+fn the_tooltip_verb_shows_the_hasted_cast_time() {
+    use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellCatalog, SpellDisplay};
+    use benilla_protocol::field as f;
+    use benilla_ui::script::{SpellBookState, SpellSlotView};
+    use bevy::prelude::{Transform, World};
+    let _data = benilla_formats::wow_data_or_skip!();
+    const ID: u32 = 900_101;
+    const ROW: u32 = 7;
+    const ME: u64 = 0x10;
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [(
+            ID,
+            SpellDisplay {
+                name: "Hasted".into(),
+                casting_time_index: ROW,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    spells.cast_times = SpellCastTimeCatalog::from_rows([(
+        ROW,
+        SpellCastTime {
+            base_ms: 1500,
+            per_level_ms: 0,
+            minimum_ms: 0,
+        },
+    )]);
+    let mut world = World::new();
+    world.insert_resource(spells);
+    world.insert_resource(crate::spell::SpellModifiers::default());
+    world.insert_resource(crate::items::Items::default());
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    world.insert_resource(crate::net::NetCommands(tx));
+    world.init_resource::<crate::names::NameCache>();
+    world.insert_resource(crate::net::SelfGuid(Some(ME)));
+    world.init_resource::<crate::net::GuidIndex>();
+    let fields = benilla_protocol::ObjectFields::from_pairs(&[
+        (f::FIELD_OBJECT_TYPE, 0x19),
+        (f::FIELD_OBJECT_GUID, ME as u32),
+        (f::FIELD_OBJECT_GUID + 1, (ME >> 32) as u32),
+        (f::FIELD_UNIT_HEALTH, 100),
+        (f::FIELD_UNIT_MAXHEALTH, 100),
+        (f::FIELD_UNIT_LEVEL, 80),
+        (f::FIELD_UNIT_MOD_CAST_SPEED, 0.7f32.to_bits()),
+    ]);
+    let entity = world
+        .spawn((
+            crate::net::SelfPlayer,
+            crate::net::ObjectStore(fields),
+            Transform::default(),
+        ))
+        .id();
+    world
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(ME, entity);
+    let mut script = benilla_ui::script::UiScript::new().expect("VM");
+    crate::ui_script::load_ui_for_test(&script, "Interface\\FrameXML\\GlobalStrings.lua");
+    script.set_spellbook(SpellBookState {
+        tabs: Vec::new(),
+        slots: vec![SpellSlotView {
+            spell_id: ID,
+            name: "Hasted".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    world.insert_non_send_resource(script);
+    let lines = crate::ui_script::live::with_live_world(&mut world, |s| {
+        s.eval::<String>(
+            r#"
+            local a = CreateFrame("Button", "SB1")
+            a:SetPoint("CENTER", 0, 0)
+            a:SetWidth(10)
+            a:SetHeight(10)
+            local tt = CreateFrame("GameTooltip", "TT")
+            tt:SetOwner(a, "ANCHOR_RIGHT")
+            tt:SetSpellByID(900101)
+            local out = {}
+            for i = 1, tt:NumLines() do
+                out[#out + 1] = _G["TTTextLeft" .. i]:GetText() or ""
+            end
+            return table.concat(out, "|")
+            "#,
+        )
+        .expect("the tooltip verb")
+    })
+    .expect("a VM");
+    assert!(
+        lines.contains("1.05 sec cast"),
+        "the hasted cast line: {lines}"
+    );
+}

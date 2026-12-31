@@ -267,24 +267,6 @@ impl Spells {
         }
     }
 
-    /// The cast time in ms as the reference's cast-time lookup returns it for argument 1, the
-    /// tooltip's: the level-scaled `CastingTimeIndex` row, then spell-mod op 10, with no clamp, so
-    /// row 18's negative time survives. A missing row returns 0 before the modifier. The cast-speed
-    /// multiply is not applied.
-    pub(crate) fn cast_time_unclamped_ms(
-        &self,
-        def: &benilla_formats::SpellDisplay,
-        caster_level: u32,
-        mods: &crate::spell::SpellModifiers,
-    ) -> i32 {
-        self.cast_times
-            .get(def.casting_time_index)
-            .map_or(0, |row| {
-                let resolved = row.resolved_ms(caster_level, def.base_level);
-                mods.apply(def, crate::spell::OP_CAST_TIME, resolved)
-            })
-    }
-
     /// Whether a caster's own cast-time getter gives more than 0: a unit's (`0x71ad20`), for which a
     /// ranged slot always does, or a player's (`0x6d68d0`), which adds 500 ms to one (`0x6d69d0`) and
     /// `mods` for our own (`0x6d696e`). Haste scales a time and never ends it.
