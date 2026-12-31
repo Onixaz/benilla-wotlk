@@ -755,6 +755,9 @@ pub(super) fn is_stand_change(id: u16) -> bool {
     matches!(id, 6 | 96 | 98 | 99 | 101 | 114 | 116 | 132 | 472)
 }
 
+/// HoldBow, the drawn bow's hold, whose end has its own arm (`0x73b7be`).
+pub(super) const HOLD_BOW: u16 = 109;
+
 /// The local auto-repeat standing idle by the ranged item's subclass (`0x714f90`).
 pub(super) fn ranged_load_anim(ranged: Option<(u8, u8)>) -> u16 {
     match ranged {

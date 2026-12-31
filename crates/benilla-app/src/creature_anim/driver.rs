@@ -493,7 +493,8 @@ type UnitData = (
     (
         // The attack target `[unit+0xa20]`: the server's attack start or our own swing's send.
         (Has<Engaged>, Has<super::AttackSent>),
-        Has<AutoRepeatArmed>,
+        // `[unit+0xa38] & 0x600`: the armed auto-repeat (`0x200`) and the weapon-visual hold.
+        (Has<AutoRepeatArmed>, Has<super::RangedHold>),
         Has<SelfPlayer>,
         Option<&'static crate::entities::mount::MountBody>,
         Has<crate::net::CreatureSwimming>,
@@ -1071,7 +1072,7 @@ fn drive_unit(
         facing_step,
         (
             (engaged, attack_sent),
-            auto_repeat,
+            (auto_repeat, ranged_hold),
             is_self,
             mount_body,
             creature_swimming,
@@ -2880,6 +2881,13 @@ fn drive_unit(
         }
     };
     if ends {
+        // HoldBow's end with a ranged weapon (`0x73b7be`, BehaviorID 109) plays it again under a
+        // channel or `0x600`, else takes the arrow off the string and re-picks.
+        let bow_held = drv.mode == Mode::Gait
+            && wielded.is_some_and(|w| w.ranged.is_some())
+            && play::base_id(&drv, &player, anims)
+                .is_some_and(|id| select::behavior_of(id, catalog) == select::HOLD_BOW);
+        let bow_sustained = auto_repeat || ranged_hold || channel_spell != 0;
         // The held kit anim, armed as its own id, picks itself again only under kit flag
         // `0x40` (`0x7243cc`); without it no id is picked and the model's own end re-rolls.
         let held = kit_hold.filter(|h| {
@@ -2889,7 +2897,8 @@ fn drive_unit(
                 _ => drv.gait,
             };
             // The movement and fall stages are ahead of the hold's (`0x7245a5`, `0x7245b9`).
-            cast_start.is_none()
+            !bow_held
+                && cast_start.is_none()
                 && (cast_outranks || !moving && !falls)
                 && on_base == Some(hold_armed(h.anim_id))
                 && !h.play.hold_repick()
@@ -2897,6 +2906,9 @@ fn drive_unit(
         let airborne = play::base_id(&drv, &player, anims)
             .is_some_and(|id| select::is_airborne(select::behavior_of(id, catalog)));
         match (drv.mode, window) {
+            (Mode::Gait, Some(_)) if bow_held && bow_sustained => {
+                model_loop_end(&mut drv, &mut player, anims, rng, &clock);
+            }
             // The model's own re-roll (`0x831fc0`), which sets no bit.
             (Mode::Gait | Mode::Swing { .. }, Some(_)) if held.is_some() => {
                 if let Mode::Swing { id, .. } = drv.mode {
@@ -2947,6 +2959,11 @@ fn drive_unit(
             (Mode::Swing { under: Some(_), .. }, _) => {}
             // Any other anim's end re-picks (`0x73ba72`).
             _ => {
+                // The arm takes the ammo model alone off (`0x73b804`-`0x73b80b`), so its display
+                // stays cached; the latch's fall resets the weapon's sequence (`0x73b82b`).
+                if bow_held && nock_latched {
+                    commands.entity(entity).remove::<super::NockLatch>();
+                }
                 drv.mode = Mode::Gait;
                 drv.gait = None;
                 drv.base_ended = true;
