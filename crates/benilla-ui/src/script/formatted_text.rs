@@ -181,17 +181,22 @@ fn type_name(v: &Value) -> &'static str {
 
 /// `luaL_argerror` (`0x84f8b0`) for stack slot `slot`: `bad argument #%d to '%s' (%s expected, got
 /// %s)`, the binding's name from its call (`?` without one), and a method call's slots counted
-/// from its first argument after the object.
+/// from its first argument after the object. Lua 5.1's `getinfo "n"` names a function only from a
+/// Lua caller's call instruction, so a call from C, or from one of Benilla's Lua stand-ins for the
+/// reference's C code (a hook wrapper, `securecall`), has no name.
 fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
-    let (name, method) = lua
-        .inspect_stack(0, |d| {
+    let (name, method) = if super::stdlib::runs_as_c(lua, 1) {
+        (None, false)
+    } else {
+        lua.inspect_stack(0, |d| {
             let names = d.names();
             (
                 names.name.map(|n| n.into_owned()),
                 names.name_what == Some("method"),
             )
         })
-        .unwrap_or((None, false));
+        .unwrap_or((None, false))
+    };
     // The formatter reads slot 2 or later, so a method's count never reaches the object.
     let narg = if method { slot - 1 } else { slot };
     let name = name.as_deref().unwrap_or("?");
@@ -202,8 +207,12 @@ fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
 }
 
 /// `luaL_error` (`0x84f280`): the message behind `luaL_where(L, 1)` (`0x84f210`), the calling
-/// line as `short_src:line: ` when it has one.
+/// line as `short_src:line: ` when it has one. Level 1 is the binding's caller; a C caller has no
+/// line, and neither has one of Benilla's Lua stand-ins for the reference's C code.
 fn raise(lua: &Lua, msg: &str) -> mlua::Error {
+    if super::stdlib::runs_as_c(lua, 1) {
+        return mlua::Error::runtime(msg.to_owned());
+    }
     let at = lua
         .inspect_stack(1, |d| {
             let line = d.current_line().filter(|&l| l > 0)?;
@@ -746,19 +755,63 @@ mod tests {
             raised(&s, "local f = Label.SetFormattedText\nf(Label, '%d', 'x')"),
             "Caller.lua:2: bad argument #3 to 'f' (number expected, got string)"
         );
-        let from_c: String = s
-            .eval("return tostring(select(2, pcall(Label.SetFormattedText, Label, '%d', 'x')))")
-            .unwrap();
-        assert!(
-            from_c.contains("bad argument #3 to '?' (number expected, got string)")
-                && !from_c.contains(":1: bad argument"),
-            "{from_c}"
+        // The calling line is the binding's caller's, not a line further out.
+        assert_eq!(
+            raised(
+                &s,
+                "-- one\nlocal function g()\n  Label:SetFormattedText('%d', 'x')\nend\ng()"
+            ),
+            "Caller.lua:3: bad argument #2 to 'SetFormattedText' (number expected, got string)"
+        );
+        // From C (`pcall`), rethrown as it was raised.
+        assert_eq!(
+            raised(
+                &s,
+                "local _, e = pcall(Label.SetFormattedText, Label, '%d', 'x')\nerror(e, 0)"
+            ),
+            "bad argument #3 to '?' (number expected, got string)"
         );
         // The format's own raises take the calling line too.
         assert_eq!(
             raised(&s, "Label:SetFormattedText('%q', 1)"),
             "Caller.lua:1: invalid option in `format'"
         );
+    }
+
+    /// A hooked binding is called by the hook wrapper, a C closure in the reference (`0x817050`,
+    /// pushed at `0x817266`), and `securecall`'s call is C too (`0x816f30`): neither caller has a
+    /// line or names the binding, though Benilla writes both in Lua.
+    #[test]
+    fn a_call_from_a_hook_or_securecall_has_no_line_and_no_name() {
+        let s = wotlk();
+        for obj in ["Label", "Btn"] {
+            s.eval::<()>(&format!(
+                "hooksecurefunc({obj}, 'SetFormattedText', function() end)"
+            ))
+            .unwrap();
+            assert_eq!(
+                raised(&s, &format!("{obj}:SetFormattedText('%d', 'x')")),
+                "bad argument #3 to '?' (number expected, got string)",
+                "{obj}"
+            );
+            assert_eq!(
+                raised(&s, &format!("{obj}:SetFormattedText('%q', 1)")),
+                "invalid option in `format'",
+                "{obj}"
+            );
+            // `securecall` hands the error to the error handler; the chunk rethrows it.
+            assert_eq!(
+                raised(
+                    &s,
+                    &format!(
+                        "local got\nseterrorhandler(function(m) got = m end)\n\
+                         securecall({obj}.SetFormattedText, {obj}, '%s', nil)\nerror(got, 0)"
+                    )
+                ),
+                "bad argument #3 to '?' (string expected, got nil)",
+                "{obj}"
+            );
+        }
     }
 
     /// Each argument is read when the walk reaches its conversion: those after the last one read

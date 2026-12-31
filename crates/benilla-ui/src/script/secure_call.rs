@@ -86,6 +86,11 @@ end
 /// Registry key of the compiled script hook wrapper factory.
 const REG_HOOK_WRAPPER: &str = "__benilla_hook_wrapper";
 
+/// The chunk names of `securecall`'s and `hooksecurefunc`'s family (`0x816f30`, `0x817170`) and of
+/// the script hook wrapper (`0x817050`), C functions in the reference.
+pub(super) const SECURECALL_CHUNK: &str = "=securecall";
+pub(super) const HOOK_CHUNK: &str = "=HookScript";
+
 /// The script hook wrapper (`0x817050`): the original with the arguments, its errors propagating,
 /// then the hook with the same arguments under a protected call whose message handler is the error
 /// handler, so it runs at the error, with the taint the original left put back after it, and the
@@ -129,9 +134,7 @@ pub(crate) fn hook_wrapper(
         None => {
             let (get, set) = super::taint::accessors(lua)?;
             let f: mlua::Function = super::taint::run_as(0, || {
-                lua.load(HOOK_WRAPPER)
-                    .set_name("=HookScript")
-                    .call((get, set))
+                lua.load(HOOK_WRAPPER).set_name(HOOK_CHUNK).call((get, set))
             })?;
             lua.set_named_registry_value(REG_HOOK_WRAPPER, f.clone())?;
             f
@@ -150,7 +153,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     super::taint::install(lua)?;
     let (get, set) = super::taint::accessors(lua)?;
     lua.load(SECURECALL)
-        .set_name("=securecall")
+        .set_name(SECURECALL_CHUNK)
         .call::<()>((get, set))
 }
 
