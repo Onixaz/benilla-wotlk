@@ -92,8 +92,30 @@ impl UnitInteraction<'_, '_> {
             .is_some_and(|seat| seat.flags & SEAT_FLAG_CAN_INTERACT != 0)
     }
 
+    /// Whether the unit we view and possess can attack `target` now: the refused cursor's sword
+    /// (`0x4f7ab1`-`0x4f7add`) and the click's order (`0x73159d`-`0x7315be`).
+    pub(crate) fn possessed_can_attack(
+        &self,
+        target: &ObjectStore,
+        factions: Option<&crate::target::Factions>,
+        reputations: &crate::net::Reputations,
+        party: &dyn crate::target::GroupMembers,
+    ) -> bool {
+        target.0.unit_health().is_some_and(|h| h > 0)
+            && self.possessed().is_some_and(|unit| {
+                !unit.0.unit_is_dead()
+                    && crate::target::can_attack(
+                        Some(target),
+                        factions,
+                        reputations,
+                        party,
+                        Some(unit),
+                    )
+            })
+    }
+
     /// The unit we view and possess (`0x6dd060`).
-    pub(crate) fn possessed(&self) -> Option<&ObjectStore> {
+    fn possessed(&self) -> Option<&ObjectStore> {
         let (me, guid) = self.me()?;
         let (unit, _) = crate::far_sight::charm_in_view(
             self.engaged(),

@@ -988,10 +988,14 @@ pub(super) fn classify(
         // never grayed, else Point (`0x4f7ab1`-`0x4f7aeb`).
         if interaction.gate() != crate::vehicle::UnitGate::Open {
             let alive = !store.0.unit_is_dead() || store.0.unit_dynflag_dead();
-            let attackable = |actor| {
-                super::can_attack(Some(store), factions.as_deref(), reputations, party, actor)
-            };
-            let fork = alive && attackable(Some(self_store));
+            let fork = alive
+                && super::can_attack(
+                    Some(store),
+                    factions.as_deref(),
+                    reputations,
+                    party,
+                    Some(self_store),
+                );
             attack_fork.set(fork);
             let mounted = crate::spell::validator::MountedGate::player(
                 player.move_flags(),
@@ -1001,13 +1005,8 @@ pub(super) fn classify(
                 fork && player_attack_legs(self_store, player.control_lost, mounted),
             ));
             return interaction
-                .possessed()
-                .filter(|unit| {
-                    store.0.unit_health().is_some_and(|h| h > 0)
-                        && !unit.0.unit_is_dead()
-                        && attackable(Some(unit))
-                })
-                .map(|_| (CursorKind::Attack, false));
+                .possessed_can_attack(store, factions.as_deref(), reputations, party)
+                .then_some((CursorKind::Attack, false));
         }
 
         let dead = store.0.unit_is_dead();

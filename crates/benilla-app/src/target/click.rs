@@ -375,6 +375,8 @@ pub(crate) struct Feedback<'w, 's> {
     deselect: MessageWriter<'w, DeselectGuid>,
     /// The melee walk's combat enter, which the selection's drain runs.
     arrival_attack: MessageWriter<'w, ArrivalAttack>,
+    /// The unit click's last leg (`0x7315eb`).
+    greeting: MessageWriter<'w, crate::sound::NpcGreetingRequest>,
 }
 
 impl Feedback<'_, '_> {
@@ -1618,8 +1620,33 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
         debug!("right-click unit {guid:#x}: dead, nothing sent");
         return;
     }
-    let branch = match dispatch.interaction.gate() {
-        UnitGate::Open => unit_branch(attack, dead_fork, leg),
+    let (factions, party) = (
+        dispatch.skin.factions.as_deref(),
+        super::party_of(dispatch.skin.group.as_deref()),
+    );
+    let reputations = &dispatch.skin.reputations;
+    // The interact check without the form's bar (`0x7314d0`), so a unit the cursor would attack in
+    // such a form is talked to.
+    let interacts =
+        crate::target::can_interact(target, factions, reputations, party, dispatch.self_store());
+    // Read ahead of the legs, which change neither unit.
+    let possessed_attacks = target.is_some_and(|t| {
+        dispatch
+            .interaction
+            .possessed_can_attack(t, factions, reputations, party)
+    });
+    // The possessed unit's order, past our own attack or in its place (`0x73159d` -> `0x5d4620`).
+    let order_possessed = |dispatch: &mut Dispatch| {
+        if possessed_attacks {
+            debug!("right-click unit {guid:#x}: the possessed unit attacks");
+            dispatch.feedback.queue.queue(move |world: &mut World| {
+                crate::script_calls::order_pet_attack(world, guid);
+            });
+        }
+    };
+    let gate = dispatch.interaction.gate();
+    let branch = match gate {
+        UnitGate::Open => unit_branch(attack && !interacts, dead_fork, leg),
         // The attack leg alone, its own test deciding (`0x7314f0`), and a refused test says
         // nothing (`0x7315e3`).
         UnitGate::Seat
@@ -1634,8 +1661,12 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
         {
             UnitBranch::Attack
         }
-        gate => {
-            debug!("right-click unit {guid:#x}: refused ({gate:?})");
+        UnitGate::Seat => {
+            debug!("right-click unit {guid:#x}: refused by the seat");
+            return;
+        }
+        UnitGate::ViewElsewhere => {
+            order_possessed(dispatch);
             return;
         }
     };
@@ -1657,7 +1688,13 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
             // lines are the reference's (the Attack action, pet attack, the cast attempt). The
             // predicate is the reference's; the reference's own set is not transcribed.
             if refused {
-                // refused: the selection stands, no swing, nothing said
+                // The selection stands with no swing; only an open gate greets (`0x7315e3`).
+                if gate == UnitGate::Open {
+                    dispatch
+                        .feedback
+                        .greeting
+                        .write(crate::sound::NpcGreetingRequest { npc: entity });
+                }
             } else {
                 // StartAttack's own select, past its gates and before the swing: the click's
                 // commit, with its stop and re-swing mid-combat.
@@ -1683,6 +1720,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
                         };
                     dispatch.seam.start(guid, engaged || outcome.swung, sink);
                 }
+                order_possessed(dispatch);
             }
         }
         UnitBranch::Dead(DeadUnitLeg::Loot) => {
@@ -1710,7 +1748,14 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
         UnitBranch::Dead(DeadUnitLeg::Nothing) => {
             debug!("right-click unit {guid:#x}: dead fork took no leg — nothing sent");
         }
-        UnitBranch::Service => dispatch.talk(entity, guid, !cursor.unable, walk),
+        UnitBranch::Service if interacts => dispatch.talk(entity, guid, !cursor.unable, walk),
+        // Neither talked to nor attacked: its greeting (`0x7315e3` -> `0x72a680`).
+        UnitBranch::Service => {
+            dispatch
+                .feedback
+                .greeting
+                .write(crate::sound::NpcGreetingRequest { npc: entity });
+        }
     }
 }
 
@@ -3067,6 +3112,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(NetCommands(tx));
         world.init_resource::<Messages<WorldRightClick>>();
+        world.init_resource::<Messages<crate::sound::NpcGreetingRequest>>();
         world.init_resource::<PressPick>();
         world.init_resource::<Selection>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
@@ -3356,6 +3402,11 @@ mod tests {
                 ClientCommand::ListInventory { .. } => Some("vendor"),
                 ClientCommand::Loot { .. } => Some("loot"),
                 ClientCommand::AttackSwing { .. } => Some("attack"),
+                ClientCommand::PetAction {
+                    packed: 0x0700_0002,
+                    target_guid: VENDOR,
+                    ..
+                } => Some("order"),
                 _ => None,
             })
             .collect();
@@ -3448,10 +3499,26 @@ mod tests {
         world.insert_resource(crate::auto_combat::CombatModeFlags(
             crate::auto_combat::MODE_FAR_SIGHT,
         ));
+        world.init_resource::<crate::ui_pet::PetBar>();
+        world.init_resource::<crate::spell::SpellModifiers>();
+        world.init_resource::<benilla_world::camera_step::WorldViewRect>();
+        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<scan::TabHistory>();
+        world
+            .resource_mut::<crate::ui_pet::PetBar>()
+            .spells
+            .pet_guid = viewed;
+    }
+
+    fn greetings(world: &World) -> usize {
+        world
+            .resource::<Messages<crate::sound::NpcGreetingRequest>>()
+            .len()
     }
 
     /// The driver views its own transport, so its seat decides; a possessed vehicle that can
-    /// attack lends a refused cursor its sword, never grayed (`0x4f7ab1`-`0x4f7aeb`).
+    /// attack lends a refused cursor its sword, never grayed (`0x4f7ab1`-`0x4f7aeb`), and is
+    /// ordered on past our own swing (`0x73159d`-`0x7315d4`).
     #[test]
     fn a_refused_cursor_takes_the_possessed_units_sword() {
         for (flags, sword) in [(crate::target::UNIT_FLAG_POSSESSED, true), (0, false)] {
@@ -3460,6 +3527,11 @@ mod tests {
                 engage_view(&mut world, VEHICLE, flags, target == Target::Hostile);
                 let (pick, legs) = right_click_over(&mut world, unit, &rx);
                 let attacks = target == Target::Hostile;
+                let expected: &[&str] = match (attacks, sword) {
+                    (true, true) => &["attack", "order"],
+                    (true, false) => &["attack"],
+                    _ => &[],
+                };
                 assert_eq!(
                     pick.cursor,
                     WorldCursor {
@@ -3472,30 +3544,95 @@ mod tests {
                     },
                     "{flags:#x} {target:?}"
                 );
-                assert_eq!(legs.contains(&"attack"), attacks, "{target:?}: {legs:?}");
-                assert_eq!(legs.len(), usize::from(attacks), "{target:?}: {legs:?}");
+                assert_eq!(legs, expected, "{flags:#x} {target:?}");
             }
         }
     }
 
     /// With the bit set and `PLAYER_FARSIGHT` off our transport, even on foot, the click runs no
-    /// leg of our own (`0x7312d7` -> `0x73159d`).
+    /// leg of our own (`0x7312d7` -> `0x73159d`), only the possessed unit's order.
     #[test]
     fn a_view_elsewhere_runs_no_leg_of_our_own() {
         const EYE: u64 = 0xF130_0000_0000_0E7E;
         for ride in [Ride::Foot, Ride::Seat(SEAT_OPEN)] {
             for target in [Target::Vendor, Target::Corpse, Target::Hostile] {
-                let (mut world, unit, rx) = seat_world(target, ride);
-                engage_view(&mut world, EYE, 0, target == Target::Hostile);
-                let (pick, legs) = right_click_over(&mut world, unit, &rx);
-                assert_eq!(
-                    pick.cursor.kind,
-                    cursor_mode::CursorKind::Point,
-                    "{ride:?} {target:?}"
-                );
-                assert!(legs.is_empty(), "{ride:?} {target:?}: {legs:?}");
+                for flags in [0, crate::target::UNIT_FLAG_POSSESSED] {
+                    let (mut world, unit, rx) = seat_world(target, ride);
+                    engage_view(&mut world, EYE, flags, target == Target::Hostile);
+                    let (pick, legs) = right_click_over(&mut world, unit, &rx);
+                    let orders = flags != 0 && target == Target::Hostile;
+                    let kind = if orders {
+                        cursor_mode::CursorKind::Attack
+                    } else {
+                        cursor_mode::CursorKind::Point
+                    };
+                    let what = format!("{ride:?} {target:?} {flags:#x}");
+                    assert_eq!(pick.cursor.kind, kind, "{what}");
+                    assert_eq!(legs, vec!["order"; usize::from(orders)], "{what}");
+                    assert_eq!(greetings(&world), 0, "{what}");
+                }
             }
         }
+    }
+
+    /// A unit neither talked to nor attacked gives its greeting (`0x7315eb`), not from a seat that
+    /// refuses (`0x7315e3`), and leaves our form alone.
+    #[test]
+    fn a_unit_with_no_leg_greets() {
+        for (ride, npc_flags, greets) in [
+            (Ride::Foot, 0, 1),
+            (Ride::Seat(SEAT_OPEN), 0, 1),
+            (Ride::Seat(0), 0, 0),
+            (Ride::Foot, 0x80, 0),
+        ] {
+            let (mut world, unit, rx) = seat_world(Target::Vendor, ride);
+            world.entity_mut(unit).insert(store(&[
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_NPC_FLAGS, npc_flags),
+            ]));
+            let (_, legs) = right_click_over(&mut world, unit, &rx);
+            assert_eq!(greetings(&world), greets, "{ride:?} {npc_flags:#x}");
+            assert_eq!(legs.is_empty(), npc_flags == 0, "{ride:?} {legs:?}");
+        }
+    }
+
+    /// The click's interact check leaves the form out (`0x7314d0`, the cursor's is `0x4f7b14`): a
+    /// unit under the sword only for our form is talked to.
+    #[test]
+    fn a_unit_we_can_interact_with_is_talked_to_under_the_sword() {
+        let (mut world, unit, rx) = seat_world(Target::Vendor, Ride::Foot);
+        let mut pick = press_over(&mut world, unit);
+        pick.attack_fork = cursor_mode::AttackFork(true, None);
+        *world.resource_mut::<PressPick>() = pick;
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(sent
+            .iter()
+            .any(|c| matches!(c, ClientCommand::ListInventory { .. })));
+        assert!(!sent
+            .iter()
+            .any(|c| matches!(c, ClientCommand::AttackSwing { .. })));
+    }
+
+    /// Templates 1 and 2, each the other's enemy.
+    fn hostile_factions() -> crate::target::Factions {
+        use benilla_formats::{FactionCatalog, FactionTemplate};
+        let template = |faction, group_mask, enemy_group_mask| FactionTemplate {
+            faction,
+            group_mask,
+            friend_group_mask: group_mask,
+            enemy_group_mask,
+            enemies: [0; 4],
+            friends: [0; 4],
+        };
+        crate::target::Factions::from_catalog(FactionCatalog::from_rows(
+            [(1, template(1, 2, 4)), (2, template(2, 4, 2))].into(),
+            Default::default(),
+        ))
     }
 
     /// The dispatcher's attack arm is taken on the fork, not the sword: a ghost over a hostile NPC
@@ -3505,13 +3642,23 @@ mod tests {
     fn a_ghost_takes_the_attack_arm_and_is_refused_silently() {
         const F_PLAYER_FLAGS: u16 = benilla_protocol::field::FIELD_PLAYER_FLAGS;
         const F_NPC_FLAGS: u16 = benilla_protocol::field::FIELD_UNIT_NPC_FLAGS;
+        const F_FACTION: u16 = benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE;
         for (label, own, swings) in [
             (
                 "ghost",
-                &[(F_HEALTH, 1), (F_MAXHEALTH, 100), (F_PLAYER_FLAGS, 0x10)][..],
+                &[
+                    (F_HEALTH, 1),
+                    (F_MAXHEALTH, 100),
+                    (F_PLAYER_FLAGS, 0x10),
+                    (F_FACTION, 1),
+                ][..],
                 false,
             ),
-            ("live", &[(F_HEALTH, 100), (F_MAXHEALTH, 100)][..], true),
+            (
+                "live",
+                &[(F_HEALTH, 100), (F_MAXHEALTH, 100), (F_FACTION, 1)][..],
+                true,
+            ),
         ] {
             let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
             let (mut world, _boar) = right_click_world();
@@ -3521,11 +3668,17 @@ mod tests {
                 .single(&world)
                 .unwrap();
             world.entity_mut(me).insert(store(own));
+            world.insert_resource(hostile_factions());
             // A hostile gossip NPC: its service bit must never be read on the attack arm.
             let npc = world
                 .spawn((
                     Guid(BOAR + 1),
-                    store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100), (F_NPC_FLAGS, 0x1)]),
+                    store(&[
+                        (F_HEALTH, 100),
+                        (F_MAXHEALTH, 100),
+                        (F_NPC_FLAGS, 0x1),
+                        (F_FACTION, 2),
+                    ]),
                 ))
                 .id();
             *world.resource_mut::<PressPick>() = PressPick {
