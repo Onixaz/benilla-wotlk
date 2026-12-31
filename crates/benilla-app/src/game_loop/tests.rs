@@ -830,6 +830,10 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         IdleHandler::Ui,
     ),
     ("::ui_rune::tick_runes", IdleHandler::Ui),
+    (
+        "::ui_chat::input::throttle::drain_queued_lines",
+        IdleHandler::Ui,
+    ),
     ("::ui_macro::bind::update_dynamic", IdleHandler::Ui),
     ("::ui_script::live::flush_unique_signals", IdleHandler::Ui),
     ("::ui_chat::idle::idle_handler", IdleHandler::Ui),
