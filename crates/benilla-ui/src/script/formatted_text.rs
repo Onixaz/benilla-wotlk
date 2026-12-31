@@ -1,8 +1,9 @@
 //! 3.3.5a's `SetFormattedText` formatter (`0x818070`), which is the client's own and not
-//! `string.format`. It takes `%N$` argument positions, reads each argument with `lua_tonumber` or
-//! `lua_tolstring` (so a wrong or missing one prints 0 or `(null)` and never raises), and hands
-//! each conversion to MSVC's `_vsnprintf` (`0x88bbd2`, through a printf wrapper, `0x76f070`) inside
-//! the binding's 4096-byte buffer.
+//! `string.format`. It takes `%N$` argument positions and reads the format and each `%s` argument
+//! with `luaL_checklstring` (`0x84f9f0`) and each numeric one with `luaL_checknumber`
+//! (`0x84fab0`), one at a time as the walk reaches them, so a missing or wrong argument raises
+//! `luaL_argerror`'s text (`0x84f8b0`). It hands each conversion to MSVC's `_vsnprintf`
+//! (`0x88bbd2`, through a printf wrapper, `0x76f070`) inside the binding's 4096-byte buffer.
 
 use mlua::{Lua, MultiValue, Value};
 
@@ -15,12 +16,12 @@ const MAX_SPEC: usize = 0x7d;
 /// `fmt, ...` formatted as `0x818070` does: `args` is the binding's stack from its second slot,
 /// the format first. The text ends at the first NUL, as the C string the setter receives does.
 pub(crate) fn format(lua: &Lua, args: &MultiValue) -> mlua::Result<String> {
-    let fmt = to_bytes(lua, args.front()).unwrap_or_default();
-    let number = |i: usize| -> f64 {
-        args.get(i)
-            .and_then(|v| lua.coerce_number(v.clone()).ok().flatten())
-            .unwrap_or(0.0)
+    let mut stack = Stack {
+        args,
+        converted: Vec::new(),
     };
+    // The format is the binding's second slot (`0x818094`).
+    let fmt = stack.string(lua, 0)?;
     // Past the end the scan reads the string's terminator.
     let at = |i: usize| fmt.get(i).copied().unwrap_or(0);
 
@@ -71,25 +72,23 @@ pub(crate) fn format(lua: &Lua, args: &MultiValue) -> mlua::Result<String> {
             p += 1;
         }
         if p - start > MAX_SPEC {
-            return Err(mlua::Error::runtime(
-                "invalid format (width or precision too long)",
-            ));
+            return Err(raise(lua, "invalid format (width or precision too long)"));
         }
         let spec = Spec::parse(&fmt[start..p]);
         let conv = at(p);
         p += 1;
         match conv {
             // The low byte of `_ftol`'s integer, written raw: no width, no padding.
-            b'c' => put(&mut out, &mut room, &[ftol(number(arg)) as u8]),
+            b'c' => put(&mut out, &mut room, &[ftol(stack.number(lua, arg)?) as u8]),
             // `0x84f030` then swaps `.` and `,` between digits under a locale flag, which an
             // integer's text never holds.
             b'd' | b'i' => {
-                let v = ftol(number(arg));
+                let v = ftol(stack.number(lua, arg)?);
                 let text = spec.integer(v < 0, u64::from(v.unsigned_abs()), 10, false, true);
                 put(&mut out, &mut room, &text);
             }
             b'o' | b'u' | b'x' | b'X' => {
-                let v = truncate(number(arg)) as u32;
+                let v = truncate(stack.number(lua, arg)?) as u32;
                 let (base, upper) = match conv {
                     b'o' => (8, false),
                     b'u' => (10, false),
@@ -102,14 +101,15 @@ pub(crate) fn format(lua: &Lua, args: &MultiValue) -> mlua::Result<String> {
             // `F` is rewritten to `f` in the spec (`0x818290`).
             b'e' | b'E' | b'f' | b'F' | b'g' | b'G' => {
                 let upper = matches!(conv, b'E' | b'G');
-                let text = spec.float(conv.to_ascii_lowercase(), upper, number(arg));
+                let number = stack.number(lua, arg)?;
+                let text = spec.float(conv.to_ascii_lowercase(), upper, number);
                 put(&mut out, &mut room, &text);
             }
             b's' => {
-                let s = to_bytes(lua, args.get(arg)).unwrap_or_else(|| b"(null)".to_vec());
+                let s = stack.string(lua, arg)?;
                 put(&mut out, &mut room, &spec.string(&s));
             }
-            _ => return Err(mlua::Error::runtime("invalid option in `format'")),
+            _ => return Err(raise(lua, "invalid option in `format'")),
         }
     }
     if let Some(nul) = out.iter().position(|&b| b == 0) {
@@ -118,16 +118,104 @@ pub(crate) fn format(lua: &Lua, args: &MultiValue) -> mlua::Result<String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// `lua_tolstring`: a string's bytes, a number's text, else absent (a NULL `char*`).
-fn to_bytes(lua: &Lua, v: Option<&Value>) -> Option<Vec<u8>> {
-    let v = v?;
-    if !matches!(v, Value::String(_) | Value::Integer(_) | Value::Number(_)) {
-        return None;
+/// The binding's stack from its second slot (`args[i]` is slot `i + 2`), with the numbers that
+/// `lua_tolstring` has turned into strings in place (`0x856ea0` stores the string in the slot), so
+/// that a later conversion of the same `%N$` slot reads the string.
+struct Stack<'a> {
+    args: &'a MultiValue,
+    converted: Vec<(usize, mlua::String)>,
+}
+
+impl Stack<'_> {
+    fn get(&self, i: usize) -> Option<Value> {
+        match self.converted.iter().find(|(at, _)| *at == i) {
+            Some((_, s)) => Some(Value::String(s.clone())),
+            None => self.args.get(i).cloned(),
+        }
     }
-    lua.coerce_string(v.clone())
-        .ok()
+
+    /// `luaL_checknumber` (`0x84fab0`): a number, or a string that converts to one, else raise.
+    fn number(&self, lua: &Lua, i: usize) -> mlua::Result<f64> {
+        let Some(v) = self.get(i) else {
+            return Err(arg_error(lua, i + 2, "number", "no value"));
+        };
+        match lua.coerce_number(v.clone())? {
+            Some(n) => Ok(n),
+            None => Err(arg_error(lua, i + 2, "number", type_name(&v))),
+        }
+    }
+
+    /// `luaL_checklstring` (`0x84f9f0`): a string's bytes, or a number's text (left in the slot in
+    /// its place), else raise.
+    fn string(&mut self, lua: &Lua, i: usize) -> mlua::Result<Vec<u8>> {
+        let s = match self.get(i) {
+            None => return Err(arg_error(lua, i + 2, "string", "no value")),
+            Some(Value::String(s)) => s,
+            Some(v @ (Value::Integer(_) | Value::Number(_))) => {
+                let Some(s) = lua.coerce_string(v)? else {
+                    return Err(arg_error(lua, i + 2, "string", "number"));
+                };
+                self.converted.push((i, s.clone()));
+                s
+            }
+            Some(v) => return Err(arg_error(lua, i + 2, "string", type_name(&v))),
+        };
+        Ok(s.as_bytes().to_vec())
+    }
+}
+
+/// `luaL_typename`: Lua's name of the value's type.
+fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Nil => "nil",
+        Value::Boolean(_) => "boolean",
+        Value::LightUserData(_) | Value::UserData(_) | Value::Error(_) => "userdata",
+        Value::Integer(_) | Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Table(_) => "table",
+        Value::Function(_) => "function",
+        Value::Thread(_) => "thread",
+        other => other.type_name(),
+    }
+}
+
+/// `luaL_argerror` (`0x84f8b0`) for stack slot `slot`: `bad argument #%d to '%s' (%s expected, got
+/// %s)`, the binding's name from its call (`?` without one), and a method call's slots counted
+/// from its first argument after the object.
+fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
+    let (name, method) = lua
+        .inspect_stack(0, |d| {
+            let names = d.names();
+            (
+                names.name.map(|n| n.into_owned()),
+                names.name_what == Some("method"),
+            )
+        })
+        .unwrap_or((None, false));
+    // The formatter reads slot 2 or later, so a method's count never reaches the object.
+    let narg = if method { slot - 1 } else { slot };
+    let name = name.as_deref().unwrap_or("?");
+    raise(
+        lua,
+        &format!("bad argument #{narg} to '{name}' ({expected} expected, got {got})"),
+    )
+}
+
+/// `luaL_error` (`0x84f280`): the message behind `luaL_where(L, 1)` (`0x84f210`), the calling
+/// line as `short_src:line: ` when it has one.
+fn raise(lua: &Lua, msg: &str) -> mlua::Error {
+    let at = lua
+        .inspect_stack(1, |d| {
+            let line = d.current_line().filter(|&l| l > 0)?;
+            let src = d.source();
+            Some(format!(
+                "{}:{line}: ",
+                src.short_src.as_deref().unwrap_or("")
+            ))
+        })
         .flatten()
-        .map(|s| s.as_bytes().to_vec())
+        .unwrap_or_default();
+    mlua::Error::runtime(format!("{at}{msg}"))
 }
 
 /// `%c`, `%d` and `%i`'s integer: `_ftol` (`0x88b9c0`, called at `0x8181da` and `0x8181fa`), which
@@ -541,22 +629,188 @@ mod tests {
         );
     }
 
-    /// `lua_tonumber` and `lua_tolstring` read each argument: nothing raises.
+    /// The error a chunk named `@Caller.lua` raises, its traceback left out.
+    fn raised(s: &UiScript, chunk: &str) -> String {
+        let err = s
+            .run_chunk_named(chunk.as_bytes(), "@Caller.lua")
+            .unwrap_err();
+        crate::script::lua_message(&err)
+    }
+
+    /// `luaL_checknumber` (`0x84fab0`) reads every numeric conversion's argument.
     #[test]
-    fn a_wrong_or_missing_argument_prints_zero_or_null() {
+    fn a_numeric_conversion_of_a_non_number_raises() {
+        let s = wotlk();
+        for conv in [
+            "c", "d", "i", "o", "u", "x", "X", "e", "E", "f", "F", "g", "G",
+        ] {
+            for (arg, got) in [
+                ("'abc'", "string"),
+                ("true", "boolean"),
+                ("{}", "table"),
+                ("nil", "nil"),
+            ] {
+                assert_eq!(
+                    raised(&s, &format!("Label:SetFormattedText('%{conv}', {arg})")),
+                    format!(
+                        "Caller.lua:1: bad argument #2 to 'SetFormattedText' \
+                         (number expected, got {got})"
+                    ),
+                    "%{conv} of {arg}"
+                );
+            }
+        }
+        assert_eq!(
+            raised(&s, "Label:SetFormattedText('%d')"),
+            "Caller.lua:1: bad argument #2 to 'SetFormattedText' (number expected, got no value)"
+        );
+    }
+
+    /// A string that converts to a number is one, as `lua_tonumber` reads it.
+    #[test]
+    fn a_numeric_string_is_a_number() {
         let s = wotlk();
         assert_eq!(
-            formatted(&s, r#""%d|%d", "12", "abc""#).as_deref(),
-            Some("12|0")
+            formatted(&s, r#""%d|%x|%.1f|%c", "12", "0x10", " 1e1 ", "65""#).as_deref(),
+            Some("12|10|10.0|A")
+        );
+    }
+
+    /// `luaL_checklstring` (`0x84f9f0`, called at `0x818304`) reads each `%s` argument: a number
+    /// prints as its text, anything else raises.
+    #[test]
+    fn a_string_conversion_of_a_non_string_raises() {
+        let s = wotlk();
+        for (arg, got) in [
+            ("nil", "nil"),
+            ("false", "boolean"),
+            ("{}", "table"),
+            ("print", "function"),
+            ("coroutine.create(print)", "thread"),
+        ] {
+            assert_eq!(
+                raised(&s, &format!("Label:SetFormattedText('%s', {arg})")),
+                format!(
+                    "Caller.lua:1: bad argument #2 to 'SetFormattedText' \
+                     (string expected, got {got})"
+                ),
+                "%s of {arg}"
+            );
+        }
+        assert_eq!(
+            raised(&s, "Label:SetFormattedText('%s')"),
+            "Caller.lua:1: bad argument #2 to 'SetFormattedText' (string expected, got no value)"
         );
         assert_eq!(
-            formatted(&s, r#""%d %.1f %s""#).as_deref(),
-            Some("0 0.0 (null)")
+            formatted(&s, r#""%s %s", 12, 1.5"#).as_deref(),
+            Some("12 1.5")
         );
-        assert_eq!(formatted(&s, r#""%s", {}"#).as_deref(), Some("(null)"));
-        // A nil format is an empty text, which `FontString:GetText` answers as nil.
-        assert_eq!(formatted(&s, "nil"), None);
+    }
+
+    /// The format is read the same way first (`0x818094`): a number is its text.
+    #[test]
+    fn a_format_that_is_not_a_string_raises() {
+        let s = wotlk();
+        for (arg, got) in [("nil", "nil"), ("true", "boolean"), ("{}", "table")] {
+            assert_eq!(
+                raised(&s, &format!("Label:SetFormattedText({arg})")),
+                format!(
+                    "Caller.lua:1: bad argument #1 to 'SetFormattedText' \
+                     (string expected, got {got})"
+                ),
+                "{arg}"
+            );
+        }
+        assert_eq!(
+            raised(&s, "Label:SetFormattedText()"),
+            "Caller.lua:1: bad argument #1 to 'SetFormattedText' (string expected, got no value)"
+        );
         assert_eq!(formatted(&s, "5").as_deref(), Some("5"));
+    }
+
+    /// `luaL_argerror` (`0x84f8b0`) counts the stack slot, one fewer for a method call
+    /// (`0x84f911`), names the binding as it was called (`?` from C), and `luaL_error` puts the
+    /// calling line ahead (`0x84f210`), none from C.
+    #[test]
+    fn the_bad_argument_is_counted_and_named_as_it_was_called() {
+        let s = wotlk();
+        assert_eq!(
+            raised(&s, "Label:SetFormattedText('%2$d', 1, 'x')"),
+            "Caller.lua:1: bad argument #3 to 'SetFormattedText' (number expected, got string)"
+        );
+        assert_eq!(
+            raised(&s, "Label.SetFormattedText(Label, '%d', 'x')"),
+            "Caller.lua:1: bad argument #3 to 'SetFormattedText' (number expected, got string)"
+        );
+        assert_eq!(
+            raised(&s, "local f = Label.SetFormattedText\nf(Label, '%d', 'x')"),
+            "Caller.lua:2: bad argument #3 to 'f' (number expected, got string)"
+        );
+        let from_c: String = s
+            .eval("return tostring(select(2, pcall(Label.SetFormattedText, Label, '%d', 'x')))")
+            .unwrap();
+        assert!(
+            from_c.contains("bad argument #3 to '?' (number expected, got string)")
+                && !from_c.contains(":1: bad argument"),
+            "{from_c}"
+        );
+        // The format's own raises take the calling line too.
+        assert_eq!(
+            raised(&s, "Label:SetFormattedText('%q', 1)"),
+            "Caller.lua:1: invalid option in `format'"
+        );
+    }
+
+    /// Each argument is read when the walk reaches its conversion: those after the last one read
+    /// are never checked, nor any past the full buffer, and a raise leaves the old text.
+    #[test]
+    fn only_the_arguments_the_walk_reaches_are_checked() {
+        let s = wotlk();
+        assert_eq!(formatted(&s, r#""%d", 1, "x", {}"#).as_deref(), Some("1"));
+        assert_eq!(formatted(&s, r#""%2$d", {}, 7"#).as_deref(), Some("7"));
+        let len: usize = s
+            .eval(
+                r#"Label:SetFormattedText(string.rep("x", 5000) .. "%d", "abc")
+                   return string.len(Label:GetText())"#,
+            )
+            .unwrap();
+        assert_eq!(len, 4095);
+        let kept: Option<String> = s
+            .eval(
+                r#"Label:SetText("old")
+                   pcall(Label.SetFormattedText, Label, "%d %d", 1, "x")
+                   return Label:GetText()"#,
+            )
+            .unwrap();
+        assert_eq!(kept.as_deref(), Some("old"));
+    }
+
+    /// `lua_tolstring` leaves a number's text in its slot (`0x856ea0`), so a later conversion of
+    /// that slot reads the text, rounded to 14 digits.
+    #[test]
+    fn a_number_read_as_text_stays_text_in_its_slot() {
+        let s = wotlk();
+        assert_eq!(
+            formatted(&s, r#""%1$.17g %1$s", 0.1 + 0.2"#).as_deref(),
+            Some("0.30000000000000004 0.3")
+        );
+        assert_eq!(
+            formatted(&s, r#""%1$s %1$.17g", 0.1 + 0.2"#).as_deref(),
+            Some("0.3 0.29999999999999999")
+        );
+    }
+
+    /// The button's `SetFormattedText` (`0x9779b0`) reads its arguments through the same code.
+    #[test]
+    fn a_button_raises_on_a_bad_argument() {
+        let s = wotlk();
+        for obj in ["Btn", "Check"] {
+            assert_eq!(
+                raised(&s, &format!("{obj}:SetFormattedText('%d %s', 1)")),
+                "Caller.lua:1: bad argument #3 to 'SetFormattedText' (string expected, got no value)",
+                "{obj}"
+            );
+        }
     }
 
     #[test]
