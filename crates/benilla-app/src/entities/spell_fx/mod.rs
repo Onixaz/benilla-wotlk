@@ -15,7 +15,6 @@ mod lifecycle;
 
 use std::collections::HashMap;
 
-use bevy::animation::graph::AnimationNodeIndex;
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
@@ -28,6 +27,7 @@ use benilla_assets::materials::WowModelMaterial;
 use benilla_world::doodad_anim::FxTint;
 use benilla_world::model_render::{ModelKind, ModelPart};
 use benilla_world::particles;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer};
 use benilla_world::vis_chain::VisChainOnly;
 
 use super::{BoneAttach, DisplayModel, EntityPart, ModelHandle};
@@ -35,8 +35,7 @@ use super::{BoneAttach, DisplayModel, EntityPart, ModelHandle};
 pub(super) use lifecycle::tests as lifecycle_tests;
 pub(super) use lifecycle::{advance_fx_anim, burst_decay, ANIM_HOLD};
 use lifecycle::{
-    clamped_ms, clip_start, decay_span, inv_speed, scaled_ms, scene_ms, FxAnimLife, FxClipStart,
-    FxDecay, FxRelive,
+    decay_span, handle_fx_completion, update_clock, walk_window_ms, FxAnimLife, FxDecay, FxRelive,
 };
 
 /// The missile's attach cascade for a model lacking the requested point: `0xf`, then `0x13`, then
@@ -209,13 +208,52 @@ pub(crate) struct EffectHost {
     pub missile: bool,
     /// Its parts cast into no shadow map: a shard, which is no map entity's model (`0x7bba55`).
     pub shadowless: bool,
+    /// Optional scene clock ms (`[scene+0xc]` ahead of `0x81c9c0`) for arming the rig; defaults to
+    /// `now` in ms when unset.
+    pub arm_clock_ms: Option<i64>,
 }
 
 /// Attach one effect model's visuals to `root`, for every effect consumer, its first sequence
 /// starting as it loads (`0x6f7680`). Part meshes go unculled, since a bind-pose bound is wrong for
 /// a billboarded subtree; a `ground_anchor` instance's flat ground quads become projected decals
 /// ([`crate::ground_fx`]). Returns `false` while the model's parts still build.
+#[allow(clippy::too_many_arguments)] // the effect consumers' one entry
 pub(crate) fn attach_effect_visuals(
+    commands: &mut Commands,
+    root: Entity,
+    dm: &DisplayModel,
+    now: f32,
+    ground_anchor: bool,
+    host: EffectHost,
+    stage: Option<FxStage>,
+    mats: &mut FxMaterials,
+    ibps: &Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
+    palettes: &mut benilla_world::rig_palette::RigPalettes,
+    preferred_anim: Option<u16>,
+) -> bool {
+    attach_effect_visuals_in(
+        super::frame_scene::SceneOf::World,
+        commands,
+        root,
+        dm,
+        now,
+        ground_anchor,
+        host,
+        stage,
+        mats,
+        ibps,
+        palettes,
+        preferred_anim,
+    )
+}
+
+/// [`attach_effect_visuals`] in `scene`: a model frame's copy of an effect model hung on its unit
+/// (`0x834810` copies each of the unit's attached models into the frame's scene) takes the frame's
+/// layer and mark on every entity, none of the world's picking marks or animate-list link, and in
+/// a still's scene no particle or trail ([`super::frame_scene::SceneOf::ticks_effects`]).
+#[allow(clippy::too_many_arguments)] // the effect consumers' one entry, and the scene
+pub(crate) fn attach_effect_visuals_in(
+    scene: super::frame_scene::SceneOf,
     commands: &mut Commands,
     root: Entity,
     dm: &DisplayModel,
@@ -231,6 +269,14 @@ pub(crate) fn attach_effect_visuals(
     let Some(parts) = dm.parts.as_ref() else {
         return false; // still loading
     };
+    let world = scene.is_world();
+    let frame_marks = match scene {
+        super::frame_scene::SceneOf::Frame(layer, _) => {
+            Some((layer.clone(), benilla_world::scene_list::FrameSceneMember))
+        }
+        super::frame_scene::SceneOf::World => None,
+    };
+    scene.place(commands, root);
     // Chained onto its host model, its alpha composes through the parent's, as the reference does.
     if let Some(parent) = host.parent {
         commands
@@ -269,13 +315,16 @@ pub(crate) fn attach_effect_visuals(
     // `+0x48` at `0x8316bd`), so the animate list walk skips it (`0x821bf5`/`0x821bf9`) and the
     // parent's `0x828a00` child walk reaches its emitters and ribbons (`0x828f5e`); the plant's
     // attachment id -1 takes no attached link (`0x6f8c59`).
-    let link_root = host.parent.filter(|_| !host.detached);
+    // A frame's model is on its own scene's list, none of the world's.
+    let attached_to = host.parent.filter(|_| !host.detached);
+    let link_root = attached_to.filter(|_| world);
     // An attached effect ranks among the batches of the chain's top model (`0x82e371`).
-    let top = link_root.map(|parent| host.top.unwrap_or(parent));
+    let top = attached_to.map(|parent| host.top.unwrap_or(parent));
     let ranked = |sort: benilla_world::model_render::M2BatchSort| {
         top.map_or(sort, |top| sort.hung_from(top))
     };
-    let is_ground_decal = |part: &EntityPart| ground_anchor && part.ground_quad.is_some();
+    // A frame has no ground to project onto: its copy keeps the quads as geometry.
+    let is_ground_decal = |part: &EntityPart| ground_anchor && world && part.ground_quad.is_some();
     // The opening clip's file sequence slot keys each batch's per-sequence loops.
     let played = dm
         .animations
@@ -298,7 +347,11 @@ pub(crate) fn attach_effect_visuals(
         .zip(&part_materials)
         .map(|(p, steady)| {
             let always_transparent = p.geometry.always_transparent;
-            if is_ground_decal(p) || p.alpha_anim.is_none() && !always_transparent {
+            // A frame's copy blends every batch while its frame's alpha is partial (the walk's
+            // model alpha × batch alpha below 0.99999, `0x821f52`-`0x821f68`, the frame's alpha
+            // reaching all the copy carries, `0x82e1d6`-`0x82e2c1`), so there every solid batch
+            // keeps its blend twin; in the world only one whose own alpha can be partial does.
+            if is_ground_decal(p) || world && p.alpha_anim.is_none() && !always_transparent {
                 return None;
             }
             let blend = p.fade_blend.as_ref().filter(|b| **b != p.material)?;
@@ -310,7 +363,17 @@ pub(crate) fn attach_effect_visuals(
             })
         })
         .collect();
-    let (mut pose, armed) = arm_effect_rig(commands, root, dm, preferred_anim, stage);
+    let arm_ms = host
+        .arm_clock_ms
+        .unwrap_or_else(|| (f64::from(now) * 1000.0).round() as i64);
+    let (mut pose, armed) = arm_effect_rig(
+        commands,
+        root,
+        dm,
+        preferred_anim,
+        stage,
+        AnimClock::at(arm_ms),
+    );
     // The bodies' reserve is not an effect's to take: past it the effect draws its static mesh.
     let rig_slot = match (&dm.inverse_bindposes, pose.as_ref()) {
         (Some(ibp), Some(p)) if palettes.room_beyond_bodies() => {
@@ -352,9 +415,18 @@ pub(crate) fn attach_effect_visuals(
                     kind: ModelKind::Creature,
                     blend: part.blend,
                 },
-                // The picker's triangles; the render meshes are `RENDER_WORLD`-only.
-                benilla_world::interact::PickMesh(part.geometry.clone()),
             ));
+            if world {
+                // The picker's triangles; the render meshes are `RENDER_WORLD`-only.
+                child.insert(benilla_world::interact::PickMesh(part.geometry.clone()));
+            }
+            if let Some(marks) = &frame_marks {
+                // The frame's batch marks come in the same insert, never one after.
+                match crate::portrait::batch_marks(&marks.0) {
+                    Some(batch) => child.insert((marks.clone(), batch)),
+                    None => child.insert(marks.clone()),
+                };
+            }
             if host.shadowless {
                 child.insert(bevy::light::NotShadowCaster);
             }
@@ -412,10 +484,19 @@ pub(crate) fn attach_effect_visuals(
                 kind: ModelKind::Creature,
                 blend: part.blend,
             },
-            // The picker's triangles, pivot-centred by the caster like the bake.
-            benilla_world::interact::PickMesh(part.geometry.clone()),
             card,
         ));
+        if world {
+            // The picker's triangles, pivot-centred by the caster like the bake.
+            spawned.insert(benilla_world::interact::PickMesh(part.geometry.clone()));
+        }
+        if let Some(marks) = &frame_marks {
+            // The frame's batch marks come in the same insert, never one after.
+            match crate::portrait::batch_marks(&marks.0) {
+                Some(batch) => spawned.insert((marks.clone(), batch)),
+                None => spawned.insert(marks.clone()),
+            };
+        }
         if host.shadowless {
             spawned.insert(bevy::light::NotShadowCaster);
         }
@@ -498,12 +579,13 @@ pub(crate) fn attach_effect_visuals(
             commands.entity(decal).insert(tint);
         }
     }
-    for em in &dm.emitters {
+    let effects = scene.ticks_effects();
+    for em in dm.emitters.iter().filter(|_| effects) {
         let owner = pose
             .as_mut()
             .and_then(|p| p.anchor_for(commands, root, em.def.bone))
             .map_or((root, [0.0; 3]), |j| (j, em.bone_pivot));
-        particles::spawn_emitter(
+        let cloud = particles::spawn_emitter(
             commands,
             em,
             Transform::IDENTITY,
@@ -527,8 +609,11 @@ pub(crate) fn attach_effect_visuals(
                 None => particles::EmitClock::Effect(played_seq),
             },
         );
+        if let Some(cloud) = cloud {
+            scene.place(commands, cloud);
+        }
     }
-    for rb in &dm.ribbons {
+    for rb in dm.ribbons.iter().filter(|_| effects) {
         let (owner, use_pivot) = pose
             .as_mut()
             .and_then(|p| p.anchor_for(commands, root, rb.def.bone))
@@ -552,6 +637,9 @@ pub(crate) fn attach_effect_visuals(
                 benilla_world::model_render::SortOrigin::Entity(top.unwrap_or(root)),
             )),
         );
+        if let Some(trail) = trail {
+            scene.place(commands, trail);
+        }
         if let Some(trail) = trail.filter(|_| host.missile) {
             commands
                 .entity(trail)
@@ -575,6 +663,7 @@ pub(super) fn arm_effect_rig(
     dm: &DisplayModel,
     preferred_anim: Option<u16>,
     stage: Option<FxStage>,
+    clock: AnimClock,
 ) -> (Option<benilla_world::rig_anim::RigPose>, bool) {
     if dm.skeleton.joints.is_empty() {
         return (None, false);
@@ -583,20 +672,24 @@ pub(super) fn arm_effect_rig(
     let mut armed = false;
     if let Some(anims) = dm.animations.as_ref() {
         // The caller's sequence (a thrown weapon's InFlight), else the bootstrap's `Stand`.
-        if let Some(clip) = anims.preferred_clip(preferred_anim) {
-            let mut player = AnimationPlayer::default();
-            // The stage owns the repeat policy (the re-arm stages repeat a clamping precast).
-            let life = FxAnimLife::arm(&mut player, clip, stage.unwrap_or(FxStage::OneShot));
+        if let Some(clip_idx) = anims.preferred_clip_index(preferred_anim) {
+            let clip = &anims.clips[clip_idx as usize];
+            let mut player = AnimPlayer::default();
+            // Arm outside callback walk -> starts at `clock.now_ms + 1` (`0x826b00`).
+            let life = FxAnimLife::arm(
+                &mut player,
+                clip_idx,
+                clip,
+                stage.unwrap_or(FxStage::OneShot),
+                1,
+                &clock,
+            );
             // A key at the sequence's start falls before the first animate, which poses the model
             // for it (`0x83110b`).
             if clip.events.iter().any(|e| e.time <= 0.0) {
-                pose = pose.posed_from(&player, anims);
+                pose = pose.posed_from(&player, anims, clock.now_ms);
             }
-            commands.entity(root).insert((
-                player,
-                AnimationGraphHandle(anims.graph.clone()),
-                anims.clone(),
-            ));
+            commands.entity(root).insert((player, anims.clone()));
             // The lifecycle watcher, on a kit effect only.
             if stage.is_some() {
                 commands.entity(root).insert(life);
@@ -701,6 +794,17 @@ impl FxInstance {
 }
 
 impl FxAttached {
+    /// The effect models hung on the unit's model, by path and root, as a model frame's copy of
+    /// the unit duplicates them with it (`0x834810`: each child of the source's list,
+    /// `0x834860`-`0x8348b8`); a world plant hangs on nothing (`0x6f8c59`), and an instance still
+    /// loading has no model yet.
+    pub(crate) fn hung_models(&self) -> impl Iterator<Item = (&str, Entity)> + '_ {
+        self.instances
+            .iter()
+            .filter(|i| i.tag != benilla_formats::WORLD_EFFECT_TAG)
+            .filter_map(|i| Some((i.path.as_str(), i.root?)))
+    }
+
     /// Whether any instance's model hangs on the body's model, as all but the ones standing in the
     /// world by it do (`0x6f8c59`, `0x8274f0`).
     pub(crate) fn any_attached(&self) -> bool {
@@ -807,6 +911,17 @@ impl FxAttached {
         Self {
             instances: models.iter().enumerate().map(of).collect(),
         }
+    }
+
+    /// A unit's spawned effect models, each `(path, kit slot, root)`.
+    #[cfg(test)]
+    pub(crate) fn hung_for_tests(models: &[(&str, u16, Entity)]) -> Self {
+        let slots: Vec<(u32, u16)> = models.iter().map(|&(_, tag, _)| (1, tag)).collect();
+        let mut fx = Self::played_once_for_tests(1, 1, &slots);
+        for (i, &(path, _, root)) in fx.instances.iter_mut().zip(models) {
+            (i.path, i.root) = (path.into(), Some(root));
+        }
+        fx
     }
 
     /// The one model of [`Self::played_once_for_tests`] as a looping kit's, numbered `id`.
@@ -1443,15 +1558,18 @@ fn replay_decays(
     };
     for i in instances.iter_mut().filter(of) {
         let anims = fx.models.get(&i.path).and_then(|dm| dm.animations.as_ref());
-        let decay = anims.and_then(|a| a.find(lifecycle::ANIM_DECAY));
-        let (Some(root), Some(decay)) = (i.root, decay) else {
+        let decay = anims.and_then(|a| {
+            let idx = a.find_index(lifecycle::ANIM_DECAY)?;
+            Some((idx, &a.clips[idx as usize]))
+        });
+        let (Some(root), Some((decay_idx, decay))) = (i.root, decay) else {
             continue;
         };
         let expires = Some(now + decay.duration);
         // This clear's own reap set it already.
         if i.expires != expires {
             i.expires = expires;
-            let life = lifecycle::FxAnimLife::Settled(decay.node);
+            let life = lifecycle::FxAnimLife::Settled(decay_idx);
             commands.entity(root).try_insert((FxDecay, life));
         }
     }
@@ -1477,7 +1595,7 @@ pub(super) fn attach_spell_fx(
     spells: Option<Res<crate::ui_action::Spells>>,
     sizes: crate::entities::effect_size::EffectSizes,
     visuals: Option<Res<crate::creature_anim::SpellVisuals>>,
-    time: Res<Time>,
+    (time, anim_clock): (Res<Time>, Option<Res<AnimClock>>),
     mut wow_materials: ResMut<Assets<WowModelMaterial>>,
     mut tint_reg: ResMut<FxTintAnims>,
     mut uv_reg: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
@@ -1491,6 +1609,8 @@ pub(super) fn attach_spell_fx(
         return;
     };
     let now = time.elapsed_secs();
+    let spawn_ms = update_clock(&time, anim_clock.as_deref()).now_ms;
+    let spawn_now = spawn_ms as f32 / 1000.0;
     for (unit, mut att, bones, mut pose, unit_gt, body_built, net, store) in &mut units {
         // A model flagged to hide them drops the hand-attachment models (`0x6f8d6e`).
         let hides_hands = net
@@ -1680,7 +1800,7 @@ pub(super) fn attach_spell_fx(
                 &mut commands,
                 root,
                 dm,
-                now,
+                spawn_now,
                 ground_anchor,
                 // Chained to the unit: it fades and is freed with the body.
                 EffectHost {
@@ -1692,6 +1812,7 @@ pub(super) fn attach_spell_fx(
                     detached: planted,
                     missile: false,
                     shadowless: false,
+                    arm_clock_ms: Some(spawn_ms),
                 },
                 // A kit effect runs the stage's lifecycle.
                 Some(inst.stage),
@@ -1731,89 +1852,6 @@ pub(super) fn attach_spell_fx(
             true
         });
     }
-}
-
-/// One event key occurrence in the frame window, its ms time and walk-order tie break.
-#[derive(Clone, Copy)]
-pub(super) struct FiredKey {
-    time_ms: i64,
-    event: u32,
-    order: u32,
-}
-
-/// One root's last walked anchor and window top: the scene ms anchor, its playing clip node, the
-/// elapsed ms the event walk reached, and the clamped sequence's finished byte (`0x83204f`,
-/// skipped at `0x8322e3`-`0x8322ea`) until the clip is re-armed.
-#[derive(Clone, Copy)]
-pub(super) struct FxWalk {
-    scene_ms: i64,
-    node: AnimationNodeIndex,
-    elapsed: i64,
-    finished: bool,
-}
-
-/// Which completion callback a root's frame runs (`0x8323dc` -> `0x82e790`).
-#[derive(Clone, Copy)]
-enum FxCallback {
-    /// A State birth hands over to Hold (`0x7449c0`) or parks.
-    State,
-    /// A Relive stage re-arms the completed id (`0x7435a0`, `0x744920`).
-    Relive,
-}
-
-/// Collect `clip`'s key occurrences in the window `(prev, elapsed]`, earliest first, with ties
-/// keeping event-list order. A key sits at `offset + trunc(key ms × inverse rate)` for loop starts
-/// offset stepping by the rounded period (`0x8310a6`-`0x8310d6`, `0x831255`-`0x831286`); the clamped
-/// leg sets the step to 0 at `0x830ff8` when flag bit 0 is set (`0x830feb`) and walks offset 0 once
-/// (`0x832358` zeroes the offset).
-fn collect_keys(
-    clip: &benilla_assets::AnimClip,
-    period: i64,
-    inv: f32,
-    prev: i64,
-    elapsed: i64,
-    pending: &mut Vec<FiredKey>,
-) {
-    pending.clear();
-    let mut order = 0u32;
-    let start_loop = if clip.looping && prev >= 0 && period > 0 {
-        (prev / period) * period
-    } else {
-        0
-    };
-    for (ei, e) in clip.events.iter().enumerate() {
-        let key_ms = (f64::from(e.time) * 1000.0).round_ties_even() as i64;
-        // `0x8310b5`-`0x8310cd` multiplies the integer key ms by the inverse rate at 53-bit
-        // precision and truncates to whole ms.
-        let scaled = (key_ms as f64 * f64::from(inv)).trunc() as i64;
-        let event = ei as u32;
-        if !clip.looping {
-            if scaled > prev && scaled <= elapsed {
-                pending.push(FiredKey {
-                    time_ms: scaled,
-                    event,
-                    order,
-                });
-                order += 1;
-            }
-            continue;
-        }
-        if period <= 0 || elapsed < start_loop {
-            continue;
-        }
-        let m_hi = ((elapsed - start_loop) / period)
-            .min((elapsed - scaled - start_loop).div_euclid(period));
-        let m_lo = ((prev - scaled - start_loop).div_euclid(period) + 1).max(0);
-        for m in m_lo..=m_hi {
-            pending.push(FiredKey {
-                time_ms: start_loop + m * period + scaled,
-                event,
-                order,
-            });
-            order += 1;
-        }
-    }
-    pending.sort_unstable_by_key(|k| (k.time_ms, k.order));
 }
 
 /// Whose keys an effect's event callback plays: its target unit, its model root and its spell.
@@ -1869,149 +1907,20 @@ impl crate::creature_anim::events::KeyOut for EffectKeys<'_, '_> {
     }
 }
 
-/// Deliver `keys` of `clip` to the effect's event callback (`0x6f7b00`), in the frame's authored
-/// space: a sound (`0x6f7b37`) or a wound (`0x6f7b3e`) at the effect's target unit, no other key,
-/// and nothing without a target (`0x6f7b2e`).
-fn deliver_keys(
-    clip: &benilla_assets::AnimClip,
-    target: Option<KeyTarget>,
-    frame: &crate::creature_anim::EventFrame<'_>,
-    keys: &[FiredKey],
-    out: &mut FxKeys,
-) {
-    let Some(target) = target else {
-        return;
-    };
-    let out = &mut EffectKeys { out, target };
-    for k in keys {
-        let e = &clip.events[k.event as usize];
-        if matches!(&e.ident, b"$SND" | b"$HIT") {
-            crate::creature_anim::events::fire_clip_event(clip, target.unit, e, frame, out);
-        }
-    }
-}
-
-/// Walk one looping clip through the frame window `(prev, elapsed]`: each pass takes the earliest
-/// key in `(start, elapsed]` and shrinks the window top to it (`0x8310f8`-`0x831106`), and at a loop
-/// end in the window (`0x832364`-`0x83239e`) runs the completion reset: the queued keys are cleared
-/// and the walk restarts from the end unless the top is the end itself (`0x82e7c8`-`0x82e7e8`,
-/// `0x8323c4`-`0x8323dc`, `0x83241f`-`0x832424`). Returns the last completion's end.
-#[allow(clippy::too_many_arguments)]
-fn walk_looping(
-    clip: &benilla_assets::AnimClip,
-    period: i64,
-    inv: f32,
-    prev: i64,
-    elapsed: i64,
-    stop_at_completion: bool,
-    target: Option<KeyTarget>,
-    frame: &crate::creature_anim::EventFrame<'_>,
-    occ: &mut Vec<FiredKey>,
-    out: &mut FxKeys,
-) -> Option<i64> {
-    if period <= 0 {
-        // A sequence whose speed-scaled duration rounds to zero walks no keys (`0x832341`-`0x832343`).
-        return None;
-    }
-    collect_keys(clip, period, inv, prev, elapsed, occ);
-    let mut idx = 0usize;
-    let mut start = prev;
-    let mut completed = None;
-    loop {
-        while idx < occ.len() && occ[idx].time_ms <= start {
-            idx += 1;
-        }
-        let loops = if start >= 0 { start / period } else { 0 };
-        // The loop end is one ms before the next loop start (`0x832384` subtracts 1).
-        let end_rel = (loops + 1) * period - 1;
-        let finished = end_rel > start && end_rel <= elapsed;
-        if !finished && end_rel > elapsed {
-            // No loop end left in this window: the rest of the frame delivers every remaining key.
-            deliver_keys(clip, target, frame, &occ[idx..], out);
-            break;
-        }
-        let has_key = idx < occ.len();
-        let mut current = if has_key { occ[idx].time_ms } else { elapsed };
-        let mut batch_end = idx;
-        if has_key {
-            while batch_end < occ.len() && occ[batch_end].time_ms == current {
-                batch_end += 1;
-            }
-        }
-        let deliver_batch = if finished && end_rel != current {
-            current = end_rel;
-            false
-        } else {
-            has_key
-        };
-        if deliver_batch {
-            deliver_keys(clip, target, frame, &occ[idx..batch_end], out);
-            idx = batch_end;
-        }
-        if finished {
-            completed = Some(end_rel);
-            if stop_at_completion {
-                return completed;
-            }
-        }
-        if !finished && !deliver_batch {
-            break;
-        }
-        start = current;
-        if start >= elapsed {
-            break;
-        }
-    }
-    completed
-}
-
-/// Walk one clamped clip through the frame window `(prev, elapsed]`: before its end the walk
-/// delivers every key; once the end is at or past now (`0x83234f`-`0x83235c`) the completion reset
-/// clears the queued keys unless the walk top is the end, where keys at the end fire first
-/// (`0x82e7c8`-`0x82e7e8`), and the finished byte stops any re-walk (`0x83204f`, `0x8322e3`-
-/// `0x8322ea`). Returns the end when it completed.
-#[allow(clippy::too_many_arguments)]
-fn walk_clamped(
-    clip: &benilla_assets::AnimClip,
-    inv: f32,
-    end_rel: i64,
-    prev: i64,
-    elapsed: i64,
-    target: Option<KeyTarget>,
-    frame: &crate::creature_anim::EventFrame<'_>,
-    occ: &mut Vec<FiredKey>,
-    out: &mut FxKeys,
-) -> Option<i64> {
-    collect_keys(clip, 0, inv, prev, elapsed, occ);
-    if end_rel <= elapsed {
-        let walk_top = occ.first().map_or(elapsed, |k| k.time_ms);
-        if end_rel == walk_top {
-            let n = occ.iter().take_while(|k| k.time_ms == end_rel).count();
-            deliver_keys(clip, target, frame, &occ[..n], out);
-        }
-        return Some(end_rel);
-    }
-    deliver_keys(clip, target, frame, occ, out);
-    None
-}
-
-/// Fire the event keyframes each instance's clip crossed since last frame, at the host unit, so a
-/// sound authored in the effect's own M2 plays. The reference walk shrinks its window top to the
-/// earliest key and re-walks from it (`0x8310f8`-`0x831106`, `0x83241f`-`0x832424`), so every key
-/// in the window fires once in ascending time order across records (`0x830fb0`). Every loop end or
-/// clamped end in the window runs `0x82e790` (`0x8323c4`-`0x8323dc`), clearing the queued keys when
-/// the end differs from the walk top and re-walking from the end, whatever the lifecycle state.
+/// Fire the event keyframes each instance's clip crossed since last frame and run its completion
+/// callback (`0x832260`, `0x82e790`, `0x830fb0`) via [`AnimPlayer::walk_callbacks`].
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn fire_fx_anim_events(
     mut commands: Commands,
     time: Res<Time>,
+    anim_clock: Option<Res<AnimClock>>,
     mut rng: ResMut<benilla_assets::AnimRng>,
     units: Query<(Entity, &FxAttached)>,
-    players: Query<(
-        &AnimationPlayer,
-        Option<&FxClipStart>,
-        Option<&FxAnimLife>,
+    mut players: Query<(
+        &mut AnimPlayer,
+        Option<&mut FxAnimLife>,
         Has<FxRelive>,
+        Has<FxDecay>,
     )>,
     // An attached child skipped by the parent's attachment pass (its parent outside the animate
     // list or its attachment record byte zero, `0x82e608`) fires no keys (`0x8324b0`).
@@ -2021,18 +1930,19 @@ pub(super) fn fire_fx_anim_events(
     placed: benilla_world::rig_anim::KeyPlace,
     poses: Query<&benilla_world::rig_anim::RigPose>,
     fx: Option<Res<SpellFx>>,
-    mut last: Local<EntityHashMap<FxWalk>>,
-    mut seen: Local<Vec<Entity>>,
-    mut pending: Local<Vec<FiredKey>>,
     mut out: FxKeys,
 ) {
     let Some(fx) = fx else { return };
-    let now_ms = scene_ms(&time);
-    let delta_ms = time.delta().as_millis() as i64;
-    seen.clear();
+    if time.delta().is_zero() {
+        return;
+    }
+    let (prev_ms, now_ms) = walk_window_ms(&time, anim_clock.as_deref());
     for (unit, att) in &units {
         for inst in &att.instances {
             let Some(root) = inst.root else { continue };
+            if parked.get(root).is_ok() {
+                continue;
+            }
             let Some(anims) = fx
                 .models
                 .get(&inst.path)
@@ -2040,82 +1950,10 @@ pub(super) fn fire_fx_anim_events(
             else {
                 continue;
             };
-            // A model with no event keys anywhere has no key walk to run, completion included.
-            if anims.clips.iter().all(|c| c.events.is_empty()) {
-                continue;
-            }
-            let Ok((player, start, life, relive)) = players.get(root) else {
+            let Ok((mut player, mut life, relive, decaying)) = players.get_mut(root) else {
                 continue;
             };
-            // The reference walks the sequence the bone state is playing (`0x8322f3` reads the
-            // sequence word at state `+0x48`, pushed as the walk's sequence at `0x8323b8`), not
-            // the file-order first clip.
-            let clip = life
-                .map(|l| l.armed())
-                .and_then(|node| {
-                    anims
-                        .clips
-                        .iter()
-                        .find(|c| c.node == node && player.animation(node).is_some())
-                })
-                .or_else(|| {
-                    anims
-                        .clips
-                        .iter()
-                        .find(|c| player.animation(c.node).is_some())
-                });
-            let Some(clip) = clip else { continue };
-            let Some(active) = player.animation(clip.node) else {
-                continue;
-            };
-            let rate = active.speed();
-            // The loop period is the rounded speed-scaled duration (`0x83233b`), the walk's
-            // `period` argument at `0x8323b3`; zero skips the pass (`0x832341`-`0x832343`).
-            let period = scaled_ms(clip.duration, rate);
-            let (start_ms, repeats) = clip_start(
-                &mut commands,
-                root,
-                start,
-                player,
-                clip,
-                rate,
-                now_ms,
-                &mut rng,
-            );
-            let elapsed = now_ms - start_ms;
-            seen.push(root);
-            let stored = last.get(&root).copied();
-            let same_anchor = stored.filter(|w| w.scene_ms == start_ms && w.node == clip.node);
-            if parked.get(root).is_ok() || period == 0 {
-                // Held: keep the scanner at the current phase so the next animate scans one frame.
-                last.insert(
-                    root,
-                    FxWalk {
-                        scene_ms: start_ms,
-                        node: clip.node,
-                        elapsed,
-                        finished: same_anchor.is_some_and(|w| w.finished),
-                    },
-                );
-                continue;
-            }
-            // An anchor change is a re-arm: the previous window ended at the new anchor (elapsed 0).
-            let prev = match stored {
-                Some(w) if w.scene_ms == start_ms && w.node == clip.node => w.elapsed,
-                Some(_) => 0,
-                None => elapsed - delta_ms,
-            };
-            if same_anchor.is_some_and(|w| w.finished) {
-                // A clamped sequence's finished byte skips the bone (`0x8322e3`-`0x8322ea`).
-                last.insert(
-                    root,
-                    FxWalk {
-                        scene_ms: start_ms,
-                        node: clip.node,
-                        elapsed,
-                        finished: true,
-                    },
-                );
+            if decaying {
                 continue;
             }
             let target = inst.key_target(unit, root);
@@ -2130,176 +1968,53 @@ pub(super) fn fire_fx_anim_events(
                 world: &root_world,
                 rig: pose.zip(joints.as_ref()),
             };
-            let callback = match life {
-                Some(FxAnimLife::Birth(_)) => Some(FxCallback::State),
-                Some(FxAnimLife::Settled(_)) if relive => Some(FxCallback::Relive),
-                _ => None,
-            };
-            let hold = anims.find(ANIM_HOLD);
-            let stop_at_completion = match callback {
-                Some(FxCallback::State) => hold.is_some(),
-                Some(FxCallback::Relive) => true,
-                None => false,
-            };
-            let d = i64::from(period);
-            let inv = inv_speed(rate);
-            let completed = if clip.looping {
-                walk_looping(
-                    clip,
-                    d,
-                    inv,
-                    prev,
-                    elapsed,
-                    stop_at_completion,
-                    target,
-                    &frame,
-                    &mut pending,
-                    &mut out,
-                )
-            } else {
-                let end_rel = i64::from(clamped_ms(clip.duration, rate, repeats));
-                walk_clamped(
-                    clip,
-                    inv,
-                    end_rel,
-                    prev,
-                    elapsed,
-                    target,
-                    &frame,
-                    &mut pending,
-                    &mut out,
-                )
-            };
-            let Some(end_rel) = completed else {
-                last.insert(
-                    root,
-                    FxWalk {
-                        scene_ms: start_ms,
-                        node: clip.node,
-                        elapsed,
-                        finished: false,
-                    },
-                );
-                continue;
-            };
-            match callback {
-                Some(FxCallback::State) => {
-                    if let Some(hold) = hold {
-                        // The handover callback arms Hold at time 0, speed 1, scene now, so the
-                        // re-walk spans (end, now] on the new start (`0x7449c0`).
-                        let prev_new = end_rel - elapsed;
-                        let inv1 = inv_speed(1.0);
-                        if hold.looping {
-                            let hold_period = i64::from(scaled_ms(hold.duration, 1.0));
-                            walk_looping(
-                                hold,
-                                hold_period,
-                                inv1,
-                                prev_new,
-                                0,
-                                false,
-                                target,
-                                &frame,
-                                &mut pending,
-                                &mut out,
-                            );
-                        } else {
-                            let hold_end = i64::from(clamped_ms(hold.duration, 1.0, 1));
-                            walk_clamped(
-                                hold,
-                                inv1,
-                                hold_end,
-                                prev_new,
-                                0,
-                                target,
-                                &frame,
-                                &mut pending,
-                                &mut out,
-                            );
-                        }
-                        last.insert(
-                            root,
-                            FxWalk {
-                                scene_ms: now_ms,
-                                node: hold.node,
-                                elapsed: 0,
-                                finished: false,
-                            },
-                        );
-                    } else {
-                        // No Hold: the state callback does nothing and a clamp is finished.
-                        last.insert(
-                            root,
-                            FxWalk {
-                                scene_ms: start_ms,
-                                node: clip.node,
-                                elapsed,
-                                finished: !clip.looping,
-                            },
+            let rng_mut = &mut *rng;
+            let cmds = &mut commands;
+            let out_mut = &mut out;
+            let life_opt = life.as_deref_mut();
+            let mut life_cell = life_opt;
+            player.walk_callbacks(
+                anims,
+                now_ms,
+                now_ms - prev_ms,
+                true,
+                |key| {
+                    let Some(target) = target else { return };
+                    let Some(clip) = anims.clip(key.clip_idx) else {
+                        return;
+                    };
+                    let Some(ev) = clip.events.get(key.event_idx) else {
+                        return;
+                    };
+                    if matches!(&ev.ident, b"$SND" | b"$HIT") {
+                        let mut sink = EffectKeys {
+                            out: out_mut,
+                            target,
+                        };
+                        crate::creature_anim::events::fire_clip_event(
+                            clip,
+                            target.unit,
+                            ev,
+                            &frame,
+                            &mut sink,
                         );
                     }
-                }
-                Some(FxCallback::Relive) => {
-                    // Relive re-arms the completed id at time 0, speed 1, scene now.
-                    let prev_new = end_rel - elapsed;
-                    let inv1 = inv_speed(1.0);
-                    if clip.looping {
-                        let new_period = i64::from(scaled_ms(clip.duration, 1.0));
-                        walk_looping(
-                            clip,
-                            new_period,
-                            inv1,
-                            prev_new,
-                            0,
-                            false,
-                            target,
-                            &frame,
-                            &mut pending,
-                            &mut out,
-                        );
-                    } else {
-                        let new_end = i64::from(clamped_ms(clip.duration, 1.0, 1));
-                        walk_clamped(
-                            clip,
-                            inv1,
-                            new_end,
-                            prev_new,
-                            0,
-                            target,
-                            &frame,
-                            &mut pending,
-                            &mut out,
-                        );
-                    }
-                    last.insert(
+                },
+                |p, comp, cb_clock| {
+                    handle_fx_completion(
                         root,
-                        FxWalk {
-                            scene_ms: now_ms,
-                            node: clip.node,
-                            elapsed: 0,
-                            finished: false,
-                        },
+                        life_cell.as_deref_mut(),
+                        relive,
+                        anims,
+                        rng_mut,
+                        cmds,
+                        p,
+                        comp,
+                        cb_clock,
                     );
-                }
-                None => {
-                    // No sequence callback: the walk already re-walked each loop; a clamp's
-                    // finished byte stops later frames.
-                    last.insert(
-                        root,
-                        FxWalk {
-                            scene_ms: start_ms,
-                            node: clip.node,
-                            elapsed,
-                            finished: !clip.looping,
-                        },
-                    );
-                }
-            }
+                },
+            );
         }
-    }
-    if last.len() > seen.len() {
-        let live: bevy::ecs::entity::EntityHashSet = seen.iter().copied().collect();
-        last.retain(|e, _| live.contains(e));
     }
 }
 
@@ -2412,7 +2127,6 @@ mod tests {
     fn a_key_at_zero_fires_once_on_the_spawn_frame_at_the_owner() {
         use benilla_assets::{AnimClip, ClipEvent, ModelAnimations, ModelJoint, ModelSkeleton};
         use benilla_world::rig_anim::RigPose;
-        use bevy::animation::graph::AnimationNodeIndex;
 
         const TAG: u16 = 0xf;
         let skeleton = |at: Vec3| ModelSkeleton {
@@ -2426,13 +2140,11 @@ mod tests {
             spine_bone: None,
             wheel_bones: [None; 8],
         };
-        let node = AnimationNodeIndex::new(1);
         // The effect's one bone and, off it, its one key.
         let (bone, key) = (Vec3::new(0.0, 0.5, 0.0), Vec3::new(3.0, 0.0, 0.0));
         let clip = AnimClip {
             anim_id: 0,
             seq_index: 0,
-            node,
             looping: false,
             duration: 1.9,
             move_speed: 0.0,
@@ -2450,11 +2162,10 @@ mod tests {
                 point: bone + key,
             }]
             .into(),
-            arm_nodes: None,
-            upper_node: None,
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         };
         let (mut app, unit, _) = standing(&[]);
         app.add_message::<AnimSoundEvent>()
@@ -2477,9 +2188,7 @@ mod tests {
                 parts: Some(Vec::new()),
                 skeleton: skeleton(bone),
                 animations: Some(ModelAnimations {
-                    graph: Handle::default(),
                     clips: vec![clip],
-                    hand_close: [None, None],
                     playable_animation_lookup: Vec::new(),
                     animation_lookup: Vec::new(),
                     global_bones: Vec::new(),
@@ -2548,7 +2257,7 @@ mod tests {
             scale: benilla_assets::PoseTrack::default(),
         });
         source.clips.push(bones);
-        source.set_node(anims.clips[0].node, 0, 0);
+        source.bone_parents.push(-1);
         anims.pose = std::sync::Arc::new(source);
         let mut world = World::new();
         let root = world.spawn_empty().id();
@@ -2558,6 +2267,7 @@ mod tests {
             &model,
             None,
             Some(FxStage::OneShot),
+            AnimClock::at(0),
         );
         assert!(armed);
         let at = pose
@@ -3325,7 +3035,10 @@ mod tests {
     }
 
     /// An effect's solid batch with loops of its own alpha carries its blend twin and depth prime,
-    /// and one at full alpha, or its own twin already, carries none.
+    /// and one at full alpha, or its own twin already, carries none. In a model frame's copy every
+    /// solid batch carries its twin, since the frame's alpha blends every batch of the copy while it
+    /// is partial (`0x821f52`-`0x821f68`, the frame's alpha reaching all the copy carries,
+    /// `0x82e1d6`-`0x82e2c1`): one at full alpha of its own too.
     #[test]
     fn an_effects_solid_batch_with_its_own_alpha_carries_a_blend_twin() {
         use benilla_world::model_fade::AlphaTwin;
@@ -3362,56 +3075,71 @@ mod tests {
             part(None, &blend),
             part(alpha, &steady),
         ]);
+        let dm = std::sync::Arc::new(dm);
 
-        let mut world = World::new();
-        world.init_resource::<Assets<WowModelMaterial>>();
-        world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
-        world.init_resource::<FxTintAnims>();
-        world.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
-        world.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
-        world.init_resource::<benilla_world::rig_palette::RigPalettes>();
-        let root = world.spawn(Transform::default()).id();
-        world
-            .run_system_once(
-                move |mut commands: Commands,
-                      mut store: ResMut<Assets<WowModelMaterial>>,
-                      mut tint: ResMut<FxTintAnims>,
-                      mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
-                      mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
-                      ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
-                      mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
-                    assert!(attach_effect_visuals(
-                        &mut commands,
-                        root,
-                        &dm,
-                        0.0,
-                        false,
-                        EffectHost::default(),
-                        None,
-                        &mut FxMaterials {
-                            store: &mut store,
-                            tint: &mut tint,
-                            uv: &mut uv,
-                            table: &mut table,
-                        },
-                        &ibps,
-                        &mut palettes,
-                        None,
-                    ));
-                },
-            )
-            .expect("the attach runs");
-        let twins: Vec<_> = world
-            .get::<Children>(root)
-            .expect("three parts")
-            .iter()
-            .map(|c| {
-                world
-                    .get::<AlphaTwin>(c)
-                    .map(|t| (t.steady.clone(), t.blend.clone(), t.zfill.clone()))
-            })
-            .collect();
-        assert_eq!(twins, [Some((steady, blend, Some(prime))), None, None]);
+        let twins_in = |frame: Option<bevy::camera::visibility::RenderLayers>| {
+            let dm = dm.clone();
+            let mut world = World::new();
+            world.init_resource::<Assets<WowModelMaterial>>();
+            world.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+            world.init_resource::<FxTintAnims>();
+            world.init_resource::<benilla_world::doodad_anim::UvAnimMaterials>();
+            world.init_resource::<benilla_world::mat_anim_table::MatAnimTable>();
+            world.init_resource::<benilla_world::rig_palette::RigPalettes>();
+            let root = world.spawn(Transform::default()).id();
+            world
+                .run_system_once(
+                    move |mut commands: Commands,
+                          mut store: ResMut<Assets<WowModelMaterial>>,
+                          mut tint: ResMut<FxTintAnims>,
+                          mut uv: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
+                          mut table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
+                          ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+                          mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>| {
+                        let scene = match &frame {
+                            Some(layer) => super::super::frame_scene::SceneOf::Frame(layer, true),
+                            None => super::super::frame_scene::SceneOf::World,
+                        };
+                        assert!(attach_effect_visuals_in(
+                            scene,
+                            &mut commands,
+                            root,
+                            &dm,
+                            0.0,
+                            false,
+                            EffectHost::default(),
+                            None,
+                            &mut FxMaterials {
+                                store: &mut store,
+                                tint: &mut tint,
+                                uv: &mut uv,
+                                table: &mut table,
+                            },
+                            &ibps,
+                            &mut palettes,
+                            None,
+                        ));
+                    },
+                )
+                .expect("the attach runs");
+            world
+                .get::<Children>(root)
+                .expect("three parts")
+                .iter()
+                .map(|c| {
+                    world
+                        .get::<AlphaTwin>(c)
+                        .map(|t| (t.steady.clone(), t.blend.clone(), t.zfill.clone()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let own = Some((steady.clone(), blend.clone(), Some(prime.clone())));
+        assert_eq!(twins_in(None), [own.clone(), None, None], "the world's");
+        assert_eq!(
+            twins_in(Some(bevy::camera::visibility::RenderLayers::layer(9))),
+            [own.clone(), own, None],
+            "a frame's: the batch at full alpha of its own too"
+        );
     }
 
     /// Whatever plays an effect, its alpha, its colour and its emitters follow the sequence its
@@ -3661,13 +3389,10 @@ mod tests {
             let first = if preferred.is_some() { BLUE } else { RED };
             assert_eq!(tinted(&mut world), [first; 3], "{stage:?} {preferred:?}");
             let anims = lifecycle_tests::test_anims(&clips);
-            for (t, want) in [(0.0, 1.0), (0.25, 0.75), (1.0, 0.0)] {
-                let mut player = world.get_mut::<AnimationPlayer>(root).expect("armed");
-                burst_decay(&anims, &mut player).expect("a `Decay`");
-                player
-                    .animation_mut(clips[1].node)
-                    .expect("it plays")
-                    .seek_to(t);
+            for (t, want) in [(0.0f32, 1.0), (0.25, 0.75), (1.0, 0.0)] {
+                let mut player = world.get_mut::<AnimPlayer>(root).expect("armed");
+                burst_decay(&anims, &mut player, &AnimClock::at(0)).expect("a `Decay`");
+                player.seek_bone_ms(0, (t * 1000.0).round() as i32, 0);
                 assert_eq!(
                     sampled(&mut world),
                     [want; 3],
@@ -4076,8 +3801,6 @@ mod tests {
             AnimClip, ModelAnimations, ModelJoint, ModelSkeleton, PoseBone, PoseClip, PoseSource,
             PoseTrack,
         };
-        use bevy::animation::graph::{AnimationGraph, AnimationNodeIndex};
-        use bevy::animation::AnimationClip;
 
         let mut app = App::new();
         app.add_plugins((
@@ -4086,34 +3809,9 @@ mod tests {
             bevy::transform::TransformPlugin,
             benilla_world::rig_anim::plugin,
         ));
-        app.init_asset::<AnimationClip>()
-            .init_asset::<AnimationGraph>()
-            .init_resource::<bevy::animation::graph::ThreadedAnimationGraphs>()
-            .add_systems(
-                PostUpdate,
-                (
-                    bevy::animation::transition::advance_transitions,
-                    bevy::animation::advance_animations,
-                    bevy::animation::transition::expire_completed_transitions,
-                )
-                    .chain()
-                    .in_set(bevy::app::AnimationSystems)
-                    .before(bevy::transform::TransformSystems::Propagate),
-            );
 
-        let mut clip = AnimationClip::default();
-        clip.set_duration(1.0);
-        let clip_handle = app
-            .world_mut()
-            .resource_mut::<Assets<AnimationClip>>()
-            .add(clip);
-        let (graph, node) = AnimationGraph::from_clip(clip_handle);
-        let graph_handle = app
-            .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
-            .add(graph);
         let mut pose_src = PoseSource::default();
-        pose_src.bone_masks.push(0);
+        pose_src.bone_parents.push(-1);
         pose_src.clips.push(PoseClip {
             bones: vec![PoseBone {
                 bone: 0,
@@ -4122,7 +3820,6 @@ mod tests {
                 scale: PoseTrack::default(),
             }],
         });
-        pose_src.set_node(node, 0, 0);
         let dm = DisplayModel {
             skeleton: ModelSkeleton {
                 joints: vec![ModelJoint {
@@ -4136,11 +3833,9 @@ mod tests {
                 wheel_bones: [None; 8],
             },
             animations: Some(ModelAnimations {
-                graph: graph_handle,
                 clips: vec![AnimClip {
                     anim_id: 0,
                     seq_index: 0,
-                    node,
                     looping: true,
                     duration: 1.0,
                     move_speed: 0.0,
@@ -4150,13 +3845,11 @@ mod tests {
                     bounds_min: Vec3::ZERO,
                     bounds_max: Vec3::ZERO,
                     events: Vec::new().into(),
-                    arm_nodes: None,
-                    upper_node: None,
                     frequency: 0,
                     replay: (0, 0),
                     poses_bones: true,
+                    outgoing_clamps: false,
                 }],
-                hand_close: [None, None],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: Vec::new(),
                 global_bones: Vec::new(),
@@ -4172,7 +3865,14 @@ mod tests {
             .id();
         let anchor = {
             let mut commands = app.world_mut().commands();
-            let (mut pose, armed) = arm_effect_rig(&mut commands, root, &dm, None, None);
+            let (mut pose, armed) = arm_effect_rig(
+                &mut commands,
+                root,
+                &dm,
+                None,
+                None,
+                AnimClock::in_walk(0, 0),
+            );
             assert!(armed);
             let mut p = pose.take().expect("1-bone skeleton yields a RigPose");
             let a = p.anchor_for(&mut commands, root, 0).expect("bone 0 anchor");
@@ -4209,7 +3909,6 @@ mod tests {
             "expected anchor at x≈2.0, got {:?}",
             anchor_tf.translation
         );
-        assert_eq!(node, AnimationNodeIndex::new(1));
     }
 }
 

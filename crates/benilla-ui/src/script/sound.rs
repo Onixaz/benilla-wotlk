@@ -185,18 +185,20 @@ fn install_drivers(lua: &Lua) -> mlua::Result<()> {
             Ok(output_drivers(lua).map_or(0.0, |d| (d.len() + 1) as f64))
         })?,
     )?;
-    // `Sound_GameSystem_GetOutputDriverNameByIndex` (`0x985ca0`): a number or the usage error, then
-    // the sound interface's cached driver name (`0x8792b0`): 0 is `SYSTEM_DEFAULT`'s text, `i` the
-    // host's device `i - 1`. Deviation: an index past the cache reads "" where the reference reads
-    // past its array.
+    // `Sound_GameSystem_GetOutputDriverNameByIndex` (`0x985ca0`): a number or the usage error, its
+    // `lua_tointeger` (`0x985cd5`), then `0x4c5af0`, which clamps a negative index to 0 (`0x4c5af6`),
+    // and the sound interface's cached driver name (`0x8792b0`): 0 is `SYSTEM_DEFAULT`'s text, `i`
+    // the host's device `i - 1`. Deviation: an index past the cache reads "" where the reference
+    // reads past its array.
     g.set(
         "Sound_GameSystem_GetOutputDriverNameByIndex",
         lua.create_function(|lua, index: Value| {
-            let index = super::binding_abi::number_arg(
+            let index = super::binding_abi::tointeger_arg(
                 lua,
                 index,
                 "Usage: Sound_GetOutputDriverNameByIndex(OutputDriverIndex)",
-            )?;
+            )?
+            .max(0);
             let name = match (output_drivers(lua), index) {
                 (None, _) => Some(String::new()),
                 (Some(_), 0) => None,
@@ -528,9 +530,21 @@ mod tests {
                 ("0", "System Default"),
                 ("1", "Speakers"),
                 ("'2'", "Headphones"),
-                ("2.9", "Headphones"),
+                // `lua_tointeger` (`0x985cd5`) rounds half to even: 1.5 is 2, 2.5 is 2 and 2.9
+                // is 3, past the cache.
+                ("1.5", "Headphones"),
+                ("2.5", "Headphones"),
+                ("2.9", ""),
                 ("3", ""),
-                ("-1", ""),
+                // Outside 32 bits it is -2147483648, and `0x4c5af0` clamps every negative index
+                // to 0 (`0x4c5af6`): "System Default".
+                ("0/0", "System Default"),
+                ("1/0", "System Default"),
+                ("-1/0", "System Default"),
+                ("2147483648", "System Default"),
+                ("-2147483648", "System Default"),
+                ("-1", "System Default"),
+                ("-1.5", "System Default"),
             ] {
                 assert_eq!(
                     s.eval::<String>(&format!(

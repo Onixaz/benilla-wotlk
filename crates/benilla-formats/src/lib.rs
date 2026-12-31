@@ -303,7 +303,7 @@ mod wmo_area;
 pub use wmo_area::{load_wmo_area_catalog, WmoArea, WmoAreaCatalog};
 mod spells;
 pub use spells::{
-    cc_exemption, grants_immunity, load_shapeshift_forms, load_spell_cast_times,
+    cc_exemption, effect_points_int, grants_immunity, load_shapeshift_forms, load_spell_cast_times,
     load_spell_catalog, load_spell_description_variables, load_spell_dispel_types,
     load_spell_durations, load_spell_radii, load_spell_ranges, min_max_range,
     min_max_range_reads_units, min_max_range_with, soft_modify, substitute, Caster, CcExemption,
@@ -364,11 +364,11 @@ pub use models::{
     accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision,
     accumulate_wmo_group_detail_faces, accumulate_wmo_group_link_faces,
     accumulate_wmo_group_pick_collision, anim_paths, authored_half_height, batch_footprint,
-    glue_art_extent, hand_grip_finger_poses, load_m2_animation_summary, load_m2_bounds,
-    load_m2_collision_hull, load_m2_lift_decal_faces, load_m2_mesh, load_m2_mesh_skinned,
-    load_object_model, load_sky_model, load_wmo, load_wmo_collision_tris, m2_owner_reach,
-    m2_ribbon_emitter_count, m2_sequence_visible_textures, m2_texture_transform_count,
-    md20_version, non_separable_billboard_bones, owner_last_rung, owner_last_rung_bucket, parse_m2,
+    glue_art_extent, load_m2_animation_summary, load_m2_bounds, load_m2_collision_hull,
+    load_m2_lift_decal_faces, load_m2_mesh, load_m2_mesh_skinned, load_object_model,
+    load_sky_model, load_wmo, load_wmo_collision_tris, m2_owner_reach, m2_ribbon_emitter_count,
+    m2_sequence_visible_textures, m2_texture_transform_count, md20_version,
+    non_separable_billboard_bones, owner_last_rung, owner_last_rung_bucket, parse_m2,
     parse_m2_animation_lookup, parse_m2_animation_summary, parse_m2_animations,
     parse_m2_attachment_visibility, parse_m2_attachments, parse_m2_bounds, parse_m2_camera,
     parse_m2_cch_marker, parse_m2_collision_hull, parse_m2_event_markers,

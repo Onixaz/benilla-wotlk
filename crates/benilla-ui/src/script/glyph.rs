@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Table, Value};
 
-use super::binding_abi::{flag, number_arg};
+use super::binding_abi::{chop_arg, flag};
 use super::live::{read_live, write_live};
 use super::object::frame_handle_of;
 use super::tooltip::{append_line, clear_content, fire_cleared};
@@ -200,7 +200,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetGlyphSocketInfo",
         lua.create_function(|lua, args: MultiValue| {
-            let index = number_arg(
+            let index = chop_arg(
                 lua,
                 arg(&args, 0),
                 "Usage: GetGlyphSocketInfo(index[, talentGroup])",
@@ -237,7 +237,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GlyphMatchesSocket",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GlyphMatchesSocket(socketIndex)")?;
+            let index = chop_arg(lua, index, "Usage: GlyphMatchesSocket(socketIndex)")?;
             let socket = socket_of(index);
             let Some(sockets) = sockets() else {
                 return Ok(MultiValue::from_vec(vec![Value::Nil]));
@@ -265,7 +265,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PlaceGlyphInSocket",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: PlaceGlyphInSocket(index)")?;
+            let index = chop_arg(lua, index, "Usage: PlaceGlyphInSocket(index)")?;
             let socket = socket_of(index);
             let Some(sockets) = sockets().filter(|_| socket < NUM_GLYPH_SOCKETS) else {
                 return Ok(MultiValue::new());
@@ -292,7 +292,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "RemoveGlyphFromSocket",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: RemoveGlyphFromSocket(index)")?;
+            let index = chop_arg(lua, index, "Usage: RemoveGlyphFromSocket(index)")?;
             let socket = socket_of(index);
             if socket < NUM_GLYPH_SOCKETS && sockets().is_some_and(|s| s.slots[socket] != 0) {
                 write_live(|l| l.send_remove_glyph(socket as u32));
@@ -307,7 +307,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetGlyphLink",
         lua.create_function(|lua, args: MultiValue| {
-            let index = number_arg(
+            let index = chop_arg(
                 lua,
                 arg(&args, 0),
                 "Usage: GetGlyphLink(index[, talentGroup])",
@@ -454,7 +454,7 @@ pub(super) fn install_tooltip_method(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "SetGlyph",
         lua.create_function(|lua, (this, args): (Table, MultiValue)| {
-            let index = number_arg(
+            let index = chop_arg(
                 lua,
                 arg(&args, 0),
                 "Usage: GameTooltip:SetGlyph(glyphSlot[, groupIndex])",

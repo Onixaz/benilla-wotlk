@@ -11,7 +11,7 @@ use std::ops::{Deref, DerefMut};
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{flag, ftol};
+use super::binding_abi::{chop, flag, ftol};
 use super::channel::ChannelCommand;
 use super::get_text::global_text;
 use super::{Model, ScriptValue};
@@ -481,7 +481,7 @@ fn fetch(model: &mut Model, pane: &mut ChannelPane, kind: Kind, name: &str) -> u
 /// The verbs' display index: `lua_isnumber`, then the truncating `lua_tonumber` less one;
 /// `None` for a non-number.
 fn index_arg(lua: &Lua, v: Value) -> mlua::Result<Option<i64>> {
-    Ok(lua.coerce_number(v)?.map(|n| i64::from(ftol(n)) - 1))
+    Ok(lua.coerce_number(v)?.map(|n| i64::from(chop(n)) - 1))
 }
 
 fn count_value(count: u32) -> Value {

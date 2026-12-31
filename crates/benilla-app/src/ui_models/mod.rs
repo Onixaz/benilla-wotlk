@@ -36,7 +36,7 @@ use benilla_world::particles::buffer::EffectLightOverride;
 use benilla_world::particles::{
     spawn_emitter, EmitClock, EmitterFrames, OwnerLoss, ParticleEmitter,
 };
-use benilla_world::rig_anim::{AnimParked, GlobalSeqDrive, RigPose};
+use benilla_world::rig_anim::{AnimClock, AnimParked, AnimPlayer, GlobalSeqDrive, RigPose};
 use benilla_world::rig_palette::{RigPaletteMirrors, RigPalettes, RigPart, RigSkin};
 
 use crate::portrait::{
@@ -345,8 +345,8 @@ struct Tile {
     light_slot: usize,
     /// The model frame camera, and so the render layer, it holds ([`TileFrameCamera`]).
     frame_slot: usize,
-    /// The graph node per `AnimationData` id the file keys a bone for, and its file slot.
-    clips: HashMap<u16, (AnimationNodeIndex, usize)>,
+    /// The clip index per `AnimationData` id the file keys a bone for, and its file slot.
+    clips: HashMap<u16, (u16, usize)>,
     /// The id the player has armed, re-armed only on change.
     armed: Option<u16>,
     /// The mat-anim row its materials read their frame clip from (`anim_slots.w`); `None` when the
@@ -1007,7 +1007,8 @@ fn place_tiles(
         (
             &mut Transform,
             &mut Visibility,
-            Option<&mut AnimationPlayer>,
+            Option<&mut AnimPlayer>,
+            Option<&benilla_assets::ModelAnimations>,
             Option<&mut GlobalSeqDrive>,
         ),
         (
@@ -1065,7 +1066,7 @@ fn place_tiles(
         else {
             continue;
         };
-        let Ok((mut tf, mut vis, player, drive)) = roots.get_mut(tile.root) else {
+        let Ok((mut tf, mut vis, player, anims, drive)) = roots.get_mut(tile.root) else {
             continue;
         };
         let cell = Cell {
@@ -1173,17 +1174,19 @@ fn place_tiles(
             *vis = Visibility::Visible;
         }
         if let Some(mut player) = player {
+            let cursor_ms = pane.play.map_or(0, |ph| ph.cursor_ms as i32);
             if tile.armed != armed {
                 player.stop_all();
-                if let Some((node, _)) = armed.and_then(|id| tile.clips.get(&id)) {
-                    player.play(*node).pause();
+                if let (Some((clip_idx, _)), Some(anims)) =
+                    (armed.and_then(|id| tile.clips.get(&id)), anims)
+                {
+                    if let Some(clip) = anims.clip(*clip_idx) {
+                        player.arm_held(0, *clip_idx, clip, cursor_ms, &AnimClock::default());
+                    }
                 }
                 tile.armed = armed;
-            }
-            if let Some((node, _)) = armed.and_then(|id| tile.clips.get(&id)) {
-                if let Some(active) = player.animation_mut(*node) {
-                    active.seek_to(cursor_s);
-                }
+            } else if armed.and_then(|id| tile.clips.get(&id)).is_some() {
+                player.seek_bone_ms(0, cursor_ms, 0);
             }
         }
         // The file slot the material tracks read: the armed clip's, or, when the armed id keys
@@ -1325,7 +1328,7 @@ fn place_tiles(
             );
         }
         if park {
-            if let Ok((_, mut vis, _, _)) = roots.get_mut(tile.root) {
+            if let Ok((_, mut vis, _, _, _)) = roots.get_mut(tile.root) {
                 *vis = Visibility::Hidden;
             }
             commands.entity(tile.root).insert(AnimParked);
@@ -1519,7 +1522,7 @@ fn push_uv_part(
 
 /// What [`build_tile`] made.
 struct BuiltTile {
-    clips: HashMap<u16, (AnimationNodeIndex, usize)>,
+    clips: HashMap<u16, (u16, usize)>,
     clip_slot: Option<u16>,
     parts: Vec<TilePart>,
     uv_parts: Vec<UvPart>,
@@ -1662,7 +1665,7 @@ fn build_tile(
     // are not applied, since the tile camera is not the world's; no shipped UI file has one.
     let mut pose: Option<RigPose> = None;
     let mut slot: u16 = 0;
-    let mut clips: HashMap<u16, (AnimationNodeIndex, usize)> = HashMap::new();
+    let mut clips: HashMap<u16, (u16, usize)> = HashMap::new();
     if !model.skeleton.joints.is_empty() {
         let p = RigPose::new(root, &model.skeleton).without_camera_billboards();
         slot = RigSkin::allocate_bones(
@@ -1677,17 +1680,12 @@ fn build_tile(
             s
         });
         if let Some(anims) = &model.animations {
-            for c in &anims.clips {
-                clips.entry(c.anim_id).or_insert((c.node, c.seq_index));
+            for (idx, c) in anims.clips.iter().enumerate() {
+                clips.entry(c.anim_id).or_insert((idx as u16, c.seq_index));
             }
-            // A paused player, seeked every frame to the engine's play head.
-            let mut player = AnimationPlayer::default();
-            player.stop_all();
-            commands.entity(root).insert((
-                player,
-                AnimationGraphHandle(anims.graph.clone()),
-                anims.clone(),
-            ));
+            // A held player, seeked every frame to the engine's play head.
+            let player = AnimPlayer::default();
+            commands.entity(root).insert((player, anims.clone()));
             if let Some(drive) = GlobalSeqDrive::new_rig(&anims.global_bones, p.locals.len()) {
                 commands.entity(root).insert(drive);
             }

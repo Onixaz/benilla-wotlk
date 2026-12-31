@@ -3,6 +3,7 @@
 //! it. Pure predicates answering the reference's reason codes, called by [`super::cast_send`]'s
 //! ladder in its order. Only the cast attempt reaches, never the greying walk.
 
+use super::dispel_leg::Stance;
 use super::SpellModifiers;
 use crate::creature_anim::move_flags::MoveFlags;
 use benilla_formats::{RangeUnit, SpellDisplay, SpellRange};
@@ -181,7 +182,7 @@ pub(super) fn cast_aura_refusal(
     None
 }
 
-/// `0x803500`: the send's bound-target check over the object target and, with implicit target 1 (`0x80adc0`-`0x80ade9`), the caster (`0x80357a`), dropping for target aura states (`0x8035ab`, `0x8035d7`, waived) and spells (`0x8035e7`, `0x8035fa`) with 0x6f, and AttributesEx 0x100 (`0x80362a`) with 0x6e; its last leg from `0x80368d` is open as #2351.
+/// `0x803500`: the send's bound-target check over the object target and, with implicit target 1 (`0x80adc0`-`0x80ade9`), the caster (`0x80357a`), dropping for target aura states (`0x8035ab`, `0x8035d7`, waived) and spells (`0x8035e7`, `0x8035fa`) with 0x6f, AttributesEx 0x100 (`0x80362a`) with 0x6e, and nothing to dispel or steal (`0x80368d`, [`super::dispel_leg`]) with 0x56 or 0x57.
 pub(super) fn cast_target_refusal(
     spell: &SpellDisplay,
     spells: &crate::ui_action::Spells,
@@ -195,6 +196,7 @@ pub(super) fn cast_target_refusal(
         Option<&crate::unit_auras::UnitAuras>,
     )>,
     mut waived: impl FnMut() -> bool,
+    stance: impl FnMut(&crate::net::ObjectStore, bool) -> Stance,
 ) -> Option<u8> {
     // `0x80adc0`-`0x80ade9`: the caster joins the list when any implicit target is 1 (the unit itself).
     let cast_self = spell
@@ -268,7 +270,19 @@ pub(super) fn cast_target_refusal(
             return Some(benilla_protocol::messages::wotlk_cast_fail_shared(0x6e));
         }
     }
-    None
+    // A bound object with no unit here leaves the dispel leg to the server.
+    if target_bound && !target.is_some_and(|(store, _)| store.0.is_unit()) {
+        return None;
+    }
+    let units = [
+        target.filter(|_| target_bound).map(|unit| (unit, false)),
+        caster.filter(|_| cast_self).map(|unit| (unit, true)),
+    ];
+    if cast_self && units[1].is_none() {
+        return None;
+    }
+    super::dispel_leg::dispel_refusal(spell, &spells.catalog, &units, stance)
+        .map(benilla_protocol::messages::wotlk_cast_fail_shared)
 }
 
 /// `SPELL_FAILED_NOT_IN_ARENA` and `_ONLY_IN_ARENA` in 3.3.5a's numbering (`0x7396bb`, `0x7396e9`).
@@ -475,15 +489,14 @@ pub(super) const ERR_ONLY_UNDERWATER: u8 = 0x58;
 /// | [`ERR_ONLY_UNDERWATER`] `0x58` | `0x100`: refuses on land (wire `0x60`, `0x739f6a`, `0x739fad`) |
 /// | [`ERR_ONLY_ABOVEWATER`] `0x50` | `0x80`: refuses in water (wire `0x58`, `0x739fe1`, `0x73a00d`) |
 ///
-/// Swimming in 12340 is bit `0x200000` of `[caster+0xa30]` (`0x739f7d`, `0x739fe5`); ours reads the movement word's.
+/// Swimming is the caster's swim status, bit `0x200000` of `[caster+0xa30]` (`0x739f7d`,
+/// `0x739fe5`), set by the swim decision before the swim start applies.
 /// Arm B matters: Fishing ranks 2-4 (7731/7732/18248) carry the bit only in
 /// `ChannelInterruptFlags 0x3cac`. No exemption skips this block. An uncataloged spell passes.
-pub(super) fn cast_water_refusal(
-    move_flags_word: MoveFlags,
-    spell: Option<&SpellDisplay>,
-) -> Option<u8> {
+/// The usable walk's water legs make the same two tests on the same bit (`0x80bbc6`, `0x80bbe4`)
+/// and grey where this refuses ([`super::usable::spell_usable`]).
+pub(super) fn cast_water_refusal(swimming: bool, spell: Option<&SpellDisplay>) -> Option<u8> {
     let d = spell?;
-    let swimming = move_flags_word.intersects(crate::creature_anim::move_flags::SWIMMING);
     // Arm A always; arm B only for a channeled spell.
     let requires = |bit: u32| {
         d.aura_interrupt_flags & bit != 0
@@ -850,37 +863,36 @@ mod tests {
     /// The water refusal's two faces and both arms of each, on the real rows' column values.
     #[test]
     fn cast_water_refusal_reads_both_sides_of_the_surface() {
-        use crate::creature_anim::move_flags as mf;
         // Aquatic Form 1066: AuraInterruptFlags 0x100, so the cast needs water.
         let aquatic = SpellDisplay {
             aura_interrupt_flags: 0x100,
             ..Default::default()
         };
         assert_eq!(
-            cast_water_refusal(MoveFlags::empty(), Some(&aquatic)),
+            cast_water_refusal(false, Some(&aquatic)),
             Some(ERR_ONLY_UNDERWATER)
         );
-        assert_eq!(cast_water_refusal(mf::SWIMMING, Some(&aquatic)), None);
+        assert_eq!(cast_water_refusal(true, Some(&aquatic)), None);
         // Travel Form 783 and every mount: 0x80, refused in water.
         let travel = SpellDisplay {
             aura_interrupt_flags: 0x80,
             ..Default::default()
         };
         assert_eq!(
-            cast_water_refusal(mf::SWIMMING, Some(&travel)),
+            cast_water_refusal(true, Some(&travel)),
             Some(ERR_ONLY_ABOVEWATER)
         );
-        assert_eq!(cast_water_refusal(MoveFlags::empty(), Some(&travel)), None);
+        assert_eq!(cast_water_refusal(false, Some(&travel)), None);
         // Food 433: 0x40080, STANDING_CANCELS | UNDER_WATER_CANCELS.
         let food = SpellDisplay {
             aura_interrupt_flags: 0x4_0080,
             ..Default::default()
         };
         assert_eq!(
-            cast_water_refusal(mf::SWIMMING, Some(&food)),
+            cast_water_refusal(true, Some(&food)),
             Some(ERR_ONLY_ABOVEWATER)
         );
-        assert_eq!(cast_water_refusal(MoveFlags::empty(), Some(&food)), None);
+        assert_eq!(cast_water_refusal(false, Some(&food)), None);
         // Arm B: Fishing ranks 2-4, AuraInterruptFlags 0, ChannelInterruptFlags 0x3cac (with
         // 0x80), AttributesEx 0x21004004 (IS_CHANNELED).
         let fishing_r2 = SpellDisplay {
@@ -890,32 +902,26 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            cast_water_refusal(mf::SWIMMING, Some(&fishing_r2)),
+            cast_water_refusal(true, Some(&fishing_r2)),
             Some(ERR_ONLY_ABOVEWATER),
             "arm A is empty here — only the channel column refuses it"
         );
-        assert_eq!(
-            cast_water_refusal(MoveFlags::empty(), Some(&fishing_r2)),
-            None
-        );
+        assert_eq!(cast_water_refusal(false, Some(&fishing_r2)), None);
         // Summon Baby Shark 25849 carries the channel bit but does not channel.
         let not_channeled = SpellDisplay {
             channel_interrupt_flags: 0x100,
             attributes_ex: 0,
             ..Default::default()
         };
-        assert_eq!(
-            cast_water_refusal(MoveFlags::empty(), Some(&not_channeled)),
-            None
-        );
-        assert_eq!(cast_water_refusal(mf::SWIMMING, Some(&not_channeled)), None);
+        assert_eq!(cast_water_refusal(false, Some(&not_channeled)), None);
+        assert_eq!(cast_water_refusal(true, Some(&not_channeled)), None);
         // Cat Form 768 and Bear Form 5487 carry neither bit.
         let cat = SpellDisplay::default();
-        assert_eq!(cast_water_refusal(MoveFlags::empty(), Some(&cat)), None);
-        assert_eq!(cast_water_refusal(mf::SWIMMING, Some(&cat)), None);
+        assert_eq!(cast_water_refusal(false, Some(&cat)), None);
+        assert_eq!(cast_water_refusal(true, Some(&cat)), None);
         // No record passes.
-        assert_eq!(cast_water_refusal(MoveFlags::empty(), None), None);
-        assert_eq!(cast_water_refusal(mf::SWIMMING, None), None);
+        assert_eq!(cast_water_refusal(false, None), None);
+        assert_eq!(cast_water_refusal(true, None), None);
     }
 
     /// The shipped `Spell.dbc`: exactly seven rows need water, Aquatic Form among them, while the
@@ -949,7 +955,7 @@ mod tests {
         assert!(forbids_water(430), "Drink");
         assert!(forbids_water(818), "Basic Campfire");
         // 12340's Travel Form and riding horse carry neither bit, so the gate passes them mid-swim.
-        let swim = crate::creature_anim::move_flags::SWIMMING;
+        let swim = true;
         for (id, name) in [(783, "Travel Form"), (458, "Brown Horse")] {
             let d = catalog.get(id).unwrap_or_else(|| panic!("{name} missing"));
             assert!(!forbids_water(id), "{name}");
@@ -969,7 +975,7 @@ mod tests {
                 "Fishing {rank} still refuses mid-swim, through the channel column"
             );
             assert_eq!(
-                cast_water_refusal(MoveFlags::empty(), Some(d)),
+                cast_water_refusal(false, Some(d)),
                 None,
                 "and fishes on shore"
             );
@@ -979,23 +985,19 @@ mod tests {
         for (id, name) in [(768, "Cat Form"), (5487, "Bear Form"), (2645, "Ghost Wolf")] {
             let d = catalog.get(id).unwrap_or_else(|| panic!("{name} missing"));
             assert_eq!(d.aura_interrupt_flags & 0x180, 0, "{name} is side-agnostic");
-            assert_eq!(
-                cast_water_refusal(MoveFlags::empty(), Some(d)),
-                None,
-                "{name} on land"
-            );
+            assert_eq!(cast_water_refusal(false, Some(d)), None, "{name} on land");
             assert_eq!(cast_water_refusal(swim, Some(d)), None, "{name} swimming");
         }
 
         // Aquatic Form on land.
         let aquatic = catalog.get(1066).expect("Aquatic Form");
         assert_eq!(
-            cast_water_refusal(MoveFlags::empty(), Some(aquatic)),
+            cast_water_refusal(false, Some(aquatic)),
             Some(ERR_ONLY_UNDERWATER),
             "on land, Aquatic Form refuses: it is underwater-only"
         );
         assert_eq!(
-            cast_water_refusal(crate::creature_anim::move_flags::SWIMMING, Some(aquatic)),
+            cast_water_refusal(true, Some(aquatic)),
             None,
             "swimming, it goes through"
         );
@@ -1395,6 +1397,7 @@ mod tests {
             self_owner_auras: None,
             target_auras: None,
             self_move_flags: MoveFlags::empty(),
+            self_swimming: false,
             auto_dismount: true,
             stand_state: 0,
             auto_stand: true,
@@ -2024,7 +2027,15 @@ mod cc_refusal_tests {
             Option<&crate::unit_auras::UnitAuras>,
         )>,
                      waived: bool| {
-            cast_target_refusal(d, &spells, bound, target, caster, || waived)
+            cast_target_refusal(
+                d,
+                &spells,
+                bound,
+                target,
+                caster,
+                || waived,
+                |_, _| Stance::Unknown,
+            )
         };
         let need_state = SpellDisplay {
             target_aura_state: 1,

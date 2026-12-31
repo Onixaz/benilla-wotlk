@@ -7,7 +7,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, number_arg};
+use super::binding_abi::{coerced_number, ftol, ftol_arg};
 use super::socket::{self, Held};
 use super::Model;
 
@@ -96,9 +96,17 @@ fn open_record(model: &Model, held: &Held) -> Option<(RefundView, i64)> {
     (left > 0).then_some((r, left))
 }
 
+/// `isEquipped`, which is not the boolean coercion: a bare `lua_tonumber` and `_ftol2`'s i32
+/// tested against 0 (`0x5d8de3`, `0x5d8fe8`, `0x5d91eb`). So a boolean or a word reads 0, the
+/// bag's slot, and a numeric string is its number: `true` and `"yes"` read the bag, `"-1"` and
+/// `" 2"` the worn slot. The stock UI passes 1 or nil.
+fn equipped_arg(lua: &Lua, v: Value) -> bool {
+    ftol(coerced_number(lua, Some(v))) != 0
+}
+
 fn args(lua: &Lua, bag: Value, slot: Value, usage: &'static str) -> mlua::Result<(i64, u32)> {
-    let bag = i64::from(number_arg(lua, bag, usage)?);
-    let slot = number_arg(lua, slot, usage)?;
+    let bag = i64::from(ftol_arg(lua, bag, usage)?);
+    let slot = ftol_arg(lua, slot, usage)?;
     Ok((bag, u32::try_from(slot).unwrap_or(u32::MAX)))
 }
 
@@ -142,8 +150,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             const USAGE: &str = "Usage: GetContainerItemPurchaseInfo(index, slot[, isEquipped])";
             let (bag, slot) = args(lua, bag, slot, USAGE)?;
             let model = crate::script::model_mut_of(lua);
-            let Some(held) = held_at(&model, bag, slot, bool_or_default(Some(&equipped), false))
-            else {
+            let Some(held) = held_at(&model, bag, slot, equipped_arg(lua, equipped)) else {
                 return Ok(MultiValue::new());
             };
             let Some((r, left)) = open_record(&model, &held) else {
@@ -170,9 +177,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 const USAGE: &str =
                     "Usage: ContainerItemPurchaseItem(bag, slot, itemIndex[, isEquipped])";
                 let (bag, slot) = args(lua, bag, slot, USAGE)?;
-                let index = number_arg(lua, index, USAGE)?;
+                let index = ftol_arg(lua, index, USAGE)?;
                 let model = crate::script::model_mut_of(lua);
-                let equipped = bool_or_default(Some(&equipped), false);
+                let equipped = equipped_arg(lua, equipped);
                 let cost = {
                     let Some(held) = held_at(&model, bag, slot, equipped) else {
                         return Ok(MultiValue::new());
@@ -225,7 +232,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             const USAGE: &str = "Usage: ContainerRefundItemPurchase(index, slot[, isEquipped])";
             let (bag, slot) = args(lua, bag, slot, USAGE)?;
             let mut model = crate::script::model_mut_of(lua);
-            let equipped = bool_or_default(Some(&equipped), false);
+            let equipped = equipped_arg(lua, equipped);
             let item = held_at(&model, bag, slot, equipped)
                 .map(|h| h.guid())
                 .filter(|&g| record(&model, g).is_some());
@@ -381,6 +388,51 @@ mod tests {
         assert_eq!(s.arity("GetContainerItemPurchaseInfo(0, 1)").unwrap(), 5);
         s = script_with_purchase(vec![enchant(2)]);
         assert_eq!(s.arity("GetContainerItemPurchaseInfo(0, 1)").unwrap(), 0);
+    }
+
+    /// `isEquipped` is `lua_tonumber` and `_ftol2` against 0, not the boolean coercion
+    /// (`0x5d8de3`, `0x5d8fe8`, `0x5d91eb`): `true` and a word read 0, the bag's slot that holds the
+    /// purchase; a nonzero number or numeric string, and NaN or 2^32 (`0x8000_0000`), the worn
+    /// slot, empty here.
+    #[test]
+    fn is_equipped_is_a_number_through_ftol() {
+        let bag = [
+            "true", "'true'", "'yes'", "'on'", "0.5", "'0.5'", "-0.5", "{}", "nil",
+        ];
+        let worn = [
+            "1", "'1'", "'-1'", "' 2'", "-1", "0/0", "2^32", "-2^32", "1/0",
+        ];
+        let mut s = script_with_purchase(Vec::new());
+        s.set_merchant(Some(MerchantState::default()));
+        for (args, held) in bag
+            .iter()
+            .map(|a| (a, true))
+            .chain(worn.iter().map(|a| (a, false)))
+        {
+            let want = if held { 5 } else { 0 };
+            assert_eq!(
+                s.arity(&format!("GetContainerItemPurchaseInfo(0, 1, {args})"))
+                    .unwrap(),
+                want,
+                "GetContainerItemPurchaseInfo isEquipped {args}"
+            );
+            assert_eq!(
+                s.arity(&format!("GetContainerItemPurchaseItem(0, 1, 1, {args})"))
+                    .unwrap()
+                    > 0,
+                held,
+                "GetContainerItemPurchaseItem isEquipped {args}"
+            );
+            s.run(&format!("ContainerRefundItemPurchase(0, 1, {args})"))
+                .unwrap();
+            let sends = s.take_refund_sends();
+            assert_eq!(
+                sends.is_empty(),
+                !held,
+                "ContainerRefundItemPurchase isEquipped {args}"
+            );
+            s.take_shown();
+        }
     }
 
     /// The refund goes out only while a merchant is open; else the bag error line.

@@ -11,7 +11,7 @@ use mlua::{Lua, MultiValue, Value};
 use super::api::{encounter_info, fire, num, read, text, values};
 use super::engine::LfgModel;
 use super::{LfgName, LfgRequest};
-use crate::script::binding_abi::number_arg;
+use crate::script::binding_abi::{chop_arg, ftol_arg, int_arg, IntCast};
 
 /// The event every change to the shown list fires (469).
 const UPDATE: &str = "UPDATE_LFG_LIST";
@@ -490,6 +490,18 @@ fn compare(
     Ordering::Equal
 }
 
+/// `row` with the string at `at` through the profanity masker, asked once the engine is put back.
+fn masked_at(lua: &Lua, mut row: MultiValue, at: usize) -> mlua::Result<MultiValue> {
+    let held = match row.get(at) {
+        Some(Value::String(s)) => Some(s.to_str()?.to_string()),
+        _ => None,
+    };
+    if let Some(held) = held {
+        row[at] = text(lua, &crate::script::calls::masked(lua, &held))?;
+    }
+    Ok(row)
+}
+
 /// The 28 values every result ends with (`0x5529e0`); with no player, eight nils, `false`, then
 /// nineteen nils.
 fn stats_values(p: Option<&Player>, out: &mut Vec<Value>) {
@@ -543,8 +555,16 @@ fn unknown(lua: &Lua) -> String {
         .unwrap_or_else(|_| "Unknown".into())
 }
 
-fn index_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<Option<usize>> {
-    let n = number_arg(lua, v, usage)?;
+/// A 1-based result index, 0-based; the cast is the binding's: `lua_tointeger` in
+/// `SearchLFGGetResults` (`0x556005`), inline in `SearchLFGGetPartyResults` (`0x5562b8`) and
+/// `SearchLFGGetEncounterResults` (`0x553c9f`).
+fn index_arg(
+    lua: &Lua,
+    v: Value,
+    usage: &'static str,
+    cast: IntCast,
+) -> mlua::Result<Option<usize>> {
+    let n = int_arg(lua, v, usage, cast)?;
     Ok(usize::try_from((n as i64).wrapping_sub(1)).ok())
 }
 
@@ -587,9 +607,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SearchLFGGetResults",
         lua.create_function(|lua, index: Value| {
-            let index = index_arg(lua, index, "Usage: SearchLFGGetResults(index)")?;
+            let index = index_arg(
+                lua,
+                index,
+                "Usage: SearchLFGGetResults(index)",
+                IntCast::ToInteger,
+            )?;
             let unknown = unknown(lua);
-            read(lua, |_m, lfg| {
+            let row = read(lua, |_m, lfg| -> mlua::Result<MultiValue> {
                 let s = &lfg.search;
                 let Some((map, difficulty)) = dungeon_scope(lfg) else {
                     return Ok(MultiValue::new());
@@ -637,7 +662,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 ];
                 stats_values(Some(p), &mut out);
                 Ok(values(out))
-            })
+            })?;
+            // The fifth value, the comment, is masked on a copy (`0x556166`).
+            masked_at(lua, row, 4)
         })?,
     )?;
 
@@ -647,10 +674,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SearchLFGGetPartyResults",
         lua.create_function(|lua, (index, member): (Value, Value)| {
             let usage = "Usage: SearchLFGGetPartyResults(index, partyIndex)";
-            let index = index_arg(lua, index, usage)?;
-            let member = number_arg(lua, member, usage)? as i64;
+            let index = index_arg(lua, index, usage, IntCast::Chop)?;
+            let member = chop_arg(lua, member, usage)? as i64;
             let unknown = unknown(lua);
-            read(lua, |m, lfg| {
+            let mut found = false;
+            let row = read(lua, |m, lfg| -> mlua::Result<MultiValue> {
                 let s = &lfg.search;
                 let Some((party, _)) = index.and_then(|i| s.shown.row(s.solo_first, i)) else {
                     return Ok(MultiValue::new());
@@ -662,6 +690,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let mut out = Vec::with_capacity(34);
                 match hit {
                     Some((p, name)) => {
+                        found = true;
                         let friend = m.friend_of(p.guid).is_some();
                         let ignored = m.ignore_named(&name.name);
                         out.push(text(lua, &name.name)?);
@@ -690,7 +719,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     }
                 }
                 Ok(values(out))
-            })
+            })?;
+            // The sixth value, a member's comment, is masked on a copy (`0x55645a`).
+            if found {
+                masked_at(lua, row, 5)
+            } else {
+                Ok(row)
+            }
         })?,
     )?;
 
@@ -700,8 +735,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SearchLFGGetEncounterResults",
         lua.create_function(|lua, (index, encounter): (Value, Value)| {
             let usage = "Usage: SearchLFGGetEncounterResults(index, encounterIndex)";
-            let index = index_arg(lua, index, usage)?;
-            let encounter = number_arg(lua, encounter, usage)? as i64 - 1;
+            let index = index_arg(lua, index, usage, IntCast::Chop)?;
+            let encounter = ftol_arg(lua, encounter, usage)? as i64 - 1;
             read(lua, |_m, lfg| {
                 let s = &lfg.search;
                 let Some((map, difficulty)) = dungeon_scope(lfg) else {
@@ -726,8 +761,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SearchLFGJoin",
         lua.create_function(|lua, (kind, id): (Value, Value)| {
             let usage = "Usage: SearchLFGJoin(typeID, lfgID)";
-            let kind = number_arg(lua, kind, usage)? as i64;
-            let id = number_arg(lua, id, usage)? as i64;
+            let kind = chop_arg(lua, kind, usage)? as i64;
+            let id = chop_arg(lua, id, usage)? as i64;
             // The lists cleared and `UPDATE_LFG_LIST` (`0x558f13`), then the join's send.
             let mut sends = Vec::new();
             let fired = super::api::write(lua, |_, lfg| {

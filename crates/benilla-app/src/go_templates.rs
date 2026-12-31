@@ -32,6 +32,8 @@ pub(crate) struct GoTemplate {
     pub(crate) seats: u32,
     /// CHAIR (type 7) only: property `0x5e`, `data[2]`, use by the creator alone (`0x710410`).
     pub(crate) creator_only: bool,
+    /// SUMMONING_RITUAL (type 18) only: property `0xa`, `data[1]`, the spell its use check reads (`0x712080`).
+    pub(crate) ritual_spell: u32,
     /// The hover tooltip's first line.
     pub(crate) name: String,
     /// Open-lock cast bar text (`+0xc`, `0x70ba70`).
@@ -50,6 +52,8 @@ pub(crate) struct GoTemplate {
     /// Quest required in the active player's quest log for highlight eligibility (`0x70f580`,
     /// property `0x14` via `0x746190`); `0` is no quest requirement.
     pub(crate) quest_id: u32,
+    /// CAPTURE_POINT (type 29) only.
+    pub(crate) capture_point: Option<CapturePointTemplate>,
     /// MEETINGSTONE (type 23) only.
     pub(crate) meeting_stone: Option<MeetingStoneTemplate>,
     /// MO_TRANSPORT (type 15) only: the transport timetable's inputs.
@@ -88,6 +92,15 @@ pub(crate) struct DestructibleTemplate {
     pub(crate) model_data: u32,
     /// The template's display, the intact state's model.
     pub(crate) display_id: u32,
+}
+
+/// A CAPTURE_POINT template's slots, 12340 properties `0x18` and `0x43` (`0x710940`).
+#[derive(Clone, Copy)]
+pub(crate) struct CapturePointTemplate {
+    /// `data[0]`, in yards.
+    pub(crate) radius: u32,
+    /// `data[2]`, the world state the point drives.
+    pub(crate) world_state: u32,
 }
 
 /// A MEETINGSTONE template's slots, 12340 properties `0x33` to `0x35` (`0x7121e0`, `0x7108d0`): the
@@ -244,6 +257,10 @@ impl GameObjectTemplates {
         let quest_id = quest_id_slot(type_id)
             .map(|slot| data[slot].max(0) as u32)
             .unwrap_or(0);
+        let capture_point = (type_id == 29).then(|| CapturePointTemplate {
+            radius: data[0] as u32,
+            world_state: data[2] as u32,
+        });
         let meeting_stone = (type_id == 23).then(|| MeetingStoneTemplate {
             min_level: data[0].max(0) as u32,
             max_level: data[1].max(0) as u32,
@@ -290,6 +307,12 @@ impl GameObjectTemplates {
         } else {
             (0, false)
         };
+        // Property `0xa` of the ritual's columns is `data[1]` (`0x746190`).
+        let ritual_spell = if type_id == 18 {
+            data[1].max(0) as u32
+        } else {
+            0
+        };
         // DESTRUCTIBLE_BUILDING (type 33) only: property `0x7c`, `data[18]` (`0x710be0`).
         let destructible = (type_id == 33).then(|| DestructibleTemplate {
             model_data: data[18].max(0) as u32,
@@ -304,6 +327,7 @@ impl GameObjectTemplates {
                 display_id,
                 seats,
                 creator_only,
+                ritual_spell,
                 name,
                 open_text,
                 close_text,
@@ -311,6 +335,7 @@ impl GameObjectTemplates {
                 highlight_column,
                 floating_tooltip,
                 quest_id,
+                capture_point,
                 meeting_stone,
                 mo_transport,
                 text_page,
@@ -348,7 +373,7 @@ impl GameObjectTemplates {
     }
 
     /// The spawn's template entry: the descriptor's where it was recorded, else the guid's.
-    fn entry(&self, guid: u64) -> Option<u32> {
+    pub(crate) fn entry(&self, guid: u64) -> Option<u32> {
         let recorded = self.entry_of.read().unwrap().get(&guid).copied();
         recorded.or_else(|| guid::entry(guid))
     }
@@ -711,5 +736,17 @@ mod tests {
                 "type {type_id} must not take the cursor arm — it carries no semantic 0x13"
             );
         }
+    }
+
+    /// Property `0xa` (`0x712080`): a ritual's spell is its `data[1]`, and no other type has one here.
+    #[test]
+    fn a_rituals_spell_is_its_second_column() {
+        let mut t = GameObjectTemplates::default();
+        let mut data = [0i32; 24];
+        (data[1], data[10]) = (61993, 5);
+        t.insert(9100, 18, 0, "ritual".into(), &data);
+        t.insert(9101, 10, 0, "goober".into(), &data);
+        assert_eq!(t.templates.get(9100).expect("cached").ritual_spell, 61993);
+        assert_eq!(t.templates.get(9101).expect("cached").ritual_spell, 0);
     }
 }

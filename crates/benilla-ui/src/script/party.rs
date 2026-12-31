@@ -8,9 +8,10 @@
 //! The raid roster is one array, the player included, because the reference's count bounds the
 //! very array `GetRaidRosterInfo` indexes: the wire's members, then ours (`0x6d900a`).
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, number_arg, optional_string};
+use super::binding_abi::{bool_or_default, chop_arg, ftol_arg, optional_string};
 use super::{Model, ScriptValue};
 
 /// One party member; everything else about them is the unit snapshot under their `partyN` token.
@@ -740,7 +741,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetRaidRosterInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetRaidRosterInfo(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetRaidRosterInfo(index)")?;
             let (row, loot_master) = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -782,7 +783,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetPartyMember(id) → 1 for a filled 1-based slot, else nil.
     g.set(
         "GetPartyMember",
-        lua.create_function(|lua, id: i64| {
+        lua.create_function(|lua, id: NumArg| {
+            // `is-number` or the usage error, the inline cast's low dword less 1, tested unsigned
+            // against 4 (`0x52c206`): past it the same usage error (`0x52c215`).
+            const USAGE: &str = "Usage: GetPartyMember(1-4)";
+            let id = super::binding_abi::chop_arg(lua, id, USAGE)? as u32;
+            if id.wrapping_sub(1) >= 4 {
+                return Err(mlua::Error::runtime(USAGE));
+            }
+            let id = i64::from(id);
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
@@ -983,6 +992,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "UninviteUnit",
         lua.create_function(|lua, (unit, reason): (Value, Value)| {
+            // Ahead of the arguments (`0x51a7cf`).
+            if !super::taint::hardware_event_allows(lua) {
+                return Ok(());
+            }
             let unit = optional_string(lua, &unit).unwrap_or_default();
             let reason: String = optional_string(lua, &reason)
                 .unwrap_or_default()
@@ -1066,7 +1079,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if !loot_gate(lua) {
                 return Ok(());
             }
-            let n = number_arg(lua, n, "Usage: SetLooThreshold(threshold)")? as u32;
+            let n = ftol_arg(lua, n, "Usage: SetLooThreshold(threshold)")? as u32;
             // 2..=6, an unsigned compare past 2 (`0x52deec`), else an error (`0x52df27`).
             if n.wrapping_sub(2) > 4 {
                 return Err(mlua::Error::runtime(
@@ -1140,8 +1153,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetRaidSubgroup",
         lua.create_function(|lua, (index, group): (Value, Value)| {
-            let index = number_arg(lua, index, "Usage: SetRaidSubgroup(index, group)")?;
-            let group = number_arg(lua, group, "Usage: SetRaidSubgroup(index, group)")?;
+            let index = chop_arg(lua, index, "Usage: SetRaidSubgroup(index, group)")?;
+            let group = chop_arg(lua, group, "Usage: SetRaidSubgroup(index, group)")?;
             super::calls::make(
                 lua,
                 super::ScriptCall::Party(PartyRequest::SetSubgroup {
@@ -1155,8 +1168,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SwapRaidSubgroup",
         lua.create_function(|lua, (index, other): (Value, Value)| {
-            let index = number_arg(lua, index, "Usage: SwapRaidSubgroup(index1, index2)")?;
-            let other = number_arg(lua, other, "Usage: SwapRaidSubgroup(index1, index2)")?;
+            let index = chop_arg(lua, index, "Usage: SwapRaidSubgroup(index1, index2)")?;
+            let other = chop_arg(lua, other, "Usage: SwapRaidSubgroup(index1, index2)")?;
             super::calls::make(
                 lua,
                 super::ScriptCall::Party(PartyRequest::SwapSubgroup {
@@ -1293,7 +1306,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSavedInstanceInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetSavedInstanceInfo(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetSavedInstanceInfo(index)")?;
             let row = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -1342,7 +1355,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Value::Boolean(extend) = extend else {
                 return Err(mlua::Error::RuntimeError(USAGE.into()));
             };
-            let index = number_arg(lua, index, USAGE)?;
+            let index = chop_arg(lua, index, USAGE)?;
             let template = super::get_text::global_text(
                 lua,
                 if extend {
@@ -1414,7 +1427,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetRaidRosterSelection",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: SetRaidRosterSelection(index)")?;
+            let index = chop_arg(lua, index, "Usage: SetRaidRosterSelection(index)")?;
             let mut model = crate::script::model_mut_of(lua);
             model.raid_selection = i64::from(index);
             Ok(())
@@ -1605,7 +1618,18 @@ mod tests {
         assert_eq!(s.eval::<i64>("return GetPartyMember(1)").unwrap(), 1);
         assert_eq!(s.eval::<i64>("return GetPartyMember(2)").unwrap(), 1);
         assert!(s.eval::<bool>("return GetPartyMember(3) == nil").unwrap());
-        assert!(s.eval::<bool>("return GetPartyMember(0) == nil").unwrap());
+        assert!(s.eval::<bool>("return GetPartyMember(4) == nil").unwrap());
+        // The inline cast keeps the low dword: 2^32 + 1 is member 1, where `_ftol2` would give
+        // 0x80000000 and raise.
+        assert_eq!(s.eval::<i64>("return GetPartyMember(2^32 + 1)").unwrap(), 1);
+        // Past 1..4 the usage error, as a non-number (`0x52c215` -> `0x52c255`).
+        for bad in ["0", "-1", "5", "0/0", "2^31", "'x'"] {
+            let e = s
+                .eval::<mlua::Value>(&format!("return GetPartyMember({bad})"))
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("Usage: GetPartyMember(1-4)"), "{bad}: {e}");
+        }
         assert_eq!(s.eval::<i64>("return GetPartyLeaderIndex()").unwrap(), 1);
         assert!(s.eval::<bool>("return IsPartyLeader() == nil").unwrap());
         let (method, master) = s

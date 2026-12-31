@@ -20,15 +20,19 @@ mod aim;
 mod camera;
 mod control;
 pub(crate) mod facing;
+mod interact;
 mod override_bar;
 pub(crate) use aim::{AimFacts, Angles, LiveAim, MoveFlags2, VehicleAim};
 pub(crate) use camera::{ClearCentre, VehicleHead};
+#[cfg(test)]
+pub(crate) use interact::SEAT_FLAG_CAN_INTERACT;
+pub(crate) use interact::{UnitGate, UnitInteraction};
 pub(crate) use override_bar::update_override_bar;
 mod passenger;
 mod place;
 mod ride;
 mod seats;
-mod shot;
+pub(crate) mod shot;
 mod targeting;
 mod transit;
 
@@ -712,6 +716,8 @@ pub(crate) fn run_request(world: &mut World, request: VehicleRequest) {
     let at = crate::player::mover_sync::input_time(world);
     if sets_mover_pitch(world, request) {
         crate::player::mover_sync::set_ends_auto_move(world);
+        // Then the loot, ahead of the pitch's event (`0x72eb53`).
+        crate::ui_loot::close_on_move_start_now(world);
     }
     let Ok((angles, leave)) = world.run_system_cached_with(request_step, (request, at)) else {
         return;
@@ -1501,5 +1507,36 @@ mod tests {
             (vec![], false),
             "a pet's"
         );
+    }
+
+    /// `VehicleAimIncrement`'s pitch set closes the loot inside its call (`0x5fb503` ->
+    /// `0x72eb53`); a full-speed pitcher takes the other set (`0x5fb426`) and keeps it open.
+    #[test]
+    fn an_aim_request_that_sets_the_pitch_closes_the_loot() {
+        for (flags2, closes) in [(0, true), (aim::FLAG2_FULL_SPEED_PITCHING, false)] {
+            let mut world = World::new();
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            world.insert_resource(crate::net::NetCommands(tx));
+            world.init_resource::<crate::items::Items>();
+            world.init_resource::<crate::ui_loot::LootState>();
+            world.init_resource::<GuidIndex>();
+            world.init_resource::<VehicleTables>();
+            world.init_resource::<aim::VehicleAim>();
+            world.insert_resource(MoverGlobal(ME));
+            let mut player = crate::player::Player::default();
+            player.set_move_flags2(flags2);
+            world.insert_resource(player);
+            world
+                .resource_mut::<crate::ui_loot::LootState>()
+                .open_for_test(CART, 1, 0, Vec::new());
+
+            run_request(&mut world, VehicleRequest::AimChange(0.1));
+
+            let open = world
+                .resource::<crate::ui_loot::LootState>()
+                .source()
+                .is_some();
+            assert_eq!(!open, closes, "flags2 {flags2:#x}");
+        }
     }
 }

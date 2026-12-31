@@ -457,7 +457,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSkillLineInfo",
         lua.create_function(|lua, index: Value| {
-            let index = binding_abi::number_arg(lua, index, "Usage: GetSkillLineInfo(index)")?;
+            let index = binding_abi::chop_arg(lua, index, "Usage: GetSkillLineInfo(index)")?;
             let Some(n) = usize::try_from(index).ok().and_then(|i| i.checked_sub(1)) else {
                 return out_of_range_tuple(lua);
             };
@@ -544,7 +544,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             verb,
             lua.create_function(move |lua, index: Value| {
-                let index = binding_abi::number_arg(lua, index, usage)?;
+                let index = binding_abi::ftol_arg(lua, index, usage)?;
                 if write_list(lua, |list| set_collapsed(list, index, collapse)) {
                     super::tick::fire_event_into(lua, "SKILL_LINES_CHANGED", Vec::new());
                 }
@@ -558,7 +558,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedSkill",
         lua.create_function(|lua, index: Value| {
-            let index = binding_abi::number_arg(lua, index, "Usage: SetSelectedSkill(index)")?;
+            let index = binding_abi::chop_arg(lua, index, "Usage: SetSelectedSkill(index)")?;
             write_list(lua, |list| set_selected(list, index));
             Ok(())
         })?,
@@ -601,7 +601,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             verb,
             lua.create_function(move |lua, index: Value| {
-                let index = binding_abi::number_arg(lua, index, usage)?;
+                let index = binding_abi::chop_arg(lua, index, usage)?;
                 if usize::try_from(index).is_ok_and(|i| apply(lua, i)) {
                     super::tick::fire_event_into(lua, "SKILL_LINES_CHANGED", Vec::new());
                 }
@@ -643,7 +643,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "BuySkillTier",
         lua.create_function(|lua, index: Value| {
-            let index = binding_abi::number_arg(lua, index, "Usage: BuySkillTier(index)")?;
+            let index = binding_abi::chop_arg(lua, index, "Usage: BuySkillTier(index)")?;
             let line = read_list(lua, |list, live| {
                 let points = skill_points(list, live);
                 usize::try_from(index)
@@ -664,7 +664,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "AbandonSkill",
         lua.create_function(|lua, index: Value| {
-            let index = binding_abi::number_arg(lua, index, "Usage: AbandonSkill(index)")?;
+            let index = binding_abi::chop_arg(lua, index, "Usage: AbandonSkill(index)")?;
             let line = read_list(lua, |list, _| {
                 let n = usize::try_from(index).ok()?.checked_sub(1)?;
                 Some(match *rows(list).get(n)? {

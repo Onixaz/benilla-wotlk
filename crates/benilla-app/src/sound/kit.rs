@@ -291,6 +291,9 @@ pub(super) enum Latch {
     /// The unit's emote voice, `[unit+0x934]`: it blocks nothing, a new emote voice stops the
     /// sounding one. Shared by the text-emote voice and the `$CSD` anim event.
     EmoteVoice,
+    /// The taxi mount's call, one handle for the client (`0xb4ae5c`): no next call is counted
+    /// while it sounds ([`super::creature`]).
+    TaxiCall,
     /// The one loop of a doodad or a GameObject ([`super::emitter_pool`]).
     ObjectLoop,
     /// A map chunk's own sound, by its place in its tile's list ([`super::chunk_sound`]).
@@ -1292,6 +1295,12 @@ impl ActiveChannel {
     /// The entity this channel belongs to, if any.
     pub(super) fn source(&self) -> Option<Entity> {
         self.source
+    }
+
+    /// The object the channel is attached to.
+    #[cfg(test)]
+    pub(super) fn attached(&self) -> Option<Entity> {
+        self.attached
     }
 
     /// The volume the shot was opened at, its caller's share in.

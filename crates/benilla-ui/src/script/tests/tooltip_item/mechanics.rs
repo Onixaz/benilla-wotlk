@@ -739,6 +739,16 @@ fn a_looted_roll_shows_its_lines_and_never_the_placeholder() {
     )
     .unwrap();
         let lines = super::lines_of(&mut s);
+        // 1 is taken from the double before the inline cast (`0x62e56d`): 0.5 is the first slot.
+        // The lines are cleared first: a slot with no item leaves the tooltip as it was.
+        s.run("TT:ClearLines()").unwrap();
+        assert!(super::lines_of(&mut s).is_empty());
+        s.run("TT:SetLootItem(0.5)").unwrap();
+        assert_eq!(
+            super::lines_of(&mut s),
+            lines,
+            "SetLootItem(0.5) is SetLootItem(1)"
+        );
         let texts: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
         assert!(
             !texts.contains(&"[ITEM_RANDOM_ENCHANT]"),

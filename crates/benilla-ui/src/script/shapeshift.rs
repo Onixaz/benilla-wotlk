@@ -2,6 +2,7 @@
 //! `GetShapeshiftForm`, over the stance list and form byte read at the call; flags answer 1/nil and
 //! the cooldown is the reference's `(start, duration, enable)`.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::bool_or_default;
@@ -141,6 +142,21 @@ pub(super) fn current_form_index(model: &Model, shifted_only: bool) -> u32 {
     }
 }
 
+/// The stance bindings' index (`0x53de90`, `0x53c180`, `0x53c0f0`): no `is-number`, but a bare
+/// `lua_tonumber` compared with 0.0, so a non-number and 0 itself raise the usage error while NaN
+/// passes; then the inline cast, its low dword handed on (`0x53dee6`).
+fn form_arg(
+    lua: &Lua,
+    v: impl crate::script::binding_abi::NumberArg,
+    usage: &'static str,
+) -> mlua::Result<u32> {
+    let n = super::binding_abi::bare_number(lua, v);
+    if n == 0.0 {
+        return Err(mlua::Error::runtime(usage));
+    }
+    Ok(super::binding_abi::chop(n) as u32)
+}
+
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
@@ -164,7 +180,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "GetShapeshiftFormInfo",
-        lua.create_function(|lua, i: u32| {
+        lua.create_function(|lua, i: NumArg| {
+            let i = form_arg(lua, i, "Usage: GetShapeshiftFormInfo(index)")?;
             let forms = forms(lua);
             let Some(form) = form_at(&forms, i) else {
                 return Ok(MultiValue::from_vec(vec![Value::Nil]));
@@ -188,7 +205,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // The live bar reads the spell's cooldown at the call (`0x53c180` -> `0x809000`).
     g.set(
         "GetShapeshiftFormCooldown",
-        lua.create_function(|lua, i: u32| {
+        lua.create_function(|lua, i: NumArg| {
+            let i = form_arg(lua, i, "Usage: GetShapeshiftFormCooldown(index)")?;
             let now = crate::script::clock::now(lua);
             let live = super::read_live(|l| l.shapeshift_forms().is_some()).unwrap_or(false);
             let forms = forms(lua);
@@ -218,7 +236,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "CastShapeshiftForm",
-        lua.create_function(|lua, i: u32| {
+        lua.create_function(|lua, i: NumArg| {
+            let i = form_arg(lua, i, "Usage: CastShapeshiftForm(index)")?;
             let spell = form_at(&forms(lua), i).map(|f| f.view.spell_id);
             if let Some(spell_id) = spell {
                 super::calls::make(lua, super::ScriptCall::CastShapeshiftForm(spell_id));

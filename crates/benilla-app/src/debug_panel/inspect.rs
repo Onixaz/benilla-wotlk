@@ -137,7 +137,7 @@ pub(super) struct InspectStores<'w, 's> {
         's,
         (
             &'static crate::go_anim::GoAnim,
-            &'static AnimationPlayer,
+            &'static benilla_world::rig_anim::AnimPlayer,
             &'static benilla_assets::ModelAnimations,
         ),
     >,
@@ -597,15 +597,11 @@ pub(super) fn inspect_ui(
     // one the completion advance must end or the held rest pose, and its repeat.
     // `transition · loops` is a door stuck mid-motion.
     let anim_line = anim_line.or_else(|| {
-        let (id, transient, repeat) = net_entity
+        let (id, transient, loops) = net_entity
             .and_then(|p| go_anims.get(p).ok())
             .and_then(|(go, player, anims)| crate::go_anim::armed_anim(go, player, anims))?;
         let kind = if transient { "transition" } else { "rest" };
-        let repeat = match repeat {
-            bevy::animation::RepeatAnimation::Forever => " · loops".to_string(),
-            bevy::animation::RepeatAnimation::Never => String::new(),
-            bevy::animation::RepeatAnimation::Count(n) => format!(" · ×{n}"),
-        };
+        let repeat = if loops { " · loops" } else { "" };
         Some(format!("anim {} · {kind}{repeat}", fmt(id)))
     });
     // The light lane and the attach that found it; absent until the anchor resolves once.

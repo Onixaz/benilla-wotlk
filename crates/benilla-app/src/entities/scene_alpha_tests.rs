@@ -2,8 +2,6 @@
 //! (`0x821a20` at `0x79ac13`), after the time advance and its key handlers (`0x81c9c0` at
 //! `0x79ac08`): the batch draws or hides on the sequence and time this frame left.
 
-use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle, AnimationNodeIndex};
-use bevy::animation::{AnimationClip, AnimationPlayer};
 use bevy::app::AnimationSystems;
 use bevy::mesh::MeshTag;
 use bevy::prelude::*;
@@ -13,20 +11,19 @@ use benilla_assets::{AnimClip, ModelAnimations};
 use benilla_formats::{AlphaAnim, AlphaSeq, ModelBlend, ScalarAnim};
 use benilla_world::doodad_anim::MatAnim;
 use benilla_world::model_render::{ModelKind, ModelPart};
+use benilla_world::rig_anim::{advance_anim_clock, AnimClock, AnimPlayer, ArmParams};
 
-/// The world crate's alpha lane as the game registers it, Bevy's advance, the rig evaluator, the
-/// units' key handlers and the unit-lane writer, over a fixed `step_ms` clock.
+/// The world crate's alpha lane as the game registers it, the animation clock advance, the rig
+/// evaluator, the units' key handlers and the unit-lane writer, over a fixed `step_ms` clock.
 fn scene_app(step_ms: u64) -> App {
-    use bevy::animation::transition::{advance_transitions, expire_completed_transitions};
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-        .init_asset::<AnimationClip>()
-        .init_asset::<AnimationGraph>()
         .init_asset::<benilla_assets::materials::WowModelMaterial>()
         .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(step_ms),
         ))
+        .init_resource::<AnimClock>()
         .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
         .init_resource::<benilla_world::rig_palette::RigPalettes>()
         .init_resource::<benilla_world::dev_state::DebugState>()
@@ -45,9 +42,7 @@ fn scene_app(step_ms: u64) -> App {
     app.add_systems(
         PostUpdate,
         (
-            advance_transitions,
-            bevy::animation::advance_animations,
-            expire_completed_transitions,
+            advance_anim_clock,
             benilla_world::rig_anim::evaluate_rig_poses,
         )
             .chain()
@@ -57,7 +52,7 @@ fn scene_app(step_ms: u64) -> App {
     app.configure_sets(
         PostUpdate,
         crate::creature_anim::UnitKeyHandlers
-            .after(expire_completed_transitions)
+            .after(advance_anim_clock)
             .before(benilla_world::rig_anim::evaluate_rig_poses),
     );
     app.add_systems(
@@ -72,11 +67,10 @@ fn scene_app(step_ms: u64) -> App {
     app
 }
 
-fn clip(anim_id: u16, node: AnimationNodeIndex, seq_index: usize, duration: f32) -> AnimClip {
+fn clip(anim_id: u16, seq_index: usize, duration: f32) -> AnimClip {
     AnimClip {
         anim_id,
         seq_index,
-        node,
         looping: true,
         duration,
         move_speed: 0.0,
@@ -86,11 +80,10 @@ fn clip(anim_id: u16, node: AnimationNodeIndex, seq_index: usize, duration: f32)
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: true,
+        outgoing_clamps: false,
     }
 }
 
@@ -133,17 +126,22 @@ fn a_release_key_arms_the_blast_and_the_prop_batch_draws_its_alpha_that_frame() 
             },
         ))
         .id();
-    let (stand, blast) = (AnimationNodeIndex::new(3), AnimationNodeIndex::new(4));
-    let mut player = AnimationPlayer::default();
-    player.play(stand).repeat();
+    let stand = clip(0, 0, 1.0);
+    let blast = clip(161, 1, 0.5);
+    let mut player = AnimPlayer::default();
+    player.arm_bone(
+        0,
+        0,
+        &stand,
+        ArmParams::default(),
+        &AnimClock::in_walk(0, 0),
+    );
     let prop = app
         .world_mut()
         .spawn((
             player,
             ModelAnimations {
-                graph: Handle::default(),
-                clips: vec![clip(0, stand, 0, 1.0), clip(161, blast, 1, 0.5)],
-                hand_close: [None, None],
+                clips: vec![stand, blast],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: Vec::new(),
                 global_bones: Vec::new(),
@@ -203,8 +201,11 @@ fn a_release_key_arms_the_blast_and_the_prop_batch_draws_its_alpha_that_frame() 
 
 /// A unit's one-bone rig playing a looping clip of `duration`, with `alpha` on its batch.
 fn unit_on_clip(app: &mut App, duration: f32, alpha: &std::sync::Arc<AlphaAnim>) -> Entity {
-    let node = AnimationNodeIndex::new(1);
-    let mut pose = benilla_assets::PoseSource::default();
+    let mut pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1],
+        bone_key_ids: vec![-1],
+        ..Default::default()
+    };
     let mut pose_clip = benilla_assets::PoseClip::default();
     pose_clip.push(benilla_assets::PoseBone {
         bone: 0,
@@ -216,33 +217,17 @@ fn unit_on_clip(app: &mut App, duration: f32, alpha: &std::sync::Arc<AlphaAnim>)
         scale: benilla_assets::PoseTrack::default(),
     });
     pose.clips.push(pose_clip);
-    pose.set_node(node, 0, 0);
-    pose.set_node_seq(node, 0);
-    let mut bevy_clip = AnimationClip::default();
-    bevy_clip.set_duration(duration);
-    let bevy_clip = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationClip>>()
-        .add(bevy_clip);
-    let (graph, graph_node) = AnimationGraph::from_clip(bevy_clip);
-    assert_eq!(graph_node, node);
-    let graph = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
-    let mut player = AnimationPlayer::default();
-    player.play(node).repeat();
+    let c = clip(0, 0, duration);
+    let mut player = AnimPlayer::default();
+    player.arm_bone(0, 0, &c, ArmParams::default(), &AnimClock::in_walk(0, 0));
     let unit = app
         .world_mut()
         .spawn((
             Transform::default(),
             part(ModelKind::Creature),
             player,
-            AnimationGraphHandle(graph.clone()),
             ModelAnimations {
-                graph,
-                clips: vec![clip(0, node, 0, duration)],
-                hand_close: [None, None],
+                clips: vec![c],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: Vec::new(),
                 global_bones: Vec::new(),
@@ -271,13 +256,15 @@ fn unit_on_clip(app: &mut App, duration: f32, alpha: &std::sync::Arc<AlphaAnim>)
 
 /// The clip's seek and the bone's posed x after an update.
 fn seek_and_pose(app: &App, unit: Entity) -> (f32, f32) {
+    let now_ms = app.world().resource::<AnimClock>().now_ms;
     let e = app.world().entity(unit);
     let seek = e
-        .get::<AnimationPlayer>()
+        .get::<AnimPlayer>()
         .unwrap()
-        .animation(AnimationNodeIndex::new(1))
+        .root()
         .expect("the clip plays")
-        .seek_time();
+        .current
+        .sample_time_secs(now_ms);
     let x = e.get::<benilla_world::rig_anim::RigPose>().unwrap().locals[0]
         .translation
         .x;

@@ -101,7 +101,7 @@ fn type_and_index(
     let n = super::binding_abi::coerced_number(lua, Some(index));
     match companion_type(lua, ty) {
         Some(ty) if n != 0.0 => {
-            let slot = (super::binding_abi::ftol(n) as u32).wrapping_sub(1);
+            let slot = (super::binding_abi::chop(n) as u32).wrapping_sub(1);
             Ok((ty, slot as usize))
         }
         _ => Err(mlua::Error::runtime(usage)),

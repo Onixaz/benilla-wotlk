@@ -7,7 +7,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, number_arg, optional_string, string_arg};
+use super::binding_abi::{bool_or_default, chop_arg, optional_string, string_arg};
 use super::get_text::global_text;
 use super::who_sort::WhoSortChain;
 
@@ -357,7 +357,7 @@ fn listed_name(
     index: Value,
     usage: &'static str,
 ) -> mlua::Result<String> {
-    let slot = slot(number_arg(lua, index, usage)?);
+    let slot = slot(chop_arg(lua, index, usage)?);
     let name = (slot < MAX_IGNORES)
         .then(|| {
             read(
@@ -378,7 +378,7 @@ fn select_listed(
     index: Value,
     usage: &'static str,
 ) -> mlua::Result<()> {
-    let slot = slot(number_arg(lua, index, usage)?);
+    let slot = slot(chop_arg(lua, index, usage)?);
     write(
         lua,
         |l| l.select_slot(Some(list), slot),
@@ -513,7 +513,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedFriend",
         lua.create_function(|lua, index: Value| {
-            let slot = slot(number_arg(lua, index, "Usage: SetSelectedFriend(index)")?);
+            let slot = slot(chop_arg(lua, index, "Usage: SetSelectedFriend(index)")?);
             write(
                 lua,
                 |l| l.select_slot(None, slot),
@@ -798,7 +798,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetWhoInfo",
         lua.create_function(|lua, index: Value| {
-            let slot = slot(number_arg(lua, index, "Usage: GetWhoInfo(index)")?) as usize;
+            let slot = slot(chop_arg(lua, index, "Usage: GetWhoInfo(index)")?) as usize;
             let unknown = global_text(lua, "UNKNOWN");
             let row = read(
                 lua,

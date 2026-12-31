@@ -215,6 +215,11 @@ impl AimFacts {
     fn camera_route(&self) -> bool {
         self.syncing && !self.held && self.may_pitch
     }
+
+    /// Either route sets: the camera's on any sync, the suppressed one inside a relative move.
+    fn sets_pitch(&self, moved: bool) -> bool {
+        self.camera_route() || (moved && self.held_route())
+    }
 }
 
 /// `0x5fbb3d`-`0x5fbba2`: the suppressed route inside the relative move: the stored aim (else the
@@ -314,6 +319,23 @@ impl LiveAim<'_, '_> {
                 tables,
             );
         let flags = player.move_flags();
+        let facts = AimFacts {
+            row: AimRow::of(rec),
+            syncing,
+            held: holds_camera_pitch(rec, flags),
+            may_pitch: self.may_pitch(Some(rec), store, guid, player),
+        };
+        (Some(facts), facing)
+    }
+
+    /// `0x5fa790` on the mover at this call, with its vehicle record if it has one.
+    fn may_pitch(
+        &self,
+        rec: Option<&VehicleRec>,
+        store: Option<&crate::net::ObjectStore>,
+        guid: Option<&crate::net::Guid>,
+        player: &Player,
+    ) -> bool {
         let alive_and_standing = store.is_some_and(|s| {
             !s.0.unit_is_dead()
                 && s.0.unit_flags() & super::targeting::UNIT_FLAG_STUNNED == 0
@@ -326,16 +348,35 @@ impl LiveAim<'_, '_> {
             .and_then(|c| c.0)
             .or_else(|| self.hold.self_guid.as_deref().and_then(|g| g.0));
         let follows_mover = guid.is_some_and(|g| camera_target == Some(g.0));
-        let facts = AimFacts {
-            row: AimRow::of(rec),
-            syncing,
-            held: holds_camera_pitch(rec, flags),
-            may_pitch: camera_may_pitch(Some(rec), flags, player.move_flags2(), alive_and_standing)
-                && !player.path_holds()
-                && !prevented
-                && follows_mover,
-        };
-        (Some(facts), facing)
+        camera_may_pitch(
+            rec,
+            player.move_flags(),
+            player.move_flags2(),
+            alive_and_standing,
+        ) && !player.path_holds()
+            && !prevented
+            && follows_mover
+    }
+
+    /// Whether this sync's sets reach the mover's pitch set (`0x5fb47b`): with a vehicle record
+    /// its camera route, or a relative move's suppressed one, else `0x5fa790` alone. A full-speed
+    /// pitcher takes another set (`0x5fb426`).
+    pub(crate) fn sets_pitch(
+        &self,
+        vehicle: Option<AimFacts>,
+        moved: bool,
+        player: &Player,
+    ) -> bool {
+        if player.move_flags2() & FLAG2_FULL_SPEED_PITCHING != 0 {
+            return false;
+        }
+        match vehicle {
+            Some(f) => f.sets_pitch(moved),
+            None => self
+                .mover
+                .single()
+                .is_ok_and(|(_, store, _, guid)| self.may_pitch(None, store, guid, player)),
+        }
     }
 
     /// The suppressed route's set at this move's clock (`0x5fbb3d`-`0x5fbba2`).
@@ -523,6 +564,18 @@ mod tests {
             syncing,
             held,
             may_pitch,
+        }
+    }
+
+    /// A vehicle mover's sync sets the pitch by its camera route, or by the suppressed one a
+    /// relative move runs ahead of it (`0x5fbb9d`); a gated mover by neither.
+    #[test]
+    fn the_routes_that_set_a_vehicles_pitch() {
+        for moved in [false, true] {
+            assert!(facts(true, false, true).sets_pitch(moved));
+            assert_eq!(facts(true, true, true).sets_pitch(moved), moved);
+            assert!(!facts(true, false, false).sets_pitch(moved));
+            assert!(!facts(false, false, true).sets_pitch(moved));
         }
     }
 

@@ -220,6 +220,7 @@ pub(crate) struct WorldStateUiPlugin;
 impl Plugin for WorldStateUiPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, load_world_state_ui.after(AssetSet::Open));
+        crate::outdoor_pvp::register(app);
     }
 }
 

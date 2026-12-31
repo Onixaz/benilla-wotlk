@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi;
+use super::binding_abi::{self, int_arg, IntCast};
 use super::Model;
 
 /// A service's state byte (`0x594260`): green learnable, red gated, gray known.
@@ -502,24 +502,17 @@ fn commit(
     Ok(())
 }
 
-/// A number argument read with `lua_tonumber`, raising `usage` on anything else.
-fn number_arg(v: &Value, usage: &'static str) -> mlua::Result<i64> {
-    match v {
-        Value::Integer(i) => Ok(*i),
-        Value::Number(n) => Ok(*n as i64),
-        Value::String(s) => s
-            .to_str()
-            .ok()
-            .and_then(|t| t.trim().parse::<f64>().ok())
-            .map(|n| n as i64)
-            .ok_or_else(|| mlua::Error::runtime(usage)),
-        _ => Err(mlua::Error::runtime(usage)),
-    }
+/// A number argument: `is-number`, `lua_tonumber` and the binding's cast, raising `usage` on
+/// anything else. Every trainer binding calls `_ftol2` (`0x5944b1`, `0x595a05`, `0x595f89`,
+/// `0x59603d`) but `GetTrainerServiceInfo` and `SelectTrainerService`, which cast inline
+/// (`0x5950c2`, `0x5943d1`), and `GetTrainerServiceAbilityReq`'s second argument (`0x59562a`).
+fn number_arg(lua: &Lua, v: &Value, usage: &'static str, cast: IntCast) -> mlua::Result<i64> {
+    int_arg(lua, v.clone(), usage, cast).map(i64::from)
 }
 
-/// The optional exclusive argument: a nonzero number.
-fn exclusive_arg(v: &Value) -> bool {
-    number_arg(v, "").is_ok_and(|e| e != 0)
+/// The optional exclusive argument: a nonzero number after `_ftol2` (`0x595fc9`, `0x5960fe`).
+fn exclusive_arg(lua: &Lua, v: &Value) -> bool {
+    number_arg(lua, v, "", IntCast::Ftol).is_ok_and(|e| e != 0)
 }
 
 /// The group key of the header at a 1-based record index, `None` when the record is no header.
@@ -584,7 +577,7 @@ fn getter(lua: &Lua, name: &str, usage: &'static str, f: Getter) -> mlua::Result
     lua.globals().set(
         name,
         lua.create_function(move |lua, index: Value| {
-            let index = number_arg(&index, usage)?;
+            let index = number_arg(lua, &index, usage, IntCast::Ftol)?;
             let s = service_of(lua, index);
             f(lua, s.as_ref().map(|(si, s)| (*si, s)))
         })?,
@@ -607,7 +600,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetTrainerServiceInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(&index, "Usage: GetTrainerServiceInfo(index)")?;
+            let index = number_arg(
+                lua,
+                &index,
+                "Usage: GetTrainerServiceInfo(index)",
+                IntCast::Chop,
+            )?;
             type Info = (Option<String>, Option<String>, Option<&'static str>, bool);
             let (name, sub, kind, expanded): Info = with_window(lua, |w| {
                 let Some(w) = w else {
@@ -723,7 +721,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetTrainerServiceCost",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(&index, "Usage: GetTrainerServiceCost(index)")?;
+            let index = number_arg(
+                lua,
+                &index,
+                "Usage: GetTrainerServiceCost(index)",
+                IntCast::Ftol,
+            )?;
             let (money, talent, prof) = service_of(lua, index)
                 .map(|(_, s)| (s.cost, s.talent_cost, s.profession_cost))
                 .unwrap_or((0, 0, 0));
@@ -740,7 +743,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetTrainerServiceSkillReq",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(&index, "Usage: GetTrainerServiceSkillReq(index)")?;
+            let index = number_arg(
+                lua,
+                &index,
+                "Usage: GetTrainerServiceSkillReq(index)",
+                IntCast::Ftol,
+            )?;
             let req = service_of(lua, index).and_then(|(si, s)| service_live(si, &s).skill_req);
             Ok(MultiValue::from_vec(match req {
                 Some(r) if !r.name.is_empty() => vec![
@@ -763,8 +771,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetTrainerServiceAbilityReq",
         lua.create_function(|lua, (index, slot): (Value, Value)| {
             const USAGE: &str = "Usage: GetTrainerServiceAbilityReq(index)";
-            let index = number_arg(&index, USAGE)?;
-            let slot = number_arg(&slot, USAGE)?;
+            let index = number_arg(lua, &index, USAGE, IntCast::Ftol)?;
+            let slot = number_arg(lua, &slot, USAGE, IntCast::Chop)?;
             let req = service_of(lua, index).and_then(|(si, s)| {
                 let n = usize::try_from(slot - 1).ok()?;
                 service_live(si, &s).ability_reqs.get(n).cloned().flatten()
@@ -780,8 +788,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // (`0x6d12c0`), so `0x5957d0` never finds one.
     g.set(
         "GetTrainerServiceStepReq",
-        lua.create_function(|_, index: Value| {
-            number_arg(&index, "Usage: GetTrainerServiceStepReq(index)")?;
+        lua.create_function(|lua, index: Value| {
+            number_arg(
+                lua,
+                &index,
+                "Usage: GetTrainerServiceStepReq(index)",
+                IntCast::Ftol,
+            )?;
             Ok(MultiValue::from_vec(vec![
                 Value::Nil,
                 binding_abi::flag(true),
@@ -841,13 +854,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         mlua::Error::runtime("Bad service type in SetTrainerServiceTypeFilter")
                     })?;
                     let on = number_arg(
+                        lua,
                         &on,
                         "Missing on/off parameter in SetTrainerServiceTypeFilter",
+                        IntCast::Ftol,
                     )?;
                     let filter = type_filter(&model);
                     if on == 0 {
                         filter & !(1 << bit)
-                    } else if exclusive_arg(&exclusive) {
+                    } else if exclusive_arg(lua, &exclusive) {
                         1 << bit
                     } else {
                         filter | (1 << bit)
@@ -887,7 +902,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetTrainerSkillLineFilter",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(&index, "Usage: GetTrainerSkillLineFilter(index)")?;
+            let index = number_arg(
+                lua,
+                &index,
+                "Usage: GetTrainerSkillLineFilter(index)",
+                IntCast::Ftol,
+            )?;
             let empty = TrainerWindow::default();
             with_window(lua, |w| {
                 let w = w.unwrap_or(&empty);
@@ -908,8 +928,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetTrainerSkillLineFilter",
         lua.create_function(|lua, (index, on, exclusive): (Value, Value, Value)| {
             let index = number_arg(
+                lua,
                 &index,
                 "Usage: SetTrainerSkillLineFilter(index [, on\\off, exclusive])",
+                IntCast::Ftol,
             )?;
             commit(lua, |w| {
                 if index < 1 {
@@ -920,12 +942,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     mlua::Error::runtime("Bad skill line in SetTrainerSkillLineFilter")
                 })?;
                 let on = number_arg(
+                    lua,
                     &on,
                     "Missing on//off parameter in SetTrainerSkillLineFilter",
+                    IntCast::Ftol,
                 )?;
                 if on == 0 {
                     w.lines_off.insert(key);
-                } else if exclusive_arg(&exclusive) {
+                } else if exclusive_arg(lua, &exclusive) {
                     w.lines_off = other_lines(w, Some(key));
                 } else {
                     w.lines_off.remove(&key);
@@ -954,7 +978,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, index: Value| {
-                let index = number_arg(&index, usage)?;
+                let index = number_arg(lua, &index, usage, IntCast::Ftol)?;
                 commit(lua, |w| {
                     if index < 1 {
                         w.collapsed = if collapse {
@@ -980,7 +1004,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SelectTrainerService",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(&index, "Usage: SelectTrainerService(index)")?;
+            let index = number_arg(
+                lua,
+                &index,
+                "Usage: SelectTrainerService(index)",
+                IntCast::Chop,
+            )?;
             with_window_mut(lua, |w| {
                 if let Some(w) = w {
                     w.selection = service(w, index).map(|(_, s)| s.spell_id);
@@ -1003,7 +1032,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "BuyTrainerService",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(&index, "Usage: BuyTrainerService(index)")?;
+            let index = number_arg(
+                lua,
+                &index,
+                "Usage: BuyTrainerService(index)",
+                IntCast::Ftol,
+            )?;
             let buyable = service_of(lua, index)
                 .filter(|(_, s)| s.category == TrainerServiceCategory::Available)
                 .map(|(_, s)| s.spell_id);

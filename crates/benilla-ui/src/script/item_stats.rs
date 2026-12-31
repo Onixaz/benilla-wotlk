@@ -5,6 +5,7 @@
 //! turns into `CMSG_ITEM_QUERY`, the reference's uncached-item early-out. The app resolves every
 //! DBC string, as the engine reads no DBCs.
 
+use crate::script::binding_abi::NumArg;
 use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
@@ -929,9 +930,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // an uncached loot row.
     lua.globals().set(
         "GetItemQualityColor",
-        lua.create_function(|lua, quality: i64| {
-            // A 32-bit int (`__ftol`), compared unsigned against the palette.
-            let i = match quality as i32 as u32 as usize {
+        lua.create_function(|lua, quality: NumArg| {
+            // `is-number` or the usage error, then the inline cast's low dword (`0x510e6a`),
+            // compared unsigned against the palette.
+            let quality =
+                super::binding_abi::chop_arg(lua, quality, "Usage: GetItemQualityColor(index)")?;
+            let i = match quality as u32 as usize {
                 q if q >= QUALITY_COLORS.len() => 1,
                 q => q,
             };

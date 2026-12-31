@@ -1673,6 +1673,18 @@ mod tests {
             apply(&mut app, "cameraPitchSmoothSpeed", value);
             assert_eq!(dive(&app)[2], taken, "{value}");
         }
+        let limits = |app: &App| {
+            let o = res::<crate::player::camera_dynamics::CameraOptions>(app);
+            (o.dive, o.surface_pitch, o.submerge_pitch)
+        };
+        apply(&mut app, "cameraDive", "0");
+        apply(&mut app, "cameraSurfacePitch", "-10");
+        apply(&mut app, "cameraSubmergePitch", "25");
+        assert_eq!(limits(&app), (false, -10.0, 25.0));
+        apply(&mut app, "cameraDive", "1");
+        apply(&mut app, "cameraSurfacePitch", "-90");
+        apply(&mut app, "cameraSubmergePitch", "90");
+        assert_eq!(limits(&app), (true, -10.0, 25.0));
         apply(&mut app, "autoLootDefault", "1");
         assert!(res::<LootConfig>(&app).auto_loot);
         apply(&mut app, "showLootSpam", "0");

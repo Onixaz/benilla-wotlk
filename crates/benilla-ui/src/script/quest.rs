@@ -3,6 +3,7 @@
 //! `QuestFrame.lua` reads on each panel; the app fires `QUEST_GREETING`, `QUEST_DETAIL`,
 //! `QUEST_PROGRESS` or `QUEST_COMPLETE` for the live one.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::flag;
@@ -448,7 +449,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(move |lua, index: Value| {
                 // `(uint32)index - 1`, so 0 and below wrap past every row.
-                let i = super::binding_abi::number_arg(lua, index, usage)? as u32;
+                let i = super::binding_abi::chop_arg(lua, index, usage)? as u32;
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
@@ -628,7 +629,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetQuestItemLink(type, index), for a row's ctrl and shift clicks (`QuestFrame.lua:118`).
     g.set(
         "GetQuestItemLink",
-        lua.create_function(|lua, (kind, index): (String, usize)| {
+        lua.create_function(|lua, (kind, index): (Value, NumArg)| {
+            // `is-string` and `is-number`, else the usage error (a number passes as the type);
+            // the index cast inline (`0x58c2fe`), its low dword less 1.
+            const USAGE: &str = r#"Usage: GetQuestItemLink("type", index)"#;
+            let kind = super::binding_abi::optional_string(lua, &kind)
+                .ok_or_else(|| mlua::Error::runtime(USAGE))?;
+            let index = super::binding_abi::chop_arg(lua, index, USAGE)? as u32 as usize;
             let link = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -678,10 +685,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // ── Intents ──
-    fn install_select(lua: &Lua, name: &str, active: bool) -> mlua::Result<()> {
+    // SelectActiveQuest(index) (`0x58d540`) and SelectAvailableQuest(index) (`0x58d4d0`):
+    // `is-number` or the usage error, then the inline cast's low dword, less 1 and tested unsigned
+    // by the select (`0x58ccb7`, `0x58cc27`).
+    fn install_select(
+        lua: &Lua,
+        name: &str,
+        usage: &'static str,
+        active: bool,
+    ) -> mlua::Result<()> {
         lua.globals().set(
             name,
-            lua.create_function(move |lua, i: u32| {
+            lua.create_function(move |lua, i: NumArg| {
+                let i = super::binding_abi::chop_arg(lua, i, usage)? as u32;
                 quest_call(lua, |l| {
                     l.quest_select(super::QuestSelect { active, index: i })
                 })?;
@@ -689,8 +705,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })?,
         )
     }
-    install_select(lua, "SelectActiveQuest", true)?;
-    install_select(lua, "SelectAvailableQuest", false)?;
+    install_select(
+        lua,
+        "SelectActiveQuest",
+        "Usage: SelectActiveQuest(index)",
+        true,
+    )?;
+    install_select(
+        lua,
+        "SelectAvailableQuest",
+        "Usage: SelectAvailableQuest(index)",
+        false,
+    )?;
 
     fn install_action(lua: &Lua, name: &str, action: super::QuestAction) -> mlua::Result<()> {
         lua.globals().set(

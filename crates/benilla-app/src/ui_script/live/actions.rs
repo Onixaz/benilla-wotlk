@@ -1,8 +1,7 @@
 //! The bar's per-slot verbs read at the call: the slot resolves to its item (`0x5a8070`), else its
 //! spell and whether the pet casts it (`0x5a8c30`), then each verb asks what 12340's asks. A macro
-//! resolves through the item or the spell it is bound to; its spell's pet flag and its own target
-//! are not built, so a spell macro's slot reads as its spell cast by the player at the locked
-//! target.
+//! resolves through the item or the spell it is bound to, a pet-book spell cast by the pet
+//! (`0x5a8a3d`); its own target is not built, so a spell macro's slot reads at the locked target.
 
 use benilla_protocol::messages::{
     PetActionEntry, ACTION_KIND_ITEM, ACTION_KIND_MACRO, ACTION_KIND_SPELL,
@@ -15,9 +14,6 @@ use super::LiveView;
 
 /// `Spell.dbc`'s auto-attack effect, `IsAttackAction`'s test (`0x5a96d0`).
 const EFFECT_ATTACK: u32 = 78;
-
-/// `AttributesExB & 0x40000`: a pet-bar spell the player casts (`0x5a8cf5`).
-const EX2_CAST_BY_PLAYER: u32 = 0x0004_0000;
 
 /// A bar slot as the resolvers read it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,6 +70,7 @@ impl<'w, 's> LiveView<'w, 's> {
             items: Some(items),
             commands: Some(commands),
             tool_categories: self.totem_categories.as_deref().map(|t| &t.0),
+            sub_classes: self.sub_classes.as_deref().map(|s| &s.0),
         }
         .reads()?;
         Some(f(&reads))
@@ -149,13 +146,10 @@ impl<'w, 's> LiveView<'w, 's> {
                 use crate::ui_macro::BoundSpell;
                 match self.bound.as_deref().and_then(|b| b.0.get(&button.action)) {
                     Some(BoundSpell::Spell(s)) => out.spell = *s,
+                    // The macro's own pet flag, with no record test (`0x5a8a3d`).
                     Some(BoundSpell::PetSpell(s)) => {
                         out.spell = *s;
-                        out.pet = self
-                            .spells
-                            .as_deref()
-                            .and_then(|sp| sp.catalog.get(*s))
-                            .is_none_or(|d| d.attributes_ex2 & EX2_CAST_BY_PLAYER == 0);
+                        out.pet = true;
                     }
                     Some(&BoundSpell::Item(item)) => {
                         out.item = item;
@@ -172,15 +166,15 @@ impl<'w, 's> LiveView<'w, 's> {
                     .filter(|w| !w.is_empty());
                 out.pet_word = word;
                 // `0x5a80e0`: a spell kind's id, else none; the pet casts it unless the record
-                // says the player does.
+                // says the player does (`0x5a8cf5`; no record, the pet).
                 out.spell = word
                     .filter(|w| pet_spell_kind(w.kind()))
                     .map_or(0, |w| w.action());
-                out.pet = self
-                    .spells
-                    .as_deref()
-                    .and_then(|s| s.catalog.get(out.spell))
-                    .is_none_or(|d| d.attributes_ex2 & EX2_CAST_BY_PLAYER == 0);
+                out.pet = !crate::spell::owner_casts(
+                    self.spells
+                        .as_deref()
+                        .and_then(|s| s.catalog.get(out.spell)),
+                );
             }
             _ => {}
         }

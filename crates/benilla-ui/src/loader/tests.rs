@@ -1521,6 +1521,58 @@ mod loader_tests {
         assert!(s.errors().is_empty(), "{:?}", s.errors());
     }
 
+    /// The loader's `historyLines` (`0x96749c`) is `atoi`, with anything not above 0 stored as 0
+    /// through the cap's store (`0x966fd0`), never through the Lua method, which raises its usage
+    /// for a count not above 0 (`0x9767bc`). Stock `MoneyInputFrame.xml` and `MailFrame.xml` write
+    /// `historyLines="0"`. `maxLines` (`0x96ad72`) is set only when `atoi` is above 0, else the
+    /// ctor's 8 stays.
+    #[test]
+    fn line_counts_not_above_zero_load_without_an_error() {
+        let s = UiScript::new().unwrap();
+        let doc = parse(
+            r#"<Ui>
+                <EditBox name="HistTemplate" historyLines="3" virtual="true"/>
+                <EditBox name="HistZero" historyLines="0"/>
+                <EditBox name="HistNegative" historyLines="-4"/>
+                <EditBox name="HistThree" historyLines="3"/>
+                <EditBox name="HistInheritZero" inherits="HistTemplate" historyLines="0"/>
+                <EditBox name="HistInheritThree" inherits="HistTemplate"/>
+                <ScrollingMessageFrame name="LinesZero" maxLines="0"/>
+                <ScrollingMessageFrame name="LinesNegative" maxLines="-2"/>
+                <ScrollingMessageFrame name="LinesFive" maxLines="5"/>
+            </Ui>"#,
+        );
+        let report = load(&s, &doc, &no_files);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        let lines =
+            |name: &str, getter: &str| s.eval::<i64>(&format!("return {name}:{getter}()")).unwrap();
+        assert_eq!(lines("HistZero", "GetHistoryLines"), 0);
+        assert_eq!(lines("HistNegative", "GetHistoryLines"), 0);
+        assert_eq!(lines("HistThree", "GetHistoryLines"), 3);
+        assert_eq!(lines("HistInheritZero", "GetHistoryLines"), 0);
+        assert_eq!(lines("HistInheritThree", "GetHistoryLines"), 3);
+        assert_eq!(lines("LinesZero", "GetMaxLines"), 8);
+        assert_eq!(lines("LinesNegative", "GetMaxLines"), 8);
+        assert_eq!(lines("LinesFive", "GetMaxLines"), 5);
+
+        // The Lua methods still raise their usage for the same counts.
+        for (call, usage) in [
+            (
+                "HistThree:SetHistoryLines(0)",
+                "Usage: HistThree:SetHistoryLines(numLines)",
+            ),
+            (
+                "LinesFive:SetMaxLines(0)",
+                "Usage: LinesFive:SetMaxLines(maxLines)",
+            ),
+        ] {
+            let e = s.run(call).unwrap_err().to_string();
+            assert!(e.contains(usage), "{call}: {e}");
+        }
+        assert_eq!(lines("HistThree", "GetHistoryLines"), 3);
+        assert_eq!(lines("LinesFive", "GetMaxLines"), 5);
+    }
+
     /// The EditBox ctor leaves autoFocus on (`flags = 1`), so the stock UI writes the attribute
     /// only as `autoFocus="false"`: ten times across FrameXML and GlueXML.
     #[test]

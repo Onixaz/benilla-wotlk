@@ -41,7 +41,7 @@ pub use ranges::{
     MOVING_BONUS_FLAGS, MOVING_RANGE_BONUS, ON_NEXT_SWING_RANGE,
 };
 pub use soft_float::modify as soft_modify;
-pub use tokens::{substitute, Caster, SpellMods, TokenContext, TokenNumber};
+pub use tokens::{effect_points_int, substitute, Caster, SpellMods, TokenContext, TokenNumber};
 
 use std::collections::HashMap;
 
@@ -414,11 +414,12 @@ impl SpellCatalog {
     }
 
     /// The `SoundEntries` id a failed cast of `display` plays (`0x4cff30`): the first school in
-    /// its mask with a `Resistances.dbc` row gives its fizzle sound.
+    /// its mask with a `Resistances.dbc` row gives its fizzle sound, `None` for a row that has none.
     pub fn fizzle_sound(&self, display: &SpellDisplay) -> Option<u32> {
         (0..7)
             .filter(|i| display.school_mask & (1 << i) != 0)
             .find_map(|i| self.fizzle_sounds[i])
+            .filter(|&sound| sound != 0)
     }
 
     /// The catalog with `declared` as its spell-to-language pairs, for tests.
