@@ -537,3 +537,77 @@ fn a_bank_slot_reads_only_with_the_bank_open() {
         .insert_non_send_resource(crate::ui_bank::BankOpen { banker: Some(0x30) });
     assert_eq!(rig.read("'player', 40"), (3, 30.0, 1), "bank open");
 }
+
+/// `GetItemCooldown(ENTRY)` (`0x510fc0`) with the world lent and the slot reader's tables in place:
+/// `(duration, enable)`.
+fn item_cooldown(rig: &mut Rig) -> (f64, i64) {
+    rig.app
+        .init_resource::<crate::pending_item_ops::PendingItemOps>();
+    crate::ui_script::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<(f64, f64, i64)>(&format!("return GetItemCooldown({ENTRY})"))
+            .unwrap()
+    })
+    .map(|(_, d, e)| (d, e))
+    .expect("the VM")
+}
+
+/// `GetItemCooldown` of an item with no on-use spell reads the worn copy by its own use spell
+/// (`0x5a86b0`, `0x8090c0`): with no use enchant, or no template cached (`0x707ca0`), that is 0,
+/// which has no Spell row, so the history answers 0, 0, 1 at once (`0x8079bf`), a running GCD of
+/// category 0 not read. Its use enchant's spell reads that spell's cooldown; not worn, 0, 0, 0.
+#[test]
+fn get_item_cooldown_reads_a_worn_copy_with_no_use_spell_cold() {
+    use benilla_formats::SpellDisplay;
+    // A use spell with `startRecoveryCategory` 0 and a GCD, as the Commendation Badges' are.
+    const BADGE: u32 = 9_159;
+    let gcd = |rig: &mut Rig| {
+        let badge = SpellDisplay {
+            start_recovery_ms: 1500,
+            ..Default::default()
+        };
+        assert!(rig.app.world_mut().resource_mut::<Cooldowns>().start_gcd(
+            BADGE,
+            &badge,
+            Instant::now(),
+            &crate::spell::SpellModifiers::default(),
+            1.0
+        ));
+    };
+
+    let mut rig = Rig::new(
+        ME,
+        TRINKET_SLOT,
+        Some(template(0, 0, 0, 0)),
+        item_fields(&[], &[]),
+    );
+    gcd(&mut rig);
+    assert_eq!(item_cooldown(&mut rig), (0.0, 1), "worn, no use enchant");
+
+    let mut rig = Rig::new(ME, TRINKET_SLOT, None, item_fields(&[], &[(0, ENCHANT, 1)]));
+    gcd(&mut rig);
+    rig.arm(ENCHANT_SPELL);
+    assert_eq!(
+        item_cooldown(&mut rig),
+        (0.0, 1),
+        "worn, no template cached: not the use enchant's"
+    );
+
+    let fields = item_fields(&[], &[(0, ENCHANT, 1)]);
+    let mut rig = Rig::new(ME, TRINKET_SLOT, Some(template(0, 0, 0, 0)), fields);
+    assert_eq!(item_cooldown(&mut rig), (0.0, 1), "the use enchant's, cold");
+    rig.arm(ENCHANT_SPELL);
+    assert_eq!(
+        item_cooldown(&mut rig),
+        (30.0, 1),
+        "the use enchant's cooldown"
+    );
+
+    let mut rig = Rig::new(
+        OTHER,
+        TRINKET_SLOT,
+        Some(template(0, 0, 0, 0)),
+        item_fields(&[], &[]),
+    );
+    gcd(&mut rig);
+    assert_eq!(item_cooldown(&mut rig), (0.0, 0), "not worn");
+}
