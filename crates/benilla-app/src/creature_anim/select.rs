@@ -958,10 +958,11 @@ pub(super) fn kept_weapon_flags(weapon_flags: u32, cur: u8, keeps: bool) -> u32 
 
 /// The per-animation sheath reconcile: the state the clip's WeaponFlags force, first match winning,
 /// each a snap. `& 4` stows; mounted stows on every recompute and dismount restores nothing
-/// (inferred); `& 0x10` stows and `& 0x20` draws melee (`0x7382bf`, `0x7382c7`), bar the ranged
-/// exemptions while ranged-drawn; engaged draws melee unless ranged-drawn; else a remote unit takes
-/// the server's byte, unless ranged-drawn too: that leg ends without reading it (`0x73825c`,
-/// `0x738437`).
+/// (inferred); a held cast (`[unit+0xa60]`, `0x7382e5`), asked where not ranged-drawn, stows where
+/// `held_cast` says its spell does and ends the reconcile either way; `& 0x10` stows and `& 0x20`
+/// draws melee (`0x7382bf`, `0x7382c7`), bar the ranged exemptions while ranged-drawn; engaged
+/// draws melee unless ranged-drawn; else a remote unit takes the server's byte, unless ranged-drawn
+/// too: that leg ends without reading it (`0x73825c`, `0x738437`).
 pub(super) fn reconcile_sheath(
     cur: u8,
     anim: u16,
@@ -970,6 +971,7 @@ pub(super) fn reconcile_sheath(
     local: bool,
     server_byte: u8,
     mounted: bool,
+    held_cast: Option<bool>,
 ) -> Option<u8> {
     if weapon_flags & 4 != 0 {
         return Some(0);
@@ -987,6 +989,9 @@ pub(super) fn reconcile_sheath(
             }
         }
         return None;
+    }
+    if let Some(stows) = held_cast {
+        return stows.then_some(0);
     }
     if weapon_flags & 0x10 != 0 {
         return Some(0);

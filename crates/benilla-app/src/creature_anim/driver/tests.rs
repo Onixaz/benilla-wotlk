@@ -372,6 +372,87 @@ fn stationary_cast_hold_stows_an_engaged_casters_weapon() {
     assert_eq!(sheath(&app), Some(1), "drawn again once the cast resolves");
 }
 
+/// An attacking unit holding a cast on a clip with no weapon flag (BattleRoar 55) is stowed for
+/// the cast and drawn again after it, unless the spell has `Attributes & 0x40000` (`0x7382e5`).
+#[test]
+fn a_held_cast_stows_an_attacker_on_a_clip_without_weapon_flags() {
+    use benilla_formats::{SpellCatalog, SpellDisplay};
+
+    const BATTLE_ROAR: u16 = 55;
+    const SPELL: u32 = 900_001;
+    for (attributes, during) in [(0, 0), (0x0004_0000, 1)] {
+        let mut app = app();
+        app.insert_resource(crate::ui_action::Spells {
+            catalog: SpellCatalog::from_displays(std::collections::HashMap::from([(
+                SPELL,
+                SpellDisplay {
+                    attributes,
+                    ..Default::default()
+                },
+            )])),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        let mut model = caster_model();
+        model.clips.push(clip(BATTLE_ROAR, 5, true));
+        let unit = app
+            .world_mut()
+            .spawn((
+                model,
+                AnimPlayer::default(),
+                AnimDriver::default(),
+                Engaged(0),
+                Wielded {
+                    main: Some((2, 0xa)),
+                    main_sheath: 2,
+                    ..Default::default()
+                },
+            ))
+            .id();
+        let sheath = |app: &App| {
+            app.world()
+                .entity(unit)
+                .get::<AnimDriver>()
+                .unwrap()
+                .sheath_state()
+        };
+
+        app.update();
+        assert_eq!(sheath(&app), Some(1), "engaged Ready idle draws");
+
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::creature_anim::Casting {
+                spell_id: SPELL,
+                cast_count: 1,
+                until: None,
+                listed: true,
+                hidden: false,
+            });
+        starts(
+            &mut app,
+            unit,
+            CastHold {
+                ranged: false,
+                start_anim: None,
+                seq: 0,
+                play: Default::default(),
+                anim_id: BATTLE_ROAR,
+                spell_id: SPELL,
+            },
+        );
+        for _ in 0..3 {
+            app.update();
+            assert_eq!(sheath(&app), Some(during), "attributes {attributes:#x}");
+        }
+
+        app.world_mut()
+            .entity_mut(unit)
+            .remove::<(CastHold, crate::creature_anim::Casting)>();
+        app.update();
+        assert_eq!(sheath(&app), Some(1), "drawn once the cast resolves");
+    }
+}
+
 /// A drained emote queue's restore waits for the body clip's own end, then snaps PREV back.
 #[test]
 fn a_drained_emote_queue_restores_the_sheath_at_the_body_clips_end() {
