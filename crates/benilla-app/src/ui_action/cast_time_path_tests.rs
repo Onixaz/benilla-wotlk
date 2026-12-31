@@ -465,3 +465,67 @@ fn a_pets_plate_reads_the_level_of_the_pet_the_bar_names() {
     // level 20 would give 550 ms and "0.55 sec".
     assert_eq!(both(&mut world, "pet"), (700.0, "0.7 sec".to_string()));
 }
+
+/// `0x6d4920`, `0x6dc34f`-`0x6dc386`, `0x7ff0b2`: the plate and `GetSpellInfo` read a weapon-using
+/// player spell's level in the worn sword's proficiency line, not the spell's own line.
+#[test]
+fn a_weapon_spells_plate_and_verb_read_the_worn_weapons_skill_line() {
+    const WEAPON_SPELL: u32 = 900_050;
+    const WEAPON_LINE: u16 = 43;
+    const SUBCLASS: u32 = 7;
+    const SWORD_ENTRY: u32 = 3001;
+    let own = [
+        speed(1.0),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1, LINE),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1 + 1, 100 | 375 << 16),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1 + 3, u32::from(WEAPON_LINE)),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1 + 4, 400 | 400 << 16),
+        (
+            benilla_protocol::field::player_visible_item_entry_field(15),
+            SWORD_ENTRY,
+        ),
+    ];
+    let def = || SpellDisplay {
+        name: "Shot".into(),
+        casting_time_index: ROW,
+        base_level: 10,
+        max_level: 60,
+        equipped_item_class: 2,
+        equipped_item_subclass_mask: 1 << SUBCLASS,
+        ..Default::default()
+    };
+    let mut world = live_world(def(), row(1000, 10, 0), &own);
+    world.resource_mut::<Spells>().catalog = SpellCatalog::from_displays(
+        [
+            (SPELL, def()),
+            (
+                WEAPON_SPELL,
+                SpellDisplay {
+                    name: "Swords".into(),
+                    attributes: 0x40,
+                    equipped_item_class: 2,
+                    equipped_item_subclass_mask: 1 << SUBCLASS,
+                    max_level: 60,
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    world
+        .resource_mut::<crate::ui_spellbook::SkillLines>()
+        .catalog = std::sync::Arc::new(SkillLineCatalog::from_spell_lines([
+        (SPELL, LINE),
+        (WEAPON_SPELL, u32::from(WEAPON_LINE)),
+    ]));
+    let mut sword = crate::items::test_template("Sword");
+    sword.class = 2;
+    sword.subclass = SUBCLASS;
+    world
+        .resource_mut::<crate::items::Items>()
+        .insert_template(SWORD_ENTRY, Some(sword));
+    // The sword's line at 400 is level 60 after the row's maxLevel cap: 1000 + 10 * (60 - 10) =
+    // 1500 ms. The spell's own line at 100 would read 20 and 1100 ms.
+    assert_eq!(both(&mut world, "spell"), (1500.0, "1.5 sec".to_string()));
+}

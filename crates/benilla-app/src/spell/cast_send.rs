@@ -8816,6 +8816,8 @@ mod tests {
         skill: u32,
         /// The pet's `UNIT_FIELD_PETNUMBER`.
         pet_number: u32,
+        /// The worn sword's weapon subclass for the `0x6d4920` skill swap, `None` for no sword.
+        weapon: Option<u32>,
     }
 
     const TIMED: Timed = Timed {
@@ -8826,6 +8828,7 @@ mod tests {
         attack_ms: 0,
         skill: 0,
         pet_number: 7,
+        weapon: None,
     };
 
     /// Where a cast reads its time: the attempt's moving leg or the send's flying leg.
@@ -8848,21 +8851,36 @@ mod tests {
         const PET: u64 = 0xF140_0000_0000_0020;
         const BOW: u64 = 0x4000_0000_0000_0042;
         const BOW_ENTRY: u32 = 3000;
+        const WEAPON_SKILL: u32 = 900_090;
+        const WEAPON_LINE: u32 = 201;
+        const SWORD: u64 = 0x4000_0000_0000_0043;
+        const SWORD_ENTRY: u32 = 3001;
         let (mut world, rx, me) = sender_world();
         let mut spells = Spells::empty_for_tests();
-        spells.catalog = benilla_formats::SpellCatalog::from_displays(
-            [(
-                SPELL,
+        let mut defs = std::collections::HashMap::from([(
+            SPELL,
+            SpellDisplay {
+                attributes: t.attributes,
+                interrupt_flags: 0x1,
+                casting_time_index: 7,
+                equipped_item_class: if t.weapon.is_some() { 2 } else { -1 },
+                equipped_item_subclass_mask: t.weapon.map_or(0, |sub| 1 << sub),
+                ..Default::default()
+            },
+        )]);
+        if let Some(sub) = t.weapon {
+            defs.insert(
+                WEAPON_SKILL,
                 SpellDisplay {
-                    attributes: t.attributes,
-                    interrupt_flags: 0x1,
-                    casting_time_index: 7,
+                    attributes: 0x40,
+                    equipped_item_class: 2,
+                    equipped_item_subclass_mask: 1 << sub,
+                    max_level: 60,
                     ..Default::default()
                 },
-            )]
-            .into_iter()
-            .collect(),
-        );
+            );
+        }
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(defs);
         spells.cast_times = SpellCastTimeCatalog::from_rows([(
             7,
             SpellCastTime {
@@ -8872,10 +8890,14 @@ mod tests {
             },
         )]);
         world.insert_resource(spells);
+        let mut lines = vec![(SPELL, LINE)];
+        if t.weapon.is_some() {
+            lines.push((WEAPON_SKILL, WEAPON_LINE));
+        }
         world.insert_resource(crate::ui_spellbook::SkillLines {
-            catalog: std::sync::Arc::new(benilla_formats::SkillLineCatalog::from_spell_lines([(
-                SPELL, LINE,
-            )])),
+            catalog: std::sync::Arc::new(benilla_formats::SkillLineCatalog::from_spell_lines(
+                lines,
+            )),
         });
         world.init_resource::<crate::ui_pet::PetBar>();
         world
@@ -8900,6 +8922,23 @@ mod tests {
             ]),
             false,
         );
+        if let Some(sub) = t.weapon {
+            let mut sword = crate::items::test_template("Sword");
+            sword.class = 2;
+            sword.subclass = sub;
+            world
+                .resource_mut::<Items>()
+                .insert_template(SWORD_ENTRY, Some(sword));
+            crate::items::test_spawn_item(
+                &mut world,
+                SWORD,
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (f::FIELD_OBJECT_TYPE, 0x3),
+                    (f::FIELD_OBJECT_ENTRY, SWORD_ENTRY),
+                ]),
+                false,
+            );
+        }
         let mut displays = crate::entities::ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
         );
@@ -8910,6 +8949,16 @@ mod tests {
                 ..Default::default()
             },
         );
+        if let Some(sub) = t.weapon {
+            displays.item_dbc.insert(
+                SWORD_ENTRY,
+                benilla_formats::ItemDbcRow {
+                    class: 2,
+                    subclass: sub as u8,
+                    ..Default::default()
+                },
+            );
+        }
         world.insert_resource(displays);
         let flying = !matches!(leg, TimedLeg::Running);
         let slot =
@@ -8930,19 +8979,28 @@ mod tests {
             }
             crate::net::ObjectStore(fields)
         };
-        let ours = body(
-            0x19,
-            t.speeds.0,
-            &[
-                (f::FIELD_UNIT_SUMMON, PET as u32),
-                (f::FIELD_UNIT_SUMMON + 1, (PET >> 32) as u32),
-                (f::FIELD_UNIT_RANGEDATTACKTIME, t.attack_ms),
-                (slot, BOW as u32),
-                (slot + 1, (BOW >> 32) as u32),
-                (f::FIELD_PLAYER_SKILL_INFO_1_1, LINE),
-                (f::FIELD_PLAYER_SKILL_INFO_1_1 + 1, t.skill | 400 << 16),
-            ],
-        );
+        let mut own = vec![
+            (f::FIELD_UNIT_SUMMON, PET as u32),
+            (f::FIELD_UNIT_SUMMON + 1, (PET >> 32) as u32),
+            (f::FIELD_UNIT_RANGEDATTACKTIME, t.attack_ms),
+            (slot, BOW as u32),
+            (slot + 1, (BOW >> 32) as u32),
+            (f::FIELD_PLAYER_SKILL_INFO_1_1, LINE),
+            (f::FIELD_PLAYER_SKILL_INFO_1_1 + 1, t.skill | 400 << 16),
+        ];
+        if t.weapon.is_some() {
+            let main = f::FIELD_PLAYER_INV_SLOT_HEAD
+                + 2 * u16::from(crate::items::EQUIPMENT_SLOT_MAINHAND);
+            own.push((main, SWORD as u32));
+            own.push((main + 1, (SWORD >> 32) as u32));
+            own.push((f::FIELD_PLAYER_SKILL_INFO_1_1 + 3, WEAPON_LINE));
+            own.push((f::FIELD_PLAYER_SKILL_INFO_1_1 + 4, 400 | 400 << 16));
+            own.push((
+                benilla_protocol::field::player_visible_item_entry_field(15),
+                SWORD_ENTRY,
+            ));
+        }
+        let ours = body(0x19, t.speeds.0, &own);
         let pets = body(
             0x9,
             t.speeds.1,
@@ -9097,6 +9155,26 @@ mod tests {
             for leg in TIMED_LEGS {
                 assert_eq!(timed_cast(t, leg, false), refused, "{name}, {leg:?}");
             }
+        }
+    }
+
+    /// `0x6d4920`, `0x6dc34f`-`0x6dc386`: a moving press reads the worn sword's proficiency line at 400 over the row's maxLevel, not the spell's own line at 0.
+    #[test]
+    fn a_moving_press_of_a_weapon_spell_reads_the_worn_weapons_skill_line() {
+        let sword = Timed {
+            base_ms: 0,
+            per_level_ms: 100,
+            skill: 0,
+            weapon: Some(7),
+            ..TIMED
+        };
+        let bare = Timed {
+            weapon: None,
+            ..sword
+        };
+        for leg in TIMED_LEGS {
+            assert!(timed_cast(sword, leg, false), "{leg:?}");
+            assert!(!timed_cast(bare, leg, false), "{leg:?}");
         }
     }
 

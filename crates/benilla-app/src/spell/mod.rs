@@ -336,8 +336,9 @@ pub(crate) fn rank_spell<'a>(
     let Some(items) = items.filter(|_| swaps) else {
         return Some((spell_id, def));
     };
-    // `0x6e0516`-`0x6e054c`: the main hand (15), off hand (16) and ranged (17) visible items, and
-    // the disarm hiding each (`0x718fc0`; ranged by `UNIT_FIELD_FLAGS2 & 0x400`).
+    // The visible item of slot 15 (main hand, `0x6e0537`-`0x6e054c`), 16 (off hand,
+    // `0x6e0516`-`0x6e0535`) and 17 (ranged, `0x6e04ee`-`0x6e050e`), and the disarm hiding each
+    // (`0x718fc0`; ranged by `UNIT_FIELD_FLAGS2 & 0x400`).
     let slot_item = |slot: u8| {
         player
             .0

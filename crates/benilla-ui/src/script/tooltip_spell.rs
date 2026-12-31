@@ -177,9 +177,9 @@ pub(super) struct SpellRenderOpts {
     pub(super) aura: bool,
     /// `param6` showRank, the gray "Rank N" column: `SetSpell` passes 0, `SetAction` 1.
     pub(super) show_rank: bool,
-    /// `param5` altCaster, the unit selector: the view is the one built against the player's charm,
-    /// else its summon, and the totem and reagent lines drop. `SetPetAction` sets it, `SetSpell` on
-    /// the pet book and `SetTrainerService` for a `LEARN_PET_SPELL` service.
+    /// `param5` altCaster, the unit selector: the view is the one built against the pet bar's pet
+    /// (`0x5d3390(0)`, `0x623984`-`0x6239a1`), and the totem and reagent lines drop. `SetPetAction`
+    /// sets it, `SetSpell` on the pet book and `SetTrainerService` for a `LEARN_PET_SPELL` service.
     pub(super) alt_caster: bool,
     /// `SetSpell`'s `brief` (`0x6238a0`), which `SetAction`, `SetShapeshift` and `SetPossession`
     /// pass while `UberTooltips` is off: the name and rank, the cooldown and only the unmet
