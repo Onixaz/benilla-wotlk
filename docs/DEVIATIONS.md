@@ -958,3 +958,11 @@ means and records the difference here.
   the new weapon itself (`0x725177`) with no such test. So a creature given another weapon while it
   stands in such a model shows it in its paw, until it sheathes or its model changes.
 - **benilla:** keeps the weapon off there too.
+
+### Quest markers: a unit back at its own size
+
+- **12340:** The mark over a unit is scaled against the unit's scale, so that it keeps one size, and
+  again at each step of a scale change (`0x724e06`, `0x724e4b`). The routine (`0x7444e0`) writes
+  nothing when the scale it works out is 1 (`0x744580`), which is meant for a mark just hung. So for a
+  unit that grew or shrank and comes back to scale 1, the mark keeps the step before the last.
+- **benilla:** writes that last step too.

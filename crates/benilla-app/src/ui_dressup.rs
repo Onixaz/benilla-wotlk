@@ -1,7 +1,9 @@
 //! The dressing room: each `DressUpModel` pane's own model ([`DressUpRoom`]), which its verbs edit
 //! inside their call through the live view ([`DressUpLive`]) as 12340's do, and the booth's
-//! render sync, which composes the shown pane's look ([`DressUpPreview`]): the player's own gear
-//! with each substitution in its [`equip_slot`], the held pair through [`held_lanes`]. A try-on
+//! render sync, which hands the shown pane's unit to its frame ([`DressUpPreview`]): the player's
+//! native body in its own gear with each substitution in its [`equip_slot`], the held pair
+//! through [`held_lanes`], dressed by the world's code
+//! ([`crate::entities::frame_scene::FrameLook`]), or the creature `SetCreature` gave the pane. A try-on
 //! whose record misses asks inside the call and lands through its record callback (`0x5980b0`); a
 //! recipe stands in for its product and an item with no visual of its own glows with the first
 //! enchant that has one. There is no fit check: the reference previews whatever it is handed
@@ -15,13 +17,17 @@ use bevy::ecs::system::{SystemParam, SystemState};
 use bevy::prelude::*;
 
 use crate::entities::equip_slot;
+use crate::entities::frame_scene::{CreatureDress, FrameLook};
 use crate::game_loop::RenderStep;
 use crate::items::{Items, RecordWait, RecordWaits};
-use crate::net::{NetCommands, NetEntity, ObjectStore, SelfPlayer};
-use crate::portrait::{DressUpLook, DressUpPreview};
+use crate::net::{NetCommands, ObjectStore, SelfPlayer};
+use crate::portrait::{DressUpPreview, PaneUnit, PaneUnitKind};
 
 /// Every rendered equipment slot, the set [`equip_slot`] can map an item into.
 const LOOK_SLOTS: [u8; 14] = [0, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15, 16, 17, 18];
+
+/// The tabard's equipment slot.
+const TABARD: usize = 18;
 
 /// Main hand, off hand and ranged: three slots for the widget's two held lanes ([`held_lanes`]).
 const HELD_SLOTS: [usize; 3] = [15, 16, 17];
@@ -99,6 +105,22 @@ pub(crate) struct DressUpRoom {
     /// Held substitutions (slots 15-17) in landing order, latest last: a held try-on can evict the
     /// other lane, so the order decides what survives.
     held_order: Vec<usize>,
+    /// The rebuilds from the unit so far: each makes the pane a new model (`0x5977e0` →
+    /// `0x5975e0`, its model a fresh one of the unit's native display, `0x597e10`), where a
+    /// try-on or an undress edits the one it has.
+    build: u64,
+    /// The unit's own look as the last rebuild dressed it (`0x5989e0`: its body, its worn items
+    /// through `0x598bc9` → `0x759050` and its crest, read at that call): the model keeps it until
+    /// the next rebuild, whatever the unit wears meanwhile. Nothing else re-dresses the pane: the
+    /// copy (`0x5975e0`) runs only from the setter (`0x597828`) and the show (`0x5978ab`).
+    own: Option<FrameLook>,
+    /// The model now: [`Self::own`] with the edits since written in, made at each edit's call.
+    look: Option<FrameLook>,
+    /// The tabard's crest, read off the unit's guild each time the try-on worker dresses a tabard
+    /// (`0x598402`-`0x5984c9`): at the rebuild, at a `TryOn` and at a landing alike. A tabard with
+    /// no guild-emblem flag, or a read that fails, keeps the crest there was (`0x59844f`,
+    /// `0x5984ad`). A rebuild's fresh model has none until its tabard is dressed.
+    crest: Option<benilla_formats::GuildEmblem>,
 }
 
 /// What a try-on reads at the call: the item cache, the wire its ask leaves on, and the catalogs
@@ -109,41 +131,46 @@ pub(crate) struct DressUpCatalogs<'a> {
     pub(crate) spells: Option<&'a crate::ui_action::Spells>,
     pub(crate) enchants: Option<&'a crate::items::Enchants>,
     pub(crate) icons: Option<&'a crate::entities::ItemDisplays>,
+    pub(crate) glows: Option<&'a crate::entities::ItemGlows>,
 }
 
 impl DressUpRoom {
     /// One edit of the pane's model, inside its verb's call; a try-on's record miss leaves `pane`'s
-    /// callback on `waits`.
+    /// callback on `waits`. A try-on that dressed a slot returns it.
     pub(crate) fn apply(
         &mut self,
         pane: Pane,
         intent: DressUpIntent,
         cat: &DressUpCatalogs<'_>,
         waits: Option<&mut RecordWaits>,
-    ) {
+    ) -> Option<usize> {
         match intent {
             // The rebuild from the unit drops every substitution (`0x5977e0`).
             DressUpIntent::Dress => {
+                self.build = self.build.wrapping_add(1);
                 self.open = true;
                 self.bare = false;
                 self.worn = Default::default();
                 self.held_order.clear();
+                None
             }
             // Bodyslots `0..0xc` and both hand lanes off, worn and tried-on alike (`0x597bc0`-`0x597c45`).
             DressUpIntent::Undress => {
                 if !self.open {
-                    return;
+                    return None;
                 }
                 self.bare = true;
                 self.worn = Default::default();
                 self.held_order.clear();
+                None
             }
             DressUpIntent::TryOn(item, enchants) => self.try_on(pane, item, enchants, cat, waits),
         }
     }
 
-    /// The try-on (`0x597fc0`): the record read with no ask (`0x597fe6`), whose own visual wins
-    /// over the enchants' (`0x598045`), then the try-on with that glow.
+    /// The try-on (`0x597fc0`): the record read with no ask (`0x597fe6`), whose display's own
+    /// ItemVisuals row wins over the enchants' (`0x598024`-`0x598047`), then the try-on with that
+    /// glow; the world's read of the same rule ([`crate::entities::enchant_visual`]).
     fn try_on(
         &mut self,
         pane: Pane,
@@ -151,22 +178,17 @@ impl DressUpRoom {
         enchants: [i32; 4],
         cat: &DressUpCatalogs<'_>,
         waits: Option<&mut RecordWaits>,
-    ) {
-        let own = cat
-            .items
-            .template_cached(item)
-            .and_then(|t| cat.icons?.catalog.get(t.display_info_id))
-            .is_some_and(|d| d.item_visual != 0);
-        let visual = if own {
-            0
-        } else {
-            enchants
-                .iter()
-                .filter_map(|&id| cat.enchants?.0.visual(u32::try_from(id).ok()?))
-                .find(|&v| v != 0)
-                .unwrap_or(0)
+    ) -> Option<usize> {
+        let display = cat.items.template_cached(item).map(|t| t.display_info_id);
+        let glow = WornGlow {
+            glows: cat.glows,
+            enchants: cat.enchants,
+            displays: cat.icons,
         };
-        self.try_on_with_visual(pane, item, visual, cat, waits);
+        let visual = display.map_or(0, |d| {
+            glow.visual(d, enchants.iter().filter_map(|&id| u32::try_from(id).ok()))
+        });
+        self.try_on_with_visual(pane, item, visual, cat, waits)
     }
 
     /// The try-on with its glow (`0x5980d0`): the record asked with the pane's callback, a miss
@@ -176,41 +198,40 @@ impl DressUpRoom {
         &mut self,
         pane: Pane,
         item: u32,
-        visual: i32,
+        visual: u32,
         cat: &DressUpCatalogs<'_>,
         waits: Option<&mut RecordWaits>,
-    ) {
+    ) -> Option<usize> {
         let Some(t) = cat.items.ask_template(item, 0, cat.commands) else {
             if let Some(w) = waits {
                 w.wait(item, RecordWait::DressUp(pane), false);
             }
-            return;
+            return None;
         };
         if t.display_info_id == 0 || !self.open {
-            return;
+            return None;
         }
         if t.inventory_type == 0 {
             let product = crate::ui_items::feed::recipe_creates(t, cat.spells);
             if product != 0 {
-                self.try_on(pane, product, [0; 4], cat, waits);
+                return self.try_on(pane, product, [0; 4], cat, waits);
             }
-            return;
+            return None;
         }
         let (display_id, inventory_type) = (t.display_info_id, t.inventory_type as u8);
         // A non-worn item maps to no slot and previews nothing.
-        let Some(slot) = equip_slot(inventory_type) else {
-            return;
-        };
+        let slot = equip_slot(inventory_type)?;
         self.worn[slot] = Some(CharEnumItem {
             display_id,
             inventory_type,
-            enchant_visual: visual.max(0) as u32,
+            enchant_visual: visual,
         });
         // Held slots record their order, which eviction reads.
         if HELD_SLOTS.contains(&slot) {
             self.held_order.retain(|&s| s != slot);
             self.held_order.push(slot);
         }
+        Some(slot)
     }
 }
 
@@ -231,16 +252,20 @@ impl DressUpRooms {
 
 /// The dressing room as its verbs reach it at the call.
 #[derive(SystemParam)]
-pub(crate) struct DressUpLive<'w> {
+pub(crate) struct DressUpLive<'w, 's> {
     rooms: Option<ResMut<'w, DressUpRooms>>,
     items: Option<Res<'w, Items>>,
     commands: Option<Res<'w, NetCommands>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
     icons: Option<Res<'w, crate::entities::ItemDisplays>>,
+    glows: Option<Res<'w, crate::entities::ItemGlows>>,
+    /// The unit a rebuild dresses from: the player, whom the room draws.
+    self_q: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
+    guilds: Option<Res<'w, crate::ui_guild::GuildCache>>,
 }
 
-impl DressUpLive<'_> {
+impl DressUpLive<'_, '_> {
     /// `pane`'s model edited now, a try-on's miss leaving its callback on `waits`.
     pub(crate) fn dress_up(
         &mut self,
@@ -261,12 +286,64 @@ impl DressUpLive<'_> {
             spells: self.spells.as_deref(),
             enchants: self.enchants.as_deref(),
             icons: self.icons.as_deref(),
+            glows: self.glows.as_deref(),
         };
-        rooms
-            .0
-            .entry(pane)
-            .or_default()
-            .apply(pane, intent, &cat, waits);
+        let room = rooms.0.entry(pane).or_default();
+        let store = self.self_q.single().ok();
+        // The crest a tabard of `display` reads as the unit's guild has it now, with no ask
+        // (`0x598445`-`0x5984ad`). `None` leaves the crest the model has: a display with no row
+        // (`0x598445`) or no guild-emblem flag (`0x59844f`), no unit (`0x598475`), or a read that
+        // fails (`0x7eada0`: guild 0, no record, or any design field unset, `0x7eadf9`-`0x7eae20`).
+        let crest = |display: u32| {
+            cat.icons?
+                .catalog
+                .get(display)?
+                .takes_guild_emblem()
+                .then_some(())?;
+            let id = store?.0.player_guild_id();
+            self.guilds.as_deref()?.cached_emblem(id)
+        };
+        if intent != DressUpIntent::Dress {
+            // A tabard dressed now reads the crest now (`0x598402`), whatever the rebuild read.
+            if room.apply(pane, intent, &cat, waits) == Some(TABARD) {
+                if let Some(read) = room.worn[TABARD].and_then(|t| crest(t.display_id)) {
+                    room.crest = Some(read);
+                }
+            }
+            room.look = room.own.as_ref().map(|own| room_look(own, room));
+            return;
+        }
+        room.apply(pane, intent, &cat, None);
+        // The rebuild dresses the unit as it is now (`0x5989e0`), once: each worn item through
+        // the try-on worker (`0x598bd2` → `0x5980d0`), whose record miss asks and leaves the
+        // pane's callback (`0x5980fa`), which tries it on when it lands (`0x5980b0`).
+        let Some(store) = store else {
+            room.own = None;
+            room.look = None;
+            room.crest = None;
+            return;
+        };
+        let glow = WornGlow {
+            glows: cat.glows,
+            enchants: cat.enchants,
+            displays: cat.icons,
+        };
+        room.own = own_look(store, items, &glow);
+        // The fresh model has no crest (`0x4f24d0` clears it); its tabard, if dressed, reads one.
+        room.crest = room
+            .own
+            .as_ref()
+            .and_then(|own| crest(own.equipment[TABARD].display_id));
+        room.look = room.own.as_ref().map(|own| room_look(own, room));
+        let mut waits = waits;
+        for entry in own_entries(store) {
+            if items.template_cached(entry).is_none() {
+                let _ = items.ask_template(entry, 0, commands);
+                if let Some(w) = waits.as_deref_mut() {
+                    w.wait(entry, RecordWait::DressUp(pane), false);
+                }
+            }
+        }
     }
 }
 
@@ -306,110 +383,217 @@ fn drop_rooms(mut rooms: ResMut<DressUpRooms>) {
 const BOOTH_PANES: [&str; 2] = ["DressUpModel", "AuctionDressUpModel"];
 
 /// The booth's render sync: the shown pane's model and facing, which 12340's model frame draws on
-/// every frame render (`0x960240`); it reads the pane's model and writes no game state.
+/// every frame render (`0x960240`); it reads the pane's model and writes no game state. A pane
+/// that `SetCreature` gave a creature shows the record's display, dressed as its kind dresses one
+/// ([`CreatureDress::of_pane`]: by its extra row when the row names a baked texture); else the
+/// pane's room on the player.
 pub(crate) fn sync_dressup_booth(
     script: Option<NonSend<UiScript>>,
     rooms: Option<Res<DressUpRooms>>,
     mut preview: ResMut<DressUpPreview>,
-    items: Res<Items>,
-    self_q: Query<(&ObjectStore, &NetEntity), With<SelfPlayer>>,
-    guilds: Res<crate::ui_guild::GuildCache>,
+    names: Res<crate::names::NameCache>,
 ) {
     let Some(script) = script else {
         return;
     };
-    let shown = BOOTH_PANES
-        .iter()
-        .find_map(|name| script.shown_model_pane(name));
-    if let Some((_, yaw)) = shown {
+    let shown = BOOTH_PANES.iter().find_map(|name| {
+        let (pane, yaw) = script.shown_model_pane(name)?;
+        let dress = CreatureDress::of_pane(script.model_pane_kind(name));
+        Some((pane, yaw, script.model_pane(name), dress))
+    });
+    if let Some((_, yaw, _, _)) = shown {
         // The stock rotate buttons set the yaw with `SetRotation`; the booth mirrors it.
         preview.yaw = yaw;
     }
     // A hidden pane draws nothing; its model stays as the verbs left it.
-    let look = shown.and_then(|(pane, _)| {
+    let unit = shown.and_then(|(pane, _, model, dress)| {
+        // `SetCreature` (`0x597960`), the first display of its cached record (`0x5979f0`).
+        if let Some(entry) = model.as_ref().and_then(|m| m.creature) {
+            let display_id = names
+                .creature_record(entry)
+                .map(|r| r.display_id)
+                .filter(|&d| d != 0)?;
+            return Some(PaneUnit {
+                // Apart from the room's rebuilds: a creature and the player are two models.
+                build: 1 << 63 | u64::from(model.as_ref().map_or(0, |m| m.creature_set)),
+                what: PaneUnitKind::Creature { display_id, dress },
+            });
+        }
         let room = rooms.as_ref()?.0.get(&pane.bits()).filter(|r| r.open)?;
-        let (store, net) = self_q.single().ok()?;
-        // The crest comes off the guild cache, read with no ask, not the outfit `player_look` builds.
-        player_look(store, net, room, &items).map(|l| DressUpLook {
-            emblem: guilds.cached_emblem(store.0.player_guild_id()),
-            ..l
+        // The model as its last rebuild dressed it, with the edits made since: no per-frame read
+        // of the unit, which 12340's pane never makes.
+        let look = room.look?;
+        Some(PaneUnit {
+            build: room.build & !(1 << 63),
+            what: PaneUnitKind::Look(look),
         })
     });
-    if preview.look != look {
-        preview.look = look;
+    if preview.unit != unit {
+        preview.unit = unit;
     }
 }
 
-/// The player's own look with the room's substitutions written in.
+/// The catalogs the dressing room reads an item's glow through, each optional: with no
+/// `ItemGlows` nothing glows.
+#[derive(Default, Clone, Copy)]
+pub(crate) struct WornGlow<'a> {
+    pub(crate) glows: Option<&'a crate::entities::ItemGlows>,
+    pub(crate) enchants: Option<&'a crate::items::Enchants>,
+    pub(crate) displays: Option<&'a crate::entities::ItemDisplays>,
+}
+
+impl WornGlow<'_> {
+    /// The visual the pane hands its try-on worker for an item of `display` with `enchants`, in
+    /// their order (`0x759050`, `0x597fc0`): 0 when the display's own ItemVisuals row suppresses
+    /// them, as the worker clamps the `-1` (`0x598121`-`0x598127`), so a held item falls back to
+    /// its own glow and a helm or a shoulder shows none; else the first enchant's with a visual;
+    /// else 0. The world's own resolve of the rule ([`crate::entities::enchant_visual`]).
+    fn visual(&self, display: u32, enchants: impl IntoIterator<Item = u32>) -> u32 {
+        let Some(glows) = self.glows else {
+            return 0;
+        };
+        let base = self
+            .displays
+            .and_then(|d| d.catalog.get(display))
+            .map_or(0, |d| d.item_visual);
+        crate::entities::enchant_visual(glows, self.enchants.map(|e| &e.0), base, enchants)
+            .unwrap_or(0)
+            .max(0) as u32
+    }
+}
+
+/// The player's own look with the room's substitutions written in: the rebuild's look
+/// ([`own_look`]) and the edits made since ([`room_look`]), as they were at one call.
+#[cfg(test)]
 fn player_look(
     store: &ObjectStore,
-    net: &NetEntity,
     room: &DressUpRoom,
     items: &Items,
-) -> Option<DressUpLook> {
+    glow: &WornGlow<'_>,
+) -> Option<FrameLook> {
+    Some(room_look(&own_look(store, items, glow)?, room))
+}
+
+/// The slots a rebuild dresses (`0x598b50`-`0x598be3`): the helm and the cloak only when the
+/// player's hide flags leave them shown (`0x598b54`, `0x598b6c`), and never the ranged slot 17
+/// (`0x598bab`). The loop skips them before the try-on worker, so it neither dresses nor asks for
+/// them; a late record can't land one.
+fn rebuild_slots(store: &ObjectStore) -> impl Iterator<Item = u8> + '_ {
+    let s = &store.0;
+    LOOK_SLOTS.into_iter().filter(|&slot| match slot {
+        0 => !s.player_hides_helm(),
+        14 => !s.player_hides_cloak(),
+        17 => false,
+        _ => true,
+    })
+}
+
+/// The item entries the player wears in the slots a rebuild dresses ([`rebuild_slots`]).
+fn own_entries(store: &ObjectStore) -> impl Iterator<Item = u32> + '_ {
+    rebuild_slots(store)
+        .filter_map(|slot| store.0.player_visible_item_entry(slot).filter(|e| *e != 0))
+}
+
+/// The player's own look as a rebuild dresses it (`0x5989e0`), on the player's native display:
+/// the pane's model maker builds the unit's `UNIT_FIELD_NATIVEDISPLAYID` model
+/// (`[unit+0xd0]+0xf8`, `0x597e1a`-`0x597e20`), never its current one, so a morph or a form
+/// shows the player as they are. The look's race and class are `UNIT_FIELD_BYTES_0`'s bytes 0 and
+/// 1 (`[unit+0xd0]+0x44`, `+0x45`, `0x598a64`, `0x598a7e`), but its sex is the player's own copy,
+/// `PLAYER_BYTES_3` byte 0 (`[unit+0x1008]+0x1c`, `0x598a74`), never `UNIT_FIELD_BYTES_0`'s
+/// gender, which a server may set to a morph's model (a wolf's is 2, which names no skin), and the
+/// rest is `PLAYER_BYTES` and `PLAYER_BYTES_2` (`+0x14`-`+0x18`, `0x598a88`-`0x598ab0`). An item
+/// whose record isn't cached is left out; its ask lands it later through the pane's callback.
+fn own_look(store: &ObjectStore, items: &Items, glow: &WornGlow<'_>) -> Option<FrameLook> {
     let s = &store.0;
     let mut equipment = [CharEnumItem::default(); 19];
-    for slot in LOOK_SLOTS {
+    // Hidden in the world, hidden here, and no ranged weapon ([`rebuild_slots`]). A try-on gates
+    // on nothing.
+    for slot in rebuild_slots(store) {
         let idx = slot as usize;
-        // A substitution wins over the player's own piece.
-        if let Some(worn) = room.worn[idx] {
-            equipment[idx] = worn;
-            continue;
-        }
-        // Undressed: the player's own pieces are off, the hand lanes too (`0x597bfa`, `0x597c35`).
-        if room.bare {
-            continue;
-        }
-        // Hidden in the world, hidden here: `SetUnit` clones the live player's bodyslot display
-        // pointers verbatim. A try-on, handled above, gates on nothing.
-        if (idx == 0 && s.player_hides_helm()) || (idx == 14 && s.player_hides_cloak()) {
-            continue;
-        }
         let Some(entry) = s.player_visible_item_entry(slot).filter(|e| *e != 0) else {
             continue;
         };
-        // The visible-item field carries an item entry; the display id is on its template, read
-        // with no ask: the pane clones the live model's own (`0x597e10`).
+        // The visible-item field carries an item entry; the display id is on its template. Its
+        // glow is the visible item's visual (`0x598bc9` → `0x759050`): the permanent enchant's,
+        // then the temporary's, unless the display's own row suppresses both.
         if let Some(t) = items.template_cached(entry) {
+            let enchants = (0..2u8).filter_map(|j| s.player_visible_item_enchant(slot, j));
             equipment[idx] = CharEnumItem {
                 display_id: t.display_info_id,
                 inventory_type: t.inventory_type as u8,
-                enchant_visual: 0,
+                enchant_visual: glow.visual(t.display_info_id, enchants),
             };
         }
     }
-    held_lanes(&mut equipment, room);
-    Some(DressUpLook {
-        display_id: net.display_id?,
+    let display_id = u32::try_from(s.unit_native_displayid()?)
+        .ok()
+        .filter(|&d| d != 0)?;
+    Some(FrameLook {
+        display_id,
         race: s.unit_race()?,
-        sex: s.unit_gender()?,
+        // An absent field is 0 (a server leaves an all-zero field out of the create mask).
+        sex: s.player_gender_byte().unwrap_or(0),
         class: s.unit_class().unwrap_or(0),
         skin: s.player_skin().unwrap_or(0),
         face: s.player_face().unwrap_or(0),
         hair_style: s.player_hair_style().unwrap_or(0),
         hair_color: s.player_hair_color().unwrap_or(0),
         facial_hair: s.player_facial_hair().unwrap_or(0),
+        held: FrameLook::drawn_held(&equipment),
         equipment,
-        // `sync_dressup_booth` stamps the crest in.
+        bags_quiver: None,
+        // [`room_look`] stamps the crest in ([`DressUpRoom::crest`]).
         emblem: None,
     })
+}
+
+/// The pane's model now: the rebuild's look with the room's edits written in. A substitution wins
+/// over the player's own piece; after `Undress` the player's own pieces are off, the hand lanes
+/// too (`0x597bfa`, `0x597c35`).
+fn room_look(own: &FrameLook, room: &DressUpRoom) -> FrameLook {
+    let mut equipment = [CharEnumItem::default(); 19];
+    for slot in LOOK_SLOTS {
+        let idx = slot as usize;
+        equipment[idx] = match room.worn[idx] {
+            Some(worn) => worn,
+            None if room.bare => CharEnumItem::default(),
+            None => own.equipment[idx],
+        };
+    }
+    held_lanes(&mut equipment, room);
+    FrameLook {
+        held: FrameLook::drawn_held(&equipment),
+        equipment,
+        emblem: room.crest,
+        ..*own
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use benilla_protocol::{EntityKind, ItemInfo, ObjectFields};
+    use benilla_protocol::{ItemInfo, ObjectFields};
 
     use crate::items::test_template;
     use crate::net::ClientCommand;
 
     /// A human male self-player wearing `entries` (slot, item entry).
     fn player(entries: &[(u8, u32)]) -> ObjectStore {
-        use benilla_protocol::field::{FIELD_PLAYER_BYTES, FIELD_UNIT_BYTES_0};
+        player_with(entries, &[])
+    }
+
+    /// [`player`] with `extra` fields written over it.
+    fn player_with(entries: &[(u8, u32)], extra: &[(u16, u32)]) -> ObjectStore {
+        use benilla_protocol::field::{
+            FIELD_PLAYER_BYTES, FIELD_UNIT_BYTES_0, FIELD_UNIT_DISPLAYID,
+            FIELD_UNIT_NATIVEDISPLAYID,
+        };
         let mut pairs = vec![
             (FIELD_UNIT_BYTES_0, 1 | 1 << 8), // race 1 (human), class 1, gender 0 (male)
             (FIELD_PLAYER_BYTES, 3 | 4 << 8), // skin 3, face 4, hair 0, hair colour 0
+            (FIELD_UNIT_DISPLAYID, 49),
+            (FIELD_UNIT_NATIVEDISPLAYID, 49),
         ];
         for (slot, entry) in entries {
             pairs.push((
@@ -417,15 +601,8 @@ mod tests {
                 *entry,
             ));
         }
+        pairs.extend_from_slice(extra);
         ObjectStore(ObjectFields::from_pairs(&pairs))
-    }
-
-    fn net() -> NetEntity {
-        NetEntity {
-            kind: EntityKind::Player,
-            display_id: Some(49),
-            scale: 1.0,
-        }
     }
 
     fn commands() -> (NetCommands, crossbeam_channel::Receiver<ClientCommand>) {
@@ -443,6 +620,7 @@ mod tests {
             spells: None,
             enchants: None,
             icons: None,
+            glows: None,
         };
         room.apply(PANE, intent, &cat, None);
     }
@@ -470,7 +648,7 @@ mod tests {
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
 
-        let look = player_look(&store, &net(), &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(
             look.equipment[4].display_id, 7000,
             "the tried-on chest shows"
@@ -505,7 +683,7 @@ mod tests {
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
         assert_eq!(
-            player_look(&store, &net(), &room, &items)
+            player_look(&store, &room, &items, &WornGlow::default())
                 .unwrap()
                 .equipment[4]
                 .display_id,
@@ -514,7 +692,7 @@ mod tests {
 
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
         assert_eq!(
-            player_look(&store, &net(), &room, &items)
+            player_look(&store, &room, &items, &WornGlow::default())
                 .unwrap()
                 .equipment[4]
                 .display_id,
@@ -537,7 +715,7 @@ mod tests {
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
         edit(&mut room, &items, &cmds, DressUpIntent::Undress);
-        let look = player_look(&store, &net(), &room, &items).unwrap();
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
         assert_eq!(look.equipment[4].display_id, 0, "the tried-on chest is off");
         assert_eq!(look.equipment[0].display_id, 0, "the worn helm is off");
         assert_eq!(
@@ -546,7 +724,7 @@ mod tests {
         );
 
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
-        let look = player_look(&store, &net(), &room, &items).unwrap();
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
         assert_eq!(
             look.equipment[4].display_id, 7000,
             "a try-on lands on the bare body"
@@ -557,12 +735,189 @@ mod tests {
         );
 
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
-        let look = player_look(&store, &net(), &room, &items).unwrap();
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
         assert_eq!(
             look.equipment[4].display_id, 5000,
             "Dress puts the player's own chest back"
         );
         assert_eq!(look.equipment[0].display_id, 8000);
+    }
+
+    /// `Undress` at the model (`0x597ba0`): the twelve component slots off (`0x597bc0`) and both
+    /// stored hands cleared (`0x597bfa`, `0x597c35`), the player's own and tried-on alike, so the
+    /// frame's unit holds nothing; a later `Dress` gives back the player's own pair.
+    #[test]
+    fn undress_clears_the_twelve_bodyslots_and_both_hands() {
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        let body = [
+            (0u8, 1, 8000u32),
+            (2, 3, 8100),
+            (3, 4, 8200),
+            (4, 5, 8300),
+            (5, 6, 8400),
+            (6, 7, 8500),
+            (7, 8, 8600),
+            (8, 9, 8700),
+            (9, 10, 8800),
+            (14, 16, 8900),
+            (18, 19, 9000),
+        ];
+        let mut worn_entries = Vec::new();
+        for (slot, inv, display) in body {
+            let entry = 1000 + u32::from(slot);
+            items.insert_template(entry, Some(worn("Piece", display, inv)));
+            worn_entries.push((slot, entry));
+        }
+        items.insert_template(1500, Some(worn("Sword", 5500, 13)));
+        items.insert_template(1600, Some(worn("Shield", 5600, 14)));
+        items.insert_template(2600, Some(worn("Tried Dagger", 7600, 22)));
+        worn_entries.extend([(15, 1500), (16, 1600)]);
+        let store = player(&worn_entries);
+
+        let mut room = DressUpRoom::default();
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
+        assert!(
+            look.held[0].is_some() && look.held[1].is_some(),
+            "both hands held at first"
+        );
+
+        edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2600, [0; 4]));
+        edit(&mut room, &items, &cmds, DressUpIntent::Undress);
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
+        for slot in LOOK_SLOTS {
+            assert_eq!(
+                look.equipment[slot as usize].display_id, 0,
+                "slot {slot} off"
+            );
+        }
+        assert_eq!(
+            look.held, [None; 3],
+            "neither hand holds anything, own or tried on"
+        );
+
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        let look = player_look(&store, &room, &items, &WornGlow::default()).unwrap();
+        let held: Vec<_> = look
+            .held
+            .iter()
+            .flatten()
+            .map(|(i, _)| i.display_id)
+            .collect();
+        assert_eq!(held, [5500, 5600], "Dress gives the player's own pair back");
+    }
+
+    /// A worn item glows with its visible item's visual (`0x598bc9` → `0x759050`): none passed
+    /// when its display's own ItemVisuals row exists (`0x7590a7`), so a held item glows its own
+    /// and a helm nothing; else the permanent enchant's visual (`+0x04`), else the temporary's
+    /// (`+0x06`), an enchant whose row has none walked past (`0x7590e9`); else none. The display
+    /// test is the row's, not a nonzero id. A try-on reads its link's enchants by the same rule
+    /// (`0x597fc0`).
+    #[test]
+    fn the_dressing_rooms_worn_items_glow_by_their_own_row_then_permanent_then_temporary_enchant() {
+        use benilla_protocol::field::player_visible_item_entry_field;
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        // 5500 names visual row 25; 5600 and 8000 none; 5700 names 99, which is no row.
+        items.insert_template(1500, Some(worn("Glowing Sword", 5500, 13)));
+        items.insert_template(1600, Some(worn("Plain Dagger", 5600, 22)));
+        items.insert_template(1700, Some(worn("Odd Sword", 5700, 13)));
+        items.insert_template(4000, Some(worn("Helm", 8000, 1)));
+        let displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(
+                [(5500, 25), (5600, 0), (5700, 99), (8000, 0)]
+                    .into_iter()
+                    .map(|(id, item_visual)| {
+                        (
+                            id,
+                            benilla_formats::ItemDisplay {
+                                item_visual,
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
+        );
+        let glows = crate::entities::ItemGlows::rows_for_tests(&[25, 61, 62]);
+        // Enchant 1 glows 61, 2 glows 62, 3 has no visual.
+        let enchants = crate::items::Enchants(
+            benilla_formats::EnchantCatalog::from_rows(
+                [(1, 61), (2, 62)].into_iter().collect(),
+                Default::default(),
+                Default::default(),
+            ),
+            Default::default(),
+        );
+        let glow = WornGlow {
+            glows: Some(&glows),
+            enchants: Some(&enchants),
+            displays: Some(&displays),
+        };
+        let mut room = DressUpRoom::default();
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        // (slot, entry, permanent, temporary) → the visual handed on.
+        let worn_with = |slot: u8, entry: u32, perm: u32, temp: u32| {
+            let store = player_with(
+                &[(slot, entry)],
+                &[(
+                    player_visible_item_entry_field(slot) + 1,
+                    perm | (temp << 16),
+                )],
+            );
+            player_look(&store, &room, &items, &glow).unwrap().equipment[slot as usize]
+                .enchant_visual
+        };
+        assert_eq!(
+            worn_with(15, 1500, 1, 2),
+            0,
+            "its own row suppresses both enchants"
+        );
+        assert_eq!(worn_with(16, 1600, 1, 2), 61, "the permanent enchant first");
+        assert_eq!(worn_with(16, 1600, 0, 2), 62, "then the temporary");
+        assert_eq!(
+            worn_with(16, 1600, 3, 2),
+            62,
+            "an enchant with no visual is walked past"
+        );
+        assert_eq!(worn_with(16, 1600, 0, 0), 0, "no enchant: none");
+        assert_eq!(
+            worn_with(15, 1700, 1, 0),
+            61,
+            "an id that names no row suppresses nothing"
+        );
+        assert_eq!(
+            worn_with(0, 4000, 2, 0),
+            62,
+            "a helm takes the enchant's too"
+        );
+        assert_eq!(
+            worn_with(15, 1500, 0, 0),
+            0,
+            "the held glow then falls back to the display's own"
+        );
+
+        // A try-on by link: the same rule over the link's enchants.
+        let cat = DressUpCatalogs {
+            items: &items,
+            commands: &cmds,
+            spells: None,
+            enchants: Some(&enchants),
+            icons: Some(&displays),
+            glows: Some(&glows),
+        };
+        room.apply(PANE, DressUpIntent::TryOn(1700, [3, 1, 0, 0]), &cat, None);
+        room.apply(PANE, DressUpIntent::TryOn(1600, [0, 2, 0, 0]), &cat, None);
+        let tried = |room: &DressUpRoom, slot: usize| room.worn[slot].map(|i| i.enchant_visual);
+        assert_eq!(
+            tried(&room, 15),
+            Some(61),
+            "a display id with no row lets the link's enchant through"
+        );
+        assert_eq!(tried(&room, 16), Some(62));
+        room.apply(PANE, DressUpIntent::TryOn(1500, [1, 0, 0, 0]), &cat, None);
+        assert_eq!(tried(&room, 15), Some(0), "its own row wins");
     }
 
     /// A chat-linked item usually misses the cache on the first click: the ask leaves inside the
@@ -581,6 +936,7 @@ mod tests {
                 spells: None,
                 enchants: None,
                 icons: None,
+                glows: None,
             }
         }
 
@@ -600,7 +956,7 @@ mod tests {
         assert_eq!(asks, 1, "the ask left inside the call");
         assert_eq!(waits.waiting(), &[(2000, RecordWait::DressUp(PANE))]);
         assert_eq!(
-            player_look(&store, &net(), &room, &items)
+            player_look(&store, &room, &items, &WornGlow::default())
                 .unwrap()
                 .equipment[4]
                 .display_id,
@@ -621,7 +977,7 @@ mod tests {
             );
         }
         assert_eq!(
-            player_look(&store, &net(), &room, &items)
+            player_look(&store, &room, &items, &WornGlow::default())
                 .unwrap()
                 .equipment[4],
             CharEnumItem {
@@ -664,7 +1020,7 @@ mod tests {
             edit(&mut room, &items, &cmds, DressUpIntent::Dress);
             edit(&mut room, &items, &cmds, DressUpIntent::TryOn(item, [0; 4]));
 
-            let look = player_look(&store, &net(), &room, &items).expect("a look");
+            let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
             assert_eq!(
                 look.equipment[17].display_id, display,
                 "the {what} is in the ranged slot, which is what puts it in a hand"
@@ -688,7 +1044,7 @@ mod tests {
 
         let mut room = DressUpRoom::default();
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
-        let look = player_look(&store, &net(), &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(
             look.equipment[17].display_id, 0,
             "the worn bow stays stowed"
@@ -710,7 +1066,7 @@ mod tests {
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2500, [0; 4]));
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2700, [0; 4]));
 
-        let look = player_look(&store, &net(), &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(look.equipment[15].display_id, 8700, "the axe is in hand");
         assert_eq!(look.equipment[17].display_id, 0, "…and the bow is gone");
     }
@@ -727,11 +1083,13 @@ mod tests {
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(1600, [0; 4]));
 
-        let look = player_look(&player(&[(15, 1500)]), &net(), &room, &items).unwrap();
+        let look =
+            player_look(&player(&[(15, 1500)]), &room, &items, &WornGlow::default()).unwrap();
         assert_eq!(look.equipment[15].display_id, 5500, "the one-hander stays");
         assert_eq!(look.equipment[16].display_id, 5600, "…beside the shield");
 
-        let look = player_look(&player(&[(15, 1550)]), &net(), &room, &items).unwrap();
+        let look =
+            player_look(&player(&[(15, 1550)]), &room, &items, &WornGlow::default()).unwrap();
         assert_eq!(
             look.equipment[15].display_id, 0,
             "the two-hander is evicted"
@@ -761,7 +1119,7 @@ mod tests {
             edit(&mut room, &items, &cmds, DressUpIntent::Dress);
             edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
 
-            let look = player_look(&store, &net(), &room, &items).expect("a look");
+            let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
             assert_eq!(look.equipment[7].display_id, 7000, "the boots went on");
             assert_eq!(
                 (look.equipment[15].display_id, look.equipment[16].display_id),
@@ -790,7 +1148,7 @@ mod tests {
 
         let mut room = DressUpRoom::default();
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
-        let look = player_look(&store, &net(), &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(
             look.equipment[0].display_id, 0,
             "the player's own helm is hidden"
@@ -803,7 +1161,7 @@ mod tests {
 
         // The reference's `TryOn` path never tests the flag.
         edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
-        let look = player_look(&store, &net(), &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(
             look.equipment[0].display_id, 7000,
             "the tried-on helm previews regardless of the preference"
@@ -811,10 +1169,181 @@ mod tests {
 
         // Reset drops the substitution: bare-headed again.
         edit(&mut room, &items, &cmds, DressUpIntent::Dress);
-        let look = player_look(&store, &net(), &room, &items).expect("a look");
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
         assert_eq!(
             look.equipment[0].display_id, 0,
             "Reset re-clones the hidden helm away"
         );
+    }
+
+    /// The pane's model maker builds the player's native display (`UNIT_FIELD_NATIVEDISPLAYID`,
+    /// `[unit+0xd0]+0xf8`, `0x597e1a`-`0x597e20`), not the one it is shown in: a morphed player
+    /// stands in the dressing room as themselves.
+    #[test]
+    fn the_dressing_room_body_is_the_native_display() {
+        use benilla_protocol::field::{FIELD_UNIT_DISPLAYID, FIELD_UNIT_NATIVEDISPLAYID};
+        let (cmds, _rx) = commands();
+        let items = Items::default();
+        let mut room = DressUpRoom::default();
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        let mut store = player(&[]);
+        store.0 = ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_BYTES_0, 1 | 1 << 8),
+            (FIELD_UNIT_DISPLAYID, 2000), // a morph
+            (FIELD_UNIT_NATIVEDISPLAYID, 49),
+        ]);
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
+        assert_eq!(look.display_id, 49, "the native body, not the morph");
+    }
+
+    /// A morph leaves the room's body its own: the server sets `UNIT_FIELD_BYTES_0`'s gender to the
+    /// morph model's (a wolf's, 2, at `.morph target 31049`), but the room reads the player's own
+    /// copy in `PLAYER_BYTES_3` (`[unit+0x1008]+0x1c`, `0x598a74`). So, on the stock tables, the
+    /// native body's composite has its base skin and the worn robe's textures, where a sex of 2
+    /// names no skin row and the body would draw untextured.
+    #[test]
+    fn a_morphed_players_room_body_has_its_skin_and_worn_items_textured() {
+        use benilla_protocol::field::{
+            FIELD_PLAYER_BYTES, FIELD_PLAYER_BYTES_3, FIELD_UNIT_BYTES_0, FIELD_UNIT_DISPLAYID,
+        };
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        // The test character's robe (item 56) at its stock display.
+        items.insert_template(56, Some(worn("Apprentice's Robe", 12647, 20)));
+        let mut room = DressUpRoom::default();
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        let store = player_with(
+            &[(4, 56)],
+            &[
+                // A gnome (race 7), class 8; the morph's gender 2 in byte 2.
+                (FIELD_UNIT_BYTES_0, 7 | 8 << 8 | 2 << 16),
+                (FIELD_UNIT_DISPLAYID, 31049), // the morph: a wolf
+                (FIELD_PLAYER_BYTES_3, 0),     // the player's own gender: male
+                (FIELD_PLAYER_BYTES, 0),       // skin, face, hair 0: the test character's
+            ],
+        );
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
+        assert_eq!(look.display_id, 49, "the native body, not the morph");
+        assert_eq!(
+            (look.race, look.sex),
+            (7, 0),
+            "the player's own sex, not the morph's"
+        );
+        // A female player under the same morph: the byte itself, not a constant.
+        let female = player_with(
+            &[(4, 56)],
+            &[
+                (FIELD_UNIT_BYTES_0, 7 | 8 << 8 | 2 << 16),
+                (FIELD_UNIT_DISPLAYID, 31049),
+                (FIELD_PLAYER_BYTES_3, 1),
+                (FIELD_PLAYER_BYTES, 0),
+            ],
+        );
+        let her = player_look(&female, &room, &items, &WornGlow::default()).expect("a look");
+        assert_eq!(her.sex, 1, "a female player's room body stays female");
+
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let tables = benilla_formats::CharSections::load(&mut chain).expect("CharSections");
+        let displays = benilla_formats::load_item_display_catalog(&mut chain).expect("items");
+        let mut worn_rows: [Option<&benilla_formats::ItemDisplay>; 8] = [None; 8];
+        // The armor composite's slots and their body-slot index (shirt to tabard).
+        let composite = [
+            (3u8, 0usize),
+            (4, 1),
+            (5, 2),
+            (6, 3),
+            (7, 4),
+            (8, 5),
+            (9, 6),
+            (18, 7),
+        ];
+        for (slot, idx) in composite {
+            let id = look.equipment[usize::from(slot)].display_id;
+            if id != 0 {
+                worn_rows[idx] = displays.get(id);
+            }
+        }
+        let plan = tables
+            .composite_plan(
+                look.race,
+                look.sex,
+                look.skin,
+                look.face,
+                look.facial_hair,
+                look.hair_style,
+                look.hair_color,
+                worn_rows,
+                look.emblem,
+                false,
+            )
+            .expect("the body has a skin row to composite");
+        let mut read = Vec::new();
+        plan.run(64, |path| {
+            read.push(path.to_ascii_lowercase());
+            let name = path.replace('/', "\\");
+            let bytes = chain.read_file(&name)?;
+            benilla_formats::blp_bytes_to_mip_chain(&bytes)
+        })
+        .expect("the composite runs");
+        assert!(
+            read.iter()
+                .any(|p| p.starts_with("character\\gnome\\male\\gnomemaleskin")),
+            "the gnome's own skin is read: {read:?}"
+        );
+        assert!(
+            read.iter().any(|p| p.contains("texturecomponents")),
+            "the worn robe's textures are read: {read:?}"
+        );
+    }
+
+    /// The pane's dress hangs the player's worn weapons in their hands, drawn whatever the
+    /// player's sheath (`0x598b84`-`0x598be3`: slots 15 and 16 passed as their hands to the
+    /// try-on worker, `0x5984df`-`0x598763`): the main hand right, a shield on its forearm point;
+    /// and it skips the ranged slot (`0x598bab`), which shows only once tried on.
+    #[test]
+    fn the_dressing_rooms_worn_weapons_are_drawn_in_their_hands_and_its_ranged_is_left_out() {
+        use crate::entities::attach_id::{HAND_LEFT, HAND_RIGHT, SHIELD};
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        items.insert_template(1500, Some(worn("Worn Sword", 5500, 21)));
+        items.insert_template(1600, Some(worn("Bright Shield", 5600, 14)));
+        items.insert_template(1700, Some(worn("Long Bow", 5700, 15)));
+        let mut room = DressUpRoom::default();
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        let store = player(&[(15, 1500), (16, 1600), (17, 1700)]);
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
+        let held = look
+            .held
+            .map(|h| h.map(|(item, attach)| (item.display_id, attach)));
+        assert_eq!(
+            held,
+            [Some((5500, HAND_RIGHT)), Some((5600, SHIELD)), None],
+            "sword in hand, shield on the arm, no bow"
+        );
+        // Tried on, the bow takes the left hand and clears the melee pair.
+        edit(&mut room, &items, &cmds, DressUpIntent::TryOn(1700, [0; 4]));
+        let look = player_look(&store, &room, &items, &WornGlow::default()).expect("a look");
+        let held = look
+            .held
+            .map(|h| h.map(|(item, attach)| (item.display_id, attach)));
+        assert_eq!(held, [None, None, Some((5700, HAND_LEFT))]);
+    }
+
+    /// Each rebuild from the unit makes the pane a new model (`0x5977e0` → `0x5975e0`), and the
+    /// verbs that edit it in place count none: the build the booth keys a new unit on.
+    #[test]
+    fn only_a_dress_makes_the_pane_a_new_model() {
+        let (cmds, _rx) = commands();
+        let mut items = Items::default();
+        items.insert_template(2000, Some(worn("Shiny Chest", 7000, 5)));
+        let mut room = DressUpRoom::default();
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        let built = room.build;
+        edit(&mut room, &items, &cmds, DressUpIntent::TryOn(2000, [0; 4]));
+        edit(&mut room, &items, &cmds, DressUpIntent::Undress);
+        assert_eq!(room.build, built, "a try-on and an undress edit the model");
+        edit(&mut room, &items, &cmds, DressUpIntent::Dress);
+        assert_ne!(room.build, built, "a dress makes a new one");
     }
 }

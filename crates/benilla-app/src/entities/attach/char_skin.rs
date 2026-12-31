@@ -5,6 +5,7 @@ use benilla_formats::{CharSkinSlot, ComponentContext, ComponentLook, ModelBlend}
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
+use super::super::frame_scene::CreatureDress;
 use crate::net::{NetEntity, ObjectStore};
 use benilla_assets::materials::WowModelMaterial;
 
@@ -41,6 +42,7 @@ pub(super) enum BodySkin {
 /// A net entity's character look; `None` unless its display is a character-model body. A
 /// player's comes from its [`super::super::Equipment`] look where it carries one, so the barber
 /// shop's preview and a `PLAYER_BYTES` change dress the body as its gear does.
+#[allow(clippy::too_many_arguments)] // every look source a unit can have
 pub(super) fn resolve_char_look(
     net: &NetEntity,
     dm: Option<&DisplayModel>,
@@ -49,11 +51,42 @@ pub(super) fn resolve_char_look(
     mirror: Option<&super::super::mirror_image::MirrorLookOf>,
     equipment: Option<&super::super::Equipment>,
     tables: LookTables,
+    given: FrameDress,
 ) -> Option<CharLook> {
     // The look follows the display, not the entity kind: the display's own appearance row first,
     // the wire's only for a character body without one, as the reference's race and sex getters
     // answer. A druid form is a plain creature model and has no look.
     let d = dm?;
+    // A model frame's look, its frame's: the dressing room's component takes the look as given
+    // (`0x4dfda0` at `0x598ad0`-`0x598afe`, then `0x4e9d50(desc, 2)` at `0x598b04`), context 2,
+    // which admits every row. Not built: a choice naming no row at all is wrapped onto one there
+    // (`0x4e9daf`, `0x4e9e17`); a live unit's look always names one, so it is taken as given.
+    if let Some(l) = given.look {
+        return Some(CharLook {
+            race: l.race,
+            sex: l.sex,
+            class: l.class,
+            skin: l.skin,
+            face: l.face,
+            hair_style: l.hair_style,
+            hair_color: l.hair_color,
+            facial_hair: l.facial_hair,
+            body: BodySkin::Composite,
+        });
+    }
+    // A frame's creature: `PlayerModel`'s builds no component (`0x9600e0`), the dressing room's
+    // only for an extra row with a bake name (`0x598c77`).
+    match given.creature {
+        Some(CreatureDress::Skins) => return None,
+        Some(CreatureDress::Extra)
+            if d.npc_appearance
+                .as_ref()
+                .is_none_or(|n| n.bake_name.is_none()) =>
+        {
+            return None
+        }
+        _ => {}
+    }
     // A clone's caster look comes first, ahead of the display's own row (`0x73014a`).
     if let Some(m) = mirror.and_then(|m| m.for_display(net.display_id)) {
         return Some(tables.validated(CharLook {
@@ -136,6 +169,14 @@ pub(super) fn resolve_char_look(
         }));
     }
     None
+}
+
+/// What a model frame gave its unit to be dressed in, beside its display: a look of its own, or
+/// how a creature display is dressed. Both empty for a world unit and a frame's copy of one.
+#[derive(Clone, Copy, Default)]
+pub(super) struct FrameDress<'a> {
+    pub(super) look: Option<&'a super::super::frame_scene::FrameLook>,
+    pub(super) creature: Option<&'a CreatureDress>,
 }
 
 /// The tables the component check reads; either absent, a look stands as sent.

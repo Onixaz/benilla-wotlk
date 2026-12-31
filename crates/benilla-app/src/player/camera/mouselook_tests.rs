@@ -374,6 +374,73 @@ fn a_relative_move_turns_the_body_only_off_the_far_sight_bit() {
     assert_eq!(seen, [(true, true), (true, false)]);
 }
 
+/// The free look sync hands the mover its pitch under `cameraDive`'s limit (`0x6024c6`-`0x6025a8`),
+/// which the CVar off, a follow or Click to Move walk and a drunk player skip; the camera keeps
+/// its own pitch.
+#[test]
+fn a_relative_move_pitches_the_mover_under_the_dive_limit() {
+    use super::super::camera_water::WaterBand;
+    use benilla_protocol::field::{FIELD_PLAYER_BYTES_3, FIELD_PLAYER_FAKE_INEBRIATION};
+    let down = -10_f32.to_radians();
+    let pitched = |band, dive, walking: (bool, bool), field: Option<(u16, u32)>| {
+        let mut w = world(false);
+        lua(&mut w, "MouselookStart()");
+        frame(&mut w, 0.0);
+        w.insert_resource(crate::player::Player {
+            active: true,
+            auto_forward: walking.0,
+            auto_turning: walking.1,
+            ..Default::default()
+        });
+        w.insert_resource(CameraOptions {
+            dive,
+            ..Default::default()
+        });
+        w.insert_resource(crate::player::ViewSubject::default());
+        let store = benilla_protocol::ObjectFields::from_pairs(field.as_slice());
+        w.spawn((crate::net::Embodied, crate::net::ObjectStore(store)));
+        w.resource_mut::<CameraControl>().water_band = band;
+        w.query::<&mut FlyCam>().single_mut(&mut w).unwrap().pitch = down;
+        crate::player::take_relative_move(
+            &mut w,
+            crate::async_clock::LookMove {
+                delta: Vec2::new(40.0, 0.0),
+                at: 0,
+            },
+        );
+        let camera = w.query::<&FlyCam>().single(&w).unwrap().pitch;
+        assert_eq!(camera, down, "the camera's pitch stands");
+        w.resource::<crate::player::Player>().mover_pitch
+    };
+    let still = (false, false);
+    assert_eq!(pitched(WaterBand::Surface, true, still, None), 0.0);
+    for (band, dive, walking, field) in [
+        (WaterBand::Clear, true, still, None),
+        (WaterBand::Submerged, true, still, None),
+        (WaterBand::Surface, false, still, None),
+        (WaterBand::Surface, true, (true, false), None),
+        (WaterBand::Surface, true, (false, true), None),
+        (
+            WaterBand::Surface,
+            true,
+            still,
+            Some((FIELD_PLAYER_BYTES_3, 1 << 8)),
+        ),
+        (
+            WaterBand::Surface,
+            true,
+            still,
+            Some((FIELD_PLAYER_FAKE_INEBRIATION, 60)),
+        ),
+    ] {
+        assert_eq!(
+            pitched(band, dive, walking, field),
+            down,
+            "{band:?}, dive {dive}, walking {walking:?}, drunk {field:?}"
+        );
+    }
+}
+
 /// A long right drag keeps the camera's yaw, and the facing it syncs, inside one turn: the mouse
 /// step lands wrapped (`0x6020b0` → `0x5fe5f0`), so neither loses resolution as turns pile up.
 #[test]

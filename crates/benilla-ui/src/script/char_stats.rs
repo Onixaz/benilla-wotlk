@@ -13,6 +13,7 @@
 //! vmangos narrows the four buff-split arrays with `uint32(float)` (`Object.cpp:759-763`), so a
 //! negative delta arrives as 0 from an arm64 server and intact from x86.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{IntoLuaMulti, Lua, Value};
 
 use super::binding_abi::flag;
@@ -1280,7 +1281,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // 4 broken.
     g.set(
         "GetInventoryAlertStatus",
-        lua.create_function(|lua, index: usize| {
+        lua.create_function(|lua, index: NumArg| {
+            // `is-number` or the usage error, the inline cast's low dword less 1, tested unsigned
+            // (`0x5e7feb`).
+            let index =
+                super::binding_abi::chop_arg(lua, index, "Usage: GetInventoryAlertStatus(index)")?
+                    as u32 as usize;
             let model = crate::script::model_mut_of(lua);
             Ok(if (1..=12).contains(&index) {
                 i64::from(model.inventory_alerts[index - 1])

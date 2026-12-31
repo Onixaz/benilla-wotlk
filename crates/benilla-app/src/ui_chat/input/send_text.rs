@@ -120,7 +120,7 @@ fn token_name(world: &World, vm: &UiScript, guid: u64, missing: &str) -> String 
 /// A unit's name (`0x72a000`): with `follow`, the first aura in slot order whose applied effect is
 /// aura 279 names its caster instead (`0x72a043`-`0x72a0a9`), from the caster's object with no
 /// follow (`0x72a16c`) or, out of view, by guid (`0x72a18a`); else the unit's own name, asked on a
-/// miss, and `UNKNOWNOBJECT` meanwhile.
+/// miss, and meanwhile its text for a unit it cannot name (`0x72a24d`-`0x72a267`).
 fn unit_name(world: &World, vm: &UiScript, unit: Entity, guid: u64, follow: bool) -> String {
     let spells = world.get_resource::<crate::ui_action::Spells>();
     let caster = follow
@@ -133,7 +133,9 @@ fn unit_name(world: &World, vm: &UiScript, unit: Entity, guid: u64, follow: bool
                     .map(|d| d.effect_apply_aura)
             })
         });
-    let (guid, store) = match caster {
+    // An out-of-view caster is named by guid (`0x72a18a` -> `0x74d750`), whose text for a name it
+    // lacks is its own (`0x74d8ef`-`0x74d90b`).
+    let (guid, store, unknown): (_, _, fn(&UiScript) -> String) = match caster {
         Some(caster) => {
             let in_view = world
                 .get_resource::<crate::net::GuidIndex>()
@@ -146,15 +148,19 @@ fn unit_name(world: &World, vm: &UiScript, unit: Entity, guid: u64, follow: bool
             if let Some(e) = in_view {
                 return unit_name(world, vm, e, caster, false);
             }
-            (caster, None)
+            (caster, None, UiScript::unknown_object)
         }
-        None => (guid, world.get::<crate::net::ObjectStore>(unit)),
+        None => (
+            guid,
+            world.get::<crate::net::ObjectStore>(unit),
+            UiScript::unknown_being,
+        ),
     };
     world
         .get_resource::<crate::names::NameCache>()
         .zip(world.get_resource::<crate::net::NetCommands>())
         .and_then(|(names, net)| super::super::combat::object_name(guid, store, names, net))
-        .unwrap_or_else(|| combat_string(vm, "UNKNOWNOBJECT"))
+        .unwrap_or_else(|| unknown(vm))
 }
 
 /// The caster of the first aura in slot order whose applied effect is aura 279; a spell with no
@@ -274,6 +280,70 @@ fn slur(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A token's unit the unit name (`0x577dd5` -> `0x72a000`) cannot name reads its text for none,
+    /// "Unknown Being" when `UNKNOWNOBJECT` is empty (`0x72a267`); an image whose caster is out of
+    /// view is named by guid (`0x72a18a` -> `0x74d750`), whose text is "UKNOWNOBJECT"
+    /// (`0x74d90b`). Both read `UNKNOWNOBJECT_P1` first.
+    #[test]
+    fn an_unnamed_token_unit_reads_its_name_functions_own_text() {
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        const UNIT: u64 = 0x31;
+        const IMAGE: u64 = 0x32;
+        const CASTER: u64 = 0x33;
+        const IMAGE_SPELL: u32 = 58836;
+        let mut world = World::new();
+        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<crate::names::NameCache>();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(
+                    IMAGE_SPELL,
+                    benilla_formats::SpellDisplay {
+                        effect_apply_aura: [279, 0, 0],
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        let player = || {
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                FIELD_OBJECT_TYPE,
+                0x19,
+            )]))
+        };
+        let unit = world.spawn(player()).id();
+        let image = world
+            .spawn((
+                player(),
+                crate::unit_auras::UnitAuras::of(CASTER, &[(0, IMAGE_SPELL, 0x1)]),
+            ))
+            .id();
+        {
+            let mut index = world.resource_mut::<crate::net::GuidIndex>();
+            index.0.insert(UNIT, unit);
+            index.0.insert(IMAGE, image);
+        }
+        let vm = UiScript::new().expect("VM");
+        let names = |vm: &UiScript| {
+            (
+                unit_name(&world, vm, unit, UNIT, true),
+                unit_name(&world, vm, image, IMAGE, true),
+            )
+        };
+        vm.run("UNKNOWNOBJECT = ''").unwrap();
+        assert_eq!(
+            names(&vm),
+            ("Unknown Being".to_string(), "UKNOWNOBJECT".to_string())
+        );
+        vm.run("UNKNOWNOBJECT_P1 = 'Someone'").unwrap();
+        assert_eq!(names(&vm), ("Someone".to_string(), "Someone".to_string()));
+    }
 
     fn names(token: Token) -> String {
         match token {

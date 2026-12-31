@@ -28,7 +28,7 @@ const NPC_FLAG_QUESTGIVER: u32 = 0x2;
 /// `UNIT_NPC_FLAGS` flightmaster service bit, the gate on the only `0x1aa` sender (`0x6d5130`).
 const NPC_FLAG_FLIGHTMASTER: u32 = crate::target::cursor_mode::npc_flags::FLIGHTMASTER;
 /// `GAMEOBJECT_BYTES_1`'s type byte of a questgiver (`0x70f7b0`).
-const GO_TYPE_QUESTGIVER: i32 = 2;
+pub(crate) const GO_TYPE_QUESTGIVER: i32 = 2;
 
 /// One `CMSG_QUESTGIVER_STATUS_MULTIPLE_QUERY` (`0x6d50c0`), whose answer re-marks every giver.
 pub(crate) fn ask_all(world: &mut World) {
@@ -125,8 +125,7 @@ impl Asks<'_, '_> {
         }
     }
 
-    /// A GameObject's refresh (`0x7111a0`): a questgiver at neutral or better is asked. Its answer
-    /// sets no marker here ([`QuestStatuses::refuse_status`]).
+    /// A GameObject's refresh (`0x7111a0`): a questgiver at neutral or better is asked.
     fn gameobject(&mut self, guid: u64, store: &ObjectStore, creator: Option<&ObjectStore>) {
         if store.0.gameobject_type_id() != GO_TYPE_QUESTGIVER {
             return;

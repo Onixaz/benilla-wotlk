@@ -979,6 +979,8 @@ pub(crate) struct SwingMessage {
     /// 8 deflect.
     pub(crate) victim_state: u32,
     pub(crate) damage: u32,
+    /// The amount a shield took, nonzero for a partial or a full block (`0x755748`).
+    pub(crate) blocked: u32,
     /// `0x754fd0`'s display verdict: it gates the floating number and the weapon's hit sound (`0x755a87`) alone.
     pub(crate) displayed: bool,
     /// The first sub-damage's school mask, the round's `UNIT_COMBAT` school (`0x5133b0`).

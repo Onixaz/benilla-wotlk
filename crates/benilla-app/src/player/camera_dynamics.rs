@@ -67,6 +67,11 @@ pub(crate) struct CameraOptions {
     pub(crate) submerge_final_pitch: f32,
     /// `cameraPitchSmoothSpeed`, degrees a second.
     pub(crate) pitch_smooth_speed: f32,
+    /// `cameraDive`, and its `cameraSurfacePitch` and `cameraSubmergePitch`, degrees down: the dead
+    /// zones of a swimmer's mouse-look pitch ([`super::camera_water::dive_limit`]).
+    pub(crate) dive: bool,
+    pub(crate) surface_pitch: f32,
+    pub(crate) submerge_pitch: f32,
 }
 
 /// The final pitches the reference's validator takes, degrees (`0x5fd6d0`); at another the old one
@@ -87,6 +92,9 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut opts: ResMut<Camera
         "camerasubmergefinalpitch" if FINAL_PITCH_RANGE.contains(&v) => {
             opts.submerge_final_pitch = v;
         }
+        "cameradive" => opts.dive = v != 0.0,
+        "camerasurfacepitch" if FINAL_PITCH_RANGE.contains(&v) => opts.surface_pitch = v,
+        "camerasubmergepitch" if FINAL_PITCH_RANGE.contains(&v) => opts.submerge_pitch = v,
         "camerapitchsmoothspeed" if super::camera::CAMERA_SPEED_RANGE.contains(&v) => {
             opts.pitch_smooth_speed = v
         }
@@ -123,6 +131,9 @@ impl Default for CameraOptions {
             surface_final_pitch: 5.0,
             submerge_final_pitch: 5.0,
             pitch_smooth_speed: 45.0,
+            dive: true,
+            surface_pitch: 0.0,
+            submerge_pitch: 18.0,
             pivot_dx_max: PIVOT_DX_MAX_DEFAULT,
             pivot_dy_min: PIVOT_DY_MIN_DEFAULT,
             target_smooth_speed: TARGET_SMOOTH_SPEED_DEFAULT,

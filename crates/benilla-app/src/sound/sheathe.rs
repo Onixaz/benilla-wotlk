@@ -11,11 +11,11 @@
 use bevy::prelude::*;
 
 use crate::creature_anim::{SheathSwapMessage, Wielded};
-use crate::net::NetEntity;
+use crate::net::{ActiveMover, NetEntity};
 use benilla_assets::WorldAssets;
 use benilla_world::schedule::WorldStage;
 
-use super::kit::{play_kit, KitRef, SoundCategory, SoundKits};
+use super::kit::{play_kit_ext, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};
 use super::{AudioListener, Materials, SoundConfig, SoundOutput};
 
 /// The lift over the unit's position the sound plays at (yd, `[0xa4040c]` at `0x4d07ff`).
@@ -23,7 +23,7 @@ const SOUND_LIFT: f32 = 2.0;
 
 fn sheathe_sounds(
     mut swaps: MessageReader<SheathSwapMessage>,
-    units: Query<(&Transform, &Wielded), With<NetEntity>>,
+    units: Query<(&Transform, &Wielded, Has<ActiveMover>), With<NetEntity>>,
     materials: Option<Res<Materials>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -39,7 +39,7 @@ fn sheathe_sounds(
     };
     let listener = listener.pos;
     for swap in swaps.read() {
-        let Ok((transform, wielded)) = units.get(swap.entity) else {
+        let Ok((transform, wielded, moved)) = units.get(swap.entity) else {
             continue;
         };
         // One message per arm, naming the slot that moved: a sword-and-board draw is two sounds,
@@ -61,7 +61,7 @@ fn sheathe_sounds(
             "sheathe: slot {} material {material} drawing {} kit {kit}",
             swap.slot, swap.drawing
         );
-        if let Err(e) = play_kit(
+        if let Err(e) = play_kit_ext(
             &mut kits,
             &assets,
             &mut out,
@@ -70,6 +70,10 @@ fn sheathe_sounds(
             KitRef::Id(kit),
             Some(transform.translation + Vec3::Y * SOUND_LIFT),
             SoundCategory::Sfx,
+            PlayExtras {
+                priority: Priority::of_own(moved), // `0x732604`, `0x4d0823`
+                ..default()
+            },
         ) {
             warn!("sheathe (kit {kit}): {e:#}");
         }

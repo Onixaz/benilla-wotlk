@@ -17,9 +17,10 @@
 //! so a round trip quantises: alpha 0.4 reads back 102/255. Deviation: a value outside 0..1 clamps,
 //! where the reference keeps the low byte, because no FrameXML or addon caller passes one.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::bool_or_default;
+use super::binding_abi::{bare_number, bool_or_default, chop, chop_arg, ftol, number_value};
 use super::channel::ZoneChannelRow;
 
 /// The reference's record slots, one per `NUM_CHAT_WINDOWS` frame the stock FrameXML builds
@@ -282,6 +283,17 @@ fn from_byte(b: u8) -> f64 {
     f64::from(b) / 255.0
 }
 
+/// A window index argument: `is-number` or the binding's usage error, then the inline cast, the low
+/// dword of the qword truncation (`0x4fbddc` in `GetChatWindowInfo`), which the binding takes 1
+/// from and tests unsigned against its 10 records.
+fn index_arg(
+    lua: &Lua,
+    v: impl crate::script::binding_abi::NumberArg,
+    usage: &'static str,
+) -> mlua::Result<i64> {
+    chop_arg(lua, v, usage).map(i64::from)
+}
+
 /// A window id's 0-based index, `None` past the ten records, which every verb ignores (`0x4fbdc4`).
 fn window_index(lua: &Lua, id: i64) -> Option<usize> {
     let built = lua
@@ -402,7 +414,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // uninteractable (1 or nil).
     lua.globals().set(
         "GetChatWindowInfo",
-        lua.create_function(move |lua, id: i64| {
+        lua.create_function(move |lua, id: NumArg| {
+            let id = index_arg(lua, id, "Usage: GetChatWindowInfo(index)")?;
             let Some(i) = window_index(lua, id) else {
                 return Ok(MultiValue::new());
             };
@@ -442,15 +455,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "SetChatWindowUninteractable",
         lua.create_function(|lua, (id, flag): (Value, Value)| {
-            let id = match id {
-                Value::Integer(n) => n,
-                Value::Number(n) => n.trunc() as i64,
-                _ => {
-                    return Err(mlua::Error::runtime(
-                        "Usage: SetChatWindowUninteractable(index, uninteractable)",
-                    ))
-                }
-            };
+            // A numeric string passes `is-number` too; the cast is inline (`0x4fc72c`).
+            let id = index_arg(
+                lua,
+                id,
+                "Usage: SetChatWindowUninteractable(index, uninteractable)",
+            )?;
             let Some(i) = window_index(lua, id) else {
                 return Ok(());
             };
@@ -465,7 +475,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // textures itself.
     lua.globals().set(
         "SetChatWindowColor",
-        lua.create_function(|lua, (id, r, g, b): (i64, f64, f64, f64)| {
+        lua.create_function(|lua, (id, r, g, b): (NumArg, NumArg, NumArg, NumArg)| {
+            const USAGE: &str = "Usage: SetChatWindowColor(index, r, g, b)";
+            // Every argument's `is-number` comes first (`0x4fc4a0`..), then the index's cast.
+            let (r, g, b) = (
+                number_value(lua, r, USAGE)?,
+                number_value(lua, g, USAGE)?,
+                number_value(lua, b, USAGE)?,
+            );
+            let id = index_arg(lua, id, USAGE)?;
             let Some(i) = window_index(lua, id) else {
                 return Ok(());
             };
@@ -481,7 +499,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // SetChatWindowAlpha(id, alpha) (`0x4fc5b0`), called on every opacity-slider step.
     lua.globals().set(
         "SetChatWindowAlpha",
-        lua.create_function(|lua, (id, alpha): (i64, f64)| {
+        lua.create_function(|lua, (id, alpha): (NumArg, NumArg)| {
+            const USAGE: &str = "Usage: SetChatWindowAlpha(index, alpha)";
+            let alpha = number_value(lua, alpha, USAGE)?;
+            let id = index_arg(lua, id, USAGE)?;
             let Some(i) = window_index(lua, id) else {
                 return Ok(());
             };
@@ -498,7 +519,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // (`0x815500`, an absent one off, `0x4fc6c2`).
     lua.globals().set(
         "SetChatWindowLocked",
-        lua.create_function(|lua, (id, locked): (i64, Value)| {
+        lua.create_function(|lua, (id, locked): (NumArg, Value)| {
+            let id = index_arg(lua, id, "Usage: SetChatWindowLocked(index, locked)")?;
             let Some(i) = window_index(lua, id) else {
                 return Ok(());
             };
@@ -509,17 +531,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
     // SetChatWindowDocked(id, position) (`0x4fc760`): `FCFDock_SaveDock` writes each docked
-    // window's 1-based position, `FCF_UnDockFrame` nil. Nil or a position outside 1..=255 clears it
-    // here; the reference stores a number truncated, a non-number as 0.
+    // window's 1-based position, `FCF_UnDockFrame` nil. The position is a bare `lua_tonumber`, a
+    // non-number 0, cast inline (`0x4fc7ec`, its low dword). Nil, 0 or a position outside 1..=255
+    // clears it here; the reference stores the dword.
     lua.globals().set(
         "SetChatWindowDocked",
-        lua.create_function(|lua, (id, position): (i64, Option<i64>)| {
+        lua.create_function(|lua, (id, position): (NumArg, NumArg)| {
+            let id = index_arg(lua, id, "Usage: SetChatWindowDocked(index, docked)")?;
             let Some(i) = window_index(lua, id) else {
                 return Ok(());
             };
-            let position = position
-                .filter(|p| *p > 0)
-                .and_then(|p| u8::try_from(p).ok());
+            let position = chop(bare_number(lua, position));
+            let position = u8::try_from(position).ok().filter(|p| *p > 0);
             let mut model = crate::script::model_mut_of(lua);
             let look = &mut model.chat_window_looks[i];
             look.docked = position;
@@ -529,19 +552,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // SetChatWindowSize(id, fontSize) (`0x4fc3d0`) only stores; FrameXML sets the font itself.
     lua.globals().set(
         "SetChatWindowSize",
-        lua.create_function(|lua, (id, size): (i64, f64)| {
+        lua.create_function(|lua, (id, size): (NumArg, NumArg)| {
+            const USAGE: &str = "Usage: SetChatWindowSize(index, size)";
+            let size = number_value(lua, size, USAGE)?;
+            let id = index_arg(lua, id, USAGE)?;
             let Some(i) = window_index(lua, id) else {
                 return Ok(());
             };
+            // `_ftol2` (`0x4fc432`), and a size `<= 0` is dropped (`jle`): NaN and anything past the
+            // i32 range are `0x8000_0000`, dropped too.
+            let s = ftol(size);
+            if s <= 0 {
+                return Ok(());
+            }
             let mut model = crate::script::model_mut_of(lua);
             let look = &mut model.chat_window_looks[i];
-            // A size `<= 0` after truncation is dropped. Deviation: one past
-            // `i32::MAX` clamps where the reference keeps the low 32 bits, for the colours' reason.
-            let s = if size.is_finite() && size >= 1.0 {
-                size.trunc().min(f64::from(i32::MAX)) as i32
-            } else {
-                return Ok(());
-            };
             look.font_size = s;
             Ok(())
         })?,
@@ -581,7 +606,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // stores "", and a boolean or table raises.
     lua.globals().set(
         "SetChatWindowName",
-        lua.create_function(|lua, (id, name): (i64, Option<String>)| {
+        lua.create_function(|lua, (id, name): (NumArg, Option<String>)| {
+            let id = index_arg(lua, id, "Usage: SetChatWindowName(index, \"name\")")?;
             let mut name = name.unwrap_or_default();
             if name.len() > 127 {
                 let mut cut = 127;
@@ -598,7 +624,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // absent one on, `0x4fc872`).
     lua.globals().set(
         "SetChatWindowShown",
-        lua.create_function(|lua, (id, rest): (i64, MultiValue)| {
+        lua.create_function(|lua, (id, rest): (NumArg, MultiValue)| {
+            let id = index_arg(lua, id, "Usage: SetChatWindowShown(index, shown)")?;
             let shown = bool_or_default(rest.front(), true);
             with_look(lua, id, |look| look.shown = shown)
         })?,
@@ -606,7 +633,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     lua.globals().set(
         "AddChatWindowMessages",
-        lua.create_function(|lua, (id, names): (i64, MultiValue)| {
+        lua.create_function(|lua, (id, names): (NumArg, MultiValue)| {
+            let id = index_arg(
+                lua,
+                id,
+                "Usage: AddChatWindowMessages(index, \"messageGroup\")",
+            )?;
             let names = names_of(names);
             with_look(lua, id, |look| {
                 for name in names {
@@ -621,7 +653,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     lua.globals().set(
         "RemoveChatWindowMessages",
-        lua.create_function(|lua, (id, names): (i64, MultiValue)| {
+        lua.create_function(|lua, (id, names): (NumArg, MultiValue)| {
+            let id = index_arg(
+                lua,
+                id,
+                "Usage: RemoveChatWindowMessages(index, \"messageGroup\")",
+            )?;
             let names = names_of(names);
             with_look(lua, id, |look| {
                 look.messages.retain(|m| !names.contains(&m.as_str()));
@@ -632,7 +669,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetChatWindowMessages(id): the enabled group names as varargs, in table order.
     lua.globals().set(
         "GetChatWindowMessages",
-        lua.create_function(|lua, id: i64| {
+        lua.create_function(|lua, id: NumArg| {
+            let id = index_arg(lua, id, "Usage: GetChatWindowMessages(index)")?;
             let Some(i) = window_index(lua, id) else {
                 return Ok(MultiValue::new());
             };
@@ -653,7 +691,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // zone text yet answers and stores nothing. A name already there only answers the id.
     lua.globals().set(
         "AddChatWindowChannel",
-        lua.create_function(|lua, (id, name): (i64, Option<String>)| {
+        lua.create_function(|lua, (id, name): (NumArg, Option<String>)| {
+            let id = index_arg(lua, id, "Usage: AddChatWindowChannel(index, \"channel\")")?;
             let Some(name) = name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) else {
                 return Ok(MultiValue::new());
             };
@@ -691,7 +730,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // above, and the entry of that name is freed.
     lua.globals().set(
         "RemoveChatWindowChannel",
-        lua.create_function(|lua, (id, key): (i64, Option<String>)| {
+        lua.create_function(|lua, (id, key): (NumArg, Option<String>)| {
+            let id = index_arg(
+                lua,
+                id,
+                "Usage: RemoveChatWindowChannel(index, \"channel\")",
+            )?;
             let Some(key) = key else {
                 return Ok(());
             };
@@ -735,7 +779,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetChatWindowChannels(id): `name, zoneId` pairs in slot order.
     lua.globals().set(
         "GetChatWindowChannels",
-        lua.create_function(|lua, id: i64| {
+        lua.create_function(|lua, id: NumArg| {
+            let id = index_arg(lua, id, "Usage: GetChatWindowChannels(index)")?;
             let Some(i) = window_index(lua, id) else {
                 return Ok(MultiValue::new());
             };
