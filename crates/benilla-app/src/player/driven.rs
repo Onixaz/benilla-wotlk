@@ -42,6 +42,14 @@ pub(crate) struct Driven {
     pub(crate) queue: super::move_queue::MoveQueue,
     /// The move events since the body's last write that re-pick its base (`0x73ac30`).
     pub(super) repick: Repicks,
+    /// The last update took the body off the movers list (`0x6f0b78` -> `0x6eaf50` ->
+    /// `0x79f820`): nothing kept it moving. It is listed again by a queued event, a path, the
+    /// create or the hand-over's activation (`0x7b5020` at each), and a new body starts listed.
+    pub(crate) unlisted: bool,
+    /// The last frame's walk over the movers list (`0x6f13e0`) passed the body over, unlisted,
+    /// so no update of it ran and no swim decision or flight status check ended one (`0x6f147f`
+    /// -> `0x6f0bba` -> `0x73ab20`).
+    pub(crate) passed_over: bool,
 }
 
 /// One transport the body may ride: its guid, its matrix in world space, and its collision box in
@@ -130,6 +138,8 @@ pub(super) struct Asked {
     /// The mover's pitches at each pitch stop's input-control callback (`0x5fb510` at `0x6f0039`),
     /// in execution order: each clears the stored target and raises `VEHICLE_ANGLE_UPDATE`.
     pub(super) angle_reports: Vec<f32>,
+    /// The update ended by taking the body off the movers list (`0x6f0b78`).
+    pub(super) unlisted: bool,
 }
 
 /// The unit's side of the player's move.
@@ -889,6 +899,7 @@ impl Unit for PlayerUnit<'_> {
             self.arc_over(flags);
             self.owe_done(b, id);
         }
+        self.asked.unlisted = true;
         Executed::Unlisted
     }
 
@@ -1157,6 +1168,18 @@ impl Driven {
                 run.stage = Stage::Done;
                 return true;
             }
+            // The walk reaches only a listed body (`0x6f1410`-`0x6f147f`). Every event queued and
+            // every path added lists it (`0x7b5020` in `0x6ec840`-`0x6ef831`, `0x6eb650`), and a
+            // moving word or a hover is never let off (`0x6eaf64`, `0x6eaf82`).
+            let listed = !self.unlisted
+                || !self.queue.is_empty()
+                || self
+                    .path
+                    .as_ref()
+                    .is_some_and(benilla_movement::spline::Path::live)
+                || self.block.flags & (mf::KEEPS_LISTED | mf::HOVER) != 0;
+            self.passed_over = !listed;
+            self.unlisted = !listed;
             run.stage = match self.last_ms {
                 _ if run.held => Stage::Due,
                 None => {
@@ -1233,6 +1256,8 @@ impl Driven {
         if done {
             run.stage = Stage::Done;
             *last_ms = Some(now);
+            // A listed body stays on the list unless its update took it off (`0x6f0b78`).
+            self.unlisted |= run.asked.unlisted;
         }
         done
     }

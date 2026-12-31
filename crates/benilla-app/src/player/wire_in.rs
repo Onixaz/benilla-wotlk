@@ -632,6 +632,10 @@ fn hand_over_driven(
     // The block is the new unit's from here (`[movement+0x44]`), put where that unit stands as it
     // is taken, however alike the last one's pose.
     player.driven.wrote = None;
+    // The activation queues an event on the unit taken, which lists it (`0x6ee910` -> `0x6eccf0`,
+    // `0x6ecd3f`), or keeps its live path, which keeps it listed; its update ends in a decision.
+    player.driven.unlisted = false;
+    player.driven.passed_over = false;
     let queue = std::mem::take(&mut player.driven.queue);
     let own_block = player.driven.block;
     let path = player.driven.path.take().map(|p| (p, player.driven.block));
@@ -1804,6 +1808,10 @@ fn apply_self_create(player: &mut Player, c: &SelfCreateMover, now_ms: u32) {
     player.mover_pitch = c.pitch;
     player.driven.block.pitch = c.pitch;
     player.driven.block.update_anchors(false);
+    // The create decides the body at once (`0x6e8397`) and lists it (`0x7b5020` at `0x6f1658`,
+    // `0x6f16cd`), still or not.
+    player.driven.unlisted = false;
+    player.driven.passed_over = false;
     player.create_deck = c.transport;
     // Our own create counts as a fall told (`0x73c2d6`), so the first landing is reported at any
     // drop (`0x73d4b8`).
@@ -3047,6 +3055,38 @@ mod control_tests {
                 ),
                 (None, false, 0, vec![MoveEvent::FallTry], true),
             ]
+        );
+    }
+
+    /// A still body off the movers list is listed again as the reins come home: the activation
+    /// of the unit taken (`0x7291f3` -> `0x6ee870`), with no live path on it, queues the event
+    /// `0x6eccf0`, which lists it (`0x6ecd3f`), so its next update runs and ends in the swim
+    /// decision (`0x6f147f` -> `0x6f0bba`). The flush runs first (`0x6ee878`), so the queue holds
+    /// that fall alone (`0x6ee910`), and the hand-over's own mark lists it.
+    #[test]
+    fn the_reins_coming_home_list_a_still_body_again() {
+        use super::super::move_queue::MoveEvent;
+        let (mut world, _rx) = fixture();
+        {
+            let mut p = world.resource_mut::<Player>();
+            p.driven.last_ms = Some(1000);
+            p.driven.unlisted = true;
+            p.driven.passed_over = true;
+        }
+        hold(&mut world, VEHICLE, 0x9);
+        crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        crate::vehicle::set_active_mover(&mut world, ME);
+        let p = world.resource::<Player>();
+        assert!(p.foreign_mover.is_none(), "our body is the mover again");
+        assert_eq!(
+            p.driven.queue.timed(),
+            [(1000, MoveEvent::FallTry)],
+            "the activation's fall, queued last on no path"
+        );
+        assert!(p.driven.path.is_none(), "no path on it");
+        assert!(
+            !p.driven.unlisted && !p.driven.passed_over,
+            "listed: its next update ends in a decision"
         );
     }
 
