@@ -8630,6 +8630,7 @@ fn aura_kit_messages(app: &mut App) {
     app.add_message::<crate::creature_anim::spell_visual::StateDoneKit>()
         .add_message::<crate::creature_anim::SpellKitFx>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<crate::creature_anim::ChainProcPlay>()
         .add_message::<crate::creature_anim::ChannelSpellLeft>()
