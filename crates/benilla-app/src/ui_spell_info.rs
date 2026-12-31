@@ -525,6 +525,7 @@ mod tests {
         const HASTED: u32 = 900_101;
         const NEGATIVE: u32 = 900_102;
         const PASSIVE: u32 = 900_103;
+        const CRAFT: u32 = 900_104;
         const ROW: u32 = 7;
         const ROW_NEGATIVE: u32 = 8;
         const ME: u64 = 0x10;
@@ -554,6 +555,16 @@ mod tests {
                         name: "Passive".into(),
                         casting_time_index: ROW,
                         attributes: 0x40,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    CRAFT,
+                    SpellDisplay {
+                        name: "Craft".into(),
+                        casting_time_index: ROW,
+                        attributes: 0x20,
+                        effects: [24, 0, 0],
                         ..Default::default()
                     },
                 ),
@@ -588,6 +599,7 @@ mod tests {
                 (HASTED, 200),
                 (NEGATIVE, 200),
                 (PASSIVE, 200),
+                (CRAFT, 200),
             ])),
         });
         world.insert_resource(crate::net::SelfGuid(Some(ME)));
@@ -629,5 +641,10 @@ mod tests {
             "unclamped and signed"
         );
         assert_eq!(cast_of(&mut world, PASSIVE), 0.0, "a passive spell");
+        assert_eq!(
+            cast_of(&mut world, CRAFT),
+            1500.0,
+            "0x540c6a has no craft line gate; 0x20 only skips haste (0x7ff215)"
+        );
     }
 }

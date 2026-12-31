@@ -314,9 +314,7 @@ pub(crate) fn build_view(
             keyed(vctx.get, "SPELL_RANGE", &[Arg::S(&yards)])
         })
         .flatten();
-    // The cast line: its gate also omits it for a TRADE_SKILL or ATTACK `Effect[0]`; then the
-    // ladder over the cast-time getter with selector 1, unclamped, where a negative time is
-    // "Instant cast" and a zero one is "Instant cast" only for a mana spell with a cost.
+    // The cast line: `0x624432`-`0x624457` omits it for a TRADE_SKILL or ATTACK `Effect[0]` and the craft flag; then the ladder over the cast-time getter with selector 1, unclamped, where a negative time is "Instant cast" and a zero one is "Instant cast" only for a mana spell with a cost.
     let cast_time = if d.tooltip_omits_cast_line() {
         None
     } else {

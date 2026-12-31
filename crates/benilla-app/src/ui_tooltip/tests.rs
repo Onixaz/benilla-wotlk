@@ -2556,18 +2556,31 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
     use bevy::prelude::{Transform, World};
     let _data = benilla_formats::wow_data_or_skip!();
     const ID: u32 = 900_101;
+    const CRAFT: u32 = 900_102;
     const ROW: u32 = 7;
     const ME: u64 = 0x10;
     let mut spells = Spells::empty_for_tests();
     spells.catalog = SpellCatalog::from_displays(
-        [(
-            ID,
-            SpellDisplay {
-                name: "Hasted".into(),
-                casting_time_index: ROW,
-                ..Default::default()
-            },
-        )]
+        [
+            (
+                ID,
+                SpellDisplay {
+                    name: "Hasted".into(),
+                    casting_time_index: ROW,
+                    ..Default::default()
+                },
+            ),
+            (
+                CRAFT,
+                SpellDisplay {
+                    name: "Recipe".into(),
+                    casting_time_index: ROW,
+                    attributes: 0x20,
+                    effects: [24, 0, 0],
+                    ..Default::default()
+                },
+            ),
+        ]
         .into_iter()
         .collect(),
     );
@@ -2612,11 +2625,18 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
     crate::ui_script::load_ui_for_test(&script, "Interface\\FrameXML\\GlobalStrings.lua");
     script.set_spellbook(SpellBookState {
         tabs: Vec::new(),
-        slots: vec![SpellSlotView {
-            spell_id: ID,
-            name: "Hasted".into(),
-            ..Default::default()
-        }],
+        slots: vec![
+            SpellSlotView {
+                spell_id: ID,
+                name: "Hasted".into(),
+                ..Default::default()
+            },
+            SpellSlotView {
+                spell_id: CRAFT,
+                name: "Recipe".into(),
+                ..Default::default()
+            },
+        ],
         ..Default::default()
     });
     world.insert_non_send_resource(script);
@@ -2630,18 +2650,28 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
             local tt = CreateFrame("GameTooltip", "TT")
             tt:SetOwner(a, "ANCHOR_RIGHT")
             tt:SetSpellByID(900101)
-            local out = {}
+            local hasted = {}
             for i = 1, tt:NumLines() do
-                out[#out + 1] = _G["TTTextLeft" .. i]:GetText() or ""
+                hasted[#hasted + 1] = _G["TTTextLeft" .. i]:GetText() or ""
             end
-            return table.concat(out, "|")
+            tt:SetSpellByID(900102)
+            local craft = {}
+            for i = 1, tt:NumLines() do
+                craft[#craft + 1] = _G["TTTextLeft" .. i]:GetText() or ""
+            end
+            return table.concat(hasted, "|") .. "||" .. table.concat(craft, "|")
             "#,
         )
         .expect("the tooltip verb")
     })
     .expect("a VM");
+    let (hasted, craft) = lines.split_once("||").expect("both tooltips");
     assert!(
-        lines.contains("1.05 sec cast"),
-        "the hasted cast line: {lines}"
+        hasted.contains("1.05 sec cast"),
+        "the hasted cast line: {hasted}"
+    );
+    assert!(
+        !craft.contains("sec cast") && !craft.contains("Instant") && !craft.contains("Channeled"),
+        "the craft flag omits the cast line: {craft}"
     );
 }

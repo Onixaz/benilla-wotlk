@@ -1010,6 +1010,39 @@ fn the_tooltip_gates_read_effect_and_mask() {
         ..Default::default()
     };
     assert!(trade_skill.tooltip_omits_cast_line());
+    // The craft flag (`0x6239ae`): `Attributes & 0x20` and effect 53, 24, 157 or 59 in any slot.
+    for effect in [53u32, 24, 157, 59] {
+        for slot in 0..3 {
+            let mut effects = [0u32; 3];
+            effects[slot] = effect;
+            let craft = SpellDisplay {
+                attributes: 0x20,
+                effects,
+                ..Default::default()
+            };
+            assert!(
+                craft.tooltip_omits_cast_line(),
+                "0x20 with effect {effect} in slot {slot}"
+            );
+        }
+        let mut effects = [0u32; 3];
+        effects[0] = effect;
+        let bare = SpellDisplay {
+            effects,
+            ..Default::default()
+        };
+        assert!(
+            !bare.tooltip_omits_cast_line(),
+            "effect {effect} without 0x20"
+        );
+    }
+    // `Attributes & 0x20` alone is not the craft flag: the effect must be a craft one.
+    let tradeskill_only = SpellDisplay {
+        attributes: 0x20,
+        effects: [6, 0, 0],
+        ..Default::default()
+    };
+    assert!(!tradeskill_only.tooltip_omits_cast_line());
 }
 
 /// The weapon auto-pick family (`Attributes & 0x200`): for a player caster the cast binds an
