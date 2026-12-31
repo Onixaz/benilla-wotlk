@@ -26,7 +26,7 @@ use benilla_world::schedule::WorldStage;
 use super::emote::VOICE_ATTACH;
 use super::kit::{
     bark_chance_pass, let_go, object_sound_playing, play_kit, play_kit_ext, stop_unit_voice,
-    too_close, unit_voice_state, KitRef, Latch, PlayExtras, SoundCategory, SoundKits,
+    too_close, unit_voice_state, KitRef, Latch, PlayExtras, Priority, SoundCategory, SoundKits,
     BODY_LOOP_FADE_SECS, NEAR_SQ, STAND_CHANCE, STAND_COOLDOWN,
 };
 use super::math;
@@ -144,6 +144,7 @@ fn play_bark(
             source: Some(unit),
             latch: Latch::Voice(state),
             own,
+            priority: Priority::of_own(own), // `0x74765d`
             voice_filter,
             ..default()
         },
@@ -364,6 +365,7 @@ fn ai_reaction_vocals(
         let voice_filter = (net.kind == EntityKind::Player)
             .then(|| super::kit::voice_filter(&out, store))
             .flatten();
+        let own = own_vocal(net.kind, is_you, moved);
         if let Err(e) = play_kit_ext(
             &mut kits,
             &assets,
@@ -375,7 +377,8 @@ fn ai_reaction_vocals(
             SoundCategory::Sfx,
             PlayExtras {
                 once: true,
-                own: own_vocal(net.kind, is_you, moved),
+                own,
+                priority: Priority::of_own(own), // `0x747438`, `0x7632d7`
                 voice_filter,
                 ..default()
             },
@@ -882,8 +885,10 @@ fn creature_anim_vocals(
             KeyVoice::Class => vocal_point(net.kind, place),
         };
         // None hands a sound handle over, so each plays once (`0x4c6cb2`).
+        let own = from == KeyVoice::Class && own_vocal(net.kind, is_self, moved);
         let extras = PlayExtras {
-            own: from == KeyVoice::Class && own_vocal(net.kind, is_self, moved),
+            own,
+            priority: Priority::of_own(own), // `0x747438`, `0x7632d7`
             once: true,
             ..default()
         };
@@ -941,6 +946,8 @@ fn fall_landing_vocals(
             SoundCategory::Sfx,
             PlayExtras {
                 own,
+                // A landing's `0x747438` and `0x7632d7`, a bump's `0x73aa15`.
+                priority: Priority::of_own(own),
                 once: true,
                 ..default()
             },

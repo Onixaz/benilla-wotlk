@@ -18,8 +18,8 @@ use benilla_world::schedule::WorldStage;
 
 use super::kit::{
     any_sound, end_effect_sounds, kit_lasts, kit_looping, let_go, play_kit_ext, stop_spell_loops,
-    ChannelFade, EffectModel, Follow, KitRef, PlayExtras, SoundCategory, SoundKits, SpellLoop,
-    AREA_FADE_IN_SECS, AREA_FADE_OUT_SECS,
+    ChannelFade, EffectModel, Follow, KitRef, PlayExtras, Priority, SoundCategory, SoundKits,
+    SpellLoop, AREA_FADE_IN_SECS, AREA_FADE_OUT_SECS,
 };
 use super::{advanced, AudioListener, SoundConfig, SoundOutput};
 
@@ -294,6 +294,8 @@ fn route_kit_events(
                         once: !lasts,
                         force_loop,
                         own,
+                        // Whatever places it: a loop's and a placed one's too (`0x6f9be4`).
+                        priority: Priority::of_own(our_unit == Some(entity)),
                         spell_loop,
                         waits: true,
                         ..held_play(hold)

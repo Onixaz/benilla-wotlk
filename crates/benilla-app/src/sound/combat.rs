@@ -34,9 +34,9 @@ use benilla_world::schedule::WorldStage;
 use super::anim_events::strike_play;
 use super::creature::{own_vocal, vocal_point, Voices};
 use super::kit::{
-    bark_chance_pass, object_sound_playing, play_kit_ext, Bus, KitRef, PlayExtras, SoundCategory,
-    SoundKits, Volume, EXERTION_CHANCE_CREATURE, EXERTION_CHANCE_PLAYER, INJURY_CHANCE_CREATURE,
-    INJURY_CHANCE_PLAYER,
+    bark_chance_pass, object_sound_playing, play_kit_ext, Bus, KitRef, PlayExtras, Priority,
+    SoundCategory, SoundKits, Volume, EXERTION_CHANCE_CREATURE, EXERTION_CHANCE_PLAYER,
+    INJURY_CHANCE_CREATURE, INJURY_CHANCE_PLAYER,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -400,6 +400,15 @@ fn combat_sounds(
     // Without `Material.dbc` every weapon is non-metal and every victim flesh, the reference's
     // answers for an unknown material.
     let mats = materials.as_deref().map(|m| &m.0);
+    // Whose a melee sound is, for its priority: our character or the active mover, by the play.
+    let you = |unit: Option<Entity>| {
+        unit.and_then(|u| units.get(u).ok())
+            .is_some_and(|(.., (is_you, _))| is_you)
+    };
+    let moved = |unit: Option<Entity>| {
+        unit.and_then(|u| units.get(u).ok())
+            .is_some_and(|(.., (_, moved))| moved)
+    };
     // Every play carries its voice bus; a kit refused at the bus cap is a silent success.
     let play = |kits: &mut SoundKits,
                 out: &mut SoundOutput,
@@ -458,6 +467,7 @@ fn combat_sounds(
             PlayExtras {
                 bus: Bus::EXERTION,
                 own: own_vocal(net.kind, is_you, moved),
+                priority: Priority::of_own(own_vocal(net.kind, is_you, moved)),
                 voice_filter,
                 ..default()
             },
@@ -527,6 +537,7 @@ fn combat_sounds(
             ev.pos.unwrap_or(attacker_tr.translation),
             PlayExtras {
                 bus: Bus::WEAPON_SWING,
+                priority: Priority::of_own(moved(Some(ev.entity)) || moved(swing.victim)), // `0x4d0774`
                 // Half volume under `HITINFO_MISS`; vmangos never sends a miss with a connecting
                 // victimState.
                 volume_mult: Volume(if swing.hit_info & HITINFO_MISS != 0 {
@@ -556,6 +567,7 @@ fn combat_sounds(
             at.translation + Vec3::Y * STUB_HEIGHT,
             PlayExtras {
                 bus: Bus::MELEE_IMPACT,
+                priority: Priority::of_own(moved(clang.attacker)), // `0x4d0626`
                 ..default()
             },
             "spell clang",
@@ -633,6 +645,8 @@ fn combat_sounds(
                 at.translation,
                 PlayExtras {
                     bus: Bus::MELEE_IMPACT,
+                    // Our character's, not the mover's (`0x755d97`, `0x4d06e7`).
+                    priority: Priority::of_own(you(Some(swing.attacker)) || you(swing.victim)),
                     ..default()
                 },
                 "impact",
@@ -656,6 +670,8 @@ fn combat_sounds(
                 at.translation,
                 PlayExtras {
                     bus: Bus::DEFAULT,
+                    // Our character's, not the mover's (`0x755b77`, `0x4d086a`).
+                    priority: Priority::of_own(you(Some(swing.attacker)) || you(swing.victim)),
                     ..default()
                 },
                 "miss",
@@ -688,6 +704,9 @@ fn combat_sounds(
                     at,
                     PlayExtras {
                         bus: Bus::MELEE_IMPACT,
+                        priority: Priority::of_own(
+                            moved(Some(swing.attacker)) || moved(swing.victim), // `0x4d0626`
+                        ),
                         ..default()
                     },
                     "defense clang",
@@ -776,6 +795,7 @@ fn combat_sounds(
                     PlayExtras {
                         bus,
                         own: own_vocal(net.kind, is_you, moved),
+                        priority: Priority::of_own(own_vocal(net.kind, is_you, moved)),
                         voice_filter,
                         ..default()
                     },
