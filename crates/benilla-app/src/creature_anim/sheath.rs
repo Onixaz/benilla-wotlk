@@ -4,11 +4,12 @@
 use benilla_assets::ModelAnimations;
 use benilla_formats::AnimDataCatalog;
 use benilla_protocol::messages::ObjectType;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 use bevy::prelude::*;
 
 use benilla_assets::{LockRecover, WorldAssets};
 
-use super::{find_resolved, select, AnimDriver, Wielded, ITEM_CLASS_WEAPON};
+use super::{resolved, select, AnimDriver, Wielded, ITEM_CLASS_WEAPON};
 use crate::chr_classes::ChrClassTable;
 use crate::net::ObjectStore;
 
@@ -29,9 +30,10 @@ impl VisualSheath {
     }
 }
 
-/// A ceremony leg in flight: a masked one-shot on one arm over whatever the body does.
+/// A ceremony leg in flight: a per-bone one-shot on one arm over whatever the body does.
 pub(super) struct SheathArm {
-    node: bevy::animation::graph::AnimationNodeIndex,
+    bone: u16,
+    clip: u16,
     /// The authored `$SHL`/`$SHR` time, when this arm's weapon moves.
     swap_at: f32,
     /// The clip ends with the weapon in hand (the client's `+0xa38` phase bit); a stow is `false`.
@@ -70,10 +72,6 @@ impl SheathSwap {
         }
     }
 }
-
-/// The ceremony's weight over the gait on the arm bones, about 8:1, where the client's per-bone
-/// arming gives it the arm outright.
-const SHEATH_OVERLAY_WEIGHT: f32 = 8.0;
 
 /// A sheath state change through the client's one sheath-state setter with `bInstant = 1`, which
 /// `drive_animations` executes: a snap. The manual toggle, the one call site passing
@@ -301,27 +299,38 @@ pub(super) fn load_anim_data(mut commands: Commands, assets: Option<Res<WorldAss
     }
 }
 
-/// Play an [`ArmLeg`] as a masked overlay on one arm; `None` (no clip or no arm mask) snaps it.
+/// Play an [`ArmLeg`] on one shoulder key-bone (`0x7367b0` right, `0x7368b0` left); `None` (no
+/// clip or no arm key-bone) snaps it.
 fn arm_leg(
     arm: usize,
     leg: ArmLeg,
     state: u8,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     catalog: Option<&AnimDataCatalog>,
+    clock: &AnimClock,
 ) -> Option<SheathArm> {
-    let c = find_resolved(anims, leg.clip, catalog)?;
-    let arm_nodes = c.arm_nodes?;
-    let node = if arm == ARM_RIGHT {
-        arm_nodes.0
-    } else {
-        arm_nodes.1
-    };
-    let active = player.play(node);
-    active.replay();
-    active.set_weight(SHEATH_OVERLAY_WEIGHT);
+    let (right, left) = anims.pose.arm_bones?;
+    let bone = if arm == ARM_RIGHT { right } else { left };
+    let dir = resolved(anims, leg.clip, catalog);
+    let clip_idx = anims.find_index(dir.id)?;
+    let c = &anims.clips[clip_idx as usize];
+    player.arm_bone(
+        bone,
+        clip_idx,
+        c,
+        ArmParams {
+            requested_id: Some(leg.clip),
+            dir_flags: dir.dir_flags,
+            blend: true,
+            looping: Some(false),
+            ..ArmParams::default()
+        },
+        clock,
+    );
     Some(SheathArm {
-        node,
+        bone,
+        clip: clip_idx,
         swap_at: c
             .events
             .iter()
@@ -336,16 +345,18 @@ fn arm_leg(
 }
 
 /// Start a requested ceremony's phase 1 ([`sheath_phase1`]); with no playable leg it all snaps.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn start_sheath_ceremony(
     commands: &mut Commands,
     entity: Entity,
     drv: &mut AnimDriver,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     wielded: Option<&Wielded>,
     old_state: u8,
     new_state: u8,
     catalog: Option<&AnimDataCatalog>,
+    clock: &AnimClock,
 ) {
     let w = wielded.copied().unwrap_or_default();
     let legs = sheath_phase1(old_state, new_state, &w);
@@ -354,7 +365,7 @@ pub(super) fn start_sheath_ceremony(
         let Some(leg) = leg else { continue };
         // A stow leg moves the old state's item; a draw leg, the new state's.
         let state = if leg.drawing { new_state } else { old_state };
-        arms[arm] = arm_leg(arm, leg, state, player, anims, catalog);
+        arms[arm] = arm_leg(arm, leg, state, player, anims, catalog, clock);
     }
     if arms.iter().any(Option::is_some) {
         let swap = SheathSwap {
@@ -371,15 +382,17 @@ pub(super) fn start_sheath_ceremony(
 
 /// Advance a ceremony: cross each arm's swap point, hand a finished stow to [`sheath_phase2`], and
 /// drop [`VisualSheath`] once no arm has a leg left.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn advance_sheath_ceremony(
     commands: &mut Commands,
     entity: Entity,
     drv: &mut AnimDriver,
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &ModelAnimations,
     wielded: Option<&Wielded>,
     cur: u8,
     catalog: Option<&AnimDataCatalog>,
+    clock: &AnimClock,
     swaps: &mut Vec<SheathSwapMessage>,
 ) {
     let Some(mut swap) = drv.sheath_swap.take() else {
@@ -391,9 +404,15 @@ pub(super) fn advance_sheath_ceremony(
         let Some(leg) = &mut swap.arms[arm] else {
             continue;
         };
-        // An overlay lost to a model rebuild counts as finished.
-        let (crossed, finished) = match player.animation(leg.node) {
-            Some(a) => (a.seek_time() >= leg.swap_at, a.is_finished()),
+        // An arm bone lost to a model rebuild or cleared counts as finished.
+        let (crossed, finished) = match player
+            .bone(leg.bone)
+            .filter(|s| s.current.clip == Some(leg.clip))
+        {
+            Some(s) => (
+                s.current.sample_time_secs(clock.now_ms) >= leg.swap_at,
+                s.current.is_finished(clock.now_ms),
+            ),
             None => (true, true),
         };
 
@@ -408,14 +427,17 @@ pub(super) fn advance_sheath_ceremony(
         if !finished {
             continue;
         }
-        let (node, drawing) = (leg.node, leg.drawing);
-        player.stop(node);
+        let (bone, drawing) = (leg.bone, leg.drawing);
         // Phase 2: a finished stow hands the arm to its drawer; a finished draw releases it to its
-        // idle (op4 on the sub-sequence, with no id).
-        swap.arms[arm] = (!drawing)
+        // idle (`0x832840` with blend on).
+        let next = (!drawing)
             .then(|| sheath_phase2(arm, prev, cur, &w))
             .flatten()
-            .and_then(|next| arm_leg(arm, next, cur, player, anims, catalog));
+            .and_then(|next| arm_leg(arm, next, cur, player, anims, catalog, clock));
+        if next.is_none() {
+            player.clear_bone(bone, true, true, clock);
+        }
+        swap.arms[arm] = next;
     }
     if swap.arms.iter().any(Option::is_some) {
         commands.entity(entity).insert(VisualSheath([

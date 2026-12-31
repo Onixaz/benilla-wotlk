@@ -378,6 +378,7 @@ fn send_trajectory_casts_body(
         mut local_gos,
         rigs,
         anim_data,
+        anim_clock,
         (mut ecs, pet_bar),
     ): (
         ResMut<super::targeting::TrajectoryTargeting>,
@@ -392,15 +393,16 @@ fn send_trajectory_casts_body(
         Option<ResMut<LocalTrajectoryGos>>,
         Query<(
             &crate::creature_anim::AnimDriver,
-            &AnimationPlayer,
-            &AnimationTransitions,
+            &benilla_world::rig_anim::AnimPlayer,
             &benilla_assets::ModelAnimations,
         )>,
         Option<Res<crate::creature_anim::AnimData>>,
+        Option<Res<benilla_world::rig_anim::AnimClock>>,
         (Commands, Option<Res<crate::ui_pet::PetBar>>),
     ),
 ) {
     let now = time.elapsed_secs_f64();
+    let now_ms = anim_clock.map_or((now * 1000.0) as i64, |c| c.now_ms);
     if let Some(l) = local_gos.as_mut().filter(|l| !l.sent.is_empty()) {
         l.sent.retain(|&(_, _, at, _)| now - at < LOCAL_GO_WAIT_S);
     }
@@ -410,11 +412,9 @@ fn send_trajectory_casts_body(
     };
     let catalog = anim_data.as_deref().map(|d| &d.0);
     let oneshot_live = |mover: Entity| {
-        rigs.get(mover)
-            .ok()
-            .is_some_and(|(drv, player, tr, anims)| {
-                crate::creature_anim::oneshot_is_live(drv, player, tr, anims, catalog)
-            })
+        rigs.get(mover).ok().is_some_and(|(drv, player, anims)| {
+            crate::creature_anim::oneshot_is_live(drv, player, anims, catalog, now_ms)
+        })
     };
     let keys: Vec<(Entity, [u8; 4])> = keys.read().map(|k| (k.entity, k.ident)).collect();
     let active_mover = mover.single().ok();

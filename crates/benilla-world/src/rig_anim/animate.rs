@@ -19,7 +19,8 @@ use bevy::utils::Parallel;
 use super::compose::{compose_worlds_from, shift, ComposedChunk};
 use super::cost::{Meter, RigCost, Work};
 use super::place::MovedModels;
-use super::pose::{pose_one, KeyBoneAnims};
+use super::player::{AnimClock, AnimPlayer};
+use super::pose::pose_one;
 use super::{AnimParked, RigAnchor, RigFrame, RigPose};
 use crate::rig_palette::{RigPalettes, RigSkin};
 use crate::rig_rider::RigRider;
@@ -433,11 +434,7 @@ pub(super) fn animate_models(
 }
 
 /// What a rig's sampling reads.
-type Sampled = (
-    Ref<'static, AnimationPlayer>,
-    &'static ModelAnimations,
-    Option<&'static mut KeyBoneAnims>,
-);
+type Sampled = (Ref<'static, AnimPlayer>, &'static ModelAnimations);
 
 /// When the scene's animate last ran: a player written since holds a pose it has not sampled.
 #[derive(Resource, Default)]
@@ -451,6 +448,7 @@ pub(super) struct Animated(Tick);
 pub struct PaneAnimate<'w, 's> {
     scene: Animate<'w, 's>,
     animated: Res<'w, Animated>,
+    clock: Option<Res<'w, AnimClock>>,
     ticks: SystemChangeTick,
     players: Query<'w, 's, Sampled, Without<AnimParked>>,
     /// When each rig's skin was put on: one put on since the scene's animate has no rows yet.
@@ -458,16 +456,18 @@ pub struct PaneAnimate<'w, 's> {
 }
 
 impl PaneAnimate<'_, '_> {
-    /// Samples and poses the trees under `roots`, the key-bone clocks held.
+    /// Samples and poses the trees under `roots`.
     pub fn trees(&mut self, roots: &[Entity]) {
         let Self {
             scene,
             animated,
+            clock,
             ticks,
             players,
             skins,
         } = self;
-        let written = |player: &Ref<AnimationPlayer>| {
+        let now_ms = clock.as_ref().map_or(0, |c| c.now_ms);
+        let written = |player: &Ref<AnimPlayer>| {
             player
                 .last_changed()
                 .is_newer_than(animated.0, ticks.this_run())
@@ -513,10 +513,9 @@ impl PaneAnimate<'_, '_> {
                     lane.found.push(holder);
                     continue;
                 }
-                if let Some((player, anims, keys)) =
-                    players.get_mut(holder).ok().filter(|(p, ..)| written(p))
+                if let Some((player, anims)) = players.get(holder).ok().filter(|(p, ..)| written(p))
                 {
-                    pose_one(None, &player, anims, &mut rig, keys);
+                    pose_one(&player, anims, now_ms, &mut rig);
                 }
                 let held = parked || rig.unlinked;
                 // A rig whose bones and frame are those of the last animate that posed it holds

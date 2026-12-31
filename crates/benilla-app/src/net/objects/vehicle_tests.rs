@@ -263,9 +263,7 @@ fn a_vehicle_gone_takes_its_passenger_off_on_the_row_it_kept() {
 fn model(w: &mut World) {
     let cart = entity(w, CART);
     w.entity_mut(cart).insert(benilla_assets::ModelAnimations {
-        graph: Handle::default(),
         clips: Vec::new(),
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),

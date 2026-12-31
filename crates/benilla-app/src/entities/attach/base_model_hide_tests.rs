@@ -17,7 +17,6 @@ use crate::net::{NetEntity, ObjectStore};
 
 /// The visibility authority and the batch-alpha lane around them, over a fixed clock.
 fn scene_app() -> App {
-    use bevy::animation::transition::{advance_transitions, expire_completed_transitions};
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
@@ -25,14 +24,13 @@ fn scene_app() -> App {
         bevy::transform::TransformPlugin,
         bevy::camera::visibility::VisibilityPlugin,
     ));
-    app.init_asset::<bevy::animation::AnimationClip>()
-        .init_asset::<bevy::animation::graph::AnimationGraph>()
-        .init_asset::<benilla_assets::materials::WowModelMaterial>()
+    app.init_asset::<benilla_assets::materials::WowModelMaterial>()
         .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
         .init_asset::<Mesh>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(50),
         ))
+        .init_resource::<benilla_world::rig_anim::AnimClock>()
         .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
         .init_resource::<benilla_world::rig_palette::RigPalettes>()
         .init_resource::<benilla_world::dev_state::DebugState>()
@@ -52,9 +50,7 @@ fn scene_app() -> App {
     app.add_systems(
         PostUpdate,
         (
-            advance_transitions,
-            bevy::animation::advance_animations,
-            expire_completed_transitions,
+            benilla_world::rig_anim::advance_anim_clock,
             benilla_world::rig_anim::evaluate_rig_poses,
         )
             .chain()

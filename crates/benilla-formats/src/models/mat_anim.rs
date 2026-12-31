@@ -64,7 +64,7 @@ impl AlphaSeq {
 /// [`benilla_m2::M2Track::ranges`] and [`crate::ModelAnimation::seq_index`] use), since the
 /// reference reads the playing sequence's window every frame: hidden in Stand, drawn in Death. A
 /// consumer that passes no sequence reads slot 0. The reference reads bone 0's armed sequence,
-/// which for a placed doodad is animation id 0, its variation re-rolled every play window; the
+/// which for a placed doodad is animation id 0, its variation rolled at each pass end; the
 /// placed-doodad lane reads it off its anim host, and slot 0 on its spawn clock only for a model
 /// with no host.
 #[derive(Clone, Debug, PartialEq)]

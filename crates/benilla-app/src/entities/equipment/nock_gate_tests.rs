@@ -13,9 +13,7 @@ use crate::creature_anim::NockLatch;
 fn an_unnocked_arrow_stays_off_a_linked_archer_through_the_scene_gate() {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
-    app.init_asset::<bevy::animation::AnimationClip>()
-        .init_asset::<bevy::animation::graph::AnimationGraph>()
-        .init_asset::<benilla_assets::WmoModel>()
+    app.init_asset::<benilla_assets::WmoModel>()
         .init_resource::<benilla_world::view::ViewDistance>();
     app.add_message::<crate::creature_anim::AnimSoundEvent>();
     crate::scene_keys::plugin(&mut app);

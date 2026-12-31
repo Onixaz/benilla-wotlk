@@ -150,7 +150,6 @@ mod tests {
     use super::super::tests::visit_every_host;
     use super::super::{gate_doodad_anim, DoodadAnimHost};
     use super::*;
-    use bevy::animation::graph::AnimationNodeIndex;
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 
     fn app() -> App {
@@ -206,16 +205,11 @@ mod tests {
                 DoodadAnimHost {
                     meshes: vec![part],
                     fade: crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO),
-                    clip: Some((AnimationNodeIndex::new(1), 2.0)),
-                    armed_at: 0.0,
-                    window_hi: f32::INFINITY,
-                    anim_id: Some(0),
                     kept,
                     linked: false,
                     active: false,
                     drawn: false,
                     parked_at: 0.0,
-                    fade_out: None,
                 },
                 LazyRig {
                     bones: 1,

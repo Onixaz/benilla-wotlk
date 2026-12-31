@@ -350,6 +350,9 @@ pub struct ModelAnimation {
     /// The sequence's ground-tilt mode, its flags `& 0xE` (`M2Sequence+0x0c`): the model transform
     /// blends the full ground basis in for 2, out for 4, fully for 8 (`0x82dd80`).
     pub ground_tilt: u8,
+    /// Flag `0x80`: a bone blending out of this sequence holds its end pose (`0x82f592`), where
+    /// without it the outgoing time wraps.
+    pub outgoing_clamps: bool,
     pub bones: Vec<BoneKeys>,
     /// Event keys in this sequence's band, seconds from its start.
     pub events: Vec<AnimEvent>,
@@ -436,42 +439,6 @@ fn band<T: super::key_anim::Lerp + PartialEq + Copy>(
     out
 }
 
-/// Each bone's rotation, `[x, y, z, w]`, as the reference samples it at the HandsClosed frame
-/// (`AnimationData` 15), through the key window: the grip overlay that keeps the weapon hand closed
-/// while the body animates. HandsClosed keys no finger bone; its window brackets it.
-pub fn hand_grip_finger_poses(model: &M2Model, bones: &[u16]) -> Vec<(u16, [f32; 4])> {
-    // HandsClosed's file slot, which indexes the key windows, and its start ms.
-    let Some((slot, frame)) = model
-        .sequences
-        .iter()
-        .enumerate()
-        .find(|(_, s)| s.id == 15)
-        .map(|(i, s)| (i, s.start))
-    else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for &bone in bones {
-        let Some(tr) = model.bones.get(usize::from(bone)).map(|b| &b.rotation) else {
-            continue;
-        };
-        if tr.gseq != 0xffff || tr.keys.is_empty() {
-            continue; // a global-sequence track runs on its own clock
-        }
-        let last = tr.keys.len() - 1;
-        let (lo, hi) = tr
-            .ranges
-            .get(slot)
-            .map_or((0, last), |&(lo, hi)| (lo as usize, hi as usize));
-        let Some(v) = super::key_anim::sample_window(&tr.keys, tr.interp == 0, lo, hi, frame)
-        else {
-            continue;
-        };
-        out.push((bone, v));
-    }
-    out
-}
-
 /// Every sequence's per-bone keyframes and events; zero-length sequences are skipped.
 pub fn parse_m2_animations(model: &M2Model) -> Vec<ModelAnimation> {
     let mut out = Vec::new();
@@ -497,15 +464,29 @@ pub fn parse_m2_animations(model: &M2Model) -> Vec<ModelAnimation> {
         }
         let mut events = Vec::new();
         for r in &model.events {
-            for &ts in &r.times {
-                if ts >= start && ts <= end {
+            if r.gseq != 0xffff {
+                // Global-sequence event records read key set 0 with raw ms, no band cut or
+                // timeline-start subtraction (`0x83102b`-`0x831037`, `0x8310a6`-`0x8310d6`).
+                for &ts in &r.times {
                     events.push(AnimEvent {
-                        time: (ts - start) as f32 / 1000.0,
+                        time: ts as f32 / 1000.0,
                         ident: r.ident,
                         data: r.data,
                         bone: r.bone,
                         position: r.position,
                     });
+                }
+            } else {
+                for &ts in &r.times {
+                    if ts >= start && ts <= end {
+                        events.push(AnimEvent {
+                            time: (ts - start) as f32 / 1000.0,
+                            ident: r.ident,
+                            data: r.data,
+                            bone: r.bone,
+                            position: r.position,
+                        });
+                    }
                 }
             }
         }
@@ -528,6 +509,7 @@ pub fn parse_m2_animations(model: &M2Model) -> Vec<ModelAnimation> {
             min_replay: s.min_replay,
             max_replay: s.max_replay,
             ground_tilt: (s.flags & 0xe) as u8,
+            outgoing_clamps: s.flags & 0x80 != 0,
             bones,
             events,
         });
@@ -644,28 +626,36 @@ mod tests {
             e.extend(track);
             e
         };
-        // Sequence 1's band starts at 1001 ms: the global-sequence event's set 0 holds the absolute
-        // 1100 ms (its set 1 would read 50 ms if the walked sequence's set were used); the plain
-        // event's set 1 holds the band-relative 200 ms.
+        // Global-sequence event records read set 0 with raw ms (`0x83102b`-`0x831037`,
+        // `0x8310a6`-`0x8310d6`), with no band cut and no subtraction of the sequence's timeline
+        // start, so the 1100 ms key sits at 1.1 s on both sequences. The plain event reads each
+        // sequence's own set relative to its band.
         let gseq = event(b"$GSQ", m.track_base(0, &[&[1100], &[50]]));
         let plain = event(b"$PLN", m.track_base(0xffff, &[&[250], &[200]]));
         m.array(h::EVENTS, 2, &[gseq, plain].concat());
         let model = m.parse(&fixture::empty_skin()).unwrap();
         let clips = parse_m2_animations(&model);
         assert_eq!(clips.len(), 2);
-        let seq1 = &clips[1];
-        let time = |ident: &[u8; 4]| {
-            seq1.events
+        let time = |clip: &ModelAnimation, ident: &[u8; 4]| {
+            clip.events
                 .iter()
                 .find(|e| &e.ident == ident)
                 .map(|e| e.time)
         };
         assert!(
-            (time(b"$GSQ").unwrap() - 0.099).abs() < 1e-6,
-            "the global-sequence event reads set 0"
+            (time(&clips[0], b"$GSQ").unwrap() - 1.1).abs() < 1e-6,
+            "the global-sequence event keeps raw set-0 ms on sequence 0"
         );
         assert!(
-            (time(b"$PLN").unwrap() - 0.2).abs() < 1e-6,
+            (time(&clips[1], b"$GSQ").unwrap() - 1.1).abs() < 1e-6,
+            "the global-sequence event keeps raw set-0 ms on sequence 1"
+        );
+        assert!(
+            (time(&clips[0], b"$PLN").unwrap() - 0.25).abs() < 1e-6,
+            "the plain event reads sequence 0's set"
+        );
+        assert!(
+            (time(&clips[1], b"$PLN").unwrap() - 0.2).abs() < 1e-6,
             "the plain event reads sequence 1's set"
         );
     }
@@ -950,27 +940,6 @@ mod tests {
                 root.translation[0].1,
                 [0.0, 0.0, 0.0],
                 "anim {anim} must hold key 0, not step early to the 0.0047 key at 30000 ms"
-            );
-        }
-    }
-
-    /// HandsClosed on `HumanMale.m2` is the 33 ms band `[60000, 60033]`, which keys nothing on
-    /// finger bone 102; its window brackets it with the same curl at 43333 and 70000 ms.
-    #[test]
-    #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
-    fn hand_grip_reads_the_curled_pose_through_the_window() {
-        let data = crate::wow_data_or_skip!();
-        let chain = crate::open_chain(&data).expect("open chain");
-        let bytes = crate::read_m2(&chain, "Character\\Human\\Male\\HumanMale.m2")
-            .expect("read HumanMale.m2");
-        let poses = hand_grip_finger_poses(&bytes, &[102]);
-        let (bone, q) = *poses.first().expect("bone 102 carries a grip pose");
-        assert_eq!(bone, 102);
-        let want = [0.2536, -0.016, 0.0577, 0.9654];
-        for (i, (&got, &w)) in q.iter().zip(want.iter()).enumerate() {
-            assert!(
-                (got - w).abs() < 1e-3,
-                "grip quat component {i}: got {got}, want ~{w} (the 43333/70000 ms curl)"
             );
         }
     }

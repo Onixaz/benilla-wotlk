@@ -4,7 +4,7 @@
 
 use benilla_formats::BillboardKind;
 use benilla_world::model_render::SortOrigin;
-use bevy::animation::RepeatAnimation;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 
@@ -284,8 +284,8 @@ pub(super) struct StageItems(pub(super) Vec<Entity>);
 /// root and would keep evaluating and writing palette rows.
 pub(super) fn clear_booth_rig(commands: &mut Commands, root: Entity) {
     commands.entity(root).remove::<(
-        AnimationPlayer,
-        AnimationGraphHandle,
+        AnimPlayer,
+        crate::entities::ItemIdleRoll,
         benilla_assets::ModelAnimations,
         benilla_world::rig_anim::GlobalSeqDrive,
         benilla_world::rig_anim::RigPose,
@@ -630,7 +630,8 @@ fn spawn_booth_item(
     motion: BoothMotion,
 ) -> Option<(Entity, u16)> {
     let anims = &rig.animations;
-    let idle = anims.idle_clip()?;
+    let idle_idx = anims.idle_clip_index()?;
+    let idle = &anims.clips[idle_idx as usize];
     let skin = benilla_world::rig_palette::RigSkin::allocate_bones(
         palettes,
         rig.skeleton.joints.len() as u32,
@@ -649,15 +650,25 @@ fn spawn_booth_item(
         .id();
     let mut pose =
         benilla_world::rig_anim::RigPose::new(root, &rig.skeleton).without_camera_billboards();
-    let mut player = AnimationPlayer::default();
-    let active = player.play(idle.node);
+    let mut player = AnimPlayer::default();
+    let clock = AnimClock::default();
     match motion {
         BoothMotion::Frozen => {
-            active.pause();
+            player.arm_held(0, idle_idx, idle, 0, &clock);
             crate::entities::frame_scene::freeze_global_bones(&mut pose, anims);
         }
         BoothMotion::Loop => {
-            active.repeat();
+            player.arm_bone(
+                0,
+                idle_idx,
+                idle,
+                ArmParams {
+                    blend: false,
+                    auto_vary: true,
+                    ..ArmParams::default()
+                },
+                &clock,
+            );
             if let Some(drive) = benilla_world::rig_anim::GlobalSeqDrive::new_rig(
                 &anims.global_bones,
                 pose.locals.len(),
@@ -666,14 +677,9 @@ fn spawn_booth_item(
             }
         }
     }
-    commands.entity(root).insert((
-        skin,
-        pose,
-        super::StageRig,
-        player,
-        AnimationGraphHandle(anims.graph.clone()),
-        anims.clone(),
-    ));
+    commands
+        .entity(root)
+        .insert((skin, pose, super::StageRig, player, anims.clone()));
     // A still holds t = 0, but of a variation its own load arm rolled by frequency (variation −1,
     // `0x8342e9` → `0x832cdf`): the portrait's arm (`0x61982c`) pins variation 0 on the body
     // alone. Queued after the insert, so the roll replaces the head the player was given.
@@ -689,16 +695,16 @@ fn spawn_booth_item(
                 }) else {
                     return;
                 };
-                let Some(node) = item
-                    .get::<benilla_assets::ModelAnimations>()
-                    .and_then(|a| a.pick_variation(anim_id, roll))
-                    .map(|c| c.node)
+                let Some((clip_idx, clip)) =
+                    item.get::<benilla_assets::ModelAnimations>().and_then(|a| {
+                        let idx = a.pick_variation_index(anim_id, roll)?;
+                        Some((idx, a.clips[idx as usize].clone()))
+                    })
                 else {
                     return;
                 };
-                if let Some(mut player) = item.get_mut::<AnimationPlayer>() {
-                    player.stop_all();
-                    player.play(node).pause();
+                if let Some(mut player) = item.get_mut::<AnimPlayer>() {
+                    player.arm_held(0, clip_idx, &clip, 0, &AnimClock::default());
                 }
             });
     }
@@ -707,29 +713,34 @@ fn spawn_booth_item(
     // the bake's first pose, as the reference's set-up rolls before the first draw; the loop-end
     // rolls are `roll_item_idle`'s.
     if matches!(motion, BoothMotion::Loop) && anims.idle_variations().nth(1).is_some() {
-        let anim_id = idle.anim_id;
-        commands
-            .entity(root)
-            .queue(move |mut item: EntityWorldMut| {
-                let now = item
-                    .world()
-                    .get_resource::<Time>()
-                    .map_or(0.0, Time::elapsed_secs);
-                let mut roll = crate::entities::ItemIdleRoll::new(anim_id, now);
-                let id = item.id();
-                item.world_scope(|world| {
-                    world.try_resource_scope(|world, mut rng: Mut<benilla_assets::AnimRng>| {
-                        let mut q = world
-                            .query::<(&benilla_assets::ModelAnimations, &mut AnimationPlayer)>();
-                        if let Ok((anims, mut player)) = q.get_mut(world, id) {
-                            roll.roll(now, &mut rng, anims, &mut player);
-                        }
-                    });
-                });
-                item.insert(roll);
-            });
+        roll_idle(commands, root, idle.anim_id);
     }
     Some((root, slot))
+}
+
+/// Arms `anim_id` on the rig `root` with variation −1, and leaves its loop ends to
+/// [`crate::entities::ItemIdleRoll`].
+fn roll_idle(commands: &mut Commands, root: Entity, anim_id: u16) {
+    commands
+        .entity(root)
+        .queue(move |mut item: EntityWorldMut| {
+            let clock = item
+                .world()
+                .get_resource::<Time>()
+                .map_or_else(AnimClock::default, AnimClock::from_time);
+            let mut roll = crate::entities::ItemIdleRoll::new(anim_id, clock);
+            let id = item.id();
+            item.world_scope(|world| {
+                world.try_resource_scope(|world, mut rng: Mut<benilla_assets::AnimRng>| {
+                    let mut q =
+                        world.query::<(&benilla_assets::ModelAnimations, &mut AnimPlayer)>();
+                    if let Ok((anims, mut player)) = q.get_mut(world, id) {
+                        roll.arm_due(&mut rng, anims, &mut player);
+                    }
+                });
+            });
+            item.insert(roll);
+        });
 }
 
 /// Spawns a booth bake under `root`: a fresh throwaway instance posed at Stand, never the unit's
@@ -1017,35 +1028,68 @@ pub(super) fn spawn_booth_model(
             },
             |c| anims.resolve(0, c),
         );
-        if let Some(clip) = anims.find(stand.id) {
-            let mut player = AnimationPlayer::default();
-            let active = player.play(clip.node);
-            // A Stand reached through a held fallback holds as `0x826b00` arms it.
-            if stand.dir_flags != 0 {
-                stand.apply(active, 1.0, clip.duration);
-            }
+        if let Some(clip_idx) = anims.find_index(stand.id) {
+            let clip = &anims.clips[clip_idx as usize];
+            let mut player = AnimPlayer::default();
+            let clock = AnimClock::default();
             match motion {
                 BoothMotion::Frozen => {
-                    active.pause();
+                    let hold_ms = if stand.dir_flags == 3 {
+                        clip.duration_ms() as i32
+                    } else {
+                        0
+                    };
+                    player.arm_held(0, clip_idx, clip, hold_ms, &clock);
                 }
                 BoothMotion::Loop => {
-                    active.repeat();
+                    player.arm_bone(
+                        0,
+                        clip_idx,
+                        clip,
+                        ArmParams {
+                            requested_id: Some(0),
+                            dir_flags: stand.dir_flags,
+                            blend: false,
+                            ..ArmParams::default()
+                        },
+                        &clock,
+                    );
                 }
             }
-            // A weapon hand plays its `HandsClosed` finger overlay over Stand, repeated because it
-            // is a one-key clamp pose; armed once, since a bake's grip never changes.
-            for (hand, want) in grip.into_iter().enumerate() {
-                if let (true, Some(node)) = (want, anims.hand_close[hand]) {
-                    let active = player.play(node);
-                    active.repeat();
-                    active.set_weight(crate::creature_anim::HAND_GRIP_WEIGHT);
+            // A weapon hand arms `HandsClosed` (sequence 15) on its five finger key bones
+            // (`0x4e7700`), with blend off; armed once, since a bake's grip never changes.
+            if let Some(grip_idx) = anims.find_index(15) {
+                let grip_clip = &anims.clips[grip_idx as usize];
+                for (hand, want) in grip.into_iter().enumerate() {
+                    if want {
+                        for &bone in &anims.pose.finger_bones[hand] {
+                            player.arm_bone(
+                                bone,
+                                grip_idx,
+                                grip_clip,
+                                ArmParams {
+                                    requested_id: Some(15),
+                                    blend: false,
+                                    ..ArmParams::default()
+                                },
+                                &clock,
+                            );
+                        }
+                    }
                 }
             }
-            commands.entity(root).insert((
-                player,
-                AnimationGraphHandle(anims.graph.clone()),
-                anims.clone(),
-            ));
+            commands.entity(root).insert((player, anims.clone()));
+            // A pane's doll is armed with variation −1 (`0x59768f`, `0x4e3ee3`, `0x4eac70`), so its idle
+            // rolls again at each loop's end. A glue scene is armed with 0 (`0x4e1460`) and has one.
+            // A variation that clamps (the imp's and the cat's rare one) holds its last frame until the
+            // pane shows or turns the doll again: the roll passes it by (`0x832098`), the pane's answer
+            // is a script no stock pane has (`0x95f370`), and its paint still finds Stand (`0x5971d8`).
+            if matches!(motion, BoothMotion::Loop)
+                && stand.dir_flags == 0
+                && anims.variation_count(stand.id) > 1
+            {
+                roll_idle(commands, root, stand.id);
+            }
         }
     }
     booth_rig
@@ -1077,97 +1121,48 @@ pub(super) fn turn_shuffle(faced: f32, angle: f32) -> u16 {
 /// `[+0x3e8]` latch: a paint after a `SetRotation` never expires.
 const SHUFFLE_HOLD_SECS: f64 = 0.100;
 
-/// The fraction of a cross-fade still to run, 1 to 0: the client's `(blendEnd − now) · blendRate`,
-/// recomputed every frame. The per-frame weights and the half-blend refusal must agree on it.
-fn fade_frac(fade: &super::Fade, now: f64) -> f32 {
-    ((fade.until - now) / f64::from(fade.span)) as f32
-}
-
 /// Arms one `AnimationData` id as the reference's turn does, with arguments
 /// `(bone -1, id, variation -1, offset 0, rate 1.0, blend 1, primary 1)`:
 ///
 /// - variation -1: a frequency-weighted roll on every arm, expiry included (HumanMale authors
 ///   four Stands).
 /// - offset 0: from the top of the clip.
-/// - blend 1: a cross-fade over the incoming clip's `M2Sequence.blendTime` ([`super::Fade`]),
-///   on HumanMale 0.25 s into a shuffle and 0.5 s back to Stand.
+/// - blend 1: a cross-fade over the incoming clip's `M2Sequence.blendTime` (`0x826c40`), on
+///   HumanMale 0.25 s into a shuffle and 0.5 s back to Stand, with the `> 0.5` outgoing refusal
+///   handled by [`AnimPlayer::arm_bone`].
 ///
 /// Returns false, scheduling nothing, when the display does not author the id (most pets for the
 /// shuffles): the doll stays standing.
 fn arm_turn(
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &benilla_assets::ModelAnimations,
     catalog: &benilla_formats::AnimDataCatalog,
     rng: &mut benilla_assets::AnimRng,
-    turn: &mut super::Turn,
     id: u16,
-    now: f64,
+    now_ms: i64,
 ) -> bool {
-    // The pose this arm fades out of: the last arm's clip, or before the first turn the bake's own
-    // Stand, the head variation.
-    let outgoing = turn
-        .playing
-        .or_else(|| anims.find(anims.resolve(STAND, catalog).id).map(|c| c.node));
     let res = anims.resolve(id, catalog);
     if res.id != id {
         return false;
     }
-    let Some(clip) = anims.pick_variation(res.id, rng.draw()) else {
+    let Some(clip_idx) = anims.pick_variation_index(res.id, rng.draw()) else {
         return false;
     };
-    let (node, looping, blend) = (clip.node, clip.looping, clip.blend_time.max(0.0));
-    // The half-blend refusal: a running blend with λ > 0.5 is not re-seeded; the old secondary
-    // keeps its window and the primary is dropped. λ equal to 0.5 re-seeds. A second arrow nudge
-    // within 250 ms of a release meets it.
-    let refused = turn.fade.is_some_and(|f| {
-        use crate::creature_anim::select::{blend_lambda, keeps_running_fade};
-        keeps_running_fade(blend_lambda(fade_frac(&f, now)))
-    });
-    if refused {
-        // The outgoing primary is dropped; the secondary keeps its older pose and λ.
-        if let Some(out) = outgoing.filter(|o| *o != node) {
-            player.stop(out);
-        }
-    } else if let Some(old) = turn.fade.take() {
-        // One secondary slot: a fade in flight is displaced and stops drawing, unless it is the
-        // node about to replay (a reversal back inside a running window).
-        if old.node != node && Some(old.node) != outgoing {
-            player.stop(old.node);
-        }
-    }
-    let fade = if refused {
-        turn.fade // untouched: old node, old window, old λ
-    } else {
-        outgoing
-            .filter(|o| *o != node && blend > 0.0)
-            .map(|node| super::Fade {
-                node,
-                until: now + f64::from(blend),
-                span: blend,
-            })
-    };
-    {
-        // Set explicitly: `play` is idempotent on a live node, which would keep its old clock and
-        // weight.
-        let active = player.play(node);
-        active.set_repeat(if looping {
-            RepeatAnimation::Forever
-        } else {
-            RepeatAnimation::Never
-        });
-        active.set_speed(1.0);
-        active.seek_to(0.0);
-        // λ = 1 on a blended arm's first frame, so the pose does not move on the frame it lands.
-        active.set_weight(if fade.is_some() { 0.0 } else { 1.0 });
-    }
-    if fade.is_none() {
-        // Nothing was playing, or `blendTime = 0`: a cut, the client's `[blk+0xd0] = -1` path.
-        if let Some(out) = outgoing.filter(|o| *o != node) {
-            player.stop(out);
-        }
-    }
-    turn.playing = Some(node);
-    turn.fade = fade;
+    let clip = &anims.clips[clip_idx as usize];
+    let clock = AnimClock::in_walk(now_ms, now_ms);
+    player.arm_bone(
+        0,
+        clip_idx,
+        clip,
+        ArmParams {
+            requested_id: Some(id),
+            dir_flags: res.dir_flags,
+            blend: true,
+            auto_vary: true,
+            ..ArmParams::default()
+        },
+        &clock,
+    );
     true
 }
 
@@ -1177,11 +1172,11 @@ fn arm_turn(
 /// track's clock, so the shuffle keeps stepping under the whole fade. Body panes only
 /// ([`Booth::live`]); a booth root has no `AnimDriver`, so it fires no footstep sounds.
 pub(super) fn drive_booth_turn(
-    time: Res<Time<bevy::time::Real>>,
+    clock: Res<AnimClock>,
     mut booths: ResMut<super::Booths>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut rigs: ParamSet<(
-        Query<(&mut AnimationPlayer, &benilla_assets::ModelAnimations)>,
+        Query<(&mut AnimPlayer, &benilla_assets::ModelAnimations)>,
         benilla_world::rig_anim::PaneAnimate,
     )>,
     // Variation -1 is a frequency-weighted roll off the CRT LCG, the same generator the world's
@@ -1191,7 +1186,7 @@ pub(super) fn drive_booth_turn(
     let Some(anim_data) = anim_data.as_deref() else {
         return;
     };
-    let now = time.elapsed_secs_f64();
+    let now = clock.now_ms as f64 / 1000.0;
     // The turns that write their player pose their doll again in this paint (`0x95ff39`).
     let mut turned = Vec::new();
     for booth in booths.0.values_mut() {
@@ -1200,12 +1195,13 @@ pub(super) fn drive_booth_turn(
         }
         let mut players = rigs.p0();
         let Ok((mut player, anims)) = players.get_mut(booth.root) else {
-            // No rig: a turn in flight names nodes of a player that is gone.
+            // No rig: a turn in flight names a player that is gone.
             booth.turn.rebaked();
             continue;
         };
         let turn = &booth.turn;
-        if turn.spun.is_some() || turn.shuffle.is_some() || turn.fade.is_some() {
+        let blending = player.bone(0).is_some_and(|b| b.outgoing.clip.is_some());
+        if turn.spun.is_some() || turn.shuffle.is_some() || blending {
             turned.push(booth.root);
         }
         step_turn(
@@ -1224,13 +1220,14 @@ pub(super) fn drive_booth_turn(
 
 /// One booth's turn for one frame, apart from the ECS so a test can step it at chosen times.
 fn step_turn(
-    player: &mut AnimationPlayer,
+    player: &mut AnimPlayer,
     anims: &benilla_assets::ModelAnimations,
     catalog: &benilla_formats::AnimDataCatalog,
     rng: &mut benilla_assets::AnimRng,
     turn: &mut super::Turn,
     now: f64,
 ) {
+    let now_ms = (now * 1000.0).round() as i64;
     // Arm: the reference compares the id against the root bone's, so a held direction arms once and
     // loops while a reversal restarts from t = 0.
     if let Some(want) = turn.spun.take() {
@@ -1240,7 +1237,7 @@ fn step_turn(
             if let Some((_, until)) = turn.shuffle.as_mut() {
                 *until = now + SHUFFLE_HOLD_SECS;
             }
-        } else if arm_turn(player, anims, catalog, rng, turn, want, now) {
+        } else if arm_turn(player, anims, catalog, rng, want, now_ms) {
             // Equal facings and NaN arm Stand, which schedules no expiry.
             turn.shuffle = (want != STAND).then_some((want, now + SHUFFLE_HOLD_SECS));
         }
@@ -1248,29 +1245,12 @@ fn step_turn(
     // Expire: the arrow came up, so back to Stand, re-rolled and blended.
     if let Some((_, until)) = turn.shuffle {
         if now > until {
-            arm_turn(player, anims, catalog, rng, turn, STAND, now);
+            arm_turn(player, anims, catalog, rng, STAND, now_ms);
             turn.shuffle = None;
         }
     }
-    // Advance the cross-fade: λ, smoothstep of the window still to run, weights the outgoing pose
-    // and the incoming takes `1 − λ`, the client's `out = primary + (secondary − primary)·λ`.
-    let Some(fade) = turn.fade else {
-        return;
-    };
-    let frac = fade_frac(&fade, now);
-    if frac <= 0.0 {
-        turn.fade = None;
-        player.stop(fade.node);
-        if let Some(cur) = turn.playing {
-            player.play(cur).set_weight(1.0);
-        }
-    } else {
-        let lambda = crate::creature_anim::select::blend_lambda(frac);
-        player.play(fade.node).set_weight(lambda);
-        if let Some(cur) = turn.playing {
-            player.play(cur).set_weight(1.0 - lambda);
-        }
-    }
+    // Expire finished outgoing blends on the player.
+    player.step_clocks(now_ms);
 }
 
 /// A node under a billboard: its pose and its children.
@@ -1996,14 +1976,15 @@ mod tests {
                 "…a pose, on a stage the world's parker leaves alone"
             );
             assert_eq!(item.get::<Transform>().unwrap().translation, seat);
-            let player = item.get::<AnimationPlayer>().expect("…and its own clock");
-            let idle = player.animation(node(1)).expect("playing its idle");
+            let player = item.get::<AnimPlayer>().expect("…and its own clock");
+            let b = player.bone(0).expect("playing its idle");
+            assert_eq!(b.current.clip, Some(0));
             match motion {
                 BoothMotion::Loop => assert!(
-                    !idle.is_paused() && idle.repeat_mode() == RepeatAnimation::Forever,
+                    b.current.rate != 0.0 && b.current.looping,
                     "a live pane loops the helm's idle"
                 ),
-                BoothMotion::Frozen => assert!(idle.is_paused(), "a still holds its t = 0"),
+                BoothMotion::Frozen => assert_eq!(b.current.rate, 0.0, "a still holds its t = 0"),
             }
             let lens = item
                 .get::<benilla_world::rig_anim::RigPose>()
@@ -2093,11 +2074,11 @@ mod tests {
             anims.clips.truncate(stands);
             // Each Stand keys the helm's bone 1 to a place of its own, so the bake's pose tells
             // which one it sampled.
-            let mut pose = benilla_assets::PoseSource::default();
-            for (clip, y) in [HEAD_STAND_Y, ROLLED_STAND_Y].into_iter().enumerate() {
-                let node = node(clip + 1);
-                pose.set_node(node, clip as u32, 0);
-                pose.set_node_seq(node, clip);
+            let mut pose = benilla_assets::PoseSource {
+                bone_parents: vec![-1, 0],
+                ..Default::default()
+            };
+            for y in [HEAD_STAND_Y, ROLLED_STAND_Y] {
                 let mut keys = benilla_assets::PoseClip::default();
                 keys.push(benilla_assets::PoseBone {
                     bone: 1,
@@ -2167,14 +2148,13 @@ mod tests {
             // What the bake's first pose sees, then what the roll system leaves a frame later.
             let seen = |app: &App| {
                 let item = app.world().entity(items[0]);
-                let player = item.get::<AnimationPlayer>().expect("the helm's player");
-                let mut playing = player.playing_animations();
-                let (node, active) = playing.next().expect("the helm plays its idle");
-                assert!(playing.next().is_none(), "one Stand at a time");
+                let player = item.get::<AnimPlayer>().expect("the helm's player");
+                let b = player.bone(0).expect("the helm plays its idle");
+                assert!(b.outgoing.clip.is_none(), "one Stand at a time");
                 (
                     item.contains::<crate::entities::ItemIdleRoll>(),
-                    *node,
-                    active.is_paused(),
+                    b.current.clip.expect("armed"),
+                    b.current.rate == 0.0,
                 )
             };
             let baked = seen(&app);
@@ -2195,13 +2175,16 @@ mod tests {
             if stands == 2 {
                 // A later pane paint, the seat still: the helm's player switched to the head's
                 // Stand is posed in that paint, as the frame's animate poses it each time.
+                let head_clip = app
+                    .world()
+                    .get::<benilla_assets::ModelAnimations>(items[0])
+                    .unwrap()
+                    .clips[0]
+                    .clone();
                 {
                     let mut item = app.world_mut().entity_mut(items[0]);
-                    let mut player = item
-                        .get_mut::<AnimationPlayer>()
-                        .expect("the helm's player");
-                    player.stop_all();
-                    player.play(node(1)).pause();
+                    let mut player = item.get_mut::<AnimPlayer>().expect("the helm's player");
+                    player.arm_held(0, 0, &head_clip, 0, &AnimClock::default());
                 }
                 benilla_world::rig_anim::animate_trees(app.world_mut(), &[root]);
                 let painted = app
@@ -2221,27 +2204,27 @@ mod tests {
         // Every live booth (dressing room, character pane, inspect, character select) bakes
         // through this `Loop` path. The arm's roll is taken before the bake's first pose, so the
         // first frame already shows the rolled Stand: the default stream's first draw (41) lands
-        // on the second (node 2).
+        // on the second (clip 1).
         assert_eq!(
             rolls(2, BoothMotion::Loop),
-            ((true, node(2), false), ROLLED_STAND_Y),
+            ((true, 1, false), ROLLED_STAND_Y),
             "a live pane's first frame plays the rolled Stand of the helm's two"
         );
         assert_eq!(
             rolls(1, BoothMotion::Loop),
-            ((false, node(1), false), HEAD_STAND_Y),
+            ((false, 0, false), HEAD_STAND_Y),
             "…and has nothing to roll with one Stand"
         );
         // The first draw of the default stream (41) passes the head (frequency 1) and lands on
-        // the second Stand (node 2), as the item's load arm rolls it in a still too.
+        // the second Stand (clip 1), as the item's load arm rolls it in a still too.
         assert_eq!(
             rolls(2, BoothMotion::Frozen),
-            ((false, node(2), true), ROLLED_STAND_Y),
+            ((false, 1, true), ROLLED_STAND_Y),
             "a still holds t = 0 of the rolled Stand, rolled once at the bake"
         );
         assert_eq!(
             rolls(1, BoothMotion::Frozen),
-            ((false, node(1), true), HEAD_STAND_Y),
+            ((false, 0, true), HEAD_STAND_Y),
             "…and the only Stand with one"
         );
     }
@@ -2407,13 +2390,10 @@ mod tests {
             head_bone: None,
             wheel_bones: [None; 8],
         };
-        let stand = bevy::animation::graph::AnimationNodeIndex::new(1);
         let anims = benilla_assets::ModelAnimations {
-            graph: Handle::default(),
             clips: vec![benilla_assets::AnimClip {
                 anim_id: 0,
                 seq_index: 0,
-                node: stand,
                 looping: true,
                 duration: 4.0,
                 move_speed: 0.0,
@@ -2423,13 +2403,11 @@ mod tests {
                 bounds_min: Vec3::ZERO,
                 bounds_max: Vec3::ZERO,
                 events: Vec::new().into(),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: true,
+                outgoing_clamps: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -2491,11 +2469,9 @@ mod tests {
             .advance_by(std::time::Duration::from_millis(500));
         app.world_mut()
             .entity_mut(root)
-            .get_mut::<AnimationPlayer>()
+            .get_mut::<AnimPlayer>()
             .expect("the bake armed Stand")
-            .animation_mut(stand)
-            .expect("Stand is playing")
-            .seek_to(3.0);
+            .seek_bone_ms(0, 3000, 500);
         let part = app
             .world()
             .entity(root)
@@ -2590,10 +2566,9 @@ mod tests {
     /// The three ids a turn arms, with HumanMale's authored blend times (shuffles 0.25 s, Stand
     /// 0.5 s). Two Stands, weighted so a roll never lands on the head, which `find` would return.
     fn turning_model() -> benilla_assets::ModelAnimations {
-        let clip = |anim_id, node, blend_time, frequency| benilla_assets::AnimClip {
+        let clip = |anim_id, blend_time, frequency| benilla_assets::AnimClip {
             anim_id,
             seq_index: 0,
-            node: bevy::animation::graph::AnimationNodeIndex::new(node),
             looping: true,
             duration: 0.5,
             move_speed: 0.0,
@@ -2603,21 +2578,18 @@ mod tests {
             bounds_min: Vec3::ZERO,
             bounds_max: Vec3::ZERO,
             events: Vec::new().into(),
-            arm_nodes: None,
-            upper_node: None,
             frequency,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         };
         benilla_assets::ModelAnimations {
-            graph: Handle::default(),
             clips: vec![
-                clip(STAND, 1, 0.5, 1),         // the head, all but unreachable by the roll
-                clip(STAND, 2, 0.5, 32766),     // where a roll lands
-                clip(SHUFFLE_LEFT, 3, 0.25, 0), // the only variation
-                clip(SHUFFLE_RIGHT, 4, 0.25, 0),
+                clip(STAND, 0.5, 1),          // clip 0: the head, all but unreachable by the roll
+                clip(STAND, 0.5, 32766),      // clip 1: where a roll lands
+                clip(SHUFFLE_LEFT, 0.25, 0),  // clip 2: the only variation
+                clip(SHUFFLE_RIGHT, 0.25, 0), // clip 3
             ],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -2626,19 +2598,118 @@ mod tests {
         }
     }
 
-    fn node(n: usize) -> bevy::animation::graph::AnimationNodeIndex {
-        bevy::animation::graph::AnimationNodeIndex::new(n)
-    }
-
     /// The bake's own arm, Stand's head variation looping, which the first turn fades out of.
-    fn baked() -> AnimationPlayer {
-        let mut player = AnimationPlayer::default();
-        player.play(node(1)).repeat();
+    fn baked(anims: &benilla_assets::ModelAnimations) -> AnimPlayer {
+        let mut player = AnimPlayer::default();
+        player.arm_bone(
+            0,
+            0,
+            &anims.clips[0],
+            ArmParams::default(),
+            &AnimClock::default(),
+        );
         player
     }
 
-    fn weight(player: &AnimationPlayer, n: usize) -> Option<f32> {
-        player.animation(node(n)).map(|a| a.weight())
+    fn weight(player: &AnimPlayer, clip_idx: u16, now: f64) -> Option<f32> {
+        let now_ms = (now * 1000.0).round() as i64;
+        let b = player.bone(0)?;
+        let w_out = b.raw_blend_weight(now_ms);
+        if b.outgoing.clip == Some(clip_idx) && w_out > 0.0 {
+            return Some(w_out);
+        }
+        if b.current.clip == Some(clip_idx) {
+            return Some(1.0 - w_out);
+        }
+        None
+    }
+
+    /// A live pane's doll takes its Stand with variation −1 (`0x59768f`): one rolled by frequency at the
+    /// arm, and another at each loop's end. A variation that clamps holds its last frame (`0x832098`), a
+    /// still holds the head, a Stand of one variation loops on, and an emptied booth rolls no more.
+    #[test]
+    fn a_live_dolls_idle_rolls_at_the_bake_and_at_each_loops_end() {
+        use bevy::ecs::system::RunSystemOnce;
+        let skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        let bake = |motion, stands: usize, clamps: bool| {
+            let mut anims = turning_model();
+            anims.clips[1].looping = !clamps;
+            anims.clips.drain(stands..2);
+            let mut app = App::new();
+            benilla_world::rig_anim::place_plugin(&mut app);
+            app.init_resource::<benilla_assets::AnimRng>()
+                .init_resource::<Time>();
+            let root = app.world_mut().spawn(Transform::IDENTITY).id();
+            let mut palettes = app
+                .world_mut()
+                .remove_resource::<benilla_world::rig_palette::RigPalettes>()
+                .expect("just inserted");
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            spawn_booth_model(
+                &mut Commands::new(&mut queue, app.world()),
+                &mut palettes,
+                root,
+                RenderLayers::layer(9),
+                &[],
+                &[],
+                Some((&skeleton, &Handle::default(), Some(&anims))),
+                Some(&benilla_formats::AnimDataCatalog::from_rows([])),
+                motion,
+                [false, false],
+                &[],
+                BoothInstance::default(),
+            )
+            .finish(&mut Commands::new(&mut queue, app.world()));
+            app.world_mut().insert_resource(palettes);
+            queue.apply(app.world_mut());
+            (app, root)
+        };
+        let stand = |app: &App, root| {
+            let player = app.world().get::<AnimPlayer>(root).unwrap();
+            let slot = player.root().unwrap().current;
+            (slot.clip, slot.start_ms)
+        };
+        let loop_ends = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(505));
+            app.world_mut()
+                .run_system_once(crate::entities::roll_item_idle)
+                .expect("the roll runs");
+        };
+
+        let (mut app, root) = bake(BoothMotion::Loop, 2, false);
+        assert_eq!(stand(&app, root), (Some(1), 1), "the roll, not the head");
+        loop_ends(&mut app);
+        assert_eq!(stand(&app, root), (Some(1), 500), "from the pass's end");
+        clear_booth_rig(&mut app.world_mut().commands(), root);
+        app.world_mut().flush();
+        assert!(!app
+            .world()
+            .entity(root)
+            .contains::<crate::entities::ItemIdleRoll>());
+
+        for (motion, stands, clamps, holds) in [
+            (BoothMotion::Loop, 1, false, 0),
+            (BoothMotion::Frozen, 2, false, 0),
+            (BoothMotion::Loop, 2, true, 1),
+        ] {
+            let (mut app, root) = bake(motion, stands, clamps);
+            let was = stand(&app, root);
+            assert_eq!(was.0, Some(holds));
+            loop_ends(&mut app);
+            assert_eq!(stand(&app, root), was);
+        }
     }
 
     /// Every arm the turn makes carries `blendFlag = 1`, each over the incoming clip's `blendTime`;
@@ -2649,17 +2720,21 @@ mod tests {
             turning_model(),
             benilla_formats::AnimDataCatalog::from_rows([]),
         );
-        let (mut player, mut rng) = (baked(), benilla_assets::AnimRng::default());
+        let (mut player, mut rng) = (baked(&anims), benilla_assets::AnimRng::default());
         let mut turn = super::super::Turn {
             // Arrow down: the shuffle is armed but contributes nothing yet.
             spun: Some(SHUFFLE_LEFT),
             ..Default::default()
         };
         step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.0);
-        assert_eq!(turn.playing, Some(node(3)), "the shuffle is the primary");
-        assert_eq!(weight(&player, 3), Some(0.0), "and it starts at nothing");
+        assert_eq!(player.bone_clip(0), Some(2), "the shuffle is the primary");
         assert_eq!(
-            weight(&player, 1),
+            weight(&player, 2, 1.0),
+            Some(0.0),
+            "and it starts at nothing"
+        );
+        assert_eq!(
+            weight(&player, 0, 1.0),
             Some(1.0),
             "the bake's Stand still holds"
         );
@@ -2667,29 +2742,36 @@ mod tests {
         // Mid-blend, on the shuffle's 0.25 s.
         turn.spun = Some(SHUFFLE_LEFT);
         step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.2);
-        let (out, inc) = (weight(&player, 1).unwrap(), weight(&player, 3).unwrap());
+        let (out, inc) = (
+            weight(&player, 0, 1.2).unwrap(),
+            weight(&player, 2, 1.2).unwrap(),
+        );
         assert!((out + inc - 1.0).abs() < 1e-5, "{out} + {inc}");
         assert!(inc > 0.8, "four fifths in, the shuffle dominates: {inc}");
 
         // Past 0.25 s the fade is done and the pose it faded out of is gone from the player.
         turn.spun = Some(SHUFFLE_LEFT);
         step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.3);
-        assert_eq!(weight(&player, 3), Some(1.0));
-        assert_eq!(weight(&player, 1), None, "the outgoing Stand is stopped");
-        assert!(turn.fade.is_none());
+        assert_eq!(weight(&player, 2, 1.3), Some(1.0));
+        assert_eq!(
+            weight(&player, 0, 1.3),
+            None,
+            "the outgoing Stand is stopped"
+        );
+        assert!(player.bone(0).unwrap().outgoing.clip.is_none());
 
         // Arrow up: 100 ms later the expiry arms Stand, and this frame must not move the doll.
         step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.41);
-        let stand = turn.playing.expect("Stand armed");
-        assert_ne!(stand, node(1), "a fresh frequency roll, not `find`'s head");
-        assert_eq!(stand, node(2));
+        let stand = player.bone_clip(0).expect("Stand armed");
+        assert_ne!(stand, 0, "a fresh frequency roll, not `find`'s head");
+        assert_eq!(stand, 1);
         assert_eq!(
-            weight(&player, 2),
+            weight(&player, 1, 1.41),
             Some(0.0),
             "the release frame does not jump"
         );
         assert_eq!(
-            weight(&player, 3),
+            weight(&player, 2, 1.41),
             Some(1.0),
             "the shuffle still holds the pose"
         );
@@ -2697,7 +2779,10 @@ mod tests {
 
         // It runs for Stand's 0.5 s, so it is still blending 0.3 s in.
         step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.71);
-        let (out, inc) = (weight(&player, 3).unwrap(), weight(&player, 2).unwrap());
+        let (out, inc) = (
+            weight(&player, 2, 1.71).unwrap(),
+            weight(&player, 1, 1.71).unwrap(),
+        );
         assert!((out + inc - 1.0).abs() < 1e-5, "{out} + {inc}");
         assert!(
             out > 0.0 && inc > 0.0,
@@ -2705,9 +2790,9 @@ mod tests {
         );
 
         step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.92);
-        assert_eq!(weight(&player, 2), Some(1.0), "settled on Stand");
+        assert_eq!(weight(&player, 1, 1.92), Some(1.0), "settled on Stand");
         assert_eq!(
-            weight(&player, 3),
+            weight(&player, 2, 1.92),
             None,
             "the shuffle is stopped, not muted"
         );
@@ -2723,7 +2808,7 @@ mod tests {
         );
 
         // Reverse at 0.1 s of a 0.25 s blend: 60% still to run, λ = 0.648, refused.
-        let (mut player, mut rng) = (baked(), benilla_assets::AnimRng::default());
+        let (mut player, mut rng) = (baked(&anims), benilla_assets::AnimRng::default());
         let mut turn = super::super::Turn {
             spun: Some(SHUFFLE_LEFT),
             ..Default::default()
@@ -2732,25 +2817,22 @@ mod tests {
         turn.spun = Some(SHUFFLE_RIGHT);
         step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.1);
 
+        let b = player.bone(0).unwrap();
+        assert_eq!(b.current.clip, Some(3), "the opposite shuffle took over");
         assert_eq!(
-            turn.playing,
-            Some(node(4)),
-            "the opposite shuffle took over"
-        );
-        assert_eq!(
-            turn.fade.map(|f| (f.node, f.until)),
-            Some((node(1), 1.25)),
+            (b.outgoing.clip, b.blend_end_ms),
+            (Some(0), 1250),
             "the ORIGINAL fade is untouched — same pose, same window"
         );
         assert_eq!(
-            weight(&player, 3),
+            weight(&player, 2, 1.1),
             None,
             "the first shuffle is dropped, not faded"
         );
         assert_eq!(turn.shuffle.map(|(id, _)| id), Some(SHUFFLE_RIGHT));
 
         // Reverse at 0.2 s instead: 20% still to run, λ = 0.104, the slot is taken.
-        let (mut player, mut rng) = (baked(), benilla_assets::AnimRng::default());
+        let (mut player, mut rng) = (baked(&anims), benilla_assets::AnimRng::default());
         let mut turn = super::super::Turn {
             spun: Some(SHUFFLE_LEFT),
             ..Default::default()
@@ -2759,12 +2841,9 @@ mod tests {
         turn.spun = Some(SHUFFLE_RIGHT);
         step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.2);
 
-        assert_eq!(
-            turn.fade.map(|f| f.node),
-            Some(node(3)),
-            "…fading out of the first"
-        );
-        assert_eq!(weight(&player, 1), None, "the displaced Stand is gone");
+        let b = player.bone(0).unwrap();
+        assert_eq!(b.outgoing.clip, Some(2), "…fading out of the first");
+        assert_eq!(weight(&player, 0, 1.2), None, "the displaced Stand is gone");
     }
 
     /// Stand blends in over 0.5 s, so a nudge within 250 ms of a release meets a blend more than
@@ -2775,7 +2854,7 @@ mod tests {
             turning_model(),
             benilla_formats::AnimDataCatalog::from_rows([]),
         );
-        let (mut player, mut rng) = (baked(), benilla_assets::AnimRng::default());
+        let (mut player, mut rng) = (baked(&anims), benilla_assets::AnimRng::default());
         let mut turn = super::super::Turn {
             spun: Some(SHUFFLE_LEFT),
             ..Default::default()
@@ -2785,25 +2864,23 @@ mod tests {
         step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.1);
         // Released: the expiry arms Stand, fading out of the shuffle over Stand's own 0.5 s.
         step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.3);
-        let settling = turn.playing.expect("Stand armed");
-        assert_eq!(turn.fade.map(|f| (f.node, f.until)), Some((node(3), 1.8)));
+        let settling = player.bone_clip(0).expect("Stand armed");
+        let b = player.bone(0).unwrap();
+        assert_eq!((b.outgoing.clip, b.blend_end_ms), (Some(2), 1800));
 
         // Nudged again 100 ms later: 80% of Stand's blend still to run, λ = 0.896, refused.
         turn.spun = Some(SHUFFLE_RIGHT);
         step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.4);
 
+        let b = player.bone(0).unwrap();
+        assert_eq!(b.current.clip, Some(3), "the new shuffle is the primary");
         assert_eq!(
-            turn.playing,
-            Some(node(4)),
-            "the new shuffle is the primary"
-        );
-        assert_eq!(
-            turn.fade.map(|f| (f.node, f.until)),
-            Some((node(3), 1.8)),
+            (b.outgoing.clip, b.blend_end_ms),
+            (Some(2), 1800),
             "still fading the shuffle it was already fading, on the same window"
         );
         assert_eq!(
-            player.animation(settling).map(|a| a.weight()),
+            weight(&player, settling, 1.4),
             None,
             "the half-faded Stand is dropped, not layered on"
         );
@@ -2822,15 +2899,22 @@ mod tests {
             usize::from(SHUFFLE_RIGHT) + 1
         ];
         let catalog = benilla_formats::AnimDataCatalog::from_rows([]);
-        let (mut player, mut rng) = (baked(), benilla_assets::AnimRng::default());
+        let (mut player, mut rng) = (baked(&anims), benilla_assets::AnimRng::default());
         let mut turn = super::super::Turn::default();
         for t in [1.0, 1.1, 1.2, 2.0] {
             turn.spun = Some(SHUFFLE_LEFT);
             step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, t);
         }
         assert!(turn.shuffle.is_none(), "no expiry was ever scheduled");
-        assert!(turn.fade.is_none(), "and nothing was cross-faded");
-        assert_eq!(weight(&player, 1), Some(1.0), "the bake's Stand, untouched");
+        assert!(
+            player.bone(0).unwrap().outgoing.clip.is_none(),
+            "and nothing was cross-faded"
+        );
+        assert_eq!(
+            weight(&player, 0, 2.0),
+            Some(1.0),
+            "the bake's Stand, untouched"
+        );
     }
 
     /// A pane at alpha 0.5 draws its parts at half their animated alpha, and the glue scene's

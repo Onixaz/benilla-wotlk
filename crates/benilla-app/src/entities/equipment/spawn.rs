@@ -534,28 +534,34 @@ fn spawn_slot(
     // through its `playableAnimationLookup`). Its palette rows stay the rider's, composed in the
     // wearer's frame, not from its own `GlobalTransform`. Only the ranged prop changes to another id.
     let own_clock = posed && rider.is_some();
+    let now_ms = (f64::from(now) * 1000.0).round() as i64;
+    let clock = benilla_world::rig_anim::AnimClock::at(now_ms);
     let mut prop_pose = own_clock.then(|| {
         let anims = dm.animations.as_ref().expect("posed ⇒ animations");
-        let mut player = AnimationPlayer::default();
-        if let Some(idle) = anims.idle_clip() {
-            let active = player.play(idle.node);
-            if idle.looping {
-                active.repeat();
-            }
+        let mut player = benilla_world::rig_anim::AnimPlayer::default();
+        if let Some(clip_idx) = anims.idle_clip_index() {
+            let idle = &anims.clips[clip_idx as usize];
+            player.arm_bone(
+                0,
+                clip_idx,
+                idle,
+                benilla_world::rig_anim::ArmParams {
+                    blend: false,
+                    auto_vary: true,
+                    ..Default::default()
+                },
+                &clock,
+            );
             // An idle id with several variations rolls one by frequency at the arm and at each
             // loop's end, fading into it (`super::idle_roll`). The ranged prop's driver re-arms its
             // Stand through the same roll and holds it while BowPull or BowRelease plays.
             if anims.idle_variations().nth(1).is_some() {
                 commands
                     .entity(root)
-                    .insert(super::idle_roll::ItemIdleRoll::new(idle.anim_id, now));
+                    .insert(super::idle_roll::ItemIdleRoll::new(idle.anim_id, clock));
             }
         }
-        commands.entity(root).insert((
-            player,
-            AnimationGraphHandle(anims.graph.clone()),
-            anims.clone(),
-        ));
+        commands.entity(root).insert((player, anims.clone()));
         if flexes {
             commands
                 .entity(root)
@@ -585,18 +591,22 @@ fn spawn_slot(
             ));
         if !own_clock {
             if let Some(anims) = dm.animations.as_ref() {
-                let mut player = AnimationPlayer::default();
-                if let Some(idle) = anims.idle_clip() {
-                    let active = player.play(idle.node);
-                    if idle.looping {
-                        active.repeat();
-                    }
+                let mut player = benilla_world::rig_anim::AnimPlayer::default();
+                if let Some(clip_idx) = anims.idle_clip_index() {
+                    let idle = &anims.clips[clip_idx as usize];
+                    player.arm_bone(
+                        0,
+                        clip_idx,
+                        idle,
+                        benilla_world::rig_anim::ArmParams {
+                            blend: false,
+                            auto_vary: true,
+                            ..Default::default()
+                        },
+                        &clock,
+                    );
                 }
-                commands.entity(root).insert((
-                    player,
-                    AnimationGraphHandle(anims.graph.clone()),
-                    anims.clone(),
-                ));
+                commands.entity(root).insert((player, anims.clone()));
             }
         }
     }
@@ -1601,9 +1611,7 @@ mod tests {
             dm.inverse_bindposes = Some(Handle::default());
             // A firearm's animation shape: Stand + BowRelease, and no BowPull.
             dm.animations = Some(benilla_assets::ModelAnimations {
-                graph: Handle::default(),
                 clips: Vec::new(),
-                hand_close: [None, None],
                 playable_animation_lookup: Vec::new(),
                 // `owns(161)`, the reference's animation-presence test.
                 animation_lookup: {
@@ -1665,7 +1673,9 @@ mod tests {
             .expect("the ranged prop is marked");
         assert_eq!(owner, wearer, "…and names its wearer, like `[+0xb40]` does");
         assert!(
-            app.world().entity(prop).contains::<AnimationPlayer>()
+            app.world()
+                .entity(prop)
+                .contains::<benilla_world::rig_anim::AnimPlayer>()
                 && app
                     .world()
                     .entity(prop)
@@ -1748,7 +1758,6 @@ mod tests {
         } else {
             (3, ItemModelKind::Helm { race: 1, sex: 0 }, attach_id::HELM)
         };
-        let node = |i: usize| bevy::animation::graph::AnimationNodeIndex::new(1 + i);
         let mut displays = ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
         );
@@ -1779,10 +1788,12 @@ mod tests {
                 .add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY])),
         );
         // Each sequence's pose source: bone 0 held at its key.
-        let mut pose = benilla_assets::PoseSource::default();
-        for (i, key) in keys.iter().enumerate() {
-            pose.set_node(node(i), i as u32, 0);
-            pose.set_node_seq(node(i), i);
+        let mut pose = benilla_assets::PoseSource {
+            bone_parents: vec![-1],
+            bone_key_ids: vec![-1],
+            ..Default::default()
+        };
+        for key in keys {
             let mut clip = benilla_assets::PoseClip::default();
             if let Some(key) = key {
                 clip.push(benilla_assets::PoseBone {
@@ -1807,7 +1818,6 @@ mod tests {
             clips.push((pull, keys.len(), false, false));
         }
         dm.animations = Some(benilla_assets::ModelAnimations {
-            graph: Handle::default(),
             // Looping 33 ms sequences, as the helm has.
             clips: clips
                 .into_iter()
@@ -1815,7 +1825,6 @@ mod tests {
                     |(anim_id, i, looping, poses_bones)| benilla_assets::AnimClip {
                         anim_id,
                         seq_index: i,
-                        node: node(i),
                         looping,
                         duration: 0.033,
                         move_speed: 0.0,
@@ -1825,15 +1834,13 @@ mod tests {
                         bounds_min: Vec3::ZERO,
                         bounds_max: Vec3::ZERO,
                         events: Vec::new().into(),
-                        arm_nodes: None,
-                        upper_node: None,
                         frequency,
                         replay: (0, 0),
                         poses_bones,
+                        outgoing_clamps: false,
                     },
                 )
                 .collect(),
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup,
             global_bones: if gseq {
@@ -1941,7 +1948,7 @@ mod tests {
                         .is_some_and(|s| s.slot == rider.slot),
                 row: rider.row,
                 posed: e.contains::<benilla_world::rig_anim::RigPose>(),
-                clock: e.contains::<AnimationPlayer>(),
+                clock: e.contains::<benilla_world::rig_anim::AnimPlayer>(),
                 ranged: e.contains::<crate::ranged_flex::RangedProp>(),
                 gseq: e.contains::<benilla_world::rig_anim::GlobalSeqDrive>(),
                 rolls: e.contains::<super::super::idle_roll::ItemIdleRoll>(),
@@ -2645,8 +2652,6 @@ mod tests {
     fn an_items_attachment_track_follows_its_looping_idle_clock() {
         use std::sync::Arc;
 
-        use bevy::animation::graph::AnimationGraph;
-        use bevy::animation::AnimationClip;
         use bevy::asset::AssetPlugin;
         use bevy::ecs::system::RunSystemOnce;
         use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
@@ -2659,10 +2664,9 @@ mod tests {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
-        app.init_asset::<AnimationClip>()
-            .init_asset::<AnimationGraph>()
-            .init_asset::<SkinnedMeshInverseBindposes>()
+        app.init_asset::<SkinnedMeshInverseBindposes>()
             .init_asset::<WowModelMaterial>()
+            .init_resource::<benilla_world::rig_anim::AnimClock>()
             .init_resource::<FxTintAnims>()
             .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
             .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
@@ -2674,13 +2678,7 @@ mod tests {
         benilla_world::particles::add_particle_sim(&mut app);
         app.add_systems(
             PostUpdate,
-            (
-                bevy::animation::transition::advance_transitions,
-                bevy::animation::advance_animations,
-                bevy::animation::transition::expire_completed_transitions,
-            )
-                .chain()
-                .in_set(bevy::app::AnimationSystems),
+            benilla_world::rig_anim::advance_anim_clock.in_set(bevy::app::AnimationSystems),
         );
         let looking = Transform::from_translation(Vec3::ZERO).looking_to(
             benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
@@ -2705,19 +2703,7 @@ mod tests {
             projection,
         ));
 
-        let mut clip_asset = AnimationClip::default();
-        clip_asset.set_duration(1.0);
-        let clip_handle = app
-            .world_mut()
-            .resource_mut::<Assets<AnimationClip>>()
-            .add(clip_asset);
-        let (graph, node) = AnimationGraph::from_clip(clip_handle);
-        let graph_handle = app
-            .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
-            .add(graph);
-        let mut pose_src = PoseSource::default();
-        pose_src.set_node_seq(node, 0);
+        let pose_src = PoseSource::default();
         let track = benilla_formats::KeyAnim {
             period: 1.0,
             step: true,
@@ -2728,11 +2714,9 @@ mod tests {
         let loops = benilla_formats::SeqLoops::new(vec![Some(track)]).expect("a loop");
         let mut dm = empty_display();
         dm.animations = Some(ModelAnimations {
-            graph: graph_handle,
             clips: vec![AnimClip {
                 anim_id: 0,
                 seq_index: 0,
-                node,
                 looping: true,
                 duration: 1.0,
                 move_speed: 0.0,
@@ -2742,13 +2726,11 @@ mod tests {
                 bounds_min: Vec3::ZERO,
                 bounds_max: Vec3::ZERO,
                 events: Vec::new().into(),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: true,
+                outgoing_clamps: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -2889,8 +2871,6 @@ mod tests {
     fn an_items_pose_holds_while_its_wearer_is_unlinked_and_resumes_on_the_scene_clock() {
         use std::sync::Arc;
 
-        use bevy::animation::graph::AnimationGraph;
-        use bevy::animation::AnimationClip;
         use bevy::asset::AssetPlugin;
         use bevy::ecs::system::RunSystemOnce;
         use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
@@ -2906,11 +2886,10 @@ mod tests {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
-        app.init_asset::<AnimationClip>()
-            .init_asset::<AnimationGraph>()
-            .init_asset::<SkinnedMeshInverseBindposes>()
+        app.init_asset::<SkinnedMeshInverseBindposes>()
             .init_asset::<WowModelMaterial>()
             .init_asset::<benilla_assets::WmoModel>()
+            .init_resource::<benilla_world::rig_anim::AnimClock>()
             .init_resource::<FxTintAnims>()
             .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
             .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
@@ -2936,18 +2915,11 @@ mod tests {
         app.add_systems(
             PostUpdate,
             (
-                bevy::animation::transition::advance_transitions,
-                bevy::animation::advance_animations,
-                bevy::animation::transition::expire_completed_transitions,
+                benilla_world::rig_anim::advance_anim_clock,
+                benilla_world::rig_anim::evaluate_rig_poses,
             )
                 .chain()
                 .in_set(bevy::app::AnimationSystems),
-        );
-        app.add_systems(
-            PostUpdate,
-            benilla_world::rig_anim::evaluate_rig_poses
-                .in_set(bevy::app::AnimationSystems)
-                .after(bevy::animation::transition::expire_completed_transitions),
         );
         // The world camera the scene culls read, at the origin facing WoW +X.
         let looking = Transform::from_translation(Vec3::ZERO).looking_to(
@@ -2973,20 +2945,11 @@ mod tests {
             projection,
         ));
 
-        let mut clip_asset = AnimationClip::default();
-        clip_asset.set_duration(1.0);
-        let clip_handle = app
-            .world_mut()
-            .resource_mut::<Assets<AnimationClip>>()
-            .add(clip_asset);
-        let (graph, node) = AnimationGraph::from_clip(clip_handle);
-        let graph_handle = app
-            .world_mut()
-            .resource_mut::<Assets<AnimationGraph>>()
-            .add(graph);
-        let mut pose_src = PoseSource::default();
-        pose_src.set_node(node, 0, 0);
-        pose_src.set_node_seq(node, 0);
+        let mut pose_src = PoseSource {
+            bone_parents: vec![-1],
+            bone_key_ids: vec![-1],
+            ..Default::default()
+        };
         let mut pose_clip = PoseClip::default();
         pose_clip.push(PoseBone {
             bone: 0,
@@ -3017,11 +2980,9 @@ mod tests {
         let mut dm = empty_display();
         dm.skeleton = skeleton.clone();
         dm.animations = Some(ModelAnimations {
-            graph: graph_handle,
             clips: vec![AnimClip {
                 anim_id: 0,
                 seq_index: 0,
-                node,
                 looping: true,
                 duration: 1.0,
                 move_speed: 0.0,
@@ -3031,13 +2992,11 @@ mod tests {
                 bounds_min: Vec3::ZERO,
                 bounds_max: Vec3::ZERO,
                 events: Vec::new().into(),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: true,
+                outgoing_clamps: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -3155,14 +3114,19 @@ mod tests {
         let glow_emitter = q.single(app.world()).expect("one glow emitter");
 
         let clock = |app: &App| -> f32 {
+            let now_ms = app
+                .world()
+                .resource::<benilla_world::rig_anim::AnimClock>()
+                .now_ms;
             let player = app
                 .world()
-                .get::<AnimationPlayer>(item_root)
+                .get::<benilla_world::rig_anim::AnimPlayer>(item_root)
                 .expect("the item player");
-            let mut playing = player.playing_animations();
-            let (_, anim) = playing.next().expect("the idle clip is armed");
-            assert!(playing.next().is_none(), "one clip on the item clock");
-            anim.seek_time()
+            player
+                .root()
+                .expect("the idle clip is armed")
+                .current
+                .sample_time_secs(now_ms)
         };
         let bone = |app: &App| -> Vec3 {
             app.world()
@@ -3336,9 +3300,7 @@ mod tests {
             };
             dm.inverse_bindposes = Some(Handle::default());
             dm.animations = Some(benilla_assets::ModelAnimations {
-                graph: Handle::default(),
                 clips: Vec::new(),
-                hand_close: [None, None],
                 playable_animation_lookup: Vec::new(),
                 animation_lookup: {
                     let mut v = vec![0xffffu16; 162];
@@ -3442,8 +3404,6 @@ mod tests {
     /// prop's player runs BowRelease, as the prop's emitters do.
     #[test]
     fn a_flexing_ranged_props_trail_lights_on_the_release_the_prop_plays() {
-        use bevy::animation::graph::{AnimationGraph, AnimationNodeIndex};
-        use bevy::animation::AnimationClip;
         use bevy::asset::AssetPlugin;
         use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
         use bevy::time::TimeUpdateStrategy;
@@ -3455,11 +3415,10 @@ mod tests {
 
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
-        app.init_asset::<AnimationClip>()
-            .init_asset::<AnimationGraph>()
-            .init_asset::<SkinnedMeshInverseBindposes>()
+        app.init_asset::<SkinnedMeshInverseBindposes>()
             .init_asset::<WowModelMaterial>()
             .init_asset::<benilla_assets::WmoModel>()
+            .init_resource::<benilla_world::rig_anim::AnimClock>()
             .init_resource::<FxTintAnims>()
             .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
             .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
@@ -3500,12 +3459,9 @@ mod tests {
         ));
 
         // Stand in slot 0, BowRelease in slot 1.
-        let stand = AnimationNodeIndex::new(1);
-        let release = AnimationNodeIndex::new(2);
-        let clip = |anim_id: u16, node, seq_index| benilla_assets::AnimClip {
+        let clip = |anim_id: u16, seq_index| benilla_assets::AnimClip {
             anim_id,
             seq_index,
-            node,
             looping: true,
             duration: 1.0,
             move_speed: 0.0,
@@ -3515,15 +3471,12 @@ mod tests {
             bounds_min: Vec3::ZERO,
             bounds_max: Vec3::ZERO,
             events: Vec::new().into(),
-            arm_nodes: None,
-            upper_node: None,
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
+            outgoing_clamps: false,
         };
-        let mut pose = benilla_assets::PoseSource::default();
-        pose.set_node_seq(stand, 0);
-        pose.set_node_seq(release, 1);
+        let pose = benilla_assets::PoseSource::default();
         let texture = app
             .world_mut()
             .resource_mut::<Assets<bevy::image::Image>>()
@@ -3544,13 +3497,9 @@ mod tests {
             wheel_bones: [None; 8],
         };
         dm.inverse_bindposes = Some(Handle::default());
+        let release_clip = clip(crate::ranged_flex::BOW_RELEASE, 1);
         dm.animations = Some(benilla_assets::ModelAnimations {
-            graph: Handle::default(),
-            clips: vec![
-                clip(0, stand, 0),
-                clip(crate::ranged_flex::BOW_RELEASE, release, 1),
-            ],
-            hand_close: [None, None],
+            clips: vec![clip(0, 0), release_clip.clone()],
             playable_animation_lookup: Vec::new(),
             animation_lookup: {
                 let mut v = vec![0xffffu16; 162];
@@ -3640,12 +3589,19 @@ mod tests {
             .expect("the ranged prop is marked");
         // The prop's player runs BowRelease, as the body's `$BWR` key sets it.
         {
+            let clock = *app.world().resource::<benilla_world::rig_anim::AnimClock>();
             let mut player = app
                 .world_mut()
-                .get_mut::<AnimationPlayer>(prop)
+                .get_mut::<benilla_world::rig_anim::AnimPlayer>(prop)
                 .expect("a flexing prop carries a player");
-            player.stop_all();
-            player.play(release).repeat().seek_to(0.1);
+            player.arm_bone(
+                0,
+                1,
+                &release_clip,
+                benilla_world::rig_anim::ArmParams::default(),
+                &clock,
+            );
+            player.seek_bone_ms(0, 100, clock.now_ms);
         }
         // Shown, as the visibility pass this app omits propagates it.
         app.world_mut()

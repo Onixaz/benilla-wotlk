@@ -2,8 +2,6 @@
 //! animate after the time advance and the key handlers (`0x81c9c0` at `0x79ac08`, `0x821a20` at
 //! `0x79ac13`).
 
-use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle, AnimationNodeIndex};
-use bevy::animation::{AnimationClip, AnimationPlayer};
 use bevy::app::AnimationSystems;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
@@ -12,20 +10,20 @@ use benilla_assets::ModelAnimations;
 use benilla_formats::ModelBlend;
 use benilla_world::doodad_anim::MatAnim;
 use benilla_world::model_render::{ModelKind, ModelPart};
+use benilla_world::rig_anim::{advance_anim_clock, AnimClock, AnimPlayer, ArmParams};
 
-/// A minimal app carrying the real batch-alpha systems of both crates plus the Bevy animation
+/// A minimal app carrying the real batch-alpha systems of both crates plus the animation clock
 /// advance and the rig pose evaluator, over a manual clock of `step_ms`.
 fn scene_alpha_app(step_ms: u64) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
-    app.init_asset::<AnimationClip>()
-        .init_asset::<AnimationGraph>()
-        .init_asset::<benilla_assets::materials::WowModelMaterial>()
+    app.init_asset::<benilla_assets::materials::WowModelMaterial>()
         .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_millis(step_ms),
     ));
-    app.init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+    app.init_resource::<AnimClock>()
+        .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
         .init_resource::<benilla_world::rig_palette::RigPalettes>()
         .init_resource::<benilla_world::dev_state::DebugState>()
         .init_resource::<benilla_world::view::ProjectedTextures>()
@@ -43,23 +41,16 @@ fn scene_alpha_app(step_ms: u64) -> App {
     app.add_systems(
         PostUpdate,
         (
-            bevy::animation::transition::advance_transitions,
-            bevy::animation::advance_animations,
-            bevy::animation::transition::expire_completed_transitions,
+            advance_anim_clock,
+            benilla_world::rig_anim::evaluate_rig_poses,
         )
             .chain()
             .in_set(AnimationSystems),
     );
-    app.add_systems(
-        PostUpdate,
-        benilla_world::rig_anim::evaluate_rig_poses
-            .in_set(AnimationSystems)
-            .after(bevy::animation::transition::expire_completed_transitions),
-    );
     app.configure_sets(
         PostUpdate,
         crate::creature_anim::UnitKeyHandlers
-            .after(bevy::animation::transition::expire_completed_transitions)
+            .after(advance_anim_clock)
             .before(benilla_world::rig_anim::evaluate_rig_poses),
     );
     app.add_systems(
@@ -114,12 +105,9 @@ fn a_bwr_armed_prop_shows_its_batch_alpha_and_visibility_the_same_update() {
             },
         ))
         .id();
-    let stand = AnimationNodeIndex::new(1);
-    let release = AnimationNodeIndex::new(2);
-    let clip = |anim_id: u16, node, seq_index| benilla_assets::AnimClip {
+    let clip = |anim_id: u16, seq_index| benilla_assets::AnimClip {
         anim_id,
         seq_index,
-        node,
         looping: true,
         duration: 1.0,
         move_speed: 0.0,
@@ -129,16 +117,13 @@ fn a_bwr_armed_prop_shows_its_batch_alpha_and_visibility_the_same_update() {
         bounds_min: Vec3::ZERO,
         bounds_max: Vec3::ZERO,
         events: Vec::new().into(),
-        arm_nodes: None,
-        upper_node: None,
         frequency: 0,
         replay: (0, 0),
         poses_bones: false,
+        outgoing_clamps: false,
     };
     let prop_anims = ModelAnimations {
-        graph: Handle::default(),
-        clips: vec![clip(0, stand, 0), clip(161, release, 1)],
-        hand_close: [None, None],
+        clips: vec![clip(0, 0), clip(161, 1)],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -148,7 +133,7 @@ fn a_bwr_armed_prop_shows_its_batch_alpha_and_visibility_the_same_update() {
     let prop = app
         .world_mut()
         .spawn((
-            AnimationPlayer::default(),
+            AnimPlayer::default(),
             prop_anims,
             RangedProp { owner: wearer },
         ))
@@ -206,8 +191,11 @@ fn a_bwr_armed_prop_shows_its_batch_alpha_and_visibility_the_same_update() {
 #[test]
 fn a_unit_batchs_alpha_follows_its_sequence_on_the_pose_update() {
     let mut app = scene_alpha_app(500);
-    let node = AnimationNodeIndex::new(1);
-    let mut pose = benilla_assets::PoseSource::default();
+    let mut pose = benilla_assets::PoseSource {
+        bone_parents: vec![-1],
+        bone_key_ids: vec![-1],
+        ..Default::default()
+    };
     let mut pose_clip = benilla_assets::PoseClip::default();
     pose_clip.push(benilla_assets::PoseBone {
         bone: 0,
@@ -216,42 +204,27 @@ fn a_unit_batchs_alpha_follows_its_sequence_on_the_pose_update() {
         scale: benilla_assets::PoseTrack::default(),
     });
     pose.clips.push(pose_clip);
-    let mut clip = AnimationClip::default();
-    clip.set_duration(2.0);
-    let clip_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationClip>>()
-        .add(clip);
-    let (graph, graph_node) = AnimationGraph::from_clip(clip_handle);
-    assert_eq!(graph_node, node);
-    pose.set_node(node, 0, 0);
-    pose.set_node_seq(node, 0);
-    let graph_handle = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
+    let clip = benilla_assets::AnimClip {
+        anim_id: 0,
+        seq_index: 0,
+        looping: true,
+        duration: 2.0,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        frequency: 0,
+        replay: (0, 0),
+        poses_bones: true,
+        outgoing_clamps: false,
+    };
+    let mut player = AnimPlayer::default();
+    player.arm_bone(0, 0, &clip, ArmParams::default(), &AnimClock::in_walk(0, 0));
     let anims = ModelAnimations {
-        graph: graph_handle.clone(),
-        clips: vec![benilla_assets::AnimClip {
-            anim_id: 0,
-            seq_index: 0,
-            node,
-            looping: true,
-            duration: 2.0,
-            move_speed: 0.0,
-            blend_time: 0.0,
-            bounds_center: Vec3::ZERO,
-            bounds_radius: 0.0,
-            bounds_min: Vec3::ZERO,
-            bounds_max: Vec3::ZERO,
-            events: Vec::new().into(),
-            arm_nodes: None,
-            upper_node: None,
-            frequency: 0,
-            replay: (0, 0),
-            poses_bones: true,
-        }],
-        hand_close: [None, None],
+        clips: vec![clip],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
@@ -271,8 +244,6 @@ fn a_unit_batchs_alpha_follows_its_sequence_on_the_pose_update() {
         }])
         .expect("an alpha track is worth carrying"),
     );
-    let mut player = AnimationPlayer::default();
-    player.play(node).repeat();
     let root = app
         .world_mut()
         .spawn((
@@ -285,7 +256,6 @@ fn a_unit_batchs_alpha_follows_its_sequence_on_the_pose_update() {
             },
             bevy::mesh::MeshTag(0),
             player,
-            AnimationGraphHandle(graph_handle),
             anims,
         ))
         .id();
@@ -312,8 +282,9 @@ fn a_unit_batchs_alpha_follows_its_sequence_on_the_pose_update() {
         app.update();
 
         let seek = {
-            let p = app.world().entity(root).get::<AnimationPlayer>().unwrap();
-            p.animation(node).expect("clip still playing").seek_time()
+            let now_ms = app.world().resource::<AnimClock>().now_ms;
+            let p = app.world().entity(root).get::<AnimPlayer>().unwrap();
+            p.root().unwrap().current.sample_time_secs(now_ms)
         };
         let pose_x = app
             .world()

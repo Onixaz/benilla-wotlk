@@ -89,7 +89,7 @@ pub(crate) struct GoUseRange<'w, 's> {
         'w,
         's,
         (
-            &'static AnimationPlayer,
+            &'static benilla_world::rig_anim::AnimPlayer,
             &'static benilla_assets::ModelAnimations,
         ),
     >,
@@ -183,7 +183,7 @@ impl GoUseRange<'_, '_> {
     /// empty box, as a sequence the reference cannot find does (`0x82ced0`'s miss); the reference
     /// waits for the load instead.
     fn sequence_box(&self, entity: Entity) -> [[f32; 3]; 2] {
-        let Some((clip, _)) = self
+        let Some(clip) = self
             .playing
             .get(entity)
             .ok()

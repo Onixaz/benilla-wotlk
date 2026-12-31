@@ -2,33 +2,19 @@
 //! (`0x832288`-`0x83228d`: scene now minus the frame delta), not the span since it was last reached.
 
 use super::*;
-use bevy::animation::graph::AnimationGraph;
-use bevy::animation::AnimationClip;
+use benilla_world::rig_anim::{
+    advance_anim_clock, step_anim_players, AnimClock, AnimPlayer, ArmParams,
+};
 use bevy::asset::AssetPlugin;
 use bevy::time::TimeUpdateStrategy;
 
-/// An effect model under a linked unit at slot 0, its 2 s loop keying `$TST` at 0.5 s.
+/// An effect model under a linked unit at slot 0, its 2 s loop keying `$SND` at 0.5 s.
 fn keyed_effect(app: &mut App) -> (Entity, Entity) {
     const PATH: &str = "Spells\\KeyWindow.mdx";
-    let mut clip = AnimationClip::default();
-    clip.set_duration(2.0);
-    let clip = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationClip>>()
-        .add(clip);
-    let (graph, node) = AnimationGraph::from_clip(clip);
-    let graph = app
-        .world_mut()
-        .resource_mut::<Assets<AnimationGraph>>()
-        .add(graph);
-    let mut pose = benilla_assets::PoseSource::default();
-    pose.set_node_seq(node, 0);
     let anims = benilla_assets::ModelAnimations {
-        graph: graph.clone(),
         clips: vec![benilla_assets::AnimClip {
             anim_id: 0,
             seq_index: 0,
-            node,
             looping: true,
             duration: 2.0,
             move_speed: 0.0,
@@ -46,18 +32,16 @@ fn keyed_effect(app: &mut App) -> (Entity, Entity) {
                 point: Vec3::ZERO,
             }]
             .into(),
-            arm_nodes: None,
-            upper_node: None,
             frequency: 0,
             replay: (0, 0),
             poses_bones: false,
+            outgoing_clamps: false,
         }],
-        hand_close: [None, None],
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
-        pose: std::sync::Arc::new(pose),
+        pose: Default::default(),
     };
     let mut dm = crate::entities::display::empty_shell();
     dm.parts = Some(Vec::new());
@@ -73,8 +57,14 @@ fn keyed_effect(app: &mut App) -> (Entity, Entity) {
             GlobalTransform::default(),
         ))
         .id();
-    let mut player = AnimationPlayer::default();
-    player.play(node).repeat();
+    let mut player = AnimPlayer::default();
+    player.arm_bone(
+        0,
+        0,
+        &anims.clips[0],
+        ArmParams::default(),
+        &AnimClock::at(0),
+    );
     let root = app
         .world_mut()
         .spawn((
@@ -84,7 +74,6 @@ fn keyed_effect(app: &mut App) -> (Entity, Entity) {
             benilla_world::model_fade::ParentModel(unit),
             benilla_world::scene_list::AttachedSlot(0),
             player,
-            AnimationGraphHandle(graph),
             anims,
         ))
         .id();
@@ -116,11 +105,10 @@ fn keyed_effect(app: &mut App) -> (Entity, Entity) {
 fn key_window_app() -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
-    app.init_asset::<AnimationClip>()
-        .init_asset::<AnimationGraph>()
-        .init_asset::<benilla_assets::WmoModel>()
+    app.init_asset::<benilla_assets::WmoModel>()
         .init_resource::<benilla_world::view::ViewDistance>()
-        .init_resource::<benilla_assets::AnimRng>();
+        .init_resource::<benilla_assets::AnimRng>()
+        .init_resource::<AnimClock>();
     app.add_message::<AnimSoundEvent>()
         .add_message::<crate::creature_anim::KeyWound>();
     app.insert_resource(TimeUpdateStrategy::ManualDuration(
@@ -129,11 +117,7 @@ fn key_window_app() -> App {
     crate::scene_keys::plugin(&mut app);
     app.add_systems(
         PostUpdate,
-        (
-            bevy::animation::transition::advance_transitions,
-            bevy::animation::advance_animations,
-            bevy::animation::transition::expire_completed_transitions,
-        )
+        (advance_anim_clock, step_anim_players)
             .chain()
             .in_set(bevy::app::AnimationSystems),
     );
@@ -150,13 +134,13 @@ fn an_effect_back_in_the_list_fires_no_key_it_passed_while_out() {
     let mut app = key_window_app();
     let (unit, root) = keyed_effect(&mut app);
     let seek = |app: &App| -> f32 {
-        let player = app.world().get::<AnimationPlayer>(root).expect("a player");
+        let now_ms = app.world().resource::<Time>().elapsed().as_millis() as i64;
+        let player = app.world().get::<AnimPlayer>(root).expect("a player");
         player
-            .playing_animations()
-            .next()
+            .bone(0)
             .expect("a clip")
-            .1
-            .seek_time()
+            .current
+            .sample_time_secs(now_ms)
     };
     let mut cursor = app
         .world()

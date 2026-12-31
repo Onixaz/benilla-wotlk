@@ -2,7 +2,6 @@
 
 use benilla_formats::AnimDataCatalog;
 pub use benilla_formats::PlayableAnim;
-use bevy::animation::graph::{AnimationGraph, AnimationNodeIndex};
 use bevy::prelude::*;
 
 /// One event keyframe on a clip, with where as well as when: the reference's event kernel fires at
@@ -25,13 +24,20 @@ pub struct ClipEvent {
     pub point: Vec3,
 }
 
-/// One sequence in a model's [`ModelAnimations`] graph.
+impl ClipEvent {
+    /// Event timestamp in whole milliseconds.
+    #[inline]
+    pub fn time_ms(&self) -> i64 {
+        (self.time * 1000.0).round() as i64
+    }
+}
+
+/// One sequence in a model's [`ModelAnimations`].
 #[derive(Clone)]
 pub struct AnimClip {
     pub anim_id: u16,
     /// The file slot the per-sequence bakes key on, not the index in [`ModelAnimations::clips`].
     pub seq_index: usize,
-    pub node: AnimationNodeIndex,
     pub looping: bool,
     /// Length in seconds; a unit streamed in dead seeks its one-shot to the end pose.
     pub duration: f32,
@@ -52,11 +58,6 @@ pub struct AnimClip {
     pub bounds_max: Vec3,
     /// The sequence's event keyframes, by time on the clip clock.
     pub events: std::sync::Arc<[ClipEvent]>,
-    /// Right- and left-arm masked nodes for the sheath family (89/90), so a draw or stow plays
-    /// on one arm over the gait.
-    pub arm_nodes: Option<(AnimationNodeIndex, AnimationNodeIndex)>,
-    /// The upper-body masked node, so a swing or emote plays over the legs' own animation.
-    pub upper_node: Option<AnimationNodeIndex>,
     /// This variation's weight in the reference's per-play roll (`M2Sequence+0x14`).
     pub frequency: u16,
     /// `(minReplay, maxReplay)` (`M2Sequence+0x18/+0x1c`): each arm rolls a play count `R` from
@@ -65,16 +66,30 @@ pub struct AnimClip {
     pub replay: (u32, u32),
     /// Whether a bone track made a curve; a clip that poses none is only a clock and gets no rig.
     pub poses_bones: bool,
+    /// Whether the sequence holds its end pose while a bone blends out of it: its flag `0x80`
+    /// (`0x82f592`), apart from the `0x1` that ends it as the current one (`0x82f476`). Without it
+    /// the outgoing time wraps.
+    pub outgoing_clamps: bool,
 }
 
-/// A model's animations: one `AnimationGraph` shared by its instances, each with its own player.
-#[derive(Clone, Component)]
+impl AnimClip {
+    /// Sequence length in whole milliseconds.
+    #[inline]
+    pub fn duration_ms(&self) -> u32 {
+        (self.duration.max(0.0) * 1000.0).round() as u32
+    }
+
+    /// Cross-fade blend duration in whole milliseconds.
+    #[inline]
+    pub fn blend_time_ms(&self) -> u32 {
+        (self.blend_time.max(0.0) * 1000.0).round() as u32
+    }
+}
+
+/// A model's animations: shared across its instances, each with its own two-slot player.
+#[derive(Clone, Component, Default)]
 pub struct ModelAnimations {
-    pub graph: Handle<AnimationGraph>,
     pub clips: Vec<AnimClip>,
-    /// The `HandsClosed` grip nodes `(right, left)`, overlaid while that hand holds a weapon; an
-    /// empty hand or a forearm shield stays open.
-    pub hand_close: [Option<AnimationNodeIndex>; 2],
     /// The header's PlayableAnimationLookup (`+0x2c/+0x30`): row `i` substitutes for requested id
     /// `i`. Empty on a 3.3.5a model, which [`Self::resolve`] walks through the fallback column.
     pub playable_animation_lookup: Vec<PlayableAnim>,
@@ -87,7 +102,7 @@ pub struct ModelAnimations {
     /// id 0 through the playable lookup, not the first file slot, which on `DuelingFlag.m2` is
     /// Spawn. `None` when that idle is the rest pose and needs no rig.
     pub first_seq: Option<usize>,
-    /// The pose evaluator's bake, mirroring [`Self::graph`].
+    /// The pose evaluator's bake, indexed 1-to-1 with [`Self::clips`].
     pub pose: std::sync::Arc<super::PoseSource>,
 }
 
@@ -116,30 +131,31 @@ impl ResolvedAnim {
     pub fn starts_at_end(self) -> bool {
         matches!(self.dir_flags, 1 | 3)
     }
-
-    /// Applies the mode to a freshly armed clip of `duration` seconds at `rate`: its speed, and
-    /// its start at the end for modes 1 and 3.
-    pub fn apply(self, active: &mut bevy::animation::ActiveAnimation, rate: f32, duration: f32) {
-        active.set_speed(self.rate(rate));
-        if self.starts_at_end() {
-            // A held clip sits a hair inside its end: a still clock at the end wraps to frame 0.
-            let end = if self.dir_flags == 3 {
-                (duration - HELD_END_INSET).max(0.0)
-            } else {
-                duration
-            };
-            active.seek_to(end);
-        }
-    }
 }
 
-/// How far inside its end a clip held on its last frame sits, in seconds: under a key's spacing.
-const HELD_END_INSET: f32 = 1e-3;
-
 impl ModelAnimations {
+    /// Clip at `index`, if present.
+    #[inline]
+    pub fn clip(&self, index: u16) -> Option<&AnimClip> {
+        self.clips.get(usize::from(index))
+    }
+
+    /// The id's head variation index in [`Self::clips`].
+    pub fn find_index(&self, anim_id: u16) -> Option<u16> {
+        self.clips
+            .iter()
+            .position(|c| c.anim_id == anim_id)
+            .and_then(|i| u16::try_from(i).ok())
+    }
+
     /// The id's head variation; a one-shot that alternates uses [`Self::pick_variation`].
     pub fn find(&self, anim_id: u16) -> Option<&AnimClip> {
         self.clips.iter().find(|c| c.anim_id == anim_id)
+    }
+
+    /// Number of variations authored for `anim_id`.
+    pub fn variation_count(&self, anim_id: u16) -> usize {
+        self.clips.iter().filter(|c| c.anim_id == anim_id).count()
     }
 
     /// Whether the model authors `anim_id` (`0x825e00`), which the GameObject arm's remap branches
@@ -151,14 +167,21 @@ impl ModelAnimations {
             .is_some_and(|&slot| slot != 0xffff)
     }
 
+    /// The clip index a free or effect model runs: `preferred` when the model has it, else id 0
+    /// `Stand`, else the first clip.
+    pub fn preferred_clip_index(&self, preferred: Option<u16>) -> Option<u16> {
+        preferred
+            .and_then(|id| self.find_index(id))
+            .or_else(|| self.find_index(0))
+            .or_else(|| (!self.clips.is_empty()).then_some(0))
+    }
+
     /// The clip a free or effect model runs: `preferred` when the model has it, else the
     /// reference's load bootstrap, id 0 `Stand` at variation 0, else the first record's id. Unlike
     /// [`Self::first_seq`], no bind-pose gate: an effect's emitters read the posed joints.
     pub fn preferred_clip(&self, preferred: Option<u16>) -> Option<&AnimClip> {
-        preferred
-            .and_then(|id| self.find(id))
-            .or_else(|| self.find(0))
-            .or_else(|| self.clips.first())
+        self.preferred_clip_index(preferred)
+            .and_then(|i| self.clip(i))
     }
 
     /// The file slot the loader-idle seed arms, [`Self::first_seq`]'s selection without its
@@ -174,12 +197,17 @@ impl ModelAnimations {
     /// Stand's head alone, this also follows the seed to the first sequence of a model with no
     /// Stand.
     pub fn idle_moves_bones(&self, skeleton: &super::ModelSkeleton) -> bool {
-        self.idle_variations().any(|c| {
-            self.pose
-                .node(c.node)
-                .and_then(|n| self.pose.clips.get(n.clip as usize))
-                .is_some_and(|clip| clip.moves_bones(skeleton))
-        })
+        let id = self.idle_clip().map(|c| c.anim_id);
+        self.clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| Some(c.anim_id) == id)
+            .any(|(i, _)| {
+                self.pose
+                    .clips
+                    .get(i)
+                    .is_some_and(|clip| clip.moves_bones(skeleton))
+            })
     }
 
     /// The variations of [`Self::idle_clip`]'s id, in file order: the clips the idle arm rolls
@@ -189,16 +217,40 @@ impl ModelAnimations {
         self.clips.iter().filter(move |c| Some(c.anim_id) == id)
     }
 
-    /// The loader-idle seed's clip, which a spawn site arms to start the instance's sequence clock.
-    pub fn idle_clip(&self) -> Option<&AnimClip> {
+    /// The loader-idle seed's clip index.
+    pub fn idle_clip_index(&self) -> Option<u16> {
         let idle_id = self
             .playable_animation_lookup
             .first()
             .map_or(0, |p| p.resolved_id);
-        self.clips
+        self.find_index(idle_id)
+            .or_else(|| (!self.clips.is_empty()).then_some(0))
+    }
+
+    /// The loader-idle seed's clip, which a spawn site arms to start the instance's sequence clock.
+    pub fn idle_clip(&self) -> Option<&AnimClip> {
+        self.idle_clip_index().and_then(|i| self.clip(i))
+    }
+
+    /// Pick a variation index of `anim_id` for a `rand()` roll (`0x826e60`). Exhaustion keeps the
+    /// head.
+    pub fn pick_variation_index(&self, anim_id: u16, roll: u16) -> Option<u16> {
+        let mut roll = i32::from(roll);
+        let mut head = None;
+        for (i, c) in self
+            .clips
             .iter()
-            .find(|c| c.anim_id == idle_id)
-            .or_else(|| self.clips.first())
+            .enumerate()
+            .filter(|(_, c)| c.anim_id == anim_id)
+        {
+            let idx = u16::try_from(i).ok()?;
+            head.get_or_insert(idx);
+            if roll < i32::from(c.frequency) {
+                return Some(idx);
+            }
+            roll -= i32::from(c.frequency);
+        }
+        head
     }
 
     /// Pick a variation of `anim_id` for a `rand()` roll, the reference's weighted walk (variation
@@ -206,16 +258,8 @@ impl ModelAnimations {
     /// the sequences sharing `anim_id` in file order, as retail files lay out the `variationNext`
     /// chain.
     pub fn pick_variation(&self, anim_id: u16, roll: u16) -> Option<&AnimClip> {
-        let mut roll = i32::from(roll);
-        let mut head = None;
-        for c in self.clips.iter().filter(|c| c.anim_id == anim_id) {
-            head.get_or_insert(c);
-            if roll < i32::from(c.frequency) {
-                return Some(c);
-            }
-            roll -= i32::from(c.frequency);
-        }
-        head
+        self.pick_variation_index(anim_id, roll)
+            .and_then(|i| self.clip(i))
     }
 
     /// Resolve a requested id before a sequence lookup: inside a baked playable lookup, the
@@ -381,13 +425,10 @@ mod tests {
 
     // ── ModelAnimations::resolve ──────────────────────────────────────────────
 
-    use bevy::animation::graph::AnimationNodeIndex;
-
     fn test_clip(anim_id: u16) -> AnimClip {
         AnimClip {
             anim_id,
             seq_index: 0,
-            node: AnimationNodeIndex::new(0),
             looping: true,
             duration: 1.0,
             move_speed: 0.0,
@@ -397,21 +438,18 @@ mod tests {
             bounds_min: Vec3::ZERO,
             bounds_max: Vec3::ZERO,
             events: Vec::new().into(),
-            arm_nodes: None,
-            upper_node: None,
             frequency: 0,
             replay: (0, 0),
             poses_bones: true,
+            outgoing_clamps: false,
         }
     }
 
     fn test_anims(has_clips: &[u16], table: Vec<PlayableAnim>) -> ModelAnimations {
         ModelAnimations {
-            graph: Handle::default(),
             clips: has_clips.iter().map(|&id| test_clip(id)).collect(),
             playable_animation_lookup: table,
             animation_lookup: Vec::new(),
-            hand_close: [None, None],
             global_bones: Vec::new(),
             first_seq: None,
             pose: Default::default(),
@@ -444,15 +482,12 @@ mod tests {
             });
             c
         };
-        // Clips in file order: Stand at rest, then `ids[1]` moving, each on its own node and clip.
+        // Clips in file order: Stand at rest, then `ids[1]` moving.
         let model = |ids: [u16; 2]| {
             let mut a = test_anims(&ids, Vec::new());
             let mut pose = crate::PoseSource::default();
             for (i, c) in a.clips.iter_mut().enumerate() {
-                c.node = AnimationNodeIndex::new(1 + i);
                 c.seq_index = i;
-                pose.set_node(c.node, i as u32, 0);
-                pose.set_node_seq(c.node, i);
             }
             pose.clips.push(held(Vec3::ZERO));
             pose.clips.push(held(Vec3::new(0.0, 0.0375, 0.0)));
@@ -784,16 +819,6 @@ mod tests {
         assert_eq!(r(3).rate(1.5), 0.0);
         assert!(!r(0).starts_at_end() && !r(2).starts_at_end());
         assert!(r(1).starts_at_end() && r(3).starts_at_end());
-        let mut active = bevy::animation::ActiveAnimation::default();
-        r(1).apply(&mut active, 2.0, 1.25);
-        assert_eq!((active.speed(), active.seek_time()), (-2.0, 1.25));
-        let mut active = bevy::animation::ActiveAnimation::default();
-        r(3).apply(&mut active, 2.0, 1.25);
-        assert_eq!(active.speed(), 0.0);
-        assert!(active.seek_time() < 1.25 && active.seek_time() > 1.2);
-        let mut active = bevy::animation::ActiveAnimation::default();
-        r(2).apply(&mut active, 2.0, 1.25);
-        assert_eq!((active.speed(), active.seek_time()), (0.0, 0.0));
     }
 
     // ── preferred_clip: the model-load bootstrap ─────────────────────
