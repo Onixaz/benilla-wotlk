@@ -598,8 +598,13 @@ pub(super) fn spawn_ground_bursts(
     }
 }
 
-/// Neither an emitter nor one of its shards.
-type NotOfTheArea = (Without<ShardEmitter>, Without<Shard>);
+/// A living object, neither an emitter nor one of its shards: its disable stops its emitter
+/// (`0x704963`), ahead of its model's fade-out.
+type AreaAnchor = (
+    Without<ShardEmitter>,
+    Without<Shard>,
+    Without<benilla_world::model_fade::DespawnFade>,
+);
 
 /// Emit `rate` shards per second (`0x7fc220`): a random direction at a uniform fraction of the
 /// radius, so they crowd the centre, set on the ground and started up to 510 ms late. On a transport
@@ -616,7 +621,7 @@ pub(super) fn tick_shard_emitters(
     >,
     mut stood: Query<&mut Transform, With<Shard>>,
     // The object's place of this frame, as its step left it: it is a map entity of its own.
-    anchors: Query<(&Transform, Option<&crate::transport::DeckPassenger>), NotOfTheArea>,
+    anchors: Query<(&Transform, Option<&crate::transport::DeckPassenger>), AreaAnchor>,
     ground: benilla_world::surface::TerrainHeight,
 ) {
     let now = time.elapsed_secs();
@@ -1657,6 +1662,25 @@ mod tests {
             .resource_mut::<crate::scene_keys::AnimateList>()
             .reset_shard_keys();
         shards
+    }
+
+    /// `0x704963`: an object's disable stops its emitter while its model still fades out.
+    #[test]
+    fn a_fading_objects_emitter_makes_no_more_shards() {
+        for fades in [false, true] {
+            let (mut app, anchor, emitter) = shard_app([40.0, 0.0, 0.0]);
+            if fades {
+                app.world_mut()
+                    .entity_mut(anchor)
+                    .insert(benilla_world::model_fade::DespawnFade::default());
+            }
+            app.world_mut()
+                .get_mut::<ShardEmitter>(emitter)
+                .unwrap()
+                .accum = 1.0;
+            app.update();
+            assert_eq!(app.world().get_entity(emitter).is_err(), fades);
+        }
     }
 
     /// The emitter sets its shards animating in the order it made them (`0x7fb2d0`), so the newest

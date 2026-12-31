@@ -944,6 +944,25 @@ fn an_attack_start_and_an_attack_stop_re_pick_nothing() {
     }
 }
 
+/// `0x70bf13`, type mask `0x20`: the despawn anim marks any GameObject, a transport among them.
+#[test]
+fn a_despawn_anim_marks_a_transport_as_any_gameobject() {
+    for guid in [0xF110_0000_0000_0009, 0xF120_0000_0000_0009] {
+        let mut app = world();
+        let w = app.world_mut();
+        dispatch(
+            w,
+            vec![
+                create(guid, EntityKind::GameObject, [5.0; 3], &[]),
+                SessionEvent::GameObjectDespawnAnim { guid },
+            ],
+        );
+        let e = entity(w, guid).unwrap();
+        let marked = w.get::<crate::go_anim::DespawnAnimAnnounced>(e).is_some();
+        assert!(marked, "{guid:#x}");
+    }
+}
+
 /// A DynamicObject's end animation runs on `SMSG_DESTROY_OBJECT` alone (`0x704a73`): out of range
 /// it goes at once (`0x4d72db`).
 #[test]
