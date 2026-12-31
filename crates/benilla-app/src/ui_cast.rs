@@ -33,10 +33,26 @@ pub(crate) struct RefusalTail {
     pub(crate) target: u64,
 }
 
+/// The cast attempt's effect-0x4e branch (`0x80d209` -> `0x72c2b0`): the attack icon press and
+/// the record `0x80d222` ends with 0xbb when it returns 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AttackIconCall {
+    pub caster: Option<u64>,
+    pub spell_id: u32,
+    pub cast_count: u8,
+    /// The caster gate of the record's finish (`0x805501`).
+    pub gate: bool,
+    /// The attempt's target, `None` the selection.
+    pub target: Option<u64>,
+}
+
 /// One edge of a unit's cast, queued by the spell's packet handlers, the cast send and the
 /// local cancel.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CastBarEdge {
+    /// The cast attempt's effect-0x4e branch: press the attack icon at its target and end the
+    /// record with 0xbb when the press returns 1.
+    AttackIcon(AttackIconCall),
     /// Our `CMSG_CAST_SPELL` went out (`UNIT_SPELLCAST_SENT`, `0x80b556`), at the bound target or none.
     Sent { spell_id: u32, target: Option<u64> },
     /// `SMSG_SPELL_START`; an instant (`cast_time_ms == 0`) opens no cast (`0x805409`).
@@ -157,6 +173,17 @@ pub(crate) enum CastBarEdge {
     TradeSkillOpen(u32),
     /// A cancel's repeat stop, its caller passing it on (`0x806375` -> `0x5d9ff0`): a waiting craft repeat cleared with `UPDATE_TRADESKILL_RECAST`.
     RecastStop,
+    /// Cancel every pending record of `spell_id` but `except` at this edge's turn (`0x806440` -> `0x806200`, reason `0x1b`).
+    AutoRepeatRecords {
+        spell_id: u32,
+        except: Option<(u32, u8)>,
+    },
+    /// The auto-repeat cancel's tail after the record cancel's handlers (`0x8075ea`-`0x80763c`): the repeat clears (`0x8075fb`), `STOP_AUTOREPEAT_SPELL` fires (`0x807609`) and the melee leave waits for its handlers (`0x807616`).
+    AutoRepeatFinish,
+    /// `0x807616` -> `0x6d5f70`: a stop handler restarted the repeat, the melee leave.
+    AutoRepeatMeleeLeave,
+    /// The form drop's aura cancels after its listeners (`0x803458`), when the send stops at the flying leg (`0x80afe3`).
+    CancelAuras(Vec<u32>),
     /// The targeting cursor's arm re-walks the mouse focus on the next layer update (`0x80d8e5`).
     TargetingRepick,
 }
@@ -171,8 +198,13 @@ impl CastBarEdge {
                 | Self::RefusalFinish(_)
                 | Self::LadderRest(_)
                 | Self::AttackPick(_)
+                | Self::AttackIcon(_)
                 | Self::SendCommit(_)
                 | Self::ItemUseRest(_)
+                | Self::AutoRepeatRecords { .. }
+                | Self::AutoRepeatFinish
+                | Self::AutoRepeatMeleeLeave
+                | Self::CancelAuras(_)
         )
     }
 }
@@ -217,6 +249,17 @@ impl crate::ui_action::signals::SignalSink for PressSignals<'_> {
             edges.0.push(CastBarEdge::Line(line));
         }
     }
+
+    fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
+        let Some(edges) = self.edges.as_mut() else {
+            return false;
+        };
+        edges
+            .0
+            .push(CastBarEdge::AutoRepeatRecords { spell_id, except });
+        edges.0.push(CastBarEdge::AutoRepeatFinish);
+        true
+    }
 }
 
 /// A press's refusal joins its edges, in order with its signals.
@@ -254,9 +297,14 @@ impl PressEdges {
                     .run_system_cached_with(crate::spell::run_ladder_rest, rest)
                     .expect("the ladder's rest runs"),
                 CastBarEdge::AttackPick(rest) => crate::spell::attack_pick_step(world, rest),
+                CastBarEdge::AttackIcon(call) => apply_attack_icon(world, call),
                 CastBarEdge::SendCommit(commit) => world
                     .run_system_cached_with(crate::spell::run_send_commit, commit)
                     .expect("the send's commit runs"),
+                step @ (CastBarEdge::AutoRepeatRecords { .. }
+                | CastBarEdge::AutoRepeatFinish
+                | CastBarEdge::AutoRepeatMeleeLeave
+                | CastBarEdge::CancelAuras(_)) => apply_edge(world, step),
                 _ => unreachable!(),
             }
             // A step the step queued runs next; its other raises wait on the queue unfired.
@@ -437,6 +485,13 @@ impl PressSignals<'_> {
         }
     }
 
+    /// The form drop's aura cancels after its listeners (`0x803458`), when the send stops at the flying leg (`0x80afe3`).
+    pub(crate) fn cancel_auras(&mut self, spell_ids: Vec<u32>) {
+        if let (Some(edges), false) = (self.edges.as_mut(), spell_ids.is_empty()) {
+            edges.0.push(CastBarEdge::CancelAuras(spell_ids));
+        }
+    }
+
     /// Our aura cancel of `spell_id` (`0x802f80`): its form drop, then its send after the drop's listeners (`0x80324d`, `0x803458`).
     pub(crate) fn aura_cancel(&mut self, spell_id: u32) {
         if let Some(edges) = self.edges.as_mut() {
@@ -488,6 +543,13 @@ impl PressSignals<'_> {
     pub(crate) fn attack_pick(&mut self, rest: crate::spell::LadderRest) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::AttackPick(rest));
+        }
+    }
+
+    /// The cast attempt's effect-0x4e attack icon press (`0x80d209`).
+    pub(crate) fn attack_icon(&mut self, call: AttackIconCall) {
+        if let Some(edges) = self.edges.as_mut() {
+            edges.0.push(CastBarEdge::AttackIcon(call));
         }
     }
 
@@ -1002,6 +1064,28 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         }
         return;
     }
+    if let CastBarEdge::AutoRepeatRecords { spell_id, except } = edge {
+        crate::spell::cancel_auto_repeat_records_started(world, spell_id, except);
+        return;
+    }
+    if let CastBarEdge::AutoRepeatFinish = edge {
+        crate::spell::auto_repeat_finish(world);
+        return;
+    }
+    if let CastBarEdge::AutoRepeatMeleeLeave = edge {
+        crate::spell::auto_repeat_melee_leave(world);
+        return;
+    }
+    if let CastBarEdge::CancelAuras(spell_ids) = edge {
+        for spell_id in spell_ids {
+            if let Some(net) = world.get_resource::<NetCommands>() {
+                let _ = net
+                    .0
+                    .send(crate::net::ClientCommand::CancelAura { spell_id });
+            }
+        }
+        return;
+    }
     if let CastBarEdge::CastItemCancelled(item) = edge {
         if let Some(mut ui) = world.get_resource_mut::<crate::ui_script::live::UiEvents>() {
             ui.write(move |script| script.cast_item_cancelled(item));
@@ -1024,6 +1108,10 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
     }
     if let CastBarEdge::AttackPick(rest) = edge {
         crate::spell::attack_pick_step(world, rest);
+        return;
+    }
+    if let CastBarEdge::AttackIcon(call) = edge {
+        apply_attack_icon(world, call);
         return;
     }
     if let CastBarEdge::SendCommit(commit) = edge {
@@ -1069,6 +1157,33 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
     let focus = focus_of(world);
     if let Err(e) = world.run_system_cached_with(edge_system, (edge, focus)) {
         warn!("ui_cast: a cast edge did not apply: {e}");
+    }
+}
+
+/// The cast attempt's effect-0x4e branch (`0x80d209` -> `0x72c2b0`): press the attack icon at the
+/// attempt's target; when it returns 1 the record ends with 0xbb (`0x80d222` -> `0x8055c0`), else
+/// the record is released with no event (`0x80d24b`; the macro state clear `0x80d241` is not modelled).
+pub(crate) fn apply_attack_icon(world: &mut World, call: AttackIconCall) {
+    if !crate::ui_action::AttackPress::attack_icon_edge(world, call.target) {
+        return;
+    }
+    let Some(caster) = call.caster else {
+        return;
+    };
+    if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
+        ui.cast_edge(CastBarEdge::Succeeded {
+            caster,
+            spell_id: call.spell_id,
+            cast_count: call.cast_count,
+        });
+        ui.cast_edge(CastBarEdge::RefusalFinish(crate::spell::RefusalFinish {
+            spell_id: call.spell_id,
+            cast_count: call.cast_count,
+            caster,
+            unit: None,
+            gate: call.gate,
+            target: 0,
+        }));
     }
 }
 
@@ -1223,6 +1338,7 @@ fn edge_system(
         | CastBarEdge::RefusalFinish(_)
         | CastBarEdge::LadderRest(_)
         | CastBarEdge::AttackPick(_)
+        | CastBarEdge::AttackIcon(_)
         | CastBarEdge::SendCommit(_)
         | CastBarEdge::FormCancel(_)
         | CastBarEdge::AuraCancel(_)
@@ -1233,6 +1349,10 @@ fn edge_system(
         | CastBarEdge::TradeSkillOpen(_)
         | CastBarEdge::CursorStop { .. }
         | CastBarEdge::RecastStop
+        | CastBarEdge::AutoRepeatRecords { .. }
+        | CastBarEdge::AutoRepeatFinish
+        | CastBarEdge::AutoRepeatMeleeLeave
+        | CastBarEdge::CancelAuras(_)
         | CastBarEdge::PendingBail => {}
         CastBarEdge::TargetingRepick => ui.write(|s| s.request_hover_repick()),
         CastBarEdge::Selection => crate::ui_action::signals::selection(&mut ui),

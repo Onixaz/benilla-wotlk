@@ -113,6 +113,11 @@ pub(crate) fn on_cvar(
             }
         }
         "cameradistancemaxfactor" => zoom.set_factor(v),
+        "cameradistancemovespeed" => {
+            if !zoom.set_move_speed(v) {
+                warn!("cvar {}: value out of range — ignored", ev.name);
+            }
+        }
         // The stock dropdown writes 1 Smart, 2 Always, 0 Never (`UIOptionsFrame.lua:518`).
         "camerasmoothstyle" => follow.style = FollowStyle::from_cvar(v),
         "camerasmoothtrackingstyle" => follow.tracking_style = FollowStyle::from_cvar(v),
@@ -435,6 +440,33 @@ impl FollowRig {
         Some(wrap_pi(input.face_yaw + offset))
     }
 
+    /// Move the armed return's goal by `by`; `false` with none armed.
+    fn move_goal(&mut self, by: f32) -> bool {
+        self.arm.as_mut().map(|arm| arm.to += by).is_some()
+    }
+
+    /// A rig with a second's return from `from` to behind, both offsets from the facing.
+    #[cfg(test)]
+    pub(super) fn returning_for_test(from: f32) -> Self {
+        Self {
+            arm: Some(FollowArm {
+                from,
+                to: 0.0,
+                dur: 1.0,
+                delay: 0.0,
+                elapsed: 0.0,
+                armed_with: (0.0, 1.0),
+            }),
+            ..default()
+        }
+    }
+
+    /// Where the armed return heads.
+    #[cfg(test)]
+    pub(super) fn goal_for_test(&self) -> Option<f32> {
+        self.arm.map(|a| a.to)
+    }
+
     /// `(elapsed, delay, duration)` of the armed transition in seconds, for `WOW_CAM_DUMP`.
     fn probe(&self) -> Option<(f32, f32, f32)> {
         self.arm.map(|a| (a.elapsed, a.delay, a.dur))
@@ -739,6 +771,9 @@ pub(crate) struct CameraControl {
     pub(super) smart_pivot: SmartPivot,
     /// `cameraTerrainTilt`'s ground-pitch channel and its 100 ms probe throttle ([`TerrainTilt`]).
     pub(super) terrain_tilt: TerrainTilt,
+    /// The followed unit's liquid band as the last seat found it, bits `0x100000` and `0x200000`
+    /// of `[cam+0x98]` ([`super::camera_water::classify`]), which a free look sync reads.
+    pub(super) water_band: super::camera_water::WaterBand,
     /// The turn as the followed unit dives or comes up ([`super::camera_water::DiveTilt`]).
     pub(super) dive_tilt: super::camera_water::DiveTilt,
     /// The transport the camera holds for the unit it follows (`[cam+0xa0]`).
@@ -780,11 +815,39 @@ pub(crate) struct CameraControl {
     pub(super) vehicle_faded: Option<Entity>,
     /// The vehicle zoom is on (`0x600590`): a 50 yd default max, its own saved distance.
     pub(super) vehicle_zoom: bool,
-    /// The speed, yd/s, of a vehicle zoom toggle's glide, until it lands or the wheel moves.
+    /// The speed, yd/s, of an eased zoom (a vehicle's or a view's), until it lands or the wheel
+    /// moves.
     pub(super) zoom_glide: Option<f32>,
+    /// The `MoveView*` directions that are on.
+    pub(super) move_view: super::camera_view::motion::MoveView,
 }
 
 impl CameraControl {
+    /// Move the zoom's goal. An eased zoom then glides to it; otherwise the live distance moves
+    /// with it in the same step, keeping what the wheel still has to cover.
+    pub(super) fn move_zoom(&mut self, goal: impl FnOnce(f32) -> f32) {
+        let new = goal(self.target_distance);
+        if self.zoom_glide.is_none() {
+            self.distance += new - self.target_distance;
+        }
+        self.target_distance = new;
+    }
+
+    /// Turn the yaw by `by`, up being counter-clockwise from above: the goal of a return under
+    /// way, else the camera.
+    pub(super) fn move_yaw(&mut self, cam: &mut FlyCam, by: f32) {
+        if !self.follow.move_goal(by) {
+            cam.turn(by);
+        }
+    }
+
+    /// Move the pitch's goal: of a dive's turn under way, else of the camera itself.
+    pub(super) fn move_pitch(&mut self, cam: &mut FlyCam, goal: impl Fn(f32) -> f32) {
+        if !self.dive_tilt.move_goal(&goal) {
+            cam.pitch = goal(cam.pitch);
+        }
+    }
+
     /// A mouse look is held, whose yaw no facing turns (`0x6019b0`).
     pub(crate) fn look_held(&self) -> bool {
         self.look.is_some()
@@ -867,6 +930,7 @@ impl CameraControl {
             return;
         }
         self.vehicle_zoom_seen = count;
+        let before = self.target_distance;
         match zoom {
             VehicleZoom::Enter {
                 preferred,
@@ -894,6 +958,9 @@ impl CameraControl {
                     self.zoom_to(d, duration);
                 }
             }
+        }
+        if (self.target_distance - before).abs() > 0.001 {
+            self.move_view.take_for_seat_zoom();
         }
     }
 
@@ -1557,6 +1624,26 @@ pub(super) fn turn_by_move(
     })
 }
 
+/// The pitch a free-look sync hands the mover: the aim under [`super::camera_water::dive_limit`],
+/// which a follow or Click to Move walk (camera flag `0x100`, `0x6024c6`) and a drunk player
+/// (`0x4f7290` at `0x602506`) skip.
+pub(super) fn limit_sync_pitch(
+    aim: f32,
+    tracking: bool,
+    followed: Option<&crate::net::ObjectStore>,
+    rig: &CameraControl,
+    options: &super::camera_dynamics::CameraOptions,
+) -> f32 {
+    let drunk = followed
+        .and_then(crate::vplates::drunk_turn_value)
+        .is_some_and(|turn| turn != 0.0);
+    if tracking || drunk {
+        aim
+    } else {
+        super::camera_water::dive_limit(aim, rig.water_band, options)
+    }
+}
+
 /// The facing a free-look sync hands the body (`0x6023d0`): the camera's, inside the vehicle's
 /// legal range latching (`[cam+0x9c] & 0x4`); past a limit (`0x71c1e0` at `0x602413`), clamped, the
 /// camera clamped with it only while latched (`0x60241c`-`0x602438`).
@@ -1733,6 +1820,7 @@ pub(super) fn seat_on_subject(
     let (surface, height) = dynamics.water.unzip();
     let (band, depth) =
         super::camera_water::classify(surface, orbit_pos.y, height.unwrap_or_default());
+    rig.water_band = band;
     cam.pitch = rig.turned_pitch(band, &dynamics.options, cam.pitch, dt);
     let corridor = if dynamics.options.water_collision {
         super::camera_water::corridor(band, depth, live_pivot)

@@ -1164,8 +1164,14 @@ impl Plugin for EntitiesPlugin {
                 build_glue_pet,
                 // The dressing room's preview, the same assembly and latch.
                 build_dressup_preview,
-                // A model frame's copy arms its own first sequence once its model is built.
-                frame_scene::build_then_arm(),
+                // A model frame's copy arms its own first sequence once its model is built, then
+                // hangs the effect models it copied from its unit.
+                (
+                    frame_scene::build_then_arm(),
+                    frame_scene::hang_frame_kit_models
+                        .run_if(any_with_component::<frame_scene::FrameKitModels>),
+                )
+                    .chain(),
                 // A WMO GameObject's doodad props, spawned as each M2 lands.
                 (
                     resolve_wmo_gameobject_props,
@@ -1990,7 +1996,8 @@ fn apply_unit_base_model_hide(
 /// while that alpha is under 0.99999, a solid batch too (`0x821f52`-`0x821f68`); the `Visibility`
 /// authority skips the batch below the reference floor (`0x821ef0`-`0x821efd`) after the writers
 /// compose it. Written verbatim, never multiplied in, after the interior classifier; a part under an
-/// appear or despawn fade is `apply_render_fade`'s, which folds the factor in.
+/// appear or despawn fade is `apply_render_fade`'s, which folds the factor in, and a model frame's
+/// batch its frame's (`crate::portrait`), which folds the frame's alpha in.
 #[allow(clippy::type_complexity)]
 fn apply_unit_mat_alpha(
     far_twins: Res<benilla_world::model_render::FarSideTwins>,
@@ -2008,6 +2015,8 @@ fn apply_unit_mat_alpha(
         (
             Without<benilla_world::model_fade::RenderFade>,
             Without<benilla_world::model_fade::PendingAppearFade>,
+            // A frame's batch takes its frame's alpha, the frame's writer's (`0x9600e0`).
+            Without<benilla_world::scene_list::FrameSceneMember>,
         ),
     >,
     mut logged: Local<bool>,
@@ -2340,6 +2349,67 @@ mod own_alpha_tests {
             weight,
         }]);
         std::sync::Arc::new(anim.expect("a constant is worth carrying"))
+    }
+
+    /// A model frame's batch takes its alpha from its frame, not from the unit lane: 12340 folds the
+    /// frame's alpha into the copy's model (`0x9600e0`, `[copy+0x178]`), which the frame's walk
+    /// floors (`0x821ef0`), so the world's unit writer never touches a frame's scene. With a partial
+    /// alpha of its own, a world batch's tag and material are the unit lane's; the same batch in a
+    /// frame's scene keeps both as they were (its frame's writer sets them).
+    #[test]
+    fn the_unit_lane_leaves_a_frames_batch_to_its_frame() {
+        let mut app = App::new();
+        app.init_resource::<benilla_world::model_render::FarSideTwins>()
+            .add_systems(Update, apply_unit_mat_alpha);
+        let cutout: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("c0000000-0000-4000-8000-0000000000c1");
+        let blend: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("b0000000-0000-4000-8000-0000000000c2");
+        let part = |app: &mut App| {
+            let mut anim = MatAnim::resting(constant(0.6));
+            anim.current = 0.6;
+            anim.factor = 0.6;
+            app.world_mut()
+                .spawn((
+                    anim,
+                    MeshTag(0),
+                    MeshMaterial3d(cutout.clone()),
+                    FadeMaterials {
+                        cutout: cutout.clone(),
+                        blend: blend.clone(),
+                        bake_blend: None,
+                        zfill: None,
+                        always_transparent: false,
+                        instance_alpha: 1.0,
+                    },
+                ))
+                .id()
+        };
+        let world_part = part(&mut app);
+        let frame_part = part(&mut app);
+        app.world_mut()
+            .entity_mut(frame_part)
+            .insert(benilla_world::scene_list::FrameSceneMember);
+        app.update();
+        let world = app.world();
+        let drawn = |e: Entity| {
+            (
+                world.get::<MeshTag>(e).unwrap().0,
+                world
+                    .get::<MeshMaterial3d<WowModelMaterial>>(e)
+                    .unwrap()
+                    .0
+                    .clone(),
+            )
+        };
+        let (tag, material) = drawn(world_part);
+        assert_ne!(tag, 0, "the unit lane writes the world batch's alpha");
+        assert_eq!(material, blend, "and blends it");
+        assert_eq!(
+            drawn(frame_part),
+            (0, cutout),
+            "the frame's batch is its frame's"
+        );
     }
 
     /// The motorcycle's glass and `Helm_Magic_B_01`'s solid shell: 12340 blends a solid batch below

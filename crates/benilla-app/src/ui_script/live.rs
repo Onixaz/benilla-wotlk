@@ -60,6 +60,8 @@ pub(crate) struct LiveView<'w, 's> {
     limits: Option<Res<'w, crate::ui_trade::ItemLimitCategories>>,
     /// `TotemCategory.dbc`, the usable walk's tool leg (`0x80923a`).
     totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
+    /// `ItemSubClass.dbc`, the usable walk's ammo leg (`0x809540`).
+    sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
     /// The item records' callbacks, which a verb's ask joins in turn with every subsystem's.
     record_waits: Option<NonSendMut<'w, crate::items::RecordWaits>>,
     /// The name records' callbacks, which a verb's ask joins in turn with every subsystem's.
@@ -534,6 +536,10 @@ impl LiveState for LiveView<'_, '_> {
             return Some(r.speed);
         }
         Some(0.0)
+    }
+
+    fn unit_model_alpha(&self, guid: u64) -> Option<f32> {
+        self.unit_live.model_alpha(guid)
     }
 
     fn unit_pitch(&self, guid: u64) -> Option<f32> {
@@ -2331,6 +2337,7 @@ impl LiveState for LiveView<'_, '_> {
             items,
             commands,
             sub_classes: self.tooltip.sub_classes(),
+            item_dbc: self.tooltip.item_dbc(),
             skill_lines: self.skill_lines.as_deref().map(|l| &*l.catalog),
             spell_mods: self.spell_mods.as_deref().unwrap_or(&no_mods),
             get,

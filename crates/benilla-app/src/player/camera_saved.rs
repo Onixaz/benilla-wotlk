@@ -83,6 +83,10 @@ pub(crate) fn restore_from_cvars(world: &mut World) {
     };
     let distance = read(world, CVAR_DISTANCE).map(|d| d.clamp(CAM_DIST_MIN, CAM_DIST_MAX));
     let pitch = read(world, CVAR_PITCH).map(pitch_from_file);
+    // A new world's camera moves nothing by itself (`0x606c7c`).
+    if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
+        rig.move_view = default();
+    }
     if let (Some(d), Some(mut rig)) = (distance, world.get_resource_mut::<CameraControl>()) {
         rig.distance = d;
         rig.target_distance = d;
