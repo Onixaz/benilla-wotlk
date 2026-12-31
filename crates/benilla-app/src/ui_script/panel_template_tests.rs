@@ -307,11 +307,11 @@ fn a_scroll_frame_from_the_template_wires_its_bar_two_parents_deep() {
 
     // The frame's `<OnVerticalScroll>` seats the bar and re-enables the up arrow.
     s.run("MyScroll:SetVerticalScroll(48)").unwrap();
-    assert_eq!(
-        s.eval::<f64>("return MyScrollScrollBar:GetValue()")
-            .unwrap(),
-        48.0
-    );
+    // The template's XML load leaves a step of 0.001 (`0x96c5ca`), so the value is near 48.
+    let seated = s
+        .eval::<f64>("return MyScrollScrollBar:GetValue()")
+        .unwrap();
+    assert!((seated - 48.0).abs() < 1e-3, "{seated}");
     assert!(s
         .eval::<bool>("return MyScrollScrollBarScrollUpButton:IsEnabled() ~= 0")
         .unwrap());

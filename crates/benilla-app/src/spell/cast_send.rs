@@ -1455,15 +1455,21 @@ impl CastLadder<'_, '_> {
         rest: Option<(Rung, u8)>,
         chained: bool,
     ) {
-        // `0x80cd18`: a spell with `Attributes 0x40` ends nothing and takes no count.
-        if rest.is_none()
-            && self
-                .spells
-                .as_deref()
-                .and_then(|s| s.catalog.get(spell_id))
-                .is_some_and(|d| d.attributes & 0x40 != 0)
-        {
-            return;
+        // The entry's row lookup (`0x80cd04`): a spell with no `Spell.dbc` row stops the attempt
+        // at once and silently (`0x80cd0b`), before the count, the pending bail and every rung;
+        // `0x80cd18`: a spell with `Attributes 0x40` ends nothing and takes no count. Without the
+        // spell tables loaded there is no row to miss, and the attempt goes on.
+        if rest.is_none() {
+            if let Some(spells) = self.spells.as_deref() {
+                match spells.catalog.get(spell_id) {
+                    None => {
+                        debug!("spell: cast {spell_id} stopped — no Spell.dbc row");
+                        return;
+                    }
+                    Some(d) if d.attributes & 0x40 != 0 => return,
+                    Some(_) => {}
+                }
+            }
         }
         // The attempt files its record with the next count (`0x80cda8`); its rest keeps it.
         let (from, count) = rest.unwrap_or_else(|| (Rung::Top, self.pending.take_count()));
@@ -3313,7 +3319,7 @@ fn inhibit_legs(
         .map_err(|reason| (reason, None))?;
     // The water leg (`0x739f6a`): 0x50 "Cannot use while swimming" for mounts, Travel Form and food,
     // 0x58 "Can only use while swimming" for Aquatic Form.
-    if let Some(reason) = validator::cast_water_refusal(ctx.self_move_flags, def) {
+    if let Some(reason) = validator::cast_water_refusal(ctx.self_swimming, def) {
         debug!("ui_action: cast {spell_id} refused locally — water side ({reason:#x})");
         return Err((reason, None));
     }
@@ -3644,7 +3650,8 @@ mod tests {
     };
     const HEARTH_GUID: u64 = 0x4000_0000_0000_0042;
 
-    static EMPTY_REPUTATIONS: Reputations = Reputations(Vec::new(), Vec::new());
+    static EMPTY_REPUTATIONS: Reputations =
+        Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
 
     /// A context with nothing selected: every rung that needs world state is inert.
     fn ctx() -> cast_target::CastContext<'static> {
@@ -3667,6 +3674,7 @@ mod tests {
             self_owner_auras: None,
             target_auras: None,
             self_move_flags: crate::creature_anim::move_flags::MoveFlags::empty(),
+            self_swimming: false,
             auto_dismount: true,
             stand_state: 0,
             auto_stand: true,
@@ -3696,6 +3704,16 @@ mod tests {
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
         (world, rx)
+    }
+
+    /// Plain `Spell.dbc` rows for `ids`: the not-ready rung reads the history only for a spell
+    /// with a row (`0x8079bf`).
+    fn plain_rows(world: &mut World, ids: &[u32]) {
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            ids.iter().map(|&id| (id, Default::default())).collect(),
+        );
+        world.insert_resource(spells);
     }
 
     /// Apply the waiting refusal edges as the press does (`0x808200`), so a refused cast's end runs.
@@ -4539,6 +4557,7 @@ mod tests {
     #[test]
     fn the_same_spell_pending_and_cooling_bails_silently() {
         let (mut world, rx) = world();
+        plain_rows(&mut world, &[MOUNT]);
         world
             .resource_mut::<crate::spell::PendingCast>()
             .arm(MOUNT, 1);
@@ -4558,6 +4577,7 @@ mod tests {
     #[test]
     fn cooling_with_nothing_pending_reaches_the_not_ready_rung() {
         let (mut world, rx) = world();
+        plain_rows(&mut world, &[MOUNT, HEARTHSTONE]);
         world
             .resource_mut::<crate::spell::PendingCast>()
             .arm(HEARTHSTONE, 1);
@@ -4570,6 +4590,53 @@ mod tests {
             crate::ui_action::take_refusals(&mut world),
             vec![CastFail::local(MOUNT, 0x3c)],
             "a different spell pending is no bail; the cooldown refuses it"
+        );
+    }
+
+    /// The cast entry's row lookup (`0x80cd04`): a spell with no `Spell.dbc` row, cast or used
+    /// from an item, stops at once and silently (`0x80cd0b`), even with its own record running:
+    /// no packet, no line, no edge, no count taken. With its row the same press meets the
+    /// not-ready rung on that record.
+    #[test]
+    fn a_spell_with_no_row_stops_silently_at_the_cast_entry() {
+        const NO_ROW: u32 = 11_202;
+        for commit in [CastCommit::Spell, HEARTH_COMMIT] {
+            let (mut world, rx) = world();
+            plain_rows(&mut world, &[MOUNT]);
+            world
+                .resource_mut::<crate::spell::Cooldowns>()
+                .start_recovery(NO_ROW, 30_000, Instant::now());
+            let count = world.resource::<crate::spell::PendingCast>().next_count();
+            send(&mut world, NO_ROW, commit);
+            assert!(rx.try_recv().is_err(), "no packet: {commit:?}");
+            assert!(
+                crate::ui_action::take_refusals(&mut world).is_empty(),
+                "no line: {commit:?}"
+            );
+            assert!(
+                world
+                    .resource::<crate::ui_cast::PressEdges>()
+                    .waiting()
+                    .is_empty(),
+                "no edge: {commit:?}"
+            );
+            assert_eq!(
+                world.resource::<crate::spell::PendingCast>().next_count(),
+                count,
+                "no count taken: {commit:?}"
+            );
+        }
+        let (mut world, rx) = world();
+        plain_rows(&mut world, &[NO_ROW]);
+        world
+            .resource_mut::<crate::spell::Cooldowns>()
+            .start_recovery(NO_ROW, 30_000, Instant::now());
+        send(&mut world, NO_ROW, CastCommit::Spell);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            crate::ui_action::take_refusals(&mut world),
+            vec![CastFail::local(NO_ROW, 0x3c)],
+            "with the row, the record refuses it"
         );
     }
 
@@ -6347,6 +6414,7 @@ mod tests {
     #[test]
     fn the_not_ready_reason_forks_on_item_present() {
         let (mut world, rx) = world();
+        plain_rows(&mut world, &[HEARTHSTONE]);
         let use_spell = benilla_protocol::messages::ItemUseSpell {
             spell_id: HEARTHSTONE,
             cooldown_ms: 1_800_000,

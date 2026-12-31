@@ -3,7 +3,7 @@
 //! 16-byte seed, with the first 1024 keystream bytes discarded (RC4-drop1024). The seeds and the
 //! drop are the client's; the emulators mirror them (AzerothCore `AuthCrypt.cpp`).
 //!
-//! Client headers are 6 bytes as in 1.12 (`u16` BE size, `u32` LE opcode). Server headers are 4
+//! Client headers are 6 bytes (`u16` BE size, `u32` LE opcode). Server headers are 4
 //! bytes, or 5 when the size exceeds `0x7FFF`: the first byte then carries `0x80` and the size's
 //! top 7 bits, giving a 23-bit big-endian size.
 

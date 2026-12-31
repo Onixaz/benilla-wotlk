@@ -943,3 +943,58 @@ fn an_attack_start_and_an_attack_stop_re_pick_nothing() {
         assert_eq!(w.get::<RepickCue>(e), None, "a stop");
     }
 }
+
+/// `0x70bf13`, type mask `0x20`: the despawn anim marks any GameObject, a transport among them.
+#[test]
+fn a_despawn_anim_marks_a_transport_as_any_gameobject() {
+    for guid in [0xF110_0000_0000_0009, 0xF120_0000_0000_0009] {
+        let mut app = world();
+        let w = app.world_mut();
+        dispatch(
+            w,
+            vec![
+                create(guid, EntityKind::GameObject, [5.0; 3], &[]),
+                SessionEvent::GameObjectDespawnAnim { guid },
+            ],
+        );
+        let e = entity(w, guid).unwrap();
+        let marked = w.get::<crate::go_anim::DespawnAnimAnnounced>(e).is_some();
+        assert!(marked, "{guid:#x}");
+    }
+}
+
+/// A DynamicObject's end animation runs on `SMSG_DESTROY_OBJECT` alone (`0x704a73`): out of range
+/// it goes at once (`0x4d72db`).
+#[test]
+fn only_a_destroy_holds_a_dynamic_object_for_its_decay() {
+    const AREA: u64 = 0xF100_0000_0000_0009;
+    for destroyed in [true, false] {
+        let mut app = world();
+        let w = app.world_mut();
+        w.init_resource::<Time>();
+        dispatch(
+            w,
+            vec![create(AREA, EntityKind::DynamicObject, [5.0; 3], &[])],
+        );
+        let e = entity(w, AREA).unwrap();
+        let decay = crate::entities::dest_fx::decaying_model_for_tests();
+        w.spawn((decay, ChildOf(e)));
+        // AzerothCore announces a despawn anim ahead of the destroy, which marks a GameObject
+        // alone (`0x70bf13`).
+        let gone = if destroyed {
+            SessionEvent::ObjectDestroyed(AREA)
+        } else {
+            SessionEvent::ObjectsRemoved(vec![AREA])
+        };
+        dispatch(
+            w,
+            vec![SessionEvent::GameObjectDespawnAnim { guid: AREA }, gone],
+        );
+        assert_eq!(entity(w, AREA), None, "gone to the server's ids at once");
+        assert!(w.get::<crate::go_anim::PendingDestroy>(e).is_none());
+        assert_eq!(
+            w.get::<benilla_world::model_fade::DespawnFade>(e).is_none(),
+            destroyed
+        );
+    }
+}

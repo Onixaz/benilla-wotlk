@@ -53,6 +53,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::GameSpeed, on_clock)
         .net_handler(K::ServerUnixTime, on_clock)
         .net_handler(K::ForcedReactions, on_reputations)
+        .add_systems(Last, leave_link)
         .add_systems(
             OnExit(crate::char_select::ClientState::InWorld),
             (clear_forced_reactions, forget_loaded_map),
@@ -247,6 +248,8 @@ fn on_disconnected(In(ev): In<SessionEvent>, world: &mut World) {
     if character_ends(*end) {
         crate::ui_script::destroy_game_head(world);
     }
+    // The streamed objects go with the session, their capture points unlisted unwritten.
+    crate::outdoor_pvp::leave_world(world);
     if let Err(e) = world.run_system_cached_with(disconnected_edge, ev) {
         error!("net: the disconnect's teardown did not run: {e}");
     }
@@ -699,6 +702,24 @@ fn on_login_failed_head(In(ev): In<SessionEvent>, world: &mut World) {
     }
 }
 
+/// 12340 tears down inside its logout and refused-login handlers (`0x6b21b0`, `0x6b20a7`) with the
+/// connection still up, and its send takes any packet then (`0x632b56`): the write thread keeps the
+/// writer until the last of ours, `OnExit(InWorld)`'s, is queued.
+fn leave_link(
+    mut logouts: MessageReader<LoggedOutMessage>,
+    mut refusals: MessageReader<CharacterLoginFailedMessage>,
+    mut owed: Local<bool>,
+    state: Option<Res<State<crate::char_select::ClientState>>>,
+    net: Res<NetCommands>,
+) {
+    let ended = logouts.read().count() + refusals.read().count();
+    *owed |= ended > 0;
+    if *owed && state.is_none_or(|s| *s.get() != crate::char_select::ClientState::InWorld) {
+        let _ = net.0.send(super::ClientCommand::LeftWorld);
+        *owed = false;
+    }
+}
+
 /// `SMSG_LOGOUT_COMPLETE`: back to character select.
 fn logged_out(
     commands: &mut Commands,
@@ -896,6 +917,7 @@ fn worldport(
             crate::ui_threat::unit_disabled(world, guid);
             crate::ui_totem::unit_disabled(world, guid);
             crate::vehicle::mover_disabled(world, guid);
+            crate::outdoor_pvp::object_disabled(world, guid);
         }
         crate::player::movement_destroyed(world);
     });
@@ -1400,3 +1422,41 @@ mod worldport_gate_tests {
 
 #[cfg(test)]
 mod control_flag_tests;
+
+#[cfg(test)]
+mod leave_link_tests {
+    use super::*;
+    use crate::char_select::ClientState;
+    use crate::net::ClientCommand;
+
+    /// The writer is given up once per ended session, and only past `OnExit(InWorld)`.
+    #[test]
+    fn the_link_is_left_once_the_world_state_is_gone() {
+        for refused in [false, true] {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let mut app = App::new();
+            app.add_plugins(bevy::state::app::StatesPlugin)
+                .insert_state(ClientState::InWorld)
+                .add_message::<LoggedOutMessage>()
+                .add_message::<CharacterLoginFailedMessage>()
+                .insert_resource(NetCommands(tx))
+                .add_systems(Last, leave_link);
+            app.update();
+            if refused {
+                app.world_mut()
+                    .write_message(CharacterLoginFailedMessage { result: 1 });
+            } else {
+                app.world_mut().write_message(LoggedOutMessage);
+            }
+            app.update();
+            assert!(rx.try_recv().is_err(), "the world is not left yet");
+            app.world_mut()
+                .resource_mut::<NextState<ClientState>>()
+                .set(ClientState::CharSelect);
+            app.update();
+            assert!(matches!(rx.try_recv(), Ok(ClientCommand::LeftWorld)));
+            app.update();
+            assert!(rx.try_recv().is_err(), "once");
+        }
+    }
+}

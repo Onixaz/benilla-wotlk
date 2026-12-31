@@ -67,13 +67,11 @@ pub(crate) fn stormwind_fixture(
         .reputation_faction(STORMWIND)
         .expect("Stormwind has a reputation slot");
     let slot = usize::try_from(info.rep_index).expect("a slot index");
-    let mut reps = vec![(0u8, 0i32); slot + 1];
-    reps[slot].1 = total - info.base_for(1, 1);
-    (
-        Factions::from_catalog(catalog),
-        template,
-        Reputations(reps, Vec::new()),
-    )
+    let mut reps = Reputations(vec![(0u8, 0i32); slot + 1], Vec::new(), Default::default());
+    // The base column as a human warrior's world entry writes it.
+    reps.2 .0[slot] = (STORMWIND, info.base_for(1, 1));
+    reps.0[slot].1 = total - reps.standing(info.rep_index);
+    (Factions::from_catalog(catalog), template, reps)
 }
 
 /// `UNIT_FIELD_BYTES_0` of a human (race 1) warrior (class 1), for [`stormwind_fixture`].

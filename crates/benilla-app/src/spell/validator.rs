@@ -489,15 +489,14 @@ pub(super) const ERR_ONLY_UNDERWATER: u8 = 0x58;
 /// | [`ERR_ONLY_UNDERWATER`] `0x58` | `0x100`: refuses on land (wire `0x60`, `0x739f6a`, `0x739fad`) |
 /// | [`ERR_ONLY_ABOVEWATER`] `0x50` | `0x80`: refuses in water (wire `0x58`, `0x739fe1`, `0x73a00d`) |
 ///
-/// Swimming in 12340 is bit `0x200000` of `[caster+0xa30]` (`0x739f7d`, `0x739fe5`); ours reads the movement word's.
+/// Swimming is the caster's swim status, bit `0x200000` of `[caster+0xa30]` (`0x739f7d`,
+/// `0x739fe5`), set by the swim decision before the swim start applies.
 /// Arm B matters: Fishing ranks 2-4 (7731/7732/18248) carry the bit only in
 /// `ChannelInterruptFlags 0x3cac`. No exemption skips this block. An uncataloged spell passes.
-pub(super) fn cast_water_refusal(
-    move_flags_word: MoveFlags,
-    spell: Option<&SpellDisplay>,
-) -> Option<u8> {
+/// The usable walk's water legs make the same two tests on the same bit (`0x80bbc6`, `0x80bbe4`)
+/// and grey where this refuses ([`super::usable::spell_usable`]).
+pub(super) fn cast_water_refusal(swimming: bool, spell: Option<&SpellDisplay>) -> Option<u8> {
     let d = spell?;
-    let swimming = move_flags_word.intersects(crate::creature_anim::move_flags::SWIMMING);
     // Arm A always; arm B only for a channeled spell.
     let requires = |bit: u32| {
         d.aura_interrupt_flags & bit != 0
@@ -864,37 +863,36 @@ mod tests {
     /// The water refusal's two faces and both arms of each, on the real rows' column values.
     #[test]
     fn cast_water_refusal_reads_both_sides_of_the_surface() {
-        use crate::creature_anim::move_flags as mf;
         // Aquatic Form 1066: AuraInterruptFlags 0x100, so the cast needs water.
         let aquatic = SpellDisplay {
             aura_interrupt_flags: 0x100,
             ..Default::default()
         };
         assert_eq!(
-            cast_water_refusal(MoveFlags::empty(), Some(&aquatic)),
+            cast_water_refusal(false, Some(&aquatic)),
             Some(ERR_ONLY_UNDERWATER)
         );
-        assert_eq!(cast_water_refusal(mf::SWIMMING, Some(&aquatic)), None);
+        assert_eq!(cast_water_refusal(true, Some(&aquatic)), None);
         // Travel Form 783 and every mount: 0x80, refused in water.
         let travel = SpellDisplay {
             aura_interrupt_flags: 0x80,
             ..Default::default()
         };
         assert_eq!(
-            cast_water_refusal(mf::SWIMMING, Some(&travel)),
+            cast_water_refusal(true, Some(&travel)),
             Some(ERR_ONLY_ABOVEWATER)
         );
-        assert_eq!(cast_water_refusal(MoveFlags::empty(), Some(&travel)), None);
+        assert_eq!(cast_water_refusal(false, Some(&travel)), None);
         // Food 433: 0x40080, STANDING_CANCELS | UNDER_WATER_CANCELS.
         let food = SpellDisplay {
             aura_interrupt_flags: 0x4_0080,
             ..Default::default()
         };
         assert_eq!(
-            cast_water_refusal(mf::SWIMMING, Some(&food)),
+            cast_water_refusal(true, Some(&food)),
             Some(ERR_ONLY_ABOVEWATER)
         );
-        assert_eq!(cast_water_refusal(MoveFlags::empty(), Some(&food)), None);
+        assert_eq!(cast_water_refusal(false, Some(&food)), None);
         // Arm B: Fishing ranks 2-4, AuraInterruptFlags 0, ChannelInterruptFlags 0x3cac (with
         // 0x80), AttributesEx 0x21004004 (IS_CHANNELED).
         let fishing_r2 = SpellDisplay {
@@ -904,32 +902,26 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            cast_water_refusal(mf::SWIMMING, Some(&fishing_r2)),
+            cast_water_refusal(true, Some(&fishing_r2)),
             Some(ERR_ONLY_ABOVEWATER),
             "arm A is empty here — only the channel column refuses it"
         );
-        assert_eq!(
-            cast_water_refusal(MoveFlags::empty(), Some(&fishing_r2)),
-            None
-        );
+        assert_eq!(cast_water_refusal(false, Some(&fishing_r2)), None);
         // Summon Baby Shark 25849 carries the channel bit but does not channel.
         let not_channeled = SpellDisplay {
             channel_interrupt_flags: 0x100,
             attributes_ex: 0,
             ..Default::default()
         };
-        assert_eq!(
-            cast_water_refusal(MoveFlags::empty(), Some(&not_channeled)),
-            None
-        );
-        assert_eq!(cast_water_refusal(mf::SWIMMING, Some(&not_channeled)), None);
+        assert_eq!(cast_water_refusal(false, Some(&not_channeled)), None);
+        assert_eq!(cast_water_refusal(true, Some(&not_channeled)), None);
         // Cat Form 768 and Bear Form 5487 carry neither bit.
         let cat = SpellDisplay::default();
-        assert_eq!(cast_water_refusal(MoveFlags::empty(), Some(&cat)), None);
-        assert_eq!(cast_water_refusal(mf::SWIMMING, Some(&cat)), None);
+        assert_eq!(cast_water_refusal(false, Some(&cat)), None);
+        assert_eq!(cast_water_refusal(true, Some(&cat)), None);
         // No record passes.
-        assert_eq!(cast_water_refusal(MoveFlags::empty(), None), None);
-        assert_eq!(cast_water_refusal(mf::SWIMMING, None), None);
+        assert_eq!(cast_water_refusal(false, None), None);
+        assert_eq!(cast_water_refusal(true, None), None);
     }
 
     /// The shipped `Spell.dbc`: exactly seven rows need water, Aquatic Form among them, while the
@@ -963,7 +955,7 @@ mod tests {
         assert!(forbids_water(430), "Drink");
         assert!(forbids_water(818), "Basic Campfire");
         // 12340's Travel Form and riding horse carry neither bit, so the gate passes them mid-swim.
-        let swim = crate::creature_anim::move_flags::SWIMMING;
+        let swim = true;
         for (id, name) in [(783, "Travel Form"), (458, "Brown Horse")] {
             let d = catalog.get(id).unwrap_or_else(|| panic!("{name} missing"));
             assert!(!forbids_water(id), "{name}");
@@ -983,7 +975,7 @@ mod tests {
                 "Fishing {rank} still refuses mid-swim, through the channel column"
             );
             assert_eq!(
-                cast_water_refusal(MoveFlags::empty(), Some(d)),
+                cast_water_refusal(false, Some(d)),
                 None,
                 "and fishes on shore"
             );
@@ -993,23 +985,19 @@ mod tests {
         for (id, name) in [(768, "Cat Form"), (5487, "Bear Form"), (2645, "Ghost Wolf")] {
             let d = catalog.get(id).unwrap_or_else(|| panic!("{name} missing"));
             assert_eq!(d.aura_interrupt_flags & 0x180, 0, "{name} is side-agnostic");
-            assert_eq!(
-                cast_water_refusal(MoveFlags::empty(), Some(d)),
-                None,
-                "{name} on land"
-            );
+            assert_eq!(cast_water_refusal(false, Some(d)), None, "{name} on land");
             assert_eq!(cast_water_refusal(swim, Some(d)), None, "{name} swimming");
         }
 
         // Aquatic Form on land.
         let aquatic = catalog.get(1066).expect("Aquatic Form");
         assert_eq!(
-            cast_water_refusal(MoveFlags::empty(), Some(aquatic)),
+            cast_water_refusal(false, Some(aquatic)),
             Some(ERR_ONLY_UNDERWATER),
             "on land, Aquatic Form refuses: it is underwater-only"
         );
         assert_eq!(
-            cast_water_refusal(crate::creature_anim::move_flags::SWIMMING, Some(aquatic)),
+            cast_water_refusal(true, Some(aquatic)),
             None,
             "swimming, it goes through"
         );
@@ -1393,7 +1381,7 @@ mod tests {
     }
 
     static EMPTY_REPUTATIONS: crate::net::Reputations =
-        crate::net::Reputations(Vec::new(), Vec::new());
+        crate::net::Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
 
     /// A cast context with nothing selected and no body, as the bare cast ladder takes it.
     fn bare_cast_ctx() -> crate::spell::cast_target::CastContext<'static> {
@@ -1416,6 +1404,7 @@ mod tests {
             self_owner_auras: None,
             target_auras: None,
             self_move_flags: MoveFlags::empty(),
+            self_swimming: false,
             auto_dismount: true,
             stand_state: 0,
             auto_stand: true,

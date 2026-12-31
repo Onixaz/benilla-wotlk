@@ -1280,6 +1280,32 @@ fn gcd_wildcard_and_shape_corners_hold_on_the_real_data() {
     );
 }
 
+/// `SpellCategory` flag `0x1`, the weapon-delay scale (`0x7fef60`): on 12340 categories 170 and
+/// 1193 carry it, and no shipped spell names either.
+#[test]
+fn weapon_speed_categories_on_the_real_data() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let cat = load_spell_catalog(&mut chain).expect("catalog");
+    let bytes = chain
+        .read_file("DBFilesClient\\SpellCategory.dbc")
+        .expect("SpellCategory.dbc");
+    let rows =
+        parse(&bytes, spell_category_schema(), "SpellCategory.dbc").expect("SpellCategory.dbc");
+
+    let flagged: Vec<u32> = rows
+        .records()
+        .iter()
+        .filter(|r| u32_at(r, 1).unwrap_or(0) & 0x1 != 0)
+        .filter_map(|r| u32_at(r, 0))
+        .collect();
+    assert_eq!(flagged, [170, 1193]);
+    assert_eq!(
+        cat.iter().filter(|(_, d)| d.category_weapon_speed).count(),
+        0
+    );
+}
+
 /// The health power type is -2, read as `0xFFFFFFFE`.
 #[test]
 fn real_spell_catalog_cost_columns() {

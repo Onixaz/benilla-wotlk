@@ -981,12 +981,14 @@ impl OwnPlayer<'_, '_> {
         commands: &NetCommands,
     ) -> Option<crate::npc_text::Subject> {
         let (store, guid) = self.get()?;
-        Some(crate::npc_text::Subject {
-            name: names.resolve(guid, commands)?.to_string(),
-            race: store.0.unit_race().unwrap_or(0),
-            class: store.0.unit_class().unwrap_or(0),
-            gender: store.0.unit_gender().unwrap_or(0),
-        })
+        Some(crate::npc_text::Subject::player(
+            names.resolve(guid, commands)?.to_string(),
+            (
+                store.0.unit_race().unwrap_or(0),
+                store.0.unit_class().unwrap_or(0),
+                store.0.unit_gender().unwrap_or(0),
+            ),
+        ))
     }
 }
 

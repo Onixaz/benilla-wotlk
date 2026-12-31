@@ -625,7 +625,6 @@ impl benilla_ui::script::ReqFields for ReqsOf<'_, '_, '_> {
     }
     fn rep_rank(&self, faction: u32) -> u8 {
         player_rep_rank(
-            self.1,
             self.0.reputations.as_deref(),
             self.0.factions.as_deref(),
             faction,
@@ -698,9 +697,8 @@ pub(crate) fn player_skill(me: &benilla_protocol::ObjectFields, skill: u32) -> O
         .map(|s| u32::from(s.value).saturating_add_signed(i32::from(s.perm_bonus)))
 }
 
-/// The player's reputation rank with `faction`: the DBC base for the race and class plus the standing; 0 for a faction with no reputation row.
+/// The player's reputation rank with `faction`: the store's base plus the standing; 0 for a faction with no reputation row.
 pub(crate) fn player_rep_rank(
-    me: &benilla_protocol::ObjectFields,
     reputations: Option<&crate::net::Reputations>,
     factions: Option<&crate::target::Factions>,
     faction: u32,
@@ -708,12 +706,8 @@ pub(crate) fn player_rep_rank(
     let Some(info) = factions.and_then(|f| f.catalog().reputation_faction(faction)) else {
         return 0;
     };
-    let standing = usize::try_from(info.rep_index)
-        .ok()
-        .and_then(|i| reputations?.0.get(i))
-        .map_or(0, |&(_, s)| s);
-    let (race, class) = (me.unit_race().unwrap_or(0), me.unit_class().unwrap_or(0));
-    benilla_formats::reputation_rank(info.base_for(race, class) + standing)
+    let standing = reputations.map_or(0, |r| r.standing(info.rep_index));
+    benilla_formats::reputation_rank(standing)
 }
 
 /// The dual-wield test: a known spell whose Effect[0] is 40 (`SPELL_EFFECT_DUAL_WIELD`).
@@ -743,6 +737,14 @@ pub(crate) fn player_fields(
         pvp_medals: me.player_pvp_medals().unwrap_or(0),
         class_flags: classes.map_or(0, |c| c.0.flags(u32::from(class))),
     }
+}
+
+/// The sale check's charge test (`0x59d13c`-`0x59d154`): block 0 of the template has a spell,
+/// whatever its trigger, and the item's first charge field differs from that block's count.
+fn used_charges(t: &ItemInfo, fields: &benilla_protocol::ObjectFields) -> bool {
+    // An unset update field reads 0.
+    t.spells.iter().any(|s| s.index == 0)
+        && fields.item_spell_charges(0).unwrap_or(0) != t.spell_charges_0
 }
 
 /// One bag slot from its item guid: instance, template, icon and use-spell cooldown. `None` is an
@@ -857,6 +859,7 @@ pub(super) fn resolve_slot(
     Some(ContainerSlot {
         guid,
         gems,
+        used_charges: objects.object(guid).is_some_and(|f| used_charges(&t, f)),
         // `GetContainerItemQuestInfo`: bonding 4 is the quest-item border, `StartQuest` the bang.
         quest_item: t.bonding == 4,
         start_quest: t.start_quest,
@@ -1060,5 +1063,82 @@ mod tests {
             super::token_reads(Some(&store(1 | 2 << 8 | 1 << 24)), &items),
             male
         );
+    }
+
+    /// A player holding one item in the backpack's first slot, its template's block `index`
+    /// casting with `charges`, read through the live view a sale reads.
+    fn used_charges_of(spells: &[(u8, u32, u32, i32)], item: Option<i32>) -> bool {
+        use crate::net::{Guid, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
+        use benilla_protocol::field::{
+            FIELD_ITEM_SPELL_CHARGES, FIELD_OBJECT_ENTRY, FIELD_PLAYER_PACK_SLOT_1,
+        };
+        use benilla_protocol::ObjectFields;
+        use bevy::prelude::*;
+
+        const ME: u64 = 0x10;
+        const ITEM: u64 = 0x4000_0000_0000_0001;
+        const ENTRY: u32 = 4_376;
+
+        let mut template = crate::items::test_template("Wand");
+        for &(index, spell_id, trigger, charges) in spells {
+            if index == 0 {
+                template.spell_charges_0 = charges;
+            }
+            template.spells.push(ItemSpellEntry {
+                index,
+                trigger,
+                ..slot(spell_id, charges)
+            });
+        }
+        let mut world = World::new();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        world.init_resource::<crate::items::Items>();
+        world.init_resource::<GuidIndex>();
+        world.init_resource::<crate::names::NameCache>();
+        world.insert_resource(NetCommands(tx));
+        world
+            .resource_mut::<crate::items::Items>()
+            .insert_template(ENTRY, Some(template));
+        let me = ObjectFields::from_pairs(&[
+            (FIELD_PLAYER_PACK_SLOT_1, ITEM as u32),
+            (FIELD_PLAYER_PACK_SLOT_1 + 1, (ITEM >> 32) as u32),
+        ]);
+        let me = world.spawn((Guid(ME), SelfPlayer, ObjectStore(me))).id();
+        world.resource_mut::<GuidIndex>().0.insert(ME, me);
+        let mut pairs = vec![(FIELD_OBJECT_ENTRY, ENTRY)];
+        pairs.extend(item.map(|n| (FIELD_ITEM_SPELL_CHARGES, n as u32)));
+        crate::items::test_spawn_item(&mut world, ITEM, ObjectFields::from_pairs(&pairs), false);
+        world
+            .run_system_cached(|live: crate::ui_items::ContainerLive| {
+                let lent = crate::ui_items::ContainerLent {
+                    cooldowns: None,
+                    pending: None,
+                    petitions: None,
+                    banker: false,
+                };
+                let clock = (std::time::Instant::now(), 0.0);
+                live.slot(&lent, 0, 1, crate::ui_items::BagRead::Held, clock)
+                    .flatten()
+                    .expect("the item")
+                    .used_charges
+            })
+            .unwrap()
+    }
+
+    /// `0x59d13c`-`0x59d154`: block 0 alone, whatever its trigger, its raw values compared.
+    #[test]
+    fn an_item_is_used_when_its_first_charge_field_differs_from_block_0s() {
+        // A charge spent from a use-up pool and from a kept one.
+        assert!(used_charges_of(&[(0, 433, 0, -5)], Some(-4)));
+        assert!(used_charges_of(&[(0, 433, 0, 3)], Some(2)));
+        // Spent to 0, which the server leaves out of the fields.
+        assert!(used_charges_of(&[(0, 433, 0, 3)], None));
+        assert!(used_charges_of(&[(0, 433, 1, 3)], Some(2)), "any trigger");
+        // All charges, and a spell that has none to spend.
+        assert!(!used_charges_of(&[(0, 433, 0, -5)], Some(-5)));
+        assert!(!used_charges_of(&[(0, 433, 0, 0)], None));
+        // No first spell: a later block's charges are not read.
+        assert!(!used_charges_of(&[], Some(2)));
+        assert!(!used_charges_of(&[(1, 433, 0, 3)], Some(2)));
     }
 }

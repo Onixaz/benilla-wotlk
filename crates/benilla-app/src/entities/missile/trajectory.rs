@@ -119,12 +119,61 @@ pub(super) struct Arc {
     time_scale: f32,
     /// Seconds flown.
     flown: f32,
+    /// The arc's own seconds to the impact.
+    travel: f32,
+    /// The server's new delay, being eased in.
+    retime: Option<Retime>,
     /// The pitch and speed the arc left at, for its collision path.
     pub(super) pitch: f32,
     pub(super) speed: f32,
 }
 
+/// A re-time's ease (`0x6ff130`): over `after` seconds the landing and the time scale move from
+/// the launch's own to the new ones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Retime {
+    /// Seconds since the new delay came.
+    since: f32,
+    /// What then remained of the launch's deadline, and what remains instead.
+    before: f32,
+    after: f32,
+    /// The launch's deadline and time scale, which a later re-time eases from again.
+    deadline: f32,
+    time_scale: f32,
+}
+
 impl Arc {
+    /// Land in `delay` seconds from now, within half and twice the `remaining` of the launch's
+    /// deadline (`0x6ff130`). A flight past that deadline is left to land.
+    pub(super) fn retime(&mut self, delay: f32, remaining: f32) {
+        let (deadline, time_scale) = self.retime.map_or_else(
+            || (self.flown + remaining, self.time_scale),
+            |r| (r.deadline, r.time_scale),
+        );
+        let before = deadline - self.flown;
+        if before > 0.0 {
+            self.retime = Some(Retime {
+                since: 0.0,
+                before,
+                after: delay.clamp(before * 0.5, before * 2.0),
+                deadline,
+                time_scale,
+            });
+        }
+    }
+
+    /// A re-timed flight's next `dt`: the time scale eases to the one that ends the arc on the new
+    /// deadline, so the missile does not jump (`0x7015d0`). Returns the seconds left after the step
+    /// and the flight's whole time; `None` for a flight never re-timed.
+    pub(super) fn ease(&mut self, dt: f32) -> Option<(f32, f32)> {
+        let r = self.retime.as_mut()?;
+        r.since += dt;
+        let share = r.since / r.after;
+        let total = r.deadline + (r.after - r.before) * share;
+        self.time_scale = r.time_scale + (self.travel / total - r.time_scale) * share;
+        Some((r.before * (1.0 - share), total))
+    }
+
     /// Where the arc is after `dt` more seconds (`0x7015d0`).
     pub(super) fn advance(&mut self, dt: f32) -> Vec3 {
         self.flown += dt;
@@ -182,6 +231,8 @@ pub(super) fn launch(
         gravity,
         time_scale: (travel / remaining.max(1.0e-4)).clamp(0.0, 2.0),
         flown: 0.0,
+        travel,
+        retime: None,
         pitch,
         speed,
     })
@@ -382,6 +433,53 @@ mod tests {
     fn a_flat_pitch_flies_straight() {
         let far = Vec3::new(10.0, 50.0, 0.0);
         assert!(launch(0.0, 0.0, Vec3::ZERO, far, Some(&rec()), 1.0).is_none());
+    }
+
+    /// A later delay slows the arc from where it is, and it still ends on the impact.
+    #[test]
+    fn a_new_delay_eases_in_and_lands_on_the_impact() {
+        let impact = Vec3::new(40.0, -3.0, 10.0);
+        let mut arc = launch(0.6, 0.0, Vec3::ZERO, impact, Some(&rec()), 2.0).unwrap();
+        let mut steady = arc;
+        let (before, plain) = (arc.advance(0.5), steady.advance(0.5));
+        assert_eq!(before, plain);
+        arc.retime(2.5, 1.5);
+        let (left, _) = arc.ease(0.001).unwrap();
+        assert!((left - 1.5 * (1.0 - 0.001 / 2.5)).abs() < 1.0e-5, "{left}");
+        assert!(
+            arc.advance(0.001).distance(steady.advance(0.001)) < 0.01,
+            "no jump"
+        );
+        let (left, total) = arc.ease(2.499).unwrap();
+        assert!(
+            left.abs() < 1.0e-5 && (total - 3.0).abs() < 1.0e-5,
+            "{left} {total}"
+        );
+        let at = arc.advance(2.499);
+        assert!(at.distance(impact) < 1.0e-3, "{at}");
+    }
+
+    /// The new delay is held to half and twice what remained, and a second one eases from the
+    /// launch's deadline again.
+    #[test]
+    fn a_new_delay_is_held_to_half_and_twice() {
+        let impact = Vec3::new(40.0, 0.0, 0.0);
+        let arc = launch(0.6, 0.0, Vec3::ZERO, impact, Some(&rec()), 2.0).unwrap();
+        for (delay, lands_in) in [(0.1, 1.0), (0.0, 1.0), (99.0, 4.0), (3.0, 3.0)] {
+            let mut a = arc;
+            a.retime(delay, 2.0);
+            let (left, total) = a.ease(lands_in).unwrap();
+            assert!(left.abs() < 1.0e-5, "{delay}: {left}");
+            assert!((total - lands_in).abs() < 1.0e-5, "{delay}: {total}");
+        }
+        let mut a = arc;
+        a.retime(3.0, 2.0);
+        a.ease(1.0);
+        a.advance(1.0);
+        a.retime(9.0, 5.0 / 3.0);
+        assert_eq!(a.retime.map(|r| (r.before, r.after)), Some((1.0, 2.0)));
+        a.retime = None;
+        assert!(a.ease(0.1).is_none());
     }
 
     #[test]

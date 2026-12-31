@@ -30,6 +30,7 @@ pub(crate) mod wire_audit;
 pub(crate) use motion::{flush_relay, leave_transport};
 pub(crate) use objects::{run_monster_move, tear_down, STAND_STATE_DEAD, UNIT_FLAG2_FEIGN_DEATH};
 pub(crate) use parked::ParkedObjects;
+pub(crate) use world::clear_world_state;
 mod session;
 mod world;
 pub(crate) use session::{control_flag_half, LoadedMap};
@@ -808,15 +809,56 @@ pub(crate) fn send_query_time(world: &mut World) {
 }
 
 /// Our `(flags, standing)` per slot, indexed by `Faction.dbc`'s `reputationIndex`. The standing
-/// excludes the DBC race/class base, which consumers add before ranking. Filled by
+/// excludes the race/class base, which the [`FactionSlots`] column holds. Filled by
 /// `SMSG_INITIALIZE_FACTIONS`, kept current by `SMSG_SET_FACTION_STANDING` (which also reveals)
 /// and `SMSG_SET_FACTION_VISIBLE`. Flag bit `0x08` marks a pane header. Then the `(faction,
 /// reaction)` list `SMSG_SET_FORCED_REACTIONS` replaces whole (the reputation store's forced
-/// reactions), emptied when the world is left (`0x5d24c0`).
+/// reactions), emptied when the world is left (`0x5d24c0`). Then the store's columns the wire
+/// does not carry.
 #[derive(Resource, Default)]
-pub(crate) struct Reputations(pub(crate) Vec<(u8, i32)>, pub(crate) Vec<(u32, u32)>);
+pub(crate) struct Reputations(
+    pub(crate) Vec<(u8, i32)>,
+    pub(crate) Vec<(u32, u32)>,
+    pub(crate) FactionSlots,
+);
+
+/// The reputation store's two other columns per slot (`0xc22b70`, 16 bytes a slot): the faction
+/// id (`+0x0`) and the race/class base (`+0x8`). Only the list's world entry writes them
+/// (`0x5d2d1f`, `0x5d2d6e`) and the game shutdown zeroes them (`0x5d15ba`); every reader takes
+/// them from here, so before the first world entry a slot names faction 0 with base 0.
+pub(crate) struct FactionSlots(
+    pub(crate) [(u32, i32); benilla_protocol::messages::FACTION_LIST_LEN],
+);
+
+impl FactionSlots {
+    pub(crate) const ZERO: Self = Self([(0, 0); benilla_protocol::messages::FACTION_LIST_LEN]);
+
+    /// The faction a slot names, 0 past the store (`0x5d2155`).
+    pub(crate) fn faction(&self, slot: usize) -> u32 {
+        self.0.get(slot).map_or(0, |s| s.0)
+    }
+
+    /// The base a slot carries, 0 past the store.
+    pub(crate) fn base(&self, slot: usize) -> i32 {
+        self.0.get(slot).map_or(0, |s| s.1)
+    }
+}
+
+impl Default for FactionSlots {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
 
 impl Reputations {
+    /// The standing every rank is read from: the slot's stored base plus its wire standing
+    /// (`0x5d05b0`: `0x5d05ea`; `0x5d0600`: `0x5d063a`), 0 without a slot (`0x5d05dd`).
+    pub(crate) fn standing(&self, rep_index: i32) -> i32 {
+        usize::try_from(rep_index).ok().map_or(0, |slot| {
+            self.2.base(slot) + self.0.get(slot).map_or(0, |&(_, wire)| wire)
+        })
+    }
+
     /// The forced-reaction lookup (`0x5d06a0`): the first entry naming the `Faction.dbc` faction.
     pub(crate) fn forced_reaction(&self, faction: u32) -> Option<u32> {
         self.1.iter().find(|&&(f, _)| f == faction).map(|&(_, r)| r)
@@ -2372,10 +2414,12 @@ pub(crate) enum ClientCommand {
     ItemNameQuery {
         entry: u32,
     },
-    /// An account-data request or upload in the world ([`crate::account_data`]). With the world
-    /// stream over and the link parked, as after the logout an Exit Game makes, it goes out on the
-    /// parked session, where 12340's UI shutdown sends it (`0x6b9b90`).
+    /// An account-data request or upload in the world ([`crate::account_data`]). With no world
+    /// writer and the link parked, it goes out on the parked session.
     AccountData(crate::account_data::Wire),
+    /// The world is left and the teardown's sends are queued ahead of this: the write thread may
+    /// hand the writer back to the character park. Nothing goes on the wire.
+    LeftWorld,
     /// A barrier: answered once every command before it is on the wire, the parked session's
     /// included.
     Flush(crossbeam_channel::Sender<()>),

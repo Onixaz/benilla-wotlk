@@ -19,6 +19,7 @@ use benilla_protocol::EntityKind;
 
 use crate::aura_visual::AnimRateFreeze;
 use crate::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, NEVER_SHEATHE};
+use crate::names::CreatureRecord;
 use crate::net::{
     ClientCommand, FacingStep, MonsterMoveCue, MoveEventCue, NetCommands, ObjectStore,
     RemoteMotion, SelfPlayer, Spline, UnitSpeeds,
@@ -195,6 +196,19 @@ fn combat_anim(
 /// own anim outlasts (`0x738000`).
 fn cut_base(drv: &AnimDriver, cut: bool, bone: u16, override_id: Option<u16>) -> bool {
     cut && bone == 0 && (override_id.is_none() || drv.arm.asked_base() != override_id)
+}
+
+/// Whether a unit refuses the flinch (`0x722180`): its template's `type_flags` 0x8, or with no
+/// template, a player, the Knockdown clip (121) playing. A vehicle's own high-priority clip
+/// refuses it too (`0x7571c0`), not read here.
+pub(crate) fn refuses_wound_anim(
+    template: Option<&CreatureRecord>,
+    drv: Option<&AnimDriver>,
+) -> bool {
+    match template {
+        Some(r) => r.type_flags & DO_NOT_PLAY_WOUND_ANIM != 0,
+        None => drv.and_then(AnimDriver::sheath_anim) == Some(select::KNOCKDOWN),
+    }
 }
 
 /// Whether a one-shot is live on the unit; the missile queue polls it to launch a missile whose
@@ -489,11 +503,14 @@ type UnitData = (
     Option<&'static ObjectStore>,
     Option<&'static Wielded>,
     Option<&'static CastHold>,
+    // The held cast (`[unit+0xa60]`), which the sheath reconcile asks.
+    Option<&'static super::Casting>,
     Option<&'static FacingStep>,
     (
         // The attack target `[unit+0xa20]`: the server's attack start or our own swing's send.
         (Has<Engaged>, Has<super::AttackSent>),
-        Has<AutoRepeatArmed>,
+        // `[unit+0xa38] & 0x600`: the armed auto-repeat (`0x200`) and the weapon-visual hold.
+        (Has<AutoRepeatArmed>, Has<super::RangedHold>),
         Has<SelfPlayer>,
         Option<&'static crate::entities::mount::MountBody>,
         Has<crate::net::CreatureSwimming>,
@@ -612,6 +629,8 @@ pub(crate) struct DriveWorld<'w, 's> {
     stopped: Query<'w, 's, (), With<AnimRateFreeze>>,
     /// The player classes' sheath flag.
     classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
+    /// A held cast's record, for its sheath bit.
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
     /// The session seed each unit's own variation stream is cut from.
     session_rng: Res<'w, benilla_assets::AnimRng>,
     /// The scene walk's list, absent from a harness that runs no walk.
@@ -643,6 +662,7 @@ impl DriveWorld<'_, '_> {
             vehicle_tables: self.vehicle_tables.as_deref(),
             stopped: &self.stopped,
             classes: self.classes.as_deref(),
+            spells: self.spells.as_deref(),
             catalog: self.catalog(),
             net: &self.net,
             emote_sounds: self.emote_sounds.as_deref(),
@@ -1000,6 +1020,7 @@ struct UnitCx<'a> {
     creatures: Option<&'a crate::entities::Creatures>,
     vehicle_tables: Option<&'a crate::vehicle::VehicleTables>,
     classes: Option<&'a crate::chr_classes::ChrClassTable>,
+    spells: Option<&'a crate::ui_action::Spells>,
     catalog: Option<&'a AnimDataCatalog>,
     net: &'a NetCommands,
     emote_sounds: Option<&'a EmoteSounds>,
@@ -1045,6 +1066,7 @@ fn drive_unit(
         vehicle_tables,
         stopped,
         classes,
+        spells,
         catalog,
         net,
         emote_sounds,
@@ -1068,10 +1090,11 @@ fn drive_unit(
         store,
         wielded,
         cast_hold,
+        casting,
         facing_step,
         (
             (engaged, attack_sent),
-            auto_repeat,
+            (auto_repeat, ranged_hold),
             is_self,
             mount_body,
             creature_swimming,
@@ -2137,13 +2160,8 @@ fn drive_unit(
     // The stamp of the last torso play, until a re-pick cuts it.
     let mut kit_seq: Option<u64> = None;
     let mut played_oneshot: Option<u16> = None;
-    // `DO_NOT_PLAY_WOUND_ANIM` (`type_flags` 0x8), or for a unit with no template, a player, the
-    // Knockdown clip (121) playing (`0x722180`). Read by the parry and the flinch. A vehicle's own
-    // high-priority clip refuses them too (`0x7571c0`), not read here.
-    let no_wound_anim = match template {
-        Some(_) => type_flags & DO_NOT_PLAY_WOUND_ANIM != 0,
-        None => drv.sheath_anim() == Some(select::KNOCKDOWN),
-    };
+    // Read by the parry and the flinch.
+    let no_wound_anim = refuses_wound_anim(template, Some(&drv));
     // Defense plays after a same-frame own swing or emote: the `$CPP` arm is the later call. Gated
     // alive.
     let defense = pending_defense.get(&entity).and_then(|&vs| {
@@ -2880,6 +2898,13 @@ fn drive_unit(
         }
     };
     if ends {
+        // HoldBow's end with a ranged weapon (`0x73b7be`, BehaviorID 109) plays it again under a
+        // channel or `0x600`, else takes the arrow off the string and re-picks.
+        let bow_held = drv.mode == Mode::Gait
+            && wielded.is_some_and(|w| w.ranged.is_some())
+            && play::base_id(&drv, &player, anims)
+                .is_some_and(|id| select::behavior_of(id, catalog) == select::HOLD_BOW);
+        let bow_sustained = auto_repeat || ranged_hold || channel_spell != 0;
         // The held kit anim, armed as its own id, picks itself again only under kit flag
         // `0x40` (`0x7243cc`); without it no id is picked and the model's own end re-rolls.
         let held = kit_hold.filter(|h| {
@@ -2889,7 +2914,8 @@ fn drive_unit(
                 _ => drv.gait,
             };
             // The movement and fall stages are ahead of the hold's (`0x7245a5`, `0x7245b9`).
-            cast_start.is_none()
+            !bow_held
+                && cast_start.is_none()
                 && (cast_outranks || !moving && !falls)
                 && on_base == Some(hold_armed(h.anim_id))
                 && !h.play.hold_repick()
@@ -2897,6 +2923,26 @@ fn drive_unit(
         let airborne = play::base_id(&drv, &player, anims)
             .is_some_and(|id| select::is_airborne(select::behavior_of(id, catalog)));
         match (drv.mode, window) {
+            // A base play of its own (`0x73b7a6`), so the locks and the override rule it.
+            (Mode::Gait, _) if bow_held && bow_sustained => {
+                if !drv.arm.refuses(select::HOLD_BOW, catalog) {
+                    play::play_requested(
+                        &mut drv,
+                        &mut player,
+                        anims,
+                        select::HOLD_BOW,
+                        true,
+                        relaxed,
+                        1.0,
+                        catalog,
+                        rng,
+                        override_id,
+                        override_raw,
+                        &clock,
+                    );
+                    drv.gait = Some(play::base_play_id(select::HOLD_BOW, override_id, catalog));
+                }
+            }
             // The model's own re-roll (`0x831fc0`), which sets no bit.
             (Mode::Gait | Mode::Swing { .. }, Some(_)) if held.is_some() => {
                 if let Mode::Swing { id, .. } = drv.mode {
@@ -2947,6 +2993,11 @@ fn drive_unit(
             (Mode::Swing { under: Some(_), .. }, _) => {}
             // Any other anim's end re-picks (`0x73ba72`).
             _ => {
+                // The arm takes the ammo model alone off (`0x73b804`-`0x73b80b`), so its display
+                // stays cached; the latch's fall resets the weapon's sequence (`0x73b82b`).
+                if bow_held && nock_latched {
+                    commands.entity(entity).remove::<super::NockLatch>();
+                }
                 drv.mode = Mode::Gait;
                 drv.gait = None;
                 drv.base_ended = true;
@@ -3652,6 +3703,13 @@ fn drive_unit(
         || (mounted && drv.sheath_cur.unwrap_or(0) != 0)
     {
         let cur = drv.sheath_cur.unwrap_or(0);
+        // No channel holds it, and a cast with no precast anim does. A missing record stows nothing
+        // (`0x738313`).
+        let held_cast = casting.map(|c| {
+            spells
+                .and_then(|s| s.catalog.get(c.spell_id))
+                .is_some_and(|d| !d.leaves_sheath_while_cast())
+        });
         let anim = played_oneshot
             .or(hold_played)
             .or_else(|| drv.active_anim())
@@ -3671,9 +3729,28 @@ fn drive_unit(
         };
         let flags =
             select::kept_weapon_flags(catalog.map_or(0, |cat| cat.weapon_flags(anim)), cur, keeps);
-        if let Some(forced) =
-            select::reconcile_sheath(cur, anim, flags, engaged, is_self, sheath_byte, mounted)
-        {
+        // `0x738180` also decides whether held props may show: a stowing clip, a held cast or a
+        // target under a combat clip says no (`0x73822e`, `0x73833d`, `0x7383a0`), reaching the
+        // end says yes (`0x738432`), and every other leg leaves the answer.
+        if flags & 4 != 0 {
+            drv.clip_allows_props = false;
+        } else if cur != 2 {
+            if precast || (engaged && select::is_combat_anim(anim)) {
+                drv.clip_allows_props = false;
+            } else if !engaged && flags & (0x10 | 0x20) == 0 && (is_self || cur == sheath_byte) {
+                drv.clip_allows_props = true;
+            }
+        }
+        if let Some(forced) = select::reconcile_sheath(
+            cur,
+            anim,
+            flags,
+            engaged,
+            is_self,
+            sheath_byte,
+            mounted,
+            held_cast,
+        ) {
             // The reference brackets every ranged kit play with ranged snaps, before and after, so
             // a live ranged hold resolves a stow or a melee draw to 2.
             let forced = if forced != 2 && cast_hold.is_some_and(|h| h.ranged) {

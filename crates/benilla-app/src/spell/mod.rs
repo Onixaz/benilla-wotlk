@@ -49,7 +49,7 @@ pub(crate) use cast_target::{
     AutoChecks, AutoDismount, AutoPosture, AutoSelfCast, SecureAbilityToggle,
 };
 pub(crate) use combo::ComboPoints;
-pub(crate) use cooldowns::Cooldowns;
+pub(crate) use cooldowns::{CooldownList, Cooldowns};
 pub(crate) use inflight::{
     auto_repeat_finish, auto_repeat_melee_leave, cancel_auto_repeat_records_and_tail,
     cancel_auto_repeat_records_started, cancel_auto_repeat_world, cancel_casts_at,
@@ -64,7 +64,8 @@ pub(crate) use range_check::{range_check, RangeFacts};
 pub(crate) use range_units::{RangeUnits, DEFAULT_REACH};
 // `TargetingWants` is exported for the ground reticle, which draws for the location word alone.
 pub(crate) use targeting::{
-    ground_cast_radius, CorpsePick, PicksSelf, ScriptCursor, SpellTargeting, TargetingWants,
+    ground_cast_radius, CorpsePick, GroundTrack, PicksSelf, ScriptCursor, SpellTargeting,
+    TargetingWants,
 };
 
 /// A script cast's inputs, the cast tail the action bar uses, for the spellbook's and the stance
@@ -112,6 +113,7 @@ impl Plugin for SpellPlugin {
             .init_resource::<AutoPosture>()
             .init_resource::<SecureAbilityToggle>()
             .init_resource::<SpellTargeting>()
+            .init_resource::<GroundTrack>()
             .init_resource::<HeldForPick>()
             .init_resource::<targeting::EnchantConfirmItem>()
             .init_resource::<targeting::PicksSelf>()

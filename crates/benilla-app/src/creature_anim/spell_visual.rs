@@ -1,6 +1,7 @@
 //! The spell-visual data (`SpellVisual.dbc` × `SpellVisualKit.dbc`) and the cast-edge router, the
 //! one place spell ids resolve to animations, sounds and effect models.
 
+pub(super) mod held_prop;
 #[cfg(test)]
 mod tests;
 
@@ -38,7 +39,7 @@ const LOOT_FX_KEY: u32 = u32::MAX;
 /// Wire result 187, the one reason byte the end-cast keeps the held model for (`0x7feeb0`).
 const LAUNCH_RESULT: u8 = 187;
 
-/// Whether a cast's end drops its held missile model: a failure of a numbered cast whose
+/// Whether a cast's end drops its held missile model and fizzles its missiles: a failure of a numbered cast whose
 /// `SpellMissile` row has flag 1, tested on the reason byte as sent (`0x7feeb0`).
 fn end_cast_clears_hold(
     spells: &crate::ui_action::Spells,
@@ -96,6 +97,8 @@ pub(crate) enum SpellKitSound {
         kit_sound: u32,
         /// Whether one of the kit's effect models plays it, as [`kit_sound_by_model`].
         by_model: bool,
+        /// The unit that plays the kit, if one does.
+        caster: Option<Entity>,
         hold: Option<(Entity, u32, u32, LoopHold)>,
     },
 }
@@ -152,8 +155,10 @@ pub(crate) enum SpellKitShake {
 /// path does, so a cast's GO never takes the same spell's aura models.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FxClass {
-    /// Precast and channel holds, reaped by the cast router's edges.
+    /// Channel and other holds, which a cast's end leaves.
     Hold,
+    /// A precast kit's models, which a cast's end takes (`0x7fec2f`).
+    PrecastKit,
     /// Stage 2 under a live aura, reaped only by [`arm_aura_state_fx`].
     AuraState,
     /// The missile model held on the caster during the cast, one per unit: a new hold, the
@@ -255,12 +260,16 @@ pub(crate) struct MissileRelease {
 }
 
 /// What a [`MissileRelease`] does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ReleaseKind {
     /// Launch the caster's queue now and drop its held model (`0x72e240`).
     Fire,
-    /// Drop the held model of this cast count alone (`0x71bff0`).
-    Clear(u8),
+    /// Drop the held model of this cast count alone (`0x71bff0`) and fizzle its missiles in
+    /// flight (`0x6ff250`).
+    Clear { cast_count: u8, spell_id: u32 },
+    /// Our flying cast's GO: its missiles of this cast count land `delay` seconds from now
+    /// (`0x80f5df`, `0x6ff210`).
+    Retime { cast_id: u8, delay: f32 },
 }
 
 /// A kit play whose `CharProc` slots name a beam, the dispatcher's chain case, run at the kit tail
@@ -793,6 +802,7 @@ fn play_point_targeting_kit(
             pos: at,
             kit_sound,
             by_model,
+            caster: Some(caster),
             hold: Some((caster, spell_id, kit.id, LoopHold::Targeting(0))),
         });
     }
@@ -1783,6 +1793,7 @@ fn play_models_at(
             pos,
             kit_sound,
             by_model: carried,
+            caster: owner.map(|(unit, _)| unit),
             hold: own.map(|(unit, spell)| (unit, spell, kit.id, LoopHold::OneShot)),
         });
     }
@@ -2469,7 +2480,7 @@ fn clear_cast_state(
     out.fx.write(SpellKitFx::Reap {
         entity,
         spell_id,
-        class: FxClass::Hold,
+        class: FxClass::PrecastKit,
     });
     let kit = resolve_kit(spells, visuals, spell_id, |s| s.precast, weapon);
     clear_visual_kit(clears, entity, kit.as_ref());
@@ -2611,7 +2622,7 @@ fn play_precast_kit(
             entity,
             spell_id,
             persistent: true,
-            class: FxClass::Hold,
+            class: FxClass::PrecastKit,
             stage: FxStage::Relive,
             effects,
         });
@@ -3118,7 +3129,7 @@ pub(super) fn route_cast_visuals(
                     out.fx.write(SpellKitFx::Reap {
                         entity: ev.entity,
                         spell_id: prior,
-                        class: FxClass::Hold,
+                        class: FxClass::PrecastKit,
                     });
                     let kit = resolve_kit(
                         spells,
@@ -3392,7 +3403,10 @@ pub(super) fn route_cast_visuals(
                     releases.write(MissileRelease {
                         caster: ev.entity,
                         seq: ev.seq,
-                        kind: ReleaseKind::Clear(ev.cast_count),
+                        kind: ReleaseKind::Clear {
+                            cast_count: ev.cast_count,
+                            spell_id: ev.spell_id,
+                        },
                     });
                 }
             }
@@ -3524,11 +3538,22 @@ pub(super) fn route_cast_visuals(
                 }
             }
         } else {
-            // A trajectory cast of ours already launched its missile locally (`0x80e1b0`).
+            // A trajectory cast of ours already launched its missile locally (`0x80e1b0`): the GO
+            // only gives it the server's delay (`0x80f48d`).
             if local_gos
                 .as_deref_mut()
                 .is_some_and(|l| l.take(go.caster, go.spell_id))
             {
+                if let Some(t) = go.trajectory {
+                    releases.write(MissileRelease {
+                        caster: go.caster,
+                        seq: go.seq,
+                        kind: ReleaseKind::Retime {
+                            cast_id: t.cast_id,
+                            delay: t.delay,
+                        },
+                    });
+                }
                 continue;
             }
             // Missiles need a visual row with a missile or an ammo model (`0x7fffb0`, `0x800120`).
@@ -3811,6 +3836,7 @@ type AuraArmLanes<'w, 's> = (
     // Each unit's mount animation (`unit+0xb7c`), set by a mount aura's add and reset on its
     // removal for our own player (`0x724820`, `0x71e930`).
     Query<'w, 's, &'static mut MountAnim>,
+    Option<ResMut<'w, held_prop::HandProps>>,
 );
 
 /// One state-kit play the applied core admits: the unit, the spell and the play's guid;
@@ -3844,7 +3870,7 @@ fn clear_spell_visuals(
     entity: Entity,
     spell_id: u32,
 ) {
-    for class in [FxClass::AuraState, FxClass::Hold] {
+    for class in [FxClass::AuraState, FxClass::Hold, FxClass::PrecastKit] {
         fx.write(SpellKitFx::Reap {
             entity,
             spell_id,
@@ -3996,6 +4022,7 @@ pub(crate) fn arm_aura_state_fx(
         mut anim_effects,
         torsos,
         mut mount_anims,
+        mut props,
     ) = lanes;
     // No active player sees nothing gated (`0x72496a` returns on a null player).
     let self_player = self_store.iter().next();
@@ -4336,6 +4363,10 @@ pub(crate) fn arm_aura_state_fx(
             effects.len()
         );
         stow_for_weapon_effects(&mut sheaths, spells, entity, spell_id, &kit);
+        // The gate reads this play's models as up again.
+        if let Some(p) = props.as_mut() {
+            p.played(entity, spell_id);
+        }
         play_body_procs(&mut body, entity, spell_id, &kit);
         if let Some(trail) = kit.trail_proc() {
             trails.write(crate::weapon_trail::TrailArm { entity, trail });

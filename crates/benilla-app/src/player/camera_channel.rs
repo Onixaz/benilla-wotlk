@@ -172,6 +172,14 @@ impl SmoothChannel {
         Armed::Started
     }
 
+    /// Moves the target of a tween in flight, which eases on to it; `false` with none in flight.
+    pub(super) fn move_goal(&mut self, goal: impl FnOnce(f32) -> f32) -> bool {
+        if self.flight.is_some() {
+            self.to = goal(self.to);
+        }
+        self.flight.is_some()
+    }
+
     /// Starts the tween over from `live`, to the same target in `duration` seconds, under the memo of
     /// the last request, so arming that target again is still a repeat (`0x60772c`-`0x60774c`).
     pub(super) fn restart(&mut self, live: f32, duration: f32) {

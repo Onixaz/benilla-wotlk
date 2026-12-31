@@ -66,6 +66,10 @@ const FLAG_DEST_ATTACH_IS_ID: u32 = 0x200;
 /// `SpellVisual` flags bit: the missile's model is held on the caster from cast start (`0x7fa41d`).
 const FLAG_PRECAST_MISSILE: u32 = 0x20;
 
+/// `SpellVisual` flags bit: the state kit, a held prop, shows only with the unit's weapons stowed, no
+/// cast held and the playing clip allowing it (`0x720400`).
+const FLAG_STATE_KIT_NEEDS_STOWED: u32 = 0x8;
+
 /// The table index a unit reads as its held weapon (`0x71a823`).
 const HELD_WEAPON_INDEX: u32 = 13;
 
@@ -250,7 +254,7 @@ pub struct VisualStages {
     /// Column 7, `HasMissile`: when set and `Spell.dbc` Speed > 0, `SMSG_SPELL_GO` leaves
     /// [`Self::impact_area_kit`] to the missile's landing (`0x80ef53`).
     pub missile_gate: u32,
-    /// Column 13, the row's flags; [`FLAG_DEST_ATTACH_IS_ID`] is the one read.
+    /// Column 13, the row's flags.
     pub flags: u32,
     /// Column 14, the caster impact kit the ranged merge fills (`0x720f80`).
     pub caster_impact: u32,
@@ -336,6 +340,11 @@ impl VisualStages {
         (self.missile_source_attach != NONE_SENTINEL)
             .then(|| self.unit_effect_attachment(self.missile_source_attach))
             .flatten()
+    }
+
+    /// Whether the state kit follows the unit's weapons and casts ([`FLAG_STATE_KIT_NEEDS_STOWED`]).
+    pub fn state_kit_needs_stowed(&self) -> bool {
+        self.flags & FLAG_STATE_KIT_NEEDS_STOWED != 0
     }
 
     /// The attachment a [`FLAG_PRECAST_MISSILE`] row holds column 8's model at during the cast,
@@ -475,6 +484,8 @@ pub struct SpellVisualCatalog {
     kits: HashMap<u32, VisualKit>,
     /// `SpellVisualEffectName` id → model path (field 2).
     effect_paths: HashMap<u32, String>,
+    /// `SpellVisualEffectName` id → its area effect size, column 3.
+    effect_area_sizes: HashMap<u32, f32>,
     /// `SpellVisualEffectName` id → its scale columns.
     effect_scales: HashMap<u32, EffectScale>,
     /// The `"HARDCODED *"` rows, name → (id, path): the effects the engine spawns itself, which the
@@ -506,6 +517,7 @@ impl SpellVisualCatalog {
             visuals,
             kits,
             effect_paths,
+            effect_area_sizes: HashMap::new(),
             effect_scales: HashMap::new(),
             hardcoded: HashMap::new(),
             chain_effects: HashMap::new(),
@@ -629,6 +641,18 @@ impl SpellVisualCatalog {
     /// A `SpellVisualEffectName` id's scale columns.
     pub fn effect_scale(&self, effect_id: u32) -> Option<EffectScale> {
         self.effect_scales.get(&effect_id).copied()
+    }
+
+    /// Seed one `SpellVisualEffectName` area effect size, for tests.
+    #[must_use]
+    pub fn with_effect_area_size(mut self, id: u32, size: f32) -> Self {
+        self.effect_area_sizes.insert(id, size);
+        self
+    }
+
+    /// A `SpellVisualEffectName` id's area effect size, the model's authored radius in yards.
+    pub fn effect_area_size(&self, effect_id: u32) -> Option<f32> {
+        self.effect_area_sizes.get(&effect_id).copied()
     }
 
     /// A `SpellVisualEffectName` id's model path; an empty path reads as `None`.
@@ -920,9 +944,13 @@ pub fn load_spell_visual_catalog(chain: &mut Chain) -> Result<SpellVisualCatalog
     )?;
     let mut effect_paths = HashMap::with_capacity(sven_set.records().len());
     let mut effect_scales = HashMap::with_capacity(sven_set.records().len());
+    let mut effect_area_sizes = HashMap::with_capacity(sven_set.records().len());
     let mut hardcoded = HashMap::new();
     for r in sven_set.records() {
         let Some(id) = u32_at(r, 0) else { continue };
+        if let Some(size) = f32_at(r, 3) {
+            effect_area_sizes.insert(id, size);
+        }
         if let (Some(scale), Some(min), Some(max)) = (f32_at(r, 4), f32_at(r, 5), f32_at(r, 6)) {
             effect_scales.insert(id, EffectScale { scale, min, max });
         }
@@ -963,6 +991,7 @@ pub fn load_spell_visual_catalog(chain: &mut Chain) -> Result<SpellVisualCatalog
         visuals,
         kits,
         effect_paths,
+        effect_area_sizes,
         effect_scales,
         hardcoded,
         chain_effects,

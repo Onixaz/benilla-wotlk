@@ -848,7 +848,8 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
             reaps,
             [
                 (FOOD, super::FxClass::AuraState),
-                (FOOD, super::FxClass::Hold)
+                (FOOD, super::FxClass::Hold),
+                (FOOD, super::FxClass::PrecastKit)
             ]
         );
     }
@@ -1611,7 +1612,7 @@ fn a_dest_go_plays_the_instant_area_kit_at_the_point() {
     assert!(
         matches!(
             sounds[..],
-            [SpellKitSound::PlayAt { pos, kit_sound, by_model: true, hold: None }] if pos == at && kit_sound == SPARK
+            [SpellKitSound::PlayAt { pos, kit_sound, by_model: true, hold: None, .. }] if pos == at && kit_sound == SPARK
         ),
         "the kit sound at the point: {sounds:?}"
     );
@@ -3705,7 +3706,7 @@ fn a_replaced_cast_takes_its_precast_kits_effects() {
                 .resource_mut::<Messages<SpellKitFx>>()
                 .drain()
                 .filter(|fx| {
-                    matches!(fx, SpellKitFx::Reap { entity, spell_id: SPELL, class: super::FxClass::Hold }
+                    matches!(fx, SpellKitFx::Reap { entity, spell_id: SPELL, class: super::FxClass::PrecastKit }
                         if *entity == unit)
                 })
                 .count();
@@ -3975,6 +3976,95 @@ fn a_running_channel_cast_again_keeps_its_hold() {
         app.world_mut().entity_mut(unit).insert(channel(0));
         app.update();
         assert_eq!(anim(&app, unit), None, "the cleared field ends it");
+    }
+}
+
+/// Cast again, a running channel keeps its kit's models: a cast's end takes the precast kit's alone
+/// (`0x7fec2f`), and the field clearing takes the channel's (`0x73ebb4`).
+#[test]
+fn a_running_channel_cast_again_keeps_its_models() {
+    const CHANNEL_KIT: u32 = 2;
+    let go = CastEventKind::Go { ends_cast: true };
+    let start = CastEventKind::Start { visuals: true };
+    let fail = CastEventKind::Fail {
+        interrupt: true,
+        wire_reason: 0,
+        ends_cast: true,
+    };
+    let kit = |id, effect| {
+        let mut kit = VisualKit {
+            id,
+            ..Default::default()
+        };
+        kit.effect_slots[0] = Some(effect);
+        (id, kit)
+    };
+    // The kits whose models the unit wears, as `spell_fx` takes the frame's messages: the kit
+    // clears first, then the plays and reaps in order.
+    fn step(app: &mut App, live: &mut Vec<(super::FxClass, u32)>) -> Vec<u32> {
+        app.update();
+        let world = app.world_mut();
+        for clear in world
+            .resource_mut::<Messages<super::KitEffectClear>>()
+            .drain()
+        {
+            live.retain(|&(_, kit)| kit != clear.kit_id);
+        }
+        for fx in world.resource_mut::<Messages<SpellKitFx>>().drain() {
+            match fx {
+                SpellKitFx::Begin { class, effects, .. } => {
+                    live.extend(effects.iter().map(|e| (class, e.kit_id)));
+                }
+                SpellKitFx::Reap { class, .. } => live.retain(|&(c, _)| !class.reaps(c)),
+                SpellKitFx::Hold { .. } => {}
+            }
+        }
+        live.iter().map(|&(_, kit)| kit).collect()
+    }
+    for end in [go, fail, CastEventKind::Replaced] {
+        for same_frame in [false, true] {
+            let mut app = app();
+            app.world_mut().resource_mut::<SpellVisuals>().0 =
+                SpellVisualCatalog::from_tables_with_paths(
+                    HashMap::from([(
+                        VISUAL,
+                        VisualStages {
+                            precast: PRECAST_KIT,
+                            channel: CHANNEL_KIT,
+                            ..Default::default()
+                        },
+                    )]),
+                    HashMap::from([kit(PRECAST_KIT, 10), kit(CHANNEL_KIT, 11)]),
+                    HashMap::from([
+                        (10, "Spells\\Precast.mdx".to_string()),
+                        (11, "Spells\\Channel.mdx".to_string()),
+                    ]),
+                );
+            let store = |spell| {
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,
+                    spell,
+                )]))
+            };
+            let unit = app.world_mut().spawn(store(SPELL)).id();
+            let mut live = Vec::new();
+            assert_eq!(step(&mut app, &mut live), [CHANNEL_KIT]);
+
+            app.world_mut()
+                .write_message(cast_event(unit, SPELL, start));
+            if !same_frame {
+                assert_eq!(step(&mut app, &mut live), [CHANNEL_KIT, PRECAST_KIT]);
+            }
+            app.world_mut().write_message(cast_event(unit, SPELL, end));
+            assert_eq!(
+                step(&mut app, &mut live),
+                [CHANNEL_KIT],
+                "{end:?}, same frame: {same_frame}"
+            );
+
+            app.world_mut().entity_mut(unit).insert(store(0));
+            assert!(step(&mut app, &mut live).is_empty());
+        }
     }
 }
 
@@ -4350,9 +4440,10 @@ fn hold_edges(app: &mut App) -> Vec<HoldEdge> {
         app.world_mut()
             .resource_mut::<Messages<super::MissileRelease>>()
             .drain()
-            .map(|r| match r.kind {
-                super::ReleaseKind::Fire => HoldEdge::Fire,
-                super::ReleaseKind::Clear(n) => HoldEdge::Clear(n),
+            .filter_map(|r| match r.kind {
+                super::ReleaseKind::Fire => Some(HoldEdge::Fire),
+                super::ReleaseKind::Clear { cast_count, .. } => Some(HoldEdge::Clear(cast_count)),
+                super::ReleaseKind::Retime { .. } => None,
             }),
     );
     out
@@ -7098,7 +7189,13 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
         points: Vec::new(),
         ammo: None,
         seq,
-        trajectory: None,
+        trajectory: Some(super::super::Trajectory {
+            pitch: 0.5,
+            speed: 30.0,
+            delay: 1.5,
+            caster: PET,
+            cast_id: 1,
+        }),
         reflected: 0,
         reflects: Vec::new(),
         caster_guid: PET,
@@ -7106,6 +7203,20 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
     });
     app.update();
     assert_eq!(played(&mut app), (0, 0), "the server's GO adds neither");
+    let retimed: Vec<_> = app
+        .world_mut()
+        .resource_mut::<Messages<super::MissileRelease>>()
+        .drain()
+        .filter_map(|r| match r.kind {
+            super::ReleaseKind::Retime { cast_id, delay } => Some((r.caster, cast_id, delay)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        retimed,
+        [(mover, 1, 1.5)],
+        "it re-times the flying one instead"
+    );
 }
 
 /// The anim-kit effect list hooks the three effect clears the reference ports: the kit clear

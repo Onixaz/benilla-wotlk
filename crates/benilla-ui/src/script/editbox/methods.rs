@@ -1,6 +1,7 @@
 //! The EditBox Lua method table (`REG_EDITBOX_METHODS`), consulted before the shared frame
 //! table; each method routes through the parent module's primitives.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, Table, Value};
 
 use crate::script::object::frame_handle_of;
@@ -255,14 +256,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     m.set(
         "SetHistoryLines",
-        lua.create_function(|lua, (this, n): (Table, i64)| {
-            with_editbox(lua, &this, |eb| {
-                eb.history_max = n.max(0) as usize;
-                let over = eb.history.len().saturating_sub(eb.history_max);
-                if over > 0 {
-                    eb.history.drain(..over);
-                }
-            })
+        lua.create_function(|lua, (this, n): (Table, NumArg)| {
+            // `is-number` and `_ftol2` (`0x9767b5`) above 0, else the usage error (`0x9767cc`).
+            let n = super::positive_lines(lua, &this, n, "SetHistoryLines(numLines)")?;
+            with_editbox(lua, &this, |eb| eb.set_history_lines(n as usize))
         })?,
     )?;
     m.set(

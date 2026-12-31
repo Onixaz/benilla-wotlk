@@ -18,7 +18,7 @@ use bevy::prelude::*;
 use benilla_formats::{SpellDisplay, SpellRange};
 
 use crate::chr_classes::ChrClassTable;
-use crate::items::Items;
+use crate::items::{Items, EQUIPMENT_SLOT_MAINHAND};
 use crate::net::{ObjectStore, Objects, SelfPlayer};
 
 /// SpellModOps per row: the index stride.
@@ -38,11 +38,13 @@ pub(crate) const OP_CAST_TIME: u8 = 10;
 pub(crate) const OP_RANGE: u8 = 5;
 /// The ranged equipment slot, 0-based (`0x7ff6c3`).
 const EQUIPMENT_SLOT_RANGED: u8 = 17;
+/// `AttributesEx6` bit 31: op 11 leaves the category cooldown alone (`0x7ff046`).
+const ATTR_EX6_NO_CATEGORY_COOLDOWN_MODS: u32 = 0x8000_0000;
 /// The radius lookup (`0x8019c0`) applies op 6 before the reticle's 20-yard cap.
 pub(crate) const OP_RADIUS: u8 = 6;
 /// The cooldown start (`0x805d70`) applies op 21 to `startRecoveryTime`.
 pub(crate) const OP_GCD: u8 = 21;
-/// `0x7fef60` and the tooltip apply op 11 to both recovery columns.
+/// Op 11 applies to both recovery columns, the category one through `0x7fef60`.
 pub(crate) const OP_COOLDOWN: u8 = 11;
 
 /// `AttributesEx3` bit 29: a spell carrying it takes no modifier (`0x7fd970`).
@@ -101,6 +103,9 @@ pub(crate) struct SpellModifiers {
     cost: CostInputs,
     /// The `RangedModRange` of the ranged-slot item, its template cached (`0x7ff6c3`).
     ranged_mod_range: Option<f32>,
+    /// The delay in ms of the main-hand item, broken or disarmed too, its template cached
+    /// (`0x7fef60`).
+    main_hand_delay_ms: Option<u32>,
 }
 
 impl Default for SpellModifiers {
@@ -111,6 +116,7 @@ impl Default for SpellModifiers {
             class_family: 0,
             cost: CostInputs::default(),
             ranged_mod_range: None,
+            main_hand_delay_ms: None,
         }
     }
 }
@@ -224,13 +230,31 @@ impl SpellModifiers {
         self.modifiers(d, op).map_or(value, |m| m.apply(value))
     }
 
-    /// The reference applies op 11 separately to RecoveryTime and to CategoryRecoveryTime after the
-    /// reference adds the ranged attack time to the latter.
+    /// The player's own `(recovery, category recovery)` for a spell: op 11 on the recovery, and
+    /// on the category time the adjustment `0x7fef60`. A `SpellCategory` flag-1 category scales
+    /// by the main-hand delay / 1000, then `ranged_ms` adds, then op 11 unless `AttributesEx6`
+    /// bit 31.
     pub(crate) fn spell_cooldowns(&self, d: &SpellDisplay, ranged_ms: u32) -> (u32, u32) {
-        let recovery = self.apply(d, OP_COOLDOWN, d.recovery_ms as i32).max(0) as u32;
-        let category_base = d.category_recovery_ms.saturating_add(ranged_ms);
-        let category = self.apply(d, OP_COOLDOWN, category_base as i32).max(0) as u32;
-        (recovery, category)
+        let mut category = d.category_recovery_ms as i32;
+        if let Some(delay) = self.main_hand_delay_ms.filter(|_| d.category_weapon_speed) {
+            category = category.wrapping_mul(delay as i32) / 1000;
+        }
+        self.op_11_cooldowns(d, category.saturating_add_unsigned(ranged_ms))
+    }
+
+    /// The pet's pair: the adjustment's pet flag skips the weapon and ranged legs (`0x7fef97`).
+    pub(crate) fn pet_cooldowns(&self, d: &SpellDisplay) -> (u32, u32) {
+        self.op_11_cooldowns(d, d.category_recovery_ms as i32)
+    }
+
+    fn op_11_cooldowns(&self, d: &SpellDisplay, category: i32) -> (u32, u32) {
+        let recovery = self.apply(d, OP_COOLDOWN, d.recovery_ms as i32);
+        let category = if d.attributes_ex6 & ATTR_EX6_NO_CATEGORY_COOLDOWN_MODS == 0 {
+            self.apply(d, OP_COOLDOWN, category)
+        } else {
+            category
+        };
+        (recovery.max(0) as u32, category.max(0) as u32)
     }
 
     /// The reference's float applier `0x7fdba0`: add the flat integer, then multiply by the
@@ -320,6 +344,18 @@ pub(crate) fn track_cost_inputs(
         let rows = tables.gt.rows(id) as i32;
         mods.set_npc_cost_scaler((0..rows).map(|row| tables.gt.lookup(id, row, 0)));
     }
+    // Ahead of the early return: with no player object the adjustment scales nothing.
+    let main_hand_delay_ms = self_q.iter().next().and_then(|store| {
+        let guid = store
+            .0
+            .player_inv_slot(EQUIPMENT_SLOT_MAINHAND)
+            .filter(|&g| g != 0)?;
+        let entry = objects.object(guid)?.object_entry()?;
+        Some(items.as_deref()?.template_cached(entry)?.delay_ms)
+    });
+    if mods.main_hand_delay_ms != main_hand_delay_ms {
+        mods.main_hand_delay_ms = main_hand_delay_ms;
+    }
     let (Some(store), Some(items)) = (self_q.iter().next(), items) else {
         return;
     };
@@ -362,6 +398,112 @@ mod tests {
         let mut mods = SpellModifiers::default();
         mods.set_class_family(3);
         mods
+    }
+
+    /// A mage spell with a 2 s recovery and a 10 s category cooldown in a weapon-delay category.
+    fn weapon_category_spell() -> SpellDisplay {
+        SpellDisplay {
+            recovery_ms: 2_000,
+            category_recovery_ms: 10_000,
+            category_weapon_speed: true,
+            ..mage(&[5])
+        }
+    }
+
+    fn armed(delay_ms: u32) -> SpellModifiers {
+        SpellModifiers {
+            main_hand_delay_ms: Some(delay_ms),
+            ..mage_tables()
+        }
+    }
+
+    #[test]
+    fn a_weapon_category_scales_by_the_main_hand_delay_for_us_alone() {
+        let d = weapon_category_spell();
+        let mods = armed(2_600);
+        assert_eq!(mods.spell_cooldowns(&d, 0), (2_000, 26_000));
+        assert_eq!(mods.pet_cooldowns(&d), (2_000, 10_000));
+        // The ranged pad adds after the scale.
+        assert_eq!(mods.spell_cooldowns(&d, 1_500), (2_000, 27_500));
+        // An unflagged category is not scaled.
+        let plain = SpellDisplay {
+            category_weapon_speed: false,
+            ..d
+        };
+        assert_eq!(mods.spell_cooldowns(&plain, 0), (2_000, 10_000));
+    }
+
+    #[test]
+    fn a_weapon_category_with_no_main_hand_keeps_its_time() {
+        let d = weapon_category_spell();
+        assert_eq!(mage_tables().spell_cooldowns(&d, 0), (2_000, 10_000));
+    }
+
+    #[test]
+    fn the_ranged_pad_is_ours_and_not_the_pets() {
+        let d = SpellDisplay {
+            category_recovery_ms: 10_000,
+            ..Default::default()
+        };
+        let mods = SpellModifiers::default();
+        assert_eq!(mods.spell_cooldowns(&d, 1_500), (0, 11_500));
+        assert_eq!(mods.pet_cooldowns(&d), (0, 10_000));
+    }
+
+    #[test]
+    fn attributes_ex6_bit_31_keeps_op_11_off_the_category_alone() {
+        let mut d = SpellDisplay {
+            category_weapon_speed: false,
+            ..weapon_category_spell()
+        };
+        let mut mods = mage_tables();
+        mods.set(false, 5, OP_COOLDOWN, -50);
+        assert_eq!(mods.spell_cooldowns(&d, 0), (1_000, 5_000));
+        assert_eq!(mods.pet_cooldowns(&d), (1_000, 5_000));
+        d.attributes_ex6 = 0x8000_0000;
+        assert_eq!(mods.spell_cooldowns(&d, 0), (1_000, 10_000));
+        assert_eq!(mods.pet_cooldowns(&d), (1_000, 10_000));
+    }
+
+    /// The item in slot 15 gives the delay, a disarmed one too; no player object, no delay.
+    #[test]
+    fn the_main_hand_delay_follows_the_equipped_item() {
+        use benilla_protocol::field;
+        use benilla_protocol::ObjectFields;
+        use bevy::ecs::system::RunSystemOnce;
+
+        const INV_MAINHAND: u16 = field::FIELD_PLAYER_INV_SLOT_HEAD + 2 * 15;
+        let mut deps = crate::items::TestDeps::new();
+        deps.spawn_item(
+            0x2a,
+            ObjectFields::from_pairs(&[(field::FIELD_OBJECT_ENTRY, 500)]),
+        );
+        deps.items.insert_template(
+            500,
+            Some(benilla_protocol::messages::ItemInfo {
+                delay_ms: 2_600,
+                ..crate::items::test_template("Sword")
+            }),
+        );
+        let mut world = deps.world;
+        world.insert_resource(deps.items);
+        world.init_resource::<SpellModifiers>();
+        let me = world
+            .spawn((
+                SelfPlayer,
+                ObjectStore(ObjectFields::from_pairs(&[
+                    (field::FIELD_UNIT_FLAGS, 0x0020_0000),
+                    (INV_MAINHAND, 0x2a),
+                ])),
+            ))
+            .id();
+        world.run_system_once(track_cost_inputs).expect("track");
+        let delay = |w: &World| w.resource::<SpellModifiers>().main_hand_delay_ms;
+        assert_eq!(delay(&world), Some(2_600));
+
+        world.despawn(me);
+        world.run_system_once(track_cost_inputs).expect("track");
+        assert_eq!(delay(&world), None);
     }
 
     /// Uses the asymmetric pair (5, 14): a transposed index would serve bit 14's spell instead.

@@ -1000,16 +1000,28 @@ fn the_time_remaining_is_the_expiry_less_now_as_a_dword() {
     assert!(past > u32::MAX - 2_000, "{past}");
 }
 
-/// The name watch's rename evicts the pet's cached name in the handler's world step, as no system holding the VM writes the name cache, and the next resolve asks it again (#1304).
-#[test]
-fn a_renamed_pets_name_is_asked_again() {
-    use benilla_protocol::field::{FIELD_UNIT_PETNUMBER, FIELD_UNIT_PET_NAME_TIMESTAMP};
-    use bevy::prelude::*;
-    const PET: u64 = 0xF140_0000_2A00_0001;
-    const NUMBER: u32 = 42;
+const RENAMED_PET: u64 = 0xF140_0000_2A00_0001;
+const RENAMED_NUMBER: u32 = 42;
 
+fn stamped_pet_store(stamp: u32) -> ObjectStore {
+    use benilla_protocol::field::{FIELD_UNIT_PETNUMBER, FIELD_UNIT_PET_NAME_TIMESTAMP};
+    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+        (2, 0x9),
+        (FIELD_UNIT_PETNUMBER, RENAMED_NUMBER),
+        (FIELD_UNIT_PET_NAME_TIMESTAMP, stamp),
+    ]))
+}
+
+/// Our pet in view under name timestamp 100, its record `"Rex"` under the same, and the queries sent.
+fn named_pet_rig() -> (
+    bevy::prelude::App,
+    bevy::prelude::Entity,
+    crossbeam_channel::Receiver<ClientCommand>,
+) {
+    use bevy::prelude::*;
     let mut names = crate::names::NameCache::default();
-    names.insert_pet(NUMBER, "Rex".into());
+    names.insert_pet(RENAMED_NUMBER, "Rex".into());
+    names.set_pet_stamp(RENAMED_NUMBER, 100);
     let mut app = App::new();
     app.add_message::<crate::net::FieldChanged>()
         .init_resource::<crate::net::GuidIndex>()
@@ -1017,23 +1029,16 @@ fn a_renamed_pets_name_is_asked_again() {
         .insert_resource(names)
         .insert_resource(PetBar {
             spells: PetSpells {
-                pet_guid: PET,
+                pet_guid: RENAMED_PET,
                 ..Default::default()
             },
             ..Default::default()
         });
     let (tx, rx) = crossbeam_channel::unbounded();
     app.insert_resource(NetCommands(tx));
-    let store = |stamp: u32| {
-        ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-            (2, 0x9),
-            (FIELD_UNIT_PETNUMBER, NUMBER),
-            (FIELD_UNIT_PET_NAME_TIMESTAMP, stamp),
-        ]))
-    };
     let pet = app
         .world_mut()
-        .spawn((crate::net::Guid(PET), store(100)))
+        .spawn((crate::net::Guid(RENAMED_PET), stamped_pet_store(100)))
         .id();
     // Our summon field names the pet, as the `"pet"` token reads it.
     const ME: u64 = 0x7;
@@ -1046,32 +1051,55 @@ fn a_renamed_pets_name_is_asked_again() {
             crate::net::SelfPlayer,
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (2, 0x19),
-                (summon, PET as u32),
-                (summon + 1, (PET >> 32) as u32),
+                (summon, RENAMED_PET as u32),
+                (summon + 1, (RENAMED_PET >> 32) as u32),
             ])),
         ))
         .id();
     app.world_mut().resource_mut::<crate::net::SelfGuid>().0 = Some(ME);
     let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
-    index.0.insert(PET, pet);
+    index.0.insert(RENAMED_PET, pet);
     index.0.insert(ME, me);
     app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
-    let name = |app: &mut App| {
-        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
-            s.eval::<Option<String>>("return (UnitName('pet'))")
-                .unwrap()
-        })
-        .expect("a VM")
-    };
-
     app.update();
-    assert_eq!(name(&mut app).as_deref(), Some("Rex"));
-    assert!(rx.try_iter().next().is_none(), "a cached name asks nothing");
+    (app, pet, rx)
+}
 
-    app.world_mut().entity_mut(pet).insert(store(200));
+fn pet_unit_name(app: &mut bevy::prelude::App) -> Option<String> {
+    crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        s.eval::<Option<String>>("return (UnitName('pet'))")
+            .unwrap()
+    })
+    .expect("a VM")
+}
+
+fn pet_name_asks(rx: &crossbeam_channel::Receiver<ClientCommand>) -> usize {
+    rx.try_iter()
+        .filter(|c| {
+            matches!(
+                c,
+                ClientCommand::PetNameQuery {
+                    pet_number: RENAMED_NUMBER,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+/// The name watch's rename evicts the pet's cached name in the handler's world step, as no system holding the VM writes the name cache, and the next resolve asks it again (#1304).
+#[test]
+fn a_renamed_pets_name_is_asked_again() {
+    let (mut app, pet, rx) = named_pet_rig();
+    assert_eq!(pet_unit_name(&mut app).as_deref(), Some("Rex"));
+    assert_eq!(pet_name_asks(&rx), 0, "a cached name asks nothing");
+
+    app.world_mut()
+        .entity_mut(pet)
+        .insert(stamped_pet_store(200));
     app.init_resource::<crate::ui_script::live::UiEvents>();
     crate::ui_pet::pet_renamed(
-        PET,
+        RENAMED_PET,
         true,
         &mut app
             .world_mut()
@@ -1080,18 +1108,26 @@ fn a_renamed_pets_name_is_asked_again() {
     crate::ui_script::live::fire_handler_events(app.world_mut());
     app.update();
     // The next resolve, at a verb's call, asks it again, answering the unknown name meanwhile.
-    assert_eq!(name(&mut app).as_deref(), Some("Unknown Being"));
-    let asked: Vec<_> = rx
-        .try_iter()
-        .filter(|c| {
-            matches!(
-                c,
-                ClientCommand::PetNameQuery {
-                    pet_number: NUMBER,
-                    ..
-                }
-            )
-        })
-        .collect();
-    assert_eq!(asked.len(), 1, "the evicted name is asked once: {asked:?}");
+    assert_eq!(pet_unit_name(&mut app).as_deref(), Some("Unknown Being"));
+    assert_eq!(pet_name_asks(&rx), 1, "the evicted name is asked once");
+}
+
+/// A rename made out of view runs no name watch: `UnitName` finds the timestamps apart
+/// (`0x72a1f0`), reads the unknown name while it asks once, then the new name.
+#[test]
+fn a_pet_renamed_out_of_view_is_asked_again_by_unit_name() {
+    let (mut app, pet, rx) = named_pet_rig();
+    app.world_mut()
+        .entity_mut(pet)
+        .insert(stamped_pet_store(200));
+    app.update();
+    assert_eq!(pet_unit_name(&mut app).as_deref(), Some("Unknown Being"));
+    assert_eq!(pet_unit_name(&mut app).as_deref(), Some("Unknown Being"));
+    assert_eq!(pet_name_asks(&rx), 1);
+
+    let mut names = app.world_mut().resource_mut::<crate::names::NameCache>();
+    names.insert_pet(RENAMED_NUMBER, "Fang".into());
+    names.set_pet_stamp(RENAMED_NUMBER, 200);
+    assert_eq!(pet_unit_name(&mut app).as_deref(), Some("Fang"));
+    assert_eq!(pet_name_asks(&rx), 0);
 }

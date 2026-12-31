@@ -1,7 +1,6 @@
-//! SRP6 client and world-header crypto: the client side of the realmd handshake, and 3.3.5a's
-//! world header cipher in [`wotlk_header`]. [`vanilla_header`] holds the session proof seed 3.3.5a
-//! sends and 1.12.1's header cipher, which no 3.3.5a session uses. Every byte array is little
-//! endian, as on the wire.
+//! SRP6 client and world-header crypto: the client side of the realmd handshake, the world
+//! server's session proof in [`session_proof`], and 3.3.5a's world header cipher in
+//! [`wotlk_header`]. Every byte array is little endian, as on the wire.
 //!
 //! # Encoding-unambiguous handshakes
 //!
@@ -21,10 +20,10 @@ use num_bigint::BigInt;
 use rand::{thread_rng, RngCore};
 use sha1::{Digest, Sha1};
 
-pub mod vanilla_header;
+pub mod session_proof;
 pub mod wotlk_header;
 
-pub use vanilla_header::{DecrypterHalf, EncrypterHalf, HeaderCrypto, ProofSeed};
+pub use session_proof::ProofSeed;
 pub use wotlk_header::WotlkHeaderCrypto;
 
 /// Session-key length in bytes: two interleaved SHA-1 digests.
@@ -462,7 +461,7 @@ pub fn generate_account(
 #[cfg(test)]
 mod tests {
     //! The interleave and `x` are pinned to the published WoW SRP6 vectors (the `wow_srp` crate's
-    //! MIT corpus); the header cipher and password verifier to goldens from that implementation.
+    //! MIT corpus); the password verifier to a golden from that implementation.
     use super::*;
 
     fn hx(s: &str) -> Vec<u8> {
@@ -738,31 +737,6 @@ mod tests {
         assert_eq!(
             v.to_vec(),
             hx("28b837075a12b82553921d9095fa3fdcb0151c4bfc860ab97a69d0fa86a3d213")
-        );
-    }
-
-    #[test]
-    fn header_cipher_golden() {
-        let sk: [u8; 40] = std::array::from_fn(|i| (i as u8).wrapping_mul(7).wrapping_add(3));
-        let (_p, crypto) = ProofSeed::new().into_client_header_crypto(
-            &NormalizedString::new("alice").unwrap(),
-            sk,
-            0xDEAD_BEEF,
-        );
-        let (mut enc, mut dec) = crypto.split();
-        assert_eq!(
-            enc.encrypt_client_header(12, 0x37F).to_vec(),
-            hx("03097792b1d7")
-        );
-        assert_eq!(
-            enc.encrypt_client_header(0x1FF, 0xC7).to_vec(),
-            hx("03ceca0c55a5")
-        );
-        let mut buf: Vec<u8> = (0..32u16).map(|i| (i as u8).wrapping_mul(13)).collect();
-        dec.decrypt(&mut buf);
-        assert_eq!(
-            buf,
-            hx("03071c15122b2039364f445d5a5368617e778c85829b90a9a6bfb4cdcac3d8d1")
         );
     }
 }

@@ -23,6 +23,7 @@ mod glue_surface;
 mod gm_ticket;
 mod grammar;
 mod handler_prof;
+mod hardware_event;
 mod host_state;
 mod input;
 mod keyboard;

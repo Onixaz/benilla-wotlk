@@ -292,6 +292,24 @@ mod tests {
         assert!(!flying && run_mode && transport.is_none());
     }
 
+    /// The backward bit (`0x98c770`) reaches the packet's flags.
+    #[test]
+    fn a_backward_path_keeps_its_flag() {
+        let mut b = head_wotlk(0x55, None, [0.0, 0.0, 0.0], 0);
+        b.extend_from_slice(&0x0800_0000u32.to_le_bytes());
+        b.extend_from_slice(&1_000u32.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes()); // last_idx
+        for f in [10.0f32, 0.0, 0.0] {
+            b.extend_from_slice(&f.to_le_bytes());
+        }
+        let ServerPacket::MonsterMove { spline_flags, .. } =
+            parse_wotlk(opcode::SMSG_MONSTER_MOVE, &b)
+        else {
+            panic!("expected MonsterMove")
+        };
+        assert_eq!(spline_flags, 0x0800_0000);
+    }
+
     /// The byte after the mover, and after the transport and seat, is the voluntary-exit flag
     /// (`0x73f590`).
     #[test]

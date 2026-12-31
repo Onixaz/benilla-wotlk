@@ -4,6 +4,7 @@
 //! [`clear_cursor_with`]) and lock their items through [`set_item_lock`], so `CURSOR_UPDATE`, the
 //! grid events and the lock's signals fire from one place.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
 use super::{Model, ScriptValue};
@@ -989,7 +990,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "SplitContainerItem",
-        lua.create_function(|lua, (bag, slot, count): (i64, u32, i64)| {
+        lua.create_function(|lua, (bag, slot, count): (NumArg, NumArg, NumArg)| {
+            const USAGE: &str = "Usage: SplitContainerItem(index, slot, amount)";
+            let (bag, slot) = super::container::bag_slot_args(lua, bag, slot, USAGE)?;
+            // The amount: `is-number` or the usage error, `_ftol2` (`0x5d85d0`), compared signed.
+            let count = i64::from(super::binding_abi::ftol_arg(lua, count, USAGE)?);
             // `0x5d8556`: refuses without player control (`0xbcfb8c`) off a taxi flight.
             if !crate::script::live::has_item_control() {
                 return Ok(false);
@@ -1057,6 +1062,7 @@ mod tests {
                 gems: [0; 3],
                 quest_item: false,
                 start_quest: 0,
+                used_charges: false,
                 duration_ms: None,
                 petition: None,
                 already_bound: false,

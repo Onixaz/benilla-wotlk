@@ -766,11 +766,13 @@ fn an_overflowing_gossip_menu_scrolls_instead_of_spilling() {
             (after - before - 100.0).abs() < 0.5,
             "scrolling 100px lifts the content 100px: {before} → {after}"
         );
-        assert_eq!(
-            s.eval::<f32>("return GossipGreetingScrollFrameScrollBar:GetValue()")
-                .unwrap(),
-            100.0,
-            "the bar seats at the scroll offset"
+        // The bar's XML load leaves a step of 0.001 (`0x96c5ca`), so the value is near 100.
+        let seated = s
+            .eval::<f32>("return GossipGreetingScrollFrameScrollBar:GetValue()")
+            .unwrap();
+        assert!(
+            (seated - 100.0).abs() < 1e-3,
+            "the bar seats at the scroll offset: {seated}"
         );
         for (_, clip) in painted_rows(&mut s) {
             assert!(

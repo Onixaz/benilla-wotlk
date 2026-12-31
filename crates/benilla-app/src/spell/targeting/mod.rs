@@ -38,7 +38,7 @@ pub(crate) use corpse::fixture as corpse_fixture;
 pub(crate) use corpse::{
     bind_arm, corpse_pick_admits, publish_corpse_pick, CorpseFacts, CorpsePick,
 };
-pub(crate) use cursor::{drive_targeting_cursor, ground_cast_radius};
+pub(crate) use cursor::{drive_targeting_cursor, ground_cast_radius, GroundTrack};
 pub(crate) use item::{commit_item_pick, EnchantConfirmItem};
 pub(crate) use pick::{publish_unit_pick, PickChecks, UnitPick};
 pub(crate) use world::{
@@ -402,6 +402,20 @@ impl SpellTargeting {
             .as_ref()
             .filter(|t| wants.matches(t.word))
             .map(|t| t.spell_id)
+    }
+
+    /// The standing location cast as the placement preview reads it: the arm, the spell and, for a
+    /// pet's cast, its caster (else we cast it).
+    pub(crate) fn location_arm(&self) -> Option<(u32, u32, Option<u64>)> {
+        let t = self
+            .0
+            .as_ref()
+            .filter(|t| TargetingWants::Location.matches(t.word))?;
+        let pet = match t.commit {
+            super::cast_send::CastCommit::Pet { caster } => Some(caster),
+            _ => None,
+        };
+        Some((self.1, t.spell_id, pet))
     }
 
     /// How many times the cursor has armed, each arm writing the Cast base mode over any other
@@ -882,7 +896,7 @@ mod tests {
         world.insert_resource(NetCommands(tx));
         world.init_resource::<crate::items::Items>();
         world.init_resource::<crate::net::GuidIndex>();
-        world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+        world.insert_resource(crate::net::Reputations::default());
         world.init_resource::<crate::spell::PendingCast>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
@@ -1662,7 +1676,7 @@ mod tests {
                     target_owner_store: None,
                     self_store: Some(&store),
                     factions: None,
-                    reputations: &crate::net::Reputations(Vec::new(), Vec::new()),
+                    reputations: &crate::net::Reputations::default(),
                     types: crate::creature_type::CreatureTypeSources {
                         names: Some(&names),
                         forms: None,

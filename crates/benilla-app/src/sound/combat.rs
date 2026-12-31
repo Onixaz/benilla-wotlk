@@ -9,12 +9,15 @@
 //!   `CustomAttack[n]` column on an `$AHn` (`0x7562ec`), then the weapon's impact for the victim's
 //!   slot (`0x755df5`), each only for a round with damage, or else the miss sound
 //!   ([`feedback_misses`]), then the victim dispatch (the parry or block clang, the deflect and
-//!   absorb stubs, the injury vocal).
+//!   absorb stubs, the injury vocal). A victim that refuses the flinch takes that dispatch at most
+//!   once in 3000-4999 ms, on one clock (`0xca1600`).
 //! - A hit key with no round waiting ([`UnansweredHit`]): a player's cast strikes (`0x7563f1`), any
 //!   other unit exerts itself, neither rolled nor muted (`0x756415`).
 //!
 //! Metal vs wood is `Material.dbc`'s `Flags & 1` throughout. A `text_only` flush plays the hit
 //! feedback alone, the hit or miss sound (`0x755a60`). `$CPP` and `$CST` are not audio.
+
+use std::time::Duration;
 
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
@@ -22,8 +25,8 @@ use bevy::prelude::*;
 use benilla_formats::{impact_slot, WeaponImpactCatalog};
 
 use crate::creature_anim::{
-    AnimDriver, AnimSoundEvent, SpellClang, StrikeSounds, SwingImpact, SwingMessage, UnansweredHit,
-    Wielded,
+    refuses_wound_anim, AnimDriver, AnimSoundEvent, SpellClang, StrikeSounds, SwingImpact,
+    SwingMessage, UnansweredHit, Wielded,
 };
 use crate::entities::HeldAttached;
 use crate::net::{ActiveMover, Embodied, NetEntity, SelfPlayer};
@@ -34,13 +37,14 @@ use benilla_world::schedule::WorldStage;
 use super::anim_events::strike_play;
 use super::creature::{own_vocal, vocal_point, Voices};
 use super::kit::{
-    bark_chance_pass, object_sound_playing, play_kit_ext, Bus, KitRef, PlayExtras, SoundCategory,
-    SoundKits, Volume, EXERTION_CHANCE_CREATURE, EXERTION_CHANCE_PLAYER, INJURY_CHANCE_CREATURE,
-    INJURY_CHANCE_PLAYER,
+    bark_chance_pass, object_sound_playing, play_kit_ext, Bus, KitRef, PlayExtras, Priority,
+    SoundCategory, SoundKits, Volume, EXERTION_CHANCE_CREATURE, EXERTION_CHANCE_PLAYER,
+    INJURY_CHANCE_CREATURE, INJURY_CHANCE_PLAYER,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 // The `HitInfo` bits the victim round `0x755e40` reads for the vocal.
+const HITINFO_AFFECTS_VICTIM: u32 = benilla_protocol::messages::hit_info::AFFECTS_VICTIM;
 const HITINFO_MISS: u32 = benilla_protocol::messages::hit_info::MISS;
 const HITINFO_CRITICAL: u32 = benilla_protocol::messages::hit_info::CRIT;
 const HITINFO_CRUSHING: u32 = benilla_protocol::messages::hit_info::CRUSHING;
@@ -200,8 +204,7 @@ fn creature_impact_slot(impact_type: u32) -> usize {
 }
 
 /// The states silent at `$CSS` (`0x7566b5`-`0x7566cf`): unaffected, dodge and evade; every other
-/// outcome plays the swing. Not [`no_contact`]: this reads no hit flags, and immune and deflect
-/// connect.
+/// outcome plays the swing. This reads no hit flags, and immune and deflect connect.
 fn whiffed(victim_state: u32) -> bool {
     matches!(victim_state, 0 | VICTIM_DODGE | VICTIM_EVADE)
 }
@@ -229,16 +232,6 @@ fn swing_weight(
     }
 }
 
-/// Nothing for the weapon to strike, so no weapon impact or clang; immune and deflect play their
-/// stub kits instead.
-fn no_contact(swing: &SwingMessage) -> bool {
-    swing.hit_info & HITINFO_MISS != 0
-        || matches!(
-            swing.victim_state,
-            VICTIM_DODGE | VICTIM_EVADE | VICTIM_IMMUNE | VICTIM_DEFLECT
-        )
-}
-
 /// Whether a round plays the weapon's hit sound (`0x755a60`): damage or the faked kind, no missed melee spell and no word (`0x755a87`).
 fn weapon_hits(swing: &SwingMessage) -> bool {
     swing.displayed
@@ -257,9 +250,10 @@ fn feedback_misses(swing: &SwingMessage) -> bool {
     swing.displayed && (swing.victim_state == VICTIM_DODGE || (unhurt && !worded))
 }
 
-/// Parry or block: the sound is the victim's clang ([`defense_clang`]), not the weapon impact.
-fn defended(victim_state: u32) -> bool {
-    matches!(victim_state, VICTIM_PARRY | VICTIM_BLOCK)
+/// Parry or block: the victim's clang ([`defense_clang`]). A block is its amount, not state 5, so a
+/// partial one clangs beside the hit sound (`0x755f1c`).
+fn defended(swing: &SwingMessage) -> bool {
+    swing.victim_state == VICTIM_PARRY || swing.blocked != 0
 }
 
 /// The victim's defending item as `(class, material)` (`0x754ef0`): a parry takes the mainhand
@@ -356,6 +350,12 @@ fn combat_sounds(
     ),
     mut events: MessageReader<AnimSoundEvent>,
     mut last: Local<LastSwing>,
+    // The clock is one for all victims (`0xca1600`).
+    (time, mut wound_clock, names): (
+        Res<Time>,
+        Local<Option<Duration>>,
+        Option<Res<crate::names::NameCache>>,
+    ),
     (units, drivers, held): (Query<CombatUnit>, Query<&AnimDriver>, Query<&HeldAttached>),
     tables: MeleeTables,
     objects: crate::net::Objects,
@@ -400,6 +400,15 @@ fn combat_sounds(
     // Without `Material.dbc` every weapon is non-metal and every victim flesh, the reference's
     // answers for an unknown material.
     let mats = materials.as_deref().map(|m| &m.0);
+    // Whose a melee sound is, for its priority: our character or the active mover, by the play.
+    let you = |unit: Option<Entity>| {
+        unit.and_then(|u| units.get(u).ok())
+            .is_some_and(|(.., (is_you, _))| is_you)
+    };
+    let moved = |unit: Option<Entity>| {
+        unit.and_then(|u| units.get(u).ok())
+            .is_some_and(|(.., (_, moved))| moved)
+    };
     // Every play carries its voice bus; a kit refused at the bus cap is a silent success.
     let play = |kits: &mut SoundKits,
                 out: &mut SoundOutput,
@@ -458,6 +467,7 @@ fn combat_sounds(
             PlayExtras {
                 bus: Bus::EXERTION,
                 own: own_vocal(net.kind, is_you, moved),
+                priority: Priority::of_own(own_vocal(net.kind, is_you, moved)),
                 voice_filter,
                 ..default()
             },
@@ -527,6 +537,7 @@ fn combat_sounds(
             ev.pos.unwrap_or(attacker_tr.translation),
             PlayExtras {
                 bus: Bus::WEAPON_SWING,
+                priority: Priority::of_own(moved(Some(ev.entity)) || moved(swing.victim)), // `0x4d0774`
                 // Half volume under `HITINFO_MISS`; vmangos never sends a miss with a connecting
                 // victimState.
                 volume_mult: Volume(if swing.hit_info & HITINFO_MISS != 0 {
@@ -556,6 +567,7 @@ fn combat_sounds(
             at.translation + Vec3::Y * STUB_HEIGHT,
             PlayExtras {
                 bus: Bus::MELEE_IMPACT,
+                priority: Priority::of_own(moved(clang.attacker)), // `0x4d0626`
                 ..default()
             },
             "spell clang",
@@ -633,6 +645,8 @@ fn combat_sounds(
                 at.translation,
                 PlayExtras {
                     bus: Bus::MELEE_IMPACT,
+                    // Our character's, not the mover's (`0x755d97`, `0x4d06e7`).
+                    priority: Priority::of_own(you(Some(swing.attacker)) || you(swing.victim)),
                     ..default()
                 },
                 "impact",
@@ -656,6 +670,8 @@ fn combat_sounds(
                 at.translation,
                 PlayExtras {
                     bus: Bus::DEFAULT,
+                    // Our character's, not the mover's (`0x755b77`, `0x4d086a`).
+                    priority: Priority::of_own(you(Some(swing.attacker)) || you(swing.victim)),
                     ..default()
                 },
                 "miss",
@@ -668,16 +684,33 @@ fn combat_sounds(
             continue;
         }
 
-        if !no_contact(swing) {
-            let defended = defended(swing.victim_state);
+        // A victim that refuses the flinch skips the rest of the round while the clock runs; else
+        // the round sets it 3000-4999 ms ahead, sound or none (`0x755eb8`-`0x755ef5`).
+        let limited = swing.victim.zip(victim).is_some_and(|(v, (.., store, _))| {
+            let template = store
+                .and_then(|s| s.0.object_entry())
+                .zip(names.as_deref())
+                .and_then(|(entry, n)| n.creature_record(entry));
+            refuses_wound_anim(template, drivers.get(v).ok())
+        });
+        if limited {
+            let now = time.elapsed();
+            if wound_clock.is_some_and(|until| now <= until) {
+                continue;
+            }
+            let spread = (u64::from(kits.roll()) * 2000) >> 32;
+            *wound_clock = Some(now + Duration::from_millis(3000 + spread));
+        }
+
+        if defended(swing) {
             // The clang at the victim, reached on every impact tag through the shared tail, natural
             // weapons included. No defending item skips only the clang: the wound vocal below still
             // runs.
             let defending = defending_item(
                 victim.and_then(|(_, w, ..)| w),
-                swing.victim_state == VICTIM_BLOCK,
+                swing.victim_state != VICTIM_PARRY, // a parry wins over a block (`0x755efd`)
             );
-            if let (true, Some(row), Some(item)) = (defended, clang_row, defending) {
+            if let (Some(row), Some(item)) = (clang_row, defending) {
                 let kit = defense_clang(row, Some(item), mats, crit);
                 // The clang is lifted two yards, a constant add.
                 let at = victim.map(|(t, ..)| t.translation).unwrap_or(pos) + Vec3::Y * STUB_HEIGHT;
@@ -688,6 +721,9 @@ fn combat_sounds(
                     at,
                     PlayExtras {
                         bus: Bus::MELEE_IMPACT,
+                        priority: Priority::of_own(
+                            moved(Some(swing.attacker)) || moved(swing.victim), // `0x4d0626`
+                        ),
                         ..default()
                     },
                     "defense clang",
@@ -695,9 +731,8 @@ fn combat_sounds(
             }
         }
 
-        // The stub kits sit outside the contact guard: [`no_contact`] includes deflect and immune.
         let stub_at = |t: &Transform| t.translation + Vec3::Y * STUB_HEIGHT;
-        if swing.victim_state == VICTIM_DEFLECT {
+        if swing.victim_state == VICTIM_DEFLECT && swing.blocked == 0 {
             if let Some((victim_tr, ..)) = victim {
                 play(
                     &mut kits,
@@ -722,19 +757,16 @@ fn combat_sounds(
             }
         }
 
-        // The wound vocal: absorb, resist and immune never reach it; then `hitInfo & 0x2`
-        // (`AFFECTS_VICTIM`) is required, and the class is crushing → 9, critical → 3, `MISS` →
-        // nothing, else 2.
-        //
-        // Deviation: `damage > 0` without a parry or block stands in for `0x2`, because vmangos
-        // clears that bit only for immune and a zero-damage miss or absorb
-        // (`Unit.cpp:1366`/`1587`), so it would grunt on every parry.
-        if swing.damage > 0
+        // The wound vocal: absorb, resist and immune never reach it (`0x755f7f`); then `hitInfo & 0x2`
+        // (`AFFECTS_VICTIM`), which `$CPP` clears for every defense (`0x755f89`), and the class is
+        // crushing → 9, critical → 3, `MISS` → nothing, else 2.
+        let crushing = swing.hit_info & HITINFO_CRUSHING != 0;
+        if swing.hit_info & HITINFO_AFFECTS_VICTIM != 0
             && swing.hit_info & HITINFO_ABSORB_OR_RESIST == 0
-            && !matches!(swing.victim_state, VICTIM_PARRY | VICTIM_BLOCK)
+            && swing.victim_state != VICTIM_IMMUNE
+            && (crushing || crit || swing.hit_info & HITINFO_MISS == 0)
         {
             // The class decides both gates below.
-            let crushing = swing.hit_info & HITINFO_CRUSHING != 0;
             // The `AISOUNDDESC` gate: a live server-pushed sound on the victim suppresses classes
             // 0-3 and 8, so a crushing blow's class 9 gets through. The player twin has no gate.
             let vocal_victim = victim.filter(|(_, _, net, ..)| {
@@ -776,6 +808,7 @@ fn combat_sounds(
                     PlayExtras {
                         bus,
                         own: own_vocal(net.kind, is_you, moved),
+                        priority: Priority::of_own(own_vocal(net.kind, is_you, moved)),
                         voice_filter,
                         ..default()
                     },
@@ -1150,19 +1183,32 @@ mod tests {
     }
 
     #[test]
-    fn only_parry_and_block_are_defended() {
-        assert!(defended(VICTIM_PARRY));
-        assert!(defended(VICTIM_BLOCK));
-        for other in [
+    fn only_a_parry_or_a_blocked_amount_is_defended() {
+        let round = |victim_state, blocked| SwingMessage {
+            attacker: Entity::PLACEHOLDER,
+            victim: None,
+            hit_info: 0,
+            victim_state,
+            damage: 0,
+            blocked,
+            displayed: true,
+            school: 1,
+            seq: 0,
+        };
+        assert!(defended(&round(VICTIM_PARRY, 0)));
+        assert!(defended(&round(VICTIM_BLOCK, 30)));
+        assert!(defended(&round(1, 30)));
+        for state in [
             0,
             1,
             VICTIM_DODGE,
             4,
+            VICTIM_BLOCK,
             VICTIM_EVADE,
             VICTIM_IMMUNE,
             VICTIM_DEFLECT,
         ] {
-            assert!(!defended(other), "victimState {other} is not a defense");
+            assert!(!defended(&round(state, 0)), "victimState {state}");
         }
     }
 
@@ -1343,9 +1389,10 @@ mod tests {
             let swing = |attacker, victim| SwingMessage {
                 attacker,
                 victim: Some(victim),
-                hit_info: HITINFO_CRITICAL,
+                hit_info: HITINFO_CRITICAL | HITINFO_AFFECTS_VICTIM,
                 victim_state: 1,
                 damage: 1,
+                blocked: 0,
                 displayed: true,
                 school: 1,
                 seq: 0,
@@ -1363,6 +1410,79 @@ mod tests {
             assert_eq!(got, [own; 2], "{kind:?} {case:?}");
         }
     }
+    /// A blocked amount clangs the shield on a full block and on a partial one, which keeps its hit
+    /// sound (`0x755f1c`, `0x755df5`). The wound vocal goes by the flinch bit, which `$CPP` clears
+    /// and an unseen attacker's round keeps (`0x755f89`).
+    #[test]
+    fn a_blocked_amount_clangs_and_the_wound_vocal_reads_the_flinch_bit() {
+        use bevy::ecs::system::RunSystemOnce;
+        /// A gnoll's display and its voice's critical wound.
+        const GNOLL: u32 = 123;
+        const WOUND: u32 = 310;
+        const FLINCH: u32 = HITINFO_AFFECTS_VICTIM;
+        let data = benilla_formats::wow_data_or_skip!();
+        // State, damage, blocked, flinch bit, attacker in view; the clang, the hit, the wound.
+        for (state, damage, blocked, flinch, seen, heard) in [
+            (VICTIM_BLOCK, 0, 30, 0, true, [true, false, false]),
+            (1, 5, 30, 0, true, [true, true, false]),
+            (1, 5, 30, FLINCH, false, [true, false, true]),
+            (1, 5, 0, FLINCH, true, [false, true, true]),
+        ] {
+            let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+            let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+            let impacts = benilla_formats::load_weapon_impact_catalog(&mut chain).expect("impacts");
+            let unarmed = impacts.get(UNARMED_SUBCLASS, false).expect("a row");
+            // Critical, so that the wound vocal is not rolled; an unresolved `Material` is wood.
+            let clang = landed_impact(unarmed, impact_slot::SHIELD_WOOD, true);
+            let hit = landed_impact(unarmed, impact_slot::FLESH, true);
+            assert!(clang != 0 && hit != 0 && clang != hit);
+            let mut world = World::new();
+            super::super::deviceless_rig(&mut world, chain);
+            world.insert_resource(CreatureVoices(voices));
+            world.insert_resource(WeaponImpacts(impacts));
+            world.init_resource::<crate::net::GuidIndex>();
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            world.insert_resource(crate::net::NetCommands(tx));
+            world.init_resource::<Messages<SwingMessage>>();
+            world.init_resource::<Messages<SwingImpact>>();
+            world.init_resource::<Messages<UnansweredHit>>();
+            world.init_resource::<Messages<SpellClang>>();
+            world.init_resource::<Messages<AnimSoundEvent>>();
+            let net = || NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(GNOLL),
+                scale: 1.0,
+            };
+            let shield = Wielded {
+                off: Some((4, 6)),
+                ..default()
+            };
+            let attacker = world.spawn((net(), Transform::default())).id();
+            let victim = world.spawn((net(), Transform::default(), shield)).id();
+            world.write_message(SwingImpact {
+                swing: SwingMessage {
+                    attacker: if seen { attacker } else { Entity::PLACEHOLDER },
+                    victim: Some(victim),
+                    hit_info: HITINFO_CRITICAL | flinch,
+                    victim_state: state,
+                    damage,
+                    blocked,
+                    displayed: true,
+                    school: 1,
+                    seq: 0,
+                },
+                text_only: false,
+                natural: None,
+                pos: None,
+            });
+            world.run_system_once(combat_sounds).unwrap();
+            let kits = world.resource::<SoundKits>();
+            let got = [clang, hit, WOUND].map(|kit| kits.opened(kit));
+            let case = format!("state {state}, damage {damage}, blocked {blocked}, seen {seen}");
+            assert_eq!(got, heard, "{case}");
+        }
+    }
+
     /// A natural weapon sounds for a round with damage and the attacker's own row (`0x7562f3`, `0x756308`), beside the weapon's.
     #[test]
     fn a_natural_weapon_sounds_for_damage_beside_the_weapons_hit() {
@@ -1456,6 +1576,7 @@ mod tests {
                 hit_info,
                 victim_state,
                 damage,
+                blocked: 0,
                 displayed: true,
                 school: 1,
                 seq: 0,
@@ -1503,6 +1624,7 @@ mod tests {
                 hit_info,
                 victim_state,
                 damage,
+                blocked: 0,
                 displayed: true,
                 school: 1,
                 seq: 0,
@@ -1746,6 +1868,7 @@ mod tests {
                     hit_info,
                     victim_state,
                     damage,
+                    blocked: 0,
                     displayed: round.displayed(),
                     school: 1,
                     seq: 0,
@@ -1753,6 +1876,231 @@ mod tests {
                 let case = (melee_spell_id, victim_state, damage);
                 assert_eq!(weapon_hits(&swing), hits, "{case:?}");
             }
+        }
+    }
+
+    /// The kits a round can open: the wound, the attacker's hit, the parry and block clangs, the
+    /// absorb stub.
+    struct Rounds {
+        world: World,
+        system: bevy::ecs::system::SystemId,
+        attacker: Entity,
+        kits: [u32; 5],
+    }
+
+    const WOUNDED: [bool; 5] = [true, true, false, false, false];
+    const HIT_ONLY: [bool; 5] = [false, true, false, false, false];
+    const PARRIED: [bool; 5] = [false, false, true, false, false];
+    const BLOCKED: [bool; 5] = [false, false, false, true, false];
+    const ABSORBED: [bool; 5] = [false, false, false, false, true];
+    const SILENT: [bool; 5] = [false; 5];
+
+    /// A critical round's `(victimState, hitInfo, damage, blocked)`: its vocal is never rolled.
+    type Round = (u32, u32, u32, u32);
+    const WOUND_HIT: Round = (1, HITINFO_AFFECTS_VICTIM, 5, 0);
+    const PARRY: Round = (VICTIM_PARRY, 0, 0, 0);
+    const BLOCK: Round = (VICTIM_BLOCK, 0, 0, 30);
+    const ABSORB: Round = (1, HITINFO_ABSORB_OR_RESIST, 0, 0);
+
+    /// The creature entries of a template with `type_flags` 0x8 and of one without.
+    const NEVER_FLINCHES: u32 = 1;
+    const FLINCHES: u32 = 2;
+
+    impl Rounds {
+        fn new(data: &std::path::Path) -> Self {
+            const GNOLL: u32 = 123;
+            let mut chain = benilla_formats::open_chain(data).expect("open chain");
+            let voices = benilla_formats::load_creature_voice_catalog(&mut chain).expect("voices");
+            let impacts = benilla_formats::load_weapon_impact_catalog(&mut chain).expect("impacts");
+            let voice = voices.for_display(GNOLL).expect("a voice");
+            let unarmed = impacts.get(UNARMED_SUBCLASS, false).expect("a row");
+            let kits = [
+                voice.injury[1],
+                landed_impact(unarmed, impact_slot::FLESH, true),
+                landed_impact(unarmed, impact_slot::PARRY_WOOD, true),
+                landed_impact(unarmed, impact_slot::SHIELD_WOOD, true),
+                ABSORB_KIT,
+            ];
+            for (i, kit) in kits.iter().enumerate() {
+                assert!(*kit != 0 && !kits[..i].contains(kit), "{kits:?}");
+            }
+            let mut world = World::new();
+            super::super::deviceless_rig(&mut world, chain);
+            world.insert_resource(CreatureVoices(voices));
+            world.insert_resource(WeaponImpacts(impacts));
+            world.init_resource::<crate::net::GuidIndex>();
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            world.insert_resource(crate::net::NetCommands(tx));
+            let mut names = crate::names::NameCache::default();
+            for (entry, type_flags) in [
+                (
+                    NEVER_FLINCHES,
+                    crate::names::type_flags::DO_NOT_PLAY_WOUND_ANIM,
+                ),
+                (FLINCHES, 0),
+            ] {
+                names.insert_creature(
+                    entry,
+                    Some(crate::names::CreatureRecord {
+                        type_flags,
+                        ..Default::default()
+                    }),
+                );
+            }
+            world.insert_resource(names);
+            world.init_resource::<Messages<SwingMessage>>();
+            world.init_resource::<Messages<SwingImpact>>();
+            world.init_resource::<Messages<UnansweredHit>>();
+            world.init_resource::<Messages<SpellClang>>();
+            world.init_resource::<Messages<AnimSoundEvent>>();
+            // Registered, so the clock and the message cursors last from one run to the next.
+            let system = world.register_system(combat_sounds);
+            let net = NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(GNOLL),
+                scale: 1.0,
+            };
+            let attacker = world.spawn((net, Transform::default())).id();
+            Self {
+                world,
+                system,
+                attacker,
+                kits,
+            }
+        }
+
+        fn victim(&mut self, entry: u32) -> Entity {
+            const OBJECT_FIELD_ENTRY: u16 = 3;
+            let net = NetEntity {
+                kind: EntityKind::Unit,
+                display_id: Some(123),
+                scale: 1.0,
+            };
+            let armed = Wielded {
+                main: Some((2, 7)),
+                off: Some((4, 6)),
+                ..default()
+            };
+            let fields = [(OBJECT_FIELD_ENTRY, entry)];
+            let store = crate::net::ObjectStore(
+                benilla_protocol::messages::ObjectFields::from_pairs(&fields),
+            );
+            self.world
+                .spawn((net, Transform::default(), armed, store))
+                .id()
+        }
+
+        fn queue(&mut self, victim: Entity, round: Round, text_only: bool) {
+            let (victim_state, hit_info, damage, blocked) = round;
+            self.world.write_message(SwingImpact {
+                swing: SwingMessage {
+                    attacker: self.attacker,
+                    victim: Some(victim),
+                    hit_info: HITINFO_CRITICAL | hit_info,
+                    victim_state,
+                    damage,
+                    blocked,
+                    displayed: true,
+                    school: 1,
+                    seq: 0,
+                },
+                text_only,
+                natural: None,
+                pos: None,
+            });
+        }
+
+        /// The kits opened by what is queued, `after` milliseconds on.
+        fn run(&mut self, after: u64) -> [bool; 5] {
+            self.world
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(after));
+            self.world.run_system(self.system).unwrap();
+            let mut kits = self.world.resource_mut::<SoundKits>();
+            self.kits.map(|kit| kits.take_opened(kit))
+        }
+
+        fn round(&mut self, after: u64, victim: Entity, round: Round) -> [bool; 5] {
+            self.queue(victim, round, false);
+            self.run(after)
+        }
+    }
+
+    /// A victim that refuses the flinch is heard again only after 3000-4999 ms
+    /// (`0x755ec1`-`0x755ef5`); the attacker's hit sound, earlier in the round, plays each time.
+    #[test]
+    fn a_victim_that_never_flinches_cries_once_until_the_clock_runs_out() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut rig = Rounds::new(&data);
+        let boss = rig.victim(NEVER_FLINCHES);
+        assert_eq!(rig.round(0, boss, WOUND_HIT), WOUNDED);
+        assert_eq!(rig.round(1000, boss, WOUND_HIT), HIT_ONLY);
+        assert_eq!(rig.round(2000, boss, WOUND_HIT), HIT_ONLY, "at 3000 ms");
+        assert_eq!(rig.round(2000, boss, WOUND_HIT), WOUNDED, "at 5000 ms");
+        assert_eq!(rig.round(1000, boss, WOUND_HIT), HIT_ONLY, "set again");
+    }
+
+    /// The clock at `0xca1600` is one for all such victims.
+    #[test]
+    fn victims_that_never_flinch_share_one_clock() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut rig = Rounds::new(&data);
+        let (one, two) = (rig.victim(NEVER_FLINCHES), rig.victim(NEVER_FLINCHES));
+        assert_eq!(rig.round(0, one, WOUND_HIT), WOUNDED);
+        assert_eq!(rig.round(1000, two, WOUND_HIT), HIT_ONLY);
+    }
+
+    /// A victim that flinches neither waits for the clock nor sets it (`0x755ebd`-`0x755ebf`).
+    #[test]
+    fn a_victim_that_flinches_is_not_limited() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut rig = Rounds::new(&data);
+        let (boss, whelp) = (rig.victim(NEVER_FLINCHES), rig.victim(FLINCHES));
+        assert_eq!(rig.round(0, whelp, WOUND_HIT), WOUNDED);
+        assert_eq!(rig.round(100, whelp, WOUND_HIT), WOUNDED);
+        assert_eq!(rig.round(100, boss, WOUND_HIT), WOUNDED, "no clock yet");
+        assert_eq!(rig.round(100, whelp, WOUND_HIT), WOUNDED, "while it runs");
+    }
+
+    /// The parry, block and absorb sounds come after the clock's test (`0x755f02`, `0x755f35`,
+    /// `0x755ff9`).
+    #[test]
+    fn the_parry_block_and_absorb_sounds_wait_for_the_clock() {
+        let data = benilla_formats::wow_data_or_skip!();
+        for (round, heard) in [(PARRY, PARRIED), (BLOCK, BLOCKED), (ABSORB, ABSORBED)] {
+            let mut rig = Rounds::new(&data);
+            let boss = rig.victim(NEVER_FLINCHES);
+            assert_eq!(rig.round(0, boss, round), heard, "{round:?}");
+            assert_eq!(rig.round(1000, boss, round), SILENT, "{round:?}");
+            assert_eq!(rig.round(4000, boss, round), heard, "{round:?}");
+        }
+    }
+
+    /// The clock is set before any sound is decided (`0x755ef5`); a flush runs no victim round
+    /// (`0x7561c4`) and leaves it.
+    #[test]
+    fn a_silent_round_sets_the_clock_and_a_flush_does_not() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut rig = Rounds::new(&data);
+        let boss = rig.victim(NEVER_FLINCHES);
+        rig.queue(boss, WOUND_HIT, true);
+        assert_eq!(rig.run(0), HIT_ONLY, "flushed");
+        assert_eq!(rig.round(0, boss, WOUND_HIT), WOUNDED);
+        // No damage and no `AFFECTS_VICTIM`: the miss sound, earlier in the round, and no other.
+        assert_eq!(rig.round(5000, boss, (1, 0, 0, 0)), SILENT);
+        assert_eq!(rig.round(1000, boss, WOUND_HIT), HIT_ONLY);
+    }
+
+    /// Rounds of one frame ask the clock in their order.
+    #[test]
+    fn rounds_of_one_frame_ask_the_clock_in_order() {
+        let data = benilla_formats::wow_data_or_skip!();
+        for (first, second, heard) in [(PARRY, ABSORB, PARRIED), (ABSORB, PARRY, ABSORBED)] {
+            let mut rig = Rounds::new(&data);
+            let boss = rig.victim(NEVER_FLINCHES);
+            rig.queue(boss, first, false);
+            rig.queue(boss, second, false);
+            assert_eq!(rig.run(0), heard, "{first:?} before {second:?}");
         }
     }
 }

@@ -37,7 +37,10 @@ use benilla_protocol::{CreateSpline, MoverState, TransportPose};
 /// closure [`object_destroyed`] queues, not a message.
 fn gameobject_despawn_anim(guid: u64, commands: &mut Commands, index: &GuidIndex) {
     debug!("net: gameobject {guid:#x} despawn anim");
-    if let Some(&e) = index.0.get(&guid) {
+    // A GameObject's alone, a transport's too (`0x70bf13`, type mask `0x20`): AzerothCore also
+    // sends it for a DynamicObject, ahead of its destroy.
+    let gameobject = guid::is_gameobject(guid) || guid::is_transport(guid);
+    if let Some(&e) = index.0.get(&guid).filter(|_| gameobject) {
         commands
             .entity(e)
             .insert(crate::go_anim::DespawnAnimAnnounced);
@@ -207,6 +210,13 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         // A unit's post-init replays the control update deferred for it (`0x7401e6`), ahead of a
         // player's own init (`0x6e82ac`); a parked one takes no post-init (`0x4d64ae`).
         if matches!(kind, EntityKind::Unit | EntityKind::Player) && !sc.parked.contains(guid) {
+            // Its post-init first signals `UNIT_PET` to its charmer, then its summoner (`0x7400f8`-`0x740127`).
+            for owner in [fields.unit_charmed_by(), fields.unit_summoned_by()]
+                .into_iter()
+                .flatten()
+            {
+                sc.ui.unit_signal(owner, "UNIT_PET", Vec::new());
+            }
             sc.ui
                 .world(move |world| crate::player::replay_deferred_control(world, guid));
         }
@@ -392,6 +402,10 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         let Some(&e) = sc.index.0.get(&guid) else {
             return;
         };
+        if kind == EntityKind::GameObject {
+            sc.commands
+                .queue(move |world: &mut World| crate::outdoor_pvp::object_enabled(world, guid));
+        }
         if matches!(kind, EntityKind::Unit | EntityKind::Player) {
             seed_attack_target(e, attack_target, &mut sc.commands);
         }
@@ -452,6 +466,9 @@ fn revive(
     }
     let mut store = parked.store().clone();
     let e = parked::respawn(guid, parked, pose, &mut sc.commands, &mut sc.index);
+    // A re-enabled capture point is listed again (`0x70ed50`).
+    sc.commands
+        .queue(move |world: &mut World| crate::outdoor_pvp::object_enabled(world, guid));
     if let Some(delta) = delta {
         // Our own guid never parks (`0x4d7278`), and a vehicle parks with no passengers.
         let merged = merge_into(
@@ -1430,6 +1447,18 @@ fn take_monster_move(
         if let Some(e) = entity.filter(|_| bodied.is_some() || !rooted || transport.is_some()) {
             path_keeps_word(e, &sc.remote, &mut sc.modes, &mut sc.commands);
         }
+        // A falling path's install (`0x98c770`) ends the flight the word holds; a stop or a snap
+        // installs none. Queued behind the word the line above may only now insert.
+        let installs = !stop
+            && duration_ms != 0
+            && path.len() >= 2
+            && spline_flags & benilla_movement::spline::SNAPS == 0;
+        if let Some(e) = entity.filter(|_| falling && installs) {
+            sc.commands
+                .entity(e)
+                .entry::<UnitMoveModes>()
+                .and_modify(|mut word| word.stop_flying());
+        }
         // Every move drops an owed tier change (`0x73c8e0` clears the in-transition flag); a path
         // carrying `SPLINEFLAG_ANIMATION` owes its own (`0x6e9780`), which a body's path starts.
         if let Some(e) = entity {
@@ -1651,6 +1680,7 @@ fn driven_move(
         falling.then_some(start[2]),
         facing,
         cycle,
+        spline_flags & benilla_movement::spline::BACKWARD_PATH != 0,
     );
     // The packet's transport on our own unit too, which takes it off a seat (`0x73c926`).
     sc.commands
@@ -1751,6 +1781,7 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
         open_text,
         close_text,
         data,
+        size,
         quest_items,
     } = ev
     {
@@ -1762,9 +1793,12 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
             open_text,
             close_text,
             &data,
+            size,
             quest_items,
             &mut sc.go_templates,
         );
+        sc.commands
+            .queue(move |world: &mut World| crate::outdoor_pvp::template_landed(world, entry));
         sc.ui
             .world(move |world| crate::ui_item_text::go_template_landed(world, entry));
         // The combat log's callbacks on the template (`0x74fe90`), after the item text's by module (#1487).
@@ -2217,8 +2251,10 @@ fn object_destroyed(guid: u64, commands: &mut Commands, index: &mut GuidIndex) {
                 if let Ok(mut ent) = world.get_entity_mut(e) {
                     ent.insert(crate::go_anim::PendingDestroy);
                 }
-            } else if let Ok(ent) = world.get_entity_mut(e) {
-                tear_down(ent);
+            } else if !crate::entities::dest_fx::hold_for_decay(world, e) {
+                if let Ok(ent) = world.get_entity_mut(e) {
+                    tear_down(ent);
+                }
             }
         });
     }
@@ -2255,6 +2291,8 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     // The disable destroys the totem slot the unit holds (`0x73574a`).
     if let Some(&Guid(guid)) = ent.get::<Guid>() {
         ent.world_scope(|world| crate::ui_totem::unit_disabled(world, guid));
+        // A capture point's disable unlists it and clears its world state (`0x70ca30`).
+        ent.world_scope(|world| crate::outdoor_pvp::object_disabled(world, guid));
         // The disable removes the unit's chat bubble (`0x7350e3`).
         ent.world_scope(|world| crate::chat_bubble::unit_disabled(world, guid));
         // The active mover's disable zeroes the mover global, and runs no tail (`0x7351c8`).
@@ -2456,6 +2494,7 @@ fn monster_move(
                         falling.then(|| drawn.map_or(start[2], |p| p[2])),
                         facing,
                         cycle,
+                        spline_flags & benilla_movement::spline::BACKWARD_PATH != 0,
                     )
                 })
                 .flatten();
@@ -2503,6 +2542,7 @@ fn monster_move(
             falling.then(|| drawn.map_or(start[2], |p| p[2])),
             facing,
             cycle,
+            spline_flags & benilla_movement::spline::BACKWARD_PATH != 0,
         ) {
             Some(spline) => {
                 commands.entity(e).insert(spline).remove::<SplineStopped>();
@@ -2616,6 +2656,7 @@ fn gameobject_info(
     open_text: String,
     close_text: String,
     data: &[i32; 24],
+    size: f32,
     quest_items: [u32; 6],
     go_templates: &mut GameObjectTemplates,
 ) {
@@ -2628,6 +2669,7 @@ fn gameobject_info(
         open_text,
         close_text,
         data,
+        size,
         quest_items,
     );
 }
@@ -5733,6 +5775,8 @@ mod tests {
 
 #[cfg(test)]
 mod relay_tests;
+#[cfg(test)]
+mod unit_pet_tests;
 #[cfg(test)]
 mod update_tests;
 #[cfg(test)]

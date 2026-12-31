@@ -393,6 +393,9 @@ pub(crate) struct Model {
     /// Protected actions are allowed (`[+0x124c]`): set before `PLAYER_REGEN_ENABLED`, cleared
     /// after `PLAYER_REGEN_DISABLED` (`0x524600`); `InCombatLockdown` reads it.
     pub(crate) protected_actions_allowed: bool,
+    /// The top frame's hardware-event flag (`[top+0x1250]`): a plain boolean, up while a key or
+    /// click handler runs ([`super::taint::with_hardware_event`]).
+    pub(crate) hardware_event: bool,
     /// The blocked-action feedback is running (`[0xbd0c68]`), so a nested refusal is silent.
     pub(crate) blocked_feedback_showing: bool,
     /// Taint events queued for `Logs\taint.log` (`0x518920`).
@@ -1463,6 +1466,7 @@ impl Model {
             addon_owners: Vec::new(),
             addon_owner: 0,
             protected_actions_allowed: true,
+            hardware_event: false,
             blocked_feedback_showing: false,
             taint_log: Vec::new(),
             taint_log_on: false,

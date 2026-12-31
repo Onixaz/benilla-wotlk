@@ -57,6 +57,12 @@ pub(crate) const MOUNT: u16 = 91;
 /// 0x40` enable. It needs a session (the loot latch; remote, [`UNIT_FLAG_LOOTING`]) and a kneelable
 /// target (the target's kind; remote, [`UNIT_FLAG_LOOT_SUPPRESS`] clear).
 pub(super) const LOOT: u16 = 50;
+/// LootHold (188), which Loot's end plays (`0x73b91c`); a model without it holds Loot's last frame
+/// (row flag `0x20`, `0x826350`).
+pub(super) const LOOT_HOLD: u16 = 188;
+/// LootUp (189), the get-up: the loot leg's pick over LootHold once another unit's session ends
+/// (`0x7242de`); a model without it plays Loot backwards (row flag `0x10`, `0x826b00`).
+pub(super) const LOOT_UP: u16 = 189;
 
 /// `UNIT_FLAG_LOOTING` (`0x400`), a remote unit's loot-kneel predicate. vmangos sets it for corpse
 /// loot only (`Player.cpp:8148`), so others never see a chest kneel.
@@ -591,7 +597,7 @@ pub(super) fn base_candidates(
 /// The idle fallback, the chain's last resolver (`0x71e340`): the swim idle on `SWIMMING` or
 /// `FLYING`, else the prowl idle, else Hover (193) for a body held off the ground
 /// ([`MovementState::hovers`]), else Stand.
-pub(super) fn idle_fallback(state: &MovementState) -> &'static [u16] {
+pub(crate) fn idle_fallback(state: &MovementState) -> &'static [u16] {
     if state
         .flags
         .intersects(move_flags::SWIMMING | move_flags::FLYING)
@@ -754,6 +760,9 @@ pub(super) fn stand_pick(
 pub(super) fn is_stand_change(id: u16) -> bool {
     matches!(id, 6 | 96 | 98 | 99 | 101 | 114 | 116 | 132 | 472)
 }
+
+/// HoldBow, the drawn bow's hold, whose end has its own arm (`0x73b7be`).
+pub(super) const HOLD_BOW: u16 = 109;
 
 /// The local auto-repeat standing idle by the ranged item's subclass (`0x714f90`).
 pub(super) fn ranged_load_anim(ranged: Option<(u8, u8)>) -> u16 {
@@ -949,10 +958,11 @@ pub(super) fn kept_weapon_flags(weapon_flags: u32, cur: u8, keeps: bool) -> u32 
 
 /// The per-animation sheath reconcile: the state the clip's WeaponFlags force, first match winning,
 /// each a snap. `& 4` stows; mounted stows on every recompute and dismount restores nothing
-/// (inferred); `& 0x10` stows and `& 0x20` draws melee (`0x7382bf`, `0x7382c7`), bar the ranged
-/// exemptions while ranged-drawn; engaged draws melee unless ranged-drawn; else a remote unit takes
-/// the server's byte, unless ranged-drawn too: that leg ends without reading it (`0x73825c`,
-/// `0x738437`).
+/// (inferred); a held cast (`[unit+0xa60]`, `0x7382e5`), asked where not ranged-drawn, stows where
+/// `held_cast` says its spell does and ends the reconcile either way; `& 0x10` stows and `& 0x20`
+/// draws melee (`0x7382bf`, `0x7382c7`), bar the ranged exemptions while ranged-drawn; engaged
+/// draws melee unless ranged-drawn; else a remote unit takes the server's byte, unless ranged-drawn
+/// too: that leg ends without reading it (`0x73825c`, `0x738437`).
 pub(super) fn reconcile_sheath(
     cur: u8,
     anim: u16,
@@ -961,6 +971,7 @@ pub(super) fn reconcile_sheath(
     local: bool,
     server_byte: u8,
     mounted: bool,
+    held_cast: Option<bool>,
 ) -> Option<u8> {
     if weapon_flags & 4 != 0 {
         return Some(0);
@@ -978,6 +989,9 @@ pub(super) fn reconcile_sheath(
             }
         }
         return None;
+    }
+    if let Some(stows) = held_cast {
+        return stows.then_some(0);
     }
     if weapon_flags & 0x10 != 0 {
         return Some(0);
@@ -1521,7 +1535,7 @@ fn unify_path(
         }
     }
     // A body walks at its block's speed (`0x987570`), backward on a backward path (`0x98c770`).
-    let backward = spline.and(path).is_some_and(|p| p.backward);
+    let backward = spline.is_some_and(|s| path.map_or(s.backward, |p| p.backward));
     let s = spline
         .map(|s| path.map_or_else(|| s.speed(), |p| p.speed))
         .filter(|s| *s > MOVING_EPSILON);

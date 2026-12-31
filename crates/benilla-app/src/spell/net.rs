@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use super::cast_target::CastTargeting;
 use super::learn_place::{self, Learner};
 use super::{
-    ActiveChannel, AutoRepeatActive, CastCommit, CastLadder, Cooldowns, PendingCast,
+    ActiveChannel, AutoRepeatActive, CastCommit, CastLadder, CooldownList, Cooldowns, PendingCast,
     QueuedMeleeSpell,
 };
 use crate::creature_anim::{CastEvent, CastEventKind, Casting, SpellGoTargets};
@@ -1306,7 +1306,7 @@ fn on_cancel_auto_repeat(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Sce
 /// `SMSG_COOLDOWN_CHEAT` through [`addressed_store`], the other three through
 /// [`pet_or_player_store`]. Each ends in the spellbook's cooldown signals and its list's own
 /// ([`crate::ui_action::signals`]).
-fn on_cooldown_packet(In(ev): In<SessionEvent>, mut l: Lifecycle) {
+fn on_cooldown_packet(In(ev): In<SessionEvent>, mut l: Lifecycle, stores: Query<&ObjectStore>) {
     use crate::ui_action::signals::{cooldown_site, Tail};
     let pet = |caster: u64| l.pet_bar.has_bar() && l.pet_bar.spells.pet_guid == caster;
     let me = |caster: u64| l.self_guid.0 == Some(caster);
@@ -1333,13 +1333,21 @@ fn on_cooldown_packet(In(ev): In<SessionEvent>, mut l: Lifecycle) {
         } => (spell_id != 0).then(|| (true, Tail::of_list(pet(caster)))),
         _ => None,
     };
-    cooldown_packet(ev, &mut l);
+    // The ranged swing time `SMSG_SPELL_COOLDOWN`'s category adjustment adds, off our own store.
+    let ranged_ms = l
+        .self_guid
+        .0
+        .and_then(|g| l.index.0.get(&g))
+        .and_then(|&e| stores.get(e).ok())
+        .and_then(|s| s.0.unit_ranged_attack_time())
+        .unwrap_or(0);
+    cooldown_packet(ev, ranged_ms, &mut l);
     if let Some((usable, tail)) = site {
         cooldown_site(&mut l.ui, usable, tail);
     }
 }
 
-fn cooldown_packet(ev: SessionEvent, l: &mut Lifecycle) {
+fn cooldown_packet(ev: SessionEvent, ranged_ms: u32, l: &mut Lifecycle) {
     let Lifecycle {
         self_guid,
         spells,
@@ -1355,7 +1363,22 @@ fn cooldown_packet(ev: SessionEvent, l: &mut Lifecycle) {
             cooldowns: pairs,
         } => {
             if let Some(store) = addressed_store(caster, self_guid, cooldowns, pet_bar) {
-                spell_cooldowns(caster, flags, pairs, spells.as_deref(), spell_mods, store);
+                let list = if self_guid.0 == Some(caster) {
+                    CooldownList::Player {
+                        ranged_attack_time_ms: ranged_ms,
+                    }
+                } else {
+                    CooldownList::Pet
+                };
+                spell_cooldowns(
+                    caster,
+                    flags,
+                    pairs,
+                    spells.as_deref(),
+                    spell_mods,
+                    list,
+                    store,
+                );
             }
         }
         SessionEvent::CooldownEvent { spell_id, caster } => {
@@ -2546,11 +2569,13 @@ fn spell_go(
         }
     }
     if let Some(d) = display.filter(|_| pet_go_cooldown(caster, self_guid, index, stores)) {
-        // No ranged pad: the reference is called on the self leg only. Op 11 still applies to both
-        // columns off the player's tables, which gate on the spell's family and never the caster.
-        pet_bar
+        // No weapon or ranged leg: those are the self leg's. Op 11 still applies off the player's
+        // tables, which gate on the spell's family and never the caster.
+        let pet = index.0.get(&caster).and_then(|&e| stores.get(e).ok());
+        let speed = crate::spell::cast_speed(pet.map(|s| &s.0));
+        let gcd_ms = pet_bar
             .cooldowns
-            .start_spell(spell_id, d, 0, now, Some(spell_mods));
+            .start_pet_spell(spell_id, d, cast_flags, speed, now, spell_mods);
         // The pet's insert signals the same way, then the pet bar's (`0x80fe3b`-`0x80fe4b`), and
         // no `PET_BAR_UPDATE`.
         crate::ui_action::signals::cooldown_site(
@@ -2559,12 +2584,12 @@ fn spell_go(
             crate::ui_action::signals::Tail::Pet,
         );
         if benilla_assets::trace::enabled() {
-            let (recovery_ms, category_ms) = spell_mods.spell_cooldowns(d, 0);
+            let (recovery_ms, category_ms) = spell_mods.pet_cooldowns(d);
             benilla_assets::trace::line(
                 "cd",
                 &format!(
-                    "arm spell={spell_id} rec={}ms cat={}:{}ms (GO pet-insert)",
-                    recovery_ms, d.category, category_ms
+                    "arm spell={spell_id} rec={}ms cat={}:{}ms gcd={}:{gcd_ms}ms (GO pet-insert)",
+                    recovery_ms, d.category, category_ms, d.start_recovery_category
                 ),
             );
         }
@@ -2810,6 +2835,7 @@ fn spell_cooldowns(
     pairs: Vec<(u32, u32)>,
     spells: Option<&Spells>,
     mods: &crate::spell::SpellModifiers,
+    list: CooldownList,
     cooldowns: &mut Cooldowns,
 ) {
     debug!(
@@ -2819,7 +2845,7 @@ fn spell_cooldowns(
     let now = Instant::now();
     for (spell_id, cooldown_ms) in pairs {
         let display = spells.and_then(|s| s.catalog.get(spell_id));
-        cooldowns.apply_wire_cooldown(spell_id, cooldown_ms, flags, display, mods, now);
+        cooldowns.apply_wire_cooldown(spell_id, cooldown_ms, flags, display, mods, list, now);
     }
 }
 
@@ -4859,6 +4885,19 @@ mod tests {
         display: fn() -> benilla_formats::SpellDisplay,
         mods: crate::spell::SpellModifiers,
     ) -> (u32, u32, u32, u64) {
+        go_cooldowns_flagged(caster, store, item, display, mods, 0)
+    }
+
+    /// [`go_cooldowns`] with the GO's `castFlags`. The list was collected just now, so this GO
+    /// sweeps no record.
+    fn go_cooldowns_flagged(
+        caster: u64,
+        store: ObjectStore,
+        item: Option<(u64, ObjectStore)>,
+        display: impl Fn() -> benilla_formats::SpellDisplay,
+        mods: crate::spell::SpellModifiers,
+        cast_flags: u32,
+    ) -> (u32, u32, u32, u64) {
         use crate::combat_text::CombatTextSpawn;
         use crate::creature_anim::Casting;
         use crate::net::{Guid, SelfPlayer};
@@ -4893,6 +4932,9 @@ mod tests {
             .init_resource::<crate::spell::SpellModifiers>()
             .init_resource::<crate::ui_pet::PetBar>()
             .init_resource::<crate::items::Items>();
+        app.world_mut()
+            .resource_mut::<Cooldowns>()
+            .collect_due(Instant::now());
         let self_e = app
             .world_mut()
             .spawn((Guid(10), SelfPlayer, ObjectStore::default()))
@@ -4940,7 +4982,7 @@ mod tests {
                         caster,
                         0,
                         SPELL,
-                       0,
+                       cast_flags,
                         0,
                         vec![],
                         vec![],
@@ -5061,6 +5103,78 @@ mod tests {
         let (p2, pet2, _, generation) = fire(40, owned(SUMMONEDBY, 99));
         assert!(!p2 && !pet2, "a stranger's pet arms nothing");
         assert_eq!(generation, 0, "and moves no edge");
+    }
+
+    /// The 133/1500 GCD of `ms`, with no recovery.
+    fn gcd_spell(ms: u32) -> benilla_formats::SpellDisplay {
+        benilla_formats::SpellDisplay {
+            spell_family: 9,
+            spell_family_flags: 1,
+            start_recovery_category: 133,
+            start_recovery_ms: ms,
+            ..Default::default()
+        }
+    }
+
+    /// The pet bank's GCD after one GO by our pet, with no press before it.
+    fn pet_go_gcd(
+        store: ObjectStore,
+        ms: u32,
+        mods: crate::spell::SpellModifiers,
+        cast_flags: u32,
+    ) -> u32 {
+        go_cooldowns_flagged(20, store, None, || gcd_spell(ms), mods, cast_flags).1
+    }
+
+    /// A GO of a unit we charm or summoned arms its GCD with no press; ours and a stranger's pet
+    /// arm none, and neither does `castFlags & 0x40000` (`0x80fd31`).
+    #[test]
+    fn an_autocast_go_arms_the_pets_gcd() {
+        let fire = |caster: u64, store: ObjectStore, flags: u32| {
+            let (player, pet, ..) = go_cooldowns_flagged(
+                caster,
+                store,
+                None,
+                || gcd_spell(1500),
+                Default::default(),
+                flags,
+            );
+            (player, pet)
+        };
+        assert_eq!(fire(20, owned(SUMMONEDBY, 10), 0), (0, 1500));
+        assert_eq!(fire(20, owned(CHARMEDBY, 10), 0), (0, 1500));
+        assert_eq!(fire(40, owned(SUMMONEDBY, 99), 0), (0, 0), "a stranger's");
+        assert_eq!(fire(20, owned(SUMMONEDBY, 10), 0x4_0000), (0, 0));
+        assert_eq!(fire(10, ObjectStore::default(), 0), (0, 0), "our own GO");
+    }
+
+    /// Every GCD the GO stores is held to 1000..=1500 ms (`0x80fdf4`), a timeless category's too.
+    #[test]
+    fn the_pet_gos_gcd_is_held_between_1000_and_1500() {
+        for (dbc, held) in [(800, 1000), (2000, 1500), (1200, 1200), (0, 1000)] {
+            let pet = owned(SUMMONEDBY, 10);
+            assert_eq!(pet_go_gcd(pet, dbc, Default::default(), 0), held, "{dbc}");
+        }
+    }
+
+    /// The pet's cast speed scales the 133/1500 GCD before op 21 (`0x80fd90`, `0x80fdc8`): the
+    /// send's order would read (1500 - 100) * 0.8 = 1120.
+    #[test]
+    fn the_pet_gos_gcd_takes_the_pets_cast_speed_then_op_21() {
+        let hasted = || {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (SUMMONEDBY, 10),
+                (
+                    benilla_protocol::field::FIELD_UNIT_MOD_CAST_SPEED,
+                    0.8f32.to_bits(),
+                ),
+            ]))
+        };
+        assert_eq!(pet_go_gcd(hasted(), 1500, Default::default(), 0), 1200);
+        let mut mods = crate::spell::SpellModifiers::default();
+        mods.set_class_family(9);
+        mods.set(true, 0, crate::spell::OP_GCD, -100);
+        assert_eq!(pet_go_gcd(hasted(), 1500, mods, 0), 1100);
     }
 
     /// Op 11 on the GO insert: the self leg and the pet leg apply the player's table; the item leg
@@ -6029,7 +6143,18 @@ mod tests {
                           mut auto_repeat: ResMut<AutoRepeatActive>,
                           spells: Res<Spells>| {
                         let row = spells.catalog.get(STEALTH);
-                        cooldowns.apply_wire_cooldown(STEALTH, 0, 0, row, &mods, Instant::now());
+                        let list = CooldownList::Player {
+                            ranged_attack_time_ms: 0,
+                        };
+                        cooldowns.apply_wire_cooldown(
+                            STEALTH,
+                            0,
+                            0,
+                            row,
+                            &mods,
+                            list,
+                            Instant::now(),
+                        );
                         assert!(cooldowns.has_on_hold_record(STEALTH, 0, 0));
                         cast_result(
                             (STEALTH, 0, 0),

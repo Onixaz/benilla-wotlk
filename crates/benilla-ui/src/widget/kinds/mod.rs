@@ -356,9 +356,23 @@ pub struct ModelState {
     pub path: Option<String>,
     /// `PlayerModel:SetUnit`'s unit; it and [`Self::path`] each clear the other.
     pub unit: Option<String>,
+    /// The guid `SetUnit` resolved [`Self::unit`] to and stored (`[+0x368]`, `0x5977f3`): the
+    /// unit `RefreshUnit` and each show copy again (`0x597b28`, `0x59787c`), whatever the token
+    /// names by then. A token naming nobody stores nothing (`0x597943`-`0x597945`);
+    /// `SetCreature` and `SetPetStablePaperdoll` zero it (`0x5979e4`).
+    pub unit_guid: Option<u64>,
     /// `PlayerModel:SetCreature`'s creature entry (`0x597960`), drawn from its cached record's
     /// display; `SetUnit`, `SetModel` and `ClearModel` drop it.
     pub creature: Option<u32>,
+    /// Counts the calls that set [`Self::creature`] (`SetCreature`, `SetPetStablePaperdoll`):
+    /// each builds a new model of the record's display (`0x597700`, `0x81f8f0` at `0x597772`),
+    /// the same creature again included, so the host rebuilds on each.
+    pub creature_set: u32,
+    /// The creature record is stored (`[+0x378]`): set by `SetCreature` and
+    /// `SetPetStablePaperdoll` (`0x5979f0`, `0x59785a`), dropped by every run of the setter
+    /// (`SetUnit`, `RefreshUnit`, `Dress`: `0x5977ff`). [`Self::creature`] stays drawn until the
+    /// pane hides; a show with neither a stored unit nor this record builds nothing.
+    pub creature_stored: bool,
     /// The last `SetSequence` id (`[bone0 block + 0xf8]`); what plays is [`Self::armed`].
     pub sequence: i32,
     /// The pane's own scene clock in ms: its `OnUpdate` adds `trunc(elapsed · 1000)` only while
@@ -472,7 +486,10 @@ impl Default for ModelState {
         Self {
             path: None,
             unit: None,
+            unit_guid: None,
             creature: None,
+            creature_set: 0,
+            creature_stored: false,
             sequence: 0,
             clock_ms: 0,
             armed: None,
@@ -1120,7 +1137,7 @@ pub struct SliderState {
     /// `SetMinMaxValues` re-clamps the value only once this is set.
     pub has_value: bool,
     /// `SetValueStep` (`+0x324`): every stored value is quantised onto `min + n·step`
-    /// ([`slider_set_value`]); 0, the default the scrollbars keep, skips the quantiser.
+    /// ([`slider_set_value`]); 0, the ctor value, skips the quantiser.
     pub step: f32,
     /// VERTICAL, the default, puts `min` at the top of the track.
     pub vertical: bool,
@@ -1174,9 +1191,10 @@ pub fn slider_fraction(
 
 /// `Slider:SetValue`'s arithmetic, op for op. The client holds the range as `min` and `span`
 /// (stores `end − start`). Clamp into `[min, span + min]`, a degenerate range pinning to `span +
-/// min`; then, unless `step` is 0, round half away from zero onto the `min + n·step` lattice. The
-/// result is not re-clamped, so an uneven range can overshoot `max` by up to half a step. The f64
-/// intermediates are the x87 registers, each `as f32` a spill.
+/// min`; then, unless `step` is 0, round half away from zero onto the `min + n·step` lattice
+/// (`0x96bc10`). A result less than a step from an end lands on that end exactly, the low end last
+/// (`0x96c0fe`-`0x96c131`), so a scroll bar's bottom equals its max. The f64 intermediates are the
+/// x87 registers, each `as f32` a spill.
 pub fn slider_set_value(v: f32, min: f32, span: f32, step: f32) -> f32 {
     let minv = f64::from(min);
     let vv = f64::from(v);
@@ -1199,9 +1217,9 @@ pub fn slider_set_value(v: f32, min: f32, span: f32, step: f32) -> f32 {
         clamp_low(vv)
     };
 
+    let stepv = f64::from(step);
     // The step test is `fcomp(step, 0.0)`: exactly zero (either sign) skips the quantiser.
-    if f64::from(step) != 0.0 {
-        let stepv = f64::from(step);
+    if stepv != 0.0 {
         let diff = hi - minv;
         let halfstep = stepv * 0.5;
         let scaled = if diff > 0.0 {
@@ -1209,11 +1227,29 @@ pub fn slider_set_value(v: f32, min: f32, span: f32, step: f32) -> f32 {
         } else {
             (diff - halfstep) / stepv
         };
-        let n = scaled.trunc() as i32; // `__ftol`, truncate toward zero
-        hi = (f64::from(n) * stepv) + minv;
+        // `0x88b9c5` truncates toward zero and gives `i32::MIN` past its range, which lands on `min`:
+        // a step of `FLT_EPSILON` reaches that 256 over it.
+        let n = scaled.trunc();
+        let n = if n.abs() < 2_147_483_648.0 {
+            n
+        } else {
+            f64::from(i32::MIN)
+        };
+        hi = (n * stepv) + minv;
+    }
+    let bound = f64::from(bound as f32);
+    if bound < hi + stepv {
+        hi = bound;
+    }
+    if hi - stepv < minv {
+        hi = minv;
     }
     hi as f32
 }
+
+/// How far a Slider's value, step or range must move to be stored: two `FLT_EPSILON`
+/// (`[0x9ea27c]`).
+const SLIDER_EPSILON: f64 = 2.0 * f32::EPSILON as f64;
 
 impl SliderState {
     /// The value fraction in `[0, 1]`; `0.0` when `max <= min`, the thumb at the track's start.
@@ -1226,41 +1262,48 @@ impl SliderState {
     }
 
     /// `SetValue`: stores the settled value, returning it when `OnValueChanged` fires: never
-    /// without a range, always the first time, else only on a change, which is what ends the
-    /// scrollbar's `SetVerticalScroll` loop. The span is derived as the reference computes it.
+    /// without a range, always the first time, else only on a move of [`SLIDER_EPSILON`]
+    /// (`0x96c13c`), which is what ends the scrollbar's `SetVerticalScroll` loop. The span is
+    /// derived as the reference computes it. The move is between stored `f32`s, where 12340 takes
+    /// the unrounded value and fires on a repeat (docs/DEVIATIONS.md, "Slider: a value set again").
     pub fn store_value(&mut self, v: f32) -> Option<f32> {
         if !self.range_valid {
             return None;
         }
         let span = (f64::from(self.max) - f64::from(self.min)) as f32;
         let settled = slider_set_value(v, self.min, span, self.step);
-        let first = !self.has_value;
-        self.has_value = true;
-        (first || settled != self.value).then(|| {
+        let moved = (f64::from(settled) - f64::from(self.value)).abs();
+        let held = self.has_value && moved < SLIDER_EPSILON;
+        (!held).then(|| {
+            self.has_value = true;
             self.value = settled;
             settled
         })
     }
 
-    /// `SetValueStep`: stores the step, then with a range re-runs `SetMinMaxValues` with the max
-    /// re-derived as `f32(span + min)`, which can re-quantise the value, fire `OnValueChanged` and
-    /// even change the range, since that sum rounds.
+    /// `SetValueStep` (`0x96c1b0`): stores a step of at least `FLT_EPSILON` if it moves by
+    /// [`SLIDER_EPSILON`], then settles a held value on it, which can fire `OnValueChanged`.
     pub fn set_value_step(&mut self, step: f32) -> Option<f32> {
-        self.step = step;
-        if !self.range_valid {
+        let step = if step < f32::EPSILON {
+            f32::EPSILON
+        } else {
+            step
+        };
+        if (f64::from(step) - f64::from(self.step)).abs() < SLIDER_EPSILON {
             return None;
         }
-        let span = (f64::from(self.max) - f64::from(self.min)) as f32;
-        let max = (f64::from(span) + f64::from(self.min)) as f32;
-        self.set_min_max(self.min, max)
+        self.step = step;
+        if !self.has_value {
+            return None;
+        }
+        self.store_value(self.value)
     }
 
-    /// The setter's unchanged test (`0x96c484`): the stored minimum and span within the epsilon
-    /// `[0x9ea27c]` (one `FLT_EPSILON`, `2.384e-7`).
+    /// The setter's unchanged test (`0x96c484`): the stored minimum and span within
+    /// [`SLIDER_EPSILON`].
     pub fn same_range(&self, min: f32, max: f32) -> bool {
-        const RANGE_EPSILON: f32 = 2.384_185_8e-7;
-        (self.max - self.min - (max - min)).abs() < RANGE_EPSILON
-            && (self.min - min).abs() < RANGE_EPSILON
+        let near = |a: f32, b: f32| f64::from((a - b).abs()) < SLIDER_EPSILON;
+        near(self.max - self.min, max - min) && near(self.min, min)
     }
 
     /// `SetMinMaxValues`: sets the range; re-settles the value only once one exists.

@@ -560,7 +560,8 @@ pub(crate) fn resistances_schema() -> Schema {
     s
 }
 
-/// `SpellCategory.dbc`: `ID` and the `Flags` whose `0x2` makes a wildcard cooldown category.
+/// `SpellCategory.dbc`: `ID` and the `Flags`: `0x1` scales the cooldown by the weapon's delay,
+/// `0x2` makes a wildcard cooldown category.
 pub(crate) fn spell_category_schema() -> Schema {
     let mut s = Schema::new("SpellCategory");
     s.add_field(SchemaField::new("ID", FieldType::UInt32));
@@ -631,17 +632,20 @@ pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
     let dispel_types = load_spell_dispel_types(chain)?;
     let description_variables = load_spell_description_variables(chain)?;
     // Categories whose `SpellCategory.dbc` flags carry `0x2` match every cooldown query
-    // (the cooldown info read); only wand Shoot's 351 does.
-    let wildcard_categories: std::collections::HashSet<u32> = {
+    // (the cooldown info read); only wand Shoot's 351 does. Flag `0x1` is the weapon-delay scale.
+    let (wildcard_categories, weapon_categories) = {
         let bytes = chain
             .read_file("DBFilesClient\\SpellCategory.dbc")
             .context("reading SpellCategory.dbc")?;
         let rs = parse(&bytes, spell_category_schema(), "SpellCategory.dbc")?;
-        rs.records()
-            .iter()
-            .filter(|r| u32_at(r, 1).unwrap_or(0) & 0x2 != 0)
-            .filter_map(|r| u32_at(r, 0))
-            .collect()
+        let flagged = |flag| -> std::collections::HashSet<u32> {
+            rs.records()
+                .iter()
+                .filter(|r| u32_at(r, 1).unwrap_or(0) & flag != 0)
+                .filter_map(|r| u32_at(r, 0))
+                .collect()
+        };
+        (flagged(0x2), flagged(0x1))
     };
 
     let spell_bytes = chain.read_file(SPELL).context("reading Spell.dbc")?;
@@ -764,6 +768,8 @@ pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
                 // Resolved at load, read off the armed record.
                 category_wildcard: u32_at(r, COL_CATEGORY)
                     .is_some_and(|c| wildcard_categories.contains(&c)),
+                category_weapon_speed: u32_at(r, COL_CATEGORY)
+                    .is_some_and(|c| weapon_categories.contains(&c)),
                 recovery_ms: u32_at(r, COL_RECOVERY_TIME).unwrap_or(0),
                 interrupt_flags: u32_at(r, COL_INTERRUPT_FLAGS).unwrap_or(0),
                 aura_interrupt_flags: u32_at(r, COL_AURA_INTERRUPT_FLAGS).unwrap_or(0),

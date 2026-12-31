@@ -117,6 +117,11 @@ pub(crate) fn ground_cast_radius(
     mods.apply_float(d, super::super::OP_RADIUS, r).min(20.0)
 }
 
+/// The terrain track's last answer this pass (`0x4f66c0`): the ground point and whether the range
+/// check passed (`0x803ee0`); `None` where the pass ran no track.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
+pub(crate) struct GroundTrack(pub(crate) Option<(Vec3, bool)>);
+
 /// While targeting, runs after the world classifier and overwrites its verdict. It runs every
 /// frame, even over a UI frame, where a frame naming a unit still takes the targeting test's mode
 /// (`0x4f81de`); the reference's hover gate (WorldFrame has mouse focus) lives in
@@ -160,8 +165,12 @@ pub(crate) fn drive_targeting_cursor(
     focus: Option<Res<crate::target::FocusFrameUnit>>,
     world_focus: Option<Res<crate::target::WorldFrameFocus>>,
     mut reticle: Option<ResMut<crate::target::ReticleCell>>,
+    mut track: Option<ResMut<GroundTrack>>,
     mut cursor: ResMut<WorldCursor>,
 ) {
+    if let Some(track) = track.as_deref_mut() {
+        track.0 = None;
+    }
     let Some(spell_id) = targeting.spell() else {
         return;
     };
@@ -217,6 +226,9 @@ pub(crate) fn drive_targeting_cursor(
                 // focus: any other focus skips the hit test and never reaches this track
                 // (`0x4fa094` -> `0x4fa147`), so the cell keeps the pass's 3 (`0x4fa266`).
                 if world_focus.is_none_or(|f| f.0) {
+                    if let Some(track) = track.as_deref_mut() {
+                        track.0 = Some((point, verdict == GroundRange::In));
+                    }
                     if let Some(cell) = reticle.as_deref_mut() {
                         *cell = match verdict {
                             GroundRange::In => crate::target::ReticleCell::InRange,
@@ -609,7 +621,7 @@ mod tests {
             world.init_resource::<crate::items::Items>();
             world.init_resource::<crate::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();
-            world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(crate::net::Reputations::default());
             world.insert_resource(PickOcclusion {
                 distance: 10.0,
                 point,
@@ -689,7 +701,7 @@ mod tests {
                 world.init_resource::<crate::target::HoveredObject>();
                 world.init_resource::<crate::go_templates::GameObjectTemplates>();
                 world.init_resource::<crate::items::Items>();
-                world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+                world.insert_resource(crate::net::Reputations::default());
                 world.insert_resource(PickOcclusion {
                     distance: 10.0,
                     point: Some(Vec3::new(d, 0.0, 0.0)),
@@ -801,7 +813,7 @@ mod tests {
             world.init_resource::<crate::target::Hovered>();
             world.init_resource::<crate::items::Items>();
             world.init_resource::<crate::net::GuidIndex>();
-            world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(crate::net::Reputations::default());
             world.init_resource::<PickOcclusion>();
             let mut mods = SpellModifiers::default();
             mods.set_class_family(3);
@@ -896,7 +908,7 @@ mod tests {
             world.init_resource::<crate::items::Items>();
             world.init_resource::<crate::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();
-            world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(crate::net::Reputations::default());
             world.init_resource::<PickOcclusion>();
             let display = |range_index| benilla_formats::SpellDisplay {
                 range_index,
@@ -994,7 +1006,7 @@ mod tests {
             world.init_resource::<crate::items::Items>();
             world.init_resource::<crate::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();
-            world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(crate::net::Reputations::default());
             world.init_resource::<PickOcclusion>();
             world.insert_resource(crate::player::Player::with_move_flags(if caster_runs {
                 crate::creature_anim::move_flags::FORWARD
@@ -1064,6 +1076,7 @@ mod tests {
                     facing_fixed: false,
                     fall_from: None,
                     cycle: None,
+                    backward: false,
                 });
             }
             world.insert_resource(crate::target::Hovered {
@@ -1106,7 +1119,7 @@ mod tests {
             world.init_resource::<crate::items::Items>();
             world.init_resource::<crate::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();
-            world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(crate::net::Reputations::default());
             world.init_resource::<PickOcclusion>();
             world.insert_resource(fx::spells());
             world.insert_resource(fx::factions());
