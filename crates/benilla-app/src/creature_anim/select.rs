@@ -57,6 +57,12 @@ pub(crate) const MOUNT: u16 = 91;
 /// 0x40` enable. It needs a session (the loot latch; remote, [`UNIT_FLAG_LOOTING`]) and a kneelable
 /// target (the target's kind; remote, [`UNIT_FLAG_LOOT_SUPPRESS`] clear).
 pub(super) const LOOT: u16 = 50;
+/// LootHold (188), which Loot's end plays (`0x73b91c`); a model without it holds Loot's last frame
+/// (row flag `0x20`, `0x826350`).
+pub(super) const LOOT_HOLD: u16 = 188;
+/// LootUp (189), the get-up: the loot leg's pick over LootHold once another unit's session ends
+/// (`0x7242de`); a model without it plays Loot backwards (row flag `0x10`, `0x826b00`).
+pub(super) const LOOT_UP: u16 = 189;
 
 /// `UNIT_FLAG_LOOTING` (`0x400`), a remote unit's loot-kneel predicate. vmangos sets it for corpse
 /// loot only (`Player.cpp:8148`), so others never see a chest kneel.
