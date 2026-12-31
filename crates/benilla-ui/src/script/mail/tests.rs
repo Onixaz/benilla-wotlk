@@ -522,6 +522,35 @@ fn the_attachment_button_swaps_with_the_cursor_and_right_click_clears() {
     );
 }
 
+/// `clearItem` is `lua_toboolean` (`0x57058b`): anything but nil and false clears, `0` and `"0"`
+/// included, where the boolean coercion would read both as false.
+#[test]
+fn the_attachment_clear_flag_is_lua_truthiness() {
+    for (clear, clears) in [
+        ("0", true),
+        ("'0'", true),
+        ("'false'", true),
+        ("0/0", true),
+        ("true", true),
+        ("false", false),
+        ("nil", false),
+    ] {
+        let mut s = opened(vec![]);
+        with_linen(&mut s);
+        s.run("PickupContainerItem(0, 1) ClickSendMailItemButton(3)")
+            .unwrap();
+        assert!(s.eval::<bool>("return GetSendMailItem(3) ~= nil").unwrap());
+        s.run(&format!("ClickSendMailItemButton(3, {clear})"))
+            .unwrap();
+        assert_eq!(
+            s.eval::<bool>("return GetSendMailItem(3) == nil and not CursorHasItem()")
+                .unwrap(),
+            clears,
+            "clearItem {clear}"
+        );
+    }
+}
+
 #[test]
 fn opening_resets_the_form_before_mail_show_and_closing_ends_the_session() {
     let mut s = UiScript::new().unwrap();

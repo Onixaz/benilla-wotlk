@@ -1374,7 +1374,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let slot = lua
                 .coerce_number(index)?
                 .map(|n| super::binding_abi::ftol(n - 1.0) as u32 as usize);
-            let clear = super::binding_abi::bool_or_default(Some(&clear), false);
+            // `lua_toboolean` (`0x57058b`), not the boolean coercion: Lua truthiness, so `0` and
+            // `"0"` clear too.
+            let clear = !matches!(clear, Value::Nil | Value::Boolean(false));
             let mut model = crate::script::model_mut_of(lua);
             if let Some(key) = click_send_mail_item(&mut model, slot, clear) {
                 drop(model);
