@@ -296,7 +296,8 @@ pub(super) enum WriterSwap {
         fresh_link: bool,
     },
     /// The world session is over and the link kept: the writer goes back to the read thread on
-    /// this reply, and commands drop until the next install.
+    /// this reply once [`ClientCommand::LeftWorld`] says the teardown's sends are queued, and
+    /// commands drop from there until the next install.
     Reclaim(Sender<WorldWriter>),
 }
 
@@ -1305,10 +1306,33 @@ fn refuse_once(guid: u64) -> u64 {
     }
 }
 
+/// The two halves of a writer's return: the read thread's ask and the app's leave.
+#[derive(Default)]
+struct HandBack {
+    asked: Option<Sender<WorldWriter>>,
+    left: bool,
+}
+
+impl HandBack {
+    /// Sends the writer back once both are in.
+    fn settle(&mut self, writer: &mut Option<WorldWriter>) {
+        if !self.left {
+            return;
+        }
+        if let Some(reply) = self.asked.take() {
+            self.left = false;
+            if let Some(w) = writer.take() {
+                let _ = reply.send(w);
+            }
+        }
+    }
+}
+
 /// One [`WriterSwap`] applied to the write thread's writer, its warning count and its keepalive.
 fn apply_swap(
     swap: WriterSwap,
     writer: &mut Option<WorldWriter>,
+    hand_back: &mut HandBack,
     warned: &mut u32,
     ping_tick: &mut Receiver<Instant>,
     ping_clock: &Mutex<PingClock>,
@@ -1319,6 +1343,7 @@ fn apply_swap(
             fresh_link,
         } => {
             *writer = Some(w);
+            *hand_back = HandBack::default();
             *warned = 0;
             // Sequence 1 is the new socket's first ping, so an old socket's pong cannot match.
             if fresh_link {
@@ -1329,9 +1354,8 @@ fn apply_swap(
         }
         WriterSwap::Reclaim(reply) => {
             *ping_tick = crossbeam_channel::never();
-            if let Some(w) = writer.take() {
-                let _ = reply.send(w);
-            }
+            hand_back.asked = Some(reply);
+            hand_back.settle(writer);
         }
     }
 }
@@ -1345,6 +1369,7 @@ pub(super) fn writer_loop(
     park: Option<&Sender<ParkRequest>>,
 ) {
     let mut writer: Option<WorldWriter> = None;
+    let mut hand_back = HandBack::default();
     let mut warned = 0u32;
     // Armed at connect and re-armed by each send, never free-running: the reference pings when
     // `now - lastSent - 30000 >= 0`, with `lastSent` stamped at connect.
@@ -1352,7 +1377,14 @@ pub(super) fn writer_loop(
     loop {
         crossbeam_channel::select! {
             recv(writer_rx) -> w => match w {
-                Ok(swap) => apply_swap(swap, &mut writer, &mut warned, &mut ping_tick, ping_clock),
+                Ok(swap) => apply_swap(
+                    swap,
+                    &mut writer,
+                    &mut hand_back,
+                    &mut warned,
+                    &mut ping_tick,
+                    ping_clock,
+                ),
                 // The read thread ended (app exit). A disconnected receiver is always ready and
                 // would spin the select, so stop selecting it.
                 Err(_) => writer_rx = crossbeam_channel::never(),
@@ -1388,7 +1420,19 @@ pub(super) fn writer_loop(
                 // the app sends on that announcement finds it here even when this wake-up took
                 // the command first, whether no writer is held or a lost link's dead one is.
                 while let Ok(swap) = writer_rx.try_recv() {
-                    apply_swap(swap, &mut writer, &mut warned, &mut ping_tick, ping_clock);
+                    apply_swap(
+                        swap,
+                        &mut writer,
+                        &mut hand_back,
+                        &mut warned,
+                        &mut ping_tick,
+                        ping_clock,
+                    );
+                }
+                if matches!(cmd, ClientCommand::LeftWorld) {
+                    hand_back.left = true;
+                    hand_back.settle(&mut writer);
+                    continue;
                 }
                 let Some(w) = writer.as_mut() else {
                     // No world writer: account data and the barrier go to the parked session,
@@ -1630,6 +1674,8 @@ pub(super) fn writer_loop(
                     ClientCommand::ItemRefund { item } => w.item_refund(item),
                     ClientCommand::ReadItem { bag, slot } => w.read_item(bag, slot),
                     ClientCommand::ItemNameQuery { entry } => w.item_name_query(entry),
+                    // Taken above: it is for this thread, not the wire.
+                    ClientCommand::LeftWorld => Ok(()),
                     // Commands are written in order, so everything before it is out.
                     ClientCommand::Flush(done) => {
                         let _ = done.send(());
