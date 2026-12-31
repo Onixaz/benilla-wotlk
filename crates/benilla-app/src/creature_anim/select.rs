@@ -591,7 +591,7 @@ pub(super) fn base_candidates(
 /// The idle fallback, the chain's last resolver (`0x71e340`): the swim idle on `SWIMMING` or
 /// `FLYING`, else the prowl idle, else Hover (193) for a body held off the ground
 /// ([`MovementState::hovers`]), else Stand.
-pub(super) fn idle_fallback(state: &MovementState) -> &'static [u16] {
+pub(crate) fn idle_fallback(state: &MovementState) -> &'static [u16] {
     if state
         .flags
         .intersects(move_flags::SWIMMING | move_flags::FLYING)
