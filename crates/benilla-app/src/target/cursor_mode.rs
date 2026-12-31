@@ -309,8 +309,10 @@ fn skin_cursor_kind(type_flags: u32) -> CursorKind {
 /// The hovered unit is one the unit dispatcher forks to its attack arm for: alive or feigning,
 /// refused by the interact check and passed by the attack check. The sword also needs the player's
 /// own legs ([`player_attack_legs`]), which the arm tests again inside.
+/// Where the seat or view refuses the unit cursor (`0x4f7ab1`), the second is our own attack-now
+/// verdict, which the new-target validation reads in the sword's place.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct AttackFork(pub(crate) bool);
+pub(crate) struct AttackFork(pub(crate) bool, pub(crate) Option<bool>);
 
 /// The player's legs of the classifier's attack leg (`0x4f7a50`), after the NPC, loot and skin
 /// arms: the attack-now check (`0x729a70`), not pacified, in control. Any failure clears to Point.
@@ -906,6 +908,7 @@ pub(super) struct CursorInputs<'w, 's> {
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     range_units: crate::spell::RangeUnits<'w, 's>,
     player_vehicles: crate::vehicle::PlayerVehicles<'w, 's>,
+    interaction: crate::vehicle::UnitInteraction<'w, 's>,
     quest: Res<'w, crate::ui_quest::QuestStatuses>,
     loot_cfg: Res<'w, crate::ui_loot::LootConfig>,
     keys: Res<'w, ButtonInput<KeyCode>>,
@@ -988,6 +991,7 @@ pub(super) fn classify(
         spell_mods,
         range_units,
         player_vehicles,
+        interaction,
         auto_dismount,
         auto,
         go_range,
@@ -1084,6 +1088,7 @@ pub(super) fn classify(
     // The reference picks once over all objects; benilla picks units and GameObjects apart and
     // classifies whichever is nearer under the cursor.
     let attack_fork = std::cell::Cell::new(false);
+    let refused_attack = std::cell::Cell::new(None);
     let resolve_unit = || {
         let (unit_tf, store, _) = units.get(hovered.target?).ok()?;
         let store = store?;
@@ -1091,6 +1096,31 @@ pub(super) fn classify(
         let dist_sq = unit_tf.translation.distance_squared(self_tf.translation);
         let reach = melee_reach(store, self_store);
         let in_melee = dist_sq <= reach * reach;
+
+        // A refusing seat or view (`0x4f7a7f`-`0x4f7aaf`) leaves the possessed unit's sword,
+        // never grayed, else Point (`0x4f7ab1`-`0x4f7aeb`).
+        if interaction.gate() != crate::vehicle::UnitGate::Open {
+            let alive = !store.0.unit_is_dead() || store.0.unit_dynflag_dead();
+            let fork = alive
+                && super::can_attack(
+                    Some(store),
+                    factions.as_deref(),
+                    reputations,
+                    party,
+                    Some(self_store),
+                );
+            attack_fork.set(fork);
+            let mounted = crate::spell::validator::MountedGate::player(
+                player.move_flags(),
+                auto_dismount.as_deref(),
+            );
+            refused_attack.set(Some(
+                fork && player_attack_legs(self_store, player.control_lost, mounted),
+            ));
+            return interaction
+                .possessed_can_attack(store, factions.as_deref(), reputations, party)
+                .then_some((CursorKind::Attack, false));
+        }
 
         let dead = store.0.unit_is_dead();
         if dead {
@@ -1218,7 +1248,10 @@ pub(super) fn classify(
         resolve_unit()
     };
     let (kind, unable) = resolved.unwrap_or((CursorKind::Point, false));
-    (WorldCursor { kind, unable }, AttackFork(attack_fork.get()))
+    (
+        WorldCursor { kind, unable },
+        AttackFork(attack_fork.get(), refused_attack.get()),
+    )
 }
 
 #[cfg(test)]

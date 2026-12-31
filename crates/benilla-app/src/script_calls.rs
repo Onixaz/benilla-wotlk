@@ -1399,6 +1399,23 @@ pub(crate) fn pet_press(
     out
 }
 
+/// The unit right-click's Attack order for the unit we possess (`0x7315d4` -> `0x5d4620`), `guid`
+/// passed as it is.
+pub(crate) fn order_pet_attack(world: &mut World, guid: u64) {
+    step_ran(world.run_system_cached_with(order_pet_attack_step, guid));
+    crate::ui_script::live::fire_handler_events(world);
+}
+
+fn order_pet_attack_step(
+    In(guid): In<u64>,
+    mut press: crate::ui_pet::PetPress,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) {
+    pet_press(&mut press, &mut StepSink(&mut ui), |p, s| {
+        p.attack_at(guid, s)
+    });
+}
+
 /// A pet press that forked to the cast ladder (`0x5d445a`): run it with the pet as caster.
 fn cast_as_pet(cast: &mut crate::spell::ScriptCast, out: crate::ui_pet::PetCast) {
     if let crate::ui_pet::PetCast::CastAsPet {
