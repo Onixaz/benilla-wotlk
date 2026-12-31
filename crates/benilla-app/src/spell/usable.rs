@@ -274,13 +274,35 @@ fn target_legs_met(d: &SpellDisplay, spells: &Spells, ctx: &UsableCtx) -> bool {
     }
 }
 
+/// [`group_test`] from the walk's caster toward `unit`.
+fn in_group(ctx: &UsableCtx, unit: &ObjectStore, raid: bool) -> bool {
+    let active = ctx.active_player.store.and_then(|p| p.0.object_guid());
+    group_test(
+        ctx.store,
+        unit,
+        raid,
+        ctx.names,
+        ctx.party,
+        ctx.unit_store,
+        active,
+    )
+}
+
 /// The party-only test (`0x718ca0`, `raid == false`) and party-or-raid test (`0x718d70`,
-/// `raid == true`) from the caster toward `unit`: the same unit, or (for `0x718d70`) a creature
+/// `raid == true`) from `caster` toward `unit`: the same unit, or (for `0x718d70`) a creature
 /// with the party-unit type flag, else both carry `UNIT_FLAG` `0x8` and one side's controlling
 /// player (`0x718b70`) is the active player with the other's in the party (`0x5129f0`) or group
 /// (`0x512a00`).
-fn in_group(ctx: &UsableCtx, unit: &ObjectStore, raid: bool) -> bool {
-    let (me, them) = (ctx.store.0.object_guid(), unit.0.object_guid());
+pub(crate) fn group_test(
+    caster: &ObjectStore,
+    unit: &ObjectStore,
+    raid: bool,
+    names: Option<&crate::names::NameCache>,
+    party: &dyn crate::target::GroupMembers,
+    lookup: Option<&dyn UnitStoreLookup>,
+    active: Option<u64>,
+) -> bool {
+    let (me, them) = (caster.0.object_guid(), unit.0.object_guid());
     if me.is_some() && me == them {
         return true;
     }
@@ -291,31 +313,27 @@ fn in_group(ctx: &UsableCtx, unit: &ObjectStore, raid: bool) -> bool {
             .filter(|_| {
                 unit.0.object_type() != Some(benilla_protocol::messages::ObjectType::Player)
             })
-            .and_then(|e| ctx.names?.creature_record(e))
+            .and_then(|e| names?.creature_record(e))
             .map_or(0, |r| r.type_flags);
         if type_flags & CREATURE_TYPE_FLAG_PARTY_UNIT != 0 {
             return true;
         }
     }
-    if ctx.store.0.unit_flags() & UNIT_FLAG_PVP_ATTACKABLE == 0
+    if caster.0.unit_flags() & UNIT_FLAG_PVP_ATTACKABLE == 0
         || unit.0.unit_flags() & UNIT_FLAG_PVP_ATTACKABLE == 0
     {
         return false;
     }
-    let (Some(mine), Some(theirs)) = (
-        controller(ctx.store, ctx.unit_store),
-        controller(unit, ctx.unit_store),
-    ) else {
+    let (Some(mine), Some(theirs)) = (controller(caster, lookup), controller(unit, lookup)) else {
         return false;
     };
-    let active = ctx.active_player.store.and_then(|p| p.0.object_guid());
     // `0x52c680` counts the active player as a member, so our own pet passes even outside a group.
     let member = |guid: u64| {
         Some(guid) == active
             || if raid {
-                ctx.party.is_member(guid)
+                party.is_member(guid)
             } else {
-                ctx.party.is_party_slot(guid)
+                party.is_party_slot(guid)
             }
     };
     (Some(mine) == active && member(theirs)) || (Some(theirs) == active && member(mine))

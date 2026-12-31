@@ -32,6 +32,8 @@ pub(crate) struct GoTemplate {
     pub(crate) seats: u32,
     /// CHAIR (type 7) only: property `0x5e`, `data[2]`, use by the creator alone (`0x710410`).
     pub(crate) creator_only: bool,
+    /// SUMMONING_RITUAL (type 18) only: property `0xa`, `data[1]`, the spell its use check reads (`0x712080`).
+    pub(crate) ritual_spell: u32,
     /// The hover tooltip's first line.
     pub(crate) name: String,
     /// Open-lock cast bar text (`+0xc`, `0x70ba70`).
@@ -290,6 +292,12 @@ impl GameObjectTemplates {
         } else {
             (0, false)
         };
+        // Property `0xa` of the ritual's columns is `data[1]` (`0x746190`).
+        let ritual_spell = if type_id == 18 {
+            data[1].max(0) as u32
+        } else {
+            0
+        };
         // DESTRUCTIBLE_BUILDING (type 33) only: property `0x7c`, `data[18]` (`0x710be0`).
         let destructible = (type_id == 33).then(|| DestructibleTemplate {
             model_data: data[18].max(0) as u32,
@@ -304,6 +312,7 @@ impl GameObjectTemplates {
                 display_id,
                 seats,
                 creator_only,
+                ritual_spell,
                 name,
                 open_text,
                 close_text,
@@ -711,5 +720,17 @@ mod tests {
                 "type {type_id} must not take the cursor arm — it carries no semantic 0x13"
             );
         }
+    }
+
+    /// Property `0xa` (`0x712080`): a ritual's spell is its `data[1]`, and no other type has one here.
+    #[test]
+    fn a_rituals_spell_is_its_second_column() {
+        let mut t = GameObjectTemplates::default();
+        let mut data = [0i32; 24];
+        (data[1], data[10]) = (61993, 5);
+        t.insert(9100, 18, 0, "ritual".into(), &data);
+        t.insert(9101, 10, 0, "goober".into(), &data);
+        assert_eq!(t.templates.get(9100).expect("cached").ritual_spell, 61993);
+        assert_eq!(t.templates.get(9101).expect("cached").ritual_spell, 0);
     }
 }

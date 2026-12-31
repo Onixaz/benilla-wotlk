@@ -3523,6 +3523,73 @@ mod tests {
         spawn_object(world, 3, at)
     }
 
+    /// The ritual's use check (`0x712080`) grays its gear: an outsider's creator, or a spell barred
+    /// from combat once our swing is sent. The same object of another type stays lit.
+    #[test]
+    fn a_rituals_gear_is_grayed_through_the_classifier() {
+        const F_CREATED_BY: u16 = benilla_protocol::field::FIELD_GAMEOBJECT_CREATED_BY;
+        const OUTSIDER: u64 = 0x77;
+        const ENTRY: u32 = 36727;
+        const SPELL: u32 = 700;
+        for (go_type, creator, swung, unable) in [
+            (18, OUTSIDER, false, true),
+            (10, OUTSIDER, false, false),
+            (18, 0, true, true),
+            (18, 0, false, false),
+            (10, 0, true, false),
+        ] {
+            let (mut world, _vendor, _rx) = walking_world(Vec3::ZERO, false);
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            let barred = benilla_formats::SpellDisplay {
+                attributes: benilla_formats::ATTR_NOT_IN_COMBAT,
+                ..Default::default()
+            };
+            spells.catalog = benilla_formats::SpellCatalog::from_displays([(SPELL, barred)].into());
+            world.insert_resource(spells);
+            let mut data = [0i32; 24];
+            data[1] = SPELL as i32;
+            world
+                .resource_mut::<crate::go_templates::GameObjectTemplates>()
+                .insert(ENTRY, go_type, 0, "Portal".into(), &data);
+            if swung {
+                let me = world
+                    .query_filtered::<Entity, With<SelfPlayer>>()
+                    .single(&world)
+                    .unwrap();
+                world
+                    .entity_mut(me)
+                    .insert(crate::creature_anim::AttackSent);
+            }
+            // A guid whose entry names the template.
+            let guid = 0xF110_0000_0000_0077 | u64::from(ENTRY) << 24;
+            let object = world
+                .spawn((
+                    Guid(guid),
+                    store(&[
+                        (GO_TYPE_FIELD, go_type << 8),
+                        (F_CREATED_BY, creator as u32),
+                    ]),
+                    Transform::from_xyz(2.0, 0.0, 0.0),
+                ))
+                .id();
+            let hover = HoveredObject {
+                target: Some(object),
+                guid: Some(guid),
+                distance: 2.0,
+            };
+            let cursor = world
+                .run_system_once(move |inputs: cursor_mode::CursorInputs| {
+                    cursor_mode::classify(&inputs, &Hovered::default(), &hover).0
+                })
+                .unwrap();
+            assert_eq!(
+                (cursor.kind, cursor.unable),
+                (cursor_mode::CursorKind::Interact, unable),
+                "type {go_type}, creator {creator:#x}, swung {swung}"
+            );
+        }
+    }
+
     /// Right-click the object out of reach (the cursor grayed, as for a far object), and the red
     /// error keys the click raised.
     fn click_far_object(world: &mut World, object: Entity, distance: f32) -> Vec<&'static str> {
