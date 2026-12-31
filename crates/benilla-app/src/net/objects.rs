@@ -481,9 +481,6 @@ fn revive(
             false,
             None,
         );
-        if let Some(channel) = merged.channel {
-            sc.channel_changes.write(channel);
-        }
         sc.ui.world(move |world| {
             crate::net::handlers::step(world, revived_watches, (guid, merged));
         });
