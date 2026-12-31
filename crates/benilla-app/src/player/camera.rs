@@ -739,6 +739,9 @@ pub(crate) struct CameraControl {
     pub(super) smart_pivot: SmartPivot,
     /// `cameraTerrainTilt`'s ground-pitch channel and its 100 ms probe throttle ([`TerrainTilt`]).
     pub(super) terrain_tilt: TerrainTilt,
+    /// The followed unit's liquid band as the last seat found it, bits `0x100000` and `0x200000`
+    /// of `[cam+0x98]` ([`super::camera_water::wetted`]), which a free look sync reads.
+    pub(super) water_band: super::camera_water::WaterBand,
     /// The turn as the followed unit dives or comes up ([`super::camera_water::DiveTilt`]).
     pub(super) dive_tilt: super::camera_water::DiveTilt,
     /// The transport the camera holds for the unit it follows (`[cam+0xa0]`).
@@ -1557,6 +1560,26 @@ pub(super) fn turn_by_move(
     })
 }
 
+/// The pitch a free-look sync hands the mover: the aim under [`super::camera_water::dive_limit`],
+/// which a follow or Click to Move walk (camera flag `0x100`, `0x6024c6`) and a drunk player
+/// (`0x4f7290` at `0x602506`) skip.
+pub(super) fn limit_sync_pitch(
+    aim: f32,
+    tracking: bool,
+    followed: Option<&crate::net::ObjectStore>,
+    rig: &CameraControl,
+    options: &super::camera_dynamics::CameraOptions,
+) -> f32 {
+    let drunk = followed
+        .and_then(crate::vplates::drunk_turn_value)
+        .is_some_and(|turn| turn != 0.0);
+    if tracking || drunk {
+        aim
+    } else {
+        super::camera_water::dive_limit(aim, rig.water_band, options)
+    }
+}
+
 /// The facing a free-look sync hands the body (`0x6023d0`): the camera's, inside the vehicle's
 /// legal range latching (`[cam+0x9c] & 0x4`); past a limit (`0x71c1e0` at `0x602413`), clamped, the
 /// camera clamped with it only while latched (`0x60241c`-`0x602438`).
@@ -1733,6 +1756,7 @@ pub(super) fn seat_on_subject(
     let (surface, height) = dynamics.water.unzip();
     let (band, depth) =
         super::camera_water::classify(surface, orbit_pos.y, height.unwrap_or_default());
+    rig.water_band = super::camera_water::wetted(band, depth);
     cam.pitch = rig.turned_pitch(band, &dynamics.options, cam.pitch, dt);
     let corridor = if dynamics.options.water_collision {
         super::camera_water::corridor(band, depth, live_pivot)
