@@ -113,11 +113,9 @@ impl<'a> WorldTrace<'a> {
         Some(hit(met, reach))
     }
 
-    /// What the weather falls on within `reach` under `from` (`0x7ade10`).
-    pub(crate) fn weather(self, from: Vec3, reach: f32) -> Option<RayHit> {
-        let to = from + Vec3::NEG_Y * reach;
-        let met = ray::cast_weather(self.0?, to_wow(from), to_wow(to))?;
-        Some(hit(met, reach))
+    /// The height the weather falls to at `at`, looked for `reach` over and under it (`0x7ade10`).
+    pub(crate) fn weather_height(self, at: Vec3, reach: f32) -> Option<f32> {
+        ray::weather_height(self.0?, to_wow(at), reach)
     }
 }
 

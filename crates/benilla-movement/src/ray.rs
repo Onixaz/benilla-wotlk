@@ -33,8 +33,10 @@ const HULLS: u32 = 0x1;
 /// `0x7a2a5e`); `0x60_0000` asks for what is drawn, which this trace leaves out.
 const ID_HULLS: u32 = 0x10_0000;
 
-/// The kinds of [`cast_weather`]: hulls, the faces a building draws, terrain and liquid.
-const WEATHER: u32 = 0x2_0121;
+/// The kinds a building's own faces and liquid answer the weather by (`0x7adcef`).
+const WEATHER: u32 = 0x22_0122;
+/// The least reach the weather's height is asked with (`0x9f1968`).
+const LEAST_REACH: f32 = 0.01;
 
 /// The slack at a building face's edges (`0xa32f78`).
 pub(crate) const FACE_SLACK: f32 = 0.002;
@@ -64,24 +66,12 @@ pub struct Met {
 
 /// The first thing of the kinds `flags` names on the way from `from` to `to`.
 pub fn cast(map: &dyn MapData, from: Vec3, to: Vec3, flags: u32) -> Option<Met> {
-    cast_past(map, from, to, flags, DEF_NOT_SOLID)
-}
-
-/// What the weather falls on, on the way down from `from` to `to` (`0x7ade10`): the terrain and its
-/// liquid, a building's drawn faces and liquid (`0x7adcef`) and every hull, but nothing of a def that
-/// moves (`0x7adc85`).
-pub fn cast_weather(map: &dyn MapData, from: Vec3, to: Vec3) -> Option<Met> {
-    cast_past(map, from, to, WEATHER, DEF_NOT_SOLID | DEF_MOVED)
-}
-
-/// [`cast`], past the defs with one of the flags `skipped`.
-fn cast_past(map: &dyn MapData, from: Vec3, to: Vec3, flags: u32, skipped: u32) -> Option<Met> {
     let way = Way::new(from, to)?;
     let mut best = 1.0f32;
     let mut visited = Visited::default();
     let mut met = None;
     if flags & BUILDINGS != 0 {
-        met = buildings(map, &way, flags, skipped, &mut best, &mut visited);
+        met = buildings(map, &way, flags, &mut best, &mut visited);
     }
     if flags & CHUNKS != 0 && !map.wmo_only() && chunks(map, &way, flags, &mut best, &mut visited) {
         met = Some(0);
@@ -168,27 +158,32 @@ fn between(a: Vec3, b: Vec3, share: f32) -> Vec3 {
     Vec3::new(axis(a.x, b.x), axis(a.y, b.y), axis(a.z, b.z))
 }
 
+fn sub(a: Vec3, b: Vec3) -> [f64; 3] {
+    [
+        f64::from(a.x) - f64::from(b.x),
+        f64::from(a.y) - f64::from(b.y),
+        f64::from(a.z) - f64::from(b.z),
+    ]
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
 /// Where the line from `from` along `dir` crosses a triangle, in lengths of `dir` (`0x983490`, `0x9836b0`),
 /// from either side of it. The first coordinate, along `b - a`, has to lie within `slack` of both
 /// its ends (`0x98359b`-`0x9835b3`); the second only over its lower end (`0x9835ee`), its upper end
 /// being the sum's (`0x9835fa`-`0x98360b`). So the slack past the corner `b` is narrower than past
 /// `c`.
 pub(crate) fn crossing(from: Vec3, dir: Vec3, [a, b, c]: [Vec3; 3], slack: f32) -> Option<f32> {
-    let sub = |a: Vec3, b: Vec3| {
-        [
-            f64::from(a.x) - f64::from(b.x),
-            f64::from(a.y) - f64::from(b.y),
-            f64::from(a.z) - f64::from(b.z),
-        ]
-    };
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let cross = |a: [f64; 3], b: [f64; 3]| {
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    };
     let dir = [dir.x, dir.y, dir.z].map(f64::from);
     let (e1, e2) = (sub(b, a), sub(c, a));
     let p = cross(dir, e2);
@@ -223,7 +218,9 @@ enum Hull<'a> {
 }
 
 impl<'a> Hulls<'a> {
-    /// A list's doodads (`0x7a2760`). One not read yet is passed.
+    /// A list's doodads (`0x7a2760`). One not read yet is passed. The client also passes one it has
+    /// not drawn since it was made (`0x81d040`), so its answer hangs on where the camera has looked;
+    /// here a doodad stops a way from the start.
     fn doodads(&mut self, list: &'a [Arc<Doodad>]) {
         if self.flags & (HULLS | ID_HULLS) == 0 {
             return;
@@ -339,7 +336,6 @@ fn buildings(
     map: &dyn MapData,
     way: &Way,
     flags: u32,
-    skipped: u32,
     best: &mut f32,
     visited: &mut Visited,
 ) -> Option<u64> {
@@ -350,7 +346,7 @@ fn buildings(
         let Some(model) = def.model.as_deref().filter(|m| m.loaded) else {
             continue;
         };
-        if def.flags & skipped != 0 || !crosses(&def.bounds, way.from, way.to) {
+        if def.flags & DEF_NOT_SOLID != 0 || !crosses(&def.bounds, way.from, way.to) {
             continue;
         }
         let from = matrix::transform(way.from, &def.inverse);
@@ -386,7 +382,9 @@ fn buildings(
         turned = Some((i, local));
         if let (Some(model), Some(local)) = (def.model.as_deref(), local) {
             // `0x7a33ce`
-            if share <= *best && room_crossed(model, placed.index, &local, flags, &types, best) {
+            if share <= *best
+                && room_crossed(model, placed.index, &local, flags, &types, best).is_some()
+            {
                 building = Some(def.id);
             }
         }
@@ -415,6 +413,11 @@ fn before(b: &Bounds, p: Vec3) -> f32 {
     store((x * x + y * y + z * z).sqrt())
 }
 
+/// What a way met in a group: the face, if it met one before any liquid (`0x7aedc6`).
+struct RoomMet {
+    face: Option<usize>,
+}
+
 /// Whether the way, in the building's space, meets the group `index` (`0x7cb2f0`) no further than
 /// `best`, which it sets: a face `flags` names, or its liquid.
 fn room_crossed(
@@ -424,22 +427,22 @@ fn room_crossed(
     flags: u32,
     types: &dyn Fn(u32) -> u32,
     best: &mut f32,
-) -> bool {
+) -> Option<RoomMet> {
     let (Some(Some(group)), Some(bounds)) = (
         model.groups.get(index as usize),
         model.group_bounds.get(index as usize),
     ) else {
-        return false;
+        return None;
     };
     // `0x7a33e7`: the box as the root holds it, which no doodad grows.
     if !crosses(bounds, way.from, way.to) {
-        return false;
+        return None;
     }
     let skips = RaySkips {
         flags: ignore_flags(flags) as u16,
         blended: &model.blended,
     };
-    let mut met = false;
+    let (mut face_met, mut wet) = (None, false);
     wmo::ray_faces(group, way.from, way.to, skips, |faces| {
         let mut test = |face: usize| {
             let corner = |i: usize| {
@@ -453,7 +456,7 @@ fn room_crossed(
             if let Some(share) = way.crosses([a, b, c], FACE_SLACK) {
                 if share <= *best {
                     *best = share;
-                    met = true;
+                    face_met = Some(face);
                 }
             }
         };
@@ -461,10 +464,10 @@ fn room_crossed(
     });
     if flags & LIQUID != 0 {
         if let Some(l) = &group.liquid {
-            met |= pool_crossed(l, way, flags, types, best);
+            wet = pool_crossed(l, way, flags, types, best);
         }
     }
-    met
+    (wet || face_met.is_some()).then_some(RoomMet { face: face_met })
 }
 
 /// The leaves of the BSP node `node`, whose box is `bounds`, that the way from `from` to `to`
@@ -529,7 +532,9 @@ fn walk(
 }
 
 /// Whether the way, in the building's space, meets a group's liquid nearer than `best`, which it
-/// sets (`0x7c9dd0`, `0x7c8dd0`): two triangles a wet tile it passes over.
+/// sets (`0x7c9dd0`, `0x7c8dd0`): two triangles a wet tile it passes over. The client's own walk
+/// leaves out the tile a way enters where it changes row inside a column (`0x7c92e8`), so now and
+/// then a slanted way falls through its water; that is a bug, and here every tile answers.
 fn pool_crossed(
     l: &GroupLiquid,
     way: &Way,
@@ -700,6 +705,139 @@ fn chunks(map: &dyn MapData, way: &Way, flags: u32, best: &mut f32, visited: &mu
         ControlFlow::Continue(())
     });
     hulls.meet(best).is_some() || met
+}
+
+/// The height the weather falls to at `at`, looked for `reach` over and under it (`0x7ade10`): the
+/// terrain and its liquid there, at any depth, or higher what the way down meets first of the
+/// buildings and of the hulls of the doodads in them and in the chunk. No game object is asked, and
+/// no def that moves (`0x7adc85`). `None` over a hole nothing covers, and where no chunk is.
+pub fn weather_height(map: &dyn MapData, at: Vec3, reach: f32) -> Option<f32> {
+    if reach < LEAST_REACH {
+        return None;
+    }
+    let chunk = match map.wmo_only() {
+        true => None,
+        false => {
+            let cell = |v: f32| ((MAP_ORIGIN - v) * CELLS_PER_UNIT).floor() as i32;
+            let (row, col) = (cell(at.x), cell(at.y));
+            Some((chunk_at(map, [row >> 3, col >> 3])?, row & 7, col & 7))
+        }
+    };
+    let (terrain, liquid) = chunk.map_or((None, None), |(c, row, col)| ground(c, row, col, at));
+    let ground = match (terrain, liquid) {
+        (Some(t), Some(l)) => Some(t.max(l)),
+        (t, l) => t.or(l),
+    };
+
+    let way = Way::new(
+        Vec3::new(at.x, at.y, at.z + reach),
+        Vec3::new(at.x, at.y, at.z - reach),
+    )?;
+    let mut best = 1.0f32;
+    let mut visited = Visited::default();
+    let mut hulls = Hulls {
+        way: &way,
+        flags: HULLS,
+        layer: None,
+        visited: &mut visited,
+        list: Vec::new(),
+    };
+    // `0x7adae3`: with no chunk, a def that moves counts too.
+    let skipped = match chunk {
+        Some(_) => DEF_NOT_SOLID | DEF_MOVED,
+        None => DEF_NOT_SOLID,
+    };
+    let types = |id| map.liquid_type_flags(id);
+    let mut nearest = 1.0f32;
+    for def in map.map_objects() {
+        let Some(model) = def.model.as_deref().filter(|m| m.loaded) else {
+            continue;
+        };
+        if def.flags & skipped != 0 || !crosses(&def.bounds, way.from, way.to) {
+            continue;
+        }
+        if let Some(local) = way.through(&def.inverse) {
+            if let Some(along) = building_met(model, &local, &types, &mut nearest) {
+                if nearest < best {
+                    best = lifted(nearest, along, way.length);
+                }
+            }
+        }
+        for g in &def.groups {
+            if crosses(&g.bounds, way.from, way.to) {
+                hulls.doodads(&g.doodads);
+            }
+        }
+    }
+    if let Some((c, ..)) = chunk {
+        hulls.doodads(&c.doodads);
+    }
+    hulls.meet(&mut best);
+    if best >= 1.0 {
+        return terrain.and(ground);
+    }
+    let height = way.at(best).z;
+    Some(ground.map_or(height, |g| height.max(g)))
+}
+
+/// Whether the way meets one of a building's groups, taken in their order (`0x7aecb0`), nearer than
+/// `nearest`, which it sets: how far the way runs along the unit normal of the face met last, 0 for
+/// a building of which it met only liquid.
+fn building_met(
+    model: &Model,
+    way: &Way,
+    types: &dyn Fn(u32) -> u32,
+    nearest: &mut f32,
+) -> Option<f32> {
+    let (mut met, mut normal) = (false, None);
+    for (i, group) in model.groups.iter().enumerate() {
+        let Some(m) = room_crossed(model, i as u32, way, WEATHER, types, nearest) else {
+            continue;
+        };
+        met = true;
+        if let (Some(face), Some(g)) = (m.face, group) {
+            let corner = |k: usize| g.vertices[usize::from(g.indices[face * 3 + k])];
+            normal = Some(cross(sub(corner(1), corner(0)), sub(corner(2), corner(0))));
+        }
+    }
+    let along = normal.map_or(0.0, |n| {
+        store(dot(sub(way.to, way.from), n) / dot(n, n).sqrt().max(f64::MIN_POSITIVE))
+    });
+    met.then_some(along)
+}
+
+/// The share `share` of a building met by a way `length` long, as the weather's height counts it
+/// (`0x7add23`-`0x7add47`): a face met from its front stays where it is; one met from its back, and
+/// liquid, count two yards higher, less the cosine between the way and the face's normal.
+fn lifted(share: f32, along: f32, length: f32) -> f32 {
+    if along < 0.0 {
+        return share;
+    }
+    let yard = 1.0 / f64::from(length);
+    let up = yard + (1.0 - f64::from(along) * yard) * yard;
+    store(f64::from(share) - up).max(0.0)
+}
+
+/// The terrain (`0x7ad3b0`) and the first liquid (`0x7c55d0`) of a chunk's cell at `at`, whatever
+/// their height.
+fn ground(c: &Chunk, row: i32, col: i32, at: Vec3) -> (Option<f32>, Option<f32>) {
+    let o = terrain::chunk_origin(c);
+    let height = |lo: f32, hi: f32, test: &dyn Fn(&Way, &mut f32) -> bool| {
+        let p = |z| Vec3::new(at.x - o.x, at.y - o.y, z);
+        let way = Way::new(p(hi + 1.0), p(lo - 1.0))?;
+        let mut best = 1.0f32;
+        test(&way, &mut best).then(|| store(f64::from(way.at(best).z) + f64::from(o.z)))
+    };
+    let span = |v: &mut dyn Iterator<Item = f32>| {
+        v.fold((f32::MAX, f32::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)))
+    };
+    let (lo, hi) = span(&mut c.heights.iter().copied());
+    let terrain = height(lo, hi, &|way, best| cell_crossed(c, row, col, way, best));
+    let liquid = c.liquids.iter().find_map(|l| {
+        let (lo, hi) = span(&mut l.vertices.iter().map(|v| v.z));
+        height(lo, hi, &|way, best| sheet_crossed(l, row, col, way, best))
+    });
+    (terrain, liquid)
 }
 
 /// The chunk at `row`, `col` of the map, if it is there.
@@ -992,20 +1130,107 @@ mod tests {
         assert_eq!(share(&town(def), TOP, BOTTOM, SHOT), None);
     }
 
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    /// How high the weather falls to over a chunk 300 yards down with `def` over it.
+    fn weather_over(def: PlacedWmo) -> f32 {
+        let mut c = chunk(512, 512);
+        c.z = -300.0;
+        let w = World {
+            chunks: vec![c],
+            ..town(def)
+        };
+        weather_height(&w, at(1.0, 1.0, 0.0), 40.0).expect("the ground, however far down")
+    }
+
     /// The weather falls past the faces that only collide and past a ship, which its height is never
-    /// asked of.
+    /// asked of, but on a map with no chunks (`0x7adae3`).
     #[test]
     fn the_weather_falls_on_what_is_drawn_and_stands_still() {
-        let fall = |w: &World| cast_weather(w, TOP, BOTTOM).map(|m| m.share);
         for (face, stops) in [(0x20, true), (0x04, true), (0x02, true), (0x08, false)] {
-            let w = town(building(vec![floor(0.0, face, 0)]));
-            assert_eq!(fall(&w), stops.then_some(0.5), "{face:#x}");
+            let z = weather_over(building(vec![floor(1.0, face, 0)]));
+            assert!(near(z, if stops { 1.0 } else { -300.0 }), "{face:#x}: {z}");
         }
-        let mut ship = building(vec![floor(0.0, 0x20, 0)]);
+        let mut ship = building(vec![floor(1.0, 0x20, 0)]);
         ship.flags |= DEF_MOVED;
-        let w = town(ship);
-        assert_eq!(fall(&w), None);
-        assert_eq!(share(&w, TOP, BOTTOM, SHOT), Some(0.5), "a shot meets it");
+        assert!(near(weather_over(ship.clone()), -300.0));
+        let sea = town(ship);
+        let z = weather_height(&sea, at(1.0, 1.0, 0.0), 40.0);
+        assert!(z.is_some_and(|z| near(z, 1.0)), "{z:?}");
+        assert_eq!(weather_height(&sea, at(1.0, 1.0, 0.0), 0.005), None);
+    }
+
+    /// The back of a face counts two yards higher than it lies, less the cosine between the fall and
+    /// its normal; a building's water two yards, but over a floor its lift is that floor's.
+    #[test]
+    fn the_weather_stops_short_of_the_back_of_a_face_and_of_a_pool() {
+        let near = |z: f32, want: f32| assert!(near(z, want), "{z} for {want}");
+        let slope = |tilt: f32, corners: [u16; 6]| {
+            let mut g = floor(0.0, 0x20, 0);
+            g.vertices.iter_mut().for_each(|v| v.z = v.x * tilt);
+            let high = Vec3::new(10.0, 10.0, 10.0);
+            g.bounds = Bounds::new(Vec3::new(-10.0, -10.0, -10.0), high);
+            g.indices = corners.to_vec();
+            weather_over(building(vec![g]))
+        };
+        let (front, back) = ([0, 1, 2, 0, 2, 3], [0, 2, 1, 0, 3, 2]);
+        near(slope(0.0, front), 0.0);
+        near(slope(0.0, back), 1.0);
+        // A normal 0.8 up.
+        near(slope(0.75, front), 0.75);
+        near(slope(0.75, back), 0.75 + 1.2);
+        let pool = |bottom: u8| {
+            let mut g = floor(-5.0, bottom, 0);
+            let (vertices, tiles) = ([3, 3], [2, 2]);
+            let (heights, wet) = ([2.0; 9], vec![1u8; 4]);
+            g.liquid = GroupLiquid::new(0x4, 0x1000, 13, vertices, tiles, [0.0; 2], &heights, wet);
+            weather_over(building(vec![g]))
+        };
+        near(pool(0x08), 4.0);
+        near(pool(0x20), 2.0);
+    }
+
+    /// The highest of the ground, its liquid and a doodad's hull; nothing over a hole, and no game
+    /// object.
+    #[test]
+    fn the_weather_falls_on_the_highest_of_the_chunk() {
+        let fall = |c: Chunk| {
+            let w = World {
+                chunks: vec![c],
+                ..World::default()
+            };
+            let z = weather_height(&w, at(10.0, 5.0, 0.0), 40.0)?;
+            Some((z * 1000.0).round() / 1000.0)
+        };
+        let mut c = chunk(512, 512);
+        assert_eq!(fall(c.clone()), Some(0.0));
+        let wet = |z: f32| {
+            ChunkLiquid::mh2o(
+                &chunk(512, 512),
+                2,
+                0,
+                0,
+                8,
+                8,
+                vec![true; 64],
+                &[z; 81],
+                z,
+                z,
+            )
+        };
+        c.liquids = vec![wet(2.0), wet(3.0)];
+        assert_eq!(fall(c.clone()), Some(2.0), "the first liquid");
+        c.liquids = vec![wet(-2.0)];
+        assert_eq!(fall(c.clone()), Some(0.0));
+        c.holes = !0;
+        assert_eq!(fall(c.clone()), None);
+        let d = prop(0, at(12.0, 5.0, 4.0), 6.0);
+        c.doodads = vec![Arc::new(Doodad { id: 9, ..d.clone() })];
+        assert_eq!(fall(c.clone()), None, "one that is a game object's");
+        c.doodads = vec![Arc::new(d)];
+        assert_eq!(fall(c), Some(4.0));
     }
 
     /// The BSP walk reaches every leaf a face the way crosses is in: its answer is that of every

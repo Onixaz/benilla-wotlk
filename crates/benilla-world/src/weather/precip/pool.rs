@@ -153,9 +153,8 @@ impl Pool {
 }
 
 /// A lazy cache of the weather ground oracle, the highest of terrain, liquid, buildings and
-/// doodads ([`WorldTrace::weather`]), so drops land on roofs. Here one downward ray per cell
-/// from the spawn plane; cleared when that plane moves a story (the ray start decides which roofs
-/// it sees) or the cache outgrows its bound.
+/// doodads ([`WorldTrace::weather_height`]), so drops land on roofs. Here one query per cell from
+/// the spawn plane; cleared when that plane moves a story or the cache outgrows its bound.
 #[derive(Resource, Default)]
 pub(in crate::weather) struct HeightCache {
     cells: HashMap<(i32, i32), f32>,
@@ -164,8 +163,9 @@ pub(in crate::weather) struct HeightCache {
 
 /// The reference's cell stride (1.0416666).
 pub(super) const CELL: f32 = 1.041_666_6;
-/// A probe that hits nothing reports ground 200 below the query (`refZ − 200`).
-const MISS_DEPTH: f32 = 200.0;
+/// How far over and under itself a query looks (`0x783d6a`); one that meets nothing reports the
+/// ground that far under it (`0x783da0`).
+const REACH: f32 = 200.0;
 
 impl HeightCache {
     #[cfg(test)]
@@ -195,13 +195,13 @@ impl HeightCache {
         y
     }
 
-    /// One cell's downward ray from the cast plane, through the cell's centre.
+    /// One cell's height as asked from the cast plane, at the cell's centre.
     fn cast(key: (i32, i32), cast_from_y: f32, world: WorldTrace) -> f32 {
         let cx = (key.0 as f32 + 0.5) * CELL;
         let cz = (key.1 as f32 + 0.5) * CELL;
         world
-            .weather(Vec3::new(cx, cast_from_y, cz), MISS_DEPTH + 50.0)
-            .map_or(cast_from_y - MISS_DEPTH, |hit| cast_from_y - hit.distance)
+            .weather_height(Vec3::new(cx, cast_from_y, cz), REACH)
+            .unwrap_or(cast_from_y - REACH)
     }
 
     /// Caches every cell of `keys` it lacks, casting their rays in parallel chunks: a cell's
