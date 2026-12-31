@@ -422,7 +422,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetPetitionItemInfo",
         lua.create_function(|lua, index: Value| {
-            let index = (binding_abi::number_arg(lua, index, "Usage: GetPetitionItemInfo(index)")?
+            let index = (binding_abi::ftol_arg(lua, index, "Usage: GetPetitionItemInfo(index)")?
                 as u32)
                 .wrapping_sub(1);
             let item = match super::live::write_live(|l| l.petition_item(index)) {
@@ -450,7 +450,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "BuyPetition",
         lua.create_function(|lua, (index, name): (Value, Value)| {
             let usage = "Usage: BuyPetition(index, name)";
-            let index = (binding_abi::number_arg(lua, index, usage)? as u32).wrapping_sub(1);
+            let index = (binding_abi::chop_arg(lua, index, usage)? as u32).wrapping_sub(1);
             let name = binding_abi::string_arg(lua, name, usage)?;
             match validate_guild_name(&name) {
                 Ok(()) => {
@@ -473,7 +473,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: MultiValue| {
             let mut args: Vec<Value> = args.into_iter().collect();
             args.resize(12, Value::Nil);
-            let team_size = binding_abi::number_arg(
+            let team_size = binding_abi::chop_arg(
                 lua,
                 args[0].clone(),
                 "Usage: TurnInArenaPetition(teamSize)",

@@ -7,7 +7,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::number_arg;
+use super::binding_abi::chop_arg;
 
 /// One scoreboard row as `MSG_PVP_LOG_DATA` carried it.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -374,7 +374,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldScore",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetBattlefieldScore(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetBattlefieldScore(index)")?;
             let row = with_board(lua, |b| b.row(index).cloned());
             let Some((r, n)) = row.and_then(|r| Some((r.clone(), score_name(r.guid)?))) else {
                 let mut v = vec![Value::Nil];
@@ -416,7 +416,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldTeamInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetBattlefieldTeamInfo(index)")? as u32;
+            let index = chop_arg(lua, index, "Usage: GetBattlefieldTeamInfo(index)")? as u32;
             let team = with_board(lua, |b| b.teams.get(index as usize).cloned());
             let Some(t) = team else {
                 return Ok(MultiValue::from_vec(vec![
@@ -503,7 +503,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldStatInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetBattlefieldStatInfo(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetBattlefieldStatInfo(index)")?;
             let col = with_board(lua, |b| {
                 usize::try_from(index)
                     .ok()
@@ -531,8 +531,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetBattlefieldStatData",
         lua.create_function(|lua, (player, stat): (Value, Value)| {
             let usage = "Usage: GetBattlefieldStatData(playerIndex, statIndex)";
-            let player = number_arg(lua, player, usage)?;
-            let stat = number_arg(lua, stat, usage)?;
+            let player = chop_arg(lua, player, usage)?;
+            let stat = chop_arg(lua, stat, usage)?;
             let v = with_board(lua, |b| {
                 b.row(player)
                     .zip(usize::try_from(stat).ok().and_then(|s| s.checked_sub(1)))

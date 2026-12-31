@@ -718,7 +718,8 @@ impl CopyRigs<'_, '_> {
 }
 
 /// A body pane's turn animation. `PlayerModel:SetRotation` picks a turn-in-place shuffle by
-/// direction, queues it with a 100 ms expiry, then writes the facing.
+/// direction, queues it with a 100 ms expiry, then writes the facing. The cross-fade and `> 0.5`
+/// outgoing refusal live on the booth root's [`benilla_world::rig_anim::AnimPlayer`].
 #[derive(Default)]
 struct Turn {
     /// The facing the root is posed at (`[+0x39c]`); `None` until the first pose, so a fresh bake
@@ -728,34 +729,17 @@ struct Turn {
     spun: Option<u16>,
     /// The shuffle stepping and the wall-clock second it expires; `None` on Stand.
     shuffle: Option<(u16, f64)>,
-    /// The node the primary runs: every arm rolls a weighted variation (the reference's variation
-    /// `-1`).
-    playing: Option<bevy::animation::graph::AnimationNodeIndex>,
-    fade: Option<Fade>,
 }
 
 impl Turn {
-    /// The bake replaced the `AnimationPlayer`: drop its node references. [`Self::faced`]
-    /// survives, since a re-bake is `RefreshUnit`, which never calls `SetRotation`.
+    /// The bake replaced the [`benilla_world::rig_anim::AnimPlayer`]: drop the live turn state.
+    /// [`Self::faced`] survives, since a re-bake is `RefreshUnit`, which never calls `SetRotation`.
     fn rebaked(&mut self) {
         *self = Turn {
             faced: self.faced,
             ..Default::default()
         };
     }
-}
-
-/// The cross-fade out of the pose an arm replaced, the reference's secondary blend slot. Both turn
-/// call sites arm it through the same animation call, which copies the live primary track, still on
-/// its own clock, into `[blk+0xc4]`; the blend runs by a smoothstep λ. One slot: a new arm
-/// overwrites it.
-#[derive(Clone, Copy)]
-struct Fade {
-    node: bevy::animation::graph::AnimationNodeIndex,
-    /// The wall-clock second λ reaches 0 (`[blk+0x100]`).
-    until: f64,
-    /// The window width: the incoming clip's `M2Sequence.blendTime`.
-    span: f32,
 }
 
 /// Frames a content edge keeps a booth camera rendering (spawn, re-face lag, upload).

@@ -2398,7 +2398,7 @@ mod tests {
                         |mut pick: AttackPick,
                          mut sel: ResMut<Selection>,
                          mut seam: crate::creature_anim::AttackSeam| {
-                            pick.target(None, &mut sel, &mut seam, false, &mut Vec::new())
+                            pick.target(None, &mut sel, &mut seam, false, true, &mut Vec::new())
                         },
                     )
                     .expect("the scan runs on the built client")
@@ -2423,7 +2423,7 @@ mod tests {
                     |mut pick: AttackPick,
                      mut sel: ResMut<Selection>,
                      mut seam: crate::creature_anim::AttackSeam| {
-                        pick.target(Some(MOB), &mut sel, &mut seam, false, &mut Vec::new())
+                        pick.target(Some(MOB), &mut sel, &mut seam, false, true, &mut Vec::new())
                     },
                 )
                 .expect("the pick runs on the built client");

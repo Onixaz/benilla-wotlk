@@ -629,7 +629,7 @@ mod tests {
     #[test]
     fn a_stills_glow_holds_its_first_frame_and_a_panes_runs() {
         use super::super::frame_scene::FrameClock;
-        use benilla_world::rig_anim::GlobalSeqDrive;
+        use benilla_world::rig_anim::{AnimPlayer, GlobalSeqDrive};
         let animated = || {
             let mut dm = crate::entities::display_mirror_tests::model_whose_idle(true);
             if let Some(a) = dm.animations.as_mut() {
@@ -649,12 +649,11 @@ mod tests {
             let (mut app, ..) = glowing_item_on(false, animated(), Some(clock));
             let world = app.world_mut();
             let glows: Vec<(bool, bool)> = world
-                .query::<(&AnimationPlayer, Has<GlobalSeqDrive>)>()
+                .query::<(&AnimPlayer, Has<GlobalSeqDrive>)>()
                 .iter(world)
                 .map(|(p, drive)| {
-                    let mut playing = p.playing_animations().peekable();
-                    assert!(playing.peek().is_some(), "the glow's Stand is armed");
-                    (playing.all(|(_, a)| a.is_paused()), drive)
+                    let stand = p.root().expect("the glow's Stand is armed").current;
+                    (stand.rate == 0.0 && stand.sample_time_ms(5000) == 0, drive)
                 })
                 .collect();
             let want = match clock {
@@ -664,7 +663,7 @@ mod tests {
             assert_eq!(
                 glows,
                 [want],
-                "{clock:?}: (paused, global sequences driven)"
+                "{clock:?}: (held at its start, global sequences driven)"
             );
         }
     }

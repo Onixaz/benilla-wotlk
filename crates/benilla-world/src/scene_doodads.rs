@@ -338,16 +338,11 @@ mod tests {
             let host = DoodadAnimHost {
                 meshes: vec![batch],
                 fade: crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO),
-                clip: None,
-                armed_at: 0.0,
-                window_hi: f32::NEG_INFINITY,
-                anim_id: None,
                 linked: false,
                 kept: false,
                 active: false,
                 drawn: false,
                 parked_at: 0.0,
-                fade_out: None,
             };
             let prop = ObjectProp {
                 center: Vec3::ZERO,

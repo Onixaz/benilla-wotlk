@@ -177,11 +177,16 @@ impl Rig {
         });
     }
 
-    /// The anim of the flinch over the body, whole or on the torso's node.
+    /// The anim of the flinch over the body, whole or on the torso's bone.
     fn flinch(&self) -> Option<u16> {
-        let at = self.drv().wound?.node.index();
-        let id = |n: &AnimationNodeIndex| n.index() == at || n.index() + 60 == at;
-        self.nodes.iter().find(|n| id(n.1)).map(|n| *n.0)
+        let player = self.app.world().get::<AnimPlayer>(self.unit)?;
+        let anims = self.app.world().get::<ModelAnimations>(self.unit)?;
+        player
+            .armed_bones()
+            .iter()
+            .find_map(|(_, s)| (s.amplitude < 1.0).then_some(s.outgoing.clip).flatten())
+            .and_then(|idx| anims.clip(idx))
+            .map(|c| c.anim_id)
     }
 
     fn kit_effects(&self) -> Vec<AnimKitEffect> {
@@ -317,7 +322,7 @@ fn a_wound_precast_flinches_only_under_a_cast_time() {
     for (spell, flinches) in [(TIMED_WOUND, true), (INSTANT_WOUND, false)] {
         let mut rig = caster(&[]);
         rig.edge(spell, START);
-        assert_eq!(rig.drv().wound.is_some(), flinches, "{spell}");
+        assert_eq!(rig.flinch().is_some(), flinches, "{spell}");
         assert_eq!(rig.base(), Some(STAND));
     }
 }
@@ -479,6 +484,32 @@ fn a_channel_shows_only_on_a_unit_that_neither_moves_nor_falls() {
     assert_eq!((rig.base(), rig.torso()), (Some(HOLD), None));
     rig.channels(0);
     rig.app.update();
+    assert_eq!(rig.base(), Some(STAND));
+}
+
+/// A channel whose cast kit plays the hold's own anim arms it once: the loop's pass end finds the hold on
+/// the base, picks nothing (`0x7243cc`) and the loop runs on. With no channel that end picks Stand.
+#[test]
+fn a_cast_kit_that_plays_the_channels_anim_arms_it_once() {
+    let start = |rig: &Rig| {
+        let player = rig.app.world().get::<AnimPlayer>(rig.unit).unwrap();
+        player.root().unwrap().current.start_ms
+    };
+    let mut rig = caster(&[]);
+    rig.queue(HOLD, false);
+    rig.channels(CHANNEL);
+    assert_eq!(rig.base(), Some(HOLD));
+    let armed = start(&rig);
+    rig.run(5300);
+    assert_eq!((rig.base(), start(&rig)), (Some(HOLD), armed));
+    rig.channels(0);
+    rig.app.update();
+    assert_eq!(rig.base(), Some(STAND));
+
+    let mut rig = caster(&[]);
+    rig.play(HOLD);
+    assert_eq!(rig.base(), Some(HOLD));
+    rig.run(1300);
     assert_eq!(rig.base(), Some(STAND));
 }
 

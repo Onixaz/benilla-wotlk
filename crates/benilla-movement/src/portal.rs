@@ -20,11 +20,13 @@ pub struct Portals {
     pub refs: Vec<PortalRef>,
 }
 
-/// One reference: a portal out of the group that holds it, and the group behind it.
+/// One reference: a portal out of the group that holds it, the group behind it, and MOPR's sign
+/// for the portal's plane (`ref+0x4`), which tells the two groups apart by the side a point lies on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PortalRef {
     pub portal: u16,
     pub group: u16,
+    pub side: i16,
 }
 
 /// How far from `from` along the unit vector `dir` a portal of this plane and these corners is

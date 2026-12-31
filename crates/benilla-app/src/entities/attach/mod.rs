@@ -7,8 +7,6 @@ use benilla_assets::ModelAnimations;
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
-use bevy::animation::transition::AnimationTransitions;
-
 use crate::creature_anim::AnimDriver;
 use crate::net::ObjectStore;
 use crate::player::CameraPivot;
@@ -106,7 +104,7 @@ fn setup_skinned_instance(
     let ibp = d.inverse_bindposes.as_ref()?;
     let nbones = d.skeleton.joints.len();
     // `joints_root` is the rig's model-space frame: `entity`, a mounted rider's seat anchor or a
-    // conform node, while the `AnimationPlayer` and driver stay on `entity`.
+    // conform node, while the `AnimPlayer` and driver stay on `entity`.
     let pose = benilla_world::rig_anim::RigPose::new(joints_root, &d.skeleton);
     // The on-replace hook frees the palette slot with the visual.
     let slot = match skins
@@ -153,10 +151,11 @@ fn setup_skinned_instance(
     Some(RigBuild { pose, slot })
 }
 
-/// Arm this instance's sequence clock: the `AnimationPlayer`, graph and [`ModelAnimations`], and
-/// the driver that picks the sequence ([`crate::go_anim::GoAnim`] for a state GameObject,
-/// `AnimDriver` for a unit). Armed with or without a rig: emitters, material loops and the
-/// GameObject state arm read the playing sequence even on a model whose bones never move.
+/// Arm this instance's sequence clock: the [`benilla_world::rig_anim::AnimPlayer`] and
+/// [`ModelAnimations`], and the driver that picks the sequence ([`crate::go_anim::GoAnim`] for a
+/// state GameObject, `AnimDriver` for a unit). Armed with or without a rig: emitters, material
+/// loops and the GameObject state arm read the playing sequence even on a model whose bones never
+/// move.
 fn arm_sequence_clock(
     commands: &mut Commands,
     entity: Entity,
@@ -167,34 +166,32 @@ fn arm_sequence_clock(
 ) {
     // Every GameObject gets the loader-idle seed, which the reference arms the moment the M2 goes
     // live; a door's object-layer arm lands after it. Seeding first spares a state GO a bind-pose
-    // first frame, and playing the seed through the transitions lets the first arm fade out of it
-    // rather than leave two clips live.
-    let mut player = AnimationPlayer::default();
-    let mut transitions = AnimationTransitions::new();
+    // first frame.
+    let mut player = benilla_world::rig_anim::AnimPlayer::default();
     if kind == EntityKind::GameObject {
         // `idle_clip`, not `first_seq`: a GameObject whose sequences pose no bone has no
         // `first_seq`, but its emitters still read the clock.
-        if let Some(clip) = anims.idle_clip() {
-            // Loop iff `M2Sequence.flags` bit 0 is clear; a set bit plays the window once and holds
-            // at its end.
-            let active = transitions.play(&mut player, clip.node, std::time::Duration::ZERO);
-            if clip.looping {
-                active.repeat();
-            }
+        if let Some(clip_idx) = anims.idle_clip_index() {
+            let clip = &anims.clips[clip_idx as usize];
+            player.arm_bone(
+                0,
+                clip_idx,
+                clip,
+                benilla_world::rig_anim::ArmParams {
+                    blend: false,
+                    auto_vary: true,
+                    ..Default::default()
+                },
+                &benilla_world::rig_anim::AnimClock::default(),
+            );
         }
     }
-    commands.entity(entity).insert((
-        player,
-        AnimationGraphHandle(anims.graph.clone()),
-        anims.clone(),
-    ));
+    commands.entity(entity).insert((player, anims.clone()));
     match kind {
         EntityKind::GameObject if go_state_machine => {
-            commands.entity(entity).insert((
-                // Cross-fades each transition over the clip's blend-in time, from the seed.
-                transitions,
-                crate::go_anim::GoAnim::default(),
-            ));
+            commands
+                .entity(entity)
+                .insert(crate::go_anim::GoAnim::default());
         }
         // A loader-idle GameObject needs no driver: the idle is its whole animation.
         EntityKind::GameObject => {}
@@ -210,18 +207,12 @@ fn arm_sequence_clock(
         EntityKind::Corpse => {
             commands
                 .entity(entity)
-                .insert(AnimationTransitions::new())
                 .remove::<benilla_world::rig_anim::AnimParked>();
         }
         _ => {
             commands
                 .entity(entity)
-                .insert((
-                    // Cross-fades over each clip's blend-in time, so a gait change eases.
-                    AnimationTransitions::new(),
-                    AnimDriver::default(),
-                    benilla_world::rig_anim::SecondaryAnimNodes::default(),
-                ))
+                .insert(AnimDriver::default())
                 // A rebuilt rig is born live: a stale park marker would desync the LOD gate's
                 // edge-triggered bookkeeping.
                 .remove::<benilla_world::rig_anim::AnimParked>();
@@ -1262,6 +1253,7 @@ pub(super) mod tests {
     use crate::net::NetEntity;
     use benilla_assets::{ModelJoint, ModelSkeleton};
     use benilla_world::entity_shade::GroundShade;
+    use benilla_world::rig_anim::AnimPlayer;
     use bevy::ecs::world::CommandQueue;
     use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 
@@ -1295,15 +1287,13 @@ pub(super) mod tests {
         }
     }
 
-    /// A model frame's copy gets the world's sequence clock (its player, graph and animations) but
+    /// A model frame's copy gets the world's sequence clock (its player and animations) but
     /// no unit driver: the frame arms its copy (`0x59768f`), and the world unit's state is the
     /// world unit's alone. A world unit of the same model gets its driver.
     #[test]
     fn a_frames_unit_keeps_the_sequence_clock_and_takes_no_unit_driver() {
         let anims = ModelAnimations {
-            graph: Handle::default(),
             clips: Vec::new(),
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -1325,13 +1315,8 @@ pub(super) mod tests {
             );
             queue.apply(&mut world);
             let e = world.entity(entity);
-            assert!(e.contains::<AnimationPlayer>() && e.contains::<ModelAnimations>());
+            assert!(e.contains::<AnimPlayer>() && e.contains::<ModelAnimations>());
             assert_eq!(e.contains::<AnimDriver>(), driven, "world={in_world}");
-            assert_eq!(
-                e.contains::<AnimationTransitions>(),
-                driven,
-                "world={in_world}"
-            );
         }
     }
 

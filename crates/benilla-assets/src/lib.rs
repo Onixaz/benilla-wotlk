@@ -29,10 +29,10 @@ pub use world_assets::*;
 
 mod model;
 pub use model::{
-    bone_target_id, merged_static_mesh_faded, submesh_to_palette_billboard, submesh_to_rigid_mesh,
+    merged_static_mesh_faded, submesh_to_palette_billboard, submesh_to_rigid_mesh,
     submesh_to_skinned_mesh, submesh_to_static_mesh, AnimClip, BillboardInfo, ClipEvent,
     GlobalBone, GlobalSeqChannel, ModelAnimations, ModelAttachment, ModelJoint, ModelMarker,
-    ModelSkeleton, ModelSubmesh, PoseBone, PoseClip, PoseNode, PoseSource, PoseTrack, ResolvedAnim,
+    ModelSkeleton, ModelSubmesh, PoseBone, PoseClip, PoseLerp, PoseSource, PoseTrack, ResolvedAnim,
     ATTRIBUTE_WOW_FADE_SPHERE, ATTRIBUTE_WOW_JOINT_INDEX, ATTRIBUTE_WOW_JOINT_WEIGHT,
     ATTRIBUTE_WOW_LAYER_BLEND, ATTRIBUTE_WOW_MERGED_SLOT, RIDER_JOINT_BIT,
 };
@@ -468,11 +468,8 @@ mod tests {
         app.add_plugins(bevy::asset::AssetPlugin::default());
         app.init_asset::<Image>();
         app.init_asset::<Mesh>();
-        // The M2 loader emits inverse bind poses, an `AnimationClip` and an `AnimationGraph`, which
-        // `DefaultPlugins` would register.
+        // The M2 loader emits inverse bind poses, which `DefaultPlugins` would register.
         app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
-        app.init_asset::<bevy::animation::AnimationClip>();
-        app.init_asset::<bevy::animation::graph::AnimationGraph>();
         register_asset_loaders(&mut app);
 
         // The campfire: a doodad with embedded textures.

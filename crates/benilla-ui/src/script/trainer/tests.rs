@@ -110,6 +110,24 @@ fn tree_interleaves_headers_and_ordered_services() {
         )
         .unwrap();
     assert_eq!((hn.as_str(), ht.as_str()), ("Arms", "header"));
+    // `GetTrainerServiceInfo` casts inline (`0x5950c2`): 2^32 + 1 is row 1. `GetTrainerServiceIcon`
+    // calls `_ftol2` (`0x595186`): the same number is -2147483648, no row. A string number passes.
+    assert_eq!(
+        s.eval::<String>("return (GetTrainerServiceInfo(4294967297))")
+            .unwrap(),
+        "Arms"
+    );
+    assert_eq!(
+        s.eval::<String>("return (GetTrainerServiceInfo(' 1 '))")
+            .unwrap(),
+        "Arms"
+    );
+    assert!(s
+        .eval::<bool>("return GetTrainerServiceIcon(4294967298) == nil")
+        .unwrap());
+    assert!(s
+        .eval::<bool>("return GetTrainerServiceIcon(2) ~= nil")
+        .unwrap());
     assert_eq!((hsub.as_deref(), hexp), (Some(""), Some(1)));
 
     let info = |s: &mut UiScript, i: i64| {

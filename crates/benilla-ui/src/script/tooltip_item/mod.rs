@@ -896,8 +896,8 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetLFGDungeonReward",
         lua.create_function(|lua, (this, id, index): (Table, Value, Value)| {
             let usage = "Usage: Tooltip:SetLFGDungeonReward(dungeonID, lootIndex)";
-            let id = crate::script::binding_abi::number_arg(lua, id, usage)?;
-            let index = crate::script::binding_abi::number_arg(lua, index, usage)?;
+            let id = crate::script::binding_abi::tointeger_arg(lua, id, usage)?;
+            let index = crate::script::binding_abi::tointeger_arg(lua, index, usage)?;
             let item = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -918,7 +918,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "SetLFGCompletionReward",
         lua.create_function(|lua, (this, index): (Table, Value)| {
-            let index = crate::script::binding_abi::number_arg(
+            let index = crate::script::binding_abi::tointeger_arg(
                 lua,
                 index,
                 "Usage: Tooltip:SetLFGCompletionReward(lootIndex)",
@@ -928,7 +928,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
                 crate::script::lfg::with(&model, |lfg| {
-                    usize::try_from(index - 1)
+                    usize::try_from(index.wrapping_sub(1))
                         .ok()
                         .and_then(|i| lfg.reward.items.get(i).copied())
                 })
@@ -1094,7 +1094,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "SetQuestLogSpecialItem",
         lua.create_function(|lua, (this, index): (Table, Value)| {
-            let index = super::binding_abi::number_arg(
+            let index = super::binding_abi::chop_arg(
                 lua,
                 index,
                 "Usage: GameTooltip:SetQuestLogSpecialItem(index)",
@@ -1225,15 +1225,18 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetLootItem",
         lua.create_function(|lua, (this, slot): (Table, Value)| {
             let h = frame_handle_of(lua, &this)?;
-            let slot = crate::script::binding_abi::number_arg(
-                lua,
-                slot,
-                "Invalid loot slot in SetInventoryItem",
-            )?;
+            // The double less one, cast inline (`0x62e56d`): 0.5 is the first slot.
+            let slot = crate::script::binding_abi::chop(
+                crate::script::binding_abi::number_value(
+                    lua,
+                    slot,
+                    "Invalid loot slot in SetInventoryItem",
+                )? - 1.0,
+            );
             let found = {
                 let model = crate::script::model_mut_of(lua);
                 crate::script::loot::window(&model).and_then(|l| {
-                    let idx = usize::try_from(slot - 1).ok()?;
+                    let idx = usize::try_from(slot).ok()?;
                     let row = l.rows.get(idx)?.clone()?;
                     (!row.is_coin && row.item_id != 0).then_some((row, l.source_level))
                 })
@@ -1613,12 +1616,13 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     "Usage: GameTooltip:SetInboxItem(messageIndex, attachmentIndex)".into(),
                 )
             })?;
+            // Both arguments are cast inline (`0x62fa52`, `0x62faa7`).
             let slot = match lua
                 .coerce_number(attach)?
-                .map(crate::script::binding_abi::ftol)
+                .map(crate::script::binding_abi::chop)
             {
                 Some(n) if n != 0 => {
-                    let s = (n - 1) as u32;
+                    let s = n.wrapping_sub(1) as u32;
                     if s as usize >= crate::script::MAIL_ATTACHMENT_SLOTS {
                         return Ok(Value::Nil);
                     }
@@ -1626,7 +1630,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 }
                 _ => None,
             };
-            let index = usize::try_from(crate::script::binding_abi::ftol(index)).unwrap_or(0);
+            let index = usize::try_from(crate::script::binding_abi::chop(index)).unwrap_or(0);
             let attachment = {
                 let model = crate::script::model_mut_of(lua);
                 crate::script::mail::inbox_attachment(lua, &model, index, slot)
@@ -1738,7 +1742,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, (this, index): (Table, Value)| {
             let h = frame_handle_of(lua, &this)?;
             let slot = match lua.coerce_number(index)? {
-                Some(n) => crate::script::binding_abi::ftol(n - 1.0) as u32 as usize,
+                Some(n) => crate::script::binding_abi::chop(n - 1.0) as u32 as usize,
                 None => 0,
             };
             let (item_id, stack) = {

@@ -20,6 +20,7 @@ use bevy::ecs::schedule::ScheduleConfigs;
 use bevy::ecs::system::ScheduleSystem;
 use bevy::prelude::*;
 
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 use benilla_world::scene_list::FrameSceneMember;
 
 use crate::net::NetEntity;
@@ -61,12 +62,12 @@ pub(crate) struct FrameArmed;
 /// copy's queue and is replayed at the load's end with blend off ([`arm_frame_units`]).
 #[derive(Component)]
 pub(crate) struct FrameArmQueued {
-    /// `Time::elapsed_secs` of the pass that found the model loading: the frame the frame set the
+    /// The scene clock, in ms, of the pass that found the model loading: the frame the frame set the
     /// unit, or the next one when it was set after that frame's pass. The queued entry keeps the
     /// scene clock it was queued at (`0x832b15`-`0x832b21`), which the replay puts back before it
     /// arms (`0x834333`-`0x834339`), so the replayed arm's sequence runs from the set, not from
     /// the load's end.
-    pub(crate) set_at: f32,
+    pub(crate) set_at: i64,
 }
 
 /// Whether a frame's copy of a unit takes off what hangs at this attachment id. The copy's strip
@@ -260,8 +261,13 @@ pub(crate) fn hang_frame_kit_models(
 /// sequence and global sequences stay at zero, as the copy's body does ([`arm_frame_units`]).
 pub(crate) fn hold_still(commands: &mut Commands, root: Entity) {
     commands.entity(root).queue(|mut e: EntityWorldMut| {
-        if let Some(mut player) = e.get_mut::<AnimationPlayer>() {
-            player.pause_all();
+        let held = e.get::<AnimPlayer>().and_then(|player| {
+            let clip = player.root_clip()?;
+            let anims = e.get::<benilla_assets::ModelAnimations>()?;
+            Some((clip, anims.clips.get(usize::from(clip))?.clone()))
+        });
+        if let (Some((clip, sequence)), Some(mut player)) = (held, e.get_mut::<AnimPlayer>()) {
+            player.arm_held(0, clip, &sequence, 0, &AnimClock::default());
         }
         e.remove::<benilla_world::rig_anim::GlobalSeqDrive>();
     });
@@ -291,8 +297,10 @@ pub(crate) fn arm_pass() -> ScheduleConfigs<ScheduleSystem> {
 /// its still holds Stand's first variation at its first frame, its global-sequence bones at zero
 /// too. Ahead of either, the copy's load arms a rolled Stand of its own (`0x832ab0(-1, 0, -1, 0,
 /// 1.0, 0, 1)` at `0x8342f0`, reached through `0x8359c0` at `0x8348c0` when the copy is made over
-/// loaded model data, else at the deferred load's end), one draw from the stream: the pane's arm
-/// fades out of it over the armed variation's blend time, the portrait's drops it. A copy whose
+/// loaded model data, else at the deferred load's end): the pane's arm fades out of it over the
+/// armed variation's blend time, the portrait's drops it. Each rolled arm draws twice from the
+/// stream, its variation (`0x826e72`) and its replay count (`0x826b21`); the portrait's own, of a
+/// named variation (`0x832ccf`), draws the second alone. A copy whose
 /// model data was still loading when the frame set it has the frame's arm queued (`0x832ae2`) and
 /// replayed by that load end with blend forced off (`0x800` set at `0x834279`, `0x832b55`-
 /// `0x832b5c`): such a pane snaps to its roll, its sequence started on the clock the entry kept
@@ -309,7 +317,7 @@ pub(crate) fn arm_frame_units(
         (
             Entity,
             &benilla_assets::ModelAnimations,
-            &mut AnimationPlayer,
+            &mut AnimPlayer,
             &FrameClock,
             Option<&mut benilla_world::rig_anim::RigPose>,
         ),
@@ -328,7 +336,7 @@ pub(crate) fn arm_frame_units(
     // The client's single `_rand` stream, which the pane's variation roll draws from.
     mut rng: ResMut<benilla_assets::AnimRng>,
 ) {
-    let now = time.elapsed_secs();
+    let now = AnimClock::from_time(&time).now_ms;
     // The copy tests its model data as the frame makes it (`0x8359d1`-`0x8359d7`): still loading,
     // the frame's arm is queued. A wait on anything else (the skin composite, settled equipment)
     // is the reference's render gate, after an arm that ran at once.
@@ -364,85 +372,74 @@ pub(crate) fn arm_frame_units(
         );
         // The copy's own arm at its load's end, ahead of the frame's: Stand with variation -1
         // and blend off (`0x832ab0(-1, 0, -1, 0, 1.0, 0, 1)` at `0x8342f0`, through `0x8359c0` at
-        // `0x8348c0`). One draw and a rolled Stand, which the pane's blended arm fades out of; a
-        // still's arm, blend off, drops it.
+        // `0x8348c0`). A rolled Stand, which the pane's blended arm fades out of; a still's arm,
+        // blend off, drops it.
+        let entry_clock = AnimClock::at(now);
         if let Some(entry) = anims
             .find(stand.id)
-            .and_then(|_| anims.pick_variation(stand.id, rng.draw()))
+            .and_then(|_| anims.pick_variation_index(stand.id, rng.draw()))
         {
-            player.play(entry.node);
+            let sequence = &anims.clips[usize::from(entry)];
+            let replay = rng.replay_count(sequence.replay);
+            player.arm_bone(
+                0,
+                entry,
+                sequence,
+                ArmParams {
+                    requested_id: Some(0),
+                    dir_flags: stand.dir_flags,
+                    replay,
+                    ..ArmParams::default()
+                },
+                &entry_clock,
+            );
         }
         match clock {
-            // A Stand of several variations rolls at the arm and at each loop's end.
-            FrameClock::Live if stand.dir_flags == 0 && variations(anims, stand.id) > 1 => {
-                let roll = match set_at {
-                    // The pane's arm blends (flag 1), out of the entry's Stand.
-                    None => {
-                        let mut roll = crate::entities::ItemIdleRoll::new(stand.id, now);
-                        roll.rearm(now);
-                        roll.roll(now, &mut rng, anims, &mut player);
-                        roll
-                    }
-                    // Replayed from the load's queue, it is forced to blend off (`0x832b5c`) and
-                    // drops the entry, armed on the set's clock (`0x834333`-`0x834339`, its start
-                    // at `0x826bab`-`0x826bf4`). The loop ends the load outlasted are behind the
-                    // time advance's window (`0x832288`-`0x832299`) and fire nothing: no roll, no
-                    // draw; the variation runs on, wrapped, and its next end on its own grid
-                    // (`0x832364`-`0x83239e`) is the next roll's.
-                    Some(set_at) => {
-                        let mut roll = crate::entities::ItemIdleRoll::new(stand.id, set_at);
-                        roll.roll(set_at, &mut rng, anims, &mut player);
-                        if let Some(a) = roll.armed.as_mut() {
-                            if a.looping && a.duration > 0.0 {
-                                a.start =
-                                    set_at + ((now - set_at) / a.duration).floor() * a.duration;
-                            }
-                            if let Some(active) = player.animation_mut(a.node) {
-                                active.seek_to(now - a.start);
-                            }
-                        }
-                        roll
-                    }
-                };
-                commands.entity(entity).insert(roll);
-            }
-            // The arm's roll draws once whatever the count (`0x88b867` at `0x826e72`); a Stand of
-            // one variation is not rolled again at its loop's end (`0x8320a2`-`0x8320b9`). A Stand
-            // reached through a fallback with a direction mode, reversed or held, is armed as
-            // `0x826b00` arms it, and replayed it runs from the set in that mode too; its loop-end
-            // rolls are not carried: the idle roll seeks forward, which would undo the mode.
+            // The roll draws whatever the variation count (`0x88b867` at `0x826e72`). The pane's
+            // arm blends (flag 1) out of the entry's Stand. Replayed from the load's queue, it is
+            // forced to blend off (`0x832b5c`) and drops the entry, armed on the set's clock
+            // (`0x834333`-`0x834339`, its start at `0x826bab`-`0x826bf4`), in its direction mode.
             FrameClock::Live => {
-                let roll = rng.draw();
-                if let Some(clip) = anims
-                    .find(stand.id)
-                    .and_then(|_| anims.pick_variation(stand.id, roll))
-                {
-                    // One variation: the entry's clip is this one, from its first frame.
-                    player.stop_all();
-                    let active = player.play(clip.node);
-                    if stand.dir_flags != 0 {
-                        stand.apply(active, 1.0, clip.duration);
-                    }
-                    if let Some(set_at) = set_at.filter(|&s| clip.duration > 0.0 && now > s) {
-                        // Replayed, the clip runs from the set (`0x834333`-`0x834339`, its start
-                        // at `0x826bab`-`0x826bf4`), in its direction mode: forward, reversed
-                        // from its end, or held, wrapped into its loop. Reversed, this is 12340's
-                        // position within its first loop; past it the reference's unsigned wrap
-                        // (`0x82f624`) differs, as for every reversed loop the player runs.
-                        let at = active.seek_time() + (now - set_at) * active.speed();
-                        active.seek_to(at.rem_euclid(clip.duration));
-                    }
-                    active.repeat();
+                if let Some(clip) = anims.pick_variation_index(stand.id, rng.draw()) {
+                    let sequence = &anims.clips[usize::from(clip)];
+                    let replay = rng.replay_count(sequence.replay);
+                    player.arm_bone(
+                        0,
+                        clip,
+                        sequence,
+                        ArmParams {
+                            requested_id: Some(0),
+                            dir_flags: stand.dir_flags,
+                            blend: set_at.is_none(),
+                            auto_vary: true,
+                            replay,
+                            ..ArmParams::default()
+                        },
+                        &AnimClock::at(set_at.unwrap_or(now)),
+                    );
+                }
+                // A Stand of several variations rolls again at each loop's end; one of a single
+                // variation does not (`0x8320a2`-`0x8320b9`). The ends a load outlasted are behind
+                // the time advance's window (`0x832288`-`0x832299`) and fire nothing: no roll, no
+                // draw; the variation runs on, wrapped, to its own grid's next end.
+                if variations(anims, stand.id) > 1 {
+                    commands
+                        .entity(entity)
+                        .insert(crate::entities::ItemIdleRoll::armed(stand.id));
                 }
             }
             FrameClock::Still => {
-                if let Some(clip) = anims.find(stand.id) {
-                    player.stop_all();
-                    let active = player.play(clip.node);
-                    if stand.dir_flags != 0 {
-                        stand.apply(active, 1.0, clip.duration);
-                    }
-                    active.pause();
+                if let Some(clip) = anims.find_index(stand.id) {
+                    let sequence = &anims.clips[usize::from(clip)];
+                    // Drawn for every arm (`0x826b21`), though a still never ends a pass.
+                    rng.replay_count(sequence.replay);
+                    // Modes 1 and 3 start at the clip's end (`0x826b7a`), the others at its start.
+                    let held_ms = if stand.starts_at_end() {
+                        sequence.duration_ms() as i32
+                    } else {
+                        0
+                    };
+                    player.arm_held(0, clip, sequence, held_ms, &entry_clock);
                 }
                 commands
                     .entity(entity)
@@ -601,16 +598,13 @@ impl<'a> SceneOf<'a> {
 mod tests {
     use super::*;
     use benilla_protocol::EntityKind;
-    use bevy::animation::graph::AnimationNodeIndex;
 
-    /// A model with Stand (node 1) alone.
+    /// A model with Stand (clip 0) alone.
     fn standing() -> benilla_assets::ModelAnimations {
         benilla_assets::ModelAnimations {
-            graph: Handle::default(),
             clips: vec![benilla_assets::AnimClip {
                 anim_id: 0,
                 seq_index: 0,
-                node: AnimationNodeIndex::new(1),
                 looping: true,
                 duration: 1.0,
                 move_speed: 0.0,
@@ -620,13 +614,11 @@ mod tests {
                 bounds_min: Vec3::ZERO,
                 bounds_max: Vec3::ZERO,
                 events: Vec::new().into(),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: true,
+                outgoing_clamps: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -858,30 +850,27 @@ mod tests {
                 },
                 clock,
                 standing(),
-                AnimationPlayer::default(),
+                AnimPlayer::default(),
             )
         };
         let still = app.world_mut().spawn(frame(FrameClock::Still)).id();
         let live = app.world_mut().spawn(frame(FrameClock::Live)).id();
         let world = app
             .world_mut()
-            .spawn((standing(), AnimationPlayer::default(), FrameClock::Live))
+            .spawn((standing(), AnimPlayer::default(), FrameClock::Live))
             .id();
         app.update();
 
-        let stand = AnimationNodeIndex::new(1);
-        let player = |e| app.world().get::<AnimationPlayer>(e).unwrap();
-        let held = player(still).animation(stand).expect("the still stands");
-        assert!(held.is_paused(), "a still holds its first frame");
-        let looped = player(live).animation(stand).expect("the pane stands");
-        assert!(!looped.is_paused());
-        assert_eq!(
-            looped.repeat_mode(),
-            bevy::animation::RepeatAnimation::Forever
-        );
+        let player = |e| app.world().get::<AnimPlayer>(e).unwrap();
+        let held = player(still).root().expect("the still stands").current;
+        assert_eq!((held.clip, held.rate), (Some(0), 0.0), "a still is held");
+        assert_eq!(held.sample_time_ms(400), 0, "…on its first frame");
+        let looped = player(live).root().expect("the pane stands").current;
+        assert_eq!((looped.clip, looped.rate), (Some(0), 1.0));
+        assert!(looped.looping && !looped.ended);
         assert!(app.world().entity(still).contains::<FrameArmed>());
         assert!(
-            player(world).animation(stand).is_none(),
+            player(world).is_empty(),
             "a world unit's sequence is its driver's"
         );
     }
@@ -935,7 +924,7 @@ mod tests {
                 },
                 clock,
                 anims.clone(),
-                AnimationPlayer::default(),
+                AnimPlayer::default(),
                 RigPose::new(e, &skeleton),
                 GlobalSeqDrive::new_rig(&anims.global_bones, 2).expect("bone 1 is driven"),
             ));
@@ -1014,7 +1003,6 @@ mod tests {
         let live = frame(FrameClock::Live);
         app.update();
 
-        let stand = AnimationNodeIndex::new(1);
         let world = app.world();
         for (e, clock) in [(still, "still"), (live, "pane")] {
             assert!(
@@ -1026,18 +1014,40 @@ mod tests {
                 "the {clock} is armed on the same frame"
             );
         }
-        let player = |e| world.get::<AnimationPlayer>(e).unwrap();
-        let held = player(still).animation(stand).expect("the still stands");
-        assert!(held.is_paused());
-        let looped = player(live).animation(stand).expect("the pane stands");
-        assert_eq!(
-            looped.repeat_mode(),
-            bevy::animation::RepeatAnimation::Forever
+        let player = |e| world.get::<AnimPlayer>(e).unwrap();
+        let held = player(still).root().expect("the still stands").current;
+        assert_eq!((held.clip, held.rate), (Some(0), 0.0));
+        let looped = player(live).root().expect("the pane stands").current;
+        assert_eq!((looped.clip, looped.rate), (Some(0), 1.0));
+        assert!(looped.looping && !looped.ended);
+    }
+
+    /// The clips `unit` is posed from at `now_ms`, each with its time in seconds: the armed one, and
+    /// the one it still fades out of.
+    fn playing(world: &World, unit: Entity, now_ms: i64) -> Vec<(u16, f32)> {
+        let mut bones = Vec::new();
+        let player = world.get::<AnimPlayer>(unit).unwrap();
+        player.evaluate_bones(&[-1], now_ms, &mut bones);
+        let root = bones[0];
+        let secs = |ms| ms as f32 / 1000.0;
+        let armed = root.current_clip.expect("the unit plays its Stand");
+        let mut clips = vec![(armed, secs(root.current_time_ms))];
+        clips.extend(
+            root.outgoing_clip
+                .filter(|_| root.blend_weight > 0.0)
+                .map(|out| (out, secs(root.outgoing_time_ms))),
         );
+        clips
+    }
+
+    /// When `unit`'s armed clip started, in seconds on the scene clock.
+    fn started(world: &World, unit: Entity) -> f32 {
+        let root = world.get::<AnimPlayer>(unit).unwrap().root().unwrap();
+        root.current.start_ms as f32 / 1000.0
     }
 
     /// [`standing`] with a second Stand variation: two of equal frequency, 1 s and 0.5 s long on
-    /// nodes 1 and 2, looping, with no blend time, so each roll plays its variation alone.
+    /// clips 0 and 1, looping, with no blend time, so each roll plays its variation alone.
     fn two_stands() -> benilla_assets::ModelAnimations {
         let mut anims = standing();
         let mut first = anims.clips[0].clone();
@@ -1045,7 +1055,6 @@ mod tests {
         first.blend_time = 0.0;
         let second = benilla_assets::AnimClip {
             seq_index: 1,
-            node: AnimationNodeIndex::new(2),
             duration: 0.5,
             ..first.clone()
         };
@@ -1053,12 +1062,27 @@ mod tests {
         anims
     }
 
+    /// One rolled arm's draws: its variation (`0x826e72`), then its replay count (`0x826b21`).
+    fn rolled(rng: &mut benilla_assets::AnimRng, anims: &benilla_assets::ModelAnimations) -> u16 {
+        let clip = anims.pick_variation_index(0, rng.draw()).unwrap();
+        rng.replay_count(anims.clips[usize::from(clip)].replay);
+        clip
+    }
+
+    /// The stream past its first arm, from where each of [`two_stands`]' next four rolls differs
+    /// from the one before.
+    fn alternating() -> benilla_assets::AnimRng {
+        let mut rng = benilla_assets::AnimRng::default();
+        rolled(&mut rng, &two_stands());
+        rng
+    }
+
     /// A pane's arm passes variation -1 (`0x59768f`), which rolls Stand's variation by frequency
     /// (`0x826e60` at `0x832cdf`) and rolls again at each end of its loop (`0x831fc0`:
     /// `0x8320a2`-`0x8320f6`), the new one starting at that end; the rolls are the client's stream's
-    /// draws, in order, after the copy's load-end roll (`0x8342f0`). The portrait's variation 0
-    /// (`0x61982c`) rolls nothing: it holds the first variation, and the stream has given only
-    /// the entry's draw.
+    /// draws, in order, after the copy's load-end roll (`0x8342f0`), a replay count drawn after
+    /// each (`0x826b21`). The portrait's variation 0 (`0x61982c`) rolls no variation: it holds the
+    /// first, and the stream has given the entry's two draws and its own replay count's.
     #[test]
     fn a_panes_stand_rolls_at_its_arm_and_each_loops_end_and_a_still_holds_the_first() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1077,47 +1101,47 @@ mod tests {
             world.init_resource::<Time>();
             world.init_resource::<benilla_assets::AnimRng>();
             let e = world
-                .spawn((body(), clock, two_stands(), AnimationPlayer::default()))
+                .spawn((body(), clock, two_stands(), AnimPlayer::default()))
                 .id();
             world.run_system_once(arm_frame_units).unwrap();
             (world, e)
         };
-        let playing = |world: &World, e: Entity| {
-            let player = world.get::<AnimationPlayer>(e).unwrap();
-            let mut it = player.playing_animations();
-            let (node, _) = it.next().expect("the unit plays its Stand");
-            assert!(it.next().is_none(), "one variation at a time");
-            *node
+        let alone = |world: &World, e: Entity| {
+            let now_ms = world.resource::<Time>().elapsed().as_millis() as i64;
+            let clips = playing(world, e, now_ms);
+            assert_eq!(clips.len(), 1, "one variation at a time");
+            clips[0].0
         };
 
         let (mut still_world, still) = world_with(FrameClock::Still);
-        assert_eq!(playing(&still_world, still), AnimationNodeIndex::new(1));
-        assert!(still_world
-            .get::<AnimationPlayer>(still)
+        assert_eq!(alone(&still_world, still), 0);
+        let held = still_world
+            .get::<AnimPlayer>(still)
             .unwrap()
-            .animation(AnimationNodeIndex::new(1))
-            .unwrap()
-            .is_paused());
+            .root()
+            .unwrap();
+        assert_eq!(held.current.rate, 0.0);
+        let anims = two_stands();
         let mut expect = benilla_assets::AnimRng::default();
-        expect.draw();
+        rolled(&mut expect, &anims);
+        expect.replay_count(anims.clips[0].replay);
         assert_eq!(
             still_world.resource_mut::<benilla_assets::AnimRng>().draw(),
             expect.draw(),
-            "a still's arm draws nothing: the one draw is its copy's scene entry"
+            "a still's arm rolls no variation: past its copy's entry it draws its replay count"
         );
 
-        let anims = two_stands();
         let mut expect = benilla_assets::AnimRng::default();
         // The scene entry's roll, which the pane's arm replaces (no blend time here).
-        expect.draw();
+        rolled(&mut expect, &anims);
         let (mut world, pane) = world_with(FrameClock::Live);
         let mut seen = Vec::new();
         let mut end = 0.0;
         for pass in 0..8 {
-            let want = anims.pick_variation(0, expect.draw()).unwrap();
-            assert_eq!(playing(&world, pane), want.node, "pass {pass}");
-            seen.push(want.node);
-            end += want.duration;
+            let want = rolled(&mut expect, &anims);
+            assert_eq!(alone(&world, pane), want, "pass {pass}");
+            seen.push(want);
+            end += anims.clips[usize::from(want)].duration;
             world
                 .resource_mut::<Time>()
                 .advance_to(Duration::from_secs_f32(end + 0.01));
@@ -1126,8 +1150,7 @@ mod tests {
                 .unwrap();
         }
         assert!(
-            seen.contains(&AnimationNodeIndex::new(1))
-                && seen.contains(&AnimationNodeIndex::new(2)),
+            seen.contains(&0) && seen.contains(&1),
             "the stream rolls both variations in eight passes: {seen:?}"
         );
     }
@@ -1135,16 +1158,16 @@ mod tests {
     /// The copy's load arms a rolled Stand of its own, blend off (`0x8342f0`, through `0x8359c0`
     /// at `0x8348c0`), and the pane's arm blends out of it (blend flag 1 at `0x59768f`, `0x826c40`):
     /// over the armed variation's blend time both play, the entry's fading, then the armed one
-    /// alone. A pane whose Stand has one variation draws twice, the entry's and its arm's
+    /// alone. A pane whose Stand has one variation draws as much, for the entry and for its arm
     /// (`0x826e60` draws before it walks, `0x826e72`), and plays that one clip.
     #[test]
-    fn a_pane_fades_from_its_copys_scene_entry_stand_and_one_variation_draws_twice() {
+    fn a_pane_fades_from_its_copys_scene_entry_stand_and_one_variation_draws_as_much() {
         use bevy::ecs::system::RunSystemOnce;
         use std::time::Duration;
         let spawn = |anims: benilla_assets::ModelAnimations| {
             let mut world = World::new();
             world.init_resource::<Time>();
-            world.init_resource::<benilla_assets::AnimRng>();
+            world.insert_resource(alternating());
             let e = world
                 .spawn((
                     FrameBody {
@@ -1158,36 +1181,31 @@ mod tests {
                     },
                     FrameClock::Live,
                     anims,
-                    AnimationPlayer::default(),
+                    AnimPlayer::default(),
                 ))
                 .id();
             world.run_system_once(arm_frame_units).unwrap();
             (world, e)
         };
-        let nodes = |world: &World, e: Entity| {
-            let mut n: Vec<_> = world
-                .get::<AnimationPlayer>(e)
-                .unwrap()
-                .playing_animations()
-                .map(|(n, _)| *n)
-                .collect();
-            n.sort();
-            n
+        let clips = |world: &World, e: Entity, now_ms| -> Vec<u16> {
+            let mut c: Vec<_> = playing(world, e, now_ms).iter().map(|p| p.0).collect();
+            c.sort();
+            c
         };
 
         let mut anims = two_stands();
         for c in &mut anims.clips {
             c.blend_time = 0.2;
         }
-        let mut expect = benilla_assets::AnimRng::default();
-        let entry = anims.pick_variation(0, expect.draw()).unwrap().node;
-        let armed = anims.pick_variation(0, expect.draw()).unwrap().node;
+        let mut expect = alternating();
+        let entry = rolled(&mut expect, &anims);
+        let armed = rolled(&mut expect, &anims);
         assert_ne!(entry, armed, "the stream's first two rolls differ here");
         let (mut world, pane) = spawn(anims);
         let mut both = vec![entry, armed];
         both.sort();
         assert_eq!(
-            nodes(&world, pane),
+            clips(&world, pane, 0),
             both,
             "the arm fades out of the entry's Stand"
         );
@@ -1197,24 +1215,24 @@ mod tests {
         world
             .run_system_once(crate::entities::roll_item_idle)
             .unwrap();
-        assert_eq!(nodes(&world, pane), vec![armed], "the fade is over");
+        assert_eq!(clips(&world, pane, 250), vec![armed], "the fade is over");
 
         let (mut world, pane) = spawn(standing());
-        assert_eq!(nodes(&world, pane), vec![AnimationNodeIndex::new(1)]);
-        let mut expect = benilla_assets::AnimRng::default();
-        expect.draw();
-        expect.draw();
+        assert_eq!(clips(&world, pane, 0), vec![0]);
+        let mut expect = alternating();
+        rolled(&mut expect, &standing());
+        rolled(&mut expect, &standing());
         assert_eq!(
             world.resource_mut::<benilla_assets::AnimRng>().draw(),
             expect.draw(),
-            "one variation: the entry's draw and the arm's"
+            "one variation: the entry's draws and the arm's"
         );
     }
 
     /// A copy the frame set while its model data was still loading has the pane's arm queued
     /// (`0x832ae2`) and replayed by the load's end, after the load's own arm, with blend forced
     /// off (`0x800` set at `0x834279`, `0x832b55`-`0x832b5c`): the pane snaps to its roll, the
-    /// stream drawn twice as before. A copy set over loaded model data whose build waits on
+    /// stream drawn for two arms as before. A copy set over loaded model data whose build waits on
     /// something else, its skin composite say, was armed at once: it fades.
     #[test]
     fn a_pane_set_while_its_model_loads_snaps_to_its_roll() {
@@ -1222,7 +1240,7 @@ mod tests {
         const LOADED: u32 = 8;
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
-            .init_resource::<benilla_assets::AnimRng>();
+            .insert_resource(alternating());
         app.world_mut().insert_resource(super::super::Creatures {
             catalog: Default::default(),
             models: std::collections::HashMap::from([
@@ -1261,10 +1279,8 @@ mod tests {
         for c in &mut anims.clips {
             c.blend_time = 0.2;
         }
-        let mut expect = benilla_assets::AnimRng::default();
-        let rolls: Vec<_> = (0..4)
-            .map(|_| anims.pick_variation(0, expect.draw()).unwrap().node)
-            .collect();
+        let mut expect = alternating();
+        let rolls: Vec<_> = (0..4).map(|_| rolled(&mut expect, &anims)).collect();
         assert_ne!(
             rolls[0], rolls[1],
             "the stream's first two rolls differ here"
@@ -1273,29 +1289,25 @@ mod tests {
         for e in [loading, waiting] {
             app.world_mut()
                 .entity_mut(e)
-                .insert((anims.clone(), AnimationPlayer::default()));
+                .insert((anims.clone(), AnimPlayer::default()));
             app.update();
         }
         let world = app.world();
-        let nodes = |e: Entity| {
-            let mut n: Vec<_> = world
-                .get::<AnimationPlayer>(e)
-                .unwrap()
-                .playing_animations()
-                .map(|(n, _)| *n)
-                .collect();
-            n.sort();
-            n
+        let now_ms = world.resource::<Time>().elapsed().as_millis() as i64;
+        let clips = |e: Entity| {
+            let mut c: Vec<_> = playing(world, e, now_ms).iter().map(|p| p.0).collect();
+            c.sort();
+            c
         };
         assert_eq!(
-            nodes(loading),
+            clips(loading),
             vec![rolls[1]],
             "replayed blend off: it snaps"
         );
         assert!(!world.entity(loading).contains::<FrameArmQueued>());
         let mut both = vec![rolls[2], rolls[3]];
         both.sort();
-        assert_eq!(nodes(waiting), both, "armed at once, it fades");
+        assert_eq!(clips(waiting), both, "armed at once, it fades");
     }
 
     /// The queued entry keeps the scene clock it was queued at (`0x832b15`-`0x832b21`), which the
@@ -1348,7 +1360,7 @@ mod tests {
             world.run_system_once(arm_frame_units).unwrap();
             assert_eq!(
                 world.get::<FrameArmQueued>(e).map(|q| q.set_at),
-                Some(0.0),
+                Some(0),
                 "set at 0 while its model loads"
             );
             world
@@ -1357,64 +1369,50 @@ mod tests {
             world.run_system_once(arm_frame_units).unwrap();
             assert_eq!(
                 world.get::<FrameArmQueued>(e).map(|q| q.set_at),
-                Some(0.0),
+                Some(0),
                 "queued once: the set's clock stays"
             );
             world
                 .resource_mut::<Time>()
                 .advance_to(Duration::from_secs_f32(loaded_at));
-            world
-                .entity_mut(e)
-                .insert((anims, AnimationPlayer::default()));
+            world.entity_mut(e).insert((anims, AnimPlayer::default()));
             world.run_system_once(arm_frame_units).unwrap();
             assert!(world.get::<FrameArmQueued>(e).is_none());
             (world, e)
         };
         let playing = |world: &World, e: Entity| {
-            let mut n: Vec<_> = world
-                .get::<AnimationPlayer>(e)
-                .unwrap()
-                .playing_animations()
-                .map(|(n, a)| (*n, a.seek_time()))
-                .collect();
-            n.sort_by_key(|(n, _)| *n);
-            n
+            let now_ms = world.resource::<Time>().elapsed().as_millis() as i64;
+            let mut c = playing(world, e, now_ms);
+            c.sort_by_key(|(c, _)| *c);
+            c
         };
-        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        // The sequence clock counts whole milliseconds, and an arm starts on the next (`0x826bde`).
+        let close = |a: f32, b: f32| (a - b).abs() < 2.5e-3;
         let mut anims = two_stands();
         for c in &mut anims.clips {
             c.blend_time = 0.2;
         }
-        let duration = |node| {
-            anims
-                .clips
-                .iter()
-                .find(|c| c.node == node)
-                .unwrap()
-                .duration
-        };
+        let duration = |clip: u16| anims.clips[usize::from(clip)].duration;
 
         // A load shorter than the arm's variation (0.5 s at least): one roll, 0.3 s in, and the
         // loop's end at the set's clock plus its length, not the load's.
         let mut expect = benilla_assets::AnimRng::default();
-        expect.draw();
-        let first = anims.pick_variation(0, expect.draw()).unwrap().node;
+        rolled(&mut expect, &anims);
+        let first = rolled(&mut expect, &anims);
         let (mut world, pane) = set(anims.clone(), 0.3, 0, None);
         let now = playing(&world, pane);
         assert_eq!(now.len(), 1, "replayed blend off: it snaps");
         assert_eq!(now[0].0, first);
         assert!(close(now[0].1, 0.3), "it runs from the set: {now:?}");
-        let roll = *world.get::<crate::entities::ItemIdleRoll>(pane).unwrap();
-        assert!(close(roll.armed.unwrap().start, 0.0));
+        assert!(close(started(&world, pane), 0.0));
         world
             .resource_mut::<Time>()
             .advance_to(Duration::from_secs_f32(duration(first) + 0.01));
         world
             .run_system_once(crate::entities::roll_item_idle)
             .unwrap();
-        let roll = *world.get::<crate::entities::ItemIdleRoll>(pane).unwrap();
         assert!(
-            close(roll.armed.unwrap().start, duration(first)),
+            close(started(&world, pane), duration(first)),
             "rolled again at the set's clock plus its length"
         );
 
@@ -1424,12 +1422,12 @@ mod tests {
         // (`0x832154`). The stream is taken where that roll changes variation, so the fade shows.
         let rolls = |skip: usize| {
             let mut expect = benilla_assets::AnimRng::default();
-            for _ in 0..=skip {
+            for _ in 0..skip {
                 expect.draw();
             }
-            let first = anims.pick_variation(0, expect.draw()).unwrap().node;
-            let mut after = expect.clone();
-            let next = anims.pick_variation(0, after.draw()).unwrap().node;
+            rolled(&mut expect, &anims);
+            let first = rolled(&mut expect, &anims);
+            let next = rolled(&mut expect.clone(), &anims);
             (expect, first, next)
         };
         let skip = (0..64)
@@ -1451,11 +1449,12 @@ mod tests {
         assert_eq!(
             *world.resource::<benilla_assets::AnimRng>(),
             expect,
-            "the entry's draw and the arm's, nothing for the ends passed"
+            "the entry's draws and the arm's, nothing for the ends passed"
         );
-        let roll = *world.get::<crate::entities::ItemIdleRoll>(pane).unwrap();
-        assert_eq!(roll.armed.unwrap().node, first);
-        assert!(close(roll.armed.unwrap().start, 2.0), "{roll:?}");
+        assert!(
+            close(started(&world, pane), 0.0),
+            "its grid is still the set's"
+        );
         let next_end = 2.0 + duration(first);
         world
             .resource_mut::<Time>()
@@ -1463,11 +1462,7 @@ mod tests {
         world
             .run_system_once(crate::entities::roll_item_idle)
             .unwrap();
-        let roll = *world.get::<crate::entities::ItemIdleRoll>(pane).unwrap();
-        assert!(
-            close(roll.armed.unwrap().start, 2.0),
-            "no roll before its end"
-        );
+        assert!(close(started(&world, pane), 0.0), "no roll before its end");
         assert_eq!(*world.resource::<benilla_assets::AnimRng>(), expect);
         world
             .resource_mut::<Time>()
@@ -1475,13 +1470,13 @@ mod tests {
         world
             .run_system_once(crate::entities::roll_item_idle)
             .unwrap();
-        let roll = *world.get::<crate::entities::ItemIdleRoll>(pane).unwrap();
         assert!(
-            close(roll.armed.unwrap().start, next_end),
-            "rolled at its grid's next end: {roll:?}"
+            close(started(&world, pane), next_end),
+            "rolled at its grid's next end"
         );
-        assert_eq!(roll.armed.unwrap().node, next);
-        expect.draw();
+        let clip = world.get::<AnimPlayer>(pane).unwrap().root_clip();
+        assert_eq!(clip, Some(next));
+        rolled(&mut expect, &anims);
         assert_eq!(*world.resource::<benilla_assets::AnimRng>(), expect);
         let mut both = vec![first, next];
         both.sort();
@@ -1501,15 +1496,14 @@ mod tests {
             c.looping = false;
         }
         let mut expect = benilla_assets::AnimRng::default();
-        expect.draw();
-        let first = once.pick_variation(0, expect.draw()).unwrap().node;
+        rolled(&mut expect, &once);
+        let first = rolled(&mut expect, &once);
         let (world, pane) = set(once, 0.3, 0, None);
         let now = playing(&world, pane);
         assert_eq!(now.len(), 1, "{now:?}");
         assert_eq!(now[0].0, first);
         assert!(close(now[0].1, 0.3), "it runs from the set: {now:?}");
-        let roll = *world.get::<crate::entities::ItemIdleRoll>(pane).unwrap();
-        assert!(close(roll.armed.unwrap().start, 0.0), "{roll:?}");
+        assert!(close(started(&world, pane), 0.0));
 
         // One variation: its one clip, run from the set.
         let (world, pane) = set(standing(), 1.3, 0, None);
@@ -1536,14 +1530,17 @@ mod tests {
             },
         )]);
         let (world, pane) = set(reversed, 0.3, 0, Some(catalog));
-        let player = world.get::<AnimationPlayer>(pane).unwrap();
-        let now: Vec<_> = player
-            .playing_animations()
-            .map(|(_, a)| (a.seek_time(), a.speed()))
-            .collect();
+        let now = playing(&world, pane);
         assert_eq!(now.len(), 1);
+        let rate = world
+            .get::<AnimPlayer>(pane)
+            .unwrap()
+            .root()
+            .unwrap()
+            .current
+            .rate;
         assert!(
-            close(now[0].0, 0.7) && now[0].1 < 0.0,
+            close(now[0].1, 0.7) && rate < 0.0,
             "0.3 s back from the end of a 1 s loop: {now:?}"
         );
     }

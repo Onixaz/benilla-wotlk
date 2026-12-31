@@ -6,7 +6,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{ftol, number_arg};
+use super::binding_abi::{chop, ftol, ftol_arg};
 
 /// One ticket verb's send, through its sender's gate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,7 +271,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GMReportLag",
         lua.create_function(|lua, kind: Value| {
-            let kind = number_arg(lua, kind, "Usage: GMReportLag(number)")?;
+            let kind = ftol_arg(lua, kind, "Usage: GMReportLag(number)")?;
             let kind = (kind as u32).wrapping_sub(1);
             send(lua, GmTicketIntent::ReportLag { kind });
             Ok(())
@@ -282,7 +282,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GMSurveyQuestion",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GMSurveyGetQuestion(index)")?;
+            let index = ftol_arg(lua, index, "Usage: GMSurveyGetQuestion(index)")?;
             Ok(with_survey(|survey| {
                 let qid = survey.question(index)?;
                 survey
@@ -298,7 +298,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GMSurveyNumAnswers",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GMSurveyGetNumAnswers(questionIndex)")?;
+            let index = ftol_arg(lua, index, "Usage: GMSurveyGetNumAnswers(questionIndex)")?;
             Ok(with_survey(|survey| Some(survey.num_answers(index))).unwrap_or(0))
         })?,
     )?;
@@ -342,7 +342,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "Usage: GMSurveyAnswerSubmit(question, rank, comment)",
                 ));
             };
-            let slot = (ftol(q) as u32).wrapping_sub(1) as usize;
+            let slot = (chop(q) as u32).wrapping_sub(1) as usize;
             if slot >= SURVEY_QUESTIONS {
                 return Err(mlua::Error::runtime(format!(
                     "GMSurveyAnswerSubmit: Questions limited from 1 to {SURVEY_QUESTIONS}"

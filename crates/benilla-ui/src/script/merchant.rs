@@ -10,7 +10,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{self, number_arg};
+use super::binding_abi::{self, chop_arg, ftol_arg};
 use super::container::UiCursorMode;
 use super::cursor::CursorPayload;
 
@@ -525,7 +525,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetMerchantItemCostInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetMerchantItemCostInfo(index)")?;
+            let index = ftol_arg(lua, index, "Usage: GetMerchantItemCostInfo(index)")?;
             let (honor, arena, items) = vendor_row(&model_of(lua), index)
                 .and_then(|it| it.extended_cost)
                 .map_or((0, 0, 0), |c| (c.honor, c.arena, c.items.len()));
@@ -540,8 +540,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetMerchantItemCostItem",
         lua.create_function(|lua, (index, item_index): (Value, Value)| {
             let usage = "Usage: GetMerchantItemCostItem(index, itemIndex)";
-            let index = number_arg(lua, index, usage)?;
-            let item_index = number_arg(lua, item_index, usage)?;
+            let index = ftol_arg(lua, index, usage)?;
+            let item_index = ftol_arg(lua, item_index, usage)?;
             let cost = usize::try_from(item_index)
                 .ok()
                 .and_then(|i| i.checked_sub(1))
@@ -590,7 +590,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetMerchantItemMaxStack",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetMerchantItemMaxStack(index)")?;
+            let index = ftol_arg(lua, index, "Usage: GetMerchantItemMaxStack(index)")?;
             // Signed, as the reference reads both.
             let max_stack = vendor_row(&model_of(lua), index)
                 .filter(|it| it.quantity as i32 <= 1)
@@ -755,7 +755,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBuybackItemLink",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetBuybackItemLink(slot)")?;
+            let index = chop_arg(lua, index, "Usage: GetBuybackItemLink(slot)")?;
             let link = usize::try_from(index)
                 .ok()
                 .and_then(|i| i.checked_sub(1))

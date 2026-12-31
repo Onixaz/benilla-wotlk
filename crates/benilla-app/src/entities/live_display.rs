@@ -313,9 +313,7 @@ pub(super) fn heal_rig_starved(
                 super::equipment::AppliedEquipment,
                 super::mount::AppliedMount,
                 super::mount::MountChild,
-                AnimationPlayer,
-                bevy::animation::transition::AnimationTransitions,
-                AnimationGraphHandle,
+                benilla_world::rig_anim::AnimPlayer,
                 benilla_assets::ModelAnimations,
                 crate::creature_anim::AnimDriver,
                 (
@@ -323,7 +321,6 @@ pub(super) fn heal_rig_starved(
                     // A model starts with its clock running.
                     crate::aura_visual::AnimRateFreeze,
                     benilla_world::rig_anim::RigPose,
-                    benilla_world::rig_anim::KeyBoneAnims,
                     crate::creature_anim::BodyTwist,
                     crate::creature_anim::Wheels,
                     benilla_world::rig_anim::GlobalSeqDrive,
@@ -397,9 +394,7 @@ pub(crate) fn rebuild_visual(commands: &mut Commands, entity: Entity) {
             super::equipment::AppliedEquipment,
             super::mount::AppliedMount,
             super::mount::MountChild,
-            AnimationPlayer,
-            bevy::animation::transition::AnimationTransitions,
-            AnimationGraphHandle,
+            benilla_world::rig_anim::AnimPlayer,
             benilla_assets::ModelAnimations,
             crate::creature_anim::AnimDriver,
             (
@@ -407,7 +402,6 @@ pub(crate) fn rebuild_visual(commands: &mut Commands, entity: Entity) {
                 // A model starts with its clock running.
                 crate::aura_visual::AnimRateFreeze,
                 benilla_world::rig_anim::RigPose,
-                benilla_world::rig_anim::KeyBoneAnims,
                 crate::creature_anim::BodyTwist,
                 crate::creature_anim::Wheels,
                 benilla_world::rig_anim::GlobalSeqDrive,

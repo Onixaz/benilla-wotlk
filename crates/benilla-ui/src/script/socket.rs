@@ -10,7 +10,7 @@
 
 use mlua::{Lua, Value};
 
-use super::binding_abi::{flag, number_arg};
+use super::binding_abi::{chop_arg, flag, ftol_arg};
 use super::cursor::{self, CursorPayload, EQUIPMENT_BAG};
 use super::{ContainerSlot, EnchantView, InvSlotView, ItemTemplateView, Model};
 
@@ -405,7 +405,7 @@ fn socket_info_values(lua: &Lua, i: usize, existing: bool) -> mlua::Result<mlua:
 
 /// A Lua socket index less one, compared unsigned against the three sockets.
 fn socket_index(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<Option<usize>> {
-    let n = number_arg(lua, v, usage)?;
+    let n = chop_arg(lua, v, usage)?;
     Ok(usize::try_from(n.wrapping_sub(1))
         .ok()
         .filter(|&i| i < MAX_SOCKETS))
@@ -443,8 +443,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SocketContainerItem",
         lua.create_function(|lua, (bag, slot): (Value, Value)| {
             const USAGE: &str = "Usage: SocketContainerItem(index, slot)";
-            let bag = i64::from(number_arg(lua, bag, USAGE)?);
-            let slot = number_arg(lua, slot, USAGE)?;
+            let bag = i64::from(ftol_arg(lua, bag, USAGE)?);
+            let slot = ftol_arg(lua, slot, USAGE)?;
             let mut model = crate::script::model_mut_of(lua);
             let Some(s) = u32::try_from(slot)
                 .ok()
@@ -551,7 +551,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSocketTypes",
         lua.create_function(|lua, index: Value| {
-            let n = number_arg(lua, index, "Usage: GetSocketType(index)")?;
+            let n = chop_arg(lua, index, "Usage: GetSocketType(index)")?;
             let Some(stats) = socket_stats(&crate::script::model_mut_of(lua)) else {
                 return Ok(mlua::MultiValue::new());
             };
@@ -636,7 +636,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ClickSocketButton",
         lua.create_function(|lua, index: Value| {
-            let n = number_arg(lua, index, "Usage: ClickSocketButton(index)")?;
+            let n = chop_arg(lua, index, "Usage: ClickSocketButton(index)")?;
             let mut model = crate::script::model_mut_of(lua);
             let held = match &model.cursor {
                 Some(CursorPayload::Item(c)) => super::container::live_slot(&model, c.bag, c.slot)

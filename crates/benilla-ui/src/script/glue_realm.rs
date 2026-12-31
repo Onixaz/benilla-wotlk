@@ -10,7 +10,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, flag, ftol, string_arg};
+use super::binding_abi::{bool_or_default, chop, flag, ftol, string_arg};
 use super::glue_core::{queue, GlueRequest};
 use super::{Model, ScriptValue};
 
@@ -468,10 +468,13 @@ fn model(lua: &Lua) -> crate::script::ModelGuard<'_> {
     crate::script::model_mut_of(lua)
 }
 
-/// `is-number` on an argument, then `tonumber` and the `_ftol` truncation.
-fn number_at(lua: &Lua, args: &MultiValue, i: usize) -> Option<i32> {
+/// `is-number` on an argument, then `tonumber`; each binding casts it itself. The category
+/// ordinals go through `_ftol2` (`0x4deb5e`, `0x4df29d`, and the pair form's category, `0x4dec85`,
+/// `0x4df068`); a pair's index, a flat index and `SetPreferredInfo`'s are cast inline (`0x4decac`,
+/// `0x4dec07`, `0x4deff4`, `0x4df09c`, `0x4df3d3`).
+fn number_at(lua: &Lua, args: &MultiValue, i: usize) -> Option<f64> {
     let v = args.get(i)?.clone();
-    lua.coerce_number(v).ok().flatten().map(ftol)
+    lua.coerce_number(v).ok().flatten()
 }
 
 /// `GetRealmInfo`'s eight returns for a realm, or its not-found leg.
@@ -549,7 +552,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetNumRealms",
         lua.create_function(|lua, args: MultiValue| {
-            let at = number_at(lua, &args, 0);
+            let at = number_at(lua, &args, 0).map(ftol);
             let m = model(lua);
             let list = &m.glue.realms;
             let n = match at {
@@ -573,8 +576,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let list = &m.glue.realms;
             let current = realm_name(&m);
             let realm = match second {
-                Some(index) => list.by_pair(first, index).1,
-                None => list.by_flat(first),
+                Some(index) => list.by_pair(ftol(first), chop(index)).1,
+                None => list.by_flat(chop(first)),
             };
             realm_info(lua, list, realm, &current)
         })?,
@@ -595,12 +598,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let list = &mut m.glue.realms;
                 let name = match second {
                     Some(index) => {
-                        let (at, realm) = list.by_pair(first, index);
+                        let (at, realm) = list.by_pair(ftol(first), chop(index));
                         let name = realm.map(|r| r.name.clone());
                         list.cells.category = at as i32;
                         name
                     }
-                    None => list.by_flat(first).map(|r| r.name.clone()),
+                    None => list.by_flat(chop(first)).map(|r| r.name.clone()),
                 };
                 if name.is_some() && list.cells.chosen.is_none() {
                     list.cells.chosen = Some(0);
@@ -657,7 +660,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let suggested = {
                 let mut m = model(lua);
                 let list = &mut m.glue.realms;
-                let at = list.stored_index(first.wrapping_sub(1));
+                let at = list.stored_index(chop(first).wrapping_sub(1));
                 list.select(at, pvp, rp)
             };
             match suggested {
@@ -749,7 +752,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 };
                 let m = model(lua);
                 let list = &m.glue.realms;
-                let at = list.stored_index(ordinal.saturating_sub(1));
+                let at = list.stored_index(ftol(ordinal).wrapping_sub(1));
                 let Some(cat) = list.categories().into_iter().nth(at) else {
                     return Ok(MultiValue::new());
                 };
@@ -1185,6 +1188,11 @@ mod tests {
             info(&s, "GetRealmInfo(1)").0.as_deref(),
             Some("Oz"),
             "both categories hold index 0, and the later one answers"
+        );
+        // The flat index is cast inline (`0x4dec07`): 2^32 + 1 is index 1.
+        assert_eq!(
+            info(&s, "GetRealmInfo(4294967297)").0.as_deref(),
+            Some("Oz")
         );
         // A reply fills the holder; the categories keep the last rebuild's indices.
         s.set_glue_realms(vec![realm("Alpha", 1, 0, 0, 0, 1.0)]);

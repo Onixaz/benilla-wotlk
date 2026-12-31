@@ -335,6 +335,10 @@ pub(crate) mod schedule_tests {
             connect: false,
             start: crate::char_select::ClientState::Login,
         });
+        // The two asset types the real app's loaders register that the movement update of other
+        // units reads (the surface under a unit); nothing loads into them here.
+        app.init_asset::<benilla_assets::WmoModel>()
+            .init_asset::<benilla_assets::AdtTile>();
         app.finish();
         app.cleanup();
         // Both frame schedules' systems initialized, so a resource either touches is registered
@@ -902,7 +906,7 @@ pub(crate) mod schedule_tests {
             // GameObject arm and the portrait booth draw from it in frame order, as the
             // reference's lanes draw from one TLS cell; declaring an order would invent a
             // determinism the reference lacks. It removes no pair today: those lanes already
-            // conflict on `Query<&mut AnimationPlayer>`.
+            // conflict on `Query<&mut AnimPlayer>`.
             ("AnimRng", TypeId::of::<benilla_assets::AnimRng>),
         ];
 
@@ -1225,7 +1229,6 @@ pub(crate) mod schedule_tests {
         // Counts `gate_doodad_anim`, every frame: a doodad's animation follows the culls' list.
         // Counts the four destructible-building systems, each gated on its component.
         ("Update", 273, 194),
-        // Counts `apply_host_sequence` (ship state -> props), gated on `Changed<HostSequence>`.
         // Counts `spin_wheels` (the wheel spin), gated on any unit with wheels.
         // Counts `run_object_effects`, every frame: a live loop is re-armed per frame, as the
         // reference updates each unit's playing effects (`0x6f39b0`).

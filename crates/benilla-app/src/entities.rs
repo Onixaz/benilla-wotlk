@@ -2473,10 +2473,11 @@ mod display_mirror_tests {
         };
         dm.inverse_bindposes = Some(Handle::default());
         // Stand's pose source: bone 0 keyed down from its rest, or at its rest.
-        let node = bevy::animation::graph::AnimationNodeIndex::new(1);
-        let mut pose = benilla_assets::PoseSource::default();
-        pose.set_node(node, 0, 0);
-        pose.set_node_seq(node, 0);
+        let mut pose = benilla_assets::PoseSource {
+            bone_parents: vec![-1],
+            bone_key_ids: vec![-1],
+            ..Default::default()
+        };
         let mut clip = benilla_assets::PoseClip::default();
         clip.push(benilla_assets::PoseBone {
             bone: 0,
@@ -2493,11 +2494,9 @@ mod display_mirror_tests {
         });
         pose.clips.push(clip);
         dm.animations = Some(benilla_assets::ModelAnimations {
-            graph: Handle::default(),
             clips: vec![benilla_assets::AnimClip {
                 anim_id: 0,
                 seq_index: 0,
-                node,
                 looping: true,
                 duration: 1.0,
                 move_speed: 0.0,
@@ -2507,13 +2506,11 @@ mod display_mirror_tests {
                 bounds_min: Vec3::ZERO,
                 bounds_max: Vec3::ZERO,
                 events: Vec::new().into(),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: moves,
+                outgoing_clamps: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: vec![0],
             global_bones: Vec::new(),
@@ -2715,17 +2712,15 @@ mod map_link_walk_tests {
     use super::*;
     use crate::creature_anim::AnimSoundEvent;
     use benilla_assets::coords::wow_to_bevy;
+    use benilla_world::rig_anim::{advance_anim_clock, AnimClock, AnimPlayer, ArmParams};
     use benilla_world::view::{ViewDistance, WorldCamera};
-    use bevy::animation::graph::AnimationNodeIndex;
 
-    /// One looping 1 s clip with a `$TST` key at 0.5 s on graph node 0.
+    /// One looping 1 s clip with a `$TST` key at 0.5 s.
     fn keyed_clip() -> benilla_assets::ModelAnimations {
         benilla_assets::ModelAnimations {
-            graph: Handle::default(),
             clips: vec![benilla_assets::AnimClip {
                 anim_id: 0,
                 seq_index: 0,
-                node: AnimationNodeIndex::new(0),
                 looping: true,
                 duration: 1.0,
                 move_speed: 0.0,
@@ -2743,13 +2738,11 @@ mod map_link_walk_tests {
                     point: Vec3::ZERO,
                 }]
                 .into(),
-                arm_nodes: None,
-                upper_node: None,
                 frequency: 0,
                 replay: (0, 0),
                 poses_bones: false,
+                outgoing_clamps: false,
             }],
-            hand_close: [None, None],
             playable_animation_lookup: Vec::new(),
             animation_lookup: Vec::new(),
             global_bones: Vec::new(),
@@ -2765,7 +2758,8 @@ mod map_link_walk_tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         app.init_asset::<benilla_assets::WmoModel>();
-        app.init_resource::<ViewDistance>()
+        app.init_resource::<AnimClock>()
+            .init_resource::<ViewDistance>()
             .init_resource::<MapLinks>()
             .init_resource::<benilla_world::rig_anim::MovedModels>()
             .init_resource::<crate::scene_keys::AnimateList>()
@@ -2783,6 +2777,7 @@ mod map_link_walk_tests {
             .add_systems(
                 PostUpdate,
                 (
+                    advance_anim_clock,
                     crate::scene_keys::cull_scene_anim_list,
                     crate::scene_keys::fire_scene_anim_keys,
                 )
@@ -2801,14 +2796,20 @@ mod map_link_walk_tests {
                 ..default()
             }),
         ));
-        let node = AnimationNodeIndex::new(0);
         let mut go = |y: f32| {
-            let mut player = AnimationPlayer::default();
-            player.play(node).repeat();
+            let anims = keyed_clip();
+            let mut player = AnimPlayer::default();
+            player.arm_bone(
+                0,
+                0,
+                &anims.clips[0],
+                ArmParams::default(),
+                &AnimClock::at(0),
+            );
             app.world_mut()
                 .spawn((
                     crate::go_anim::GoAnim::seen_in(crate::go_anim::GO_STATE_READY),
-                    keyed_clip(),
+                    anims,
                     player,
                     GlobalTransform::from_translation(wow_to_bevy([40.0, y, 0.0])),
                 ))
@@ -2829,11 +2830,7 @@ mod map_link_walk_tests {
             .world()
             .resource::<Messages<AnimSoundEvent>>()
             .get_cursor_current();
-        for t in [0.1_f32, 0.7] {
-            for e in [a, b] {
-                let mut player = app.world_mut().get_mut::<AnimationPlayer>(e).unwrap();
-                player.animation_mut(node).unwrap().pause().seek_to(t);
-            }
+        for _ in 0..4 {
             app.update();
         }
         let messages = app.world().resource::<Messages<AnimSoundEvent>>();

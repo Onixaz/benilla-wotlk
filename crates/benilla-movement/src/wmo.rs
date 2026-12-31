@@ -3,7 +3,8 @@
 //! (`0x7b5d00`), the walk over the placed WMOs, each group's collision BSP walked for the query box
 //! (`0x7ca920`), the hit faces batched (`0x7c7ae0`) and turned into facets (`0x782740`).
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::doodad::{self, box_faces, overlaps, Doodad, DOODADS, ID_DOODADS};
 use crate::liquid::{self, GroupLiquid, LIQUID};
@@ -37,9 +38,9 @@ const FACE_MET: u8 = 0x80;
 /// The most faces one group query tests (`0xd2dbf8` against `0x2000`).
 const MAX_TESTED: usize = 0x2000;
 /// A BSP node's leaf flag.
-pub(crate) const LEAF: u16 = 4;
+pub const LEAF: u16 = 4;
 /// A BSP child slot without a child.
-pub(crate) const NO_CHILD: u16 = 0xffff;
+pub const NO_CHILD: u16 = 0xffff;
 /// The most faces a node may hold for its cached digest (`0x79aed4`).
 const DIGEST_FACES: usize = 300;
 /// The most distinct vertices a digest may hold (`0x79af5d`).
@@ -89,6 +90,157 @@ pub struct Group {
     pub portal_refs: (u16, u16),
     /// MLIQ, as the group's read keeps it; `None` for a group without one.
     pub liquid: Option<GroupLiquid>,
+    /// The group's key in the node cache of leaf digests ([`Digests`]).
+    pub digests: Digests,
+}
+
+/// A group's key in the BSP node cache (`0x79b1f0`, CVar `bspcache`): a number of its own, taken at
+/// the group's first lookup and never given to another group. A copy takes a new one, so that a
+/// copy changed afterwards never reads the original's digests; two groups with the same fields are
+/// equal whatever their keys. A group must not change after its first lookup: the cache would
+/// keep the digests of its old faces.
+#[derive(Debug, Default)]
+pub struct Digests(OnceLock<u64>);
+
+impl Clone for Digests {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Digests {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// The next group key ([`Digests`]); 0 is never given.
+static NEXT_GROUP_KEY: AtomicU64 = AtomicU64::new(1);
+
+impl Digests {
+    fn key(&self) -> u64 {
+        *self
+            .0
+            .get_or_init(|| NEXT_GROUP_KEY.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// The node cache's sets (`0x79b207`, `and edx,0x7f`) and ways a set (`0x79b22d`).
+const CACHE_SETS: usize = 128;
+const CACHE_WAYS: usize = 8;
+
+/// The BSP node cache (`0x79b1f0`): 128 sets of 8 slots, each slot one node's digest. A node's set
+/// comes from its key; a lookup scans the set's slots in turn and takes the one that holds the
+/// node, or builds the digest (`0x79ae80`) into the first empty one, where the scan stops
+/// (`0x79b21f`-`0x79b225`); in a full set, into the slot one round-robin count for all sets names
+/// (`0xcdf7bc`, `+1 & 7`). A slot also keeps a leaf too big for a digest, which then
+/// gives none. A digest depends only on the group's fixed fields, so which slot a node takes, or
+/// whether it is built again after it was put out, changes only the time. One cache a thread.
+#[derive(Default)]
+struct NodeCache {
+    /// Each slot's group key and node, `None` while empty; no slots until the first lookup.
+    keys: Vec<Option<(u64, u32)>>,
+    slots: Vec<CacheSlot>,
+    round: usize,
+    /// A digest build's places of the vertices met so far (12340 hashes them, `& 0x3ff`).
+    place: std::collections::HashMap<u16, u16>,
+}
+
+/// One node's digest (`0x2460` bytes a slot in 12340): the leaf's distinct vertices in the order
+/// its faces first name them, as indices into the group's MOVT, and each face's three corners as
+/// places in that list; `fits` false for a leaf of more than 300 faces or 450 vertices
+/// (`0x79aed4`, `0x79af5d`; the slot's state at `+0x4`, `0x79b28b`).
+#[derive(Default)]
+struct CacheSlot {
+    fits: bool,
+    vertices: Vec<u16>,
+    corners: Vec<u16>,
+}
+
+impl NodeCache {
+    /// The node's set: its key's bits mixed with its number, as 12340 mixes the node's address
+    /// with its count (`0x79b1f9`-`0x79b207`).
+    fn set(key: u64, node: u32) -> usize {
+        ((key.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as u32 ^ node) as usize & (CACHE_SETS - 1)
+    }
+
+    /// The slot holding `node` of `group`, built now if no slot holds it.
+    fn lookup(&mut self, group: &Group, node: usize) -> usize {
+        if self.keys.is_empty() {
+            self.keys = vec![None; CACHE_SETS * CACHE_WAYS];
+            self.slots = (0..CACHE_SETS * CACHE_WAYS)
+                .map(|_| CacheSlot::default())
+                .collect();
+        }
+        let key = (group.digests.key(), node as u32);
+        let set = Self::set(key.0, key.1);
+        let mut empty = None;
+        for way in 0..CACHE_WAYS {
+            match self.keys[set * CACHE_WAYS + way] {
+                Some(k) if k == key => return set * CACHE_WAYS + way,
+                None => {
+                    empty = Some(way);
+                    break;
+                }
+                Some(_) => {}
+            }
+        }
+        let way = empty.unwrap_or_else(|| {
+            self.round = self.round.wrapping_add(1);
+            self.round & (CACHE_WAYS - 1)
+        });
+        let at = set * CACHE_WAYS + way;
+        self.keys[at] = Some(key);
+        self.slots[at].build(group, node, &mut self.place);
+        at
+    }
+}
+
+impl CacheSlot {
+    /// The node's digest (`0x79ae80`).
+    fn build(
+        &mut self,
+        group: &Group,
+        node: usize,
+        place: &mut std::collections::HashMap<u16, u16>,
+    ) {
+        place.clear();
+        self.vertices.clear();
+        self.corners.clear();
+        self.fits = false;
+        let Some(n) = group.nodes.get(node) else {
+            return;
+        };
+        let start = n.start as usize;
+        let faces = group
+            .refs
+            .get(start..start + usize::from(n.count))
+            .unwrap_or(&[]);
+        if faces.len() > DIGEST_FACES {
+            return;
+        }
+        for &face in faces {
+            for j in 0..3 {
+                let Some(&v) = group.indices.get(3 * usize::from(face) + j) else {
+                    return;
+                };
+                let at = match place.get(&v) {
+                    Some(&at) => at,
+                    None => {
+                        if self.vertices.len() >= DIGEST_VERTICES {
+                            return;
+                        }
+                        let at = self.vertices.len() as u16;
+                        place.insert(v, at);
+                        self.vertices.push(v);
+                        at
+                    }
+                };
+                self.corners.push(at);
+            }
+        }
+        self.fits = true;
+    }
 }
 
 /// A WMO root and its groups as the client holds them (`mapObj`).
@@ -561,6 +713,7 @@ fn group_faces(group: &Group, local: &Bounds, ignore: u32) -> Vec<u16> {
         let mut q = Query {
             group,
             local,
+            ray: None,
             ignore: (ignore | u32::from(FACE_MET)) as u16,
             scratch,
             tested: 0,
@@ -574,14 +727,115 @@ fn group_faces(group: &Group, local: &Bounds, ignore: u32) -> Vec<u16> {
     })
 }
 
+/// The MOPY flags a ray's walk skips, besides a face it has met (`0x7c78ca`).
+const RAY_IGNORED: u16 = 0x02;
+/// How far a ray's box reaches past its ends for the digest's outcodes (`0x9f1968`).
+const RAY_BOX_SLACK: f32 = 0.01;
+
+/// A ray's box for a leaf digest's outcodes (`0x7c67d9`-`0x7c682f`): the least and the most of
+/// its two ends on each axis, less and plus [`RAY_BOX_SLACK`], kept in the unit's 53 bits.
+#[derive(Clone, Copy)]
+struct RayBox {
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+impl RayBox {
+    fn new(from: Vec3, to: Vec3) -> Self {
+        let slack = f64::from(RAY_BOX_SLACK);
+        let (a, b) = ([from.x, from.y, from.z], [to.x, to.y, to.z]);
+        let lo = [0, 1, 2].map(|i| f64::from(a[i].min(b[i])) - slack);
+        let hi = [0, 1, 2].map(|i| f64::from(a[i].max(b[i])) + slack);
+        Self { lo, hi }
+    }
+
+    /// A vertex's outcode (`0x7c6842`-`0x7c6894`): strictly outside each side.
+    fn code(&self, v: Vec3) -> u8 {
+        let v = [f64::from(v.x), f64::from(v.y), f64::from(v.z)];
+        let mut c = 0u8;
+        for (i, (out_lo, out_hi)) in [(0x20, 0x10), (0x8, 0x4), (0x2, 0x1)]
+            .into_iter()
+            .enumerate()
+        {
+            if self.lo[i] > v[i] {
+                c |= out_lo;
+            }
+            if self.hi[i] < v[i] {
+                c |= out_hi;
+            }
+        }
+        c
+    }
+}
+
+/// One group's walk along a ray (`0x7cb260`): the faces of each BSP leaf the walk reaches that
+/// it tests, each at most once (`0x80`, the met mark, `0x7c6644`), none of a face whose flags
+/// hold `0x02` or `0x80` (`0x7c78ca`), at most `0x2000` (`0xd2dbf8`); a leaf small enough for a
+/// digest (the node cache, CVar `bspcache`, on by default: `0x7c6790`) passes only the faces its
+/// vertices' outcodes leave against the ray's box (`0x7c6b2c`). The marks clear when the walk
+/// ends (`0x7c7610`).
+pub struct RayFaces<'a> {
+    q: Query<'a>,
+}
+
+/// Runs `walk` over one group's [`RayFaces`] for the ray `from` -> `to` in the group's space.
+pub fn ray_faces<R>(
+    group: &Group,
+    from: Vec3,
+    to: Vec3,
+    walk: impl FnOnce(&mut RayFaces<'_>) -> R,
+) -> R {
+    SCRATCH.with_borrow_mut(|scratch| {
+        scratch.fit(group.face_flags.len());
+        let hits = std::mem::take(&mut scratch.ray_hits);
+        let mut faces = RayFaces {
+            q: Query {
+                group,
+                local: &group.bounds,
+                ray: Some(RayBox::new(from, to)),
+                ignore: RAY_IGNORED | u16::from(FACE_MET),
+                scratch,
+                tested: 0,
+                hits,
+            },
+        };
+        let r = walk(&mut faces);
+        let Query {
+            scratch, mut hits, ..
+        } = faces.q;
+        scratch.clear_met();
+        hits.clear();
+        scratch.ray_hits = hits;
+        r
+    })
+}
+
+impl RayFaces<'_> {
+    /// The faces of leaf `node` the walk tests, in their order (`0x7c9ab0`).
+    pub fn leaf(&mut self, node: usize, mut test: impl FnMut(usize)) {
+        self.q.hits.clear();
+        self.q.leaf(node);
+        for &face in &self.q.hits {
+            test(usize::from(face));
+        }
+    }
+}
+
 /// A face query's reused marks, the faces met and the digest's vertices, each listed for clearing.
 #[derive(Default)]
 struct Scratch {
     met: Vec<u64>,
     met_faces: Vec<u16>,
-    seen: Vec<u64>,
-    seen_vertices: Vec<u16>,
+    /// A ray walk's faces of one leaf, kept for the next walk.
+    ray_hits: Vec<u16>,
+    /// A digest pass's outcodes, one a vertex of the leaf's digest, [`NO_CODE`] until worked out.
+    codes: Vec<u16>,
+    /// The node cache of leaf digests ([`NodeCache`]).
+    cache: NodeCache,
 }
+
+/// A digest vertex whose outcode is not worked out yet.
+const NO_CODE: u16 = 0xffff;
 
 thread_local! {
     static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
@@ -593,9 +847,6 @@ impl Scratch {
         let words = faces.div_ceil(64);
         if self.met.len() < words {
             self.met.resize(words, 0);
-        }
-        if self.seen.is_empty() {
-            self.seen.resize(0x10000 / 64, 0);
         }
     }
 
@@ -614,25 +865,6 @@ impl Scratch {
         }
         self.met_faces.clear();
     }
-
-    fn has_seen(&self, v: u16) -> bool {
-        self.seen[usize::from(v) >> 6] >> (v & 63) & 1 != 0
-    }
-
-    /// Marks vertex `v` seen, listing it the first time.
-    fn see(&mut self, v: u16) {
-        if !self.has_seen(v) {
-            self.seen[usize::from(v) >> 6] |= 1 << (v & 63);
-            self.seen_vertices.push(v);
-        }
-    }
-
-    fn clear_seen(&mut self) {
-        for &v in &self.seen_vertices {
-            self.seen[usize::from(v) >> 6] = 0;
-        }
-        self.seen_vertices.clear();
-    }
 }
 
 /// A group face query's state (`0x7cb7b0`'s locals and the lists at `0xd25bf8`, `0xd29bf8`).
@@ -640,6 +872,9 @@ struct Query<'a> {
     group: &'a Group,
     /// The query box in the group's space; the outcodes test against it.
     local: &'a Bounds,
+    /// A ray's walk ([`RayFaces`]): its box, the outcodes' strict bounds in the unit's 53 bits.
+    /// `None` for a box query.
+    ray: Option<RayBox>,
     /// The skipped flags with [`FACE_MET`].
     ignore: u16,
     /// The faces tested, which count as [`FACE_MET`] on top of their MOPY flags.
@@ -671,7 +906,7 @@ impl Query<'_> {
             return;
         };
         if n.flags & LEAF != 0 {
-            self.leaf(&n);
+            self.leaf(usize::from(node));
             return;
         }
         let a = usize::from(n.flags & 3).min(2);
@@ -709,45 +944,35 @@ impl Query<'_> {
 
     /// A leaf's faces (`0x7ca8c0`): through the node's cached digest (`0x7c7230`) when the node
     /// is small enough for one, else face by face (`0x7c9b10`).
-    fn leaf(&mut self, n: &BspNode) {
-        let start = n.start as usize;
+    fn leaf(&mut self, node: usize) {
         let group = self.group;
+        let Some(n) = group.nodes.get(node) else {
+            return;
+        };
+        let start = n.start as usize;
         let faces = group
             .refs
             .get(start..start + usize::from(n.count))
             .unwrap_or(&[]);
-        if self.digest_fits(faces) {
-            self.digest(faces);
+        let mut cache = std::mem::take(&mut self.scratch.cache);
+        let slot = cache.lookup(group, node);
+        let fits = cache.slots[slot].fits;
+        if fits {
+            self.digest(&cache.slots[slot], faces);
+        }
+        self.scratch.cache = cache;
+        if fits {
+            return;
+        }
+        if self.ray.is_some() {
+            for &face in faces {
+                self.ray_face(face);
+            }
         } else {
             for &face in faces {
                 self.one_face(face);
             }
         }
-    }
-
-    /// Whether the node's digest builds (`0x79ae80`): at most 300 faces and 450 distinct vertices.
-    fn digest_fits(&mut self, faces: &[u16]) -> bool {
-        if faces.len() > DIGEST_FACES {
-            return false;
-        }
-        let fits = 'walk: {
-            for &face in faces {
-                for j in 0..3 {
-                    let Some(&v) = self.group.indices.get(3 * usize::from(face) + j) else {
-                        break 'walk false;
-                    };
-                    if self.scratch.seen_vertices.len() >= DIGEST_VERTICES
-                        && !self.scratch.has_seen(v)
-                    {
-                        break 'walk false;
-                    }
-                    self.scratch.see(v);
-                }
-            }
-            true
-        };
-        self.scratch.clear_seen();
-        fits
     }
 
     /// Whether face `i` is of a skipped kind or met already.
@@ -771,10 +996,15 @@ impl Query<'_> {
     }
 
     /// The digest's pass over a leaf (`0x7c74f0`): each face not skipped and not met, outcoded
-    /// by its vertices against the query box with the faces' planes inclusive.
-    fn digest(&mut self, faces: &[u16]) {
+    /// by its vertices against the query box with the faces' planes inclusive. Each of the
+    /// digest's vertices is outcoded once, when a face first needs it.
+    fn digest(&mut self, d: &CacheSlot, faces: &[u16]) {
         let b = self.local;
+        let ray = self.ray;
         let code = |v: Vec3| {
+            if let Some(r) = ray {
+                return r.code(v);
+            }
             let mut c = 0u8;
             if b.min.x >= v.x {
                 c |= 0x20;
@@ -796,9 +1026,15 @@ impl Query<'_> {
             }
             c
         };
-        for &face in faces {
+        let group = self.group;
+        let vertices = &d.vertices[..];
+        let corners = &d.corners[..3 * faces.len()];
+        let mut codes = std::mem::take(&mut self.scratch.codes);
+        codes.clear();
+        codes.resize(vertices.len(), NO_CODE);
+        for (k, &face) in faces.iter().enumerate() {
             let i = usize::from(face);
-            let original = self.group.face_flags[i] & 0x7f;
+            let original = group.face_flags[i] & 0x7f;
             if self.ignore & u16::from(original) != 0 {
                 continue;
             }
@@ -806,15 +1042,29 @@ impl Query<'_> {
                 continue;
             }
             if !self.take(face) {
-                return;
+                break;
             }
-            let c = code(self.vertex(face, 0))
-                & code(self.vertex(face, 1))
-                & code(self.vertex(face, 2));
+            let mut c = 0xffu8;
+            for &at in &corners[3 * k..3 * k + 3] {
+                let at = usize::from(at);
+                if codes[at] == NO_CODE {
+                    codes[at] = u16::from(code(group.vertices[usize::from(vertices[at])]));
+                }
+                c &= codes[at] as u8;
+            }
             if c & 0x3f == 0 {
                 self.hits.push(face);
             }
         }
+        self.scratch.codes = codes;
+    }
+
+    /// One face by itself on a ray's walk (`0x7c6600`): marked and kept, with no outcodes.
+    fn ray_face(&mut self, face: u16) {
+        if self.skipped(usize::from(face)) || !self.take(face) {
+            return;
+        }
+        self.hits.push(face);
     }
 
     /// One face by itself (`0x7c9b10`): kept unless all three vertices lie outside one face of
@@ -923,6 +1173,183 @@ mod tests {
         assert!(group_faces(&g, &touching, 0x84).is_empty());
         let all = Bounds::new(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(2.0, 2.0, 1.0));
         assert_eq!(group_faces(&g, &all, 0x84), vec![0, 1]);
+    }
+
+    /// A ray's box outcodes a vertex as outside a side only when it lies strictly past it
+    /// (`0x7c6842`-`0x7c6894`: `test ah,0x41` for the least, `test ah,0x5` / `jp` for the most),
+    /// unlike a box's query: a face whose corners lie on the side or past it still meets the ray.
+    #[test]
+    fn a_rays_box_keeps_a_vertex_on_its_side() {
+        let slack = RAY_BOX_SLACK;
+        let tested = |g: &Group, x: f32| {
+            let mut faces = Vec::new();
+            ray_faces(g, Vec3::new(x, 0.5, 1.0), Vec3::new(x, 0.5, -1.0), |r| {
+                r.leaf(0, |f| faces.push(f))
+            });
+            faces
+        };
+        // The most side: the ray at -0.01 reaches x 0 exactly, where vertices 0 and 3 lie; the
+        // others lie past it, at x 1.
+        let g = square();
+        assert_eq!(f64::from(-slack) + f64::from(slack), 0.0);
+        assert_eq!(tested(&g, -slack), vec![0, 1]);
+        assert!(tested(&g, -2.0 * slack).is_empty(), "past the side");
+        // The least side: the square moved to x -63/64..1/64, vertices 1 and 2 on the side, and
+        // the ray at 1/64 + 0.01 (exact in a float), whose box reaches x 1/64 exactly.
+        let v = 1.0f32 / 64.0;
+        let mut g = square();
+        for p in &mut g.vertices {
+            p.x += v - 1.0;
+        }
+        let x = v + slack;
+        assert_eq!(f64::from(x) - f64::from(slack), f64::from(v));
+        assert_eq!(tested(&g, x), vec![0, 1]);
+        assert!(tested(&g, x + slack).is_empty(), "past the side");
+    }
+
+    /// The node cache (`0x79ae80`): a leaf takes a digest with at most 300 faces (`0x79aed4`) and
+    /// 450 distinct vertices (`0x79af5d`), its vertices in the order its faces first name them and
+    /// each face's corners as places in that list; a bigger leaf takes none.
+    #[test]
+    fn a_leaf_takes_a_digest_up_to_300_faces_and_450_vertices() {
+        // Faces 0..=300 share 150 vertices in a strip; faces 301..451 each have three of their
+        // own, 450 in all; face 451 adds one more to two of theirs.
+        let mut indices = Vec::new();
+        for k in 0..301u16 {
+            indices.extend([k % 150, (k + 1) % 150, (k + 2) % 150]);
+        }
+        for k in 0..150u16 {
+            indices.extend([150 + 3 * k, 151 + 3 * k, 152 + 3 * k]);
+        }
+        indices.extend([150, 151, 600]);
+        let faces = indices.len() / 3;
+        let leaf = |start: u32, count: u16| BspNode {
+            flags: LEAF,
+            neg: NO_CHILD,
+            pos: NO_CHILD,
+            count,
+            start,
+            dist: 0.0,
+        };
+        let refs: Vec<u16> = (0..301)
+            .chain(0..301)
+            .chain(301..451)
+            .chain(301..452)
+            .collect();
+        let g = Group {
+            vertices: vec![Vec3::new(0.0, 0.0, 0.0); 601],
+            indices,
+            face_flags: vec![0; faces],
+            face_materials: vec![0; faces],
+            nodes: vec![
+                BspNode {
+                    flags: 0,
+                    neg: 1,
+                    pos: 2,
+                    ..BspNode::default()
+                },
+                leaf(0, 300),
+                leaf(301, 301),
+                leaf(602, 150),
+                leaf(752, 151),
+            ],
+            refs,
+            ..Group::default()
+        };
+        let mut cache = NodeCache::default();
+        let at = cache.lookup(&g, 1);
+        let strip = &cache.slots[at];
+        assert!(strip.fits, "300 faces");
+        assert_eq!(strip.vertices.len(), 150);
+        assert_eq!(&strip.vertices[..4], &[0, 1, 2, 3]);
+        assert_eq!(&strip.corners[..6], &[0, 1, 2, 1, 2, 3]);
+        let at = cache.lookup(&g, 2);
+        assert!(!cache.slots[at].fits, "301 faces");
+        let at = cache.lookup(&g, 3);
+        let own = &cache.slots[at];
+        assert!(own.fits, "450 vertices");
+        assert_eq!(own.vertices.len(), 450);
+        assert_eq!(own.vertices[0], 150);
+        let at = cache.lookup(&g, 4);
+        assert!(!cache.slots[at].fits, "451 vertices");
+        // A leaf's walk takes its digest from the cache: the strip's faces all meet a box about them.
+        let all = Bounds::new(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, 1.0, 1.0));
+        let mut one = g.clone();
+        one.nodes = vec![leaf(0, 300)];
+        assert_eq!(
+            group_faces(&one, &all, 0x84),
+            (0..300).collect::<Vec<u16>>()
+        );
+    }
+
+    /// The node cache's slots (`0x79b1f0`): a node's set holds 8; a new node takes the first empty
+    /// slot of its set, where the scan stops (`0x79b21f`-`0x79b225`), so an empty set fills from
+    /// its first slot up, and a full set gives the slot a round-robin count names (`0xcdf7bc`,
+    /// `+1 & 7`, `0x79b24f`), one count for all sets. A node already held keeps its slot.
+    #[test]
+    fn the_node_cache_holds_8_nodes_a_set_and_puts_one_out_in_turn() {
+        // Nodes n, n + 128, n + 256 ... share a set: the set mixes the key with the node's number
+        // in its low 7 bits.
+        let mut g = square();
+        g.nodes = vec![g.nodes[0]; 128 * 10];
+        let mut cache = NodeCache::default();
+        let set = NodeCache::set(g.digests.key(), 0);
+        let slots: Vec<usize> = (0..9).map(|k| cache.lookup(&g, 128 * k)).collect();
+        let base = set * CACHE_WAYS;
+        let mut want: Vec<usize> = (base..base + 8).collect();
+        want.push(base + 1);
+        assert_eq!(slots, want);
+        // The ninth put out the second (node 128, slot 1); node 0 is still held, the next new
+        // node takes slot 2, and node 768 is still in slot 6.
+        assert_eq!(cache.lookup(&g, 0), base);
+        assert_eq!(cache.lookup(&g, 128 * 9), base + 2);
+        assert_eq!(cache.lookup(&g, 128 * 6), base + 6);
+        // Another set's first put-out goes on with the same count: slot 3, not slot 1.
+        let other = NodeCache::set(g.digests.key(), 1);
+        assert_ne!(other, set);
+        let slots: Vec<usize> = (0..9).map(|k| cache.lookup(&g, 1 + 128 * k)).collect();
+        let base = other * CACHE_WAYS;
+        let mut want: Vec<usize> = (base..base + 8).collect();
+        want.push(base + 3);
+        assert_eq!(slots, want);
+        assert_eq!(cache.keys.len(), CACHE_SETS * CACHE_WAYS);
+    }
+
+    /// The node cache tells groups apart (12340 keys it by the node's address), and a node put out
+    /// of it is built again with the same faces: each group's leaf answers with its own faces.
+    #[test]
+    fn the_node_cache_keeps_each_groups_own_digest() {
+        let all = Bounds::new(Vec3::new(-1.0, -1.0, -1.0), Vec3::new(2.0, 2.0, 1.0));
+        // `far` moves face 1 out of the box, by its corners alone: a digest read from another
+        // group, or from the group before the change, would still pass it.
+        let far = |g: &mut Group| {
+            g.vertices.extend([
+                Vec3::new(10.0, 0.0, 0.0),
+                Vec3::new(11.0, 0.0, 0.0),
+                Vec3::new(11.0, 1.0, 0.0),
+            ]);
+            g.indices = vec![0, 1, 2, 4, 5, 6];
+        };
+        let one = square();
+        let mut two = square();
+        far(&mut two);
+        assert_eq!(group_faces(&one, &all, 0x84), vec![0, 1]);
+        assert_eq!(group_faces(&two, &all, 0x84), vec![0]);
+        // A copy changed afterwards reads its own digest, not the original's.
+        let mut copy = one.clone();
+        far(&mut copy);
+        assert_eq!(group_faces(&copy, &all, 0x84), vec![0]);
+        // More nodes than the cache holds, in one group, then the first again.
+        let mut many = square();
+        many.nodes = vec![many.nodes[0]; CACHE_SETS * CACHE_WAYS + 1];
+        let mut cache = NodeCache::default();
+        for n in 0..many.nodes.len() {
+            let at = cache.lookup(&many, n);
+            assert_eq!(cache.slots[at].corners, vec![0, 1, 2, 0, 2, 3]);
+        }
+        let at = cache.lookup(&many, 0);
+        assert_eq!(cache.slots[at].vertices, vec![0, 1, 2, 3]);
+        assert_eq!(group_faces(&one, &all, 0x84), vec![0, 1]);
     }
 
     #[test]

@@ -420,8 +420,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetPetActionSlotUsable",
         lua.create_function(move |lua, i: Value| {
-            let i =
-                super::binding_abi::number_arg(lua, i, "Usage: GetPetActionSlotsUsable(index)")?;
+            let i = super::binding_abi::chop_arg(lua, i, "Usage: GetPetActionSlotsUsable(index)")?;
             // The slot word and the usability walk, both at the call.
             let usable = u32::try_from(i)
                 .ok()
@@ -436,7 +435,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsPetAttackAction",
         lua.create_function(|lua, i: Value| {
-            let i = super::binding_abi::number_arg(lua, i, "Usage: IsPetAttackAction(index)")?;
+            let i = super::binding_abi::tointeger_arg(lua, i, "Usage: IsPetAttackAction(index)")?;
             Ok(u32::try_from(i)
                 .ok()
                 .and_then(|i| live_slot(lua, i))
@@ -473,7 +472,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "TogglePetAutocast",
         lua.create_function(|lua, i: Value| {
-            let i = super::binding_abi::number_arg(lua, i, "Usage: TogglePetAutocast(index)")?;
+            let i = super::binding_abi::chop_arg(lua, i, "Usage: TogglePetAutocast(index)")?;
             let index = (i as u32).wrapping_sub(1);
             if index > 10 {
                 return Err(mlua::Error::runtime("Invalid slot in TogglePetAutocast"));

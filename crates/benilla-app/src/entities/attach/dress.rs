@@ -427,7 +427,7 @@ pub(super) fn spawn_part(
     {
         child.insert(lit);
     }
-    // Animated material alpha, authored per sequence: it samples the unit's own `AnimationPlayer`,
+    // Animated material alpha, authored per sequence: it samples the unit's own `AnimPlayer`,
     // in phase with the pose.
     if let Some(anim) = &part.alpha_anim {
         child.insert(benilla_world::doodad_anim::MatAnim::following(

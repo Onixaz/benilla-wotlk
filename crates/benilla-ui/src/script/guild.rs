@@ -671,7 +671,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetGuildRosterInfo",
         lua.create_function(|lua, index: Value| {
-            let index = binding_abi::number_arg(lua, index, "Usage: GetGuildRosterInfo(index)")?;
+            let index = binding_abi::chop_arg(lua, index, "Usage: GetGuildRosterInfo(index)")?;
             if player(lua).is_none() || !record_wait(lua) {
                 return empty_row(lua);
             }
@@ -707,7 +707,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetGuildRosterLastOnline",
         lua.create_function(|lua, index: Value| {
             let index =
-                binding_abi::number_arg(lua, index, "Usage: GetGuildRosterLastOnline(index)")?;
+                binding_abi::chop_arg(lua, index, "Usage: GetGuildRosterLastOnline(index)")?;
             let Some(m) = member(lua, row(index)).filter(|m| !m.online) else {
                 return Ok((Value::Nil, Value::Nil, Value::Nil, Value::Nil));
             };
@@ -759,8 +759,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetGuildRosterSelection",
         lua.create_function(|lua, index: Value| {
-            let index =
-                binding_abi::number_arg(lua, index, "Usage: SetGuildRosterSelection(index)")?;
+            let index = binding_abi::chop_arg(lua, index, "Usage: SetGuildRosterSelection(index)")?;
             let index = row(index);
             write(
                 lua,
@@ -926,7 +925,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             global,
             lua.create_function(move |lua, args: MultiValue| {
                 let mut args = args.into_iter();
-                let index = binding_abi::number_arg(lua, args.next().unwrap_or(Value::Nil), usage)?;
+                let index = binding_abi::chop_arg(lua, args.next().unwrap_or(Value::Nil), usage)?;
                 let note = binding_abi::string_arg(lua, args.next().unwrap_or(Value::Nil), usage)?;
                 let scrubbed = scrub(&note, 32, 128, true);
                 request(
@@ -976,8 +975,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GuildControlGetRankName",
         lua.create_function(|lua, index: Value| {
-            let index =
-                binding_abi::number_arg(lua, index, "Usage: GuildControlGetRankName(index)")?;
+            let index = binding_abi::chop_arg(lua, index, "Usage: GuildControlGetRankName(index)")?;
             let index = row(index);
             let name = if player(lua).is_some() && index < rank_count(lua) && record_wait(lua) {
                 truncate_new_lines(&rank_name(lua, index)).to_string()
@@ -993,7 +991,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GuildControlSetRank",
         lua.create_function(|lua, index: Value| {
-            let index = binding_abi::number_arg(lua, index, "Usage: GuildControlSetRank(rank)")?;
+            let index = binding_abi::ftol_arg(lua, index, "Usage: GuildControlSetRank(rank)")?;
             let loaded = u32::try_from(index)
                 .ok()
                 .filter(|i| (1..=CONTROL_RANKS).contains(i))
@@ -1032,7 +1030,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GuildControlSetRankFlag",
         lua.create_function(|lua, args: MultiValue| {
             let mut args = args.into_iter();
-            let index = binding_abi::number_arg(
+            let index = binding_abi::chop_arg(
                 lua,
                 args.next().unwrap_or(Value::Nil),
                 "Usage: GuildControlSetRankFlag(index, enabled)",
@@ -1120,7 +1118,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetGuildBankTabPermissions",
         lua.create_function(|lua, tab: Value| {
-            let tab = binding_abi::number_arg(lua, tab, "Usage: GetGuildBankTabPermissions(tab)")?;
+            let tab = binding_abi::ftol_arg(lua, tab, "Usage: GetGuildBankTabPermissions(tab)")?;
             let tab = tab.wrapping_sub(1) as u8 as usize;
             let (rights, stacks) = control_rank(lua)
                 .filter(|_| tab < BANK_TABS)
@@ -1142,8 +1140,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: MultiValue| {
             const USAGE: &str = "Usage: SetGuildTabPermissions(tab, index, enabled)";
             let mut args = args.into_iter();
-            let tab = binding_abi::number_arg(lua, args.next().unwrap_or(Value::Nil), USAGE)?;
-            let index = binding_abi::number_arg(lua, args.next().unwrap_or(Value::Nil), USAGE)?;
+            let tab = binding_abi::ftol_arg(lua, args.next().unwrap_or(Value::Nil), USAGE)?;
+            let index = binding_abi::ftol_arg(lua, args.next().unwrap_or(Value::Nil), USAGE)?;
             let enabled = binding_abi::bool_or_default(args.next().as_ref(), false);
             let tab = tab.wrapping_sub(1) as u8 as usize;
             let Some(&bit) = BANK_TAB_RIGHT_BITS.get(row(index) as usize) else {
@@ -1167,7 +1165,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetGuildBankWithdrawLimit",
         lua.create_function(|lua, amount: Value| {
-            let amount = binding_abi::number_arg(
+            let amount = binding_abi::ftol_arg(
                 lua,
                 amount,
                 "Usage: Script_SetGuildBankWithdrawLimit(amount)",
@@ -1195,8 +1193,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetGuildBankTabWithdraw",
         lua.create_function(|lua, (tab, amount): (Value, Value)| {
             const USAGE: &str = "Usage: SetGuildBankTabWithdraw(tab, amount)";
-            let tab = binding_abi::number_arg(lua, tab, USAGE)?;
-            let amount = binding_abi::number_arg(lua, amount, USAGE)?;
+            let tab = binding_abi::ftol_arg(lua, tab, USAGE)?;
+            let amount = binding_abi::ftol_arg(lua, amount, USAGE)?;
             let tab = row(tab) as usize;
             if tab < BANK_TABS {
                 edit_control_rank(lua, |r| r.tabs[tab].1 = (amount as u32).min(100_000));
@@ -1232,7 +1230,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetGuildEventInfo",
         lua.create_function(|lua, index: Value| {
-            let index = binding_abi::number_arg(lua, index, "Usage: GetGuildEventInfo(index)")?;
+            let index = binding_abi::chop_arg(lua, index, "Usage: GetGuildEventInfo(index)")?;
             let index = row(index);
             let entry = read(
                 lua,

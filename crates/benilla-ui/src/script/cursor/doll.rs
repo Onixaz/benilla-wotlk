@@ -316,7 +316,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "EquipCursorItem",
         lua.create_function(|lua, slot: Value| {
             let id =
-                crate::script::binding_abi::number_arg(lua, slot, "Usage: EquipCursorItem(slot)")?;
+                crate::script::binding_abi::ftol_arg(lua, slot, "Usage: EquipCursorItem(slot)")?;
             let mut model = crate::script::model_mut_of(lua);
             equip_cursor_item(&mut model, i64::from(id));
             Ok(())

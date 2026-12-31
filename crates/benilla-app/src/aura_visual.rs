@@ -346,10 +346,39 @@ fn tint_probe() -> Option<[u8; 3]> {
     })
 }
 
-/// A proc-11 aura holds this rig's clocks (`0x6f80b0`); `held` is what this frame paused.
+/// A proc-11 aura holds this rig's clocks (`0x6f80b0`, `0x735dd0`); adding/removing the marker
+/// freezes/thaws the entity's [`benilla_world::rig_anim::AnimPlayer`] directly.
 #[derive(Component, Default, Debug)]
-pub(crate) struct AnimRateFreeze {
-    held: Vec<AnimationNodeIndex>,
+#[component(on_add = freeze_added, on_remove = freeze_removed)]
+pub(crate) struct AnimRateFreeze;
+
+fn freeze_clock_ms(world: &bevy::ecs::world::DeferredWorld) -> i64 {
+    if let Some(c) = world.get_resource::<benilla_world::rig_anim::AnimClock>() {
+        return c.now_ms;
+    }
+    world
+        .get_resource::<Time>()
+        .map_or(0, |t| (t.elapsed_secs_f64() * 1000.0).round() as i64)
+}
+
+fn freeze_added(
+    mut world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    let now_ms = freeze_clock_ms(&world);
+    if let Some(mut player) = world.get_mut::<benilla_world::rig_anim::AnimPlayer>(ctx.entity) {
+        player.set_frozen(true, now_ms);
+    }
+}
+
+fn freeze_removed(
+    mut world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    let now_ms = freeze_clock_ms(&world);
+    if let Some(mut player) = world.get_mut::<benilla_world::rig_anim::AnimPlayer>(ctx.entity) {
+        player.set_frozen(false, now_ms);
+    }
 }
 
 /// The rigs a unit's proc-11 freeze took at its start, the attach flags of `0x6f80b0`.
@@ -370,8 +399,8 @@ pub(crate) fn apply_aura_anim_rate(
         Option<&AnimRateFrozeRigs>,
     )>,
     orphans: Query<Entity, (With<AnimRateFrozeRigs>, Without<AuraNodes>)>,
-    rigs: Query<(&AnimationPlayer, Has<AnimRateFreeze>)>,
-    marked: Query<(Entity, Option<&AnimationPlayer>), With<AnimRateFreeze>>,
+    rigs: Query<(&benilla_world::rig_anim::AnimPlayer, Has<AnimRateFreeze>)>,
+    marked: Query<(Entity, Option<&benilla_world::rig_anim::AnimPlayer>), With<AnimRateFreeze>>,
     mut owned: Local<Vec<Entity>>,
     mut commands: Commands,
 ) {
@@ -389,7 +418,7 @@ pub(crate) fn apply_aura_anim_rate(
                     };
                     if !held {
                         trace_clock_edge("freeze", rig, player);
-                        commands.entity(rig).try_insert(AnimRateFreeze::default());
+                        commands.entity(rig).try_insert(AnimRateFreeze);
                     }
                     took.push(rig);
                 }
@@ -416,39 +445,20 @@ pub(crate) fn apply_aura_anim_rate(
     }
 }
 
-/// Pause a frozen rig's running clips; blends still expire on scene time (`0x82f0f0`).
-pub(crate) fn hold_frozen_clocks(mut rigs: Query<(&mut AnimationPlayer, &mut AnimRateFreeze)>) {
-    for (mut player, mut freeze) in &mut rigs {
-        freeze.held.clear();
-        for (node, anim) in player.playing_animations_mut() {
-            if !anim.is_paused() {
-                anim.pause();
-                freeze.held.push(*node);
-            }
-        }
-    }
-}
-
-/// Resume only what [`hold_frozen_clocks`] paused, after the event passes, unseen by `Update`.
-pub(crate) fn release_frozen_clocks(mut rigs: Query<(&mut AnimationPlayer, &mut AnimRateFreeze)>) {
-    for (mut player, mut freeze) in &mut rigs {
-        for node in freeze.held.drain(..) {
-            if let Some(anim) = player.animation_mut(node) {
-                anim.resume();
-            }
-        }
-    }
-}
-
-/// Trace (`WOW_MOVE_TRACE`, tag `aur`) one line per rig at each freeze edge, with each clip's
+/// Trace (`WOW_MOVE_TRACE`, tag `aur`) one line per rig at each freeze edge, with each bone's
 /// speed: a `@0` on a thaw line is a clip that will never advance again.
-fn trace_clock_edge(what: &str, rig: Entity, player: &AnimationPlayer) {
+fn trace_clock_edge(what: &str, rig: Entity, player: &benilla_world::rig_anim::AnimPlayer) {
     if !benilla_assets::trace::enabled_for("aur") {
         return;
     }
     let clips: Vec<String> = player
-        .playing_animations()
-        .map(|(n, a)| format!("{}@{}", n.index(), a.speed()))
+        .armed_bones()
+        .iter()
+        .filter_map(|(b, s)| {
+            s.current
+                .clip
+                .map(|c| format!("b{b}:{c}@{}", s.current.rate))
+        })
         .collect();
     benilla_assets::trace::line(
         "aur",
