@@ -4671,14 +4671,16 @@ mod tests {
     }
 
     /// The GO's new delay re-times the flying missile without moving it (`0x6ff210`): 1.5 s were
-    /// left, a 2.5 s delay lands it 2.5 s on, and another count's GO leaves it.
+    /// left, a 2.5 s delay lands it 2.5 s on, and another count's GO leaves it. The count alone
+    /// names it, whoever cast it (`0x6ff226`).
     #[test]
     fn the_go_of_a_flying_cast_re_times_its_missile() {
-        for (cast_id, lands_in) in [(7, 2.5), (8, 1.5)] {
+        for (cast_id, own, lands_in) in [(7, true, 2.5), (7, false, 2.5), (8, true, 1.5)] {
             let (mut app, shooter) = trajectory_shot();
+            let other = caster(&mut app, Vec3::ZERO);
             let at = missiles(&mut app)[0].1;
             app.world_mut().write_message(release(
-                shooter,
+                if own { shooter } else { other },
                 2,
                 ReleaseKind::Retime {
                     cast_id,
@@ -4690,7 +4692,7 @@ mod tests {
             assert_eq!(
                 flight_end(&mut app, 0.125),
                 (lands_in, 1),
-                "count {cast_id}"
+                "count {cast_id}, own {own}"
             );
         }
     }

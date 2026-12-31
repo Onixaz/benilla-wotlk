@@ -17,9 +17,6 @@ pub(in crate::entities) fn end_cast_missiles(
     for release in releases.read() {
         for mut m in &mut missiles {
             // Only a trajectory missile carries the cast count a later packet names it by.
-            if m.caster != release.caster {
-                continue;
-            }
             let Some(cast_id) = m.flight.as_ref().map(|f| f.cast_id) else {
                 continue;
             };
@@ -28,15 +25,19 @@ pub(in crate::entities) fn end_cast_missiles(
                 ReleaseKind::Clear {
                     cast_count,
                     spell_id,
-                } if cast_id == cast_count && m.spell_id == spell_id && m.fizzle.is_none() => {
+                } if m.caster == release.caster
+                    && cast_id == cast_count
+                    && m.spell_id == spell_id
+                    && m.fizzle.is_none() =>
+                {
                     debug!(
                         "missile: spell {spell_id} count {cast_count} fizzles, {:.3} s short",
                         m.arrive_in
                     );
                     m.fizzle = Some(FIZZLE_SECS);
                 }
-                // The reference matches the count alone (`0x6ff226`), which another caster's
-                // missile may share; only an arc is re-timed (`0x6ff13c`).
+                // By the count alone, another caster's missile of that count too (`0x6ff226`);
+                // only an arc is re-timed (`0x6ff13c`).
                 ReleaseKind::Retime { cast_id: id, delay } if cast_id == id => {
                     let (left, spell_id) = (m.arrive_in, m.spell_id);
                     if let Some(arc) = m.flight.as_mut().and_then(|f| f.arc.as_mut()) {
