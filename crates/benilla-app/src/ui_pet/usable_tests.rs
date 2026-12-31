@@ -1263,3 +1263,66 @@ fn a_refused_pet_attack_sends_its_own_guid_while_the_pet_attacks() {
         assert_eq!(attacked(&mut rig, chunk), [target], "{chunk}");
     }
 }
+
+/// The pet slot's walk (`0x80b5d0` from `0x5d413b`) reads the required and excluded caster aura
+/// spells (`[spell+0x60]`, `[spell+0x68]`) on the pet and the target ones (`[spell+0x64]`,
+/// `[spell+0x6c]`) on its target; the player's auras answer neither while a target is locked.
+#[test]
+fn a_pet_slot_reads_the_aura_spells_of_the_pet_and_its_target() {
+    const MARK: u32 = 6788;
+    // Slot by slot: the pet needs it, the pet bars it, the target needs it, the target bars it.
+    let rows: [fn(&mut benilla_formats::SpellDisplay); 4] = [
+        |d| d.caster_aura_spell = MARK,
+        |d| d.exclude_caster_aura_spell = MARK,
+        |d| d.target_aura_spell = MARK,
+        |d| d.exclude_target_aura_spell = MARK,
+    ];
+    let catalog = (1u32..)
+        .zip(rows)
+        .map(|(id, set)| {
+            let mut d = claw();
+            set(&mut d);
+            (id, d)
+        })
+        .collect();
+    let mut rig = rig(catalog, &[1, 2, 3, 4], Some(owned_pet()));
+    set_pet(
+        &mut rig,
+        &[(benilla_protocol::field::FIELD_OBJECT_GUID, PET as u32)],
+    );
+    let world = rig.app.world_mut();
+    let foe = world
+        .spawn((
+            Guid(FOE),
+            Transform::default(),
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_HEALTH,
+                100,
+            )])),
+        ))
+        .id();
+    world.resource_mut::<GuidIndex>().0.insert(FOE, foe);
+    world.resource_mut::<crate::target::Selection>().guid = Some(FOE);
+
+    let mut usable = |holder: Option<u64>| -> Vec<bool> {
+        let world = rig.app.world_mut();
+        for guid in [ME, PET, FOE] {
+            let unit = world.resource::<GuidIndex>().0[&guid];
+            let held: &[u32] = if holder == Some(guid) { &[MARK] } else { &[] };
+            crate::unit_auras::set_auras_for_test(world, unit, held);
+        }
+        crate::ui_script::live::with_live_world(world, |s| {
+            (1..=4)
+                .map(|slot| {
+                    s.eval::<bool>(&format!("return GetPetActionSlotUsable({slot}) == 1"))
+                        .unwrap()
+                })
+                .collect()
+        })
+        .expect("the rig's VM")
+    };
+    assert_eq!(usable(None), [false, true, false, true], "nobody holds it");
+    assert_eq!(usable(Some(PET)), [true, false, false, true], "the pet");
+    assert_eq!(usable(Some(FOE)), [false, true, true, false], "its target");
+    assert_eq!(usable(Some(ME)), [false, true, false, true], "the player");
+}
