@@ -52,6 +52,23 @@ pub(crate) struct SpellFx {
     pub(crate) models: HashMap<String, DisplayModel>,
 }
 
+impl SpellFx {
+    /// One pass of a loaded effect model's first sequence, in seconds; `None` until it loads.
+    pub(crate) fn pass_of(&self, path: &str) -> Option<f32> {
+        self.models.get(path)?.first_seq_span
+    }
+
+    /// A loaded model at `path` whose pass takes `span` seconds.
+    #[cfg(test)]
+    pub(crate) fn load_for_tests(&mut self, path: &str, span: f32) {
+        let model = DisplayModel {
+            first_seq_span: Some(span),
+            ..super::empty_shell()
+        };
+        self.models.insert(path.to_string(), model);
+    }
+}
+
 /// Get-or-insert this path's cache entry and start its load: the only way to reach
 /// [`SpellFx::models`], since a map change clears it and a standing aura never re-sends `Begin`.
 pub(super) fn ensure_model(fx: &mut SpellFx, asset_server: &AssetServer, path: &str) {
