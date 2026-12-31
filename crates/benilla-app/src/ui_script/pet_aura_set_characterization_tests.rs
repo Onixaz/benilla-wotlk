@@ -429,6 +429,27 @@ fn the_pet_menu_verbs_send_inside_their_call() {
     );
 }
 
+/// The stock panes' kinds pick how each dresses a creature (`0x597700` → the frame's `SetModel`,
+/// `0x597794`): the companion page's `<DressUpModel>` (`PetPaperDollFrame.xml:679`) by the
+/// dressing room's `0x5989e0`, its extra row with a baked texture; the stable's `<PlayerModel>`
+/// (`PetStable.xml:173`) by the base `0x9600e0`, its skins alone.
+#[test]
+fn the_companion_pane_dresses_its_creature_as_a_dressing_room_and_the_stable_pane_by_its_skins() {
+    use crate::entities::frame_scene::CreatureDress;
+    let Some((mut rig, _rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.run(1);
+    let world = rig.app.world();
+    assert_eq!(
+        (
+            world.resource::<CompanionBooth>().dress,
+            world.resource::<crate::portrait::StableBooth>().dress,
+        ),
+        (CreatureDress::Extra, CreatureDress::Skins)
+    );
+}
+
 /// The companion page's booth: the display and facing it holds.
 fn booth(rig: &Rig) -> (Option<u32>, f32) {
     let b = rig.app.world().resource::<CompanionBooth>();

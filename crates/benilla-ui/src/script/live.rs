@@ -42,14 +42,27 @@ pub enum GuildCheckLive {
     RosterName(Option<String>),
 }
 
-/// [`LiveState::inventory_item_cooldown`]'s answer.
+/// [`LiveState::inventory_item_cooldown`]'s and [`LiveState::container_item_cooldown`]'s answer.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InventoryItemCooldown {
-    /// No item, no use spell, or a charged item with none left: `0, 0, 0` (`0x5e7f63`).
+    /// `0, 0, 0`: for a worn slot no item, no use spell, or a charged item with none left
+    /// (`0x5e7f63`); for a bag slot no item object, or a charged item with none left (`0x5d7ea0`).
     Off,
     /// The history read: `(start ms, duration ms, enabled)` of what runs, `None` with nothing
     /// running, which reads `0, 0, 1`.
     History(Option<(i64, u32, bool)>),
+}
+
+/// A held unit with a world model, as a model pane's copy reads it (`0x5975e0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnitModel {
+    /// Its display row's `CreatureModelAlpha / 255`, 1.0 with no row (`0x715b50`, the display at
+    /// `[unit+0x968]`).
+    pub alpha: f32,
+    /// Whether its native display (`UNIT_FIELD_NATIVEDISPLAYID`, `[unit+0xd0]+0xf8`) has a
+    /// `CreatureDisplayInfo` row whose `CreatureModelData` row names a file: the `DressUpModel`
+    /// getter's model (`0x597e10`), null without (`0x597e18`-`0x597e75`).
+    pub native_model: bool,
 }
 
 /// What the verbs read live, implemented by the app over its state; the `&mut self` methods, reached through [`write_live`], write what a verb changes in its call, as `ClosePetStables` clears the master inside its call.
@@ -1007,9 +1020,9 @@ pub trait LiveState {
         false
     }
 
-    /// A held unit's model alpha, its display row's `CreatureModelAlpha / 255`, 1.0 with no row
-    /// (`0x715b50`); `None` for a guid that is no held unit.
-    fn unit_model_alpha(&self, _guid: u64) -> Option<f32> {
+    /// What a model pane's copy of a held unit reads (`0x5975e0`): `None` for a guid that is no
+    /// held unit, or one whose world model isn't there to copy (`0x617a60` → `0x5975f8`).
+    fn unit_model(&self, _guid: u64) -> Option<UnitModel> {
         None
     }
 
@@ -1896,6 +1909,25 @@ pub trait LiveState {
     ) -> Option<Option<super::ContainerSlot>> {
         self.indexed_container(bag, anchor, ui_now)
             .map(|c| c.and_then(|mut c| c.slots.remove(&slot)))
+    }
+
+    /// `GetContainerItemCooldown`'s read past its arguments (`0x5d7dc0`-`0x5d7e45`) on one slot of
+    /// container `bag` as [`Self::indexed_container_slot`] names it: no item object in the slot
+    /// (`0x5d7ded`) or a charged item with none left (`0x5d7df5`-`0x5d7e21`) is
+    /// [`InventoryItemCooldown::Off`], else the slot's history read (`0x8090c0`), the slot view's
+    /// cooldown. `None` without a view.
+    fn container_item_cooldown(
+        &self,
+        bag: i64,
+        slot: u32,
+        anchor: std::time::Instant,
+        ui_now: f64,
+    ) -> Option<InventoryItemCooldown> {
+        self.indexed_container_slot(bag, slot, anchor, ui_now)
+            .map(|s| match s {
+                Some(s) => InventoryItemCooldown::History(s.cooldown),
+                None => InventoryItemCooldown::Off,
+            })
     }
 
     /// Whether the keyring holds a key (`0x51ae80`); `None` with no active player.
@@ -3007,6 +3039,9 @@ pub(crate) struct TestView {
     pub player_flags: std::collections::HashMap<u64, u32>,
     /// Each logged quest's special item.
     pub special_items: std::collections::HashMap<u32, super::QuestSpecialItemView>,
+    /// The bag slots by `(bag, slot)` once set, and those whose charged item has none left.
+    pub bag_slots: Option<std::collections::HashMap<(i64, u32), super::ContainerSlot>>,
+    pub spent: std::collections::HashSet<(i64, u32)>,
     /// The server's unix seconds now.
     pub server_unix: Option<f64>,
     /// The daily quest reset in server unix seconds.
@@ -3141,8 +3176,10 @@ pub(crate) struct TestView {
     pub trainer_zeroes: u32,
     /// `OpenTrainer()` calls recorded.
     pub trainer_self_opens: u32,
-    /// Held units' model alphas, by guid.
+    /// Held units' model alphas, by guid: the units held with a world model.
     pub unit_model_alphas: std::collections::HashMap<u64, f32>,
+    /// Those of them whose native display has no model ([`UnitModel::native_model`] false).
+    pub unit_native_unmodelled: std::collections::HashSet<u64>,
     /// Held units' movement speeds and pitches, by guid.
     pub unit_speeds: std::collections::HashMap<u64, f32>,
     pub unit_pitches: std::collections::HashMap<u64, f32>,
@@ -3851,8 +3888,11 @@ impl LiveState for TestView {
         self.unit_speeds.get(&guid).copied()
     }
 
-    fn unit_model_alpha(&self, guid: u64) -> Option<f32> {
-        self.unit_model_alphas.get(&guid).copied()
+    fn unit_model(&self, guid: u64) -> Option<UnitModel> {
+        self.unit_model_alphas.get(&guid).map(|&alpha| UnitModel {
+            alpha,
+            native_model: !self.unit_native_unmodelled.contains(&guid),
+        })
     }
 
     fn unit_pitch(&self, guid: u64) -> Option<f32> {
@@ -4224,6 +4264,32 @@ impl LiveState for TestView {
 
     fn quest_special_item(&self, quest_id: u32) -> Option<super::QuestSpecialItemView> {
         self.special_items.get(&quest_id).cloned()
+    }
+
+    fn indexed_container_slot(
+        &self,
+        bag: i64,
+        slot: u32,
+        _anchor: std::time::Instant,
+        _ui_now: f64,
+    ) -> Option<Option<super::ContainerSlot>> {
+        Some(self.bag_slots.as_ref()?.get(&(bag, slot)).cloned())
+    }
+
+    fn container_item_cooldown(
+        &self,
+        bag: i64,
+        slot: u32,
+        _anchor: std::time::Instant,
+        _ui_now: f64,
+    ) -> Option<InventoryItemCooldown> {
+        let held = self.bag_slots.as_ref()?.get(&(bag, slot));
+        Some(match held {
+            Some(s) if !self.spent.contains(&(bag, slot)) => {
+                InventoryItemCooldown::History(s.cooldown)
+            }
+            _ => InventoryItemCooldown::Off,
+        })
     }
 
     fn server_unix_time(&self) -> Option<f64> {

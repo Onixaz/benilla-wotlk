@@ -281,17 +281,12 @@ pub struct UnitState {
     pub pitch: f32,
 }
 
-/// The name of a unit whose name is not yet known, as the reference's `UnitName` and unit tooltip
-/// title both answer it: the `UNKNOWNOBJECT` GlobalString (enUS "Unknown"), else the literal
-/// "Unknown Being" when the global is missing or empty.
+/// The name of a unit whose name is not yet known, as the unit name (`0x72a000`) answers it for
+/// `UnitName`, the unit tooltip's title and the minimap's blips: the string lookup of
+/// `UNKNOWNOBJECT` (enUS "Unknown"; `0x72a256` -> `0x819d40`, so `UNKNOWNOBJECT_P1` first and a
+/// number read as its text), else the literal "Unknown Being" when that is empty (`0x72a267`).
 pub fn unknownobject(lua: &Lua) -> mlua::Result<mlua::String> {
-    // One expression: `benilla-app`'s `reference_strings` check matches
-    // `globals().get::<String>`, and a line break inside it would hide this lookup.
-    let global = lua.globals().get::<String>("UNKNOWNOBJECT").ok();
-    lua.create_string(match global.as_deref() {
-        Some(s) if !s.is_empty() => s,
-        _ => "Unknown Being",
-    })
+    lua.create_string(super::get_text::unknown_being(lua))
 }
 
 /// The reference's grey-level band, indexed by player level / 5: `GetQuestGreenRange`'s table

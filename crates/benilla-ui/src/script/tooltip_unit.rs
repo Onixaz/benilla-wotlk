@@ -214,9 +214,8 @@ fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::
     {
         let owner = match owner {
             Some(owner) => owner,
-            None => crate::strings::global(lua, "UNKNOWNOBJECT")
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "UKNOWNOBJECT".to_owned()),
+            // The by-guid name's own text for an owner it cannot name (`0x74d8ef`-`0x74d90b`).
+            None => super::get_text::unknown_object(lua),
         };
         let get = |key: &str| crate::strings::global(lua, key);
         if let Some(line) = summon_title_line(title, &owner, &get) {

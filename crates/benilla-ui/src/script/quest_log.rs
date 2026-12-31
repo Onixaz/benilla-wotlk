@@ -1,5 +1,6 @@
 //! The quest-log verbs the stock `QuestLogFrame.lua` calls, over the row table the app's rebuild writes ([`QuestLogRow`]) and each row's answers read through the live view at the call; the selection, abandon mark and share hold quest ids, and a header fold re-sorts the rows in the verb (`0x5e0c00`).
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::{chop, flag, ftol_arg, number_value};
@@ -998,7 +999,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // unknown type, an index out of range or a template not yet arrived answers nil.
     g.set(
         "GetQuestLogItemLink",
-        lua.create_function(|lua, (kind, index): (String, usize)| {
+        lua.create_function(|lua, (kind, index): (Value, NumArg)| {
+            // `is-string` and `is-number`, else the usage error (a number passes as the type);
+            // the index `_ftol2` (`0x5df29b`), its 32 bits as they are.
+            const USAGE: &str = r#"Usage: GetQuestLogItemLink("type", index)"#;
+            let kind = super::binding_abi::optional_string(lua, &kind)
+                .ok_or_else(|| mlua::Error::runtime(USAGE))?;
+            let index = super::binding_abi::ftol_arg(lua, index, USAGE)? as u32 as usize;
             let link = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -1191,7 +1198,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // (`QuestTimerFrame.lua:43`, `QuestTimerFrame.xml:20`).
     g.set(
         "GetQuestIndexForTimer",
-        lua.create_function(|lua, t: usize| {
+        lua.create_function(|lua, t: NumArg| {
+            // `is-number` or the usage error, `_ftol2` (`0x5e4fe8`) less 1, 32 bits.
+            let t = super::binding_abi::ftol_arg(lua, t, "Usage: GetQuestIndexForTimer(index)")?
+                as u32 as usize;
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");

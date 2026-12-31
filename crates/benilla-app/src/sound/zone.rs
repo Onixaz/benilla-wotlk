@@ -20,7 +20,9 @@ use benilla_protocol::EntityKind;
 use benilla_world::lighting::GameClock;
 
 use super::advanced::AdvancedSounds;
-use super::kit::{play_kit_ext, Follow, KitRef, Latch, PlayExtras, SoundCategory, SoundKits};
+use super::kit::{
+    play_kit_ext, Follow, KitRef, Latch, PlayExtras, Priority, SoundCategory, SoundKits,
+};
 use super::mixer::{self, StreamingSoundHandle};
 use super::zone_slots::{self, DesiredMusic, ZoneSoundSlots};
 use super::{AudioListener, SoundConfig, SoundOutput};
@@ -1701,7 +1703,7 @@ fn server_sounds(
                     KitRef::Id(m.sound_id),
                     pos,
                     SoundCategory::Sfx,
-                    server_sound_extras(m, mover, unit),
+                    server_sound_extras(m, mover, unit, config.listener_at_character),
                 ) {
                     warn!("server sound {}: {e:#}", m.sound_id);
                 }
@@ -1712,8 +1714,14 @@ fn server_sounds(
 
 /// How a pushed sound plays, from whether its source is the active mover and a unit. An object sound
 /// of the active mover is our own (`0x746a0e`-`0x746a6d`). A unit's pushed one follows it
-/// (`0x746ab3`); another object's stays where it starts (`0x5268d3`).
-fn server_sound_extras(m: &ServerSoundMessage, mover: bool, unit: bool) -> PlayExtras {
+/// (`0x746ab3`); another object's stays where it starts (`0x5268d3`). Our own takes its priority
+/// only with the listener at the character (`0x746a2c`, `0x746a63`).
+fn server_sound_extras(
+    m: &ServerSoundMessage,
+    mover: bool,
+    unit: bool,
+    at_character: bool,
+) -> PlayExtras {
     let object = matches!(m.kind, ServerSoundKind::ObjectSound { .. });
     // An object sound registers on its unit (the reference's `AISOUNDDESC` pool), so the vocal
     // gates keep the creature's grunts off a scripted voice line.
@@ -1731,6 +1739,7 @@ fn server_sound_extras(m: &ServerSoundMessage, mover: bool, unit: bool) -> PlayE
             Latch::None
         },
         own: object && mover,
+        priority: Priority::of_own(object && mover && at_character),
         follow,
         ..default()
     }
@@ -5227,7 +5236,7 @@ mod tests {
                 sound_id: 1,
                 source: Some(source),
             };
-            let extras = server_sound_extras(&m, own, unit);
+            let extras = server_sound_extras(&m, own, unit, true);
             let (pos, _) = placement(extras.own, true, Some(Vec3::X));
             let follow = extras.follow;
             (pos, follow.attach(pos, extras.source, looping, None))

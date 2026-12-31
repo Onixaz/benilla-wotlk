@@ -512,6 +512,7 @@ fn attacker_state(
         hit_info: s.hit_info,
         victim_state: s.victim_state,
         damage: s.damage,
+        blocked: s.blocked,
         displayed: s.displayed(),
         school: s.school_mask,
         seq,
@@ -945,6 +946,47 @@ mod tests {
         }
     }
 
+    /// An attacker we do not hold has no swing and no `$CPP`: the victim's round runs at once, with
+    /// the blocked amount and the flinch bit as sent (`0x756a01`).
+    #[test]
+    fn an_unseen_attackers_partial_block_keeps_its_amount_and_flinch() {
+        const MOB: u64 = 0x42;
+        let mut world = World::new();
+        world.init_resource::<GuidIndex>();
+        world.init_resource::<SelfGuid>();
+        world.init_resource::<PlaySeq>();
+        world.init_resource::<PendingImpacts>();
+        world.init_resource::<crate::ui_script::live::UiEvents>();
+        world.init_resource::<Messages<SwingMessage>>();
+        world.init_resource::<Messages<SwingImpact>>();
+        world.init_resource::<Messages<SheathRequest>>();
+        world.init_resource::<Messages<SwingRefusalEdge>>();
+        let victim = world.spawn(Transform::default()).id();
+        world.resource_mut::<GuidIndex>().0.insert(MOB, victim);
+        let round = AttackerState {
+            hit_info: 0x2002,
+            attacker: 0x99,
+            victim: MOB,
+            damage: 5,
+            overkill: 0,
+            victim_state: 1,
+            absorb: 0,
+            resist: 0,
+            blocked: 30,
+            melee_spell_id: 0,
+            school_mask: 1,
+        };
+        world
+            .run_system_once_with(on_attacker_state, SessionEvent::AttackerState(round))
+            .expect("the handler runs as a one-shot system");
+        let impacts = world.resource::<Messages<SwingImpact>>();
+        let got: Vec<_> = impacts
+            .iter_current_update_messages()
+            .map(|i| (i.swing.blocked, i.swing.hit_info, i.swing.victim_state))
+            .collect();
+        assert_eq!(got, [(30, 0x2002, 1)]);
+    }
+
     /// `SMSG_ATTACK_STOP` flushes the attacker's waiting round (`0x756770` -> `0x756180`): the
     /// victim's `UNIT_COMBAT` signals in the handler, ahead of our `PLAYER_LEAVE_COMBAT`
     /// (`0x756b86`); a second stop has nothing left to flush.
@@ -975,6 +1017,7 @@ mod tests {
             hit_info: 0x2,
             victim_state: 1,
             damage: 7,
+            blocked: 0,
             displayed: true,
             school: 1,
             seq: 1,

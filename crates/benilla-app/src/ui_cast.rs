@@ -987,12 +987,12 @@ impl SentTarget<'_, '_> {
         .text_or_none()
     }
 
-    /// The `UNKNOWNOBJECT` text, else the literal (`0x74d8ef`-`0x74d90b`).
+    /// The by-guid name's text for an object it cannot name: the string lookup of `UNKNOWNOBJECT`,
+    /// else the literal (`0x74d8ef`-`0x74d90b`).
     fn unknown_object(&self) -> String {
         self.script
             .as_deref()
-            .and_then(|s| crate::ui_chat::combat::global_string(s, "UNKNOWNOBJECT"))
-            .unwrap_or_else(|| "UKNOWNOBJECT".to_owned())
+            .map_or_else(|| "UKNOWNOBJECT".to_owned(), UiScript::unknown_object)
     }
 
     /// `("player", name, rank, target)`, the target's name (`0x74d750`) or `""` (`0x80b533`).
@@ -2253,6 +2253,12 @@ mod tests {
             .run("UNKNOWNOBJECT = ''")
             .unwrap();
         assert_eq!(sent(&mut app, Some(CORPSE)), "UKNOWNOBJECT");
+        // The engine's string lookup (`0x74d8f8` -> `0x819d40`) reads the plural twin first.
+        app.world_mut()
+            .non_send_resource_mut::<UiScript>()
+            .run("UNKNOWNOBJECT_P1 = 'Someone'")
+            .unwrap();
+        assert_eq!(sent(&mut app, Some(CORPSE)), "Someone");
     }
 
     /// Kick: an interrupt (effect 68) of the physical school.
@@ -2921,6 +2927,7 @@ mod tests {
                 open_text.into(),
                 close_text.into(),
                 &data,
+                1.0,
                 [0; 6],
             );
             app.insert_resource(templates);

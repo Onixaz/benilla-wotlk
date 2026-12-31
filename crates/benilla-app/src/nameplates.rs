@@ -400,11 +400,6 @@ impl<'a> OwnerName<'a> {
     }
 }
 
-/// `GetText("UNKNOWNOBJECT")`, else the name read's own literal (`0x74d90b`).
-fn unknown_object(global: NameGlobal) -> String {
-    global("UNKNOWNOBJECT").unwrap_or_else(|| "UKNOWNOBJECT".to_owned())
-}
-
 /// Whether a player's block takes the realm tag: its name record holds a realm (`0x72d7c4`) and it
 /// is not the active player (`0x72d7e5`).
 fn foreign_player(names: &NameCache, guid: u64, is_self: bool) -> bool {
@@ -445,14 +440,16 @@ fn unit_subname<'a>(
 
 /// The block's last two slots: the owner line as its own `"\n<%s>"` line (`0x72d8c7`), then the
 /// realm tag glued onto whatever line ends the block (the last `%s`, `0x72d91d`).
+/// `unknown` is the by-guid name's text for an owner it cannot name (`0x74d8ef`-`0x74d90b`).
 fn push_tail(
     lines: &mut Vec<String>,
     owner: Option<(OwnerLine, OwnerName)>,
     foreign: bool,
     global: NameGlobal,
+    unknown: &dyn Fn() -> String,
 ) {
     if let Some((line, who)) = owner {
-        let text = who.text(|| unknown_object(global));
+        let text = who.text(unknown);
         // The name build prints the line into a 0x80 buffer (`0x72d8a2`), so 127 bytes.
         if let Some(mut text) = benilla_ui::script::summon_title_line(line.title, &text, global) {
             truncate_bytes(&mut text, 127);
@@ -1216,7 +1213,9 @@ pub(crate) fn drive_nameplates(
                 if let Some(bracketed) = bracketed {
                     lines.push(format!("<{bracketed}>"));
                 }
-                push_tail(&mut lines, owner, foreign, &global);
+                push_tail(&mut lines, owner, foreign, &global, &|| {
+                    name_strings.unknown_object()
+                });
                 // The language pass over the whole block (`0x7e57ca`).
                 let block = lines.join("\n");
                 if let std::borrow::Cow::Owned(done) = benilla_ui::language::process(&block) {
@@ -2071,9 +2070,13 @@ mod tests {
             ("UNITNAME_SUMMON_TITLE1", "[T1 %s]"),
             ("UNITNAME_SUMMON_TITLE3", "[T3 %s]"),
             ("UNITNAME_SUMMON_TITLE5", "[T5 %s]"),
-            ("UNKNOWNOBJECT", "[UNKNOWN]"),
             ("FOREIGN_SERVER_LABEL", " (*)"),
         ])
+    }
+
+    /// The by-guid name's text for an owner it cannot name, marked.
+    fn unknown() -> String {
+        "[UNKNOWN]".into()
     }
 
     const OWNER: u64 = 0x0000_0000_0000_0042;
@@ -2133,7 +2136,13 @@ mod tests {
         let net = NetCommands(tx);
         let who = OwnerName::of(OWNER, None, &names, &net);
         let mut lines = vec!["Wolf".to_string()];
-        push_tail(&mut lines, Some((line, who)), false, &lookup(&strings));
+        push_tail(
+            &mut lines,
+            Some((line, who)),
+            false,
+            &lookup(&strings),
+            &unknown,
+        );
         assert_eq!(lines, ["Wolf", "<[T1 Juozas]>"]);
     }
 
@@ -2201,6 +2210,7 @@ mod tests {
                 Some((OwnerLine { title, ..line }, who)),
                 false,
                 &lookup(&strings),
+                &unknown,
             );
             lines
         };
@@ -2257,10 +2267,10 @@ mod tests {
         assert!(foreign_player(&names, OWNER, false));
         assert!(!foreign_player(&names, OWNER, true), "the active player");
         let mut lines = vec!["Juozas".to_string(), "<Guild>".to_string()];
-        push_tail(&mut lines, None, true, &lookup(&strings));
+        push_tail(&mut lines, None, true, &lookup(&strings), &unknown);
         assert_eq!(lines, ["Juozas", "<Guild> (*)"]);
         let mut lines = vec!["Juozas".to_string()];
-        push_tail(&mut lines, None, false, &lookup(&strings));
+        push_tail(&mut lines, None, false, &lookup(&strings), &unknown);
         assert_eq!(lines, ["Juozas"]);
         let long = set_of(&[("FOREIGN_SERVER_LABEL", " (realm)")]);
         assert_eq!(

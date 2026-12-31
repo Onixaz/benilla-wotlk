@@ -19,6 +19,26 @@ use super::binding_abi::{bool_or_default, flag, optional_string, string_arg};
 use super::calls::{HostAnswer, HostAsk, NearestMode, ScriptCall};
 use super::UiScript;
 
+/// What a `MoveView*` pair moves, in the reference's order of its six directions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMotion {
+    In,
+    Out,
+    Right,
+    Left,
+    Up,
+    Down,
+}
+
+const VIEW_MOTIONS: [(ViewMotion, &str, &str); 6] = [
+    (ViewMotion::In, "MoveViewInStart", "MoveViewInStop"),
+    (ViewMotion::Out, "MoveViewOutStart", "MoveViewOutStop"),
+    (ViewMotion::Right, "MoveViewRightStart", "MoveViewRightStop"),
+    (ViewMotion::Left, "MoveViewLeftStart", "MoveViewLeftStop"),
+    (ViewMotion::Up, "MoveViewUpStart", "MoveViewUpStop"),
+    (ViewMotion::Down, "MoveViewDownStart", "MoveViewDownStop"),
+];
+
 /// A held movement command: one bit of the reference's `[InputControl+4]` word, set by its Start
 /// and cleared by its Stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +87,10 @@ pub enum FiredInput {
     CameraZoomIn(f32),
     /// `CameraZoomOut([yards])`, 1.0 when absent.
     CameraZoomOut(f32),
+    /// `MoveView*Start([speed])`: the factor on the CVar's speed, 1.0 when absent.
+    MoveViewStart(ViewMotion, f32),
+    /// `MoveView*Stop()`.
+    MoveViewStop(ViewMotion),
 }
 
 /// One call for the app's binding state, in call order.
@@ -99,7 +123,7 @@ impl UiScript {
     /// hardware-event gate passes while it runs.
     pub fn run_binding(&self, chunk: &str) -> mlua::Result<()> {
         self.model_mut().input.binding_depth += 1;
-        let result = self.run(chunk);
+        let result = super::taint::with_hardware_event(&self.lua, || self.run(chunk));
         self.model_mut().input.binding_depth -= 1;
         result
     }
@@ -110,8 +134,10 @@ impl UiScript {
     /// not `runOnUp`. A `SPELL`, `ITEM`, `MACRO` or `CLICK` command runs its own arm.
     pub fn execute_binding(&self, command: &str, down: bool) -> mlua::Result<bool> {
         self.model_mut().input.binding_depth += 1;
-        let result = super::binding_commands::run_special(&self.lua, command, down)
-            .unwrap_or_else(|| super::keybind::run_command(&self.lua, command, down));
+        let result = super::taint::with_hardware_event(&self.lua, || {
+            super::binding_commands::run_special(&self.lua, command, down)
+                .unwrap_or_else(|| super::keybind::run_command(&self.lua, command, down))
+        });
         self.model_mut().input.binding_depth -= 1;
         result
     }
@@ -137,6 +163,13 @@ pub(super) fn in_binding(lua: &Lua) -> bool {
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
     model.input.binding_depth > 0
+}
+
+/// The movement verbs' gate: a binding body is running. The secure caller takes the hardware
+/// event with it (`0x519241`).
+fn movement_gate(lua: &Lua) -> bool {
+    super::taint::consume_hardware_event(lua);
+    in_binding(lua)
 }
 
 fn push(lua: &Lua, input: BindingInput) {
@@ -275,7 +308,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             start,
             lua.create_function(move |lua, _: MultiValue| {
-                if in_binding(lua) {
+                if movement_gate(lua) {
                     let changed = set_bit(lua, input.bit());
                     push(lua, BindingInput::Start(input));
                     if changed && start_cancels(lua, input.bit()) {
@@ -291,7 +324,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             stop,
             lua.create_function(move |lua, args: MultiValue| {
-                if in_binding(lua) {
+                if movement_gate(lua) {
                     let sticky = input == HeldInput::CameraOrSelectOrMove
                         && bool_or_default(args.front(), false);
                     let changed = clear_bit(lua, input.bit());
@@ -315,7 +348,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "MoveAndSteerStart",
         lua.create_function(|lua, _: MultiValue| {
-            if in_binding(lua) {
+            if movement_gate(lua) {
                 for input in [HeldInput::CameraOrSelectOrMove, HeldInput::TurnOrAction] {
                     let changed = set_bit(lua, input.bit());
                     push(lua, BindingInput::Start(input));
@@ -330,7 +363,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "MoveAndSteerStop",
         lua.create_function(|lua, _: MultiValue| {
-            if in_binding(lua) {
+            if movement_gate(lua) {
                 for input in [HeldInput::CameraOrSelectOrMove, HeldInput::TurnOrAction] {
                     clear_bit(lua, input.bit());
                     push(lua, BindingInput::Stop(input, false));
@@ -345,7 +378,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, _: MultiValue| {
-                if !in_binding(lua) {
+                if !movement_gate(lua) {
                     return Ok(());
                 }
                 if !autorun {
@@ -382,7 +415,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "JumpOrAscendStart",
         lua.create_function(|lua, _: MultiValue| {
-            if in_binding(lua) {
+            if movement_gate(lua) {
                 if set_bit(lua, HeldInput::Ascend.bit()) {
                     push(lua, BindingInput::Start(HeldInput::Ascend));
                     push_call(lua, ScriptCall::MoverResync);
@@ -403,7 +436,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, _: MultiValue| {
-                if in_binding(lua) {
+                if movement_gate(lua) {
                     let changed = clear_bit(lua, input.bit());
                     push(lua, BindingInput::Stop(input, false));
                     if changed {
@@ -497,28 +530,32 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "VehicleCameraZoomOut",
         g.get::<mlua::Function>("CameraZoomOut")?,
     )?;
-    // Not built: the `MoveView*` pairs (`(direction, time, 0)` and `(direction, time)` for In, Out,
-    // Right, Left, Up, Down = 0..5), whose effect on the camera is not established; 1.12's own
-    // `MOVEVIEW*` bindings are commented out. And `ToggleMouseMove`, which toggles freelook with no
-    // button held.
-    inert(
-        lua,
-        &[
-            "MoveViewInStart",
-            "MoveViewInStop",
-            "MoveViewOutStart",
-            "MoveViewOutStop",
-            "MoveViewRightStart",
-            "MoveViewRightStop",
-            "MoveViewLeftStart",
-            "MoveViewLeftStop",
-            "MoveViewUpStart",
-            "MoveViewUpStop",
-            "MoveViewDownStart",
-            "MoveViewDownStop",
-            "ToggleMouseMove",
-        ],
-    )?;
+    // The `MoveView*` pairs (`0x5ff080` to `0x5ff230`), with no hardware-event gate.
+    for (motion, start, stop) in VIEW_MOTIONS {
+        g.set(
+            start,
+            lua.create_function(move |lua, v: Option<Value>| {
+                // One optional number, the factor, 1 without one (`0x5ff000`).
+                let factor = v
+                    .and_then(|v| lua.coerce_number(v).ok().flatten())
+                    .map_or(1.0, |n| n as f32);
+                push(
+                    lua,
+                    BindingInput::Fire(FiredInput::MoveViewStart(motion, factor)),
+                );
+                Ok(())
+            })?,
+        )?;
+        g.set(
+            stop,
+            lua.create_function(move |lua, _: MultiValue| {
+                push(lua, BindingInput::Fire(FiredInput::MoveViewStop(motion)));
+                Ok(())
+            })?,
+        )?;
+    }
+    // Not built: `ToggleMouseMove`, which toggles freelook with no button held.
+    inert(lua, &["ToggleMouseMove"])?;
 
     // ── The main table ──────────────────────────────────────────────────────────────────────
     // The seven `TargetNearest*` shims are byte-identical but for the mode: argument 1, read as a
@@ -704,7 +741,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SitStandOrDescendStart",
         lua.create_function(|lua, _: MultiValue| {
-            if in_binding(lua) {
+            if movement_gate(lua) {
                 let changed = set_bit(lua, HeldInput::Descend.bit());
                 push(lua, BindingInput::Start(HeldInput::Descend));
                 // Its sync on a change, ahead of the abort (`0x5fc122`).
@@ -1286,6 +1323,29 @@ mod tests {
                 "DirAddon|TargetDirectionFriend()",
             ]
         );
+    }
+
+    #[test]
+    fn the_move_view_verbs_take_an_optional_factor() {
+        let mut s = UiScript::new().unwrap();
+        for (motion, start, stop) in VIEW_MOTIONS {
+            s.run(&format!(
+                "{start}() {start}(0.1) {start}('2') {start}(nil) {stop}()"
+            ))
+            .unwrap();
+            let started = |f| BindingInput::Fire(FiredInput::MoveViewStart(motion, f));
+            assert_eq!(
+                binding_input(&mut s),
+                [
+                    started(1.0),
+                    started(0.1),
+                    started(2.0),
+                    started(1.0),
+                    BindingInput::Fire(FiredInput::MoveViewStop(motion)),
+                ],
+                "{start}"
+            );
+        }
     }
 
     /// `InteractUnit` (`0x527f00`): usage on non-string arg 1, taint refusal with zero return

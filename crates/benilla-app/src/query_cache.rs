@@ -82,6 +82,13 @@ impl<K: Copy + Eq + Hash, V> QueryCache<K, V> {
         asked
     }
 
+    /// Ask again for a key whose answer its reader found stale, once until the new answer lands.
+    pub(crate) fn ask_over(&self, key: K, ask: impl FnOnce()) {
+        if self.pending.lock_recover().insert(key) {
+            ask();
+        }
+    }
+
     /// Whether an ask for `key` is in flight.
     pub(crate) fn is_pending(&self, key: K) -> bool {
         self.pending.lock_recover().contains(&key)

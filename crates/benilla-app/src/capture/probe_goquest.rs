@@ -1,17 +1,13 @@
-//! The GameObject-questgiver live probe (`WOW_PROBE_GOQUEST=1`). The reference's sweep sends
-//! `CMSG_QUESTGIVER_STATUS_MULTIPLE_QUERY`, and the server's answer names quest-giving GameObjects
-//! beside creatures. It then refuses each GameObject's entry: its handler resolves the guid with
-//! typemask 8, a GameObject's `0x21` misses bit 3, and the entry dies, so without the refusal a
-//! wanted poster would wear a `!`. The probe tells "asked and refused" from "never asked" through
-//! [`QuestStatuses::refused_for`], keyed by guid since one drain answers several quest objects.
+//! The GameObject-questgiver live probe (`WOW_PROBE_GOQUEST=1`): a wanted poster takes the
+//! server's dialog status and wears its marker, as 12340's does (`0x6d11c0`, `0x70f7b0`,
+//! `0x70cf30`).
 //!
 //! Four readings:
 //!
-//! 1. LOW: at level [`LOW_LEVEL`], below the quest's `MinLevel`, the server answers 1
-//!    (`UNAVAILABLE`) and we refuse it.
-//! 2. HIGH: past `MinLevel` the answer changes to 5 (`AVAILABLE`), so it is a live query.
-//! 3. NO STATUS: `QuestStatuses::status()` for the poster stays `None` every frame; the marker layer
-//!    and the minimap dot both draw from it.
+//! 1. LOW: at level [`LOW_LEVEL`], below the quest's `MinLevel`, the poster's status is 1
+//!    (`UNAVAILABLE`).
+//! 2. HIGH: past `MinLevel` it changes to 8 (`AVAILABLE`), so it is a live query.
+//! 3. MARKER: at HIGH a marker is hung on the poster.
 //! 4. UNIT CONTROL: a creature questgiver in the same scene still gets and keeps its status.
 //!
 //! `WOW_PROBE_GOQUEST=<x>,<y>,<z>[,<map>]` aims it elsewhere; the default is the Goldshire wanted
@@ -21,10 +17,6 @@
 //! GameObject guid reaches the wire; the starting level is restored on exit. It logs
 //! `PROBE_GOQUEST:` lines and exits; the switches are `docs/CONTRIBUTING.md`, "Running it
 //! unattended".
-//!
-//! vmangos ORs `IsGameMaster()` into a GameObject's `IsActivateToQuest` (`Object.cpp:652`), so in
-//! GM mode `GAMEOBJECT_DYN_FLAGS` reads `0x1` on every quest object; the dialog status has no GM
-//! term, so the readings are unaffected.
 
 use bevy::prelude::*;
 
@@ -33,29 +25,28 @@ use benilla_protocol::EntityKind;
 use super::probes::ProbeClock;
 use crate::net::{ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::Player;
+use crate::quest_markers::{QuestMarkerRoot, GO_TYPE_QUESTGIVER};
 use crate::ui_quest::QuestStatuses;
 
 /// The probe's default object: the `Wanted Poster` outside the Goldshire inn (`gameobject` 26843,
 /// template 68, quest 176). `[x, y, z, map]`.
 const POSTER_AT: [f32; 4] = [-9668.23, 683.39, 36.33, 0.0];
-/// `GAMEOBJECT_TYPE_QUESTGIVER`, the type a wanted poster carries.
-const GO_TYPE_QUESTGIVER: i32 = 2;
 /// `GAMEOBJECT_FLAGS` bit 2, the reference's GameObject query gate.
 const GO_FLAG_INTERACT_COND: u32 = 0x4;
 /// `UNIT_NPC_FLAGS` questgiver bit, how the unit control is found.
 const NPC_FLAG_QUESTGIVER: u32 = 0x2;
 /// The two windows' levels, against quest 176's `MinLevel` 5 and `QuestLevel` 11: below it the
-/// server answers `UNAVAILABLE`, above it `AVAILABLE` (not `CHAT`, which needs
+/// server answers `UNAVAILABLE`, above it `AVAILABLE` (not `LOW_LEVEL_AVAILABLE`, which needs
 /// `level > QuestLevel + Quests.LowLevelHideDiff`).
 const LOW_LEVEL: u32 = 2;
 const HIGH_LEVEL: u32 = 8;
 /// `DialogStatus` ids the verdict is written in (the keys of the status map).
 const STATUS_UNAVAILABLE: u32 = 1;
-const STATUS_AVAILABLE: u32 = 5;
+const STATUS_AVAILABLE: u32 = 8;
 
 const SETTLE_SECS: f64 = 5.0;
 const SCAN_TIMEOUT_SECS: f64 = 25.0;
-/// How long a window waits for the refused answer; nothing arriving means it was never sent.
+/// How long a window waits for its status and marker.
 const STATUS_TIMEOUT_SECS: f64 = 15.0;
 /// How long a `.levelup` is given to come back down the wire as a `UNIT_FIELD_LEVEL` change.
 const LEVEL_TIMEOUT_SECS: f64 = 15.0;
@@ -80,12 +71,12 @@ struct GoQuestProbe {
     control: Option<u64>,
     /// The level the character was at when the probe started, restored before it exits.
     start_level: Option<u32>,
-    /// The refused status read in each window.
+    /// The poster's status read in each window.
     low: Option<u32>,
     high: Option<u32>,
-    /// Whether the poster ever acquired a stored status (it must not) and the control's own stored
-    /// status (it must have one).
-    poster_ever_stored: bool,
+    /// Whether a marker hung on the poster at HIGH, and the control's own stored status (it must
+    /// have one).
+    marked: bool,
     control_stored: Option<u32>,
     fails: u32,
     exited: bool,
@@ -104,7 +95,7 @@ enum Phase {
         to: u32,
         since: f64,
     },
-    /// Waiting for the refused answer at the window's level.
+    /// Waiting for the status at the window's level.
     Read {
         level: u32,
         since: f64,
@@ -152,18 +143,17 @@ fn level_to(net: &NetCommands, from: u32, to: u32) {
 fn report(label: &str, expect: u32, seen: Option<u32>) -> u32 {
     match seen {
         Some(s) if s == expect => {
-            info!("PROBE_GOQUEST: {label:<4} PASS — the server answered {s}, and we refused it");
+            info!("PROBE_GOQUEST: {label:<4} PASS — the object's status is {s}");
             0
         }
         Some(s) => {
-            error!("PROBE_GOQUEST: {label:<4} FAIL — refused status {s}, expected {expect}");
+            error!("PROBE_GOQUEST: {label:<4} FAIL — status {s}, expected {expect}");
             1
         }
         None => {
             error!(
-                "PROBE_GOQUEST: {label:<4} FAIL — no status ever arrived for the object (expected \
-                 {expect}). vmangos answers every status query it can resolve, so nothing arriving \
-                 means the query was never SENT — the sweep's GameObject leg is not firing"
+                "PROBE_GOQUEST: {label:<4} FAIL — no status stored for the object (expected \
+                 {expect})"
             );
             1
         }
@@ -177,6 +167,7 @@ fn goquest_probe(
     player: Res<Player>,
     objects: Query<(&Guid, &NetEntity, &ObjectStore, &Transform), Without<SelfPlayer>>,
     quest: Res<QuestStatuses>,
+    markers: Query<&QuestMarkerRoot>,
     net: Res<NetCommands>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -187,10 +178,6 @@ fn goquest_probe(
         return; // our own descriptor hasn't landed
     };
     let now = time.elapsed_secs_f64();
-    // Sampled every frame: a status stored for one frame is still a rendered `!`.
-    if probe.poster.is_some_and(|p| quest.status(p).is_some()) {
-        probe.poster_ever_stored = true;
-    }
     if let Some(s) = probe.control.and_then(|c| quest.status(c)) {
         probe.control_stored = Some(s);
     }
@@ -291,23 +278,20 @@ fn goquest_probe(
             }
         }
         Phase::Read { level: at, since } => {
-            let count = quest.refused_count();
-            let mine = probe.poster.and_then(|p| quest.refused_for(p));
-            // HIGH must see a different answer than LOW, or one stale refusal would satisfy both.
-            let settled = if at == LOW_LEVEL {
-                mine
+            let seen = probe.poster.and_then(|p| quest.status(p));
+            let marked = markers.iter().any(|m| m.hung_on() == probe.poster);
+            let done = if at == LOW_LEVEL {
+                seen == Some(STATUS_UNAVAILABLE)
             } else {
-                mine.filter(|s| Some(*s) != probe.low)
+                seen == Some(STATUS_AVAILABLE) && marked
             };
-            if settled.is_none() && now - since <= STATUS_TIMEOUT_SECS {
+            if !done && now - since <= STATUS_TIMEOUT_SECS {
                 return;
             }
+            let settled = seen;
             if at == LOW_LEVEL {
                 probe.low = settled;
-                info!(
-                    "PROBE_GOQUEST: LOW refused {settled:?} (refusals so far: {count}) — dinging \
-                     to level {HIGH_LEVEL}"
-                );
+                info!("PROBE_GOQUEST: LOW status {settled:?} — dinging to level {HIGH_LEVEL}");
                 probe.phase = Phase::Level {
                     to: HIGH_LEVEL,
                     since: now,
@@ -315,11 +299,9 @@ fn goquest_probe(
                 level_to(&net, level, HIGH_LEVEL);
             } else {
                 probe.high = settled;
+                probe.marked = marked;
                 let back = probe.start_level.unwrap_or(level);
-                info!(
-                    "PROBE_GOQUEST: HIGH refused {settled:?} (refusals so far: {count}) — \
-                     restoring level {back}"
-                );
+                info!("PROBE_GOQUEST: HIGH status {settled:?} — restoring level {back}");
                 level_to(&net, level, back);
                 probe.phase = Phase::Restore { since: now };
             }
@@ -341,18 +323,11 @@ fn goquest_probe(
             let mut fails = probe.fails;
             fails += report("LOW", STATUS_UNAVAILABLE, probe.low);
             fails += report("HIGH", STATUS_AVAILABLE, probe.high);
-            if probe.poster_ever_stored {
-                error!(
-                    "PROBE_GOQUEST: STORE FAIL — a status was stored for the GameObject. The \
-                     marker layer and the minimap dot both read that map, so this is a `!` the \
-                     reference client does not draw"
-                );
-                fails += 1;
+            if probe.marked {
+                info!("PROBE_GOQUEST: MARKER PASS — a marker hung on the object");
             } else {
-                info!(
-                    "PROBE_GOQUEST: STORE PASS — no status ever stored for the GameObject, so no \
-                     marker and no minimap dot"
-                );
+                error!("PROBE_GOQUEST: MARKER FAIL — no marker hung on the object");
+                fails += 1;
             }
             match (probe.control, probe.control_stored) {
                 (Some(g), Some(s)) => info!(
@@ -362,18 +337,17 @@ fn goquest_probe(
                 (Some(g), None) => {
                     error!(
                         "PROBE_GOQUEST: CTRL FAIL — the questgiver creature {g:#x} never got a \
-                         status. The refusal is one bit too wide and units lost theirs"
+                         status"
                     );
                     fails += 1;
                 }
                 (None, _) => warn!("PROBE_GOQUEST: CTRL SKIPPED — no creature questgiver in range"),
             }
             info!(
-                "PROBE_GOQUEST: DONE object={:#x} low={:?} high={:?} refusals={} fail={fails}",
+                "PROBE_GOQUEST: DONE object={:#x} low={:?} high={:?} fail={fails}",
                 probe.poster.unwrap_or_default(),
                 probe.low,
                 probe.high,
-                quest.refused_count(),
             );
             // `ProbeExitPlugin::fire_probe_exit`'s pattern: `AppExit` plus a hard backstop, so a
             // teardown hang cannot leave a client holding the probe account.

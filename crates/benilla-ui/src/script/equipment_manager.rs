@@ -7,6 +7,7 @@
 //! it: `0x100000` the player's own slots, `0x200000` the bags, `0x400000` the bank, the bag in bits
 //! 8..15 and the 1-based slot below.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Table, Value};
 
 use super::container::ContainerSlot;
@@ -902,7 +903,13 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
     // GetContainerItemID(bag, slot) (`0x5d7d00`): the slot's item entry, nothing if empty.
     g.set(
         "GetContainerItemID",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
+            let (bag, slot) = super::container::bag_slot_args(
+                lua,
+                bag,
+                slot,
+                "Usage: GetContainerItemID(index, slot)",
+            )?;
             Ok(container_slot(lua, bag, slot, |s| f64::from(s.item_id)).filter(|&id| id != 0.0))
         })?,
     )?;
@@ -911,7 +918,13 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
     // with no durability or a wrapped one (`ITEM_FIELD_FLAGS & 0x8`).
     g.set(
         "GetContainerItemDurability",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
+            let (bag, slot) = super::container::bag_slot_args(
+                lua,
+                bag,
+                slot,
+                "Usage: GetContainerItemDurability(index, slot)",
+            )?;
             let durability = container_slot(lua, bag, slot, |s| {
                 s.durability.filter(|_| s.flags & 0x8 == 0)
             });
@@ -925,7 +938,13 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
     // GetContainerItemGems(bag, slot) (`0x5d9300`): as `GetInventoryItemGems`.
     g.set(
         "GetContainerItemGems",
-        lua.create_function(|lua, (bag, slot): (i64, u32)| {
+        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
+            let (bag, slot) = super::container::bag_slot_args(
+                lua,
+                bag,
+                slot,
+                "Usage: GetContainerItemGems(bag, slot)",
+            )?;
             match container_slot(lua, bag, slot, |s| s.gems) {
                 Some(g) => gems(g),
                 None => Ok(MultiValue::new()),

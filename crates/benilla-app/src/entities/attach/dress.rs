@@ -336,14 +336,11 @@ pub(super) fn spawn_part(
         ),
         || {
             (
-                // The portrait booth's mirror: both mesh twins (the booth poses the skinned one
-                // at Stand) and the steady material, never a fade variant.
+                // The portrait booth's mirror: the static mesh and the steady material, never a
+                // fade variant, with its fade twins.
                 crate::portrait::PortraitPart {
                     static_mesh: part.mesh.clone(),
-                    skinned_mesh: part.skinned_mesh.clone(),
                     material: mats.steady.clone(),
-                    loops: part.booth_loops(),
-                    sort: part.geometry.sort,
                     twins: crate::portrait::BoothTwins {
                         blend: set.blend.cloned(),
                         zfill: set.zfill.cloned(),
@@ -477,15 +474,8 @@ fn spawn_billboard_part(
                 // A batch of the host's body, so a mount's glow card prunes with the mount
                 // (`DressedLook::collect`).
                 seat: crate::portrait::PortraitSeat::Body,
-                kind: info.kind,
                 // Not an attachment's sub-model: the reference's attach reset cannot reach it.
                 attach: None,
-                loops: part.booth_loops(),
-                sort: part.geometry.sort,
-                twins: crate::portrait::BoothTwins {
-                    blend: set.blend.cloned(),
-                    zfill: set.zfill.cloned(),
-                },
             },
         )
         .id();
