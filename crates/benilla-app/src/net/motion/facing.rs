@@ -1485,7 +1485,14 @@ mod tests {
                 .id();
             let foe = app
                 .world_mut()
-                .spawn(Transform::from_translation(wow_to_bevy([10.0, 0.0, 0.0])))
+                .spawn((
+                    NetEntity {
+                        kind: EntityKind::Unit,
+                        display_id: None,
+                        scale: 1.0,
+                    },
+                    Transform::from_translation(wow_to_bevy([10.0, 0.0, 0.0])),
+                ))
                 .id();
             let index = &mut app.world_mut().resource_mut::<GuidIndex>().0;
             index.insert(CART, cart);
