@@ -256,20 +256,45 @@ pub(crate) fn hang_frame_kit_models(
     }
 }
 
-/// Holds an effect model hung on a still's copy at its first frame: the round portrait walks its
-/// scene at the time the copy was made and never advances it (no `0x81c9c0`), so the model's own
-/// sequence and global sequences stay at zero, as the copy's body does ([`arm_frame_units`]).
+/// Holds a model hung on a still's copy, an item, its glow or an effect, at its first frame. The
+/// round portrait walks its scene at the time the copy was made and never advances it (no
+/// `0x81c9c0` in `0x619690`-`0x619d50`), and it arms the body alone (`0x61982c`), so the model stands
+/// at time zero of the Stand its own load arm took, rolled where the model has several (variation
+/// −1, `0x8342e9` → `0x832cdf`), its global sequences at zero too.
 pub(crate) fn hold_still(commands: &mut Commands, root: Entity) {
+    use benilla_world::rig_anim::{GlobalSeqDrive, RigPose};
     commands.entity(root).queue(|mut e: EntityWorldMut| {
-        let held = e.get::<AnimPlayer>().and_then(|player| {
-            let clip = player.root_clip()?;
-            let anims = e.get::<benilla_assets::ModelAnimations>()?;
-            Some((clip, anims.clips.get(usize::from(clip))?.clone()))
+        let roll = e.take::<crate::entities::ItemIdleRoll>();
+        e.remove::<GlobalSeqDrive>();
+        let id = e.id();
+        e.world_scope(|world| {
+            let mut models = world.query::<(
+                &benilla_assets::ModelAnimations,
+                Option<&mut AnimPlayer>,
+                Option<&mut RigPose>,
+            )>();
+            // The load arm's roll, which no later pass takes once the roll component is gone.
+            if let Some(mut roll) = roll {
+                world.try_resource_scope(|world, mut rng: Mut<benilla_assets::AnimRng>| {
+                    if let Ok((anims, Some(mut player), _)) = models.get_mut(world, id) {
+                        roll.arm_due(&mut rng, anims, &mut player);
+                    }
+                });
+            }
+            let Ok((anims, player, pose)) = models.get_mut(world, id) else {
+                return;
+            };
+            if let Some(mut player) = player {
+                if let Some(clip) = player.root_clip() {
+                    if let Some(sequence) = anims.clips.get(usize::from(clip)) {
+                        player.arm_held(0, clip, sequence, 0, &AnimClock::default());
+                    }
+                }
+            }
+            if let Some(mut pose) = pose {
+                freeze_global_bones(&mut pose, anims);
+            }
         });
-        if let (Some((clip, sequence)), Some(mut player)) = (held, e.get_mut::<AnimPlayer>()) {
-            player.arm_held(0, clip, &sequence, 0, &AnimClock::default());
-        }
-        e.remove::<benilla_world::rig_anim::GlobalSeqDrive>();
     });
 }
 

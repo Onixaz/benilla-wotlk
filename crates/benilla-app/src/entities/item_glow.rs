@@ -629,7 +629,8 @@ mod tests {
     #[test]
     fn a_stills_glow_holds_its_first_frame_and_a_panes_runs() {
         use super::super::frame_scene::FrameClock;
-        use benilla_world::rig_anim::{AnimPlayer, GlobalSeqDrive};
+        use benilla_world::rig_anim::{AnimPlayer, GlobalSeqDrive, RigPose};
+        const AT_ZERO: Vec3 = Vec3::splat(0.5);
         let animated = || {
             let mut dm = crate::entities::display_mirror_tests::model_whose_idle(true);
             if let Some(a) = dm.animations.as_mut() {
@@ -639,7 +640,7 @@ mod tests {
                     rotation: None,
                     scale: Some(benilla_assets::GlobalSeqChannel {
                         period: 100.0,
-                        keys: vec![(0.0, Vec3::ONE), (100.0, Vec3::splat(2.0))],
+                        keys: vec![(0.0, AT_ZERO), (100.0, Vec3::splat(2.0))],
                     }),
                 }];
             }
@@ -648,22 +649,26 @@ mod tests {
         for clock in [FrameClock::Live, FrameClock::Still] {
             let (mut app, ..) = glowing_item_on(false, animated(), Some(clock));
             let world = app.world_mut();
-            let glows: Vec<(bool, bool)> = world
-                .query::<(&AnimPlayer, Has<GlobalSeqDrive>)>()
+            let glows: Vec<(bool, bool, bool)> = world
+                .query::<(&AnimPlayer, &RigPose, Has<GlobalSeqDrive>)>()
                 .iter(world)
-                .map(|(p, drive)| {
+                .map(|(p, pose, drive)| {
                     let stand = p.root().expect("the glow's Stand is armed").current;
-                    (stand.rate == 0.0 && stand.sample_time_ms(5000) == 0, drive)
+                    (
+                        stand.rate == 0.0 && stand.sample_time_ms(5000) == 0,
+                        pose.locals[0].scale == AT_ZERO,
+                        drive,
+                    )
                 })
                 .collect();
             let want = match clock {
-                FrameClock::Live => (false, true),
-                FrameClock::Still => (true, false),
+                FrameClock::Live => (false, false, true),
+                FrameClock::Still => (true, true, false),
             };
             assert_eq!(
                 glows,
                 [want],
-                "{clock:?}: (held at its start, global sequences driven)"
+                "{clock:?}: (held at its start, its global bone at zero, global sequences driven)"
             );
         }
     }

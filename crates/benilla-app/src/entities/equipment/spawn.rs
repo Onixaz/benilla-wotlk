@@ -1006,6 +1006,10 @@ fn spawn_slot(
         );
         commands.entity(root).insert(pose);
     }
+    // A still's scene never advances, so its item holds the Stand its load arm rolled at time zero.
+    if !scene.ticks_effects() {
+        super::super::frame_scene::hold_still(commands, root);
+    }
     debug!(
         "held attach: unit {entity} display {} → attach {} (bone {bone}, {} parts)",
         hs.display,
@@ -2158,6 +2162,76 @@ mod tests {
             both_rest.row == Some(3) && !both_rest.posed && !both_rest.rolls && !both_rest.booth,
             "a helm whose every Stand rests keeps its wearer's row"
         );
+    }
+
+    /// A round portrait's item holds the first frame of the Stand its own load arm rolled (variation
+    /// −1, `0x8342e9` → `0x832cdf`), its global sequences at zero too: the portrait arms the body
+    /// alone (`0x61982c`) and never advances its scene, which the item's clock is (no `0x81c9c0` in
+    /// `0x619690`-`0x619d50`). A pane's item runs, rolls and drives them.
+    #[test]
+    fn a_stills_posed_item_holds_its_first_frame_and_a_panes_runs() {
+        use crate::entities::frame_scene::{FrameBody, FrameClock};
+        use benilla_world::rig_anim::{AnimPlayer, GlobalSeqDrive, RigPose};
+        use bevy::ecs::system::RunSystemOnce;
+        const AT_ZERO: Vec3 = Vec3::splat(0.5);
+        for clock in [FrameClock::Live, FrameClock::Still] {
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins);
+            app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+            app.init_resource::<benilla_assets::AnimRng>();
+            app.init_resource::<Assets<Mesh>>();
+            app.init_resource::<Assets<bevy::image::Image>>();
+            app.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+            let key = Some(Vec3::new(0.0, -0.2, 0.0));
+            wear_helm_variations(&mut app, 0, &[key, key], true);
+            let mut displays = app.world_mut().resource_mut::<ItemDisplays>();
+            for dm in displays.models.values_mut() {
+                let anims = dm.animations.as_mut().expect("the helm's");
+                anims.global_bones[0].scale = Some(benilla_assets::GlobalSeqChannel {
+                    period: 100.0,
+                    keys: vec![(0.0, AT_ZERO), (100.0, Vec3::splat(2.0))],
+                });
+            }
+            let wearer = app
+                .world_mut()
+                .query_filtered::<Entity, With<HeldItems>>()
+                .single(app.world())
+                .expect("one wearer");
+            app.world_mut().entity_mut(wearer).insert((
+                clock,
+                FrameBody {
+                    net: crate::net::NetEntity {
+                        kind: benilla_protocol::EntityKind::Player,
+                        display_id: Some(49),
+                        scale: 1.0,
+                    },
+                    layer: bevy::camera::visibility::RenderLayers::layer(9),
+                    source: None,
+                },
+            ));
+            app.update();
+            app.world_mut()
+                .run_system_once(super::super::idle_roll::roll_item_idle)
+                .expect("the roll runs");
+            let (root, _) = helm_rider(&mut app);
+            let e = app.world().entity(root);
+            let stand = e.get::<AnimPlayer>().unwrap().root().unwrap().current;
+            assert!(stand.clip.is_some(), "{clock:?}: its Stand is armed");
+            let held = stand.rate == 0.0 && stand.sample_time_ms(1 << 40) == 0;
+            let runs = (
+                e.contains::<super::super::idle_roll::ItemIdleRoll>(),
+                e.contains::<GlobalSeqDrive>(),
+            );
+            let scale = e.get::<RigPose>().unwrap().locals[0].scale;
+            match clock {
+                FrameClock::Live => assert_eq!((held, runs), (false, (true, true))),
+                FrameClock::Still => {
+                    assert!(held, "the still's item stands on its first frame");
+                    assert_eq!(runs, (false, false), "nothing moves it later");
+                    assert_eq!(scale, AT_ZERO, "its global sequences at zero");
+                }
+            }
+        }
     }
 
     /// The ranged weapon rolls its Stand from the spawn, as 12340's load arm passes variation −1 to
