@@ -124,6 +124,68 @@ fn focus_look(s: &UiScript, slot: usize) -> (bool, bool, bool) {
     (glow, yellow, layer)
 }
 
+/// The first plate's parent is the frame `Real` holds, and it sits where `top_centre` asks.
+fn assert_on_the_world_frame(s: &mut UiScript, top_centre: (f64, f64)) {
+    s.resolve();
+    let (parented, x, top) = s
+        .eval::<(bool, f64, f64)>(
+            "local p = Real:GetChildren() local l, b, w, h = p:GetRect() \
+             return p:GetParent() == Real, l + w / 2, b + h",
+        )
+        .unwrap();
+    assert!(parented);
+    assert_eq!((x.round(), top.round()), top_centre);
+}
+
+/// The plates hang from the world frame object (`0x4f90a9`, `0x725916`), whatever the global
+/// `WorldFrame` holds.
+#[test]
+fn a_replaced_or_nil_world_frame_global_leaves_the_plates_in_place() {
+    for swap in [
+        "WorldFrame = CreateFrame('Frame') WorldFrame:SetWidth(5) WorldFrame:SetHeight(5) \
+         WorldFrame:SetPoint('CENTER')",
+        "WorldFrame = CreateFrame('Frame', 'WorldFrame')",
+        "WorldFrame = nil",
+    ] {
+        let mut s = vm();
+        s.run("Real = WorldFrame").unwrap();
+        s.run(swap).unwrap();
+        let mut states = [plate("Kobold", 80.0, 100.0)];
+        drive(&mut s, &states);
+        assert_on_the_world_frame(&mut s, (500.0, 400.0));
+        states[0].top_centre = (300.0, 200.0);
+        drive(&mut s, &states);
+        assert_on_the_world_frame(&mut s, (300.0, 200.0));
+    }
+}
+
+/// The world frame is found by its kind: another frame holding the name is not it.
+#[test]
+fn a_frame_that_only_has_the_world_frames_name_gets_no_plates() {
+    let mut s = UiScript::new().unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    s.run(
+        "CreateFrame('Frame', 'WorldFrame') \
+         Real = CreateFrame('WorldFrame') Real:SetAllPoints()",
+    )
+    .unwrap();
+    s.resolve();
+    drive(&mut s, &[plate("Kobold", 80.0, 100.0)]);
+    assert_eq!(
+        s.eval::<i64>("return WorldFrame:GetNumChildren()").unwrap(),
+        0
+    );
+    assert_on_the_world_frame(&mut s, (500.0, 400.0));
+}
+
+/// The world frame's factory is spent by the first one, so Lua cannot make a second to mistake
+/// for it.
+#[test]
+fn lua_cannot_make_a_second_world_frame() {
+    let s = vm();
+    assert!(s.run("CreateFrame('WorldFrame', 'Second')").is_err());
+}
+
 /// Plate addons walk only `WorldFrame:GetChildren()` past a count they never reset, so the list must not
 /// shrink or reorder: a retired plate keeps its slot.
 #[test]
