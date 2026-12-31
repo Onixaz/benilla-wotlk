@@ -1266,15 +1266,21 @@ impl CastLadder<'_, '_> {
         rest: Option<(Rung, u8)>,
         chained: bool,
     ) {
-        // `0x80cd18`: a spell with `Attributes 0x40` ends nothing and takes no count.
-        if rest.is_none()
-            && self
-                .spells
-                .as_deref()
-                .and_then(|s| s.catalog.get(spell_id))
-                .is_some_and(|d| d.attributes & 0x40 != 0)
-        {
-            return;
+        // The entry's row lookup (`0x80cd04`): a spell with no `Spell.dbc` row stops the attempt
+        // at once and silently (`0x80cd0b`), before the count, the pending bail and every rung;
+        // `0x80cd18`: a spell with `Attributes 0x40` ends nothing and takes no count. Without the
+        // spell tables loaded there is no row to miss, and the attempt goes on.
+        if rest.is_none() {
+            if let Some(spells) = self.spells.as_deref() {
+                match spells.catalog.get(spell_id) {
+                    None => {
+                        debug!("spell: cast {spell_id} stopped — no Spell.dbc row");
+                        return;
+                    }
+                    Some(d) if d.attributes & 0x40 != 0 => return,
+                    Some(_) => {}
+                }
+            }
         }
         // The attempt files its record with the next count (`0x80cda8`); its rest keeps it.
         let (from, count) = rest.unwrap_or_else(|| (Rung::Top, self.pending.take_count()));
@@ -4175,6 +4181,53 @@ mod tests {
             crate::ui_action::take_refusals(&mut world),
             vec![CastFail::local(MOUNT, 0x3c)],
             "a different spell pending is no bail; the cooldown refuses it"
+        );
+    }
+
+    /// The cast entry's row lookup (`0x80cd04`): a spell with no `Spell.dbc` row, cast or used
+    /// from an item, stops at once and silently (`0x80cd0b`), even with its own record running:
+    /// no packet, no line, no edge, no count taken. With its row the same press meets the
+    /// not-ready rung on that record.
+    #[test]
+    fn a_spell_with_no_row_stops_silently_at_the_cast_entry() {
+        const NO_ROW: u32 = 11_202;
+        for commit in [CastCommit::Spell, HEARTH_COMMIT] {
+            let (mut world, rx) = world();
+            plain_rows(&mut world, &[MOUNT]);
+            world
+                .resource_mut::<crate::spell::Cooldowns>()
+                .start_recovery(NO_ROW, 30_000, Instant::now());
+            let count = world.resource::<crate::spell::PendingCast>().next_count();
+            send(&mut world, NO_ROW, commit);
+            assert!(rx.try_recv().is_err(), "no packet: {commit:?}");
+            assert!(
+                crate::ui_action::take_refusals(&mut world).is_empty(),
+                "no line: {commit:?}"
+            );
+            assert!(
+                world
+                    .resource::<crate::ui_cast::PressEdges>()
+                    .waiting()
+                    .is_empty(),
+                "no edge: {commit:?}"
+            );
+            assert_eq!(
+                world.resource::<crate::spell::PendingCast>().next_count(),
+                count,
+                "no count taken: {commit:?}"
+            );
+        }
+        let (mut world, rx) = world();
+        plain_rows(&mut world, &[NO_ROW]);
+        world
+            .resource_mut::<crate::spell::Cooldowns>()
+            .start_recovery(NO_ROW, 30_000, Instant::now());
+        send(&mut world, NO_ROW, CastCommit::Spell);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            crate::ui_action::take_refusals(&mut world),
+            vec![CastFail::local(NO_ROW, 0x3c)],
+            "with the row, the record refuses it"
         );
     }
 
