@@ -192,6 +192,24 @@ impl<'w, 's> LiveView<'w, 's> {
             .map_or(0, |u| u.spell_id)
     }
 
+    /// The spell an item slot's history read takes (`0x809030`), for a cached template whose
+    /// blocks name an on-use spell (`0x706b90`: trigger 0, any id but 0; then no worn copy is
+    /// searched, `0x5a86c4`): the first such block with an id above 0, read signed (`0x809074`),
+    /// or `Some(None)` when each is `-1`. `None` for a template not cached or with no on-use block.
+    fn item_history_spell(&self, item_id: u32) -> Option<Option<u32>> {
+        let (_, items, _) = self.containers.as_ref()?.item_reads();
+        let t = items.template_cached(item_id)?;
+        if !t.spells.iter().any(|s| s.trigger == 0 && s.spell_id != 0) {
+            return None;
+        }
+        Some(
+            t.spells
+                .iter()
+                .find(|s| s.trigger == 0 && i32::try_from(s.spell_id).is_ok_and(|id| id > 0))
+                .map(|s| s.spell_id),
+        )
+    }
+
     /// Run `f` over the call's spell answers.
     fn answers<R>(&self, f: impl FnOnce(&dyn SpellInfoSource) -> R) -> Option<R> {
         let spells = self.spells.as_deref()?;
@@ -324,8 +342,15 @@ impl<'w, 's> LiveView<'w, 's> {
             let Some(cooldowns) = self.cooldowns.as_deref() else {
                 return IDLE;
             };
+            // A template whose on-use spells are all `-1` reads nothing (`0x809086`), and the
+            // verb's enable stays at its 0 (`0x5a91fa`).
+            let spell = match self.item_history_spell(r.item) {
+                Some(Some(spell)) => spell,
+                Some(None) => return (0, 0, false),
+                None => r.spell,
+            };
             return cooldowns
-                .info(r.spell, r.item, d(r.spell), now)
+                .info(spell, r.item, d(spell), now)
                 .ui_triple(anchor, ui_now)
                 .unwrap_or(IDLE);
         }

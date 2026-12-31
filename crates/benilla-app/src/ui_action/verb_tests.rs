@@ -752,6 +752,87 @@ fn an_items_use_spell_with_no_row_reads_cold() {
     );
 }
 
+/// A template whose on-use spell is `-1` (the Unfired Ancient Blade's, the Brazie books') names
+/// an on-use spell (`0x706b90`), so no worn copy is searched (`0x5a86c4`), but the history read
+/// passes over ids at or below 0 (`0x809074`) and reads nothing: `GetItemCooldown` answers its
+/// 0, 0, 0 and the item slot's `GetActionCooldown` its 0, 0, 0 (`0x5a91fa`), with a category-0 GCD
+/// and the item's own record running. A positive on-use block after it is the one read.
+#[test]
+fn an_items_minus_one_use_spell_reads_nothing() {
+    use benilla_protocol::messages::{ItemInfo, ItemSpellEntry, ItemUseSpell};
+
+    const MINUS_ONE: u32 = u32::MAX;
+    const BADGE: u32 = 9_159;
+    let badge = || SpellDisplay {
+        start_recovery_ms: 1500,
+        ..Default::default()
+    };
+    let block = |index, spell_id| ItemSpellEntry {
+        index,
+        spell_id,
+        trigger: 0,
+        charges: 0,
+        cooldown_ms: -1,
+        category: 0,
+        category_cooldown_ms: -1,
+    };
+    let read = |second: bool| {
+        let mut app = food_app(false);
+        let mut spells = vec![block(0, MINUS_ONE)];
+        if second {
+            spells.push(block(1, FOOD_SPELL));
+        }
+        app.world_mut().resource_mut::<Items>().insert_template(
+            FOOD_ITEM,
+            Some(ItemInfo {
+                spells,
+                use_spell: Some(ItemUseSpell {
+                    spell_id: MINUS_ONE,
+                    cooldown_ms: -1,
+                    category: 0,
+                    category_cooldown_ms: -1,
+                }),
+                ..crate::items::test_template("Unfired Ancient Blade")
+            }),
+        );
+        app.world_mut().resource_mut::<Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(
+                [(BADGE, badge()), (FOOD_SPELL, SpellDisplay::default())]
+                    .into_iter()
+                    .collect(),
+            );
+        let now = Instant::now();
+        let mut cooldowns = app.world_mut().resource_mut::<Cooldowns>();
+        assert!(cooldowns.start_gcd(
+            BADGE,
+            &badge(),
+            now,
+            &crate::spell::SpellModifiers::default(),
+            1.0
+        ));
+        cooldowns.apply_wire_item_cooldown(FOOD_ITEM, FOOD_SPELL, now);
+        let mut script = UiScript::new().unwrap();
+        script.set_now(100.0);
+        app.insert_non_send_resource(script);
+        live_eval::<Vec<String>>(
+            &mut app,
+            "local out = {} \
+             local function put(s, d, e) out[#out + 1] = (s == 0 and '0' or 'armed') .. ',' \
+               .. d .. ',' .. e end \
+             put(GetItemCooldown(1487)) \
+             put(GetActionCooldown(1)) \
+             return out",
+        )
+    };
+
+    assert_eq!(read(false), ["0,0,0", "0,0,0"], "-1 alone: nothing read");
+    assert_eq!(
+        read(true),
+        ["armed,30,1", "armed,30,1"],
+        "the positive block after it reads its record"
+    );
+}
+
 /// A possessed unit's bar (the pet bar paged onto the main bar): a pet spell slot walks with
 /// the pet as caster and reads the pet's power, an order is usable, an empty word is grey, and
 /// with the pet not streamed its spell is grey (`0x5a9e20`).
