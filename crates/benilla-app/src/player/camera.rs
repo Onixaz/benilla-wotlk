@@ -2340,10 +2340,10 @@ mod tests {
     #[test]
     fn a_seated_eye_is_held_off_the_water_unless_the_arm_is_in() {
         use avian3d::prelude::PhysicsPlugins;
-        use benilla_world::collision::{CameraLens, MoverTraceExclusions, WorldCollision};
+        use benilla_world::collision::{CameraLens, WorldCollision};
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        app.init_resource::<MoverTraceExclusions>().add_plugins((
+        app.add_plugins((
             MinimalPlugins,
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
@@ -2434,10 +2434,10 @@ mod tests {
     #[test]
     fn the_arm_starts_at_the_pivot_of_every_body() {
         use avian3d::prelude::{Collider, PhysicsPlugins, RigidBody};
-        use benilla_world::collision::{CameraLens, MoverTraceExclusions, WorldCollision};
+        use benilla_world::collision::{CameraLens, WorldCollision};
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        app.init_resource::<MoverTraceExclusions>().add_plugins((
+        app.add_plugins((
             MinimalPlugins,
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),

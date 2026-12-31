@@ -1528,7 +1528,6 @@ mod tests {
         .init_resource::<avian3d::prelude::PhysicsLengthUnit>()
         .init_resource::<avian3d::collider_tree::ColliderTrees>()
         .init_resource::<avian3d::collider_tree::MovedProxies>()
-        .init_resource::<benilla_world::collision::MoverTraceExclusions>()
         .init_resource::<Stand>()
         .init_resource::<Published>()
         .add_message::<crate::net::FieldChanged>()

@@ -786,10 +786,6 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         IdleHandler::Movement,
     ),
     ("::player::controller::control", IdleHandler::Movement),
-    (
-        "::go_anim::publish_ghost_door_exclusions",
-        IdleHandler::Movement,
-    ),
     ("::player::drunk::wobble_mover", IdleHandler::WorldFrame),
     ("::player::follow::steer_follow", IdleHandler::WorldFrame),
     (

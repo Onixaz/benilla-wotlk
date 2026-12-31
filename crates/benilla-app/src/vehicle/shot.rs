@@ -1025,7 +1025,6 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         app.add_message::<crate::creature_anim::CastEvent>()
             .add_message::<crate::creature_anim::AnimSoundEvent>();
-        app.init_resource::<benilla_world::collision::MoverTraceExclusions>();
         app.add_plugins((
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),

@@ -24,7 +24,6 @@ use bevy::prelude::*;
 
 use crate::net::{GuidIndex, ObjectStore};
 use benilla_protocol::field::gameobject_state_of;
-use benilla_world::schedule::WorldStage;
 
 /// `GO_STATE_ACTIVE` (vmangos `GOState`): open, and passable.
 pub(crate) const GO_STATE_ACTIVE: u32 = 0;
@@ -179,10 +178,6 @@ pub(crate) fn go_animates(type_id: i32) -> bool {
         0 | 1 | 2 | 3 | 6 | 8 | 9 | 10 | 12 | 16 | 17 | 18 | 19 | 23 | 24 | 26 | 27 | 28 | 29 | 30
     )
 }
-
-/// `GAMEOBJECT_TYPE_DOOR`, the one type a ghost's mover trace drops; also what an absent
-/// `GAMEOBJECT_TYPE_ID` means, since vmangos omits zero-valued fields.
-const GO_TYPE_DOOR: i32 = 0;
 
 /// Types whose collider follows the state: DOOR and BUTTON. The static hull cannot swing with the
 /// mesh, so an open one disables it; a chest keeps its collider in every state.
@@ -979,38 +974,6 @@ fn arm_loaded_collision(
     reconcile_go_collision(&mut commands, &gos, arrived);
 }
 
-/// A ghost walks through doors: the mover's mask gains bit `0x8000` for a player body with
-/// `PLAYER_FLAGS` ghost bit `0x10`, and the game object's candidacy virtual (vtable `+0x50`) tests
-/// it to refuse type DOOR. Nothing else about a ghost's collision differs; the flag is the mover's,
-/// so a possessed creature never sets it.
-fn publish_ghost_door_exclusions(
-    mut exclusions: ResMut<benilla_world::collision::MoverTraceExclusions>,
-    mover: Query<&ObjectStore, With<crate::net::Embodied>>,
-    doors: Query<(Entity, &ObjectStore, &crate::net::NetEntity), With<Collider>>,
-) {
-    let ghost = mover.single().is_ok_and(|s| s.0.player_is_ghost());
-    if !ghost {
-        // Clear only when non-empty, so a living player's frames never trip change detection.
-        if !exclusions.0.is_empty() {
-            exclusions.0.clear();
-        }
-        return;
-    }
-    exclusions.0.clear();
-    exclusions.0.extend(
-        doors
-            .iter()
-            .filter(|(_, store, net)| ghost_passable(net.kind, store.0.gameobject_type_id()))
-            .map(|(entity, _, _)| entity),
-    );
-}
-
-/// Whether a ghost's mover trace drops this collider: a GameObject of type DOOR. The kind test
-/// matters: an absent `GAMEOBJECT_TYPE_ID` reads `0`, DOOR, and a unit has no GameObject block.
-fn ghost_passable(kind: benilla_protocol::EntityKind, type_id: i32) -> bool {
-    kind == benilla_protocol::EntityKind::GameObject && type_id == GO_TYPE_DOOR
-}
-
 /// What the scene walk reads per animated GameObject: its model, player, state machine, park state
 /// and world frame.
 pub(crate) type ScannedGo = (
@@ -1082,14 +1045,6 @@ pub(crate) fn plugin(app: &mut App) {
             .chain()
             .in_set(GoCompletion),
     );
-    // In the movement idle (`0x6f1490`), ahead of the mover: `WorldCollision::cast_mover` reads the
-    // set inside the player controller, and a later step would hand it the previous frame's doors.
-    app.add_systems(
-        crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
-        publish_ghost_door_exclusions
-            .in_set(WorldStage::Input)
-            .before(crate::player::PlayerControlSet),
-    );
 }
 
 #[cfg(test)]
@@ -1097,30 +1052,6 @@ mod tests {
     use super::*;
     use benilla_world::model_fade::DespawnFade;
     use std::time::Duration;
-
-    /// An absent `GAMEOBJECT_TYPE_ID` reads `0`, DOOR, on every unit, so the kind must be checked.
-    #[test]
-    fn a_ghosts_trace_drops_doors_and_only_doors() {
-        use benilla_protocol::EntityKind;
-
-        assert!(
-            ghost_passable(EntityKind::GameObject, 0),
-            "a DOOR GameObject is what the reference's refuses to make a candidate"
-        );
-        assert!(
-            !ghost_passable(EntityKind::GameObject, 1),
-            "a BUTTON is not — it shares the state-driven collider lane, not this one; the \
-             reference's predicate is an equality against 0"
-        );
-        assert!(
-            !ghost_passable(EntityKind::Unit, 0),
-            "and a UNIT reading type 0 is the absent field, not a door: units keep colliding"
-        );
-        assert!(
-            !ghost_passable(EntityKind::Player, 0),
-            "same for a player — the absent-field trap is not unit-specific"
-        );
-    }
 
     /// vmangos omits the zero field, so `None` is ACTIVE, open, for every door that spawns open.
     #[test]

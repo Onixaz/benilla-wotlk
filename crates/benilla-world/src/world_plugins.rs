@@ -178,7 +178,6 @@ impl Plugin for WorldFoundation {
             // The collider-set stamp cached collision answers are dated by; a removal is stamped in
             // `First`, before any consumer.
             .init_resource::<crate::collision::ColliderEpoch>()
-            .init_resource::<crate::collision::MoverTraceExclusions>()
             .add_systems(First, crate::collision::track_collider_removals);
         // No pre-step transform propagation: a body's place is the one its own step or the scene's
         // animate wrote; an opening door's hull reaches physics a frame late. No write-back: no

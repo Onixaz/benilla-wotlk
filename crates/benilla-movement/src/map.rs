@@ -574,6 +574,72 @@ mod tests {
         }
     }
 
+    /// One flat chunk, dished in the middle, alone on the map.
+    struct Fenced(Chunk);
+
+    impl TileData for Fenced {
+        fn chunk(&self, row: u32, col: u32) -> Option<&Chunk> {
+            (row == 1 && col == 1).then_some(&self.0)
+        }
+    }
+
+    impl MapData for Fenced {
+        fn wmo_only(&self) -> bool {
+            false
+        }
+        fn tile(&self, row: u32, col: u32) -> Tile<'_> {
+            match (row, col) {
+                (32, 32) => Tile::Loaded(self),
+                _ => Tile::Absent,
+            }
+        }
+    }
+
+    /// An impassable chunk's fence (`0x7a43d0`) stands on each side the query reaches past, faces
+    /// out of the chunk, and rises from the chunk's lowest height, never below it.
+    #[test]
+    fn an_impassable_chunk_is_fenced_outwards_from_its_floor_up() {
+        let mut heights = [0.0; 145];
+        heights[4 * 17 + 4] = -12.0;
+        let mut map = Fenced(Chunk {
+            row: 513,
+            col: 513,
+            z: 0.0,
+            heights,
+            holes: 0,
+            impassable: true,
+            doodads: Vec::new(),
+            objects: Vec::new(),
+            liquids: Vec::new(),
+        });
+        let b = terrain::chunk_bounds(&map.0);
+        let centre = [(b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5];
+        // Inside the chunk's neighbourhood alone, past all four sides.
+        let query = Bounds::new(
+            Vec3::new(b.min.x - 1.0, b.min.y - 1.0, 1.0),
+            Vec3::new(b.max.x + 1.0, b.max.y + 1.0, 3.0),
+        );
+        let (mut facets, mut ids) = (Vec::new(), Vec::new());
+        query_facets(&map, &query, &query, 0, &mut facets, &mut ids);
+        assert_eq!(facets.len(), 8, "four sides, two triangles each");
+        for f in &facets {
+            let n = f.plane.n;
+            assert_eq!(n.z, 0.0);
+            let mid = [
+                f.v.iter().map(|v| v.x).sum::<f32>() / 3.0,
+                f.v.iter().map(|v| v.y).sum::<f32>() / 3.0,
+            ];
+            assert!(n.x * (mid[0] - centre[0]) + n.y * (mid[1] - centre[1]) > 0.0);
+            assert!(f
+                .v
+                .iter()
+                .all(|v| v.z == -12.0 || v.z == -12.0 + FENCE_HEIGHT));
+        }
+        map.0.impassable = false;
+        query_facets(&map, &query, &query, 0, &mut facets, &mut ids);
+        assert!(facets.is_empty());
+    }
+
     /// The ceiling is its triangle's plane (`0x7ad700`): each grid height at its corner, the mean along an edge.
     #[test]
     fn the_flight_ceiling_is_the_plane_of_the_triangle_there() {

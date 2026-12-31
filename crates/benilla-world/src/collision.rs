@@ -6,10 +6,7 @@
 //! faces plus a blended rest); terrain, doodads and GameObjects sit on the default layer, which the
 //! body and the camera see.
 
-use avian3d::character_controller::move_and_slide::{
-    MoveAndSlide, MoveAndSlideConfig, MoveAndSlideHitData, MoveAndSlideHitResponse,
-    MoveAndSlideOutput, MoveHitData,
-};
+use avian3d::character_controller::move_and_slide::MoveAndSlide;
 use avian3d::prelude::*;
 use bevy::ecs::component::Component;
 use bevy::ecs::lifecycle::RemovedComponents;
@@ -183,11 +180,6 @@ pub struct PickOccluder;
 #[derive(Component)]
 pub struct WalkGround;
 
-/// Colliders the local mover's trace skips this frame (the game's half of the reference's
-/// per-trace mask), applied by [`WorldCollision::cast_mover`]; empty on an ordinary frame.
-#[derive(Resource, Default)]
-pub struct MoverTraceExclusions(pub bevy::ecs::entity::EntityHashSet);
-
 /// A liquid's level surface at the origin, 10 yd wide, for the tests here and in the crates above.
 #[cfg(any(test, feature = "test-support"))]
 pub fn waterline_for_tests() -> impl bevy::prelude::Bundle {
@@ -211,7 +203,6 @@ pub fn waterline_for_tests() -> impl bevy::prelude::Bundle {
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct WorldCollision<'w, 's> {
     ms: MoveAndSlide<'w, 's>,
-    exclusions: bevy::ecs::system::Res<'w, MoverTraceExclusions>,
 }
 
 impl WorldCollision<'_, '_> {
@@ -256,30 +247,6 @@ impl WorldCollision<'_, '_> {
                 &SpatialQueryFilter::from_mask(LayerMask(CollisionLayer::Liquid.to_bits())),
             )
             .map(|h| h.distance)
-    }
-
-    /// Sweep `shape` along `movement` against the body's world.
-    pub fn cast_body(
-        &self,
-        shape: &Collider,
-        from: Vec3,
-        movement: Vec3,
-        skin_width: f32,
-    ) -> Option<MoveHitData> {
-        self.cast_body_with(shape, from, movement, skin_width, &Self::body_filter())
-    }
-
-    /// [`cast_body`](Self::cast_body) against a caller-supplied filter: the mover's own trace mask,
-    /// which the shared [`body_filter`](Self::body_filter) must not carry.
-    fn cast_body_with(
-        &self,
-        shape: &Collider,
-        from: Vec3,
-        movement: Vec3,
-        skin_width: f32,
-        filter: &SpatialQueryFilter,
-    ) -> Option<MoveHitData> {
-        one_sided::cast_move(&self.ms, shape, from, movement, skin_width, filter)
     }
 
     /// The nearest thing the camera's trace meets along `movement` (`0x77f310`), from either side: the
@@ -356,96 +323,6 @@ impl WorldCollision<'_, '_> {
     /// A one-sided ray against the body's world.
     pub fn ray_body(&self, origin: Vec3, dir: Dir3, max_distance: f32) -> Option<RayHitData> {
         one_sided::cast_ray(&self.ms, origin, dir, max_distance, &Self::body_filter())
-    }
-
-    /// Move `shape` by `velocity` for `delta_time`, sliding along what it hits.
-    pub fn slide_body(
-        &self,
-        shape: &Collider,
-        shape_position: Vec3,
-        velocity: Vec3,
-        delta_time: std::time::Duration,
-        config: &MoveAndSlideConfig,
-        on_hit: impl FnMut(MoveAndSlideHitData) -> MoveAndSlideHitResponse,
-    ) -> MoveAndSlideOutput {
-        self.slide_body_with(
-            shape,
-            shape_position,
-            velocity,
-            delta_time,
-            config,
-            &Self::body_filter(),
-            on_hit,
-        )
-    }
-
-    /// [`slide_body`](Self::slide_body) against a caller-supplied filter.
-    fn slide_body_with(
-        &self,
-        shape: &Collider,
-        shape_position: Vec3,
-        velocity: Vec3,
-        delta_time: std::time::Duration,
-        config: &MoveAndSlideConfig,
-        filter: &SpatialQueryFilter,
-        on_hit: impl FnMut(MoveAndSlideHitData) -> MoveAndSlideHitResponse,
-    ) -> MoveAndSlideOutput {
-        one_sided::move_and_slide(
-            &self.ms,
-            shape,
-            shape_position,
-            velocity,
-            delta_time,
-            config,
-            filter,
-            on_hit,
-        )
-    }
-
-    /// [`cast_body`](Self::cast_body) with this frame's [`MoverTraceExclusions`]. In the reference
-    /// the mover's trace mask gains `0x8000` when it drives a player in ghost form, and the
-    /// GameObject candidacy virtual then drops every DOOR (type 0) from the gather: a ghost walks
-    /// through closed doors. Only the mover's own sweeps take it; the shared
-    /// [`body_filter`](Self::body_filter) keeps its doors.
-    pub fn cast_mover(
-        &self,
-        shape: &Collider,
-        from: Vec3,
-        movement: Vec3,
-        skin_width: f32,
-    ) -> Option<MoveHitData> {
-        self.cast_body_with(shape, from, movement, skin_width, &self.mover_filter())
-    }
-
-    /// [`slide_body`](Self::slide_body) with this frame's [`MoverTraceExclusions`].
-    pub fn slide_mover(
-        &self,
-        shape: &Collider,
-        shape_position: Vec3,
-        velocity: Vec3,
-        delta_time: std::time::Duration,
-        config: &MoveAndSlideConfig,
-        on_hit: impl FnMut(MoveAndSlideHitData) -> MoveAndSlideHitResponse,
-    ) -> MoveAndSlideOutput {
-        self.slide_body_with(
-            shape,
-            shape_position,
-            velocity,
-            delta_time,
-            config,
-            &self.mover_filter(),
-            on_hit,
-        )
-    }
-
-    /// [`body_filter`](Self::body_filter) minus this frame's exclusions; no allocation when empty.
-    fn mover_filter(&self) -> SpatialQueryFilter {
-        Self::body_filter().with_excluded_entities(self.exclusions.0.iter().copied())
-    }
-
-    /// Every front-facing triangle in a box around `at`: the step probe's face gather.
-    pub fn faces_near_body(&self, at: Vec3, half: Vec3, limit: usize) -> Vec<one_sided::FaceProbe> {
-        one_sided::faces_near(&self.ms, at, half, &Self::body_filter(), limit)
     }
 }
 
@@ -999,8 +876,7 @@ mod moved_position_sync {
     }
 }
 
-/// `cameraWaterCollision` is a trace mask: the waterline stops the camera boom only with it set,
-/// and never the walking body.
+/// `cameraWaterCollision` is a trace mask: the waterline stops the camera boom only with it set.
 #[cfg(test)]
 mod liquid_trace_mask {
     use super::*;
@@ -1017,7 +893,6 @@ mod liquid_trace_mask {
             PhysicsPlugins::new(bevy::app::PostUpdate),
         ));
         app.init_asset::<Mesh>();
-        app.init_resource::<MoverTraceExclusions>();
         app.world_mut().spawn(waterline_for_tests());
         app.finish();
         app.cleanup();
@@ -1051,21 +926,6 @@ mod liquid_trace_mask {
             .expect("system runs")
     }
 
-    /// The walking body on the same drop.
-    fn descend_body(app: &mut App) -> Option<f32> {
-        app.world_mut()
-            .run_system_once(move |c: WorldCollision| {
-                c.cast_body(
-                    &Collider::sphere(0.3),
-                    Vec3::new(0.0, 3.0, 0.0),
-                    Vec3::new(0.0, -6.0, 0.0),
-                    0.0,
-                )
-                .map(|h| h.distance)
-            })
-            .expect("system runs")
-    }
-
     /// A waterline at `y = 0` in real MCLQ cells (a chunk's 33.333 yd over 8, 4.167 yd).
     fn flooded_world() -> App {
         let mut app = App::new();
@@ -1076,7 +936,6 @@ mod liquid_trace_mask {
             PhysicsPlugins::new(bevy::app::PostUpdate),
         ));
         app.init_asset::<Mesh>();
-        app.init_resource::<MoverTraceExclusions>();
         const CELL: f32 = 33.333_332 / 8.0;
         const N: usize = 32;
         let half = CELL * N as f32 * 0.5;
@@ -1199,11 +1058,6 @@ mod liquid_trace_mask {
             descend_camera(&mut app, false),
             None,
             "with the CVar off the camera passes through, exactly as it did before this existed"
-        );
-        assert_eq!(
-            descend_body(&mut app),
-            None,
-            "and the BODY passes through either way — a swimmer is not stopped by their own water"
         );
     }
 

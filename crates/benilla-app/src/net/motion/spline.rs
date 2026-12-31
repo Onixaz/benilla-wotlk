@@ -1762,7 +1762,6 @@ mod server_moved_players {
     /// The hollow, and one `kind` body on the chord over its floor.
     fn hollow(kind: EntityKind) -> (App, Entity) {
         let mut app = App::new();
-        app.init_resource::<benilla_world::collision::MoverTraceExclusions>();
         app.add_plugins((
             MinimalPlugins,
             bevy::transform::TransformPlugin,

@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::Face;
 
 use crate::clutter::{scatter_tile_clutter, ClutterChunk, ClutterConfig, GroundClutter};
-use crate::collision::{walk_layers, GroundDecalSurface, PickOccluder, WalkGround};
+use crate::collision::{GroundDecalSurface, PickOccluder, WalkGround};
 use crate::interior::WmoResidency;
 use crate::lighting::SharedLightBuffer;
 use crate::liquid::{spawn_liquids, LiquidAssets};
@@ -37,7 +37,7 @@ mod weld;
 pub(crate) mod window;
 
 pub(crate) use collider::finish_colliders;
-use collider::{impassable_wall_data, terrain_collider_data};
+use collider::terrain_collider_data;
 use furnish::furnish_tile_cells;
 use merge::{flush_static_merge, StaticMerge};
 use spawn::prop_light::WmoDoodadInst;
@@ -163,7 +163,6 @@ impl TerrainStreamer {
             furnished: true,
             placements: Vec::new(),
             liquid: Vec::new(),
-            wall: None,
             clutter: Vec::new(),
             welds: Vec::new(),
             merged: Vec::new(),
@@ -189,8 +188,6 @@ struct TileState {
     /// The uniqueIds of the placements this tile references, released when it unloads.
     placements: Vec<u32>,
     liquid: Vec<Entity>,
-    /// The impassable-chunk wall collider, a body of its own since its audience differs.
-    wall: Option<Entity>,
     /// The per-chunk `ClutterChunk`s, whose meshes are children and despawn with them.
     clutter: Vec<Entity>,
     /// The welded doodad hull colliders of the placements that registered here first.
@@ -827,7 +824,6 @@ fn stream_terrain(
                     furnished: false,
                     placements: Vec::new(),
                     liquid: Vec::new(),
-                    wall: None,
                     clutter: Vec::new(),
                     welds: Vec::new(),
                     merged: Vec::new(),
@@ -865,9 +861,6 @@ fn stream_terrain(
         });
         // One static trimesh per tile from the drawn chunks, built off-thread, riding the root.
         let collider_data = terrain_collider_data(&adt.chunks);
-        // The impassable-chunk fences are a second collider, on the walk layer only: the reference
-        // emits them into the movement box gather alone, never its segment and ray path.
-        let wall_data = impassable_wall_data(&adt.chunks);
         // The root draws nothing: it carries the collider and surface roles, and its cells of
         // 4×4 chunks are children, a unit small enough for the exterior and frustum culls.
         // `furnish_tile_cells` spawns them a few per frame; the root keeps the visibility chain.
@@ -890,15 +883,6 @@ fn stream_terrain(
             tile_ent.insert(TileSounds(adt.sound_emitters.clone()));
         }
         tile.entity = Some(tile_ent.id());
-        tile.wall = wall_data.map(|(verts, tris)| {
-            commands
-                .spawn(PendingCollider::new(
-                    build_collider_task(verts, tris),
-                    Some(walk_layers()),
-                    true,
-                ))
-                .id()
-        });
         tile.material = Some(material);
         activity.tiles_spawned += 1;
 
@@ -1233,12 +1217,10 @@ fn release_world(
 }
 
 fn despawn_tile_owned(commands: &mut Commands, t: &TileState) {
-    for e in t.entity.into_iter().chain(t.wall) {
-        commands.entity(e).try_despawn();
-    }
     for &e in t
-        .liquid
+        .entity
         .iter()
+        .chain(&t.liquid)
         .chain(&t.clutter)
         .chain(&t.welds)
         .chain(&t.merged)
@@ -1601,7 +1583,6 @@ mod straddler_tests {
             furnished: false,
             placements: uids.to_vec(),
             liquid: Vec::new(),
-            wall: None,
             clutter: Vec::new(),
             welds: Vec::new(),
             merged: Vec::new(),

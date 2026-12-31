@@ -6956,7 +6956,6 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
 
     let mut app = app();
     // `WorldCollision`, over an empty world.
-    app.init_resource::<benilla_world::collision::MoverTraceExclusions>();
     app.add_plugins((
         bevy::transform::TransformPlugin,
         bevy::asset::AssetPlugin::default(),
