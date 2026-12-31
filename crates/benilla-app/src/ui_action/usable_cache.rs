@@ -1624,6 +1624,73 @@ pub(crate) mod tests {
         );
     }
 
+    /// An `ALL` packet's removal does not count for the reader's `changed` (`0x72fb6e`), so an aura
+    /// with no effect on usability leaves by one with no update; a single update's removal runs one.
+    #[test]
+    fn an_all_packets_removal_runs_no_reader_update() {
+        const AURA: u32 = 6673;
+        for all in [false, true] {
+            let mut app = App::new();
+            populate(
+                app.world_mut(),
+                vec![(AURA, SpellDisplay::default())],
+                &[],
+                &[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                    (FIELD_UNIT_HEALTH, 100),
+                ],
+            );
+            app.world_mut().init_resource::<Time<Real>>();
+            app.world_mut()
+                .insert_resource(crate::net::SelfGuid(Some(ME)));
+            app.world_mut()
+                .insert_resource(crate::ui_cast::UnitCasts::default());
+            app.add_plugins(crate::unit_auras::UnitAurasPlugin);
+            let script = benilla_ui::script::UiScript::new().expect("VM");
+            script
+                .run(
+                    "seen = '' \
+                     local f = CreateFrame('Frame') \
+                     f:RegisterEvent('SPELL_UPDATE_USABLE') \
+                     f:SetScript('OnEvent', function(self, event) \
+                         seen = seen .. event .. ' ' \
+                     end)",
+                )
+                .expect("the listener");
+            app.world_mut().insert_non_send_resource(script);
+            let packet = |all, aura: Option<u32>| {
+                benilla_protocol::SessionEvent::AuraUpdate(benilla_protocol::messages::AuraUpdate {
+                    unit: ME,
+                    all,
+                    slots: vec![(
+                        5,
+                        aura.map(|spell_id| benilla_protocol::messages::AuraRecord {
+                            spell_id,
+                            flags: 1,
+                            level: 80,
+                            stacks: 1,
+                            caster: Some(ME),
+                            duration_ms: None,
+                        }),
+                    )],
+                })
+            };
+            let seen = |app: &mut App| -> String {
+                let script = app
+                    .world()
+                    .non_send_resource::<benilla_ui::script::UiScript>();
+                let seen: String = script.eval("return seen").expect("the record");
+                script.run("seen = ''").expect("the reset");
+                seen
+            };
+            crate::net::handlers::dispatch(app.world_mut(), vec![packet(false, Some(AURA))]);
+            assert_eq!(seen(&mut app), "SPELL_UPDATE_USABLE ");
+            crate::net::handlers::dispatch(app.world_mut(), vec![packet(all, None)]);
+            let want = if all { "" } else { "SPELL_UPDATE_USABLE " };
+            assert_eq!(seen(&mut app), want, "ALL: {all}");
+        }
+    }
+
     /// A type-262 aura's packet runs its full update (`0x724a20`) ahead of the reader's (`0x72fbfb`), flipping the slot's byte.
     #[test]
     fn a_262_aura_moves_the_bar_usable_byte() {
