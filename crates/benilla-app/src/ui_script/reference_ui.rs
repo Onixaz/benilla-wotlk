@@ -311,30 +311,61 @@ mod tests {
         assert!(!table.names().is_empty());
         let s = UiScript::new().unwrap();
         super::seat_class_names(&s);
+        // 12340's pick (0x7159e0): the asked gender's column, else the other's, else the name.
+        let pick = |first: &str, second: &str, name: &str| -> String {
+            [first, second, name]
+                .into_iter()
+                .find(|t| !t.is_empty())
+                .unwrap_or_default()
+                .to_owned()
+        };
         for row in table.names() {
-            let got: String = s
+            let got: (String, String) = s
                 .eval(&format!(
-                    "local t = {{}} FillLocalizedClassList(t, false) return t[{:?}]",
+                    "local m, f = {{}}, {{}} FillLocalizedClassList(m, false) \
+                     FillLocalizedClassList(f, true) return m[{0:?}], f[{0:?}]",
                     row.file
                 ))
                 .unwrap();
-            assert_eq!(got, row.name, "{}", row.file);
+            let want = (
+                pick(&row.male, &row.female, &row.name),
+                pick(&row.female, &row.male, &row.name),
+            );
+            assert_eq!(got, want, "{}", row.file);
         }
 
         let own = UiScript::new().unwrap();
-        own.set_class_names(vec![benilla_ui::script::ClassNames {
-            file: "WARRIOR".into(),
-            name: "Own".into(),
-            ..Default::default()
-        }]);
+        own.set_class_names(vec![
+            benilla_ui::script::ClassNames {
+                file: "WARRIOR".into(),
+                name: "Own".into(),
+                female: "Own female".into(),
+                male: "Own male".into(),
+            },
+            benilla_ui::script::ClassNames {
+                file: "PRIEST".into(),
+                name: "Own priest".into(),
+                female: "Own priestess".into(),
+                male: String::new(),
+            },
+        ]);
         super::seat_class_names(&own);
-        let (warrior, mage): (String, Option<String>) = own
-            .eval("local t = {} FillLocalizedClassList(t) return t.WARRIOR, t.MAGE")
+        let got: (String, String, String, String, Option<String>) = own
+            .eval(
+                "local m, f = {}, {} FillLocalizedClassList(m) FillLocalizedClassList(f, true) \
+                 return m.WARRIOR, f.WARRIOR, m.PRIEST, f.PRIEST, m.MAGE",
+            )
             .unwrap();
         assert_eq!(
-            (warrior.as_str(), mage),
-            ("Own", None),
-            "its own rows stand"
+            got,
+            (
+                "Own male".into(),
+                "Own female".into(),
+                "Own priestess".into(),
+                "Own priestess".into(),
+                None
+            ),
+            "its own rows stand, each gender's column picked as 12340 picks it"
         );
     }
 
