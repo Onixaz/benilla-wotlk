@@ -2333,7 +2333,12 @@ mod tests {
     /// at once on the live path (`0x6eea67` -> `0x98bff0`), which starts the block's fall
     /// (`0x988370` at `0x98c02a`), and sends `MSG_MOVE_STOP_SWIM` at once (`0x6eeb09` ->
     /// `0x7413f0`, through `0x9904e0`), with the fall and its tail and no SWIMMING. The status bit
-    /// reads the stopped block and falls in the same decision (`0x730ec5`).
+    /// reads the stopped block and falls in the same decision (`0x730ec5`). The fall then takes
+    /// the body's height from the path: a falling body keeps only the move's level part
+    /// (`0x762e71` -> `0x75ee00`), its height the fall's (`0x7618b0`). Here, with no ground, it
+    /// sinks from where it stopped back under the start's line and starts (which ends the fall),
+    /// and the path lifts the swimmer out again in the next frame: each start is stopped in the
+    /// frame after it, at once on the path, and nothing else goes out while it rides.
     #[test]
     fn a_server_path_out_of_deep_water_sends_its_stop_on_the_path() {
         use crate::creature_anim::move_flags as mf;
@@ -2348,10 +2353,15 @@ mod tests {
         rx.try_iter().for_each(drop);
         drive_to(&mut app, [LAKE + 2.0, 0.0, SURFACE + 1.0], 1000);
         let mut seen = None;
+        // From the stop on, while the path rides: whether the body swims, and its height.
+        let mut after = Vec::new();
         let ride = ride_path(&mut app, &rx, 90, |i, p| {
             if !p.swimming && seen.is_none() {
                 let falls = p.driven.block.flags & FALLING != 0;
                 seen = Some((i, p.server_riding, p.swim_status, falls));
+            }
+            if seen.is_some() && p.server_riding {
+                after.push((p.swimming, p.pos.y));
             }
         });
         let (at, riding, status, falls) = seen.expect("the swim stops");
@@ -2368,9 +2378,24 @@ mod tests {
             .map(|s| (s.0, s.2.what))
             .collect();
         assert_eq!(
-            riding,
-            [(at, PathSent::StopSwim)],
-            "one STOP_SWIM, in the stop's frame on the live path, and nothing else while it rides"
+            riding.first(),
+            Some(&(at, PathSent::StopSwim)),
+            "the STOP_SWIM first, in the stop's frame on the live path: {riding:?}"
+        );
+        assert!(
+            riding.len() > 1
+                && riding[1..].len() % 2 == 0
+                && riding[1..].chunks(2).all(|w| {
+                    w[0].1 == PathSent::StartSwim && w[1] == (w[0].0 + 1, PathSent::StopSwim)
+                }),
+            "the fall takes the body back in, each start stopped the next frame, nothing else: \
+             {riding:?}"
+        );
+        assert!(
+            after
+                .windows(2)
+                .all(|w| w[0].0 || w[1].0 || w[1].1 <= w[0].1),
+            "falling, the body never rises with the path: {after:?}"
         );
         let swim = ride.swim.expect("the stop's frame");
         assert!(
