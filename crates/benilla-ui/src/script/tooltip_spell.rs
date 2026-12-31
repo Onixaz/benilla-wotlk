@@ -1,5 +1,5 @@
 //! The spell and aura tooltip content, in the line order of the spell builder and the aura builder:
-//! name and rank; cost and range; cast time and cooldown (omitted for a passive spell, with no
+//! name and rank; cost and range; cast time and cooldown (omitted for a passive or craft spell, with no
 //! "Passive" line); the required item class, then form, white when met and red when not; reagents,
 //! a missing one inline red; the description, gold (white on an aura). `SetPlayerBuff`, and
 //! `SetUnitAura` and its siblings on a timed aura, add the gold time-remaining line.
@@ -43,8 +43,8 @@ pub struct SpellTooltipView {
     /// "Uses all Pyrite" and its kin, for a spell with `AttributesEx` bit 2.
     pub use_all_power: Option<String>,
     pub range: Option<String>,
-    /// The cast cell ("1.5 sec cast", "Instant", "Next melee", "Channeled"); `None` is a passive
-    /// spell, whose cast and cooldown line is omitted.
+    /// The cast cell ("1.5 sec cast", "Instant", "Next melee", "Channeled"); `None` omits the cast and
+    /// cooldown line, as for a passive or craft spell (`0x624432`-`0x624457`).
     pub cast_time: Option<String>,
     /// The cooldown cell (`SPELL_RECAST_TIME_SEC`): `max(RecoveryTime, CategoryRecoveryTime)`, as
     /// Charge's 15 s is in the category column.

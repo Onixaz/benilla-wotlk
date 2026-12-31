@@ -2568,6 +2568,7 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
                 SpellDisplay {
                     name: "Hasted".into(),
                     casting_time_index: ROW,
+                    recovery_ms: 120_000,
                     ..Default::default()
                 },
             ),
@@ -2576,6 +2577,7 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
                 SpellDisplay {
                     name: "Recipe".into(),
                     casting_time_index: ROW,
+                    recovery_ms: 120_000,
                     attributes: 0x20,
                     effects: [24, 0, 0],
                     ..Default::default()
@@ -2653,12 +2655,12 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
             tt:SetSpellByID(900101)
             local hasted = {}
             for i = 1, tt:NumLines() do
-                hasted[#hasted + 1] = _G["TTTextLeft" .. i]:GetText() or ""
+                hasted[#hasted + 1] = (_G["TTTextLeft" .. i]:GetText() or "") .. "/" .. (_G["TTTextRight" .. i]:GetText() or "")
             end
             tt:SetSpellByID(900102)
             local craft = {}
             for i = 1, tt:NumLines() do
-                craft[#craft + 1] = _G["TTTextLeft" .. i]:GetText() or ""
+                craft[#craft + 1] = (_G["TTTextLeft" .. i]:GetText() or "") .. "/" .. (_G["TTTextRight" .. i]:GetText() or "")
             end
             return table.concat(hasted, "|") .. "||" .. table.concat(craft, "|")
             "#,
@@ -2668,15 +2670,16 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
     .expect("a VM");
     let (hasted, craft) = lines.split_once("||").expect("both tooltips");
     assert!(
-        hasted.contains("1.05 sec cast"),
+        hasted.contains("1.05 sec cast") && hasted.contains("cooldown"),
         "the hasted cast line: {hasted}"
     );
     assert!(
-        !craft.contains("sec cast") && !craft.contains("Instant") && !craft.contains("Channeled"),
-        "the craft flag omits the cast line: {craft}"
+        ["sec cast", "Instant", "Channeled", "cooldown"]
+            .iter()
+            .all(|cell| !craft.contains(cell)),
+        "the craft flag omits the cast and cooldown line: {craft}"
     );
 }
-
 
 /// The unit tooltip's owner line names the owner by guid (`0x61e97f` -> `0x74d750`): an owner it
 /// cannot name reads the string lookup of `UNKNOWNOBJECT`, its plural twin first, else

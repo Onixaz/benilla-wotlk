@@ -271,9 +271,8 @@ impl CastTimeCaster {
     }
 }
 
-/// `UNIT_MOD_CAST_SPEED` of the unit `0x7ff180`'s haste multiply reads: the active player's, or
-/// with `is_pet` the active player's charm else summon unit's (`0x7ff22c`-`0x7ff24f`); 1.0 when
-/// no unit resolves (`0x7ff257`).
+/// The haste unit's cast speed, ours or with `is_pet` our charm's else summon's (`0x7ff22c`-`0x7ff24f`);
+/// 1.0 without a unit (`0x7ff257`) or while the server has not sent the field.
 pub(crate) fn haste_cast_speed<'a>(
     player: Option<&benilla_protocol::ObjectFields>,
     lookup: &dyn Fn(u64) -> Option<&'a benilla_protocol::ObjectFields>,
@@ -316,13 +315,8 @@ pub(crate) fn ranged_cast_facts<'a>(
     (attack, delay)
 }
 
-/// `0x6d4920`: the spell whose `Spell.dbc` row and skill line a player spell's rank reads. When
-/// `Targets` bit 0x10 is clear (`0x6d4928`), `AttributesEx2` bit 0x8000000 is clear (`0x6d4938`),
-/// the first effect is not 0x19 (`0x6d4942`), `EquippedItemClass` is 2 (`0x6d494b`) and its
-/// subclass mask is nonzero (`0x6d4954`), the first worn weapon slot a disarm does not hide whose
-/// item class and subclass mask match (`0x6d4960`-`0x6d49a3`) returns that subclass's proficiency
-/// spell (`0x6e0340`); the spell itself otherwise. `None` when the swapped spell has no row
-/// (`0x6dc36e`).
+/// The spell whose row and skill line a rank reads (`0x6d4920`): a weapon spell's is the worn matching
+/// weapon's proficiency spell (`0x6e0340`); `None` when that spell has no row (`0x6dc36e`).
 pub(crate) fn rank_spell<'a>(
     def: &'a benilla_formats::SpellDisplay,
     spell_id: u32,
@@ -409,10 +403,8 @@ pub(crate) fn player_spell_level(
     rank_def.skill_level(spell_skill_value(Some(player), skill_lines, rank_id))
 }
 
-/// `0x7ff070`'s inspect arm (`0x7ff073`-`0x7ff092`): the inspect target's spell rank over five.
-/// Only the active player's own object reads its skill slots (`0x6dc1e9`); any other player's
-/// read every slot and skill value as 0 (`0x6dc2f3`, `0x51a26d`), and no target reads 0
-/// (`0x7ff0cd`).
+/// The inspect target's spell rank over five (`0x7ff073`-`0x7ff092`): only our own object has skill
+/// slots to read (`0x6dc1e9`), so any other player's rank is 0.
 pub(crate) fn inspect_spell_level(
     def: &benilla_formats::SpellDisplay,
     spell_id: u32,

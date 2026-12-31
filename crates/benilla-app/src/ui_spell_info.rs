@@ -112,10 +112,8 @@ pub(crate) trait CallReads {
     fn link_line(&self, _spell_id: u32) -> Option<u32> {
         None
     }
-    /// The live state `0x7ff180` reads past the level: `UNIT_MOD_CAST_SPEED` of the haste unit
-    /// (the active player's, or with `is_pet` its charm else summon unit's, `0x7ff22c`-`0x7ff24f`),
-    /// the active player's `UNIT_FIELD_RANGEDATTACKTIME` (`0x7ff336`) and ranged slot item delay
-    /// (`0x7ff323`); `(1.0, 0, 0)` without one.
+    /// The haste unit's cast speed (`0x7ff22c`-`0x7ff24f`), our ranged attack time (`0x7ff336`) and our
+    /// ranged item's delay (`0x7ff323`); `(1.0, 0, 0)` without one.
     fn cast_time_state(&self, _is_pet: bool) -> (f32, u32, u32) {
         (1.0, 0, 0)
     }

@@ -2373,10 +2373,8 @@ impl LiveState for LiveView<'_, '_> {
             operands: &operands,
         };
         if inspect {
-            // The builder's inspect selector (`0x623951`-`0x623979`), ahead of the pet: the inspect
-            // target's streamed unit; the cost, form and range read it (`0x623bb9`, `0x624bc6`,
-            // `0x624bfc`, `0x623f8d`), while the haste and the ranged weapon scale stay ours
-            // (`0x7ff257`, `0x7ff2ab`).
+            // The inspect target's streamed unit, ahead of the pet (`0x623951`-`0x623979`); the haste and the
+            // ranged weapon scale stay ours (`0x7ff257`, `0x7ff2ab`).
             let guid = self.inspect.inspect_target().unwrap_or(0);
             let entity = (guid != 0)
                 .then(|| self.index.as_ref()?.0.get(&guid).copied())

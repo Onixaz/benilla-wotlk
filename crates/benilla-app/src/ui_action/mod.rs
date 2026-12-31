@@ -226,13 +226,8 @@ impl Spells {
         }
     }
 
-    /// The cast-time getter `0x7ff180`: the `0x7ff070` level-scaled `CastingTimeIndex` row raised to
-    /// its minimum (`0x7ff1eb`), spell-mod op 10 (`0x7ff1f5`), the cast-speed multiply rounded to
-    /// the nearest integer ties-to-even unless `Attributes & 0x30` or `AttributesEx3` bit
-    /// `0x20000000` clears it or the time is not positive (`0x7ff215`-`0x7ff295`), then the ranged
-    /// `Attributes & 0x2` 500 ms (`0x7ff2a5`) and a non-pet player's ranged weapon scale
-    /// (`0x7ff2df`-`0x7ff354`); `allow_negative` false clamps a result at or below zero to 0
-    /// (`0x7ff35b`-`0x7ff36b`). A missing row is 0 before everything (`0x7ff18e`, `0x7ff1ba`).
+    /// A spell's cast time (`0x7ff180`): level row, op 10, haste, the ranged 500 ms, then the weapon scale;
+    /// `allow_negative` false clamps a result at or below zero to 0 (`0x7ff35b`-`0x7ff36b`).
     pub(crate) fn cast_time(
         &self,
         def: &benilla_formats::SpellDisplay,
