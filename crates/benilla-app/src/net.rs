@@ -674,6 +674,11 @@ impl Objects<'_, '_> {
             .map(|s| &s.0)
     }
 
+    /// Our own player's descriptor store, once in the world.
+    pub(crate) fn player_store(&self) -> Option<&ObjectStore> {
+        self.player().and_then(|e| self.stores.get(e).ok())
+    }
+
     /// An item object's countdown cells.
     pub(crate) fn countdowns(&self, guid: u64) -> Option<&crate::items::Countdowns> {
         self.index

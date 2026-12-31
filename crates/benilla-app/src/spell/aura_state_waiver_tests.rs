@@ -771,7 +771,7 @@ fn a_type_316_aura_hastens_the_tooltips_duration_alone() {
         set_unit(&mut r, ME, (&half, false));
         r.aura(ME, 5, flags.map(|f| (OTHER, f)));
         with_world_view(r.app.world_mut(), |l| {
-            l.spell_tooltip(ASKED, false, &|key| {
+            l.spell_tooltip(ASKED, false, false, &|key| {
                 (key == "INT_SPELL_DURATION_SEC").then(|| "%d sec".into())
             })
         })

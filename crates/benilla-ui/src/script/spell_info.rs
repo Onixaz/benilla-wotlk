@@ -23,8 +23,9 @@ pub struct SpellInfo {
     pub cost: i64,
     pub funnel: bool,
     pub power_type: i64,
-    /// The spell's cast time as an unsigned dword, 0 under `Attributes & 0x40`.
-    pub cast_ms: u32,
+    /// The spell's cast time in ms, signed (a negative unclamped row reaches Lua negative), 0
+    /// under `Attributes & 0x40`.
+    pub cast_ms: i32,
     /// `(minRange, maxRange)`; `None` without the player or the caster, which ends the returns
     /// at seven.
     pub range: Option<(f32, f32)>,
