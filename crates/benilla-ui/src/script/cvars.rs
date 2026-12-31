@@ -946,7 +946,8 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
             let Some(n) = lua.coerce_number(v)? else {
                 return Err(mlua::Error::runtime("Usage: SetTerrainMip(value)"));
             };
-            let value = 1 - super::binding_abi::ftol(n);
+            // `_ftol2` (`0x54eb76`), then `1 - n` in 32 bits (`0x54eb80`).
+            let value = 1i32.wrapping_sub(super::binding_abi::ftol(n));
             set_from_engine(
                 &mut crate::script::model_mut_of(lua),
                 "shadowLevel",
@@ -1156,6 +1157,26 @@ mod tests {
         assert!((0..=super::SHADOW_MODE_MAX).all(super::shadow_mode_runs));
         assert!(!super::shadow_mode_runs(-1) && !super::shadow_mode_runs(6));
         assert_eq!(super::shadow_device_max(), super::SHADOW_MODE_MAX);
+    }
+
+    /// The login screens' `SetTerrainMip` (the video options table `0xacd320`, `0x54eb40`): this
+    /// VM's own copy, since the in-game one is the video pairs'. `_ftol2` (`0x54eb76`) answers
+    /// -2147483648 past 32 bits and for NaN, and `1 - n` (`0x54eb80`) wraps in 32 bits.
+    #[test]
+    fn the_glue_terrain_mip_casts_through_ftol2_and_wraps() {
+        let s = UiScript::new_glue().unwrap();
+        s.register_cvars([("shadowLevel", "1")]);
+        for (n, want) in [
+            ("4294967297", "-2147483647"),
+            ("0/0", "-2147483647"),
+            ("-2147483648", "-2147483647"),
+            ("2147483647", "-2147483646"),
+            ("-2.9", "3"),
+        ] {
+            s.run(&format!("SetTerrainMip({n})"))
+                .unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert_eq!(s.cvar("shadowLevel").as_deref(), Some(want), "{n}");
+        }
     }
 
     /// With no view lent the published list answers, and `GetCurrentResolution` still reads the

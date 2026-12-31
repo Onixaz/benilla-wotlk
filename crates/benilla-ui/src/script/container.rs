@@ -695,7 +695,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "ContainerIDToInventoryID",
         lua.create_function(|lua, id: Value| {
-            let id = super::binding_abi::number_arg(
+            let id = super::binding_abi::ftol_arg(
                 lua,
                 id,
                 "Usage: ContainerIDToInventoryID(containerID)",
@@ -717,7 +717,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "SetBagPortraitTexture",
         lua.create_function(|lua, (region, container): (Table, Value)| {
-            let container = super::binding_abi::number_arg(
+            let container = super::binding_abi::ftol_arg(
                 lua,
                 container,
                 "Usage: SetBagPortraitTexture(texture, slot)",
@@ -775,7 +775,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetContainerNumFreeSlots",
         lua.create_function(|lua, bag: Value| {
-            let bag = i64::from(super::binding_abi::number_arg(
+            let bag = i64::from(super::binding_abi::ftol_arg(
                 lua,
                 bag,
                 "Usage: GetContainerFreeSlots(index)",
@@ -816,8 +816,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetContainerItemQuestInfo",
         lua.create_function(|lua, (bag, slot): (Value, Value)| {
             const USAGE: &str = "Usage: GetContainerItemQuestInfo(index, slot)";
-            let bag = i64::from(super::binding_abi::number_arg(lua, bag, USAGE)?);
-            let slot = super::binding_abi::number_arg(lua, slot, USAGE)?;
+            let bag = i64::from(super::binding_abi::ftol_arg(lua, bag, USAGE)?);
+            let slot = super::binding_abi::ftol_arg(lua, slot, USAGE)?;
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");

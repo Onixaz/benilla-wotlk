@@ -101,15 +101,10 @@ const PAIRS: [Pair; 5] = [
     },
 ];
 
-/// `__ftol` truncates toward zero into a qword, and the "%d" these setters format reads its low
-/// dword. Out of range or NaN it stores the integer indefinite `0x8000000000000000`, whose low
-/// dword is 0.
-fn ftol_low(v: f64) -> i32 {
-    if v.is_finite() && v.abs() < 2f64.powi(63) {
-        v.trunc() as i64 as i32
-    } else {
-        0
-    }
+/// Both integer setters call `_ftol2` (`SetTerrainMip` `0x54eb76`, `SetBaseMip` `0x5103d7`), so a
+/// value outside the i32 range or NaN formats as `-2147483648` before the `1 -`.
+fn ftol(v: f64) -> i32 {
+    super::binding_abi::ftol(v)
 }
 
 /// The record's value, or `default` when this VM has no such row.
@@ -160,10 +155,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let (name, text) = match write {
                     Write::Nothing => return Ok(MultiValue::new()),
                     Write::Float(name) => (name, format_f(v)),
-                    Write::OneMinusTrunc(name) => {
-                        (name, 1i32.wrapping_sub(ftol_low(v)).to_string())
-                    }
-                    Write::TruncOneMinus(name) => (name, ftol_low(1.0 - v).to_string()),
+                    Write::OneMinusTrunc(name) => (name, 1i32.wrapping_sub(ftol(v)).to_string()),
+                    Write::TruncOneMinus(name) => (name, ftol(1.0 - v).to_string()),
                 };
                 let mut model = crate::script::model_mut_of(lua);
                 write_cvar(&mut model, name, text);
@@ -272,11 +265,19 @@ mod tests {
     }
 
     #[test]
-    fn ftol_keeps_the_low_dword_of_the_truncation() {
-        assert_eq!(super::ftol_low(2.9), 2);
-        assert_eq!(super::ftol_low(-2.9), -2);
-        assert_eq!(super::ftol_low(4_294_967_297.0), 1);
-        assert_eq!(super::ftol_low(f64::NAN), 0);
-        assert_eq!(super::ftol_low(1e300), 0);
+    fn the_integer_setters_cast_through_ftol2() {
+        let s = script();
+        let set = |call: &str, cvar: &str| {
+            s.run(call).unwrap();
+            s.cvar(cvar).unwrap()
+        };
+        // Out of the i32 range `_ftol2` answers 0x80000000; the qword chop's low dword would be 1.
+        assert_eq!(
+            set("SetTerrainMip(4294967297)", "shadowLevel"),
+            "-2147483647"
+        );
+        assert_eq!(set("SetBaseMip(1 - 4294967297)", "baseMip"), "-2147483648");
+        assert_eq!(set("SetTerrainMip(0/0)", "shadowLevel"), "-2147483647");
+        assert_eq!(set("SetTerrainMip(-2.9)", "shadowLevel"), "3");
     }
 }

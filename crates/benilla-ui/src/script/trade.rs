@@ -172,7 +172,7 @@ fn own_gold(model: &Model) -> u32 {
 
 /// The 0-based slot a trade verb's index names: a non-number raises `usage`, and `trunc(index) - 1` past the seven names none (`0x587c9e`, `0x587eed`).
 fn verb_slot(lua: &Lua, index: Value, usage: &'static str) -> mlua::Result<Option<usize>> {
-    let n = super::binding_abi::number_arg(lua, index, usage)?;
+    let n = super::binding_abi::ftol_arg(lua, index, usage)?;
     Ok(usize::try_from(n.wrapping_sub(1))
         .ok()
         .filter(|&i| i < TRADE_SLOTS))
@@ -1094,11 +1094,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetTradeMoney",
         lua.create_function(|lua, copper: Value| {
             // `0x586870` -> `0x7043c0`: a non-number raises; the low dword is the whole offer, sent and kept (`0x70445d`) only when the purse covers it (`0x70441e`), with or without a window; a refusal is silent.
-            let n = crate::script::binding_abi::number_arg(
-                lua,
-                copper,
-                "Usage: SetTradeMoney(amount)",
-            )? as u32;
+            let n =
+                crate::script::binding_abi::chop_arg(lua, copper, "Usage: SetTradeMoney(amount)")?
+                    as u32;
             let mut model = crate::script::model_mut_of(lua);
             if u64::from(n) > crate::script::live::money(&model) {
                 return Ok(());
@@ -1113,11 +1111,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ClickTradeButton",
         lua.create_function(|lua, (index, remove): (Value, Value)| {
-            let slot = crate::script::binding_abi::number_arg(
-                lua,
-                index,
-                "Usage: ClickTradeButton(index)",
-            )? as i32;
+            let slot =
+                crate::script::binding_abi::ftol_arg(lua, index, "Usage: ClickTradeButton(index)")?
+                    as i32;
             let remove = !matches!(remove, Value::Nil | Value::Boolean(false));
             let mut model = crate::script::model_mut_of(lua);
             let line = click_trade_button(&mut model, i64::from(slot) - 1, remove);
@@ -1134,7 +1130,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "ClickTargetTradeButton",
         lua.create_function(|lua, index: Value| {
             // `0x586c80`: a non-number raises; coins on the cursor go into our offer, and with none slot 7 takes the targeting spell.
-            let id = crate::script::binding_abi::number_arg(
+            let id = crate::script::binding_abi::ftol_arg(
                 lua,
                 index,
                 "Usage: ClickTargetTradeButton(index)",

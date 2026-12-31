@@ -10,7 +10,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, number_arg, optional_string};
+use super::binding_abi::{bool_or_default, chop_arg, ftol_arg, optional_string};
 use super::{Model, ScriptValue};
 
 /// One party member; everything else about them is the unit snapshot under their `partyN` token.
@@ -740,7 +740,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetRaidRosterInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetRaidRosterInfo(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetRaidRosterInfo(index)")?;
             let (row, loot_master) = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -1066,7 +1066,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if !loot_gate(lua) {
                 return Ok(());
             }
-            let n = number_arg(lua, n, "Usage: SetLooThreshold(threshold)")? as u32;
+            let n = ftol_arg(lua, n, "Usage: SetLooThreshold(threshold)")? as u32;
             // 2..=6, an unsigned compare past 2 (`0x52deec`), else an error (`0x52df27`).
             if n.wrapping_sub(2) > 4 {
                 return Err(mlua::Error::runtime(
@@ -1140,8 +1140,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetRaidSubgroup",
         lua.create_function(|lua, (index, group): (Value, Value)| {
-            let index = number_arg(lua, index, "Usage: SetRaidSubgroup(index, group)")?;
-            let group = number_arg(lua, group, "Usage: SetRaidSubgroup(index, group)")?;
+            let index = chop_arg(lua, index, "Usage: SetRaidSubgroup(index, group)")?;
+            let group = chop_arg(lua, group, "Usage: SetRaidSubgroup(index, group)")?;
             super::calls::make(
                 lua,
                 super::ScriptCall::Party(PartyRequest::SetSubgroup {
@@ -1155,8 +1155,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SwapRaidSubgroup",
         lua.create_function(|lua, (index, other): (Value, Value)| {
-            let index = number_arg(lua, index, "Usage: SwapRaidSubgroup(index1, index2)")?;
-            let other = number_arg(lua, other, "Usage: SwapRaidSubgroup(index1, index2)")?;
+            let index = chop_arg(lua, index, "Usage: SwapRaidSubgroup(index1, index2)")?;
+            let other = chop_arg(lua, other, "Usage: SwapRaidSubgroup(index1, index2)")?;
             super::calls::make(
                 lua,
                 super::ScriptCall::Party(PartyRequest::SwapSubgroup {
@@ -1293,7 +1293,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSavedInstanceInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetSavedInstanceInfo(index)")?;
+            let index = chop_arg(lua, index, "Usage: GetSavedInstanceInfo(index)")?;
             let row = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -1342,7 +1342,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Value::Boolean(extend) = extend else {
                 return Err(mlua::Error::RuntimeError(USAGE.into()));
             };
-            let index = number_arg(lua, index, USAGE)?;
+            let index = chop_arg(lua, index, USAGE)?;
             let template = super::get_text::global_text(
                 lua,
                 if extend {
@@ -1414,7 +1414,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetRaidRosterSelection",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: SetRaidRosterSelection(index)")?;
+            let index = chop_arg(lua, index, "Usage: SetRaidRosterSelection(index)")?;
             let mut model = crate::script::model_mut_of(lua);
             model.raid_selection = i64::from(index);
             Ok(())

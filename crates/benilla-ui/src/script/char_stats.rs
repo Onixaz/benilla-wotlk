@@ -828,7 +828,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "UnitStat",
         lua.create_function(|lua, (token, i): (Value, Value)| {
             let token = binding_abi::string_arg(lua, token, STAT_USAGE)?;
-            let idx = binding_abi::number_arg(lua, i, STAT_USAGE)? - 1;
+            let idx = binding_abi::ftol_arg(lua, i, STAT_USAGE)?.wrapping_sub(1);
             if !(0..5).contains(&idx) {
                 return Err(mlua::Error::RuntimeError(STAT_INDEX_ERROR.into()));
             }
@@ -852,7 +852,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "UnitResistance",
         lua.create_function(|lua, (token, school): (Value, Value)| {
             let token = binding_abi::string_arg(lua, token, RESISTANCE_USAGE)?;
-            let school = binding_abi::number_arg(lua, school, RESISTANCE_USAGE)?;
+            let school = binding_abi::ftol_arg(lua, school, RESISTANCE_USAGE)?;
             if !(0..7).contains(&school) {
                 return Err(mlua::Error::RuntimeError(RESISTANCE_INDEX_ERROR.into()));
             }
@@ -1211,7 +1211,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetInventoryItemDurability",
         lua.create_function(|lua, slot: Value| {
             let slot0 =
-                binding_abi::number_arg(lua, slot, "Usage: GetInventoryItemDurability(slot)")?
+                binding_abi::ftol_arg(lua, slot, "Usage: GetInventoryItemDurability(slot)")?
                     .wrapping_sub(1);
             if slot0 == -1 || !inventory_slot_reader_accepts(slot0) {
                 return Ok(mlua::MultiValue::new());

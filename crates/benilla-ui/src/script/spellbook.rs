@@ -643,7 +643,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSpellTabInfo",
         lua.create_function(|lua, i: Value| {
-            let i = super::binding_abi::number_arg(lua, i, "Usage: GetSpellTabInfo(index)")?;
+            let i = super::binding_abi::chop_arg(lua, i, "Usage: GetSpellTabInfo(index)")?;
             let book = live_book();
             // Zero or a negative fails `usize::try_from`, as the unsigned compare fails it.
             let tab = usize::try_from(i64::from(i) - 1)
@@ -787,7 +787,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 && lua.coerce_number(args[0].clone())?.is_some();
             let spell_id = if lone_number {
                 let n = lua.coerce_number(args[0].clone())?.unwrap_or(0.0);
-                super::binding_abi::ftol(n) as u32
+                super::binding_abi::tointeger(n) as u32
             } else {
                 match super::spell_info::spell_of(lua, &args, "IsCurrentSpell")? {
                     Some((id, _)) => id,
@@ -1069,8 +1069,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CastSpellByID",
         lua.create_function(|lua, (id, rest): (Value, MultiValue)| {
-            let id =
-                super::binding_abi::number_arg(lua, id, "Usage: CastSpellByID(spellID[, target])")?;
+            let id = super::binding_abi::tointeger_arg(
+                lua,
+                id,
+                "Usage: CastSpellByID(spellID[, target])",
+            )?;
             let Some(at) = super::calls::cast_at_arg(lua, rest.front()) else {
                 return Ok(());
             };

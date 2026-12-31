@@ -95,11 +95,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "BankButtonIDToInvSlotID",
         lua.create_function(|lua, (id, is_bag): (Value, Option<Value>)| {
-            let n = super::binding_abi::number_arg(
-                lua,
-                id,
-                "Usage: BankButtonIDToInvSlotID(buttonID)",
-            )?;
+            let n =
+                super::binding_abi::ftol_arg(lua, id, "Usage: BankButtonIDToInvSlotID(buttonID)")?;
             let is_bag = is_bag
                 .and_then(|v| lua.coerce_number(v).ok().flatten())
                 .is_some();

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use mlua::{Lua, MultiValue, Value};
 
-use crate::script::binding_abi::{self, bool_or_default, flag, number_arg};
+use crate::script::binding_abi::{self, bool_or_default, flag, ftol_arg, tointeger_arg};
 use crate::script::item_stats::item_link;
 use crate::script::live::LiveState;
 use crate::script::ModelCell;
@@ -132,7 +132,7 @@ pub(crate) fn recipe_at(lua: &Lua, index: i64) -> Option<(u32, TradeSkillRecipeV
 
 /// `lua_isnumber` then the truncating cast every index argument takes.
 fn index_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<i64> {
-    number_arg(lua, v, usage).map(i64::from)
+    ftol_arg(lua, v, usage).map(i64::from)
 }
 
 /// `lua_isnumber` without a raise: `None` for a non-number.
@@ -444,8 +444,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetTradeSkillItemLevelFilter",
         lua.create_function(|lua, (min, max): (Value, Value)| {
             let usage = "Usage: SetTradeSkillItemLevelFilter(minLevel, maxLevel)";
-            let min = number_arg(lua, min, usage)?;
-            let max = number_arg(lua, max, usage)?;
+            let min = tointeger_arg(lua, min, usage)?;
+            let max = tointeger_arg(lua, max, usage)?;
             filter_edit(lua, "TRADE_SKILL_UPDATE", |t| {
                 if (min, max) == (t.min_level, t.max_level) {
                     return Ok(false);

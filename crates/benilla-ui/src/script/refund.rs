@@ -7,7 +7,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, number_arg};
+use super::binding_abi::{bool_or_default, ftol_arg};
 use super::socket::{self, Held};
 use super::Model;
 
@@ -97,8 +97,8 @@ fn open_record(model: &Model, held: &Held) -> Option<(RefundView, i64)> {
 }
 
 fn args(lua: &Lua, bag: Value, slot: Value, usage: &'static str) -> mlua::Result<(i64, u32)> {
-    let bag = i64::from(number_arg(lua, bag, usage)?);
-    let slot = number_arg(lua, slot, usage)?;
+    let bag = i64::from(ftol_arg(lua, bag, usage)?);
+    let slot = ftol_arg(lua, slot, usage)?;
     Ok((bag, u32::try_from(slot).unwrap_or(u32::MAX)))
 }
 
@@ -170,7 +170,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 const USAGE: &str =
                     "Usage: ContainerItemPurchaseItem(bag, slot, itemIndex[, isEquipped])";
                 let (bag, slot) = args(lua, bag, slot, USAGE)?;
-                let index = number_arg(lua, index, USAGE)?;
+                let index = ftol_arg(lua, index, USAGE)?;
                 let model = crate::script::model_mut_of(lua);
                 let equipped = bool_or_default(Some(&equipped), false);
                 let cost = {
