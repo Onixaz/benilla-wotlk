@@ -109,18 +109,24 @@ pub(crate) trait NumberArg {
 }
 
 impl NumberArg for Value {
+    /// `lua_tonumber` converts only two kinds: a number is itself, and a string is what
+    /// `luaO_str2d` reads from it (12340's `0x856e50`: tag 3, else tag 4 through `0x84d480`, else
+    /// no number). Only the string needs Lua, so only it goes to `coerce_number`, which pushes the
+    /// value back onto the stack under the state's lock; every other kind is no number.
+    ///
     /// A whole number arrives as `Value::Integer`: the 5.1 build reads a number off the stack as
     /// an `i64` only when the double converts to one and back bit for bit (so `-0.0`, NaN and
-    /// anything past ±2^63 stay `Value::Number`). It is answered here, as `i as f64`, because
-    /// `coerce_number` handles only `Value::Number` without pushing the value back onto the stack.
-    /// The answer is the same: the slow path pushes it with `lua_pushinteger`, whose `(double)`
-    /// cast rounds as `as f64` does, and reads that double back.
+    /// anything past ±2^63 stay `Value::Number`). `i as f64` is the slow path's answer: it pushes
+    /// the integer with `lua_pushinteger`, whose `(double)` cast rounds as `as f64` does, and
+    /// reads that double back.
     #[inline]
     fn lua_number(self, lua: &Lua) -> mlua::Result<Option<f64>> {
-        if let Value::Integer(i) = self {
-            return Ok(Some(i as f64));
+        match self {
+            Value::Integer(i) => Ok(Some(i as f64)),
+            Value::Number(n) => Ok(Some(n)),
+            Value::String(_) => lua.coerce_number(self),
+            _ => Ok(None),
         }
-        lua.coerce_number(self)
     }
 }
 
@@ -721,6 +727,82 @@ mod tests {
             assert!(same, "NumArg against Value {v:?}");
             assert!(gone, "a missing argument");
             assert_eq!(left, slow.is_some(), "the arm NumArg took for {v:?}");
+        }
+    }
+
+    /// The `Value` read answers numbers and non-strings without Lua and gives only a string to
+    /// `coerce_number`. For every kind of value it answers as `coerce_number` (one push and
+    /// `lua_tonumber`) and as Lua's own `tonumber` do: numbers as themselves, strings as
+    /// `luaO_str2d` reads them, and nil, booleans, tables, functions, threads and userdata as no
+    /// number.
+    #[test]
+    fn the_value_read_answers_as_lua_tonumber_for_every_kind() {
+        let lua = lua();
+        let f: mlua::Function = lua
+            .load("return function(...) return ... end")
+            .eval()
+            .unwrap();
+        let tonumber: mlua::Function = lua
+            .load("return function(v) return tonumber(v) end")
+            .eval()
+            .unwrap();
+        let mut values: Vec<Value> = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -2.5,
+            2_147_483_648.0,
+            4_294_967_297.0,
+            9_007_199_254_740_993.0,
+            9_223_372_036_854_775_808.0,
+            -9_223_372_036_854_775_808.0,
+            1e300,
+            f64::MIN_POSITIVE / 2.0,
+            f64::NAN,
+            -f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ]
+        .into_iter()
+        .map(|d| -> Value { f.call(d).unwrap() })
+        .collect();
+        values.extend([i64::MAX, i64::MIN, (1 << 53) + 1, -7].map(Value::Integer));
+        values.extend([f64::NAN, -0.0, 3.0].map(Value::Number));
+        for t in [
+            "1", "1.5", "-2.5", " 2 ", "\t5\n", "+3", ".5", "5.", "-0", "1e3", "1E-2", "1e400",
+            "0x10", "0X1f", "-0x10", " 0x10 ", "0x", "0x1p4", "0xg", "1 x", "x", "", "   ", "inf",
+            "nan", "1\u{0}9",
+        ] {
+            values.push(Value::String(lua.create_string(t).unwrap()));
+        }
+        values.extend([Value::Nil, Value::Boolean(true), Value::Boolean(false)]);
+        let null = std::ptr::null_mut();
+        values.push(Value::LightUserData(mlua::LightUserData(null)));
+        values.push(Value::Table(lua.create_table().unwrap()));
+        values.push(Value::Error(Box::new(mlua::Error::runtime("1"))));
+        let made: mlua::MultiValue = lua
+            .load("return print, function() end, coroutine.create(function() end), newproxy()")
+            .eval()
+            .unwrap();
+        let kinds: Vec<&str> = made.iter().map(Value::type_name).collect();
+        assert_eq!(kinds, ["function", "function", "thread", "userdata"]);
+        values.extend(made);
+        values.push(Value::UserData(lua.create_any_userdata(1_u8).unwrap()));
+
+        for v in values {
+            let slow = lua.coerce_number(v.clone()).unwrap().map(f64::to_bits);
+            let lua_own = tonumber
+                .call::<Option<f64>>(v.clone())
+                .unwrap()
+                .map(f64::to_bits);
+            let fast = v.clone().lua_number(&lua).unwrap().map(f64::to_bits);
+            assert_eq!(fast, slow, "coerce_number {v:?}");
+            assert_eq!(fast, lua_own, "tonumber {v:?}");
+            if !matches!(v, Value::Integer(_) | Value::Number(_) | Value::String(_)) {
+                assert_eq!(fast, None, "{v:?}");
+            }
         }
     }
 
