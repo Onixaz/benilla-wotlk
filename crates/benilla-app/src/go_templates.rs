@@ -50,6 +50,8 @@ pub(crate) struct GoTemplate {
     /// Quest required in the active player's quest log for highlight eligibility (`0x70f580`,
     /// property `0x14` via `0x746190`); `0` is no quest requirement.
     pub(crate) quest_id: u32,
+    /// CAPTURE_POINT (type 29) only.
+    pub(crate) capture_point: Option<CapturePointTemplate>,
     /// MEETINGSTONE (type 23) only.
     pub(crate) meeting_stone: Option<MeetingStoneTemplate>,
     /// MO_TRANSPORT (type 15) only: the transport timetable's inputs.
@@ -88,6 +90,15 @@ pub(crate) struct DestructibleTemplate {
     pub(crate) model_data: u32,
     /// The template's display, the intact state's model.
     pub(crate) display_id: u32,
+}
+
+/// A CAPTURE_POINT template's slots, 12340 properties `0x18` and `0x43` (`0x710940`).
+#[derive(Clone, Copy)]
+pub(crate) struct CapturePointTemplate {
+    /// `data[0]`, in yards.
+    pub(crate) radius: u32,
+    /// `data[2]`, the world state the point drives.
+    pub(crate) world_state: u32,
 }
 
 /// A MEETINGSTONE template's slots, 12340 properties `0x33` to `0x35` (`0x7121e0`, `0x7108d0`): the
@@ -244,6 +255,10 @@ impl GameObjectTemplates {
         let quest_id = quest_id_slot(type_id)
             .map(|slot| data[slot].max(0) as u32)
             .unwrap_or(0);
+        let capture_point = (type_id == 29).then(|| CapturePointTemplate {
+            radius: data[0] as u32,
+            world_state: data[2] as u32,
+        });
         let meeting_stone = (type_id == 23).then(|| MeetingStoneTemplate {
             min_level: data[0].max(0) as u32,
             max_level: data[1].max(0) as u32,
@@ -311,6 +326,7 @@ impl GameObjectTemplates {
                 highlight_column,
                 floating_tooltip,
                 quest_id,
+                capture_point,
                 meeting_stone,
                 mo_transport,
                 text_page,
@@ -348,7 +364,7 @@ impl GameObjectTemplates {
     }
 
     /// The spawn's template entry: the descriptor's where it was recorded, else the guid's.
-    fn entry(&self, guid: u64) -> Option<u32> {
+    pub(crate) fn entry(&self, guid: u64) -> Option<u32> {
         let recorded = self.entry_of.read().unwrap().get(&guid).copied();
         recorded.or_else(|| guid::entry(guid))
     }
