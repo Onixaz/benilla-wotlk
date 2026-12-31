@@ -1869,3 +1869,70 @@ fn the_profanity_filter_masks_a_lines_channel_name() {
     say(&mut world);
     assert_eq!(names(&world), ["1. zorkers/1/zorkers"; 2]);
 }
+
+/// A creature receiver out of view has its sent name alone, so `$r`, `$c` and `$g` fail and the
+/// line shows its wire text (`0x50a17d`).
+#[test]
+fn a_monster_line_to_a_name_alone_shows_the_wire_text_on_a_person_token() {
+    let (mut world, _sent) = world();
+    enter_world(&mut world);
+    let lines = ["$n the $r", "$n the $C", "$n, $glad:lass;"];
+    for text in lines {
+        add(
+            &mut world,
+            monster_say(0xF130_0000_0002_0002, Some("Kobold"), text),
+        );
+    }
+    assert_eq!(
+        seen(&world),
+        lines.map(|text| format!("CHAT_MSG_MONSTER_SAY:{text}:"))
+    );
+}
+
+/// The parser reads the unit in view under the receiver's guid, else the player name record
+/// (`0x579590`): a creature in view gives `$r` its name, not the sent one (`0x72aa93`).
+#[test]
+fn a_monster_line_reads_its_receiver_in_view_or_off_the_record() {
+    use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_BYTES_0};
+    const GNOLL: u64 = 0xF130_0000_0200_0001;
+    // Race, class, gender: a female night elf priest.
+    const NIGHT_ELF: u32 = 4 | 5 << 8 | 1 << 16;
+    let (mut world, _sent) = world();
+    enter_world(&mut world);
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_creature(
+            2,
+            Some(crate::names::CreatureRecord {
+                name: "Gnoll".into(),
+                ..Default::default()
+            }),
+        );
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(ANN, "Ann".into(), Some((1, 1, 0)));
+    let line = |target, receiver| monster_say(target, receiver, "$n, $r, $gx:y;");
+
+    add(&mut world, line(ANN, None));
+    for (guid, object_type) in [(GNOLL, 0x9), (ANN, 0x19)] {
+        let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_TYPE, object_type),
+            (FIELD_UNIT_BYTES_0, NIGHT_ELF),
+        ]));
+        let entity = world.spawn(store).id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(guid, entity);
+    }
+    add(&mut world, line(GNOLL, Some("Kobold")));
+    add(&mut world, line(ANN, None));
+    assert_eq!(
+        seen(&world),
+        [
+            "CHAT_MSG_MONSTER_SAY:Ann, human, x:",
+            "CHAT_MSG_MONSTER_SAY:Kobold, Gnoll, y:",
+            "CHAT_MSG_MONSTER_SAY:Ann, night elf, y:",
+        ]
+    );
+}

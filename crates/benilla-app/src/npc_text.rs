@@ -15,16 +15,78 @@ use bevy::prelude::*;
 use crate::names::NameCache;
 use crate::net::{Guid, NetCommands, ObjectStore, SelfPlayer};
 
-/// The unit a `$`-macro expands against: the self player, or the speaker at the reference's four
-/// chat sites.
+/// What a `$`-macro's person tokens read (`0x579590`): the self player, the speaker at the
+/// reference's chat sites, or a chat line's receiver.
 pub(crate) struct Subject {
-    pub name: String,
-    /// `UNIT_FIELD_BYTES_0` bytes 0 and 1, into `ChrRaces` and `ChrClasses`, which the reference
-    /// reads at the client's locale column; we read [`crate::ui_unit`]'s rows, the enUS column's.
-    pub race: u8,
-    pub class: u8,
-    /// `UNIT_FIELD_BYTES_0` byte 2; `$G` takes the first arm on 0, the second on anything else.
-    pub gender: u8,
+    /// The receiver's name as the chat add hands it over, sent or read off its record; only that
+    /// caller passes one, and `$N` takes it first.
+    pub sent_name: Option<String>,
+    /// The unit in view under the guid, else the player name record; `None` with neither.
+    pub found: Option<Found>,
+}
+
+pub(crate) enum Found {
+    /// A player, in view or off its record.
+    Player {
+        name: String,
+        /// `(race, class, gender)`, from `UNIT_FIELD_BYTES_0` or the record; `None` for a name
+        /// learned without them.
+        traits: Option<(u8, u8, u8)>,
+    },
+    /// A unit in view that is no player: `$R` and `$C` write its name (`0x72aa93`, `0x72aad3`).
+    Creature { name: String, gender: u8 },
+}
+
+impl Subject {
+    /// A player with no sent name, as every caller but the chat add passes.
+    pub(crate) fn player(name: String, traits: (u8, u8, u8)) -> Self {
+        Self {
+            sent_name: None,
+            found: Some(Found::Player {
+                name,
+                traits: Some(traits),
+            }),
+        }
+    }
+
+    /// The sent name, else the unit's or record's (`0x579007`).
+    pub(crate) fn name(&self) -> Option<&str> {
+        self.sent_name
+            .as_deref()
+            .or_else(|| match self.found.as_ref()? {
+                Found::Player { name, .. } | Found::Creature { name, .. } => Some(name),
+            })
+    }
+
+    /// `$G` and `$T` take the first arm on 0, the second on anything else.
+    fn gender(&self) -> Option<u8> {
+        match self.found.as_ref()? {
+            Found::Player { traits, .. } => traits.map(|t| t.2),
+            Found::Creature { gender, .. } => Some(*gender),
+        }
+    }
+
+    /// What `$R` or `$C` writes, lower-cased for `$r`/`$c` off a player only (`0x579089`,
+    /// `0x5790f5`); `None` with no unit or record, or an id with no row (`0x71a523`, `0x71a603`).
+    fn race_or_class(&self, token: char) -> Option<String> {
+        let (race, class) = match self.found.as_ref()? {
+            Found::Creature { name, .. } => return Some(name.clone()),
+            Found::Player { traits, .. } => traits.map(|t| (t.0, t.1))?,
+        };
+        // The reference reads the rows at the client's locale column; we read
+        // [`crate::ui_unit`]'s.
+        let row = if matches!(token, 'R' | 'r') {
+            crate::ui_unit::race_names(race)
+        } else {
+            crate::ui_unit::class_names(class)
+        };
+        let (word, _) = row?;
+        Some(if token.is_ascii_lowercase() {
+            word.to_ascii_lowercase()
+        } else {
+            word.to_string()
+        })
+    }
 }
 
 /// Everything a `$`-token can read; `states` is the reference's global world-state table.
@@ -43,9 +105,9 @@ pub(crate) fn substitute(text: &str, ctx: &MacroContext) -> String {
     substitute_checked(text, ctx).0
 }
 
-/// [`substitute`] plus the reference's return flag, `true` when no token failed (no subject, or a
-/// token outside the set). Panels ignore it; chat keeps the unparsed text on a failure
-/// (`0x50a17d`).
+/// [`substitute`] plus the reference's return flag, `true` when no token failed (a person token
+/// with nothing to read, or a token outside the set). Panels ignore it; chat keeps the unparsed
+/// text on a failure (`0x50a17d`).
 pub(crate) fn substitute_checked(text: &str, ctx: &MacroContext) -> (String, bool) {
     let subject = ctx.subject;
     let mut clean = true;
@@ -94,42 +156,34 @@ pub(crate) fn substitute_checked(text: &str, ctx: &MacroContext) -> (String, boo
                 out.push_str(&ctx.states.get(key).to_string());
                 i = j + 1;
             }
-            Some('N' | 'n') => match subject {
-                Some(s) => {
-                    out.push_str(&s.name);
+            Some('N' | 'n') => match subject.and_then(Subject::name) {
+                Some(name) => {
+                    out.push_str(name);
                     i = j + 1;
                 }
                 None => fail = true,
             },
-            Some(tok @ ('R' | 'r' | 'C' | 'c')) => match subject {
-                Some(s) => {
-                    // An id outside the table faults the reference; we emit nothing.
-                    let name = if matches!(tok, 'R' | 'r') {
-                        crate::ui_unit::race_names(s.race).map_or("", |(display, _)| display)
-                    } else {
-                        crate::ui_unit::class_names(s.class).map_or("", |(display, _)| display)
-                    };
-                    if tok.is_ascii_lowercase() {
-                        out.push_str(&name.to_ascii_lowercase());
-                    } else {
-                        out.push_str(name);
+            Some(tok @ ('R' | 'r' | 'C' | 'c')) => {
+                match subject.and_then(|s| s.race_or_class(tok)) {
+                    Some(word) => {
+                        out.push_str(&word);
+                        i = j + 1;
                     }
-                    i = j + 1;
+                    None => fail = true,
                 }
-                None => fail = true,
-            },
+            }
             // `$T` is the PvP rank title, falling back to this gender branch, never lower-cased,
             // when the `PVP_RANK_<rank>_<team>` GlobalString misses. We ship no rank titles, so it
             // always misses.
-            Some('G' | 'g' | 'T' | 't') => match subject {
-                Some(s) => {
+            Some('G' | 'g' | 'T' | 't') => match subject.and_then(Subject::gender) {
+                Some(gender) => {
                     let mut k = j + 1;
                     while chars.get(k) == Some(&' ') {
                         k += 1;
                     }
                     match parse_branch(&chars, k) {
                         Some((first, second, end)) => {
-                            out.extend(if s.gender == 0 { first } else { second });
+                            out.extend(if gender == 0 { first } else { second });
                             i = end;
                         }
                         // Malformed: the marker and its spaces go, the argument stays as text.
@@ -178,27 +232,24 @@ pub(crate) fn player_identity(
     commands: &NetCommands,
 ) -> Option<Subject> {
     let (store, guid) = self_q.iter().next()?;
-    Some(Subject {
-        name: names.resolve(guid.0, commands)?.to_string(),
-        race: store.0.unit_race().unwrap_or(0),
-        class: store.0.unit_class().unwrap_or(0),
-        gender: store.0.unit_gender().unwrap_or(0),
-    })
+    Some(Subject::player(
+        names.resolve(guid.0, commands)?.to_string(),
+        (
+            store.0.unit_race().unwrap_or(0),
+            store.0.unit_class().unwrap_or(0),
+            store.0.unit_gender().unwrap_or(0),
+        ),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{substitute, substitute_checked, MacroContext, Subject};
+    use super::{substitute, substitute_checked, Found, MacroContext, Subject};
     use crate::world_state::WorldStates;
 
     /// Race 4, class 5: both real rows.
     fn subject(gender: u8) -> Subject {
-        Subject {
-            name: "Thrall".into(),
-            race: 4,
-            class: 5,
-            gender,
-        }
+        Subject::player("Thrall".into(), (4, 5, gender))
     }
 
     fn expand(text: &str, subject: Option<&Subject>) -> String {
@@ -259,12 +310,99 @@ mod tests {
         let s = subject(0);
         assert_eq!(expand("A $C of $R", Some(&s)), "A Priest of Night Elf");
         assert_eq!(expand("a $c of $r", Some(&s)), "a priest of night elf");
-        // 10 is the id 3.3.5a's ChrClasses leaves unused.
-        let unknown = Subject {
-            class: 10,
-            ..subject(0)
+        // 10 is the id 3.3.5a's ChrClasses leaves unused: no row, so the token fails.
+        let unknown = Subject::player("Thrall".into(), (4, 10, 0));
+        assert_eq!(expand("[$C $R]", Some(&unknown)), "[$C Night Elf]");
+    }
+
+    /// `text` and whether every token had something to read, per token.
+    fn each_token(subject: &Subject) -> [(String, bool); 9] {
+        let states = WorldStates::default();
+        let ctx = MacroContext {
+            subject: Some(subject),
+            states: &states,
+            achievement: None,
         };
-        assert_eq!(expand("[$C]", Some(&unknown)), "[]");
+        [
+            "$n", "$N", "$r", "$R", "$c", "$C", "$ga:b;", "$Ga:b;", "$ta:b;",
+        ]
+        .map(|token| substitute_checked(token, &ctx))
+    }
+
+    fn read(words: [&str; 9]) -> [(String, bool); 9] {
+        words.map(|w| (w.to_string(), !w.starts_with('$')))
+    }
+
+    /// A player in view and one off its record are read alike (`0x579590`).
+    #[test]
+    fn every_token_reads_a_player_unit_or_record() {
+        assert_eq!(
+            each_token(&subject(1)),
+            read([
+                "Thrall",
+                "Thrall",
+                "night elf",
+                "Night Elf",
+                "priest",
+                "Priest",
+                "b",
+                "b",
+                "b"
+            ])
+        );
+    }
+
+    /// `$R`/`$C` off a unit that is no player are its name, in its own case (`0x72aa93`).
+    #[test]
+    fn every_token_reads_a_creature_in_view() {
+        let kobold = Subject {
+            sent_name: None,
+            found: Some(Found::Creature {
+                name: "Kobold".into(),
+                gender: 0,
+            }),
+        };
+        assert_eq!(
+            each_token(&kobold),
+            read(["Kobold", "Kobold", "Kobold", "Kobold", "Kobold", "Kobold", "a", "a", "a"])
+        );
+    }
+
+    #[test]
+    fn a_sent_name_alone_answers_only_the_name_token() {
+        let sent = Subject {
+            sent_name: Some("Kobold".into()),
+            found: None,
+        };
+        assert_eq!(
+            each_token(&sent),
+            read(["Kobold", "Kobold", "$r", "$R", "$c", "$C", "$ga:b;", "$Ga:b;", "$ta:b;"])
+        );
+    }
+
+    #[test]
+    fn with_nothing_to_read_every_token_fails() {
+        let nothing = Subject {
+            sent_name: None,
+            found: None,
+        };
+        assert_eq!(
+            each_token(&nothing),
+            read(["$n", "$N", "$r", "$R", "$c", "$C", "$ga:b;", "$Ga:b;", "$ta:b;"])
+        );
+    }
+
+    /// The sent name comes before the unit's or record's (`0x579007`).
+    #[test]
+    fn the_sent_name_comes_first_and_a_traitless_record_only_names() {
+        let ann = Subject {
+            sent_name: Some("Sent".into()),
+            found: Some(Found::Player {
+                name: "Ann".into(),
+                traits: None,
+            }),
+        };
+        assert_eq!(expand("$N $r $Ga:b;", Some(&ann)), "Sent $r $Ga:b;");
     }
 
     #[test]
