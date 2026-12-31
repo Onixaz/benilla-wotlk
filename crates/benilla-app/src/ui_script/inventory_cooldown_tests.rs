@@ -22,18 +22,18 @@ use crate::spell::Cooldowns;
 use crate::ui_action::Spells;
 
 /// Our player.
-const ME: u64 = 0x10;
+pub(super) const ME: u64 = 0x10;
 /// Another player, the target.
 const OTHER: u64 = 0x20;
 /// The first trinket slot, 0-based (Lua 13).
 const TRINKET_SLOT: u8 = 12;
 /// The first bank slot, 0-based (Lua 40).
 const BANK_SLOT: u8 = 0x27;
-const ITEM: u64 = 0x4000_0000_0000_0001;
+pub(super) const ITEM: u64 = 0x4000_0000_0000_0001;
 const ENTRY: u32 = 23_207;
-const SPELL: u32 = 29_601;
-const ENCHANT: u32 = 3_000;
-const ENCHANT_SPELL: u32 = 55_016;
+pub(super) const SPELL: u32 = 29_601;
+pub(super) const ENCHANT: u32 = 3_000;
+pub(super) const ENCHANT_SPELL: u32 = 55_016;
 
 /// A use effect (`ITEM_ENCHANTMENT_TYPE_USE_SPELL`) casting `spell`.
 fn use_effect(spell: u32) -> EnchantEffect {
@@ -46,7 +46,7 @@ fn use_effect(spell: u32) -> EnchantEffect {
 
 /// An item's live fields: its entry, `ITEM_FIELD_SPELL_CHARGES[i]` and enchant slots as
 /// `(slot, id, charges)`.
-fn item_fields(charges: &[(u16, i32)], enchants: &[(u16, u32, u32)]) -> ObjectFields {
+pub(super) fn item_fields(charges: &[(u16, i32)], enchants: &[(u16, u32, u32)]) -> ObjectFields {
     let mut pairs = vec![(FIELD_OBJECT_ENTRY, ENTRY)];
     pairs.extend(
         charges
@@ -61,7 +61,7 @@ fn item_fields(charges: &[(u16, i32)], enchants: &[(u16, u32, u32)]) -> ObjectFi
 }
 
 /// A template whose block `index` is an on-use `spell` with `charges`, or none with `spell` 0.
-fn template(index: u8, spell: u32, charges: i32, flags: u32) -> ItemInfo {
+pub(super) fn template(index: u8, spell: u32, charges: i32, flags: u32) -> ItemInfo {
     let spells = (spell != 0)
         .then_some(ItemSpellEntry {
             index,
@@ -101,12 +101,17 @@ fn player_fields(guid: u64, slot: u8, item: Option<u64>) -> ObjectFields {
 /// The rig: our player and another, the item in `owner`'s `slot`, with `template` and `fields`, a
 /// use-enchant row `ENCHANT` (charges 2, its use effect at index `effect`), the two spells' rows,
 /// and no cooldown running.
-struct Rig {
+pub(super) struct Rig {
     app: App,
 }
 
 impl Rig {
-    fn new(owner: u64, slot: u8, template: Option<ItemInfo>, fields: ObjectFields) -> Self {
+    pub(super) fn new(
+        owner: u64,
+        slot: u8,
+        template: Option<ItemInfo>,
+        fields: ObjectFields,
+    ) -> Self {
         Self::with_enchant_effect(owner, slot, template, fields, 0)
     }
 
@@ -170,11 +175,20 @@ impl Rig {
     }
 
     /// A 30 s cooldown on `spell` used by the item, as `SMSG_ITEM_COOLDOWN` arms it.
-    fn arm(&mut self, spell: u32) {
+    pub(super) fn arm(&mut self, spell: u32) {
         self.app
             .world_mut()
             .resource_mut::<Cooldowns>()
             .apply_wire_item_cooldown(ENTRY, spell, Instant::now());
+    }
+
+    /// Our player with `item` in player slot `slot` in place of the rig's.
+    pub(super) fn hold(&mut self, slot: u8, item: Option<u64>) {
+        let world = self.app.world_mut();
+        let me = world.resource::<GuidIndex>().0[&ME];
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(player_fields(ME, slot, item)));
     }
 
     fn target(&mut self, guid: u64) {
@@ -204,11 +218,15 @@ impl Rig {
 
     /// The verb's answer: its values' count, then the duration and enable (-1 where absent).
     fn read(&mut self, args: &str) -> (i64, f64, i64) {
+        self.values(&format!("GetInventoryItemCooldown({args})"))
+    }
+
+    /// `call`'s answer with the world lent: its values' count, then the second and third values
+    /// (-1 where absent).
+    pub(super) fn values(&mut self, call: &str) -> (i64, f64, i64) {
         let values = crate::ui_script::live::with_live_world(self.app.world_mut(), |s| {
-            s.eval::<mlua::Variadic<mlua::Value>>(&format!(
-                "return GetInventoryItemCooldown({args})"
-            ))
-            .unwrap()
+            s.eval::<mlua::Variadic<mlua::Value>>(&format!("return {call}"))
+                .unwrap()
         })
         .expect("the VM");
         let num = |v: Option<&mlua::Value>| match v {

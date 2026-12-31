@@ -9,6 +9,7 @@
 //! (the reference's macro arm returns `[rec+0x564]`) is the app's to derive: it needs the spell
 //! catalog, the player's book and the player's items.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
 use super::cursor::{set_cursor, CursorMacro, CursorPayload};
@@ -527,7 +528,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "GetMacroIconInfo",
-        lua.create_function(|lua, index: usize| {
+        lua.create_function(|lua, index: NumArg| {
+            // `is-number` or the usage error, the inline cast's low dword less 1, tested unsigned
+            // (`0x564ede`).
+            let index = super::binding_abi::chop_arg(lua, index, "Usage: GetMacroIconInfo(index)")?
+                as u32 as usize;
             let path = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()

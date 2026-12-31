@@ -32,7 +32,7 @@ use dress::{spawn_group, PartDress};
 pub(super) use merge::MergedFormsCache;
 mod preview;
 pub(crate) use preview::equip_slot;
-pub(super) use preview::{build_dressup_preview, build_glue_pet, build_glue_preview};
+pub(super) use preview::{build_glue_pet, build_glue_preview};
 #[cfg(test)]
 mod arrival_tests;
 #[cfg(test)]
@@ -320,6 +320,12 @@ pub(super) fn attach_entity_visuals(
             Option<&super::mirror_image::MirrorLookOf>,
             Option<&super::model_scale::ModelScale>,
             Has<Collider>,
+            // A model frame's unit's clock, and the look or creature dress its frame gave it.
+            (
+                Option<&super::frame_scene::FrameClock>,
+                Option<&super::frame_scene::FrameLook>,
+                Option<&super::frame_scene::CreatureDress>,
+            ),
         ),
         // A torn-down unit gets no model: the reference frees it at once.
         (
@@ -396,6 +402,7 @@ pub(super) fn attach_entity_visuals(
         mirror,
         model_scale,
         collides,
+        (clock, frame_look, creature_dress),
     ) in &pending
     {
         if dropped.contains(&entity) {
@@ -403,12 +410,15 @@ pub(super) fn attach_entity_visuals(
         }
         let (net, frame) = super::frame_scene::body(body);
         // The scene the model is built in: only the world's gets the world scene's marks.
-        let scene = super::frame_scene::SceneOf::of(frame);
+        let scene = super::frame_scene::SceneOf::of(frame, clock);
         let world = scene.is_world();
         // The appear ramp's origin: the unit's arrival, however long its visual waited to build.
         let arrived = arrival.map_or(now, |a| a.0);
-        // A player attaches once its equipment settles, so it never flashes naked.
-        if net.kind == EntityKind::Player && !equipment.is_some_and(|e| e.settled) {
+        // A player attaches once its equipment settles, so it never flashes naked; a frame's
+        // creature once its frame's dress has been decided (`super::equipment::dress_frame_looks`).
+        if (net.kind == EntityKind::Player || creature_dress.is_some())
+            && !equipment.is_some_and(|e| e.settled)
+        {
             continue;
         }
         // A corpse waits for `resolve_corpse_equipment`: it is never re-dressed, so a body
@@ -461,7 +471,11 @@ pub(super) fn attach_entity_visuals(
             // A frame's copy reads its source unit's object, as the copy takes its look from
             // its source at load (`0x832ea0`).
             let object = frame.and_then(|f| f.source).unwrap_or(entity);
-            resolve_char_look(net, dm, object, &stores, mirror, equipment, tables)
+            let given = char_skin::FrameDress {
+                look: frame_look,
+                creature: creature_dress,
+            };
+            resolve_char_look(net, dm, object, &stores, mirror, equipment, tables, given)
         });
         // A body whose composite is still running is not built: nothing of it draws, its mount
         // included, until it can draw dressed, as the reference's render gate answers the
@@ -989,8 +1003,10 @@ pub(super) fn attach_entity_visuals(
                     EntityKind::Unit | EntityKind::Player | EntityKind::GameObject
                 ))
             .then_some(entity);
+            // A still's scene steps no particle ([`super::frame_scene::SceneOf::ticks_effects`]).
+            let effects = scene.ticks_effects();
             {
-                for em in emitters {
+                for em in emitters.iter().filter(|_| effects) {
                     let owner = skin
                         .as_mut()
                         .and_then(|rb| rb.pose.anchor_for(&mut commands, entity, em.def.bone))
@@ -1049,7 +1065,12 @@ pub(super) fn attach_entity_visuals(
             }
             // Ribbon trails, on the same host-bone ride; each despawns with its owner.
             {
-                for rb in dm.map(|d| d.ribbons.as_slice()).unwrap_or_default() {
+                for rb in dm
+                    .map(|d| d.ribbons.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|_| effects)
+                {
                     let (owner, use_pivot) = skin
                         .as_mut()
                         .and_then(|build| build.pose.anchor_for(&mut commands, entity, rb.def.bone))
@@ -1462,6 +1483,92 @@ pub(super) mod tests {
         assert_eq!(trail.sort_group(), top);
     }
 
+    /// A round portrait's copy is a still: its scene is walked at the time it was made, never
+    /// advanced, so each model's particle step is by zero (`0x828ccc`-`0x828cfe`, the model's time
+    /// taken from the scene at `0x834828`; no `0x81c9c0` in the portrait) and its body model's own
+    /// emitters (`0x828eca` → `0x8309c0`) and ribbons (`0x828e8a`) give nothing. The still's body
+    /// spawns its batch and card but no cloud or trail; a pane's copy of the same display, whose
+    /// scene advances (`0x960313`), spawns both.
+    #[test]
+    fn a_stills_body_spawns_no_cloud_or_trail() {
+        use super::super::frame_scene::{FrameBody, FrameClock};
+        use bevy::camera::visibility::RenderLayers;
+        const DISPLAY: u32 = 7;
+        let mut app = build_app();
+        let part = |billboard| super::super::EntityPart {
+            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                sort: Some(Default::default()),
+                ..Default::default()
+            }),
+            skinned_mesh: None,
+            ..super::super::display_mirror_tests::part(billboard)
+        };
+        let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+        app.world_mut().insert_resource(Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(
+                DISPLAY,
+                DisplayModel {
+                    handle: ModelHandle::M2(Handle::default()),
+                    parts: Some(vec![part(None), part(Some(0))]),
+                    emitters: vec![emitter],
+                    ribbons: vec![ribbon],
+                    ..super::super::display::empty_shell()
+                },
+            )]),
+        });
+        app.add_systems(Update, attach_entity_visuals);
+        let framed = |app: &mut App, clock: FrameClock| {
+            app.world_mut()
+                .spawn((
+                    FrameBody {
+                        net: NetEntity {
+                            kind: EntityKind::Unit,
+                            display_id: Some(DISPLAY),
+                            scale: 1.0,
+                        },
+                        layer: RenderLayers::layer(9),
+                        source: None,
+                    },
+                    clock,
+                    Transform::default(),
+                    Visibility::default(),
+                ))
+                .id()
+        };
+        let pane = framed(&mut app, FrameClock::Live);
+        let still = framed(&mut app, FrameClock::Still);
+        app.update();
+
+        let world = app.world_mut();
+        let mut groups: Vec<_> = world
+            .query::<&benilla_world::model_render::M2BatchSort>()
+            .iter(world)
+            .map(|s| s.group)
+            .collect();
+        groups.sort_unstable();
+        let mut want = vec![
+            pane.to_bits(),
+            pane.to_bits(),
+            still.to_bits(),
+            still.to_bits(),
+        ];
+        want.sort_unstable();
+        assert_eq!(groups, want, "each copy draws the batch and the card");
+        let clouds: Vec<_> = world
+            .query::<&benilla_world::particles::ParticleEmitter>()
+            .iter(world)
+            .map(|c| c.sort_group())
+            .collect();
+        assert_eq!(clouds, [Some(pane.to_bits())], "the pane's cloud alone");
+        let trails: Vec<_> = world
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .iter(world)
+            .map(|t| t.sort_group())
+            .collect();
+        assert_eq!(trails, [Some(pane.to_bits())], "the pane's trail alone");
+    }
+
     /// A model frame's unit is built by the world's dressing path (12340 builds a frame's model
     /// with the world's model code, in the frame's own scene, `0x81c080`/`0x81f970`): the same
     /// batches, card, cloud and trail as a world unit of that display, each on the frame's layer,
@@ -1513,6 +1620,7 @@ pub(super) mod tests {
             models: std::collections::HashMap::from([(DISPLAY, model(None))]),
         });
         app.world_mut().insert_resource(GameObjects {
+            wanted: None,
             catalog: benilla_formats::GameObjectCatalog::from_models(Default::default()),
             models: std::collections::HashMap::from([(
                 DISPLAY,
@@ -1828,6 +1936,7 @@ pub(super) mod tests {
             models: std::collections::HashMap::from([(NODE_DISPLAY, shell())]),
         })
         .insert_resource(GameObjects {
+            wanted: None,
             catalog: benilla_formats::GameObjectCatalog::from_models(Default::default()),
             models: std::collections::HashMap::from([(NODE_DISPLAY, shell())]),
         })
@@ -1932,6 +2041,7 @@ pub(super) mod tests {
         };
         let mut app = build_app();
         app.insert_resource(GameObjects {
+            wanted: None,
             catalog: benilla_formats::GameObjectCatalog::from_models(Default::default()),
             models: std::collections::HashMap::from([
                 (HULL, shell(Some(Collider::cuboid(1.0, 2.0, 3.0)))),
@@ -2020,6 +2130,226 @@ pub(super) mod tests {
         assert!(
             world.entity(rider).contains::<VisualAttached>(),
             "the rider builds on foot"
+        );
+    }
+
+    /// A creature pane's model is built by the world's creature path (`0x597700` → `0x4f20c0`,
+    /// the world's `0x6f8473`): the display's batches with its own skins, which the display's
+    /// model carries ([`DisplayModel::parts`]), and its emitters and ribbons, which run on the
+    /// pane's clock (`0x960313`), each on the pane's layer. The extra row of a humanoid display
+    /// reaches none of it: no look, no worn item (`0x9600e0` builds no component).
+    #[test]
+    fn a_creature_pane_unit_carries_its_models_emitters_and_display_skins() {
+        use super::super::frame_scene::{
+            spawn_creature_unit, CreatureDress, FrameClock, FrameCreature,
+        };
+        use bevy::camera::visibility::RenderLayers;
+        const DISPLAY: u32 = 7;
+        let mut app = build_app();
+        let skin: Handle<benilla_assets::materials::WowModelMaterial> =
+            Handle::from(bevy::asset::uuid::Uuid::from_u128(0x5c1d_0007));
+        let part = super::super::EntityPart {
+            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                sort: Some(Default::default()),
+                ..Default::default()
+            }),
+            skinned_mesh: None,
+            material: skin.clone(),
+            ..super::super::display_mirror_tests::part(None)
+        };
+        let (emitter, ribbon) = super::super::spell_fx::plain_effects();
+        app.world_mut().insert_resource(Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(
+                DISPLAY,
+                DisplayModel {
+                    handle: ModelHandle::M2(Handle::default()),
+                    parts: Some(vec![part]),
+                    emitters: vec![emitter],
+                    ribbons: vec![ribbon],
+                    npc_appearance: Some(benilla_formats::NpcAppearance {
+                        race: 1,
+                        sex: 0,
+                        skin: 0,
+                        face: 0,
+                        hair_style: 0,
+                        hair_color: 0,
+                        facial_hair: 0,
+                        equipment: [900, 600, 0, 700, 0, 0, 0, 0, 0, 0],
+                        cape: 800,
+                        bake_name: Some("Bake.blp".into()),
+                        flags: 0,
+                    }),
+                    ..super::super::display::empty_shell()
+                },
+            )]),
+        });
+        app.add_systems(
+            Update,
+            (
+                super::super::equipment::dress_frame_looks,
+                attach_entity_visuals,
+            )
+                .chain(),
+        );
+        let stage = app.world_mut().spawn_empty().id();
+        let layer = RenderLayers::layer(9);
+        let unit = {
+            let mut queue = CommandQueue::default();
+            let world = app.world_mut();
+            let e = spawn_creature_unit(
+                &mut Commands::new(&mut queue, world),
+                FrameCreature {
+                    display_id: DISPLAY,
+                    layer: layer.clone(),
+                    clock: FrameClock::Live,
+                    dress: CreatureDress::Skins,
+                },
+                stage,
+            );
+            queue.apply(world);
+            e
+        };
+        // The dress, then the build.
+        app.update();
+        app.update();
+
+        let world = app.world_mut();
+        assert!(world.entity(unit).contains::<VisualAttached>(), "built");
+        let group = Some(unit.to_bits());
+        let batches: Vec<_> = world
+            .query::<(
+                &benilla_world::model_render::M2BatchSort,
+                &MeshMaterial3d<benilla_assets::materials::WowModelMaterial>,
+                &RenderLayers,
+            )>()
+            .iter(world)
+            .filter(|(s, ..)| Some(s.group) == group)
+            .map(|(_, m, l)| (m.0.id(), l.clone()))
+            .collect();
+        assert_eq!(
+            batches,
+            [(skin.id(), layer.clone())],
+            "the display's own skins"
+        );
+        let clouds: Vec<_> = world
+            .query::<(&benilla_world::particles::ParticleEmitter, &RenderLayers)>()
+            .iter(world)
+            .filter(|(c, _)| c.sort_group() == group)
+            .map(|(_, l)| l.clone())
+            .collect();
+        assert_eq!(
+            clouds,
+            std::slice::from_ref(&layer),
+            "its emitter, in the pane's scene"
+        );
+        let trails = world
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .iter(world)
+            .filter(|t| t.sort_group() == group)
+            .count();
+        assert_eq!(trails, 1, "its ribbon");
+        let e = world.entity(unit);
+        assert!(
+            e.get::<super::super::Equipment>().is_some_and(|eq| *eq
+                == super::super::Equipment {
+                    settled: true,
+                    ..Default::default()
+                }),
+            "no extra row's armour"
+        );
+        assert!(
+            !e.contains::<super::super::equipment::HeldItems>(),
+            "no helm"
+        );
+    }
+
+    /// A creature pane's cloud takes its display's particle colours: `0x4f20c0` hands
+    /// `ParticleColorID` (display `+0x34`) to the colour replace (`0x4ea9e0`, `0x4f21c8`) for the
+    /// pane's model as for a world unit's, so an emitter of colour index 11 + i draws set i, and
+    /// one below 11 keeps its own keys.
+    #[test]
+    fn a_creature_panes_cloud_takes_its_displays_particle_colours() {
+        use super::super::frame_scene::{
+            spawn_creature_unit, CreatureDress, FrameClock, FrameCreature,
+        };
+        use benilla_formats::{LifeTrack, ParticleColors};
+        use bevy::camera::visibility::RenderLayers;
+        const DISPLAY: u32 = 7;
+        let mut app = build_app();
+        let (mut tinted, _) = super::super::spell_fx::plain_effects();
+        tinted.def.color_index = 12;
+        tinted.def.over_life.color = LifeTrack {
+            times: vec![0.0, 0.5, 1.0],
+            values: vec![[255.0; 3]; 3],
+        };
+        let mut own = tinted.clone();
+        own.def.color_index = 0;
+        let mut sets = [[[0.0; 3]; 3]; 3];
+        sets[1] = [[10.0, 20.0, 30.0], [40.0, 50.0, 60.0], [70.0, 80.0, 90.0]];
+        let colors = ParticleColors(sets);
+        app.world_mut().insert_resource(Creatures {
+            catalog: Default::default(),
+            models: std::collections::HashMap::from([(
+                DISPLAY,
+                DisplayModel {
+                    handle: ModelHandle::M2(Handle::default()),
+                    parts: Some(vec![super::super::EntityPart {
+                        geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
+                            sort: Some(Default::default()),
+                            ..Default::default()
+                        }),
+                        skinned_mesh: None,
+                        ..super::super::display_mirror_tests::part(None)
+                    }]),
+                    particle_colors: Some(colors),
+                    // The display's emitters as the world's display build makes them.
+                    emitters: super::super::display::display_emitters(Some(colors), &[tinted, own]),
+                    ..super::super::display::empty_shell()
+                },
+            )]),
+        });
+        app.add_systems(
+            Update,
+            (
+                super::super::equipment::dress_frame_looks,
+                attach_entity_visuals,
+            )
+                .chain(),
+        );
+        let stage = app.world_mut().spawn_empty().id();
+        let unit = {
+            let mut queue = CommandQueue::default();
+            let world = app.world_mut();
+            let e = spawn_creature_unit(
+                &mut Commands::new(&mut queue, world),
+                FrameCreature {
+                    display_id: DISPLAY,
+                    layer: RenderLayers::layer(9),
+                    clock: FrameClock::Live,
+                    dress: CreatureDress::Skins,
+                },
+                stage,
+            );
+            queue.apply(world);
+            e
+        };
+        app.update();
+        app.update();
+
+        let world = app.world_mut();
+        let group = Some(unit.to_bits());
+        let mut keys: Vec<(u16, Vec<[f32; 3]>)> = world
+            .query::<&benilla_world::particles::ParticleEmitter>()
+            .iter(world)
+            .filter(|c| c.sort_group() == group)
+            .map(|c| (c.def().color_index, c.def().over_life.color.values.clone()))
+            .collect();
+        keys.sort_by_key(|k| k.0);
+        assert_eq!(
+            keys,
+            [(0, vec![[255.0; 3]; 3]), (12, sets[1].to_vec())],
+            "index 12 draws the display's set 1; index 0 keeps its own keys"
         );
     }
 }

@@ -3,7 +3,7 @@ name = "benilla-srp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "WoW SRP6 client and world-header crypto (1.12.1 and 3.3.5a)"
+description = "WoW SRP6 client and world-header crypto (3.3.5a)"
 
 [lints]
 workspace = true

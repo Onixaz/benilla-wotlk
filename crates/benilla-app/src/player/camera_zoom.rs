@@ -3,6 +3,8 @@
 
 use bevy::prelude::*;
 
+use benilla_ui::script::ViewMotion;
+
 use super::camera::CameraControl;
 
 /// The zoom floor, yd (`ds:` = 0.0): at 0 the eye sits at the framing pivot, inside the head, and
@@ -24,9 +26,10 @@ pub(crate) const CAM_DISTANCE_MAX_RANGE: std::ops::RangeInclusive<f32> =
     CAM_DIST_MIN..=CAM_DIST_MAX;
 /// Yards per wheel notch, the stock bindings' `CameraZoomIn(1.0)` (`Bindings.xml:707`).
 const CAM_ZOOM_STEP: f32 = 1.0;
-/// Zoom speed in yd/s, `cameraDistanceMoveSpeed`'s default: the reference glides the distance to
-/// the wheel target at this constant speed, not an ease.
-const CAM_MOVE_SPEED: f32 = 8.33;
+/// Zoom speed in yd/s, `cameraDistanceMoveSpeed`'s default.
+pub(super) const CAM_MOVE_SPEED: f32 = 8.33;
+/// `cameraDistanceMoveSpeed`'s validator (`0x5fd860`): 1/360 to 50.
+const MOVE_SPEED_RANGE: std::ops::RangeInclusive<f32> = 1.0 / 360.0..=50.0;
 
 /// The max orbit distance, yd, from `cameraDistanceMax` and `cameraDistanceMaxFactor`: 15 at the
 /// reference's defaults. Lowering it pulls the live target in on the next frame.
@@ -37,6 +40,9 @@ pub(crate) struct ZoomLimit {
     /// The barber chair's floor, the body's bounds radius (`0x52e480`), while the shop is open;
     /// the wheel there moves a fifth as far (`0x6017e0`, `0x601840`).
     pub(crate) barber_floor: Option<f32>,
+    /// `cameraDistanceMoveSpeed`, yd/s: `MoveViewIn` and `MoveViewOut`'s, and the wheel's glide
+    /// (`0x5ff975`, `0x5ffa85`).
+    pub(super) move_speed: f32,
     distance_max: f32,
     factor: f32,
 }
@@ -73,6 +79,7 @@ impl Default for ZoomLimit {
         Self {
             max: orbit_limit(distance_max, factor),
             barber_floor: None,
+            move_speed: CAM_MOVE_SPEED,
             distance_max,
             factor,
         }
@@ -89,6 +96,16 @@ impl ZoomLimit {
         self.distance_max = v;
         self.max = orbit_limit(self.distance_max, self.factor);
         true
+    }
+
+    /// `cameraDistanceMoveSpeed`, through its validator's range; `false` when refused, the old
+    /// value standing.
+    pub(crate) fn set_move_speed(&mut self, v: f32) -> bool {
+        let accepted = MOVE_SPEED_RANGE.contains(&v);
+        if accepted {
+            self.move_speed = v;
+        }
+        accepted
     }
 
     /// `cameraDistanceMaxFactor`, taken as it comes: the reference registers it with no validator.
@@ -173,7 +190,7 @@ pub(crate) fn set_vehicle_zoom(
 }
 
 /// Wheel zoom, run every frame: `CAMERAZOOMIN`/`OUT` move the target, and the distance glides to it
-/// at a constant `cameraDistanceMoveSpeed`, as the reference's does. `scroll` is this frame's net
+/// at `speed`, `cameraDistanceMoveSpeed`, as the reference's does. `scroll` is this frame's net
 /// zoom-in in notches (positive is closer). `max` is [`ZoomLimit::max`], CVar-fed, so it bounds by
 /// `max`/`min`, never `f32::clamp`, which panics on a NaN or inverted bound. `floor` is the
 /// barber chair's ([`ZoomLimit::barber_floor`]).
@@ -183,12 +200,13 @@ pub(super) fn apply_zoom_scroll(
     rig: &mut CameraControl,
     (seat_min, max): (f32, f32),
     floor: Option<f32>,
+    speed: f32,
 ) {
     let min = zoom_target(scroll, rig, (seat_min, max), floor);
     // Re-clamp every frame, so lowering the max-distance slider pulls the camera in.
     rig.target_distance = rig.target_distance.max(min).min(max);
     // A vehicle zoom toggle glides at its own speed, which spans its duration, until it lands.
-    let max_step = rig.zoom_glide.unwrap_or(CAM_MOVE_SPEED) * dt;
+    let max_step = rig.zoom_glide.unwrap_or(speed) * dt;
     rig.distance += (rig.target_distance - rig.distance).clamp(-max_step, max_step);
     if rig.distance == rig.target_distance {
         rig.zoom_glide = None;
@@ -226,7 +244,20 @@ pub(crate) fn zoom_in_call(world: &mut World, scroll: f32) {
     }) else {
         return;
     };
+    let now = world
+        .get_resource::<crate::async_clock::InputEventTime>()
+        .map_or(0, |t| t.0);
     if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
+        // Nothing zooms over a vehicle seat's zoom (`0x5ff956`, `0x5ffa66`).
+        if rig.seat_zooming() {
+            return;
+        }
+        // A wheel step is in 12340 the same motion on a timer: it stops the other direction and
+        // times out a held one (`0x5ff950`, `0x5ffa60`).
+        if scroll != 0.0 {
+            rig.move_view.stop(ViewMotion::In, now);
+            rig.move_view.stop(ViewMotion::Out, now);
+        }
         zoom_target(scroll, &mut rig, bounds.0, bounds.1);
     }
 }
@@ -297,10 +328,24 @@ mod tests {
             distance: 10.0,
             ..default()
         };
-        apply_zoom_scroll(-1.0, 0.1, &mut rig, (CAM_DIST_MIN, z.max), None);
+        apply_zoom_scroll(
+            -1.0,
+            0.1,
+            &mut rig,
+            (CAM_DIST_MIN, z.max),
+            None,
+            CAM_MOVE_SPEED,
+        );
         assert_eq!(rig.target_distance, 11.0);
         // Even a NaN bound handed straight in bounds nothing and panics nowhere.
-        apply_zoom_scroll(-1.0, 0.1, &mut rig, (CAM_DIST_MIN, f32::NAN), None);
+        apply_zoom_scroll(
+            -1.0,
+            0.1,
+            &mut rig,
+            (CAM_DIST_MIN, f32::NAN),
+            None,
+            CAM_MOVE_SPEED,
+        );
         assert_eq!(rig.target_distance, 12.0);
     }
 
@@ -311,16 +356,37 @@ mod tests {
             distance: 2.0,
             ..default()
         };
-        apply_zoom_scroll(1.0, 0.1, &mut rig, (CAM_DIST_MIN, 15.0), Some(1.5));
+        apply_zoom_scroll(
+            1.0,
+            0.1,
+            &mut rig,
+            (CAM_DIST_MIN, 15.0),
+            Some(1.5),
+            CAM_MOVE_SPEED,
+        );
         assert!(
             (rig.target_distance - 1.8).abs() < 1e-6,
             "a fifth of a notch"
         );
-        apply_zoom_scroll(10.0, 0.1, &mut rig, (CAM_DIST_MIN, 15.0), Some(1.5));
+        apply_zoom_scroll(
+            10.0,
+            0.1,
+            &mut rig,
+            (CAM_DIST_MIN, 15.0),
+            Some(1.5),
+            CAM_MOVE_SPEED,
+        );
         assert_eq!(rig.target_distance, 1.5, "held at the body's radius");
         // A target under the floor when the chair opens is pushed out to it.
         rig.target_distance = 0.0;
-        apply_zoom_scroll(0.0, 0.1, &mut rig, (CAM_DIST_MIN, 15.0), Some(1.5));
+        apply_zoom_scroll(
+            0.0,
+            0.1,
+            &mut rig,
+            (CAM_DIST_MIN, 15.0),
+            Some(1.5),
+            CAM_MOVE_SPEED,
+        );
         assert_eq!(rig.target_distance, 1.5);
     }
 
@@ -351,7 +417,7 @@ mod tests {
             "the max is 50, not 15"
         );
         for _ in 0..6 {
-            apply_zoom_scroll(0.0, 0.1, &mut rig, bounds, None);
+            apply_zoom_scroll(0.0, 0.1, &mut rig, bounds, None, CAM_MOVE_SPEED);
         }
         assert!(
             (rig.distance - CAM_DIST_MAX).abs() < 1e-3,
@@ -394,14 +460,45 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_glides_at_the_move_speed_cvar() {
+        let mut z = ZoomLimit::default();
+        assert!(z.set_move_speed(20.0));
+        assert!(!z.set_move_speed(50.5), "over its range");
+        let mut rig = CameraControl::at_distance_for_test(5.0);
+        apply_zoom_scroll(
+            -4.0,
+            0.1,
+            &mut rig,
+            (CAM_DIST_MIN, z.max),
+            None,
+            z.move_speed,
+        );
+        assert_eq!((rig.distance, rig.target_distance), (7.0, 9.0));
+    }
+
+    #[test]
     fn the_wheel_stops_at_the_limit() {
         let mut rig = CameraControl {
             target_distance: 44.5,
             ..default()
         };
-        apply_zoom_scroll(-1.0, 0.1, &mut rig, (CAM_DIST_MIN, limit(15.0, 3.0)), None);
+        apply_zoom_scroll(
+            -1.0,
+            0.1,
+            &mut rig,
+            (CAM_DIST_MIN, limit(15.0, 3.0)),
+            None,
+            CAM_MOVE_SPEED,
+        );
         assert_eq!(rig.target_distance, 45.0);
-        apply_zoom_scroll(1000.0, 0.1, &mut rig, (CAM_DIST_MIN, 45.0), None);
+        apply_zoom_scroll(
+            1000.0,
+            0.1,
+            &mut rig,
+            (CAM_DIST_MIN, 45.0),
+            None,
+            CAM_MOVE_SPEED,
+        );
         assert_eq!(rig.target_distance, CAM_DIST_MIN);
     }
 }

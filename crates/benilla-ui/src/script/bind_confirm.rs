@@ -3,6 +3,7 @@
 //! and an accept re-issues that action with a suppress flag; there is no confirm packet. The app
 //! owns the pending records, and each answer runs inside the call that gave it.
 
+use crate::script::binding_abi::NumArg;
 use mlua::Lua;
 
 /// One answer to a pending-equip question.
@@ -54,7 +55,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // The `OnAccept` of `EQUIP_BIND` and `AUTOEQUIP_BIND` (`StaticPopup.lua:612-647`).
     g.set(
         "EquipPendingItem",
-        lua.create_function(|lua, index: u32| {
+        lua.create_function(|lua, index: NumArg| {
+            // `is-number` or the usage error, the inline cast's low dword as it is (`0x51a5a1`).
+            let index =
+                crate::script::binding_abi::chop_arg(lua, index, "Usage: EquipPendingItem(index)")?
+                    as u32;
             // The accept re-runs the equip inside the call (`0x51a530` -> `0x6e01a0`); an index
             // with no record does nothing, as the reference bounds-checks it.
             answer(lua, index, true);
@@ -66,7 +71,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // (`exclusive = 1`), and that cancel releases the superseded item's locks.
     g.set(
         "CancelPendingEquip",
-        lua.create_function(|lua, index: u32| {
+        lua.create_function(|lua, index: NumArg| {
+            // `is-number` or the usage error, the inline cast's low dword as it is (`0x51a631`).
+            let index = crate::script::binding_abi::chop_arg(
+                lua,
+                index,
+                "Usage: CancelPendingEquip(index)",
+            )? as u32;
             // The cancel unlocks the record's items inside the call (`0x51a5c0` -> `0x6e0273`, `0x6e02cd`).
             answer(lua, index, false);
             Ok(())

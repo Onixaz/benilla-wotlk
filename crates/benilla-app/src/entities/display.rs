@@ -337,6 +337,22 @@ pub(super) fn empty_display() -> DisplayModel {
     }
 }
 
+/// A display's emitters: its particle colours (`ParticleColorID`) replace each emitter's colour
+/// keys (`0x4ea9e0`), as `0x4f20c0` applies them for every model of the display, a world unit's
+/// and a model frame's alike (`0x4f21c8`).
+pub(super) fn display_emitters(
+    colors: Option<benilla_formats::ParticleColors>,
+    emitters: &[benilla_assets::ModelEmitter],
+) -> Vec<benilla_assets::ModelEmitter> {
+    emitters
+        .iter()
+        .map(|e| match colors.and_then(|c| e.def.recolored(&c)) {
+            Some(def) => benilla_assets::ModelEmitter { def, ..e.clone() },
+            None => e.clone(),
+        })
+        .collect()
+}
+
 /// Build a display's spawn parts once its asset and render forms are ready, filling a creature skin
 /// slot from the display's variation (`<dir>\<name>.blp`); until then `parts` stays `None`.
 pub(super) fn build_parts(
@@ -392,17 +408,7 @@ pub(super) fn build_parts(
             if !forms.require_rigged(h, 0) {
                 return; // forms still building
             }
-            // The display's particle colours replace its emitters' colour keys (`0x4ea9e0`).
-            emitters = model
-                .emitters
-                .iter()
-                .map(
-                    |e| match dm.particle_colors.and_then(|c| e.def.recolored(&c)) {
-                        Some(def) => benilla_assets::ModelEmitter { def, ..e.clone() },
-                        None => e.clone(),
-                    },
-                )
-                .collect();
+            emitters = display_emitters(dm.particle_colors, &model.emitters);
             ribbons = model.ribbons.clone();
             lights = model.lights.clone();
             terrain_tilt = (model.global_flags & 3) as u8;

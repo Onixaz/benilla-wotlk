@@ -356,9 +356,23 @@ pub struct ModelState {
     pub path: Option<String>,
     /// `PlayerModel:SetUnit`'s unit; it and [`Self::path`] each clear the other.
     pub unit: Option<String>,
+    /// The guid `SetUnit` resolved [`Self::unit`] to and stored (`[+0x368]`, `0x5977f3`): the
+    /// unit `RefreshUnit` and each show copy again (`0x597b28`, `0x59787c`), whatever the token
+    /// names by then. A token naming nobody stores nothing (`0x597943`-`0x597945`);
+    /// `SetCreature` and `SetPetStablePaperdoll` zero it (`0x5979e4`).
+    pub unit_guid: Option<u64>,
     /// `PlayerModel:SetCreature`'s creature entry (`0x597960`), drawn from its cached record's
     /// display; `SetUnit`, `SetModel` and `ClearModel` drop it.
     pub creature: Option<u32>,
+    /// Counts the calls that set [`Self::creature`] (`SetCreature`, `SetPetStablePaperdoll`):
+    /// each builds a new model of the record's display (`0x597700`, `0x81f8f0` at `0x597772`),
+    /// the same creature again included, so the host rebuilds on each.
+    pub creature_set: u32,
+    /// The creature record is stored (`[+0x378]`): set by `SetCreature` and
+    /// `SetPetStablePaperdoll` (`0x5979f0`, `0x59785a`), dropped by every run of the setter
+    /// (`SetUnit`, `RefreshUnit`, `Dress`: `0x5977ff`). [`Self::creature`] stays drawn until the
+    /// pane hides; a show with neither a stored unit nor this record builds nothing.
+    pub creature_stored: bool,
     /// The last `SetSequence` id (`[bone0 block + 0xf8]`); what plays is [`Self::armed`].
     pub sequence: i32,
     /// The pane's own scene clock in ms: its `OnUpdate` adds `trunc(elapsed · 1000)` only while
@@ -472,7 +486,10 @@ impl Default for ModelState {
         Self {
             path: None,
             unit: None,
+            unit_guid: None,
             creature: None,
+            creature_set: 0,
+            creature_stored: false,
             sequence: 0,
             clock_ms: 0,
             armed: None,

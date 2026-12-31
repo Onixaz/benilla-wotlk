@@ -4,7 +4,7 @@
 //! `SMSG_QUEST_POI_QUERY_RESPONSE`), and the verbs the stock `WatchFrame.lua` reads per watched
 //! quest: the special item, the completion text and the link.
 
-use mlua::{Lua, MultiValue, ObjectLike, Table, Value};
+use mlua::{IntoLuaMulti, Lua, MultiValue, ObjectLike, Table, Value};
 
 use super::binding_abi::{chop_arg, flag, ftol_arg};
 
@@ -686,8 +686,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetQuestLogSpecialItemCooldown(index) (`0x5e53d0`) → start, duration, enable, as the bag
-    // slot's.
+    // GetQuestLogSpecialItemCooldown(index) (`0x5e53d0`) → start, duration, enable: the item's
+    // history read (`0x5e5449`), with none of the bag verb's charge test.
     g.set(
         "GetQuestLogSpecialItemCooldown",
         lua.create_function(|lua, v: Value| {
@@ -696,8 +696,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some((bag, slot)) = at else {
                 return Ok(MultiValue::new());
             };
-            let cooldown: mlua::Function = lua.globals().get("GetContainerItemCooldown")?;
-            cooldown.call((bag, slot))
+            let now = super::clock::now(lua);
+            let cooldown = super::container::index_cooldown(&model_ref(lua), bag, slot);
+            super::container::history_answer(cooldown, now).into_lua_multi(lua)
         })?,
     )?;
 
@@ -899,6 +900,56 @@ mod tests {
             s.with_live(&mut TestView::default(), |s| ask(s)),
             "nilnilnil"
         );
+    }
+
+    /// `GetQuestLogSpecialItemCooldown` (`0x5e53d0`) reads the item's history straight
+    /// (`0x5e5449`): a charged item with no charge left, which the bag verb answers `0, 0, 0`,
+    /// still reads its cooldown here, and nothing comes back for a row with no item.
+    #[test]
+    fn the_special_items_cooldown_skips_the_bag_verbs_charge_test() {
+        use crate::script::live::TestView;
+        let mut s = script(2);
+        s.tick(100.0);
+        let mut view = TestView {
+            special_items: [(
+                2,
+                QuestSpecialItemView {
+                    bag: 0,
+                    slot: 3,
+                    ..Default::default()
+                },
+            )]
+            .into(),
+            bag_slots: Some(
+                [(
+                    (0, 3),
+                    crate::script::ContainerSlot {
+                        item_id: 5000,
+                        cooldown: Some((96_000, 10_000, true)),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            ),
+            spent: [(0, 3)].into(),
+            ..Default::default()
+        };
+        let read = |s: &UiScript, call: &str| {
+            s.eval::<String>(&format!(
+                "local n = select('#', {call}) local s, d, e = {call} \
+                 return n .. ':' .. tostring(s) .. ',' .. tostring(d) .. ',' .. tostring(e)"
+            ))
+            .unwrap()
+        };
+        s.with_live(&mut view, |s| {
+            let s = &*s;
+            assert_eq!(read(s, "GetContainerItemCooldown(0, 3)"), "3:0,0,0");
+            assert_eq!(read(s, "GetQuestLogSpecialItemCooldown(2)"), "3:96,10,1");
+            assert_eq!(
+                read(s, "GetQuestLogSpecialItemCooldown(1)"),
+                "0:nil,nil,nil"
+            );
+        });
     }
 
     /// The range check's answer: spell 1000 reaches [`NEAR`] and not [`FAR`]; any other unit or spell has no answer.

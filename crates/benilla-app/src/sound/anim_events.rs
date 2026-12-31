@@ -27,7 +27,7 @@ use benilla_world::schedule::WorldStage;
 use super::emitter_pool::{AmbientEmitterPool, Lane};
 use super::emote::{play_emote_voice, EmoteSounds, EmoteVoice, VoiceOwners, VOICE_ATTACH};
 use super::kit::{
-    placement, play_kit_ext, Follow, KitRef, PlayExtras, SoundCategory, SoundKits, Volume,
+    placement, play_kit_ext, Follow, KitRef, PlayExtras, Priority, SoundCategory, SoundKits, Volume,
 };
 use super::{AudioListener, SoundConfig, SoundOutput};
 
@@ -86,6 +86,7 @@ fn key_play(
         let (pos, scale) = placement(own, config.listener_at_character, Some(at));
         let extras = PlayExtras {
             volume_mult: Volume(scale),
+            priority: Priority::of_own(own), // `0x6f7be8`
             follow: if follows {
                 Follow::Object(ev.entity)
             } else {

@@ -1,6 +1,7 @@
 //! The spell-visual data (`SpellVisual.dbc` × `SpellVisualKit.dbc`) and the cast-edge router, the
 //! one place spell ids resolve to animations, sounds and effect models.
 
+pub(super) mod held_prop;
 #[cfg(test)]
 mod tests;
 
@@ -96,6 +97,8 @@ pub(crate) enum SpellKitSound {
         kit_sound: u32,
         /// Whether one of the kit's effect models plays it, as [`kit_sound_by_model`].
         by_model: bool,
+        /// The unit that plays the kit, if one does.
+        caster: Option<Entity>,
         hold: Option<(Entity, u32, u32, LoopHold)>,
     },
 }
@@ -793,6 +796,7 @@ fn play_point_targeting_kit(
             pos: at,
             kit_sound,
             by_model,
+            caster: Some(caster),
             hold: Some((caster, spell_id, kit.id, LoopHold::Targeting(0))),
         });
     }
@@ -1783,6 +1787,7 @@ fn play_models_at(
             pos,
             kit_sound,
             by_model: carried,
+            caster: owner.map(|(unit, _)| unit),
             hold: own.map(|(unit, spell)| (unit, spell, kit.id, LoopHold::OneShot)),
         });
     }
@@ -3811,6 +3816,7 @@ type AuraArmLanes<'w, 's> = (
     // Each unit's mount animation (`unit+0xb7c`), set by a mount aura's add and reset on its
     // removal for our own player (`0x724820`, `0x71e930`).
     Query<'w, 's, &'static mut MountAnim>,
+    Option<ResMut<'w, held_prop::HandProps>>,
 );
 
 /// One state-kit play the applied core admits: the unit, the spell and the play's guid;
@@ -3996,6 +4002,7 @@ pub(crate) fn arm_aura_state_fx(
         mut anim_effects,
         torsos,
         mut mount_anims,
+        mut props,
     ) = lanes;
     // No active player sees nothing gated (`0x72496a` returns on a null player).
     let self_player = self_store.iter().next();
@@ -4336,6 +4343,10 @@ pub(crate) fn arm_aura_state_fx(
             effects.len()
         );
         stow_for_weapon_effects(&mut sheaths, spells, entity, spell_id, &kit);
+        // The gate reads this play's models as up again.
+        if let Some(p) = props.as_mut() {
+            p.played(entity, spell_id);
+        }
         play_body_procs(&mut body, entity, spell_id, &kit);
         if let Some(trail) = kit.trail_proc() {
             trails.write(crate::weapon_trail::TrailArm { entity, trail });

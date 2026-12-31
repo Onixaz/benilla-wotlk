@@ -1527,7 +1527,7 @@ fn unify_path(
         }
     }
     // A body walks at its block's speed (`0x987570`), backward on a backward path (`0x98c770`).
-    let backward = spline.and(path).is_some_and(|p| p.backward);
+    let backward = spline.is_some_and(|s| path.map_or(s.backward, |p| p.backward));
     let s = spline
         .map(|s| path.map_or_else(|| s.speed(), |p| p.speed))
         .filter(|s| *s > MOVING_EPSILON);

@@ -8,6 +8,7 @@ use benilla_formats::{AnimDataCatalog, AnimEntry};
 use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 
 mod base_refusals;
+mod held_props;
 mod loot_get_up;
 mod move_events;
 
@@ -1027,6 +1028,7 @@ fn whiff_slowdown_spares_a_non_swing_oneshot() {
         hit_info: 0,
         victim_state: 2, // dodge, a whiff
         damage: 0,
+        blocked: 0,
         displayed: true,
         school: 1,
         seq: 2,
@@ -1092,6 +1094,7 @@ fn same_frame_collision_fast_paths_the_second_combat_clip() {
         hit_info: 0x2,
         victim_state: 1,
         damage: 21,
+        blocked: 0,
         displayed: true,
         school: 1,
         seq: 1,
@@ -1117,6 +1120,7 @@ fn same_frame_collision_fast_paths_the_second_combat_clip() {
         hit_info: 0x2,
         victim_state: 1,
         damage: 21,
+        blocked: 0,
         displayed: true,
         school: 1,
         seq: 4,
@@ -1228,6 +1232,7 @@ fn a_movement_flag_change_cuts_a_full_body_oneshot_immediately() {
         hit_info: 0x2,
         victim_state: 1,
         damage: 21,
+        blocked: 0,
         displayed: true,
         school: 1,
         seq: 1,
@@ -1263,6 +1268,7 @@ fn a_movement_flag_change_cuts_a_full_body_oneshot_immediately() {
         hit_info: 0x2,
         victim_state: 1,
         damage: 21,
+        blocked: 0,
         displayed: true,
         school: 1,
         seq: 2,
@@ -3021,6 +3027,7 @@ fn a_midair_deferred_park_survives_the_level_and_dies_at_the_landing_play() {
         hit_info: 0x2,
         victim_state: 1,
         damage: 21,
+        blocked: 0,
         displayed: true,
         school: 1,
         seq: 2,
@@ -3142,6 +3149,7 @@ fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
             hit_info: 0,
             victim_state: 1,
             damage: 7,
+            blocked: 0,
             displayed: true,
             school: 1,
             seq: 0,
@@ -4330,6 +4338,7 @@ fn a_disarmed_attacker_swings_unarmed_and_stands_by_its_off_hand() {
                 hit_info,
                 victim_state: 1,
                 damage: 7,
+                blocked: 0,
                 displayed: true,
                 school: 1,
                 seq,
@@ -4405,6 +4414,7 @@ fn an_off_hand_only_fighter_is_the_case_that_punches_off_hand() {
         hit_info: 0x4,
         victim_state: 1,
         damage: 7,
+        blocked: 0,
         displayed: true,
         school: 1,
         seq: 1,
@@ -4689,6 +4699,7 @@ fn a_combat_over_combat_fast_path_parks_and_plays_nothing() {
         hit_info: 0x2,
         victim_state: 1,
         damage: 21,
+        blocked: 0,
         displayed: true,
         school: 1,
         seq: 2,
@@ -6841,6 +6852,7 @@ fn put_on_fall_path(app: &mut App, unit: Entity, landed: bool) {
             catmull_rom: false,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
             cycle: None,
+            backward: false,
         });
 }
 
@@ -9785,6 +9797,7 @@ fn probe_swing(app: &mut App, unit: Entity, seq: u64) {
         hit_info: 0x2,
         victim_state: 1,
         damage: 1,
+        blocked: 0,
         displayed: true,
         school: 1,
         seq,
@@ -11066,6 +11079,7 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
                     catmull_rom: false,
                     end_facing: benilla_protocol::MonsterMoveFacing::None,
                     cycle: None,
+                    backward: false,
                 });
             }),
             0,

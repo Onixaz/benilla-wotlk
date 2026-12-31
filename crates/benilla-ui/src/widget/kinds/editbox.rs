@@ -227,6 +227,16 @@ impl Default for EditBoxState {
 }
 
 impl EditBoxState {
+    /// The history cap's store (`0x966fd0`), shared by `SetHistoryLines` and the XML
+    /// `historyLines`: keeps at most `n` lines, dropping the oldest; 0 keeps none.
+    pub fn set_history_lines(&mut self, n: usize) {
+        self.history_max = n;
+        let over = self.history.len().saturating_sub(self.history_max);
+        if over > 0 {
+            self.history.drain(..over);
+        }
+    }
+
     /// `AddHistoryLine`: append the line, dropping the oldest past the cap, and end any browse.
     pub fn add_history_line(&mut self, line: &str) {
         if self.history_max == 0 || line.is_empty() {

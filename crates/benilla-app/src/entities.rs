@@ -31,7 +31,7 @@ mod attach;
 pub(crate) mod frame_scene;
 #[cfg(test)]
 pub(crate) use attach::appear_ramps;
-use attach::{build_dressup_preview, build_glue_pet, build_glue_preview};
+use attach::{build_glue_pet, build_glue_preview};
 
 /// A static M2 model's loader-idle sequence bounds sphere in Bevy model space, stamped on entities
 /// that carry no `ModelAnimations` (or no clips), so the mouse trace's sphere test (`0x81cff0`)
@@ -64,8 +64,9 @@ mod art_kit;
 pub(crate) use art_kit::AppliedArtKit;
 /// Item and enchant glows, hung on the item's own attachment points.
 mod item_glow;
+use item_glow::attach_item_glows;
 pub(crate) use item_glow::ItemGlowAttached;
-use item_glow::{attach_item_glows, ItemGlows};
+pub(crate) use item_glow::{enchant_visual, ItemGlows};
 
 mod mirror_image;
 /// Mounts: a second creature visual the rider's model is re-parented onto, never rebuilt.
@@ -111,6 +112,10 @@ pub(crate) use wmo_props::WmoDoodadProp;
 use wmo_props::{resolve_wmo_gameobject_props, spawn_wmo_gameobject_props};
 pub(crate) mod spell_fx;
 use spell_fx::{attach_spell_fx, resolve_spell_fx};
+
+/// The object a ground-targeted spell would place, drawn at the cursor.
+mod placement_preview;
+pub(crate) use placement_preview::PlacementPreview;
 
 /// Dest-anchored spell effects: a DynamicObject's area visual and a cast's burst at its point.
 pub(crate) mod dest_fx;
@@ -452,51 +457,6 @@ impl Creatures {
         })
     }
 
-    /// A built display's `(PortraitPart, PortraitBillboard)` lists, straight from the cache, for a
-    /// creature with no world entity ([`crate::portrait::PortraitStandIn`]): every batch, the
-    /// camera-facing ones as cards, since only the character compositor selects geosets.
-    pub(crate) fn display_mirror(
-        &self,
-        display_id: u32,
-    ) -> Option<(
-        Vec<crate::portrait::PortraitPart>,
-        Vec<crate::portrait::PortraitBillboard>,
-    )> {
-        let parts = self.models.get(&display_id)?.parts.as_deref()?;
-        let mut meshes = Vec::new();
-        let mut cards = Vec::new();
-        for part in parts {
-            match &part.billboard {
-                Some(info) => cards.push(crate::portrait::PortraitBillboard {
-                    mesh: part.mesh.clone(),
-                    material: part.material.clone(),
-                    bone: info.bone,
-                    seat: crate::portrait::PortraitSeat::Body,
-                    kind: info.kind,
-                    attach: None,
-                    loops: part.booth_loops(),
-                    sort: part.geometry.sort,
-                    twins: crate::portrait::BoothTwins {
-                        blend: part.fade_blend.clone(),
-                        zfill: part.zfill.clone(),
-                    },
-                }),
-                None => meshes.push(crate::portrait::PortraitPart {
-                    static_mesh: part.mesh.clone(),
-                    skinned_mesh: part.skinned_mesh.clone(),
-                    material: part.material.clone(),
-                    loops: part.booth_loops(),
-                    sort: part.geometry.sort,
-                    twins: crate::portrait::BoothTwins {
-                        blend: part.fade_blend.clone(),
-                        zfill: part.zfill.clone(),
-                    },
-                }),
-            }
-        }
-        Some((meshes, cards))
-    }
-
     /// A built display's rig, for the booth to pose a fresh instance at Stand as the reference's
     /// bake does, not the unit's live pose; a WMO display's skeleton is empty.
     pub(crate) fn display_rig(&self, display_id: u32) -> Option<DisplayRig<'_>> {
@@ -532,25 +492,6 @@ impl Creatures {
             models: models.collect(),
         }
     }
-
-    /// A built display's own emitters and ribbons, for a live pane to run on its own instance;
-    /// empty until the model has landed.
-    pub(crate) fn display_effects(&self, display_id: u32) -> DisplayEffects<'_> {
-        self.models
-            .get(&display_id)
-            .filter(|dm| dm.parts.is_some())
-            .map_or_else(DisplayEffects::default, |dm| DisplayEffects {
-                emitters: &dm.emitters,
-                ribbons: &dm.ribbons,
-            })
-    }
-}
-
-/// A display's own particle emitters and ribbon trails ([`Creatures::display_effects`]).
-#[derive(Clone, Copy, Default)]
-pub(crate) struct DisplayEffects<'a> {
-    pub(crate) emitters: &'a [benilla_assets::ModelEmitter],
-    pub(crate) ribbons: &'a [benilla_assets::ModelRibbon],
 }
 
 /// The skeleton/animation surface the portrait booth poses a bake with ([`Creatures::display_rig`]).
@@ -566,6 +507,8 @@ pub(crate) struct DisplayRig<'a> {
 pub(crate) struct GameObjects {
     catalog: GameObjectCatalog,
     models: HashMap<u32, DisplayModel>,
+    /// A display wanted with no object in the world: the placement preview's.
+    wanted: Option<u32>,
 }
 
 impl GameObjects {
@@ -575,6 +518,7 @@ impl GameObjects {
         Self {
             catalog,
             models: HashMap::new(),
+            wanted: None,
         }
     }
 
@@ -1033,6 +977,12 @@ pub(crate) fn dev_systems(app: &mut App) {
 impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MapLinks>()
+            .init_resource::<PlacementPreview>()
+            // Leaving the world frees the preview (`0x8074ef`).
+            .add_systems(
+                OnExit(crate::char_select::ClientState::InWorld),
+                placement_preview::clear_placement_preview,
+            )
             .add_observer(queue_map_link_order);
         app.add_message::<mount::MountDropped>();
         app.add_plugins(UnitPreAnimatePlugin);
@@ -1132,6 +1082,8 @@ impl Plugin for EntitiesPlugin {
                 // Equipment resolution creates the item display entries built the same frame,
                 // after the missiles, whose targeting kits' item swaps it dresses that frame.
                 (resolve_equipment, resolve_corpse_equipment),
+                // A model frame's own units, dressed by the same fill, before their build.
+                equipment::dress_frame_looks,
                 // The dest-anchored lane's three producers also create entries. The cast's go
                 // (`0x80e1b0`) plays its dest one-shots ahead of the DynamicObject create that
                 // follows it on the wire; the in-transit list (`0x804c10` at `0x4faa9b`) holds that
@@ -1149,10 +1101,14 @@ impl Plugin for EntitiesPlugin {
                 // The select screen's pet, on its own latch so a slow pet model never holds the
                 // character back.
                 build_glue_pet,
-                // The dressing room's preview, the same assembly and latch.
-                build_dressup_preview,
-                // A model frame's copy arms its own first sequence once its model is built.
-                frame_scene::build_then_arm(),
+                // A model frame's copy arms its own first sequence once its model is built, then
+                // hangs the effect models it copied from its unit.
+                (
+                    frame_scene::build_then_arm(),
+                    frame_scene::hang_frame_kit_models
+                        .run_if(any_with_component::<frame_scene::FrameKitModels>),
+                )
+                    .chain(),
                 // A WMO GameObject's doodad props, spawned as each M2 lands.
                 (
                     resolve_wmo_gameobject_props,
@@ -1183,6 +1139,12 @@ impl Plugin for EntitiesPlugin {
                     (attach_missile_models, attach_ground_fx_models).chain(),
                     spell_fx::tend_world_plants,
                 ),
+                // The placement preview, off the terrain track of the world frame's last walk.
+                (
+                    placement_preview::drive_placement_preview,
+                    placement_preview::attach_placement_preview,
+                )
+                    .chain(),
                 // Event keyframes and completion callbacks, after attach so a just-spawned
                 // instance's first window `[0, cur]` fires this frame.
                 // The scene's time advance runs a model's keys (`0x830fb0` at `0x8323bf`), then its
@@ -1371,6 +1333,7 @@ pub(crate) fn setup_entities(
             commands.insert_resource(GameObjects {
                 catalog,
                 models: HashMap::new(),
+                wanted: None,
             });
         }
         Err(e) => warn!("gameobject catalog unavailable, GameObjects stay cubes: {e:#}"),
@@ -1606,11 +1569,12 @@ fn update_display_models(
     // The glue screens' body display, wanted with no wire entity.
     glue_preview: Option<Res<crate::portrait::GluePreview>>,
     char_create: Option<Res<CharCreate>>,
-    // The stable pane's pet (`SetPetStablePaperdoll`) and the companion page's creature
-    // (`SetCreature`, `0x597960`), neither with a wire entity.
-    (stable_booth, companion_booth): (
+    // The stable pane's pet (`SetPetStablePaperdoll`), the companion page's creature
+    // (`SetCreature`, `0x597960`) and the dressing room's body, none with a wire entity.
+    (stable_booth, companion_booth, dressup): (
         Option<Res<crate::portrait::StableBooth>>,
         Option<Res<crate::portrait::CompanionBooth>>,
+        Option<Res<crate::portrait::DressUpPreview>>,
     ),
 ) {
     if !mats.ready() {
@@ -1637,7 +1601,8 @@ fn update_display_models(
         || glue_preview.as_ref().is_some_and(|g| g.is_changed())
         || char_create.as_ref().is_some_and(|c| c.is_changed())
         || stable_booth.as_ref().is_some_and(|b| b.is_changed())
-        || companion_booth.as_ref().is_some_and(|b| b.is_changed());
+        || companion_booth.as_ref().is_some_and(|b| b.is_changed())
+        || dressup.as_ref().is_some_and(|d| d.is_changed());
     if due {
         let mut actives: Vec<(EntityKind, u32)> = entities
             .iter()
@@ -1680,9 +1645,23 @@ fn update_display_models(
         if let Some(display) = stable_booth.as_deref().and_then(|b| b.display_id) {
             actives.push((EntityKind::Unit, display));
         }
+        // The placement preview's model, on no wire entity.
+        if let Some(display) = gameobjects.as_deref().and_then(|g| g.wanted) {
+            actives.push((EntityKind::GameObject, display));
+        }
         // The companion page's preview, likewise.
         if let Some(display) = companion_booth.as_deref().and_then(|b| b.display_id) {
             actives.push((EntityKind::Unit, display));
+        }
+        // The dressing room's model: the player's native display, which a morph leaves unloaded,
+        // or the creature `SetCreature` gave the pane.
+        if let Some(unit) = dressup.as_deref().and_then(|d| d.unit) {
+            actives.push(match unit.what {
+                crate::portrait::PaneUnitKind::Look(l) => (EntityKind::Player, l.display_id),
+                crate::portrait::PaneUnitKind::Creature { display_id, .. } => {
+                    (EntityKind::Unit, display_id)
+                }
+            });
         }
 
         for (kind, disp) in actives {
@@ -1966,7 +1945,8 @@ fn apply_unit_base_model_hide(
 /// while that alpha is under 0.99999, a solid batch too (`0x821f52`-`0x821f68`); the `Visibility`
 /// authority skips the batch below the reference floor (`0x821ef0`-`0x821efd`) after the writers
 /// compose it. Written verbatim, never multiplied in, after the interior classifier; a part under an
-/// appear or despawn fade is `apply_render_fade`'s, which folds the factor in.
+/// appear or despawn fade is `apply_render_fade`'s, which folds the factor in, and a model frame's
+/// batch its frame's (`crate::portrait`), which folds the frame's alpha in.
 #[allow(clippy::type_complexity)]
 fn apply_unit_mat_alpha(
     far_twins: Res<benilla_world::model_render::FarSideTwins>,
@@ -1984,6 +1964,8 @@ fn apply_unit_mat_alpha(
         (
             Without<benilla_world::model_fade::RenderFade>,
             Without<benilla_world::model_fade::PendingAppearFade>,
+            // A frame's batch takes its frame's alpha, the frame's writer's (`0x9600e0`).
+            Without<benilla_world::scene_list::FrameSceneMember>,
         ),
     >,
     mut logged: Local<bool>,
@@ -2318,6 +2300,67 @@ mod own_alpha_tests {
         std::sync::Arc::new(anim.expect("a constant is worth carrying"))
     }
 
+    /// A model frame's batch takes its alpha from its frame, not from the unit lane: 12340 folds the
+    /// frame's alpha into the copy's model (`0x9600e0`, `[copy+0x178]`), which the frame's walk
+    /// floors (`0x821ef0`), so the world's unit writer never touches a frame's scene. With a partial
+    /// alpha of its own, a world batch's tag and material are the unit lane's; the same batch in a
+    /// frame's scene keeps both as they were (its frame's writer sets them).
+    #[test]
+    fn the_unit_lane_leaves_a_frames_batch_to_its_frame() {
+        let mut app = App::new();
+        app.init_resource::<benilla_world::model_render::FarSideTwins>()
+            .add_systems(Update, apply_unit_mat_alpha);
+        let cutout: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("c0000000-0000-4000-8000-0000000000c1");
+        let blend: Handle<WowModelMaterial> =
+            bevy::asset::uuid_handle!("b0000000-0000-4000-8000-0000000000c2");
+        let part = |app: &mut App| {
+            let mut anim = MatAnim::resting(constant(0.6));
+            anim.current = 0.6;
+            anim.factor = 0.6;
+            app.world_mut()
+                .spawn((
+                    anim,
+                    MeshTag(0),
+                    MeshMaterial3d(cutout.clone()),
+                    FadeMaterials {
+                        cutout: cutout.clone(),
+                        blend: blend.clone(),
+                        bake_blend: None,
+                        zfill: None,
+                        always_transparent: false,
+                        instance_alpha: 1.0,
+                    },
+                ))
+                .id()
+        };
+        let world_part = part(&mut app);
+        let frame_part = part(&mut app);
+        app.world_mut()
+            .entity_mut(frame_part)
+            .insert(benilla_world::scene_list::FrameSceneMember);
+        app.update();
+        let world = app.world();
+        let drawn = |e: Entity| {
+            (
+                world.get::<MeshTag>(e).unwrap().0,
+                world
+                    .get::<MeshMaterial3d<WowModelMaterial>>(e)
+                    .unwrap()
+                    .0
+                    .clone(),
+            )
+        };
+        let (tag, material) = drawn(world_part);
+        assert_ne!(tag, 0, "the unit lane writes the world batch's alpha");
+        assert_eq!(material, blend, "and blends it");
+        assert_eq!(
+            drawn(frame_part),
+            (0, cutout),
+            "the frame's batch is its frame's"
+        );
+    }
+
     /// The motorcycle's glass and `Helm_Magic_B_01`'s solid shell: 12340 blends a solid batch below
     /// an alpha of 0.99999 (`0x821f52`-`0x821f68`), on a unit and on an item alike, and draws it
     /// solid again at it. At full alpha the lane leaves the material to its other writers.
@@ -2385,7 +2428,6 @@ mod own_alpha_tests {
 #[cfg(test)]
 mod display_mirror_tests {
     use super::*;
-    use crate::portrait::PortraitSeat;
 
     /// A one-bone model whose Stand loops one sequence: `moves` says whether that Stand poses the
     /// bone, as an item, a glow or an effect model may.
@@ -2485,81 +2527,6 @@ mod display_mirror_tests {
             uv_scale_seq: None,
             ground_quad: None,
         }
-    }
-
-    fn creatures(display_id: u32, dm: crate::entities::display::DisplayModel) -> Creatures {
-        let mut c = Creatures {
-            catalog: Default::default(),
-            models: HashMap::new(),
-        };
-        c.models.insert(display_id, dm);
-        c
-    }
-
-    #[test]
-    fn a_display_mirror_carries_every_batch_and_splits_the_camera_facing_ones() {
-        let mut dm = crate::entities::display::empty_shell();
-        let alpha = benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
-            color: None,
-            weight: Some(benilla_formats::ScalarAnim {
-                period: 0.0,
-                step: true,
-                wrap: true,
-                gseq: false,
-                keys: vec![(0.0, 0.2)],
-            }),
-        }])
-        .map(std::sync::Arc::new);
-        let dimmed = |bone| crate::entities::display::EntityPart {
-            alpha_anim: alpha.clone(),
-            geometry: std::sync::Arc::new(benilla_formats::RenderSubmesh {
-                sort: Some(benilla_formats::BatchSort {
-                    priority_plane: 3,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }),
-            ..part(bone)
-        };
-        dm.parts = Some(vec![dimmed(None), dimmed(Some(17)), part(None)]);
-        let c = creatures(4449, dm);
-
-        let (parts, cards) = c.display_mirror(4449).expect("the model is built");
-        assert_eq!(parts.len(), 2, "the two plain batches are ordinary parts");
-        assert_eq!(
-            cards.len(),
-            1,
-            "the camera-facing batch is a card, not a part"
-        );
-        assert_eq!(cards[0].bone, 17, "the card keeps its own billboard bone");
-        assert_eq!(
-            cards[0].seat,
-            PortraitSeat::Body,
-            "a creature's own batch is the host model's — its bone's booth joint already bakes the \
-             pivot, so it takes no rider offset"
-        );
-        assert!(cards[0].loops.alpha.is_some() && parts[0].loops.alpha.is_some());
-        assert!(parts[1].loops.alpha.is_none(), "an opaque batch has none");
-        let plane = |s: Option<benilla_formats::BatchSort>| s.map(|s| s.priority_plane);
-        assert_eq!(
-            (plane(cards[0].sort), plane(parts[0].sort)),
-            (Some(3), Some(3))
-        );
-        assert!(
-            cards[0].attach.is_none(),
-            "a batch of the host model itself sits in no M2 attachment node"
-        );
-        assert!(
-            parts.iter().all(|p| p.skinned_mesh.is_some()),
-            "the skinned twin travels — the booth poses it at Stand on its own skeleton"
-        );
-    }
-
-    #[test]
-    fn a_display_still_loading_mirrors_nothing() {
-        let c = creatures(4449, crate::entities::display::empty_shell());
-        assert!(c.display_mirror(4449).is_none(), "parts not built yet");
-        assert!(c.display_mirror(1).is_none(), "unknown display");
     }
 }
 

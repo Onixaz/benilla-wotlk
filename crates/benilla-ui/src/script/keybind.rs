@@ -6,6 +6,7 @@
 //! which `SetBinding` writes without reading the command: the live set the dispatcher probes, the
 //! stored account and character sets, and the defaults `WTF\DefaultBindings.wtf` fills.
 
+use crate::script::binding_abi::NumArg;
 use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
@@ -725,10 +726,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     lua.globals().set(
         "GetBinding",
-        lua.create_function(|lua, (i, mode): (usize, Option<Value>)| {
+        lua.create_function(|lua, (i, mode): (NumArg, Option<Value>)| {
+            // `is-number` or the usage error, `_ftol2` (`0x55e8fd`) less 1.
+            let i = super::binding_abi::ftol_arg(lua, i, "Usage: GetBinding(index[, mode])")?;
             let model = crate::script::model_mut_of(lua);
             let kb = &model.keybinds;
-            let Some(row) = i.checked_sub(1).and_then(|i| kb.visible().nth(i)) else {
+            let row = usize::try_from(i).ok().and_then(|i| i.checked_sub(1));
+            let Some(row) = row.and_then(|i| kb.visible().nth(i)) else {
                 return Ok(MultiValue::new());
             };
             // `0x55e8d0`: mode 0 unless argument 2 names one (`1..=4`).
@@ -906,13 +910,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `LoadBindings` and `SaveBindings` copy a set through `0x562b80`, which asks kind 13 first.
     lua.globals().set(
         "LoadBindings",
-        lua.create_function(|lua, set: u32| {
-            // A set past 2 is a usage error before the copy is reached (`0x564087`, `0x564092`).
+        lua.create_function(|lua, set: NumArg| {
+            // A bare `lua_tonumber`, so a non-number is set 0, then `_ftol2` (`0x564082`); a set of
+            // 3 or more is a usage error before the copy is reached (`0x564087`, `0x564092`), the
+            // test signed. Deviation: a negative set copies nothing, where the reference's copy
+            // reads the records before its array (`0x562bda`).
+            let set = super::binding_abi::ftol(super::binding_abi::bare_number(lua, set));
             if set >= 3 {
                 return Err(mlua::Error::RuntimeError(
                     "Usage: LoadBindings(0||1||2)".into(),
                 ));
             }
+            let set = set as u32;
             if super::taint::lockdown_allows(lua) {
                 let mut model = crate::script::model_mut_of(lua);
                 model.keybinds.load(set);
@@ -927,7 +936,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `which` current.
     lua.globals().set(
         "SaveBindings",
-        lua.create_function(|lua, which: u32| {
+        lua.create_function(|lua, which: NumArg| {
+            // A bare `lua_tonumber` and `_ftol2` (`0x5640d3`); anything but 1 or 2 is a usage error
+            // (`0x5640e4`).
+            let which = super::binding_abi::ftol(super::binding_abi::bare_number(lua, which));
+            let which = match which {
+                1 | 2 => which as u32,
+                _ => {
+                    return Err(mlua::Error::RuntimeError(
+                        "Usage: SaveBindings(1||2)".into(),
+                    ))
+                }
+            };
             if super::taint::lockdown_allows(lua) {
                 crate::script::model_mut_of(lua).keybinds.save(which);
             } else if which == 1 || which == 2 {

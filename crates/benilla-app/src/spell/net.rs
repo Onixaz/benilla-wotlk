@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use super::cast_target::CastTargeting;
 use super::learn_place::{self, Learner};
 use super::{
-    ActiveChannel, AutoRepeatActive, CastCommit, CastLadder, Cooldowns, PendingCast,
+    ActiveChannel, AutoRepeatActive, CastCommit, CastLadder, CooldownList, Cooldowns, PendingCast,
     QueuedMeleeSpell,
 };
 use crate::creature_anim::{CastEvent, CastEventKind, Casting, SpellGoTargets};
@@ -1306,7 +1306,7 @@ fn on_cancel_auto_repeat(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Sce
 /// `SMSG_COOLDOWN_CHEAT` through [`addressed_store`], the other three through
 /// [`pet_or_player_store`]. Each ends in the spellbook's cooldown signals and its list's own
 /// ([`crate::ui_action::signals`]).
-fn on_cooldown_packet(In(ev): In<SessionEvent>, mut l: Lifecycle) {
+fn on_cooldown_packet(In(ev): In<SessionEvent>, mut l: Lifecycle, stores: Query<&ObjectStore>) {
     use crate::ui_action::signals::{cooldown_site, Tail};
     let pet = |caster: u64| l.pet_bar.has_bar() && l.pet_bar.spells.pet_guid == caster;
     let me = |caster: u64| l.self_guid.0 == Some(caster);
@@ -1333,13 +1333,21 @@ fn on_cooldown_packet(In(ev): In<SessionEvent>, mut l: Lifecycle) {
         } => (spell_id != 0).then(|| (true, Tail::of_list(pet(caster)))),
         _ => None,
     };
-    cooldown_packet(ev, &mut l);
+    // The ranged swing time `SMSG_SPELL_COOLDOWN`'s category adjustment adds, off our own store.
+    let ranged_ms = l
+        .self_guid
+        .0
+        .and_then(|g| l.index.0.get(&g))
+        .and_then(|&e| stores.get(e).ok())
+        .and_then(|s| s.0.unit_ranged_attack_time())
+        .unwrap_or(0);
+    cooldown_packet(ev, ranged_ms, &mut l);
     if let Some((usable, tail)) = site {
         cooldown_site(&mut l.ui, usable, tail);
     }
 }
 
-fn cooldown_packet(ev: SessionEvent, l: &mut Lifecycle) {
+fn cooldown_packet(ev: SessionEvent, ranged_ms: u32, l: &mut Lifecycle) {
     let Lifecycle {
         self_guid,
         spells,
@@ -1355,7 +1363,22 @@ fn cooldown_packet(ev: SessionEvent, l: &mut Lifecycle) {
             cooldowns: pairs,
         } => {
             if let Some(store) = addressed_store(caster, self_guid, cooldowns, pet_bar) {
-                spell_cooldowns(caster, flags, pairs, spells.as_deref(), spell_mods, store);
+                let list = if self_guid.0 == Some(caster) {
+                    CooldownList::Player {
+                        ranged_attack_time_ms: ranged_ms,
+                    }
+                } else {
+                    CooldownList::Pet
+                };
+                spell_cooldowns(
+                    caster,
+                    flags,
+                    pairs,
+                    spells.as_deref(),
+                    spell_mods,
+                    list,
+                    store,
+                );
             }
         }
         SessionEvent::CooldownEvent { spell_id, caster } => {
@@ -2546,11 +2569,11 @@ fn spell_go(
         }
     }
     if let Some(d) = display.filter(|_| pet_go_cooldown(caster, self_guid, index, stores)) {
-        // No ranged pad: the reference is called on the self leg only. Op 11 still applies to both
-        // columns off the player's tables, which gate on the spell's family and never the caster.
+        // No weapon or ranged leg: those are the self leg's. Op 11 still applies off the player's
+        // tables, which gate on the spell's family and never the caster.
         pet_bar
             .cooldowns
-            .start_spell(spell_id, d, 0, now, Some(spell_mods));
+            .start_pet_spell(spell_id, d, now, spell_mods);
         // The pet's insert signals the same way, then the pet bar's (`0x80fe3b`-`0x80fe4b`), and
         // no `PET_BAR_UPDATE`.
         crate::ui_action::signals::cooldown_site(
@@ -2559,7 +2582,7 @@ fn spell_go(
             crate::ui_action::signals::Tail::Pet,
         );
         if benilla_assets::trace::enabled() {
-            let (recovery_ms, category_ms) = spell_mods.spell_cooldowns(d, 0);
+            let (recovery_ms, category_ms) = spell_mods.pet_cooldowns(d);
             benilla_assets::trace::line(
                 "cd",
                 &format!(
@@ -2810,6 +2833,7 @@ fn spell_cooldowns(
     pairs: Vec<(u32, u32)>,
     spells: Option<&Spells>,
     mods: &crate::spell::SpellModifiers,
+    list: CooldownList,
     cooldowns: &mut Cooldowns,
 ) {
     debug!(
@@ -2819,7 +2843,7 @@ fn spell_cooldowns(
     let now = Instant::now();
     for (spell_id, cooldown_ms) in pairs {
         let display = spells.and_then(|s| s.catalog.get(spell_id));
-        cooldowns.apply_wire_cooldown(spell_id, cooldown_ms, flags, display, mods, now);
+        cooldowns.apply_wire_cooldown(spell_id, cooldown_ms, flags, display, mods, list, now);
     }
 }
 
@@ -3335,7 +3359,7 @@ mod tests {
         let other = world.spawn(ranged()).id();
         world.insert_resource(GuidIndex([(1, me), (2, other)].into_iter().collect()));
         world.insert_resource(SelfGuid(Some(1)));
-        world.insert_resource(AutoRepeatActive(Some(75), None));
+        world.insert_resource(AutoRepeatActive(Some(75), None, None));
         let cancel = |world: &mut World, guid: u64| {
             world
                 .run_system_once(
@@ -6029,7 +6053,18 @@ mod tests {
                           mut auto_repeat: ResMut<AutoRepeatActive>,
                           spells: Res<Spells>| {
                         let row = spells.catalog.get(STEALTH);
-                        cooldowns.apply_wire_cooldown(STEALTH, 0, 0, row, &mods, Instant::now());
+                        let list = CooldownList::Player {
+                            ranged_attack_time_ms: 0,
+                        };
+                        cooldowns.apply_wire_cooldown(
+                            STEALTH,
+                            0,
+                            0,
+                            row,
+                            &mods,
+                            list,
+                            Instant::now(),
+                        );
                         assert!(cooldowns.has_on_hold_record(STEALTH, 0, 0));
                         cast_result(
                             (STEALTH, 0, 0),
@@ -6343,7 +6378,7 @@ mod tests {
     fn auto_ranged_failure_filter_only_cancels_on_fatal_reasons() {
         const AUTO_SHOT: u32 = 75;
         const SHOOT: u32 = 5019;
-        let ranged = AutoRepeatActive(Some(AUTO_SHOT), Some(AUTO_SHOT));
+        let ranged = AutoRepeatActive(Some(AUTO_SHOT), Some(AUTO_SHOT), None);
         // Wire 0x1b (DONT_REPORT) and every reason outside the table keep it armed.
         for non_fatal in [0x0d, 0x1b, 0x28, 0x2e, 0x39, 0x57, 0x73, 0x85] {
             assert!(
@@ -6362,7 +6397,7 @@ mod tests {
             );
         }
         // A repeating spell that is not the auto-ranged one: every reason but DONT_REPORT.
-        let wand = AutoRepeatActive(Some(SHOOT), None);
+        let wand = AutoRepeatActive(Some(SHOOT), None, None);
         assert!(!should_cancel_repeat_on_failure(&wand, SHOOT, 0x1b));
         assert!(should_cancel_repeat_on_failure(&wand, SHOOT, 0x61));
         assert!(should_cancel_repeat_on_failure(&wand, SHOOT, 0x57));

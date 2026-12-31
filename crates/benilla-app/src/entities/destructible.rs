@@ -832,6 +832,7 @@ pub(crate) mod tests {
             [(ROW, row)].into_iter().collect(),
         )));
         world.insert_resource(crate::entities::GameObjects {
+            wanted: None,
             catalog: catalog(&[1, 2, 3]),
             models: HashMap::from([
                 (1, floor(Some(0.5), true)),

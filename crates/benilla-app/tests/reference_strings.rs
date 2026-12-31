@@ -125,6 +125,8 @@ const RESOLVERS: &[&str] = &[
     "keyed_line",
     "globals().get::<String>",
     "globals().raw_get::<String>",
+    // The engine's string lookup (`0x819d40`), `GetText`'s body.
+    "get_text(",
     "GlueStrings",
     "by_key(",
     "UiError::key",

@@ -53,6 +53,35 @@ pub(super) fn global_text(lua: &Lua, token: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The unit name's literal for a unit it cannot name when `UNKNOWNOBJECT` reads empty
+/// (`0xa34c60`, pushed at `0x72a267`).
+pub const UNKNOWN_BEING: &str = "Unknown Being";
+
+/// The by-guid name's literal, spelt as 12340 spells it (`0xa37a18`, `0x74d90b`).
+pub const UKNOWNOBJECT: &str = "UKNOWNOBJECT";
+
+/// The text the unit name (`0x72a000`) gives a unit it cannot name: the string lookup of
+/// `UNKNOWNOBJECT` (`0x72a256`), else, when that is empty, [`UNKNOWN_BEING`] (`0x72a267`).
+pub(super) fn unknown_being(lua: &Lua) -> String {
+    let text = global_text(lua, "UNKNOWNOBJECT");
+    if text.is_empty() {
+        UNKNOWN_BEING.to_owned()
+    } else {
+        text
+    }
+}
+
+/// The text the by-guid name (`0x74d750`) gives an object it cannot name: the string lookup of
+/// `UNKNOWNOBJECT` (`0x74d8f8`), else, when that is empty, [`UKNOWNOBJECT`] (`0x74d90b`).
+pub(super) fn unknown_object(lua: &Lua) -> String {
+    let text = global_text(lua, "UNKNOWNOBJECT");
+    if text.is_empty() {
+        UKNOWNOBJECT.to_owned()
+    } else {
+        text
+    }
+}
+
 impl super::UiScript {
     /// The string lookup with no ordinal and no gender (`-1`, `0`), the lookup the engine makes for
     /// a line it prints itself: `token_P1` first, then the bare token, else "".
@@ -60,6 +89,18 @@ impl super::UiScript {
         get_text(&self.lua, token, -1, 0)
             .map(|s| s.to_string_lossy())
             .unwrap_or_default()
+    }
+
+    /// The unit name's text for a unit it cannot name (`0x72a24d`-`0x72a267`), see
+    /// [`unknown_being`].
+    pub fn unknown_being(&self) -> String {
+        unknown_being(&self.lua)
+    }
+
+    /// The by-guid name's text for an object it cannot name (`0x74d8ef`-`0x74d90b`), see
+    /// [`unknown_object`].
+    pub fn unknown_object(&self) -> String {
+        unknown_object(&self.lua)
     }
 }
 
@@ -124,5 +165,38 @@ mod tests {
         assert_eq!(got("GetText('NUM')"), "5");
         assert_eq!(got("GetText('MISSING')"), "");
         assert!(s.run("GetText()").is_err(), "a token is required");
+    }
+
+    /// The two name functions' texts for what they cannot name (`0x72a24d`-`0x72a267`,
+    /// `0x74d8ef`-`0x74d90b`): the string lookup of `UNKNOWNOBJECT` (`0x819d40`: the plural twin
+    /// first even when empty, a number as its text), else each one's own literal.
+    #[test]
+    fn the_unknown_name_texts_read_the_string_lookup_then_their_own_literal() {
+        let texts = |src: &str| {
+            let s = UiScript::new().expect("VM");
+            s.run(&format!("UNKNOWNOBJECT = nil {src}")).unwrap();
+            (s.unknown_being(), s.unknown_object())
+        };
+        let both = |t: &str| (t.to_string(), t.to_string());
+        let literals = ("Unknown Being".to_string(), "UKNOWNOBJECT".to_string());
+        assert_eq!(texts("UNKNOWNOBJECT = 'Unknown'"), both("Unknown"));
+        assert_eq!(texts(""), literals, "nil");
+        assert_eq!(texts("UNKNOWNOBJECT = ''"), literals, "empty");
+        assert_eq!(texts("UNKNOWNOBJECT = {}"), literals, "not a string");
+        assert_eq!(
+            texts("UNKNOWNOBJECT = 5"),
+            both("5"),
+            "a number is a string"
+        );
+        assert_eq!(
+            texts("UNKNOWNOBJECT = 'Unknown' UNKNOWNOBJECT_P1 = 'Someone'"),
+            both("Someone"),
+            "the plural twin first"
+        );
+        assert_eq!(
+            texts("UNKNOWNOBJECT = 'Unknown' UNKNOWNOBJECT_P1 = ''"),
+            literals,
+            "an empty twin is found, so the bare token is not read"
+        );
     }
 }

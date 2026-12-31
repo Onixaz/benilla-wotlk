@@ -10,6 +10,7 @@
 //! `Blizzard_AuctionUI.lua:1078`), and the hover compare runs from `OnTooltipSetItem`
 //! (`GameTooltip.xml`, `ItemRef.xml`), which every builder fires before its show.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Table, Value};
 
 use super::item_link::{item_hyperlink, reference_atoi, ItemLinkFields};
@@ -370,32 +371,19 @@ fn carried_sell(lua: &Lua, item_id: u32) -> Sell {
 fn set_quest_item_view(
     lua: &Lua,
     this: &Table,
-    item: Option<crate::script::quest::QuestItemView>,
+    it: crate::script::quest::QuestItemView,
     requester: Requester,
 ) -> mlua::Result<()> {
-    match item {
-        // The count as the link-info stack (`0x62e670`, `0x62e790`).
-        Some(it) => {
-            let flags = BuilderFlags {
-                sell: Sell::Block {
-                    stack: it.count,
-                    max: None,
-                },
-                requester,
-                ..Default::default()
-            };
-            render_item(lua, this, it.item_id, flags, None)
-        }
-        None => {
-            let h = frame_handle_of(lua, this)?;
-            {
-                let mut model = crate::script::model_mut_of(lua);
-                clear_content(&mut model, h);
-            }
-            super::tooltip::show_or_hide_empty(lua, h);
-            Ok(())
-        }
-    }
+    // The count as the link-info stack (`0x62e670`, `0x62e790`).
+    let flags = BuilderFlags {
+        sell: Sell::Block {
+            stack: it.count,
+            max: None,
+        },
+        requester,
+        ..Default::default()
+    };
+    render_item(lua, this, it.item_id, flags, None)
 }
 
 /// An InventoryType's compare candidate slots, as `GetInventorySlotInfo` ids: the reference's mask
@@ -842,34 +830,62 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
 
     // GameTooltip:SetQuestItem(type, index) / SetQuestLogItem(type, index)
     // (`QuestFrameTemplates.xml:148`, `QuestLogFrame.xml:113`), no returns. `type` is
-    // `GetQuestItemInfo`'s; an unknown type or index leaves the tooltip empty, as in the reference.
+    // `GetQuestItemInfo`'s; an unknown type, an index past the rows or an empty row looks up item
+    // id 0, which raises the error as a bad argument does (`0x62e6f6`, `0x62e813`).
     m.set(
         "SetQuestItem",
-        lua.create_function(|lua, (this, kind, index): (Table, String, usize)| {
+        lua.create_function(|lua, (this, kind, index): (Table, Value, NumArg)| {
+            // `is-string` and `is-number`, else the error (a number passes as the type); the
+            // index `_ftol2` (`0x62e6dd`) less 1, its 32 bits as they are.
+            let (Some(kind), Some(index)) = (
+                super::binding_abi::optional_string(lua, &kind),
+                super::binding_abi::number_of(lua, index)?,
+            ) else {
+                return Err(mlua::Error::runtime(
+                    r#"Invalid quest item in SetQuestItem("type", index)"#,
+                ));
+            };
+            let index = super::binding_abi::ftol(index) as u32 as usize;
             let item = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
                 model.quest.as_ref().and_then(|q| {
                     crate::script::quest::item_vec(q, &kind)
-                        .and_then(|v| index.checked_sub(1).and_then(|n| v.get(n)))
+                        .and_then(|v| v.get(index.wrapping_sub(1)))
                         .cloned()
                 })
             };
+            let Some(it) = item.filter(|it| it.item_id as i32 > 0) else {
+                return Err(mlua::Error::runtime(
+                    r#"Invalid quest item in SetQuestItem("type", index)"#,
+                ));
+            };
             // The panel's row read first, its miss leaving the panel's callback (`0x62e71e` -> `0x58d26d`).
-            if let Some(it) = item.as_ref() {
+            {
                 let mut model = crate::script::model_mut_of(lua);
                 if item_record(&model, it.item_id).is_none() {
                     wait_item_record(&mut model, it.item_id, ItemRecordWait::QuestItem);
                 }
             }
             // The quest giver as requester (`0x62e754`).
-            set_quest_item_view(lua, &this, item, Requester::Object)
+            set_quest_item_view(lua, &this, it, Requester::Object)
         })?,
     )?;
     m.set(
         "SetQuestLogItem",
-        lua.create_function(|lua, (this, kind, index): (Table, String, usize)| {
+        lua.create_function(|lua, (this, kind, index): (Table, Value, NumArg)| {
+            // `is-string` and `is-number`, else the error (a number passes as the type); the
+            // index `_ftol2` (`0x62e7fa`) less 1, its 32 bits as they are.
+            let (Some(kind), Some(index)) = (
+                super::binding_abi::optional_string(lua, &kind),
+                super::binding_abi::number_of(lua, index)?,
+            ) else {
+                return Err(mlua::Error::runtime(
+                    r#"Invalid quest item in SetQuestLogItem("type", index)"#,
+                ));
+            };
+            let index = super::binding_abi::ftol(index) as u32 as usize;
             let item = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -880,12 +896,16 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                         "reward" => Some(&d.rewards),
                         _ => None,
                     };
-                    v.and_then(|v| index.checked_sub(1).and_then(|n| v.get(n)))
-                        .cloned()
+                    v.and_then(|v| v.get(index.wrapping_sub(1))).cloned()
                 })
             };
+            let Some(it) = item.filter(|it| it.item_id as i32 > 0) else {
+                return Err(mlua::Error::runtime(
+                    r#"Invalid quest item in SetQuestLogItem("type", index)"#,
+                ));
+            };
             // A zero requester (`0x62e8cf`).
-            set_quest_item_view(lua, &this, item, Requester::Zero)
+            set_quest_item_view(lua, &this, it, Requester::Zero)
         })?,
     )?;
 
@@ -1107,7 +1127,17 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // hover, an item object to the money block. repairCost shows in repair mode.
     m.set(
         "SetBagItem",
-        lua.create_function(|lua, (this, bag, slot): (Table, i64, u32)| {
+        lua.create_function(|lua, (this, bag, slot): (Table, NumArg, NumArg)| {
+            // A failed `is-number` answers nothing (`0x62f420`); both `_ftol2` (`0x62f499`,
+            // `0x62f4fc`), as the container bindings read them.
+            let (Some(bag), Some(slot)) = (
+                super::binding_abi::number_of(lua, bag)?,
+                super::binding_abi::number_of(lua, slot)?,
+            ) else {
+                return Ok(MultiValue::new());
+            };
+            let bag = i64::from(super::binding_abi::ftol(bag));
+            let slot = super::binding_abi::ftol(slot) as u32;
             let h = frame_handle_of(lua, &this)?;
             let (item_id, count, cooldown, inst, repair_cost) = {
                 let model = crate::script::model_mut_of(lua);
@@ -1177,7 +1207,17 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     for (name, player_side) in [("SetTradePlayerItem", true), ("SetTradeTargetItem", false)] {
         m.set(
             name,
-            lua.create_function(move |lua, (this, slot): (Table, usize)| {
+            lua.create_function(move |lua, (this, slot): (Table, NumArg)| {
+                // `is-number` or the error; the slot is the double less 1, cast inline
+                // (`0x62f059`, `0x62f24c`), tested unsigned against 0..=6.
+                let Some(slot) = super::binding_abi::number_of(lua, slot)? else {
+                    return Err(mlua::Error::runtime(if player_side {
+                        "Invalid trade slot in SetTradePlayerItem"
+                    } else {
+                        "Invalid trade slot in SetTradeTargetItem"
+                    }));
+                };
+                let slot = super::binding_abi::chop(slot - 1.0) as u32 as usize + 1;
                 let h = frame_handle_of(lua, &this)?;
                 let item = crate::script::trade::shown_slot(lua, player_side, slot);
                 let Some(item) = item.filter(|i| i.item_id != 0) else {
@@ -1511,7 +1551,28 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     for (method, buyback) in [("SetMerchantItem", false), ("SetBuybackItem", true)] {
         m.set(
             method,
-            lua.create_function(move |lua, (this, index): (Table, usize)| {
+            lua.create_function(move |lua, (this, index): (Table, NumArg)| {
+                // Both cast inline. The vendor row is the double less 1 (`0x62edd4`), tested
+                // signed, a non-number `Invalid merchant slot in SetMerchantItem`; the buyback row
+                // is the cast less 1 (`0x62fffe`), tested unsigned, a non-number the usage error.
+                let index = match (super::binding_abi::number_of(lua, index)?, buyback) {
+                    (Some(n), false) => usize::try_from(super::binding_abi::chop(n - 1.0)).ok(),
+                    (Some(n), true) => {
+                        Some((super::binding_abi::chop(n) as u32).wrapping_sub(1) as usize)
+                    }
+                    (None, false) => {
+                        return Err(mlua::Error::runtime(
+                            "Invalid merchant slot in SetMerchantItem",
+                        ))
+                    }
+                    (None, true) => {
+                        let h = frame_handle_of(lua, &this)?;
+                        return Err(mlua::Error::runtime(format!(
+                            "Usage: {}:SetBuybackItem(slot)",
+                            super::tooltip::display_name(lua, h)
+                        )));
+                    }
+                };
                 let h = frame_handle_of(lua, &this)?;
                 let row = {
                     let model = crate::script::model_mut_of(lua);
@@ -1520,7 +1581,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     } else {
                         crate::script::MerchantList::Items
                     };
-                    let Some(index) = index.checked_sub(1) else {
+                    let Some(index) = index else {
                         return Ok(());
                     };
                     crate::script::merchant::merchant_row(&model, list, index, false)
@@ -1666,8 +1727,20 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     // item-object gate those lines hang off fails.
     m.set(
         "SetAuctionItem",
-        lua.create_function(|lua, (this, kind, index): (Table, String, usize)| {
+        lua.create_function(|lua, (this, kind, index): (Table, Value, NumArg)| {
             let h = frame_handle_of(lua, &this)?;
+            // `is-string` and `is-number`, else the usage error; the index cast inline (`0x62fd7f`),
+            // its 32 bits as they are.
+            let (Some(kind), Some(index)) = (
+                super::binding_abi::optional_string(lua, &kind),
+                super::binding_abi::number_of(lua, index)?,
+            ) else {
+                return Err(mlua::Error::runtime(format!(
+                    "Usage: {}:SetAuctionItem(\"type\", index)",
+                    super::tooltip::display_name(lua, h)
+                )));
+            };
+            let index = super::binding_abi::chop(index) as u32 as usize;
             let (item_id, link, name) = {
                 let model = crate::script::model_mut_of(lua);
                 match super::auction::row_for_tooltip(&model, &kind, index) {

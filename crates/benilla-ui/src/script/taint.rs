@@ -125,10 +125,43 @@ pub(crate) fn gate_args(lua: &Lua, args: &MultiValue) -> mlua::Result<bool> {
     }
 }
 
+/// Run a handler the reference runs with the hardware-event flag up: a binding's command
+/// (`0x5631b2` to `0x563423`), `OnEnterPressed` (`0x967a26` to `0x967a3c`), and a mouse button's
+/// click or double click (`0x96fb10` to `0x96fb2a`, `0x96fbf5` to `0x96fc63`). Each writer stores
+/// a constant, so the flag is down after the innermost handler, under an outer one too.
+pub(crate) fn with_hardware_event<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
+    super::model_mut_of(lua).hardware_event = true;
+    let out = f();
+    super::model_mut_of(lua).hardware_event = false;
+    out
+}
+
+/// The check of `SetCurrentTitle` (`0x522e96`), `UninviteUnit` (`0x51a7cf`), `CancelLogout`
+/// (`0x51ac90`), `ReloadUI` (`0x5222e0`) and `/console reloadUI` (`0x51d960`): secure code passes,
+/// tainted code only inside a hardware event, else the blocked feedback (`0x513530`, type 1).
+pub(crate) fn hardware_event_allows(lua: &Lua) -> bool {
+    if running() == 0 {
+        return true;
+    }
+    let allowed = super::model_mut_of(lua).hardware_event;
+    if !allowed {
+        feedback(lua, None, Refusal::Blocked);
+    }
+    allowed
+}
+
+/// A secure pass of a kind 0 protected action, the movement verbs', takes the hardware event
+/// (`0x519241`).
+pub(crate) fn consume_hardware_event(lua: &Lua) {
+    if running() == 0 {
+        super::model_mut_of(lua).hardware_event = false;
+    }
+}
+
 /// `0x513530` with a blocked frame verb: once per nesting, `MACRO_ACTION_BLOCKED` with the calling
 /// function under the macro taint, else `ADDON_ACTION_BLOCKED` with the taint and the function.
 pub(crate) fn blocked(lua: &Lua, this: &Table) {
-    feedback(lua, Some(this), false);
+    feedback(lua, Some(this), Refusal::Lockdown);
 }
 
 /// `0x5191c0` for the kinds tainted code may never run (0 to 5, `0x10`, `0x11`: among them the
@@ -138,7 +171,7 @@ pub(crate) fn secure_only(lua: &Lua) -> bool {
     if running() == 0 {
         return true;
     }
-    feedback(lua, None, true);
+    feedback(lua, None, Refusal::Forbidden);
     false
 }
 
@@ -156,7 +189,7 @@ pub(crate) fn lockdown_allows(lua: &Lua) -> bool {
         .expect("model app_data")
         .protected_actions_allowed;
     if !allowed {
-        feedback(lua, None, false);
+        feedback(lua, None, Refusal::Lockdown);
     }
     allowed
 }
@@ -210,9 +243,20 @@ fn capture_stack(lua: &Lua, head: &str) -> Vec<String> {
     stack
 }
 
-/// The feedback for the running function, `this` its receiver when it is a method: the `_FORBIDDEN`
-/// pair for type 0, the `_BLOCKED` pair otherwise.
-fn feedback(lua: &Lua, this: Option<&Table>, forbidden: bool) {
+/// `0x513530`'s type argument.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// 0: the `_FORBIDDEN` pair.
+    Forbidden,
+    /// 1, no hardware event: the `_BLOCKED` pair.
+    Blocked,
+    /// 2, protected actions barred: the `_BLOCKED` pair, logged as blocked in combat.
+    Lockdown,
+}
+
+/// The feedback for the running function, `this` its receiver when it is a method.
+fn feedback(lua: &Lua, this: Option<&Table>, refusal: Refusal) {
+    let forbidden = refusal == Refusal::Forbidden;
     let tag = running();
     let (taint, in_combat, log_on) = {
         let mut model = super::model_mut_of(lua);
@@ -235,7 +279,7 @@ fn feedback(lua: &Lua, this: Option<&Table>, forbidden: bool) {
         };
         let stack = capture_stack(lua, &function);
         super::model_mut_of(lua).taint_log.push(TaintLogEvent {
-            kind: if in_combat && !forbidden {
+            kind: if in_combat && refusal == Refusal::Lockdown {
                 TaintLogKind::BlockedInCombat
             } else {
                 TaintLogKind::Blocked
