@@ -3508,6 +3508,63 @@ mod tests {
         (pick, legs)
     }
 
+    /// The GameObject cursor's use check (`0x7112a0`) takes the creator's reaction (`0x70edd0`):
+    /// a chest of our faction a hostile creature made leaves the pointer plain.
+    #[test]
+    fn the_cursor_takes_a_gameobjects_creators_reaction() {
+        use benilla_protocol::field::{
+            FIELD_GAMEOBJECT_BYTES_1, FIELD_GAMEOBJECT_CREATED_BY, FIELD_GAMEOBJECT_FACTION,
+            FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE,
+        };
+        const CHEST: u64 = 0xF110_0000_0000_0001;
+        const CREATOR: u64 = 30;
+        for (creator_template, plain) in [(Some(2), true), (Some(1), false), (None, false)] {
+            let (mut world, _, _rx) = seat_world(Target::Vendor, Ride::Foot);
+            world.insert_resource(crate::spell::targeting::corpse_fixture::factions());
+            let me = me_of(&mut world);
+            world
+                .entity_mut(me)
+                .insert(store(&[(FIELD_UNIT_FACTIONTEMPLATE, 1), (F_HEALTH, 100)]));
+            let chest = world
+                .spawn((
+                    Guid(CHEST),
+                    Transform::default(),
+                    store(&[
+                        (FIELD_GAMEOBJECT_BYTES_1, 3 << 8),
+                        (FIELD_GAMEOBJECT_FACTION, 1),
+                        (FIELD_GAMEOBJECT_CREATED_BY, CREATOR as u32),
+                    ]),
+                ))
+                .id();
+            if let Some(template) = creator_template {
+                let fields = [
+                    (FIELD_OBJECT_TYPE, 0x9),
+                    (FIELD_UNIT_FACTIONTEMPLATE, template),
+                ];
+                let creator = world.spawn(store(&fields)).id();
+                let mut index = world.resource_mut::<crate::net::GuidIndex>();
+                index.0.insert(CREATOR, creator);
+            }
+            world.insert_resource(crate::net::SelfGuid(Some(ME)));
+            let cursor = world
+                .run_system_once(move |inputs: cursor_mode::CursorInputs| {
+                    let object = HoveredObject {
+                        target: Some(chest),
+                        guid: Some(CHEST),
+                        distance: 1.0,
+                    };
+                    cursor_mode::classify(&inputs, &Hovered::default(), &object).0
+                })
+                .unwrap();
+            assert_eq!(
+                cursor.kind == cursor_mode::CursorKind::Point,
+                plain,
+                "{creator_template:?}: {:?}",
+                cursor.kind
+            );
+        }
+    }
+
     /// `0x6d7aa0` in the unit cursor (`0x4f7a50`) and right click (`0x731260`): a seat without
     /// `0x80000000` keeps the pointer plain and runs the attack leg alone; every other answer of
     /// the test, off a vehicle transport or not, leaves both as on foot.

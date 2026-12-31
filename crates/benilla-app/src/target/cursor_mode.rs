@@ -495,7 +495,7 @@ const GO_DYNFLAG_NO_USE: u32 = 0x4;
 /// so a data gap never blanks the world.
 fn go_type_admits(type_id: i32, reaction: Option<u8>, trap_open: bool) -> bool {
     if type_id == GO_TYPE_TRAP {
-        trap_open && reaction.is_none_or(|r| r == 1)
+        trap_open && reaction.is_none_or(|r| r <= 1)
     } else {
         reaction.is_none_or(|r| r > 1)
     }
@@ -520,25 +520,6 @@ pub(crate) fn go_can_use(
 
 /// `GAMEOBJECT_TYPE_TRAP` (6), the one type with its own arm and an inverted faction term.
 const GO_TYPE_TRAP: i32 = 6;
-
-/// A GameObject's reaction toward us on the 1/3/4 scale: the reference's chain, the GameObject's
-/// template toward the player's. No faction is neutral; `None` when unresolvable, which callers
-/// pass. Only the template comparator runs: every shipped GameObject faction (114, 35, 14 and 1375)
-/// resolves through it, so the reference's reputation arm and a `GAMEOBJECT_CREATED_BY` creator's
-/// reaction are not applied.
-pub(crate) fn go_reaction(
-    factions: Option<&Factions>,
-    go_faction: u32,
-    self_store: Option<&ObjectStore>,
-) -> Option<u8> {
-    if go_faction == 0 {
-        return Some(benilla_formats::Reaction::Neutral as u8);
-    }
-    let catalog = factions?.catalog();
-    let go_tpl = catalog.template(go_faction)?;
-    let self_tpl = catalog.template(self_store?.0.unit_faction_template()?)?;
-    Some(go_tpl.reaction_toward(self_tpl) as u8)
-}
 
 /// Whether a picked object becomes the mouseover at all (`[vtbl+0x54]`): false publishes the null
 /// mouseover, so no tooltip, brighten or cursor. For a GameObject it is the type's slot `+0xc`, not
@@ -1018,11 +999,18 @@ pub(super) fn classify(
         let (go_tf, store, anim) = units.get(hovered_object.target?).ok()?;
         let store = store?;
         let (self_tf, self_store) = self_q.single().ok()?;
-        let reaction = go_reaction(
+        let creator = store
+            .0
+            .gameobject_created_by()
+            .and_then(|g| go_inputs.objects.store(g));
+        let reaction = Some(super::ring::gameobject_reaction(
             factions.as_deref(),
+            reputations,
+            party,
+            creator,
             store.0.gameobject_faction(),
             Some(self_store),
-        );
+        ));
         let tmpl = hovered_object.guid.and_then(|g| go_inputs.templates.get(g));
         let traps = super::trap::TrapViewer {
             locks: go_inputs.locks.as_deref().map(|l| &l.0),
@@ -1959,6 +1947,8 @@ mod tests {
             );
             assert_eq!(go_can_use(GO_TYPE_TRAP, 0, 0, hostile, open), open);
         }
+        // Hated, a standing's or a creator's rank under hostile, passes too (`0x711300`).
+        assert!(go_can_use(GO_TYPE_TRAP, 0, 0, Some(0), true));
         // The open arm still asks for a hostile reaction, and the shared flags still apply.
         assert!(!go_can_use(GO_TYPE_TRAP, 0, 0, Some(3), true));
         assert!(!go_can_use(GO_TYPE_TRAP, 0x10, 0, Some(1), true));
