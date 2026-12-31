@@ -1629,6 +1629,10 @@ mod tests {
             FollowStyle::Smart,
             "and only that one"
         );
+        apply(&mut app, "cameraCustomViewSmoothing", "1");
+        assert!(res::<FollowConfig>(&app).custom_view_smoothing);
+        apply(&mut app, "cameraCustomViewSmoothing", "0");
+        assert!(!res::<FollowConfig>(&app).custom_view_smoothing);
         apply(&mut app, "cameraYawSmoothSpeed", "270");
         assert_eq!(res::<FollowConfig>(&app).yaw_speed, 270.0);
         apply(&mut app, "cameraYawSmoothSpeed", "9000");

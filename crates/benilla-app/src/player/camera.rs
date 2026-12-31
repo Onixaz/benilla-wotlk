@@ -124,6 +124,7 @@ pub(crate) fn on_cvar(
         "camerayawsmoothspeed" => {
             follow.yaw_speed = v.clamp(*FOLLOW_SPEED_RANGE.start(), *FOLLOW_SPEED_RANGE.end());
         }
+        "cameracustomviewsmoothing" => follow.custom_view_smoothing = ev.flag(),
         _ => {}
     }
 }
@@ -303,6 +304,9 @@ pub(crate) struct FollowConfig {
     pub(crate) tracking_style: FollowStyle,
     /// `cameraYawSmoothSpeed`, °/s.
     pub(crate) yaw_speed: f32,
+    /// `cameraCustomViewSmoothing`, default 0: whether a return arms on a view saved off its
+    /// default (`0x5fff50`).
+    pub(crate) custom_view_smoothing: bool,
 }
 
 impl Default for FollowConfig {
@@ -311,6 +315,7 @@ impl Default for FollowConfig {
             style: FollowStyle::default(),
             tracking_style: FollowStyle::default(),
             yaw_speed: FOLLOW_SPEED_DEFAULT,
+            custom_view_smoothing: false,
         }
     }
 }
@@ -391,6 +396,9 @@ pub(super) struct FollowRig {
     /// The camera's `0x20`, set by a look ended with the sticky flag: no return arms until a look
     /// ends without it (`0x5fff40`, read by `0x602760`).
     pub(super) sticky: bool,
+    /// The current view is saved off its default and `cameraCustomViewSmoothing` is 0: no return
+    /// arms, and one under way plays out (`0x5fff50`-`0x5fff6c`). The camera update writes it.
+    pub(super) holds_view: bool,
 }
 
 impl FollowRig {
@@ -474,7 +482,7 @@ impl FollowRig {
 
     /// The arming half: pick the row, then cancel or snapshot a return.
     fn arm(&mut self, input: &FollowInput, cam_yaw: f32, stopping: bool) {
-        if self.sticky {
+        if self.sticky || self.holds_view {
             return;
         }
         let (delay, factor) = input.style().row(input.state(stopping));
@@ -3086,6 +3094,7 @@ mod tests {
             style: FollowStyle::Always,
             tracking_style: FollowStyle::Always,
             yaw_speed: FOLLOW_SPEED_DEFAULT,
+            ..Default::default()
         };
         let run = |rig: &mut FollowRig, words: &[u32]| {
             let mut yaw = OFFSET;
@@ -3130,6 +3139,7 @@ mod tests {
                 style,
                 tracking_style: style,
                 yaw_speed: FOLLOW_SPEED_DEFAULT,
+                ..Default::default()
             }
         }
         /// Run `secs` of frames at a fixed input word; returns the camera yaw it ends on.
@@ -3472,6 +3482,7 @@ mod tests {
                 style: FollowStyle::Never,
                 tracking_style: FollowStyle::Always,
                 yaw_speed: FOLLOW_SPEED_DEFAULT,
+                ..Default::default()
             },
             face_yaw: 0.0,
             command: follow_cmd::TRACK | follow_cmd::FORWARD,

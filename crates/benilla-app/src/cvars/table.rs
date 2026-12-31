@@ -626,7 +626,8 @@ pub(crate) const REGISTERED_WOTLK: &[Registered] = &[
     same("miniWorldMap", "0").per_character(),
     same("dontShowEquipmentSetsOnItems", "0").per_account(),
     // The rest of the camera's CVar registration (`0x5fd910`), `0x5fd964`-`0x5fe2a7`, all flags
-    // 0x10 but the vehicle distance's 0x20. No host reader: the follow rig keeps its own model.
+    // 0x10 but the vehicle distance's 0x20. No host reader but where a row says so: the follow rig
+    // keeps its own model.
     same("cameraSavedVehicleDistance", "-1.0").per_character(),
     same("mouseInvertYaw", "0").per_account(),
     same("cameraDistanceMoveSpeed", "8.33").per_account(),
@@ -638,6 +639,7 @@ pub(crate) const REGISTERED_WOTLK: &[Registered] = &[
     same("camerasmooth", "1").per_account(),
     same("cameraSmoothPitch", "1").per_account(),
     same("cameraSmoothYaw", "1").per_account(),
+    // Read by the follow: at 0 no auto-return arms on a view saved off its default (`0x5fff50`).
     same("cameraCustomViewSmoothing", "0").per_account(),
     same("cameraHeightIgnoreStandState", "0").per_account(),
     same("cameraDive", "1").per_account(),
