@@ -5,7 +5,7 @@
 
 use mlua::{Lua, Value};
 
-use super::binding_abi::number_arg;
+use super::binding_abi::{chop_arg, ftol_arg};
 use super::object::{decode_id, frame_handle_of};
 use super::region::region_handle_of;
 use super::Model;
@@ -221,8 +221,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, (this, index, delta): (Value, Value, Value)| {
             let h = this_tabard(lua, &this)?;
             const USAGE: &str = "Usage: CycleVariation(variationIndex, delta)";
-            let index = number_arg(lua, index, USAGE)?;
-            let delta = number_arg(lua, delta, USAGE)?;
+            let index = chop_arg(lua, index, USAGE)?;
+            let delta = ftol_arg(lua, delta, USAGE)?;
             let slot = usize::try_from(index)
                 .ok()
                 .and_then(|i| i.checked_sub(1))

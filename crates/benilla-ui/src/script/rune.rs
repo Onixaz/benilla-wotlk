@@ -6,7 +6,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::number_arg;
+use super::binding_abi::ftol_arg;
 
 /// The slots the rune verbs index.
 pub const MAX_RUNES: usize = 8;
@@ -396,7 +396,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some((runes, _)) = live_runes() else {
                 return Ok(MultiValue::new());
             };
-            let slot = number_arg(lua, slot, "Usage: Script_GetRuneType(slot)")?;
+            let slot = ftol_arg(lua, slot, "Usage: Script_GetRuneType(slot)")?;
             let index = slot_index(slot);
             if !runes.valid(index) {
                 return Ok(MultiValue::new());
@@ -412,7 +412,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetRuneCooldown",
         lua.create_function(|lua, slot: Value| {
-            let index = slot_index(number_arg(lua, slot, "Usage: GetRuneCooldown(slot)")?);
+            let index = slot_index(ftol_arg(lua, slot, "Usage: GetRuneCooldown(slot)")?);
             if index >= MAX_RUNES {
                 return Err(mlua::Error::RuntimeError("Invalid slot".into()));
             }
@@ -435,7 +435,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some((runes, _)) = live_runes() else {
                 return Ok(MultiValue::new());
             };
-            let index = slot_index(number_arg(lua, slot, "Usage: GetRuneCount(slot)")?);
+            let index = slot_index(ftol_arg(lua, slot, "Usage: GetRuneCount(slot)")?);
             if index >= MAX_RUNES {
                 return Ok(MultiValue::new());
             }

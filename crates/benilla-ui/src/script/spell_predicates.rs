@@ -6,7 +6,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, flag, number_arg};
+use super::binding_abi::{bool_or_default, flag, tointeger_arg};
 use super::item_search::held_count;
 use super::spell_info::{spell_or_zero, SpellStatEffects};
 
@@ -50,7 +50,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "FindSpellBookSlotByID",
         lua.create_function(|lua, args: MultiValue| {
             const USAGE: &str = "Usage: FindSpellBookSlotByID(spellID[, isPet])";
-            let id = number_arg(lua, args.front().cloned().unwrap_or(Value::Nil), USAGE)?;
+            let id = tointeger_arg(lua, args.front().cloned().unwrap_or(Value::Nil), USAGE)?;
             if id <= 0 {
                 return Err(mlua::Error::runtime(USAGE));
             }

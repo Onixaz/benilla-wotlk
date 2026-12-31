@@ -120,7 +120,7 @@ fn node(map: Option<&TaxiUiState>, slot: u32) -> Option<&TaxiUiNode> {
 
 /// The slot argument as the bindings take it: `is-number`, then the cast to an unsigned less one.
 fn slot_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<u32> {
-    Ok((binding_abi::number_arg(lua, v, usage)? as u32).wrapping_sub(1))
+    Ok((binding_abi::chop_arg(lua, v, usage)? as u32).wrapping_sub(1))
 }
 
 /// A bare `lua_tonumber` slot less one, as `GetNumRoutes` and the route-line getters take it.

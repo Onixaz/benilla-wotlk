@@ -254,6 +254,17 @@ fn the_selection_and_collapse_states_live_in_their_cvars() {
     assert!(six && one.is_none());
     assert!(header_closed && child_closed);
     assert!(s.cvar("lfdSelectedDungeons").is_some_and(|v| !v.is_empty()));
+    // `_ftol2` (`0x556b02`) gives -2147483648 past 32 bits and for NaN, which the 32-bit `neg`
+    // (`0x556b20`) keeps: no group, nothing changes. -1.9 truncates to the header -1.
+    let collapsed = s.cvar("lfdCollapsedHeaders");
+    for n in ["0/0", "1/0", "-1/0", "-2147483648", "-4294967297"] {
+        s.run(&format!("SetLFGHeaderCollapsed({n}, false)"))
+            .unwrap_or_else(|e| panic!("{n}: {e}"));
+        assert_eq!(s.cvar("lfdCollapsedHeaders"), collapsed, "{n}");
+    }
+    s.run("SetLFGHeaderCollapsed(-1.9, false)").unwrap();
+    let reopened: Option<bool> = s.eval("return GetLFDChoiceCollapseState()[-1]").unwrap();
+    assert_ne!(reopened, Some(true));
 }
 
 /// No dungeon or no role refuses with a line; a valid selection sends the join once.

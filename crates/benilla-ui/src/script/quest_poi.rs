@@ -6,7 +6,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{coerced_number, flag, number_arg};
+use super::binding_abi::{coerced_number, flag, ftol_arg};
 use super::quest_log::QuestLogObjectiveView;
 use super::quest_watch::{objective_mask, place, serves};
 use super::worldmap::QuestIconFrame;
@@ -71,10 +71,11 @@ fn poi_lines(quest_id: u32, get: &dyn Fn(&str) -> Option<String>) -> Option<Ques
         .flatten()
 }
 
-/// The quest at a 1-based log row, 0 for a header or no row.
+/// The quest at a 1-based log row, 0 for a header or no row. `i64::MIN` (a caller's saturating
+/// cast of -inf) is no row, not an overflow.
 fn quest_at_row(model: &Model, row: i64) -> u32 {
-    usize::try_from(row - 1)
-        .ok()
+    row.checked_sub(1)
+        .and_then(|i| usize::try_from(i).ok())
         .and_then(|i| model.quest_log.get(i))
         .filter(|e| !e.is_header)
         .map_or(0, |e| e.quest_id)
@@ -348,7 +349,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "QuestPOIGetIconInfo",
         lua.create_function(|lua, quest: Value| {
-            let quest = number_arg(lua, quest, "Usage: QuestPOIGetIconInfo(questID)")?;
+            let quest = ftol_arg(lua, quest, "Usage: QuestPOIGetIconInfo(questID)")?;
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
@@ -386,8 +387,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "QuestPOIGetQuestIDByIndex",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: QuestPOIGetQuestIDByIndex(index)")?;
-            let Some(slot) = usize::try_from(index - 1).ok().filter(|&i| i < 25) else {
+            let index = ftol_arg(lua, index, "Usage: QuestPOIGetQuestIDByIndex(index)")?;
+            let Some(slot) = usize::try_from(index.wrapping_sub(1))
+                .ok()
+                .filter(|&i| i < 25)
+            else {
                 return Ok(MultiValue::new());
             };
             let quest_id = lua
@@ -408,7 +412,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetQuestWorldMapAreaID",
         lua.create_function(|lua, quest: Value| {
-            let quest = number_arg(lua, quest, "Usage: GetQuestWorldMapAreaID(questID)")?;
+            let quest = ftol_arg(lua, quest, "Usage: GetQuestWorldMapAreaID(questID)")?;
             let has_player = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
@@ -435,7 +439,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetQuestPOILeaderBoard",
         lua.create_function(|lua, (index, row): (Value, Option<Value>)| {
-            let index = number_arg(lua, index, "Usage: GetQuestLogLeaderBoard(index)")?;
+            let index = ftol_arg(lua, index, "Usage: GetQuestLogLeaderBoard(index)")?;
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
@@ -475,7 +479,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetQuestLogItemDrop",
         lua.create_function(|lua, (index, row): (Value, Option<Value>)| {
-            let index = number_arg(lua, index, "Usage: GetQuestLogItemDrop(index)")?;
+            let index = ftol_arg(lua, index, "Usage: GetQuestLogItemDrop(index)")?;
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
@@ -485,7 +489,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             let get = |key: &str| crate::strings::global(lua, key);
             let lines = poi_lines(quest, &get);
-            let line = usize::try_from(index - 1)
+            let line = usize::try_from(index.wrapping_sub(1))
                 .ok()
                 .and_then(|i| lines.as_ref()?.drops.get(i));
             line_values(lua, line)

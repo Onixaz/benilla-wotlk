@@ -687,8 +687,18 @@ fn set_inactive(
 /// A verb's 1-based index as its 0-based row: `is-number` or the verb's `Usage:` error, the
 /// truncation, then `index - 1` read unsigned, so 0 or a negative index lands past the list
 /// (`0x5d11a2`-`0x5d11ae`).
-fn row_arg(lua: &Lua, index: Value, usage: &'static str) -> mlua::Result<usize> {
-    let index = binding_abi::number_arg(lua, index, usage)?;
+///
+/// The cast is the binding's: `_ftol2` in `SetSelectedFaction`, `IsFactionInactive`,
+/// `SetWatchedFactionIndex` and the header verbs (`0x5d07dc`, `0x5d076c`, `0x5d144c`, `0x5d1f9c`,
+/// `0x5d202c`); inline in `GetFactionInfo`, `FactionToggleAtWar` and `SetFactionInactive`/`Active`
+/// (`0x5d1182`, `0x5d13c1`, `0x5d1e81`, `0x5d1f11`).
+fn row_arg(
+    lua: &Lua,
+    index: Value,
+    usage: &'static str,
+    cast: binding_abi::IntCast,
+) -> mlua::Result<usize> {
+    let index = binding_abi::int_arg(lua, index, usage, cast)?;
     Ok(index.wrapping_sub(1) as u32 as usize)
 }
 
@@ -709,7 +719,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetFactionInfo",
         lua.create_function(|lua, index: Value| {
-            let row = row_arg(lua, index, "Usage: GetFactionInfo(index)")?;
+            let row = row_arg(
+                lua,
+                index,
+                "Usage: GetFactionInfo(index)",
+                binding_abi::IntCast::Chop,
+            )?;
             with_reputation(|list, t| faction_info(lua, list, t, list.faction_at(row)))
         })?,
     )?;
@@ -718,7 +733,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetFactionInfoByID",
         lua.create_function(|lua, id: Value| {
-            let id = binding_abi::number_arg(lua, id, "Usage: GetFactionInfoByID(id)")?;
+            let id = binding_abi::chop_arg(lua, id, "Usage: GetFactionInfoByID(id)")?;
             with_reputation(|list, t| faction_info(lua, list, t, i64::from(id)))
         })?,
     )?;
@@ -741,7 +756,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedFaction",
         lua.create_function(|lua, index: Value| {
-            let row = row_arg(lua, index, "Usage: SetSelectedFaction(index)")?;
+            let row = row_arg(
+                lua,
+                index,
+                "Usage: SetSelectedFaction(index)",
+                binding_abi::IntCast::Ftol,
+            )?;
             with_reputation(|list, _| list.selected = list.faction_at(row));
             Ok(())
         })?,
@@ -767,7 +787,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             name,
             lua.create_function(move |lua, index: Value| {
                 let row = match usage {
-                    Some(usage) => Some(row_arg(lua, index, usage)?),
+                    Some(usage) => Some(row_arg(lua, index, usage, binding_abi::IntCast::Ftol)?),
                     None => None,
                 };
                 let sorted = with_reputation(|list, t| {
@@ -785,7 +805,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "FactionToggleAtWar",
         lua.create_function(|lua, index: Value| {
-            let row = row_arg(lua, index, "Usage: FactionToggleAtWar(index)")?;
+            let row = row_arg(
+                lua,
+                index,
+                "Usage: FactionToggleAtWar(index)",
+                binding_abi::IntCast::Chop,
+            )?;
             let refused = with_reputation(|list, t| {
                 let faction = list.faction_at(row);
                 if faction == 0 {
@@ -805,7 +830,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsFactionInactive",
         lua.create_function(|lua, index: Value| {
-            let row = row_arg(lua, index, "Usage: IsFactionInactive(index)")?;
+            let row = row_arg(
+                lua,
+                index,
+                "Usage: IsFactionInactive(index)",
+                binding_abi::IntCast::Ftol,
+            )?;
             let inactive = with_reputation(|list, t| {
                 t.faction(list.faction_at(row)).is_some_and(|e| e.inactive)
             });
@@ -825,7 +855,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, index: Value| {
-                let row = row_arg(lua, index, usage)?;
+                let row = row_arg(lua, index, usage, binding_abi::IntCast::Chop)?;
                 let sorted = with_reputation(|list, t| {
                     let faction = list.faction_at(row);
                     faction != 0 && set_inactive(list, t, faction, inactive)
@@ -871,7 +901,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetWatchedFactionIndex",
         lua.create_function(|lua, index: Value| {
-            let row = row_arg(lua, index, "Usage: SetWatchedFactionIndex(index)")?;
+            let row = row_arg(
+                lua,
+                index,
+                "Usage: SetWatchedFactionIndex(index)",
+                binding_abi::IntCast::Ftol,
+            )?;
             with_reputation(|list, t| {
                 let slot = t
                     .faction(list.faction_at(row))

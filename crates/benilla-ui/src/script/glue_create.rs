@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{number_arg, string_arg};
+use super::binding_abi::{chop_arg, ftol_arg, string_arg, tointeger_arg};
 use super::glue_customize::{Customizer, GlueCustomizeGrid};
 use super::ScriptValue;
 
@@ -721,10 +721,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetFactionForRace",
         lua.create_function(|lua, args: MultiValue| {
-            let index = number_arg(lua, arg(&args, 0), "Usage: GetFactionForRace(index)")?;
+            let index = chop_arg(lua, arg(&args, 0), "Usage: GetFactionForRace(index)")?;
             let m = model(lua);
             let c = &m.glue.create;
-            let race = usize::try_from(index - 1)
+            let race = usize::try_from(index.wrapping_sub(1))
                 .ok()
                 .and_then(|i| c.races.get(i))
                 .and_then(|&id| c.catalog.race(id))
@@ -895,11 +895,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedRace",
         lua.create_function(|lua, args: MultiValue| {
-            let index = number_arg(lua, arg(&args, 0), "Usage: SetSelectedRace(index)")?;
+            let index = chop_arg(lua, arg(&args, 0), "Usage: SetSelectedRace(index)")?;
             let mut m = model(lua);
             let expansion = m.account_expansion;
             let roster = m.glue.roster.characters();
-            if let Ok(i) = usize::try_from(index - 1) {
+            if let Ok(i) = usize::try_from(index.wrapping_sub(1)) {
                 m.glue.create.set_race(i, expansion, &roster);
             }
             Ok(())
@@ -910,7 +910,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedSex",
         lua.create_function(|lua, args: MultiValue| {
-            let n = number_arg(lua, arg(&args, 0), "Usage: SetSelectedSex(index)")?;
+            let n = tointeger_arg(lua, arg(&args, 0), "Usage: SetSelectedSex(index)")?;
             let mut m = model(lua);
             let roster = m.glue.roster.characters();
             if let Some(sex) = SCRIPT_SEX.iter().position(|&s| i32::from(s) == n) {
@@ -924,10 +924,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedClass",
         lua.create_function(|lua, args: MultiValue| {
-            let index = number_arg(lua, arg(&args, 0), "Usage: SetSelectedClass(index)")?;
+            let index = chop_arg(lua, arg(&args, 0), "Usage: SetSelectedClass(index)")?;
             let mut m = model(lua);
             let c = &mut m.glue.create;
-            if let Some(id) = usize::try_from(index - 1)
+            if let Some(id) = usize::try_from(index.wrapping_sub(1))
                 .ok()
                 .and_then(|i| c.catalog.classes.get(i))
                 .map(|r| r.id)
@@ -955,9 +955,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "CycleCharCustomization",
         lua.create_function(|lua, args: MultiValue| {
             const USAGE: &str = "Usage: CycleCharCustomization(index, delta)";
-            let index = number_arg(lua, arg(&args, 0), USAGE)?;
-            let delta = number_arg(lua, arg(&args, 1), USAGE)?;
-            if let Ok(dial) = usize::try_from(index - 1) {
+            let index = chop_arg(lua, arg(&args, 0), USAGE)?;
+            let delta = ftol_arg(lua, arg(&args, 1), USAGE)?;
+            if let Ok(dial) = usize::try_from(index.wrapping_sub(1)) {
                 model(lua).glue.create.cycle(dial, delta);
             }
             Ok(())
@@ -1087,14 +1087,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CustomizeExistingCharacter",
         lua.create_function(|lua, args: MultiValue| {
-            let index = number_arg(
+            let index = chop_arg(
                 lua,
                 arg(&args, 0),
                 "Usage: CustomizeExistingCharacter(index)",
             )?;
             let mut m = model(lua);
             let roster = m.glue.roster.characters();
-            if let Ok(i) = usize::try_from(index - 1) {
+            if let Ok(i) = usize::try_from(index.wrapping_sub(1)) {
                 m.glue.create.set_existing(i, &roster);
             }
             Ok(())
@@ -1153,18 +1153,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "IsRaceClassValid",
         lua.create_function(|lua, args: MultiValue| {
             const USAGE: &str = "Usage: IsRaceClassValid(raceIndex, classIndex)";
-            let race_index = number_arg(lua, arg(&args, 0), USAGE)?;
-            let class_index = number_arg(lua, arg(&args, 1), USAGE)?;
+            let race_index = tointeger_arg(lua, arg(&args, 0), USAGE)?;
+            let class_index = tointeger_arg(lua, arg(&args, 1), USAGE)?;
             let m = model(lua);
             let c = &m.glue.create;
-            let Some(class) = usize::try_from(class_index - 1)
+            let Some(class) = usize::try_from(class_index.wrapping_sub(1))
                 .ok()
                 .and_then(|i| c.catalog.classes.get(i))
                 .map(|r| r.id)
             else {
                 return Ok(MultiValue::new());
             };
-            let race = usize::try_from(race_index - 1)
+            let race = usize::try_from(race_index.wrapping_sub(1))
                 .ok()
                 .and_then(|i| c.races.get(i))
                 .copied()
@@ -1185,8 +1185,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "IsRaceClassRestricted",
         lua.create_function(|lua, args: MultiValue| {
             const USAGE: &str = "Usage: Script_IsRaceClassRestricted(raceID, classID)";
-            let race = number_arg(lua, arg(&args, 0), USAGE)?;
-            number_arg(lua, arg(&args, 1), USAGE)?;
+            let race = chop_arg(lua, arg(&args, 0), USAGE)?;
+            chop_arg(lua, arg(&args, 1), USAGE)?;
             if !matches!(race, 1..=8 | 10 | 11) {
                 return Err(mlua::Error::runtime(format!(
                     "Script_IsRaceClassRestricted: unsupported race ID({race})"

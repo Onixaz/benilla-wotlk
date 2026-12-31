@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Table, Value};
 
-use super::binding_abi::{bool_or_default, flag, optional_string, string_arg};
+use super::binding_abi::{bool_or_default, flag, optional_string, string_arg, IntCast};
 use super::calls::{CastAt, ScriptCall};
 use super::item_search::{find_item, ItemQuery};
 use super::model::Model;
@@ -253,7 +253,10 @@ pub(super) fn run_special(lua: &Lua, command: &str, down: bool) -> Option<mlua::
         "ITEM" => {
             if !down {
                 let name = Value::String(lua.create_string(argument).ok()?);
-                let query = ItemQuery::of(lua, &name, ItemQuery::Prefix).ok()??;
+                // A command's text, which 12340 never converts (`0x563250` to `0x754af0`: an
+                // `item:` link, else a name search). Reading a numeric text as an id is an older
+                // deviation, left as it was; the cast only keeps its old meaning.
+                let query = ItemQuery::of(lua, &name, ItemQuery::Prefix, IntCast::Chop).ok()??;
                 let model = crate::script::model_mut_of(lua);
                 if let Some(held) = find_item(&model, &query, 0) {
                     let at = modified_target(&model);
@@ -525,7 +528,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let mut model = crate::script::model_mut_of(lua);
             let query = match item {
                 Value::Integer(_) | Value::Number(_) | Value::String(_) => {
-                    ItemQuery::of(lua, &item, ItemQuery::Prefix)?
+                    ItemQuery::of(lua, &item, ItemQuery::Prefix, IntCast::Ftol)?
                 }
                 _ => {
                     return Err(mlua::Error::runtime(

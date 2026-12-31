@@ -7,7 +7,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{bool_or_default, flag, number_arg};
+use super::binding_abi::{bool_or_default, chop_arg, flag, ftol_arg};
 use super::Model;
 
 /// `BattlemasterList.dbc`'s random battleground (`[rec] == 0x20`), which sorts first, enters at
@@ -425,7 +425,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldInstanceInfo",
         lua.create_function(|lua, index: Value| {
-            let index = index0(number_arg(lua, index, "Usage: GetBattlefieldInfo(index)")?);
+            let index = index0(chop_arg(lua, index, "Usage: GetBattlefieldInfo(index)")?);
             let model = read(lua);
             if !player_exists(&model) {
                 return Ok(MultiValue::new());
@@ -483,7 +483,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "JoinBattlefield",
         lua.create_function(
             |lua, (index, as_group, rated): (Value, Option<Value>, Option<Value>)| {
-                let index = index0(number_arg(lua, index, "Usage: JoinBattlefield(index)")?);
+                let index = index0(chop_arg(lua, index, "Usage: JoinBattlefield(index)")?);
                 let as_group = bool_or_default(as_group.as_ref(), false);
                 let rated = bool_or_default(rated.as_ref(), false);
                 let model = crate::script::model_mut_of(lua);
@@ -562,7 +562,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedBattlefield",
         lua.create_function(|lua, index: Value| {
-            let index = index0(number_arg(
+            let index = index0(chop_arg(
                 lua,
                 index,
                 "Usage: SetSelectedBattlefield(index)",
@@ -592,11 +592,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldStatus",
         lua.create_function(|lua, index: Value| {
-            let index = index0(number_arg(
-                lua,
-                index,
-                "Usage: GetBattlefieldStatus(index)",
-            )?);
+            let index = index0(chop_arg(lua, index, "Usage: GetBattlefieldStatus(index)")?);
             let Some(s) = slot(index) else {
                 return Ok(MultiValue::from_vec(vec![
                     Value::Nil,
@@ -624,7 +620,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldPortExpiration",
         lua.create_function(|lua, index: Value| {
-            let index = index0(number_arg(
+            let index = index0(chop_arg(
                 lua,
                 index,
                 "Usage: GetBattlefieldPortExpiration(index)",
@@ -648,7 +644,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, index: Value| {
-                let index = index0(number_arg(lua, index, usage)?);
+                let index = index0(chop_arg(lua, index, usage)?);
                 Ok(slot(index).map_or(0, |s| i64::from(get(&s))))
             })?,
         )?;
@@ -674,7 +670,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "AcceptBattlefieldPort",
         lua.create_function(|lua, (index, accept): (Value, Option<Value>)| {
-            let index = index0(number_arg(
+            let index = index0(chop_arg(
                 lua,
                 index,
                 "Usage: AcceptBattlefieldPort(index, accept)",
@@ -734,9 +730,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlegroundInfo",
         lua.create_function(|lua, index: Value| {
-            let index = number_arg(lua, index, "Usage: GetBattlegroundInfo(index)")?;
+            let index = ftol_arg(lua, index, "Usage: GetBattlegroundInfo(index)")?;
             let model = read(lua);
-            let row = usize::try_from(index - 1)
+            let row = usize::try_from(index.wrapping_sub(1))
                 .ok()
                 .and_then(|i| model.battlefield.order(types()).get(i).copied())
                 .filter(|_| player_exists(&model))
@@ -772,7 +768,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "RequestBattlegroundInstanceInfo",
         lua.create_function(|lua, index: Value| {
-            let index = index0(number_arg(
+            let index = index0(ftol_arg(
                 lua,
                 index,
                 "Usage: RequestBattlegroundInstanceInfo(index)",
@@ -813,7 +809,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetWorldPVPQueueStatus",
         lua.create_function(|lua, index: Value| {
-            let index = index0(number_arg(
+            let index = index0(chop_arg(
                 lua,
                 index,
                 "Usage: GetWorldPVPQueueStatus(index)",

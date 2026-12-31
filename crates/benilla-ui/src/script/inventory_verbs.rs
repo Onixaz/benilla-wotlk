@@ -4,7 +4,7 @@
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::binding_abi::{number_arg, string_arg};
+use super::binding_abi::{ftol_arg, string_arg};
 use super::char_stats::{alert_events, inventory_slot_arg, recompute_inventory_alerts};
 use super::container::UiCursorMode;
 use super::region::{clear_texture, this_texture};
@@ -18,7 +18,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "KeyRingButtonIDToInvSlotID",
         lua.create_function(|lua, id: Value| {
-            let id = number_arg(lua, id, "Usage: KeyRingButtonIDToInvSlotID(buttonID)")?;
+            let id = ftol_arg(lua, id, "Usage: KeyRingButtonIDToInvSlotID(buttonID)")?;
             Ok(i64::from(id.wrapping_add(86)))
         })?,
     )?;
