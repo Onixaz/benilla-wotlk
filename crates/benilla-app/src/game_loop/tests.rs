@@ -672,6 +672,11 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Render/UiRender",
     ),
     ("benilla_app::portrait::", "Render/UiRender"),
+    // The glue screens' units, between the glue feed and the booth (`GlueUnitsPublish`).
+    (
+        "benilla_app::entities::attach::preview::build_glue_units",
+        "Render/UiRender",
+    ),
     ("benilla_app::raid_marks::", "Render/UiRender"),
     ("benilla_app::ui_char::", "Render/UiRender"),
     ("benilla_app::ui_companion::", "Render/UiRender"),

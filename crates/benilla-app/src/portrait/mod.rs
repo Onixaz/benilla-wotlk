@@ -164,6 +164,21 @@ pub(crate) fn booth_slot_of_layer(layers: &RenderLayers) -> Option<crate::ui_pas
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GluePreviewFeed;
 
+/// The system that turns [`GluePreview`]'s look into the units the glue booth stands
+/// ([`GlueUnits`]), after the feed and before the booth, in the same pass.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct GlueUnitsPublish;
+
+/// Orders [`GlueUnitsPublish`] between the feed and the booth's stage commit.
+pub(super) fn order_glue_units(app: &mut App) {
+    app.configure_sets(
+        PostUpdate,
+        GlueUnitsPublish
+            .after(GluePreviewFeed)
+            .before(glue_booth::commit_glue_stage),
+    );
+}
+
 /// The model frames' booths, drawn in their panels' strata (`0x495410` -> `0x960240`), which the UI
 /// render walks after the world frame's (`0x494f30` at `0x495456`, looped at `0x495461`): after its
 /// plates, marks, bubbles and world text, and after the minimap's.
@@ -1057,6 +1072,7 @@ pub(crate) struct PortraitPlugin;
 
 impl Plugin for PortraitPlugin {
     fn build(&self, app: &mut App) {
+        order_glue_units(app);
         app.init_resource::<PortraitImages>()
             .init_resource::<PortraitBakes>()
             .init_resource::<PaperDollBooth>()
@@ -1105,8 +1121,9 @@ impl Plugin for PortraitPlugin {
                     sync_creature_panes
                         .after(crate::ui_companion::sync_companion_booth)
                         .after(crate::ui_stable::sync_stable_booth),
-                    // The scene before the character standing in it: they commit as one pair
-                    // (`glue_booth::PendingSwap`), and the booth reads the stage off the scene.
+                    // The stage before the character standing in it: it commits once its art is
+                    // in (`glue_booth::PendingSwap`), and the booth reads the stage off the scene.
+                    glue_booth::commit_glue_stage,
                     glue_booth::sync_glue_scene,
                     glue_booth::sync_glue_units,
                     // A ghost's kit models, at the points its built model has.

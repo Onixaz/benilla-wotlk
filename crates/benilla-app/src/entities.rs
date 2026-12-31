@@ -954,6 +954,31 @@ pub(crate) fn dev_systems(app: &mut App) {
     );
 }
 
+/// The glue screens' character and pet as frame units ([`build_glue_units`]), published in the
+/// pass that reads the look, after the glue VM's feed and before the booth stands them, so a click's
+/// frame acts on it; their dressing and build run with every frame unit's, in the next update.
+pub(crate) fn add_glue_units(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        build_glue_units.in_set(crate::portrait::GlueUnitsPublish),
+    );
+}
+
+/// The model frames' own build pass as the update runs it: their units' dressing, then the build
+/// and the frame's arm, for tests of what a frame shows frame by frame.
+#[cfg(test)]
+pub(crate) fn frame_build_pass(
+) -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
+    (equipment::dress_frame_looks, frame_scene::build_then_arm()).chain()
+}
+
+/// What [`frame_build_pass`] reads beside the asset server.
+#[cfg(test)]
+pub(crate) fn init_frame_build(world: &mut World) {
+    attach::tests::init_build(world);
+    world.init_resource::<benilla_assets::AnimRng>();
+}
+
 impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MapLinks>()
@@ -970,6 +995,7 @@ impl Plugin for EntitiesPlugin {
         mirror_image::register(app);
         live_display::register(app);
         missile::register(app);
+        add_glue_units(app);
         // The bodies the packets changed, restated after the stream, with the handlers' data.
         app.add_systems(
             Update,
@@ -1076,9 +1102,6 @@ impl Plugin for EntitiesPlugin {
                     tick_shard_emitters.after(arm_ground_effects),
                 ),
                 update_display_models.in_set(DisplayBuildSet),
-                // The glue screens' character and pet as frame units, from the look; their
-                // dressing runs with every frame unit's below.
-                build_glue_units,
                 // A model frame's copy arms its own first sequence once its model is built, then
                 // hangs the effect models it copied from its unit.
                 (

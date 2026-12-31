@@ -1171,6 +1171,7 @@ pub(crate) fn map_post_sets(app: &mut App) {
                 crate::ui_pass::UiQuadAppend,
                 crate::chat_bubble::BubbleSet,
                 crate::portrait::GluePreviewFeed,
+                crate::portrait::GlueUnitsPublish,
             )
                 .in_set(RenderStep::UiRender),
             // The layers over the UI's, by z: the loading screen's (9.0), the fading screen's (10.0).

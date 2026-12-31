@@ -492,26 +492,24 @@ impl CreateScene {
     }
 }
 
-/// A requested stage swap, held until both halves are ready. The scene M2 and the character's
-/// assembly land frames apart, and whichever came first would stand the wrong character in the
-/// wrong stage; the reference's `SelectCharacter` loads both in one blocking call. The loads start
-/// on the click; only the commit waits.
+/// A requested stage swap, held until the stage's art is in. The background is set from the
+/// screens' script (`SetCharCustomizeBackground` `0x4e0620` -> `0x4e0040`), whose model set waits
+/// for its own load (`0x824fc0(1)` at `0x4e00d8` -> `0x4ba060`): the old stage, and the character
+/// standing on it, stay on screen until the new stage's model is read, with no bound but the read's
+/// own end. Nothing waits on the character, whose model loads on its own (`0x81f8f0`, flags 0): the
+/// new stage shows with no character until that load lands. The load starts on the click; only the
+/// commit waits.
 struct PendingSwap {
     /// The requested scene.
     which: GlueScene,
     /// Its model, loading since the click.
     handle: Handle<M2Model>,
-    /// `Time<Real>` at the click, for [`GLUE_SWAP_HOLD_SECS`].
-    since: f32,
 }
 
-/// The bound on that hold, so a look whose assembly never completes cannot freeze the screen.
-const GLUE_SWAP_HOLD_SECS: f32 = 2.0;
-
-/// Whether the stage may swap this frame: nothing coherent is `standing`, both the requested art
-/// and body are ready, or the hold has reached [`GLUE_SWAP_HOLD_SECS`].
-fn may_swap(standing: bool, art_ready: bool, body_ready: bool, waited: f32) -> bool {
-    !standing || (art_ready && body_ready) || waited >= GLUE_SWAP_HOLD_SECS
+/// Whether the stage may swap this frame: nothing is `standing`, or the requested stage's model
+/// read has ended (`art_ended`: loaded, or failed, which ends the reference's wait too).
+fn may_swap(standing: bool, art_ended: bool) -> bool {
+    !standing || art_ended
 }
 
 /// A glue scene's light rig, folded as a scene model's gather (`0x81e400`, `0x834f60`): directional
@@ -881,6 +879,52 @@ fn glue_ffx(
     }
 }
 
+/// Commits the requested stage ([`PendingSwap`]): the swap waits for the stage's art, never for
+/// the character, and [`sync_glue_scene`] then spawns it.
+pub(super) fn commit_glue_stage(
+    mut commands: Commands,
+    preview: Res<GluePreview>,
+    mut scene: ResMut<CreateScene>,
+    booths: Res<Booths>,
+    asset_server: Res<AssetServer>,
+    m2s: Res<Assets<M2Model>>,
+    host: Res<GlueHost>,
+) {
+    let Some(which) = preview.scene.filter(|_| booths.0.contains_key(GLUE_SLOT)) else {
+        return; // off the glue screens: `sync_glue_scene` tears the scene down
+    };
+    if scene.which == Some(which) {
+        // The requested stage is already standing: no swap pends.
+        scene.pending = None;
+        return;
+    }
+    let pending = match scene.pending.take() {
+        Some(p) if p.which == which => p,
+        _ => PendingSwap {
+            which,
+            handle: asset_server.load(m2_url(&which.model_path())),
+        },
+    };
+    let art_ended =
+        m2s.contains(&pending.handle) || asset_server.load_state(&pending.handle).is_failed();
+    // An empty stage has no character to keep on it.
+    let standing = host.shown_unit().is_some();
+    if !may_swap(standing, art_ended) {
+        scene.pending = Some(pending);
+        return; // the old stage and its character stay
+    }
+    scene.which = Some(which);
+    scene.handle = Some(pending.handle);
+    scene.spawned = false;
+    scene.cam = None;
+    scene.art = None;
+    // `viewport_aspect` stays: the frame is the window's, not the stage's.
+    scene.char_spot = Vec3::ZERO;
+    commands.entity(scene.root).despawn_related::<Children>();
+    // The model may still be loading: strip the old rig state off the root now.
+    super::clear_booth_rig(&mut commands, scene.root);
+}
+
 /// Drive the background scene ([`CreateScene`]): load and spawn the race's `UI_*` model, seat the
 /// character, and hold the booth camera on the scene's camera 0.
 #[allow(clippy::type_complexity)]
@@ -889,7 +933,6 @@ pub(super) fn sync_glue_scene(
     preview: Res<GluePreview>,
     mut scene: ResMut<CreateScene>,
     booths: Res<Booths>,
-    asset_server: Res<AssetServer>,
     m2s: Res<Assets<M2Model>>,
     booth_light: Res<BoothLight>,
     mut mats: benilla_world::model_render::M2BatchMaterials,
@@ -910,13 +953,6 @@ pub(super) fn sync_glue_scene(
         ResMut<benilla_world::mat_anim_table::MatAnimTable>,
         ResMut<benilla_world::mat_anim_table::MatAnimMirrors>,
     ),
-    // The swap gate's inputs ([`PendingSwap`]).
-    swap: (
-        Res<GlueUnits>,
-        Res<GlueHost>,
-        Query<(), With<crate::entities::frame_scene::FrameArmed>>,
-        Res<Time<bevy::time::Real>>,
-    ),
 ) {
     let (
         mut palettes,
@@ -929,7 +965,6 @@ pub(super) fn sync_glue_scene(
         mut anim_table,
         mut anim_mirrors,
     ) = particle_assets;
-    let (units, host, armed, real) = swap;
     let Some(booth) = booths.0.get(GLUE_SLOT) else {
         return;
     };
@@ -970,48 +1005,11 @@ pub(super) fn sync_glue_scene(
         preview.look,
         Some(GlueLook::Select(l)) if l.flags & benilla_protocol::CHARACTER_FLAG_GHOST != 0
     );
-    if scene.which == Some(which) {
-        // The requested stage is already standing: no swap pends.
-        scene.pending = None;
-    }
     if scene.which != Some(which) {
-        // The pair swaps together or not at all ([`PendingSwap`]).
-        let now = real.elapsed_secs();
-        let pending = match scene.pending.take() {
-            Some(p) if p.which == which => p,
-            _ => PendingSwap {
-                which,
-                handle: asset_server.load(m2_url(&which.model_path())),
-                since: now,
-            },
-        };
-        // `build_glue_units` publishes the look it built; its character is ready once armed.
-        let art_ready = m2s.get(&pending.handle).is_some();
-        let body_ready = glue_body_ready(&preview, &units, &host, &armed);
-        // An empty stage has no pair to break.
-        let standing = host.shown_unit().is_some();
-        let waited = now - pending.since;
-        if !may_swap(standing, art_ready, body_ready, waited) {
-            scene.pending = Some(pending);
-            return; // hold the coherent pair already on the stage
-        }
-        if standing && waited >= GLUE_SWAP_HOLD_SECS {
-            warn!(
-                "glue scene: UI_{token} swapping after {waited:.1}s without its pair (art \
-                 {art_ready}, body {body_ready}) — the bound is GLUE_SWAP_HOLD_SECS"
-            );
-        }
-        scene.which = Some(which);
-        scene.handle = Some(pending.handle);
-        scene.spawned = false;
-        scene.cam = None;
-        scene.art = None;
-        // `viewport_aspect` stays: the frame is the window's, not the stage's.
-        scene.char_spot = Vec3::ZERO;
-        commands.entity(scene.root).despawn_related::<Children>();
-        // The model may still be loading: strip the old rig state off the root now.
-        super::clear_booth_rig(&mut commands, scene.root);
-    } else if scene.spawned && (scene.fog != fog || scene.stage != preview.stage) {
+        // The requested stage is not committed yet ([`commit_glue_stage`]): the standing one holds.
+        return;
+    }
+    if scene.spawned && (scene.fog != fog || scene.stage != preview.stage) {
         // Same scene, other screen or a new instance of it: rebuild in place (the handle is
         // cached, so it respawns now).
         scene.spawned = false;
@@ -1409,11 +1407,6 @@ impl GlueHost {
         let key = self.shown?;
         self.standing.iter().find(|s| s.key == key).map(|s| s.unit)
     }
-
-    /// The character unit standing for `key`, shown or not.
-    fn unit_of(&self, key: GlueModelKey) -> Option<Entity> {
-        self.standing.iter().find(|s| s.key == key).map(|s| s.unit)
-    }
 }
 
 /// The ghost kit's whole-model tint on a glue character ([`GhostKit::tint`]), packed.
@@ -1506,10 +1499,13 @@ fn set_shown(
 ///   ([`crate::entities::frame_scene::FrameKitModels`]); a pet takes its display's alpha.
 ///
 /// A new model is built at once but shown only once the stage it stands on is committed
-/// ([`PendingSwap`]), so the stage and its character swap as a pair. On a standing stage the old
-/// model goes as the new one is set and the new one draws once it is built, as the glue builds
-/// free or detach the old model before an asynchronous load (`0x4e13df`, `0x4e3d1c`, then
+/// ([`PendingSwap`]), which waits on the stage's art alone. The old model goes as the new one is
+/// set and the new one draws once it is built, as the glue
+/// builds free or detach the old model before an asynchronous load (`0x4e13df`, `0x4e3d1c`, then
 /// `0x81f8f0`, flags 0): an uncached model leaves the frame without a character until it lands.
+/// The look is published in the pass that reads it (`build_glue_units`), so a click's frame
+/// releases or hides the old model and shows a kept record again; a new unit is built by the
+/// world's build pass, which runs in the next frame's update.
 /// A model's billboard cards hide, show and go with it ([`super::CopyCards`]).
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn sync_glue_units(
@@ -1665,8 +1661,8 @@ pub(super) fn sync_glue_units(
             }
         }
     }
-    // `sync_glue_scene` runs first and commits a stage only beside its character, so a standing
-    // stage matching the request means the asked-for model may show ([`PendingSwap`]).
+    // `commit_glue_stage` runs first and commits a stage once its art is in, so a standing stage
+    // matching the request means the asked-for model may show ([`PendingSwap`]).
     let staged = scene.as_deref().is_none_or(|s| s.which == preview.scene);
     let next = if !staged {
         host.shown
@@ -1774,23 +1770,6 @@ pub(super) fn sync_glue_units(
                 ),
             );
         }
-    }
-}
-
-/// Whether the asked-for look's character is built and armed, for the stage's swap
-/// ([`PendingSwap`]); `true` when the look asks for none.
-fn glue_body_ready(
-    preview: &GluePreview,
-    units: &GlueUnits,
-    host: &GlueHost,
-    armed: &Query<(), With<crate::entities::frame_scene::FrameArmed>>,
-) -> bool {
-    if units.look != preview.look {
-        return false;
-    }
-    match units.char.as_ref() {
-        None => true,
-        Some(c) => host.unit_of(c.key).is_some_and(|u| armed.contains(u)),
     }
 }
 
@@ -2573,13 +2552,21 @@ mod tests {
     /// [`sync_glue_units`]; the character's root and the pet's.
     fn glue_host() -> (App, Entity, Entity) {
         let mut app = App::new();
+        let (root, pet_root) = glue_world(&mut app);
+        app.add_systems(Update, sync_glue_units);
+        (app, root, pet_root)
+    }
+
+    /// The glue booth's resources over a standing Human scene, its seats off the origin; the
+    /// character's root and the pet's.
+    fn glue_world(app: &mut App) -> (Entity, Entity) {
         let layer = RenderLayers::layer(GLUE_LAYER);
         let spawn = |app: &mut App| {
             app.world_mut()
                 .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
                 .id()
         };
-        let (root, scene_root, pet_root) = (spawn(&mut app), spawn(&mut app), spawn(&mut app));
+        let (root, scene_root, pet_root) = (spawn(app), spawn(app), spawn(app));
         let mut booths = Booths::default();
         booths.0.insert(
             GLUE_SLOT.to_string(),
@@ -2600,8 +2587,68 @@ mod tests {
             .init_resource::<GlueHost>()
             .insert_resource(Creatures::with_effects([(49, Vec::new(), Vec::new())]));
         app.world_mut().resource_mut::<GluePreview>().scene = Some(GlueScene::Human);
-        app.add_systems(Update, sync_glue_units);
-        (app, root, pet_root)
+        (root, pet_root)
+    }
+
+    /// The look the glue VM holds after a click, which the screens' feed reads.
+    #[derive(Resource, Default)]
+    struct Clicked(Option<GlueLook>);
+
+    /// The screens' feed, reading the clicked look off the VM ([`GluePreviewFeed`]).
+    fn feed_clicked(clicked: Res<Clicked>, mut preview: ResMut<GluePreview>) {
+        if preview.look != clicked.0 {
+            preview.look = clicked.0;
+        }
+    }
+
+    /// The glue booth as the client runs it, frame by frame (one `update` each): in `PostUpdate`
+    /// the screens' feed, then the units published off the look ([`crate::entities::add_glue_units`],
+    /// ordered by [`super::super::order_glue_units`]), the stage's commit and the booth; in `Update`
+    /// the model frames' build pass ([`crate::entities::frame_build_pass`]). The display's model is
+    /// in the cache (its parts are up), so a unit builds in the first build pass that meets it.
+    fn glue_frames() -> (App, Entity) {
+        use super::super::GluePreviewFeed;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<WowModelMaterial>()
+            .init_asset::<M2Model>();
+        crate::entities::init_frame_build(app.world_mut());
+        let (root, _) = glue_world(&mut app);
+        app.insert_resource(crate::entities::CharCreate(
+            benilla_formats::CharCreateCatalog::with_bodies([(1, (49, 49)), (2, (49, 49))]),
+        ))
+        .insert_resource(crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
+        ))
+        .init_resource::<Clicked>();
+        super::super::order_glue_units(&mut app);
+        crate::entities::add_glue_units(&mut app);
+        app.add_systems(
+            PostUpdate,
+            (
+                feed_clicked.in_set(GluePreviewFeed),
+                (commit_glue_stage, sync_glue_units)
+                    .chain()
+                    .after(GluePreviewFeed),
+            ),
+        )
+        .add_systems(Update, crate::entities::frame_build_pass());
+        (app, root)
+    }
+
+    /// One frame whose script left `look` in the glue VM: a click's frame.
+    fn click(app: &mut App, look: GlueLook) {
+        app.world_mut().resource_mut::<Clicked>().0 = Some(look);
+        app.update();
+    }
+
+    /// Whether the build pass has built `e`'s model.
+    fn built(app: &App, e: Entity) -> bool {
+        app.world()
+            .get_entity(e)
+            .is_ok_and(|e| e.contains::<crate::entities::VisualAttached>())
     }
 
     fn frame_look(class: u8, skin: u8) -> crate::entities::frame_scene::FrameLook {
@@ -3206,28 +3253,191 @@ mod tests {
         assert_eq!(standing(&app, root), now);
     }
 
-    /// The reference loads the background and the character in one call (`SelectCharacter`).
+    /// A loaded stage model with nothing in it.
+    fn empty_stage() -> M2Model {
+        M2Model {
+            submeshes: Vec::new(),
+            bounds: None,
+            collision: None,
+            hull: Default::default(),
+            emitters: Vec::new(),
+            ribbons: Vec::new(),
+            lights: Vec::new(),
+            skeleton: Default::default(),
+            inverse_bindposes: Handle::default(),
+            animations: None,
+            first_seq_span: None,
+            idle_seq_bounds: None,
+            sequences: Vec::new(),
+            attachments: Vec::new(),
+            attachment_visibility: Default::default(),
+            markers: Vec::new(),
+            portrait_camera: None,
+            portrait_camera_rejected: false,
+            camera0: None,
+            pane_camera: None,
+            cameras: Vec::new(),
+            string_anchors: None,
+            cch_marker: None,
+            global_flags: 0,
+        }
+    }
+
+    /// A new create model in a click's frame, through the client's own schedule: the old model is
+    /// freed in the click's frame, the last it would have drawn being the one before
+    /// (`0x8274f0` at `0x4e13df`, `0x4f16c0` at `0x4e13ea`), and the new one, set the same frame
+    /// (`0x81f8f0`, flags 0), is built by the next frame's build pass, so a cached model first
+    /// draws one frame after the reference's, which inits it at once (`0x81c599` -> `0x835970`).
     #[test]
-    fn a_stage_swaps_only_beside_the_character_that_asked_for_it() {
-        // Nothing standing (the login → select hop, an empty account): no pair to break.
-        assert!(may_swap(false, false, false, 0.0));
+    fn a_cached_create_model_draws_the_frame_after_its_click() {
+        let (mut app, root) = glue_frames();
+        click(&mut app, create_look(1, 0));
+        let old = standing(&app, root)[0];
+        app.update();
+        assert!(built(&app, old) && shown(&app, old));
 
-        // A character is standing: neither half alone may swap the stage.
+        click(&mut app, create_look(2, 0));
         assert!(
-            !may_swap(true, true, false, 0.0),
-            "the stage's art landed first — swapping now stands the OUTGOING body in it"
+            app.world().get_entity(old).is_err(),
+            "the old model is freed in the click's frame"
         );
-        assert!(
-            !may_swap(true, false, true, 0.0),
-            "the body assembled first — swapping now is the same mispairing, reversed"
-        );
-        assert!(
-            may_swap(true, true, true, 0.0),
-            "both halves ready: swap, in one frame"
+        let now = standing(&app, root);
+        assert_eq!(now.len(), 1, "one model stands");
+        let new = now[0];
+        assert!(shown(&app, new), "set in the click's frame");
+        assert!(!built(&app, new), "built by the next frame's build pass");
+        assert_eq!(
+            app.world().resource::<Booths>().0[GLUE_SLOT].copy,
+            Some(new)
         );
 
-        // The hold is bounded: a look whose assembly never completes must not freeze the screen.
-        assert!(!may_swap(true, true, false, GLUE_SWAP_HOLD_SECS - 0.01));
-        assert!(may_swap(true, true, false, GLUE_SWAP_HOLD_SECS));
+        app.update();
+        assert!(
+            built(&app, new) && shown(&app, new),
+            "drawn from the frame after the click"
+        );
+    }
+
+    /// A kept record shown again in its click's frame, through the client's own schedule: the
+    /// select build re-attaches the record's model (`0x4e3d61` -> `0x831630` at `0x4e4469`) and
+    /// detaches the other (`0x827560` at `0x4e3d1c`) in the selection's own call.
+    #[test]
+    fn a_kept_record_shows_again_in_its_clicks_frame() {
+        let (mut app, root) = glue_frames();
+        click(&mut app, select_look(1, 0));
+        let a = standing(&app, root)[0];
+        click(&mut app, select_look(2, 0));
+        let b = *standing(&app, root)
+            .iter()
+            .find(|&&e| e != a)
+            .expect("the second record's model");
+        assert!(
+            !shown(&app, a) && shown(&app, b),
+            "the second record shows in its frame"
+        );
+        app.update();
+        assert!(built(&app, a) && built(&app, b));
+
+        click(&mut app, select_look(1, 0));
+        assert!(shown(&app, a), "the kept record shows in its click's frame");
+        assert!(!shown(&app, b), "the other is hidden in the same frame");
+        assert!(built(&app, a), "its kept model, no rebuild");
+        assert_eq!(app.world().resource::<Booths>().0[GLUE_SLOT].copy, Some(a));
+    }
+
+    /// The stage swaps once its art is in, never waiting on the character: the background's set
+    /// waits for its own load (`0x824fc0(1)` at `0x4e00d8` -> `0x4ba060`), the character's model
+    /// loads on its own (`0x81f8f0`, flags 0). Until the art is in, the old stage and the character
+    /// on it stay; once it is, the new stage stands in that frame, its character not yet built.
+    #[test]
+    fn a_stage_swaps_once_its_art_is_in_never_waiting_on_its_character() {
+        let race = |race| {
+            let GlueLook::Create(l) = create_look(1, 0) else {
+                unreachable!()
+            };
+            GlueLook::Create(CreateLook { race, ..l })
+        };
+        let ask_stage = |app: &mut App, which, handle| {
+            app.world_mut().resource_mut::<GluePreview>().scene = Some(which);
+            app.world_mut().resource_mut::<CreateScene>().pending =
+                Some(PendingSwap { which, handle });
+        };
+        let stage = |app: &App| app.world().resource::<CreateScene>().which;
+
+        // Nothing standing: no character to keep, the stage swaps at once.
+        let (mut app, _) = glue_frames();
+        ask_stage(&mut app, GlueScene::Orc, Handle::default());
+        app.update();
+        assert_eq!(
+            stage(&app),
+            Some(GlueScene::Orc),
+            "an empty stage swaps at once"
+        );
+
+        // The art still loading: the old stage and its character stay, however long.
+        let (mut app, root2) = glue_frames();
+        click(&mut app, race(1));
+        let old = standing(&app, root2)[0];
+        app.update();
+        ask_stage(&mut app, GlueScene::Orc, Handle::default());
+        click(&mut app, race(2));
+        for _ in 0..3 {
+            assert_eq!(stage(&app), Some(GlueScene::Human), "held for its art");
+            assert!(shown(&app, old), "the old character stays on the old stage");
+            app.update();
+        }
+        // The art in: the stage swaps in that frame.
+        let art = app
+            .world_mut()
+            .resource_mut::<Assets<M2Model>>()
+            .add(empty_stage());
+        app.world_mut()
+            .resource_mut::<CreateScene>()
+            .pending
+            .as_mut()
+            .expect("the swap pends")
+            .handle = art;
+        app.update();
+        assert_eq!(
+            stage(&app),
+            Some(GlueScene::Orc),
+            "swapped once its art is in"
+        );
+        assert!(
+            app.world().get_entity(old).is_err(),
+            "the old character went with it"
+        );
+
+        // Art and click in one frame: the stage swaps with its character not built.
+        let (mut app, root3) = glue_frames();
+        click(&mut app, race(1));
+        let old = standing(&app, root3)[0];
+        app.update();
+        let art = app
+            .world_mut()
+            .resource_mut::<Assets<M2Model>>()
+            .add(empty_stage());
+        ask_stage(&mut app, GlueScene::Orc, art);
+        click(&mut app, race(2));
+        assert_eq!(
+            stage(&app),
+            Some(GlueScene::Orc),
+            "the stage does not wait on the character"
+        );
+        assert!(
+            app.world().get_entity(old).is_err(),
+            "the old character went"
+        );
+        let new = standing(&app, root3);
+        assert_eq!(new.len(), 1);
+        assert!(
+            shown(&app, new[0]) && !built(&app, new[0]),
+            "the new one shows as it builds"
+        );
+
+        // The pure rule.
+        assert!(may_swap(false, false));
+        assert!(!may_swap(true, false));
+        assert!(may_swap(true, true));
     }
 }
