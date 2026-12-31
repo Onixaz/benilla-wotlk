@@ -64,7 +64,8 @@ pub(crate) use range_check::{range_check, RangeFacts};
 pub(crate) use range_units::{RangeUnits, DEFAULT_REACH};
 // `TargetingWants` is exported for the ground reticle, which draws for the location word alone.
 pub(crate) use targeting::{
-    ground_cast_radius, CorpsePick, PicksSelf, ScriptCursor, SpellTargeting, TargetingWants,
+    ground_cast_radius, CorpsePick, GroundTrack, PicksSelf, ScriptCursor, SpellTargeting,
+    TargetingWants,
 };
 
 /// A script cast's inputs, the cast tail the action bar uses, for the spellbook's and the stance
@@ -112,6 +113,7 @@ impl Plugin for SpellPlugin {
             .init_resource::<AutoPosture>()
             .init_resource::<SecureAbilityToggle>()
             .init_resource::<SpellTargeting>()
+            .init_resource::<GroundTrack>()
             .init_resource::<HeldForPick>()
             .init_resource::<targeting::EnchantConfirmItem>()
             .init_resource::<targeting::PicksSelf>()

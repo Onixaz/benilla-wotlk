@@ -16811,6 +16811,7 @@ fn a_game_object_answer_sends_the_held_entry() {
             open_text: String::new(),
             close_text: String::new(),
             data: [0; 24],
+            size: 1.0,
             quest_items: [0; 6],
         },
         &[
