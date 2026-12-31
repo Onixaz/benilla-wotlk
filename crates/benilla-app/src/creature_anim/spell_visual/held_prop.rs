@@ -9,29 +9,33 @@ use benilla_formats::SpellVisualCatalog;
 use super::super::sheath::VisualSheath;
 use super::super::{AnimDriver, CastHold};
 use super::{
-    clear_spell_effects, resolve_stages, SpellEffectClear, SpellKitFx, SpellKitSound, SpellVisuals,
+    clear_spell_effects, resolve_kit, resolve_kit_effects, resolve_stages, state_stage, FxClass,
+    SpellEffectClear, SpellKitFx, SpellKitSound, SpellVisuals,
 };
 use crate::aura_visual::AuraProc;
 use crate::net::ObjectStore;
 use crate::unit_auras::UnitAuras;
 
-/// The props [`gate_held_props`] has cleared, and the plays it asks [`super::arm_aura_state_fx`] for.
+/// The units whose props [`gate_held_props`] hides.
 #[derive(Resource, Default)]
 pub(crate) struct HandProps {
-    cleared: EntityHashMap<Vec<u32>>,
-    replays: Vec<(Entity, u32)>,
+    hidden: EntityHashMap<Hidden>,
+}
+
+/// One hidden unit's cleared prop spells; `settled` until another state kit plays on it.
+#[derive(Default)]
+struct Hidden {
+    cleared: Vec<u32>,
+    settled: bool,
 }
 
 impl HandProps {
     /// A state kit played: its models are up until the gate clears them.
     pub(super) fn played(&mut self, entity: Entity, spell_id: u32) {
-        if let Some(cleared) = self.cleared.get_mut(&entity) {
-            cleared.retain(|&s| s != spell_id);
+        if let Some(hidden) = self.hidden.get_mut(&entity) {
+            hidden.cleared.retain(|&s| s != spell_id);
+            hidden.settled = false;
         }
-    }
-
-    pub(super) fn take_replays(&mut self) -> Vec<(Entity, u32)> {
-        std::mem::take(&mut self.replays)
     }
 }
 
@@ -55,7 +59,8 @@ fn prop_spells(
 }
 
 /// Clear a unit's props with every effect of their spells while a condition fails (`0x743b40` at
-/// `0x720667`), and play the first slot's kit again once all three hold (`0x720579`).
+/// `0x720667`), and play the first slot's kit again once all three hold (`0x720579`), without its
+/// anim (`0x720572`); these rows' kits carry models alone.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn gate_held_props(
     units: Query<(
@@ -77,8 +82,8 @@ pub(crate) fn gate_held_props(
     let (Some(visuals), Some(spells)) = (visuals.as_deref(), spells.as_deref()) else {
         return;
     };
-    let HandProps { cleared, replays } = &mut *props;
-    cleared.retain(|&e, _| units.contains(e));
+    let hidden = &mut props.hidden;
+    hidden.retain(|&e, _| units.contains(e));
     for (entity, auras, driver, store, cast, visual_sheath) in &units {
         // A driver that has not committed a sheath state yet has nothing to judge.
         let Some(sheath) = driver.sheath_state() else {
@@ -90,22 +95,16 @@ pub(crate) fn gate_held_props(
         let channel = store.map_or(0, |s| s.0.unit_channel_spell());
         let casting = cast.is_some_and(|h| h.spell_id != channel);
         let hide = in_hand || casting || !driver.clip_allows_props;
-        // Allowed and nothing down is most units on most frames: no aura needs a look.
-        if !hide && !cleared.contains_key(&entity) {
-            continue;
-        }
-        let held = prop_spells(auras, spells, &visuals.0);
-        if held.is_empty() {
-            cleared.remove(&entity);
-            continue;
-        }
         if hide {
-            let down = cleared.entry(entity).or_default();
-            for spell_id in held {
-                if down.contains(&spell_id) {
+            let down = hidden.entry(entity).or_default();
+            if std::mem::replace(&mut down.settled, true) {
+                continue;
+            }
+            for spell_id in prop_spells(auras, spells, &visuals.0) {
+                if down.cleared.contains(&spell_id) {
                     continue;
                 }
-                down.push(spell_id);
+                down.cleared.push(spell_id);
                 clear_spell_effects(
                     &mut fx,
                     &mut procs,
@@ -115,9 +114,28 @@ pub(crate) fn gate_held_props(
                     spell_id,
                 );
             }
-        } else if cleared.remove(&entity).is_some_and(|down| !down.is_empty()) {
-            // One kit only: the flag that says a prop is up is set by the first (`0x72057e`).
-            replays.push((entity, held[0]));
+            continue;
+        }
+        if hidden.remove(&entity).is_none_or(|d| d.cleared.is_empty()) {
+            continue;
+        }
+        // One kit only: the flag that says a prop is up is set by the first (`0x72057e`).
+        let Some(&spell_id) = prop_spells(auras, spells, &visuals.0).first() else {
+            continue;
+        };
+        let Some(kit) = resolve_kit(spells, &visuals.0, spell_id, |s| s.state, || None) else {
+            continue;
+        };
+        let effects = resolve_kit_effects(&visuals.0, &kit);
+        if !effects.is_empty() {
+            fx.write(SpellKitFx::Begin {
+                entity,
+                spell_id,
+                persistent: true,
+                class: FxClass::AuraState,
+                stage: state_stage(&kit),
+                effects,
+            });
         }
     }
 }

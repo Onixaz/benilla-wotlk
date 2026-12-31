@@ -3816,14 +3816,12 @@ type AuraArmLanes<'w, 's> = (
 );
 
 /// One state-kit play the applied core admits: the unit, the spell and the play's guid;
-/// `reached` when a beam has already reached its wait, `replay` for a held prop coming back, which
-/// plays without its animation (`0x720572`).
+/// `reached` when a beam has already reached its wait.
 struct StatePlay {
     entity: Entity,
     spell_id: u32,
     from: Option<Entity>,
     reached: bool,
-    replay: bool,
 }
 
 /// The spell-keyed clear (`0x743b40` with force 1): every model class, the proc nodes and fades
@@ -4062,25 +4060,6 @@ pub(crate) fn arm_aura_state_fx(
                 spell_id,
                 from: None,
                 reached: true,
-                replay: false,
-            }),
-    );
-    // A held prop whose weapons are stowed and cast over again (`0x720400`).
-    let replays = props.as_mut().map_or_else(Vec::new, |p| p.take_replays());
-    plays.extend(
-        replays
-            .into_iter()
-            .filter(|&(entity, spell_id)| {
-                units
-                    .get(entity)
-                    .is_ok_and(|(_, auras)| auras.holds_spell(spell_id))
-            })
-            .map(|(entity, spell_id)| StatePlay {
-                entity,
-                spell_id,
-                from: None,
-                reached: false,
-                replay: true,
             }),
     );
     // The applied core's play leg for a stored slot: the missile gate, then the model gate.
@@ -4108,7 +4087,6 @@ pub(crate) fn arm_aura_state_fx(
             spell_id,
             from,
             reached: false,
-            replay: false,
         });
     };
     // The router's channel poll ran first this frame and ended the spell's loops.
@@ -4316,7 +4294,6 @@ pub(crate) fn arm_aura_state_fx(
                     spell_id,
                     from: None,
                     reached: false,
-                    replay: false,
                 });
             }
             false
@@ -4327,7 +4304,6 @@ pub(crate) fn arm_aura_state_fx(
         spell_id,
         from,
         reached,
-        replay,
     } in plays
     {
         let Some(kit) = state_kit(spell_id) else {
@@ -4362,10 +4338,7 @@ pub(crate) fn arm_aura_state_fx(
             "anim: aura state kit armed ({entity}, spell {spell_id}): {} model(s)",
             effects.len()
         );
-        // A replay finds the weapons already stowed.
-        if !replay {
-            stow_for_weapon_effects(&mut sheaths, spells, entity, spell_id, &kit);
-        }
+        stow_for_weapon_effects(&mut sheaths, spells, entity, spell_id, &kit);
         // The gate reads this play's models as up again.
         if let Some(p) = props.as_mut() {
             p.played(entity, spell_id);
@@ -4402,9 +4375,6 @@ pub(crate) fn arm_aura_state_fx(
         // The state-stage anim leg, on the add edge only: an aura refreshed in place keeps its
         // spell, and the slot already storing it is skipped (`0x7248a8`). Its effect leaves
         // through the effect-list clears (`0x743b40`, `0x744bd0`, `0x744ac0`).
-        if replay {
-            continue;
-        }
         play_state_kit_anim(
             entity,
             spell_id,

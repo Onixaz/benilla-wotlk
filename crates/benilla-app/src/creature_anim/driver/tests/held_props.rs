@@ -133,7 +133,7 @@ fn the_prop_waits_for_a_stow_to_move_the_weapon() {
     set_byte(&mut app, unit, 0);
     assert_eq!(edges(&mut app, 3), []);
     app.world_mut().entity_mut(unit).remove::<VisualSheath>();
-    assert_eq!(edges(&mut app, 3), [(MUG, true)]);
+    assert_eq!(edges(&mut app, 1), [(MUG, true)], "back in the same frame");
 }
 
 #[test]
