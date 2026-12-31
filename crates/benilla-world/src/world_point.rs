@@ -164,8 +164,7 @@ impl WorldPoint<'_, '_> {
         describe_at(self.over(wow), wow, self.claim(who))
     }
 
-    /// Which liquid the camera eye is in: water reads the zone's underwater slot, magma and slime
-    /// fixed global rows.
+    /// Which liquid the camera eye is in.
     pub fn submersion(&self) -> benilla_formats::Submersion {
         self.underwater.0
     }

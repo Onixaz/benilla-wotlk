@@ -32,6 +32,8 @@ use benilla_assets::AssetSet;
 mod drift;
 mod query;
 #[cfg(test)]
+pub(crate) use query::detect_submersion;
+#[cfg(test)]
 mod real_data;
 mod spatial;
 mod surface;
