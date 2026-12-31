@@ -744,3 +744,105 @@ fn a_settled_body_writes_no_light() {
     }
     assert_eq!(writes(&app), settled);
 }
+
+fn park(app: &mut App, body: Entity) {
+    app.world_mut()
+        .entity_mut(body)
+        .insert(crate::rig_anim::AnimParked);
+}
+
+fn wake(app: &mut App, body: Entity) {
+    app.world_mut()
+        .entity_mut(body)
+        .remove::<crate::rig_anim::AnimParked>();
+    frame(app, LONG);
+    frame(app, SHORT);
+}
+
+fn standing(app: &App, body: Entity) -> Standing {
+    app.world().get::<InteriorAnchor>(body).unwrap().standing()
+}
+
+/// The shadow maps have a parked body where it now is (`0x7a1bde`, `0x7bbae0`); its light stays until
+/// it wakes, and is resolved then though it has long stood still.
+#[test]
+fn a_parked_body_moved_out_of_a_room_takes_the_outdoor_shadows() {
+    for unit in [false, true] {
+        let mut app = world_with_room(None);
+        let (body, part) = body(&mut app, unit, GroundShade::default(), Vec3::ZERO);
+        frame(&mut app, LONG);
+        let inside = held(&app, body);
+        park(&mut app, body);
+        go(&mut app, body, OUTSIDE, SHORT);
+        frame(&mut app, LONG);
+        assert_eq!(standing(&app, body), Standing::Outdoors, "unit {unit}");
+        assert_words(held(&app, body), inside, "parked, the light waits");
+
+        wake(&mut app, body);
+        assert_eq!(standing(&app, body), Standing::Outdoors, "unit {unit}");
+        assert_on_the_scenes_light(&app, body, part, "woken");
+    }
+}
+
+#[test]
+fn a_parked_body_moved_into_a_room_takes_the_indoor_shadows() {
+    for (share, indoors) in [(None, Standing::Indoors), (Some(128), Standing::Doorway)] {
+        let mut app = world_with_room(share);
+        let (body, part) = body(&mut app, true, GroundShade::default(), OUTSIDE);
+        frame(&mut app, LONG);
+        park(&mut app, body);
+        go(&mut app, body, Vec3::ZERO, SHORT);
+        frame(&mut app, LONG);
+        assert_eq!(standing(&app, body), indoors);
+        assert_on_the_scenes_light(&app, body, part, "parked, the light waits");
+
+        wake(&mut app, body);
+        assert_eq!(standing(&app, body), indoors);
+        assert_words(held(&app, body), landed(&app, share, true), "woken");
+    }
+}
+
+/// A body back at the place of its last resolve is resolved again all the same.
+#[test]
+fn a_parked_body_that_goes_out_and_back_wakes_as_it_was() {
+    let mut app = world_with_room(None);
+    let (body, _) = body(&mut app, true, GroundShade::default(), Vec3::ZERO);
+    frame(&mut app, LONG);
+    park(&mut app, body);
+    go(&mut app, body, OUTSIDE, SHORT);
+    go(&mut app, body, Vec3::ZERO, SHORT);
+    assert_eq!(standing(&app, body), Standing::Indoors);
+    wake(&mut app, body);
+    assert_eq!(standing(&app, body), Standing::Indoors);
+    assert_words(held(&app, body), landed(&app, None, true), "woken");
+    assert!(app
+        .world()
+        .get::<InteriorAnchor>(body)
+        .unwrap()
+        .parked
+        .is_none());
+}
+
+/// A still parked body casts no ray; a building that streams under it does.
+#[test]
+fn a_still_parked_body_rays_only_when_a_building_streams() {
+    for moved in [false, true] {
+        let mut app = world_with_room(None);
+        let (body, _) = body(&mut app, true, GroundShade::default(), Vec3::ZERO);
+        frame(&mut app, LONG);
+        park(&mut app, body);
+        if moved {
+            go(&mut app, body, Vec3::X, SHORT);
+        }
+        // The room turns outdoor-class under it, unannounced: a ray would see it.
+        let mut wmos = app.world_mut().resource_mut::<Assets<WmoModel>>();
+        let id = wmos.ids().next().unwrap();
+        wmos.get_mut(id).unwrap().group_nav[0].flags = 0x8;
+        frame(&mut app, LONG);
+        assert_eq!(standing(&app, body), Standing::Indoors, "moved {moved}");
+
+        app.world_mut().resource_mut::<WmoResidency>().update([id]);
+        frame(&mut app, LONG);
+        assert_eq!(standing(&app, body), Standing::Outdoors, "moved {moved}");
+    }
+}

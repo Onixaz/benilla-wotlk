@@ -181,13 +181,23 @@ pub struct InteriorAnchor {
     room: Option<crate::wmo_portal::WmoRoom>,
     /// That room's fog verdict, re-read every frame ([`anchor_room_fogged`]).
     fog: bool,
-    /// The position and residency generation at the last ray: the re-test gate.
+    /// The position and residency generation at the last resolve: the re-test gate.
     last_pos: Vec3,
     generation: u32,
     /// Resolved from a bake-capable part; a bake part joining a matte-resolved anchor re-resolves.
     kind_bake: bool,
     /// The last floor under it is a doorway's ([`on_doorway`]).
     doorway: bool,
+    /// A ray taken while parked, newer than the law: the light waits for the wake.
+    parked: Option<ParkedRay>,
+}
+
+/// Where a parked anchor was last rayed, and the lighting class it took there.
+#[derive(Clone, Copy)]
+struct ParkedRay {
+    pos: Vec3,
+    generation: u32,
+    indoors: bool,
 }
 
 /// Whether a body stands on a doorway's floor, a face with MOPY `0x1` whatever its share of the
@@ -213,11 +223,22 @@ pub(crate) enum Standing {
 impl InteriorAnchor {
     /// Where the shadow maps have this body.
     pub(crate) fn standing(&self) -> Standing {
-        match self.law {
-            AppliedLaw::Exterior | AppliedLaw::Sunlit(_) => Standing::Outdoors,
-            AppliedLaw::Matte | AppliedLaw::Bake(_) if self.doorway => Standing::Doorway,
-            AppliedLaw::Matte | AppliedLaw::Bake(_) => Standing::Indoors,
+        match self.parked.map_or(self.law.indoors(), |ray| ray.indoors) {
+            false => Standing::Outdoors,
+            true if self.doorway => Standing::Doorway,
+            true => Standing::Indoors,
         }
+    }
+
+    /// Whether to ray again: it moved or a building streamed since the last ray, or it woke with a
+    /// parked ray, whose light is still to resolve.
+    fn ray_due(&self, pos: Vec3, generation: u32, is_parked: bool) -> bool {
+        let (rayed_at, seen) = match self.parked {
+            Some(ray) if is_parked => (ray.pos, ray.generation),
+            Some(_) => return true,
+            None => (self.last_pos, self.generation),
+        };
+        seen != generation || pos.distance_squared(rayed_at) >= RESAMPLE_DIST_SQ
     }
 
     /// Test-only: a settled anchor of that standing.
@@ -234,6 +255,7 @@ impl InteriorAnchor {
             generation: 0,
             kind_bake: true,
             doorway: standing == Standing::Doorway,
+            parked: None,
         }
     }
 
@@ -542,7 +564,7 @@ fn unit_factor(
 /// Gives what an anchor lights from its slot the words its node holds after this frame's step. The
 /// reference reads them at the draw (`0x7c183c`), so the step that lands on the floor's light counts
 /// like any other, however long its frame. A parked or culled body's node is stepped too, but a parked
-/// one's place is not read again until it wakes. Written only when a word moved: by a ramp, by a
+/// one's light does not follow its place until it wakes. Written only when a word moved: by a ramp, by a
 /// doorway's outdoors, or by the character ambient.
 ///
 /// The parts of a body on the scene's light take its node's words from their tags. Its emitters and
@@ -625,8 +647,8 @@ pub(crate) fn fold_node_light(
 /// Lights each entity part by where its anchor stands: outside, the scene light × the ramped
 /// intensity byte, or its own probe while it holds an ambient of its own; in a room, the footprint
 /// bake folded into that probe, or the day/night matte. An anchor rays again only when it moves or a
-/// building streams; its parts are written only when its law changes, or through
-/// [`InteriorReauthor`].
+/// building streams, a parked one for its [`Standing`] alone; its parts are written only when its law
+/// changes, or through [`InteriorReauthor`].
 #[allow(clippy::type_complexity)]
 pub fn classify_entity_interior(
     mut commands: Commands,
@@ -655,7 +677,7 @@ pub fn classify_entity_interior(
             Has<ContainmentAttach>,
             Option<&BodyBakeCenter>,
             Option<&LitEmitters>,
-            // A parked rig is out of view: its light is not re-resolved until it wakes.
+            // A parked rig is out of view: it is rayed for its standing, its light on waking.
             Has<crate::rig_anim::AnimParked>,
         ),
         Or<(With<LitParts>, With<LitEmitters>)>,
@@ -688,11 +710,8 @@ pub fn classify_entity_interior(
         let due: Vec<(Entity, crate::wmo_portal::LightAttach, Vec3)> = anchors
             .iter()
             .filter(|(_, anchor_t, _, state, .., parked)| {
-                !state.as_deref().is_some_and(|s| {
-                    *parked
-                        || s.generation == residency.generation
-                            && anchor_t.translation().distance_squared(s.last_pos)
-                                < RESAMPLE_DIST_SQ
+                state.as_deref().is_none_or(|s| {
+                    s.ray_due(anchor_t.translation(), residency.generation, *parked)
                 })
             })
             .filter(|(_, _, lit_parts, _, _, _, lit_emitters, ..)| {
@@ -747,8 +766,8 @@ pub fn classify_entity_interior(
         // both with the node's ramps.
         // Read through `&`: a settled anchor's record is rewritten only when its fog flips.
         if let Some(settled_state) = state.as_deref() {
-            let settled = settled_state.generation == residency.generation
-                && pos.distance_squared(settled_state.last_pos) < RESAMPLE_DIST_SQ;
+            let settled = settled_state.parked.is_none()
+                && !settled_state.ray_due(pos, residency.generation, parked);
             if settled {
                 let mut law = settled_state.law;
                 if law.slot().is_some() {
@@ -780,9 +799,23 @@ pub fn classify_entity_interior(
                 continue;
             }
         }
-        // A parked rig keeps its standing law; it re-resolves the frame after it wakes, and only a
-        // first resolve runs while parked.
+        // 12340 links a body again on every move, in view or not (`0x7a1bde`), and its shadow maps
+        // read the flags that leaves: a parked rig takes its class and doorway from the ray, and
+        // keeps its law and light until it wakes. Only a first resolve runs in full while parked.
         if had_state && parked {
+            if let (Some(state), Some((verdict, _))) =
+                (state.as_deref_mut(), verdicts.remove(&anchor))
+            {
+                state.doorway = on_doorway(&verdict, state.doorway);
+                state.parked = Some(ParkedRay {
+                    pos,
+                    generation: residency.generation,
+                    indoors: matches!(
+                        verdict,
+                        IndoorVerdict::DayNight | IndoorVerdict::Baked { .. }
+                    ),
+                });
+            }
             continue;
         }
         // Re-resolving, with the bake input the pre-pass read the same way.
@@ -838,6 +871,7 @@ pub fn classify_entity_interior(
                 state.generation = residency.generation;
                 state.kind_bake = kind_bake;
                 state.doorway = doorway;
+                state.parked = None;
                 changed
             }
             None => {
@@ -850,6 +884,7 @@ pub fn classify_entity_interior(
                     generation: residency.generation,
                     kind_bake,
                     doorway,
+                    parked: None,
                 });
                 true
             }
@@ -1411,6 +1446,7 @@ mod tests {
                         generation,
                         kind_bake: true,
                         doorway: false,
+                        parked: None,
                     },
                     node,
                     BakeState {
@@ -1481,6 +1517,7 @@ mod tests {
                     generation,
                     kind_bake: true,
                     doorway: false,
+                    parked: None,
                 },
             ))
             .id();
@@ -1628,6 +1665,7 @@ mod tests {
                     generation,
                     kind_bake: false,
                     doorway: false,
+                    parked: None,
                 },
             ))
             .id();
@@ -1671,6 +1709,7 @@ mod tests {
                     generation,
                     kind_bake: false,
                     doorway: false,
+                    parked: None,
                 },
             ))
             .id();
@@ -1745,6 +1784,7 @@ mod tests {
                     generation,
                     kind_bake: true,
                     doorway: false,
+                    parked: None,
                 },
             ))
             .id();
@@ -1814,6 +1854,7 @@ mod tests {
                     generation,
                     kind_bake: false,
                     doorway: false,
+                    parked: None,
                 },
             ))
             .id();
@@ -1895,6 +1936,7 @@ mod tests {
                     generation,
                     kind_bake: true,
                     doorway: false,
+                    parked: None,
                 },
             ))
             .id();
