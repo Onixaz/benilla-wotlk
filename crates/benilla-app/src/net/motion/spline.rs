@@ -660,9 +660,18 @@ pub(in crate::net) fn sample_splines(
                 if let Some(f) = facing.or_else(|| spline.turned_kept(rider.local_orientation)) {
                     rider.local_orientation = f;
                 }
-                // A deck path's end angle is deck-local, like its points.
-                if let (true, MonsterMoveFacing::Angle(a)) = (done, spline.end_facing) {
-                    rider.local_orientation = a;
+                // A deck path's end angle and spot are deck-local, like its points (`0x6eb11b`,
+                // `0x6eb17f`); the bearing to a unit is taken in the world.
+                if done {
+                    if let MonsterMoveFacing::Target(_) = spline.end_facing {
+                        commands
+                            .entity(entity)
+                            .try_insert(super::facing::WalkEndFacing(spline.end_facing));
+                    } else if let Some(a) =
+                        super::facing::resolve_facing(spline.end_facing, wow_pos, |_| None)
+                    {
+                        rider.local_orientation = a;
+                    }
                 }
             }
             if done {
@@ -1415,6 +1424,75 @@ mod tests {
         assert!(w
             .get::<super::super::facing::WalkEndFacing>(plain)
             .is_none());
+    }
+
+    /// A deck path ends facing its spot, in the deck's frame, or its unit, from the world into it
+    /// (`0x6eb0f6`); a unit not there keeps the walk's facing, a backward fixed one its turned one.
+    #[test]
+    fn a_deck_walk_ends_facing_in_the_decks_frame() {
+        use super::super::facing::apply_walk_end_facing;
+        use crate::net::GuidIndex;
+        use crate::transport::TransportRider;
+        use std::f32::consts::FRAC_PI_2;
+        const SHIP: u64 = 5;
+        const ASHORE: u64 = 6;
+        const ABOARD: u64 = 7;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<GuidIndex>()
+            .add_systems(Update, (sample_splines, apply_walk_end_facing).chain());
+        let deck = Transform::from_translation(wow_to_bevy([100.0, 200.0, 10.0]))
+            .with_rotation(Quat::from_rotation_y(1.0));
+        let on_deck =
+            |p: [f32; 3]| Transform::from_translation(deck.transform_point(wow_to_bevy(p)));
+        let rider = |local_pos| TransportRider {
+            transport_guid: SHIP,
+            local_pos,
+            local_orientation: 0.5,
+            seat: -1,
+        };
+        let ship = app.world_mut().spawn(deck).id();
+        // Off the deck's left, in the world.
+        let ashore = app.world_mut().spawn(on_deck([4.0, -3.0, 0.0])).id();
+        // Behind the path's end, its world pose not composed yet.
+        let aboard = app
+            .world_mut()
+            .spawn((Transform::default(), rider([1.0, 0.0, 0.0])))
+            .id();
+        app.world_mut().resource_mut::<GuidIndex>().0.extend([
+            (SHIP, ship),
+            (ASHORE, ashore),
+            (ABOARD, aboard),
+        ]);
+        let cases = [
+            (MonsterMoveFacing::Spot([4.0, 3.0, 0.0]), false, FRAC_PI_2),
+            (MonsterMoveFacing::Target(ASHORE), false, -FRAC_PI_2),
+            (MonsterMoveFacing::Target(ABOARD), false, PI),
+            (MonsterMoveFacing::Target(0x99), false, 0.0),
+            (MonsterMoveFacing::Angle(2.0), false, 2.0),
+            (MonsterMoveFacing::Spot([4.0, 3.0, 0.0]), true, FRAC_PI_2),
+            (MonsterMoveFacing::Target(0x99), true, 0.5 - PI),
+        ];
+        let units = cases.map(|(end_facing, turned, want)| {
+            let (mut s, _) = spline_at(vec![[0.0; 3], [4.0, 0.0, 0.0]], true, 2.0);
+            (s.deck, s.end_facing) = (Some(SHIP), end_facing);
+            (s.backward, s.facing_fixed) = (turned, turned);
+            let e = app
+                .world_mut()
+                .spawn((s, Transform::default(), rider([0.0; 3])))
+                .id();
+            (e, end_facing, want)
+        });
+        app.update();
+        for (e, end_facing, want) in units {
+            let yaw = app
+                .world()
+                .get::<TransportRider>(e)
+                .unwrap()
+                .local_orientation;
+            let off = (yaw - want + PI).rem_euclid(TAU) - PI;
+            assert!(off.abs() < 1e-4, "{end_facing:?}: {yaw}, want {want}");
+        }
     }
 
     /// A flyer that ends its path on a climb hovers level (`0x6eb0b0` stops the move, `0x71fd80`

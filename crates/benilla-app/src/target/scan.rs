@@ -1003,6 +1003,27 @@ impl AttackPick<'_, '_> {
         (self.scan.self_store(), self.scan.self_guid())
     }
 
+    /// A casting pet's or vehicle's store and mounted gate, for the validator's actor checks.
+    pub(crate) fn creature(
+        &self,
+        guid: u64,
+    ) -> (Option<&ObjectStore>, crate::spell::validator::MountedGate) {
+        let store = self.scan.store_of(guid);
+        let gate = store.map_or(
+            crate::spell::validator::MountedGate::Creature { type_flags: 0 },
+            |s| crate::spell::validator::MountedGate::creature(s, Some(&self.scan.names)),
+        );
+        (store, gate)
+    }
+
+    /// The store whose reaction and attack check the validator asks: the casting unit's.
+    fn actor_store(&self, actor: Option<u64>) -> Option<&ObjectStore> {
+        match actor {
+            Some(guid) => self.scan.store_of(guid),
+            None => self.scan.self_store(),
+        }
+    }
+
     /// The guid the swing, the pet's order or the cast goes at, or `None` once the refusal is
     /// raised. The candidate is the guid the caller passed, else the selection: `AttackTarget`
     /// passes none; `CastPetAction` passes its unit, the cast attempt the caster on a self-cast
@@ -1022,23 +1043,54 @@ impl AttackPick<'_, '_> {
         messages: bool,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> Option<u64> {
-        if !passed.or(selection.guid).is_some_and(|g| self.keeps(g)) {
-            let engaged = self.engaged();
-            cycle(
-                ScanSide::Enemy,
-                false,
-                self.time.elapsed_secs_f64(),
-                &self.scan,
-                &mut self.history,
-                selection,
-                seam,
-                engaged,
-                sink,
-            );
+        self.target_as(
+            None,
+            true,
+            passed,
+            selection,
+            seam,
+            check_range,
+            messages,
+            sink,
+        )
+    }
+
+    /// [`Self::target`] for the casting unit `actor` (`None`: the player). With `search` off the
+    /// nearest enemy is never selected (`0x72c12c`), and the selection stands for the gate.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn target_as(
+        &mut self,
+        actor: Option<u64>,
+        search: bool,
+        passed: Option<u64>,
+        selection: &mut Selection,
+        seam: &mut crate::creature_anim::AttackSeam,
+        check_range: bool,
+        messages: bool,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) -> Option<u64> {
+        if !passed
+            .or(selection.guid)
+            .is_some_and(|g| self.keeps(actor, g))
+        {
+            if search {
+                let engaged = self.engaged();
+                cycle(
+                    ScanSide::Enemy,
+                    false,
+                    self.time.elapsed_secs_f64(),
+                    &self.scan,
+                    &mut self.history,
+                    selection,
+                    seam,
+                    engaged,
+                    sink,
+                );
+            }
         } else if let Some(guid) = passed {
             self.select(guid, selection, seam, sink);
         }
-        self.gated(selection, check_range, messages, sink)
+        self.gated(actor, selection, check_range, messages, sink)
     }
 
     /// The validator's select of the unit it was passed, held or not (`0x72c183` -> `0x524bf0`).
@@ -1076,6 +1128,7 @@ impl AttackPick<'_, '_> {
     /// the second resolve and the final gate.
     pub(crate) fn gated(
         &mut self,
+        actor: Option<u64>,
         selection: &Selection,
         check_range: bool,
         messages: bool,
@@ -1109,7 +1162,7 @@ impl AttackPick<'_, '_> {
             self.scan.factions.as_deref(),
             &self.scan.reputations,
             super::party_of(self.scan.group.as_deref()),
-            self.scan.self_store(),
+            self.actor_store(actor),
         ) {
             debug!("attack: {guid:#x} fails the final gate (ERR_INVALID_ATTACK_TARGET)");
             refuse("ERR_INVALID_ATTACK_TARGET");
@@ -1137,8 +1190,8 @@ impl AttackPick<'_, '_> {
     /// never `ring_reaction`. The reference's actor is the caller, a pet on the pet arm, which
     /// vmangos gives its owner's faction (`Pet.cpp:248`). The reaction to oneself is 4 before any
     /// faction rung, so a passed caster is never kept, FFA flag or not.
-    fn keeps(&self, guid: u64) -> bool {
-        if self.scan.self_guid() == Some(guid) {
+    fn keeps(&self, actor: Option<u64>, guid: u64) -> bool {
+        if actor.or_else(|| self.scan.self_guid()) == Some(guid) {
             return false;
         }
         self.scan.store_of(guid).is_none_or(|store| {
@@ -1147,7 +1200,7 @@ impl AttackPick<'_, '_> {
                 &self.scan.reputations,
                 super::party_of(self.scan.group.as_deref()),
                 Some(store),
-                self.scan.self_store(),
+                self.actor_store(actor),
             ) < 4
         })
     }

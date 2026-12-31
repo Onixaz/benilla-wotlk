@@ -405,8 +405,7 @@ enum Command {
         minute: u32,
     },
     /// Dump every `LightIntBand` and `LightFloatBand` row of a named `LightParams` id, for rows no
-    /// position reaches: magma submersion reads the fixed global row 7 and slime row 6, not the
-    /// zone's underwater slot.
+    /// position reaches, such as the magma and slime rows 7 and 6 that `LiquidType.LightID` names.
     Lightparam {
         /// `LightParams.dbc` id (1-based).
         id: u32,

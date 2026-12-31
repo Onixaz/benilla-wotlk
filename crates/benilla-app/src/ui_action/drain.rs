@@ -116,7 +116,7 @@ impl AttackPress<'_, '_> {
     ) -> bool {
         // The locked target ahead of the pick (`0x72c2bb`), which the enter's flag compares.
         let before = self.selection.guid;
-        let Some(guid) = self.validate(target, true, sink) else {
+        let Some(guid) = self.validate(target, true, None, true, sink) else {
             return false;
         };
         let Self { pick, seam, .. } = self;
@@ -215,7 +215,7 @@ impl AttackPress<'_, '_> {
             seam,
             ..
         } = self;
-        let gated = pick.gated(selection.as_ref(), true, true, sink);
+        let gated = pick.gated(None, selection.as_ref(), true, true, sink);
         let Some(guid) = gated else {
             return;
         };
@@ -268,21 +268,24 @@ impl AttackPress<'_, '_> {
         seam.stop(engaged, sink);
     }
 
-    /// The attempt's attack pick for a held spell press (`0x80d661`): the validator alone, returning the unit it bound into the attempt (`0x80d65e`) or `None` when the attempt ends.
+    /// The attempt's attack pick for a held spell press (`0x80d661`): the validator alone, on the casting unit, returning the unit it bound into the attempt (`0x80d65e`) or `None` when the attempt ends.
     pub(crate) fn pick_for_cast(
         &mut self,
         held: crate::spell::HeldCast,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> Option<u64> {
-        self.validate(held.passed, false, sink)
+        self.validate(held.passed, false, held.actor(), held.search, sink)
     }
 
     /// The attack validator: its actor checks, then its target pick. `check_range` is on for the
-    /// Attack action (`0x72c2de`) and off for the cast attempt (`0x80d661`).
+    /// Attack action (`0x72c2de`) and off for the cast attempt (`0x80d661`); `actor` is a casting
+    /// pet or vehicle, `None` the player.
     fn validate(
         &mut self,
         passed: Option<u64>,
         check_range: bool,
+        actor: Option<u64>,
+        search: bool,
         sink: &mut dyn crate::ui_action::signals::SignalSink,
     ) -> Option<u64> {
         let mounted = self.mounted_gate();
@@ -293,10 +296,23 @@ impl AttackPress<'_, '_> {
             ..
         } = self;
         let (me, my_guid) = pick.player();
+        let (me, mounted) = match actor {
+            Some(unit) => pick.creature(unit),
+            None => (me, mounted),
+        };
         if attack_actor_refusal(me, my_guid, mounted, sink) {
             return None;
         }
-        pick.target(passed, selection.as_mut(), seam, check_range, true, sink)
+        pick.target_as(
+            actor,
+            search,
+            passed,
+            selection.as_mut(),
+            seam,
+            check_range,
+            true,
+            sink,
+        )
     }
 }
 
