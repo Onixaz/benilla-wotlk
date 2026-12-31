@@ -159,6 +159,65 @@ pub(crate) fn booth_slot_of_layer(layers: &RenderLayers) -> Option<crate::ui_pas
     }
 }
 
+/// A model frame's syncs take a model out of its frame's walk (a select record another one
+/// replaced, `0x827560` at `0x4e3d1c`/`0x4e3d3e`) inside the click's own handler, ahead of the
+/// frame's update and draw (`0x960280`, `0x95ff39`), so 12340 never draws that model's effects in
+/// the click's frame. Benilla steps every scene's effects in the scene step, before the UI render
+/// where these syncs run, so the draws a model that left its walk made this frame are withdrawn
+/// here; from the next frame its effects neither step nor draw
+/// ([`benilla_world::scene_list::FrameReach`]).
+///
+/// Only a frame scene's effect that passed its walk in this frame's step can have drawn, so only
+/// those are walked again, once per model; the effect draws are read only when one of them has
+/// left its walk since (a click's frame), and the world's effects cost nothing otherwise.
+pub(crate) fn retract_unreached_frame_effects(
+    mut quads: ResMut<benilla_world::particles::buffer::EffectQuads>,
+    clouds: Query<
+        (Entity, &benilla_world::particles::ParticleEmitter),
+        With<benilla_world::scene_list::FrameSceneMember>,
+    >,
+    trails: Query<
+        (Entity, &benilla_world::ribbons::RibbonTrail),
+        With<benilla_world::scene_list::FrameSceneMember>,
+    >,
+    reach: benilla_world::scene_list::FrameReach,
+    mut walks: Local<Vec<(Entity, bool)>>,
+    mut gone: Local<Vec<Entity>>,
+) {
+    walks.clear();
+    gone.clear();
+    let walked = clouds
+        .iter()
+        .filter(|(_, c)| c.walked_in_frame())
+        .map(|(e, c)| (e, c.frame_model()))
+        .chain(
+            trails
+                .iter()
+                .filter(|(_, t)| t.walked_in_frame())
+                .map(|(e, t)| (e, t.frame_model())),
+        );
+    for (effect, model) in walked {
+        let Some(model) = model else {
+            continue;
+        };
+        let reached = match walks.iter().find(|(m, _)| *m == model) {
+            Some(&(_, r)) => r,
+            None => {
+                let r = reach.reached(model);
+                walks.push((model, r));
+                r
+            }
+        };
+        if !reached {
+            gone.push(effect);
+        }
+    }
+    if gone.is_empty() {
+        return;
+    }
+    quads.retract(|e| gone.contains(&e));
+}
+
 /// The systems that write [`GluePreview`], the stock glue VM's feed; the glue booth reads it
 /// after them, the same frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1146,6 +1205,14 @@ impl Plugin for PortraitPlugin {
                     .after(GluePreviewFeed)
                     // A model frame draws in the UI render (`0x495410` -> `0x960240`).
                     .in_set(ModelFrames)
+                    .in_set(crate::game_loop::RenderStep::UiRender),
+            )
+            // A frame scene's model the syncs above took out of its frame's walk drops the effect
+            // draws it made in this frame's scene step.
+            .add_systems(
+                PostUpdate,
+                retract_unreached_frame_effects
+                    .after(ModelFrames)
                     .in_set(crate::game_loop::RenderStep::UiRender),
             )
             // A ghost record's glue character takes its kit's tint over the units' own tint pass,

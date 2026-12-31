@@ -1506,7 +1506,8 @@ fn set_shown(
 /// The look is published in the pass that reads it (`build_glue_units`), so a click's frame
 /// releases or hides the old model and shows a kept record again; a new unit is built by the
 /// world's build pass, which runs in the next frame's update.
-/// A model's billboard cards hide, show and go with it ([`super::CopyCards`]).
+/// A model's billboard cards hide, show and go with it ([`super::CopyCards`]); a hidden model, out
+/// of its frame's walk, steps and draws no effects ([`benilla_world::scene_list::FrameReach`]).
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn sync_glue_units(
     mut commands: Commands,
@@ -1724,6 +1725,18 @@ pub(super) fn sync_glue_units(
                     Visibility::Hidden
                 },
             ));
+            // The character stands on the stage's attachment 0: while the stage's art is still
+            // coming, the frame's walk passes over it and all on it (`0x828a12`), so their effects
+            // hold ([`benilla_world::scene_list::FrameUnloaded`]).
+            if spawned {
+                commands
+                    .entity(booth.root)
+                    .try_remove::<benilla_world::scene_list::FrameUnloaded>();
+            } else {
+                commands
+                    .entity(booth.root)
+                    .try_insert(benilla_world::scene_list::FrameUnloaded);
+            }
             let (spot, stage, stage_scale) = if spawned {
                 (scene.char_spot, scene.char_facing, scene.char_scale)
             } else {
@@ -1733,6 +1746,9 @@ pub(super) fn sync_glue_units(
             *last = Some((yaw, rev, spawned));
         }
     } else if last.is_none_or(|(yaw, _, _)| yaw != preview.yaw) {
+        commands
+            .entity(booth.root)
+            .try_remove::<benilla_world::scene_list::FrameUnloaded>();
         apply_yaw(
             &mut commands,
             booth.root,
@@ -3204,6 +3220,247 @@ mod tests {
                 "{card} went with its model"
             );
         }
+    }
+
+    /// A cloud of the glue frame's scene belonging to `model` (its anchor), through the real spawn
+    /// path, as the dressing path places it in the frame's scene.
+    fn glue_cloud(app: &mut App, model: Entity) -> Entity {
+        use benilla_world::particles::{spawn_emitter, EmitClock, EmitterFrames, OwnerLoss};
+        use bevy::ecs::system::RunSystemOnce;
+        let emitter = benilla_assets::ModelEmitter {
+            def: benilla_world::testing::plain_particle_def(),
+            texture: Some(Handle::default()),
+            bone_pivot: [0.0; 3],
+            billboard: None,
+            recursion: None,
+            geometry: None,
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+            idle_seq: 0,
+        };
+        let e = app
+            .world_mut()
+            .run_system_once(move |mut commands: Commands| -> Option<Entity> {
+                spawn_emitter(
+                    &mut commands,
+                    &emitter,
+                    Transform::IDENTITY,
+                    EmitterFrames {
+                        owner: Some((model, [0.0; 3])),
+                        anchor: Some(model),
+                        alpha: Some(model),
+                        on_owner_loss: OwnerLoss::Free,
+                        sort_group: Some(model.to_bits()),
+                        ..default()
+                    },
+                    EmitClock::Pinned,
+                )
+            })
+            .expect("the spawn system runs")
+            .expect("the emitter spawns");
+        app.world_mut().entity_mut(e).insert((
+            RenderLayers::layer(GLUE_LAYER),
+            benilla_world::scene_list::FrameSceneMember,
+        ));
+        e
+    }
+
+    /// Whether the frame's walk reaches the model cloud `e` belongs to
+    /// ([`benilla_world::scene_list::FrameReach`]), as the particle sim reads it.
+    fn reached(app: &mut App, e: Entity) -> bool {
+        use bevy::ecs::system::RunSystemOnce;
+        let model = app
+            .world()
+            .get::<benilla_world::particles::ParticleEmitter>(e)
+            .expect("the cloud")
+            .frame_model()
+            .expect("its model");
+        app.world_mut()
+            .run_system_once(move |reach: benilla_world::scene_list::FrameReach| {
+                reach.reached(model)
+            })
+            .expect("the reach runs")
+    }
+
+    /// A hidden record is detached from the frame's scene (`0x827560` at `0x4e3d1c`, `0x4e3d3e`),
+    /// whose animate walk reaches only what hangs from its stage (`0x821bfd` -> `0x828a00`,
+    /// children at `0x828f30`-`0x828f5e`): its clouds leave the walk, so they neither tick nor
+    /// draw until it shows again. So a ghost's mist (`Spells\Ghost_state`, a kit model under the
+    /// character), its body's and its pet's clouds leave it when another record shows, and come
+    /// back on its next selection; a cloud born on a hidden model is out of it from its birth.
+    #[test]
+    fn a_hidden_records_clouds_leave_the_frames_walk_until_its_next_selection() {
+        let (mut app, root, pet_root) = glue_host();
+        let pet = GluePetWant {
+            display_id: 4449,
+            scale: 1.0,
+            alpha: 1.0,
+        };
+        let kit = GhostKit {
+            tint: [140, 185, 253],
+            alpha: 0.5,
+        };
+        let pick = |app: &mut App, guid: u64, ghost: bool| {
+            ask(
+                app,
+                Some(select_look(guid, 4449)),
+                Some((frame_look(1, guid as u8), ghost.then(|| (kit, Vec::new())))),
+                Some(pet),
+            );
+        };
+        pick(&mut app, 1, true);
+        let ghost = standing(&app, root)[0];
+        // The kit's model hangs under the character (at a joint's anchor, under the unit).
+        let joint = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(ghost)))
+            .id();
+        let kit_model = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(joint)))
+            .id();
+        let mist = glue_cloud(&mut app, kit_model);
+        let body = glue_cloud(&mut app, ghost);
+        let seat = app.world().get::<Children>(pet_root).unwrap()[0];
+        let pet_unit = app.world().get::<Children>(seat).unwrap()[0];
+        let pet_cloud = glue_cloud(&mut app, pet_unit);
+        app.update();
+        for e in [mist, body, pet_cloud] {
+            assert!(reached(&mut app, e), "shown, the ghost's clouds are walked");
+        }
+        // Another record shows: the ghost is hidden, and its clouds with it.
+        pick(&mut app, 2, false);
+        let other = *standing(&app, root).iter().find(|&&e| e != ghost).unwrap();
+        for e in [mist, body, pet_cloud] {
+            assert!(!reached(&mut app, e), "hidden, the ghost's clouds are not");
+        }
+        let shown_cloud = glue_cloud(&mut app, other);
+        app.update();
+        assert!(
+            reached(&mut app, shown_cloud),
+            "the shown record's cloud is"
+        );
+        // The ghost's next selection reuses its model: its clouds are walked again.
+        pick(&mut app, 1, true);
+        assert_eq!(standing(&app, root).len(), 2);
+        for e in [mist, body, pet_cloud] {
+            assert!(
+                reached(&mut app, e),
+                "shown again, the ghost's clouds are walked"
+            );
+        }
+        assert!(
+            !reached(&mut app, shown_cloud),
+            "the other record's is not now"
+        );
+        // A cloud born on the hidden record is out of the walk from its birth.
+        let late = glue_cloud(&mut app, other);
+        assert!(!reached(&mut app, late), "born hidden, not walked");
+    }
+
+    /// The character stands on its stage's attachment 0, and the frame's walk passes over a model
+    /// not yet loaded with all hung on it (`0x828a0c`-`0x828a12`): while the stage's art is still
+    /// coming, the shown record and its pet are out of the walk, and back once the stage stands.
+    #[test]
+    fn a_record_on_a_stage_still_loading_is_out_of_the_frames_walk() {
+        let (mut app, root, pet_root) = glue_host();
+        app.world_mut().resource_mut::<CreateScene>().spawned = false;
+        ask(
+            &mut app,
+            Some(select_look(1, 4449)),
+            Some((frame_look(1, 1), None)),
+            Some(GluePetWant {
+                display_id: 4449,
+                scale: 1.0,
+                alpha: 1.0,
+            }),
+        );
+        let unit = standing(&app, root)[0];
+        let seat = app.world().get::<Children>(pet_root).unwrap()[0];
+        let pet_unit = app.world().get::<Children>(seat).unwrap()[0];
+        let (body, pet_cloud) = (glue_cloud(&mut app, unit), glue_cloud(&mut app, pet_unit));
+        app.update();
+        assert_eq!(
+            app.world().resource::<GlueHost>().shown_unit(),
+            Some(unit),
+            "the record is the shown one"
+        );
+        for e in [body, pet_cloud] {
+            assert!(!reached(&mut app, e), "on a loading stage, out of the walk");
+        }
+        app.world_mut().resource_mut::<CreateScene>().spawned = true;
+        app.update();
+        for e in [body, pet_cloud] {
+            assert!(reached(&mut app, e), "the stage up, walked");
+        }
+    }
+
+    /// The click's frame draws none of a record it hid (`0x827560` at `0x4e3d1c` runs in the click
+    /// handler, ahead of the frame's update and draw, `0x960280`, `0x95ff39`): the draws its clouds
+    /// made in the scene step, before the hide, are withdrawn; a shown record's stay, and so do the
+    /// world's.
+    #[test]
+    fn a_record_hidden_in_its_clicks_frame_draws_no_effect_that_frame() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut app, root, _) = glue_host();
+        app.init_resource::<benilla_world::particles::buffer::EffectQuads>();
+        ask(
+            &mut app,
+            Some(select_look(1, 0)),
+            Some((frame_look(1, 1), None)),
+            None,
+        );
+        let a = standing(&app, root)[0];
+        let (gone, world) = (glue_cloud(&mut app, a), app.world_mut().spawn_empty().id());
+        app.update();
+        let draw = |app: &mut App, e: Entity| {
+            app.world_mut()
+                .run_system_once(
+                    move |mut d: benilla_world::particles::buffer::WorldEffectDraw| {
+                        let mut b = d.batch(Entity::PLACEHOLDER, AssetId::default()).owner(e);
+                        b.extend(
+                            [benilla_world::particles::buffer::EffectVertex {
+                                pos: [0.0; 3],
+                                uv: [0.0; 2],
+                                color: [1.0; 4],
+                            }; 4],
+                        );
+                        b.quads();
+                    },
+                )
+                .expect("the draw commits");
+        };
+        // The scene step drew both records' clouds and a world effect; then the click hid `a`.
+        ask(
+            &mut app,
+            Some(select_look(2, 0)),
+            Some((frame_look(1, 2), None)),
+            None,
+        );
+        let b = *standing(&app, root).iter().find(|&&e| e != a).unwrap();
+        let kept = glue_cloud(&mut app, b);
+        app.update();
+        // The scene step, ahead of the click's syncs, walked both clouds (it reached `a` then).
+        for e in [gone, kept] {
+            app.world_mut()
+                .get_mut::<benilla_world::particles::ParticleEmitter>(e)
+                .expect("a cloud")
+                .set_walked_for_test();
+        }
+        for e in [gone, kept, world] {
+            draw(&mut app, e);
+        }
+        app.world_mut()
+            .run_system_once(super::super::retract_unreached_frame_effects)
+            .expect("the withdrawal runs");
+        let owners: Vec<Entity> = app
+            .world()
+            .resource::<benilla_world::particles::buffer::EffectQuads>()
+            .draws
+            .iter()
+            .map(|d| d.main_entity)
+            .collect();
+        assert_eq!(owners, [kept, world], "only the hidden record's draw goes");
     }
 
     /// Every free of the records frees each one's model (`0x4e37e0(0)` at `0x4e4622`, `0x4e47f7`:
