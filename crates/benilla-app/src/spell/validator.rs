@@ -1341,6 +1341,13 @@ mod tests {
         let mut spells = crate::ui_action::Spells::empty_for_tests();
         spells.catalog = catalog.clone();
         spells.cast_times = cast_times.clone();
+        let facts = crate::spell::CastTimeCaster {
+            level: 80,
+            cast_speed: 1.0,
+            ranged_attack_time: 0,
+            ranged_item_delay: 0,
+            is_pet: false,
+        };
         for (id, name) in [(2643u32, "Multi-Shot"), (2764, "Throw")] {
             let d = catalog
                 .get(id)
@@ -1362,8 +1369,8 @@ mod tests {
                 0,
                 "{name}'s cast-time row is 0 ms"
             );
-            // The moving leg's cast-time term: `cast_time_ms` then `cast_moving_refusal`.
-            let cast_time = spells.cast_time_ms(d, 80, &mods);
+            // The moving leg's cast-time term: `0x7ff180` clamped, then `cast_moving_refusal`.
+            let cast_time = spells.cast_time(d, &mods, &facts, false) as u32;
             assert_eq!(cast_time, 500, "{name} gets the ranged 500 ms");
             assert!(
                 cast_moving_refusal(mf::FORWARD, cast_time, Some(d)),
@@ -1381,7 +1388,7 @@ mod tests {
             interrupt_flags: 0x1,
             ..Default::default()
         };
-        assert_eq!(spells.cast_time_ms(&no_row, 80, &mods), 0);
+        assert_eq!(spells.cast_time(&no_row, &mods, &facts, false), 0);
         assert!(!cast_moving_refusal(mf::FORWARD, 0, Some(&no_row)));
     }
 

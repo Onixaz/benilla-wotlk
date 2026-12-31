@@ -543,10 +543,17 @@ mod tests {
             benilla_formats::load_spell_cast_times(&mut chain).expect("load SpellCastTimes.dbc");
         let frostbolt = catalog.get(116).expect("Frostbolt");
         let mut mods = mage_tables();
-        let base = spells.cast_time_ms(frostbolt, 60, &mods);
+        let facts = crate::spell::CastTimeCaster {
+            level: 60,
+            cast_speed: 1.0,
+            ranged_attack_time: 0,
+            ranged_item_delay: 0,
+            is_pet: false,
+        };
+        let base = spells.cast_time(frostbolt, &mods, &facts, false);
         assert!(base > 0);
         mods.set(false, 5, OP_CAST_TIME, -100);
-        assert_eq!(spells.cast_time_ms(frostbolt, 60, &mods), 0);
+        assert_eq!(spells.cast_time(frostbolt, &mods, &facts, false), 0);
     }
 
     #[test]

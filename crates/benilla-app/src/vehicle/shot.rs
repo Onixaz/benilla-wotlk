@@ -379,7 +379,7 @@ fn send_trajectory_casts_body(
         rigs,
         anim_data,
         anim_clock,
-        (mut ecs, pet_bar),
+        (mut ecs, pet_bar, index, stores, skill_lines, items),
     ): (
         ResMut<super::targeting::TrajectoryTargeting>,
         Option<Res<crate::spell::SpellModifiers>>,
@@ -398,7 +398,14 @@ fn send_trajectory_casts_body(
         )>,
         Option<Res<crate::creature_anim::AnimData>>,
         Option<Res<benilla_world::rig_anim::AnimClock>>,
-        (Commands, Option<Res<crate::ui_pet::PetBar>>),
+        (
+            Commands,
+            Option<Res<crate::ui_pet::PetBar>>,
+            Option<Res<crate::net::GuidIndex>>,
+            Query<&crate::net::ObjectStore>,
+            Option<Res<crate::ui_spellbook::SkillLines>>,
+            Option<Res<crate::items::Items>>,
+        ),
     ),
 ) {
     let now = time.elapsed_secs_f64();
@@ -584,10 +591,23 @@ fn send_trajectory_casts_body(
             refused.push((cast, Some(NOT_READY)));
             continue;
         }
-        let level = store.and_then(|s| s.0.unit_level()).unwrap_or(0);
-        let cast_ms = spells.as_deref().map_or(0, |s| match mods.as_deref() {
-            Some(m) => s.cast_time_unclamped_ms(def, level, m),
-            None => s.cast_time_unclamped_ms(def, level, &Default::default()),
+        // The trajectory test's cast time (`0x809f80` -> `0x809fd5` -> `0x7ff180`), unclamped.
+        let lookup = |guid: u64| {
+            let &entity = index.as_deref()?.0.get(&guid)?;
+            stores.get(entity).ok().map(|s| &s.0)
+        };
+        let cast_ms = spells.as_deref().map_or(0, |s| {
+            let facts = crate::spell::unit_cast_facts(
+                def,
+                cast.spell_id,
+                store.map_or(0, |s| s.0.unit_pet_number()),
+                own.iter().next(),
+                pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
+                skill_lines.as_deref().map(|s| &*s.catalog),
+                &lookup,
+                items.as_deref(),
+            );
+            s.cast_time(def, &spell_mods, &facts, true)
         });
         let stages = visuals.as_deref().and_then(|v| {
             v.0.stages(crate::creature_anim::spell_visual::spell_visual_id(def))
