@@ -3,7 +3,8 @@
 //! - A record holds three timers: the spell's recovery, its category's recovery and the GCD
 //!   (`startRecoveryCategory`, `startRecoveryTime`); `on_hold` parks the first two until
 //!   `SMSG_COOLDOWN_EVENT` (`SPELL_ATTR_COOLDOWN_ON_EVENT`: Stealth, Feign Death).
-//! - The GCD starts at cast send; the spell's recovery is computed from `Spell.dbc` when our own
+//! - The GCD starts at cast send, and again at the go of a unit we control (the pet's list); the
+//!   spell's recovery is computed from `Spell.dbc` when our own
 //!   `SMSG_SPELL_GO` arrives. vmangos sends no cooldown packet for a plain cast;
 //!   `SMSG_SPELL_COOLDOWN` is its override path.
 //! - A failed cast clears the GCD armed at send and, unless the reason is 0x3c, removes a
@@ -25,6 +26,8 @@ use benilla_protocol::messages::ItemUseSpell;
 pub(crate) const WIRE_INCLUDE_GCD: u8 = 0x1;
 /// `SMSG_SPELL_COOLDOWN` flag bit 1: no entry parks for `SMSG_COOLDOWN_EVENT` (`0x806ee8`).
 pub(crate) const WIRE_IGNORE_ON_EVENT: u8 = 0x2;
+/// `SMSG_SPELL_GO` `castFlags` bit: the go arms no GCD in the pet's list (`0x80fd31`).
+const CAST_FLAG_NO_GCD: u32 = 0x4_0000;
 
 /// The list a server-sent cooldown lands in, which picks the category adjustment's legs
 /// (`0x7fef60`, its third argument).
@@ -112,21 +115,25 @@ fn back_dated(full: i32, left: i32, now: Instant) -> Timer {
     }
 }
 
-/// The standard GCD (category 133, 1500 ms) of a spell that is neither melee nor ranged and has
-/// neither `Attributes` bit 0x2 nor 0x10, after op 21, scaled by the caster's cast speed and held
-/// to 1000..=1500 ms (`0x805dd3`-`0x805e3e`); any other GCD is `gcd_ms` as it stands.
-fn hasted_gcd(spell: &SpellDisplay, gcd_ms: i32, cast_speed: f32) -> i32 {
-    if spell.start_recovery_category != 133
-        || spell.start_recovery_ms != 1500
-        || matches!(spell.dmg_class, 2 | 3)
-        || spell.attributes & 0x12 != 0
-    {
-        return gcd_ms;
-    }
-    // The product is stored as an `f32`, then `x − 0.5` rounds to nearest even (`0x805e00`).
+/// Whether the caster's cast speed scales the GCD: category 133 at 1500 ms on a spell that is
+/// neither melee nor ranged and has neither `Attributes` bit 0x2 nor 0x10.
+fn standard_gcd(spell: &SpellDisplay) -> bool {
+    spell.start_recovery_category == 133
+        && spell.start_recovery_ms == 1500
+        && !matches!(spell.dmg_class, 2 | 3)
+        && spell.attributes & 0x12 == 0
+}
+
+/// `gcd_ms` by `UNIT_MOD_CAST_SPEED`, as `0x805e00` and `0x80fd90` round it.
+#[allow(clippy::cast_possible_truncation)] // a GCD-sized product fits i32
+fn speed_scaled(gcd_ms: i32, cast_speed: f32) -> i32 {
+    // The product is stored as an `f32`, then `x − 0.5` rounds to nearest even.
     let scaled = (f64::from(gcd_ms) * f64::from(cast_speed)) as f32;
-    #[allow(clippy::cast_possible_truncation)] // a GCD-sized product fits i32
-    let ms = (f64::from(scaled) - 0.5).round_ties_even() as i32;
+    (f64::from(scaled) - 0.5).round_ties_even() as i32
+}
+
+/// `ms` held to 1000..=1500.
+fn held_gcd(ms: i32) -> i32 {
     if (ms.wrapping_sub(1000) as u32) <= 500 {
         ms
     } else if ms < 1000 {
@@ -134,6 +141,36 @@ fn hasted_gcd(spell: &SpellDisplay, gcd_ms: i32, cast_speed: f32) -> i32 {
     } else {
         1500
     }
+}
+
+/// The send's GCD after op 21: a [`standard_gcd`] is scaled and held (`0x805dd3`-`0x805e3e`); any
+/// other is `gcd_ms` as it stands.
+fn hasted_gcd(spell: &SpellDisplay, gcd_ms: i32, cast_speed: f32) -> i32 {
+    if !standard_gcd(spell) {
+        return gcd_ms;
+    }
+    held_gcd(speed_scaled(gcd_ms, cast_speed))
+}
+
+/// The `(category, ms)` GCD a go puts in the pet's list (`0x80fd31`-`0x80fe10`). Unlike the
+/// send's, the cast speed scales before op 21, and every GCD is held to 1000..=1500 ms.
+fn go_gcd(
+    spell: &SpellDisplay,
+    cast_flags: u32,
+    mods: &SpellModifiers,
+    cast_speed: f32,
+) -> (u32, u32) {
+    if cast_flags & CAST_FLAG_NO_GCD != 0
+        || (spell.start_recovery_category == 0 && spell.start_recovery_ms == 0)
+    {
+        return (0, 0);
+    }
+    let mut ms = spell.start_recovery_ms as i32;
+    if standard_gcd(spell) {
+        ms = speed_scaled(ms, cast_speed);
+    }
+    let ms = held_gcd(mods.apply(spell, OP_GCD, ms));
+    (spell.start_recovery_category, ms as u32)
 }
 
 /// One timer; a zero duration is untracked.
@@ -342,19 +379,23 @@ impl Cooldowns {
             },
             |mods| mods.spell_cooldowns(spell, ranged_attack_time_ms),
         );
-        self.insert_spell(spell_id, spell, times, now);
+        self.insert_spell(spell_id, spell, times, (0, 0), now);
     }
 
-    /// [`Self::start_spell`] for the pet's list, with [`SpellModifiers::pet_cooldowns`]
-    /// (`0x80fcda`-`0x80fd29`).
+    /// The go's insert into the pet's list: [`SpellModifiers::pet_cooldowns`] and, in the same
+    /// record, [`go_gcd`] (`0x80fcda`-`0x80fe36`). Answers the GCD's ms, 0 for none.
     pub(crate) fn start_pet_spell(
         &mut self,
         spell_id: u32,
         spell: &SpellDisplay,
+        cast_flags: u32,
+        cast_speed: f32,
         now: Instant,
         mods: &SpellModifiers,
-    ) {
-        self.insert_spell(spell_id, spell, mods.pet_cooldowns(spell), now);
+    ) -> u32 {
+        let gcd = go_gcd(spell, cast_flags, mods, cast_speed);
+        self.insert_spell(spell_id, spell, mods.pet_cooldowns(spell), gcd, now);
+        gcd.1
     }
 
     fn insert_spell(
@@ -362,6 +403,7 @@ impl Cooldowns {
         spell_id: u32,
         spell: &SpellDisplay,
         (recovery_ms, category_ms): (u32, u32),
+        (gcd_category, gcd_ms): (u32, u32),
         now: Instant,
     ) {
         let stored = self.add(
@@ -379,8 +421,11 @@ impl Cooldowns {
                 duration: Duration::from_millis(u64::from(category_ms)),
             },
             spell.cooldown_on_event(),
-            0,
-            Timer::none(now),
+            gcd_category,
+            Timer {
+                start: now,
+                duration: Duration::from_millis(u64::from(gcd_ms)),
+            },
         );
         // The go's flush follows the insert whatever it stored (`0x80fa30`, `0x80fe3b`).
         if !stored {
@@ -943,6 +988,22 @@ mod tests {
     /// Fireball-shaped: no own cooldown, the ordinary 133/1500 GCD.
     fn fireball() -> SpellDisplay {
         spell(0, 0, 0, (133, 1500), 0x10000)
+    }
+
+    /// Our press's GCD and then its go's are two records, and the later end is read
+    /// (`0x807bc9`-`0x807be8`).
+    #[test]
+    fn a_pets_go_restarts_the_gcd_its_press_started() {
+        let d = fireball();
+        let mods = SpellModifiers::default();
+        let pressed = Instant::now();
+        let go = pressed + Duration::from_millis(200);
+        let mut cds = Cooldowns::default();
+        cds.start_gcd(133, &d, pressed, &mods, 1.0);
+        cds.start_pet_spell(133, &d, 0, 1.0, go, &mods);
+        assert_eq!(cds.record_count(), 2);
+        let read = cds.info(133, 0, Some(&d), go);
+        assert_eq!((read.start, read.remaining_ms), (go, 1500));
     }
 
     #[test]
