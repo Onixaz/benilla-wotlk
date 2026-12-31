@@ -1133,6 +1133,11 @@ const SHUFFLE_HOLD_SECS: f64 = 0.100;
 ///
 /// Returns false, scheduling nothing, when the display does not author the id (most pets for the
 /// shuffles): the doll stays standing.
+///
+/// The arm meets what the pane's own Stand left in the slots (variation -1, `0x826e60`, rolled
+/// again at each loop's end, `0x8320a2`): it fades out of the variation that roll plays, and a fade
+/// of the roll's in flight is the secondary one it may be refused by (`0x826c40`). The return to
+/// Stand, variation -1 too, rolls on.
 fn arm_turn(
     player: &mut AnimPlayer,
     anims: &benilla_assets::ModelAnimations,
@@ -1193,8 +1198,11 @@ pub(super) fn drive_booth_turn(
         if !booth.live {
             continue;
         }
+        // The frame's copy plays the turn (`SetRotation` arms the frame's model), a stand-in's
+        // mirror on the stage's root.
+        let model = booth.copy.unwrap_or(booth.root);
         let mut players = rigs.p0();
-        let Ok((mut player, anims)) = players.get_mut(booth.root) else {
+        let Ok((mut player, anims)) = players.get_mut(model) else {
             // No rig: a turn in flight names a player that is gone.
             booth.turn.rebaked();
             continue;
@@ -1202,7 +1210,7 @@ pub(super) fn drive_booth_turn(
         let turn = &booth.turn;
         let blending = player.bone(0).is_some_and(|b| b.outgoing.clip.is_some());
         if turn.spun.is_some() || turn.shuffle.is_some() || blending {
-            turned.push(booth.root);
+            turned.push(model);
         }
         step_turn(
             &mut player,
@@ -1337,8 +1345,11 @@ pub(super) fn face_booth_billboards(
 /// `+0x178`, folded into the model's `+0x19c` at `0x82f1ad`/`0x82f288` and `+0x198` at
 /// `0x82f26e`). `A < 0.0001` hides it, since the reference culls before reading the blend mode; while
 /// `A < 0.99999` (`0x821a20`) the part draws through its blend twin (and its z-fill twin), and at
-/// 1 its steady material.
-/// The alpha field is written alone, keeping the rig slot. Writes on change only.
+/// 1 its steady material. A frame's effect batch with an alpha of its own picks from its
+/// [`benilla_world::model_fade::AlphaTwin`] the same way, as the world's walk picks it, and a base
+/// material blending above AlphaKey takes the blend twin at every alpha (`0x821f32`-`0x821f4c`).
+/// The alpha field is written alone, keeping the rig slot. Writes on change only. A frame's batch
+/// is left alone until its frame's light reaches it ([`super::frame_units::FrameRelit`]).
 /// `Visibility` is required, not optional: every marked part has a `Mesh3d`, which requires it.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn push_booth_mat_alpha(
@@ -1351,11 +1362,16 @@ pub(super) fn push_booth_mat_alpha(
             &mut Visibility,
             Option<&FadeMaterials>,
             Option<&mut bevy::prelude::MeshMaterial3d<WowModelMaterial>>,
+            Option<&benilla_world::model_fade::AlphaTwin>,
+            Option<&super::frame_units::FrameRelit>,
         ),
         With<BoothMatAlpha>,
     >,
 ) {
-    for (marker, anim, mut tag, mut vis, fm, mat) in &mut parts {
+    for (marker, anim, mut tag, mut vis, fm, mat, own, relit) in &mut parts {
+        if relit.is_some_and(|r| !r.0) {
+            continue; // a frame's batch its frame's light has not reached: `frame_lights` holds it
+        }
         let (anim_alpha, anim_factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
         let pane_alpha = marker
             .slot
@@ -1377,11 +1393,20 @@ pub(super) fn push_booth_mat_alpha(
         if tag.0 != bits {
             tag.0 = bits;
         }
-        if let (Some(fm), Some(mut mat)) = (fm, mat) {
-            fm.apply(
-                &mut mat,
-                benilla_world::model_render::is_partial_alpha(alpha),
-            );
+        let partial = benilla_world::model_render::is_partial_alpha(alpha);
+        match (fm, own, mat) {
+            (Some(fm), _, Some(mut mat)) => fm.apply(&mut mat, partial),
+            (None, Some(own), Some(mut mat)) => {
+                let want = if own.always_transparent || partial {
+                    &own.blend
+                } else {
+                    &own.steady
+                };
+                if mat.0 != *want {
+                    mat.0 = want.clone();
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -2710,6 +2735,114 @@ mod tests {
             loop_ends(&mut app);
             assert_eq!(stand(&app, root), was);
         }
+    }
+
+    /// A pane's first turn fades out of the Stand variation its own roll plays (`0x826e60`), not the
+    /// head one; the shuffle, of one variation, loops on past its own end (`0x8320a2`-`0x8320b9`),
+    /// and the turn's return to Stand (variation -1) rolls again at its loop's end (`0x8320f6`).
+    #[test]
+    fn a_copys_first_turn_fades_out_of_the_stand_its_roll_plays() {
+        use bevy::ecs::system::RunSystemOnce;
+        let anims = turning_model();
+        let catalog = benilla_formats::AnimDataCatalog::from_rows([]);
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<benilla_assets::AnimRng>();
+        let copy = world
+            .spawn((
+                crate::entities::ItemIdleRoll::new(STAND, AnimClock::at(0)),
+                anims.clone(),
+                AnimPlayer::default(),
+            ))
+            .id();
+        let roll_at = |world: &mut World, ms: u64| {
+            world
+                .resource_mut::<Time>()
+                .advance_to(std::time::Duration::from_millis(ms));
+            world
+                .run_system_once(crate::entities::roll_item_idle)
+                .expect("the roll runs");
+        };
+        let mut turn = super::super::Turn::default();
+        let mut turn_at = |world: &mut World, spun: Option<u16>, ms: u64| {
+            turn.spun = spun;
+            world.resource_scope(|world, mut rng: Mut<benilla_assets::AnimRng>| {
+                let mut player = world.get_mut::<AnimPlayer>(copy).expect("the copy's");
+                let now = ms as f64 / 1000.0;
+                step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, now);
+            });
+        };
+        // The clip in the current slot, its start, and the clip in the outgoing one.
+        let slots = |world: &World| {
+            let root = world.get::<AnimPlayer>(copy).unwrap().root().unwrap();
+            (root.current.clip, root.current.start_ms, root.outgoing.clip)
+        };
+        roll_at(&mut world, 100);
+        assert_eq!(
+            slots(&world).0,
+            Some(1),
+            "the roll lands on the frequent one"
+        );
+        turn_at(&mut world, Some(SHUFFLE_LEFT), 200);
+        assert_eq!(
+            slots(&world),
+            (Some(2), 200, Some(1)),
+            "the shuffle fades out of the rolled Stand"
+        );
+        roll_at(&mut world, 750);
+        assert_eq!(slots(&world).0, Some(2), "past its end the shuffle loops");
+        // The arrow came up: back to Stand, whose loop's end rolls again.
+        turn_at(&mut world, None, 760);
+        assert_eq!(slots(&world), (Some(1), 760, Some(2)));
+        roll_at(&mut world, 1300);
+        let (clip, start, _) = slots(&world);
+        // A pass ends on its last millisecond, `start + length - 1` (`0x832364`-`0x8323a0`).
+        assert_eq!((clip, start), (Some(1), 1259), "rolled from the loop's end");
+    }
+
+    /// The turn plays on the frame's copy of its unit, the frame's model (`SetRotation`), and not
+    /// on the stage under it: a pane whose copy stands on the stage steps the copy's feet.
+    #[test]
+    fn a_panes_turn_plays_on_its_frames_copy() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        benilla_world::rig_anim::place_plugin(&mut app);
+        app.init_resource::<benilla_assets::AnimRng>()
+            .init_resource::<AnimClock>()
+            .insert_resource(crate::creature_anim::AnimData(
+                benilla_formats::AnimDataCatalog::from_rows([]),
+            ));
+        let root = app.world_mut().spawn(Transform::IDENTITY).id();
+        let copy = app
+            .world_mut()
+            .spawn((
+                Transform::IDENTITY,
+                ChildOf(root),
+                baked(&turning_model()),
+                turning_model(),
+            ))
+            .id();
+        let mut booth = super::super::Booth::new(
+            RenderLayers::layer(9),
+            root,
+            super::super::BoothTarget::Frame,
+        );
+        booth.live = true;
+        booth.copy = Some(copy);
+        booth.turn.spun = Some(SHUFFLE_LEFT);
+        let mut booths = super::super::Booths::default();
+        booths.0.insert("turn".to_string(), booth);
+        app.insert_resource(booths)
+            .add_systems(Update, drive_booth_turn);
+        app.update();
+        let player = app.world().get::<AnimPlayer>(copy).unwrap();
+        assert_eq!(player.root_clip(), Some(2), "the copy steps");
+        assert!(!app.world().entity(root).contains::<AnimPlayer>());
+        let booths = app.world().resource::<super::super::Booths>();
+        assert_eq!(
+            booths.0["turn"].turn.shuffle.map(|(id, _)| id),
+            Some(SHUFFLE_LEFT)
+        );
     }
 
     /// Every arm the turn makes carries `blendFlag = 1`, each over the incoming clip's `blendTime`;

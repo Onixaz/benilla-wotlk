@@ -2462,8 +2462,13 @@ const WALK_TO_FILL_SHOWS: [&str; 3] = [
     "benilla_world::particles::sim::simulate_particles",
 ];
 
-/// The systems that write a `Visibility` after the world views fill, each on a layer's subjects.
-const LATE_SHOWS: &[&str] = &["benilla_app::portrait::booth::push_booth_mat_alpha"];
+/// The systems that write a `Visibility` after the world views fill, each on a layer's subjects:
+/// a model frame's batches, which its frame's relight hides until their lit twin is ready, and the
+/// booths' alpha floor.
+const LATE_SHOWS: &[&str] = &[
+    "benilla_app::portrait::frame_units::frame_lights",
+    "benilla_app::portrait::booth::push_booth_mat_alpha",
+];
 
 /// avian's two collider constructors, added to `Update` unordered and sharing the mesh collider
 /// cache, run in the order `EngineAfterLoop` gives them: the single entities' before the

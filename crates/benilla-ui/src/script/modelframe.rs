@@ -554,7 +554,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
     let m = lua.create_table()?;
 
-    // `SetUnit(unit)` clears the `SetModel` path; the unit token is resolved at render.
+    // `SetUnit(unit)` clears the `SetModel` path; the unit token is resolved at render. The
+    // setter (`0x5977e0`) stores the unit and copies it only while the frame is visible
+    // (`[+0xe0]`, `0x5977e9`); the show override copies again ([`copy_on_show`]). The copy takes
+    // the frame's alpha ([`take_unit_alpha`]).
     m.set(
         "SetUnit",
         lua.create_function(|lua, (this, unit): (Table, Value)| {
@@ -567,6 +570,16 @@ pub(super) fn install_player_model(lua: &Lua) -> mlua::Result<()> {
                 m.path = None;
                 m.creature = None;
             })?;
+            let h = frame_handle_of(lua, &this)?;
+            let visible = lua
+                .app_data_ref::<crate::script::ModelCell>()
+                .expect("model app_data")
+                .arena
+                .frame(h)
+                .is_some_and(|f| f.effective_visible);
+            if visible {
+                take_unit_alpha(lua, h);
+            }
             // A dress-up pane rebuilds from the unit's live model, dropping try-ons.
             super::dressup::redress_if_dressup(lua, &this)
         })?,
@@ -822,4 +835,138 @@ pub(super) fn install_ffx(lua: &Lua) -> mlua::Result<()> {
         )?;
     }
     lua.set_named_registry_value(REG_MODELFFX_METHODS, m)
+}
+
+/// The frame's own alpha from its unit's copy, as `0x5975e0` sets it: the unit's alpha getter
+/// (vtable `+0xe8` = `0x715b50`) reads `CreatureModelAlpha / 255` off the display row at
+/// `[unit+0x968]`, 1.0 with none; `× 255` rounded at `0x597667` and stored as the frame's alpha
+/// byte by `0x48ea10` at `0x597673`. Only for a unit the call copies: a held unit (`0x5975f8`)
+/// with a model, since a null copy sets nothing (`0x597610`).
+fn take_unit_alpha(lua: &Lua, h: FrameHandle) {
+    let token = {
+        let model = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data");
+        match model.arena.frame(h).map(|f| &f.kind_state) {
+            Some(KindState::Model(m)) => m.unit.clone(),
+            _ => None,
+        }
+    };
+    let alpha = token.as_deref().and_then(|token| {
+        let guid = lua
+            .app_data_ref::<crate::script::ModelCell>()
+            .expect("model app_data")
+            .token_guid(token)?;
+        crate::script::read_live(|live| live.unit_model_alpha(guid)).flatten()
+    });
+    if let Some(alpha) = alpha {
+        let alpha = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+        let mut model = crate::script::model_mut_of(lua);
+        // Paint only, as `SetAlpha`'s: the alpha carries down the subtree.
+        let targets = model.arena.subtree_targets(h);
+        model.paint_mut(&targets).arena.set_alpha(h, alpha);
+    }
+}
+
+/// The show override of `PlayerModel`, `DressUpModel` and `TabardModel` (`0x597870`, slot `+0xcc`
+/// of all three vtables), run on each show step that reaches the frame, before the base show
+/// (`0x4918f0`, jumped to at `0x5978b3`): a frame not yet visible (`[+0xe0]` clear, `0x597873`)
+/// copies its stored unit again (`0x5978ab`), so each show takes the display's alpha anew, over a
+/// `SetAlpha` made in between. It runs before the base's gate, so a hidden frame that its parent's
+/// show reaches takes it too. `shown` names a frame an engine-side cascade already made visible,
+/// whose override ran before that.
+pub(super) fn copy_on_show(lua: &Lua, h: FrameHandle, shown: bool) {
+    let reached = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .expect("model app_data")
+        .arena
+        .frame(h)
+        .is_some_and(|f| {
+            (shown || !f.effective_visible)
+                && matches!(
+                    f.kind,
+                    crate::widget::FrameKind::PlayerModel
+                        | crate::widget::FrameKind::DressUpModel
+                        | crate::widget::FrameKind::TabardModel
+                )
+        });
+    if reached {
+        take_unit_alpha(lua, h);
+    }
+}
+
+#[cfg(test)]
+mod set_unit_tests {
+    use crate::script::live::TestView;
+    use crate::script::{UiScript, UnitGuids};
+
+    /// `PlayerModel:SetUnit` makes the frame's own alpha the unit's display's model alpha
+    /// (`0x597652`-`0x597673`): a display at 102 draws its pane at 102/255, a unit at full alpha
+    /// at 1, whatever the script set before; a token naming no held unit sets nothing
+    /// (`0x5975f8`).
+    #[test]
+    fn set_unit_takes_the_frames_alpha_from_the_units_display() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        s.set_unit_guids(&UnitGuids {
+            player: 10,
+            target: 20,
+            ..Default::default()
+        });
+        s.run(r#"pm = CreateFrame("PlayerModel", "PM", UIParent) pm:SetAlpha(0.5)"#)
+            .unwrap();
+        let mut view = TestView::default();
+        view.unit_model_alphas.insert(20, 102.0 / 255.0);
+        view.unit_model_alphas.insert(10, 1.0);
+        s.with_live(&mut view, |s| {
+            let byte = |s: &UiScript| {
+                (s.eval::<f64>("return pm:GetAlpha()").unwrap() * 255.0).round() as u32
+            };
+            s.run(r#"pm:SetUnit("party1")"#).unwrap();
+            assert_eq!(byte(s), 127, "no held unit: the script's alpha stays");
+            s.run(r#"pm:SetUnit("target")"#).unwrap();
+            assert_eq!(byte(s), 102, "the display's model alpha");
+            s.run(r#"pm:SetUnit("player")"#).unwrap();
+            assert_eq!(byte(s), 255);
+        });
+    }
+
+    /// The setter copies the unit only into a visible frame (`0x5977e9`), and the show override
+    /// copies it again on every show (`0x597870` → `0x5975e0` at `0x5978ab`): a hidden pane's
+    /// `SetUnit` keeps the script's alpha until the pane shows, and each show takes the display's
+    /// alpha over a `SetAlpha` made in between, a pane its parent's show reaches as well.
+    #[test]
+    fn a_hidden_panes_unit_takes_its_alpha_on_each_show() {
+        let mut s = UiScript::new().unwrap();
+        s.set_screen_size(800.0, 600.0);
+        s.set_unit_guids(&UnitGuids {
+            target: 20,
+            ..Default::default()
+        });
+        s.run(
+            r#"box = CreateFrame("Frame", "Box", UIParent)
+               pm = CreateFrame("PlayerModel", "PM", box) pm:SetAlpha(0.5) pm:Hide()"#,
+        )
+        .unwrap();
+        let mut view = TestView::default();
+        view.unit_model_alphas.insert(20, 102.0 / 255.0);
+        s.with_live(&mut view, |s| {
+            let byte = |s: &UiScript| {
+                (s.eval::<f64>("return pm:GetAlpha()").unwrap() * 255.0).round() as u32
+            };
+            s.run(r#"pm:SetUnit("target")"#).unwrap();
+            assert_eq!(byte(s), 127, "hidden: nothing copied yet");
+            s.run("pm:Show()").unwrap();
+            assert_eq!(byte(s), 102, "the show copies");
+            s.run("pm:SetAlpha(0.5) pm:Hide() pm:Show()").unwrap();
+            assert_eq!(byte(s), 102, "every show copies again");
+            s.run("pm:SetAlpha(0.5) box:Hide() box:Show()").unwrap();
+            assert_eq!(byte(s), 102, "the parent's show reaches the pane");
+            s.run("pm:SetAlpha(0.5) pm:Hide() box:Hide() box:Show()")
+                .unwrap();
+            assert_eq!(byte(s), 102, "a hidden pane the parent's show reaches");
+            s.run("pm:Show() pm:SetAlpha(0.5) pm:Show()").unwrap();
+            assert_eq!(byte(s), 127, "visible already: a show changes nothing");
+        });
+    }
 }

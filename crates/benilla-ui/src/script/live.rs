@@ -1007,6 +1007,12 @@ pub trait LiveState {
         false
     }
 
+    /// A held unit's model alpha, its display row's `CreatureModelAlpha / 255`, 1.0 with no row
+    /// (`0x715b50`); `None` for a guid that is no held unit.
+    fn unit_model_alpha(&self, _guid: u64) -> Option<f32> {
+        None
+    }
+
     /// The possess spell `[0xc234e0]`'s record when called, `None` while none is held.
     fn possess(&self) -> Option<super::PossessView> {
         None
@@ -3135,6 +3141,8 @@ pub(crate) struct TestView {
     pub trainer_zeroes: u32,
     /// `OpenTrainer()` calls recorded.
     pub trainer_self_opens: u32,
+    /// Held units' model alphas, by guid.
+    pub unit_model_alphas: std::collections::HashMap<u64, f32>,
     /// Held units' movement speeds and pitches, by guid.
     pub unit_speeds: std::collections::HashMap<u64, f32>,
     pub unit_pitches: std::collections::HashMap<u64, f32>,
@@ -3841,6 +3849,10 @@ impl LiveState for TestView {
 
     fn unit_speed(&self, guid: u64) -> Option<f32> {
         self.unit_speeds.get(&guid).copied()
+    }
+
+    fn unit_model_alpha(&self, guid: u64) -> Option<f32> {
+        self.unit_model_alphas.get(&guid).copied()
     }
 
     fn unit_pitch(&self, guid: u64) -> Option<f32> {
