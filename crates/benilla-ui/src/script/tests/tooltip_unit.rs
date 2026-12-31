@@ -319,6 +319,35 @@ Guardian of Stormwind",
         "the medal rides a second line"
     );
 
+    // A player from another realm: the whole title, medal line and all, then " - realm"
+    // (`0x6213b2`); untitled, the plain name.
+    crate::script::live::lending(
+        &mut crate::script::live::TestView {
+            char_titles: vec![TitleRow {
+                mask_id: 46,
+                name: "%s the Explorer".into(),
+                name1: "%s the Exploress".into(),
+            }],
+            player_realms: [(0x2A, "Icecrown".to_string())].into(),
+            ..Default::default()
+        },
+        || {
+            let mut protector = player(2, 46);
+            protector.pvp_medal = 1;
+            s.set_unit("target", Some(protector));
+            s.run(r#"assert(TT:SetUnit("target") == 1)"#).unwrap();
+            assert_eq!(
+                title(s),
+                "Pfedh the Explorer
+Guardian of Stormwind - Icecrown"
+            );
+
+            s.set_unit("target", Some(player(2, 0)));
+            s.run(r#"assert(TT:SetUnit("target") == 1)"#).unwrap();
+            assert_eq!(title(s), "Pfedh - Icecrown");
+        },
+    );
+
     let mut beast = wolf();
     beast.chosen_title = 46;
     s.set_unit("target", Some(beast));
@@ -327,10 +356,10 @@ Guardian of Stormwind",
     assert!(s.take_errors().is_empty());
 }
 
-/// The faction line sits between the level line and "PvP". Civilian needs the PvP bit, the flag,
-/// hostility and a grey level; Leader only the PvP bit and the flag.
+/// The faction line sits between the level line and "PvP". Leader needs only the PvP bit and the
+/// flag, and no unit reads "Civilian": `0x621070` builds no such line.
 #[test]
-fn faction_line_and_civilian_gate() {
+fn faction_and_leader_lines() {
     let mut s = script();
     seed_level_strings(&mut s);
     s.set_screen_size(800.0, 600.0);
@@ -362,11 +391,11 @@ fn faction_line_and_civilian_gate() {
         assert(TTTextLeft2:GetText() == "[LEVEL 20]", "friendly creature: no type word; got " .. TTTextLeft2:GetText())
         assert(TTTextLeft3:GetText() == "Stormwind", "faction line before PvP; got " .. TTTextLeft3:GetText())
         assert(TTTextLeft4:GetText() == "PvP")
-        assert(TTTextLeft5 == nil or TTTextLeft5:GetText() == nil, "friendly civilian shows NO Civilian line")
+        assert(TTTextLeft5 == nil or TTTextLeft5:GetText() == nil, "no line after PvP")
     "#,
     )
     .unwrap();
-    // Hostile, PvP-flagged and grey (a gap of 10 is past the band of 8): the warning shows.
+    // Hostile, PvP-flagged, grey and marked civilian: PvP, then Leader.
     s.set_unit(
         "target",
         Some(UnitState {
@@ -387,31 +416,7 @@ fn faction_line_and_civilian_gate() {
         TT:SetUnit("target")
         assert(TTTextLeft2:GetText() == "[LEVEL_CLASS 20 Humanoid]", "got " .. TTTextLeft2:GetText())
         assert(TTTextLeft3:GetText() == "PvP")
-        assert(TTTextLeft4:GetText() == "Civilian", "hostile+grey+pvp civilian warns; got " .. TTTextLeft4:GetText())
-        assert(TTTextLeft5:GetText() == "Leader")
-    "#,
-    )
-    .unwrap();
-    // Not grey (a gap of 5 is inside the band of 8): no warning.
-    s.set_unit(
-        "target",
-        Some(UnitState {
-            exists: true,
-            name: Some("Defias Civilian".into()),
-            level: 25,
-            reaction: 2,
-            creature_type_name: Some("Humanoid".into()),
-            pvp: true,
-            civilian: true,
-            ..Default::default()
-        }),
-    );
-    s.run(
-        r#"
-        TT:SetOwner(UF9, "ANCHOR_RIGHT")
-        TT:SetUnit("target")
-        assert(TTTextLeft3:GetText() == "PvP")
-        assert(TTTextLeft4 == nil or TTTextLeft4:GetText() == nil, "a non-grey civilian does not warn")
+        assert(TTTextLeft4:GetText() == "Leader", "got " .. TTTextLeft4:GetText())
     "#,
     )
     .unwrap();

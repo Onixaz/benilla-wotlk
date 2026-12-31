@@ -143,7 +143,7 @@ pub struct CreatureQueryInfo {
     pub rank: u32,
     /// Bit `0x10` (HIDE_FACTION_TOOLTIP) drops the tooltip's faction line.
     pub type_flags: u32,
-    /// The tooltip's green CIVILIAN line and the dishonorable-kill mark.
+    /// The dishonorable-kill mark; the 3.3.5a record carries none.
     pub civilian: bool,
     /// The tooltip's white LEADER line.
     pub racial_leader: bool,
