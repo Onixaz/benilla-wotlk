@@ -51,7 +51,7 @@ use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 
 use super::creature::Voices;
-use super::kit::{play_kit_ext, Bus, KitRef, PlayExtras, SoundCategory, SoundKits};
+use super::kit::{play_kit_ext, Bus, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The terrain-chain catalog; [`crate::footprints`] reads its `TerrainType.Flags` gate too.
@@ -212,7 +212,11 @@ fn footstep_sounds(
                     KitRef::Id(kit),
                     Some(at),
                     SoundCategory::Sfx,
-                    PlayExtras { own, ..default() }, // bus 0, uncapped, as in the reference
+                    PlayExtras {
+                        own,
+                        priority: Priority::of_own(own), // `0x4cfce1`
+                        ..default()                      // bus 0, uncapped, as in the reference
+                    },
                 ) {
                     warn!("foley (kit {kit}): {e:#}");
                 }
@@ -245,6 +249,11 @@ fn footstep_sounds(
             PlayExtras {
                 bus: Bus::step(own),
                 own,
+                priority: if own {
+                    Priority::OWN_STEP
+                } else {
+                    Priority::default()
+                },
                 ..default()
             },
         ) {

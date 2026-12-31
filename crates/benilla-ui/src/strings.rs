@@ -267,6 +267,19 @@ pub fn global(lua: &mlua::Lua, key: &str) -> Option<String> {
     value.filter(|s| !s.is_empty())
 }
 
+/// The engine's string lookup with no ordinal and no gender (`0x819d40` with `-1`, `0`) over
+/// `get`, a global read that answers any string, an empty one included: the token with the
+/// running locale's plural suffix for -1 (`0x817d10`; `_P1` in enUS), then the bare token. The
+/// first found wins, even when empty.
+pub fn engine_lookup(token: &str, get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let plural = crate::language::plural_index(-1);
+    (1..=9)
+        .contains(&plural)
+        .then(|| get(&format!("{token}_P{plural}")))
+        .flatten()
+        .or_else(|| get(token))
+}
+
 /// `GetText(token, nil, ordinal)`'s plural pick: the reference formats the key and then pcalls the
 /// Lua `GetText`, where `GetPluralIndex` (`LocaleProperties.lua:56`) is singular for
 /// `not ordinal or ordinal == 1`. So one or no ordinal takes the bare token, anything else the
@@ -402,6 +415,25 @@ pub fn fill(template: &str, args: &[Arg<'_>]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The engine's lookup with no ordinal (`0x819d40`, `-1`): the plural twin first, taken even
+    /// when empty, then the bare token.
+    #[test]
+    fn the_engine_lookup_tries_the_plural_twin_first() {
+        let map = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == k)
+                    .map(|(_, v)| v.to_string())
+            }
+        };
+        let get = map(&[("A", "a"), ("A_P1", "plural"), ("B", "b"), ("C_P1", "")]);
+        assert_eq!(engine_lookup("A", &get).as_deref(), Some("plural"));
+        assert_eq!(engine_lookup("B", &get).as_deref(), Some("b"));
+        assert_eq!(engine_lookup("C", &get).as_deref(), Some(""));
+        assert_eq!(engine_lookup("D", &get), None);
+    }
 
     #[test]
     fn ordered_fills_stop_at_the_arguments_they_have() {

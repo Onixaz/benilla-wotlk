@@ -42,6 +42,24 @@ impl ItemGlows {
     }
 }
 
+#[cfg(test)]
+impl ItemGlows {
+    /// A catalog naming the ItemVisuals rows `ids`, each with one effect model, for tests outside
+    /// this module.
+    pub(crate) fn rows_for_tests(ids: &[u32]) -> Self {
+        ItemGlows::new(ItemVisualCatalog::from_visuals(
+            ids.iter()
+                .map(|&id| {
+                    (
+                        id,
+                        std::array::from_fn(|i| (i == 0).then(|| format!("Row{id}.mdx"))),
+                    )
+                })
+                .collect(),
+        ))
+    }
+}
+
 /// The ItemVisuals id an item glows with, the reference's per-weapon-slot fork: the base display's
 /// id when it names a row, which suppresses the enchant's, else the first enchant slot with a
 /// nonzero visual, else 0.
@@ -51,16 +69,33 @@ pub(in crate::entities) fn effective_visual(
     base: i32,
     item_enchants: impl IntoIterator<Item = u32>,
 ) -> i32 {
+    enchant_visual(glows, enchants, base, item_enchants).unwrap_or(base)
+}
+
+/// The enchant visual an item's display lets through: `None` when the display's own id names an
+/// ItemVisuals row (the bounds and row test at `0x7590a7`, `0x598024`-`0x59802c`), which
+/// suppresses every enchant's, else the first enchant whose row carries a nonzero visual (`+0x3c`,
+/// `0x7590e6`), in the order given, else 0. The dressing room's two reads are this one: the worn
+/// item's (`0x759050`: the permanent enchant, then the temporary) and a try-on's link enchants
+/// (`0x597fc0`); both pass 0 for the own row, so the held attach falls back to the display's own.
+pub(crate) fn enchant_visual(
+    glows: &ItemGlows,
+    enchants: Option<&EnchantCatalog>,
+    base: i32,
+    item_enchants: impl IntoIterator<Item = u32>,
+) -> Option<i32> {
     if glows.visuals.effects(base).is_some() {
-        return base;
+        return None;
     }
-    let Some(enchants) = enchants else { return 0 };
-    for enchant in item_enchants {
-        if let Some(visual) = enchants.visual(enchant) {
-            return visual;
-        }
-    }
-    0
+    let Some(enchants) = enchants else {
+        return Some(0);
+    };
+    Some(
+        item_enchants
+            .into_iter()
+            .find_map(|enchant| enchants.visual(enchant))
+            .unwrap_or(0),
+    )
 }
 
 /// Create a visual's glow-model cache entries, so `super::update_display_models` builds them the
@@ -212,8 +247,6 @@ pub(super) fn attach_item_glows(
             // lane stamps none, as a spell's effect must never reach a portrait, so the glow's
             // come from here; 32 of the 35 shipped glow models are pure emitters.
             let seat = glow.offset + at;
-            // The world arms the glow model's own rig (`arm_effect_rig`), so a booth poses it too.
-            let booth_rig = super::equipment::booth_rider_rig(dm);
             for p in dm.parts.iter().flatten().filter(|_| world) {
                 match &p.billboard {
                     Some(info) => {
@@ -228,14 +261,7 @@ pub(super) fn attach_item_glows(
                                     origin: seat,
                                     pivot: info.pivot,
                                 },
-                                kind: info.kind,
                                 attach: Some(glow.attach),
-                                loops: p.booth_loops(),
-                                sort: p.geometry.sort,
-                                twins: crate::portrait::BoothTwins {
-                                    blend: p.fade_blend.clone(),
-                                    zfill: p.zfill.clone(),
-                                },
                             },
                         ));
                     }
@@ -249,18 +275,6 @@ pub(super) fn attach_item_glows(
                                 bone: glow.bone,
                                 offset: seat,
                                 attach: Some(glow.attach),
-                                loops: p.booth_loops(),
-                                sort: p.geometry.sort,
-                                twins: crate::portrait::BoothTwins {
-                                    blend: p.fade_blend.clone(),
-                                    zfill: p.zfill.clone(),
-                                },
-                                pose: booth_rig.as_ref().zip(p.skinned_mesh.clone()).map(
-                                    |(rig, skinned)| crate::portrait::PosedRider {
-                                        skinned,
-                                        rig: rig.clone(),
-                                    },
-                                ),
                             },
                         ));
                     }
@@ -510,41 +524,6 @@ mod tests {
             .single(world)
             .expect("the glow's one batch");
         assert_eq!(sort.group, wearer.to_bits());
-    }
-
-    /// A glow model whose own bones move rides a model frame posed, as the world arms its rig:
-    /// its booth mirrors carry the skinned twins on the model's one rig, as 12340's attachment
-    /// pass animates the glow under its item like any child (`0x82e550`). A resting glow rides
-    /// at its bind pose.
-    #[test]
-    fn a_glow_whose_bones_move_rides_a_booth_posed() {
-        for moves in [true, false] {
-            let (mut app, ..) = glowing_item(
-                false,
-                crate::entities::display_mirror_tests::model_whose_idle(moves),
-            );
-            let world = app.world_mut();
-            let poses: Vec<Option<crate::portrait::PosedRider>> = world
-                .query::<&crate::portrait::PortraitRider>()
-                .iter(world)
-                .map(|r| r.pose.clone())
-                .collect();
-            assert_eq!(poses.len(), 2, "both glow parts mirror into the booths");
-            if moves {
-                let (Some(a), Some(b)) = (&poses[0], &poses[1]) else {
-                    panic!("a glow whose idle moves a bone rides posed");
-                };
-                assert!(
-                    std::sync::Arc::ptr_eq(&a.rig, &b.rig),
-                    "…its parts on its one rig"
-                );
-            } else {
-                assert!(
-                    poses.iter().all(Option::is_none),
-                    "a resting glow rides at its bind pose"
-                );
-            }
-        }
     }
 
     /// A model frame's copy wears its item's glow in the frame's scene: 12340's copy duplicates

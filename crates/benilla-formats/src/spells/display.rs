@@ -127,6 +127,9 @@ pub struct SpellDisplay {
     /// The category's `SpellCategory.dbc` flags carry `0x2`, matching every cooldown query
     /// (the cooldown info read); true only for wand Shoot's 351, whose swing sweeps the bar.
     pub category_wildcard: bool,
+    /// The category's `SpellCategory.dbc` flags carry `0x1`: its cooldown is scaled by the
+    /// main-hand weapon's delay / 1000 (`0x7fef60`).
+    pub category_weapon_speed: bool,
     /// `RecoveryTime` (column 29): the spell's own cooldown in ms.
     pub recovery_ms: u32,
     /// `InterruptFlags` (column 31): what breaks the cast; `0xf` on timed casts, `0x1` movement.
@@ -334,6 +337,7 @@ impl Default for SpellDisplay {
             dispel: 0,
             category: 0,
             category_wildcard: false,
+            category_weapon_speed: false,
             recovery_ms: 0,
             interrupt_flags: 0,
             aura_interrupt_flags: 0,

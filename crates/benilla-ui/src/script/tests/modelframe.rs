@@ -110,8 +110,8 @@ fn a_player_model_is_a_model_plus_three_and_the_chain_runs_one_way() {
         "one slot: SetFacing overwrites what SetRotation wrote"
     );
 
-    // `RefreshUnit` is a no-op, as the pane resolves its unit token at render; stock
-    // `PaperDollFrame.xml:221` calls it.
+    // `RefreshUnit` copies the unit `SetUnit` stored (`0x597b28`); here "player" named nobody, so
+    // none is stored and it does nothing. Stock `PaperDollFrame.xml:221` calls it.
     assert!(s.run("PMPane:RefreshUnit()").is_ok());
 
     // `ClearModel`, reached through the chain, empties both content slots.

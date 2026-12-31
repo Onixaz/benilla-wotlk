@@ -205,6 +205,14 @@ impl NameStrings<'_> {
         benilla_ui::strings::global(self.vm.as_deref()?.lua(), key)
     }
 
+    /// The by-guid name's text for an object it cannot name (`0x74d8ef`-`0x74d90b`); its literal
+    /// with no VM.
+    pub(crate) fn unknown_object(&self) -> String {
+        self.vm
+            .as_deref()
+            .map_or_else(|| "UKNOWNOBJECT".to_owned(), UiScript::unknown_object)
+    }
+
     /// Move the held session to the VM's, so a new VM rebuilds the live lines.
     pub(crate) fn sync_session(&mut self) {
         let session = self.vm.as_deref().map(UiScript::session);
@@ -305,6 +313,35 @@ mod tests {
         let script = UiScript::new().expect("a VM");
         script.run(src).expect("globals set");
         script
+    }
+
+    /// The overhead name's owner line names its owner by guid (`0x74d750`): an owner it cannot name
+    /// reads the string lookup of `UNKNOWNOBJECT`, its plural twin first, else "UKNOWNOBJECT" when
+    /// that is empty or there is no VM (`0x74d8ef`-`0x74d90b`).
+    #[test]
+    fn the_owner_lines_unknown_text_is_the_by_guid_names() {
+        use bevy::ecs::system::RunSystemOnce;
+        fn read(strings: NameStrings) -> String {
+            strings.unknown_object()
+        }
+        let mut world = World::new();
+        world.init_resource::<crate::nameplates::PvpNameStrings>();
+        assert_eq!(
+            world.run_system_once(read).unwrap(),
+            "UKNOWNOBJECT",
+            "no VM"
+        );
+        for (src, text) in [
+            ("UNKNOWNOBJECT = 'Unknown'", "Unknown"),
+            ("UNKNOWNOBJECT = ''", "UKNOWNOBJECT"),
+            (
+                "UNKNOWNOBJECT = 'Unknown' UNKNOWNOBJECT_P1 = 'Someone'",
+                "Someone",
+            ),
+        ] {
+            world.insert_non_send_resource(vm(src));
+            assert_eq!(world.run_system_once(read).unwrap(), text, "{src}");
+        }
     }
 
     /// The name build reads each string off the VM at its step (`0x819d40` from `0x6dc90f`), so a

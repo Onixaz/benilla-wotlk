@@ -30,6 +30,7 @@ pub(crate) mod wire_audit;
 pub(crate) use motion::{flush_relay, leave_transport};
 pub(crate) use objects::{run_monster_move, tear_down, STAND_STATE_DEAD, UNIT_FLAG2_FEIGN_DEATH};
 pub(crate) use parked::ParkedObjects;
+pub(crate) use world::clear_world_state;
 mod session;
 mod world;
 pub(crate) use session::{control_flag_half, LoadedMap};

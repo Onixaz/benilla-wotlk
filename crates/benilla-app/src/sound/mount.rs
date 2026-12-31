@@ -9,7 +9,7 @@ use crate::net::{ActiveMover, FieldChanged};
 use benilla_assets::WorldAssets;
 use benilla_world::schedule::WorldStage;
 
-use super::kit::{play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits};
+use super::kit::{play_kit_ext, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The client's fixed dismount kit by SoundEntries `Name`, the constant.
@@ -62,7 +62,11 @@ fn dismount_sounds(
             KitRef::Name(DISMOUNT_KIT),
             Some(transform.translation),
             SoundCategory::Sfx,
-            PlayExtras { own, ..default() },
+            PlayExtras {
+                own,
+                priority: Priority::of_own(own), // `0x74714f`
+                ..default()
+            },
         ) {
             warn!("dismount kit ({DISMOUNT_KIT}): {err:#}");
         }

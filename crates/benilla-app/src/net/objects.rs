@@ -207,6 +207,13 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         // A unit's post-init replays the control update deferred for it (`0x7401e6`), ahead of a
         // player's own init (`0x6e82ac`); a parked one takes no post-init (`0x4d64ae`).
         if matches!(kind, EntityKind::Unit | EntityKind::Player) && !sc.parked.contains(guid) {
+            // Its post-init first signals `UNIT_PET` to its charmer, then its summoner (`0x7400f8`-`0x740127`).
+            for owner in [fields.unit_charmed_by(), fields.unit_summoned_by()]
+                .into_iter()
+                .flatten()
+            {
+                sc.ui.unit_signal(owner, "UNIT_PET", Vec::new());
+            }
             sc.ui
                 .world(move |world| crate::player::replay_deferred_control(world, guid));
         }
@@ -392,6 +399,10 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         let Some(&e) = sc.index.0.get(&guid) else {
             return;
         };
+        if kind == EntityKind::GameObject {
+            sc.commands
+                .queue(move |world: &mut World| crate::outdoor_pvp::object_enabled(world, guid));
+        }
         if matches!(kind, EntityKind::Unit | EntityKind::Player) {
             seed_attack_target(e, attack_target, &mut sc.commands);
         }
@@ -452,6 +463,9 @@ fn revive(
     }
     let mut store = parked.store().clone();
     let e = parked::respawn(guid, parked, pose, &mut sc.commands, &mut sc.index);
+    // A re-enabled capture point is listed again (`0x70ed50`).
+    sc.commands
+        .queue(move |world: &mut World| crate::outdoor_pvp::object_enabled(world, guid));
     if let Some(delta) = delta {
         // Our own guid never parks (`0x4d7278`), and a vehicle parks with no passengers.
         let merged = merge_into(
@@ -1751,6 +1765,7 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
         open_text,
         close_text,
         data,
+        size,
         quest_items,
     } = ev
     {
@@ -1762,9 +1777,12 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
             open_text,
             close_text,
             &data,
+            size,
             quest_items,
             &mut sc.go_templates,
         );
+        sc.commands
+            .queue(move |world: &mut World| crate::outdoor_pvp::template_landed(world, entry));
         sc.ui
             .world(move |world| crate::ui_item_text::go_template_landed(world, entry));
         // The combat log's callbacks on the template (`0x74fe90`), after the item text's by module (#1487).
@@ -2255,6 +2273,8 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     // The disable destroys the totem slot the unit holds (`0x73574a`).
     if let Some(&Guid(guid)) = ent.get::<Guid>() {
         ent.world_scope(|world| crate::ui_totem::unit_disabled(world, guid));
+        // A capture point's disable unlists it and clears its world state (`0x70ca30`).
+        ent.world_scope(|world| crate::outdoor_pvp::object_disabled(world, guid));
         // The disable removes the unit's chat bubble (`0x7350e3`).
         ent.world_scope(|world| crate::chat_bubble::unit_disabled(world, guid));
         // The active mover's disable zeroes the mover global, and runs no tail (`0x7351c8`).
@@ -2616,6 +2636,7 @@ fn gameobject_info(
     open_text: String,
     close_text: String,
     data: &[i32; 24],
+    size: f32,
     quest_items: [u32; 6],
     go_templates: &mut GameObjectTemplates,
 ) {
@@ -2628,6 +2649,7 @@ fn gameobject_info(
         open_text,
         close_text,
         data,
+        size,
         quest_items,
     );
 }
@@ -5733,6 +5755,8 @@ mod tests {
 
 #[cfg(test)]
 mod relay_tests;
+#[cfg(test)]
+mod unit_pet_tests;
 #[cfg(test)]
 mod update_tests;
 #[cfg(test)]

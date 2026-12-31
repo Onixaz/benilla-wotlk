@@ -2382,6 +2382,8 @@ fn quest_dialogs_and_the_escort_confirm() {
         })
     };
     let verbs = &["qtitle", "qdone"];
+    // The giver held, as the setter needs (`0x58c5bb`).
+    rig.packets(vec![npc_create(NPC, 0x2)], 1);
     let mut seen = Vec::new();
     for ev in [detail(), progress(), offer()] {
         seen.push(pin(&rig.packets(vec![ev], 2), DIALOG_EVENTS, verbs));
@@ -2420,19 +2422,27 @@ fn quest_dialogs_and_the_escort_confirm() {
         DIALOG_EVENTS,
         &[],
     ));
-    // No NPC is in view, so no panel takes the interact target (`0x58c5c7`) and nothing closes one: no `QUEST_FINISHED`.
+    // The giver is held, so each panel takes the interact target and closes the window open on it first (`0x58c6cc` -> `0x518d50`).
     let lines = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
         seen,
         vec![
             lines(&["QUEST_DETAIL | qtitle=Charz qdone=nil"]),
-            lines(&["QUEST_PROGRESS | qtitle=Charz qdone=1"]),
-            lines(&["QUEST_COMPLETE | qtitle=Charz qdone=nil"]),
+            lines(&[
+                "QUEST_FINISHED | qtitle=Charz qdone=nil",
+                "QUEST_PROGRESS | qtitle=Charz qdone=1",
+            ]),
+            lines(&[
+                "QUEST_FINISHED | qtitle=Charz qdone=1",
+                "QUEST_COMPLETE | qtitle=Charz qdone=nil",
+            ]),
             // The template is not cached: the turn-in waits for its answer (`0x6d1192`).
             lines(&[]),
             // Each handler fires its panel's event in its turn (`0x58dfb5`, then `0x58bb4c`).
             lines(&[
+                "QUEST_FINISHED | qtitle=Charz qdone=nil",
                 "QUEST_DETAIL | qtitle=Charz qdone=nil",
+                "QUEST_FINISHED | qtitle=Charz qdone=nil",
                 "QUEST_PROGRESS | qtitle=Charz qdone=1",
             ]),
             lines(&["QUEST_ACCEPT_CONFIRM Escort Charz"]),
@@ -2456,7 +2466,11 @@ fn a_dialog_and_a_slot_update_in_one_frame_fire_the_log_update_last() {
         })
     };
     let events = &["QUEST_DETAIL", "QUEST_LOG_UPDATE"];
-    rig.packets(vec![quest_template(0)], 3);
+    // The giver held, as the setter needs (`0x58c5bb`).
+    rig.packets(
+        vec![quest_template(0), npc_create(0xF130_0000_0100_0001, 0x2)],
+        3,
+    );
     let dialog_first = rig.packets(
         vec![
             detail(),
@@ -5867,9 +5881,15 @@ fn the_pet_setter_closes_the_pet_ui_for_a_new_hunter_pet() {
         ],
         3,
     );
+    // The pet names us its summoner, so its create signals first (`0x740127`).
     assert_eq!(
         lines(&hunter),
-        vec!["PET_UI_CLOSE", "UNIT_PET player", "PET_BAR_UPDATE"]
+        vec![
+            "UNIT_PET player",
+            "PET_UI_CLOSE",
+            "UNIT_PET player",
+            "PET_BAR_UPDATE"
+        ]
     );
     assert_eq!(
         lines(&again),
@@ -11001,7 +11021,7 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
                 }),
             );
         if publish {
-            crate::ui_quest::publish_panel(world);
+            crate::ui_quest::publish_panel(world, None);
         } else {
             // Published with no `QUEST_GREETING`, so the stock `PLAYER_ENTERING_WORLD` hide (`0x5281a6`, ahead of the quest part) finds no frame shown to close.
             crate::ui_script::live::with_live_world(world, |s| {
@@ -16437,6 +16457,35 @@ fn another_units_death_logs_once_per_watch_inside_its_update() {
     );
 }
 
+/// A party member's death line names it by the unit name (`0x6dc14c` -> `0x72a000`): with no
+/// name cached and `UNKNOWNOBJECT` empty it reads "Unknown Being" (`0x72a267`).
+#[test]
+fn a_party_members_death_line_names_an_uncached_member_unknown_being() {
+    const MATE: u64 = 0x42;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let list = group_list(1, &[("Othar", MATE)], MATE, 2);
+    rig.packets(vec![player_create(MATE), list], 3);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run("UNKNOWNOBJECT = ''").unwrap()
+    })
+    .expect("a VM");
+    let seen = rig.packets(
+        vec![SessionEvent::ObjectValues {
+            guid: MATE,
+            fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 0)]),
+        }],
+        2,
+    );
+    let text = |l: String| l.split("   ").next().unwrap_or_default().to_string();
+    let seen: Vec<String> = log_pin(&seen, &["CHAT_MSG_SYSTEM"], &[])
+        .into_iter()
+        .map(text)
+        .collect();
+    assert_eq!(seen, ["CHAT_MSG_SYSTEM Unknown Being has died."]);
+}
+
 /// Another player's death shows `ERR_PLAYER_DIED_S` ahead of its `UNIT_DIED` (`0x72923a` ->
 /// `0x6dc154`, then `0x72929d`) when it holds a party slot (`0x6dc13a`) and its dead bit is clear
 /// (`0x6dc0f9`-`0x6dc10b`): by the health watch or the destroy's death byte (`0x4d7682`), never by
@@ -16791,6 +16840,7 @@ fn a_game_object_answer_sends_the_held_entry() {
             open_text: String::new(),
             close_text: String::new(),
             data: [0; 24],
+            size: 1.0,
             quest_items: [0; 6],
         },
         &[
@@ -18454,6 +18504,46 @@ fn the_inebriation_line_names_an_image_holder_by_its_caster() {
             "CHAT_MSG_SYSTEM after".to_string(),
         ],
         "the holder reads as its aura's caster"
+    );
+}
+
+/// The inebriation line's unit name reads `UNKNOWNOBJECT` through the engine's string lookup
+/// (`0x72a256` -> `0x819d40`): an unnamed player reads its plural twin first.
+#[test]
+fn the_inebriation_line_reads_unknownobjects_plural_twin_first() {
+    use benilla_protocol::messages::InebriationThreshold;
+    const UNNAMED: u64 = 0x0000_0000_0000_0B0F;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.packets(vec![player_create(UNNAMED)], 2);
+    super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.run("UNKNOWNOBJECT_P1 = 'Someone'").unwrap()
+    })
+    .expect("a VM");
+    let other1 = global(&mut rig, "DRUNK_MESSAGE_OTHER1");
+    let added = rig.packets(
+        vec![
+            SessionEvent::InebriationThreshold(InebriationThreshold {
+                player: UNNAMED,
+                threshold: 0,
+                item: 0,
+            }),
+            motd_marker("after"),
+        ],
+        2,
+    );
+    assert_eq!(
+        system_lines(&added),
+        vec![
+            format!(
+                "CHAT_MSG_SYSTEM {}",
+                benilla_ui::strings::fill(&other1, &[benilla_ui::strings::Arg::S("Someone")])
+            ),
+            "CHAT_MSG_SYSTEM after".to_string(),
+        ]
     );
 }
 

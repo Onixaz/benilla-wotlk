@@ -117,6 +117,16 @@ fn weather(
     });
 }
 
+/// The client's own zeroing of a world state: the setter, the map refresh and
+/// `UPDATE_WORLD_STATES`, as an update's (`0x528635`-`0x528674`).
+pub(crate) fn clear_world_state(world: &mut World, key: u32) {
+    world.resource_scope(|world, mut states: Mut<WorldStates>| {
+        if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
+            world_states(None, vec![(key, 0)], &mut states, &mut ui);
+        }
+    });
+}
+
 /// The one setter `SMSG_INIT_WORLD_STATES` and `SMSG_UPDATE_WORLD_STATE` share (`0x526530`).
 fn world_states(
     scope: Option<(u32, u32, u32)>,

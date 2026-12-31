@@ -90,8 +90,15 @@ fn on_title_earned(In(ev): In<SessionEvent>, world: &mut World) {
         return;
     };
     // Then our name with `follow` on (`0x50c5cc`, `0x50c5e7`, `0x50c60d`, `0x50c61b` ->
-    // `0x72a000`): under an image aura it is the aura's caster's; empty while it is not cached.
-    let name = crate::nameplates::world_unit_name(world, me, true).unwrap_or_default();
+    // `0x72a000`): under an image aura it is the aura's caster's; while it is not cached, the unit
+    // name's text for a unit it cannot name (`0x72a24d`-`0x72a267`).
+    let name = match crate::nameplates::world_unit_name(world, me, true) {
+        Some(name) => name,
+        None => world
+            .get_non_send_resource::<benilla_ui::script::UiScript>()
+            .map(benilla_ui::script::UiScript::unknown_being)
+            .unwrap_or_default(),
+    };
     let Some(title) = benilla_ui::script::chosen_title_name(
         |_| Some(row),
         mask_id as i32,
@@ -211,7 +218,8 @@ mod tests {
     /// `0x50c520` takes our player and the title's row first (`0x50c59a`, `0x50c5a2`) and only then
     /// reads our name (`0x72a000`, which asks on a miss): a mask id no row has gives no line and
     /// sends no name query, even with our name not cached. A known row with the name not cached asks
-    /// once, and the line shows the title with an empty name.
+    /// once, and the line shows the unit name's text for a name it lacks: `UNKNOWNOBJECT` through
+    /// the string lookup, else "Unknown Being" (`0x72a24d`-`0x72a267`).
     #[test]
     fn an_unknown_title_asks_no_name() {
         let me = player_guid(1);
@@ -233,8 +241,18 @@ mod tests {
         assert_eq!(name_queries(&rx), vec![me], "a row: our name is asked");
         assert_eq!(
             lines(&world),
-            ["Earned:  the Patient"],
-            "empty while not cached"
+            ["Earned: Unknown Being the Patient"],
+            "no UNKNOWNOBJECT while not cached"
+        );
+        world
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .run(r#"UNKNOWNOBJECT = "Unknown" UNKNOWNOBJECT_P1 = "Someone""#)
+            .unwrap();
+        earned(&mut world, 1);
+        assert_eq!(
+            lines(&world)[1],
+            "Earned: Someone the Patient",
+            "the plural twin first"
         );
     }
 

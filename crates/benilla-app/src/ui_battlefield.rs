@@ -871,6 +871,8 @@ pub(crate) fn leave_world(world: &mut World) {
     // The auction house's close (`0x528d55`), ahead of the stable's.
     crate::ui_auction::leave_world(world);
     crate::ui_stable::leave_world(world);
+    // The capture point list empties (`0x528d87`).
+    crate::outdoor_pvp::leave_world(world);
     // The barber shop's close (`0x528da5`), then the encounter's part (`0x528db4`), ahead of the interaction close.
     crate::ui_barber::leave_world(world);
     crate::ui_instance::encounter_leave_world(world);

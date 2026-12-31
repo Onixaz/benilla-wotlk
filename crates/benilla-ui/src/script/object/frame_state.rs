@@ -1,5 +1,6 @@
 //! Frame methods: visibility, hierarchy, strata, level, scale, alpha, backdrop and input flags.
 
+use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Table, Value};
 
 use crate::script::region_map::{set_shared, Side};
@@ -78,11 +79,19 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
     m.set(
         "SetID",
-        lua.create_function(|lua, (this, id): (Table, i64)| {
+        lua.create_function(|lua, (this, id): (Table, NumArg)| {
             if !crate::script::taint::gate(lua, &this)? {
                 return Ok(());
             }
             let h = frame_handle_of(lua, &this)?;
+            // `is-number` or the usage error, then `_ftol2` (`0x49fb6e`) into the record's `+0xb0`.
+            let Some(id) = crate::script::binding_abi::number_of(lua, id)? else {
+                return Err(mlua::Error::runtime(format!(
+                    "Usage: {}:SetID(ID)",
+                    crate::script::tooltip::display_name(lua, h)
+                )));
+            };
+            let id = i64::from(crate::script::binding_abi::ftol(id));
             let mut model = crate::script::model_mut_of(lua);
             if let Some(f) = model.arena.frame_mut(h) {
                 f.wow_id = id;
@@ -410,12 +419,27 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
     m.set(
         "SetFrameLevel",
-        lua.create_function(|lua, (this, level): (Table, i64)| {
+        lua.create_function(|lua, (this, level): (Table, NumArg)| {
             if !crate::script::taint::gate(lua, &this)? {
                 return Ok(());
             }
             let h = frame_handle_of(lua, &this)?;
-            let lvl = level.clamp(0, i64::from(u16::MAX)) as u16;
+            // `is-number` or the usage error, then `_ftol2` (`0x49ea43`): a negative level, NaN and
+            // anything past the i32 range (`0x8000_0000`) included, raises (`0x49ea71`).
+            let Some(level) = crate::script::binding_abi::number_of(lua, level)? else {
+                return Err(mlua::Error::runtime(format!(
+                    "Usage: {}:SetFrameLevel(level)",
+                    crate::script::tooltip::display_name(lua, h)
+                )));
+            };
+            let level = crate::script::binding_abi::ftol(level);
+            if level < 0 {
+                return Err(mlua::Error::runtime(format!(
+                    "{}:SetFrameLevel(): Passed negative frame level: {level}",
+                    crate::script::tooltip::display_name(lua, h)
+                )));
+            }
+            let lvl = level.min(i32::from(u16::MAX)) as u16;
             // A script level change carries the same-strata children along: `0x49e9d0` calls
             // the frame-level set with `propagate = 1` (`0x49ea50`).
             crate::script::model_mut_of(lua)

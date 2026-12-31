@@ -1,6 +1,5 @@
 //! The character preview behind every booth that shows a character nobody stands in: the glue
-//! screens' select and create bodies ([`build_glue_preview`]) and the dressing room
-//! ([`build_dressup_preview`]), whose try-ons nobody in the world wears. Each reduces its look to
+//! screens' select and create bodies ([`build_glue_preview`]). Each reduces its look to
 //! a [`PreviewSpec`], and [`assemble`] builds it the world's way: the display cache, the geoset
 //! filter, the composited body, the cloak, and the helm, shoulders and held weapons as riders
 //! (the select build `0x4e3cd0` holds weapons in the hands, through its hand attach `0x4eacd0`).
@@ -12,9 +11,8 @@ use benilla_protocol::{
 use bevy::prelude::*;
 
 use crate::portrait::{
-    BoothTwins, DressUpBake, DressUpLook, DressUpPreview, GhostKit, GlueLook, GluePetBake,
-    GluePreview, GluePreviewBake, PetLook, PreviewBillboard, PreviewEffects, PreviewPart,
-    PreviewRider,
+    BoothTwins, GhostKit, GlueLook, GluePetBake, GluePreview, GluePreviewBake, PetLook,
+    PreviewBillboard, PreviewEffects, PreviewPart, PreviewRider,
 };
 use benilla_assets::materials::WowModelMaterial;
 
@@ -120,8 +118,8 @@ fn select_hold(equipment: &mut [CharEnumItem; 19], class: u8) -> RangedHold {
 pub(in crate::entities) enum RangedHold {
     /// Not at all: a non-Hunter's select and create builds.
     Skip,
-    /// Ranged-drawn, [`placement`]'s ranged arm: a bow left, the rest right. The dressing room and
-    /// a Hunter's create look (`0x4e128e`, a gun's main-hand flag) both land here.
+    /// Ranged-drawn, [`placement`]'s ranged arm: a bow left, the rest right: a Hunter's create
+    /// look (`0x4e128e`, a gun's main-hand flag).
     Drawn,
     /// In the left hand whatever the weapon: the select build passes its hand attach a false
     /// main-hand flag (`0x4e41f7`), which puts the ranged slot on `HandLeft`.
@@ -131,7 +129,7 @@ pub(in crate::entities) enum RangedHold {
 /// One preview's input: the body display, its appearance, and the worn equipment in the
 /// `SMSG_CHAR_ENUM` slot shape.
 pub(in crate::entities) struct PreviewSpec {
-    /// The race and sex body for a glue look, the player's own display for the dressing room.
+    /// The race and sex body of a glue look.
     pub(in crate::entities) display_id: u32,
     pub(in crate::entities) race: u8,
     pub(in crate::entities) sex: u8,
@@ -147,9 +145,7 @@ pub(in crate::entities) struct PreviewSpec {
     pub(in crate::entities) emblem: Option<benilla_formats::GuildEmblem>,
     /// `CHARACTER_FLAG_*` bits; only hide-helm and hide-cloak are read.
     pub(in crate::entities) flags: u32,
-    /// The ranged slot's hold ([`RangedHold`]); `ranged_in_hand` documents the dressing room's: its
-    /// remap and literal sheath 0 put a tried-on ranged weapon in a hand whatever its SheatheType,
-    /// as [`placement`]'s ranged arm does: a bow left, the rest right.
+    /// The ranged slot's hold ([`RangedHold`]).
     pub(in crate::entities) ranged_in_hand: RangedHold,
     /// The bags, in slot order; the last whose display has a model rides the quiver point
     /// (create `0x4e132f`, select `0x4e418b`). 0 for an empty slot.
@@ -359,105 +355,6 @@ pub(in crate::entities) fn build_glue_preview(
         billboards: a.billboards,
         grip: a.grip,
         ghost,
-        revision: bake.revision + 1,
-    };
-    state.built = true;
-}
-
-/// Assemble the dressing room's look, whose equipment [`crate::ui_dressup`] composed from the
-/// player's worn items and the try-ons; retries while an item model loads.
-pub(in crate::entities) fn build_dressup_preview(
-    preview: Res<DressUpPreview>,
-    mut bake: ResMut<DressUpBake>,
-    creatures: Option<Res<Creatures>>,
-    characters: Option<Res<Characters>>,
-    mut displays: Option<ResMut<ItemDisplays>>,
-    mut glows: Option<ResMut<ItemGlows>>,
-    sections: Option<Res<SkinSections>>,
-    mut images: ResMut<Assets<Image>>,
-    mut skin_composites: ResMut<SkinComposites>,
-    asset_server: Res<AssetServer>,
-    mut mats: benilla_world::model_render::M2BatchMaterials,
-    mut state: Local<DressUpState>,
-) {
-    if state.last_look != preview.look {
-        state.last_look = preview.look;
-        state.built = false;
-    }
-    if state.built {
-        return;
-    }
-
-    let Some(look) = preview.look else {
-        if bake.look.is_some() {
-            *bake = DressUpBake {
-                revision: bake.revision + 1,
-                ..default()
-            };
-        }
-        state.built = true;
-        return;
-    };
-
-    let Some(creatures) = creatures.as_deref() else {
-        return;
-    };
-    let spec = PreviewSpec {
-        display_id: look.display_id,
-        race: look.race,
-        sex: look.sex,
-        class: look.class,
-        skin: look.skin,
-        face: look.face,
-        hair_style: look.hair_style,
-        hair_color: look.hair_color,
-        facial_hair: look.facial_hair,
-        equipment: look.equipment,
-        emblem: look.emblem,
-        // No hide flags: `crate::ui_dressup` already left out a hidden worn helm or cloak, as
-        // `SetUnit` clones the live display pointers, and a mask here would hide a tried-on one.
-        flags: 0,
-        // The ranged slot here only holds a try-on: `SetUnit` clones the live model, which shows
-        // a ranged weapon only while ranged-drawn, so `crate::ui_dressup` leaves a worn one out.
-        ranged_in_hand: RangedHold::Drawn,
-        bags: [0; 4],
-    };
-    let Some(a) = assemble(
-        &spec,
-        &mut PreviewCtx {
-            creatures,
-            characters: characters.as_deref(),
-            displays: displays.as_deref_mut(),
-            glows: glows.as_deref_mut(),
-            sections: sections.as_deref(),
-            images: &mut images,
-            skin_composites: &mut skin_composites,
-            asset_server: &asset_server,
-            mats: &mut mats,
-        },
-    ) else {
-        return; // an item model is still loading: retry next frame
-    };
-
-    debug!(
-        "dressup preview: race {} sex {} display {} → {} parts, {} riders, {} camera-facing, \
-         {} effect model(s)",
-        look.race,
-        look.sex,
-        look.display_id,
-        a.parts.len(),
-        a.riders.len(),
-        a.billboards.len(),
-        a.effects.len(),
-    );
-    *bake = DressUpBake {
-        look: Some(look),
-        display_id: look.display_id,
-        parts: a.parts,
-        riders: a.riders,
-        effects: a.effects,
-        billboards: a.billboards,
-        grip: a.grip,
         revision: bake.revision + 1,
     };
     state.built = true;
@@ -1179,18 +1076,11 @@ pub(in crate::entities) struct PreviewState {
     built: bool,
 }
 
-/// [`build_dressup_preview`]'s per-run memory.
-#[derive(Default)]
-pub(in crate::entities) struct DressUpState {
-    last_look: Option<DressUpLook>,
-    built: bool,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The dressing room's and the glue screens' items, their glows and the ghost's effect models
+    /// The glue screens' items, their glows and the ghost's effect models
     /// all ride the same way: a model whose own bones move gets one rig for all its parts, each
     /// part riding as its skinned twin on it, as 12340's attachment pass animates every child of a
     /// model frame's scene (`0x82e550`); a resting model, or a part with no skinned twin, rides at
@@ -1372,10 +1262,10 @@ mod tests {
         }
     }
 
-    /// The mannequin skips the ranged slot (`0x4e3f34`); the dressing room hands a bow (15) to the
-    /// left and a gun, crossbow or wand (26) or a thrown weapon (25) to the right.
+    /// The mannequin skips the ranged slot (`0x4e3f34`); a Hunter's create look hands a bow (15)
+    /// to the left and a gun, crossbow or wand (26) or a thrown weapon (25) to the right.
     #[test]
-    fn the_dressing_room_hands_a_ranged_weapon_where_the_mannequin_drops_it() {
+    fn the_create_look_hands_a_ranged_weapon_where_the_mannequin_drops_it() {
         let ranged = |inv: u8| {
             let mut e = [CharEnumItem::default(); 19];
             e[ENUM_HELD[2]] = CharEnumItem {
@@ -1396,7 +1286,7 @@ mod tests {
                 "the select mannequin skips the ranged slot ({what})"
             );
             let wants = held_wants(&e, 0, 1, 0, RangedHold::Drawn);
-            assert_eq!(wants.len(), 1, "the dressing room holds the {what}");
+            assert_eq!(wants.len(), 1, "the create look holds the {what}");
             assert_eq!(wants[0].attach, hand, "{what} rides the right hand point");
             assert_eq!(wants[0].display, 8500);
         }
