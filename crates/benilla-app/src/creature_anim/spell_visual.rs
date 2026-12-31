@@ -1,6 +1,7 @@
 //! The spell-visual data (`SpellVisual.dbc` × `SpellVisualKit.dbc`) and the cast-edge router, the
 //! one place spell ids resolve to animations, sounds and effect models.
 
+pub(super) mod held_prop;
 #[cfg(test)]
 mod tests;
 
@@ -3815,6 +3816,7 @@ type AuraArmLanes<'w, 's> = (
     // Each unit's mount animation (`unit+0xb7c`), set by a mount aura's add and reset on its
     // removal for our own player (`0x724820`, `0x71e930`).
     Query<'w, 's, &'static mut MountAnim>,
+    Option<ResMut<'w, held_prop::HandProps>>,
 );
 
 /// One state-kit play the applied core admits: the unit, the spell and the play's guid;
@@ -4000,6 +4002,7 @@ pub(crate) fn arm_aura_state_fx(
         mut anim_effects,
         torsos,
         mut mount_anims,
+        mut props,
     ) = lanes;
     // No active player sees nothing gated (`0x72496a` returns on a null player).
     let self_player = self_store.iter().next();
@@ -4340,6 +4343,10 @@ pub(crate) fn arm_aura_state_fx(
             effects.len()
         );
         stow_for_weapon_effects(&mut sheaths, spells, entity, spell_id, &kit);
+        // The gate reads this play's models as up again.
+        if let Some(p) = props.as_mut() {
+            p.played(entity, spell_id);
+        }
         play_body_procs(&mut body, entity, spell_id, &kit);
         if let Some(trail) = kit.trail_proc() {
             trails.write(crate::weapon_trail::TrailArm { entity, trail });

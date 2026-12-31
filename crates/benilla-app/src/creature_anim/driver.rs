@@ -3671,6 +3671,18 @@ fn drive_unit(
         };
         let flags =
             select::kept_weapon_flags(catalog.map_or(0, |cat| cat.weapon_flags(anim)), cur, keeps);
+        // `0x738180` also decides whether held props may show: a stowing clip, a held cast or a
+        // target under a combat clip says no (`0x73822e`, `0x73833d`, `0x7383a0`), reaching the
+        // end says yes (`0x738432`), and every other leg leaves the answer.
+        if flags & 4 != 0 {
+            drv.clip_allows_props = false;
+        } else if cur != 2 {
+            if precast || (engaged && select::is_combat_anim(anim)) {
+                drv.clip_allows_props = false;
+            } else if !engaged && flags & (0x10 | 0x20) == 0 && (is_self || cur == sheath_byte) {
+                drv.clip_allows_props = true;
+            }
+        }
         if let Some(forced) =
             select::reconcile_sheath(cur, anim, flags, engaged, is_self, sheath_byte, mounted)
         {
