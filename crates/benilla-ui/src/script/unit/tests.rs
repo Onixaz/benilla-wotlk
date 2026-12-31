@@ -738,6 +738,14 @@ fn unitname_reads_unknownobject_for_a_resolved_unit_whose_name_is_in_flight() {
         s.eval::<String>(r#"return UnitName("pet")"#).unwrap(),
         "Unknown Being"
     );
+    // The engine's string lookup (`0x72a256` -> `0x819d40`) reads the plural twin first.
+    s.run(r#"UNKNOWNOBJECT = "Unknown" UNKNOWNOBJECT_P1 = "Someone""#)
+        .unwrap();
+    assert_eq!(
+        s.eval::<String>(r#"return UnitName("pet")"#).unwrap(),
+        "Someone"
+    );
+    s.run(r#"UNKNOWNOBJECT_P1 = nil"#).unwrap();
     // Two returns, the realm nil.
     assert_eq!(
         s.eval::<i64>(r#"local t = {UnitName("pet")}; return table.getn(t)"#)

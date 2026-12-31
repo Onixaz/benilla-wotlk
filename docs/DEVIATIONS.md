@@ -912,14 +912,19 @@ means and records the difference here.
   has it.
 - **benilla:** drops the status, so the unit takes its seat, and later leaves it, from where it is.
 
-### A flushed status naming a transport not held: a place on the old one read as the world's
+### A relayed status naming a transport not held: a place on the old one read as the world's
 
-- **12340:** A status, any but a teleport, that names a transport with no object takes its unit off
-  the one it has (`0x6ea378`), fails there (`0x6ea415`) and is not written (`0x6ea9d0`). Nothing
-  turns the unit's place back into the world, so until its next status it stands at its old
-  transport's local place as if that were a world one, near the map's origin.
-- **benilla:** stands it where the old transport carried it, for a status run by the flush ahead of
-  a monster move.
+- **12340:** A relayed status that names a transport with no object takes its unit off the one it
+  has (`0x6ea378`) and fails there (`0x6ea415`). One the queue or a flush runs is then not written
+  (`0x6ea9d0`), and nothing turns the unit's place back into the world: until its next status it
+  stands at its old transport's local place as if that were a world one, near the map's origin. One
+  due as it arrives has written its flags, place and facing before the change (`0x6eb8fa`,
+  `0x6eb90b`, `0x6eb939`), so it stands at the new transport's local place read as the world's. A
+  queued start or stop of a move, strafe, turn or ascent has changed the unit's flags before the
+  refusal (`0x6efa73`), so it moves off from there.
+- **benilla:** stands it where the old transport carried it, and writes no place or facing of the
+  new one's; a refused start or stop does not move it. A unit whose first move is such a status, with
+  no transport to leave, stands at the packet's own world place.
 
 ### Scene cull: the invisible stalker in a building
 
@@ -958,3 +963,11 @@ means and records the difference here.
   the new weapon itself (`0x725177`) with no such test. So a creature given another weapon while it
   stands in such a model shows it in its paw, until it sheathes or its model changes.
 - **benilla:** keeps the weapon off there too.
+
+### Quest markers: a unit back at its own size
+
+- **12340:** The mark over a unit is scaled against the unit's scale, so that it keeps one size, and
+  again at each step of a scale change (`0x724e06`, `0x724e4b`). The routine (`0x7444e0`) writes
+  nothing when the scale it works out is 1 (`0x744580`), which is meant for a mark just hung. So for a
+  unit that grew or shrank and comes back to scale 1, the mark keeps the step before the last.
+- **benilla:** writes that last step too.

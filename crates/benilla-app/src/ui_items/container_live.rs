@@ -261,16 +261,59 @@ impl ContainerLive<'_, '_> {
         clock: (std::time::Instant, f64),
     ) -> Option<Option<ContainerSlot>> {
         let me = self.me()?;
-        let guid = slot
-            .checked_sub(1)
+        let guid = self.slot_guid(me, lent, bag, slot, read);
+        Some(self.resolve(me, lent, bag, guid, clock))
+    }
+
+    /// The item guid in 1-based slot `slot` of container `bag`, 0 for none.
+    fn slot_guid(
+        &self,
+        me: &ObjectFields,
+        lent: &ContainerLent,
+        bag: i64,
+        slot: u32,
+        read: BagRead,
+    ) -> u64 {
+        slot.checked_sub(1)
             .and_then(|j| {
                 self.layout(me, lent, bag, read)?
                     .guids
                     .get(j as usize)
                     .copied()
             })
-            .unwrap_or(0);
-        Some(self.resolve(me, lent, bag, guid, clock))
+            .unwrap_or(0)
+    }
+
+    /// `GetContainerItemCooldown`'s read of one slot (`0x5d7dc0`-`0x5d7e45`), the bag named by Lua
+    /// index: off with no item object behind the slot's guid (`0x5d7de4`-`0x5d7ded`) or for a
+    /// charged item with no charge left, base charges above 0 and none left (`0x5d7df5`-`0x5d7e21`;
+    /// a negative base reads on), else the slot view's history read (`0x8090c0`). `None` with no
+    /// active player.
+    pub(crate) fn slot_cooldown(
+        &self,
+        lent: &ContainerLent,
+        bag: i64,
+        slot: u32,
+        clock: (std::time::Instant, f64),
+    ) -> Option<benilla_ui::script::InventoryItemCooldown> {
+        use benilla_ui::script::InventoryItemCooldown as Answer;
+        let me = self.me()?;
+        let guid = self.slot_guid(me, lent, bag, slot, BagRead::Index);
+        let Some(item) = (guid != 0).then(|| self.objects.object(guid)).flatten() else {
+            return Some(Answer::Off);
+        };
+        // The charge readers take the template with no callback (`0x706bf0`).
+        let template = self.items.template_cached(item.object_entry().unwrap_or(0));
+        let enchants = self.enchants.as_deref();
+        if crate::items::object_base_charges(item, template, enchants) > 0
+            && crate::items::object_charges_left(item, template, enchants) == 0
+        {
+            return Some(Answer::Off);
+        }
+        Some(Answer::History(
+            self.resolve(me, lent, bag, guid, clock)
+                .and_then(|v| v.cooldown),
+        ))
     }
 
     /// `HasKey()` at the call (`0x51ae80`): `None` with no active player.

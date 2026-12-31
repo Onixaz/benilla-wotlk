@@ -297,7 +297,9 @@ pub(crate) struct PressPick {
 impl PressPick {
     /// Whether the press was an Attack-cursor press, for the reference's new-target validation.
     pub(crate) fn attack(&self) -> bool {
-        self.cursor.kind == cursor_mode::CursorKind::Attack
+        self.attack_fork
+            .1
+            .unwrap_or(self.cursor.kind == cursor_mode::CursorKind::Attack)
     }
 
     /// The hit kind the click switches on ([`world_pick`]).

@@ -179,10 +179,15 @@ fn pusher(world: &World, guid: u64) -> Option<Pusher> {
 }
 
 /// A unit's name as its live object reads it (`0x72a000`, follow on): walks aura 279 to
-/// the creator, else reads the name cache (asking on a miss) with `UNKNOWNOBJECT` meanwhile.
+/// the creator, else reads the name cache (asking on a miss) and meanwhile gives its text for a
+/// unit it cannot name (`0x72a24d`-`0x72a267`); "" with no VM.
 pub(crate) fn live_unit_name(world: &World, guid: u64) -> String {
-    crate::nameplates::world_unit_name(world, guid, true)
-        .unwrap_or_else(|| global_text(world, "UNKNOWNOBJECT"))
+    crate::nameplates::world_unit_name(world, guid, true).unwrap_or_else(|| {
+        world
+            .get_non_send_resource::<UiScript>()
+            .map(UiScript::unknown_being)
+            .unwrap_or_default()
+    })
 }
 
 /// The push's item link (`0x61e360`): the record's rolled name and quality, the wire's random
@@ -615,6 +620,27 @@ mod tests {
         );
         assert_eq!(lines(&mut world).len(), 1, "no object, no line");
         assert!(fired(&mut world).is_empty());
+    }
+
+    /// The pusher's name is the unit name's (`0x72a000`): uncached, it reads the string lookup of
+    /// `UNKNOWNOBJECT`, its plural twin first, else "Unknown Being" when that is empty
+    /// (`0x72a24d`-`0x72a267`).
+    #[test]
+    fn an_uncached_pushers_name_is_the_unit_names_text_for_none() {
+        for (globals, name) in [
+            ("UNKNOWNOBJECT = ''", "Unknown Being"),
+            ("UNKNOWNOBJECT_P1 = 'Someone'", "Someone"),
+        ] {
+            let (mut world, _rx) = bench();
+            world.non_send_resource::<UiScript>().run(globals).unwrap();
+            template(&mut world, LINEN, "Linen Cloth", |_| {});
+            item_push(&mut world, push(THEM));
+            assert_eq!(
+                lines(&mut world),
+                [format!("{name} receives loot: {}.", linen_link("ffffffff"))],
+                "{globals}"
+            );
+        }
     }
 
     /// A record not cached is asked whoever the push names; the whole push runs from the record's

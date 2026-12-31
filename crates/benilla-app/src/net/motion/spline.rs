@@ -1,10 +1,12 @@
 //! The server-authored path walk ([`Spline`], `SMSG_MONSTER_MOVE`): the descriptor the animation
 //! reads, and the pose of a deck path or a body the movement layer does not move.
 
+use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
+use benilla_movement::spline::BACKWARD_PATH;
 use benilla_protocol::{CreateSpline, EntityKind, MonsterMoveFacing, SplineArc, SplineCycle};
 use bevy::prelude::*;
 
@@ -42,6 +44,9 @@ pub(crate) struct Spline {
     /// in 12340"). Z drops from it by the fall curve from rest and stops at the end's
     /// (`0x987d20`) and the facing stays (`0x98ca00`).
     pub(crate) fall_from: Option<f32>,
+    /// Spline flag `0x8000000`: the walk runs the unit backward (`0x98c770`), faced half a turn
+    /// from the tangent (`0x98ca00`).
+    pub(crate) backward: bool,
     /// Catmull-Rom evaluation, else straight segments: `flags & 0x42000` (`0x6f15c3`, `0x98c7b0`).
     pub(crate) catmull_rom: bool,
     /// The facing the unit takes when the walk ends (`0x6eb0b0`'s done branch).
@@ -325,10 +330,17 @@ impl Spline {
                     catmull_rom(pts, ends, i, t)
                 };
                 let (dx, dy, dz) = (dir[0], dir[1], dir[2]);
-                // A falling path keeps the facing, as a fixed one does (`0x98ca00`).
+                // A falling path keeps the facing, as a fixed one does (`0x98cbd8`).
                 let facing =
                     (!self.facing_fixed && self.fall_from.is_none() && dx * dx + dy * dy > 1e-6)
-                        .then(|| dy.atan2(dx));
+                        .then(|| {
+                            let yaw = dy.atan2(dx);
+                            if self.backward {
+                                (yaw - PI).rem_euclid(TAU)
+                            } else {
+                                yaw
+                            }
+                        });
                 let z = self.fall_z(now).unwrap_or(pos[2] + self.arc_height(now));
                 let pos = [pos[0], pos[1], z];
                 let dlen = (dx * dx + dy * dy + dz * dz).sqrt();
@@ -342,6 +354,12 @@ impl Spline {
             want -= len;
         }
         (*pts.last().unwrap(), None, 0.0)
+    }
+
+    /// The facing a backward path that sets none leaves: the kept one less π, on every step
+    /// (`0x98cc29`-`0x98cc53`).
+    fn turned_kept(&self, kept: f32) -> Option<f32> {
+        self.backward.then(|| (kept - PI).rem_euclid(TAU))
     }
 
     /// The flying `(pitch, bank)` in radians: pitch is the tangent's climb; bank is
@@ -359,7 +377,9 @@ impl Spline {
         if dlen <= 2.384e-7 {
             return (pitch, 0.0);
         }
-        let (tx, ty) = (f.cos(), f.sin());
+        // The bank is taken from the travel direction, not the turned facing (`0x98cc82`).
+        let travel = if self.backward { f + PI } else { f };
+        let (tx, ty) = (travel.cos(), travel.sin());
         let (ux, uy) = (dx / dlen, dy / dlen);
         let dot = (tx * ux + ty * uy).clamp(-1.0, 1.0);
         let cross = tx * uy - ty * ux;
@@ -427,6 +447,7 @@ pub(in crate::net) fn monster_move_spline(
     fall_from: Option<f32>,
     end_facing: MonsterMoveFacing,
     cycle: Option<SplineCycle>,
+    backward: bool,
 ) -> Option<Spline> {
     if stop || duration_ms == 0 || path.len() < 2 {
         return None;
@@ -439,6 +460,7 @@ pub(in crate::net) fn monster_move_spline(
         // `flying` is the decoder's `Flying | Catmullrom`.
         grounded: !flying,
         catmull_rom: flying,
+        backward,
         end_facing,
         deck,
         arc,
@@ -478,6 +500,7 @@ pub(in crate::net) fn create_spline(spline: CreateSpline) -> Option<Spline> {
         id: spline.id,
         grounded: !spline.flying,
         catmull_rom: spline.catmull_rom,
+        backward: spline.flags & BACKWARD_PATH != 0,
         end_facing: spline.final_facing,
         // The create block's spline tail names no transport; its path is in world coordinates.
         deck: None,
@@ -634,7 +657,7 @@ pub(in crate::net) fn sample_splines(
             let done = spline.finished(now);
             if let Some(mut rider) = rider.filter(|r| r.transport_guid == deck) {
                 rider.local_pos = wow_pos;
-                if let Some(f) = facing {
+                if let Some(f) = facing.or_else(|| spline.turned_kept(rider.local_orientation)) {
                     rider.local_orientation = f;
                 }
                 // A deck path's end angle is deck-local, like its points.
@@ -669,6 +692,8 @@ pub(in crate::net) fn sample_splines(
             } else {
                 Quat::from_rotation_y(f)
             };
+        } else if let Some(f) = spline.turned_kept(super::yaw_of(t.rotation)) {
+            t.rotation = Quat::from_rotation_y(f);
         }
         if let Some(was) = was {
             trace_ride(guid.map_or(0, |g| g.0), &spline, wow_pos, was, now);
@@ -722,7 +747,12 @@ fn tell_walked(
         ..Default::default()
     };
     let mut told = crate::creature_anim::move_event::Repicks::default();
-    told.path_ended(flags, mf::FORWARD, &stopped);
+    let moved = if spline.backward {
+        mf::BACKWARD
+    } else {
+        mf::FORWARD
+    };
+    told.path_ended(flags, moved, &stopped);
     if let Some(told) = told.take() {
         cue.tell(told);
     }
@@ -1101,9 +1131,37 @@ mod tests {
             catmull_rom: !grounded,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
             cycle: None,
+            backward: false,
         };
         let now = Instant::now();
         (spline, now)
+    }
+
+    /// A backward walk faces its tangent less π (`0x98cc29`); a fixed or falling one keeps the
+    /// facing. A flying one banks by its travel, not the turned facing.
+    #[test]
+    fn a_backward_path_faces_away_from_its_tangent() {
+        let line = vec![[0.0, 0.0, 0.0], [0.0, 10.0, 0.0]];
+        let (mut s, now) = spline_at(line, true, 0.5);
+        s.backward = true;
+        let facing = s.sample(now).1.expect("faced");
+        assert!((facing - 3.0 * PI / 2.0).abs() < 1e-5, "{facing}");
+        s.facing_fixed = true;
+        assert_eq!(s.sample(now).1, None);
+        s.facing_fixed = false;
+        s.fall_from = Some(0.0);
+        assert_eq!(s.sample(now).1, None);
+        assert_eq!(s.turned_kept(1.0), Some(1.0 + PI));
+        s.backward = false;
+        assert_eq!(s.turned_kept(1.0), None);
+
+        let turn = vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]];
+        let (mut s, now) = spline_at(turn, false, 0.48);
+        let forward = s.flight_attitude(now);
+        s.backward = true;
+        let back = s.flight_attitude(now);
+        assert!(forward.1.abs() > 0.1, "banked: {forward:?}");
+        assert!((forward.1 - back.1).abs() < 1e-4, "{forward:?} {back:?}");
     }
 
     /// A knockback (`MoveKnockbackFrom`: 2 yd high over 10 s, `a = 8h/T²`) arcs over the chord,
@@ -1260,6 +1318,72 @@ mod tests {
         .expect("a live walk");
         assert!(s.catmull_rom && s.grounded);
         assert!(matches!(s.end_facing, MonsterMoveFacing::Angle(a) if a == 2.0));
+    }
+
+    /// A backward path with a fixed facing turns the kept one half way round on every step, as the
+    /// mover's does (`0x98cc29`), in the world and on a deck.
+    #[test]
+    fn a_fixed_backward_path_turns_the_kept_facing_each_step() {
+        const SHIP: u64 = 5;
+        for deck in [None, Some(SHIP)] {
+            let mut app = App::new();
+            app.init_resource::<Time>()
+                .add_systems(Update, sample_splines);
+            let (mut s, _) = spline_at(vec![[0.0; 3], [10.0, 0.0, 0.0]], true, 0.1);
+            s.duration = Duration::from_secs(1000);
+            (s.backward, s.facing_fixed, s.deck) = (true, true, deck);
+            let unit = app
+                .world_mut()
+                .spawn((s, Transform::from_rotation(Quat::from_rotation_y(1.0))))
+                .id();
+            if deck.is_some() {
+                app.world_mut()
+                    .entity_mut(unit)
+                    .insert(crate::transport::TransportRider {
+                        transport_guid: SHIP,
+                        local_pos: [0.0; 3],
+                        local_orientation: 1.0,
+                        seat: -1,
+                    });
+            }
+            for turned in [1.0 + PI, 1.0] {
+                app.update();
+                let yaw = match app.world().get::<crate::transport::TransportRider>(unit) {
+                    Some(rider) => rider.local_orientation,
+                    None => {
+                        super::super::yaw_of(app.world().get::<Transform>(unit).unwrap().rotation)
+                    }
+                };
+                let off = (yaw - turned + PI).rem_euclid(TAU) - PI;
+                assert!(off.abs() < 1e-4, "{deck:?}: {yaw} {turned}");
+            }
+        }
+    }
+
+    /// A create's walk runs backward on its flags' backward bit (`0x6f1240`).
+    #[test]
+    fn a_created_backward_walk_is_backward() {
+        let s = create_spline(CreateSpline {
+            path: vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
+            id: 7,
+            time_passed_ms: 0,
+            duration_ms: 12_000,
+            flying: false,
+            cyclic: false,
+            enter_cycle: false,
+            duration_mods: [1.0, 1.0],
+            phantoms: [[0.0; 3]; 2],
+            run_mode: true,
+            arc: None,
+            facing_fixed: false,
+            falling: false,
+            final_facing: MonsterMoveFacing::Angle(2.0),
+            catmull_rom: true,
+            flags: BACKWARD_PATH,
+            effect_start_ms: 0,
+        })
+        .expect("a live walk");
+        assert!(s.backward);
     }
 
     /// A walk that ends hands its final facing on; one with none leaves nothing.
@@ -1771,6 +1895,7 @@ mod server_moved_players {
             catmull_rom: false,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
             cycle: None,
+            backward: false,
         });
     }
 

@@ -46,12 +46,164 @@ pub(crate) struct FrameBody {
 /// advances on the frame's own update, by the elapsed time in milliseconds (`0x960280`: `0x81c9c0`
 /// at `0x960313`).
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
-// The portraits' and panes' spawners, which a later part moves onto frame units, are the first
-// to make either.
-#[allow(dead_code)]
 pub(crate) enum FrameClock {
     Still,
     Live,
+}
+
+/// How a frame unit built from a creature display alone is dressed. `PlayerModel:SetCreature`
+/// (`0x597960`) builds the record's display (`0x597700`) with the creature-display code the world
+/// calls (`0x4f20c0`): the model's folder and each non-empty texture variation as replaceable
+/// texture 11 + i (`0x825260` at `0x4f21a5`), then the display's particle colour (`0x4ea9e0` at
+/// `0x4f21c5`), and nothing else. Its `SetModel` is the base's (`0x9600e0`), which dresses
+/// nothing: no `CreatureDisplayInfoExtra` row reaches the stable's pane, a `<PlayerModel>`. A
+/// `DressUpModel`'s `SetModel` (`0x5989e0`) dresses a creature by its extra row too, but only when
+/// the row names a baked texture (`0x598c77`-`0x598db2`): the dressing rooms and the companion
+/// page's pane, a `<DressUpModel>` (`PetPaperDollFrame.xml:679`).
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CreatureDress {
+    /// The display's skins and particle colour alone: `PlayerModel`'s.
+    Skins,
+    /// The skins, then the extra row's look, baked texture and eleven item displays when the row
+    /// has a bake name: `DressUpModel`'s.
+    Extra,
+}
+
+impl CreatureDress {
+    /// The dress a pane of `kind` gives a creature: `0x597700` hands the model to the frame's own
+    /// `SetModel` (vtable `+0xe4` at `0x597794`), `0x5989e0` in `DressUpModel` (`0xa147a4`), the
+    /// base `0x9600e0` in `PlayerModel` and `TabardModel`.
+    pub(crate) fn of_pane(kind: Option<benilla_ui::widget::FrameKind>) -> Self {
+        match kind {
+            Some(benilla_ui::widget::FrameKind::DressUpModel) => Self::Extra,
+            _ => Self::Skins,
+        }
+    }
+}
+
+/// A frame unit built from a creature display ([`spawn_creature_unit`]).
+pub(crate) struct FrameCreature {
+    pub(crate) display_id: u32,
+    pub(crate) layer: RenderLayers,
+    pub(crate) clock: FrameClock,
+    pub(crate) dress: CreatureDress,
+}
+
+/// Stands a creature display's model in a frame's scene, under `parent`, as `SetCreature` builds
+/// one (`0x597700`): a fresh model of the display on every call (`0x81f8f0` at `0x597772`, no
+/// reuse by display), dressed by the world's creature path ([`super::attach`]) as
+/// [`CreatureDress`] says, its emitters and ribbons with it, armed by the frame
+/// ([`arm_frame_units`]: `0x832ab0(-1, 0, -1, 0, 1.0, 1, 1)` at `0x5977aa`). At scale 1: the build
+/// reads no scale off the display (`+0x10`). Despawn the returned root to clear it.
+pub(crate) fn spawn_creature_unit(
+    commands: &mut Commands,
+    unit: FrameCreature,
+    parent: Entity,
+) -> Entity {
+    commands
+        .spawn((
+            FrameBody {
+                net: NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: Some(unit.display_id),
+                    scale: 1.0,
+                },
+                layer: unit.layer,
+                source: None,
+            },
+            unit.clock,
+            unit.dress,
+            Transform::IDENTITY,
+            Visibility::default(),
+            ChildOf(parent),
+        ))
+        .id()
+}
+
+/// A character look a frame unit is dressed in, given by its frame rather than copied from a
+/// world unit: the dressing room's (`DressUpModel`, `0x5989e0`: its component `0x4f0980`, look
+/// `0x4dfda0`/`0x4f24d0`, items through the try-on worker `0x5980d0`), whose calls are the world's
+/// character calls (`0x4f0980`, `0x4f24d0`, `0x4f2830`, `0x4eacd0`). Its
+/// [`super::Equipment`] and held models come from the world resolve's own per-slot fill
+/// (`super::equipment::dress_frame_looks`). Replacing it re-dresses the same unit in place, as a
+/// try-on edits the pane's component (`[+0x380]`) and makes no new model, so the unit's sequence
+/// runs on; a new model is a new unit.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct FrameLook {
+    /// The body's display.
+    pub(crate) display_id: u32,
+    pub(crate) race: u8,
+    pub(crate) sex: u8,
+    pub(crate) class: u8,
+    pub(crate) skin: u8,
+    pub(crate) face: u8,
+    pub(crate) hair_style: u8,
+    pub(crate) hair_color: u8,
+    pub(crate) facial_hair: u8,
+    /// Worn `ItemDisplayInfo` ids by equipment slot, in the `SMSG_CHAR_ENUM` shape (helm 0,
+    /// shoulders 2, cloak 14, tabard 18). The held slots 15 to 17 are not read: [`Self::held`]
+    /// places them.
+    pub(crate) equipment: [benilla_protocol::CharEnumItem; 19],
+    /// Main hand, off hand, ranged: each item with the attachment its caller's hold rule hangs it
+    /// at. Its `enchant_visual` is the `ItemVisuals` id passed to the hand attach (`0x4eacd0`),
+    /// which takes the display's own when 0.
+    pub(crate) held: [Option<(benilla_protocol::CharEnumItem, u16)>; 3],
+    /// A quiver's display, hung at the quiver point.
+    pub(crate) bags_quiver: Option<u32>,
+    pub(crate) emblem: Option<benilla_formats::GuildEmblem>,
+}
+
+impl FrameLook {
+    /// The held slots of `equipment` hung in hand, melee and ranged drawn alike: the dressing
+    /// room's try-on worker hangs every held item in a hand (`0x5984df`-`0x598763`, the hand
+    /// attach `0x4eacd0` at `0x59874d`), a main-hand item right, an off-hand one left or, a
+    /// shield, on the forearm, a bow left and the other ranged weapons right ([`placement`]'s
+    /// drawn arms, sheathe type 0).
+    ///
+    /// [`placement`]: super::equipment::placement
+    pub(crate) fn drawn_held(
+        equipment: &[benilla_protocol::CharEnumItem; 19],
+    ) -> [Option<(benilla_protocol::CharEnumItem, u16)>; 3] {
+        std::array::from_fn(|slot| {
+            let item = equipment[15 + slot];
+            if item.display_id == 0 {
+                return None;
+            }
+            let state = if slot == 2 { 2 } else { 1 };
+            super::equipment::placement(slot, u32::from(item.inventory_type), 0, state)
+                .map(|attach| (item, attach))
+        })
+    }
+}
+
+/// Stands a [`FrameLook`] body in a frame's scene, under `parent`: a fresh model of its display,
+/// dressed by the world's character path, armed by the frame ([`arm_frame_units`]). Despawn the
+/// returned root to clear it; insert a new [`FrameLook`] to re-dress it in place.
+pub(crate) fn spawn_look_unit(
+    commands: &mut Commands,
+    look: FrameLook,
+    layer: RenderLayers,
+    clock: FrameClock,
+    parent: Entity,
+) -> Entity {
+    commands
+        .spawn((
+            FrameBody {
+                net: NetEntity {
+                    kind: benilla_protocol::EntityKind::Player,
+                    display_id: Some(look.display_id),
+                    scale: 1.0,
+                },
+                layer,
+                source: None,
+            },
+            clock,
+            look,
+            Transform::IDENTITY,
+            Visibility::default(),
+            ChildOf(parent),
+        ))
+        .id()
 }
 
 /// The frame unit's own arm has run ([`arm_frame_units`]).
@@ -107,6 +259,11 @@ pub(crate) struct FrameSources<'w, 's> {
 pub(crate) struct FrameKitModels(pub(crate) Vec<(String, Option<u16>)>);
 
 impl FrameSources<'_, '_> {
+    /// Whether `entity` is a world unit a frame can copy.
+    pub(crate) fn is_unit(&self, entity: Entity) -> bool {
+        self.units.contains(entity)
+    }
+
     /// A copy of `source` for the scene on `layer`, under `parent`, as `PlayerModel:SetUnit` makes
     /// one (`0x5975e0`, `0x81f970` at `0x5975b0`) and the round portrait too (`0x6196d8`): the
     /// unit's model, its worn look, what it holds and the effect models hung on it
@@ -623,6 +780,28 @@ impl<'a> SceneOf<'a> {
 mod tests {
     use super::*;
     use benilla_protocol::EntityKind;
+
+    /// The `SetModel` slot (`+0xe4`) a creature's build calls (`0x597794`): `0x5989e0` in
+    /// `DressUpModel` (`0xa147a4`) dresses by the extra row; `PlayerModel` and `TabardModel` keep the
+    /// base `0x9600e0`, skins alone, as does a pane that isn't there.
+    #[test]
+    fn a_panes_kind_picks_how_it_dresses_a_creature() {
+        use benilla_ui::widget::FrameKind;
+        assert_eq!(
+            [
+                FrameKind::DressUpModel,
+                FrameKind::PlayerModel,
+                FrameKind::TabardModel,
+            ]
+            .map(|k| CreatureDress::of_pane(Some(k))),
+            [
+                CreatureDress::Extra,
+                CreatureDress::Skins,
+                CreatureDress::Skins
+            ]
+        );
+        assert_eq!(CreatureDress::of_pane(None), CreatureDress::Skins);
+    }
 
     /// A model with Stand (clip 0) alone.
     fn standing() -> benilla_assets::ModelAnimations {

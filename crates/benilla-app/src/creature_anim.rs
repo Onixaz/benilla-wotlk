@@ -979,6 +979,8 @@ pub(crate) struct SwingMessage {
     /// 8 deflect.
     pub(crate) victim_state: u32,
     pub(crate) damage: u32,
+    /// The amount a shield took, nonzero for a partial or a full block (`0x755748`).
+    pub(crate) blocked: u32,
     /// `0x754fd0`'s display verdict: it gates the floating number and the weapon's hit sound (`0x755a87`) alone.
     pub(crate) displayed: bool,
     /// The first sub-damage's school mask, the round's `UNIT_COMBAT` school (`0x5133b0`).
@@ -1631,6 +1633,8 @@ pub(crate) struct AnimDriver {
     /// A masked upper-body one-shot on the SpineLow bone while bone 0 drives the legs; a
     /// full-body one lives in `Mode::Swing` until locomotion transplants it here.
     overlay: Option<Overlay>,
+    /// `[unit+0xa30] & 0x10000`: the last sheath reconcile to decide it let held props show.
+    clip_allows_props: bool,
     /// What a wound a model's key raises later in the frame plays from; `None` while dead.
     flinch: Option<driver::wound::Flinch>,
     /// What started last frame's fall, whose change to a jump is the jump event (`0x73ed7b`).
@@ -1921,6 +1925,8 @@ impl Default for AnimDriver {
             sheath_swap: None,
             sheath_animate_from: None,
             overlay: None,
+            // The first play's reconcile settles it.
+            clip_allows_props: true,
             flinch: None,
             fall: None,
             fall_loud: false,
@@ -2163,6 +2169,8 @@ impl Plugin for CreatureAnimPlugin {
             .init_resource::<MorphLatch>()
             // The kit plays waiting on a beam, held and played by the cast router.
             .init_resource::<BeamKitWaits>()
+            // The held props a drawn weapon or a cast has cleared.
+            .init_resource::<spell_visual::held_prop::HandProps>()
             .add_systems(
                 Startup,
                 (
@@ -2208,6 +2216,8 @@ impl Plugin for CreatureAnimPlugin {
                     // The move's tier and its ToFly/ToGround one-shot, before the driver reads them.
                     (spline_tier::apply_spline_tiers, flourish_to_anim).chain(),
                     drive_animations,
+                    // Behind the driver, whose sheath state and reconcile it reads.
+                    spell_visual::held_prop::gate_held_props,
                     // Behind the driver, whose plays set the sheath state it tests (`0x715ba3`).
                     crate::weapon_trail::fire_weapon_trails,
                     drive_hand_grip,

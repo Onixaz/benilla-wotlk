@@ -1147,9 +1147,10 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
     } = p;
     let mut steps = Vec::new();
     // A unit's name as the combat, XP, honor and emote lines read it in the call (`0x72a000`, with
-    // `follow` naming an image-aura holder by its caster; `0x74d750`): the cached name, asked on a
-    // miss, and `UNKNOWNOBJECT` meanwhile (`0x74d8ef`); none for guid 0.
-    let unit_name = |guid: u64, follow: bool| -> String {
+    // `follow` naming an image-aura holder by its caster): the cached name, asked on a miss, and
+    // meanwhile the unit name's text for a unit it cannot name (`0x72a24d`-`0x72a267`); none for
+    // guid 0.
+    let unit_name = |guid: u64, follow: bool| -> Option<String> {
         let in_view = |g: u64| guids.0.get(&g).copied();
         (guid != 0)
             .then(|| {
@@ -1170,8 +1171,17 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
             })
             .flatten()
             .map(str::to_string)
-            .or_else(|| super::combat::global_string(&script, "UNKNOWNOBJECT"))
-            .unwrap_or_default()
+    };
+    // The unit name's lines: XP, honor and the emote's "at you" (`0x72a000`).
+    let unit_name_line = |guid: u64, follow: bool| -> String {
+        unit_name(guid, follow).unwrap_or_else(|| script.unknown_being())
+    };
+    // The combat lines name by guid (`0x74d750`), which reads an empty name as none and gives its
+    // own text for it (`0x74d8e6`-`0x74d90b`).
+    let object_name = |guid: u64, follow: bool| -> String {
+        unit_name(guid, follow)
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| script.unknown_object())
     };
     // The active player's level, which each quest link's colour reads (`0x50a342`-`0x50a356`).
     let player_level = self_guid
@@ -1276,7 +1286,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                 let (text, clean) = crate::npc_text::substitute_checked(
                     &msg.text,
                     &crate::npc_text::MacroContext {
-                        subject: subject.as_ref(),
+                        subject: Some(&subject),
                         states: &states,
                         achievement: link.as_deref(),
                     },
@@ -1502,7 +1512,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
         ChatLine::XpGain { line } => {
             // The victim's name read in the call, `follow` on (`0x50b20a`, `0x50b23e`): never held.
             let victim = line.victim();
-            let name = (victim != 0).then(|| unit_name(victim, true));
+            let name = (victim != 0).then(|| unit_name_line(victim, true));
             let line = xp_gain_line(&line, name.as_deref(), &globals(&script));
             if let Some(text) = line {
                 steps.push(Step::Route(ChatEvent::text_only(
@@ -1526,7 +1536,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
             if victim != 0 && store.is_none() {
                 return Built::Steps(steps);
             }
-            let name = store.map(|_| unit_name(victim, true));
+            let name = store.map(|_| unit_name_line(victim, true));
             // `rank < 0` takes `COMBATLOG_HONORGAIN_NO_RANK`; `rank >= 0` takes
             // `COMBATLOG_HONORGAIN` (`0x50b717`-`0x50b72f`). The title's side is the victim's
             // faction template group: Horde (`0x4`) side 0, else Alliance (`0x2`) side 1
@@ -1602,7 +1612,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                 return Built::Steps(steps);
             };
             // Our unit's name for the "at you" test, `follow` on (`0x503753`), never waited on.
-            let your_name = unit_name(me, true);
+            let your_name = unit_name_line(me, true);
             let event = text_emote_event(
                 &cat.0,
                 text_id,
@@ -1671,11 +1681,11 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                     line.fills.subject = name.to_string();
                 } else {
                     let follow = crate::nameplates::named_by_unit_walk(line.subject);
-                    line.fills.subject = unit_name(line.subject, follow);
+                    line.fills.subject = object_name(line.subject, follow);
                 }
             }
             if let super::combat::Named::Unit(guid) = line.named {
-                line.fills.named = unit_name(guid, crate::nameplates::named_by_unit_walk(guid));
+                line.fills.named = object_name(guid, crate::nameplates::named_by_unit_walk(guid));
             }
             let composed = super::combat::compose_line(&script, line.family, line.me, &line.fills);
             if let Some(text) = composed {
@@ -2565,43 +2575,41 @@ fn is_pet_guid(guid: u64) -> bool {
     (guid >> 32) as u32 & 0xf0f0_0000 == 0xf040_0000
 }
 
-/// The `$`-macro parser's subject (`0x579590`): the unit in view, else the player name record;
-/// its name is the receiver's sent name first, then the unit's, then the record's. `None` when
-/// there is neither unit, record nor name, which fails every person token.
+/// The `$`-macro parser's subject (`0x579590`): the receiver's name as the add holds it, and the
+/// unit in view under its guid, else the player name record.
 fn macro_subject(
     guid: u64,
     receiver_name: Option<&str>,
     index: &crate::net::GuidIndex,
     stores: &Query<&ObjectStore>,
     names: &NameCache,
-) -> Option<crate::npc_text::Subject> {
-    let store = index.0.get(&guid).and_then(|e| stores.get(*e).ok());
-    let record = is_player_guid(guid)
-        .then(|| names.peek(guid))
-        .flatten()
-        .filter(|_| store.is_none());
-    if store.is_none() && record.is_none() && receiver_name.is_none() {
-        return None;
-    }
-    let name = receiver_name
-        .or_else(|| store.and_then(|s| names.peek_unit(guid, Some(s))))
-        .or(record)
-        .unwrap_or_default()
-        .to_string();
-    let (race, class, gender) = match store {
-        Some(s) => (
-            s.0.unit_race().unwrap_or(0),
-            s.0.unit_class().unwrap_or(0),
-            s.0.unit_gender().unwrap_or(0),
-        ),
-        None => names.player_traits(guid).unwrap_or((0, 0, 0)),
+) -> crate::npc_text::Subject {
+    use crate::npc_text::Found;
+    let found = match index.0.get(&guid).and_then(|e| stores.get(*e).ok()) {
+        Some(s) => {
+            let name = names.peek_unit(guid, Some(s)).unwrap_or_default().into();
+            let gender = s.0.unit_gender().unwrap_or(0);
+            Some(if is_player_guid(guid) {
+                let race = s.0.unit_race().unwrap_or(0);
+                let class = s.0.unit_class().unwrap_or(0);
+                let traits = Some((race, class, gender));
+                Found::Player { name, traits }
+            } else {
+                Found::Creature { name, gender }
+            })
+        }
+        None => is_player_guid(guid)
+            .then(|| names.peek(guid))
+            .flatten()
+            .map(|name| Found::Player {
+                name: name.into(),
+                traits: names.player_traits(guid),
+            }),
     };
-    Some(crate::npc_text::Subject {
-        name,
-        race,
-        class,
-        gender,
-    })
+    crate::npc_text::Subject {
+        sent_name: receiver_name.map(str::to_string),
+        found,
+    }
 }
 
 /// The add's sender test, on the guid and not the chat type: a line sent without its sender's

@@ -434,6 +434,12 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
             BindingInput::Fire(FiredInput::CameraZoomOut(yards)) => {
                 crate::player::camera_zoom::zoom_in_call(world, -yards);
             }
+            BindingInput::Fire(FiredInput::MoveViewStart(motion, factor)) => {
+                crate::player::camera_view::motion::start_in_call(world, motion, factor);
+            }
+            BindingInput::Fire(FiredInput::MoveViewStop(motion)) => {
+                crate::player::camera_view::motion::stop_in_call(world, motion);
+            }
         })
         .is_some();
     }
@@ -1391,6 +1397,23 @@ pub(crate) fn pet_press(
         return crate::ui_pet::PetCast::Done;
     }
     out
+}
+
+/// The unit right-click's Attack order for the unit we possess (`0x7315d4` -> `0x5d4620`), `guid`
+/// passed as it is.
+pub(crate) fn order_pet_attack(world: &mut World, guid: u64) {
+    step_ran(world.run_system_cached_with(order_pet_attack_step, guid));
+    crate::ui_script::live::fire_handler_events(world);
+}
+
+fn order_pet_attack_step(
+    In(guid): In<u64>,
+    mut press: crate::ui_pet::PetPress,
+    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+) {
+    pet_press(&mut press, &mut StepSink(&mut ui), |p, s| {
+        p.attack_at(guid, s)
+    });
 }
 
 /// A pet press that forked to the cast ladder (`0x5d445a`): run it with the pet as caster.

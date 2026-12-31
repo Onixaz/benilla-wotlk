@@ -695,6 +695,7 @@ pub(crate) fn sync_companion_booth(
     };
     let pane = script.model_pane("CompanionModelFrame");
     let yaw = pane.as_ref().map_or(0.61, |m| m.facing);
+    let call = pane.as_ref().map_or(0, |m| m.creature_set);
     let display = pane
         .and_then(|m| m.creature)
         .and_then(|entry| names.creature_record(entry))
@@ -705,6 +706,15 @@ pub(crate) fn sync_companion_booth(
     }
     if booth.display_id != display {
         booth.display_id = display;
+    }
+    if booth.call != call {
+        booth.call = call;
+    }
+    let dress = crate::entities::frame_scene::CreatureDress::of_pane(
+        script.model_pane_kind("CompanionModelFrame"),
+    );
+    if booth.dress != dress {
+        booth.dress = dress;
     }
 }
 

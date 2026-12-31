@@ -257,8 +257,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // GetItemCooldown(item) (`0x510fc0`) → start, duration, enable: the history read of the
-    // template's first on-use spell, or with none the worn copy's use enchant (`0x5a86b0`), keyed
-    // with the item (`0x809030`), held or not; 0, 0, 0 with no record or no spell. The record's
+    // template's first positive on-use spell (`0x809030`), or with no on-use spell the worn copy's
+    // use enchant (`0x5a86b0`), keyed with the item, held or not; 0, 0, 0 with no record, with
+    // no spell, and for a template whose only on-use spell is `-1` (`0x809074`). The record's
     // read leaves a callback, so a miss asks. Without a live view, a carried stack's.
     g.set(
         "GetItemCooldown",
@@ -270,12 +271,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if id == 0 {
                     return Ok((0.0, 0.0, 0));
                 }
-                if item_record(&model, id).is_none() {
+                let Some(view) = item_record(&model, id) else {
                     super::item_stats::ask_item_record(&mut model, id);
                     return Ok((0.0, 0.0, 0));
-                }
-                let spell = super::item_search::use_spell(&model, id)
-                    .or_else(|| super::item_search::enchant_use_spell(&model, id));
+                };
+                // A template that names an on-use spell (`0x706b90`: a block with trigger 0)
+                // searches no worn copy (`0x5a86c4`); its read takes the first positive one, and
+                // none reads nothing. Both picks come off the one view.
+                let spell = if view.item_spells.iter().any(|s| s.trigger == 0) {
+                    super::item_search::history_spell(&view.item_spells)
+                } else {
+                    super::item_search::enchant_use_spell(&model, id)
+                };
                 let Some(spell) = spell else {
                     return Ok((0.0, 0.0, 0));
                 };

@@ -30,6 +30,7 @@ pub(crate) mod wire_audit;
 pub(crate) use motion::{flush_relay, leave_transport};
 pub(crate) use objects::{run_monster_move, tear_down, STAND_STATE_DEAD, UNIT_FLAG2_FEIGN_DEATH};
 pub(crate) use parked::ParkedObjects;
+pub(crate) use world::clear_world_state;
 mod session;
 mod world;
 pub(crate) use session::{control_flag_half, LoadedMap};
@@ -2367,10 +2368,12 @@ pub(crate) enum ClientCommand {
     ItemNameQuery {
         entry: u32,
     },
-    /// An account-data request or upload in the world ([`crate::account_data`]). With the world
-    /// stream over and the link parked, as after the logout an Exit Game makes, it goes out on the
-    /// parked session, where 12340's UI shutdown sends it (`0x6b9b90`).
+    /// An account-data request or upload in the world ([`crate::account_data`]). With no world
+    /// writer and the link parked, it goes out on the parked session.
     AccountData(crate::account_data::Wire),
+    /// The world is left and the teardown's sends are queued ahead of this: the write thread may
+    /// hand the writer back to the character park. Nothing goes on the wire.
+    LeftWorld,
     /// A barrier: answered once every command before it is on the wire, the parked session's
     /// included.
     Flush(crossbeam_channel::Sender<()>),

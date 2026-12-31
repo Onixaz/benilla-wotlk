@@ -448,6 +448,7 @@ fn a_unit_on_a_path_picks_by_the_paths_speed() {
             catmull_rom: false,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
             cycle: None,
+            backward: false,
         });
         app.update();
         assert_eq!(gait_of(&app, unit), Some(gait), "{length} yd/s");
@@ -687,6 +688,7 @@ fn a_path_replaced_in_the_air_keeps_the_jump_start_unless_it_landed() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     for (landed, _at) in [(false, 0.1), (true, 0.0)] {
         let (mut app, _, unit) = body(Body::Watched);
@@ -1619,6 +1621,7 @@ fn knocked(ago: f32) -> (App, Entity) {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     });
     app.update();
     app.update();

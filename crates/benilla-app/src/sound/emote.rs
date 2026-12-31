@@ -15,7 +15,9 @@ use crate::ui_social::SocialState;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
-use super::kit::{play_kit_ext, Follow, KitRef, Latch, PlayExtras, SoundCategory, SoundKits};
+use super::kit::{
+    play_kit_ext, Follow, KitRef, Latch, PlayExtras, Priority, SoundCategory, SoundKits,
+};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The race and sex a unit's voice kit is picked by: the descriptor's while the display is native,
@@ -169,6 +171,7 @@ fn voice_extras(voice: &EmoteVoice) -> PlayExtras {
         source: Some(voice.unit),
         latch: Latch::EmoteVoice,
         own: voice.own,
+        priority: Priority::of_own(voice.own), // `0x746f54`
         follow: voice.follows.map_or_else(Follow::default, Follow::Object),
         ..PlayExtras::default()
     }

@@ -1137,12 +1137,17 @@ impl UiScript {
         if let Some(id) = click_id {
             // Shared with `Click()`: gated on the Button being enabled; a CheckButton toggles
             // before `OnClick` fires.
-            button::click_button(&self.lua, id, button, down);
+            super::taint::with_hardware_event(&self.lua, || {
+                button::click_button(&self.lua, id, button, down);
+            });
         }
         // `OnDoubleClick(self, button)` in place of `OnClick`, with the same click sound: its firer
         // is the twin of `OnClick`'s and passes only the button name of the completing release.
         if let Some(id) = double_id {
-            if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnDoubleClick", vec![btn]) {
+            let fired = super::taint::with_hardware_event(&self.lua, || {
+                event::fire_widget_handler(&self.lua, id, "OnDoubleClick", vec![btn])
+            });
+            if let Err(e) = fired {
                 self.push_error(e);
             }
         }

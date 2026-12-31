@@ -6,6 +6,7 @@
 //! [`math::variation_draw`]. A looping channel beyond its cutoff stops here and restarts on its
 //! next trigger; the reference mutes it past the cutoff and restarts it on re-entry itself.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use anyhow::{anyhow, Context, Result};
@@ -198,6 +199,8 @@ pub(crate) struct ActiveChannel {
     category: SoundCategory,
     /// The voice bus this channel occupies, for the concurrency cap.
     bus: Bus,
+    /// What the voice cap ranks the channel by, ahead of `amp`.
+    priority: Priority,
     /// A loop is a bed, which the voice cap never steals ([`stealable`]).
     looping: bool,
     /// The effective amplitude, `category · v · gain · fade · rolloff · near_field`, refreshed
@@ -232,6 +235,7 @@ pub(super) struct Tag {
     pub(super) effect: Option<u32>,
     pub(super) held: bool,
     pub(super) handle_of: Option<Entity>,
+    pub(super) priority: Priority,
 }
 
 /// The spell effect on the channel's `source` that a kit sound belongs to.
@@ -287,6 +291,9 @@ pub(super) enum Latch {
     /// The unit's emote voice, `[unit+0x934]`: it blocks nothing, a new emote voice stops the
     /// sounding one. Shared by the text-emote voice and the `$CSD` anim event.
     EmoteVoice,
+    /// The taxi mount's call, one handle for the client (`0xb4ae5c`): no next call is counted
+    /// while it sounds ([`super::creature`]).
+    TaxiCall,
     /// The one loop of a doodad or a GameObject ([`super::emitter_pool`]).
     ObjectLoop,
     /// A map chunk's own sound, by its place in its tile's list ([`super::chunk_sound`]).
@@ -389,6 +396,38 @@ impl Bus {
     }
 }
 
+/// A play's voice priority, the lower the better, which the voice cap compares before loudness
+/// (`0x87b5f0` hands the channel one other than 128, the sound library's default).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct Priority(pub(super) u8);
+
+impl Priority {
+    /// Our own unit's sounds; which unit that is, each caller says.
+    pub(super) const OWN: Priority = Priority(110);
+
+    /// Our own character's footsteps (`0x4cf25b`, `0x4cf2b8`).
+    pub(super) const OWN_STEP: Priority = Priority(115);
+
+    /// A one-shot of the default priority once it is heard, so a new one does not take its voice
+    /// (`0x87a580`).
+    const HEARD: Priority = Priority(127);
+
+    /// [`Self::OWN`] for a sound of our own unit, else the default.
+    pub(super) fn of_own(own: bool) -> Self {
+        if own {
+            Self::OWN
+        } else {
+            Self::default()
+        }
+    }
+}
+
+impl Default for Priority {
+    fn default() -> Self {
+        Self(128)
+    }
+}
+
 /// "No cap", as the reference's table writes it.
 const UNCAPPED: u32 = 0x7fff_ffff;
 
@@ -400,7 +439,7 @@ const BUS_CAP: [u32; 18] = [
 
 /// How many copies of one kit sound at once: the size of the sound group the reference makes for
 /// each kit (`0x4cbdd2`). Copies of one file that start together add up, so a mass buff would
-/// distort without it. A one-shot past it stops the quietest copy ([`quietest_copy`]), and a loop
+/// distort without it. A one-shot past it stops the copy that ranks last ([`last_ranked`]), and a loop
 /// past it plays on in silence ([`Crowd`]); neither is refused.
 ///
 /// Deviation: the reference has two such groups per kit and moves a file from the first to the
@@ -413,7 +452,7 @@ const SAME_KIT_MAX: usize = 3;
 /// `0x4c6e19`).
 const CROWD_FADE_SECS: f32 = 0.5;
 
-/// A loop's place among the copies of its kit: past the [`SAME_KIT_MAX`] loudest it is silent, and
+/// A loop's place among the copies of its kit: past the first [`SAME_KIT_MAX`] it is silent, and
 /// it comes back when one of those ends or moves away (`0x8d330c`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Crowd {
@@ -446,19 +485,25 @@ impl Crowd {
     }
 }
 
-/// The copy a new one-shot replaces: the quietest, and of equals the oldest (`0x8d6276`, over a
-/// list the engine sorts by loudness at `0x8e067e`). `copies` runs oldest first.
-fn quietest_copy(copies: impl Iterator<Item = (usize, f32)>) -> Option<usize> {
-    copies
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(index, _)| index)
+/// The sound that ranks last: of the worst priority the quietest, and of equals the oldest
+/// (`0x8e0681`). `sounds` runs oldest first.
+fn last_ranked(
+    sounds: impl Iterator<Item = (usize, Priority, f32)>,
+) -> Option<(usize, Priority, f32)> {
+    sounds.min_by(|a, b| b.1.cmp(&a.1).then(a.2.total_cmp(&b.2)))
 }
 
-/// Whether a loop of loudness `amp` is past the [`SAME_KIT_MAX`] loudest of its kit, given the
-/// loudness of the others, `(amp, newer)`. Of equals the newer one comes first (`0x8dcd30`).
-fn crowded_out(amp: f32, others: impl Iterator<Item = (f32, bool)>) -> bool {
+/// Whether a loop is past the first [`SAME_KIT_MAX`] of its kit, given the others, `(priority, amp,
+/// newer)`. They rank as in [`last_ranked`]: of equals the newer one comes first (`0x8dcd30`).
+fn crowded_out(
+    (priority, amp): (Priority, f32),
+    others: impl Iterator<Item = (Priority, f32, bool)>,
+) -> bool {
     others
-        .filter(|&(other, newer)| other > amp || (other == amp && newer))
+        .filter(|&(p, a, newer)| match p.cmp(&priority) {
+            Ordering::Equal => a > amp || (a == amp && newer),
+            order => order.is_lt(),
+        })
         .nth(SAME_KIT_MAX - 1)
         .is_some()
 }
@@ -468,42 +513,48 @@ fn live_copies(
     channels: &[ActiveChannel],
     kit: u32,
     looping: bool,
-) -> impl Iterator<Item = (usize, f32)> + '_ {
+) -> impl Iterator<Item = (usize, Priority, f32)> + '_ {
     channels
         .iter()
         .enumerate()
         .filter(move |(_, c)| {
             c.kit == kit && c.looping == looping && c.handle.state() != PlaybackState::Stopped
         })
-        .map(|(i, c)| (i, c.amp))
+        .map(|(i, c)| (i, c.priority, c.amp))
 }
 
-/// Make room for a new play of `kit`: a one-shot past [`SAME_KIT_MAX`] stops the quietest copy, a
-/// loop past it opens silent and takes no voice. `None` when no voice is to be had.
-fn make_room(out: &mut SoundOutput, kit: u32, looping: bool, amp: f32) -> Option<Crowd> {
+/// Make room for a new play of `kit`: a one-shot past [`SAME_KIT_MAX`] stops the copy that ranks
+/// last (`0x8d6276`), a loop past it opens silent and takes no voice. `None` when no voice is to be had.
+fn make_room(
+    out: &mut SoundOutput,
+    kit: u32,
+    looping: bool,
+    priority: Priority,
+    amp: f32,
+) -> Option<Crowd> {
     let copies = live_copies(&out.channels, kit, looping).count();
     if !looping && copies >= SAME_KIT_MAX {
-        if let Some(i) = quietest_copy(live_copies(&out.channels, kit, looping)) {
+        if let Some((i, ..)) = last_ranked(live_copies(&out.channels, kit, looping)) {
             out.channels.remove(i).handle.stop(mixer::declick());
             out.copies_dropped += 1;
         }
     }
     let crowd = Crowd::opening(looping, copies);
-    (crowd.silent() || claim_voice(out, amp)).then_some(crowd)
+    (crowd.silent() || claim_voice(out, priority, amp)).then_some(crowd)
 }
 
 /// Step every loop's [`Crowd`]. It compares each loop with the loops of its own kit only.
 fn silence_crowded_loops(channels: &mut [ActiveChannel], dt: f32) {
     for i in 0..channels.len() {
-        let (kit, amp) = (channels[i].kit, channels[i].amp);
+        let (kit, priority, amp) = (channels[i].kit, channels[i].priority, channels[i].amp);
         if !channels[i].looping {
             continue;
         }
         let silent = crowded_out(
-            amp,
+            (priority, amp),
             live_copies(channels, kit, true)
-                .filter(|&(j, _)| j != i)
-                .map(|(j, other)| (other, j > i)),
+                .filter(|&(j, ..)| j != i)
+                .map(|(j, p, a)| (p, a, j > i)),
         );
         let ch = &mut channels[i];
         if ch.crowd.step(silent, dt) {
@@ -519,14 +570,14 @@ pub(super) fn loops(force_loop: bool, once: bool, flags: u32) -> bool {
 }
 
 /// Make room for one more voice or refuse; `true` if the caller may start a sound. At the ceiling
-/// the quietest live one-shot loses its slot to a louder newcomer, and a newcomer quieter than
-/// everything is dropped.
+/// the live one-shot of the worst priority, the quietest of those, loses its slot to a newcomer of
+/// a better priority, or of its own and louder; any other newcomer is dropped.
 ///
 /// Deviation: the reference opens 512 virtual channels over its software voices (the engine init,
 /// `System::init(512, …)` at `0x87d9cb`), so a voice that loses its slot goes virtual and returns
 /// when it is audible again; here it stops.
-fn claim_voice(out: &mut SoundOutput, candidate_amp: f32) -> bool {
-    match voice_slot(out, candidate_amp) {
+fn claim_voice(out: &mut SoundOutput, priority: Priority, candidate_amp: f32) -> bool {
+    match voice_slot(out, priority, candidate_amp) {
         VoiceSlot::Free => true,
         VoiceSlot::Steal(i) => {
             // Stopping a waveform mid-sample clicks; fade it.
@@ -543,14 +594,14 @@ fn claim_voice(out: &mut SoundOutput, candidate_amp: f32) -> bool {
 }
 
 /// Whether a new loop of `kit` as loud as `amp` finds no voice; one its louder copies silence needs none ([`Crowd`]).
-fn loop_refused(out: &mut SoundOutput, kit: u32, amp: f32) -> bool {
+fn loop_refused(out: &mut SoundOutput, kit: u32, priority: Priority, amp: f32) -> bool {
     out.live_voices() >= out.engine.voices
         && live_copies(&out.channels, kit, true).count() < SAME_KIT_MAX
-        && voice_slot(out, amp) == VoiceSlot::Denied
+        && voice_slot(out, priority, amp) == VoiceSlot::Denied
 }
 
-/// The slot a new sound as loud as `candidate_amp` would take.
-fn voice_slot(out: &mut SoundOutput, candidate_amp: f32) -> VoiceSlot {
+/// The slot a new sound of `priority`, as loud as `candidate_amp`, would take.
+fn voice_slot(out: &mut SoundOutput, priority: Priority, candidate_amp: f32) -> VoiceSlot {
     let ceiling = out.engine.voices;
     if out.live_voices() >= ceiling {
         // Reap first: a channel that ended earlier this frame would still count until the pump runs.
@@ -562,8 +613,9 @@ fn voice_slot(out: &mut SoundOutput, candidate_amp: f32) -> VoiceSlot {
         .iter()
         .enumerate()
         .filter(|(_, c)| stealable(c.looping, c.latch))
-        .map(|(i, c)| (i, c.amp));
-    pick_voice_slot(stealable, out.live_voices(), ceiling, candidate_amp)
+        .map(|(i, c)| (i, c.priority, c.amp));
+    let candidate = (priority, candidate_amp);
+    pick_voice_slot(stealable, out.live_voices(), ceiling, candidate)
 }
 
 /// Can the voice cap steal this channel? Never a loop, whose loss leaves a hole that stays open,
@@ -580,26 +632,27 @@ enum VoiceSlot {
     Free,
     /// At the ceiling; this channel index loses its slot.
     Steal(usize),
-    /// At the ceiling and nothing live is quieter: drop the new sound.
+    /// At the ceiling and nothing live ranks below it: drop the new sound.
     Denied,
 }
 
-/// The voice-cap decision over the stealable channels' `(index, amplitude)` against `ceiling`, the
-/// software voices the engine runs (`Sound_NumChannels`, [`super::engine::voice_ceiling`]); it
-/// counts every channel, music and ambience included ([`SoundOutput::live_voices`]). Strict: a
-/// newcomer must be louder than the quietest, so identical copies of a mass buff do not evict each
-/// other.
+/// The voice-cap decision over the stealable channels' `(index, priority, amplitude)`, oldest
+/// first, against `ceiling`, the software voices the engine runs (`Sound_NumChannels`,
+/// [`super::engine::voice_ceiling`]); it counts every channel, music and ambience included
+/// ([`SoundOutput::live_voices`]). The one that ranks last goes ([`last_ranked`]). Strict: at equal
+/// priority a newcomer must be louder than the quietest, so identical copies of a mass buff do not
+/// evict each other.
 fn pick_voice_slot(
-    stealable: impl Iterator<Item = (usize, f32)>,
+    stealable: impl Iterator<Item = (usize, Priority, f32)>,
     live_voices: usize,
     ceiling: usize,
-    candidate_amp: f32,
+    (priority, amp): (Priority, f32),
 ) -> VoiceSlot {
     if live_voices < ceiling {
         return VoiceSlot::Free;
     }
-    match stealable.min_by(|a, b| a.1.total_cmp(&b.1)) {
-        Some((i, amp)) if amp < candidate_amp => VoiceSlot::Steal(i),
+    match last_ranked(stealable) {
+        Some((i, p, a)) if priority < p || (priority == p && a < amp) => VoiceSlot::Steal(i),
         _ => VoiceSlot::Denied,
     }
 }
@@ -631,6 +684,8 @@ pub(super) struct PlayExtras {
     pub(super) bus: Bus,
     /// A sound of our own unit ([`placement`]).
     pub(super) own: bool,
+    /// What the voice cap ranks the play by.
+    pub(super) priority: Priority,
     /// The reference's per-shot multiplier (1.0 at every site but one), applied inside
     /// [`math::variation_volume`] before the 0..1 clamp and distance attenuation.
     pub(super) volume_mult: Volume,
@@ -787,6 +842,7 @@ pub(super) fn play_kit_ext(
         latch,
         bus,
         own,
+        priority,
         volume_mult: Volume(mult),
         voice_filter,
         fade,
@@ -848,6 +904,7 @@ pub(super) fn play_kit_ext(
         effect,
         held,
         handle_of,
+        priority,
     };
     // Past the gates, the handle's last sound stops for the new one (`0x4c6c96`), but not for an advanced sound's own play.
     if let Some(handle) = handle_of.filter(|_| take.is_none()) {
@@ -914,7 +971,7 @@ pub(super) fn play_kit_ext(
     // An advanced sound that only ducks takes no voice.
     let voiceless = take.is_some() && amp == 0.0;
     // A loop asks again each frame until it has a voice: no variation is spent on a refusal.
-    if looping && !held_back && !voiceless && loop_refused(out, id, amp) {
+    if looping && !held_back && !voiceless && loop_refused(out, id, priority, amp) {
         return Ok(false);
     }
 
@@ -962,7 +1019,7 @@ pub(super) fn play_kit_ext(
     let crowd = if voiceless {
         Crowd::opening(looping, 0)
     } else {
-        let Some(crowd) = make_room(out, id, looping, amp) else {
+        let Some(crowd) = make_room(out, id, looping, priority, amp) else {
             return Ok(false);
         };
         crowd
@@ -1042,6 +1099,7 @@ pub(super) fn play_kit_ext(
         amp: opening,
         crowd,
         bus,
+        priority,
         latch,
         hrtf,
         _chain_track: chain_track,
@@ -1239,6 +1297,12 @@ impl ActiveChannel {
         self.source
     }
 
+    /// The object the channel is attached to.
+    #[cfg(test)]
+    pub(super) fn attached(&self) -> Option<Entity> {
+        self.attached
+    }
+
     /// The volume the shot was opened at, its caller's share in.
     #[cfg(test)]
     pub(super) fn shot_volume(&self) -> f32 {
@@ -1255,6 +1319,7 @@ impl ActiveChannel {
             effect: self.effect,
             held: self.held,
             handle_of: self.handle_of,
+            priority: self.priority,
         }
     }
 
@@ -1463,7 +1528,7 @@ pub(crate) fn play_file(
     let data = kits.sfx(assets, path)?;
     let amp = config.category_amp(category) * out.advanced.duck(category, None);
     let data = data.volume(mixer::amp_to_db(amp));
-    if !claim_voice(out, amp) {
+    if !claim_voice(out, Priority::default(), amp) {
         return Ok(());
     }
     // No device is a no-op, as in [`play_kit_ext`].
@@ -1501,6 +1566,7 @@ pub(crate) fn play_file(
         amp,
         crowd: Crowd::opening(false, 0),
         bus: Bus::DEFAULT,
+        priority: Priority::default(),
         latch: Latch::None,
         hrtf: None,
         _chain_track: None,
@@ -1550,6 +1616,7 @@ pub(super) fn silent_loop(
         amp: 0.0,
         crowd: Crowd::opening(true, 0),
         bus: Bus::DEFAULT,
+        priority: Priority::default(),
         latch: Latch::None,
         hrtf: None,
         _chain_track: None,
@@ -1765,6 +1832,9 @@ pub(super) fn pump_channels(
             }
             ch.waits = false;
             ch.handle.resume(mixer::snap());
+        }
+        if !ch.looping && ch.priority == Priority::default() {
+            ch.priority = Priority::HEARD; // heard from its first frame on (`0x87a580`)
         }
         if ch.fade.as_mut().is_some_and(|f| !f.step(dt)) {
             ch.handle.stop(mixer::declick());
@@ -2268,16 +2338,21 @@ mod tests {
     /// `Sound_NumChannels`' default.
     const SOFTWARE_CHANNELS: usize = 32;
 
+    /// Channels of the default priority, as loud as `amps`, oldest first.
+    fn plain<const N: usize>(amps: [f32; N]) -> [(usize, Priority, f32); N] {
+        std::array::from_fn(|i| (i, Priority::default(), amps[i]))
+    }
+
     /// Under the ceiling everything plays, whatever the amplitudes.
     #[test]
     fn under_the_ceiling_everything_plays() {
-        let live = [(0, 0.9f32), (1, 0.8)];
+        let live = plain([0.9, 0.8]);
         assert_eq!(
             pick_voice_slot(
                 live.into_iter(),
                 SOFTWARE_CHANNELS - 1,
                 SOFTWARE_CHANNELS,
-                0.001
+                (Priority::default(), 0.001)
             ),
             VoiceSlot::Free,
             "a near-silent sound still plays while there is room"
@@ -2288,9 +2363,14 @@ mod tests {
     #[test]
     fn at_the_ceiling_the_quietest_one_shot_loses_to_a_louder_newcomer() {
         // Index 2 is the quietest; index 0 is the oldest and must survive.
-        let live = [(0, 0.50f32), (1, 0.30), (2, 0.05), (3, 0.40)];
+        let live = plain([0.50, 0.30, 0.05, 0.40]);
         assert_eq!(
-            pick_voice_slot(live.into_iter(), SOFTWARE_CHANNELS, SOFTWARE_CHANNELS, 0.9),
+            pick_voice_slot(
+                live.into_iter(),
+                SOFTWARE_CHANNELS,
+                SOFTWARE_CHANNELS,
+                (Priority::default(), 0.9)
+            ),
             VoiceSlot::Steal(2)
         );
     }
@@ -2298,9 +2378,14 @@ mod tests {
     /// A newcomer quieter than everything playing is dropped.
     #[test]
     fn at_the_ceiling_a_quieter_newcomer_is_dropped() {
-        let live = [(0, 0.50f32), (1, 0.30), (2, 0.20)];
+        let live = plain([0.50, 0.30, 0.20]);
         assert_eq!(
-            pick_voice_slot(live.into_iter(), SOFTWARE_CHANNELS, SOFTWARE_CHANNELS, 0.10),
+            pick_voice_slot(
+                live.into_iter(),
+                SOFTWARE_CHANNELS,
+                SOFTWARE_CHANNELS,
+                (Priority::default(), 0.10)
+            ),
             VoiceSlot::Denied
         );
     }
@@ -2308,13 +2393,13 @@ mod tests {
     /// Equal-amplitude copies of a mass buff are dropped, not evicting each other in a loop.
     #[test]
     fn identical_copies_do_not_churn_the_budget() {
-        let live: Vec<(usize, f32)> = (0..12).map(|i| (i, 0.7)).collect();
+        let live = plain([0.7; 12]);
         assert_eq!(
             pick_voice_slot(
-                live.iter().copied(),
+                live.into_iter(),
                 SOFTWARE_CHANNELS,
                 SOFTWARE_CHANNELS,
-                0.7
+                (Priority::default(), 0.7)
             ),
             VoiceSlot::Denied,
             "an equally-loud copy must not evict its own twin"
@@ -2330,10 +2415,66 @@ mod tests {
                 std::iter::empty(),
                 SOFTWARE_CHANNELS,
                 SOFTWARE_CHANNELS,
-                1.0
+                (Priority::default(), 1.0)
             ),
             VoiceSlot::Denied
         );
+    }
+
+    /// The priority ranks ahead of loudness, and loudness decides between equals.
+    #[test]
+    fn at_the_ceiling_the_priority_is_compared_before_loudness() {
+        let pick = |live: &[(Priority, f32)], new| {
+            let live = live.iter().enumerate().map(|(i, &(p, a))| (i, p, a));
+            pick_voice_slot(live, SOFTWARE_CHANNELS, SOFTWARE_CHANNELS, new)
+        };
+        let (own, step, other) = (Priority::OWN, Priority::OWN_STEP, Priority::default());
+        // Our quiet sound takes a louder one's voice: the quietest of the worst priority.
+        let others = [(other, 0.8), (other, 0.6), (step, 0.1)];
+        assert_eq!(pick(&others, (own, 0.05)), VoiceSlot::Steal(1));
+        // A footstep of our own ranks over others' sounds and under our own.
+        assert_eq!(pick(&[(other, 0.9)], (step, 0.05)), VoiceSlot::Steal(0));
+        assert_eq!(pick(&[(own, 0.1)], (step, 0.9)), VoiceSlot::Denied);
+        assert_eq!(pick(&[(step, 0.9)], (own, 0.05)), VoiceSlot::Steal(0));
+        // A louder sound of another does not take ours.
+        assert_eq!(pick(&[(own, 0.05)], (other, 0.9)), VoiceSlot::Denied);
+        // At equal priority the loudness rule holds.
+        assert_eq!(pick(&[(own, 0.5)], (own, 0.6)), VoiceSlot::Steal(0));
+        assert_eq!(pick(&[(own, 0.5)], (own, 0.5)), VoiceSlot::Denied);
+    }
+
+    /// Through the play and the pump: our own quiet sound and step get a voice among louder ones,
+    /// and a default one-shot once heard keeps its voice from a louder default one (`0x87a580`).
+    #[test]
+    fn our_own_sounds_get_a_voice_among_louder_ones() {
+        use super::super::test_rig::{kit, Rig};
+        let quiet = |id| benilla_formats::SoundKit {
+            volume: 0.1,
+            ..kit(id, 50.0)
+        };
+        let loud = |id| kit(id, 50.0);
+        let mut rig = Rig::with(
+            [loud(1), loud(2), loud(3), quiet(4), quiet(5), quiet(6)],
+            [],
+        );
+        rig.out().engine.voices = 2;
+        let of = |priority| PlayExtras {
+            priority,
+            ..default()
+        };
+        assert!(rig.play(1, None, PlayExtras::default()));
+        assert!(rig.play(2, None, PlayExtras::default()));
+        rig.frame(0.1);
+        assert!(!rig.play(3, None, PlayExtras::default()), "both are heard");
+        assert!(rig.play(4, None, of(Priority::OWN_STEP)));
+        assert!(rig.play(5, None, of(Priority::OWN)));
+        rig.frame(0.1);
+        assert!(!rig.play(3, None, PlayExtras::default()));
+        assert!(!rig.play(6, None, of(Priority::OWN_STEP)), "under ours");
+        assert!(rig.play(6, None, of(Priority::OWN)), "over our step");
+        let mut live: Vec<u32> = rig.out().channels.iter().map(|c| c.kit).collect();
+        live.sort_unstable();
+        assert_eq!(live, [5, 6]);
     }
 
     /// A latch holder is never stolen: that would release the latch and let the unit re-fire.
@@ -2381,7 +2522,12 @@ mod tests {
 
         /// Open a 2D play of `kit` at loudness `v`, as [`play_kit_ext`] does past its gates.
         fn play(&mut self, kit: u32, looping: bool, v: f32) {
-            let Some(crowd) = make_room(&mut self.out, kit, looping, v) else {
+            self.play_as(Priority::default(), kit, looping, v);
+        }
+
+        /// [`Self::play`] of `priority`.
+        fn play_as(&mut self, priority: Priority, kit: u32, looping: bool, v: f32) {
+            let Some(crowd) = make_room(&mut self.out, kit, looping, priority, v) else {
                 return;
             };
             let source = Entity::from_raw_u32(1).expect("valid entity id");
@@ -2389,6 +2535,7 @@ mod tests {
             let mut c = silent_loop(&mut self.device, kit, source, 0, fade);
             c.fade = None;
             c.looping = looping;
+            c.priority = priority;
             (c.v, c.amp, c.crowd) = (v, v, crowd);
             self.out.channels.push(c);
         }
@@ -2435,6 +2582,27 @@ mod tests {
         assert_eq!(rig.plays(STEP), [(0.5, 1.0), (0.3, 1.0), (0.4, 1.0)]);
         assert_eq!(rig.plays(560).len(), 1);
         assert_eq!(rig.out.copies_dropped, 2);
+    }
+
+    /// Our own copy keeps its place among louder ones: a new one-shot takes another's (`0x8d6276`),
+    /// and a crowded loop of ours is not the silent one (`0x8dcd30`).
+    #[test]
+    fn our_own_copy_keeps_its_place_among_louder_ones() {
+        const OWN: Priority = Priority::OWN;
+        let mut rig = Rig::new();
+        rig.play_as(OWN, 650, false, 0.1);
+        for v in [0.5, 0.4, 0.6] {
+            rig.play(650, false, v);
+        }
+        assert_eq!(rig.plays(650), [(0.1, 1.0), (0.5, 1.0), (0.6, 1.0)]);
+
+        rig.play_as(OWN, 9, true, 0.1);
+        for v in [0.5, 0.4, 0.6] {
+            rig.play(9, true, v);
+        }
+        rig = rig.frame(500);
+        let loops = [(0.1, 1.0), (0.5, 1.0), (0.4, 0.0), (0.6, 1.0)];
+        assert_eq!(rig.plays(9), loops);
     }
 
     /// Prayer of Fortitude's five copies of `HolyProtection` in one frame leave three.

@@ -37,6 +37,7 @@ pub(crate) enum IntCast {
 }
 
 impl IntCast {
+    #[inline]
     pub(crate) fn apply(self, n: f64) -> i32 {
         match self {
             Self::Ftol => ftol(n),
@@ -47,6 +48,7 @@ impl IntCast {
 }
 
 /// `_ftol2` on an SSE2 machine (`0x88b9c0` → `cvttsd2si`), see [`IntCast::Ftol`].
+#[inline]
 pub(crate) fn ftol(n: f64) -> i32 {
     // The open range whose truncations fit, tested on the double itself so that no `trunc` call
     // is made (the baseline x86-64 target has no SSE4.1 rounding); NaN is in no range.
@@ -58,6 +60,7 @@ pub(crate) fn ftol(n: f64) -> i32 {
 }
 
 /// The inline chop-to-qword cast and its low dword, see [`IntCast::Chop`].
+#[inline]
 pub(crate) fn chop(n: f64) -> i32 {
     // Past 2^52 every double is whole, so the double's range is its truncation's: [-2^63, 2^63).
     const TWO_63: f64 = 9_223_372_036_854_775_808.0;
@@ -69,6 +72,7 @@ pub(crate) fn chop(n: f64) -> i32 {
 }
 
 /// `lua_tointeger`'s round-half-to-even `fistp dword`, see [`IntCast::ToInteger`].
+#[inline]
 pub(crate) fn tointeger(n: f64) -> i32 {
     // Half to even without a rounding call: below 2^52, adding and taking away 2^52 rounds the
     // magnitude to a whole number under the default rounding, ties to even; above it the double is
@@ -86,30 +90,81 @@ pub(crate) fn tointeger(n: f64) -> i32 {
     }
 }
 
+/// A number argument as a binding takes it: mlua's typed `f64` read, which reads a number on the
+/// stack with `lua_tonumber` and nothing else, and a numeric string with `coerce_number`; only
+/// what neither reads (nil, a boolean, a table, a non-numeric string, a missing argument) arrives
+/// as the `Value`. Every helper below takes it or a `Value` ([`NumberArg`]), with the same answer.
+///
+/// Measured through Lua in the tests' build, on the real bindings (medians of 21 rounds): taking
+/// the `Value` cost 3 to 27 ns a call more than the typed integer read it replaces, this form 0 to
+/// 8 ns, against an A/A spread of at most 3 ns. On one empty binding the typed integer read
+/// costs 1.5 ns, this form 2.3 ns, the `Value` 5.8 ns, 9.2 ns with its integer test and 12.4 ns
+/// with the helper calls as compiled.
+pub(crate) type NumArg = mlua::Either<f64, Value>;
+
+/// An argument that the number helpers read: `lua_tonumber` of it, `None` for one that is no
+/// number nor numeric string (an `is-number` that fails), as `coerce_number` answers.
+pub(crate) trait NumberArg {
+    fn lua_number(self, lua: &Lua) -> mlua::Result<Option<f64>>;
+}
+
+impl NumberArg for Value {
+    /// A whole number arrives as `Value::Integer`: the 5.1 build reads a number off the stack as
+    /// an `i64` only when the double converts to one and back bit for bit (so `-0.0`, NaN and
+    /// anything past ±2^63 stay `Value::Number`). It is answered here, as `i as f64`, because
+    /// `coerce_number` handles only `Value::Number` without pushing the value back onto the stack.
+    /// The answer is the same: the slow path pushes it with `lua_pushinteger`, whose `(double)`
+    /// cast rounds as `as f64` does, and reads that double back.
+    #[inline]
+    fn lua_number(self, lua: &Lua) -> mlua::Result<Option<f64>> {
+        if let Value::Integer(i) = self {
+            return Ok(Some(i as f64));
+        }
+        lua.coerce_number(self)
+    }
+}
+
+impl NumberArg for NumArg {
+    /// The left arm is `lua_tonumber` of a number or `coerce_number` of a numeric string, the
+    /// double the `Value` form reads; the right arm is what `coerce_number` refused.
+    #[inline]
+    fn lua_number(self, lua: &Lua) -> mlua::Result<Option<f64>> {
+        match self {
+            mlua::Either::Left(n) => Ok(Some(n)),
+            mlua::Either::Right(v) => v.lua_number(lua),
+        }
+    }
+}
+
 /// Shape A's number: `is-number`, then `lua_tonumber`, raising the binding's `Usage:` on failure. A
 /// missing argument fails like a wrong-typed one (the argument fetch returns NULL past `L->top`);
 /// a numeric string passes. For a binding that works on the double before its cast (`n - 1.0`).
-///
-/// A whole number arrives as `Value::Integer`: the 5.1 build reads a number off the stack as an
-/// `i64` only when the double converts to one and back bit for bit (so `-0.0`, NaN and anything
-/// past ±2^63 stay `Value::Number`). It is answered here, as `i as f64`, because `coerce_number`
-/// handles only `Value::Number` without pushing the value back onto the stack (~19 ns an
-/// argument). The answer is the same: the slow path pushes it with `lua_pushinteger`, whose
-/// `(double)` cast rounds as `as f64` does, and reads that double back.
-pub(crate) fn number_value(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<f64> {
-    if let Value::Integer(i) = v {
-        return Ok(i as f64);
-    }
-    match lua.coerce_number(v)? {
+#[inline]
+pub(crate) fn number_value(lua: &Lua, v: impl NumberArg, usage: &'static str) -> mlua::Result<f64> {
+    match v.lua_number(lua)? {
         Some(n) => Ok(n),
         None => Err(mlua::Error::RuntimeError(usage.into())),
     }
 }
 
+/// `lua_tonumber` of an argument, `None` for one that is no number nor numeric string (an
+/// `is-number` that fails).
+#[inline]
+pub(crate) fn number_of(lua: &Lua, v: impl NumberArg) -> mlua::Result<Option<f64>> {
+    v.lua_number(lua)
+}
+
+/// A bare `lua_tonumber` of a present argument: a non-number is 0, as [`coerced_number`] reads it.
+#[inline]
+pub(crate) fn bare_number(lua: &Lua, v: impl NumberArg) -> f64 {
+    v.lua_number(lua).ok().flatten().unwrap_or(0.0)
+}
+
 /// Shape A: [`number_value`], then the binding's cast.
+#[inline]
 pub(crate) fn int_arg(
     lua: &Lua,
-    v: Value,
+    v: impl NumberArg,
     usage: &'static str,
     cast: IntCast,
 ) -> mlua::Result<i32> {
@@ -117,18 +172,25 @@ pub(crate) fn int_arg(
 }
 
 /// [`int_arg`] for a binding that calls `_ftol2`.
-pub(crate) fn ftol_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<i32> {
-    int_arg(lua, v, usage, IntCast::Ftol)
+#[inline]
+pub(crate) fn ftol_arg(lua: &Lua, v: impl NumberArg, usage: &'static str) -> mlua::Result<i32> {
+    number_value(lua, v, usage).map(ftol)
 }
 
 /// [`int_arg`] for a binding that casts inline (chop, qword, low dword).
-pub(crate) fn chop_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<i32> {
-    int_arg(lua, v, usage, IntCast::Chop)
+#[inline]
+pub(crate) fn chop_arg(lua: &Lua, v: impl NumberArg, usage: &'static str) -> mlua::Result<i32> {
+    number_value(lua, v, usage).map(chop)
 }
 
 /// [`int_arg`] for a binding that reads `lua_tointeger` after its `is-number` test.
-pub(crate) fn tointeger_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<i32> {
-    int_arg(lua, v, usage, IntCast::ToInteger)
+#[inline]
+pub(crate) fn tointeger_arg(
+    lua: &Lua,
+    v: impl NumberArg,
+    usage: &'static str,
+) -> mlua::Result<i32> {
+    number_value(lua, v, usage).map(tointeger)
 }
 
 /// Shape D: an `is-number`-gated flag whose failure keeps its zero instead of raising. The value
@@ -589,6 +651,79 @@ mod tests {
         assert!(number_value(&lua, Value::Boolean(true), "u").is_err());
     }
 
+    /// The typed bindings' two reads with the `Value::Integer` arm answer as the slow path does, for
+    /// every value a Lua argument can be: the integers the stack hands over, the doubles that stay
+    /// `Value::Number`, numeric and other strings, and the non-numbers.
+    #[test]
+    fn number_of_and_bare_number_match_the_slow_path() {
+        let lua = lua();
+        let f: mlua::Function = lua
+            .load("return function(...) return ... end")
+            .eval()
+            .unwrap();
+        let mut values: Vec<Value> = [
+            0.0,
+            1.0,
+            -1.0,
+            3.0,
+            -0.0,
+            0.5,
+            2_147_483_648.0,
+            4_294_967_297.0,
+            9_007_199_254_740_993.0,
+            9_223_372_036_854_775_808.0,
+            -9_223_372_036_854_775_808.0,
+            1e300,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ]
+        .into_iter()
+        .map(|d| -> Value { f.call(d).unwrap() })
+        .collect();
+        values.extend([i64::MAX, i64::MIN, 1 << 53].map(Value::Integer));
+        for t in ["1", "1.5", " 2 ", "0x10", "1e3", "x", ""] {
+            values.push(Value::String(lua.create_string(t).unwrap()));
+        }
+        values.extend([Value::Nil, Value::Boolean(true), Value::Boolean(false)]);
+        values.push(Value::Table(lua.create_table().unwrap()));
+        // The same argument read both ways off the stack, as a binding takes it: [`NumArg`] and
+        // `Value`; a third, absent one compares the missing argument. It also tells which arm the
+        // typed read took: every number and numeric string the left, all else the right.
+        let both: mlua::Function = lua
+            .create_function(
+                |lua, (a, v, gone_a, gone_v): (NumArg, Value, NumArg, Value)| {
+                    let left = matches!(a, mlua::Either::Left(_));
+                    let typed = (number_of(lua, a.clone())?, bare_number(lua, a));
+                    let untyped = (number_of(lua, v.clone())?, bare_number(lua, v));
+                    let gone = (number_of(lua, gone_a)?, number_of(lua, gone_v)?);
+                    Ok((
+                        typed.0.map(f64::to_bits) == untyped.0.map(f64::to_bits)
+                            && typed.1.to_bits() == untyped.1.to_bits(),
+                        gone == (None, None),
+                        left,
+                    ))
+                },
+            )
+            .unwrap();
+        for v in values {
+            let slow = lua.coerce_number(v.clone()).unwrap().map(f64::to_bits);
+            let fast = number_of(&lua, v.clone()).unwrap().map(f64::to_bits);
+            assert_eq!(fast, slow, "number_of {v:?}");
+            assert_eq!(
+                bare_number(&lua, v.clone()).to_bits(),
+                coerced_number(&lua, Some(v.clone())).to_bits(),
+                "bare_number {v:?}"
+            );
+            let (same, gone, left) = both
+                .call::<(bool, bool, bool)>((v.clone(), v.clone()))
+                .unwrap();
+            assert!(same, "NumArg against Value {v:?}");
+            assert!(gone, "a missing argument");
+            assert_eq!(left, slow.is_some(), "the arm NumArg took for {v:?}");
+        }
+    }
+
     #[test]
     fn the_arg_helpers_accept_a_numeric_string_and_raise_on_everything_else() {
         let lua = lua();
@@ -741,6 +876,233 @@ mod tests {
         TriggerTutorial TurnInArenaPetition UnitResistance UnitStat UseAction UseItemByName
         UseQuestLogSpecialItem
         ";
+        sweep(NAMES, 401);
+    }
+
+    /// The bindings that took a typed integer argument (an mlua conversion error past its type's
+    /// range, and on a negative for an unsigned one) and now read it as 12340's do, called as
+    /// [`every_cast_binding_takes_numbers_past_every_range`] calls its own.
+    #[test]
+    fn every_typed_binding_takes_numbers_past_every_range() {
+        const NAMES: &str = "
+        ActionHasRange AddChatWindowChannel AddChatWindowMessages BuyMerchantItem BuybackItem
+        CancelPendingEquip CastPetAction CastShapeshiftForm ClickStablePet EquipPendingItem
+        GetActionCooldown GetActionCount GetActionTexture GetBagName GetBinding GetBuybackItemInfo
+        GetChatWindowChannels GetChatWindowInfo GetChatWindowMessages GetContainerItemCooldown
+        GetContainerItemDurability GetContainerItemGems GetContainerItemID GetContainerItemInfo
+        GetContainerItemLink GetInventoryAlertStatus GetItemQualityColor GetMacroIconInfo
+        GetMerchantItemInfo GetMerchantItemLink GetPartyMember GetPetActionCooldown
+        GetPetActionInfo GetPetitionNameInfo GetQuestIndexForTimer GetQuestItemLink
+        GetQuestLogItemLink GetShapeshiftFormCooldown GetShapeshiftFormInfo GetStablePetFoodTypes
+        GetStablePetInfo HasAction IsActionInRange IsAttackAction IsAutoRepeatAction
+        IsConsumableAction IsCurrentAction IsEquippedAction IsUsableAction LoadBindings
+        PickupAction PickupContainerItem PickupPetAction PickupStablePet PlaceAction
+        RemoveChatWindowChannel RemoveChatWindowMessages SaveBindings SetAction SetAuctionItem
+        SetBagItem SetBuybackItem SetChatWindowAlpha SetChatWindowColor SetChatWindowDocked
+        SetChatWindowLocked SetChatWindowName SetChatWindowShown SetChatWindowSize SetFrameLevel
+        SetHistoryLines SetID SetMaxLines SetMerchantItem SetPetAction SetQuestItem SetQuestLogItem
+        SetShapeshift SetSpell SetTradePlayerItem SetTradeTargetItem ShowBuybackSellCursor
+        ShowContainerSellCursor ShowMerchantSellCursor SplitContainerItem UnstablePet
+        UseContainerItem GetContainerNumSlots SelectActiveQuest SelectAvailableQuest
+        ";
+        sweep(NAMES, 83);
+    }
+
+    /// Each cast form of the bindings that took a typed integer argument, read off what they answer:
+    /// `_ftol2` truncates and is `0x8000_0000` past the i32 range; the inline cast keeps the low
+    /// dword; a failed `is-number` raises the binding's own usage text (or answers nil where the
+    /// binding does), never a conversion error; a numeric string passes.
+    #[test]
+    fn the_typed_bindings_read_their_numbers_as_12340_does() {
+        let s = crate::script::UiScript::new().unwrap();
+        let err = |chunk: &str| format!("{}", s.run(chunk).unwrap_err());
+        // `_ftol2` slots: a negative or a numeric string is a slot, not an error.
+        s.run(
+            "assert(HasAction(-1) == nil and HasAction('1') == nil and HasAction(2 ^ 40) == nil)",
+        )
+        .unwrap();
+        assert!(err("HasAction({})").contains("Usage: HasAction(slot)"));
+        assert!(err("IsAutoRepeatAction()").contains("Usage: IsAutorepeatAction(slot)"));
+        // A failed `is-number` answers nil here (`0x5a9e04`, `0x5a9d3c`).
+        s.run("assert(select('#', IsActionInRange({})) == 1 and ActionHasRange('x') == nil)")
+            .unwrap();
+        // The inline cast keeps the low dword: 2^32 + 4 is quality 4; `_ftol2` would give
+        // 0x80000000, past the palette, which answers Common's white.
+        s.run(
+            "local a = { GetItemQualityColor(2 ^ 32 + 4) }
+             local b = { GetItemQualityColor(4) }
+             local w = { GetItemQualityColor(1) }
+             assert(a[4] == b[4] and a[4] ~= w[4], tostring(a[4]))
+             assert(select(4, GetItemQualityColor(-1)) == w[4])
+             assert(select(4, GetItemQualityColor(4.9)) == b[4])",
+        )
+        .unwrap();
+        assert!(err("GetItemQualityColor('x')").contains("Usage: GetItemQualityColor(index)"));
+        // The buyback row's usage names a slot (`0x5850a1`), the merchant row's an index.
+        assert!(err("GetBuybackItemInfo('x')").contains("Usage: GetBuybackItemInfo(slot)"));
+        // The stance index is compared with 0.0 before its cast: 0 raises, NaN passes.
+        assert!(err("GetShapeshiftFormInfo(0)").contains("Usage: GetShapeshiftFormInfo(index)"));
+        s.run("GetShapeshiftFormInfo(0 / 0) CastShapeshiftForm(-1)")
+            .unwrap();
+        // Frame methods: `_ftol2` into the record, its usage text naming the frame.
+        s.run(
+            "BX_F = CreateFrame('Frame', 'BX_TypedFrame')
+             BX_F:SetID(3.9) assert(BX_F:GetID() == 3)
+             BX_F:SetID(2 ^ 31) assert(BX_F:GetID() == -2147483648)
+             BX_F:SetFrameLevel('7.5') assert(BX_F:GetFrameLevel() == 7)",
+        )
+        .unwrap();
+        assert!(err("BX_F:SetID({})").contains("Usage: BX_TypedFrame:SetID(ID)"));
+        assert!(err("BX_F:SetFrameLevel(-1)")
+            .contains("BX_TypedFrame:SetFrameLevel(): Passed negative frame level: -1"));
+        assert!(
+            err("BX_F:SetFrameLevel(2 ^ 31)").contains("Passed negative frame level: -2147483648")
+        );
+        s.run("BX_E = CreateFrame('EditBox', 'BX_TypedEdit') BX_E:SetHistoryLines(2.5)")
+            .unwrap();
+        assert_eq!(s.eval::<i64>("return BX_E:GetHistoryLines()").unwrap(), 2);
+        assert!(err("BX_E:SetHistoryLines(0.5)")
+            .contains("Usage: BX_TypedEdit:SetHistoryLines(numLines)"));
+        // The binding sets: a bare `lua_tonumber` (a non-number is set 0), then the range test.
+        assert!(err("SaveBindings(3)").contains("Usage: SaveBindings(1||2)"));
+        assert!(err("SaveBindings('x')").contains("Usage: SaveBindings(1||2)"));
+        assert!(err("LoadBindings(3.5)").contains("Usage: LoadBindings(0||1||2)"));
+        s.run("LoadBindings('x')").unwrap();
+    }
+
+    /// The typed bindings whose cast reaches state, read back: the chat window index's inline cast
+    /// and its font size's `_ftol2`, the tooltip spell slot taken 1 off before its `_ftol2`, the
+    /// bag and slot's `_ftol2`, and the new container count's.
+    #[test]
+    fn the_typed_bindings_store_what_12340_stores() {
+        use crate::script::container::{ContainerSlot, ContainerState};
+        let mut s = crate::script::UiScript::new().unwrap();
+        let err =
+            |s: &crate::script::UiScript, chunk: &str| format!("{}", s.run(chunk).unwrap_err());
+        let size = |s: &crate::script::UiScript, id: i64| {
+            s.eval::<i64>(&format!("return (select(2, GetChatWindowInfo({id})))"))
+                .unwrap()
+        };
+        // The window index keeps the qword's low dword (`0x4fc416`): 2^32 + 1 is window 1, 1.7 is
+        // window 1, -0.5 is 0, no window.
+        s.run("SetChatWindowSize(1, 12) SetChatWindowSize(2^32 + 1, 17)")
+            .unwrap();
+        assert_eq!(size(&s, 1), 17);
+        s.run("SetChatWindowSize(1.7, 15) SetChatWindowSize(-0.5, 20)")
+            .unwrap();
+        assert_eq!(size(&s, 1), 15);
+        assert_eq!(
+            s.arity("GetChatWindowInfo(2^32 + 11)").unwrap(),
+            0,
+            "low dword 11, past the ten"
+        );
+        // The size is `_ftol2`, dropped when not above 0 (`0x4fc432`): 13.9 is 13; 0.5, -0.5,
+        // NaN and 2^31 (0x80000000) leave it; a numeric string passes.
+        s.run("SetChatWindowSize(1, 13.9)").unwrap();
+        assert_eq!(size(&s, 1), 13);
+        for bad in ["0.5", "-0.5", "0/0", "2^31", "2^32 + 14"] {
+            s.run(&format!("SetChatWindowSize(1, {bad})")).unwrap();
+            assert_eq!(size(&s, 1), 13, "SetChatWindowSize(1, {bad})");
+        }
+        s.run("SetChatWindowSize('1', '16')").unwrap();
+        assert_eq!(size(&s, 1), 16);
+        assert!(
+            err(&s, "SetChatWindowSize(1, 'x')").contains("Usage: SetChatWindowSize(index, size)")
+        );
+        assert!(
+            err(&s, "SetChatWindowSize({}, 12)").contains("Usage: SetChatWindowSize(index, size)")
+        );
+
+        // The tooltip spell slot is `_ftol2(n - 1)` in [0, 0x400) (`0x625a3f`): 0.5 and 1024.5
+        // are slots 0 and 1023; 0, NaN, 2^31 + 2 and 1025 raise.
+        s.run("BX_T = CreateFrame('GameTooltip', 'BX_TypedTip')")
+            .unwrap();
+        for ok in ["0.5", "1", "1.7", "1024.5", "'3'"] {
+            s.run(&format!("BX_T:SetSpell({ok}, 'spell')"))
+                .unwrap_or_else(|e| panic!("SetSpell({ok}): {e}"));
+        }
+        for bad in ["0", "-0.5", "0/0", "2^31 + 2", "1025", "'x'"] {
+            assert!(
+                err(&s, &format!("BX_T:SetSpell({bad}, 'spell')"))
+                    .contains("Invalid spell slot in BX_TypedTip:SetSpell"),
+                "SetSpell({bad})"
+            );
+        }
+        assert!(
+            err(&s, "BX_T:SetSpell(1, {})").contains("Invalid spell slot in BX_TypedTip:SetSpell")
+        );
+
+        // Bag and slot are `_ftol2` (`0x5d73ca`, `0x5d73e2`): 1.7 is slot 1, a numeric string
+        // passes, and 2^32 + 1 is 0x80000000, no slot, where a low dword would be slot 1.
+        let mut bag = ContainerState {
+            num_slots: 4,
+            ..Default::default()
+        };
+        bag.slots.insert(
+            1,
+            ContainerSlot {
+                item_id: 117,
+                count: 1,
+                ..Default::default()
+            },
+        );
+        s.set_container(0, Some(bag));
+        for (args, id) in [
+            ("0, 1", Some(117)),
+            ("'0', '1'", Some(117)),
+            ("-0.5, 1.7", Some(117)),
+            ("0, 2^32 + 1", None),
+            ("2^32, 1", None),
+            ("0, 0/0", None),
+        ] {
+            assert_eq!(
+                s.eval::<Option<i64>>(&format!("return GetContainerItemID({args})"))
+                    .unwrap(),
+                id,
+                "GetContainerItemID({args})"
+            );
+        }
+        assert!(err(&s, "GetContainerItemID(0, 'x')")
+            .contains("Usage: GetContainerItemID(index, slot)"));
+        // `GetContainerNumSlots` is `_ftol2` too (`0x5d74fa`), after its own `is-number`.
+        for (arg, n) in [
+            ("0", 4),
+            ("'0'", 4),
+            ("0.9", 4),
+            ("-0.5", 4),
+            ("2^32", 0),
+            ("0/0", 0),
+        ] {
+            assert_eq!(
+                s.eval::<i64>(&format!("return GetContainerNumSlots({arg})"))
+                    .unwrap(),
+                n,
+                "GetContainerNumSlots({arg})"
+            );
+        }
+        assert!(err(&s, "GetContainerNumSlots('x')").contains("Usage: GetContainerNumSlots(index)"));
+        // The quest selects: `is-number` or the usage error (`0x58d58f`, `0x58d51f`), then the
+        // inline cast's low dword: 2^32 + 1 is row 1 and NaN row 0, where `_ftol2` would give
+        // 0x80000000 for both.
+        let mut view = crate::script::live::TestView::default();
+        s.with_live(&mut view, |s| {
+            s.run("SelectActiveQuest('1') SelectAvailableQuest(2^32 + 1) SelectActiveQuest(0/0)")
+                .unwrap()
+        });
+        let select = |active, index| -> Result<crate::script::QuestAction, _> {
+            Err(crate::script::QuestSelect { active, index })
+        };
+        assert_eq!(
+            view.quest_calls,
+            vec![select(true, 1), select(false, 1), select(true, 0)]
+        );
+        assert!(err(&s, "SelectActiveQuest('x')").contains("Usage: SelectActiveQuest(index)"));
+        assert!(err(&s, "SelectAvailableQuest()").contains("Usage: SelectAvailableQuest(index)"));
+    }
+
+    /// Calls each named global, and each frame method of that name, with numbers past every cast's
+    /// range in every argument position; a Rust panic fails the test, a raised Lua error does not.
+    fn sweep(names: &str, min_reached: i64) {
         const SETUP: &str = r#"
             BX_FRAMES = {}
             for _, t in ipairs({ "GameTooltip", "ScrollingMessageFrame", "MessageFrame", "Frame",
@@ -775,7 +1137,7 @@ mod tests {
         s.run(SETUP).unwrap();
         let mut panicked = Vec::new();
         let mut reached = 0;
-        for name in NAMES.split_whitespace() {
+        for name in names.split_whitespace() {
             let chunk = format!(
                 "local n, hit = {name:?}, 0
                  if type(_G[n]) == 'function' then BX_CALL(_G[n]) hit = 1 end
@@ -794,6 +1156,9 @@ mod tests {
             panicked.is_empty(),
             "panicked on extreme numbers: {panicked:?}"
         );
-        assert!(reached > 400, "only {reached} of the bindings were found");
+        assert!(
+            reached >= min_reached,
+            "only {reached} of the bindings were found"
+        );
     }
 }

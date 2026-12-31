@@ -1440,6 +1440,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     open_text: i.cast_bar_caption,
                     close_text: i.close_text,
                     data: i.data,
+                    size: i.scale,
                     quest_items: i.quest_items,
                 },
                 None => SessionEvent::GameObjectInfo {
@@ -1450,6 +1451,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     open_text: String::new(),
                     close_text: String::new(),
                     data: [0; 24],
+                    size: 0.0,
                     quest_items: [0; 6],
                 },
             };
