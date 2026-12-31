@@ -1030,7 +1030,8 @@ pub(super) fn binding_click(
     let name = Value::String(lua.create_string(button)?);
     super::event::fire_widget_handler(lua, id, script, vec![name])?;
     if wants {
-        click_button(lua, id, button, down);
+        // The button's own mouse handler raises the flag again and drops it (`0x96fbf5`).
+        super::taint::with_hardware_event(lua, || click_button(lua, id, button, down));
     }
     Ok(())
 }

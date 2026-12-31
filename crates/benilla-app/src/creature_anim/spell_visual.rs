@@ -97,6 +97,8 @@ pub(crate) enum SpellKitSound {
         kit_sound: u32,
         /// Whether one of the kit's effect models plays it, as [`kit_sound_by_model`].
         by_model: bool,
+        /// The unit that plays the kit, if one does.
+        caster: Option<Entity>,
         hold: Option<(Entity, u32, u32, LoopHold)>,
     },
 }
@@ -794,6 +796,7 @@ fn play_point_targeting_kit(
             pos: at,
             kit_sound,
             by_model,
+            caster: Some(caster),
             hold: Some((caster, spell_id, kit.id, LoopHold::Targeting(0))),
         });
     }
@@ -1784,6 +1787,7 @@ fn play_models_at(
             pos,
             kit_sound,
             by_model: carried,
+            caster: owner.map(|(unit, _)| unit),
             hold: own.map(|(unit, spell)| (unit, spell, kit.id, LoopHold::OneShot)),
         });
     }

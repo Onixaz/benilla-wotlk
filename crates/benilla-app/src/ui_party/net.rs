@@ -1181,7 +1181,8 @@ fn on_raid_target(
 }
 
 /// The mark line (`0x50b0f0`): `TARGET_ICON_SET` over the setter's name twice, the icon's number
-/// and the target's name, `UNKNOWNOBJECT` while it resolves, added through the chat add.
+/// and the target's name, added through the chat add. While the name resolves it is the unit name's
+/// text for a unit it cannot name (`0x50b153` -> `0x4fd0e0` -> `0x72a24d`-`0x72a267`).
 fn target_icon_line(world: &mut World, setter: &str, icon: u8, target: Option<String>) {
     let Some(script) = world.get_non_send_resource::<benilla_ui::script::UiScript>() else {
         return;
@@ -1193,7 +1194,7 @@ fn target_icon_line(world: &mut World, setter: &str, icon: u8, target: Option<St
     let Some(template) = get("TARGET_ICON_SET") else {
         return;
     };
-    let target = target.or_else(|| get("UNKNOWNOBJECT")).unwrap_or_default();
+    let target = target.unwrap_or_else(|| script.unknown_being());
     let text = benilla_ui::strings::fill(
         &template,
         &[
@@ -1870,8 +1871,9 @@ mod tests {
     }
 
     /// `0x50b0f0`: the line fills `TARGET_ICON_SET` with the setter twice, the icon's number and
-    /// the target, `UNKNOWNOBJECT` while the name resolves, as a `CHAT_MSG_TARGETICONS` line at
-    /// its step after `RAID_TARGET_UPDATE`.
+    /// the target, `UNKNOWNOBJECT` while the name resolves (the unit name's text, "Unknown Being"
+    /// when that is empty: `0x72a24d`-`0x72a267`), as a `CHAT_MSG_TARGETICONS` line at its step
+    /// after `RAID_TARGET_UPDATE`.
     #[test]
     fn a_mark_line_is_a_target_icons_line_after_the_update() {
         use bevy::ecs::system::RunSystemOnce;
@@ -1893,10 +1895,16 @@ mod tests {
             let held = world.spawn(ObjectStore::default()).id();
             world.resource_mut::<GuidIndex>().0.insert(guid, held);
         }
-        for (shown, marks) in [vec![(7, named)], vec![(0, unnamed)]]
+        for (shown, marks) in [vec![(7, named)], vec![(0, unnamed)], vec![(1, unnamed)]]
             .into_iter()
             .enumerate()
         {
+            if shown == 2 {
+                world
+                    .non_send_resource::<benilla_ui::script::UiScript>()
+                    .run(r#"UNKNOWNOBJECT = """#)
+                    .unwrap();
+            }
             let ev = SessionEvent::RaidTargetSet { setter, marks };
             world.run_system_once_with(on_raid_target, ev).unwrap();
             assert!(UiEvents::walk_to_for_test(&mut world, "RAID_TARGET_UPDATE"));
@@ -1919,6 +1927,10 @@ mod tests {
                 (
                     Some(crate::ui_chat::ChatEventKind::TargetIcons),
                     "[Aldwyn|Aldwyn] 1 on Unknown".to_string()
+                ),
+                (
+                    Some(crate::ui_chat::ChatEventKind::TargetIcons),
+                    "[Aldwyn|Aldwyn] 2 on Unknown Being".to_string()
                 ),
             ]
         );

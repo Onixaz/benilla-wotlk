@@ -257,7 +257,7 @@ fn a_worn_variant_outside_the_list_counts_toward_the_set() {
 }
 
 /// `SetQuestItem` and `SetQuestLogItem`, the reward hovers (`QuestFrameTemplates.xml:148`,
-/// `QuestLogFrame.xml:113`), render the row's item by id; a missing row leaves the tooltip empty.
+/// `QuestLogFrame.xml:113`), render the row's item by id; a missing row raises (`0x62e6f6`, `0x62e813`).
 #[test]
 fn quest_item_hovers_render_the_rows_item_by_id() {
     let mut s = script();
@@ -291,16 +291,23 @@ fn quest_item_hovers_render_the_rows_item_by_id() {
     .unwrap();
     assert_eq!(lines_of(&mut s)[0].0, "Militia Hammer");
 
-    s.run(r#"TT:SetOwner(Q1, "ANCHOR_RIGHT"); TT:SetQuestItem("choice", 2)"#)
-        .unwrap();
-    assert_eq!(
-        s.eval::<i64>("return TT:NumLines()").unwrap(),
-        0,
-        "an out-of-range row shows nothing"
-    );
-    s.run(r#"TT:SetOwner(Q1, "ANCHOR_RIGHT"); TT:SetQuestItem("reward", 1)"#)
-        .unwrap();
-    assert_eq!(s.eval::<i64>("return TT:NumLines()").unwrap(), 0);
+    // A row past the list, an empty list, an unknown type and a bad index all look up item id 0,
+    // which raises (`0x62e6f6`); the tooltip keeps what it showed.
+    for call in [
+        r#"TT:SetQuestItem("choice", 2)"#,
+        r#"TT:SetQuestItem("choice", 0)"#,
+        r#"TT:SetQuestItem("choice", 2^32 + 1)"#,
+        r#"TT:SetQuestItem("reward", 1)"#,
+        r#"TT:SetQuestItem("bogus", 1)"#,
+        r#"TT:SetQuestItem("choice", 0/0)"#,
+    ] {
+        let e = s.run(call).unwrap_err().to_string();
+        assert!(
+            e.contains(r#"Invalid quest item in SetQuestItem("type", index)"#),
+            "{call}: {e}"
+        );
+        assert_eq!(lines_of(&mut s)[0].0, "Militia Hammer", "{call}");
+    }
 
     s.seed_quest_log(QuestLogState {
         entries: vec![QuestLogEntryView {
@@ -318,8 +325,16 @@ fn quest_item_hovers_render_the_rows_item_by_id() {
     s.run(r#"TT:SetOwner(Q1, "ANCHOR_RIGHT"); TT:SetQuestLogItem("reward", 1)"#)
         .unwrap();
     assert_eq!(lines_of(&mut s)[0].0, "Militia Hammer");
-    s.run(r#"TT:SetOwner(Q1, "ANCHOR_RIGHT"); TT:SetQuestLogItem("choice", 1)"#)
-        .unwrap();
-    assert_eq!(s.eval::<i64>("return TT:NumLines()").unwrap(), 0);
+    for call in [
+        r#"TT:SetQuestLogItem("choice", 1)"#,
+        r#"TT:SetQuestLogItem("reward", 2)"#,
+        r#"TT:SetQuestLogItem("reward", -1)"#,
+    ] {
+        let e = s.run(call).unwrap_err().to_string();
+        assert!(
+            e.contains(r#"Invalid quest item in SetQuestLogItem("type", index)"#),
+            "{call}: {e}"
+        );
+    }
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }

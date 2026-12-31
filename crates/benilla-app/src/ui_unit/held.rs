@@ -248,9 +248,42 @@ pub(crate) struct UnitLive<'w, 's> {
     movers: Query<'w, 's, &'static Transform, With<crate::net::ActiveMover>>,
     /// The selection colour's viewer.
     viewer: crate::far_sight::Viewer<'w, 's>,
+    /// The display rows a unit's model alpha is read off (`[unit+0x968]`).
+    displays: (
+        Query<'w, 's, &'static crate::net::NetEntity>,
+        Option<Res<'w, crate::entities::Creatures>>,
+    ),
 }
 
 impl UnitLive<'_, '_> {
+    /// A held unit as a model pane's copy reads it (`0x5975e0`): `None` for a guid that is no held
+    /// unit, or a unit whose world model isn't there to copy (`0x5975f8`): a display with no model
+    /// row behind it, or none known. Its alpha is its display row's `CreatureModelAlpha / 255`
+    /// (`0x715b50`); `native_model` whether its native display has a model row, which the
+    /// `DressUpModel` getter builds (`0x597e10`).
+    pub(crate) fn pane_model(&self, guid: u64) -> Option<benilla_ui::script::UnitModel> {
+        let entity = *self.index.as_deref()?.0.get(&guid)?;
+        let store = self.stores.get(entity).ok()?;
+        if store.0.type_mask() & 0x8 == 0 {
+            return None;
+        }
+        let (nets, creatures) = &self.displays;
+        let display = nets.get(entity).ok().and_then(|n| n.display_id)?;
+        let creatures = creatures.as_deref()?;
+        if !creatures.resolves_model(display) {
+            return None;
+        }
+        let native_model = store
+            .0
+            .unit_native_displayid()
+            .and_then(|d| u32::try_from(d).ok())
+            .is_some_and(|d| creatures.resolves_model(d));
+        Some(benilla_ui::script::UnitModel {
+            alpha: creatures.display_base_alpha(display).unwrap_or(1.0),
+            native_model,
+        })
+    }
+
     /// The object lookup (`0x4d4db0`): `guid`'s held descriptor, whatever its type.
     fn store(&self, guid: u64) -> Option<&ObjectStore> {
         let entity = *self.index.as_deref()?.0.get(&guid)?;

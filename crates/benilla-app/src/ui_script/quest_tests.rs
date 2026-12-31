@@ -618,6 +618,9 @@ fn greeting_panel_title_rows_grow_to_their_wrapped_titles() {
 fn reward_rows_preview_and_post_without_selecting_the_choice() {
     benilla_formats::wow_data_or_skip!();
     let mut s = stock_ui(1024.0, 768.0);
+    // The dressing room copies the player's look, a unit the world holds with its model while it
+    // plays.
+    let _held = crate::ui_script::test_live::hold_player();
     let mut writes_v = crate::ui_script::test_live::View;
     crate::ui_script::test_live::lending(&mut writes_v, || {
         const SWORD: &str = "|cffffffff|Hitem:2299:0:0:0:0:0:0:0:0|h[Worn Sword]|h|r";

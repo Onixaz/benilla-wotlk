@@ -4,6 +4,7 @@
 use super::lock::GoLockInputs;
 use super::use_range;
 use super::*;
+use crate::vehicle::UnitGate;
 
 /// A clean right click, whole inside the Stop that settles it (`0x5fa68d` -> `0x4f7880`), so its
 /// select, its interact's packets and its `CURSOR_UPDATE` land before the frame's `OnUpdate`. The
@@ -374,6 +375,8 @@ pub(crate) struct Feedback<'w, 's> {
     deselect: MessageWriter<'w, DeselectGuid>,
     /// The melee walk's combat enter, which the selection's drain runs.
     arrival_attack: MessageWriter<'w, ArrivalAttack>,
+    /// The unit click's last leg (`0x7315eb`).
+    greeting: MessageWriter<'w, crate::sound::NpcGreetingRequest>,
 }
 
 impl Feedback<'_, '_> {
@@ -473,9 +476,12 @@ pub(crate) struct Dispatch<'w, 's> {
     // The auto-stand and auto-unshift checks (`0x71b090`, `0x71b130`), and the form's auras.
     checks: crate::spell::AutoChecks<'w>,
     self_auras: Query<'w, 's, &'static crate::unit_auras::UnitAuras, With<SelfPlayer>>,
+    ritual: cursor_mode::RitualCheck<'w, 's>,
     // `SpellShapeshiftForm.dbc`'s flags, the barber chair's shapeshift test.
     sheet: Option<Res<'w, crate::ui_char::SheetTables>>,
     setter: scan::SetterInputs<'w, 's>,
+    /// What our seat and view leave of a unit's click (`0x731260`).
+    interaction: crate::vehicle::UnitInteraction<'w, 's>,
 }
 
 /// What the skin legs read: the learned slots, the assist check's inputs and the range lookup.
@@ -490,6 +496,8 @@ pub(crate) struct SkinInputs<'w, 's> {
     /// The group, for the reaction's party rung; none without the party plugin.
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     names: Option<Res<'w, crate::names::NameCache>>,
+    /// `SkillLineAbility`/`SkillLine`, for the skinning spell's skill value.
+    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
 }
 
 impl SkinInputs<'_, '_> {
@@ -504,6 +512,45 @@ impl SkinInputs<'_, '_> {
             super::party_of(self.group.as_deref()),
             self.names.as_deref(),
         )
+    }
+
+    /// The dead creature's skinning skill refusal (`0x7313eb`-`0x7314a8`): the skinning spell's
+    /// name and the skill the body's level requires when its effect `0x5f` points fall short; a
+    /// missing spell row reads 0 points (`0x731408`, `0x731431`) and refuses the same way.
+    fn skin_skill_refusal(
+        &self,
+        store: &ObjectStore,
+        spell_id: u32,
+        me: Option<&ObjectStore>,
+    ) -> Option<(String, i32)> {
+        let spells = self.spells.as_deref()?;
+        let d = spells.catalog.get(spell_id);
+        let skill = crate::spell::spell_skill_value(
+            me,
+            self.skill_lines.as_ref().map(|s| &*s.catalog),
+            spell_id,
+        );
+        let min = d.map_or(0, |d| {
+            d.effects
+                .iter()
+                .position(|&e| e == benilla_formats::SPELL_EFFECT_SKINNING)
+                .map_or(0, |slot| {
+                    let mods = self
+                        .spell_mods
+                        .as_deref()
+                        .map(|m| m as &dyn benilla_formats::SpellMods);
+                    benilla_formats::effect_points_int(d, slot, skill, mods).0
+                })
+        });
+        let level = store.0.unit_level().unwrap_or(0) as i32;
+        let required = if level <= 10 {
+            1
+        } else if level < 20 {
+            (level * 5 - 50) * 2
+        } else {
+            level * 5
+        };
+        (min < required).then(|| (d.map(|d| d.name.clone()).unwrap_or_default(), required))
     }
 }
 
@@ -924,6 +971,19 @@ impl Dispatch<'_, '_> {
                 .as_deref()
                 .is_some_and(|l| l.0.slots(lock_id).is_some());
         let go_type = go.map_or(-1, |(s, _)| s.0.gameobject_type_id());
+        // The ritual's own check comes ahead of the shared one and names no error (`0x71219b`), so
+        // the use ends there with nothing sent (`0x70f6aa`).
+        let party = super::party_of(self.skin.group.as_deref());
+        let names = self.skin.names.as_deref();
+        if let (Some((s, _)), Some(me)) = (go, self_store) {
+            if self
+                .ritual
+                .refuses(s, template, me, &self.go_inputs, names, party)
+            {
+                debug!("right-click gameobject {guid:#x}: refused by the ritual's own check");
+                return;
+            }
+        }
         let usable_mounted = go_usable_mounted(go_type, allow_mounted);
         let (form, form_flags) = self.form_state();
         let leaves_form = crate::spell::validator::form_blocks_interact(form, form_flags);
@@ -1150,16 +1210,55 @@ impl Dispatch<'_, '_> {
         walk: bool,
         arm_loot: bool,
     ) {
+        // A dead creature's skinning skill check (`0x7313eb`-`0x7314a8`): a player's body skips it (its assist gate is in cursor_mode::unit_skin_spell, `0x7313c5`), a creature's effect `0x5f` points must cover its level's skill.
+        let creature = !matches!(subject, crate::player::Subject::Corpse)
+            && self.stores.get(entity).ok().is_some_and(|(store, _)| {
+                matches!(
+                    crate::ui_action::SkinSubject::of(store, self.skin.names.as_deref()),
+                    crate::ui_action::SkinSubject::Creature { .. }
+                )
+            });
+        if creature {
+            let refusal = {
+                let store = self.stores.get(entity).ok().map(|(s, _)| s);
+                let me = self.self_store();
+                store.and_then(|s| self.skin.skin_skill_refusal(s, spell_id, me))
+            };
+            if let Some((name, required)) = refusal {
+                self.feedback.line(crate::ui_action::UiError::args(
+                    "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI",
+                    vec![
+                        crate::ui_action::FillArg::S(name),
+                        crate::ui_action::FillArg::D(i64::from(required)),
+                    ],
+                ));
+                return;
+            }
+        }
         // A corpse pads the range by the caster's reach twice (`0x6d6f62`, `0x7ff5fa`-`0x7ff61f`); the cursor's own lookup does not (`0x4f810a`).
+        let helpful = self
+            .skin
+            .spells
+            .as_deref()
+            .and_then(|s| s.catalog.get(spell_id))
+            .is_some_and(|d| d.is_helpful());
         let corpse_range = matches!(subject, crate::player::Subject::Corpse).then(|| {
+            let target = crate::spell::corpse_range(
+                crate::spell::cast_target::RangeInputs {
+                    self_pos: None,
+                    target_pos: None,
+                    caster: self.skin.range_units.caster(),
+                    target: None,
+                },
+                helpful,
+            )
+            .target;
             cursor_mode::spell_max_range(
                 self.skin.spells.as_deref(),
                 self.skin.spell_mods.as_deref(),
                 &self.skin.range_units,
                 spell_id,
-                Some(benilla_formats::RangeUnit::still(
-                    self.skin.range_units.caster().reach,
-                )),
+                target,
             )
         });
         // `0x6d6fa2`-`0x6d6fae`: strictly inside the squared max, so the boundary and NaN are out.
@@ -1615,7 +1714,57 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
         debug!("right-click unit {guid:#x}: dead, nothing sent");
         return;
     }
-    match unit_branch(attack, dead_fork, leg) {
+    let (factions, party) = (
+        dispatch.skin.factions.as_deref(),
+        super::party_of(dispatch.skin.group.as_deref()),
+    );
+    let reputations = &dispatch.skin.reputations;
+    // The interact check without the form's bar (`0x7314d0`), so a unit the cursor would attack in
+    // such a form is talked to.
+    let interacts =
+        crate::target::can_interact(target, factions, reputations, party, dispatch.self_store());
+    // Read ahead of the legs, which change neither unit.
+    let possessed_attacks = target.is_some_and(|t| {
+        dispatch
+            .interaction
+            .possessed_can_attack(t, factions, reputations, party)
+    });
+    // The possessed unit's order, past our own attack or in its place (`0x73159d` -> `0x5d4620`).
+    let order_possessed = |dispatch: &mut Dispatch| {
+        if possessed_attacks {
+            debug!("right-click unit {guid:#x}: the possessed unit attacks");
+            dispatch.feedback.queue.queue(move |world: &mut World| {
+                crate::script_calls::order_pet_attack(world, guid);
+            });
+        }
+    };
+    let gate = dispatch.interaction.gate();
+    let branch = match gate {
+        UnitGate::Open => unit_branch(attack && !interacts, dead_fork, leg),
+        // The attack leg alone, its own test deciding (`0x7314f0`), and a refused test says
+        // nothing (`0x7315e3`).
+        UnitGate::Seat
+            if !dead_fork
+                && crate::target::can_attack(
+                    target,
+                    dispatch.skin.factions.as_deref(),
+                    &dispatch.skin.reputations,
+                    super::party_of(dispatch.skin.group.as_deref()),
+                    dispatch.self_store(),
+                ) =>
+        {
+            UnitBranch::Attack
+        }
+        UnitGate::Seat => {
+            debug!("right-click unit {guid:#x}: refused by the seat");
+            return;
+        }
+        UnitGate::ViewElsewhere => {
+            order_possessed(dispatch);
+            return;
+        }
+    };
+    match branch {
         UnitBranch::Attack => {
             // The gates ahead of the combat enter (`0x73151c`): a refusal neither walks nor swings.
             let refused = dispatch.attack_blocked();
@@ -1633,7 +1782,13 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
             // lines are the reference's (the Attack action, pet attack, the cast attempt). The
             // predicate is the reference's; the reference's own set is not transcribed.
             if refused {
-                // refused: the selection stands, no swing, nothing said
+                // The selection stands with no swing; only an open gate greets (`0x7315e3`).
+                if gate == UnitGate::Open {
+                    dispatch
+                        .feedback
+                        .greeting
+                        .write(crate::sound::NpcGreetingRequest { npc: entity });
+                }
             } else {
                 // StartAttack's own select, past its gates and before the swing: the click's
                 // commit, with its stop and re-swing mid-combat.
@@ -1659,6 +1814,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
                         };
                     dispatch.seam.start(guid, engaged || outcome.swung, sink);
                 }
+                order_possessed(dispatch);
             }
         }
         UnitBranch::Dead(DeadUnitLeg::Loot) => {
@@ -1686,7 +1842,14 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
         UnitBranch::Dead(DeadUnitLeg::Nothing) => {
             debug!("right-click unit {guid:#x}: dead fork took no leg — nothing sent");
         }
-        UnitBranch::Service => dispatch.talk(entity, guid, !cursor.unable, walk),
+        UnitBranch::Service if interacts => dispatch.talk(entity, guid, !cursor.unable, walk),
+        // Neither talked to nor attacked: its greeting (`0x7315e3` -> `0x72a680`).
+        UnitBranch::Service => {
+            dispatch
+                .feedback
+                .greeting
+                .write(crate::sound::NpcGreetingRequest { npc: entity });
+        }
     }
 }
 
@@ -3043,6 +3206,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(NetCommands(tx));
         world.init_resource::<Messages<WorldRightClick>>();
+        world.init_resource::<Messages<crate::sound::NpcGreetingRequest>>();
         world.init_resource::<PressPick>();
         world.init_resource::<Selection>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
@@ -3181,6 +3345,390 @@ mod tests {
         );
     }
 
+    const VEHICLE: u64 = 0xF150_0000_6E00_0001;
+    /// A ship's guid, no vehicle transport (`0x74b8b0`).
+    const SHIP: u64 = 0x1FC0_0000_0000_0001;
+    const SEAT_OPEN: u32 = crate::vehicle::SEAT_FLAG_CAN_INTERACT;
+
+    /// What the unit under test offers.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Target {
+        Vendor,
+        Corpse,
+        Hostile,
+    }
+
+    /// What we stand or sit on.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Ride {
+        Foot,
+        Ship,
+        /// Seat 0 of a held vehicle whose seat row has these flags.
+        Seat(u32),
+        /// A vehicle transport the object manager does not hold.
+        Unheld,
+        /// A held transport unit with no vehicle.
+        NoVehicle,
+        /// A seat the vehicle has no record for.
+        NoRecord,
+    }
+
+    /// The vendor's world, the vendor turned into `target`, our body riding as `ride`.
+    fn seat_world(
+        target: Target,
+        ride: Ride,
+    ) -> (World, Entity, crossbeam_channel::Receiver<ClientCommand>) {
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS,
+        };
+        let (mut world, unit, rx) = walking_world(Vec3::new(2.5, 0.0, 0.0), false);
+        let me = me_of(&mut world);
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, me);
+        match target {
+            Target::Vendor => {}
+            Target::Corpse => {
+                world.entity_mut(unit).insert(store(&[
+                    (F_HEALTH, 0),
+                    (F_MAXHEALTH, 100),
+                    (FIELD_UNIT_DYNAMIC_FLAGS, 0x1),
+                ]));
+            }
+            Target::Hostile => {
+                world.entity_mut(me).insert(store(&[
+                    (F_HEALTH, 100),
+                    (F_MAXHEALTH, 100),
+                    (FIELD_UNIT_FLAGS, 0x8),
+                ]));
+                world
+                    .entity_mut(unit)
+                    .insert(store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100)]));
+            }
+        }
+        let (transport_guid, seat) = match ride {
+            Ride::Foot => return (world, unit, rx),
+            Ride::Ship => (SHIP, -1),
+            Ride::NoRecord => (VEHICLE, 1),
+            _ => (VEHICLE, 0),
+        };
+        world
+            .entity_mut(me)
+            .insert(crate::transport::TransportRider {
+                transport_guid,
+                local_pos: [0.0; 3],
+                local_orientation: 0.0,
+                seat,
+            });
+        let flags = match ride {
+            Ride::Seat(flags) => flags,
+            _ => 0,
+        };
+        let mut catalog = benilla_formats::VehicleCatalog::default();
+        catalog.vehicles.insert(
+            7,
+            benilla_formats::VehicleRec {
+                seat_ids: [11, 0, 0, 0, 0, 0, 0, 0],
+                ..Default::default()
+            },
+        );
+        catalog.seats.insert(
+            11,
+            benilla_formats::VehicleSeatRec {
+                id: 11,
+                flags,
+                ..Default::default()
+            },
+        );
+        world.insert_resource(crate::vehicle::VehicleTables::of_catalog(catalog));
+        if ride != Ride::Unheld && ride != Ride::Ship {
+            let vehicle = world
+                .spawn((Guid(VEHICLE), store(&[(FIELD_OBJECT_TYPE, 0x9)])))
+                .id();
+            if ride != Ride::NoVehicle {
+                world.entity_mut(vehicle).insert(crate::vehicle::Vehicle {
+                    id: 7,
+                    raw_facing: 0.0,
+                });
+            }
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(VEHICLE, vehicle);
+        }
+        (world, unit, rx)
+    }
+
+    fn me_of(world: &mut World) -> Entity {
+        world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(world)
+            .unwrap()
+    }
+
+    /// The press pick over `unit`, classified as the hover would be.
+    fn press_over(world: &mut World, unit: Entity) -> PressPick {
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        let guid = world.get::<Guid>(unit).unwrap().0;
+        world
+            .run_system_once(move |inputs: cursor_mode::CursorInputs| {
+                plate_pick(&inputs, unit, guid)
+            })
+            .unwrap()
+    }
+
+    /// Right-click `unit` and return the legs that ran, and whether the press was an attack's.
+    fn right_click_over(
+        world: &mut World,
+        unit: Entity,
+        rx: &crossbeam_channel::Receiver<ClientCommand>,
+    ) -> (PressPick, Vec<&'static str>) {
+        let pick = press_over(world, unit);
+        *world.resource_mut::<PressPick>() = pick;
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        let legs = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::ListInventory { .. } => Some("vendor"),
+                ClientCommand::Loot { .. } => Some("loot"),
+                ClientCommand::AttackSwing { .. } => Some("attack"),
+                ClientCommand::PetAction {
+                    packed: 0x0700_0002,
+                    target_guid: VENDOR,
+                    ..
+                } => Some("order"),
+                _ => None,
+            })
+            .collect();
+        (pick, legs)
+    }
+
+    /// `0x6d7aa0` in the unit cursor (`0x4f7a50`) and right click (`0x731260`): a seat without
+    /// `0x80000000` keeps the pointer plain and runs the attack leg alone; every other answer of
+    /// the test, off a vehicle transport or not, leaves both as on foot.
+    #[test]
+    fn only_a_flagged_seat_interacts_with_units() {
+        use cursor_mode::CursorKind::{Attack, Pickup, Point};
+        for (ride, open) in [
+            (Ride::Foot, true),
+            (Ride::Ship, true),
+            (Ride::Unheld, true),
+            (Ride::Seat(SEAT_OPEN), true),
+            (Ride::Seat(!SEAT_OPEN), false),
+            (Ride::NoVehicle, false),
+            (Ride::NoRecord, false),
+        ] {
+            for (target, cursor, leg) in [
+                (Target::Vendor, Pickup, "vendor"),
+                (Target::Corpse, Pickup, "loot"),
+                (Target::Hostile, Attack, "attack"),
+            ] {
+                let (mut world, unit, rx) = seat_world(target, ride);
+                let (pick, legs) = right_click_over(&mut world, unit, &rx);
+                assert_eq!(
+                    pick.cursor.kind,
+                    if open { cursor } else { Point },
+                    "{ride:?} {target:?}"
+                );
+                let ran = open || target == Target::Hostile;
+                assert_eq!(
+                    legs,
+                    if ran { vec![leg] } else { vec![] },
+                    "{ride:?} {target:?}"
+                );
+                // The setter's attack check is the player's, whatever the cursor shows.
+                assert_eq!(
+                    pick.attack(),
+                    target == Target::Hostile,
+                    "{ride:?} {target:?}"
+                );
+            }
+        }
+    }
+
+    /// Far sight's bit with `PLAYER_FARSIGHT` on `viewed`, `VEHICLE` carrying `flags` and ours by
+    /// `UNIT_FIELD_CHARMEDBY`; `pvp` is `UNIT_FLAG_PVP_ATTACKABLE` on us and on it, which the wolf
+    /// needs to be attackable.
+    fn engage_view(world: &mut World, viewed: u64, flags: u32, pvp: bool) {
+        let pvp = if pvp { 0x8 } else { 0 };
+        use benilla_protocol::field::{
+            FIELD_OBJECT_TYPE, FIELD_PLAYER_FARSIGHT, FIELD_UNIT_CHARMEDBY, FIELD_UNIT_FLAGS,
+        };
+        let me = me_of(world);
+        world.entity_mut(me).insert(store(&[
+            (F_HEALTH, 100),
+            (F_MAXHEALTH, 100),
+            (FIELD_UNIT_FLAGS, pvp),
+            (FIELD_PLAYER_FARSIGHT, viewed as u32),
+            (FIELD_PLAYER_FARSIGHT + 1, (viewed >> 32) as u32),
+        ]));
+        let unit = store(&[
+            (FIELD_OBJECT_TYPE, 0x9),
+            (F_HEALTH, 100),
+            (F_MAXHEALTH, 100),
+            (FIELD_UNIT_FLAGS, flags | pvp),
+            (FIELD_UNIT_CHARMEDBY, ME as u32),
+        ]);
+        let existing = world
+            .resource::<crate::net::GuidIndex>()
+            .0
+            .get(&viewed)
+            .copied();
+        match existing {
+            Some(e) => {
+                world.entity_mut(e).insert(unit);
+            }
+            None => {
+                let e = world.spawn((Guid(viewed), unit)).id();
+                world
+                    .resource_mut::<crate::net::GuidIndex>()
+                    .0
+                    .insert(viewed, e);
+            }
+        }
+        world.insert_resource(crate::auto_combat::CombatModeFlags(
+            crate::auto_combat::MODE_FAR_SIGHT,
+        ));
+        world.init_resource::<crate::ui_pet::PetBar>();
+        world.init_resource::<crate::spell::SpellModifiers>();
+        world.init_resource::<benilla_world::camera_step::WorldViewRect>();
+        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<scan::TabHistory>();
+        world
+            .resource_mut::<crate::ui_pet::PetBar>()
+            .spells
+            .pet_guid = viewed;
+    }
+
+    fn greetings(world: &World) -> usize {
+        world
+            .resource::<Messages<crate::sound::NpcGreetingRequest>>()
+            .len()
+    }
+
+    /// The driver views its own transport, so its seat decides; a possessed vehicle that can
+    /// attack lends a refused cursor its sword, never grayed (`0x4f7ab1`-`0x4f7aeb`), and is
+    /// ordered on past our own swing (`0x73159d`-`0x7315d4`).
+    #[test]
+    fn a_refused_cursor_takes_the_possessed_units_sword() {
+        for (flags, sword) in [(crate::target::UNIT_FLAG_POSSESSED, true), (0, false)] {
+            for target in [Target::Vendor, Target::Corpse, Target::Hostile] {
+                let (mut world, unit, rx) = seat_world(target, Ride::Seat(0));
+                engage_view(&mut world, VEHICLE, flags, target == Target::Hostile);
+                let (pick, legs) = right_click_over(&mut world, unit, &rx);
+                let attacks = target == Target::Hostile;
+                let expected: &[&str] = match (attacks, sword) {
+                    (true, true) => &["attack", "order"],
+                    (true, false) => &["attack"],
+                    _ => &[],
+                };
+                assert_eq!(
+                    pick.cursor,
+                    WorldCursor {
+                        kind: if sword && attacks {
+                            cursor_mode::CursorKind::Attack
+                        } else {
+                            cursor_mode::CursorKind::Point
+                        },
+                        unable: false,
+                    },
+                    "{flags:#x} {target:?}"
+                );
+                assert_eq!(legs, expected, "{flags:#x} {target:?}");
+            }
+        }
+    }
+
+    /// With the bit set and `PLAYER_FARSIGHT` off our transport, even on foot, the click runs no
+    /// leg of our own (`0x7312d7` -> `0x73159d`), only the possessed unit's order.
+    #[test]
+    fn a_view_elsewhere_runs_no_leg_of_our_own() {
+        const EYE: u64 = 0xF130_0000_0000_0E7E;
+        for ride in [Ride::Foot, Ride::Seat(SEAT_OPEN)] {
+            for target in [Target::Vendor, Target::Corpse, Target::Hostile] {
+                for flags in [0, crate::target::UNIT_FLAG_POSSESSED] {
+                    let (mut world, unit, rx) = seat_world(target, ride);
+                    engage_view(&mut world, EYE, flags, target == Target::Hostile);
+                    let (pick, legs) = right_click_over(&mut world, unit, &rx);
+                    let orders = flags != 0 && target == Target::Hostile;
+                    let kind = if orders {
+                        cursor_mode::CursorKind::Attack
+                    } else {
+                        cursor_mode::CursorKind::Point
+                    };
+                    let what = format!("{ride:?} {target:?} {flags:#x}");
+                    assert_eq!(pick.cursor.kind, kind, "{what}");
+                    assert_eq!(legs, vec!["order"; usize::from(orders)], "{what}");
+                    assert_eq!(greetings(&world), 0, "{what}");
+                }
+            }
+        }
+    }
+
+    /// A unit neither talked to nor attacked gives its greeting (`0x7315eb`), not from a seat that
+    /// refuses (`0x7315e3`), and leaves our form alone.
+    #[test]
+    fn a_unit_with_no_leg_greets() {
+        for (ride, npc_flags, greets) in [
+            (Ride::Foot, 0, 1),
+            (Ride::Seat(SEAT_OPEN), 0, 1),
+            (Ride::Seat(0), 0, 0),
+            (Ride::Foot, 0x80, 0),
+        ] {
+            let (mut world, unit, rx) = seat_world(Target::Vendor, ride);
+            world.entity_mut(unit).insert(store(&[
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_NPC_FLAGS, npc_flags),
+            ]));
+            let (_, legs) = right_click_over(&mut world, unit, &rx);
+            assert_eq!(greetings(&world), greets, "{ride:?} {npc_flags:#x}");
+            assert_eq!(legs.is_empty(), npc_flags == 0, "{ride:?} {legs:?}");
+        }
+    }
+
+    /// The click's interact check leaves the form out (`0x7314d0`, the cursor's is `0x4f7b14`): a
+    /// unit under the sword only for our form is talked to.
+    #[test]
+    fn a_unit_we_can_interact_with_is_talked_to_under_the_sword() {
+        let (mut world, unit, rx) = seat_world(Target::Vendor, Ride::Foot);
+        let mut pick = press_over(&mut world, unit);
+        pick.attack_fork = cursor_mode::AttackFork(true, None);
+        *world.resource_mut::<PressPick>() = pick;
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(sent
+            .iter()
+            .any(|c| matches!(c, ClientCommand::ListInventory { .. })));
+        assert!(!sent
+            .iter()
+            .any(|c| matches!(c, ClientCommand::AttackSwing { .. })));
+    }
+
+    /// Templates 1 and 2, each the other's enemy.
+    fn hostile_factions() -> crate::target::Factions {
+        use benilla_formats::{FactionCatalog, FactionTemplate};
+        let template = |faction, group_mask, enemy_group_mask| FactionTemplate {
+            faction,
+            group_mask,
+            friend_group_mask: group_mask,
+            enemy_group_mask,
+            enemies: [0; 4],
+            friends: [0; 4],
+        };
+        crate::target::Factions::from_catalog(FactionCatalog::from_rows(
+            [(1, template(1, 2, 4)), (2, template(2, 4, 2))].into(),
+            Default::default(),
+        ))
+    }
+
     /// The dispatcher's attack arm is taken on the fork, not the sword: a ghost over a hostile NPC
     /// sees the pointer, and its right-click is refused silently inside the arm, with no swing and
     /// no service packet; a live player on the same fork swings.
@@ -3188,13 +3736,23 @@ mod tests {
     fn a_ghost_takes_the_attack_arm_and_is_refused_silently() {
         const F_PLAYER_FLAGS: u16 = benilla_protocol::field::FIELD_PLAYER_FLAGS;
         const F_NPC_FLAGS: u16 = benilla_protocol::field::FIELD_UNIT_NPC_FLAGS;
+        const F_FACTION: u16 = benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE;
         for (label, own, swings) in [
             (
                 "ghost",
-                &[(F_HEALTH, 1), (F_MAXHEALTH, 100), (F_PLAYER_FLAGS, 0x10)][..],
+                &[
+                    (F_HEALTH, 1),
+                    (F_MAXHEALTH, 100),
+                    (F_PLAYER_FLAGS, 0x10),
+                    (F_FACTION, 1),
+                ][..],
                 false,
             ),
-            ("live", &[(F_HEALTH, 100), (F_MAXHEALTH, 100)][..], true),
+            (
+                "live",
+                &[(F_HEALTH, 100), (F_MAXHEALTH, 100), (F_FACTION, 1)][..],
+                true,
+            ),
         ] {
             let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
             let (mut world, _boar) = right_click_world();
@@ -3204,11 +3762,17 @@ mod tests {
                 .single(&world)
                 .unwrap();
             world.entity_mut(me).insert(store(own));
+            world.insert_resource(hostile_factions());
             // A hostile gossip NPC: its service bit must never be read on the attack arm.
             let npc = world
                 .spawn((
                     Guid(BOAR + 1),
-                    store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100), (F_NPC_FLAGS, 0x1)]),
+                    store(&[
+                        (F_HEALTH, 100),
+                        (F_MAXHEALTH, 100),
+                        (F_NPC_FLAGS, 0x1),
+                        (F_FACTION, 2),
+                    ]),
                 ))
                 .id();
             *world.resource_mut::<PressPick>() = PressPick {
@@ -3218,7 +3782,7 @@ mod tests {
                     distance: 3.0,
                     ..Hovered::default()
                 },
-                attack_fork: cursor_mode::AttackFork(true),
+                attack_fork: cursor_mode::AttackFork(true, None),
                 ..PressPick::default()
             };
             world
@@ -3521,6 +4085,97 @@ mod tests {
 
     fn spawn_chest(world: &mut World, at: Vec3) -> Entity {
         spawn_object(world, 3, at)
+    }
+
+    /// The ritual's use check (`0x712080`) grays its gear: an outsider's creator, or a spell barred
+    /// from combat once our swing is sent. The same object of another type stays lit.
+    #[test]
+    fn a_rituals_gear_is_grayed_through_the_classifier() {
+        const F_CREATED_BY: u16 = benilla_protocol::field::FIELD_GAMEOBJECT_CREATED_BY;
+        const OUTSIDER: u64 = 0x77;
+        const ENTRY: u32 = 36727;
+        const SPELL: u32 = 700;
+        for (go_type, creator, swung, unable) in [
+            (18, OUTSIDER, false, true),
+            (10, OUTSIDER, false, false),
+            (18, 0, true, true),
+            (18, 0, false, false),
+            (10, 0, true, false),
+        ] {
+            let (mut world, _vendor, _rx) = walking_world(Vec3::ZERO, false);
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            let barred = benilla_formats::SpellDisplay {
+                attributes: benilla_formats::ATTR_NOT_IN_COMBAT,
+                ..Default::default()
+            };
+            spells.catalog = benilla_formats::SpellCatalog::from_displays([(SPELL, barred)].into());
+            world.insert_resource(spells);
+            let mut data = [0i32; 24];
+            data[1] = SPELL as i32;
+            world
+                .resource_mut::<crate::go_templates::GameObjectTemplates>()
+                .insert(ENTRY, go_type, 0, "Portal".into(), &data);
+            if swung {
+                let me = world
+                    .query_filtered::<Entity, With<SelfPlayer>>()
+                    .single(&world)
+                    .unwrap();
+                world
+                    .entity_mut(me)
+                    .insert(crate::creature_anim::AttackSent);
+            }
+            // A guid whose entry names the template.
+            let guid = 0xF110_0000_0000_0077 | u64::from(ENTRY) << 24;
+            let object = world
+                .spawn((
+                    Guid(guid),
+                    store(&[
+                        (GO_TYPE_FIELD, go_type << 8),
+                        (F_CREATED_BY, creator as u32),
+                    ]),
+                    Transform::from_xyz(2.0, 0.0, 0.0),
+                ))
+                .id();
+            let hover = HoveredObject {
+                target: Some(object),
+                guid: Some(guid),
+                distance: 2.0,
+            };
+            let cursor = world
+                .run_system_once(move |inputs: cursor_mode::CursorInputs| {
+                    cursor_mode::classify(&inputs, &Hovered::default(), &hover).0
+                })
+                .unwrap();
+            assert_eq!(
+                (cursor.kind, cursor.unable),
+                (cursor_mode::CursorKind::Interact, unable),
+                "type {go_type}, creator {creator:#x}, swung {swung}"
+            );
+        }
+    }
+
+    /// The use runs the ritual's check as well (`0x70f69f`): an outsider's ritual sends nothing and
+    /// says nothing, near or far; one no player made is used.
+    #[test]
+    fn an_outsiders_ritual_is_not_used() {
+        const F_CREATED_BY: u16 = benilla_protocol::field::FIELD_GAMEOBJECT_CREATED_BY;
+        for (creator, distance, used) in [(0x77, 2.0, false), (0x77, 60.0, false), (0, 2.0, true)] {
+            let (mut world, _vendor, rx) = walking_world(Vec3::ZERO, true);
+            let object = spawn_object(&mut world, 18, Vec3::new(0.0, 0.0, -distance));
+            world
+                .entity_mut(object)
+                .insert(store(&[(GO_TYPE_FIELD, 18 << 8), (F_CREATED_BY, creator)]));
+            let errors = click_far_object(&mut world, object, distance);
+            let sent: Vec<ClientCommand> = rx.try_iter().collect();
+            let what = format!("creator {creator:#x} at {distance}: {sent:?}");
+            let is_use = |c: &ClientCommand| matches!(c, ClientCommand::GameObjUse { guid: CHEST });
+            assert_eq!(sent.iter().any(is_use), used, "{what}");
+            assert!(
+                used || (sent.is_empty() && errors.is_empty()),
+                "{what}, {errors:?}"
+            );
+            assert!(!world.resource::<crate::player::Approach>().active());
+        }
     }
 
     /// Right-click the object out of reach (the cursor grayed, as for a far object), and the red
@@ -4035,7 +4690,7 @@ mod tests {
                 kind: cursor_mode::CursorKind::Attack,
                 unable: false,
             },
-            attack_fork: cursor_mode::AttackFork(true),
+            attack_fork: cursor_mode::AttackFork(true, None),
             ..PressPick::default()
         };
         world
@@ -4151,7 +4806,7 @@ mod tests {
                 distance: 12.0,
                 ..Hovered::default()
             },
-            attack_fork: cursor_mode::AttackFork(true),
+            attack_fork: cursor_mode::AttackFork(true, None),
             ..PressPick::default()
         };
         world
@@ -4202,7 +4857,7 @@ mod tests {
                 distance: z,
                 ..Hovered::default()
             },
-            attack_fork: cursor_mode::AttackFork(true),
+            attack_fork: cursor_mode::AttackFork(true, None),
             ..PressPick::default()
         };
         world
@@ -5278,6 +5933,7 @@ mod tests {
                 attributes_ex2: 1,
                 start_recovery_category: 133,
                 start_recovery_ms: 1500,
+                effects: [benilla_formats::SPELL_EFFECT_SKINNING, 0, 0],
                 ..Default::default()
             },
         )]));
@@ -5580,6 +6236,150 @@ mod tests {
                 .resource::<crate::ui_loot::LootState>()
                 .auto_loot_armed(),
             "the arrival's skin runs no tail"
+        );
+    }
+
+    /// A skin world with the dead creature at `level` and the skinning spell's first effect points
+    /// `base`, at `at` with the optional range row.
+    fn skin_level_world_at(
+        level: u32,
+        base: i32,
+        at: Vec3,
+        range_max: Option<f32>,
+    ) -> (
+        World,
+        crossbeam_channel::Receiver<ClientCommand>,
+        Entity,
+        Entity,
+    ) {
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_FLAGS, FIELD_UNIT_LEVEL};
+        const SKIN: u32 = 8613;
+        let (mut world, rx, me, dead) = skin_click_world_at(0x8, SKIN, at, range_max);
+        world.entity_mut(dead).insert(store(&[
+            (FIELD_OBJECT_TYPE, 0x09),
+            (F_HEALTH, 0),
+            (F_MAXHEALTH, 100),
+            (FIELD_UNIT_FLAGS, cursor_mode::UNIT_FLAG_SKINNABLE),
+            (FIELD_UNIT_LEVEL, level),
+        ]));
+        world.resource_mut::<crate::ui_action::Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(
+                [(
+                    SKIN,
+                    SpellDisplay {
+                        name: "Skinning".into(),
+                        targets: 0x402,
+                        range_index: u32::from(range_max.is_some()) * 4,
+                        attributes_ex2: 1,
+                        start_recovery_category: 133,
+                        start_recovery_ms: 1500,
+                        effects: [benilla_formats::SPELL_EFFECT_SKINNING, 0, 0],
+                        effect_base_points: [base, 0, 0],
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+        (world, rx, me, dead)
+    }
+
+    fn click_skin(world: &mut World) {
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        world.flush();
+        world.flush();
+    }
+
+    /// A short skinning skill click neither walks to the body nor arms auto-loot: the check
+    /// returns before the walk and the skin tail (`0x731482`-`0x7314a8`).
+    #[test]
+    fn a_short_skinning_skill_click_walks_not_and_arms_no_auto_loot() {
+        use benilla_ui::bindings_xml::ModifiedClick;
+        use benilla_ui::script::UiScript;
+        let (mut world, rx, _me, _dead) =
+            skin_level_world_at(15, 48, Vec3::new(10.0, 0.0, 0.0), Some(5.0));
+        world.resource_mut::<crate::player::Approach>().enabled = true;
+        world.resource_mut::<PressPick>().cursor.unable = true;
+        {
+            let mut vm = world.non_send_resource_mut::<UiScript>();
+            vm.register_modified_clicks(&[ModifiedClick {
+                action: "AUTOLOOTTOGGLE".into(),
+                default: "SHIFT".into(),
+            }]);
+            vm.set_modifiers(true, false, false);
+        }
+        click_skin(&mut world);
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(
+            sent.iter()
+                .all(|c| !matches!(c, ClientCommand::CastSpell { .. })),
+            "no cast: {sent:?}"
+        );
+        assert!(
+            !world.resource::<crate::player::Approach>().active(),
+            "no walk to the body"
+        );
+        assert!(
+            !world
+                .resource::<crate::ui_loot::LootState>()
+                .auto_loot_armed(),
+            "no auto-loot arm"
+        );
+        let lines = crate::ui_action::take_lines_in_turn();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].key, "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI");
+        assert_eq!(lines[0].arg_s(), Some("Skinning"));
+        assert_eq!(lines[0].arg_d(), Some(50));
+    }
+
+    /// A dead player's body skips the creature skill check (`0x7313be`-`0x7313cc`): even effect
+    /// points short of the body's level still cast the insignia spell.
+    #[test]
+    fn a_dead_players_body_skips_the_skin_skill_check() {
+        use benilla_formats::SpellDisplay;
+        use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_FLAGS, FIELD_UNIT_LEVEL};
+        const SKIN: u32 = 8613;
+        let (mut world, rx, _me, dead) = skin_click_world(0x8, SKIN);
+        world.entity_mut(dead).insert(store(&[
+            (FIELD_OBJECT_TYPE, 0x19),
+            (F_HEALTH, 0),
+            (F_MAXHEALTH, 100),
+            (FIELD_UNIT_FLAGS, cursor_mode::UNIT_FLAG_SKINNABLE),
+            (FIELD_UNIT_LEVEL, 30),
+        ]));
+        world
+            .resource_mut::<crate::ui_action::LearnedAbilities>()
+            .skin_player_corpse = Some(SKIN);
+        world.resource_mut::<crate::ui_action::Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(
+                [(
+                    SKIN,
+                    SpellDisplay {
+                        name: "Remove Insignia".into(),
+                        targets: 0x200,
+                        attributes_ex2: 1,
+                        effects: [benilla_formats::SPELL_EFFECT_SKINNING, 0, 0],
+                        effect_base_points: [-1, 0, 0],
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+        click_skin(&mut world);
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(
+            sent.iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. })),
+            "the player body casts: {sent:?}"
+        );
+        assert!(
+            crate::ui_action::take_lines_in_turn().is_empty(),
+            "no skill message for a player body"
         );
     }
 
@@ -6288,6 +7088,212 @@ mod tests {
                 "{case}"
             );
             assert_eq!(world.resource::<Selection>().guid, None, "{case}");
+        }
+    }
+
+    /// The level's skill at the bracket edges (`0x731462`, `0x73146e`): 1 through level 10, twice
+    /// the points over 50 through 19, five a level from 20; the requirement itself passes
+    /// (`0x731480`) and one point under shows it, `base + 1` points from `base`.
+    #[test]
+    fn a_skin_clicks_required_skill_turns_at_levels_ten_and_twenty() {
+        for (level, required) in [
+            (5u32, 1i32),
+            (10, 1),
+            (11, 10),
+            (15, 50),
+            (19, 90),
+            (20, 100),
+            (30, 150),
+            (80, 400),
+        ] {
+            for (points, passes) in [
+                (required - 1, false),
+                (required, true),
+                (required + 1, true),
+            ] {
+                // A lone base point reads as `base + 1` points.
+                let (mut world, rx, _me, _dead) =
+                    skin_level_world_at(level, points - 1, Vec3::new(2.0, 0.0, 0.0), None);
+                click_skin(&mut world);
+                let cast = rx
+                    .try_iter()
+                    .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
+                let shown: Vec<_> = crate::ui_action::take_lines_in_turn()
+                    .iter()
+                    .map(|l| (l.key, l.arg_d()))
+                    .collect();
+                let expect = if passes {
+                    vec![]
+                } else {
+                    vec![(
+                        "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI",
+                        Some(i64::from(required)),
+                    )]
+                };
+                assert_eq!((cast, shown), (passes, expect), "level {level}: {points}");
+            }
+        }
+    }
+
+    /// A skinning spell with no Spell.dbc row reads 0 points (`0x731408`, `0x731431`) and refuses
+    /// for the level's skill like any short spell.
+    #[test]
+    fn a_skin_click_without_a_spell_row_refuses() {
+        let (mut world, rx, _me, _dead) =
+            skin_level_world_at(30, 200, Vec3::new(2.0, 0.0, 0.0), None);
+        world.resource_mut::<crate::ui_action::Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(std::collections::HashMap::new());
+        click_skin(&mut world);
+        let cast = rx
+            .try_iter()
+            .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
+        let lines = crate::ui_action::take_lines_in_turn();
+        assert!(!cast, "no cast without a spell row");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].key, "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI");
+        assert_eq!(lines[0].arg_d(), Some(150));
+    }
+
+    /// The skinning points come from whichever effect is `0x5f` (`0x731420`-`0x73142f`), and a spell
+    /// with none has 0 (`0x7313f1`), short of any level's skill.
+    #[test]
+    fn a_skin_click_reads_the_points_of_the_skinning_effect() {
+        const SKIN: u32 = 8613;
+        const SKINNING: u32 = benilla_formats::SPELL_EFFECT_SKINNING;
+        for (effects, points, passes) in [
+            ([3, SKINNING, 0], [0, 149, 0], true),
+            ([3, SKINNING, 0], [149, 0, 0], false),
+            ([3, 0, SKINNING], [0, 0, 149], true),
+            ([3, 3, 3], [149, 149, 149], false),
+        ] {
+            let (mut world, rx, _me, _dead) =
+                skin_level_world_at(30, 0, Vec3::new(2.0, 0.0, 0.0), None);
+            world.resource_mut::<crate::ui_action::Spells>().catalog =
+                benilla_formats::SpellCatalog::from_displays(
+                    [(
+                        SKIN,
+                        benilla_formats::SpellDisplay {
+                            name: "Skinning".into(),
+                            targets: 0x402,
+                            effects,
+                            effect_base_points: points,
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                );
+            click_skin(&mut world);
+            let cast = rx
+                .try_iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
+            let lines = crate::ui_action::take_lines_in_turn().len();
+            assert_eq!(
+                (cast, lines),
+                (passes, usize::from(!passes)),
+                "{effects:?} {points:?}"
+            );
+        }
+    }
+
+    /// The real skinning spell's points follow the player's own skill (`0x73144b` -> `0x8016c0`): at
+    /// 150 a level 30 beast is skinned, at 145 the line names 150.
+    #[test]
+    fn a_skin_click_weighs_the_players_skinning_skill() {
+        use benilla_protocol::field as p;
+        const SKINNING_LINE: u32 = 393;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let lines = std::sync::Arc::new(
+            benilla_formats::load_skill_line_catalog(&mut chain).expect("skill lines"),
+        );
+        for (skill, passes) in [(150u32, true), (145, false)] {
+            let (mut world, rx, me, _dead) =
+                skin_level_world_at(30, 0, Vec3::new(2.0, 0.0, 0.0), None);
+            world.resource_mut::<crate::ui_action::Spells>().catalog =
+                benilla_formats::load_spell_catalog(&mut chain).expect("spells");
+            world.insert_resource(crate::ui_spellbook::SkillLines {
+                catalog: lines.clone(),
+            });
+            world.entity_mut(me).insert(store(&[
+                (p::FIELD_OBJECT_TYPE, 0x19),
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (p::FIELD_UNIT_FLAGS, 0x8),
+                (p::FIELD_UNIT_LEVEL, 80),
+                // A human warrior.
+                (p::FIELD_UNIT_BYTES_0, 0x0101),
+                (
+                    benilla_protocol::messages::FIELD_PLAYER_SKILL_INFO_1_1,
+                    SKINNING_LINE,
+                ),
+                (
+                    benilla_protocol::messages::FIELD_PLAYER_SKILL_INFO_1_1 + 1,
+                    skill | 450 << 16,
+                ),
+            ]));
+            click_skin(&mut world);
+            let _ = rx.try_iter().count();
+            let shown: Vec<_> = crate::ui_action::take_lines_in_turn()
+                .iter()
+                .filter(|l| l.key == "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI")
+                .map(|l| l.arg_d())
+                .collect();
+            let expect = if passes { vec![] } else { vec![Some(150)] };
+            assert_eq!(shown, expect, "skill {skill}");
+        }
+    }
+
+    /// A corpse click's reach takes the range pair of the spell's own kind (`0x801692`-`0x8016a2`):
+    /// 11.5 yd is inside the helpful spell's padded 10 yd row and outside the harmful spell's 5.
+    #[test]
+    fn a_corpse_click_reaches_by_the_spells_own_kind() {
+        use crate::spell::targeting::corpse_fixture as fx;
+        use benilla_formats::SpellDisplay;
+        const REMOVE_INSIGNIA: u32 = 22027;
+        let harmful = || SpellDisplay {
+            name: "Remove Insignia".into(),
+            targets: 0x200,
+            range_index: 7,
+            attributes_ex2: 1,
+            ..Default::default()
+        };
+        let helpful = SpellDisplay {
+            // A friendly unit's implicit target.
+            effect_implicit_target_a: [21, 0, 0],
+            ..harmful()
+        };
+        assert!(helpful.is_helpful());
+        assert!(!harmful().is_helpful());
+        for (def, walks) in [(helpful, false), (harmful(), true)] {
+            let at = Vec3::new(11.5, 0.0, 0.0);
+            let (mut world, _rx, _) = corpse_insignia_world_at(fx::ORC, 1, false, at, Some(10.0));
+            let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                [(REMOVE_INSIGNIA, def)].into_iter().collect(),
+            );
+            spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(
+                [(
+                    7,
+                    benilla_formats::SpellRange {
+                        min: 0.0,
+                        max: 5.0,
+                        friendly_min: 0.0,
+                        friendly_max: 10.0,
+                        flags: 0,
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+            world.resource_mut::<crate::player::Approach>().enabled = true;
+            world.resource_mut::<PressPick>().cursor.unable = true;
+            click_skin(&mut world);
+            assert_eq!(
+                world.resource::<crate::player::Approach>().active(),
+                walks,
+                "walks {walks}"
+            );
         }
     }
 }

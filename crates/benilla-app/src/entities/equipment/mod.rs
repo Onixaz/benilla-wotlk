@@ -19,7 +19,7 @@ pub(crate) use idle_roll::{roll_item_idle, ItemIdleRoll};
 mod resolve;
 pub(in crate::entities) use resolve::placement;
 pub(crate) use resolve::DressKey;
-pub(super) use resolve::{resolve_corpse_equipment, resolve_equipment};
+pub(super) use resolve::{dress_frame_looks, resolve_corpse_equipment, resolve_equipment};
 mod spawn;
 pub(super) use spawn::{attach_held_items, booth_rider_rig};
 mod swap;
@@ -249,6 +249,18 @@ impl HeldItems {
                 attach,
                 visual: 0,
             });
+        }
+        Self { slots }
+    }
+
+    /// What a model frame's copy of the unit holds: the source's items, less each one hanging at
+    /// an attach id `strip` takes off, as the copy's strip frees those models (`0x4eaf70`).
+    pub(in crate::entities) fn copied(&self, strip: impl Fn(u16) -> bool) -> Self {
+        let mut slots = self.slots;
+        for slot in &mut slots {
+            if slot.is_some_and(|s| strip(s.attach)) {
+                *slot = None;
+            }
         }
         Self { slots }
     }

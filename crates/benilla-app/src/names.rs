@@ -8,7 +8,7 @@
 //! Creature templates persist, as the reference's `creaturecache.wdb` does; player and pet names
 //! are never written to disk and are cleared at world-session start, as the reference does.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use bevy::prelude::*;
 
@@ -101,8 +101,6 @@ pub(crate) struct NameCache {
     pets: QueryCache<u32, String>,
     /// A pet record's name timestamp (`+0x58`); none for a name the stable list seeded.
     pet_stamps: HashMap<u32, u32>,
-    /// The pets whose stale record was dropped and asked again (`0x74f80d`-`0x74f823`).
-    pets_reasked: HashSet<u32>,
     /// Bumped by every landed answer and the pet-rename eviction, never by an ask: the gated
     /// feeds re-run when it moves.
     generation: u64,
@@ -337,7 +335,10 @@ impl NameCache {
         unit: Option<&ObjectStore>,
         commands: &NetCommands,
     ) -> Option<&str> {
-        self.resolve_key(NameKey::of(guid_val, unit)?, guid_val, commands)
+        match NameKey::of(guid_val, unit)? {
+            NameKey::Pet(pet_number) => self.resolve_pet(pet_number, unit, guid_val, commands),
+            key => self.resolve_key(key, guid_val, commands),
+        }
     }
 
     fn resolve_key(&self, key: NameKey, guid_val: u64, commands: &NetCommands) -> Option<&str> {
@@ -349,7 +350,7 @@ impl NameCache {
                     let _ = commands.0.send(ClientCommand::NameQuery { guid: guid_val });
                 })
                 .map(String::as_str),
-            NameKey::Pet(pet_number) => self.resolve_pet(pet_number, guid_val, commands),
+            NameKey::Pet(pet_number) => self.resolve_pet(pet_number, None, guid_val, commands),
             NameKey::Creature(entry) => self.resolve_creature(entry, guid_val, commands),
         }
     }
@@ -366,22 +367,49 @@ impl NameCache {
         }
         let answered = match key {
             NameKey::Player(guid_val) => self.players.answered(guid_val),
-            NameKey::Pet(pet_number) => self.pets.answered(pet_number),
+            NameKey::Pet(pet_number) => {
+                self.pets.answered(pet_number) && !self.pet_dropped(pet_number)
+            }
             NameKey::Creature(entry) => self.creatures.answered(entry),
         };
         answered.then_some(None)
     }
 
-    /// A pet name asked once per pet number; an empty answer is cached as negative.
-    fn resolve_pet(&self, pet_number: u32, guid: u64, commands: &NetCommands) -> Option<&str> {
-        self.pets
-            .get_or_ask(pet_number, || {
-                debug!("names: asking pet name (pet {pet_number})");
-                let _ = commands
-                    .0
-                    .send(ClientCommand::PetNameQuery { pet_number, guid });
-            })
-            .map(String::as_str)
+    /// A pet name asked once per pet number; an empty answer is cached as negative. A held
+    /// `unit`'s name takes the record only under the unit's own name timestamp, else drops it and
+    /// asks again (`0x72a1f0`-`0x72a248`).
+    fn resolve_pet(
+        &self,
+        pet_number: u32,
+        unit: Option<&ObjectStore>,
+        guid: u64,
+        commands: &NetCommands,
+    ) -> Option<&str> {
+        let ask = || {
+            debug!("names: asking pet name (pet {pet_number})");
+            let _ = commands
+                .0
+                .send(ClientCommand::PetNameQuery { pet_number, guid });
+        };
+        if self.pets.get(pet_number).is_none() {
+            self.pets.get_or_ask(pet_number, ask);
+        } else if self.pet_stamp_differs(pet_number, unit) {
+            self.pets.ask_over(pet_number, ask);
+        }
+        self.cached_pet(pet_number)
+    }
+
+    /// Whether the record under `pet_number` was dropped as stale, its new answer on the way.
+    fn pet_dropped(&self, pet_number: u32) -> bool {
+        self.pets.get(pet_number).is_some() && self.pets.is_pending(pet_number)
+    }
+
+    /// Whether `unit`'s name timestamp is not the record's, both raw, an unset one 0.
+    fn pet_stamp_differs(&self, pet_number: u32, unit: Option<&ObjectStore>) -> bool {
+        unit.is_some_and(|unit| {
+            self.pet_stamps.get(&pet_number).copied().unwrap_or(0)
+                != unit.0.unit_pet_name_timestamp().unwrap_or(0)
+        })
     }
 
     /// The name for a creature template `entry`; `guid` is 0 when no spawn is known, since the
@@ -411,7 +439,8 @@ impl NameCache {
     pub(crate) fn peek_unit(&self, guid_val: u64, unit: Option<&ObjectStore>) -> Option<&str> {
         match NameKey::of(guid_val, unit)? {
             NameKey::Player(guid_val) => self.players.get(guid_val).map(String::as_str),
-            NameKey::Pet(pet_number) => self.pets.get(pet_number).map(String::as_str),
+            NameKey::Pet(pet_number) if self.pet_stamp_differs(pet_number, unit) => None,
+            NameKey::Pet(pet_number) => self.cached_pet(pet_number),
             NameKey::Creature(entry) => self.creatures.get(entry).map(|r| r.name.as_str()),
         }
     }
@@ -455,6 +484,9 @@ impl NameCache {
 
     /// The pet name held under `pet_number`, never asking.
     pub(crate) fn cached_pet(&self, pet_number: u32) -> Option<&str> {
+        if self.pet_dropped(pet_number) {
+            return None;
+        }
         self.pets.get(pet_number).map(String::as_str)
     }
 
@@ -480,7 +512,6 @@ impl NameCache {
         self.player_realms.clear();
         self.pets.clear();
         self.pet_stamps.clear();
-        self.pets_reasked.clear();
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -497,9 +528,10 @@ impl NameCache {
     /// Record a pet-name answer, keyed by pet number; an empty name is a negative answer, which the
     /// reference's cache denies rather than caching (`0x635365`).
     pub(crate) fn insert_pet(&mut self, pet_number: u32, name: String) {
-        self.pet_stamps.remove(&pet_number);
         // A denied re-ask leaves no record, so the next read asks (`0x635365` -> `0x67a840`).
-        if self.pets_reasked.remove(&pet_number) && name.is_empty() {
+        let reasked = self.pet_dropped(pet_number);
+        self.pet_stamps.remove(&pet_number);
+        if reasked && name.is_empty() {
             self.pets.evict(pet_number);
         } else {
             self.pets
@@ -521,29 +553,33 @@ impl NameCache {
         unit: Option<&ObjectStore>,
         first_ask: bool,
     ) -> bool {
-        self.pets.get(pet_number).is_some()
+        self.cached_pet(pet_number).is_some()
             && match unit {
-                Some(unit) => {
-                    self.pet_stamps.get(&pet_number).copied().unwrap_or(0)
-                        != unit.0.unit_pet_name_timestamp().unwrap_or(0)
-                }
+                Some(_) => self.pet_stamp_differs(pet_number, unit),
                 None => first_ask,
             }
     }
 
     /// Drop a stale record and ask again, once however many reads found it (`0x74f80d`, `0x74f823`).
     pub(crate) fn reask_pet(&mut self, pet_number: u32, guid: u64, commands: &NetCommands) {
-        if self.pets.get(pet_number).is_none() {
+        if self.cached_pet(pet_number).is_none() {
             return;
         }
-        self.forget_pet(pet_number);
-        self.pets_reasked.insert(pet_number);
-        let _ = self.resolve_pet(pet_number, guid, commands);
+        self.pets.ask_over(pet_number, || {
+            let _ = commands
+                .0
+                .send(ClientCommand::PetNameQuery { pet_number, guid });
+        });
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Forget a pet's name and its in-flight mark so the next resolve asks again: a rename
     /// arrives only as a bumped `UNIT_FIELD_PET_NAME_TIMESTAMP`, never as the name.
     pub(crate) fn forget_pet(&mut self, pet_number: u32) {
+        // Already dropped and asked: evicting would let the next read ask twice.
+        if self.pet_dropped(pet_number) {
+            return;
+        }
         self.pets.evict(pet_number);
         self.generation = self.generation.wrapping_add(1);
     }
@@ -578,7 +614,6 @@ impl NameCache {
         self.creatures.clear_pending();
         self.pets.clear();
         self.pet_stamps.clear();
-        self.pets_reasked.clear();
     }
 }
 
@@ -676,7 +711,7 @@ impl NameCache {
                         guid,
                     });
                 });
-                self.resolve_pet(n, guid, commands)
+                self.resolve_pet(n, None, guid, commands)
             }
             NameKey::Creature(_) => None,
         }
@@ -1387,6 +1422,7 @@ mod tests {
     /// `OBJECT_FIELD_ENTRY` and `UNIT_FIELD_PETNUMBER`, absolute descriptor indices.
     const ENTRY: u16 = benilla_protocol::field::FIELD_OBJECT_ENTRY;
     const PETNUMBER: u16 = benilla_protocol::field::FIELD_UNIT_PETNUMBER;
+    const PET_STAMP: u16 = benilla_protocol::field::FIELD_UNIT_PET_NAME_TIMESTAMP;
 
     fn unit(fields: &[(u16, u32)]) -> ObjectStore {
         ObjectStore(benilla_protocol::ObjectFields::from_pairs(fields))
@@ -1464,6 +1500,96 @@ mod tests {
         cache.insert_pet(7, "Rex".into());
         assert_eq!(cache.resolve_unit(rex, Some(&store), &cmds), Some("Rex"));
         assert_eq!(cache.peek_unit(rex, Some(&store)), Some("Rex"));
+    }
+
+    /// A hunter pet numbered 7, its record `"Rex"` under timestamp 100, and the pet under `stamp`.
+    fn stamped_pet(stamp: u32) -> (NameCache, u64, ObjectStore) {
+        let mut cache = NameCache::default();
+        cache.insert_pet(7, "Rex".into());
+        cache.set_pet_stamp(7, 100);
+        let pet = compose(guid::HIGH_PET, 7, 42);
+        (cache, pet, unit(&[(PETNUMBER, 7), (PET_STAMP, stamp)]))
+    }
+
+    fn pet_asks(rx: &crossbeam_channel::Receiver<ClientCommand>) -> usize {
+        rx.try_iter()
+            .filter(|c| matches!(c, ClientCommand::PetNameQuery { pet_number: 7, .. }))
+            .count()
+    }
+
+    #[test]
+    fn a_pet_under_its_records_timestamp_takes_the_name_and_asks_nothing() {
+        let (cmds, rx) = commands();
+        let (cache, pet, store) = stamped_pet(100);
+        assert_eq!(cache.resolve_unit(pet, Some(&store), &cmds), Some("Rex"));
+        assert_eq!(cache.peek_unit(pet, Some(&store)), Some("Rex"));
+        assert_eq!(pet_asks(&rx), 0);
+    }
+
+    #[test]
+    fn a_pet_under_another_timestamp_drops_the_record_and_asks_once() {
+        let (cmds, rx) = commands();
+        let (mut cache, pet, store) = stamped_pet(200);
+        assert_eq!(cache.peek_unit(pet, Some(&store)), None);
+        assert_eq!(pet_asks(&rx), 0, "a peek asks nothing");
+
+        for _ in 0..3 {
+            assert_eq!(cache.resolve_unit(pet, Some(&store), &cmds), None);
+        }
+        assert_eq!(pet_asks(&rx), 1);
+        // The record is gone for every read, a unit's or not.
+        assert_eq!(cache.cached_pet(7), None);
+        assert_eq!(cache.resolve(pet, &cmds), None);
+        assert_eq!(cache.answer(NameKey::Pet(7), pet, &cmds), None);
+        // The rename watch arriving after the read does not ask a second time.
+        cache.forget_pet(7);
+        assert_eq!(cache.resolve_unit(pet, Some(&store), &cmds), None);
+        assert_eq!(pet_asks(&rx), 0);
+
+        cache.insert_pet(7, "Fang".into());
+        cache.set_pet_stamp(7, 200);
+        assert_eq!(cache.resolve_unit(pet, Some(&store), &cmds), Some("Fang"));
+        assert_eq!(pet_asks(&rx), 0);
+    }
+
+    /// No count of attempts (`0x72a1f9`-`0x72a248`): one ask per answer that is still stale.
+    #[test]
+    fn a_still_stale_answer_is_asked_again_once() {
+        let (cmds, rx) = commands();
+        let (mut cache, pet, store) = stamped_pet(200);
+        for _ in 0..2 {
+            assert_eq!(cache.resolve_unit(pet, Some(&store), &cmds), None);
+            assert_eq!(cache.resolve_unit(pet, Some(&store), &cmds), None);
+            assert_eq!(pet_asks(&rx), 1);
+            cache.insert_pet(7, "Rex".into());
+            cache.set_pet_stamp(7, 100);
+        }
+    }
+
+    #[test]
+    fn a_denied_second_ask_leaves_no_record() {
+        let (cmds, rx) = commands();
+        let (mut cache, pet, store) = stamped_pet(200);
+        assert_eq!(cache.resolve_unit(pet, Some(&store), &cmds), None);
+        cache.insert_pet(7, String::new());
+        assert_eq!(cache.resolve_unit(pet, Some(&store), &cmds), None);
+        assert_eq!(pet_asks(&rx), 2);
+    }
+
+    /// Both sides compare raw, an unset field and a name with no timestamp both 0.
+    #[test]
+    fn an_unset_pet_name_timestamp_is_compared_as_zero() {
+        let (cmds, rx) = commands();
+        let pet = compose(guid::HIGH_PET, 7, 42);
+        let unset = unit(&[(PETNUMBER, 7)]);
+        let mut cache = NameCache::default();
+        cache.insert_pet(7, "Rex".into());
+        assert_eq!(cache.resolve_unit(pet, Some(&unset), &cmds), Some("Rex"));
+        assert_eq!(pet_asks(&rx), 0);
+
+        cache.set_pet_stamp(7, 100);
+        assert_eq!(cache.resolve_unit(pet, Some(&unset), &cmds), None);
+        assert_eq!(pet_asks(&rx), 1);
     }
 
     /// A charmed creature gets a pet number (`SpellAuras.cpp:3248`) and is named under it.

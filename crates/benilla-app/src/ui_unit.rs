@@ -453,27 +453,6 @@ pub(crate) fn race_pvp_team(race: u8) -> i8 {
     }
 }
 
-/// Resolve a UnitPopup token to the other player's guid it names: `"target"` when it is a player,
-/// `"partyN"` through the roster; `"player"` and anything unresolved answer `None`.
-pub(crate) fn player_token_guid(
-    token: &str,
-    selection: &Selection,
-    group: &crate::ui_party::GroupState,
-) -> Option<u64> {
-    match token {
-        "target" => selection
-            .guid
-            .filter(|g| benilla_protocol::guid::is_player(*g)),
-        "player" => None,
-        tok => tok
-            .strip_prefix("party")
-            .and_then(|n| n.parse::<usize>().ok())
-            .and_then(|n| n.checked_sub(1))
-            .and_then(|n| group.party_slots().nth(n))
-            .map(|m| m.guid),
-    }
-}
-
 /// Squared distance as the reference sums it: `f32` widened to `f64`, `(dz² + dx²) + dy²` (shared
 /// by `CanInspect` and `CheckInteractDistance`). Bevy's axes change it by at most a last ulp, which
 /// matters only on a threshold.
@@ -1283,6 +1262,7 @@ mod tests {
                 hit_info,
                 victim_state,
                 damage,
+                blocked: 0,
                 displayed,
                 school: 0x20,
                 seq: 0,
@@ -3094,7 +3074,7 @@ mod tests {
             .non_send_resource::<UiScript>()
             .run("local g = CreateFrame('Frame') g:RegisterEvent('STOP_AUTOREPEAT_SPELL') g:SetScript('OnEvent', function(_, e) SEEN[#SEEN + 1] = e end)")
             .unwrap();
-        world.insert_resource(crate::spell::AutoRepeatActive(None, Some(75)));
+        world.insert_resource(crate::spell::AutoRepeatActive(None, Some(75), None));
         world.insert_resource(CombatModeFlags(MODE_AUTO | MODE_RANGED | 0x1));
         let mut list = IdleList::default();
         list.register(IdleHandler::Client);

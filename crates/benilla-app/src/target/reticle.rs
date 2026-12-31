@@ -5,14 +5,13 @@
 //! The reference projects a decal for an area spell: the picked ground point ± r horizontally and ±
 //! 2.0 vertically, axis-aligned, through the selection ring's ground-decal projector
 //! ([`benilla_world::decal`]). The texture carries the colour, `Spell-Shadow-Acceptable.blp` in
-//! range and `Spell-Shadow-Unacceptable.blp` out of it, under a white vertex colour. The reference
-//! also rotates a GameObject preview model for an object-placement spell (effect `0x51`); that
-//! model is not built.
+//! range and `Spell-Shadow-Unacceptable.blp` out of it, under a white vertex colour.
 //!
 //! The radius is `ground_cast_radius` (the current cast radius, clamped to 20.0), after spell-mod
 //! op 6. Out of range forces it to 0.0, and 0.0 draws at the 1.3888889 default. With no world hit
 //! nothing is drawn: the reference resets its draw state every hover pass ([`ReticleCell`]), and
-//! a point past four times the max range leaves it reset. Over a unit the decal
+//! a point past four times the max range leaves it reset. While a placement preview stands, the
+//! in-range decal gives way to it (`0x4f8a72`-`0x4f8a82`). Over a unit the decal
 //! lands on the ground behind it, since a dest-only word's pick skips the object trace.
 //!
 //! The reference's second pass also projects onto liquid (flags `0x0f0000`); the decal surfaces
@@ -20,6 +19,7 @@
 
 use bevy::prelude::*;
 
+use crate::entities::PlacementPreview;
 use crate::net::{ObjectStore, SelfPlayer};
 use crate::spell::{ground_cast_radius, SpellTargeting, TargetingWants};
 use crate::target::PickOcclusion;
@@ -169,9 +169,11 @@ pub(super) fn update_reticle(
     state.shown = !state.verts.is_empty();
 }
 
-/// Whether the draw runs: a projection from this frame's pass, and a cell under 2 (`0x4f9122`).
-fn drawn(state: &ReticleState, cell: ReticleCell) -> bool {
-    cell.draws() && state.shown && !state.verts.is_empty()
+/// Whether the draw runs: a projection from this frame's pass, a cell under 2 (`0x4f9122`), and no
+/// placement preview standing in for the in-range decal (`0x4f8a72`-`0x4f8a82`).
+fn drawn(state: &ReticleState, cell: ReticleCell, preview: bool) -> bool {
+    let replaced = preview && cell == ReticleCell::InRange;
+    cell.draws() && !replaced && state.shown && !state.verts.is_empty()
 }
 
 /// Whether the reticle would be drawn now, as [`push_reticle`] asks it.
@@ -180,6 +182,9 @@ pub(crate) fn drawn_in(world: &World) -> bool {
     drawn(
         world.resource::<ReticleState>(),
         *world.resource::<ReticleCell>(),
+        world
+            .get_resource::<PlacementPreview>()
+            .is_some_and(PlacementPreview::made),
     )
 }
 
@@ -189,6 +194,7 @@ pub(super) fn push_reticle(
     assets: Option<Res<ReticleAssets>>,
     state: Option<Res<ReticleState>>,
     cell: Option<Res<ReticleCell>>,
+    preview: Option<Res<PlacementPreview>>,
     cam: Query<Entity, With<WorldCamera>>,
     mut draw: benilla_world::particles::buffer::WorldEffectDraw,
 ) {
@@ -198,7 +204,12 @@ pub(super) fn push_reticle(
     let Ok(cam) = cam.single() else { return };
     // The cell is read at the draw (`0x4f9122`): the exit's store behind this frame's pass
     // (`0x4f5c67`) draws nothing.
-    if !drawn(&state, cell.as_deref().copied().unwrap_or_default()) {
+    let preview = preview.is_some_and(|p| p.made());
+    if !drawn(
+        &state,
+        cell.as_deref().copied().unwrap_or_default(),
+        preview,
+    ) {
         return;
     }
     let texture = if state.acceptable {
@@ -291,6 +302,37 @@ mod tests {
             [true, false, true].map(|on_world| pass(&mut world, on_world)),
             [true, false, true]
         );
+    }
+
+    /// A made placement preview takes the in-range decal's place and leaves the out-of-range one
+    /// (`0x4f8a72`-`0x4f8a82`).
+    #[test]
+    fn a_placement_preview_replaces_the_in_range_decal_alone() {
+        let state = ReticleState {
+            verts: vec![EffectVertex {
+                pos: [0.0; 3],
+                uv: [0.0; 2],
+                color: [1.0; 4],
+            }],
+            shown: true,
+            ..Default::default()
+        };
+        assert!(super::drawn(&state, ReticleCell::InRange, false));
+        assert!(!super::drawn(&state, ReticleCell::InRange, true));
+        assert!(super::drawn(&state, ReticleCell::OutOfRange, true));
+    }
+
+    /// The terrain track leaves the placement preview its point and range answer (`0x4f66c0`), and
+    /// a pass that runs no track leaves none.
+    #[test]
+    fn the_terrain_track_publishes_its_point_and_verdict() {
+        let mut world = scene(0x0040);
+        world.init_resource::<crate::spell::GroundTrack>();
+        let track = |world: &World| world.resource::<crate::spell::GroundTrack>().0;
+        pass(&mut world, true);
+        assert_eq!(track(&world), Some((Vec3::ZERO, true)));
+        pass(&mut world, false);
+        assert_eq!(track(&world), None, "the focus off the world frame");
     }
 
     /// The cell's three states at the draw (`0x4f9122`): 0 the acceptable decal (`0x4f67e7`), 1

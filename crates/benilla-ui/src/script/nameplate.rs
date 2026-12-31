@@ -414,8 +414,9 @@ impl UiScript {
         let (world, relayout) = {
             let mut model = crate::script::model_mut_of(lua);
             let quiet = model.epoch();
-            // No WorldFrame (no interface loaded), no plates: no addon walks an invented root.
-            let Some(world) = model.arena.lookup("WorldFrame") else {
+            // The world frame object itself, by its kind, as the walk's context (`0x4f90a9`) and the
+            // seat's anchor (`0x725916`). None made (no interface loaded), no plates.
+            let Some(&world) = model.arena.world_frame_kinds().first() else {
                 model.set_epoch(quiet);
                 return;
             };

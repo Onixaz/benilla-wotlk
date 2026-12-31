@@ -51,6 +51,14 @@ pub(crate) trait SignalSink {
         let _ = index;
         false
     }
+
+    /// Cancel every pending record of `spell_id` but `except` here, in turn (`0x806440`), and
+    /// queue the cancel's tail after its events (`0x8075ea`-`0x80763c`); false when the sink
+    /// cannot, and the caller queues it on its commands.
+    fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
+        let _ = (spell_id, except);
+        false
+    }
 }
 
 impl SignalSink for UiEvents {
@@ -80,6 +88,13 @@ impl SignalSink for UiEvents {
 
     fn line(&mut self, line: UiError) {
         super::show_in_turn(self, "ui_lines", line);
+    }
+
+    fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
+        self.world(move |world| {
+            crate::spell::cancel_auto_repeat_records_and_tail(world, spell_id, except);
+        });
+        true
     }
 
     fn post_bind_confirm(&mut self, index: u32) -> bool {
@@ -129,6 +144,13 @@ impl SignalSink for UiScript {
         let text = super::ui_error_text(&line, &|key| self.lua().globals().get::<String>(key).ok())
             .unwrap_or_default();
         self.show_text(line.key, text);
+    }
+
+    fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
+        crate::ui_script::safe_world::with_world(|world| {
+            crate::spell::cancel_auto_repeat_records_and_tail(world, spell_id, except);
+        })
+        .is_some()
     }
 }
 
@@ -180,6 +202,12 @@ impl SignalSink for QueuedSignals<'_> {
         if let Some(ui) = self.ui.as_mut() {
             ui.line(line);
         }
+    }
+
+    fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
+        self.ui
+            .as_mut()
+            .is_some_and(|ui| ui.cancel_auto_repeat_records(spell_id, except))
     }
 }
 
@@ -327,7 +355,7 @@ mod tests {
     /// runs.
     #[test]
     fn the_auto_repeat_spell_signals_each_new_spell_and_its_clear() {
-        let mut cell = crate::spell::AutoRepeatActive(None, None);
+        let mut cell = crate::spell::AutoRepeatActive(None, None, None);
         let mut seen: Vec<&'static str> = Vec::new();
         cell.set(5019, &mut seen);
         cell.set(5019, &mut seen);

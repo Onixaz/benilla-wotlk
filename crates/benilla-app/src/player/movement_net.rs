@@ -160,6 +160,22 @@ pub(crate) struct DeferredStart {
     announced: bool,
 }
 
+#[cfg(test)]
+impl DeferredStart {
+    /// A start of `kind` waiting since `time`, none of its axis's bits sent yet.
+    pub(super) fn waiting(kind: MoveKind, time: u32) -> Self {
+        Self {
+            pending: Some((kind, time)),
+            announced: false,
+        }
+    }
+
+    /// The start that waits, if any.
+    pub(super) fn waits(&self) -> Option<MoveKind> {
+        self.pending.map(|(kind, _)| kind)
+    }
+}
+
 /// What the move sender keeps between its messages: the angles the last one carried, whether it
 /// said the mover falls, and the full-speed mover's two deferred starts.
 pub(super) struct SendMemory<'a> {
@@ -225,6 +241,31 @@ impl SendMemory<'_> {
             sent = true;
         }
         sent
+    }
+
+    /// The deferred turn and pitch starts cleared unsent (`0x721c55`, `0x721c8c`), as the gate
+    /// of a live path refuses them (`0x71ef4b`); their stops then find no start waiting.
+    fn drop_deferred(&mut self) {
+        self.turn.pending = None;
+        self.pitch.pending = None;
+    }
+
+    /// The per-frame tick's wait under a live server path (`0x6f14fd` -> `0x721b90`): a turn,
+    /// then a pitch, start waiting past 100 ms (`0x721bac`, `0x721be7`) goes to the send
+    /// (`0x71f0c0`), whose path gate refuses it (`0x71ef4b`): unsent, unrecorded, its axis not
+    /// announced, and its slot cleared all the same (`0x721bcb`, `0x721c06`). Whether one was.
+    fn expire_on_live_path(&mut self, now_ms: u32) -> bool {
+        let mut expired = false;
+        for slot in [&mut *self.turn, &mut *self.pitch] {
+            if slot
+                .pending
+                .is_some_and(|(_, at)| now_ms.wrapping_sub(at) > PITCH_DEFER_MS)
+            {
+                slot.pending = None;
+                expired = true;
+            }
+        }
+        expired
     }
 
     /// One event's message through the move sender (`0x7413f0`) at `time`, with status `st`: a
@@ -553,6 +594,39 @@ fn flush_deferred(
     sent
 }
 
+/// One message the move sender sends by itself under a live server path (`0x7413f0` ->
+/// `0x71f0c0`), with status `st`, which the send's path gate lets through (`0x71ef20` at
+/// `0x71ef4b`, by `0x9904e0`). The deferred turn and pitch starts behind it (`0x741557` ->
+/// `0x721c20`) are not on that list: the gate refuses each, so it goes unsent and unrecorded, with
+/// no deadline, and its slot is cleared all the same (`0x721c55`, `0x721c8c`).
+pub(super) fn send_on_live_path(
+    sender: &Sender<ClientCommand>,
+    player: &mut Player,
+    flags2: u16,
+    kind: MoveKind,
+    st: WireStatus,
+) {
+    send_status(sender, player, flags2, kind, st);
+    memory(player).drop_deferred();
+}
+
+/// The deferred turn and pitch starts past their wait at `now_ms` under a live server path,
+/// dropped unsent as 12340's per-frame tick drops them (`0x6f14fd` -> `0x721b90`), the send's path
+/// gate refusing each (`0x71ef4b`). The send stamps the facing, and the pitch where the block
+/// swims, flies or always pitches, before that gate (`0x71f0ee`, `0x71f115`): `status` gives the
+/// block's status then, read only when a start was dropped.
+pub(super) fn expire_on_live_path(
+    player: &mut Player,
+    now_ms: u32,
+    status: impl FnOnce(&Player) -> WireStatus,
+) {
+    if memory(player).expire_on_live_path(now_ms) {
+        let st = status(&*player);
+        let pitched = pitches(st.flags, player.move_flags2());
+        player.reported_angles.stamp(st.facing, st.pitch, pitched);
+    }
+}
+
 /// The stream past its acks: the update's messages in their order, then the step's own edges.
 /// Whether it sent a message past the update's.
 fn finish(
@@ -730,6 +804,58 @@ pub(crate) fn transport_changed(
     flags.set(move_flags::ON_TRANSPORT, transport.is_some());
     let tail = WireTail { transport, ..tail };
     send_now(sender, player, MoveKind::ChangeTransport, flags, at, tail);
+}
+
+/// What a swim stop on the mover's block (`0x98bff0`) leaves of a status `word` the walk wrote, as
+/// 12340's message builds the word from the block after it: SWIMMING and the climb bits gone
+/// (`0x98c001`, `0x98c00c`), the pitch bits too unless `ALWAYS_ALLOW_PITCHING` keeps them
+/// (`0x98bffb`), and FALLING as the block holds it, a fall the stop started from rest included
+/// (`0x98c02a` -> `0x988370`, `0x9883a0`).
+pub(crate) fn swim_stopped_word(
+    word: MoveFlags,
+    b: &benilla_movement::block::MoveBlock,
+    flags2: u16,
+) -> MoveFlags {
+    let mut w = word;
+    w.remove(move_flags::SWIMMING | move_flags::ASCENDING | move_flags::DESCENDING);
+    if flags2 & benilla_protocol::messages::FLAG2_ALWAYS_ALLOW_PITCHING == 0 {
+        w.remove(move_flags::PITCH_UP | move_flags::PITCH_DOWN);
+    }
+    w.set(
+        move_flags::FALLING,
+        b.flags & benilla_movement::flags::FALLING != 0,
+    );
+    w
+}
+
+/// The fall's tail a status carries from block `b` while it falls (`0x71f0c0`): its clock and the
+/// jump's speeds and direction; none on the ground.
+pub(crate) fn fall_tail_of(b: &benilla_movement::block::MoveBlock) -> (u32, Option<JumpInfo>) {
+    if b.flags & benilla_movement::flags::FALLING == 0 {
+        return (0, None);
+    }
+    (
+        b.fall_time_ms,
+        Some(JumpInfo {
+            zspeed: b.fall_velocity,
+            cos_angle: b.move_dir_2d.x,
+            sin_angle: b.move_dir_2d.y,
+            xy_speed: b.current_speed,
+        }),
+    )
+}
+
+impl Player {
+    /// The mover's last word and tail after a swim stop on its block that sent nothing (the
+    /// boarding's, `0x6ec717`), so the next message carries the block's word: [`swim_stopped_word`],
+    /// and a fall's tail from the block ([`fall_tail_of`]).
+    pub(crate) fn take_swim_stop_word(&mut self) {
+        let b = self.driven.block;
+        self.move_flags = swim_stopped_word(self.move_flags, &b, self.move_flags2());
+        let (fall_time, jump) = fall_tail_of(&b);
+        self.wire_tail.fall_time = fall_time;
+        self.wire_tail.jump = jump;
+    }
 }
 
 /// One status of the mover now, off the stream's schedule.

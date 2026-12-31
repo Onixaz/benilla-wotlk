@@ -7,10 +7,11 @@
 use bevy::prelude::*;
 
 use crate::entities::MissileSound;
+use crate::net::ActiveMover;
 use benilla_assets::WorldAssets;
 use benilla_world::schedule::WorldStage;
 
-use super::kit::{let_go, play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits};
+use super::kit::{let_go, play_kit_ext, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The fade a flight's loop ends with (`0x9f23d4`).
@@ -23,6 +24,7 @@ fn route_missile_sounds(
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
+    movers: Query<(), With<ActiveMover>>,
 ) {
     if events.is_empty() {
         return;
@@ -37,7 +39,10 @@ fn route_missile_sounds(
                 entity,
                 kit_sound,
                 pos,
+                ends,
             } => {
+                // Our own from us or at us (`0x7029e3`-`0x702a1e`).
+                let own = ends.into_iter().flatten().any(|unit| movers.contains(unit));
                 if let Err(e) = play_kit_ext(
                     &mut kits,
                     &assets,
@@ -52,6 +57,7 @@ fn route_missile_sounds(
                         source: Some(entity),
                         force_loop: true,
                         waits: true,
+                        priority: Priority::of_own(own),
                         ..default()
                     },
                 ) {
@@ -100,6 +106,7 @@ mod tests {
                 kit_sound: KIT,
                 // Apart, so no advanced one is beside another.
                 pos: Vec3::X * 10.0 * at as f32,
+                ends: [None; 2],
             };
             let stop = |at: usize| MissileSound::Stop {
                 entity: flights[at],
@@ -120,6 +127,29 @@ mod tests {
             assert_eq!(route(&[stop(0), start(1)], 0.05), 2, "{advanced_id}");
             assert_eq!(route(&[], 0.2), 1, "the first has faded: {advanced_id}");
             assert_eq!(route(&[start(2)], 0.1), 1, "refused: {advanced_id}");
+        }
+    }
+
+    /// A flight from the mover or at it ranks as our own (`0x7029e3`-`0x702a1e`), any other as another's.
+    #[test]
+    fn a_flight_from_us_or_at_us_ranks_as_our_own() {
+        const KIT: u32 = 700;
+        for (case, own) in [([0, 1], true), ([1, 0], true), ([1, 2], false)] {
+            let mut rig = Rig::with([kit(KIT, 50.0)], []);
+            rig.world.init_resource::<Messages<MissileSound>>();
+            let units = [(); 3].map(|()| rig.world.spawn_empty().id());
+            rig.world.entity_mut(units[0]).insert(ActiveMover);
+            let start = MissileSound::Start {
+                entity: rig.world.spawn(Transform::default()).id(),
+                kit_sound: KIT,
+                pos: Vec3::ZERO,
+                ends: case.map(|unit| Some(units[unit])),
+            };
+            rig.world.write_message(start);
+            let ran = rig.world.run_system_once(route_missile_sounds);
+            ran.expect("the router");
+            let got = rig.out().channels[0].tag().priority;
+            assert_eq!(got, Priority::of_own(own), "{case:?}");
         }
     }
 
@@ -150,6 +180,7 @@ mod tests {
                 entity: missile,
                 kit_sound: KIT,
                 pos: Vec3::ZERO,
+                ends: [None; 2],
             };
             route(&mut rig, start);
             rig.frames(4, 1.0);

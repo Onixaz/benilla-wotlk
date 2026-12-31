@@ -30,7 +30,7 @@ use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 
-use super::kit::{play_kit_ext, KitRef, PlayExtras, SoundCategory, SoundKits};
+use super::kit::{play_kit_ext, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
 /// The splash's SoundEntries id by race (`ChrRaces.dbc` `SplashSoundID`); absent when the client data
@@ -242,6 +242,7 @@ fn water_splashes(
                 PlayExtras {
                     source: Some(entity),
                     own,
+                    priority: Priority::of_own(own), // `0x746793`
                     ..default()
                 },
             ) {

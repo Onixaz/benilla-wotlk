@@ -639,6 +639,7 @@ fn open(out: &mut SoundOutput, player: &mut Player, id: u32, fade: ChannelFade) 
         spell_loop: s.tag.spell_loop,
         follow: s.follows.map_or(Follow::Stay, Follow::Object),
         handle_of: s.tag.handle_of,
+        priority: s.tag.priority,
         force_loop: looped,
         once: !looped,
         fade: Some(fade),

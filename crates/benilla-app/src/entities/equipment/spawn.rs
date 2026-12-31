@@ -159,8 +159,9 @@ pub(in crate::entities) fn attach_held_items(
             // The attach joint spawns on demand from the live pose, never the rest pose.
             Option<&mut benilla_world::rig_anim::RigPose>,
             Has<crate::creature_anim::NockLatch>,
-            // A model frame's unit, whose items are in its frame's scene.
+            // A model frame's unit, whose items are in its frame's scene, and its frame's clock.
             Option<&super::super::frame_scene::FrameBody>,
+            Option<&super::super::frame_scene::FrameClock>,
         ),
         // A torn-down wearer gets no new item model: the reference frees it at once.
         Without<benilla_world::model_fade::DespawnFade>,
@@ -177,8 +178,19 @@ pub(in crate::entities) fn attach_held_items(
         return;
     };
     let now = time.elapsed_secs();
-    for (items, bones, attached, entity, unit_fade, unit_tf, skin, mut pose, nocked, frame) in
-        &mut units
+    for (
+        items,
+        bones,
+        attached,
+        entity,
+        unit_fade,
+        unit_tf,
+        skin,
+        mut pose,
+        nocked,
+        frame,
+        clock,
+    ) in &mut units
     {
         // The reference fades a unit and its attachments as one, so a late part joins the ramp.
         let ctx = WearerCtx {
@@ -189,7 +201,7 @@ pub(in crate::entities) fn attach_held_items(
             rig_slot: skin.map_or(0, |rb| rb.slot),
             scale: unit_tf.map_or(1.0, |t| t.scale.max_element()),
             nocked,
-            scene: super::super::frame_scene::SceneOf::of(frame),
+            scene: super::super::frame_scene::SceneOf::of(frame, clock),
         };
         // Settled: every slot is applied, and readiness only moves when a model builds.
         if !held.is_changed() && attached.as_ref().is_some_and(|a| a.applied == *items) {
@@ -370,8 +382,10 @@ fn spawn_slot(
     }
     commands.entity(joint).add_child(root);
     // The glow hangs off the item's own attachment points, so it lives and dies with this root.
-    // A frame's copy hangs none yet: the glow's lane spawns into the world's scene alone.
-    if hs.visual != NO_GLOW && world {
+    // A frame's copy wears it too: the copy duplicates each attached model with its own children
+    // (`0x81f970` copies the item at `0x834860`-`0x8348b8` and calls `0x834810` again on it at
+    // `0x81f9a4`), so the glow hung on the item comes with it into the frame's scene.
+    if hs.visual != NO_GLOW {
         commands
             .entity(root)
             .insert(super::super::item_glow::ItemGlow {
@@ -444,8 +458,6 @@ fn spawn_slot(
     // tauren models. (Without Stand the reference walks Closed, Close and Open before the first
     // record (`0x826350`); none of the stock or Reforged item models without Stand has one.)
     let animates = item_animates(dm);
-    // A booth poses the same item the same way ([`crate::portrait::PortraitRider::pose`]).
-    let booth_rig = booth_rider_rig(dm);
     // Both get a pose, a clock and bone anchors of their own.
     let posed = flexes || animates;
     // The item rig, for geometry welded to a billboard bone (an R14 pauldron's spikes): the
@@ -650,11 +662,21 @@ fn spawn_slot(
                 },
             );
             let mut child = match scene {
-                super::super::frame_scene::SceneOf::Frame(layer) => parent.spawn((
-                    common,
-                    layer.clone(),
-                    benilla_world::scene_list::FrameSceneMember,
-                )),
+                super::super::frame_scene::SceneOf::Frame(layer, _) => {
+                    match crate::portrait::batch_marks(layer) {
+                        Some(marks) => parent.spawn((
+                            common,
+                            layer.clone(),
+                            benilla_world::scene_list::FrameSceneMember,
+                            marks,
+                        )),
+                        None => parent.spawn((
+                            common,
+                            layer.clone(),
+                            benilla_world::scene_list::FrameSceneMember,
+                        )),
+                    }
+                }
                 super::super::frame_scene::SceneOf::World => parent.spawn((
                     common,
                     // The picker's triangles; the render meshes are `RENDER_WORLD`-only.
@@ -666,18 +688,6 @@ fn spawn_slot(
                         bone,
                         offset,
                         attach: Some(hs.attach),
-                        loops: part.booth_loops(),
-                        sort: part.geometry.sort,
-                        twins: crate::portrait::BoothTwins {
-                            blend: part.fade_blend.clone(),
-                            zfill: part.zfill.clone(),
-                        },
-                        pose: booth_rig.as_ref().zip(part.skinned_mesh.clone()).map(
-                            |(rig, skinned)| crate::portrait::PosedRider {
-                                skinned,
-                                rig: rig.clone(),
-                            },
-                        ),
                     },
                 )),
             };
@@ -728,6 +738,7 @@ fn spawn_slot(
             if part.uv_loops().animates() {
                 child.insert(benilla_world::doodad_anim::AnimMatPart);
             }
+            scene.keep_loops(&mut child, || part.booth_loops());
             effective.dress(&mut child, &set);
         }
     });
@@ -747,14 +758,7 @@ fn spawn_slot(
                         origin: offset,
                         pivot: info.pivot,
                     },
-                    kind: info.kind,
                     attach: Some(hs.attach),
-                    loops: part.booth_loops(),
-                    sort: part.geometry.sort,
-                    twins: crate::portrait::BoothTwins {
-                        blend: part.fade_blend.clone(),
-                        zfill: part.zfill.clone(),
-                    },
                 },
             ));
         }
@@ -821,6 +825,7 @@ fn spawn_slot(
         if part.uv_loops().animates() {
             card.insert(benilla_world::doodad_anim::AnimMatPart);
         }
+        scene.keep_loops(&mut card, || part.booth_loops());
         effective.dress(&mut card, &set);
     }
     // The item's emitters: free entities following `root` at rest pose, despawned with it. The
@@ -839,7 +844,9 @@ fn spawn_slot(
                 emitters: dm.emitters.clone(),
             });
     }
-    for em in &dm.emitters {
+    // A still's scene steps no particle ([`SceneOf::ticks_effects`]).
+    let effects = scene.ticks_effects();
+    for em in dm.emitters.iter().filter(|_| effects) {
         // A billboard bone in the chain puts the reference's emitter origin at
         // `pivot + camBasis·(position − pivot)`, so the emitter follows a mesh-less billboard frame
         // at rest pose. A flexing prop's emitter rides its bone's anchor, rebased by `bone_pivot`:
@@ -941,7 +948,7 @@ fn spawn_slot(
     } else {
         benilla_world::ribbons::RibbonSeq::Fixed(0)
     };
-    for rb in &dm.ribbons {
+    for rb in dm.ribbons.iter().filter(|_| effects) {
         // A posed item's trail leaves its live bone, another's `root`.
         let (owner, use_pivot) = prop_pose
             .as_mut()
@@ -977,6 +984,10 @@ fn spawn_slot(
             pose.anchors.len()
         );
         commands.entity(root).insert(pose);
+    }
+    // A still's scene never advances, so its item holds the Stand its load arm rolled at time zero.
+    if !scene.ticks_effects() {
+        super::super::frame_scene::hold_still(commands, root);
     }
     debug!(
         "held attach: unit {entity} display {} → attach {} (bone {bone}, {} parts)",
@@ -1367,6 +1378,128 @@ mod tests {
             .iter(world)
             .count();
         assert_eq!((riders, mirrors, effects), (1, 1, 1));
+    }
+
+    /// A pane's copy and a still's copy, each wearing display 7 at the left shoulder with glow
+    /// `visual`, after the attach; display 7 is a batch, a card, a cloud and a trail.
+    fn framed_wearers(visual: i32) -> (App, Entity, Entity) {
+        use crate::entities::frame_scene::{FrameBody, FrameClock};
+        use bevy::camera::visibility::RenderLayers;
+        const KIND: ItemModelKind = ItemModelKind::ShoulderLeft;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+        app.init_resource::<Assets<Mesh>>();
+        let mut displays = ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+        );
+        let mut dm = empty_display();
+        dm.parts = Some(vec![
+            part(false),
+            crate::entities::display_mirror_tests::part(Some(0)),
+        ]);
+        let (emitter, ribbon) = crate::entities::spell_fx::plain_effects();
+        (dm.emitters, dm.ribbons) = (vec![emitter], vec![ribbon]);
+        displays.models.insert((7, KIND), dm);
+        app.insert_resource(displays);
+        let wear = |app: &mut App, clock: FrameClock| {
+            let mut items = HeldItems::default();
+            items.slots[4] = Some(HeldSlot {
+                display: 7,
+                kind: KIND,
+                attach: attach_id::SHOULDER_LEFT,
+                visual,
+            });
+            let bones = BoneAttach {
+                points: HashMap::from([(attach_id::SHOULDER_LEFT, (3u16, Vec3::ZERO))]),
+                markers: HashMap::new(),
+            };
+            let wearer = app
+                .world_mut()
+                .spawn((
+                    items,
+                    bones,
+                    Transform::default(),
+                    clock,
+                    FrameBody {
+                        net: crate::net::NetEntity {
+                            kind: benilla_protocol::EntityKind::Player,
+                            display_id: Some(49),
+                            scale: 1.0,
+                        },
+                        layer: RenderLayers::layer(9),
+                        source: None,
+                    },
+                ))
+                .id();
+            let pose = benilla_world::testing::test_rig_pose(wearer, &[Vec3::ZERO; 4]);
+            app.world_mut().entity_mut(wearer).insert(pose);
+            wearer
+        };
+        let pane = wear(&mut app, FrameClock::Live);
+        let still = wear(&mut app, FrameClock::Still);
+        app.add_systems(Update, attach_held_items);
+        app.update();
+        (app, pane, still)
+    }
+
+    /// A round portrait's copy is a still: its scene is walked at the time it was made, so each
+    /// model's particle step is by zero (`0x828ccc`-`0x828cfe`, the model's time taken from the
+    /// scene at `0x834828`) and no particle is born and no trail laid. The still's item spawns
+    /// its batches and card but no cloud or trail; a pane's copy wearing the same item spawns
+    /// both.
+    #[test]
+    fn a_stills_item_spawns_no_cloud_or_trail() {
+        let (mut app, pane, still) = framed_wearers(NO_GLOW);
+        let world = app.world_mut();
+        let attached = world
+            .query::<&HeldAttached>()
+            .iter(world)
+            .filter(|a| a.applied.slots[4].is_some())
+            .count();
+        assert_eq!(attached, 2, "both copies wear the item");
+        let batches = world
+            .query_filtered::<(), With<ModelPart>>()
+            .iter(world)
+            .count();
+        assert_eq!(batches, 4, "each copy draws the batch and the card");
+        let clouds: Vec<_> = world
+            .query::<&benilla_world::particles::ParticleEmitter>()
+            .iter(world)
+            .map(|c| c.sort_group())
+            .collect();
+        assert_eq!(clouds, [Some(pane.to_bits())], "the pane's cloud alone");
+        let trails: Vec<_> = world
+            .query::<&benilla_world::ribbons::RibbonTrail>()
+            .iter(world)
+            .map(|t| t.sort_group())
+            .collect();
+        assert_eq!(trails, [Some(pane.to_bits())], "the pane's trail alone");
+        assert_ne!(pane, still);
+    }
+
+    /// A model frame's copy carries its items' glows: 12340's copy duplicates each attached model
+    /// and, through `0x834810` again at `0x81f9a4`, the models hung on it, the glow among them. So
+    /// a pane's and a still's item roots each take the glow to hang, in the frame's scene.
+    #[test]
+    fn a_frames_copy_carries_its_items_glow() {
+        let (mut app, pane, still) = framed_wearers(25);
+        let world = app.world_mut();
+        let mut wearers: Vec<_> = world
+            .query_filtered::<(
+                &benilla_world::model_fade::ParentModel,
+                &crate::entities::item_glow::ItemGlow,
+            ), With<benilla_world::scene_list::FrameSceneMember>>()
+            .iter(world)
+            .map(|(p, g)| (p.0, g.visual, g.attach))
+            .collect();
+        wearers.sort_unstable();
+        let mut want = vec![
+            (pane, 25, attach_id::SHOULDER_LEFT),
+            (still, 25, attach_id::SHOULDER_LEFT),
+        ];
+        want.sort_unstable();
+        assert_eq!(wearers, want, "each copy's item root takes the glow");
     }
 
     fn attach_a_welded_shoulder() -> Attached {
@@ -1918,8 +2051,6 @@ mod tests {
             ranged: bool,
             gseq: bool,
             rolls: bool,
-            /// The booth mirror carries the helm's rig, so a model frame poses it too.
-            booth: bool,
         }
         fn attach(anim_id: u16, keys: &[Option<Vec3>], gseq: bool) -> Seat {
             let mut app = App::new();
@@ -1932,17 +2063,8 @@ mod tests {
             app.update();
 
             let (root, rider) = helm_rider(&mut app);
-            let poses: Vec<bool> = app
-                .world_mut()
-                .query::<&crate::portrait::PortraitRider>()
-                .iter(app.world())
-                .map(|r| r.pose.is_some())
-                .collect();
-            assert!(!poses.is_empty(), "the helm stamps its booth mirror");
-            let booth = poses.iter().all(|&p| p);
             let e = app.world().entity(root);
             Seat {
-                booth,
                 own_slot: rider.slot != wearer_slot
                     && e.get::<benilla_world::rig_palette::RigSkin>()
                         .is_some_and(|s| s.slot == rider.slot),
@@ -1967,7 +2089,6 @@ mod tests {
             "…with a pose and a clock looping its idle, as 12340 animates an attached model"
         );
         assert!(!moved.ranged, "…but it is no ranged prop");
-        assert!(moved.booth, "…and its booth mirror poses it the same way");
         assert!(
             !moved.gseq,
             "…and has no global-sequence drive without such a bone"
@@ -1980,19 +2101,18 @@ mod tests {
             !resting.own_slot && resting.row == Some(3) && !resting.posed && !resting.clock,
             "a helm whose idle rests on the bind pose keeps the row of its wearer's slot"
         );
-        assert!(!resting.booth, "…and a booth seats it at its bind pose");
 
         // The dwarf, gnome and tauren models of that helm have no Stand, only sequence 2, which
         // the load arms instead (`0x8342ba`-`0x8342f0`); the loader leaves `first_seq` unset.
         let no_stand = attach(2, &[Some(key)], false);
         assert!(
-            no_stand.own_slot && no_stand.posed && no_stand.clock && no_stand.booth,
-            "a helm with no Stand is posed by the first sequence it is armed with, in a booth too"
+            no_stand.own_slot && no_stand.posed && no_stand.clock,
+            "a helm with no Stand is posed by the first sequence it is armed with"
         );
 
         let global = attach(0, &[None], true);
         assert!(
-            global.own_slot && global.posed && global.gseq && global.booth,
+            global.own_slot && global.posed && global.gseq,
             "a helm with a global-sequence bone is posed by that bone's own clock"
         );
 
@@ -2000,14 +2120,84 @@ mod tests {
         // rolls between them (`0x832cdf`, `0x8320f6`).
         let second = attach(0, &[Some(Vec3::ZERO), Some(key)], false);
         assert!(
-            second.own_slot && second.posed && second.clock && second.rolls && second.booth,
+            second.own_slot && second.posed && second.clock && second.rolls,
             "a helm whose first Stand rests but whose second moves is posed, and rolls its Stand"
         );
         let both_rest = attach(0, &[Some(Vec3::ZERO), Some(Vec3::ZERO)], false);
         assert!(
-            both_rest.row == Some(3) && !both_rest.posed && !both_rest.rolls && !both_rest.booth,
+            both_rest.row == Some(3) && !both_rest.posed && !both_rest.rolls,
             "a helm whose every Stand rests keeps its wearer's row"
         );
+    }
+
+    /// A round portrait's item holds the first frame of the Stand its own load arm rolled (variation
+    /// −1, `0x8342e9` → `0x832cdf`), its global sequences at zero too: the portrait arms the body
+    /// alone (`0x61982c`) and never advances its scene, which the item's clock is (no `0x81c9c0` in
+    /// `0x619690`-`0x619d50`). A pane's item runs, rolls and drives them.
+    #[test]
+    fn a_stills_posed_item_holds_its_first_frame_and_a_panes_runs() {
+        use crate::entities::frame_scene::{FrameBody, FrameClock};
+        use benilla_world::rig_anim::{AnimPlayer, GlobalSeqDrive, RigPose};
+        use bevy::ecs::system::RunSystemOnce;
+        const AT_ZERO: Vec3 = Vec3::splat(0.5);
+        for clock in [FrameClock::Live, FrameClock::Still] {
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins);
+            app.init_resource::<benilla_world::rig_palette::RigPalettes>();
+            app.init_resource::<benilla_assets::AnimRng>();
+            app.init_resource::<Assets<Mesh>>();
+            app.init_resource::<Assets<bevy::image::Image>>();
+            app.init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+            let key = Some(Vec3::new(0.0, -0.2, 0.0));
+            wear_helm_variations(&mut app, 0, &[key, key], true);
+            let mut displays = app.world_mut().resource_mut::<ItemDisplays>();
+            for dm in displays.models.values_mut() {
+                let anims = dm.animations.as_mut().expect("the helm's");
+                anims.global_bones[0].scale = Some(benilla_assets::GlobalSeqChannel {
+                    period: 100.0,
+                    keys: vec![(0.0, AT_ZERO), (100.0, Vec3::splat(2.0))],
+                });
+            }
+            let wearer = app
+                .world_mut()
+                .query_filtered::<Entity, With<HeldItems>>()
+                .single(app.world())
+                .expect("one wearer");
+            app.world_mut().entity_mut(wearer).insert((
+                clock,
+                FrameBody {
+                    net: crate::net::NetEntity {
+                        kind: benilla_protocol::EntityKind::Player,
+                        display_id: Some(49),
+                        scale: 1.0,
+                    },
+                    layer: bevy::camera::visibility::RenderLayers::layer(9),
+                    source: None,
+                },
+            ));
+            app.update();
+            app.world_mut()
+                .run_system_once(super::super::idle_roll::roll_item_idle)
+                .expect("the roll runs");
+            let (root, _) = helm_rider(&mut app);
+            let e = app.world().entity(root);
+            let stand = e.get::<AnimPlayer>().unwrap().root().unwrap().current;
+            assert!(stand.clip.is_some(), "{clock:?}: its Stand is armed");
+            let held = stand.rate == 0.0 && stand.sample_time_ms(1 << 40) == 0;
+            let runs = (
+                e.contains::<super::super::idle_roll::ItemIdleRoll>(),
+                e.contains::<GlobalSeqDrive>(),
+            );
+            let scale = e.get::<RigPose>().unwrap().locals[0].scale;
+            match clock {
+                FrameClock::Live => assert_eq!((held, runs), (false, (true, true))),
+                FrameClock::Still => {
+                    assert!(held, "the still's item stands on its first frame");
+                    assert_eq!(runs, (false, false), "nothing moves it later");
+                    assert_eq!(scale, AT_ZERO, "its global sequences at zero");
+                }
+            }
+        }
     }
 
     /// The ranged weapon rolls its Stand from the spawn, as 12340's load arm passes variation −1 to

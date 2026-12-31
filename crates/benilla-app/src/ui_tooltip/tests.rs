@@ -89,6 +89,7 @@ impl TestCtx {
             items: &self.items,
             commands: &self.commands,
             sub_classes,
+            item_dbc: None,
             skill_lines: self.skill_lines.as_ref(),
             spell_mods: &self.spell_mods,
             get: self.get.as_ref(),
@@ -2182,6 +2183,7 @@ fn quest_app(
             String::new(),
             String::new(),
             &[0; 24],
+            1.0,
             [600, 0, 0, 0, 0, 0],
         );
     let mut log = crate::ui_quest_log::QuestLog::default();
@@ -2421,4 +2423,44 @@ fn a_late_item_record_rebuilds_the_held_plate_in_place() {
     hover_chest(&mut app, chest);
     assert_eq!(quest_lines(&app), ["Quest 1", " - Egg needed: 0/1"]);
     assert_eq!(eval(&mut app, "return anchored"), anchored);
+}
+
+/// The unit tooltip's owner line names the owner by guid (`0x61e97f` -> `0x74d750`): an owner it
+/// cannot name reads the string lookup of `UNKNOWNOBJECT`, its plural twin first, else
+/// "UKNOWNOBJECT" when that is empty (`0x74d8ef`-`0x74d90b`).
+#[test]
+fn the_owner_line_names_an_uncached_owner_as_the_by_guid_name_does() {
+    use benilla_protocol::field::FIELD_UNIT_CREATEDBY;
+    const OWNER: u64 = 0x77;
+    for (globals, line) in [
+        ("UNKNOWNOBJECT = ''", "UKNOWNOBJECT's Minion"),
+        ("UNKNOWNOBJECT_P1 = 'Someone'", "Someone's Minion"),
+    ] {
+        let (mut app, wolf, _) = mouseover_app();
+        merge_fields(
+            &mut app,
+            WOLF,
+            &[
+                (FIELD_UNIT_CREATEDBY, OWNER as u32),
+                (FIELD_UNIT_CREATEDBY + 1, 0),
+            ],
+        );
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.run(&format!(
+                "CreateFrame('Frame', 'UIParent') \
+                 CreateFrame('GameTooltip', 'GameTooltip', UIParent) \
+                 GameTooltip:SetScript('OnTooltipSetDefaultAnchor', function(self) \
+                 self:SetOwner(UIParent, 'ANCHOR_NONE') end) \
+                 UNITNAME_SUMMON_TITLE3 = \"%s's Minion\" UNKNOWNOBJECT = 'Unknown' {globals}"
+            ))
+            .unwrap()
+        })
+        .expect("a VM");
+        hover_unit(&mut app, wolf, WOLF);
+        assert!(
+            quest_lines(&app).iter().any(|l| l == line),
+            "{globals}: {:?}",
+            quest_lines(&app)
+        );
+    }
 }

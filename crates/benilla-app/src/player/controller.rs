@@ -249,7 +249,15 @@ fn relative_move(
         (&subject, &options),
         hold_pitch,
     );
-    let sync = turned?;
+    let mut sync = turned?;
+    // Read here, ahead of the sets that end a tracking walk (`0x6024c6` before `0x6025c5`).
+    sync.aim_pitch = camera::limit_sync_pitch(
+        sync.aim_pitch,
+        player.auto_forward || player.auto_turning,
+        body.single().ok(),
+        &rig,
+        &options,
+    );
     // The body hand-off's gate, as the movement idle reads it ([`control_body`]).
     let (stunned, dead, stand_byte) = body
         .single()
@@ -648,7 +656,14 @@ fn control_body(
     if let Some(z) = vehicle_zoom {
         rig.apply_vehicle_zoom(z, zoom_bounds);
     }
-    apply_zoom_scroll(zoom, dt, &mut rig, zoom_bounds, zoom_floor);
+    apply_zoom_scroll(
+        zoom,
+        dt,
+        &mut rig,
+        zoom_bounds,
+        zoom_floor,
+        pointer.0.move_speed,
+    );
 
     // Free fly is a dev tool on the dev chord: a bare `F` is the player's to bind.
     if crate::run_mode::dev_chord(&keys, KeyCode::KeyF) {
@@ -747,6 +762,48 @@ fn control_body(
         //   carry no guid, so driving would write one body's pose onto another.
         // Possession is none of these: it runs the ordinary path below, on the creature.
         if player.server_riding || player.control_lost || player.reseat {
+            // A server path on our own body still ends each update with the swim decision, its
+            // verbs applied at once, and the tick behind it drops the deferred starts past their
+            // wait: on the block's live path ([`swim::decide_on_path`],
+            // [`server_ride::expire_deferred_on_path`]), or on a vehicle seat's path that the
+            // legacy walk moves, which holds none ([`swim::decide_on_seat_path`],
+            // [`server_ride::expire_deferred_on_seat_path`]). Our body is the active mover only
+            // when no one else drives it and no hand-over is under way.
+            if player.server_riding
+                && !player.control_lost
+                && !player.reseat
+                && player.foreign_mover.is_none()
+            {
+                let live = player
+                    .driven
+                    .path
+                    .as_ref()
+                    .is_some_and(benilla_movement::spline::Path::live);
+                let was_status = player.swim_status;
+                let surface_y = swim::surface_over_feet(world, player.pos);
+                let unit_flags = body
+                    .single()
+                    .ok()
+                    .and_then(|q| q.4)
+                    .map_or(0x8, |s| s.0.unit_flags());
+                let send = server_ride::PathSend {
+                    net: &net.0,
+                    decks: &decks,
+                    now_ms: idle_ms,
+                    now: time.elapsed_secs(),
+                };
+                if live {
+                    swim::decide_on_path(&mut player, surface_y, unit_flags, &mut commands, &send);
+                } else {
+                    swim::decide_on_seat_path(&mut player, surface_y, unit_flags, &send);
+                }
+                swim::status_edge(&mut commands, was_status, player.swim_status);
+                if live {
+                    server_ride::expire_deferred_on_path(&mut player, &send);
+                } else {
+                    server_ride::expire_deferred_on_seat_path(&mut player, &send);
+                }
+            }
             // The moving body's transform is the truth; without this the camera stays behind
             // during a fear. Not while reseating, when `Player` still holds the body let go.
             if player.control_lost && !player.reseat {
@@ -837,6 +894,7 @@ fn control_body(
             },
         };
         let was_swimming = player.swimming;
+        let was_status = player.swim_status;
         let now = time.elapsed_secs();
         let feet = player.pos;
         // The flight status check at the last update's end, beside the swim decision and ahead of
@@ -946,7 +1004,7 @@ fn control_body(
             player.swimming = false;
         }
         let swimming = swimming && !breach;
-        swim::status_edge(&mut commands, was_swimming, swimming);
+        swim::status_edge(&mut commands, was_status, player.swim_status);
         let flying = player.flying;
 
         // The body on 12340's movement layer: this frame's verbs, then the update (`0x6f09f0`).
@@ -1735,6 +1793,693 @@ mod tests {
         let (&start, before) = read.split_last().unwrap();
         assert!(start >= 413, "not before the apex: {read:?}");
         assert!(before.iter().all(|&ms| ms <= 412), "nor after it: {read:?}");
+    }
+
+    /// A jump into deep water sets the swim status bit on its first decision, by the depth, while
+    /// the launch still holds the swim start back (`0x730ed1`-`0x730ef5`, `0x730dd5`).
+    #[test]
+    fn a_jump_into_deep_water_sets_the_swim_status_before_the_swim_starts() {
+        const JUMP: f32 = benilla_movement::block::JUMP_VELOCITY;
+        let (mut app, _rx) = world_with_a_lake(LAKE, 5.0, 0.0);
+        no_tiles(&mut app);
+        launch(&mut app, JUMP);
+        frames(&mut app, 1);
+        let player = app.world().resource::<Player>();
+        assert!(!player.swimming, "the start waits for the apex");
+        assert!(player.swim_status, "the bit does not");
+    }
+
+    /// The usable update runs on the status bit's change (`0x730f00`-`0x730f1e`), not the latch's:
+    /// a jump into deep water raises the bit by the depth on its first decision while the launch
+    /// holds the start back (`0x730dd5`), and the update runs in that frame; the next, with the
+    /// bit held, runs none.
+    #[test]
+    fn the_usable_update_runs_on_the_status_bit_s_edge_not_the_latch_s() {
+        const JUMP: f32 = benilla_movement::block::JUMP_VELOCITY;
+        let (mut app, _rx) = world_with_a_lake(LAKE, 5.0, 0.0);
+        no_tiles(&mut app);
+        app.world_mut().init_resource::<swim::UsableUpdates>();
+        launch(&mut app, JUMP);
+        frames(&mut app, 1);
+        {
+            let p = app.world().resource::<Player>();
+            assert!(!p.swimming && p.swim_status, "the bit before the start");
+        }
+        assert_eq!(
+            app.world().resource::<swim::UsableUpdates>().0,
+            1,
+            "the bit's edge runs it"
+        );
+        frames(&mut app, 1);
+        assert_eq!(
+            app.world().resource::<swim::UsableUpdates>().0,
+            1,
+            "a held bit runs none"
+        );
+    }
+
+    /// What a frame of ours sent that a server path could carry: the swim messages, the path's
+    /// done, and every other movement message as `Other`.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum PathSent {
+        StartSwim,
+        StopSwim,
+        Done,
+        Other,
+    }
+
+    /// One movement message a frame sent: its kind, and a move's word, place, time and tail.
+    #[derive(Clone, Copy, Debug)]
+    struct PathMsg {
+        what: PathSent,
+        flags: MoveFlags,
+        pos: [f32; 3],
+        time: Option<u32>,
+        jump: bool,
+    }
+
+    /// What one frame sent of its movement messages, in order.
+    fn path_sent(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<PathMsg> {
+        use crate::net::MoveKind;
+        let other = PathMsg {
+            what: PathSent::Other,
+            flags: MoveFlags::empty(),
+            pos: [0.0; 3],
+            time: None,
+            jump: false,
+        };
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::Move {
+                    kind,
+                    flags,
+                    pos,
+                    time,
+                    jump,
+                    ..
+                } => Some(PathMsg {
+                    what: match kind {
+                        MoveKind::StartSwim => PathSent::StartSwim,
+                        MoveKind::StopSwim => PathSent::StopSwim,
+                        _ => PathSent::Other,
+                    },
+                    flags,
+                    pos,
+                    time,
+                    jump: jump.is_some(),
+                }),
+                ClientCommand::MoveSplineDone { .. } => Some(PathMsg {
+                    what: PathSent::Done,
+                    ..other
+                }),
+                ClientCommand::ForceSpeedAck { .. }
+                | ClientCommand::MoveTimeSkipped { .. }
+                | ClientCommand::TeleportAck { .. }
+                | ClientCommand::SetActiveMover { .. }
+                | ClientCommand::NotActiveMover { .. }
+                | ClientCommand::Vehicle(_) => Some(other),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The server's path on our body from where it stands to `to` (WoW axes) over `ms`.
+    fn drive_to(app: &mut App, to: [f32; 3], ms: u32) {
+        ride_world(app);
+        let start = benilla_assets::coords::bevy_to_wow(app.world().resource::<Player>().pos);
+        app.world_mut().write_message(crate::net::DrivenMove {
+            transport: None,
+            start,
+            spline_id: 9,
+            stop: false,
+            flags: 0,
+            duration_ms: ms,
+            waypoints: vec![to],
+            facing: benilla_protocol::MonsterMoveFacing::None,
+            target: None,
+            arc: None,
+        });
+    }
+
+    /// What the ride's steps read beyond the lake rig: the guid index a final facing's target is
+    /// found by ([`server_ride`]'s ride world), which the rig itself never needs.
+    fn ride_world(app: &mut App) {
+        app.world_mut().init_resource::<crate::net::GuidIndex>();
+    }
+
+    /// The swim message's frame on a live path, as the frame left the player.
+    #[derive(Debug)]
+    struct SwimFrame {
+        at: usize,
+        msg: PathMsg,
+        /// The block's place in the world (WoW axes) and the deadline the frame left.
+        block_pos: [f32; 3],
+        deadline: u32,
+        /// The clock the frame ran on, ms.
+        now_ms: u32,
+    }
+
+    /// What a ride of [`drive_to`] sent, frame by frame, up to its done: each message with its
+    /// frame and whether the path still rode after it; and the swim message's frame.
+    struct PathRide {
+        sent: Vec<(usize, bool, PathMsg)>,
+        swim: Option<SwimFrame>,
+        /// The frame of the done, and our place (WoW axes) after it.
+        done: Option<(usize, [f32; 3])>,
+    }
+
+    /// Runs up to `n` frames of a path begun with [`drive_to`], `each` after every frame, until
+    /// the frame after its done.
+    fn ride_path(
+        app: &mut App,
+        rx: &crossbeam_channel::Receiver<ClientCommand>,
+        n: usize,
+        each: impl FnMut(usize, &Player),
+    ) -> PathRide {
+        ride_path_with(app, rx, n, |_, _, _| {}, each)
+    }
+
+    /// [`ride_path`], with `before` on the player ahead of each frame, given the frame and the
+    /// clock it starts on, ms.
+    fn ride_path_with(
+        app: &mut App,
+        rx: &crossbeam_channel::Receiver<ClientCommand>,
+        n: usize,
+        mut before: impl FnMut(usize, u32, &mut Player),
+        mut each: impl FnMut(usize, &Player),
+    ) -> PathRide {
+        let mut ride = PathRide {
+            sent: Vec::new(),
+            swim: None,
+            done: None,
+        };
+        for i in 0..n {
+            let now_ms = crate::async_clock::now(app.world());
+            before(i, now_ms, &mut app.world_mut().resource_mut::<Player>());
+            frames(app, 1);
+            let now_ms = crate::async_clock::now(app.world());
+            let p = app.world().resource::<Player>();
+            for msg in path_sent(rx) {
+                ride.sent.push((i, p.server_riding, msg));
+                match msg.what {
+                    PathSent::Done => {
+                        ride.done = Some((i, benilla_assets::coords::bevy_to_wow(p.pos)));
+                    }
+                    PathSent::StartSwim | PathSent::StopSwim if ride.swim.is_none() => {
+                        ride.swim = Some(SwimFrame {
+                            at: i,
+                            msg,
+                            block_pos: benilla_assets::coords::bevy_to_wow(driven::world_of(
+                                &p.driven.block,
+                                &[],
+                            )),
+                            deadline: p.driven.deadline,
+                            now_ms,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            each(i, p);
+            if ride.done.is_some_and(|(at, _)| at < i) {
+                break;
+            }
+        }
+        ride
+    }
+
+    /// The swim message's contents on a live path: the block's status after the verb (`0x7164b0`
+    /// -> `0x6e90e0`, `0x987140`) at the update's time, and the heartbeat's deadline at that time
+    /// plus 500 ms (`0x6e9b70` at `0x71f1d7`, `0x6e9b95`).
+    fn assert_swim_status(swim: &SwimFrame) {
+        let m = swim.msg;
+        let d = (0..3).map(|k| (m.pos[k] - swim.block_pos[k]).abs());
+        assert!(
+            d.fold(0.0, f32::max) < 1e-4,
+            "at the block's place: {:?} {:?}",
+            m.pos,
+            swim.block_pos
+        );
+        assert!(m.time.is_some(), "at the update's time");
+        assert_eq!(
+            swim.deadline,
+            swim.now_ms.wrapping_add(driven::HEARTBEAT_MS),
+            "the heartbeat's deadline from the send"
+        );
+    }
+
+    /// A server path that takes our body down under the swim line decides the swim in its own
+    /// frames: 12340's walk over the moving units skips only a SPLINE_ENABLED block (`0x6f1421`),
+    /// so the update reaches the decision (`0x6f0bba` -> `0x730d10`), and the start applies at once
+    /// on the live path (`0x6ee957` -> `0x989689`) and sends `MSG_MOVE_START_SWIM` at once
+    /// (`0x6ee9d7` -> `0x7413f0`), which the send's path gate lets through (`0x71ef4b`,
+    /// `0x9904e0`), and no other message while the path rides (`0x71ef4b`). The message carries
+    /// SWIMMING and no fall, at the block's place. The path then goes on to its end with the fall
+    /// ended, and its end sends the start no more. Seen in 12340: a Charge onto a creature on a
+    /// lake bed reads IsSwimming 1, IsFalling 0, three frames before the body stops.
+    #[test]
+    fn a_server_path_into_deep_water_swims_and_sends_its_start_before_it_ends() {
+        use crate::creature_anim::move_flags as mf;
+        use benilla_movement::flags::{FALLING, SWIMMING};
+        let (mut app, rx) = world_with_a_lake(LAKE, 0.0, 0.0);
+        no_tiles(&mut app);
+        frames(&mut app, 1);
+        assert!(
+            !app.world().resource::<Player>().swim_status,
+            "dry at the surface"
+        );
+        rx.try_iter().for_each(drop);
+        let to = [LAKE + 2.0, 0.0, SURFACE - 4.0];
+        drive_to(&mut app, to, 1000);
+        let mut seen = None;
+        // After the start, while the path still rides: the body's height and the block's fall.
+        let mut on = Vec::new();
+        let ride = ride_path(&mut app, &rx, 120, |i, p| {
+            if p.swim_status && seen.is_none() {
+                let swims = p.driven.block.flags & SWIMMING != 0;
+                seen = Some((i, p.server_riding, swims, p.swimming));
+            } else if seen.is_some() && p.server_riding {
+                on.push((p.pos.y, p.driven.block.flags & FALLING != 0));
+            }
+        });
+        let (at, riding, block_swims, swimming) = seen.expect("the bit rises");
+        assert!(riding, "while the path still runs");
+        assert!(block_swims && swimming, "the start applied at once");
+        let (done, end) = ride.done.expect("the path ends");
+        assert!(done > at, "after the start");
+        let riding: Vec<_> = ride
+            .sent
+            .iter()
+            .filter(|s| s.1 || s.0 < done)
+            .map(|s| (s.0, s.2.what))
+            .collect();
+        assert_eq!(
+            riding,
+            [(at, PathSent::StartSwim)],
+            "one START_SWIM, in the bit's frame on the live path, and nothing else while it rides"
+        );
+        assert!(
+            !ride
+                .sent
+                .iter()
+                .any(|s| s.0 >= done && s.2.what == PathSent::StartSwim),
+            "none after it"
+        );
+        let swim = ride.swim.expect("the start's frame");
+        assert!(
+            swim.msg.flags.intersects(mf::SWIMMING) && !swim.msg.flags.intersects(mf::FALLING),
+            "its word swims and does not fall: {:?}",
+            swim.msg.flags
+        );
+        assert!(!swim.msg.jump, "with no fall's tail");
+        assert_swim_status(&swim);
+        assert!(!on.is_empty(), "the path rides on after the start");
+        assert!(
+            on.iter().all(|&(_, falling)| !falling),
+            "with the fall ended"
+        );
+        assert!(
+            on.windows(2).all(|w| w[1].0 < w[0].0),
+            "and still takes the body down"
+        );
+        assert!((end[2] - to[2]).abs() < 0.05, "to its end: {end:?}");
+    }
+
+    /// The lake rig a frame into a server path from its surface 4 yd down over 1000 ms, as a
+    /// full-speed turner (`FULL_SPEED_TURNING`, `0x7414f0`), its sends so far taken.
+    fn turner_on_a_path_into_the_lake() -> (App, crossbeam_channel::Receiver<ClientCommand>) {
+        let (mut app, rx) = world_with_a_lake(LAKE, 0.0, 0.0);
+        no_tiles(&mut app);
+        frames(&mut app, 1);
+        app.world_mut().resource_mut::<Player>().modes.flags2 = 0x8;
+        drive_to(&mut app, [LAKE + 2.0, 0.0, SURFACE - 4.0], 1000);
+        frames(&mut app, 1);
+        {
+            let p = app.world().resource::<Player>();
+            assert!(p.server_riding && !p.swimming, "rides, still dry");
+        }
+        rx.try_iter().for_each(drop);
+        (app, rx)
+    }
+
+    /// What a ride sent while the path rode, by frame and kind.
+    fn riding_sends(ride: &PathRide) -> Vec<(usize, PathSent)> {
+        let (done, _) = ride.done.expect("the path ends");
+        ride.sent
+            .iter()
+            .filter(|s| s.1 || s.0 < done)
+            .map(|s| (s.0, s.2.what))
+            .collect()
+    }
+
+    /// A full-speed turner's turn start that waits as the swim's start goes out on a live path is
+    /// dropped unsent: the deferred starts behind the message (`0x741557` -> `0x721c20` ->
+    /// `0x71f0c0`) are refused by the send's path gate (`0x71ef20` at `0x71ef4b`; turn and pitch
+    /// are not on `0x9904e0`), and their slots are cleared all the same (`0x721c55`, `0x721c8c`).
+    /// The start is stored two frames (33 ms) ahead of the swim's, inside its 100 ms wait, so the
+    /// tick's own drop (`0x721b90`) has not come to it.
+    #[test]
+    fn a_waiting_turn_start_is_dropped_unsent_behind_the_swim_start_on_a_path() {
+        use crate::net::MoveKind;
+        // The same ride with nothing waiting: the frame of its swim start.
+        let at = {
+            let (mut app, rx) = turner_on_a_path_into_the_lake();
+            let ride = ride_path(&mut app, &rx, 120, |_, _| {});
+            ride.swim.expect("the start goes out").at
+        };
+        assert!(at >= 2, "the swim starts a few frames into the path: {at}");
+        let (mut app, rx) = turner_on_a_path_into_the_lake();
+        let mut stored = None;
+        let mut waits = Vec::new();
+        let ride = ride_path_with(
+            &mut app,
+            &rx,
+            120,
+            |i, now_ms, p| {
+                if i + 1 == at {
+                    p.deferred_turn =
+                        movement_net::DeferredStart::waiting(MoveKind::StartTurnLeft, now_ms);
+                    stored = Some(now_ms);
+                }
+            },
+            |i, p| waits.push((i, p.deferred_turn.waits())),
+        );
+        let swim = ride.swim.as_ref().expect("the start goes out");
+        assert_eq!(swim.at, at, "in the same frame");
+        let stored = stored.expect("the start was stored");
+        assert!(
+            swim.now_ms.wrapping_sub(stored) <= 100,
+            "inside its wait at the swim frame: {} ms",
+            swim.now_ms.wrapping_sub(stored)
+        );
+        assert_eq!(
+            riding_sends(&ride),
+            [(at, PathSent::StartSwim)],
+            "the swim's start alone, no turn start behind it"
+        );
+        assert!(
+            waits
+                .iter()
+                .filter(|&&(i, _)| i + 1 >= at)
+                .all(|&(i, w)| (w == Some(MoveKind::StartTurnLeft)) == (i < at)),
+            "the turn start waits up to the swim's message and is gone from it: {waits:?}"
+        );
+    }
+
+    /// A full-speed turner's turn start that waits on a live path is dropped unsent once its
+    /// 100 ms wait is past, in the first frame past it: 12340's per-frame tick runs the wait under
+    /// the path too (`0x6f14fd` -> `0x721b90`, `> 0x64` at `0x721bac`), and its send's path gate
+    /// refuses the start (`0x71ef4b`) while its slot is cleared all the same (`0x721bcb`). The send
+    /// stamps the facing before its gate (`0x71f0ee`), so the reported facing is the block's. The
+    /// start never goes out, on the path or after it.
+    #[test]
+    fn a_waiting_turn_start_past_its_wait_is_dropped_unsent_on_a_path() {
+        use crate::net::MoveKind;
+        let (mut app, rx) = turner_on_a_path_into_the_lake();
+        // The clock ahead of each frame, which is the one the frame before it ran on.
+        let mut clocks = Vec::new();
+        // After each frame: the start waiting, and whether the reported facing is the block's.
+        let mut seen = Vec::new();
+        let ride = ride_path_with(
+            &mut app,
+            &rx,
+            120,
+            |i, now_ms, p| {
+                clocks.push(now_ms);
+                if i == 0 {
+                    p.deferred_turn =
+                        movement_net::DeferredStart::waiting(MoveKind::StartTurnLeft, now_ms);
+                    p.reported_angles = Default::default();
+                }
+            },
+            |_, p| {
+                let facing = p.driven.block.facing.rem_euclid(std::f32::consts::TAU);
+                seen.push((
+                    p.deferred_turn.waits(),
+                    p.reported_angles.within_step(facing, 0.0, false),
+                ));
+            },
+        );
+        let swim = ride.swim.as_ref().expect("the start goes out");
+        let gone = seen
+            .iter()
+            .position(|&(w, _)| w.is_none())
+            .expect("the start is dropped");
+        assert!(
+            gone > 0 && gone < swim.at,
+            "on the path, before the swim's message: {gone} {}",
+            swim.at
+        );
+        // How long the start had waited in frame `i`, by the clock that frame ran on.
+        let waited = |i: usize| clocks[i + 1].wrapping_sub(clocks[0]);
+        assert!(
+            waited(gone) > 100 && waited(gone - 1) <= 100,
+            "in the first frame past 100 ms: frame {gone}, {} ms, {seen:?}",
+            waited(gone)
+        );
+        assert!(
+            seen[..gone]
+                .iter()
+                .all(|&(w, stamped)| w == Some(MoveKind::StartTurnLeft) && !stamped),
+            "it waits, nothing stamped, up to then: {seen:?}"
+        );
+        assert!(
+            seen[gone].1,
+            "the facing stamped from the block as it drops: {seen:?}"
+        );
+        assert_eq!(
+            riding_sends(&ride),
+            [(swim.at, PathSent::StartSwim)],
+            "no turn start on the path"
+        );
+        assert_eq!(
+            app.world().resource::<Player>().deferred_turn.waits(),
+            None,
+            "nor one waiting after it"
+        );
+    }
+
+    /// A vehicle seat's path on our body, which the legacy walk moves, still ends each update with
+    /// the swim decision and the tick: 12340 holds it on the block as any path, and its walk skips
+    /// only a game object transport's passenger (`0x6f1421`, `0x711b1a`). A body still swimming
+    /// on it (a seat taken without a transport change, which would have stopped it, `0x6ec717`)
+    /// may not swim with a transport (`0x730d75`-`0x730d89`), so the stop applies at once
+    /// (`0x730ea0`-`0x730ead`) and `MSG_MOVE_STOP_SWIM` goes through the path gate, on the seat,
+    /// and never a start; the bit falls with it (`0x730ec5`). A full-speed turn start waiting on
+    /// it is dropped unsent past its 100 ms (`0x6f14fd` -> `0x721b90`). The stop's message carries
+    /// the word the stop left the block (`0x98bff0`), with the fall it starts on a body not rooted;
+    /// the walk's word stays its own.
+    #[test]
+    fn a_swimming_body_on_a_seat_s_path_stops_at_once_and_drops_a_waiting_start() {
+        use crate::creature_anim::move_flags as mf;
+        use crate::net::MoveKind;
+        let (mut app, rx) = world_with_a_lake(LAKE, 4.0, 0.0);
+        no_tiles(&mut app);
+        frames(&mut app, 3);
+        {
+            let p = app.world().resource::<Player>();
+            assert!(p.swimming && p.swim_status, "swims to begin with");
+        }
+        rx.try_iter().for_each(drop);
+        ride_world(&mut app);
+        let at = benilla_assets::coords::bevy_to_wow(app.world().resource::<Player>().pos);
+        let body = {
+            let world = app.world_mut();
+            let mut q = world.query_filtered::<Entity, With<Embodied>>();
+            q.single(world).expect("our body")
+        };
+        app.world_mut().entity_mut(body).insert(crate::net::Spline {
+            deck: None,
+            arc: None,
+            facing_fixed: false,
+            fall_from: None,
+            points: vec![at, [at[0] + 1.0, at[1], at[2]]],
+            start: std::time::Instant::now(),
+            duration: std::time::Duration::from_secs(60),
+            id: 7,
+            grounded: true,
+            catmull_rom: false,
+            end_facing: benilla_protocol::MonsterMoveFacing::None,
+            cycle: None,
+        });
+        {
+            let mut p = app.world_mut().resource_mut::<Player>();
+            p.seat = Some(crate::player::SeatHold {
+                pose: benilla_protocol::TransportPose {
+                    guid: 0xF150_0000_0000_0001,
+                    pos: benilla_protocol::wire::Vector3d {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    orientation: 0.0,
+                    seat: 0,
+                },
+                yaw: 0.0,
+                fixed: false,
+            });
+            p.modes.flags2 = 0x8;
+        }
+        let mut sent = Vec::new();
+        let mut waits = Vec::new();
+        let mut stored = 0;
+        for i in 0..13 {
+            if i == 1 {
+                // Behind the stop, which drops any start then waiting (`0x741557` -> `0x721c20`).
+                stored = crate::async_clock::now(app.world());
+                app.world_mut().resource_mut::<Player>().deferred_turn =
+                    movement_net::DeferredStart::waiting(MoveKind::StartTurnLeft, stored);
+            }
+            frames(&mut app, 1);
+            let now_ms = crate::async_clock::now(app.world());
+            sent.extend(path_sent(&rx).into_iter().map(|m| (i, m)));
+            let p = app.world().resource::<Player>();
+            assert!(
+                p.server_riding && p.driven.path.is_none(),
+                "rides the legacy walk"
+            );
+            assert_eq!(p.move_flags, mf::FORWARD, "the walk's word");
+            assert!(!p.swimming && !p.swim_status, "stopped, the bit down");
+            assert_eq!(
+                p.driven.block.flags & benilla_movement::flags::SWIMMING,
+                0,
+                "the block stopped at once"
+            );
+            if i >= 1 {
+                waits.push((now_ms.wrapping_sub(stored), p.deferred_turn.waits()));
+            }
+        }
+        let what: Vec<_> = sent.iter().map(|(i, m)| (*i, m.what)).collect();
+        assert_eq!(
+            what,
+            [(0, PathSent::StopSwim)],
+            "one STOP_SWIM in the first frame, nothing else"
+        );
+        let stop = sent[0].1;
+        assert!(
+            !stop.flags.intersects(mf::SWIMMING) && stop.flags.intersects(mf::ON_TRANSPORT),
+            "on the seat, not swimming: {:?}",
+            stop.flags
+        );
+        // The word the stop left the block, not rooted (`0x98c02a` -> `0x988370`): the fall it
+        // started from rest, with its tail.
+        assert!(
+            stop.flags.intersects(mf::FALLING) && stop.jump,
+            "the stop's fall: {:?}",
+            stop.flags
+        );
+        assert!(stop.time.is_some(), "at the update's time");
+        assert!(
+            waits
+                .iter()
+                .all(|&(waited, w)| (w == Some(MoveKind::StartTurnLeft)) == (waited <= 100)),
+            "the turn start waits its 100 ms and is dropped unsent: {waits:?}"
+        );
+        assert!(
+            waits.iter().any(|&(_, w)| w.is_none()),
+            "dropped: {waits:?}"
+        );
+    }
+
+    /// A server path that takes a swimmer up out of deep water stops the swim in its own frames,
+    /// at once on the live path (`0x6eea67` -> `0x98bff0`), which starts the block's fall
+    /// (`0x988370` at `0x98c02a`), and sends `MSG_MOVE_STOP_SWIM` at once (`0x6eeb09` ->
+    /// `0x7413f0`, through `0x9904e0`), with the fall and its tail and no SWIMMING. The status bit
+    /// reads the stopped block and falls in the same decision (`0x730ec5`). The fall then takes
+    /// the body's height from the path: a falling body keeps only the move's level part
+    /// (`0x762e71` -> `0x75ee00`), its height the fall's (`0x7618b0`). Here, with no ground, it
+    /// sinks from where it stopped back under the start's line and starts (which ends the fall),
+    /// and the path lifts the swimmer out again in the next frame: each start is stopped in the
+    /// frame after it, at once on the path, and nothing else goes out while it rides.
+    #[test]
+    fn a_server_path_out_of_deep_water_sends_its_stop_on_the_path() {
+        use crate::creature_anim::move_flags as mf;
+        use benilla_movement::flags::FALLING;
+        let (mut app, rx) = world_with_a_lake(LAKE, 4.0, 0.0);
+        no_tiles(&mut app);
+        frames(&mut app, 3);
+        {
+            let p = app.world().resource::<Player>();
+            assert!(p.swimming && p.swim_status, "swims to begin with");
+        }
+        rx.try_iter().for_each(drop);
+        drive_to(&mut app, [LAKE + 2.0, 0.0, SURFACE + 1.0], 1000);
+        let mut seen = None;
+        // From the stop on, while the path rides: whether the body swims, and its height.
+        let mut after = Vec::new();
+        let ride = ride_path(&mut app, &rx, 90, |i, p| {
+            if !p.swimming && seen.is_none() {
+                let falls = p.driven.block.flags & FALLING != 0;
+                seen = Some((i, p.server_riding, p.swim_status, falls));
+            }
+            if seen.is_some() && p.server_riding {
+                after.push((p.swimming, p.pos.y));
+            }
+        });
+        let (at, riding, status, falls) = seen.expect("the swim stops");
+        assert!(riding, "while the path still runs");
+        assert!(!status, "the bit falls with the stop");
+        assert!(falls, "the stop starts the block's fall");
+        let (done, _) = ride.done.expect("the path ends");
+        assert!(done > at, "the path ends after it");
+        // After the path a fall back into the lake swims again, through the queued arm.
+        let riding: Vec<_> = ride
+            .sent
+            .iter()
+            .filter(|s| s.1 || s.0 < done)
+            .map(|s| (s.0, s.2.what))
+            .collect();
+        assert_eq!(
+            riding.first(),
+            Some(&(at, PathSent::StopSwim)),
+            "the STOP_SWIM first, in the stop's frame on the live path: {riding:?}"
+        );
+        assert!(
+            riding.len() > 1
+                && riding[1..].len() % 2 == 0
+                && riding[1..].chunks(2).all(|w| {
+                    w[0].1 == PathSent::StartSwim && w[1] == (w[0].0 + 1, PathSent::StopSwim)
+                }),
+            "the fall takes the body back in, each start stopped the next frame, nothing else: \
+             {riding:?}"
+        );
+        assert!(
+            after
+                .windows(2)
+                .all(|w| w[0].0 || w[1].0 || w[1].1 <= w[0].1),
+            "falling, the body never rises with the path: {after:?}"
+        );
+        let swim = ride.swim.expect("the stop's frame");
+        assert!(
+            swim.msg.flags.intersects(mf::FALLING) && !swim.msg.flags.intersects(mf::SWIMMING),
+            "its word falls and does not swim: {:?}",
+            swim.msg.flags
+        );
+        assert!(swim.msg.jump, "with the fall's tail");
+        assert_swim_status(&swim);
+    }
+
+    /// A swimmer's status bit stays up through the decision that stops it, since the block it
+    /// read still swam, and falls at the next one, on the stopped block (`0x730eb2`-`0x730ef5`).
+    #[test]
+    fn a_swimmer_s_status_falls_the_decision_after_its_stop() {
+        let (mut app, _rx) = world_with_a_lake(LAKE, 1.65, 0.0);
+        frames(&mut app, 3);
+        {
+            let player = app.world().resource::<Player>();
+            assert!(player.swimming && player.swim_status, "swims");
+        }
+        // Out of the water, by a pose put from outside the move.
+        app.world_mut().resource_mut::<Player>().pos =
+            benilla_assets::coords::wow_to_bevy([LAND, 0.0, SURFACE - 1.65]);
+        frames(&mut app, 1);
+        {
+            let player = app.world().resource::<Player>();
+            assert!(!player.swimming, "stopped");
+            assert!(player.swim_status, "kept by the block it read");
+        }
+        frames(&mut app, 1);
+        assert!(!app.world().resource::<Player>().swim_status, "cleared");
     }
 
     /// A flyer's jump over open air takes off by itself on the first status check whose block, as

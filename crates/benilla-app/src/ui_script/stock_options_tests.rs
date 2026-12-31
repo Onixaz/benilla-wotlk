@@ -371,6 +371,10 @@ fn the_auto_loot_key_dropdown_rebinds_the_modified_click() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _) = loaded("opt-lootkey");
+    // The login's binding load finish (`0x562d60`) makes set 1 or 2 current before the world is
+    // entered; the dropdown saves to `GetCurrentBindingSet()`, and `SaveBindings` raises for any
+    // other set (`0x5640e4`).
+    s.load_binding_set(1);
     s.fire_event("PLAYER_ENTERING_WORLD", Vec::<ScriptValue>::new());
     let initial: String = s
         .eval("return InterfaceOptionsControlsPanelAutoLootKeyDropDown.value")

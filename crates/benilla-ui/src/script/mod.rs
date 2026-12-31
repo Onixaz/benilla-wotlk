@@ -144,6 +144,7 @@ pub(crate) mod font;
 pub(crate) mod font_block;
 mod frame_enum;
 mod get_text;
+pub use get_text::{UKNOWNOBJECT, UNKNOWN_BEING};
 mod glue;
 mod glue_addons;
 mod glue_core;
@@ -208,7 +209,7 @@ mod world_frame_rect;
 pub mod world_loan;
 pub use live::{
     read_live, write_live, GlobalStrings, GuildCheckLive, InventoryItemCooldown, LiveState,
-    VerbSend,
+    UnitModel, VerbSend,
 };
 pub use world_frame_rect::WorldFrameRect;
 mod loot;
@@ -400,7 +401,7 @@ pub use guild_bank::{
     GuildBankLogView, GuildBankRequest, GuildBankSlotView, GuildBankTabView, GuildBankView,
     GUILD_BANK_MONEY_LOG, GUILD_BANK_TABS, GUILD_BANK_TAB_SLOTS,
 };
-pub use input_verbs::{BindingInput, FiredInput, HeldInput};
+pub use input_verbs::{BindingInput, FiredInput, HeldInput, ViewMotion};
 pub use item_link::{item_hyperlink, ItemLinkFields};
 pub use macro_options::{EquippedRow, PlayerTest};
 pub use mirror_timer::{MirrorTimer, MIRROR_TIMER_TOKENS};
@@ -438,6 +439,7 @@ pub use companion::{CompanionState, CompanionType, CompanionView};
 pub use currency::{
     CurrencyCatalogView, CurrencyCategoryView, CurrencyFolds, CurrencyHoldings, CurrencyTypeView,
 };
+pub(crate) use editbox::apply_history_lines_attr as apply_editbox_history_lines;
 pub use equipment_manager::{
     EquipmentSetRequest, EquipmentSetView, EQUIPMENT_SET_SLOTS, IGNORED_SLOT, MAX_EQUIPMENT_SETS,
 };
@@ -525,7 +527,7 @@ pub use social::{
 pub use sound::{MusicRequest, SoundRequest};
 pub use spell_info::{SpellInfo, SpellInfoSource, SpellStatEffect, SpellStatEffects};
 pub use spellbook::{
-    resolve_spell_by_name, resolve_spell_by_name_with_pet, PetBookState, PlayerBook,
+    resolve_spell_by_name, resolve_spell_by_name_with_pet, ItemCursorLeg, PetBookState, PlayerBook,
     SpellBookState, SpellSlotView, SpellTabView, SpellTargetingLive,
 };
 pub use stable::{
