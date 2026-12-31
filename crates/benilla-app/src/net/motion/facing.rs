@@ -9,9 +9,11 @@
 //! Deviation: the reference places collision and culling by the raw facing, ours follow the
 //! display facing, because a capsule and a sphere barely change under rotation.
 
-use benilla_assets::coords::bevy_to_wow;
+use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_protocol::{EntityKind, MonsterMoveFacing};
 use bevy::prelude::*;
+
+use crate::transport::TransportRider;
 
 use super::super::{ActiveMover, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use super::{yaw_of, RemoteMotion, Spline};
@@ -268,15 +270,44 @@ pub(in crate::net) fn resolve_facing(
 pub(crate) struct WalkEndFacing(pub(crate) MonsterMoveFacing);
 
 /// Sets each finished walk's raw facing: an angle as is, a point or a unit as the bearing to it; a
-/// target not streamed in leaves the facing alone, as the reference's lookup miss does.
+/// target not streamed in leaves the facing alone, as the reference's lookup miss does. A rider's
+/// bearing to a unit goes into its transport's frame (`0x6eb128`, `0x98c480`).
 pub(crate) fn apply_walk_end_facing(
     mut commands: Commands,
     index: Res<GuidIndex>,
     ends: Query<(Entity, &WalkEndFacing, Option<&DisplayFacing>)>,
     transforms: Query<&Transform>,
+    mut riders: Query<&mut TransportRider>,
 ) {
     for (e, end, state) in &ends {
         commands.entity(e).try_remove::<WalkEndFacing>();
+        if let (MonsterMoveFacing::Target(_), Ok(&rider)) = (end.0, riders.get(e)) {
+            let Some(deck) = index
+                .0
+                .get(&rider.transport_guid)
+                .and_then(|&te| transforms.get(te).ok())
+            else {
+                continue;
+            };
+            // From the deck's pose now: a rider's `Transform` is composed later in the frame.
+            let world = |r: &TransportRider| {
+                bevy_to_wow(deck.translation + deck.rotation * wow_to_bevy(r.local_pos))
+            };
+            let target = |g: u64| {
+                let &te = index.0.get(&g)?;
+                match riders.get(te) {
+                    Ok(r) if r.transport_guid == rider.transport_guid => Some(world(r)),
+                    _ => transforms.get(te).ok().map(|t| bevy_to_wow(t.translation)),
+                }
+            };
+            if let Some(yaw) = resolve_facing(end.0, world(&rider), target) {
+                if let Ok(mut r) = riders.get_mut(e) {
+                    r.local_orientation =
+                        (yaw - yaw_of(deck.rotation)).rem_euclid(std::f32::consts::TAU);
+                }
+            }
+            continue;
+        }
         let Ok(t) = transforms.get(e) else {
             continue;
         };
@@ -734,7 +765,6 @@ fn trace_face(e: Entity, source: GoalSource, goal: f32, cur: f32, new: f32, deck
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_assets::coords::wow_to_bevy;
 
     /// It comes and goes with the driver's grip: a table column would split the unit tables.
     #[test]
