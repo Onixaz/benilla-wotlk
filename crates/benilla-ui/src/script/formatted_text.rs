@@ -814,6 +814,47 @@ mod tests {
         }
     }
 
+    /// `Probe`, a button under the pointer whose `OnEnter` is set by `setup`, entered with the
+    /// error handler keeping the message; that message, rethrown as it was raised.
+    fn entered(setup: &str) -> String {
+        let mut s = wotlk();
+        s.set_screen_size(800.0, 600.0);
+        s.run(&format!(
+            r#"seterrorhandler(function(m) Got = m end)
+               local b = CreateFrame("Button", "Probe")
+               b:SetPoint("BOTTOMLEFT", 100, 100); b:SetWidth(100); b:SetHeight(20)
+               {setup}"#
+        ))
+        .unwrap();
+        s.resolve();
+        s.mouse_move(150.0, 110.0);
+        raised(&s, "assert(Got ~= nil, 'no error') error(Got, 0)")
+    }
+
+    /// A binding set as a script is run by the handler call, C in the reference (`lua_pcall` at
+    /// `0x81a176`), though Benilla writes it in Lua: no line, no name, and the format's slot is
+    /// counted as it is, `OnEnter`'s motion flag.
+    #[test]
+    fn a_binding_set_as_a_script_has_no_line_and_no_name() {
+        assert_eq!(
+            entered(r#"b:SetScript("OnEnter", b.SetFormattedText)"#),
+            "bad argument #2 to '?' (string expected, got boolean)"
+        );
+    }
+
+    /// A binding given as a script's hook is run by the hook wrapper, the C closure `0x817050`
+    /// that `HookScript` pushes too (`0x49ef21`), though Benilla writes it in Lua.
+    #[test]
+    fn a_binding_given_as_a_script_hook_has_no_line_and_no_name() {
+        assert_eq!(
+            entered(
+                r#"b:SetScript("OnEnter", function() end)
+                   b:HookScript("OnEnter", b.SetFormattedText)"#
+            ),
+            "bad argument #2 to '?' (string expected, got boolean)"
+        );
+    }
+
     /// Each argument is read when the walk reaches its conversion: those after the last one read
     /// are never checked, nor any past the full buffer, and a raise leaves the old text.
     #[test]
