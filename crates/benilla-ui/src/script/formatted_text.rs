@@ -686,7 +686,7 @@ mod tests {
             ("false", "boolean"),
             ("{}", "table"),
             ("print", "function"),
-            ("coroutine.create(print)", "thread"),
+            ("coroutine.create(function() end)", "thread"),
         ] {
             assert_eq!(
                 raised(&s, &format!("Label:SetFormattedText('%s', {arg})")),
