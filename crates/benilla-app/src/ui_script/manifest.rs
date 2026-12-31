@@ -204,6 +204,8 @@ impl CoreLoad {
         // Stock `PaperDollItemSlotButton_OnLoad` reads the slot table, which a world's VM has from
         // birth.
         reference_ui::seat_paperdoll_rows(script);
+        // Stock `Constants.lua` fills the class name tables at load.
+        reference_ui::seat_class_names(script);
         Ok(Self {
             core,
             next: 0,
