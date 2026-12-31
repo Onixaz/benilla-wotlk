@@ -227,7 +227,10 @@ fn route_swing_impacts_body(
                 let store = p.swing.victim.and_then(|v| stores.get(v).ok());
                 if !p.defended && store.is_none_or(defends) {
                     p.defended = true;
-                    if matches!(p.swing.victim_state, 2 | 3 | 5 | 8) {
+                    // A parry, dodge or deflect plays its own clip; in any other state a blocked
+                    // amount, partial or full, plays ShieldBlock (`0x756527`).
+                    let own_clip = matches!(p.swing.victim_state, 2 | 3 | 8);
+                    if own_clip || p.swing.blocked != 0 {
                         // A template can refuse the clip: a parry's (`0x7564fd`), a block's
                         // (`0x75653e`) and a dodge's or deflect's (`0x75656c`).
                         let refused = store
@@ -238,7 +241,7 @@ fn route_swing_impacts_body(
                         if let Some(victim) = p.swing.victim.filter(|_| !refused) {
                             defenses.write(DefenseAnim {
                                 victim,
-                                victim_state: p.swing.victim_state,
+                                victim_state: if own_clip { p.swing.victim_state } else { 5 },
                             });
                         }
                         // 0x75650d clears 0x2 in the hit info (attacker+0xba8): a defended hit never flinches or bleeds.
@@ -267,6 +270,7 @@ mod tests {
             hit_info: 0x2,
             victim_state,
             damage: if victim_state == 1 { 42 } else { 0 },
+            blocked: if victim_state == 5 { 30 } else { 0 },
             displayed: true,
             school: 1,
             seq: 1,
@@ -561,8 +565,9 @@ mod tests {
         app.insert_resource(names);
         let mut impacts = MessageCursor::<SwingImpact>::default();
         let mut defenses = MessageCursor::<DefenseAnim>::default();
-        for state in [2, 3, 5, 8] {
-            for (entry, clips) in [(FLAGGED, vec![]), (PLAIN, vec![state])] {
+        // A partly blocked hit is state 1 with a blocked amount.
+        for (state, blocked, clip) in [(2, 0, 2), (3, 0, 3), (5, 30, 5), (8, 0, 8), (1, 30, 5)] {
+            for (entry, clips) in [(FLAGGED, vec![]), (PLAIN, vec![clip])] {
                 let (attacker, victim) = (unit(&mut app), unit(&mut app));
                 app.world_mut()
                     .entity_mut(victim)
@@ -572,7 +577,11 @@ mod tests {
                             entry,
                         )]),
                     ));
-                send(&mut app, swing(attacker, Some(victim), state));
+                let round = SwingMessage {
+                    blocked,
+                    ..swing(attacker, Some(victim), state)
+                };
+                send(&mut app, round);
                 app.update();
                 tag(&mut app, attacker, *b"$CPP");
                 assert_eq!(
@@ -587,6 +596,38 @@ mod tests {
                     "the flinch bit is cleared, victim state {state}, template {entry}"
                 );
             }
+        }
+    }
+
+    /// A blocked amount plays ShieldBlock on a full block and on a partial one, which stays state 1,
+    /// and drops the flinch (`0x756527`-`0x756552`); state 5 with no amount does neither.
+    #[test]
+    fn a_blocked_amount_defends_whatever_the_state() {
+        let mut app = app();
+        let mut impacts = MessageCursor::<SwingImpact>::default();
+        let mut defenses = MessageCursor::<DefenseAnim>::default();
+        for (state, blocked, clips, hit_info) in [
+            (5, 30, vec![5], 0x0),
+            (1, 30, vec![5], 0x0),
+            (1, 0, vec![], 0x2),
+            (5, 0, vec![], 0x2),
+        ] {
+            let (attacker, victim) = (unit(&mut app), unit(&mut app));
+            let round = SwingMessage {
+                blocked,
+                ..swing(attacker, Some(victim), state)
+            };
+            send(&mut app, round);
+            app.update();
+            tag(&mut app, attacker, *b"$CPP");
+            let case = format!("victim state {state}, blocked {blocked}");
+            assert_eq!(drain_defenses(&mut app, &mut defenses), clips, "{case}");
+            tag(&mut app, attacker, *b"$AH0");
+            assert_eq!(
+                drain(&mut app, &mut impacts),
+                vec![(hit_info, state, false, Some(0))],
+                "{case}"
+            );
         }
     }
 
@@ -675,6 +716,7 @@ mod tests {
                 .id();
             let hit = SwingMessage {
                 damage,
+                blocked: 0,
                 ..swing(attacker, Some(me), 1)
             };
             cache_swing(&mut world.resource_mut::<PendingImpacts>(), hit);

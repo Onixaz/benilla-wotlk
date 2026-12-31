@@ -1283,6 +1283,7 @@ mod tests {
                 hit_info,
                 victim_state,
                 damage,
+                blocked: 0,
                 displayed,
                 school: 0x20,
                 seq: 0,
