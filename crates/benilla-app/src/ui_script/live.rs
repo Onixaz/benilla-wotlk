@@ -468,7 +468,6 @@ impl crate::ui_spell_info::CallReads for LiveView<'_, '_> {
             guid: store.0.object_guid()?,
             pos,
             store,
-            level: store.0.unit_level().unwrap_or(0),
             unit,
         })
     }

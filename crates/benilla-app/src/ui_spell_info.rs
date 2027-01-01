@@ -25,8 +25,6 @@ pub(crate) struct Caster<'a> {
     pub(crate) guid: u64,
     pub(crate) pos: Vec3,
     pub(crate) store: &'a ObjectStore,
-    /// The level the cost and cast terms scale by.
-    pub(crate) level: u32,
     pub(crate) unit: RangeUnit,
 }
 
@@ -305,9 +303,11 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
         } else {
             Some(d.icon.clone().unwrap_or_default())
         };
+        let cost_ctx = self.reads.cost_ctx();
         // The power-cost and per-second-cost reads (`0x7ff100`) over the shared display divisor; a
-        // positive per-second cost is the funnel's. The per-level term scales by the caster's
-        // spell rank over five (`0x6dc330`, `0x71aa70`).
+        // positive per-second cost is the funnel's. The per-level term scales by the caster
+        // object's spell rank over five (`0x801319`, `0x7ff11f`), the virtual read the cast time
+        // takes too (`0x7ff0df`).
         let skill_level = match (pet, caster.as_ref()) {
             (false, Some(c)) => crate::spell::player_spell_level(
                 d,
@@ -317,10 +317,9 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
                 Some(&self.tables.spells.catalog),
                 self.reads.items(),
             ),
-            (true, Some(c)) => crate::spell::pet_spell_level(d, Some(c.level)),
+            (true, Some(c)) => usable::caster_spell_level(d, &c.store.0, &cost_ctx),
             _ => 0,
         };
-        let cost_ctx = self.reads.cost_ctx();
         // No caster unit is `0x8012f0`'s -1 (`0x8012fd`-`0x801301`); both columns divide unsigned
         // (`0x540be7`, `0x540bfe`) and are tested as signed (`0x540c08`, `0x540c1f`).
         let cost = caster.as_ref().map_or(u32::MAX, |c| {

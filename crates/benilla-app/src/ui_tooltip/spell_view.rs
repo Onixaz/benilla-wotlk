@@ -154,28 +154,6 @@ pub(crate) fn build_view(
     let home_area = || home;
     // `$g`/`$G` read the active player's gender byte, a pet view's too.
     let gender = || vctx.store.and_then(|s| s.0.unit_gender()).unwrap_or(0);
-    // The caster's spell rank over five for a display's per-level terms: `0x7ff070`'s three
-    // selectors, an inspect target's own object reading the active player's skills (`0x6dc1e9`).
-    let caster_level = |def: &benilla_formats::SpellDisplay, id: u32| match caster {
-        ViewCaster::Player => crate::spell::player_spell_level(
-            def,
-            id,
-            vctx.store,
-            vctx.skill_lines,
-            Some(&spells.catalog),
-            Some(vctx.items),
-        ),
-        ViewCaster::Pet(pet) => def.skill_level(ViewCaster::pet_skill_value(pet)),
-        ViewCaster::Inspect(unit) => crate::spell::inspect_spell_level(
-            def,
-            id,
-            unit,
-            vctx.store,
-            vctx.skill_lines,
-            Some(&spells.catalog),
-            Some(vctx.items),
-        ),
-    };
     // The cost's live inputs, borrowed once for every cell and `$`-token cost this view reads.
     let cost_ctx = usable::PowerCostCtx {
         player: vctx.store,
@@ -185,6 +163,28 @@ pub(crate) fn build_view(
         catalog: Some(&spells.catalog),
         skill_lines: vctx.skill_lines,
         items: Some(vctx.items),
+    };
+    // The caster object's spell rank over five for a display's per-level terms (`0x801319`,
+    // `0x7ff11f`, `0x7ff070`): a player object reads the active player's skills alone (`0x6dc1e9`).
+    let caster_level = |def: &benilla_formats::SpellDisplay, id: u32| match caster {
+        ViewCaster::Player => crate::spell::player_spell_level(
+            def,
+            id,
+            vctx.store,
+            vctx.skill_lines,
+            Some(&spells.catalog),
+            Some(vctx.items),
+        ),
+        ViewCaster::Pet(pet) => pet.map_or(0, |p| usable::caster_spell_level(def, p, &cost_ctx)),
+        ViewCaster::Inspect(unit) => crate::spell::inspect_spell_level(
+            def,
+            id,
+            unit,
+            vctx.store,
+            vctx.skill_lines,
+            Some(&spells.catalog),
+            Some(vctx.items),
+        ),
     };
     // `$c` reads the view's caster's cost, as the cost cell does (`0x623bb9`); no caster unit is
     // `0x8012f0`'s -1 (`0x8012fd`).
