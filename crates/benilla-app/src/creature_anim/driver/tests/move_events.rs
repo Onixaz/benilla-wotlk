@@ -4,7 +4,8 @@ use super::*;
 use crate::creature_anim::move_event::{Found, Landed, Repicks};
 use crate::creature_anim::select::{FallStart, Mode, Special};
 use crate::creature_anim::AirState;
-use crate::net::{ActiveMover, MoveEventCue, RemoteMotion, SelfPlayer};
+use crate::net::{ActiveMover, MoveEventCue, RelayMove, RemoteMotion, SelfPlayer, WatchedBody};
+use benilla_protocol::RelayVerb;
 
 /// How a body gets its movement view.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2053,4 +2054,135 @@ fn a_turn_in_a_seat_exits_jump_end_starts_no_shuffle() {
         app.update();
         assert_eq!(base_and_hold(&app, anim), (Some(39), true));
     }
+}
+
+/// A relayed status at `at`, in a fall of `fall_ms` so far where that is set.
+fn relayed(verb: RelayVerb, flags: MoveFlags, at: [f32; 3], fall_ms: Option<u32>) -> RelayMove {
+    RelayMove {
+        wire_ms: 0,
+        position: at,
+        orientation: 0.0,
+        flags,
+        pitch: 0.0,
+        fall_time: fall_ms.unwrap_or(0),
+        jump: fall_ms.map(|_| benilla_protocol::JumpInfo {
+            zspeed: 0.0,
+            cos_angle: 1.0,
+            sin_angle: 0.0,
+            xy_speed: 0.0,
+        }),
+        transport: None,
+        speed: None,
+        verb,
+        flags2: 0,
+        spline_elevation: 0.0,
+    }
+}
+
+/// A watched unit's frames of 50 ms to `until` ms over `body`'s floor, each of `moves` queued
+/// (arrived, fire time, move) in the frame it arrives: the modes the driver goes through, each
+/// change once.
+fn watch(mut body: WatchedBody, moves: Vec<(u32, u32, RelayMove)>, until: u32) -> Vec<Mode> {
+    let (mut app, _, unit) = self::body(Body::Watched);
+    let mut modes = vec![mode(&app, unit)];
+    for last in (0..until).step_by(50) {
+        let mut e = app.world_mut().entity_mut(unit);
+        let mut rm = e.get_mut::<RemoteMotion>().unwrap();
+        for (_, fire, mv) in moves.iter().filter(|m| m.0 == last) {
+            WatchedBody::queue(&mut rm, *fire, mv.clone());
+        }
+        if let Some(cue) = body.update(&mut rm, last, last + 50) {
+            e.get_mut::<MoveEventCue>().unwrap().tell(cue);
+        }
+        advance(&mut app, 50);
+        if modes.last() != Some(&mode(&app, unit)) {
+            modes.push(mode(&app, unit));
+        }
+    }
+    modes
+}
+
+const FAR: MoveFlags =
+    MoveFlags::from_bits(move_flags::FALLING.bits() | move_flags::FALLING_FAR.bits());
+const FALLS: Mode = Mode::Looping(Special::Fall);
+const LANDS: Mode = Mode::Land { id: 39 };
+
+/// A unit dropped 20 yd: its own step lands it at about 1490 ms.
+fn dropped() -> (u32, u32, RelayMove) {
+    let mv = relayed(RelayVerb::Heartbeat, FAR, [0.0, 0.0, 20.0], Some(50));
+    (0, 50, mv)
+}
+
+/// A heartbeat that still says the unit falls, behind its own landing, plays nothing, and the
+/// landing packet behind it lands it no second time: a heartbeat picks no base (`0x73ef11`) and the
+/// landing anim already playing plays on (`0x738000`). Queued, and taken at once.
+#[test]
+fn a_falling_heartbeat_behind_the_units_own_landing_plays_no_second_landing() {
+    let falls = || relayed(RelayVerb::Heartbeat, FAR, [0.0, 0.0, 2.0], Some(1350));
+    let lands = || relayed(RelayVerb::Status, MoveFlags::empty(), [0.0; 3], None);
+    for (how, arrives, fires) in [
+        ("queued", 1500, [1600, 1700]),
+        ("the heartbeat taken at once", 1550, [1400, 1650]),
+        ("both taken at once", 1550, [1400, 1500]),
+    ] {
+        let moves = vec![
+            dropped(),
+            (arrives, fires[0], falls()),
+            (arrives, fires[1], lands()),
+        ];
+        let modes = watch(WatchedBody::standing(1000.0), moves, 2000);
+        // A status taken at once re-picks (`0x741096`), which leaves JumpEnd for the gait.
+        let after: &[Mode] = if fires[1] <= arrives {
+            &[Mode::Gait]
+        } else {
+            &[]
+        };
+        assert_eq!(
+            modes,
+            [&[Mode::Gait, FALLS, LANDS], after].concat(),
+            "{how}"
+        );
+    }
+}
+
+/// The unit that does fall again, running off a ledge under its landing anim, falls once it is
+/// far (`0x73ad00`) and lands a second time.
+#[test]
+fn a_second_ledge_under_the_landing_anim_falls_and_lands_again() {
+    // Running, then dropped 20 yd: it lands running and carries on to the ledge.
+    let runs = relayed(RelayVerb::Pose, move_flags::FORWARD, [0.0; 3], None);
+    let flags = FAR | move_flags::FORWARD;
+    let mut drop = relayed(RelayVerb::Heartbeat, flags, [0.0, 0.0, 20.0], Some(50));
+    drop.jump.as_mut().unwrap().xy_speed = 7.0;
+    let on = relayed(
+        RelayVerb::Heartbeat,
+        move_flags::FORWARD,
+        [10.0, 0.0, 0.0],
+        None,
+    );
+    let moves = vec![(0, 50, runs), (0, 100, drop), (1500, 1550, on)];
+    let modes = watch(WatchedBody::standing(10.6), moves, 5000);
+    let land = Mode::Land { id: 187 };
+    assert_eq!(modes, [Mode::Gait, FALLS, land, FALLS, land, Mode::Gait]);
+}
+
+/// A jump on the spot with a heartbeat behind the unit's own landing plays one of each.
+#[test]
+fn a_watched_jump_on_the_spot_lands_once() {
+    let up = |verb, z, fall_ms| {
+        let mut m = relayed(verb, move_flags::FALLING, [0.0, 0.0, z], Some(fall_ms));
+        m.jump.as_mut().unwrap().zspeed = -7.955547;
+        m
+    };
+    let moves = vec![
+        (0, 50, up(RelayVerb::Jump, 0.0, 0)),
+        (850, 950, up(RelayVerb::Heartbeat, 0.2, 800)),
+        (
+            850,
+            1000,
+            relayed(RelayVerb::Status, MoveFlags::empty(), [0.0; 3], None),
+        ),
+    ];
+    let modes = watch(WatchedBody::standing(1000.0), moves, 1500);
+    assert_eq!(modes, [Mode::Gait, Mode::Entering(Special::Jump), LANDS],);
 }
