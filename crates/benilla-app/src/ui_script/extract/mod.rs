@@ -1717,6 +1717,7 @@ fn convert_entry(
             portrait_unit,
             rotation,
             desaturated,
+            gradient,
         } => {
             // A live unit portrait (`SetPortraitTexture(region, unit)`): the model bake, or the
             // reference's 2D TemporaryPortrait while the model streams; no entry yet draws nothing.
@@ -1834,8 +1835,13 @@ fn convert_entry(
                 .map(|img| img.texture_descriptor.size)
                 .and_then(|sz| uv_clamp_window(&uv, (sz.width, sz.height)));
             // A pathless Texture region is a solid color; a textured one tints by it.
-            let mut color = color.unwrap_or([1.0, 1.0, 1.0, 1.0]);
-            color[3] *= eq.alpha;
+            let faded = |[r, g, b, a]: [f32; 4]| [r, g, b, a * eq.alpha];
+            // A gradient's corners carry the whole colour, so its one tint stays white.
+            let color = match &gradient {
+                Some(_) => [1.0; 4],
+                None => faded(color.unwrap_or([1.0; 4])),
+            };
+            let gradient = gradient.map(|g| Box::new(g.map(faded)));
             out.push(UiQuad {
                 rect,
                 z_key: eq.z,
@@ -1843,6 +1849,7 @@ fn convert_entry(
                 uv,
                 uv_clamp,
                 color,
+                gradient,
                 additive,
                 clip,
                 // `SetRotation` is counter-clockwise-positive, `UiQuad::rotation` clockwise.
