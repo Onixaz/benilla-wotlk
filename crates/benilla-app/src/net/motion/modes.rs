@@ -1,10 +1,10 @@
 //! The movement modes the server grants a unit we do not control: the `SMSG_SPLINE_MOVE_*` state.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::SplineMode;
 use bevy::prelude::*;
 
-use crate::creature_anim::move_flags;
+use crate::units::creature_anim::move_flags;
 
 /// A streamed unit's server-granted movement modes as `MOVEMENTFLAGS` bits: root, water-walk,
 /// feather-fall, hover, walk-mode and swim. The reference keeps one flags dword per unit
@@ -79,10 +79,3 @@ pub(crate) struct SwimFlyTransition;
 
 // `MOVEFLAG_FALLING_SLOW` has no accessor: only our mover (`MoveModes::feather_fall`) and relayed
 // players (their own pose flags) fall; a creature rides its spline and never does.
-
-/// What the root apply clears from the flags word, as an AND mask: the direction, turn and pitch
-/// bits (`0xff`), the pending input latches (`0xfc000`), ascending and descending; `ROOT`
-/// survives. A one-shot wipe, not a gate: with no direction bits the unit fails the integration
-/// test (`move_flags::INTEGRATED`) and stops rather than coasting. 3.3.5a's apply (`0x9884b8`,
-/// `and 0xff203f00`) also clears [`move_flags::PENDING_ROOT`].
-pub(crate) const ROOT_APPLY_WIPE: MoveFlags = MoveFlags::from_bits(0xff30_3f00);

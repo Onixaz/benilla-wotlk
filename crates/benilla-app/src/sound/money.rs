@@ -11,8 +11,8 @@
 
 use bevy::prelude::*;
 
-use crate::net::{ObjectStore, SelfPlayer};
 use benilla_assets::WorldAssets;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 use super::kit::{self, KitRef, SoundKits};
 use super::{SoundConfig, SoundOutput};

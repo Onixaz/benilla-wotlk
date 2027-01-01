@@ -1,6 +1,10 @@
 //! The achievement bindings (`0xacfc70`). Each reads the client's tables and lists through the lent
 //! view at the call; an id the tables lack answers nothing, as the reference's record lookups do.
 
+use crate::script::binding_abi::num;
+use crate::script::binding_abi::string;
+use crate::script::guild_bank::unix_now;
+use crate::script::model_ref_of;
 use std::sync::Arc;
 
 use mlua::{Lua, MultiValue, Table, Value};
@@ -10,7 +14,7 @@ use super::{
     flag, wrong_side, AchievementBook, AchievementDb, AchievementModel, AchievementRow,
     CriteriaState, Dated, FEATS_OF_STRENGTH,
 };
-use crate::script::{read_live, write_live, LiveState, Model, ModelCell};
+use crate::script::{read_live, write_live, LiveState, Model};
 
 type Values = MultiValue;
 
@@ -20,14 +24,6 @@ fn values(v: Vec<Value>) -> mlua::Result<Values> {
 
 fn none() -> mlua::Result<Values> {
     values(Vec::new())
-}
-
-fn num(n: impl Into<f64>) -> Value {
-    Value::Number(n.into())
-}
-
-fn text(lua: &Lua, s: &str) -> mlua::Result<Value> {
-    Ok(Value::String(lua.create_string(s)?))
 }
 
 /// `lua_isnumber` then `lua_tonumber` truncated, `None` for anything else.
@@ -44,10 +40,6 @@ fn number_or_usage(lua: &Lua, args: &MultiValue, i: usize, usage: &str) -> mlua:
 /// A bare `lua_tonumber`, 0 for anything that is not a number.
 fn number_or_zero(lua: &Lua, args: &MultiValue, i: usize) -> i64 {
     number(lua, args, i).unwrap_or(0)
-}
-
-fn model(lua: &Lua) -> mlua::AppDataRef<'_, ModelCell> {
-    lua.app_data_ref::<ModelCell>().expect("model app_data")
 }
 
 /// The tables at the call, `None` with no view lent or none loaded.
@@ -79,12 +71,6 @@ fn colorblind(model: &Model) -> bool {
         .cvars
         .get("colorblindmode")
         .is_some_and(|s| crate::script::cvars::sstr_to_int(&s.value) != 0)
-}
-
-fn unix_now() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as u32)
 }
 
 /// `GetCategoryList` (`0x5b1390`) and `GetStatisticsCategoryList` (`0x5b14b0`): the categories
@@ -369,7 +355,7 @@ fn walk<'a>(
 /// over the player's or the inspected criteria.
 fn statistic(lua: &Lua, args: &MultiValue, inspect: bool, usage: &str) -> mlua::Result<Values> {
     let id = number_or_usage(lua, args, 0, usage)?;
-    let m = model(lua);
+    let m = model_ref_of(lua);
     let Some(db) = db_of() else { return none() };
     let Some(a) = id_of(id).and_then(|id| db.get(id)) else {
         return none();
@@ -426,7 +412,7 @@ fn statistic_text(
             required: 0,
         },
     );
-    values(vec![text(lua, &s)?])
+    values(vec![string(lua, &s)?])
 }
 
 /// `GetAchievementCriteriaInfo(achievementID, index)` or `(criteriaID)` (`0x5b58b0`): ten values,
@@ -434,7 +420,7 @@ fn statistic_text(
 fn criteria_info(lua: &Lua, args: &MultiValue) -> mlua::Result<Values> {
     const USAGE: &str = "Usage: GetAchievementCrieriaInfo(achievementID, criteriaIndex)";
     let first = number_or_usage(lua, args, 0, USAGE)?;
-    let m = model(lua);
+    let m = model_ref_of(lua);
     let Some(db) = db_of() else { return none() };
     let mut achievement_id: Option<u32> = None;
     let mut show_all = false;
@@ -562,7 +548,7 @@ fn criteria_values(
     } else {
         criterion.quantity
     };
-    let mut out = vec![text(lua, &criterion.description)?, num(criterion.kind)];
+    let mut out = vec![string(lua, &criterion.description)?, num(criterion.kind)];
     match progress.filter(|_| !show_all) {
         None => {
             if !done || a.minimum_criteria != 0 {
@@ -577,7 +563,7 @@ fn criteria_values(
                 !((!done || a.minimum_criteria != 0) && p.counter < u64::from(criterion.quantity));
             out.extend([Value::Boolean(met), num(shown as f64), num(quantity)]);
             out.push(match live.cached_player_name(p.player) {
-                Some(name) => text(lua, &name)?,
+                Some(name) => string(lua, &name)?,
                 None => Value::Nil,
             });
         }
@@ -585,7 +571,7 @@ fn criteria_values(
     out.extend([
         num(criteria_flags),
         num(criterion.asset),
-        text(lua, &s)?,
+        string(lua, &s)?,
         num(criteria_id),
     ]);
     values(out)
@@ -634,7 +620,7 @@ fn achievement_info(
     if a.flags & flag::EARNED_ONLY != 0 && done.is_none() {
         return none();
     }
-    let mut out = vec![num(id), text(lua, &a.title)?, num(a.points)];
+    let mut out = vec![num(id), string(lua, &a.title)?, num(a.points)];
     match done {
         Some(d) => {
             out.push(Value::Boolean(true));
@@ -643,10 +629,10 @@ fn achievement_info(
         None => out.extend([Value::Boolean(false), Value::Nil, Value::Nil, Value::Nil]),
     }
     out.extend([
-        text(lua, &a.description)?,
+        string(lua, &a.description)?,
         num(a.flags),
-        text(lua, &a.icon)?,
-        text(lua, &a.reward)?,
+        string(lua, &a.icon)?,
+        string(lua, &a.reward)?,
     ]);
     values(out)
 }
@@ -694,7 +680,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             } else {
                 c.parent
             };
-            values(vec![text(lua, &c.name)?, num(parent), num(0)])
+            values(vec![string(lua, &c.name)?, num(parent), num(0)])
         })?,
     )?;
 
@@ -792,12 +778,12 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             values(vec![
                 num(c.achievement),
-                text(lua, &a.title)?,
+                string(lua, &a.title)?,
                 num(a.points),
-                text(lua, &a.description)?,
+                string(lua, &a.description)?,
                 num(a.flags),
-                text(lua, &a.icon)?,
-                text(lua, &a.reward)?,
+                string(lua, &a.icon)?,
+                string(lua, &a.reward)?,
             ])
         })?,
     )?;
@@ -961,7 +947,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             }) else {
                 return none();
             };
-            values(vec![text(lua, &link)?])
+            values(vec![string(lua, &link)?])
         })?,
     )?;
 
@@ -1104,7 +1090,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 "Usage: AddAchievementComparisonUnit(unitToken)",
             )?;
             // The token resolved at the call through the lent view (`0x5b1ae8` -> `0x60abf0`).
-            let guid = model(lua).token_guid(&token);
+            let guid = model_ref_of(lua).token_guid(&token);
             let Some(guid) = guid.filter(|&g| g != 0) else {
                 return none();
             };

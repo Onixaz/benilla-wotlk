@@ -14,9 +14,9 @@ use kira::sound::FromFileError;
 
 use benilla_formats::{AreaSoundCatalog, Chain};
 
-use crate::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
+use benilla_session::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_world::lighting::GameClock;
 
 use super::advanced::AdvancedSounds;
@@ -35,106 +35,6 @@ pub(crate) struct AreaSounds(pub(crate) AreaSoundCatalog);
 /// `SMSG_EXPLORATION_EXPERIENCE`; absent when the client data did not load.
 #[derive(Resource)]
 pub(crate) struct ExplorationSounds(pub(crate) benilla_formats::ExplorationSoundCatalog);
-
-/// `ScreenEffect.dbc` rows; absent when the client data did not load.
-#[derive(Resource)]
-pub(crate) struct ScreenEffects(pub(crate) benilla_formats::ScreenEffectCatalog);
-
-/// Aura effect id `0x104` (`260`): `Spell.dbc` `EffectApplyAuraName` for a screen-effect aura
-/// (`0x4f88b0`).
-const AURA_SCREEN_EFFECT: u32 = 260;
-
-/// `ScreenEffect.dbc` row for a ghost outside an arena (`0x4f88b0`).
-const SCREEN_EFFECT_GHOST: u32 = 1;
-
-/// `ScreenEffect.dbc` row when `PLAYER_FIELD_BYTES2` byte 3 bit `0x40` is set (`0x4f88b0`).
-const SCREEN_EFFECT_INVIS_VISION: u32 = 81;
-
-/// Select the active `ScreenEffect.dbc` id (`0x4f88b0`):
-/// 1. Reverse walk of the active player's auras for effect `260` (`0x104`), returning its
-///    `effect_misc_value[j]`.
-/// 2. `PLAYER_FLAGS & 0x10` (ghost) when the battlefield word is not an arena
-///    (`[0xbea570] != 4`) → row `1`.
-/// 3. `PLAYER_FIELD_BYTES2` byte 3 bit `0x40` (`0x4000_0000`) → row `81`.
-/// 4. Otherwise `0` (clear override).
-fn active_screen_effect_id(
-    fields: Option<&benilla_protocol::ObjectFields>,
-    auras: Option<&crate::unit_auras::UnitAuras>,
-    spells: Option<&benilla_formats::SpellCatalog>,
-    in_arena: bool,
-) -> u32 {
-    let Some(fields) = fields else {
-        return 0;
-    };
-    if let (Some(auras), Some(spells)) = (auras, spells) {
-        for aura in auras.iter().rev() {
-            if aura.spell_id == 0 {
-                continue;
-            }
-            let Some(spell) = spells.get(aura.spell_id) else {
-                continue;
-            };
-            for (effect, misc) in spell
-                .effect_apply_aura
-                .iter()
-                .zip(spell.effect_misc_value.iter())
-            {
-                if *effect == AURA_SCREEN_EFFECT {
-                    return u32::try_from(*misc).unwrap_or(0);
-                }
-            }
-        }
-    }
-    if fields.player_is_ghost() && !in_arena {
-        return SCREEN_EFFECT_GHOST;
-    }
-    if fields.player_aura_vision().is_some_and(|v| v & 0x40 != 0) {
-        return SCREEN_EFFECT_INVIS_VISION;
-    }
-    0
-}
-
-/// The effect row's `SoundAmbienceID` and `ZoneMusicID` (`0x4f7020`), `(0, 0)` without a row.
-fn screen_effect_sound_ids(
-    effects: Option<&benilla_formats::ScreenEffectCatalog>,
-    effect_id: u32,
-) -> (i32, i32) {
-    let Some(row) = effects.and_then(|e| e.get(effect_id)) else {
-        return (0, 0);
-    };
-    (row.sound_ambience_id as i32, row.zone_music_id as i32)
-}
-
-#[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct ScreenEffectInput<'w, 's> {
-    effects: Option<Res<'w, ScreenEffects>>,
-    spells: Option<Res<'w, crate::ui_action::Spells>>,
-    arena: crate::ui_arena::ArenaInstance<'w>,
-    self_player: Query<
-        'w,
-        's,
-        (
-            &'static crate::net::ObjectStore,
-            Option<&'static crate::unit_auras::UnitAuras>,
-        ),
-        With<crate::net::SelfPlayer>,
-    >,
-}
-
-impl ScreenEffectInput<'_, '_> {
-    fn active_id(&self) -> u32 {
-        let (fields, auras) = match self.self_player.single() {
-            Ok((store, auras)) => (Some(&store.0), auras),
-            Err(_) => (None, None),
-        };
-        active_screen_effect_id(
-            fields,
-            auras,
-            self.spells.as_deref().map(|s| &s.catalog),
-            self.arena.active(),
-        )
-    }
-}
 
 /// Day is 05:30 ≤ t < 21:00 on the server-synced clock, a hard step with no fade.
 fn phase(clock: &GameClock) -> usize {
@@ -339,17 +239,6 @@ fn load_area_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     }
     let loaded = {
         let mut chain = assets.chain.lock_recover();
-        benilla_formats::load_screen_effects(&mut chain)
-    };
-    match loaded {
-        Ok(cat) => {
-            info!("sound: {} rows in the screen-effect catalog", cat.len());
-            commands.insert_resource(ScreenEffects(cat));
-        }
-        Err(e) => warn!("sound: screen-effect catalog failed to load: {e:#}"),
-    }
-    let loaded = {
-        let mut chain = assets.chain.lock_recover();
         benilla_formats::load_world_state_zone_sounds(&mut chain)
     };
     match loaded {
@@ -378,9 +267,9 @@ pub(super) fn zone_audio(
     real: Res<Time<bevy::time::Real>>,
     world: benilla_world::world_point::WorldPoint,
     mut slots: ResMut<ZoneSoundSlots>,
-    screen_effect: ScreenEffectInput,
-    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
-    ids: Option<Res<crate::area::ZoneIds>>,
+    screen_effect: Res<crate::player::death::screen_effect::ActiveScreenEffect>,
+    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
+    ids: Option<Res<crate::game_world::area::ZoneIds>>,
 ) {
     let (Some(areas), Some(mut kits), Some(assets)) = (areas, kits, assets) else {
         return;
@@ -406,7 +295,9 @@ pub(super) fn zone_audio(
     }
 
     // The area the zone update resolved at its step (`0x78f020`), never the per-frame world state.
-    zone.area = ids.as_deref().and_then(crate::area::ZoneIds::sound_area);
+    zone.area = ids
+        .as_deref()
+        .and_then(crate::game_world::area::ZoneIds::sound_area);
 
     // The idle writes the time of day when it moved (`0x4c9933`), then selects.
     if slots.time_of_day != phase {
@@ -416,11 +307,10 @@ pub(super) fn zone_audio(
     slots.intro_table_len = kits.catalog().max_id().saturating_add(1);
 
     // `0x4f88b0` -> `0x4f7020`: the screen effect's row writes slot 10 (`0x4c8fa0`).
-    let effect_id = screen_effect.active_id();
+    let effect_id = screen_effect.row;
     if zone.screen_effect != Some(effect_id) {
         zone.screen_effect = Some(effect_id);
-        let (ambience_id, music_id) =
-            screen_effect_sound_ids(screen_effect.effects.as_deref().map(|e| &e.0), effect_id);
+        let (ambience_id, music_id) = screen_effect.sounds;
         slots.set_screen_effect_sounds(Some(&areas.0), ambience_id, music_id, cx);
     }
 
@@ -1151,11 +1041,11 @@ fn stop_zone_ambience(zone: &mut ZoneAudio) {
 /// group muted (all sound off, the group off or a movie playing) stops its streams before the set
 /// returns (`0x4d15e2`, `0x4d1582`).
 pub(super) fn on_enable_cvar(
-    ev: On<crate::cvars::CvarChanged>,
+    ev: On<crate::host::cvars::CvarChanged>,
     zone: Option<NonSendMut<ZoneAudio>>,
     mut slots: Option<ResMut<ZoneSoundSlots>>,
     config: Res<SoundConfig>,
-    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
+    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
     time: Res<Time>,
 ) {
     let music = ev.is("Sound_EnableMusic");
@@ -1580,7 +1470,7 @@ fn play_music(
     out: Option<NonSendMut<SoundOutput>>,
     assets: Option<Res<WorldAssets>>,
     config: Option<Res<SoundConfig>>,
-    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
+    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
     mut slots: Option<ResMut<ZoneSoundSlots>>,
 ) {
     let (Some(mut zone), Some(mut out), Some(config)) = (zone, out, config) else {
@@ -1658,8 +1548,8 @@ fn server_sounds(
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
     transforms: Query<&Transform, Without<Camera3d>>,
-    movers: Query<(), With<crate::net::ActiveMover>>,
-    net_objects: Query<&crate::net::NetEntity>,
+    movers: Query<(), With<benilla_session::net::ActiveMover>>,
+    net_objects: Query<&benilla_session::net::NetEntity>,
 ) {
     if msgs.is_empty() {
         return;
@@ -1751,7 +1641,7 @@ fn leave_world(
     mut slots: ResMut<ZoneSoundSlots>,
     time: Res<Time>,
     config: Option<Res<SoundConfig>>,
-    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
+    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
 ) {
     let cx =
         zone_slots::music_context(time.elapsed_secs_f64(), config.as_deref(), movie.as_deref());
@@ -1858,7 +1748,7 @@ pub(super) fn stop_for_restart(world: &mut World) {
         .map_or(0.0, |t| t.elapsed_secs_f64());
     let cx = {
         let config = world.get_resource::<SoundConfig>();
-        let movie = world.get_resource::<crate::ui_movie::MoviePlaying>();
+        let movie = world.get_resource::<crate::windows::movie::MoviePlaying>();
         zone_slots::music_context(now, config, movie)
     };
     if let Some(mut slots) = world.get_resource_mut::<ZoneSoundSlots>() {
@@ -1985,11 +1875,11 @@ pub(super) fn plugin(app: &mut App) {
                 .in_set(crate::game_loop::NetStep::Startup),
         )
         .add_systems(
-            OnEnter(crate::char_select::ClientState::InWorld),
+            OnEnter(benilla_session::char_select::ClientState::InWorld),
             reset_intro_cooldowns,
         )
         .add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
+            OnExit(benilla_session::char_select::ClientState::InWorld),
             leave_world,
         );
 }
@@ -2069,15 +1959,14 @@ pub(crate) fn test_end_music(
 #[cfg(test)]
 mod tests {
     use super::{
-        active_screen_effect_id, apply_cinematic_shot, begin_bed_open, first_unplayable, open_bed,
-        poll_bed_open, reap_stopped_bed, screen_effect_sound_ids, server_sound_extras, slot_holds,
-        start_bed, stop_lua_music, stop_world_soundscape, OpenedBed, ZoneAudio, AURA_SCREEN_EFFECT,
-        SCREEN_EFFECT_GHOST, SCREEN_EFFECT_INVIS_VISION,
+        apply_cinematic_shot, begin_bed_open, first_unplayable, open_bed, poll_bed_open,
+        reap_stopped_bed, server_sound_extras, slot_holds, start_bed, stop_lua_music,
+        stop_world_soundscape, OpenedBed, ZoneAudio,
     };
-    use crate::net::{ServerSoundKind, ServerSoundMessage};
     use crate::sound::kit::{placement, SoundKits};
     use crate::sound::mixer;
     use crate::sound::zone_slots::{DesiredMusic, ZoneSoundSlots};
+    use benilla_session::net::{ServerSoundKind, ServerSoundMessage};
     use bevy::prelude::{Vec3, World};
     use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
     use kira::sound::{FromFileError, PlaybackState};
@@ -2303,74 +2192,6 @@ mod tests {
         );
     }
 
-    /// `0x4f88b0`: aura `260` (walked in reverse slot order) > ghost outside an arena (`1`) >
-    /// `PLAYER_FIELD_BYTES2` byte 3 bit `0x40` (`81`) > `0`.
-    #[test]
-    fn screen_effect_id_matches_0x4f88b0_priority() {
-        use benilla_formats::{SpellCatalog, SpellDisplay};
-        use benilla_protocol::field::{FIELD_PLAYER_FIELD_BYTES2, FIELD_PLAYER_FLAGS};
-        use benilla_protocol::ObjectFields;
-        use std::collections::HashMap;
-
-        let spell_a = SpellDisplay {
-            effect_apply_aura: [AURA_SCREEN_EFFECT, 0, 0],
-            effect_misc_value: [12, 0, 0],
-            ..Default::default()
-        };
-        let spell_b = SpellDisplay {
-            effect_apply_aura: [0, AURA_SCREEN_EFFECT, 0],
-            effect_misc_value: [0, 34, 0],
-            ..Default::default()
-        };
-
-        let spells = SpellCatalog::from_displays(HashMap::from([(100, spell_a), (200, spell_b)]));
-
-        let ghost = ObjectFields::from_pairs(&[(FIELD_PLAYER_FLAGS, 0x10)]);
-        let invis_vision = ObjectFields::from_pairs(&[(FIELD_PLAYER_FIELD_BYTES2, 0x4000_0000)]);
-        let ghost_and_vision = ObjectFields::from_pairs(&[
-            (FIELD_PLAYER_FLAGS, 0x10),
-            (FIELD_PLAYER_FIELD_BYTES2, 0x4000_0000),
-        ]);
-        let alive = ObjectFields::default();
-
-        assert_eq!(active_screen_effect_id(None, None, Some(&spells), false), 0);
-        assert_eq!(
-            active_screen_effect_id(Some(&alive), None, Some(&spells), false),
-            0
-        );
-        assert_eq!(
-            active_screen_effect_id(Some(&ghost), None, Some(&spells), false),
-            SCREEN_EFFECT_GHOST,
-            "ghost outside arena selects row 1"
-        );
-        assert_eq!(
-            active_screen_effect_id(Some(&ghost), None, Some(&spells), true),
-            0,
-            "ghost inside an arena skips row 1"
-        );
-        assert_eq!(
-            active_screen_effect_id(Some(&ghost_and_vision), None, Some(&spells), true),
-            SCREEN_EFFECT_INVIS_VISION,
-            "ghost inside arena falls through to invisibility-vision row 81"
-        );
-        assert_eq!(
-            active_screen_effect_id(Some(&invis_vision), None, Some(&spells), false),
-            SCREEN_EFFECT_INVIS_VISION
-        );
-        assert_eq!(
-            active_screen_effect_id(Some(&ghost_and_vision), None, Some(&spells), false),
-            SCREEN_EFFECT_GHOST,
-            "ghost outranks row 81 outside an arena"
-        );
-
-        let auras = crate::unit_auras::UnitAuras::of(1, &[(0, 100, 1), (3, 200, 1)]);
-        assert_eq!(
-            active_screen_effect_id(Some(&ghost), Some(&auras), Some(&spells), true),
-            34,
-            "reverse aura walk picks the highest slot and outranks ghost/arena"
-        );
-    }
-
     /// With the install: `ScreenEffect` row 1 resolves the ghost ambience (`4160`,
     /// `GhostState.wav`) and ghost `ZoneMusic`, and the underwater bed (`4209`,
     /// `UndwaterLoop.wav`) opens from the archives.
@@ -2383,8 +2204,9 @@ mod tests {
         let catalog = benilla_formats::load_sound_kit_catalog(&mut chain).expect("SoundEntries");
         let mut kits = SoundKits::new(catalog);
 
+        let ghost = effects.get(1).expect("the ghost's row");
         let (ghost_amb_id, ghost_zm_id) =
-            screen_effect_sound_ids(Some(&effects), SCREEN_EFFECT_GHOST);
+            (ghost.sound_ambience_id as i32, ghost.zone_music_id as i32);
         assert_ne!(ghost_amb_id, 0);
         assert_ne!(ghost_zm_id, 0, "ghost ScreenEffect overrides zone music");
         let mut slots = ZoneSoundSlots::default();
@@ -3183,7 +3005,7 @@ mod tests {
                 ambience: [7, 8],
                 reverb: 9,
             };
-            world.insert_resource(crate::loading_screen::LoadingScreen::test_covering());
+            world.insert_resource(crate::glue::loading_screen::LoadingScreen::test_covering());
         }
         app.world_mut()
             .run_system_cached(crate::sound::feed_world_hold)
@@ -3204,7 +3026,7 @@ mod tests {
         );
 
         app.world_mut()
-            .insert_resource(crate::loading_screen::LoadingScreen::default());
+            .insert_resource(crate::glue::loading_screen::LoadingScreen::default());
         app.world_mut()
             .run_system_cached(crate::sound::feed_world_hold)
             .expect("runs");
@@ -3282,7 +3104,7 @@ mod tests {
     }
 
     fn set(app: &mut bevy::prelude::App, name: &str, new: &str) {
-        app.world_mut().trigger(crate::cvars::CvarChanged {
+        app.world_mut().trigger(crate::host::cvars::CvarChanged {
             name: name.into(),
             old: String::new(),
             new: new.into(),
@@ -4792,7 +4614,7 @@ mod tests {
     /// (`0x4c93d1`, `0x4c93dc`). Timed on the mock device's own clock.
     #[test]
     fn the_loading_screen_keeps_the_streams_and_its_drop_stops_them() {
-        use crate::loading_screen::LoadingScreen;
+        use crate::glue::loading_screen::LoadingScreen;
         let (mut device, mut app) = enable_rig();
         app.insert_resource(LoadingScreen::test_covering())
             .add_systems(bevy::prelude::PreUpdate, crate::sound::feed_world_hold);
@@ -5118,7 +4940,7 @@ mod tests {
     /// The drop stops what the screen covered, never a `PlayMusic` of the frame it drops in or later.
     #[test]
     fn a_play_after_the_loading_screens_drop_is_not_stopped() {
-        use crate::loading_screen::LoadingScreen;
+        use crate::glue::loading_screen::LoadingScreen;
         let mut app = bevy::prelude::App::new();
         app.insert_resource(bevy::prelude::Time::<()>::default())
             .init_resource::<crate::sound::SoundConfig>()

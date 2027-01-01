@@ -1,5 +1,6 @@
 //! The stable-master verbs, reading the list handler's globals (`0x5a11a0`) at the call: index 0 the current pet, `1..=GetNumStablePets()` the stabled ones in wire order; a pet's family comes from its creature record (`0x5a13c1`), and `PickupStablePet` is cursor payload mode 10.
 
+use crate::script::binding_abi::string;
 use crate::script::binding_abi::NumArg;
 use mlua::{Lua, MultiValue, Value};
 
@@ -177,10 +178,6 @@ fn send(verb: StableIntent) {
     read_live(|l| l.stable_send(verb));
 }
 
-fn str_value(lua: &Lua, s: &str) -> mlua::Result<Value> {
-    Ok(Value::String(lua.create_string(s)?))
-}
-
 /// Register the stable globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -210,13 +207,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 ]));
             };
             let mut out = vec![
-                str_value(lua, &family.icon)?,
-                str_value(lua, &pet.name)?,
+                string(lua, &family.icon)?,
+                string(lua, &pet.name)?,
                 Value::Number(f64::from(pet.level)),
-                str_value(lua, &family.name)?,
+                string(lua, &family.name)?,
             ];
             if let Some(tree) = &family.talent_tree {
-                out.push(str_value(lua, tree)?);
+                out.push(string(lua, tree)?);
             }
             Ok(MultiValue::from_vec(out))
         })?,
@@ -239,7 +236,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .unwrap_or_default();
             let mut out = Vec::with_capacity(diet.len());
             for d in &diet {
-                out.push(str_value(lua, d)?);
+                out.push(string(lua, d)?);
             }
             Ok(MultiValue::from_vec(out))
         })?,

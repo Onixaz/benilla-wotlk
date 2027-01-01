@@ -63,9 +63,9 @@ definitions as `lod`, and removes its own `BenillaReferenceCapture` and
 
 `crates/benilla-ui/src/script/tests/reference_surface.rs` fails if the engine puts a global
 3.3.5a does not have in a bare VM and nobody wrote down why, with no prefix excusing an engine name.
-`crates/benilla-app/src/ui_script/surface_gate.rs` fails if the production load, the core and
+`crates/benilla-app/src/ui_host/script/surface_gate.rs` fails if the production load, the core and
 benilla's layer, adds any global past 3.3.5a other than the layer's own `Benilla`-prefixed names,
-or any widget method. The shape gate (`ui_script/shape_gate.rs`) holds every query binding and
+or any widget method. The shape gate (`ui_host/script/shape_gate.rs`) holds every query binding and
 widget method to its row: arity where `arity_conf` is `exact` or `set`, kinds (a Lua boolean among
 them) only on an `agree` row without `delegated-push`. The event gate (`event_shape_gate.rs`) holds
 each literal fire site to an `advisory` row whose formats are all resolved, and the verb-event gate
