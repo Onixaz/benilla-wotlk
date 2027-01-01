@@ -150,7 +150,7 @@ pub fn admit_stored_cards(
     mut holders: Query<(
         &mut CardHolder,
         Option<&crate::wmo_portal::WmoGroupVis>,
-        Has<crate::exterior_cull::ExteriorScene>,
+        Has<crate::wmo_portal::ExteriorScene>,
         Option<&crate::interact::WorldObject>,
     )>,
 ) {
@@ -178,7 +178,7 @@ pub fn admit_stored_cards(
                         e.insert(room.clone());
                     }
                     if exterior {
-                        e.insert(crate::exterior_cull::ExteriorScene);
+                        e.insert(crate::wmo_portal::ExteriorScene);
                     }
                     if let Some(object) = object {
                         e.insert(object.clone());
@@ -285,7 +285,7 @@ mod tests {
         let holder = world
             .spawn((
                 CardHolder::new(vec![stored(Vec3::ZERO)]),
-                crate::exterior_cull::ExteriorScene,
+                crate::wmo_portal::ExteriorScene,
             ))
             .id();
         world.run_system(pass).unwrap();
@@ -295,10 +295,7 @@ mod tests {
         world.run_system(pass).unwrap();
         assert_eq!(live_cards(&mut world), 1, "31 yd: inside 30 + margin");
         let tagged = world
-            .query_filtered::<(), (
-                With<BillboardCard>,
-                With<crate::exterior_cull::ExteriorScene>,
-            )>()
+            .query_filtered::<(), (With<BillboardCard>, With<crate::wmo_portal::ExteriorScene>)>()
             .iter(&world)
             .count();
         assert_eq!(tagged, 1, "the holder's tags ride the live card");

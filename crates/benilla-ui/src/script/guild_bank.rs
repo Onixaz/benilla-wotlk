@@ -4,6 +4,7 @@
 //! (bank money); each send the app gates is a [`GuildBankRequest`] it runs inside the verb's call
 //! ([`super::ScriptCall::GuildBank`]).
 
+use crate::script::binding_abi::opt_string;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::{chop_arg, flag, ftol_arg, int_arg, IntCast};
@@ -352,13 +353,7 @@ pub(super) fn age_parts(written_at: u32, now: u32) -> [i64; 4] {
 }
 
 pub(super) fn unix_now() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as u32)
-}
-
-fn str_or_nil(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
-    s.map_or(Ok(Value::Nil), |s| lua.create_string(s).map(Value::String))
+    crate::civil::unix_seconds() as u32
 }
 
 /// Our rank's bank rights for `tab`: `(rights, withdrawals per day)` off the rank table at the
@@ -434,7 +429,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 ]));
             };
             Ok(MultiValue::from_vec(vec![
-                str_or_nil(lua, texture.as_deref())?,
+                opt_string(lua, texture.as_deref())?,
                 Value::Integer(i64::from(count)),
                 flag(locked),
             ]))
@@ -848,7 +843,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let mut out = vec![
                 Value::String(lua.create_string(kind)?),
-                str_or_nil(lua, row.player.as_deref())?,
+                opt_string(lua, row.player.as_deref())?,
                 Value::String(lua.create_string(&row.link)?),
                 Value::Integer(i64::from(row.count)),
                 tab1,
@@ -892,7 +887,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let mut out = vec![
                 Value::String(lua.create_string(kind)?),
-                str_or_nil(lua, row.player.as_deref())?,
+                opt_string(lua, row.player.as_deref())?,
                 Value::Integer(i64::from(row.money)),
             ];
             out.extend(age_parts(row.written_at, unix_now()).map(Value::Integer));
@@ -926,7 +921,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .then(|| read_live(|l| l.guild_bank_tab(tab)).flatten())
                 .flatten()
                 .map(|t| t.text);
-            str_or_nil(lua, text.as_deref())
+            opt_string(lua, text.as_deref())
         })?,
     )?;
 

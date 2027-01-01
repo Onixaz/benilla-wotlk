@@ -3,12 +3,14 @@
 //! taken on the first list after a join, on `RefreshLFGList` and on a sort. Groups and solo players
 //! are kept in arrival order until a header sorts them.
 
+use crate::script::binding_abi::num;
+use crate::script::binding_abi::string;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
 
-use super::api::{encounter_info, fire, num, read, text, values};
+use super::api::{encounter_info, fire, read, values};
 use super::engine::LfgModel;
 use super::{LfgName, LfgRequest};
 use crate::script::binding_abi::{chop_arg, ftol_arg, int_arg, IntCast};
@@ -497,7 +499,7 @@ fn masked_at(lua: &Lua, mut row: MultiValue, at: usize) -> mlua::Result<MultiVal
         _ => None,
     };
     if let Some(held) = held {
-        row[at] = text(lua, &crate::script::calls::masked(lua, &held))?;
+        row[at] = string(lua, &crate::script::calls::masked(lua, &held))?;
     }
     Ok(row)
 }
@@ -641,20 +643,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .map(|n| n.class_file.as_str())
                     .filter(|f| !f.is_empty());
                 let mut out = vec![
-                    text(lua, name.map_or(unknown.as_str(), |n| n.name.as_str()))?,
+                    string(lua, name.map_or(unknown.as_str(), |n| n.name.as_str()))?,
                     num(p.stats.level),
-                    text(lua, s.area_names.get(&p.area).unwrap_or(&unknown))?,
-                    text(
+                    string(lua, s.area_names.get(&p.area).unwrap_or(&unknown))?,
+                    string(
                         lua,
                         name.map(|n| n.class_name.as_str())
                             .filter(|c| !c.is_empty())
                             .unwrap_or(&unknown),
                     )?,
-                    text(lua, comment)?,
+                    string(lua, comment)?,
                     num(party.map_or(0, |party| party.members.len().saturating_sub(1)) as u32),
                     Value::Boolean(p.status != 0),
                     match class_file {
-                        Some(f) => text(lua, f)?,
+                        Some(f) => string(lua, f)?,
                         None => Value::Nil,
                     },
                     num(encounters.len() as u32),
@@ -693,24 +695,24 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         found = true;
                         let friend = m.friend_of(p.guid).is_some();
                         let ignored = m.ignore_named(&name.name);
-                        out.push(text(lua, &name.name)?);
+                        out.push(string(lua, &name.name)?);
                         out.push(num(p.stats.level));
                         out.push(if ignored {
-                            text(lua, "ignored")?
+                            string(lua, "ignored")?
                         } else if friend {
-                            text(lua, "friend")?
+                            string(lua, "friend")?
                         } else {
                             Value::Nil
                         });
-                        out.push(text(lua, &name.class_name)?);
-                        out.push(text(lua, s.area_names.get(&p.area).unwrap_or(&unknown))?);
-                        out.push(text(lua, &p.comment)?);
+                        out.push(string(lua, &name.class_name)?);
+                        out.push(string(lua, s.area_names.get(&p.area).unwrap_or(&unknown))?);
+                        out.push(string(lua, &p.comment)?);
                         stats_values(Some(p), &mut out);
                     }
                     None => {
                         out.extend([
                             Value::Nil,
-                            text(lua, "")?,
+                            string(lua, "")?,
                             Value::Nil,
                             Value::Nil,
                             Value::Nil,

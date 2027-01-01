@@ -23,7 +23,7 @@
 //! The anim driver writes `anim` lines into the same file on the same clock, and
 //! [`super::ride`] writes the transport carry's `ride`.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 
 use benilla_assets::trace;
 
@@ -225,7 +225,7 @@ fn block_json(b: &benilla_movement::block::MoveBlock) -> String {
 /// One `snd` line per outbound movement packet: the opcode, the move flags, facing and position,
 /// and the packet clock's time it carries where it carries one.
 pub(super) fn sent(
-    kind: crate::net::MoveKind,
+    kind: benilla_session::net::MoveKind,
     flags: MoveFlags,
     flags2: u16,
     pitch: f32,
@@ -254,7 +254,7 @@ pub(super) fn posture(what: &str, state: u8, from: u8, flags: MoveFlags) {
     if !trace::enabled() {
         return;
     }
-    use crate::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags as f;
     trace::line(
         "sit",
         &format!(
@@ -505,7 +505,7 @@ pub(super) fn ride(
 /// position it was built against, and the path's first walked point, length and capped duration
 /// against the packet's, or `none` when it did not start.
 pub(super) fn ride_built(
-    m: &crate::net::DrivenMove,
+    m: &benilla_session::net::DrivenMove,
     path: Option<&benilla_movement::spline::Path>,
     b: &benilla_movement::block::MoveBlock,
 ) {

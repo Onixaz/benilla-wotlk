@@ -8,6 +8,8 @@
 //! `CycleCharCustomization`'s index names them in, each a `CharSections` index
 //! ([`super::glue_customize`]).
 
+use crate::script::binding_abi::nth_arg;
+use crate::script::model_mut_of;
 use std::collections::HashMap;
 
 use mlua::{Lua, MultiValue, Value};
@@ -567,14 +569,6 @@ pub fn validate_character_name(name: &str) -> Option<&'static str> {
     None
 }
 
-fn model(lua: &Lua) -> crate::script::ModelGuard<'_> {
-    crate::script::model_mut_of(lua)
-}
-
-fn arg(args: &MultiValue, i: usize) -> Value {
-    args.get(i).cloned().unwrap_or(Value::Nil)
-}
-
 fn push_name_file_available(
     out: &mut Vec<Value>,
     lua: &Lua,
@@ -633,10 +627,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: MultiValue| {
             let name = string_arg(
                 lua,
-                arg(&args, 0),
+                nth_arg(&args, 0),
                 "Usage: SetCharCustomizeFrame(\"frameName\")",
             )?;
-            let mut m = model(lua);
+            let mut m = model_mut_of(lua);
             let is_model = m
                 .arena
                 .lookup(&name)
@@ -656,10 +650,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: MultiValue| {
             let file = string_arg(
                 lua,
-                arg(&args, 0),
+                nth_arg(&args, 0),
                 "Usage: SetCharCustomizeBackground(\"filename\")",
             )?;
-            let mut m = model(lua);
+            let mut m = model_mut_of(lua);
             let Some(h) = customize_frame_handle(&m).filter(|_| !file.is_empty()) else {
                 return Ok(());
             };
@@ -681,7 +675,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "ResetCharCustomize",
         lua.create_function(|lua, _: MultiValue| {
-            let mut m = model(lua);
+            let mut m = model_mut_of(lua);
             if customize_frame_handle(&m).is_none() {
                 return Ok(());
             }
@@ -696,7 +690,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetNameForRace",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let row = c
                 .character
@@ -721,8 +715,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetFactionForRace",
         lua.create_function(|lua, args: MultiValue| {
-            let index = chop_arg(lua, arg(&args, 0), "Usage: GetFactionForRace(index)")?;
-            let m = model(lua);
+            let index = chop_arg(lua, nth_arg(&args, 0), "Usage: GetFactionForRace(index)")?;
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let race = usize::try_from(index.wrapping_sub(1))
                 .ok()
@@ -744,7 +738,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetAvailableRaces",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let sex = c.character.map_or(0, |ch| ch.sex);
             let mut out = Vec::new();
@@ -766,7 +760,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetAvailableClasses",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let sex = c.character.map_or(0, |ch| ch.sex);
             let mut out = Vec::new();
@@ -789,7 +783,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetClassesForRace",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let sex = c.character.map_or(0, |ch| ch.sex);
             let mut out = Vec::new();
@@ -812,7 +806,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetHairCustomization",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let token = c
                 .selected_race()
@@ -824,7 +818,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetFacialHairCustomization",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let sex = usize::from(c.character.map_or(0, |ch| ch.sex).min(1));
             let token = c
@@ -839,7 +833,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSelectedRace",
         lua.create_function(|lua, _: MultiValue| {
-            Ok(model(lua)
+            Ok(model_mut_of(lua)
                 .glue
                 .create
                 .race_index
@@ -849,7 +843,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSelectedSex",
         lua.create_function(|lua, _: MultiValue| {
-            let sex = model(lua).glue.create.character.map_or(0, |c| c.sex);
+            let sex = model_mut_of(lua).glue.create.character.map_or(0, |c| c.sex);
             Ok(f64::from(SCRIPT_SEX[usize::from(sex.min(2))]))
         })?,
     )?;
@@ -859,7 +853,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSelectedClass",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let Some((index, r)) = c
                 .catalog
@@ -895,8 +889,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedRace",
         lua.create_function(|lua, args: MultiValue| {
-            let index = chop_arg(lua, arg(&args, 0), "Usage: SetSelectedRace(index)")?;
-            let mut m = model(lua);
+            let index = chop_arg(lua, nth_arg(&args, 0), "Usage: SetSelectedRace(index)")?;
+            let mut m = model_mut_of(lua);
             let expansion = m.account_expansion;
             let roster = m.glue.roster.characters();
             if let Ok(i) = usize::try_from(index.wrapping_sub(1)) {
@@ -910,8 +904,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedSex",
         lua.create_function(|lua, args: MultiValue| {
-            let n = tointeger_arg(lua, arg(&args, 0), "Usage: SetSelectedSex(index)")?;
-            let mut m = model(lua);
+            let n = tointeger_arg(lua, nth_arg(&args, 0), "Usage: SetSelectedSex(index)")?;
+            let mut m = model_mut_of(lua);
             let roster = m.glue.roster.characters();
             if let Some(sex) = SCRIPT_SEX.iter().position(|&s| i32::from(s) == n) {
                 m.glue.create.set_sex(sex as u8, &roster);
@@ -924,8 +918,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedClass",
         lua.create_function(|lua, args: MultiValue| {
-            let index = chop_arg(lua, arg(&args, 0), "Usage: SetSelectedClass(index)")?;
-            let mut m = model(lua);
+            let index = chop_arg(lua, nth_arg(&args, 0), "Usage: SetSelectedClass(index)")?;
+            let mut m = model_mut_of(lua);
             let c = &mut m.glue.create;
             if let Some(id) = usize::try_from(index.wrapping_sub(1))
                 .ok()
@@ -955,10 +949,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "CycleCharCustomization",
         lua.create_function(|lua, args: MultiValue| {
             const USAGE: &str = "Usage: CycleCharCustomization(index, delta)";
-            let index = chop_arg(lua, arg(&args, 0), USAGE)?;
-            let delta = ftol_arg(lua, arg(&args, 1), USAGE)?;
+            let index = chop_arg(lua, nth_arg(&args, 0), USAGE)?;
+            let delta = ftol_arg(lua, nth_arg(&args, 1), USAGE)?;
             if let Ok(dial) = usize::try_from(index.wrapping_sub(1)) {
-                model(lua).glue.create.cycle(dial, delta);
+                model_mut_of(lua).glue.create.cycle(dial, delta);
             }
             Ok(())
         })?,
@@ -968,7 +962,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "RandomizeCharCustomization",
         lua.create_function(|lua, _: MultiValue| {
-            model(lua).glue.create.randomize();
+            model_mut_of(lua).glue.create.randomize();
             Ok(())
         })?,
     )?;
@@ -978,19 +972,19 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetCharacterCreateFacing",
         lua.create_function(|lua, _: MultiValue| {
-            Ok(f64::from(model(lua).glue.create.facing * RAD_TO_DEG))
+            Ok(f64::from(model_mut_of(lua).glue.create.facing * RAD_TO_DEG))
         })?,
     )?;
     g.set(
         "SetCharacterCreateFacing",
         lua.create_function(|lua, args: MultiValue| {
-            let v = arg(&args, 0);
+            let v = nth_arg(&args, 0);
             let Some(degrees) = lua.coerce_number(v.clone())? else {
                 return Err(mlua::Error::runtime(
                     "Usage: SetCharacterCreateFacing(degrees)",
                 ));
             };
-            model(lua).glue.create.facing = degrees as f32 * DEG_TO_RAD;
+            model_mut_of(lua).glue.create.facing = degrees as f32 * DEG_TO_RAD;
             Ok(v)
         })?,
     )?;
@@ -1000,7 +994,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetRandomName",
         lua.create_function(|lua, _: MultiValue| {
-            let mut m = model(lua);
+            let mut m = model_mut_of(lua);
             let mut name = String::new();
             for _ in 0..256 {
                 name = m.glue.create.generate_name(14);
@@ -1019,14 +1013,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CreateCharacter",
         lua.create_function(|lua, args: MultiValue| {
-            let name = match arg(&args, 0) {
+            let name = match nth_arg(&args, 0) {
                 v @ (Value::String(_) | Value::Integer(_) | Value::Number(_)) => {
                     lua.coerce_string(v)?.map(|s| s.to_string_lossy())
                 }
                 _ => None,
             };
             let (request, failure) = {
-                let m = model(lua);
+                let m = model_mut_of(lua);
                 let c = &m.glue.create;
                 let roster = m.glue.roster.characters();
                 let existing = match c.existing {
@@ -1089,10 +1083,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: MultiValue| {
             let index = chop_arg(
                 lua,
-                arg(&args, 0),
+                nth_arg(&args, 0),
                 "Usage: CustomizeExistingCharacter(index)",
             )?;
-            let mut m = model(lua);
+            let mut m = model_mut_of(lua);
             let roster = m.glue.roster.characters();
             if let Ok(i) = usize::try_from(index.wrapping_sub(1)) {
                 m.glue.create.set_existing(i, &roster);
@@ -1111,7 +1105,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PaidChange_GetCurrentRaceIndex",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let roster = m.glue.roster.characters();
             let i = c
@@ -1124,7 +1118,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PaidChange_GetCurrentClassIndex",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let roster = m.glue.roster.characters();
             let i = c
@@ -1137,7 +1131,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "PaidChange_GetName",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let roster = m.glue.roster.characters();
             Ok(match m.glue.create.existing.and_then(|i| roster.get(i)) {
                 Some(e) => Value::String(lua.create_string(&e.name)?),
@@ -1153,9 +1147,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "IsRaceClassValid",
         lua.create_function(|lua, args: MultiValue| {
             const USAGE: &str = "Usage: IsRaceClassValid(raceIndex, classIndex)";
-            let race_index = tointeger_arg(lua, arg(&args, 0), USAGE)?;
-            let class_index = tointeger_arg(lua, arg(&args, 1), USAGE)?;
-            let m = model(lua);
+            let race_index = tointeger_arg(lua, nth_arg(&args, 0), USAGE)?;
+            let class_index = tointeger_arg(lua, nth_arg(&args, 1), USAGE)?;
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let Some(class) = usize::try_from(class_index.wrapping_sub(1))
                 .ok()
@@ -1185,8 +1179,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "IsRaceClassRestricted",
         lua.create_function(|lua, args: MultiValue| {
             const USAGE: &str = "Usage: Script_IsRaceClassRestricted(raceID, classID)";
-            let race = chop_arg(lua, arg(&args, 0), USAGE)?;
-            chop_arg(lua, arg(&args, 1), USAGE)?;
+            let race = chop_arg(lua, nth_arg(&args, 0), USAGE)?;
+            chop_arg(lua, nth_arg(&args, 1), USAGE)?;
             if !matches!(race, 1..=8 | 10 | 11) {
                 return Err(mlua::Error::runtime(format!(
                     "Script_IsRaceClassRestricted: unsupported race ID({race})"
@@ -1201,7 +1195,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetCreateBackgroundModel",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let c = &m.glue.create;
             let name = if c.class_id == 6 {
                 c.catalog.class(6).map(|r| r.file.clone())

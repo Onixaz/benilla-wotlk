@@ -5,6 +5,7 @@
 //! out of melee walks to where it stood (mode 10). It is [`super::follow`]'s auto-move: one cell
 //! holds either, so arming one ends the other, the same input cancels both, and nothing goes on the
 //! wire but the movement; an attack on an enemy already in melee only turns to face it (mode 2).
+//! A cast that tracks its target (mode 0, [`super::cast_track`]) is the same cell with no walk.
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_8, PI};
 
@@ -13,7 +14,9 @@ use bevy::prelude::*;
 
 use benilla_protocol::EntityKind;
 
-use crate::net::{Embodied, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer, UnitSpeeds};
+use benilla_session::net::{
+    Embodied, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer, UnitSpeeds,
+};
 
 use super::follow::{self, FollowInput, FollowState};
 use super::state::Player;
@@ -98,6 +101,8 @@ enum Toward {
     Sky(f32),
     /// Mode 2: a facing, turned to and done.
     Face(f32),
+    /// Mode 0: the unit our cast tracks, turned and pitched toward with no walk.
+    Cast { guid: u64 },
 }
 
 /// A point fixed at the arm, held in the frame of the transport the player stands on and carried
@@ -124,9 +129,20 @@ impl Toward {
         matches!(self, Toward::Ground(_))
     }
 
-    /// Every mode but face, follow, talk and sky counts a frame that loses ground (`0x731f34`).
+    /// Every walk but follow, talk and sky counts a frame that loses ground (`0x731f34`).
     fn counts_lost_ground(self) -> bool {
-        !self.is_talk() && !matches!(self, Toward::Sky(_) | Toward::Face(_))
+        !self.is_talk() && !matches!(self, Toward::Sky(_) | Toward::Face(_) | Toward::Cast { .. })
+    }
+
+    /// The loot and the skin want a body; any other unit that died ends its mode (`0x731863`).
+    fn wants_body(self) -> bool {
+        matches!(
+            self,
+            Toward::Object {
+                verb: ApproachVerb::Loot | ApproachVerb::Skin,
+                ..
+            }
+        )
     }
 
     fn leashed(self) -> bool {
@@ -171,10 +187,21 @@ impl Approach {
         self.goal = None;
     }
 
-    /// The object or enemy the walk heads for: the tracked guid the clear reads (`0x72731a`).
+    /// The object, enemy or cast's unit the mode names: the tracked guid the clear reads
+    /// (`0x72731a`).
     pub(crate) fn tracked(&self) -> Option<u64> {
         match self.goal.as_ref()?.toward {
-            Toward::Object { guid, .. } | Toward::Melee { guid, .. } => Some(guid),
+            Toward::Object { guid, .. } | Toward::Melee { guid, .. } | Toward::Cast { guid } => {
+                Some(guid)
+            }
+            _ => None,
+        }
+    }
+
+    /// The unit our cast tracks (mode 0).
+    pub(crate) fn cast_target(&self) -> Option<u64> {
+        match self.goal.as_ref()?.toward {
+            Toward::Cast { guid } => Some(guid),
             _ => None,
         }
     }
@@ -224,7 +251,7 @@ pub(crate) struct AutoMove<'w, 's> {
     me: Query<'w, 's, (&'static Guid, &'static ObjectStore), With<SelfPlayer>>,
     stand: MessageWriter<'w, super::StandStateRequest>,
     transports: Query<'w, 's, &'static Transform>,
-    clock: crate::async_clock::AsyncClock<'w>,
+    clock: crate::host::async_clock::AsyncClock<'w>,
     /// The arm that ends a follow: its `AUTOFOLLOW_END`, then its goal, at the system's step.
     commands: Commands<'w, 's>,
 }
@@ -323,12 +350,30 @@ impl AutoMove<'_, '_> {
 
     /// For an attack on an enemy in melee: turn to face `at` (`0x72b660`).
     pub(crate) fn face(&mut self, at: Vec3) -> bool {
-        if !self.can_auto_interact() {
-            return false;
-        }
+        self.can_auto_interact() && self.turn_to(at)
+    }
+
+    /// The facing turn's arm past its caller's gates.
+    pub(super) fn turn_to(&mut self, at: Vec3) -> bool {
         let delta = at - self.player.pos;
         let facing = follow::bearing_to(Vec3::new(delta.x, 0.0, delta.z));
         self.arm(Toward::Face(facing), at, 0.0).is_ok()
+    }
+
+    /// The cast's tracking of the unit `guid` at `at` (`0x72b4a0`, type 0): refused for ourselves,
+    /// with another mover active and for a dead player. Click to Move does not gate it.
+    pub(super) fn track_cast(&mut self, guid: u64, at: Vec3) -> bool {
+        let Ok((me, store)) = self.me.single() else {
+            return false;
+        };
+        if guid == me.0
+            || self.player.foreign_mover.is_some()
+            || self.player.control_lost
+            || store.0.unit_health().unwrap_or(0) == 0
+        {
+            return false;
+        }
+        self.arm(Toward::Cast { guid }, at, 0.0).is_ok()
     }
 
     /// Deviation: the reference converts back through the transport the player stands on each
@@ -345,6 +390,8 @@ impl AutoMove<'_, '_> {
     }
 
     /// The canceller, then the leash on the world point `at`, then the goal.
+    /// Deviation: the reference leaves a walk's forward held under a turn that replaces it
+    /// (`0x727422`-`0x727466`); here the new goal holds none.
     fn arm(&mut self, toward: Toward, at: Vec3, stop: f32) -> Result<(), Refused> {
         let standing = self
             .me
@@ -366,7 +413,7 @@ impl AutoMove<'_, '_> {
         if self.follow.guid.is_some() {
             // The arm's cancel runs its listeners ahead of the write (`0x727439`, `0x7274a4`).
             self.commands.queue(move |world: &mut World| {
-                crate::ui_follow::cancel_for_arm(world);
+                crate::windows::follow::cancel_for_arm(world);
                 if let Some(mut approach) = world.get_resource_mut::<Approach>() {
                     approach.goal = goal;
                 }
@@ -389,13 +436,13 @@ impl AutoMove<'_, '_> {
 /// own clock read (`0x86ae20` at `0x72f158`, `0x72ead0` at `0x72f160`), which closes the loot
 /// (`0x523640` at `0x72eb53`). The caller runs it as a step of its click.
 pub(crate) fn sky_arm_pitch(world: &mut World, pitch: f32) {
-    let now = crate::async_clock::now(world);
+    let now = crate::host::async_clock::now(world);
     // The set clears a tracking already on (`0x72eb06`), ahead of the arm that follows.
     super::mover_sync::set_ends_auto_move(world);
     if let Some(mut player) = world.get_resource_mut::<Player>() {
         player.queue_pitch(pitch, now);
     }
-    crate::ui_loot::close_on_move_start_now(world);
+    crate::windows::loot::close_on_move_start_now(world);
 }
 
 /// The swim pitch the sky walk takes from its ray.
@@ -467,7 +514,7 @@ pub(super) fn steer_turn(
     now: u32,
 ) -> bool {
     let bearing = facing_range
-        .and_then(|r| crate::vehicle::facing::clamp(bearing, r))
+        .and_then(|r| crate::units::vehicle::facing::clamp(bearing, r))
         .unwrap_or(bearing);
     let remaining = follow::wrap_pi(bearing - player.face_yaw);
     if remaining.abs() <= follow::TURN_DEADZONE {
@@ -547,7 +594,10 @@ pub(super) fn takes_flight(player: &Player, delta: Vec3) -> bool {
 
 /// The walk's clock read and its step, in seconds: the clock now less the last walk's or the
 /// arm's read, unsigned, uncapped, and stored back (`0x731a17`, `0x731a1e`, `0x731a3b`, `0x731a41`).
-pub(super) fn walk_step(clock: &crate::async_clock::AsyncClock, walked_at: &mut u32) -> (u32, f32) {
+pub(super) fn walk_step(
+    clock: &crate::host::async_clock::AsyncClock,
+    walked_at: &mut u32,
+) -> (u32, f32) {
     let now = clock.now();
     let step = now.wrapping_sub(std::mem::replace(walked_at, now));
     (now, step as f32 * 0.001)
@@ -555,13 +605,13 @@ pub(super) fn walk_step(clock: &crate::async_clock::AsyncClock, walked_at: &mut 
 
 /// One frame of a walk in the reference's order (`0x7317a0`), after [`follow::steer_follow`].
 pub(super) fn steer_approach(world: &mut World) {
-    crate::script_calls::step_ran(world.run_system_cached(steer_approach_body));
+    crate::ui_host::script_calls::step_ran(world.run_system_cached(steer_approach_body));
 }
 
 /// [`steer_approach`]'s body: the raises it queues fire as it returns.
 fn steer_approach_body(
     mut commands: Commands,
-    clock: crate::async_clock::AsyncClock,
+    clock: crate::host::async_clock::AsyncClock,
     mut approach: ResMut<Approach>,
     mut player: ResMut<Player>,
     mover: Query<&UnitSpeeds, With<Embodied>>,
@@ -580,15 +630,15 @@ fn steer_approach_body(
         return;
     }
     // The current speed off last frame's word, as the reference reads the mover's own.
-    let speed = mover
-        .single()
-        .map_or(0.0, |s| crate::net::current_speed(&s.0, player.move_flags));
+    let speed = mover.single().map_or(0.0, |s| {
+        benilla_session::net::current_speed(&s.0, player.move_flags)
+    });
     let Some(goal) = approach.goal.as_mut() else {
         return;
     };
     let toward = goal.toward;
     let target = match toward {
-        Toward::Object { verb, guid } => {
+        Toward::Object { guid, .. } | Toward::Cast { guid } => {
             let Some((tf, store, kind)) = index.0.get(&guid).and_then(|e| targets.get(*e).ok())
             else {
                 info!("approach: the target is gone");
@@ -601,7 +651,7 @@ fn steer_approach_body(
                 let taxi =
                     store.is_some_and(|s| s.unit_flags() & super::UNIT_FLAG_TAXI_FLIGHT != 0);
                 let dead = store.is_none_or(|s| s.unit_health().unwrap_or(0) == 0);
-                if taxi || (dead && !matches!(verb, ApproachVerb::Loot | ApproachVerb::Skin)) {
+                if taxi || (dead && !toward.wants_body()) {
                     info!("approach: the target left reach (taxi {taxi}, dead {dead})");
                     approach.stop();
                     return;
@@ -678,10 +728,17 @@ fn steer_approach_body(
     let pitch = delta.map_or_else(PitchStep::default, |d| steer_pitch(&mut player, d, dt, now));
     if pitch.set {
         commands.queue(|world: &mut World| {
-            crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now)
+            crate::ui_host::script_calls::in_call_step(
+                world,
+                crate::windows::loot::close_on_move_start_now,
+            )
         });
     }
     player.auto_turning = turning || pitch.pitching;
+    // A cast's row is off: nothing of the walk follows its turn and pitch (`0x731c0b`).
+    if let Toward::Cast { .. } = toward {
+        return;
+    }
     // Holding forward on a row with the stuck flag, a frame that covers nothing counts.
     if goal.held
         && !turning
@@ -733,7 +790,7 @@ fn steer_approach_body(
     player.auto_forward = hold;
 }
 
-fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut approach: ResMut<Approach>) {
+fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut approach: ResMut<Approach>) {
     if ev.is("AutoInteract") {
         approach.enabled = ev.flag();
         debug!("approach: Click to Move {}", approach.enabled);
@@ -860,7 +917,7 @@ mod tests {
             .init_resource::<Player>()
             .init_resource::<GuidIndex>()
             .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<crate::bindings::BindingsState>()
+            .init_resource::<crate::host::bindings::BindingsState>()
             .init_resource::<super::super::camera::CameraControl>()
             .init_resource::<super::super::view_subject::ViewSubject>()
             .insert_resource(MoveSpeed {
@@ -961,7 +1018,7 @@ mod tests {
     fn the_arm_ends_a_follow_and_refuses_past_80_yards() {
         let near = Vec3::new(14.0, 0.0, 0.0);
         let mut app = world(near, 0);
-        let now = crate::async_clock::now(app.world());
+        let now = crate::host::async_clock::now(app.world());
         app.world_mut()
             .resource_mut::<FollowState>()
             .start(0xBEEF, now);
@@ -1393,7 +1450,7 @@ mod tests {
         end(&mut app);
         assert!(!app.world().resource::<Approach>().active());
 
-        let now = crate::async_clock::now(app.world());
+        let now = crate::host::async_clock::now(app.world());
         app.world_mut()
             .resource_mut::<FollowState>()
             .start(VENDOR, now);
@@ -1405,7 +1462,7 @@ mod tests {
     #[test]
     fn a_face_turns_to_the_enemy_ends_a_follow_and_never_walks() {
         let mut app = world(Vec3::new(14.0, 0.0, 0.0), 0);
-        let now = crate::async_clock::now(app.world());
+        let now = crate::host::async_clock::now(app.world());
         app.world_mut()
             .resource_mut::<FollowState>()
             .start(0xBEEF, now);
@@ -1554,7 +1611,7 @@ mod tests {
             swimming: true,
             mover_pitch: 0.4,
             liquid_surface: Some(super::super::swim::swim_enter_depth(h) as f32),
-            collision_height: crate::entities::CollisionHeight(h),
+            collision_height: crate::units::entities::CollisionHeight(h),
             ..Player::default()
         };
         let step = steer_pitch(&mut player, Vec3::new(0.0, 8.0, -8.0), 0.1, 0);
@@ -1580,7 +1637,7 @@ mod tests {
             mover_pitch: 0.4,
             liquid_surface: Some(f32::from_bits(level)),
             pos: Vec3::new(0.0, f32::from_bits(z), 0.0),
-            collision_height: crate::entities::CollisionHeight(h),
+            collision_height: crate::units::entities::CollisionHeight(h),
             ..Player::default()
         };
         let up = Vec3::new(0.0, 8.0, -8.0);
@@ -1666,7 +1723,7 @@ mod tests {
             }
         );
         app.world_mut().resource_mut::<Approach>().stop();
-        let now = crate::async_clock::now(app.world());
+        let now = crate::host::async_clock::now(app.world());
         app.world_mut()
             .resource_mut::<FollowState>()
             .start(VENDOR, now);
@@ -1709,7 +1766,7 @@ mod tests {
     fn a_walks_turn_is_a_facing_set_queued_at_the_walks_read() {
         let mut app = follow_world(Vec3::new(10.0, 0.0, 0.0));
         frame(&mut app, false);
-        let now = crate::async_clock::now(app.world());
+        let now = crate::host::async_clock::now(app.world());
         let player = app.world().resource::<Player>();
         let local = player.face_yaw;
         assert_ne!(local, 0.0, "the walk turned");

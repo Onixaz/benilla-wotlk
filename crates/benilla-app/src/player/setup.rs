@@ -18,7 +18,7 @@ const DEFAULT_MOVE_SPEED: f32 = 7.0;
 
 /// The world camera's `Camera`, output mode `Skip` ([`benilla_world::final_pass`]): no upscaling
 /// blit, as the player-UI camera's first draw, the FFXGlow combine, reads this view's main texture.
-/// The target only carries the size ([`crate::world_backdrop`]).
+/// The target only carries the size ([`crate::ui_host::world_backdrop`]).
 fn world_camera_output() -> Camera {
     Camera {
         output_mode: CameraOutputMode::Skip,
@@ -51,7 +51,8 @@ pub(super) fn setup_player(
     mut commands: Commands,
     config: Option<Res<RenderConfig>>,
     world_assets: Option<Res<WorldAssets>>,
-    // `gxMultisample` with `Config.wtf` folded in: this runs after [`crate::cvars::CvarLoad`].
+    // `gxMultisample` with `Config.wtf` folded in: this runs after
+    // [`crate::host::cvars::CvarLoad`].
     msaa: Res<benilla_world::view::MsaaSetting>,
 ) {
     let env_speed = std::env::var("WOW_MOVE_SPEED")
@@ -129,13 +130,14 @@ pub(super) fn setup_player(
 /// cover is presented, so the cover's first frame is not spent on a cold world render. An empty
 /// world rect or window draws no world (`0x4f8edc`, `0x4f8eef`, `0x4f8f0d`, `0x4f8f1e`).
 pub(super) fn gate_world_camera(
-    state: Res<State<crate::char_select::ClientState>>,
-    loading: Res<crate::loading_screen::LoadingScreen>,
-    cover: Res<crate::loading_screen::EntryCover>,
+    state: Res<State<benilla_session::char_select::ClientState>>,
+    loading: Res<crate::glue::loading_screen::LoadingScreen>,
+    cover: Res<crate::glue::loading_screen::EntryCover>,
     rect: Res<benilla_world::camera_step::WorldViewRect>,
     mut cams: Query<&mut Camera, With<WorldCamera>>,
 ) {
-    let active = (*state.get() == crate::char_select::ClientState::InWorld || loading.covering())
+    let active = (*state.get() == benilla_session::char_select::ClientState::InWorld
+        || loading.covering())
         && !cover.owes_a_present()
         && !rect.0.is_some_and(|r| r.is_empty());
     for mut camera in &mut cams {

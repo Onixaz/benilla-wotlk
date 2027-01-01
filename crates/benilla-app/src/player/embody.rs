@@ -16,11 +16,10 @@
 use bevy::prelude::*;
 
 use super::state::Player;
-use crate::creature_anim::MovementState;
-use crate::net::{
-    ActiveMover, DisplayFacing, Embodied, GuidIndex, RemoteMotion, SelfGuid, SelfPlayer,
-};
-use crate::transport::TransportRider;
+use crate::game_world::transport::TransportRider;
+use crate::net::{DisplayFacing, RemoteMotion};
+use crate::units::creature_anim::MovementState;
+use benilla_session::net::{ActiveMover, Embodied, GuidIndex, SelfGuid, SelfPlayer};
 
 /// Keeps [`Embodied`] on the attached body (the possessed unit, else our own, else nobody) and
 /// [`ActiveMover`] on it while it is ours to move; runs before the controller.
@@ -93,6 +92,8 @@ pub(super) fn maintain_embodiment(
     if let Some(e) = want {
         // Drop the unit's queued server replay, or it fires after we let go. No relays arrive
         // while we drive it: vmangos excludes the mover's session (`MovementHandler.cpp:396`).
+        // The handover flushes that queue (`0x7290dc` -> `0x6ee920`); its speeds are written.
+        commands.queue(move |world: &mut World| crate::net::store_queued_speeds(world, e));
         commands.entity(e).insert(Embodied).remove::<RemoteMotion>();
     }
 }
@@ -102,8 +103,8 @@ mod tests {
     use super::super::approach::Approach;
     use super::super::follow::FollowState;
     use super::*;
-    use crate::creature_anim::move_flags::MoveFlags;
     use crate::net::RemoteMotion;
+    use crate::units::creature_anim::move_flags::MoveFlags;
 
     fn harness() -> (App, Entity) {
         let mut app = App::new();
@@ -174,6 +175,50 @@ mod tests {
             last_apply_ms: 0.0,
             last_apply_pos: [0.0; 3],
         }
+    }
+
+    /// Taking a unit flushes its queue (`0x7290dc`): the speeds waiting there are written.
+    #[test]
+    fn a_taken_units_queued_speed_is_written() {
+        let (mut app, _) = harness();
+        let mut replay = replaying();
+        replay.pending.push_back(crate::net::PendingMove {
+            fire_ms: 1e9,
+            mv: crate::net::RelayMove {
+                wire_ms: 0,
+                position: [0.0; 3],
+                orientation: 0.0,
+                flags: MoveFlags::empty(),
+                pitch: 0.0,
+                fall_time: 0,
+                jump: None,
+                transport: None,
+                verb: benilla_protocol::RelayVerb::Value(Some(benilla_protocol::SpeedKind::Run)),
+                speed: Some(9.0),
+                flags2: 0,
+                spline_elevation: 0.0,
+            },
+            armed: true,
+        });
+        let speeds = benilla_session::net::UnitSpeeds(benilla_protocol::MoveSpeeds::default());
+        let unit = app
+            .world_mut()
+            .spawn((Transform::default(), replay, speeds))
+            .id();
+        app.world_mut()
+            .resource_mut::<GuidIndex>()
+            .0
+            .insert(0xBB, unit);
+        app.world_mut().resource_mut::<Player>().foreign_mover = Some(0xBB);
+        app.update();
+        assert!(app.world().get::<RemoteMotion>(unit).is_none());
+        let run = app
+            .world()
+            .get::<benilla_session::net::UnitSpeeds>(unit)
+            .unwrap()
+            .0
+            .run;
+        assert_eq!(run, 9.0);
     }
 
     #[test]

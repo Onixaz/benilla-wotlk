@@ -356,13 +356,6 @@ impl super::UiScript {
         self.model_mut().fixture_lfg.class_id = class_id;
     }
 
-    /// The fixture's group facts; a slot moved by the group list's setter fires `LFG_UPDATE`
-    /// (`0x52c0a0`).
-    pub fn set_lfg_party(&mut self, party: LfgPartyView) {
-        let steps = self.model_mut().fixture_lfg.set_party(party);
-        self.replay(steps);
-    }
-
     /// The fixture's map and difficulties.
     pub fn set_lfg_world(&mut self, map_id: i32, difficulty: u32, dynamic: u32) {
         self.model_mut().fixture_lfg.world = (map_id, difficulty, dynamic);
@@ -408,43 +401,9 @@ impl super::UiScript {
         }
     }
 
-    /// The fixture's raid browser area names.
-    pub fn set_lfr_area_names(&mut self, names: std::collections::HashMap<u32, String>) {
-        let mut model = self.model_mut();
-        let s = &mut model.fixture_lfg.search;
-        for (area, name) in names {
-            s.area_names.entry(area).or_insert(name);
-        }
-    }
-
-    /// The fixture's reward icons.
-    pub fn set_lfg_display_icons(&mut self, icons: std::collections::HashMap<u32, String>) {
-        self.model_mut().fixture_lfg.display_icons = icons;
-    }
-
-    /// The party join (`0x559310`) on the fixture: the infos reset, the status ask queued, then
-    /// `LFG_UPDATE(true)`.
-    pub fn lfg_joining_party(&mut self) {
-        self.model_mut().fixture_lfg.joining_party();
-        super::calls::make(self.lua(), super::ScriptCall::Lfg(LfgRequest::GetStatus));
-        self.fire_event("LFG_UPDATE", vec![ScriptValue::Bool(true)]);
-    }
-
-    /// The party info clear (`0x55b120`) on the fixture.
-    pub fn lfg_clear_party_info(&mut self) {
-        let steps = self.model_mut().fixture_lfg.clear_party_info();
-        self.replay(steps);
-    }
-
     /// `SMSG_LFG_UPDATE_PLAYER` on the fixture; `grouped` is the group fact at the packet.
     pub fn lfg_update_player(&mut self, update: LfgUpdateView, grouped: bool) -> Vec<LfgLine> {
         let steps = self.model_mut().fixture_lfg.update_player(update, grouped);
-        self.replay(steps)
-    }
-
-    /// `SMSG_LFG_UPDATE_PARTY` on the fixture.
-    pub fn lfg_update_party(&mut self, update: LfgUpdateView, grouped: bool) -> Vec<LfgLine> {
-        let steps = self.model_mut().fixture_lfg.update_party(update, grouped);
         self.replay(steps)
     }
 
@@ -453,12 +412,6 @@ impl super::UiScript {
         let now = self.now();
         let steps = self.model_mut().fixture_lfg.queue_status(status, now);
         self.replay(steps);
-    }
-
-    /// `SMSG_LFG_DISABLED` on the fixture.
-    pub fn lfg_disabled(&mut self) -> Vec<LfgLine> {
-        let steps = self.model_mut().fixture_lfg.disabled();
-        self.replay(steps)
     }
 
     /// `SMSG_LFG_PROPOSAL_UPDATE` on the fixture.
@@ -479,16 +432,6 @@ impl super::UiScript {
             .fixture_lfg
             .role_check_update(check, player, names);
         self.replay(steps)
-    }
-
-    /// `SMSG_LFG_ROLE_CHOSEN`.
-    pub fn lfg_role_chosen(
-        &mut self,
-        name: Option<String>,
-        accepted: bool,
-        roles: u32,
-    ) -> Vec<LfgLine> {
-        self.replay(LfgModel::role_chosen(name, accepted, roles))
     }
 
     /// `SMSG_LFG_JOIN_RESULT` on the fixture.
@@ -518,34 +461,6 @@ impl super::UiScript {
             .fixture_lfg
             .player_info_packet(rewards, locks);
         self.replay(steps);
-    }
-
-    /// `SMSG_LFG_PARTY_INFO` on the fixture.
-    pub fn lfg_party_info(&mut self, members: Vec<LfgMemberLocksView>) {
-        let steps = self.model_mut().fixture_lfg.party_info_packet(members);
-        self.replay(steps);
-    }
-
-    /// `SMSG_LFG_PLAYER_REWARD` on the fixture.
-    pub fn lfg_completion_reward(&mut self, reward: LfgCompletionRewardView) -> Vec<LfgLine> {
-        let steps = self.model_mut().fixture_lfg.completion_reward(reward);
-        self.replay(steps)
-    }
-
-    /// `SMSG_LFG_TELEPORT_DENIED`.
-    pub fn lfg_teleport_denied(&mut self, reason: u32) -> Vec<LfgLine> {
-        engine::teleport_denied(reason)
-    }
-
-    /// `SMSG_LFG_OFFER_CONTINUE` on the fixture.
-    pub fn lfg_offer_continue(&mut self, slot: u32) {
-        let steps = self.model_ref().fixture_lfg.offer_continue(slot);
-        self.replay(steps);
-    }
-
-    /// `SMSG_OPEN_LFG_DUNGEON_FINDER` (`0x5528d0`).
-    pub fn lfg_open_from_gossip(&mut self, slot: u32) {
-        self.replay(open_from_gossip(slot));
     }
 
     /// Fire `steps`' events in order and answer their lines and sounds.

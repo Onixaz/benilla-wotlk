@@ -440,6 +440,8 @@ dependencies = [
  "benilla-formats",
  "benilla-movement",
  "benilla-protocol",
+ "benilla-scene",
+ "benilla-session",
  "benilla-srp",
  "benilla-ui",
  "benilla-world",
@@ -581,6 +583,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "benilla-scene"
+version = "0.1.0"
+dependencies = [
+ "benilla-adt",
+ "benilla-assets",
+ "benilla-formats",
+ "benilla-movement",
+ "benilla-wmo",
+ "benilla-world",
+ "bevy",
+ "bytemuck",
+ "wgpu",
+]
+
+[[package]]
+name = "benilla-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "benilla-assets",
+ "benilla-formats",
+ "benilla-protocol",
+ "benilla-ui",
+ "benilla-world",
+ "bevy",
+ "crossbeam-channel",
+]
+
+[[package]]
 name = "benilla-srp"
 version = "0.1.0"
 dependencies = [
@@ -593,6 +624,8 @@ dependencies = [
 name = "benilla-ui"
 version = "0.1.0"
 dependencies = [
+ "benilla-formats",
+ "benilla-protocol",
  "mlua",
  "roxmltree",
 ]
@@ -648,6 +681,7 @@ name = "benilla-worldview"
 version = "0.1.0"
 dependencies = [
  "benilla-buildstamp",
+ "benilla-scene",
  "benilla-world",
 ]
 

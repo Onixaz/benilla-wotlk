@@ -9,7 +9,7 @@ use benilla_formats::{
     AreaEntry, AreaSoundCatalog, WmoArea, WorldStateZoneSoundRow, WorldStateZoneSoundsCatalog,
 };
 
-use crate::world_state::WorldStates;
+use crate::game_world::world_state::WorldStates;
 
 /// The slot array length: the selectors walk 10 down to 0 (`0x4c85a0`, `0x4c8785`, `0x4c8953`).
 pub(crate) const SLOT_COUNT: usize = 11;
@@ -165,7 +165,7 @@ impl Default for ZoneSoundSlots {
 pub(crate) fn music_context(
     now: f64,
     config: Option<&crate::sound::SoundConfig>,
-    movie: Option<&crate::ui_movie::MoviePlaying>,
+    movie: Option<&crate::windows::movie::MoviePlaying>,
 ) -> MusicContext {
     MusicContext {
         now,

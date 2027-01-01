@@ -9,7 +9,7 @@
 //! ([`DryDecisions`], [`MoverDryDecisions`]): the splash decides nothing of its own, so it comes
 //! when and as the decision does, with the depth and height that decision read.
 //!
-//! The ring is the foam's ([`crate::unit_liquid`]), which is handed the crossings
+//! The ring is the foam's ([`crate::units::unit_liquid`]), which is handed the crossings
 //! ([`LineCrossings`]): it asks for neither a race nor a sound.
 //!
 //! The sound is the race's ([`RaceSplashes`]), so a unit with no race, as servers send creatures,
@@ -20,10 +20,10 @@ use std::collections::HashMap;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::prelude::*;
 
-use crate::net::{ActiveMover, Embodied, NetEntity, ObjectStore};
 use crate::player::{splash_line, Decided, DryDecision, DryDecisions, MoverDryDecisions};
 use benilla_assets::WorldAssets;
 use benilla_protocol::EntityKind;
+use benilla_session::net::{ActiveMover, Embodied, NetEntity, ObjectStore};
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{play_kit_ext, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};

@@ -1,0 +1,30 @@
+[package]
+name = "benilla-scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The scene's cull, occlusion queries, portal walk, visibility authority, retained static pass and view fills, in 12340's scene render order"
+
+[lints]
+workspace = true
+
+[features]
+default = ["dev"]
+dev = ["benilla-formats/dev", "benilla-assets/dev", "benilla-world/dev"]
+test-support = ["benilla-world/test-support"]
+
+[dependencies]
+benilla-assets = { path = "../benilla-assets", default-features = false }
+benilla-formats = { path = "../benilla-formats", default-features = false }
+benilla-movement = { path = "../benilla-movement" }
+benilla-world = { path = "../benilla-world", default-features = false }
+bevy.workspace = true
+bytemuck = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+benilla-adt = { path = "../benilla-adt" }
+# For the portal audit, which re-parses a WMO group to check its decode against the file.
+benilla-wmo = { path = "../benilla-wmo" }
+benilla-world = { path = "../benilla-world", default-features = false, features = ["test-support"] }
+# The texture-pool tests build arrays on a device that renders nothing.
+wgpu = { workspace = true, features = ["noop"] }

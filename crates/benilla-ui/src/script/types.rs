@@ -134,6 +134,9 @@ pub enum QuadContent {
         /// `SetDesaturated`: the texel draws as its luminance, then is tinted by `color`, since
         /// `SetItemButtonDesaturated` passes a dim tint with the flag.
         desaturated: bool,
+        /// A gradient's colours at the top left, top right, bottom right and bottom left, a solid
+        /// fill multiplied in; where set they are what draws, in place of `color`.
+        gradient: Option<Box<[[f32; 4]; 4]>>,
     },
     /// A `ColorSelect`'s `<ColorWheelTexture>` disc, generated: the pixel at normalised offset
     /// `(nx, ny)` from the centre is `HSV(atan2(ny, nx)·180/π + 180, min(|n|, 1), 1)`, inverting
@@ -376,10 +379,10 @@ pub struct ExtractedQuad {
     pub scale: f32,
 }
 
-/// A two-stop linear gradient (`SetGradientAlpha`/`SetGradient`).
+/// A two-stop linear gradient (`SetGradientAlpha`/`SetGradient`, `0x487b00`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gradient {
-    /// `"VERTICAL"`, matched case-insensitively; anything else is horizontal, as in the client.
+    /// Bottom to top; else left to right.
     pub vertical: bool,
     /// RGBA; `SetGradient`, which takes no alpha, sets both alphas to 1.
     pub start: [f32; 4],
@@ -387,13 +390,15 @@ pub struct Gradient {
 }
 
 impl Gradient {
-    /// The midpoint, the one colour a one-tint quad can show.
-    pub fn midpoint(&self) -> [f32; 4] {
-        let mut out = [0.0; 4];
-        for (i, chan) in out.iter_mut().enumerate() {
-            *chan = (self.start[i] + self.end[i]) / 2.0;
+    /// The four vertex colours, as top left, top right, bottom right, bottom left: the first stop
+    /// on the left (`0x487b32`) or the bottom (`0x487b8a`).
+    pub fn corners(&self) -> [[f32; 4]; 4] {
+        let (a, b) = (self.start, self.end);
+        if self.vertical {
+            [b, b, a, a]
+        } else {
+            [a, b, b, a]
         }
-        out
     }
 }
 
@@ -403,12 +408,13 @@ pub(crate) struct RegionData {
     pub(crate) hidden: bool,
     /// A texture path (`SetTexture("Interface\\...")`).
     pub(crate) texture: Option<String>,
-    /// `SetTexture(r, g, b, a)` or an XML `<Color>` with no `file=`, sharing `+0xcc` with
+    /// `SetTexture(r, g, b, a)` or an XML `<Color>` with no `file=`, sharing `+0xd4` with
     /// [`Self::texture`]: setting one clears the other. The reference makes an 8×8 texture of it,
     /// so its alpha multiplies with the vertex colour's.
     pub(crate) fill: Option<[f32; 4]>,
-    /// `SetGradientAlpha`/`SetGradient`, stored whole and drawn as its midpoint: the renderer has
-    /// one tint per quad, so the reference's gradient is not built.
+    /// `SetGradientAlpha`/`SetGradient`, XML `<Gradient>`: the vertex colour with four entries
+    /// (`+0xac`, count `+0xa8`), so it draws only while [`Self::vertex_color`] is unset
+    /// ([`Self::live_gradient`]).
     pub(crate) gradient: Option<Gradient>,
     /// `SetVertexColor` (`+0xb8`), `SetStatusBarColor` or a text colour, drawn as `texel × colour`
     /// per channel, alpha included: a `<Color 1,1,1,0.2>` tinted `(0, 0, 0.75, 0.5)` draws at alpha
@@ -496,6 +502,14 @@ pub(crate) struct RegionData {
     pub(crate) font_spacing: f32,
     /// The host-measured size of a FontString with no explicit height.
     pub(crate) measured: Option<MeasuredText>,
+}
+
+impl RegionData {
+    /// The gradient, unless a later vertex colour replaced it: a gradient clears the colour, and
+    /// any colour written after it wins, as the count going back to 1 does (`0x487a10`).
+    pub(crate) fn live_gradient(&self) -> Option<Gradient> {
+        self.gradient.filter(|_| self.vertex_color.is_none())
+    }
 }
 
 /// The font properties a region set for itself, which changes to its font object no longer
