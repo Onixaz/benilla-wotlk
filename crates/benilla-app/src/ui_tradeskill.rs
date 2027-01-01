@@ -309,12 +309,6 @@ impl Plugin for UiTradeSkillPlugin {
         app.init_resource::<TradeSkillOpen>()
             .init_resource::<TradeSkillRecipes>()
             .add_systems(Startup, load_spell_focus.after(AssetSet::Open))
-            // After the UI shutdown's close and `PLAYER_LOGOUT` (`0x529160`: `0x528f00` at
-            // `0x529163`, then `0x5dcaf0` at `0x5291a4`).
-            .add_systems(
-                OnExit(crate::char_select::ClientState::InWorld),
-                shutdown_game.after(crate::ui_script::end_ui_session),
-            )
             .add_systems(
                 Update,
                 // The last pass's cast edges, whose handlers ran in its poll (`0x47f149`), ahead of
@@ -327,10 +321,13 @@ impl Plugin for UiTradeSkillPlugin {
     }
 }
 
-/// The game shutdown's trade-skill reset (`0x5dcaf0`), which keeps the filters it does not write.
-fn shutdown_game(mut open: ResMut<TradeSkillOpen>) {
-    open.list.shutdown();
-    open.pending_links.clear();
+/// The game shutdown's trade-skill reset (`0x5dcaf0` at `0x5291a4`), after the UI shutdown's close,
+/// which keeps the filters it does not write.
+pub(crate) fn shutdown_game(world: &mut World) {
+    if let Some(mut open) = world.get_resource_mut::<TradeSkillOpen>() {
+        open.list.shutdown();
+        open.pending_links.clear();
+    }
 }
 
 /// Our player's recipe arrays, one per line, the hash the rebuild finds the open line's in

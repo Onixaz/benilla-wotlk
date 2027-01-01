@@ -202,8 +202,10 @@ impl PendingCast {
 }
 
 /// The world's teardown empties the pending-spell list (`0x406510` -> `0x742bb0` -> `0x8073a0`, `0x807526`).
-pub(crate) fn clear_on_world_leave(mut pending: ResMut<PendingCast>) {
-    pending.clear();
+pub(crate) fn clear_on_world_leave(world: &mut World) {
+    if let Some(mut pending) = world.get_resource_mut::<PendingCast>() {
+        pending.clear();
+    }
 }
 
 /// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit has a cast time for it (`0x6d68d0` for the player, `0x71ad20` for a pet), started or not, or it is on-next-swing (`0x8062a6`-`0x8062fe`), the enchanting item's release (`0x806258`), the cast end (`0x806358`), the whole finish (`0x806366` -> `0x8054f0`: chain, release, gated selection), then the repeat stop where `stops_repeat` asks it (`0x8063c5`, `0x80646b` -> `0x806375`). A missing spell row ends nothing (`0x80622d`), and a caster that does not resolve to a unit skips the end and the finish (`0x806345`).
@@ -1228,25 +1230,17 @@ mod tests {
     /// The pet setter's modal cancel (`0x5d6afb`-`0x5d6b24`), on a world with the pet streamed.
     #[test]
     fn the_world_leave_drops_a_record_no_answer_named() {
-        use crate::char_select::ClientState;
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-            .insert_state(ClientState::InWorld)
-            .init_resource::<PendingCast>()
-            .add_systems(OnExit(ClientState::InWorld), clear_on_world_leave);
-        app.update();
+        let mut world = World::new();
+        world.init_resource::<PendingCast>();
         let count = {
-            let mut pending = app.world_mut().resource_mut::<PendingCast>();
+            let mut pending = world.resource_mut::<PendingCast>();
             let count = pending.take_count();
             pending.file(PendingRecord::player(133, count, 7));
             assert!(pending.in_flight());
             count
         };
-        app.world_mut()
-            .resource_mut::<NextState<ClientState>>()
-            .set(ClientState::CharSelect);
-        app.update();
-        let mut pending = app.world_mut().resource_mut::<PendingCast>();
+        clear_on_world_leave(&mut world);
+        let mut pending = world.resource_mut::<PendingCast>();
         assert!(pending.records().is_empty(), "the leave empties the list");
         assert!(pending.current().is_none(), "nothing reads as current");
         assert_ne!(pending.take_count(), count, "the counter runs on");

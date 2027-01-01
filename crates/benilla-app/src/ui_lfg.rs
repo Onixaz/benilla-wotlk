@@ -25,7 +25,6 @@ use benilla_ui::script::{
     UiScript,
 };
 
-use crate::char_select::ClientState;
 use crate::chr_classes::ChrClassTable;
 use crate::entities::ItemDisplays;
 use crate::names::NameCache;
@@ -50,7 +49,6 @@ impl Plugin for UiLfgPlugin {
         app.init_resource::<LfgEngine>()
             .init_resource::<InstanceDifficulty>()
             .add_systems(Startup, load_lfg_catalog.after(AssetSet::Open))
-            .add_systems(OnExit(ClientState::InWorld), shutdown_game)
             .net_handler(K::Lfg, on_lfg)
             .net_handler(K::InstanceDifficulty, on_instance_difficulty);
     }
@@ -94,8 +92,10 @@ pub(crate) fn initialize_game(world: &mut World) {
 }
 
 /// The game's shutdown at logout (`0x406510` -> `0x55af20`), with no event.
-fn shutdown_game(mut engine: ResMut<LfgEngine>) {
-    engine.0.shutdown_game();
+pub(crate) fn shutdown_game(world: &mut World) {
+    if let Some(mut engine) = world.get_resource_mut::<LfgEngine>() {
+        engine.0.shutdown_game();
+    }
 }
 
 /// The load's LFG slot check (`0x403c08` -> `0x52cc30`): with no party member and a held slot whose dungeon is on another map than the UI's (`0x52ccae`), the slot zeroes and `LFG_UPDATE` fires (`0x52ccbd`, `0x52ccc7`).

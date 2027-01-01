@@ -8,7 +8,6 @@ use bevy::prelude::*;
 
 use benilla_ui::script::UiScript;
 
-use crate::net::NetHandlerApp;
 use benilla_world::schedule::WorldStage;
 
 /// The addon folder: discovery, manifests, the enable file and the load walk.
@@ -497,10 +496,12 @@ impl Plugin for UiScriptPlugin {
                 OnEnter(crate::char_select::ClientState::InWorld),
                 lifecycle::arm_entry_ui_load,
             )
-            // The shutdown tail: events, then writes, in the reference's order.
             .add_systems(
-                OnExit(crate::char_select::ClientState::InWorld),
-                end_ui_session,
+                OnTransition {
+                    exited: crate::char_select::ClientState::InWorld,
+                    entered: crate::char_select::ClientState::InWorld,
+                },
+                crate::game_destroy::destroy_kept_game,
             )
             // `init_` here and in `UiUnitPlugin`: either plugin may be built alone in a test.
             .init_resource::<LeavingWorldArmed>()
@@ -554,10 +555,6 @@ impl Plugin for UiScriptPlugin {
             // signals after every handler and feed (`0x52b229`, `0x52b247` -> `0x614760`); a signal
             // queued before the interface is up waits for it.
             .init_non_send_resource::<live::UniqueSignals>()
-            .net_handler(
-                benilla_protocol::SessionEventKind::Disconnected,
-                live::clear_unique_signals,
-            )
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
                 (
@@ -594,7 +591,7 @@ impl Plugin for UiScriptPlugin {
 /// The session lifecycle: the VM's birth, identity, death and reload.
 mod lifecycle;
 pub(crate) use lifecycle::{
-    destroy_game_head, end_ui_session, fire_armed_player_login, ingame_ui_up, ingame_ui_up_in,
+    end_ui_session, fire_armed_player_login, ingame_ui_up, ingame_ui_up_in, resume_glue,
     run_leave_world_sweep, run_pending_reload, setup_script, strings_vm, with_vm_out,
     AddOnIdentity, LeavingWorldArmed, LoginOwed, PendingEntryUiLoad, ReloadEntry, ReloadUiPending,
     UiLoadProgress, WorldLeaveSweepMessage,

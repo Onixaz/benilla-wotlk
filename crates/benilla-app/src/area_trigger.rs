@@ -66,8 +66,7 @@ impl Plugin for AreaTriggerPlugin {
             .add_systems(Startup, load_area_triggers.after(AssetSet::Open))
             // The check is a client timer ([`crate::game_loop::ClientTimer::AreaTrigger`]): armed
             // by the game init, killed by the game's shutdown.
-            .add_systems(OnEnter(ClientState::InWorld), arm_area_triggers)
-            .add_systems(OnExit(ClientState::InWorld), kill_area_triggers);
+            .add_systems(OnEnter(ClientState::InWorld), arm_area_triggers);
     }
 }
 
@@ -112,8 +111,10 @@ fn arm_area_triggers(world: &mut World) {
 }
 
 /// The game's shutdown kills the timer (`0x6e031e`).
-fn kill_area_triggers(mut timer: ResMut<AreaTriggerTimer>) {
-    timer.0 = None;
+pub(crate) fn kill_area_triggers(world: &mut World) {
+    if let Some(mut timer) = world.get_resource_mut::<AreaTriggerTimer>() {
+        timer.0 = None;
+    }
 }
 
 /// The timer's callback (`0x6dbe30`), from the client timers' dispatch: it arms itself 100 ms out

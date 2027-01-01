@@ -369,14 +369,15 @@ impl Plugin for DressUpUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<DressUpRooms>()
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
-            .add_systems(PostUpdate, sync_dressup_booth.in_set(RenderStep::UiRender))
-            .add_systems(OnExit(crate::char_select::ClientState::InWorld), drop_rooms);
+            .add_systems(PostUpdate, sync_dressup_booth.in_set(RenderStep::UiRender));
     }
 }
 
 /// The panes go with the in-game UI, so a later VM's pane never inherits a model.
-fn drop_rooms(mut rooms: ResMut<DressUpRooms>) {
-    rooms.0.clear();
+pub(crate) fn drop_rooms(world: &mut World) {
+    if let Some(mut rooms) = world.get_resource_mut::<DressUpRooms>() {
+        rooms.0.clear();
+    }
 }
 
 /// The panes the booth draws, the dressing room's and the auction house's, in the order it picks.

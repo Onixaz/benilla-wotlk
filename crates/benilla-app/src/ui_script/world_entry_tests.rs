@@ -1,5 +1,5 @@
 //! World entry and exit through [`super::load_ingame_ui_on_world_entry`] and
-//! [`super::end_ui_session`]: each login runs addon file scope in a fresh VM, and each exit root
+//! [`crate::game_destroy::destroy_game`]: each login runs addon file scope in a fresh VM, and each exit root
 //! writes what the session owes. Each test writes its probe addon into a hermetic `BENILLA_HOME`.
 
 use bevy::prelude::*;
@@ -130,6 +130,11 @@ fn log_in_as(world: &mut World, name: &str, guid: u64) {
     super::load_ingame_ui_on_world_entry(world);
 }
 
+/// One logout as its handler drives it: the game's destroy, the glue back up behind it.
+fn log_out(world: &mut World) {
+    crate::game_destroy::destroy_game(world, crate::game_destroy::GameEnd::Logout);
+}
+
 /// What the probe addon captured at file scope this session.
 fn probe_saw(world: &World) -> Option<String> {
     world
@@ -171,7 +176,7 @@ fn the_second_login_runs_addon_file_scope_under_the_second_character() {
         "the first login's addon file scope reads the first character"
     );
 
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
     log_in_as(&mut world, "Onewarrior", 2);
 
     assert_eq!(
@@ -202,7 +207,7 @@ fn the_addon_identity_follows_the_character() {
 
     log_in_as(&mut world, "Onehunter", 1);
     let first = world.resource::<super::AddOnIdentity>().0.clone();
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
     log_in_as(&mut world, "Onewarrior", 2);
     let second = world.resource::<super::AddOnIdentity>().0.clone();
 
@@ -231,7 +236,7 @@ fn quitting_from_the_character_screen_does_not_blank_the_session_it_wrote() {
     let mut world = booted_world();
 
     log_in_as(&mut world, "Onehunter", 1);
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
 
     let saved = crate::local_state::addon_saved_character_dir("Realm", "Onehunter")
         .expect("a hermetic home resolves the per-character saved dir")
@@ -352,7 +357,7 @@ fn the_login_arms_the_world_latch_and_the_logout_spends_it() {
         world.resource::<super::LeavingWorldArmed>().is_armed(),
         "the player's create arms the latch, or no logout ever fires PLAYER_LEAVING_WORLD"
     );
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
     assert!(
         !world.resource::<super::LeavingWorldArmed>().is_armed(),
         "the shutdown tail must SPEND it — an unspent latch lets the following quit fire again"
@@ -402,7 +407,7 @@ fn the_realm_cvars_are_read_only_to_lua_only_in_the_world() {
         "a reload keeps the flag, as the reference's rows keep theirs"
     );
 
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
     assert_eq!(set(&mut world, "SetCVar(\"realmList\", \"x\")"), Ok(()));
 
     drop(world);
@@ -424,7 +429,7 @@ fn logging_out_leaves_no_in_game_frames_behind() {
         "the session under test actually loaded"
     );
 
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
 
     assert_eq!(
         probe_saw(&world),
@@ -587,7 +592,7 @@ fn reload_outside_the_world_is_dropped() {
     let mut world = booted_world();
 
     log_in_as(&mut world, "Onehunter", 1);
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
 
     reload(&mut world, crate::char_select::ClientState::CharSelect);
 
@@ -844,7 +849,7 @@ fn leaving_inside_the_deferral_window_drops_the_load_and_writes_nothing() {
         .resource_mut::<crate::loading_screen::EntryCover>()
         .tick(true);
     super::lifecycle::run_pending_entry_load(&mut world); // covered frame 1: still pending
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
 
     assert_eq!(probe_saw(&world), None, "no UI ever loaded");
     assert!(
@@ -1257,14 +1262,14 @@ fn a_placed_window_is_written_at_logout() {
         "nothing is written while the session is running"
     );
 
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
     assert_probe_row(&layout_cache("Onehunter").expect("the logout wrote the layout cache"));
 
     drop(world);
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The reload root never leaves `InWorld`, so an `OnExit(InWorld)` saver would never see it.
+/// The reload root never leaves `InWorld`, so a saver in the game's destroy alone would miss it.
 #[test]
 fn a_placed_window_is_written_at_reload() {
     let _l = ENV_LOCK
@@ -1296,10 +1301,10 @@ fn each_character_gets_its_own_layout_cache() {
 
     log_in_as(&mut world, "Onehunter", 1);
     place_a_window(&mut world);
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
 
     log_in_as(&mut world, "Onewarrior", 2);
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
 
     assert_probe_row(&layout_cache("Onehunter").expect("the first character's file"));
     let second = layout_cache("Onewarrior").expect("the second character's file");
@@ -1445,7 +1450,7 @@ fn the_ui_is_not_up_in_the_frame_between_the_wire_and_the_state() {
         "in the world with the in-game UI up — the first frame a feed may push"
     );
 
-    // Leaving drops it again, before `end_ui_session`'s fresh boot VM can be fed anything.
+    // Leaving drops it again, before the glue's fresh boot VM can be fed anything.
     world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
     assert!(!run_ingame_ui_up(&mut world), "the world is gone with it");
 }
@@ -2049,8 +2054,7 @@ fn a_session_ending_mid_reload_drops_the_load_and_releases_the_loop() {
         .get_resource::<crate::game_loop::UiInitInFlight>()
         .is_some());
 
-    world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
-    super::end_ui_session(&mut world);
+    log_out(&mut world);
     assert!(world
         .get_resource::<crate::game_loop::UiInitInFlight>()
         .is_none());

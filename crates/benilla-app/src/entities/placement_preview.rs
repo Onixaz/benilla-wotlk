@@ -63,7 +63,13 @@ pub(super) struct PreviewModel {
 }
 
 /// Drops the preview and its model with the world (`0x8074ef`-`0x80751c`).
-pub(super) fn clear_placement_preview(
+pub(crate) fn leave_world(world: &mut World) {
+    if world.contains_resource::<PlacementPreview>() {
+        crate::script_calls::step_ran(world.run_system_cached(clear_placement_preview));
+    }
+}
+
+fn clear_placement_preview(
     mut commands: Commands,
     mut preview: ResMut<PlacementPreview>,
     mut emitters: Query<&mut benilla_world::particles::ParticleEmitter>,
@@ -438,7 +444,7 @@ mod tests {
                 r.step();
             }),
             ("world leave", |r| {
-                r.world.run_system_once(clear_placement_preview).unwrap();
+                leave_world(&mut r.world);
             }),
         ];
         for (name, end) in ends {

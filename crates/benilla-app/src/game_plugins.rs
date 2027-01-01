@@ -36,7 +36,6 @@ use crate::tutorial::TutorialPlugin;
 use crate::ui_achievement::UiAchievementPlugin;
 use crate::ui_action::UiActionPlugin;
 use crate::ui_auction::UiAuctionPlugin;
-use crate::ui_aura::UiAuraPlugin;
 use crate::ui_bank::UiBankPlugin;
 use crate::ui_battlefield::BattlefieldPlugin;
 use crate::ui_battlefield_positions::BattlefieldPositionsPlugin;
@@ -218,8 +217,6 @@ impl PluginGroup for GamePlugins {
             // After NetPlugin and SpellPlugin: the GameObject state legs run on a packet behind the
             // object layer's merge, whose edges they read, and the spell go's own handler.
             .add(crate::go_anim::plugin)
-            // After UiActionPlugin, whose `Spells` catalog it shares.
-            .add(UiAuraPlugin)
             // The aura feed every aura reader reads.
             .add(crate::unit_auras::UnitAurasPlugin)
             // After UiActionPlugin, whose `Spells` and `send_spell_cast` it shares.
@@ -1875,8 +1872,8 @@ pub(crate) mod schedule_tests {
          "runs in the challenge packet's handler turn, as 12340's handler fires `DUEL_REQUESTED` (`0x5cfd8b`); a packet before the interface loads has no listener in 12340 either"),
         ("ui_unit.rs", "target_set_tail", Because::Deliberate,
          "the selection setter's tail (`0x524f54`), run at the step of every writer that moved the selection"),
-        ("ui_chat.rs", "end_session_chat", Because::Deliberate,
-         "the session end in `OnExit(InWorld)`: it empties the chat log and clears the game VM's windows, publishing nothing a VM waits for"),
+        ("ui_chat.rs", "end_session", Because::Deliberate,
+         "the chat's step of the game's destroy: it empties the chat log and clears the game VM's windows, publishing nothing a VM waits for"),
         ("ui_chat/recruitment.rs", "signal_chat_windows", Because::Deliberate,
          "never scheduled: it ends the cascade or the mode setter inside its caller's step (a handler, the walk, a `SetCVar` call), as 12340 signals `UPDATE_CHAT_WINDOWS` there (`0x507db3`, `0x507df6`, `0x5082ab`)"),
         ("ui_items/watch.rs", "lock_now", Because::FilledByVm,

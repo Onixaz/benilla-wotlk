@@ -1205,7 +1205,7 @@ pub(super) fn apply_server_moves(
             let yaw = player.seat.map_or(yaw, |s| s.facing());
             // A mover change tears down the outgoing mover's state, as the reference's mover
             // setter halts the mover it takes (`0x6ed7e0` -> `0x6e9980`). A login needs none:
-            // `release_on_session_end` already reset the whole resource.
+            // the game's destroy already reset the whole resource.
             if !first {
                 player.vel_y = 0.0;
                 player.horiz_vel = Vec3::ZERO;
@@ -1954,18 +1954,12 @@ pub(crate) fn movement_destroyed(world: &mut World) {
     p.teleport_wait = None;
 }
 
-/// On a `/logout` or a lost session, reset the whole resource to its boot state, so the next login
-/// owes nothing to the ended one. Whole, not by field: `/logout` roots us for the countdown
-/// (`MiscHandler.cpp:329`) and the next session never unroots, so any kept mover state persists.
-/// The reference also keeps no mover state, shutting the game down on logout.
-pub(super) fn release_on_session_end(
-    mut logouts: MessageReader<crate::net::LoggedOutMessage>,
-    mut lost: MessageReader<crate::net::DisconnectedMessage>,
-    mut player: ResMut<Player>,
-) {
-    // `|`, not `||`: both readers must drain, or the unread one carries into the next frame.
-    if logouts.read().next().is_some() | lost.read().any(|m| m.session_over) {
-        // vmangos re-sends the modes the new session holds (`Player.cpp:19297-19311`).
+/// The game's end resets the whole resource to its boot state, so the next login owes nothing to
+/// the ended one. Whole, not by field: `/logout` roots us for the countdown
+/// (`MiscHandler.cpp:329`) and the next session never unroots, so any kept mover state persists; a
+/// server re-sends the modes the new session holds (`Player.cpp:19297-19311`).
+pub(crate) fn release(world: &mut World) {
+    if let Some(mut player) = world.get_resource_mut::<Player>() {
         *player = Player::default();
     }
 }
@@ -2017,22 +2011,9 @@ mod worldport_teardown_tests {
 #[cfg(test)]
 mod session_end_tests {
     use super::*;
-    use crate::net::{DisconnectedMessage, LoggedOutMessage};
-    use benilla_protocol::SessionEnd;
-
-    fn harness() -> App {
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .init_resource::<Player>()
-            .add_message::<LoggedOutMessage>()
-            .add_message::<DisconnectedMessage>()
-            .add_systems(Update, release_on_session_end);
-        app
-    }
-
     /// A session that ran: in world, moving, every mode granted, the reins in other hands.
-    fn a_session_that_ran(app: &mut App) {
-        let mut p = app.world_mut().resource_mut::<Player>();
+    fn a_session_that_ran(world: &mut World) {
+        let mut p = world.resource_mut::<Player>();
         p.active = true;
         p.modes = super::super::state::MoveModes {
             rooted: true,
@@ -2060,12 +2041,12 @@ mod session_end_tests {
     /// Checked against `Player::default()` whole, so a new field is covered.
     #[test]
     fn a_logout_takes_every_grant_the_ended_session_made() {
-        let mut app = harness();
-        a_session_that_ran(&mut app);
-        app.world_mut().write_message(LoggedOutMessage);
-        app.update();
+        let mut world = World::new();
+        world.init_resource::<Player>();
+        a_session_that_ran(&mut world);
+        release(&mut world);
 
-        let p = app.world().resource::<Player>();
+        let p = world.resource::<Player>();
         assert!(
             p.modes == Default::default(),
             "the granted modes belonged to the mover that just ended — a root that survives \
@@ -2076,43 +2057,6 @@ mod session_end_tests {
             "and nothing else survives either: the session boundary returns the resource to the \
              state `player::setup` inserts at boot"
         );
-    }
-
-    /// A lost session is a different message on a different reader; the `|` draining both matters.
-    #[test]
-    fn a_lost_session_takes_them_too() {
-        let mut app = harness();
-        a_session_that_ran(&mut app);
-        app.world_mut().write_message(DisconnectedMessage {
-            reason: "world stream closed".into(),
-            end: SessionEnd::Lost,
-            session_over: true,
-            kick_reason: 0,
-        });
-        app.update();
-
-        assert!(*app.world().resource::<Player>() == Player::default());
-    }
-
-    /// `session_over: false` (the logout's own teardown, a seamless reconnect) keeps the body ours.
-    #[test]
-    fn a_teardown_that_is_not_the_end_keeps_the_avatar() {
-        let mut app = harness();
-        a_session_that_ran(&mut app);
-        app.world_mut().write_message(DisconnectedMessage {
-            reason: "logged out".into(),
-            end: SessionEnd::LoggedOut,
-            session_over: false,
-            kick_reason: 0,
-        });
-        app.update();
-
-        let p = app.world().resource::<Player>();
-        assert!(
-            p.active,
-            "the session is not over — the avatar is still ours"
-        );
-        assert!(p.modes.rooted, "and so is everything granted to its mover");
     }
 }
 

@@ -1170,9 +1170,7 @@ mod tests {
         );
         world.insert_non_send_resource(UiScript::new().expect("the reloaded VM"));
         assert_eq!(pane(&mut world), (Some(4), Some(1)), "a reload keeps both");
-        world
-            .run_system_once(super::super::channels::end_session_channels)
-            .unwrap();
+        super::super::channels::end_session_channels(&mut world);
         assert_eq!(pane(&mut world), (None, None), "the session clears both");
     }
 

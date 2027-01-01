@@ -268,17 +268,11 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::kit::evict_kit_cache", "Net"),
     ("benilla_app::sound::probe::", "Net"),
     ("benilla_app::sound::zone::report_stream_voices", "Net"),
-    // The game's destroy drops the movement's state (`0x4065e6`), here off the session's end.
-    (
-        "benilla_app::player::wire_in::release_on_session_end",
-        "Net",
-    ),
     ("benilla_app::spell::group_relation::", "Net"),
     ("benilla_app::spell::mods::", "Net"),
     ("benilla_app::tutorial::", "Net"),
     ("benilla_app::ui_action::ranks::", "Net"),
     ("benilla_app::ui_action::track_learned_abilities", "Net"),
-    ("benilla_app::ui_instance::", "Net"),
     ("benilla_app::ui_items::", "Net"),
     ("benilla_app::ui_loot::", "Net"),
     ("benilla_app::ui_script::lifecycle::", "Net"),
@@ -287,9 +281,7 @@ const CENSUS: &[(&str, &str)] = &[
     // read by the key turn clamp `0x6f0f70` and the free-look sync `0x6023d0` through `0x71c1e0`)
     // and the fixed rendered facing (`0x73dab0`), for the movement idle and the gait.
     ("benilla_app::vehicle::refresh_vehicle_rig", "Net"),
-    ("benilla_world::terrain_stream::release_world", "Net"),
     ("benilla_world::view::", "Net"),
-    ("benilla_world::wdl::", "Net"),
     ("benilla_world::world_map::", "Net"),
     // The idle's handler list (`0x47dbc0` -> `0x480ad0`), then the binding and world-mouse edges'
     // end, once every handler that reads them ran.
@@ -3512,16 +3504,19 @@ fn a_new_entry_runs_ahead_of_equal_priorities() {
             WorldFrame
         ]
     );
-    // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`), and the
-    // sound idles' shutdown unregisters the zone sounds then the water sounds (`0x4c9bf6`,
-    // `0x4d276f`).
+    // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`), with the
+    // UI still up; its rest takes the UI's (`0x529112`), the world frame's (`0x4fa3b3`), then the
+    // zone sounds' and the water sounds' (`0x4c9bf6`, `0x4d276f`).
     let mut world = bevy::prelude::World::new();
     world.insert_resource(list);
-    crate::ui_script::destroy_game_head(&mut world);
+    crate::game_destroy::destroy_game_head(&mut world);
     assert_eq!(
         world.resource::<IdleList>().order(),
-        [Console, Ui, Glue, WorldFrame]
+        [Console, Ui, WaterSounds, ZoneSounds, Glue, WorldFrame]
     );
+    world.init_resource::<crate::ui_script::PendingEntryUiLoad>();
+    crate::game_destroy::destroy_game(&mut world, crate::game_destroy::GameEnd::Logout);
+    assert_eq!(world.resource::<IdleList>().order(), [Console, Glue]);
 }
 
 #[derive(Resource, Default)]

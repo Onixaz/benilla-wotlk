@@ -506,9 +506,9 @@ fn a_verb_called_while_the_glue_vm_installs_acts_in_its_call() {
         ..super::tests::accepted()
     });
     world.init_resource::<Messages<GlueLogin>>();
-    world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
     crate::sound::glue_music_rig(&mut world);
-    crate::ui_script::end_ui_session(&mut world);
+    crate::game_destroy::destroy_game(&mut world, crate::game_destroy::GameEnd::Logout);
     let script = world.non_send_resource::<UiScript>();
     assert_eq!(script.vm_kind(), VmKind::Glue);
     let sent = park(&rx);

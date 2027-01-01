@@ -2420,7 +2420,7 @@ fn a_logout_zeroes_a_group_members_target_silently() {
         .expect("a VM")
         .expect("the spy loads");
     rx.try_iter().count();
-    super::lifecycle::end_ui_session(rig.app.world_mut());
+    crate::game_destroy::destroy_game(rig.app.world_mut(), crate::game_destroy::GameEnd::Logout);
     let selection = rig.app.world().resource::<crate::target::Selection>();
     assert_eq!((selection.guid, selection.last), (None, Some(OTHER)));
     assert!(!rx

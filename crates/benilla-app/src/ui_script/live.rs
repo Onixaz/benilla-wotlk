@@ -4976,14 +4976,6 @@ pub(crate) fn queue_unit_signal(world: &mut World, unit: u64, event: &'static st
     }
 }
 
-/// The disconnect runs the game UI's shutdown, which empties the unique signals (`0x52902f`).
-pub(crate) fn clear_unique_signals(
-    In(_): In<benilla_protocol::SessionEvent>,
-    mut signals: NonSendMut<UniqueSignals>,
-) {
-    signals.clear();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

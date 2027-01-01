@@ -74,14 +74,16 @@ fn end_channel_session(channels: &mut ChannelState, walk: &mut ZoneChannelWalk) 
     channels.pane = Default::default();
 }
 
-/// The session-end edge (`OnExit(InWorld)`): a logout, a final drop and the unattended reconnect's
-/// re-entry. A dead socket alone clears nothing: the records go at the chat shutdown (`0x529172` ->
-/// `0x5072b0`), behind the UI shutdown's save and PLAYER_LEAVING_WORLD (`0x529163`).
-pub(super) fn end_session_channels(
-    mut channels: ResMut<ChannelState>,
-    mut walk: ResMut<ZoneChannelWalk>,
-) {
-    end_channel_session(&mut channels, &mut walk);
+/// The records go at the chat's game shutdown (`0x5072b0`): a dead socket alone clears nothing.
+pub(super) fn end_session_channels(world: &mut World) {
+    if !world.contains_resource::<ZoneChannelWalk>() {
+        return;
+    }
+    world.resource_scope(|world, mut walk: Mut<ZoneChannelWalk>| {
+        if let Some(mut channels) = world.get_resource_mut::<ChannelState>() {
+            end_channel_session(&mut channels, &mut walk);
+        }
+    });
 }
 
 /// What the channel verbs read and write at the call: the channel records, the `ZONECHANNELS`

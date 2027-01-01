@@ -1710,7 +1710,6 @@ pub(crate) struct LoginNews<'w, 's> {
     realm_lists: MessageReader<'w, 's, RealmListMessage>,
     disconnects: MessageReader<'w, 's, DisconnectedMessage>,
     results: MessageReader<'w, 's, crate::net::CharActionResultMessage>,
-    char_login_failures: MessageReader<'w, 's, crate::net::CharacterLoginFailedMessage>,
 }
 
 /// The scripted run's pick on the stock screen, once its roster has loaded: the named row's
@@ -2170,7 +2169,6 @@ enum News {
     RosterFailed(u64),
     Roster(Vec<Character>, RosterCause, u64),
     Disconnected(DisconnectedMessage),
-    CharLoginFailed(u8),
 }
 
 /// The native login's messages since the last idle, in the order the manager takes them: the
@@ -2221,11 +2219,6 @@ fn read_news(mut news: LoginNews, abandon: Option<Res<crate::net::LoginAbandon>>
         news.disconnects
             .read()
             .map(|m| News::Disconnected(m.clone())),
-    );
-    out.extend(
-        news.char_login_failures
-            .read()
-            .map(|m| News::CharLoginFailed(m.result)),
     );
     out
 }
@@ -2283,11 +2276,18 @@ pub(crate) fn drive_glue_mgr(world: &mut World) {
             News::Disconnected(msg) => {
                 mgr.on_disconnected(msg.end, msg.session_over, msg.kick_reason);
             }
-            News::CharLoginFailed(result) => mgr.on_char_login_failed(result),
         });
     }
     step(world, |_, mgr, _| mgr.tick());
     scripted_pick(world);
+}
+
+/// A refused character login, in its handler (`0x6b20a7` -> `0x4066a0`), ahead of the character
+/// screen it comes back to.
+pub(crate) fn character_login_refused(world: &mut World, result: u8) {
+    if let Some(mut mgr) = world.get_resource_mut::<GlueMgr>() {
+        mgr.on_char_login_failed(result);
+    }
 }
 
 /// Send the asks made so far: the login engine's, and the park requests in the order they were

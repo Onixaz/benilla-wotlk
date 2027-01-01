@@ -1214,15 +1214,13 @@ fn map_sets(app: &mut App) {
             WorldStage::Net.in_set(NetStep::Packets),
             (
                 crate::char_select::RealmEntrySet,
-                // What follows the stream into entities: a world left released (the game's
-                // destroy at `0x406510`), a map change announced and its far clip validated
-                // (`0x781430`).
+                // What follows the stream into entities: a map change announced and its far clip
+                // validated (`0x781430`).
                 WorldWork::Net,
             )
                 .in_set(NetStep::Handlers),
             (crate::ui_action::ActionRanks, UiFeed).in_set(NetStep::Raise),
-            // A world left is released, and a map change validated, once the stream into entities
-            // published the edge and named the map.
+            // A map change is validated once the stream into entities named the map.
             WorldWork::Net.after(WorldStage::Net),
             // The layer update: the `OnUpdate` tick, the drains of what its calls asked, the target
             // clicks and selection writers. `CvarSync` is no 12340 step: it fires

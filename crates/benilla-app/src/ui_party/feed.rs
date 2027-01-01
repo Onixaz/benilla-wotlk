@@ -2355,9 +2355,13 @@ mod tests {
     /// `0x5756c0`, `[0xbeb608]` at `0x57573f`), so another character logs in solo.
     #[test]
     fn a_grouped_logout_reads_the_group_until_the_next_game_init() {
-        let mut app = crate::game_plugins::schedule_tests::headless_client();
+        use crate::game_destroy::tests::{hermetic, in_world, ME};
+        let _l = crate::local_state::test_env::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (tmp, _home) = hermetic("grouped");
+        let (mut app, _rx) = in_world();
         let world = app.world_mut();
-        world.resource_mut::<crate::net::SelfGuid>().0 = Some(ME);
         {
             let mut names = world.resource_mut::<NameCache>();
             names.insert_player(ME, "Me".into(), None);
@@ -2373,44 +2377,28 @@ mod tests {
         world
             .resource_mut::<GroupState>()
             .apply_list(GROUPTYPE_RAID, 0, list, ME, None, Some(ME));
-        world.insert_non_send_resource(UiScript::new().unwrap());
-        world
-            .non_send_resource::<UiScript>()
-            .run(
-                r#"SEEN = {}
+        // A CVar carries what the listeners read past the VM's end.
+        crate::ui_script::live::with_live_world(world, |s| {
+            s.run(
+                r#"RegisterCVar("groupSeen", "")
                    local f = CreateFrame("Frame")
                    f:RegisterEvent("PLAYER_LEAVING_WORLD")
                    f:RegisterEvent("PLAYER_LOGOUT")
                    f:SetScript("OnEvent", function(_, e)
-                       SEEN[#SEEN + 1] = e .. ":" .. GetNumPartyMembers() .. ","
-                           .. GetNumRaidMembers() .. "," .. tostring((GetRaidRosterInfo(2)))
-                           .. "," .. GetLootMethod() .. "," .. GetPartyLeaderIndex()
+                       SetCVar("groupSeen", GetCVar("groupSeen") .. e .. ":" .. GetNumPartyMembers()
+                           .. "," .. GetNumRaidMembers() .. "," .. tostring((GetRaidRosterInfo(2)))
+                           .. "," .. GetLootMethod() .. "," .. GetPartyLeaderIndex() .. " ")
                    end)"#,
             )
-            .unwrap();
-        // The logout's teardown handlers, the active player's guid among what they clear.
-        crate::net::handlers::dispatch(
-            world,
-            vec![benilla_protocol::SessionEvent::Disconnected {
-                reason: "logged out".into(),
-                end: benilla_protocol::SessionEnd::LoggedOut,
-            }],
-        );
+        })
+        .expect("a VM")
+        .unwrap();
+        // The logout's destroy, our player's guid among what it clears.
+        crate::net::handlers::dispatch(world, vec![benilla_protocol::SessionEvent::LoggedOut]);
         assert_eq!(world.resource::<crate::net::SelfGuid>().0, None);
-        crate::ui_script::live::with_live_world(world, |s| {
-            s.fire_event("PLAYER_LEAVING_WORLD", Vec::new());
-            s.fire_event("PLAYER_LOGOUT", Vec::new());
-        });
-        let seen: Vec<String> = world
-            .non_send_resource::<UiScript>()
-            .eval("return SEEN")
-            .unwrap();
         assert_eq!(
-            seen,
-            [
-                "PLAYER_LEAVING_WORLD:1,2,Me,group,0",
-                "PLAYER_LOGOUT:1,2,Me,group,0"
-            ]
+            world.resource::<crate::cvars::Cvars>().get("groupSeen"),
+            Some("PLAYER_LEAVING_WORLD:1,2,Me,group,0 PLAYER_LOGOUT:1,2,Me,group,0 ")
         );
         // The next world entry, this character or another, runs the game init ahead of the UI
         // init and the login.
@@ -2467,6 +2455,7 @@ mod tests {
         let group = world.resource::<GroupState>();
         assert!(group.in_group, "login-burst group list survives entry");
         assert_eq!(group.party.len(), 1);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// The world leave's party part (`0x528d32` -> `0x52d1e0` -> `0x6d44d0`): `CMSG_GROUP_DECLINE` with our object held, pending invite or not; none without it; the group stays.

@@ -15,131 +15,7 @@ use crate::ui_script::request_census_tests::production_files;
 /// with its schedule and the issue that moves it there: (schedule, system, owner). Sorted; it only
 /// shrinks. `scripts/census-owners.sh` fails while an owner is closed.
 const EDGES_LEFT: &[(&str, &str, u32)] = &[
-    // Enter World's save runs inside its call (`0x4d9ed8`), a CVar's callback inside its set
-    // (`0x7668ec`), and the game's destroy (`0x406510`) inside the handler that ends the session.
-    ("Last", "benilla_app::net::session::leave_link", 2322),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::area_trigger::kill_area_triggers",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::cinematic::abandon_on_leaving_world",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::entities::placement_preview::clear_placement_preview",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::minimap::shutdown_game_mask",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::net::session::clear_forced_reactions",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::net::session::forget_loaded_map",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::net::world::reset_phase_mask",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::sound::kit::stop_all_channels",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::sound::reverb::leave_world",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::sound::zone::leave_world",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::spell::inflight::clear_on_world_leave",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::target::clear_world_frame_relative",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::tutorial::on_world_leave",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::ui_achievement::end_session",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::ui_aura::end_session_tracking",
-        2322,
-    ),
-    ("OnExit(InWorld)", "benilla_app::ui_char::free_skills", 2322),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::ui_chat::channels::end_session_channels",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::ui_chat::end_session_chat",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::ui_dialog_verbs::area_spirit_healer_leave_world",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::ui_dressup::drop_rooms",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::ui_lfg::shutdown_game",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::ui_mirror::shutdown_game",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::ui_reputation::shutdown",
-        2322,
-    ),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::ui_script::lifecycle::end_ui_session",
-        2322,
-    ),
-    ("OnExit(InWorld)", "benilla_app::ui_talent::shutdown", 2322),
-    (
-        "OnExit(InWorld)",
-        "benilla_app::ui_tradeskill::shutdown_game",
-        2322,
-    ),
+    // A CVar's callback runs inside its set (`0x7668ec`).
     (
         "PreUpdate",
         "benilla_app::ui_script::resolve_ui_scale",
@@ -200,6 +76,7 @@ const EDGES_KEPT: &[(&str, &str, &str)] = &[
     ("OnEnter(InWorld)", "benilla_app::spell::mods::clear_on_world_enter", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x8100e0`"),
     ("OnEnter(InWorld)", "benilla_app::swing_refusal::on_world_enter", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: the latch with the rest of the UI's game state"),
     ("OnEnter(InWorld)", "benilla_app::ui_script::lifecycle::arm_entry_ui_load", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: the UI load (`0x4db8f5`), which the glue idle runs once the cover has been drawn"),
+    ("OnTransition { exited: InWorld, entered: InWorld }", "benilla_app::game_destroy::destroy_kept_game", "no 12340 step: an unattended run reconnects a lost link with its game still up, and its next entry destroys that game first (`0x406510`), ahead of the init's own steps"),
     ("PreUpdate", "benilla_app::bindings::layout::record_layout_names", "the window's messages made ready, ahead of the input pass that reads them: each key's name on its layout"),
     ("PreUpdate", "benilla_app::capture::probe_taxi::hold_w_post_land", "an instrument: a probe's key"),
     ("PreUpdate", "benilla_app::capture::probes::act::fire_probe_key", "an instrument: a probe's key"),

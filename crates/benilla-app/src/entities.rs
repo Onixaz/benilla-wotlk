@@ -116,7 +116,7 @@ use spell_fx::{attach_spell_fx, resolve_spell_fx};
 
 /// The object a ground-targeted spell would place, drawn at the cursor.
 mod placement_preview;
-pub(crate) use placement_preview::PlacementPreview;
+pub(crate) use placement_preview::{leave_world as drop_placement_preview, PlacementPreview};
 
 /// Dest-anchored spell effects: a DynamicObject's area visual and a cast's burst at its point.
 pub(crate) mod dest_fx;
@@ -1018,11 +1018,6 @@ impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MapLinks>()
             .init_resource::<PlacementPreview>()
-            // Leaving the world frees the preview (`0x8074ef`).
-            .add_systems(
-                OnExit(crate::char_select::ClientState::InWorld),
-                placement_preview::clear_placement_preview,
-            )
             .add_observer(queue_map_link_order);
         app.add_message::<mount::MountDropped>();
         app.add_plugins(UnitPreAnimatePlugin);

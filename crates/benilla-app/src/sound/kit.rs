@@ -2004,10 +2004,13 @@ pub(super) fn apply_kit_debug(
     info!("sound debug: kit \"{query}\" played x{copies}");
 }
 
-/// `OnExit(InWorld)`: every live kit channel dies with the world; the glue screens' clicks start
-/// after this edge.
-fn stop_all_channels(mut out: NonSendMut<SoundOutput>) {
-    out.advanced.clear(); // `0x40665a`
+/// Every live kit channel stops with the game (`0x40665a`), ahead of the glue screens' clicks.
+pub(crate) fn stop_all_channels(world: &mut World) {
+    let Some(mut out) = world.get_non_send_resource_mut::<SoundOutput>() else {
+        return;
+    };
+    let out = &mut *out;
+    out.advanced.clear();
     let n = out.channels.len();
     for ch in &mut out.channels {
         ch.handle.stop(mixer::declick());
@@ -2057,10 +2060,6 @@ pub(super) fn plugin(app: &mut App) {
             evict_kit_cache
                 .before(super::poll_mix_health)
                 .in_set(crate::game_loop::NetStep::Startup),
-        )
-        .add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
-            stop_all_channels,
         );
 }
 
@@ -2780,8 +2779,7 @@ mod tests {
         rig.frames(3, 0.1);
         let duck = |rig: &mut Rig| rig.out().advanced.duck(SoundCategory::Music, None);
         assert_eq!((rig.out().channels.len(), duck(&mut rig)), (1, 0.25));
-        bevy::ecs::system::RunSystemOnce::run_system_once(&mut rig.world, stop_all_channels)
-            .expect("the world's exit");
+        stop_all_channels(&mut rig.world);
         assert_eq!(duck(&mut rig), 1.0);
         rig.frames(3, 0.1);
         assert!(rig.out().channels.is_empty() && rig.out().advanced.idle());

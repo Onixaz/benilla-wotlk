@@ -12,20 +12,10 @@ use benilla_protocol::messages::{
 use benilla_protocol::{ObjectFields, OwnerFallback};
 use benilla_ui::script::{AuraFacts, AuraState, UnitAuraSlots};
 
-use crate::char_select::ClientState;
 use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, Reputations};
 use crate::target::{is_friendly, Factions};
 use crate::ui_action::Spells;
 use crate::unit_auras::{AuraRank, ListRules, UnitAura, UnitAuras};
-
-/// Adds the session's tracking reset.
-pub(crate) struct UiAuraPlugin;
-
-impl Plugin for UiAuraPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_systems(OnExit(ClientState::InWorld), end_session_tracking);
-    }
-}
 
 /// What one listed aura is built from, with the spell tables and the clock offset. `expires_at` is
 /// on the real clock.
@@ -641,8 +631,8 @@ pub(crate) fn aura_vision_moved(world: &mut World, changed: u8) {
 
 /// The session's end zeroes the tracking spell, as the next session's start does (`0x58383f`), so
 /// nothing reaches the next character's minimap.
-fn end_session_tracking(tracking: Option<ResMut<crate::unit_auras::TrackingSpell>>) {
-    if let Some(mut tracking) = tracking {
+pub(crate) fn end_session_tracking(world: &mut World) {
+    if let Some(mut tracking) = world.get_resource_mut::<crate::unit_auras::TrackingSpell>() {
         tracking.0 = 0;
     }
 }

@@ -32,10 +32,13 @@ pub(crate) use motion::{flush_relay, leave_transport, store_queued_speeds};
 pub(crate) use motion::{PendingMove, RelayMove};
 pub(crate) use objects::{run_monster_move, tear_down, STAND_STATE_DEAD, UNIT_FLAG2_FEIGN_DEATH};
 pub(crate) use parked::ParkedObjects;
-pub(crate) use world::clear_world_state;
+pub(crate) use world::{clear_world_state, reset_phase_mask};
 mod session;
 mod world;
-pub(crate) use session::{control_flag_half, new_world_load_due, run_new_world_load, LoadedMap};
+pub(crate) use session::{
+    clear_forced_reactions, control_flag_half, drop_every_object, new_world_load_due,
+    run_new_world_load, LoadedMap,
+};
 
 pub(crate) use apply::{apply_net_updates, tag_self_player};
 pub(crate) use handlers::NetHandlerApp;
@@ -143,10 +146,8 @@ impl Plugin for NetPlugin {
             .add_message::<WorldAuthMessage>()
             .add_message::<RosterFailedMessage>()
             .add_message::<CharActionResultMessage>()
-            .add_message::<CharacterLoginFailedMessage>()
             .add_message::<EnteredWorldMessage>()
             .add_message::<ServerSaidMessage>()
-            .add_message::<LoggedOutMessage>()
             .add_message::<LoginStageMessage>()
             .add_message::<LoginQueuedMessage>()
             .add_message::<LoginFailedMessage>()
@@ -2317,7 +2318,7 @@ pub(crate) enum ClientCommand {
     ClearTradeItem {
         trade_slot: u8,
     },
-    /// `CMSG_LOGOUT_REQUEST`: `SMSG_LOGOUT_COMPLETE` becomes a [`LoggedOutMessage`] and a
+    /// `CMSG_LOGOUT_REQUEST`: `SMSG_LOGOUT_COMPLETE` runs the game's destroy ([`crate::game_destroy`]) and a
     /// reconnect to character select.
     Logout,
     /// `CMSG_LOGOUT_CANCEL`; acked by `SMSG_LOGOUT_CANCEL_ACK`.
@@ -2940,13 +2941,6 @@ pub(crate) struct CharActionResultMessage {
     pub(crate) code: u8,
 }
 
-/// `SMSG_CHARACTER_LOGIN_FAILED`: the picked character was refused. `result` is the raw reason,
-/// read by the glue manager (`crate::ui_script::glue_mgr`).
-#[derive(Message, Clone, Copy)]
-pub(crate) struct CharacterLoginFailedMessage {
-    pub(crate) result: u8,
-}
-
 /// We entered the world.
 #[derive(Message)]
 pub(crate) struct EnteredWorldMessage {
@@ -2977,10 +2971,6 @@ pub(crate) struct ServerSaidMessage {
     pub(crate) text: String,
 }
 
-/// `SMSG_LOGOUT_COMPLETE`: back to character select. The drain tears down our own entity.
-#[derive(Message)]
-pub(crate) struct LoggedOutMessage;
-
 /// A login stage, shown as its `LOGIN_STATE_*` string.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct LoginStageMessage {
@@ -3002,7 +2992,7 @@ pub(crate) struct DisconnectedMessage {
     pub(crate) reason: String,
     pub(crate) end: benilla_protocol::SessionEnd,
     /// The reference's `DISCONNECTED_FROM_SERVER`: back at the account screen, nothing retried.
-    /// Decided once in [`Self::new`], so its four readers (teardown, screen, cover, credentials)
+    /// Decided once in [`Self::new`], so its readers (the destroy, the screen, the credentials)
     /// cannot disagree.
     pub(crate) session_over: bool,
     /// The last [`KickReason`], `DISCONNECTED_FROM_SERVER`'s argument.

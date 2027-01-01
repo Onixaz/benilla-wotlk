@@ -73,6 +73,14 @@ pub(crate) use spell::LoopRig;
 pub(crate) use ui::{play_item_pickup, play_item_sound};
 pub(crate) use water::{LineCrossings, SplashLine};
 pub(crate) use zone::clear_for_new_world;
+
+/// The sound half of the game's destroy: the zone sounds' shutdown (`0x4c9bf0`), then every sound's
+/// stop (`0x40665a`).
+pub(crate) fn end_game(world: &mut World) {
+    zone::leave_world(world);
+    reverb::leave_world(world);
+    kit::stop_all_channels(world);
+}
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;
 

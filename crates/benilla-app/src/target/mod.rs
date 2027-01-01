@@ -175,8 +175,10 @@ pub(crate) struct WorldFrameRelative(pub(crate) bool);
 
 /// The world frame dies with the world (`0x4fa3b3`), and the next one's create starts its relative
 /// bit clear (`0x4facd1`).
-fn clear_world_frame_relative(mut relative: ResMut<WorldFrameRelative>) {
-    relative.0 = false;
+pub(crate) fn clear_world_frame_relative(world: &mut World) {
+    if let Some(mut relative) = world.get_resource_mut::<WorldFrameRelative>() {
+        relative.0 = false;
+    }
 }
 
 /// Whether the world frame holds the mouse focus this layer update (`0x4fa091`, `0x4fa094`), read
@@ -473,10 +475,6 @@ impl Plugin for TargetPlugin {
             .init_resource::<FocusFrameUnit>()
             .init_resource::<WorldFrameFocus>()
             .init_resource::<WorldFrameRelative>()
-            .add_systems(
-                OnExit(crate::char_select::ClientState::InWorld),
-                clear_world_frame_relative,
-            )
             .init_resource::<ReticleCell>()
             .init_resource::<MouseoverGuid>()
             .init_resource::<HoveredObject>()

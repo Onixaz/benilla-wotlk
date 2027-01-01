@@ -216,9 +216,6 @@ pub(crate) struct LoadingScreen {
     /// The art resolved is the wide companion: the area is 16:10, else 4:3. Each resolve sets it
     /// (`0x409f5c` clears it before the pick); a screen with no art keeps the last one's.
     wide: bool,
-    /// Plain black cover with no art or bar, for the world→glue cut; dropped once the state leaves
-    /// `InWorld`.
-    blackout: bool,
     /// Consecutive presentable frames while active ([`CLEAR_AFTER_READY_FRAMES`]).
     ready_frames: u32,
     /// Bar fill, 0..1, monotonic within a load: the raw residency ratio dips as the view moves.
@@ -315,7 +312,6 @@ impl LoadingScreen {
     fn raise(&mut self, reason: &str, awaiting_snap: bool, map: Option<u32>, now: f32) {
         self.active = true;
         self.opaque = true;
-        self.blackout = false;
         self.awaiting_snap = awaiting_snap;
         self.map = map;
         self.ready_frames = 0;
@@ -389,7 +385,6 @@ impl LoadingScreen {
     fn dismiss(&mut self) {
         self.active = false;
         self.opaque = false;
-        self.blackout = false;
         self.tip_dropped = true;
         // The reference clears the texture handle here: the next screen resolves its own art.
         self.art = None;
@@ -678,6 +673,16 @@ pub(crate) fn raise_for_entry(world: &mut World) {
     }
 }
 
+/// The game's destroy disables the screen (`0x406510`) whatever raised it.
+pub(crate) fn disable(world: &mut World) {
+    if let Some(mut screen) = world.get_resource_mut::<LoadingScreen>() {
+        if screen.active {
+            info!("loading screen: down (the game's destroy)");
+            screen.dismiss();
+        }
+    }
+}
+
 /// Our player's init drops the screen, or makes it see-through aboard a transport, unless it
 /// started a cinematic, whose begin drops it (`0x6e81b8`-`0x6e81d3`, `0x527fe0`).
 pub(crate) fn see_through_at_create(world: &mut World) {
@@ -889,12 +894,10 @@ pub(crate) fn drive_loading_screen(
         Res<State<crate::char_select::ClientState>>,
         MessageReader<crate::net::WorldportMessage>,
         MessageReader<crate::net::TeleportMessage>,
-        MessageReader<crate::net::LoggedOutMessage>,
-        MessageReader<crate::net::DisconnectedMessage>,
-        MessageReader<crate::net::CharacterLoginFailedMessage>,
     ),
 ) {
-    let (state, mut worldports, mut teleports, mut logouts, mut lost, mut refusals) = edges;
+    let (state, mut worldports, mut teleports) = edges;
+    let in_world = *state.get() == crate::char_select::ClientState::InWorld;
     let (progress, focus) = (&stream.0, &stream.1);
     let (entry_ui_pending, ui_in_flight, entry_ui_progress) = entry_ui;
     let ui_loading = entry_ui_pending.is_some() || ui_in_flight.is_some();
@@ -914,9 +917,10 @@ pub(crate) fn drive_loading_screen(
     let player_settling = player.as_ref().is_some_and(|p| p.settling);
 
     // --- The edges. ---
-    // A snap never re-raises a live screen ([`LoadingScreen::far_snap`]).
+    // A snap never re-raises a live screen ([`LoadingScreen::far_snap`]), nor one the character's
+    // end behind it took down ([`disable`]).
     for w in worldports.read() {
-        if screen.far_snap(w.map_id) {
+        if in_world && screen.far_snap(w.map_id) {
             screen.raise("worldport", false, Some(w.map_id), now);
             // 12340 raises none here, so ours hides nothing.
             screen.see_through();
@@ -927,40 +931,11 @@ pub(crate) fn drive_loading_screen(
     if teleported {
         screen.snap_landed(None);
     }
-    // Logout, a lost session or a refused login: `CharSelect` applies next frame, so cover the torn
-    // down world with black (the reference's world→glue cut), and disarm a snap that will not come.
-    let session_over = lost.read().any(|m| m.session_over);
-    let refused = refusals.read().next().is_some();
-    if logouts.read().next().is_some() || session_over || refused {
-        screen.active = true;
-        screen.see_through();
-        screen.blackout = true;
-        screen.awaiting_snap = false;
-        screen.ready_frames = 0;
-        info!(
-            "loading screen: blackout ({})",
-            if session_over {
-                "session lost"
-            } else if refused {
-                "character login refused"
-            } else {
-                "logout"
-            }
-        );
-    }
-    if screen.blackout && *state.get() != crate::char_select::ClientState::InWorld {
-        // The glue is up (it renders above this root); the cover's job is done.
-        screen.dismiss();
-    }
 
     // --- Backstop: the ground under the focus is not resident and nothing raised us. In world
     // only, since behind the glue nothing loads; and only while the focus is the body, since in a
     // cinematic or free-fly residency describes the camera's tile. ---
-    if !screen.active
-        && !progress.focus_resident
-        && focus.follows_body()
-        && *state.get() == crate::char_select::ClientState::InWorld
-    {
+    if !screen.active && !progress.focus_resident && focus.follows_body() && in_world {
         // Same map by construction: the ground under the body.
         screen.raise("focus not resident", false, map_id, now);
     }
@@ -975,11 +950,7 @@ pub(crate) fn drive_loading_screen(
         _ => false,
     };
     screen.last_pos = body;
-    if relocated
-        && !screen.active
-        && *state.get() == crate::char_select::ClientState::InWorld
-        && !(progress.is_ready() && progress.presentable())
-    {
+    if relocated && !screen.active && in_world && !(progress.is_ready() && progress.presentable()) {
         screen.raise("teleport, destination not presentable", false, map_id, now);
     }
 
@@ -1025,7 +996,7 @@ pub(crate) fn drive_loading_screen(
         }
     }
 
-    if screen.active && !screen.blackout {
+    if screen.active {
         resolve_art(
             &mut screen,
             &window,
@@ -1134,36 +1105,34 @@ pub(crate) fn paint_loading_screen(
         color: [0.0, 0.0, 0.0, 1.0],
         ..default()
     });
-    if !screen.blackout {
-        let aspect = if screen.wide {
-            WIDE_BACKDROP_ASPECT
-        } else {
-            BACKDROP_ASPECT
-        };
-        let area = fit_area(window, aspect);
-        match (screen.ship.as_ref(), ship.as_deref()) {
-            // The route, when one drew, replaces the art, tip and bar (`0x40a270` → `0x409010`).
-            (Some(route), Some(data)) => {
-                sheet_tile_quads(area, &data.tiles, out);
-                route_quads(area, route, screen.displayed, &data.elements, out);
+    let aspect = if screen.wide {
+        WIDE_BACKDROP_ASPECT
+    } else {
+        BACKDROP_ASPECT
+    };
+    let area = fit_area(window, aspect);
+    match (screen.ship.as_ref(), ship.as_deref()) {
+        // The route, when one drew, replaces the art, tip and bar (`0x40a270` → `0x409010`).
+        (Some(route), Some(data)) => {
+            sheet_tile_quads(area, &data.tiles, out);
+            route_quads(area, route, screen.displayed, &data.elements, out);
+        }
+        _ => {
+            // The art (`0x4085a0`), or black: a null handle draws no quad. The tip draws only
+            // with the resolved art (`0x4085a3`-`0x4085b2`), laid out in window space and
+            // clipped to the art area (`0x40867f`); the bar draws either way.
+            if let Some(art) = &screen.art {
+                out.push(UiQuad {
+                    rect: area,
+                    texture: Some(art.clone()),
+                    ..default()
+                });
+                if let Some(atlas) = atlas.as_deref() {
+                    out.extend_from_slice(tips.quads(atlas, window, area));
+                }
             }
-            _ => {
-                // The art (`0x4085a0`), or black: a null handle draws no quad. The tip draws only
-                // with the resolved art (`0x4085a3`-`0x4085b2`), laid out in window space and
-                // clipped to the art area (`0x40867f`); the bar draws either way.
-                if let Some(art) = &screen.art {
-                    out.push(UiQuad {
-                        rect: area,
-                        texture: Some(art.clone()),
-                        ..default()
-                    });
-                    if let Some(atlas) = atlas.as_deref() {
-                        out.extend_from_slice(tips.quads(atlas, window, area));
-                    }
-                }
-                if let Some(bar) = bar.as_deref() {
-                    bar_quads(area, screen.displayed, bar, out);
-                }
+            if let Some(bar) = bar.as_deref() {
+                bar_quads(area, screen.displayed, bar, out);
             }
         }
     }

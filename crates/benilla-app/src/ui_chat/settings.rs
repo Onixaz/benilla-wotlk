@@ -966,7 +966,7 @@ POSITION "
         dir.join("chat-cache.txt")
     }
 
-    /// A rename right before a `/reload`, which never crosses `OnExit(InWorld)`, reaches the file
+    /// A rename right before a `/reload`, which never leaves the world, reaches the file
     /// through the shutdown's save and comes back in the rebuilt VM.
     #[test]
     fn a_window_renamed_just_before_a_reload_reaches_the_file() {
@@ -1131,7 +1131,7 @@ POSITION "
                 }
             },
         );
-        crate::ui_script::end_ui_session(&mut world);
+        crate::game_destroy::destroy_game(&mut world, crate::game_destroy::GameEnd::Logout);
 
         let on_disk = std::fs::read_to_string(&path).expect("the shutdown wrote the file");
         // `Silent`'s join is unanswered, its record still in state 1; a custom record keeps the

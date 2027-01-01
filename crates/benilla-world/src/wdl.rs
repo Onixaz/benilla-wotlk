@@ -43,13 +43,6 @@ impl Plugin for WdlPlugin {
                     // The world at the camera (`0x7831a0` at `0x4faadf`).
                     .in_set(crate::schedule::WorldWork::Update),
             )
-            .add_systems(
-                Update,
-                release_wdl_ring
-                    .run_if(crate::schedule::world_left)
-                    // A world left, released in the poll's turn (the game's destroy at `0x406510`).
-                    .in_set(crate::schedule::WorldWork::Net),
-            )
             .init_resource::<crate::occlusion::OcclusionQueries>()
             .init_resource::<crate::occlusion::WorldLowDetail>()
             // The horizon's area cull (`0x791980` at `0x79a84b`), after the sort table's buckets,
@@ -389,11 +382,15 @@ fn stream_wdl(
     }
 }
 
-/// Leaving the world drops the ring; the parsed `.wdl` stays for `height_under`.
-fn release_wdl_ring(mut commands: Commands, streamer: Option<ResMut<WdlStreamer>>) {
-    let Some(mut streamer) = streamer else { return };
-    for (_, e) in streamer.loaded.drain() {
-        commands.entity(e).despawn();
+/// Leaving the world ([`crate::schedule::leave_world`]) drops the ring; the parsed `.wdl` stays for
+/// `height_under`.
+pub(crate) fn release_ring(world: &mut World) {
+    let Some(mut streamer) = world.get_resource_mut::<WdlStreamer>() else {
+        return;
+    };
+    let ring: Vec<Entity> = streamer.loaded.drain().map(|(_, e)| e).collect();
+    for e in ring {
+        world.despawn(e);
     }
 }
 

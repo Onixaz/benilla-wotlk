@@ -654,13 +654,12 @@ fn a_signal_queued_during_the_flush_is_dropped() {
     assert_eq!(seen(&app), "", "nothing fires the next frame");
 }
 
-/// A verb's unique signal joins the handlers' queue through the lent view, so the frame fires the log's update once however many sites queue it (`0x5e0c7c`, `0x5e6cb9`, `0x614760`); the game UI's shutdown at a disconnect empties the queue (`0x52902f`), so nothing fires at the next login.
+/// A verb's unique signal joins the handlers' queue through the lent view, so the frame fires the log's update once however many sites queue it (`0x5e0c7c`, `0x5e6cb9`, `0x614760`); the UI's shutdown empties the queue (`0x52902f`), so nothing fires at the next login.
 #[test]
-fn a_verbs_unique_signal_shares_the_queue_and_a_disconnect_empties_it() {
-    use super::live::{clear_unique_signals, flush_unique_signals, UniqueSignals};
+fn a_verbs_unique_signal_shares_the_queue_and_the_shutdown_empties_it() {
+    use super::live::{flush_unique_signals, UniqueSignals};
     let mut app = App::new();
     app.init_non_send_resource::<UniqueSignals>()
-        .net_handler(SessionEventKind::Disconnected, clear_unique_signals)
         .add_systems(Update, flush_unique_signals);
     let s = UiScript::new().unwrap();
     s.run(
@@ -690,13 +689,7 @@ fn a_verbs_unique_signal_shares_the_queue_and_a_disconnect_empties_it() {
     super::live::with_live_world(app.world_mut(), |s| {
         s.run("CollapseQuestHeader(0)").unwrap()
     });
-    dispatch(
-        app.world_mut(),
-        vec![SessionEvent::Disconnected {
-            reason: String::new(),
-            end: benilla_protocol::SessionEnd::LoggedOut,
-        }],
-    );
+    super::lifecycle::shutdown_tail(app.world_mut());
     app.update();
     assert_eq!(seen(&app), "", "the shutdown emptied the queue");
 }

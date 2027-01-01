@@ -2067,8 +2067,7 @@ mod tests {
             .init_resource::<Reputations>()
             .init_resource::<crate::ui_party::GroupState>()
             .insert_resource(NetCommands(tx))
-            .insert_resource(crate::net::SelfGuid(Some(ME)))
-            .add_plugins(crate::ui_aura::UiAuraPlugin);
+            .insert_resource(crate::net::SelfGuid(Some(ME)));
         app.insert_non_send_resource(UiScript::new().unwrap());
 
         // We at the origin, party1 (`A`) 5 yards off with a pet 15 yards off, the mob 20 yards

@@ -642,32 +642,19 @@ fn a_monster_bubble_reads_a_doubled_percent_as_one() {
     assert_eq!(super::feed::unescape_percent("100%"), "100%");
 }
 
-/// The chat session end zeroes both logging flags (`0x5072d6`), and it runs at the unattended
-/// reconnect's re-entry, an exit from the world to the world.
+/// The chat's game shutdown zeroes both logging flags (`0x5072d6`).
 #[test]
-fn the_session_end_zeroes_the_logging_flags_at_a_reconnects_re_entry() {
-    use crate::char_select::ClientState;
-    let mut app = App::new();
-    app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-        .insert_state(ClientState::InWorld)
-        .init_resource::<super::ChatLog>()
-        .init_resource::<super::frames::ChatWindows>()
-        .init_resource::<super::logging::CombatLogFile>()
-        .add_systems(OnExit(ClientState::InWorld), super::end_session_chat);
+fn the_session_end_zeroes_the_logging_flags() {
+    let mut world = World::new();
+    world.init_resource::<super::ChatLog>();
+    world.init_resource::<super::frames::ChatWindows>();
+    world.init_resource::<super::logging::CombatLogFile>();
     let mut s = UiScript::new().unwrap();
     s.set_logging_flags(true, true);
-    app.insert_non_send_resource(s);
-    app.update();
+    world.insert_non_send_resource(s);
+    super::end_session(&mut world);
     assert_eq!(
-        app.world().non_send_resource::<UiScript>().logging_flags(),
-        (true, true)
-    );
-    app.world_mut()
-        .resource_mut::<NextState<ClientState>>()
-        .set(ClientState::InWorld);
-    app.update();
-    assert_eq!(
-        app.world().non_send_resource::<UiScript>().logging_flags(),
+        world.non_send_resource::<UiScript>().logging_flags(),
         (false, false)
     );
 }

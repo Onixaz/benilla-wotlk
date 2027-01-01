@@ -218,10 +218,7 @@ impl Plugin for CinematicPlugin {
                 hide_cursor
                     .in_set(crate::player::CameraSeatSet)
                     .after(drive),
-            )
-            // Leaving the world drops a cinematic with no ack, as the reference's teardown does
-            // (it clears the flag and sends no `CMSG_COMPLETE_CINEMATIC`).
-            .add_systems(OnExit(ClientState::InWorld), abandon_on_leaving_world);
+            );
     }
 }
 
@@ -634,11 +631,12 @@ pub(crate) fn stop_in(world: &mut World) {
     });
 }
 
-/// Leaving the world drops a cinematic without acking; the socket goes with it.
-fn abandon_on_leaving_world(
-    mut cine: ResMut<Cinematic>,
-    mut fade: ResMut<crate::screen_fade::ScreenFade>,
-) {
+/// Leaving the world drops a cinematic with no `CMSG_COMPLETE_CINEMATIC`, as the reference's world
+/// leave clears its flag alone (`0x528c30`).
+pub(crate) fn abandon_on_leaving_world(world: &mut World) {
+    let Some(mut cine) = world.get_resource_mut::<Cinematic>() else {
+        return;
+    };
     if let Some(play) = cine.playing.take() {
         info!("cinematic: {} abandoned (left the world)", play.sequence_id);
     }
@@ -649,7 +647,9 @@ fn abandon_on_leaving_world(
     cine.stop_owed = false;
     cine.unshot = false;
     // Clear any fade: the glue comes up next and must not sit behind our black.
-    fade.clear();
+    if let Some(mut fade) = world.get_resource_mut::<crate::screen_fade::ScreenFade>() {
+        fade.clear();
+    }
 }
 
 /// Fire the `CINEMATIC_START`/`CINEMATIC_STOP` edges with the `World` lent (`0x527fec`,
@@ -876,8 +876,7 @@ mod ack_ledger {
         app.insert_resource(Cinematic::playing_for_test());
         app.insert_resource(net);
         app.init_resource::<crate::screen_fade::ScreenFade>();
-        app.add_systems(Update, abandon_on_leaving_world);
-        app.update();
+        abandon_on_leaving_world(app.world_mut());
         assert_eq!(acks(&rx), 0);
         assert!(!app.world().resource::<Cinematic>().is_playing());
     }
