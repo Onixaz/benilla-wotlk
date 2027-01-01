@@ -1050,7 +1050,8 @@ fn rebuild_ui_mesh(
             }
             continue;
         }
-        // Explicit corners (the cooldown pie's wedge) are exact: no clip, rotation or reprojection.
+        // Explicit corners (the cooldown pie's wedge, an animation's turned quad) are exact: no
+        // clip, rotation or reprojection.
         let plain = if q.corners.is_none() {
             match q.clip {
                 Some(clip) => match clip_quad(q.rect, q.uv, clip) {
@@ -1100,7 +1101,7 @@ fn rebuild_ui_mesh(
                         (c[2], Vec2::from(br)),
                         (c[3], Vec2::from(bl)),
                     ],
-                    [q.color; 4],
+                    vertex_colors(q, q.rect),
                     to_world,
                 );
             }

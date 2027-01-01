@@ -369,6 +369,9 @@ pub struct ExtractedQuad {
     pub z: u64,
     /// `None` when the owning frame's anchors do not resolve; a renderer skips it.
     pub rect: Option<Rect>,
+    /// Where an animation turned or flipped the quad: `rect`'s top left, top right, bottom right
+    /// and bottom left corners are drawn here, y up. `rect` then stays the quad at rest.
+    pub corners: Option<Box<[[f32; 2]; 4]>>,
     /// The effective alpha of the frame, or of a region's owner; a region's own is in `content`.
     pub alpha: f32,
     pub content: QuadContent,

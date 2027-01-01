@@ -4,6 +4,7 @@
 use mlua::{Lua, Value};
 
 use super::lua::fire;
+use super::quad::Move;
 use super::{
     is_delaying, update_progress, AnimStore, Kind, Owner, BOUNCE, FINISHED, FORWARD, LOOP_STATES,
     NONE, OVERRUN, PAUSED, PENDING_FINISH, REVERSE, STOPPING,
@@ -347,32 +348,41 @@ fn add_alpha(model: &mut Model, owner: Owner, delta: i16) {
     set_alpha_byte(model, owner, v);
 }
 
-/// The translation add: a region's own rect, a frame's every region below it (`0x491c60`).
-fn add_translation(model: &mut Model, owner: Owner, d: (f32, f32)) {
-    if d == (0.0, 0.0) {
-        return;
-    }
+/// A move of the drawn quad: a region's own, or a frame's, which is passed to every region below it
+/// (`0x491c60`, `0x491ce0`, `0x491d70`). Each frame's layer update restores its own regions' quads
+/// (`0x483460`, a FontString's `0x4842a0`), so the move stays only on the owner's regions and on
+/// those of a frame the walk (`0x495320`: stratum, level, link) updates before the owner.
+fn add_move(model: &mut Model, owner: Owner, d: Move) {
     let mut regions = Vec::new();
     match owner {
         Owner::Region(r) => regions.push(r),
         Owner::Frame(h) => {
+            let slot = |f| model.arena.glance(f).map(|g| g.walk_key());
+            let owner = slot(h);
             let mut stack = vec![h];
             while let Some(f) = stack.pop() {
                 if let Some(frame) = model.arena.frame(f) {
-                    regions.extend(frame.regions.iter().copied());
+                    if f == h || slot(f) < owner {
+                        regions.extend(frame.regions.iter().copied());
+                    }
                     stack.extend(frame.children.iter().copied());
                 }
             }
         }
     }
     for r in regions {
-        let o = model.anims.offsets.entry(r).or_insert((0.0, 0.0));
-        o.0 += d.0;
-        o.1 += d.1;
+        model.anims.moves.entry(r).or_default().push(d);
     }
 }
 
-/// `Apply(progress)`: Alpha (`0x498330`) and Translation (`0x498040`) draw; the rest do nothing.
+fn add_translation(model: &mut Model, owner: Owner, d: (f32, f32)) {
+    if d != (0.0, 0.0) {
+        add_move(model, owner, Move::Translate(d.0, d.1));
+    }
+}
+
+/// `Apply(progress)`: Alpha (`0x498330`), Translation (`0x498040`), Rotation (`0x498090`) and
+/// Scale (`0x4980f0`).
 fn apply(lua: &Lua, a: u32, progress: f32) {
     with(lua, |m| {
         let Some(anim) = m.anims.anims.get(&a) else {
@@ -384,9 +394,50 @@ fn apply(lua: &Lua, a: u32, progress: f32) {
         match anim.kind {
             Kind::Alpha(change) => add_alpha(m, owner, (f32::from(change) * progress) as i16),
             Kind::Translation(x, y) => add_translation(m, owner, (x * progress, y * progress)),
-            _ => {}
+            Kind::Rotation(angle, origin) => {
+                let radians = angle * progress;
+                if radians != 0.0 {
+                    add_move(m, owner, Move::Rotate { origin, radians });
+                }
+            }
+            Kind::Scale(x, y, origin) => {
+                let shrink = ((1.0 - x) * progress, (1.0 - y) * progress);
+                if shrink != (0.0, 0.0) {
+                    add_move(m, owner, Move::Scale { origin, shrink });
+                }
+            }
+            Kind::Plain | Kind::Path => {}
         }
     });
+}
+
+/// The undo of a full apply after a loop overran: the negative progress (`0x497700`), but for
+/// Scale its own (`0x498150`), which divides each corner's distance by `1 - scale`, not by the
+/// scale; 12340 was seen to draw a short repeating Scale of 2 upside down and oversized.
+fn undo(lua: &Lua, a: u32) {
+    let scale = with_store(lua, |s| {
+        let anim = s.anims.get(&a)?;
+        let Kind::Scale(x, y, origin) = anim.kind else {
+            return None;
+        };
+        Some((s.groups.get(&anim.group)?.owner, x, y, origin))
+    });
+    let Some((owner, x, y, origin)) = scale else {
+        apply(lua, a, -1.0);
+        return;
+    };
+    let back = |v: f32| {
+        let d = 1.0 - v;
+        if d.abs() < f32::EPSILON * 2.0 {
+            0.0
+        } else {
+            1.0 - 1.0 / d
+        }
+    };
+    let shrink = (back(x), back(y));
+    if shrink != (0.0, 0.0) {
+        with(lua, |m| add_move(m, owner, Move::Scale { origin, shrink }));
+    }
 }
 
 /// The animation's update (`0x498d50`): done, and the time consumed.
@@ -520,7 +571,7 @@ fn advance_loop_state(lua: &Lua, g: u32, elapsed: f32, remaining: f32) {
             );
             if overrun {
                 for a in play {
-                    apply(lua, a, -1.0);
+                    undo(lua, a);
                 }
                 with_store(lua, |s| {
                     if let Some(x) = s.groups.get_mut(&g) {
@@ -691,19 +742,19 @@ pub(crate) fn stop_animating(lua: &Lua, owner: Owner) {
     }
 }
 
-/// The start of a walk's animation steps: the translations clear, as each pass rebuilds them from
-/// zero. Nothing playing and no offset to clear writes nothing and takes no mutable borrow, which
+/// The start of a walk's animation steps: the moves clear, as each pass rebuilds them from
+/// rest. Nothing playing and no move to clear writes nothing and takes no mutable borrow, which
 /// would move the mutation count.
 pub(crate) fn begin_pass(lua: &Lua) {
     {
         let m = lua
             .app_data_ref::<crate::script::ModelCell>()
             .expect("model app_data");
-        if m.anims.offsets.is_empty() {
+        if m.anims.moves.is_empty() {
             return;
         }
     }
-    with(lua, |m| m.anims.offsets.clear());
+    with(lua, |m| m.anims.moves.clear());
 }
 
 /// The frames whose layer update animates: each owner with a playing or paused group, a region's

@@ -237,3 +237,306 @@ fn a_texture_made_from_a_template_gets_its_animations() {
     )
     .unwrap();
 }
+
+/// An 80 by 80 texture in the middle of a 200 by 200 frame, with a FontString, playing nothing.
+fn icon() -> UiScript {
+    let mut s = UiScript::new().unwrap();
+    s.run(
+        r#"F = CreateFrame("Frame", "IconF", UIParent) F:SetSize(200, 200) F:SetPoint("CENTER")
+        T = F:CreateTexture() T:SetSize(80, 80) T:SetPoint("CENTER") T:SetTexture("icon")
+        function play(owner, kind)
+            local g = owner:CreateAnimationGroup()
+            local a = g:CreateAnimation(kind)
+            a:SetDuration(1) a:SetEndDelay(10)
+            g:Play()
+            return a, g
+        end"#,
+    )
+    .unwrap();
+    s.resolve();
+    s
+}
+
+/// The `icon` texture's drawn corners from its centre at rest: TL, TR, BR, BL.
+fn drawn(s: &mut UiScript) -> [[f32; 2]; 4] {
+    s.resolve();
+    let cx: f64 = eval(s, "return (F:GetLeft() + F:GetRight()) / 2");
+    let cy: f64 = eval(s, "return (F:GetBottom() + F:GetTop()) / 2");
+    let quads = s.extract();
+    let q = quads
+        .iter()
+        .find(|q| {
+            matches!(&q.content, crate::script::QuadContent::Texture { path: Some(p), .. } if p == "icon")
+        })
+        .expect("the icon draws");
+    let r = q.rect.unwrap();
+    let c = q.corners.as_deref().copied().unwrap_or([
+        [r.left, r.top],
+        [r.right, r.top],
+        [r.right, r.bottom],
+        [r.left, r.bottom],
+    ]);
+    c.map(|[x, y]| [x - cx as f32, y - cy as f32])
+}
+
+#[track_caller]
+fn at(s: &mut UiScript, want: [[f32; 2]; 4]) {
+    let got = drawn(s);
+    let near = got
+        .iter()
+        .flatten()
+        .zip(want.iter().flatten())
+        .all(|(a, b)| (a - b).abs() < 0.01);
+    assert!(near, "drawn at {got:?}, want {want:?}");
+}
+
+const REST: [[f32; 2]; 4] = [[-40.0, 40.0], [40.0, 40.0], [40.0, -40.0], [-40.0, -40.0]];
+
+/// `0x48ba80`: counter-clockwise about the origin.
+#[test]
+fn a_rotation_turns_the_quad_about_its_origin() {
+    let mut s = icon();
+    s.run(r#"A = play(T, "Rotation") A:SetDegrees(90)"#)
+        .unwrap();
+    s.tick(1.0);
+    // The top left corner goes to the bottom left.
+    at(
+        &mut s,
+        [[-40.0, -40.0], [-40.0, 40.0], [40.0, 40.0], [40.0, -40.0]],
+    );
+
+    let mut s = icon();
+    s.run(r#"A = play(T, "Rotation") A:SetDegrees(180) A:SetOrigin("BOTTOMLEFT", 0, 0)"#)
+        .unwrap();
+    s.tick(0.5);
+    at(
+        &mut s,
+        [
+            [-120.0, -40.0],
+            [-120.0, 40.0],
+            [-40.0, 40.0],
+            [-40.0, -40.0],
+        ],
+    );
+}
+
+/// `0x48bb80`: each corner's distance from the origin grows by `(scale - 1) * progress`.
+#[test]
+fn a_scale_grows_the_quad_from_its_origin_with_progress() {
+    let mut s = icon();
+    s.run(r#"A = play(T, "Scale") A:SetScale(2, 2)"#).unwrap();
+    s.tick(0.5);
+    at(
+        &mut s,
+        [[-60.0, 60.0], [60.0, 60.0], [60.0, -60.0], [-60.0, -60.0]],
+    );
+
+    let mut s = icon();
+    s.run(r#"A = play(T, "Scale") A:SetScale(1.5, 0.5) A:SetOrigin("TOPLEFT", 10, 0)"#)
+        .unwrap();
+    s.tick(1.0);
+    at(
+        &mut s,
+        [[-45.0, 40.0], [75.0, 40.0], [75.0, 0.0], [-45.0, 0.0]],
+    );
+}
+
+/// `0x48b890`: the origin is a point of the quad as the earlier animations left it, plus the offset
+/// turned with it.
+#[test]
+fn an_animation_after_a_rotation_uses_the_turned_origin() {
+    let mut s = icon();
+    s.run(
+        r#"R = play(T, "Rotation") R:SetDegrees(90)
+        S = play(T, "Scale") S:SetScale(2, 2) S:SetOrigin("TOPRIGHT", 10, 0)"#,
+    )
+    .unwrap();
+    s.tick(1.0);
+    // Turned, the top right corner is at (-40, 40) and the offset points up: origin (-40, 50).
+    at(
+        &mut s,
+        [
+            [-40.0, -130.0],
+            [-40.0, 30.0],
+            [120.0, 30.0],
+            [120.0, -130.0],
+        ],
+    );
+}
+
+/// `0x490770` restores a child frame's quads in its own layer update, after the parent's group
+/// moved them: as 12340 draws it, only the frame's own texture and text move.
+#[test]
+fn a_frames_effect_moves_its_own_regions_and_leaves_a_child_frame_at_rest() {
+    let mut s = icon();
+    s.run(
+        r#"S = F:CreateFontString() S:SetFont("Fonts/FRIZQT__.TTF", 12) S:SetPoint("CENTER") S:SetText("own")
+        C = CreateFrame("Frame", nil, F) C:SetAllPoints()
+        U = C:CreateTexture() U:SetSize(20, 20) U:SetPoint("CENTER") U:SetTexture("child")
+        V = C:CreateFontString() V:SetFont("Fonts/FRIZQT__.TTF", 12) V:SetPoint("CENTER") V:SetText("word")
+        A, G = play(F, "Rotation") A:SetDegrees(90) A:SetOrigin("CENTER", 0, 0)
+        B = G:CreateAnimation("Scale") B:SetScale(3, 3) B:SetDuration(1) B:SetEndDelay(10)
+        M = G:CreateAnimation("Translation") M:SetOffset(0, 60) M:SetDuration(1) M:SetEndDelay(10)
+        G:Stop() G:Play()"#,
+    )
+    .unwrap();
+    // The other quads by what they show: the rect and whether it turned.
+    let quad = |s: &mut UiScript, want: &str| {
+        use crate::script::QuadContent;
+        s.resolve();
+        let quads = s.extract();
+        let q = quads
+            .iter()
+            .find(|q| match &q.content {
+                QuadContent::Texture { path: Some(p), .. } => p == want,
+                QuadContent::Text { text: Some(t), .. } => t == want,
+                _ => false,
+            })
+            .expect("it draws");
+        (q.rect.unwrap(), q.corners.is_some())
+    };
+    let [own, child, word] = ["own", "child", "word"].map(str::to_string);
+    let still = quad(&mut s, &own).0;
+    let child_still = quad(&mut s, &child);
+    let word_still = s
+        .extract()
+        .iter()
+        .find(|q| matches!(&q.content, crate::script::QuadContent::Text { text: Some(t), .. } if *t == word))
+        .and_then(|q| q.rect)
+        .unwrap();
+    s.tick(1.0);
+    at(
+        &mut s,
+        [
+            [-120.0, -60.0],
+            [-120.0, 180.0],
+            [120.0, 180.0],
+            [120.0, -60.0],
+        ],
+    );
+    let (moved, turned) = quad(&mut s, &own);
+    assert!(!turned, "a FontString does not turn");
+    assert_eq!(
+        (
+            moved.left,
+            moved.right,
+            moved.top - still.top,
+            moved.height()
+        ),
+        (still.left, still.right, 60.0, still.height())
+    );
+    assert_eq!(quad(&mut s, &child), child_still);
+    let word_now = s
+        .extract()
+        .iter()
+        .find(|q| matches!(&q.content, crate::script::QuadContent::Text { text: Some(t), .. } if *t == word))
+        .and_then(|q| q.rect);
+    assert_eq!(word_now, Some(word_still));
+    s.run("G:Stop()").unwrap();
+    s.tick(0.1);
+    at(&mut s, REST);
+    assert_eq!(quad(&mut s, &own).0, still);
+}
+
+/// A child frame the walk updates before its parent, by level or stratum, is restored first and so
+/// keeps the parent's move.
+#[test]
+fn a_child_frame_updated_before_its_parent_keeps_the_parents_move() {
+    for below in [
+        "C:SetFrameLevel(F:GetFrameLevel() - 1)",
+        "F:SetFrameStrata('HIGH') C:SetFrameStrata('LOW')",
+    ] {
+        let mut s = icon();
+        s.run(&format!(
+            r#"F:SetFrameLevel(5)
+            C = CreateFrame("Frame", nil, F) C:SetAllPoints()
+            T:SetParent(C) T:ClearAllPoints() T:SetPoint("CENTER")
+            {below}
+            M = play(F, "Translation") M:SetOffset(0, 60)"#
+        ))
+        .unwrap();
+        s.tick(1.0);
+        at(&mut s, REST.map(|[x, y]| [x, y + 60.0]));
+    }
+}
+
+/// `0x497720`, `0x4980d0`, and the usage errors of `0x4a6650`, `0x4a6340`, `0x4a6410`, `0x4a61f0`.
+#[test]
+fn scale_floors_at_a_thousandth_and_the_setters_raise_their_usage() {
+    let s = icon();
+    s.run(
+        r#"S = T:CreateAnimationGroup():CreateAnimation("Scale", "Sc")
+        R = T:CreateAnimationGroup():CreateAnimation("Rotation", "Ro")"#,
+    )
+    .unwrap();
+    for (x, y) in [("0", "0"), ("-2", "0.0005")] {
+        s.run(&format!("S:SetScale({x}, {y})")).unwrap();
+        assert_eq!(
+            s.eval::<String>("return format('%.14g %.14g', S:GetScale())")
+                .unwrap(),
+            "0.00099998712539673 0.00099998712539673"
+        );
+    }
+    s.run("S:SetScale('1.5', 0.5)").unwrap();
+    assert_eq!(eval(&s, "local x = S:GetScale() return x"), 1.5);
+    for (call, usage) in [
+        ("S:SetScale(2)", "Usage: Sc:SetScale(x, y)"),
+        ("S:SetScale(2, 'a')", "Usage: Sc:SetScale(x, y)"),
+        ("R:SetDegrees()", "Usage: Ro:SetDegrees(degrees)"),
+        ("R:SetRadians({})", "Usage: Ro:SetRadians(radians)"),
+        (
+            "R:SetOrigin('TOP', 1)",
+            "Usage: Ro:SetOrigin(point, offsetX, offsetY)",
+        ),
+        (
+            "S:SetOrigin(nil, 1, 1)",
+            "Usage: Sc:SetOrigin(point, offsetX, offsetY)",
+        ),
+    ] {
+        let e = s.run(call).unwrap_err().to_string();
+        assert!(e.contains(usage), "{call}: {e}");
+    }
+}
+
+/// A loop that overran undoes the full apply (`0x49b679`): Scale by its own undo (`0x498150`),
+/// which divides each distance by `1 - scale`, so 2 flips the quad for that tick.
+#[test]
+fn a_scale_loop_overrun_undoes_as_0x498150() {
+    let mut s = icon();
+    s.run(
+        r#"local g = T:CreateAnimationGroup() g:SetLooping("REPEAT")
+        local a = g:CreateAnimation("Scale") a:SetScale(2, 2) a:SetDuration(1)
+        g:Play()"#,
+    )
+    .unwrap();
+    s.tick(1.25);
+    // 80 doubled, then divided by -1, then the new pass at a quarter: 200 across, mirrored.
+    at(
+        &mut s,
+        [
+            [100.0, -100.0],
+            [-100.0, -100.0],
+            [-100.0, 100.0],
+            [100.0, 100.0],
+        ],
+    );
+}
+
+/// `0x49bd20`: the XML factors take the floor, an absent one too.
+#[test]
+fn an_xml_scale_takes_the_floor() {
+    let s = UiScript::new().unwrap();
+    let doc = crate::framexml::parse(
+        r#"<Ui><Frame name="XmlScaleF" parent="UIParent"><Animations>
+            <AnimationGroup parentKey="g"><Scale parentKey="s" scaleX="2" duration="1"/></AnimationGroup>
+        </Animations></Frame></Ui>"#,
+    )
+    .unwrap();
+    let report = crate::loader::load_in(&s, &doc, "test.xml", &|_| None);
+    assert!(report.errors.is_empty(), "{:#?}", report.errors);
+    assert_eq!(
+        s.eval::<String>("return format('%.14g %.14g', XmlScaleF.g.s:GetScale())")
+            .unwrap(),
+        "2 0.00099998712539673"
+    );
+}

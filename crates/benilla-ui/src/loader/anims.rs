@@ -166,11 +166,20 @@ impl Loader<'_> {
                         .unwrap_or(0.0);
                     Kind::Rotation(r as f32, origin(node).unwrap_or(o))
                 }
-                Kind::Scale(..) => Kind::Scale(
-                    num("scaleX").unwrap_or(1.0) as f32,
-                    num("scaleY").unwrap_or(1.0) as f32,
-                    origin(node).unwrap_or_default(),
-                ),
+                Kind::Scale(..) => {
+                    // `0x49bd20`: an absent factor reads 0, and the floor holds for both.
+                    let mut factor = |key: &str| {
+                        let v = num(key).unwrap_or(0.0) as f32;
+                        if num(key).is_some() && v < 0.001 {
+                            warnings.push(format!(
+                                "{dbg}: Invalid {key} value: {v}. Value must be at least 0.001."
+                            ));
+                        }
+                        anim::scale_factor(v)
+                    };
+                    let (x, y) = (factor("scaleX"), factor("scaleY"));
+                    Kind::Scale(x, y, origin(node).unwrap_or_default())
+                }
                 k => k,
             };
         }

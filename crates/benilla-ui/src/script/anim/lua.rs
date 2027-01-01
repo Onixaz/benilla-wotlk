@@ -1009,12 +1009,18 @@ fn install_translation(lua: &Lua, m: &Table) -> mlua::Result<()> {
 fn origin_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "SetOrigin",
-        lua.create_function(|lua, (this, p, x, y): (Table, String, Value, Value)| {
-            let point = crate::script::object::point_from_str(&p)
+        lua.create_function(|lua, (this, p, x, y): (Table, Value, Value, Value)| {
+            let id = this_id(lua, &this, false)?;
+            // `0x4a61f0`: a string and two numbers, else the usage error.
+            let (Some(p), Some(x), Some(y)) =
+                (lua.coerce_string(p)?, number(lua, x)?, number(lua, y)?)
+            else {
+                return Err(usage(lua, id, "SetOrigin(point, offsetX, offsetY)"));
+            };
+            let point = crate::script::object::point_from_str(&p.to_string_lossy())
                 .map(crate::script::object::point_name)
                 .unwrap_or("CENTER");
-            let x = crate::script::binding_abi::coerced_number(lua, Some(x)) as f32;
-            let y = crate::script::binding_abi::coerced_number(lua, Some(y)) as f32;
+            let (x, y) = (x as f32, y as f32);
             let origin = OriginPoint { point, x, y };
             with_kind(lua, &this, |k| match k {
                 Kind::Rotation(_, o) | Kind::Scale(_, _, o) => *o = origin,
@@ -1038,9 +1044,12 @@ fn origin_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
 
 fn install_rotation(lua: &Lua, m: &Table) -> mlua::Result<()> {
     origin_methods(lua, m)?;
-    let set = |to_rad: fn(f64) -> f64| {
+    let set = |to_rad: fn(f64) -> f64, signature: &'static str| {
         move |lua: &Lua, (this, v): (Table, Value)| -> mlua::Result<()> {
-            let v = crate::script::binding_abi::coerced_number(lua, Some(v));
+            let id = this_id(lua, &this, false)?;
+            let Some(v) = number(lua, v)? else {
+                return Err(usage(lua, id, signature));
+            };
             with_kind(lua, &this, |k| {
                 if let Kind::Rotation(r, _) = k {
                     *r = to_rad(v) as f32;
@@ -1056,8 +1065,15 @@ fn install_rotation(lua: &Lua, m: &Table) -> mlua::Result<()> {
             })
         }
     };
-    m.set("SetDegrees", lua.create_function(set(f64::to_radians))?)?;
-    m.set("SetRadians", lua.create_function(set(|v| v))?)?;
+    // `0x4a6340`, `0x4a6410`.
+    m.set(
+        "SetDegrees",
+        lua.create_function(set(f64::to_radians, "SetDegrees(degrees)"))?,
+    )?;
+    m.set(
+        "SetRadians",
+        lua.create_function(set(|v| v, "SetRadians(radians)"))?,
+    )?;
     m.set("GetDegrees", lua.create_function(get(f64::to_degrees))?)?;
     m.set("GetRadians", lua.create_function(get(|v| v))?)?;
     Ok(())
@@ -1068,11 +1084,14 @@ fn install_scale(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "SetScale",
         lua.create_function(|lua, (this, x, y): (Table, Value, Value)| {
-            let x = crate::script::binding_abi::coerced_number(lua, Some(x)) as f32;
-            let y = crate::script::binding_abi::coerced_number(lua, Some(y)) as f32;
+            let id = this_id(lua, &this, false)?;
+            // `0x4a6650`.
+            let (Some(x), Some(y)) = (number(lua, x)?, number(lua, y)?) else {
+                return Err(usage(lua, id, "SetScale(x, y)"));
+            };
             with_kind(lua, &this, |k| {
                 if let Kind::Scale(sx, sy, _) = k {
-                    (*sx, *sy) = (x, y);
+                    (*sx, *sy) = (super::scale_factor(x as f32), super::scale_factor(y as f32));
                 }
             })
         })?,

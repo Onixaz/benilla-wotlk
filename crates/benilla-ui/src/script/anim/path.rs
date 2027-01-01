@@ -1,6 +1,6 @@
 //! The Path animation's control points (`ControlPoint`, methods `0xac1a34`) and the two
 //! `SetParent`s that move an animation between groups (`0x4a5880`) and a control point between Paths
-//! (`0x4a6790`). A point keeps its offset and order; a Path draws nothing, so nothing flies them.
+//! (`0x4a6790`). A point keeps its offset and order; nothing flies them yet.
 
 use mlua::{Lua, MultiValue, Table, Value};
 
