@@ -457,8 +457,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(move |_, _: MultiValue| Ok(live_bar().attacking))?,
     )?;
 
-    // An empty slot, whose button shows only under show-grid, queues nothing; the reference sends
-    // its zero word, which vmangos ignores (`PetHandler.cpp:178`).
+    // An empty slot, whose button shows only under show-grid, presses nothing but still clicks; the
+    // reference sends its zero word, which vmangos ignores (`PetHandler.cpp:178`).
     g.set(
         "CastPetAction",
         lua.create_function(|lua, (slot, unit): (NumArg, Value)| {
@@ -468,12 +468,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if slot.wrapping_sub(1) > 10 {
                 return Err(mlua::Error::runtime("Invalid slot in CastPetAction"));
             }
-            if !live_slot(lua, slot).is_some_and(|s| s.name.is_some()) {
+            // No pet, or slot 11 (`0x5d6890`-`0x5d68a9`): no press and no click.
+            let Some(held) = live_slot(lua, slot) else {
                 return Ok(());
-            }
+            };
             // The unit (`0x5d68c1`-`0x5d68ca`); none or an empty one is the selection (`0x60b029`).
             let unit = super::binding_abi::optional_string(lua, &unit).filter(|u| !u.is_empty());
-            if unit.is_some() || !press_in_call(lua, slot, None) {
+            if unit.is_none() && (held.name.is_none() || press_in_call(lua, slot, None)) {
+                // The click after the send (`0x5d68e8`); a press left to the app clicks there.
+                let kit = super::sound::SoundRequest::KitName("GAMEABILITYACTIVATE".into());
+                super::sound::play(lua, kit);
+            } else {
                 crate::script::calls::make(lua, super::ScriptCall::PetAction { slot, unit });
             }
             Ok(())

@@ -5,8 +5,8 @@
 //! attempt; its order against the profession intercept is unobservable), the profession intercept,
 //! dead or a ghost, the targeting abort, in-flight, reagents and totems, the equipped item, combo
 //! points, the attack pick, target binding and range, then the validator (not-ready and GCD, power,
-//! crowd control, mounted, water, moving, form), the deferred cast-arm refusal and the targeting
-//! cursor. The commit tail follows: ranged stance, auto-repeat arm, the send, the auto-attack
+//! crowd control, mounted, water, moving, form), the click ([`CastSound`]), the deferred cast-arm
+//! refusal and the targeting cursor. The commit tail follows: ranged stance, auto-repeat arm, the send, the auto-attack
 //! start, the GCD. A refusal is local and pre-commit: no packet, no GCD, no pending arm, only the
 //! red line.
 //!
@@ -1017,6 +1017,8 @@ impl CastLadder<'_, '_> {
                 None
             }
             cast_target::CastWireTarget::Refused(reason) => {
+                // 12340's resolve refuses below the click (`0x80d727`).
+                self.press.cast_sound(Some(CastSound::of_spell(d)));
                 attempt.refuse(
                     &mut self.press,
                     self.pending.as_mut(),
@@ -1163,6 +1165,8 @@ impl CastLadder<'_, '_> {
             attempt.refuse(&mut self.press, self.pending.as_mut(), fail, 0);
             return;
         }
+        // A pet's cast clicks at the same step (`0x80d6de`-`0x80d70f`).
+        self.press.cast_sound(Some(CastSound::of_spell(d)));
         if let Some(reason) = deferred_refusal {
             attempt.refuse(
                 &mut self.press,
@@ -1661,6 +1665,64 @@ fn caster_dead_refusal(
     true
 }
 
+/// The cast attempt's click (`0x80d6de`-`0x80d70f`), also a pet press's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CastSound {
+    /// A kit by name (`0x4c74a0`).
+    Kit(&'static str),
+    /// The used item's own kit, off its display's sound group (`0x4d0020` with gesture 2).
+    ItemUse(u32),
+}
+
+impl CastSound {
+    /// Without an item, by `Attributes & 0x10` (`0x80d6ef`).
+    pub(crate) fn of_spell(def: &benilla_formats::SpellDisplay) -> Self {
+        Self::Kit(if def.attributes & 0x10 != 0 {
+            "GAMEABILITYACTIVATE"
+        } else {
+            "GAMESPELLACTIVATE"
+        })
+    }
+
+    /// With an item its own kit instead, a wrapped one (`ITEM_FIELD_FLAGS & 0x8`) the gift paper's (`0x4d0026`).
+    fn of_attempt(
+        def: Option<&benilla_formats::SpellDisplay>,
+        commit: CastCommit,
+        objects: &Objects,
+        items: &Items,
+    ) -> Option<Self> {
+        let CastCommit::Item {
+            entry, item_guid, ..
+        } = commit
+        else {
+            return def.map(Self::of_spell);
+        };
+        let wrapped = objects
+            .object(item_guid)
+            .and_then(|f| f.item_flags())
+            .is_some_and(|f| f & benilla_protocol::messages::ITEM_DYNFLAG_WRAPPED != 0);
+        if wrapped {
+            return Some(Self::Kit("(DONOTRENAME)WrappedItemPickup"));
+        }
+        items
+            .template_cached(entry)
+            .map(|t| Self::ItemUse(t.display_info_id))
+    }
+
+    /// Play it at this step.
+    pub(crate) fn play(self, world: &mut World) {
+        match self {
+            Self::Kit(name) => crate::sound::ui::play_request(
+                world,
+                benilla_ui::script::SoundRequest::KitName(name.to_string()),
+            ),
+            Self::ItemUse(display) => {
+                crate::sound::play_item_sound(world, display, benilla_formats::ItemGesture::Use)
+            }
+        }
+    }
+}
+
 /// Run the ladder for one cast and commit it. The commit tail: a ranged spell arms the ranged
 /// stance (the sheath state set to `(2,1,1)`; the echoed START re-requests it), an auto-repeat
 /// spell sets the sticky armed state (`|= 0x200`, the Load/Hold idle's gate), and the packet goes
@@ -2089,6 +2151,8 @@ fn send_spell_cast(
                     debug!(
                     "ui_action: cast {spell_id} refused locally — unbindable target ({reason:#x})"
                 );
+                    // 12340's resolve refuses below the click (`0x80d727`).
+                    press.cast_sound(CastSound::of_attempt(def, commit, objects, items));
                     attempt.refuse(
                         &mut *press,
                         &mut *pending,
@@ -2113,6 +2177,8 @@ fn send_spell_cast(
         if bound_trade(item) {
             debug!("ui_action: cast {spell_id} on {item:#x} ends its trade window — confirm first");
             confirm.parked = Some((spell_id, item));
+            // The click is above the confirm (`0x80d6de`, then `0x80cb23`).
+            press.cast_sound(CastSound::of_attempt(def, commit, objects, items));
             // Its signal inside the cast, after the pending cast's release (`0x80cb0f`, `0x80cb23`).
             crate::ui_action::signals::SignalSink::fire(
                 press,
@@ -2289,6 +2355,8 @@ fn send_spell_cast(
         );
         return;
     }
+    // The attempt's click, past the range and crowd-control rungs and above the target resolve, the cursor and the send (`0x80d6de`-`0x80d70f`).
+    press.cast_sound(CastSound::of_attempt(def, commit, objects, items));
     // The deferred no-bind refusal: every rung passed and nothing bound.
     if let Some(reason) = deferred_refusal {
         debug!("ui_action: cast {spell_id} refused locally — the cast-arm tail ({reason:#x})");
@@ -5604,6 +5672,7 @@ mod tests {
                 matches!(
                     waiting,
                     [
+                        crate::ui_cast::CastBarEdge::CastSound(_),
                         crate::ui_cast::CastBarEdge::Refused { .. },
                         crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                         crate::ui_cast::CastBarEdge::SendTail(_)
@@ -5792,6 +5861,7 @@ mod tests {
             matches!(
                 waiting.as_slice(),
                 [
+                    crate::ui_cast::CastBarEdge::CastSound(_),
                     crate::ui_cast::CastBarEdge::Refused { .. },
                     crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                     crate::ui_cast::CastBarEdge::SendTail(_)
@@ -5821,6 +5891,7 @@ mod tests {
             matches!(
                 waiting.as_slice(),
                 [
+                    crate::ui_cast::CastBarEdge::CastSound(_),
                     crate::ui_cast::CastBarEdge::Refused { .. },
                     crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                     crate::ui_cast::CastBarEdge::SendTail(_)
@@ -5914,6 +5985,7 @@ mod tests {
                 matches!(
                     waiting.as_slice(),
                     [
+                        crate::ui_cast::CastBarEdge::CastSound(_),
                         crate::ui_cast::CastBarEdge::Refused { .. },
                         crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                         crate::ui_cast::CastBarEdge::SendTail(_)
@@ -5930,6 +6002,7 @@ mod tests {
                 matches!(
                     waiting.as_slice(),
                     [
+                        crate::ui_cast::CastBarEdge::CastSound(_),
                         crate::ui_cast::CastBarEdge::Refused { .. },
                         crate::ui_cast::CastBarEdge::RefusalFinish(finish),
                         crate::ui_cast::CastBarEdge::SendTail(_)
@@ -6292,8 +6365,12 @@ mod tests {
             .to_vec();
         assert!(
             matches!(
-                edges.first(),
-                Some(crate::ui_cast::CastBarEdge::Sent { .. })
+                edges.as_slice(),
+                [
+                    crate::ui_cast::CastBarEdge::CastSound(_),
+                    crate::ui_cast::CastBarEdge::Sent { .. },
+                    ..
+                ]
             ),
             "{edges:?}"
         );

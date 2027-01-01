@@ -43,7 +43,7 @@ pub(crate) mod validator;
 pub(crate) use cast_send::{
     attack_pick_step, cast_speed, corpse_range, finishes_for, owner_casts, run_ladder_rest,
     run_send_commit, run_send_tail, selects_unit, start_pet_gcd, stop_for_cast, CastCommit,
-    CastLadder, HeldCast, HeldForPick, LadderRest, RefusalFinish, SendCommit, SendTail,
+    CastLadder, CastSound, HeldCast, HeldForPick, LadderRest, RefusalFinish, SendCommit, SendTail,
     TargetedBind,
 };
 pub(crate) use cast_target::{
