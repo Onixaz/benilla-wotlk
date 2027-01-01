@@ -1128,6 +1128,15 @@ pub(crate) fn caster_spell_level(
     }
 }
 
+/// `0x80132d`: the rank only scales the per-level term, so a spell without one skips the read.
+fn cost_level(d: &SpellDisplay, rank: impl FnOnce() -> u32) -> u32 {
+    if d.mana_cost_per_level == 0 {
+        0
+    } else {
+        rank()
+    }
+}
+
 /// `SPELL_EFFECT_CAST_BUTTON` (97): the effect whose misc values name a totem call's bar slots.
 const EFFECT_CAST_BUTTON: u32 = 97;
 /// `AttributesEx7` bit `0x20`: the bar slot's spell is a totem the call's cost sums (`0x8015f3`).
@@ -1185,7 +1194,7 @@ fn totem_cost(
             else {
                 continue;
             };
-            let inner_level = caster_spell_level(inner, unit, ctx);
+            let inner_level = cost_level(inner, || caster_spell_level(inner, unit, ctx));
             cost = cost.wrapping_add(power_cost_at(inner, unit, inner_level, mods, ctx) as i32);
         }
     }
@@ -1204,14 +1213,16 @@ pub(crate) fn power_cost(
         player: Some(store),
         ..*ctx
     };
-    let level = crate::spell::player_spell_level(
-        d,
-        d.id,
-        Some(store),
-        ctx.skill_lines,
-        ctx.catalog,
-        ctx.items,
-    );
+    let level = cost_level(d, || {
+        crate::spell::player_spell_level(
+            d,
+            d.id,
+            Some(store),
+            ctx.skill_lines,
+            ctx.catalog,
+            ctx.items,
+        )
+    });
     power_cost_at(d, &store.0, level, mods, &ctx)
 }
 
@@ -1421,7 +1432,7 @@ pub(crate) fn can_afford(
         player: Some(store),
         ..*ctx
     };
-    let level = caster_spell_level(d, unit, &ctx);
+    let level = cost_level(d, || caster_spell_level(d, unit, &ctx));
     let cost = power_cost_at(d, unit, level, mods, &ctx);
     let health = |on| unit.unit_health_read(on).unwrap_or(0);
     match d.power_type as i32 {
@@ -4393,6 +4404,7 @@ mod tests {
         assert_eq!(cost(-1, 1), 10, "a negative first reads unsigned");
         assert_eq!(cost(10, 3), 10, "first + count 13 skips");
         assert_eq!(cost(10, 2), 100, "first + count 12 counts both");
+        assert_eq!(cost(0, 0), 10, "count 0 skips");
         assert_eq!(cost(10, -1), 10, "count negative skips");
         assert_eq!(cost(4, -4), 10, "count negative after the sum check");
     }
@@ -4578,6 +4590,17 @@ mod tests {
         assert_eq!(
             power_cost(&spell(0), &store, &SpellModifiers::default(), &ctx),
             130
+        );
+        // A spell with no per-level term reads no rank at all.
+        let flat = SpellDisplay {
+            id: SPELL,
+            mana_cost: 100,
+            base_level: 10,
+            ..Default::default()
+        };
+        assert_eq!(
+            power_cost(&flat, &store, &SpellModifiers::default(), &ctx),
+            100
         );
         // `maxLevel` 15 caps the rank at 15.
         assert_eq!(
