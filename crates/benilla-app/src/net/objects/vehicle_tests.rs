@@ -259,17 +259,19 @@ fn a_vehicle_gone_takes_its_passenger_off_on_the_row_it_kept() {
     }
 }
 
-/// Gives the vehicle a model, which a wait needs to play on.
+/// Gives the vehicle a built model, which a wait plays on at once.
 fn model(w: &mut World) {
     let cart = entity(w, CART);
-    w.entity_mut(cart).insert(benilla_assets::ModelAnimations {
+    let anims = benilla_assets::ModelAnimations {
         clips: Vec::new(),
         playable_animation_lookup: Vec::new(),
         animation_lookup: Vec::new(),
         global_bones: Vec::new(),
         first_seq: None,
         pose: Default::default(),
-    });
+    };
+    w.entity_mut(cart)
+        .insert((anims, crate::entities::VisualAttached));
 }
 
 /// A seat the vehicle animates its boarding for.
@@ -310,11 +312,13 @@ fn a_monster_move_is_held_whole_and_the_next_replaces_it() {
     assert_eq!(spline_start(w, MOB), Some(5.0));
 }
 
-/// A vehicle with no model to play the anim holds nothing (`0x756ca0`).
+/// A built vehicle with no model to play the anim holds nothing (`0x756ca0`).
 #[test]
 fn a_vehicle_that_cannot_play_the_anim_holds_nothing() {
     let mut app = world(waiting_seat());
     let w = app.world_mut();
+    let cart = entity(w, CART);
+    w.entity_mut(cart).insert(crate::entities::VisualAttached);
     send(w, vec![path(MOB, true, 1.0, false)]);
     assert!(w.get::<TransitWait>(entity(w, MOB)).is_none());
     assert_eq!(state(w, MOB), SEATED);
