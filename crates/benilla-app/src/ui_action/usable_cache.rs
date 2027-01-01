@@ -835,15 +835,26 @@ impl<'a, 'w, 's> Reads<'a, 'w, 's> {
         ))
     }
 
-    /// A slot's spell and caster for the power pass (`0x5a8d30`): the spell, through a macro or the
-    /// pet bar, and the pet's store for a pet spell; an item has none.
+    /// A slot's spell and caster for the power pass (`0x5a8d30`): the spell, through an item, a
+    /// macro or the pet bar, and the pet's store for a pet spell.
     fn slot_power(&self, slot: u8) -> Option<bool> {
         use crate::ui_macro::BoundSpell;
         let button = self.slots.buttons.get(&slot)?;
+        let item_spell = |entry| {
+            crate::ui_items::slot_use_spell(
+                self.me.map(|(_, s)| &s.0),
+                self.objects,
+                self.items,
+                self.enchants,
+                entry,
+            )
+        };
         let spell = match button.kind {
             ACTION_KIND_SPELL => button.action,
+            ACTION_KIND_ITEM => item_spell(button.action),
             ACTION_KIND_MACRO => match self.bound?.0.get(&button.action)? {
                 BoundSpell::Spell(s) => *s,
+                BoundSpell::Item(i) => item_spell(*i),
                 BoundSpell::PetSpell(s) => {
                     let d = self.spells.catalog.get(*s)?;
                     let bar = self.pet_bar?;

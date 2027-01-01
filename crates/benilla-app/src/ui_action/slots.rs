@@ -5,6 +5,7 @@
 //! `0x5aa550`), an aura's (`0x5aab10`) and a companion's (`0x5aac00`). The verbs read each slot
 //! at the call, its count included (`0x5a8a60`).
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_protocol::messages::{ACTION_KIND_ITEM, ACTION_KIND_MACRO, ACTION_KIND_SPELL};
@@ -88,20 +89,49 @@ pub(crate) fn changed_in_turn(ui: &mut UiEvents, slot: u8) {
     ui.world(move |world| slot_changed(world, slot));
 }
 
-/// A slot's spell as the resolvers read it (`0x5a8c30`): a spell word's, a macro's bound spell's;
-/// a pet slot and an item have none here.
+/// A slot's spell as the resolvers read it (`0x5a8c30`): a spell word's, a macro's bound spell's,
+/// and an item's or a macro's bound item's by `item_spell` (`0x5a89b0`); a pet slot has none here.
 fn slot_spell(
     button: &benilla_protocol::messages::ActionButton,
     bound: Option<&crate::ui_macro::MacroBoundSpells>,
+    item_spell: impl Fn(u32) -> u32,
 ) -> Option<u32> {
     use crate::ui_macro::BoundSpell;
-    match button.kind {
-        ACTION_KIND_SPELL => Some(button.action),
+    let spell = match button.kind {
+        ACTION_KIND_SPELL => button.action,
+        ACTION_KIND_ITEM => item_spell(button.action),
         ACTION_KIND_MACRO => match bound?.0.get(&button.action)? {
-            BoundSpell::Spell(s) | BoundSpell::PetSpell(s) => Some(*s),
-            _ => None,
+            BoundSpell::Spell(s) | BoundSpell::PetSpell(s) => *s,
+            BoundSpell::Item(i) => item_spell(*i),
+            _ => return None,
         },
-        _ => None,
+        _ => return None,
+    };
+    (spell != 0).then_some(spell)
+}
+
+/// What an item slot's spell reads ([`crate::ui_items::slot_use_spell`]).
+#[derive(SystemParam)]
+struct ItemSpells<'w, 's> {
+    me: Query<'w, 's, &'static ObjectStore, With<crate::net::SelfPlayer>>,
+    objects: Objects<'w, 's>,
+    items: Option<Res<'w, Items>>,
+    enchants: Option<Res<'w, crate::items::Enchants>>,
+}
+
+impl ItemSpells<'_, '_> {
+    /// `item`'s use spell, 0 for none; its template is read with no ask (`0x706b90`).
+    fn of(&self, item: u32) -> u32 {
+        let Some(items) = self.items.as_deref() else {
+            return 0;
+        };
+        crate::ui_items::slot_use_spell(
+            self.me.iter().next().map(|s| &s.0),
+            &self.objects,
+            items,
+            self.enchants.as_deref(),
+            item,
+        )
     }
 }
 
@@ -157,6 +187,15 @@ pub(crate) fn cost_slot_spell(
 pub(crate) fn remove_spell(world: &mut World, spell_id: u32) {
     // Each slot is read as the walk reaches it (`0x5aaba5`), after an earlier slot's macro moved.
     for slot in 0u8..144 {
+        let item = world.get_resource::<ActionSlots>().and_then(|bar| {
+            let bound = world.get_resource::<crate::ui_macro::MacroBoundSpells>();
+            slot_item(bar.buttons.get(&slot)?, bound)
+        });
+        let item_spell = item.map_or(0, |item| {
+            world
+                .run_system_cached_with(|In(item): In<u32>, items: ItemSpells| items.of(item), item)
+                .unwrap_or(0)
+        });
         let macro_id = {
             let Some(bar) = world.get_resource::<ActionSlots>() else {
                 return;
@@ -165,7 +204,7 @@ pub(crate) fn remove_spell(world: &mut World, spell_id: u32) {
                 continue;
             };
             let bound = world.get_resource::<crate::ui_macro::MacroBoundSpells>();
-            if slot_spell(button, bound) != Some(spell_id) {
+            if slot_spell(button, bound, |_| item_spell) != Some(spell_id) {
                 continue;
             }
             (button.kind == ACTION_KIND_MACRO).then_some(button.action)
@@ -296,7 +335,7 @@ fn item_touch(
     for button in slots {
         let Some(held) = slot_item(button, bound) else {
             // A spell slot, through its macro too, that takes the item as a reagent.
-            if slot_spell(button, bound)
+            if slot_spell(button, bound, |_| 0)
                 .and_then(catalog)
                 .is_some_and(|d| uses_reagent(d, item))
             {
@@ -407,6 +446,7 @@ fn weapon_slots(
     actions: Option<Res<ActionSlots>>,
     bound: Option<Res<crate::ui_macro::MacroBoundSpells>>,
     spells: Option<Res<Spells>>,
+    items: ItemSpells,
 ) -> Vec<u8> {
     let (Some(actions), Some(spells)) = (actions.as_deref(), spells.as_deref()) else {
         return Vec::new();
@@ -416,7 +456,7 @@ fn weapon_slots(
         .buttons
         .values()
         .filter(|b| {
-            slot_spell(b, bound)
+            slot_spell(b, bound, |i| items.of(i))
                 .and_then(|s| spells.catalog.get(s))
                 .is_some_and(|d| {
                     if ranged {
@@ -444,8 +484,8 @@ pub(crate) fn update_weapon_faces(world: &mut World, ranged: bool) {
     }
 }
 
-/// An aura of ours came or went (`0x5aab10`): each slot whose spell, through its macro too, is the
-/// aura's signals, its `ActiveIconID` face following the aura.
+/// An aura of ours came or went (`0x5aab10`): each slot whose spell, an item's or a macro's too,
+/// is the aura's signals, its `ActiveIconID` face following the aura.
 pub(crate) fn aura_changed(world: &mut World, spell: u32) {
     if spell == 0 {
         return;
@@ -454,7 +494,8 @@ pub(crate) fn aura_changed(world: &mut World, spell: u32) {
         .run_system_cached_with(
             |In(spell): In<u32>,
              actions: Option<Res<ActionSlots>>,
-             bound: Option<Res<crate::ui_macro::MacroBoundSpells>>| {
+             bound: Option<Res<crate::ui_macro::MacroBoundSpells>>,
+             items: ItemSpells| {
                 let Some(actions) = actions.as_deref() else {
                     return Vec::new();
                 };
@@ -462,7 +503,7 @@ pub(crate) fn aura_changed(world: &mut World, spell: u32) {
                 let mut out: Vec<u8> = actions
                     .buttons
                     .values()
-                    .filter(|b| slot_spell(b, bound) == Some(spell))
+                    .filter(|b| slot_spell(b, bound, |i| items.of(i)) == Some(spell))
                     .map(|b| b.slot)
                     .collect();
                 out.sort_unstable();
@@ -489,7 +530,8 @@ pub(crate) fn critter_changed(world: &mut World, critter: u32) {
              actions: Option<Res<ActionSlots>>,
              bound: Option<Res<crate::ui_macro::MacroBoundSpells>>,
              spells: Option<Res<Spells>>,
-             summons: Option<Res<crate::spell::SummonSlots>>| {
+             summons: Option<Res<crate::spell::SummonSlots>>,
+             items: ItemSpells| {
                 let (Some(actions), Some(spells), Some(summons)) =
                     (actions.as_deref(), spells.as_deref(), summons.as_deref())
                 else {
@@ -500,7 +542,7 @@ pub(crate) fn critter_changed(world: &mut World, critter: u32) {
                     .buttons
                     .values()
                     .filter(|b| {
-                        slot_spell(b, bound)
+                        slot_spell(b, bound, |i| items.of(i))
                             .and_then(|s| spells.catalog.get(s))
                             .is_some_and(|d| {
                                 let row = u32::try_from(d.effect_misc_value_b[0]).ok();
