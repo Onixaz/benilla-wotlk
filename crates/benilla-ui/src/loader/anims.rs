@@ -129,17 +129,15 @@ impl Loader<'_> {
                     None => warnings.push(format!("{dbg}: Invalid smoothing value: {s}")),
                 }
             }
-            if let Some(v) = node
-                .attr("order")
-                .and_then(|v| v.trim().parse::<i32>().ok())
-            {
+            // The warning quotes the attribute as written (`0x49ba89`).
+            if let (Some(v), Some(text)) = (super::int_attr(node, "order"), node.attr("order")) {
                 let order = v - 1;
                 if !(0..=99).contains(&order) {
                     warnings.push(format!(
-                        "{dbg}: Invalid order value: {v}. Order must be between 1 and 100."
+                        "{dbg}: Invalid order value: {text}. Order must be between 1 and 100."
                     ));
                 }
-                a.order = order.clamp(0, 99);
+                a.order = order.clamp(0, 99) as i32;
             }
             a.kind = match a.kind {
                 Kind::Alpha(_) => {

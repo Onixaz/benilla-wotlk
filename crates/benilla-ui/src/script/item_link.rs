@@ -70,10 +70,11 @@ impl ItemLinkFields {
     }
 }
 
-/// The reference's integer parse over an `item:` field: an optional `-`, then digits up to the
-/// first non-digit, with no whitespace skip and no `+`. Deviation: an overflow saturates at
-/// `u32::MAX` where the reference wraps, because only a script can overflow it.
-pub(super) fn reference_atoi(s: &str) -> i64 {
+/// The reference's integer parse (`0x76f0d0`), over an `item:` field and the XML loader's integer
+/// attributes: an optional `-`, then digits up to the first non-digit, with no whitespace skip and
+/// no `+`. Deviation: an overflow saturates at `u32::MAX` where the reference wraps, because only a
+/// script or an addon's XML can overflow it.
+pub(crate) fn reference_atoi(s: &str) -> i64 {
     let b = s.as_bytes();
     let (neg, mut i) = match b.first() {
         Some(b'-') => (true, 1),
