@@ -558,8 +558,17 @@ fn take_slot_item(model: &mut crate::script::ModelGuard<'_>, bag: i64, slot: u32
     cursor::set_item_lock(model, bag, slot, true);
 }
 
+/// Whether the held item is the slot's own item: the slot item's guid equals the held item's
+/// (`0x5d8240`-`0x5d8247`); a zero-guid fixture compares its source slot instead.
+fn same_item(model: &super::Model, held: &CursorItem, bag: i64, slot: u32) -> bool {
+    if held.guid != 0 {
+        return cursor::guid_at(model, bag, slot) == Some(held.guid);
+    }
+    held.bag == bag && held.slot == slot
+}
+
 /// `PickupContainerItem`'s gesture (`0x5d7ff0`):
-/// - a click on the held item's own slot cancels;
+/// - a click on the held item's own item cancels (`0x5d8240`);
 /// - a whole stack placed anywhere else locks the slot's item and runs the swap, whose send clears
 ///   the cursor with its item still locked; a swap lands the displaced item in the source slot,
 ///   never on the cursor (no cursor set);
@@ -572,7 +581,7 @@ pub(super) fn pickup_container_item(
     slot: u32,
 ) {
     match model.cursor.clone() {
-        Some(CursorPayload::Item(held)) if held.bag == bag && held.slot == slot => {
+        Some(CursorPayload::Item(held)) if same_item(model, &held, bag, slot) => {
             cursor::clear_cursor(model);
         }
         // A split goes out as it is and the cursor clears, its item still locked (`0x5d8278`, `0x5d8281`).
@@ -1996,6 +2005,82 @@ mod tests {
         s.run("PickupContainerItem(0, 1)").unwrap();
         assert!(s.cursor_item().is_none());
         assert!(s.waiting_moves().is_empty());
+    }
+
+    /// `PickupContainerItem` cancels on the held item's guid (`0x5d8240`-`0x5d8247`, `0x5d8477`):
+    /// a vault or keyring item reached through its player-array slot clears from the container
+    /// click, and the other way round, with no swap sent.
+    #[test]
+    fn pickup_container_item_cancels_for_the_same_bank_item_by_guid() {
+        fn bank_item(guid: u64) -> ContainerState {
+            let mut slots = HashMap::new();
+            slots.insert(
+                1,
+                ContainerSlot {
+                    guid,
+                    item_id: 4242,
+                    count: 1,
+                    equip: crate::script::EquipFacts::inventory(1),
+                    ..Default::default()
+                },
+            );
+            ContainerState {
+                bag_family: 0,
+                name: None,
+                num_slots: 28,
+                slots,
+            }
+        }
+        for (bag, inv) in [(-1i64, 40u32), (-2, 87)] {
+            let mut open = crate::script::live::TestView {
+                banker: Some(0x42),
+                ..Default::default()
+            };
+            crate::script::live::lending(&mut open, || {
+                // Container click first, then the player-array slot.
+                let mut s = UiScript::new().unwrap();
+                s.set_container(bag, Some(bank_item(0x77)));
+                s.set_inventory_slots(Default::default());
+                s.run(&format!("PickupContainerItem({bag}, 1)")).unwrap();
+                assert_eq!(
+                    s.cursor_item().map(|i| (i.bag, i.slot, i.guid)),
+                    Some((bag, 1, 0x77))
+                );
+                assert!(s
+                    .eval::<bool>(&format!("return PickupInventoryItem({inv})"))
+                    .unwrap());
+                assert!(
+                    s.cursor_item().is_none(),
+                    "bag {bag}: the same item clears the cursor"
+                );
+                assert!(s.waiting_moves().is_empty(), "bag {bag}: no swap goes out");
+                assert!(
+                    !s.eval::<bool>(&format!(
+                        "local _, _, locked = GetContainerItemInfo({bag}, 1) return locked"
+                    ))
+                    .unwrap(),
+                    "bag {bag}: the lock drops with the clear"
+                );
+
+                // Player-array slot first, then the container click.
+                let mut s = UiScript::new().unwrap();
+                s.set_container(bag, Some(bank_item(0x77)));
+                s.set_inventory_slots(Default::default());
+                assert!(s
+                    .eval::<bool>(&format!("return PickupInventoryItem({inv})"))
+                    .unwrap());
+                assert_eq!(
+                    s.cursor_item().map(|i| (i.bag, i.slot, i.guid)),
+                    Some((EQUIPMENT_BAG, inv, 0x77))
+                );
+                s.run(&format!("PickupContainerItem({bag}, 1)")).unwrap();
+                assert!(
+                    s.cursor_item().is_none(),
+                    "bag {bag}: the same item clears the cursor"
+                );
+                assert!(s.waiting_moves().is_empty(), "bag {bag}: no swap goes out");
+            });
+        }
     }
 
     #[test]

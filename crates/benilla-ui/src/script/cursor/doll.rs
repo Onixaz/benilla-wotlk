@@ -18,10 +18,10 @@ fn same_item(model: &Model, held: &CursorItem, id: u32) -> bool {
     held.bag == EQUIPMENT_BAG && held.slot == id
 }
 
-/// `PickupInventoryItem(id)`, the doll slot's click, on the bag click's model: a fitting whole item
+/// `PickupInventoryItem(id)`, the doll slot's click, on the bag click's model: a fitting item
 /// moves in and the cursor clears, with no hop; a misfit on the doll's 23 slots auto-equips
-/// (`0x5e89f3`), one off a worn slot going back instead (`0x5e89e5`); a split stays held. Returns
-/// whether to repaint.
+/// (`0x5e89f3`), one off a worn slot going back instead (`0x5e89e5`). No split count is read on
+/// this drop (`0x5e85d0`). Returns whether to repaint.
 pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, id: u32) -> bool {
     // Head 1 to Tabard 19, the bag slots 20-23, the bank vault 40-67, the bank bag slots 68-74
     // and the keyring 87-118; the bank ranges need a banker open (`0x5e8623`-`0x5e8640`). Ammo
@@ -93,10 +93,6 @@ pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, i
             true
         }
         Some(CursorPayload::Item(held)) => {
-            // A split stays held, with no event: nothing changed.
-            if held.count.is_some() {
-                return false;
-            }
             // A locked item in the slot refuses the swap first, the cursor as it was (`0x5e8976`).
             if is_inventory_item_locked(model, id) {
                 return false;
@@ -188,9 +184,9 @@ pub(super) fn cursor_can_go_in_slot(model: &Model, id: u32) -> bool {
 }
 
 /// `AutoEquipCursorItem()`, a click or drop on the doll's model (`PaperDollFrame.lua:31-35`): a
-/// whole stack from a bag becomes `CMSG_AUTOEQUIP_ITEM` (`0x6dfc40`, `0x6dfe89`); an item off the
-/// doll's 23 slots goes back with nothing sent (`0x6dfcf3`); a split stays held. Returns whether
-/// to repaint.
+/// stack from a bag or vault becomes `CMSG_AUTOEQUIP_ITEM` (`0x6dfc40`, `0x6dfe89`); an item off
+/// the doll's 23 slots goes back with nothing sent (`0x6dfcf3`); no split count is read. Returns
+/// whether to repaint.
 pub(crate) fn auto_equip_cursor_item(model: &mut crate::script::ModelGuard<'_>) -> bool {
     auto_equip_held(model, false)
 }
@@ -206,7 +202,7 @@ fn auto_equip_held(model: &mut crate::script::ModelGuard<'_>, suppress: bool) ->
             clear_cursor(model);
             true
         }
-        Some(CursorPayload::Item(item)) if item.count.is_none() => {
+        Some(CursorPayload::Item(item)) => {
             let gate =
                 crate::script::read_live(|l| l.auto_equip_gate(item.bag, item.slot)).flatten();
             #[cfg(any(test, feature = "fixtures"))]
@@ -681,8 +677,10 @@ mod tests {
         );
     }
 
+    /// A split carry dropped on a fitting doll slot takes the whole-item swap and clears, as
+    /// 12340 reads no split count on the drop (`0x5e8991` -> `0x5e89c0`).
     #[test]
-    fn split_carry_refuses_to_equip() {
+    fn split_carry_swaps_onto_a_fitting_doll_slot() {
         let mut s = UiScript::new().unwrap();
         s.set_inventory_slots(doll_slots());
         let mut state = one_fitting_bag_item();
@@ -693,10 +691,18 @@ mod tests {
         let held = s.cursor_item().expect("a split carry");
         assert_eq!(held.count, Some(2));
 
-        assert!(!s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
-        let held = s.cursor_item().expect("kept — can't equip a partial stack");
-        assert_eq!(held.count, Some(2));
-        assert!(s.waiting_moves().is_empty());
+        assert!(s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
+        assert!(s.cursor_item().is_none(), "the swap clears the cursor");
+        assert_eq!(
+            s.waiting_moves(),
+            vec![ContainerMove {
+                src_bag: 0,
+                src_slot: 1,
+                dst_bag: EQUIPMENT_BAG,
+                dst_slot: 1,
+                count: None,
+            }]
+        );
     }
 
     #[test]
@@ -936,8 +942,10 @@ mod tests {
         assert_eq!(s.waiting_autoequips(), vec![(0, 1)]);
     }
 
+    /// A split carry auto-equips and clears like a whole stack, as 12340 reads no split count
+    /// (`0x6dfc40`).
     #[test]
-    fn auto_equip_cursor_item_puts_a_worn_item_back_and_keeps_a_split_carry() {
+    fn auto_equip_cursor_item_puts_a_worn_item_back_and_auto_equips_a_split_carry() {
         let mut s = UiScript::new().unwrap();
         s.set_inventory_slots(doll_slots());
 
@@ -950,9 +958,12 @@ mod tests {
         state.slots.get_mut(&1).unwrap().count = 5;
         s.set_container(0, Some(state));
         s.run("SplitContainerItem(0, 1, 2)").unwrap();
-        assert!(!s.eval::<bool>("return AutoEquipCursorItem()").unwrap());
-        assert!(s.cursor_item().is_some(), "kept");
-        assert!(s.waiting_autoequips().is_empty());
+        assert!(s.eval::<bool>("return AutoEquipCursorItem()").unwrap());
+        assert!(
+            s.cursor_item().is_none(),
+            "the split auto-equips and clears"
+        );
+        assert_eq!(s.waiting_autoequips(), vec![(0, 1)]);
     }
 
     #[test]
