@@ -21,8 +21,10 @@ pub(super) fn control(world: &mut World) {
     let _ = world.run_system_cached_with(wire_in::body_update, idle_ms);
     wire_in::other_units_update(world);
     server_ride::drive_self_ride(world, idle_ms);
-    let Some(begun) = crate::script_calls::raising_step_out_with(world, control_body, idle_ms)
-    else {
+    let begun = crate::script_calls::raising_step_out_with(world, control_body, idle_ms);
+    // The body's dry decisions go to the splash, whatever the body's run ended in.
+    swim::hand_mover_decisions_on(world);
+    let Some(begun) = begun else {
         return;
     };
     let Some(begun) = begun else {
@@ -558,10 +560,6 @@ fn control_body(
         return None;
     };
     let (mut window, mut cursor_opts) = window.into_inner();
-    // The splash takes the last frame's decisions; with no splash to take them they go here.
-    if !player.dry_decisions.is_empty() {
-        player.dry_decisions.clear();
-    }
     let (zoom_bounds, zoom_floor) = (pointer.0.bounds(&pointer.3), pointer.0.barber_floor);
     let vehicle_zoom = pointer.3.ask;
     let (move_speed, ui_capture) = (&speed_ui.0, &speed_ui.1);

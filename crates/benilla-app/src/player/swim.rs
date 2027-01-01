@@ -198,9 +198,30 @@ pub(crate) struct DryDecision {
 }
 
 /// The frame's dry decisions of the units the network moves, in the order they ran; the player's
-/// are in [`Player::dry_decisions`]. The splash takes both each frame.
+/// are in [`MoverDryDecisions`]. The splash takes both each frame.
 #[derive(Resource, Default)]
 pub(crate) struct DryDecisions(pub(crate) Vec<DryDecision>);
+
+/// The frame's dry decisions of the unit we drive, moved out of [`Player::dry_decisions`] as the
+/// movement idle ends ([`hand_mover_decisions_on`]), so the splash takes them without touching
+/// [`Player`]. Present only beside the splash.
+#[derive(Resource, Default)]
+pub(crate) struct MoverDryDecisions(pub(crate) Vec<DryDecision>);
+
+/// Moves the driven unit's dry decisions of this idle to the splash ([`MoverDryDecisions`]),
+/// after those already there; with no splash they are dropped.
+pub(crate) fn hand_mover_decisions_on(world: &mut World) {
+    let Some(mut player) = world.get_resource_mut::<Player>() else {
+        return;
+    };
+    if player.dry_decisions.is_empty() {
+        return;
+    }
+    let ours = std::mem::take(&mut player.dry_decisions);
+    if let Some(mut to) = world.get_resource_mut::<MoverDryDecisions>() {
+        to.0.extend(ours);
+    }
+}
 
 /// The dry branch of a decision 12340 makes on our body and Benilla does not: while the server
 /// moves it out of our control (a fear), 12340's walk decides it after each update (`0x6f0bba`).

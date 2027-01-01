@@ -6,7 +6,7 @@
 //! that swims makes neither.
 //!
 //! The decisions are the swim deciders' own, which hand theirs over as they run
-//! ([`DryDecisions`], [`Player::dry_decisions`]): the splash decides nothing of its own, so it comes
+//! ([`DryDecisions`], [`MoverDryDecisions`]): the splash decides nothing of its own, so it comes
 //! when and as the decision does, with the depth and height that decision read.
 //!
 //! The ring is the foam's ([`crate::unit_liquid`]), which is handed the crossings
@@ -21,7 +21,7 @@ use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::prelude::*;
 
 use crate::net::{ActiveMover, Embodied, NetEntity, ObjectStore};
-use crate::player::{splash_line, Decided, DryDecision, DryDecisions, Player};
+use crate::player::{splash_line, Decided, DryDecision, DryDecisions, MoverDryDecisions};
 use benilla_assets::WorldAssets;
 use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
@@ -81,7 +81,7 @@ fn water_splashes(
     units: Query<SplashQuery>,
     mover: Query<Entity, With<Embodied>>,
     mut decided: ResMut<DryDecisions>,
-    player: Option<ResMut<Player>>,
+    mut ours: Option<ResMut<MoverDryDecisions>>,
     mut gone: RemovedComponents<NetEntity>,
     splashes: Option<Res<RaceSplashes>>,
     mut splashers: Local<EntityHashMap<Splasher>>,
@@ -97,12 +97,10 @@ fn water_splashes(
         splashers.remove(&e);
     }
     let listener = listener.pos;
-    // Taken only when there are some, so the player is not marked changed every frame.
-    let ours = player
-        .filter(|p| !p.dry_decisions.is_empty())
-        .map(|mut p| std::mem::take(&mut p.dry_decisions));
     let mut all = std::mem::take(&mut decided.0);
-    all.extend(ours.into_iter().flatten());
+    if let Some(ours) = ours.as_deref_mut().filter(|o| !o.0.is_empty()) {
+        all.append(&mut ours.0);
+    }
     for DryDecision {
         unit,
         depth,
@@ -180,6 +178,7 @@ fn water_splashes(
 pub(super) fn plugin(app: &mut App) {
     app.init_resource::<LineCrossings>()
         .init_resource::<DryDecisions>()
+        .init_resource::<MoverDryDecisions>()
         .add_systems(
             PostUpdate,
             water_splashes
@@ -256,6 +255,7 @@ mod tests {
         world.init_resource::<AudioListener>();
         world.init_resource::<LineCrossings>();
         world.init_resource::<DryDecisions>();
+        world.init_resource::<MoverDryDecisions>();
         let net = NetEntity {
             kind,
             display_id: None,
@@ -431,19 +431,23 @@ mod tests {
         }
     }
 
-    /// The mover's decisions are the player's ([`Player::dry_decisions`]), for the body we drive.
+    /// The mover's decisions are the player's, handed on as the movement idle ends
+    /// ([`crate::player::Player::dry_decisions`] to [`MoverDryDecisions`]), for the body we drive.
     #[test]
     fn the_mover_s_decisions_are_the_body_we_drive() {
         let (mut world, unit, splashes) = soundless(EntityKind::Player, HUMAN);
         world.entity_mut(unit).insert(Embodied);
-        let mut player = Player::default();
+        let mut player = crate::player::Player::default();
         player.dry_decisions.push(DryDecision {
             unit: Decided::Mover,
             ..dry(unit, 1.0)
         });
         world.insert_resource(player);
+        crate::player::hand_mover_decisions_on(&mut world);
+        let player = world.resource::<crate::player::Player>();
+        assert!(player.dry_decisions.is_empty(), "handed on");
         assert_eq!(crossings(&mut world, splashes, &[]), [unit]);
-        assert!(world.resource::<Player>().dry_decisions.is_empty(), "taken");
+        assert!(world.resource::<MoverDryDecisions>().0.is_empty(), "taken");
     }
 
     /// The sound is the race's, for a player and a creature alike. A race with no row has none: 0,

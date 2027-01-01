@@ -436,8 +436,8 @@ pub(crate) struct Player {
     /// ([`super::swim::update_swimming`]).
     /// Written only while we drive our own body; its change runs the usable update (`0x730f1e`).
     pub(crate) swim_status: bool,
-    /// The swim decisions on the unit we drive that found it not swimming, since the splash last
-    /// took them ([`super::swim::DryDecision`]).
+    /// The swim decisions on the unit we drive that found it not swimming, in this movement idle;
+    /// handed to the splash as it ends ([`super::swim::hand_mover_decisions_on`]).
     pub(crate) dry_decisions: Vec<super::swim::DryDecision>,
     /// Our body was created still and not swimming, so its constructor made a silent swim decision
     /// (`0x73fb44` -> `0x6eb9a6`, before `0x73fef2`) that the next decision on it hands on first.
