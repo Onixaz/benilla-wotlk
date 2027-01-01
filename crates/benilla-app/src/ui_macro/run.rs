@@ -67,13 +67,6 @@ impl Program {
             .map(|c| c.text.as_str())
             .take_while(|t| t.starts_with('['))
     }
-
-    /// Whether the first kept line opens with an option group (`0x565114`).
-    pub(crate) fn opens_with_group(&self) -> bool {
-        self.commands
-            .first()
-            .is_some_and(|c| c.text.starts_with('['))
-    }
 }
 
 /// A line the resolve reads (`0x565100`-`0x56514d`): its kind, text (the scan's chosen text) and target guid (`0x60abf0`).

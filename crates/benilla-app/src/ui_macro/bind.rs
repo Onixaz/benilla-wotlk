@@ -377,14 +377,13 @@ impl MacroBoundSpells {
         self.1.programs.get(&index).is_some_and(|p| p.dynamic)
     }
 
-    /// What macro `index`'s action tooltip shows (`0x630d20`): the record's item and spell, an option group's line unnamed.
+    /// What macro `index`'s action tooltip shows (`0x630d20`): the record's item and spell.
     pub(crate) fn tooltip(&self, index: u32) -> MacroTooltip {
         let Some(program) = self.1.programs.get(&index) else {
             return MacroTooltip::default();
         };
         let (item, spell) = match self.0.get(&index).copied().unwrap_or_default() {
             BoundSpell::None => (0, 0),
-            BoundSpell::Unresolved if program.opens_with_group() => (0, 0),
             BoundSpell::Unresolved => (0, -1),
             BoundSpell::Spell(id) | BoundSpell::PetSpell(id) => (0, id as i32),
             BoundSpell::Item(id) => (id, 0),

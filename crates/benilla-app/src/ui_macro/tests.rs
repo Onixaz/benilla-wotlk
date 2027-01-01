@@ -549,8 +549,8 @@ fn an_edit_binds_its_macro_inside_the_call() {
 }
 
 /// What the action tooltip reads off a record (`0x630d20`): the `#showtooltip` mark beside the
-/// bound spell, -1 for a name that is no spell, and nothing bound for an option group, which is
-/// not evaluated.
+/// bound spell, -1 for a name that is no spell, and nothing bound for an option group that does
+/// not pass.
 #[test]
 fn a_macro_tooltip_reads_the_showtooltip_mark_and_the_binding() {
     use benilla_ui::script::MacroTooltip;
