@@ -1489,9 +1489,11 @@ fn set_formatted_text_counts_12340s_method_arguments() {
         host = CreateFrame("Frame", "FormatHost")
         fs = host:CreateFontString("FormatString")
         fs:SetFont("Fonts\\FRIZQT__.TTF", 12)
+        btn = CreateFrame("Button", "FormatButton")
         "#,
     )
     .unwrap();
+    // The font string's (`0x48d800`) and the button's (`0x9779b0`, `0x9779f4`).
     for (call, want) in [
         (
             "fs:SetFormattedText('%d', 'x')",
@@ -1499,6 +1501,14 @@ fn set_formatted_text_counts_12340s_method_arguments() {
         ),
         (
             "fs.SetFormattedText(fs, '%d', 'x')",
+            "Caller.lua:1: bad argument #3 to 'SetFormattedText' (number expected, got string)",
+        ),
+        (
+            "btn:SetFormattedText('%d', 'x')",
+            "Caller.lua:1: bad argument #2 to 'SetFormattedText' (number expected, got string)",
+        ),
+        (
+            "btn.SetFormattedText(btn, '%d', 'x')",
             "Caller.lua:1: bad argument #3 to 'SetFormattedText' (number expected, got string)",
         ),
     ] {
