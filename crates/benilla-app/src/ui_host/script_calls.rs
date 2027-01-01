@@ -401,8 +401,12 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     }
     // `Screenshot`'s request stored inside the call (`0x5150e0` -> `0x4a8550`).
     if let ScriptCall::Screenshot = call {
-        return with_world(|world| in_call_step(world, crate::host::screenshot::request_capture))
-            .is_some();
+        return with_world(|world| {
+            in_call_step(world, |w| {
+                crate::host::screenshot::request_capture(w, crate::host::screenshot::Asker::Game)
+            })
+        })
+        .is_some();
     }
     // A calendar send inside the call: the wire command, the mailbox re-query, a name ask or a complaint (`0x5bcb41`).
     if let ScriptCall::Calendar(request) = call {
