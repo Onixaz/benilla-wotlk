@@ -415,6 +415,63 @@ pub(super) fn play_rides(
     }
 }
 
+/// One seat anim from the queue of a model that has just loaded, started as of its ask
+/// (`0x834339`); whether it took the base. A ride whose passenger has left, or whose place an exit
+/// took, plays one pass.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn play_queued_seat(
+    drv: &mut AnimDriver,
+    player: &mut AnimPlayer,
+    anims: &ModelAnimations,
+    ask: crate::creature_anim::QueuedSeat,
+    rides: Option<&crate::vehicle::VehicleSeatLoop>,
+    relaxed: bool,
+    catalog: Option<&AnimDataCatalog>,
+    rng: &mut benilla_assets::AnimRng,
+    clock: &AnimClock,
+) -> bool {
+    let clock = AnimClock {
+        now_ms: ask.at_ms,
+        ..*clock
+    };
+    if let Some(kb) = ask.key_bone {
+        let bone = anims.pose.key_bone(kb);
+        let clip = crate::creature_anim::resolved_clip_index(anims, ask.anim, catalog);
+        if let (Some(bone), Some(clip)) = (bone, clip) {
+            let (idx, data) = (clip as u16, &anims.clips[clip]);
+            match ask.ride.filter(|r| r.claims) {
+                Some(r) => player.ride_vehicle_key_bone(r.rider, kb, bone, idx, data, &clock),
+                None => player.play_vehicle_key_bone(bone, idx, data, &clock),
+            }
+        }
+        return false;
+    }
+    let looping = ask
+        .ride
+        .is_some_and(|r| rides.is_some_and(|l| l.0.contains(&(r.seat, ask.anim))));
+    let hold = if looping {
+        SeatHold::Ride
+    } else {
+        SeatHold::Transit
+    };
+    let played = play_seat(
+        drv, player, anims, ask.anim, hold, relaxed, catalog, rng, &clock,
+    );
+    if played {
+        if looping {
+            drv.mode = Mode::Gait;
+            drv.gait = Some(ask.anim);
+        } else {
+            drv.mode = Mode::Swing {
+                id: ask.anim,
+                under: None,
+            };
+            drv.gait = None;
+        }
+    }
+    played
+}
+
 /// A seat's anim on its vehicle's base (`0x756fd7`), past every lock and as authored.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn play_seat(

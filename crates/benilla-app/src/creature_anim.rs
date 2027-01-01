@@ -1747,13 +1747,40 @@ impl ModelAsked {
     }
 }
 
-/// The last seat anim asked of a vehicle while its model loaded, which the model queues
-/// (`0x832ae4`) and never `[unit+0xb8c]`: played by its first pass.
+/// The seat anims asked of a model while it loads, never `[unit+0xb8c]` picks: it queues each at
+/// the tail with its key bone (`0x832ae4`-`0x832b4a`) and plays them from the head as it loads,
+/// each as of its ask (`0x834330`). Nothing takes one out again, and the queue goes with its model.
 #[derive(Component, Clone, Debug, Default)]
-pub(crate) struct LoadSeat {
-    anim: u16,
-    /// The ride loops already seated, which it plays over.
-    rides: crate::vehicle::VehicleSeatLoop,
+pub(crate) struct LoadSeat(pub(crate) Vec<QueuedSeat>);
+
+impl LoadSeat {
+    pub(crate) fn push(world: &mut World, model: Entity, ask: QueuedSeat) {
+        debug!("anim: loading model {model} queues {ask:?}");
+        if let Ok(mut e) = world.get_entity_mut(model) {
+            e.entry::<LoadSeat>().or_default().get_mut().0.push(ask);
+        }
+    }
+}
+
+/// One seat anim in a loading model's queue.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QueuedSeat {
+    pub(crate) anim: u16,
+    /// The key-bone slot, or `None` for the whole model.
+    pub(crate) key_bone: Option<u8>,
+    /// For a seated passenger's ride loop, else an enter's or exit's anim.
+    pub(crate) ride: Option<QueuedRide>,
+    /// The animation clock at the ask.
+    pub(crate) at_ms: i64,
+}
+
+/// Whose ride loop a queued anim is.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QueuedRide {
+    pub(crate) rider: Entity,
+    pub(crate) seat: u8,
+    /// Whether it still holds its key bone: not once it left, or its exit plays there.
+    pub(crate) claims: bool,
 }
 
 /// What a death's next play reads.

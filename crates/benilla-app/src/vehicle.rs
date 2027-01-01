@@ -46,6 +46,27 @@ pub(crate) use control::{
 };
 #[cfg(test)]
 pub(crate) use passenger::Transit;
+/// One frame of the seat systems, for the tests of a loading model.
+#[cfg(test)]
+pub(crate) fn seat_frame(world: &mut World) {
+    use bevy::ecs::system::RunSystemOnce;
+    world.init_resource::<SeatStop>();
+    world
+        .run_system_once(passenger::track_passengers)
+        .expect("the tracking runs");
+    world
+        .run_system_once(passenger::walk_passengers)
+        .expect("the walk runs");
+    seat_placing(world);
+}
+/// The placing alone, as in the frame that spawns a mount, behind its tracking.
+#[cfg(test)]
+pub(crate) fn seat_placing(world: &mut World) {
+    use bevy::ecs::system::RunSystemOnce;
+    world
+        .run_system_once(ride::ride_seats)
+        .expect("the seating runs");
+}
 pub(crate) use passenger::{
     begin_removals, end_removals, flush_transit_wait, hold_move, is_vehicle_transport, leave_seat,
     party_seat_events, reload_done, set_exit_voluntary, set_ride, vehicle_disabled, ForcedFacing,
