@@ -25,7 +25,7 @@ fn chain() -> Option<Chain> {
 }
 
 fn names(cat: &LightCatalog, map: u32, pos: [f32; 3]) -> Vec<(String, f32, u32)> {
-    cat.skybox_blend(map, pos, Submersion::Dry, &[])
+    cat.skybox_blend(map, pos, Submersion::Dry, &[], 0)
         .into_iter()
         .map(|d| (d.path.to_ascii_lowercase(), d.weight, d.flags))
         .collect()

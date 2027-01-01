@@ -54,17 +54,6 @@ pub(crate) enum ViewCaster<'a> {
     Inspect(Option<&'a benilla_protocol::ObjectFields>),
 }
 
-impl ViewCaster<'_> {
-    /// The pet's `[vtbl+0xa8]`, the unit's skill-value slot: `UNIT_FIELD_LEVEL × 5`, which
-    /// [`benilla_formats::SpellDisplay::skill_level`] caps at `maxLevel × 5` and divides by 5 as
-    /// the reference does. No unit reads 0.
-    fn pet_skill_value(pet: Option<&benilla_protocol::ObjectFields>) -> u32 {
-        pet.and_then(|p| p.unit_level())
-            .unwrap_or(0)
-            .saturating_mul(5)
-    }
-}
-
 /// The caster-dependent inputs of a spell view: the worn set, the bags, the form and the bind point
 /// `$z` names.
 pub(crate) struct ViewCtx<'a, 'w, 's> {
@@ -134,21 +123,6 @@ pub(crate) fn build_view(
         ViewCaster::Inspect(unit) => is_active(unit),
         _ => false,
     };
-    let player_skill = |id| {
-        let (race, class) = crate::spell::race_class(vctx.store);
-        let line = vctx
-            .skill_lines
-            .and_then(|c| c.spell_to_line(id, race, class));
-        line.map_or(0, |line| crate::spell::skill_line_value(vctx.store, line))
-    };
-    // The `$`-tokens' level, by the view's caster selector; an inspected player other than us
-    // reads every skill slot as 0 (`0x6dc1e9`).
-    let skill = |id| match caster {
-        ViewCaster::Player => player_skill(id),
-        ViewCaster::Inspect(unit) if is_active(unit) => player_skill(id),
-        ViewCaster::Inspect(_) => 0,
-        ViewCaster::Pet(pet) => ViewCaster::pet_skill_value(pet),
-    };
     let lookup = |id| spells.catalog.get(spells.for_difficulty(id));
     let home = vctx.home_area;
     let home_area = || home;
@@ -164,8 +138,7 @@ pub(crate) fn build_view(
         skill_lines: vctx.skill_lines,
         items: Some(vctx.items),
     };
-    // The caster object's spell rank over five for a display's per-level terms (`0x801319`,
-    // `0x7ff11f`, `0x7ff070`): a player object reads the active player's skills alone (`0x6dc1e9`).
+    // The caster's spell rank over five (`0x801319`, `0x7ff11f`, `0x7ff070`).
     let caster_level = |def: &benilla_formats::SpellDisplay, id: u32| match caster {
         ViewCaster::Player => crate::spell::player_spell_level(
             def,
@@ -186,8 +159,8 @@ pub(crate) fn build_view(
             Some(vctx.items),
         ),
     };
-    // `$c` reads the view's caster's cost, as the cost cell does (`0x623bb9`); no caster unit is
-    // `0x8012f0`'s -1 (`0x8012fd`).
+    let level = |def: &benilla_formats::SpellDisplay| caster_level(def, def.id);
+    // `$c` reads the view's caster's cost, as the cost cell does (`0x623bb9`), -1 with no unit (`0x8012fd`).
     let text_cost = |t: &benilla_formats::SpellDisplay| match caster {
         ViewCaster::Player => vctx.store.map_or(-1, |s| {
             usable::power_cost(t, s, vctx.spell_mods, &cost_ctx) as i32
@@ -227,7 +200,7 @@ pub(crate) fn build_view(
         radii: &spells.radii,
         ranges: Some(&spells.ranges),
         variables: Some(spells.catalog.description_variables()),
-        skill: &skill,
+        level: &level,
         lookup: &lookup,
         mods: Some(vctx.spell_mods),
         unmodified_points: false,
@@ -402,7 +375,8 @@ pub(crate) fn build_view(
     };
     let (own_recovery, category_recovery) = vctx.spell_mods.spell_cooldowns(d, ranged_ms);
     let recovery_ms = own_recovery.max(category_recovery);
-    let cooldown = (recovery_ms > 0)
+    // `AttributesEx6` `0x1` leaves the cell empty (`0x62459f`).
+    let cooldown = (recovery_ms > 0 && d.attributes_ex6 & 0x1 == 0)
         .then(|| {
             let secs = f64::from(recovery_ms) / 1000.0;
             let (key, v) = if secs >= 60.0 {

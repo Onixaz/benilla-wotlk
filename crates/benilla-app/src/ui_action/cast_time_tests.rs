@@ -4,7 +4,7 @@ use super::Spells;
 use crate::items::{test_template, Items};
 use crate::spell::{
     haste_cast_speed, pet_spell_level, player_spell_level, ranged_cast_facts, unit_cast_facts,
-    CastTimeCaster, SpellModifiers, OP_CAST_TIME,
+    unit_spell_level, CastTimeCaster, SpellModifiers, OP_CAST_TIME,
 };
 use benilla_formats::{SkillLineCatalog, SpellCastTime, SpellCastTimeCatalog, SpellDisplay};
 use benilla_protocol::field as f;
@@ -513,6 +513,23 @@ fn unit_cast_facts_take_the_pet_number_and_the_active_players_slot() {
     assert!(pet_caster.is_pet);
     assert_eq!(pet_caster.level, 70, "the pet info's pet's level");
     assert_eq!(pet_caster.cast_speed, 0.5, "the charm unit's cast speed");
+    // A charmed player in the pet's place: another player's skill reads 0 (`0x6dc1e9`).
+    let charmed = benilla_protocol::ObjectFields::from_pairs(&[
+        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+        (benilla_protocol::field::FIELD_UNIT_LEVEL, 70),
+    ]);
+    let of_charmed = unit_cast_facts(
+        &def,
+        SPELL,
+        5,
+        Some(&player),
+        SUMMON,
+        Some(&catalog),
+        None,
+        &|guid| (guid == SUMMON).then_some(&charmed),
+        Some(&items),
+    );
+    assert_eq!(of_charmed.level, 0, "a charmed player's rank");
     // A pet takes the ranged 500 and no weapon scale: 1000 * 0.5 = 500, + 500 = 1000.
     let spells = spells_with(row(1000, 0, 0));
     let mods = SpellModifiers::default();
@@ -686,4 +703,28 @@ fn the_player_rank_swaps_to_the_worn_weapons_skill_spell() {
         level(&ranged_disarmed, &bow_def, &bow_catalog, &bow_items),
         40
     );
+}
+
+/// A unit's own cast-time getter (`0x6d6926`, `0x71ad69`) reads its rank over five: our skill, 0
+/// for another player (`0x6dc1e9`), and a unit's level capped at `maxLevel` (`0x71aa70`).
+#[test]
+fn the_cast_time_test_reads_the_units_own_rank() {
+    let catalog = SkillLineCatalog::from_spell_lines([(SPELL, LINE)]);
+    let def = SpellDisplay {
+        id: SPELL,
+        max_level: 60,
+        ..Default::default()
+    };
+    let unit = |object_type: u32| {
+        let mut pairs = player_skill_fields(100).to_vec();
+        pairs.push((f::FIELD_OBJECT_TYPE, object_type));
+        pairs.push((f::FIELD_UNIT_LEVEL, 70));
+        crate::net::ObjectStore(ObjectFields::from_pairs(&pairs))
+    };
+    let (creature, player) = (unit(0x9), unit(0x19));
+    let level = |store, own| unit_spell_level(&def, store, own, Some(&catalog), None, None);
+    assert_eq!(level(Some(&player), true), 20);
+    assert_eq!(level(Some(&player), false), 0);
+    assert_eq!(level(Some(&creature), false), 60);
+    assert_eq!(level(None, false), 0);
 }

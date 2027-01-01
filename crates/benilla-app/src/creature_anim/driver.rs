@@ -220,7 +220,18 @@ pub(crate) fn oneshot_is_live(
     catalog: Option<&AnimDataCatalog>,
     now_ms: i64,
 ) -> bool {
-    live_oneshot(drv, player, anims, catalog, now_ms).is_some()
+    live_oneshot_id(drv, player, anims, catalog, now_ms).is_some()
+}
+
+/// The id the live one-shot was asked as.
+pub(crate) fn live_oneshot_id(
+    drv: &AnimDriver,
+    player: &AnimPlayer,
+    anims: &ModelAnimations,
+    catalog: Option<&AnimDataCatalog>,
+    now_ms: i64,
+) -> Option<u16> {
+    live_oneshot(drv, player, anims, catalog, now_ms).map(|(id, _)| id)
 }
 
 /// Retire the key-bone clip into its 150 ms cross-fade to rest (`0x832840`).
@@ -2233,14 +2244,20 @@ fn drive_unit(
         drv.rides = l.rides.clone();
         requests.insert(0, (Arm::Seat(l.anim), 0));
     }
-    // The deferred cache (`+0xb88`): once no one-shot is live, the parked combat clip plays. Fresh
-    // requests supersede it. Never mid-air: the read is past the fall's gate, so the landing
-    // play clears it.
+    // The deferred cache (`+0xb88`): the combat stage hands the parked clip back (`0x71e124`) behind
+    // the movement stage (`0x7245b9`, `0x7245f7`), so never to a moving unit, and after a stop at the
+    // running gait's own end. Fresh requests supersede it. Never mid-air: the fall stage is ahead.
+    let gait_runs = drv.mode == Mode::Gait
+        && drv
+            .gait
+            .is_some_and(|g| select::is_locomotion(select::behavior_of(g, catalog)));
     if requests
         .iter()
         .all(|(req, _)| matches!(req, Arm::KitDone | Arm::TorsoEnd(_)))
         && drv.deferred.is_some()
         && !falls
+        && !moving
+        && !gait_runs
         && live_oneshot(&drv, &player, anims, catalog, clock.now_ms).is_none()
         // Behind an anim-kit effect's melee anim it would only park again.
         && combat_anim(&drv, &player, anims, catalog, clock.now_ms).is_none()
@@ -2751,7 +2768,7 @@ fn drive_unit(
         && !unsplit
         && move_event::may_turn(
             &mv,
-            drv.arm.holds() || matches!(drv.mode, Mode::Land { id: 39, .. }),
+            drv.arm.holds_turn(),
             drv.torso_anim(&player, anims)
                 .map(|id| select::behavior_of(id, catalog)),
         );
@@ -2917,8 +2934,11 @@ fn drive_unit(
             !bow_held
                 && cast_start.is_none()
                 && (cast_outranks || !moving && !falls)
-                && on_base == Some(hold_armed(h.anim_id))
-                && !h.play.hold_repick()
+                // A held load's end armed its Hold, whose end plays it again with no kit flag asked
+                // (`0x73b7be`, `0x73b844`).
+                && (on_base == Some(hold_armed(h.anim_id)) && !h.play.hold_repick()
+                    || matches!(h.anim_id, 105 | 106)
+                        && on_base == Some(hold_armed(select::ranged_hold_anim(h.anim_id))))
         });
         let airborne = play::base_id(&drv, &player, anims)
             .is_some_and(|id| select::is_airborne(select::behavior_of(id, catalog)));

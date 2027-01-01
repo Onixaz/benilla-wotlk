@@ -1125,8 +1125,8 @@ fn decide_swim(
         false
     } else {
         let unit_flags = unit_flags?;
-        let claim = point.claim(benilla_world::world_point::Subject::Unit(e));
         let at = [b.position.x, b.position.y, b.position.z];
+        let claim = point.claim_at(benilla_world::world_point::Subject::Unit(e), at);
         if claim == benilla_world::liquid::LiquidClaim::Unknown
             || !facets.map().loaded_at(at[0], at[1])
         {

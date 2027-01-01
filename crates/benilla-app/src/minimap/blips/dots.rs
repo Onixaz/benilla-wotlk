@@ -5,12 +5,12 @@
 
 use std::collections::HashMap;
 
+use bevy::ecs::change_detection::Tick;
 use bevy::math::Rect;
 use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::{LockCatalog, ShapeshiftForm};
-use benilla_protocol::messages::ObjectFields;
 use benilla_protocol::EntityKind;
 use benilla_ui::script::{TownKind, TownType};
 
@@ -99,13 +99,13 @@ pub(in crate::minimap) struct BlipWorld<'a> {
     pub(in crate::minimap) factions: Option<&'a Factions>,
     pub(in crate::minimap) reputations: &'a Reputations,
     pub(in crate::minimap) group: &'a crate::ui_party::GroupState,
-    /// A streamed object's fields by guid, for a player's trap.
-    pub(in crate::minimap) object: &'a dyn Fn(u64) -> Option<&'a ObjectFields>,
+    /// A streamed object's store and its change tick by guid: a GameObject's creator.
+    pub(in crate::minimap) object: &'a dyn Fn(u64) -> Option<(&'a ObjectStore, Tick)>,
 }
 
-/// What an object's classification was computed from: its store's change tick, its flight-master
-/// flag, and the stamp of everything else [`BlipWorld::classify`] reads.
-type ClassKey = (Option<bevy::ecs::change_detection::Tick>, bool, u64);
+/// What an object's classification was computed from: its store's change tick, a GameObject's
+/// creator's, its flight-master flag, and the stamp of everything else [`BlipWorld::classify`] reads.
+type ClassKey = (Option<Tick>, Option<Tick>, bool, u64);
 
 /// Last frame's classifications by guid: an object whose key stands keeps its class, so a crowd
 /// standing still is not re-classified every frame; the map keeps only the frame's candidates.
@@ -304,14 +304,28 @@ impl BlipWorld<'_> {
     fn classify_object(&self, guid: u64, store: &ObjectStore) -> Option<Classified> {
         let f = &store.0;
         let type_id = f.gameobject_type_id();
-        let reaction =
-            crate::target::cursor_mode::go_reaction(self.factions, f.gameobject_faction(), self.me);
+        // Our own body is outside `object`, which holds the tracked candidates.
+        let held = |g| {
+            if Some(g) == self.self_guid {
+                self.me
+            } else {
+                (self.object)(g).map(|(s, _)| s)
+            }
+        };
+        let reaction = crate::target::ring::gameobject_reaction(
+            self.factions,
+            self.reputations,
+            self.group,
+            f.gameobject_created_by().and_then(held),
+            f.gameobject_faction(),
+            self.me,
+        );
         // The tracked and interact checks (`0x70f850`, `0x71f8b0`): not a ghost, reaction neutral.
         if let Some(TownKind::GameObject(wanted)) = self.town.map(|t| t.kind) {
             let ghost = self
                 .me
                 .is_some_and(|m| m.0.player_flags() & PLAYER_FLAGS_GHOST != 0);
-            if type_id == wanted as i32 && !ghost && reaction.is_none_or(|r| r >= 3) {
+            if type_id == wanted as i32 && !ghost && reaction >= 3 {
                 return Some(Blip::Tracked.into());
             }
         }
@@ -333,8 +347,8 @@ impl BlipWorld<'_> {
                     type_id,
                     f.gameobject_flags(),
                     f.gameobject_dynamic_flags(),
-                    reaction,
-                    traps.trap_open(f, lock, self.object),
+                    Some(reaction),
+                    traps.trap_open(f, lock, |g| held(g).map(|s| &s.0)),
                 )
             },
             self.tracking.resources,
@@ -391,8 +405,16 @@ pub(in crate::minimap) fn emit_object_blips(
             continue;
         }
         let unknown_fm = fm.is_some_and(|s| !s.known);
+        // The creator may arrive, leave or change its reaction under a still GameObject.
+        let creator = store
+            .as_ref()
+            .filter(|_| net.kind == EntityKind::GameObject)
+            .and_then(|s| s.0.gameobject_created_by())
+            .and_then(|g| (world.object)(g))
+            .map(|(_, tick)| tick);
         let key = (
             store.as_ref().map(|s| s.last_changed()),
+            creator,
             unknown_fm,
             world_stamp,
         );
@@ -575,28 +597,30 @@ mod class_memo_tests {
     use super::{Blip, ClassMemo, Classified};
     use bevy::ecs::change_detection::Tick;
 
-    /// A still object classifies once; its store's tick, its flight-master flag or the world
-    /// stamp moving classifies it again.
+    /// A still object classifies once; its store's tick, its creator's, its flight-master flag or
+    /// the world stamp moving classifies it again.
     #[test]
     fn a_still_object_keeps_its_class_until_a_key_moves() {
         let mut memo = ClassMemo::default();
         let calls = std::cell::Cell::new(0);
-        let frame = |memo: &mut ClassMemo, key: (Option<Tick>, bool, u64)| {
+        let frame = |memo: &mut ClassMemo, key: (Option<Tick>, Option<Tick>, bool, u64)| {
             memo.begin();
             memo.classified(9, key, || {
                 calls.set(calls.get() + 1);
                 Some(Classified::from(Blip::FriendlyNpc))
             })
         };
-        let key = (Some(Tick::new(5)), false, 1);
+        let key = (Some(Tick::new(5)), None, false, 1);
         assert_eq!(frame(&mut memo, key), Some(Blip::FriendlyNpc.into()));
         frame(&mut memo, key);
         assert_eq!(calls.get(), 1, "still: classified once");
-        frame(&mut memo, (Some(Tick::new(6)), false, 1));
+        frame(&mut memo, (Some(Tick::new(6)), None, false, 1));
         assert_eq!(calls.get(), 2, "its store moved");
-        frame(&mut memo, (Some(Tick::new(6)), false, 2));
+        frame(&mut memo, (Some(Tick::new(6)), None, false, 2));
         assert_eq!(calls.get(), 3, "the world moved");
-        frame(&mut memo, (Some(Tick::new(6)), true, 2));
+        frame(&mut memo, (Some(Tick::new(6)), None, true, 2));
         assert_eq!(calls.get(), 4, "its flight-master flag moved");
+        frame(&mut memo, (Some(Tick::new(6)), Some(Tick::new(7)), true, 2));
+        assert_eq!(calls.get(), 5, "its creator moved");
     }
 }

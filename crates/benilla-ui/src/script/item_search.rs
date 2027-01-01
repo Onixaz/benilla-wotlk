@@ -296,10 +296,15 @@ fn item_range_spell(lua: &Lua, item: &Value) -> mlua::Result<Option<u32>> {
 
 /// With no on-use spell, the use spell of an enchant on the worn item (`0x5a86b0`, `0x707c60`).
 pub(super) fn enchant_use_spell(model: &Model, item_id: u32) -> Option<u32> {
+    first_use_enchant(&worn_copy(model, item_id)?.enchants)
+}
+
+/// The worn copy of `item_id` that a template with no on-use spell is read through (`0x5a86b0`:
+/// the equipment, in any state), its doll slot's view; `None` with none worn.
+pub(super) fn worn_copy(model: &Model, item_id: u32) -> Option<super::InvSlotView> {
     let query = ItemQuery::Id(item_id);
     let item = find_item(model, &query, IN_EQUIPMENT | IGNORE_STATE)?;
-    let slot = model.worn_slot(item.slot as usize)?;
-    first_use_enchant(&slot.enchants)
+    model.worn_slot(item.slot as usize)
 }
 
 /// The use spell of the first of an item's enchants that has one (`0x707c60`).

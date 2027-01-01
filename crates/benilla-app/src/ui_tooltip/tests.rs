@@ -294,6 +294,37 @@ fn a_channeled_spell_with_a_negative_time_reads_channeled() {
     assert_eq!(v.cast_time.as_deref(), Some("Channeled"));
 }
 
+/// `AttributesEx6` `0x1` empties the cooldown cell (`0x62459f`-`0x6245a6`).
+#[test]
+fn a_hidden_cooldown_leaves_its_cell_empty() {
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let player = ObjectStore(unit(80, 1000));
+    let mut cell = |id: u32, spells: &Spells| {
+        spell_tooltip_view(id, spells, &mut t.ctx_for(&objects, 0, None, Some(&player)))
+            .expect("the view")
+            .cooldown
+    };
+    let mut spells = Spells::empty_for_tests();
+    for (ex6, want) in [(0x0, Some("1 min cooldown")), (0x1, None)] {
+        let d = benilla_formats::SpellDisplay {
+            attributes_ex6: ex6,
+            recovery_ms: 60_000,
+            ..Default::default()
+        };
+        spells.catalog =
+            benilla_formats::SpellCatalog::from_displays([(1, d)].into_iter().collect());
+        assert_eq!(cell(1, &spells).as_deref(), want, "{ex6:#x}");
+    }
+    // Chimera Shot - Scorpid, 60 s in the shipped row.
+    const SCORPID: u32 = 53359;
+    let Some(shipped) = real_spells() else { return };
+    let d = shipped.catalog.get(SCORPID).expect("53359");
+    assert_eq!(d.recovery_ms.max(d.category_recovery_ms), 60_000);
+    assert_eq!(cell(SCORPID, &shipped), None);
+}
+
 /// The `$g`/`$G` branch reads the active player's `UNIT_FIELD_BYTES_0` byte 2: the first form on 0,
 /// the second on anything else. A female player's Conjure Food and Water (587, 5504) tooltips read
 /// "her allies" and Hellfire (1949) "to herself".
@@ -396,6 +427,161 @@ fn battle_shout_description_scales_by_the_skill_level() {
             view.description
         );
     }
+}
+
+/// A one-handed sword in the visible main hand (`0x6e0537`).
+const SWORD: u32 = 3001;
+
+/// Our fields at level 80: `skills` as (line, value) and, `held`, the sword in the main hand.
+fn swordsman(skills: &[(u32, u32)], held: bool, unit_flags: u32) -> ObjectStore {
+    use benilla_protocol::messages::FIELD_PLAYER_SKILL_INFO_1_1;
+    let mut pairs = vec![
+        (benilla_protocol::field::FIELD_UNIT_LEVEL, 80),
+        (benilla_protocol::field::FIELD_UNIT_FLAGS, unit_flags),
+    ];
+    for (slot, &(line, value)) in (0u16..).zip(skills) {
+        pairs.push((FIELD_PLAYER_SKILL_INFO_1_1 + 3 * slot, line));
+        pairs.push((
+            FIELD_PLAYER_SKILL_INFO_1_1 + 3 * slot + 1,
+            value | 400 << 16,
+        ));
+    }
+    if held {
+        let field = benilla_protocol::field::player_visible_item_entry_field(15);
+        pairs.push((field, SWORD));
+    }
+    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs))
+}
+
+fn sword_items() -> Items {
+    let mut sword = crate::items::test_template("Sword");
+    sword.class = 2;
+    sword.subclass = 7;
+    let mut items = Items::default();
+    items.insert_template(SWORD, Some(sword));
+    items
+}
+
+fn install_spells(chain: &mut benilla_formats::Chain) -> Spells {
+    Spells {
+        power_displays: Default::default(),
+        difficulties: Default::default(),
+        instance_difficulty: Default::default(),
+        catalog: benilla_formats::load_spell_catalog(chain).expect("Spell.dbc"),
+        forms: benilla_formats::load_shapeshift_forms(chain).expect("forms"),
+        ranges: benilla_formats::load_spell_ranges(chain).expect("ranges"),
+        cast_times: benilla_formats::load_spell_cast_times(chain).expect("cast times"),
+        durations: benilla_formats::load_spell_durations(chain).expect("durations"),
+        radii: benilla_formats::load_spell_radii(chain).expect("radii"),
+    }
+}
+
+/// `0x57abdf`, `0x7ff7c3`, `0x6dc34f`: Strike 12057 (weapon damage plus `$s1`: base points 7 + 1
+/// side, 2.25 a level from 1) is in no skill line of ours, so its level is the worn sword's skill.
+/// At Swords 205 that is 205 / 5 = 41, 40 levels over base: 8 + 40 x 2.25 = 98. With no sword to
+/// read, or a disarmed one, its own line gives level 0 and the flat 8.
+#[test]
+fn a_weapon_spells_text_scales_by_the_worn_weapons_skill() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let spells = install_spells(&mut chain);
+    let skill_lines = benilla_formats::load_skill_line_catalog(&mut chain).expect("skill lines");
+    let swords = skill_lines
+        .spell_to_line(201, 0, 0)
+        .expect("One-Handed Swords' line");
+    let mut t = TestCtx::new();
+    t.skill_lines = Some(skill_lines);
+    t.items = sword_items();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let disarmed = crate::creature_anim::UNIT_FLAG_DISARMED;
+    for (held, flags, points) in [(true, 0, 98), (false, 0, 8), (true, disarmed, 8)] {
+        let store = swordsman(&[(swords, 205)], held, flags);
+        let mut ctx = t.ctx_for(&objects, 0, None, Some(&store));
+        let view = spell_tooltip_view(12057, &spells, &mut ctx).expect("Strike view");
+        assert!(
+            view.description.ends_with(&format!("plus {points}.")),
+            "held {held}, flags {flags:#x}: {}",
+            view.description
+        );
+    }
+}
+
+/// `0x800abc` and `0x7ff7c3` read one level (`0x7ff070`): the worn sword's skill for a sword
+/// spell, capped by the proficiency row's `maxLevel` (`0x6dc3b6`), the spell's own line for one
+/// that needs no weapon, and the pet's level with no swap. Duration row 427 is -10 min and 1 min
+/// a level up to 10 min.
+#[test]
+fn a_text_reads_points_and_duration_at_one_swapped_level() {
+    const STRIKE: u32 = 900_001;
+    const PLAIN: u32 = 900_002;
+    const SWORDS: u32 = 201;
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let mut spells = install_spells(&mut chain);
+    let spell = |id: u32, mask: u32| benilla_formats::SpellDisplay {
+        id,
+        description: Some("$s1 for $d.".into()),
+        equipped_item_class: 2,
+        equipped_item_subclass_mask: mask,
+        duration_index: 427,
+        base_level: 1,
+        effects: [2, 0, 0],
+        effect_die_sides: [1, 0, 0],
+        effect_real_points_per_level: [1.0, 0.0, 0.0],
+        ..Default::default()
+    };
+    let catalog = |weapon_max_level: u32| {
+        let swords = benilla_formats::SpellDisplay {
+            id: SWORDS,
+            attributes: 0x40,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 7,
+            max_level: weapon_max_level,
+            ..Default::default()
+        };
+        benilla_formats::SpellCatalog::from_displays(
+            [
+                (SWORDS, swords),
+                (STRIKE, spell(STRIKE, 1 << 7)),
+                (PLAIN, spell(PLAIN, 0)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let mut t = TestCtx::new();
+    t.skill_lines = Some(benilla_formats::SkillLineCatalog::from_spell_lines([
+        (SWORDS, 43),
+        (STRIKE, 26),
+        (PLAIN, 26),
+    ]));
+    t.items = sword_items();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    // Own line 75 is level 15, Swords 105 level 21.
+    let skills = [(26, 75), (43, 105)];
+    for (id, held, weapon_max_level, want) in [
+        (STRIKE, true, 0, "21 for 10 min."),
+        (STRIKE, false, 0, "15 for 4 min."),
+        (STRIKE, true, 18, "18 for 7 min."),
+        (PLAIN, true, 0, "15 for 4 min."),
+    ] {
+        spells.catalog = catalog(weapon_max_level);
+        let store = swordsman(&skills, held, 0);
+        let mut ctx = t.ctx_for(&objects, 0, None, Some(&store));
+        let view = spell_tooltip_view(id, &spells, &mut ctx).expect("view");
+        assert_eq!(
+            view.description, want,
+            "{id}, held {held}, cap {weapon_max_level}"
+        );
+    }
+    spells.catalog = catalog(0);
+    let store = swordsman(&skills, true, 0);
+    let pet = unit(13, 0);
+    let mut ctx = t.pet_ctx(&objects, Some(&store), Some(&pet));
+    let view = spell_tooltip_view(STRIKE, &spells, &mut ctx).expect("pet view");
+    assert_eq!(view.description, "13 for 2 min.");
 }
 
 /// Fireball rank 1 (133) end to end: description 138, cast index 18 (1500 ms), duration 30.
@@ -2796,9 +2982,7 @@ fn the_owner_line_names_an_uncached_owner_as_the_by_guid_name_does() {
     }
 }
 
-/// The cost cell's per-second part and `$p` read `0x7ff100`: the two columns at the caster's
-/// skill rank over five less `baseLevel`, then op 14's percentage when positive; 0 with no
-/// caster unit.
+/// The cost cell's per-second part and `$p` read `0x7ff100`: the skill rank over five, op 14, and 0 with no caster unit.
 #[test]
 fn the_per_second_cost_follows_the_rank_and_op_14() {
     use benilla_formats::{SkillLineCatalog, SpellCatalog, SpellDisplay};
@@ -2851,16 +3035,14 @@ fn the_per_second_cost_follows_the_rank_and_op_14() {
         &mut t.ctx_for(&objects, 0, None, Some(&store)),
     )
     .expect("view");
-    // Rank 100 over five is 20: the per-second sum is 10 + 3 * (20 - 10) = 40, halved by op 14's
-    // 50% (its flat +100 ignored) to 20; the cost cell pays the flat: (10 + 100) * 50% = 55.
+    // Per second: (10 + 3 * (20 - 10)) * 50% = 20; flat: (10 + 100) * 50% = 55.
     assert_eq!(v.cost.as_deref(), Some("55 Mana, plus 20 per sec"));
     assert!(
         v.description.contains("Drains 20 per sec."),
         "{}",
         v.description
     );
-    // Without a caster unit the cost is `0x8012f0`'s -1 (`0x8012fd`) and the per-second cost 0
-    // (`0x7ff107`), so the cost cell stays empty while `$p` reads 0.
+    // No caster: cost -1 (`0x8012fd`) leaves the cell empty, and `$p` reads 0 (`0x7ff107`).
     let v =
         spell_tooltip_view(SPELL, &spells, &mut t.ctx_for(&objects, 0, None, None)).expect("view");
     assert_eq!(v.cost, None);
@@ -2871,9 +3053,7 @@ fn the_per_second_cost_follows_the_rank_and_op_14() {
     );
 }
 
-/// The cost cell divides both columns by the power type's display scale before its signed tests
-/// (`0x623bfe`, `0x623c15`, `0x623d8a`-`0x623d9a`): a rage spell's 5 wire is 0 and leaves the cell
-/// empty, and 5 a second is 0 so the 100 wire reads a plain "10 Rage".
+/// The cost cell divides both columns by the power's display scale before its tests (`0x623bfe`, `0x623c15`, `0x623d8a`-`0x623d9a`).
 #[test]
 fn the_cost_cell_divides_before_it_tests_its_columns() {
     use benilla_formats::{SpellCatalog, SpellDisplay};

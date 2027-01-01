@@ -238,12 +238,13 @@ fn player_field_bytes_splits_into_flags_raf_toggles_and_honor_rank() {
     assert_eq!(ObjectFields::default().player_action_bar_toggles(), None);
 }
 
-/// `PLAYER_BYTES_3`: gender, drunkenness, PvP title, arena faction.
+/// `PLAYER_BYTES_3`: gender, drunkenness, medal, arena faction.
 #[test]
 fn player_bytes_3_reads_gender_drunkenness_and_arena_faction() {
     let f = ObjectFields::from_pairs(&[(FIELD_PLAYER_BYTES_3, 0x01_04_A0_01)]);
     assert_eq!(f.player_gender_byte(), Some(1));
     assert_eq!(f.player_drunk_byte(), Some(0xA0));
+    assert_eq!(f.player_pvp_medal(), Some(4));
     assert_eq!(f.player_arena_faction(), Some(1));
 }
 

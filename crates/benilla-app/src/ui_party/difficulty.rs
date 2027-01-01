@@ -3,10 +3,12 @@
 //! current one, `0x5138d0`/`0x513900`), the list's LFG-restricted bit, and the player's
 //! Refer-a-Friend state, with the lines a difficulty change prints.
 
+use benilla_formats::MapDifficulty;
 use benilla_protocol::messages::DifficultySet;
 use bevy::prelude::*;
 
 use super::{GroupState, GROUPTYPE_RAID};
+use crate::net::ClientCommand;
 use crate::ui_action::{FillArg, Spells, UiError};
 
 /// `SPELL_EFFECT_SUMMON_RAF_FRIEND`, the `Effect[0]` that makes a spell `[0xbe7d88]` (`0x5420bf`).
@@ -20,26 +22,38 @@ pub struct PlayerDifficulty {
 }
 
 /// How the current map words a raid difficulty change (`0x524780`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RaidMap {
-    /// `Map.dbc` flag `0x100`: the difficulty changes inside it.
-    Dynamic,
-    /// A raid map (`InstanceType` 2), whose line names its `MapDifficulty.dbc` row.
-    Raid,
+    /// `Map.dbc` flag `0x100`: the difficulty changes inside it, on request only in a raid map
+    /// (`InstanceType` 2, `0x52cbc0`).
+    Dynamic { raid_map: bool },
+    /// A raid map, whose line names its `MapDifficulty.dbc` row: the row's difficulty string,
+    /// `None` with no row.
+    Raid(Option<String>),
     /// Anywhere else.
     Other,
 }
 
 impl RaidMap {
-    /// The current map's kind off `Map.dbc`.
-    pub(crate) fn of(map: Option<u32>, maps: Option<&benilla_assets::MapCatalogRes>) -> Self {
+    /// The current map's kind off `Map.dbc`, a raid map's row by the instance difficulty
+    /// `[0xbd0894]` (`0x524863`).
+    pub(crate) fn of(
+        map: Option<u32>,
+        maps: Option<&benilla_assets::MapCatalogRes>,
+        rows: &[MapDifficulty],
+        difficulty: u32,
+    ) -> Self {
         let (Some(map), Some(maps)) = (map, maps) else {
             return Self::Other;
         };
+        let raid_map = maps.0.instance_type(map) == Some(2);
         if maps.0.has_dynamic_difficulty(map) {
-            Self::Dynamic
-        } else if maps.0.instance_type(map) == Some(2) {
-            Self::Raid
+            Self::Dynamic { raid_map }
+        } else if raid_map {
+            Self::Raid(
+                benilla_formats::find_map_difficulty(rows, map as i32, difficulty as i32)
+                    .map(|row| row.difficulty_string.clone()),
+            )
         } else {
             Self::Other
         }
@@ -128,13 +142,28 @@ impl GroupState {
         vec![dungeon_changed_line(now)]
     }
 
-    /// `MSG_SET_RAID_DIFFICULTY` (`0x5255a0`). On a dynamic map the group's value is not written:
-    /// the reference asks to change the player difficulty instead (`0x52d8d0`), not built yet (#1543).
+    /// The cooldown refusal of a player-difficulty request (`0x52d8d0`): the time left while
+    /// `[0xbd1984]` has not elapsed.
+    pub(crate) fn difficulty_cooldown_line(&self) -> Option<UiError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let secs = self.difficulty_cooldown_remaining_at(now)?;
+        Some(UiError::args(
+            "ERR_DIFFICULTY_CHANGE_COOLDOWN_S",
+            vec![FillArg::Duration(u64::from(secs) * 1000)],
+        ))
+    }
+
+    /// `MSG_SET_RAID_DIFFICULTY` (`0x5255a0`): the request to send and the lines to show. On a
+    /// dynamic map the group's value is not written: a heroic bit is asked for instead
+    /// (`0x525611` -> `0x52d8d0`), by a raid's leader in a raid map (`0x52cbc0`).
     pub(crate) fn apply_raid_difficulty(
         &mut self,
         set: DifficultySet,
-        map: RaidMap,
-    ) -> Vec<UiError> {
+        map: &RaidMap,
+        me: u64,
+    ) -> (Option<ClientCommand>, Vec<UiError>) {
         let (raid, dungeon) = (
             self.current_raid_difficulty(),
             self.current_dungeon_difficulty(),
@@ -142,10 +171,26 @@ impl GroupState {
         if set.set_player {
             self.player_difficulty.raid = set.difficulty;
         }
-        if set.set_group && map != RaidMap::Dynamic {
-            self.difficulties.raid = set.difficulty as u8;
+        let (mut request, mut lines) = (None, Vec::new());
+        if set.set_group {
+            match map {
+                RaidMap::Dynamic { raid_map } => {
+                    if *raid_map && self.in_raid() && me != 0 && me == self.party_leader() {
+                        match self.difficulty_cooldown_line() {
+                            Some(refusal) => lines.push(refusal),
+                            None => {
+                                request = Some(ClientCommand::ChangePlayerDifficulty {
+                                    difficulty: u32::from(set.difficulty > 1),
+                                });
+                            }
+                        }
+                    }
+                }
+                _ => self.difficulties.raid = set.difficulty as u8,
+            }
         }
-        self.difficulty_lines(dungeon, raid, map)
+        lines.extend(self.difficulty_lines(dungeon, raid, map));
+        (request, lines)
     }
 
     /// The lines the party clear-all's tail shows (`0x52d87b`), read before it: an emptied party
@@ -161,7 +206,7 @@ impl GroupState {
 
     /// The instance-difficulty check (`0x5248e0`): the lines for whichever current difficulty moved
     /// from `dungeon`/`raid`, raid first.
-    pub(crate) fn difficulty_lines(&self, dungeon: u32, raid: u32, map: RaidMap) -> Vec<UiError> {
+    pub(crate) fn difficulty_lines(&self, dungeon: u32, raid: u32, map: &RaidMap) -> Vec<UiError> {
         let mut lines = Vec::new();
         if self.current_raid_difficulty() != raid {
             lines.extend(self.raid_changed_lines(map));
@@ -173,13 +218,12 @@ impl GroupState {
         lines
     }
 
-    /// The raid-difficulty line (`0x524780`). Not built: in a raid map the line names the
-    /// `MapDifficulty.dbc` row of the map's own difficulty, neither of which is held; nothing prints
-    /// (#1543).
-    fn raid_changed_lines(&self, map: RaidMap) -> Vec<UiError> {
+    /// The raid-difficulty line (`0x524780`). A raid map with no row shows nothing, where the
+    /// reference reads through the null row (`0x524868`).
+    fn raid_changed_lines(&self, map: &RaidMap) -> Vec<UiError> {
         let raid = format!("RAID_DIFFICULTY{}", self.current_raid_difficulty() + 1);
         match map {
-            RaidMap::Dynamic => vec![
+            RaidMap::Dynamic { .. } => vec![
                 UiError::args("ERR_RAID_LOCKOUT_CHANGED_S", vec![FillArg::Global(raid)]),
                 UiError::args(
                     "ERR_PLAYER_DIFFICULTY_CHANGED_S",
@@ -189,7 +233,16 @@ impl GroupState {
                     ))],
                 ),
             ],
-            RaidMap::Raid => Vec::new(),
+            // The row's difficulty text, not the new setting's (`0x524868`-`0x52487b`).
+            RaidMap::Raid(name) => name
+                .iter()
+                .map(|name| {
+                    UiError::args(
+                        "ERR_RAID_DIFFICULTY_CHANGED_S",
+                        vec![FillArg::Global(name.clone())],
+                    )
+                })
+                .collect(),
             RaidMap::Other => vec![UiError::args(
                 "ERR_RAID_DIFFICULTY_CHANGED_S",
                 vec![FillArg::Global(raid)],
@@ -313,7 +366,7 @@ mod tests {
         assert_eq!(g.player_difficulty.dungeon, 0);
         // Leaving the party hands the current difficulty back to the player's.
         let _ = g.clear_all();
-        let lines = g.difficulty_lines(1, 0, RaidMap::Other);
+        let lines = g.difficulty_lines(1, 0, &RaidMap::Other);
         assert_eq!(keys(&lines), ["ERR_DUNGEON_DIFFICULTY_CHANGED_S"]);
     }
 
@@ -335,12 +388,15 @@ mod tests {
     #[test]
     fn the_raid_line_follows_the_map() {
         let mut g = GroupState::default();
-        let lines = g.apply_raid_difficulty(set(1, true, true), RaidMap::Other);
+        let (request, lines) = g.apply_raid_difficulty(set(1, true, true), &RaidMap::Other, ME);
+        assert!(request.is_none());
         assert_eq!(keys(&lines), ["ERR_RAID_DIFFICULTY_CHANGED_S"]);
         assert_eq!(g.difficulties.raid, 1);
 
         let mut g = GroupState::default();
-        let lines = g.apply_raid_difficulty(set(1, true, true), RaidMap::Dynamic);
+        let dynamic = RaidMap::Dynamic { raid_map: true };
+        let (request, lines) = g.apply_raid_difficulty(set(1, true, true), &dynamic, ME);
+        assert!(request.is_none(), "no raid, no request");
         assert_eq!(
             keys(&lines),
             [
@@ -352,5 +408,106 @@ mod tests {
             g.difficulties.raid, 0,
             "a dynamic map does not take the group value"
         );
+    }
+
+    const ME: u64 = 0x5E1F;
+
+    fn leading_a_raid() -> GroupState {
+        let mut g = in_party();
+        g.group_type = GROUPTYPE_RAID;
+        g.leader = ME;
+        assert!(g.in_raid());
+        g
+    }
+
+    /// In a raid map the line names the row's difficulty, whatever was picked (`0x524853`).
+    #[test]
+    fn a_raid_map_names_its_rows_difficulty() {
+        let mut g = GroupState::default();
+        let map = RaidMap::Raid(Some("RAID_DIFFICULTY_40PLAYER".into()));
+        let (request, lines) = g.apply_raid_difficulty(set(1, true, true), &map, ME);
+        assert!(request.is_none());
+        assert_eq!(keys(&lines), ["ERR_RAID_DIFFICULTY_CHANGED_S"]);
+        assert_eq!(
+            lines[0].args,
+            vec![FillArg::Global("RAID_DIFFICULTY_40PLAYER".into())]
+        );
+        assert_eq!(g.difficulties.raid, 1);
+
+        let mut g = GroupState::default();
+        let (_, lines) = g.apply_raid_difficulty(set(1, true, true), &RaidMap::Raid(None), ME);
+        assert!(lines.is_empty(), "no row, no line");
+    }
+
+    /// The row is the current map's at the instance difficulty, off the client's own tables.
+    #[test]
+    fn a_raid_maps_row_is_read_at_the_instance_difficulty() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let maps = benilla_assets::MapCatalogRes(
+            benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc"),
+        );
+        let rows = benilla_formats::load_map_difficulties(&mut chain).expect("MapDifficulty.dbc");
+        let of = |map, difficulty| RaidMap::of(Some(map), Some(&maps), &rows, difficulty);
+        let name = |map, difficulty| {
+            benilla_formats::find_map_difficulty(&rows, map, difficulty)
+                .expect("row")
+                .difficulty_string
+                .clone()
+        };
+        // Naxxramas has a row per size; Molten Core only the first.
+        assert_eq!(of(533, 1), RaidMap::Raid(Some(name(533, 1))));
+        assert_ne!(name(533, 0), name(533, 1));
+        assert_eq!(of(409, 3), RaidMap::Raid(None));
+        assert_eq!(of(631, 0), RaidMap::Dynamic { raid_map: true });
+        assert_eq!(of(0, 0), RaidMap::Other);
+    }
+
+    /// The dynamic leg's gate (`0x52cbc0`): a raid map, a raid, and us leading it.
+    #[test]
+    fn a_dynamic_maps_request_is_the_raid_leaders() {
+        let dynamic = RaidMap::Dynamic { raid_map: true };
+        let sent = |mut g: GroupState, map: RaidMap, difficulty, group| {
+            let (request, _) = g.apply_raid_difficulty(set(difficulty, true, group), &map, ME);
+            match request {
+                Some(ClientCommand::ChangePlayerDifficulty { difficulty }) => Some(difficulty),
+                _ => None,
+            }
+        };
+        // The heroic bit of the picked difficulty (`0x525600`).
+        for (picked, asked) in [(0, 0), (1, 0), (2, 1), (3, 1)] {
+            let got = sent(leading_a_raid(), dynamic.clone(), picked, true);
+            assert_eq!(got, Some(asked), "difficulty {picked}");
+        }
+        assert_eq!(sent(leading_a_raid(), dynamic.clone(), 2, false), None);
+        let not_raid_map = RaidMap::Dynamic { raid_map: false };
+        assert_eq!(sent(leading_a_raid(), not_raid_map, 2, true), None);
+        let mut party = leading_a_raid();
+        party.group_type = 0;
+        assert_eq!(sent(party, dynamic.clone(), 2, true), None);
+        let mut member = leading_a_raid();
+        member.leader = 0x11;
+        assert_eq!(sent(member, dynamic, 2, true), None);
+    }
+
+    /// While `[0xbd1984]` is ahead the request is refused with the time left (`0x52d8e6`).
+    #[test]
+    fn a_dynamic_maps_request_waits_out_the_cooldown() {
+        let dynamic = RaidMap::Dynamic { raid_map: true };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let mut g = leading_a_raid();
+        g.difficulty_cooldown_until = Some(now + 600);
+        let (request, lines) = g.apply_raid_difficulty(set(2, true, true), &dynamic, ME);
+        assert!(request.is_none());
+        assert_eq!(keys(&lines), ["ERR_DIFFICULTY_CHANGE_COOLDOWN_S"]);
+        assert!(
+            matches!(lines[0].args[..], [FillArg::Duration(ms)] if (590_000..=600_000).contains(&ms))
+        );
+        g.difficulty_cooldown_until = Some(now - 1);
+        let (request, lines) = g.apply_raid_difficulty(set(2, true, true), &dynamic, ME);
+        assert!(request.is_some() && lines.is_empty());
     }
 }

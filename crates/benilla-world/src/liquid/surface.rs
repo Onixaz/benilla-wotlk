@@ -228,6 +228,11 @@ impl LiquidAssets {
             .map(|e| e.material.clone())
     }
 
+    /// The row's `LightID`, 0 for a type with no row.
+    fn light_id(&self, liquid_type: u32) -> u32 {
+        self.types.get(liquid_type).map_or(0, |row| row.light_id)
+    }
+
     /// What a liquid of `liquid_type` takes from its row; the default for a type with no row.
     fn type_settings(&self, liquid_type: u32) -> TypeSettings {
         self.types
@@ -406,7 +411,9 @@ pub(crate) fn spawn_liquids<'a>(
         let Some(height_range) = lq.height_range else {
             continue; // every ADT layer carries its stored range (`0x7c5857`, `0x7c5a0f`)
         };
-        let info = wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk).in_layer(layer);
+        let mut info =
+            wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk).in_layer(layer);
+        info.light_id = liquid.light_id(lq.liquid_type);
         let foam = !lq.kind.is_fullbright(); // white surf is a water thing
         let water = foam.then(|| liquid.type_settings(lq.liquid_type));
         entities.push(
@@ -585,11 +592,9 @@ pub(crate) fn spawn_wmo_liquids<'a>(
             ))
             .id();
         // Every kind carries the swim grid, so lava and slime swim; their damage is not modelled.
-        commands.entity(surface).insert(wet_footprint(
-            lq,
-            &transform,
-            LiquidSource::WmoGroup(pool),
-        ));
+        let mut info = wet_footprint(lq, &transform, LiquidSource::WmoGroup(pool));
+        info.light_id = liquid.light_id(lq.liquid_type);
+        commands.entity(surface).insert(info);
         if !lq.kind.is_fullbright() {
             commands.entity(surface).insert(FoamPatch);
         }
@@ -838,6 +843,7 @@ mod tests {
                 flags: 0,
                 class: 2,
                 sound_id: 0,
+                light_id: 0,
                 vertex_format: None,
                 depth_ramp: None,
                 sheet: None,
@@ -1657,6 +1663,7 @@ mod tests {
             flags: 0,
             class: 1,
             sound_id: 0,
+            light_id: 0,
             vertex_format: None,
             depth_ramp: None,
             sheet: None,

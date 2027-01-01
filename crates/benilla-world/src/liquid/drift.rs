@@ -315,7 +315,7 @@ fn configure_drift(
         // Slime disables outright, with no re-scatter.
         Submersion::Slime => cloud.mode = None,
         // One configuration: the cell set is keyed on liquid types 0 and 1.
-        Submersion::Water | Submersion::Ocean => {
+        Submersion::Water => {
             cloud.scatter(DriftMode::Water);
             cloud.last_cam = cam_tf.translation();
         }

@@ -304,10 +304,7 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
             Some(d.icon.clone().unwrap_or_default())
         };
         let cost_ctx = self.reads.cost_ctx();
-        // The power-cost and per-second-cost reads (`0x7ff100`) over the shared display divisor; a
-        // positive per-second cost is the funnel's. The per-level term scales by the caster
-        // object's spell rank over five (`0x801319`, `0x7ff11f`), the virtual read the cast time
-        // takes too (`0x7ff0df`).
+        // The caster's spell rank over five, which both costs (`0x801319`, `0x7ff11f`) and the cast time (`0x7ff0df`) read.
         let skill_level = match (pet, caster.as_ref()) {
             (false, Some(c)) => crate::spell::player_spell_level(
                 d,
@@ -320,8 +317,7 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
             (true, Some(c)) => usable::caster_spell_level(d, &c.store.0, &cost_ctx),
             _ => 0,
         };
-        // No caster unit is `0x8012f0`'s -1 (`0x8012fd`-`0x801301`); both columns divide unsigned
-        // (`0x540be7`, `0x540bfe`) and are tested as signed (`0x540c08`, `0x540c1f`).
+        // No caster unit costs -1 (`0x801301`); both columns divide unsigned (`0x540be7`, `0x540bfe`) and are tested signed (`0x540c08`).
         let cost = caster.as_ref().map_or(u32::MAX, |c| {
             usable::power_cost_at(d, &c.store.0, skill_level, mods, &cost_ctx)
         });
@@ -511,8 +507,7 @@ mod tests {
         }
     }
 
-    /// `GetSpellInfo` and `GameTooltip:SetSpellByID` through the VM with the live view lent: both
-    /// read the power cost's totem branch (`0x80154a`) off the bar, and again after a slot swap.
+    /// `GetSpellInfo` and `GameTooltip:SetSpellByID` read the totem branch (`0x80154a`) off the bar, again after a slot swap.
     #[test]
     fn the_cost_verbs_sum_the_totem_call_off_the_bar() {
         use benilla_formats::{SpellCatalog, SpellDisplay};
@@ -653,8 +648,7 @@ mod tests {
         assert!(tip.contains("100 Mana"), "{tip}");
     }
 
-    /// `GetSpellInfo` pays a spell's per-level cost term at the player's skill rank over five
-    /// (`0x6dc330`), not its unit level, capped at `maxLevel`.
+    /// `GetSpellInfo`'s per-level cost reads the player's skill rank over five (`0x6dc330`), capped at `maxLevel`.
     #[test]
     fn the_get_spell_info_cost_reads_the_skill_rank_over_five() {
         use crate::ui_spellbook::SkillLines;
@@ -724,8 +718,7 @@ mod tests {
         assert_eq!(cost, 115.0);
     }
 
-    /// `GetSpellInfo`'s per-second read is `0x7ff100`: the per-level part at the skill rank over
-    /// five, op 14's percentage when positive, and a zero funnel part with no caster.
+    /// `GetSpellInfo`'s per-second cost (`0x7ff100`) reads the skill rank over five and op 14, and is 0 with no caster.
     #[test]
     fn the_get_spell_info_per_second_reads_the_rank_and_op_14() {
         use crate::ui_spellbook::SkillLines;
@@ -804,11 +797,9 @@ mod tests {
             })
             .expect("a VM")
         };
-        // Rank 100 over five is 20, capped by maxLevel 15: 10 + 3 * (15 - 10) = 25; op 14's 50%
-        // (flat ignored) gives 12, truncating toward zero.
+        // Rank 20 capped at 15: 10 + 3 * (15 - 10) = 25, halved by op 14 to 12.
         assert_eq!(in_world(true), (12.0, true));
-        // Without a caster the cost is `0x8012f0`'s -1 (`0x8012fd`) and the per-second cost 0
-        // (`0x7ff107`), so the funnel flag is off and the signed cost stands alone.
+        // No caster: cost -1 (`0x8012fd`), per second 0 (`0x7ff107`).
         assert_eq!(in_world(false), (-1.0, false));
     }
 

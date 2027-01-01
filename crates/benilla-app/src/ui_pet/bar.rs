@@ -30,8 +30,10 @@ pub(crate) struct PetSlotWalk<'w, 's> {
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     /// `predictedHealth` and `predictedPower`, the walk's power leg's.
     cvars: Option<Res<'w, crate::cvars::Cvars>>,
-    /// The map, for the walk's place legs.
+    /// The map, for the walk's place legs, and `Map.dbc` for its map legs.
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
+    maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
+    control: Option<Res<'w, crate::net::ControlFlag>>,
     /// The active player, the target leg's `autoSelfCast` unit.
     me: Option<Res<'w, crate::net::SelfGuid>>,
     self_cast: Option<Res<'w, crate::spell::AutoSelfCast>>,
@@ -44,8 +46,7 @@ pub(crate) struct WalkLent<'a> {
     pub(crate) selection: Option<&'a crate::target::Selection>,
     /// Where the player stands, for the walk's place legs.
     pub(crate) place: Option<&'a crate::area::PlayerPlace>,
-    /// The power cost's live inputs (`0x8012f0`): the totem branch tests the caster's player type
-    /// bit (`0x801553`), so a pet that is a player object sums the bar too.
+    /// The power cost's live inputs: a pet that is a player object sums our bar too (`0x801553`).
     pub(crate) cost: crate::spell::usable::PowerCostCtx<'a>,
 }
 
@@ -128,6 +129,14 @@ impl PetSlotWalk<'_, '_> {
             ),
             // The pet's swim status bit is not kept: the water legs pass.
             swim_status: None,
+            instance_type: self
+                .maps
+                .as_deref()
+                .zip(self.map.as_deref())
+                .and_then(|(maps, map)| maps.0.instance_type(map.0)),
+            has_control: self.control.as_deref().is_none_or(|c| c.0),
+            // The pet slot passes ignore-control (`0x5d4122`).
+            ignore_control: true,
         };
         crate::spell::usable::spell_usable(
             spell_id,

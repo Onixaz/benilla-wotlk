@@ -426,8 +426,7 @@ impl LiveView<'_, '_> {
         }
     }
 
-    /// The power cost's live inputs at the call (`0x8012f0`): the action bar's slots and macro
-    /// bindings, the spell catalog, and the worn items its totem and item legs read.
+    /// The power cost's live inputs at the call (`0x8012f0`).
     pub(crate) fn cost_ctx(&self) -> crate::spell::usable::PowerCostCtx<'_> {
         crate::spell::usable::PowerCostCtx {
             player: self.me().map(|(_, s)| s),
@@ -649,6 +648,13 @@ impl LiveState for LiveView<'_, '_> {
 
     fn unit_name(&self, guid: u64) -> Option<Option<String>> {
         self.unit_live.name(guid)
+    }
+
+    fn player_realm(&self, guid: u64) -> Option<String> {
+        self.names
+            .as_deref()?
+            .player_realm(guid)
+            .map(str::to_string)
     }
 
     fn unit_guild(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitGuild>> {

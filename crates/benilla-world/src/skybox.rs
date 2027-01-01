@@ -292,8 +292,13 @@ fn resolve_camera_skybox(
 
     // The zone skies: the blend's pairs, compacted.
     if let (Some(s), Some(pos)) = (sampler.as_ref(), pos) {
-        let draws =
-            s.0.skybox_blend(map, pos, eye_liquid.submersion(), &overrides.current());
+        let draws = s.0.skybox_blend(
+            map,
+            pos,
+            eye_liquid.submersion(),
+            &overrides.current(),
+            eye_liquid.light(),
+        );
         for (slot, d) in next.blend.iter_mut().zip(&draws) {
             *slot = Some(SkyboxSlot::from_draw(d));
         }
@@ -333,10 +338,14 @@ fn resolve_camera_skybox(
     }
 
     // The override sky: the ghost's, at weight 1.0, off the same ghost flag (`PLAYER_FLAGS` 0x10)
-    // the atmosphere switches on, so the two switch together.
+    // the atmosphere switches on, so the two switch together. A liquid's `LightID` row skips both
+    // (`0x7f3336` jumps past `0x7f345a`).
     if viewer.ghost {
         if let (Some(s), Some(pos)) = (sampler.as_ref(), pos) {
-            if let Some(sky) = s.0.ghost_skybox(map, pos) {
+            let sky =
+                s.0.ghost_skybox(map, pos)
+                    .filter(|_| !s.0.has_param(eye_liquid.light()));
+            if let Some(sky) = sky {
                 next.over = Some(SkyboxSlot {
                     path: sky.to_owned(),
                     weight: 1.0,

@@ -4,6 +4,9 @@
 //!
 //! Built: legs 1-12 of `0x80b5d0` through power (`0x5a8e40`), including ExcludeCasterAuraState and the aura-262 waiver (`0x72aaf0`) every aura leg asks.
 //!
+//! Built too: the player-flag gates ahead of the dead leg (`0x80b5fa`), and between it and the
+//! token check the map legs (`0x80b668`) and the no-control leg (`0x80b6d6`).
+//!
 //! Built too: the water legs before the place legs (`0x80bba1`-`0x80bbea`), on the caster's swim
 //! status bit, for our own body; a pet's bit is not kept, so its walk passes them.
 //!
@@ -24,11 +27,44 @@ use crate::net::{NetCommands, ObjectStore, Objects, Reputations};
 use crate::spell::Cooldowns;
 use crate::spell::{SpellModifiers, OP_COST};
 use crate::target::{can_assist, can_attack, Factions};
+use crate::ui_battlefield::INSTANCE_TYPE_ARENA;
 
 use crate::ui_action::Spells;
 
 /// Leg 8's caster unit flag.
 use crate::player::UNIT_FLAG_IN_COMBAT;
+/// The no-control leg's taxi pass (`0x80b792`).
+use crate::player::UNIT_FLAG_TAXI_FLIGHT;
+
+/// `PLAYER_FLAGS & 0x1000000` refuses attacks and restricted abilities (`0x80b628`).
+use crate::auto_combat::PLAYER_FLAGS_LOCKED_OUT;
+/// `PLAYER_FLAGS & 0x800000` refuses all but attacks (`0x80b648`).
+const PLAYER_FLAGS_ATTACKS_ONLY: u32 = 0x0080_0000;
+/// `Attributes` bit 1, which makes a spell an attack beside effect 78 (`0x80b60e`).
+const ATTR_ATTACK: u32 = 0x2;
+
+/// `AttributesEx4` bit 16: refused in an arena (`0x80b6bb`).
+const ATTR_EX4_NOT_IN_ARENA: u32 = 0x0001_0000;
+/// `AttributesEx4` bit 17: passes the whole arena leg, cooldowns included (`0x80b6a4`).
+const ATTR_EX4_ARENA_EXEMPT: u32 = 0x0002_0000;
+/// `AttributesEx6` bit 1: refused on any map but an arena (`0x80b6cc`).
+const ATTR_EX6_ONLY_IN_ARENA: u32 = 0x2;
+/// The longest cooldown usable in an arena, spell or item (`0x80b6ac`, `0x5a9f03`), signed, strict.
+const ARENA_COOLDOWN_CAP_MS: i32 = 900_000;
+
+/// `UNIT_FIELD_FLAGS` bits 23 and 22 (`0x80b6fa`, `0x80b737`).
+pub(crate) const UNIT_FLAG_FLEEING: u32 = 0x0080_0000;
+pub(crate) const UNIT_FLAG_CONFUSED: u32 = 0x0040_0000;
+/// `AttributesEx5`: usable while feared, confused (`0x80b708`, `0x80b73f`).
+pub(crate) const ATTR_EX5_USABLE_WHILE_FEARED: u32 = 0x0002_0000;
+pub(crate) const ATTR_EX5_USABLE_WHILE_CONFUSED: u32 = 0x0004_0000;
+/// `Attributes` bit 24: castable mounted, and so on a taxi without control (`0x80b79a`).
+const ATTR_CASTABLE_WHILE_MOUNTED: u32 = 0x0100_0000;
+/// The aura types the no-control leg asks the spell to cancel (`0x80b713`, `0x80b74a`), and the
+/// charm's three (`0x8046c0`).
+const SPELL_AURA_MOD_CONFUSE: u32 = 5;
+const SPELL_AURA_MOD_FEAR: u32 = 7;
+const CHARM_AURAS: [u32; 3] = [6, 177, 2];
 
 /// `UNIT_FIELD_FLAGS` bit 5: the player is in preparation (`0x800d73`).
 const UNIT_FLAG_PREPARATION: u32 = 0x20;
@@ -198,6 +234,12 @@ pub(crate) struct UsableCtx<'a> {
     pub(crate) target_auras: Option<&'a crate::unit_auras::UnitAuras>,
     /// Where the caster stands, for the place legs.
     pub(crate) place: UsablePlace,
+    /// The current map's `Map.dbc` `InstanceType`; `None` without a row, which passes the map legs.
+    pub(crate) instance_type: Option<u32>,
+    /// The client-control flag (`0xbcfb8c`, [`crate::net::ControlFlag`]).
+    pub(crate) has_control: bool,
+    /// The walk's ignore-control argument, which the pet bar's slot alone passes (`0x5d4122`).
+    pub(crate) ignore_control: bool,
     /// The caster's swim status, bit `0x200000` of `[unit+0xa30]`, which the water legs read
     /// (`0x80bbc6`, `0x80bbe4`): ours [`crate::player::Player::swim_status`]. `None` for a caster
     /// whose bit we do not keep (a pet): the legs pass.
@@ -798,7 +840,6 @@ pub(crate) struct WornItem {
 /// is not built.
 pub(crate) fn arena_refuses(template: &ItemInfo) -> bool {
     const ARENA_USABLE: u32 = 0x0020_0000;
-    const COOLDOWN_CAP_MS: i32 = 900_000;
     if template.flags & ARENA_USABLE != 0 {
         return false;
     }
@@ -811,8 +852,8 @@ pub(crate) fn arena_refuses(template: &ItemInfo) -> bool {
         .find(|s| s.trigger == 0)
         .is_some_and(|s| {
             s.charges < 0
-                || s.cooldown_ms > COOLDOWN_CAP_MS
-                || s.category_cooldown_ms > COOLDOWN_CAP_MS
+                || s.cooldown_ms > ARENA_COOLDOWN_CAP_MS
+                || s.category_cooldown_ms > ARENA_COOLDOWN_CAP_MS
         })
 }
 
@@ -880,6 +921,44 @@ pub(crate) fn reagent_required(spell_id: u32, required: u32, entry: u32, items: 
     required + extra
 }
 
+/// `0x7fcc70`: the abilities `PLAYER_FLAGS & 0x1000000` refuses beside attacks.
+fn restricted_ability(d: &SpellDisplay) -> bool {
+    d.attributes & 0x404 != 0 || d.attributes_ex & 0x200 != 0 || d.attributes_ex2 & 0x10_0000 != 0
+}
+
+/// The map legs (`0x80b668`-`0x80b6d0`): in an arena a cooldown past 15 minutes or
+/// [`ATTR_EX4_NOT_IN_ARENA`] refuses, unless exempt; on any other map an arena-only spell does.
+fn map_refuses(d: &SpellDisplay, instance_type: u32) -> bool {
+    if instance_type != INSTANCE_TYPE_ARENA {
+        return d.attributes_ex6 & ATTR_EX6_ONLY_IN_ARENA != 0;
+    }
+    d.attributes_ex4 & ATTR_EX4_ARENA_EXEMPT == 0
+        && (d.recovery_ms as i32 > ARENA_COOLDOWN_CAP_MS
+            || d.category_recovery_ms as i32 > ARENA_COOLDOWN_CAP_MS
+            || d.attributes_ex4 & ATTR_EX4_NOT_IN_ARENA != 0)
+}
+
+/// What the no-control leg (`0x80b6ee`-`0x80b7a7`) passes: a spell that works through, or breaks,
+/// the caster's fear, confusion or charm, or one castable on a taxi. A stun has no pass.
+fn usable_without_control(d: &SpellDisplay, spells: &Spells, ctx: &UsableCtx) -> bool {
+    // `0x804430`: the caster holds an aura of the type and the spell cancels each such effect.
+    let cancels = |aura_type: u32| {
+        let held = ctx.self_auras.into_iter().flat_map(|t| t.iter());
+        benilla_formats::cc_exemption(d, held.map(|a| a.spell_id), aura_type, |id| {
+            spells.catalog.get(id)
+        })
+        .exempt
+    };
+    let flags = ctx.store.0.unit_flags();
+    (flags & UNIT_FLAG_FLEEING != 0
+        && (d.attributes_ex5 & ATTR_EX5_USABLE_WHILE_FEARED != 0 || cancels(SPELL_AURA_MOD_FEAR)))
+        || (flags & UNIT_FLAG_CONFUSED != 0
+            && (d.attributes_ex5 & ATTR_EX5_USABLE_WHILE_CONFUSED != 0
+                || cancels(SPELL_AURA_MOD_CONFUSE)))
+        || (ctx.store.0.unit_charmed_by().is_some() && CHARM_AURAS.into_iter().any(cancels))
+        || (flags & UNIT_FLAG_TAXI_FLIGHT != 0 && d.attributes & ATTR_CASTABLE_WHILE_MOUNTED != 0)
+}
+
 /// The walk; returns the `IsUsableAction` pair `(usable, not_enough_mana)`.
 pub(crate) fn spell_usable(
     spell_id: u32,
@@ -896,19 +975,39 @@ pub(crate) fn spell_usable(
     if d.effects[0] == SPELL_EFFECT_TRADE_SKILL {
         return (true, false);
     }
+    let active_player = ctx
+        .active_player
+        .store
+        .is_some_and(|p| std::ptr::eq(p, ctx.store));
+    // The player-flag gates (`0x80b5fa`-`0x80b64d`), the active player alone.
+    if active_player {
+        let flags = ctx.store.0.player_flags();
+        let attack = d.is_melee_auto_attack() || d.attributes & ATTR_ATTACK != 0;
+        let refused = if flags & PLAYER_FLAGS_LOCKED_OUT != 0 {
+            attack || restricted_ability(d)
+        } else {
+            flags & PLAYER_FLAGS_ATTACKS_ONLY != 0 && !attack
+        };
+        if refused {
+            return (false, false);
+        }
+    }
     // Leg 1: a dead or ghost caster needs the castable-while-dead attribute.
     if ctx.store.0.is_dead_or_ghost() && d.attributes & ATTR_CASTABLE_WHILE_DEAD == 0 {
+        return (false, false);
+    }
+    // The map legs (`0x80b668`-`0x80b6d0`).
+    if ctx.instance_type.is_some_and(|t| map_refuses(d, t)) {
+        return (false, false);
+    }
+    // The no-control leg (`0x80b6d6`-`0x80b7a7`).
+    if !ctx.has_control && !ctx.ignore_control && !usable_without_control(d, spells, ctx) {
         return (false, false);
     }
     // Leg 3 (`0x80b7c3` -> the token check `0x8091d0`): only the active player needs tokens, and an
     // item whose template flags hold `0x10000000` skips the check whole (`0x80b7b4`); its totems and
     // tool categories stay required, then the reagents are waived when `0x800d60` holds.
-    if item_flags & 0x1000_0000 == 0
-        && ctx
-            .active_player
-            .store
-            .is_some_and(|p| std::ptr::eq(p, ctx.store))
-    {
+    if item_flags & 0x1000_0000 == 0 && active_player {
         let carried = |entry: u32| ctx.carried.get(&entry).copied().unwrap_or(0);
         for &totem in &d.totems {
             if totem != 0 && carried(totem) == 0 {
@@ -936,10 +1035,6 @@ pub(crate) fn spell_usable(
     // Leg 4, the active player alone (`0x80b7db` -> `0x8093d0`): the equipped-item search
     // (`0x809415`-`0x809445`), the off-hand half (`0x8094a3`-`0x8094c3`), then its ammo leg
     // (`0x8094f5`-`0x8095ee`).
-    let active_player = ctx
-        .active_player
-        .store
-        .is_some_and(|p| std::ptr::eq(p, ctx.store));
     if active_player {
         let Ok(matched) =
             equipped_check_full(d, ctx.store, objects, items, commands, ctx.item_dbc, true)
@@ -960,14 +1055,11 @@ pub(crate) fn spell_usable(
         }
     }
     // Leg 5 (`0x80b7eb`-`0x80b857`): a finishing move with no combo points fails, waived for the active player on aura 262 (`0x80b818`), not the pet (`0x80b857`).
-    if d.needs_combo_points() && ctx.combo_points == 0 {
-        let active_player = ctx
-            .active_player
-            .store
-            .is_some_and(|p| std::ptr::eq(p, ctx.store));
-        if !active_player || !aura_262_waived(ctx, spells, d) {
-            return (false, false);
-        }
+    if d.needs_combo_points()
+        && ctx.combo_points == 0
+        && (!active_player || !aura_262_waived(ctx, spells, d))
+    {
+        return (false, false);
     }
     // Leg 6, the form check (`0x72bac0`): the form's `SpellShapeshiftForm.dbc` flags decide whether
     // it counts as shapeshifted and whether it refuses every unnamed spell; each of its four
@@ -1067,10 +1159,7 @@ pub(crate) fn spell_usable(
     (true, false)
 }
 
-/// The live values the power cost reads past the unit's fields (`0x8012f0`): the active player
-/// (whose spell rank a player object reads, `0x6dc330`, `0x6dc1e9`), the action bar's slots and
-/// macro bindings its totem branch walks (`0x5a8c30`), the spell catalog the slot's row and the
-/// rank's line read, the skill lines and the worn items.
+/// The live values the power cost reads past the unit's fields (`0x8012f0`): the active player, the bar its totem branch walks (`0x5a8c30`), the spell tables and the worn items.
 #[derive(Clone, Copy)]
 pub(crate) struct PowerCostCtx<'a> {
     pub(crate) player: Option<&'a ObjectStore>,
@@ -1095,9 +1184,7 @@ impl<'a> PowerCostCtx<'a> {
     };
 }
 
-/// The caster's spell rank over five (`0x801319`: `[vtbl+0x13c]` over 5): a player object's
-/// skill (`0x6dc330`, our own object alone `0x6dc1e9`), else the unit's level times five
-/// (`0x71aa70`), each capped at the spell's `maxLevel`.
+/// The caster's spell rank over five (`0x801319`), capped at `maxLevel`: a player's skill, ours alone (`0x6dc330`, `0x6dc1e9`), else the unit's level (`0x71aa70`).
 pub(crate) fn caster_spell_level(
     d: &SpellDisplay,
     unit: &benilla_protocol::ObjectFields,
@@ -1145,10 +1232,7 @@ const ATTR_EX7_TOTEM_COST: u32 = 0x20;
 const TOTEM_SLOT_BASE: u32 = 132;
 const TOTEM_SLOT_LIMIT: u32 = 12;
 
-/// The totem branch (`0x80154a`-`0x801632`): a player caster's spell with effect 97 sums, for
-/// each effect's `(first, count)`, the cost of every bar slot `132 + first + j` whose slot spell
-/// carries `AttributesEx7` `0x20`; each is the full cost on the same unit, with no cap and no
-/// de-duplication.
+/// The totem branch (`0x80154a`-`0x801632`): each effect 97's `(first, count)` adds the whole cost of every bar slot `132 + first + j` whose spell has `AttributesEx7` `0x20`, uncapped and not de-duplicated.
 fn totem_cost(
     d: &SpellDisplay,
     unit: &benilla_protocol::ObjectFields,
@@ -1161,8 +1245,7 @@ fn totem_cost(
         if d.effects[i] != EFFECT_CAST_BUTTON {
             continue;
         }
-        // `0x80158f`, `0x8015a1`, `0x8015ac`: first < 12 unsigned, first + count <= 12 unsigned,
-        // count > 0 signed.
+        // `first` below 12 and `first + count` to 12 unsigned (`0x80158f`, `0x8015a1`), `count` above 0 signed (`0x8015ac`).
         let first = d.effect_misc_value[i] as u32;
         let count = d.effect_misc_value_b[i];
         if first >= TOTEM_SLOT_LIMIT
@@ -1201,8 +1284,7 @@ fn totem_cost(
     cost
 }
 
-/// The power-cost lookup (`0x8012f0`) for the active player `store` at its spell rank over five
-/// (`0x6dc330`), the one cost for all its callers.
+/// The power cost (`0x8012f0`) of a cast by `store`, at its own spell rank over five.
 pub(crate) fn power_cost(
     d: &SpellDisplay,
     store: &ObjectStore,
@@ -1306,9 +1388,7 @@ pub(crate) fn power_cost_at(
     u32::try_from(cost).unwrap_or(0)
 }
 
-/// The per-second power cost (`0x7ff100`) at the caster's spell level (`[vtbl+0x13c]` over five):
-/// `manaPerSecond + manaPerSecondPerLevel * (level - baseLevel)`, then op 14's percentage alone
-/// when the sum is positive, the division truncating toward zero (`0x7ff163`-`0x7ff174`).
+/// The per-second power cost (`0x7ff100`) at the caster's spell level, op 14's percentage on a positive sum alone, truncating (`0x7ff163`-`0x7ff174`).
 pub(crate) fn power_cost_per_second_at(d: &SpellDisplay, level: u32, mods: &SpellModifiers) -> i32 {
     let cost = (d.mana_per_second as i32).wrapping_add(
         (d.mana_per_second_per_level as i32)
@@ -1792,6 +1872,9 @@ mod tests {
             target_auras: None,
             place: OPEN_SKY,
             swim_status: Some(false),
+            instance_type: None,
+            has_control: true,
+            ignore_control: false,
             store,
             target_store: None,
             factions: None,
@@ -3511,6 +3594,9 @@ mod tests {
                 target_auras: None,
                 place: OPEN_SKY,
                 swim_status: Some(false),
+                instance_type: None,
+                has_control: true,
+                ignore_control: false,
                 store: &me,
                 target_store: Some(target),
                 factions: None,
@@ -4441,8 +4527,7 @@ mod tests {
     fn macro_and_item_slots_resolve_their_bound_or_use_spell() {
         use crate::ui_macro::BoundSpell;
         use benilla_protocol::messages::{ItemUseSpell, ACTION_KIND_ITEM, ACTION_KIND_MACRO};
-        // Trap rows the skips must refuse: the unresolved macro's -1 high nibble (`0x8015ca`) and
-        // an empty slot's 0 (`0x8015c6`).
+        // Rows the skips must refuse: an unresolved macro's -1 (`0x8015ca`) and an empty slot's 0 (`0x8015c6`).
         let mut bar = TotemBar::new(vec![
             totem_spell(101, 40, true),
             totem_spell(102, 30, true),
@@ -4750,5 +4835,332 @@ mod tests {
             power_cost_per_second_at(&spell(10, 3, 10), 30, &SpellModifiers::default()),
             70
         );
+    }
+
+    /// The walk on `store` with `held` auras and `set`'s context changes.
+    fn walk_gate(
+        spells: &Spells,
+        d: &SpellDisplay,
+        store: &ObjectStore,
+        held: &[u32],
+        set: impl FnOnce(&mut UsableCtx),
+    ) -> bool {
+        let cooldowns = Cooldowns::default();
+        let reputations = Reputations::default();
+        let items = Items::default();
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let commands = NetCommands(tx);
+        let mut objs = crate::ui_items::TestObjects::new();
+        let objects = objs.get();
+        let carried = crate::ui_items::carried_counts(&store.0, &objects);
+        let spell_mods = SpellModifiers::default();
+        let slots: Vec<(u8, u32, u8)> = (0u8..).zip(held).map(|(i, &s)| (i, s, 1)).collect();
+        let auras = crate::unit_auras::UnitAuras::of(1, &slots);
+        let mut c = ctx(store, &cooldowns, &reputations, &carried, &spell_mods);
+        c.self_auras = Some(&auras);
+        set(&mut c);
+        spell_usable(1, d, spells, &c, &objects, &items, &commands, 0).0
+    }
+
+    fn gate(d: &SpellDisplay, store: &ObjectStore) -> bool {
+        walk_gate(&Spells::empty_for_tests(), d, store, &[], |_| {})
+    }
+
+    fn attack_by_effect() -> SpellDisplay {
+        SpellDisplay {
+            effects: [78, 0, 0],
+            ..Default::default()
+        }
+    }
+
+    fn attack_by_attribute() -> SpellDisplay {
+        SpellDisplay {
+            attributes: 0x2,
+            ..Default::default()
+        }
+    }
+
+    /// The spells `0x7fcc70` names, one per attribute word and bit.
+    fn restricted_abilities() -> [SpellDisplay; 4] {
+        let d = SpellDisplay::default;
+        [
+            SpellDisplay {
+                attributes: 0x4,
+                ..d()
+            },
+            SpellDisplay {
+                attributes: 0x400,
+                ..d()
+            },
+            SpellDisplay {
+                attributes_ex: 0x200,
+                ..d()
+            },
+            SpellDisplay {
+                attributes_ex2: 0x10_0000,
+                ..d()
+            },
+        ]
+    }
+
+    const PLAYER_FLAGS: u16 = benilla_protocol::field::FIELD_PLAYER_FLAGS;
+
+    /// `0x80b628`: the locked-out flag refuses attacks and restricted abilities alone, and skips
+    /// the attacks-only test.
+    #[test]
+    fn the_locked_out_player_flag_refuses_attacks_and_restricted_abilities() {
+        let me = player(&[(PLAYER_FLAGS, 0x0100_0000)]);
+        for d in [attack_by_effect(), attack_by_attribute()]
+            .into_iter()
+            .chain(restricted_abilities())
+        {
+            assert!(gate(&d, &player(&[])), "no flag");
+            assert!(!gate(&d, &me));
+        }
+        assert!(gate(&SpellDisplay::default(), &me));
+        let both = player(&[(PLAYER_FLAGS, 0x0180_0000)]);
+        assert!(gate(&SpellDisplay::default(), &both));
+    }
+
+    /// `0x80b648`: the attacks-only flag refuses everything that is not an attack.
+    #[test]
+    fn the_attacks_only_player_flag_refuses_all_but_attacks() {
+        let me = player(&[(PLAYER_FLAGS, 0x0080_0000)]);
+        assert!(!gate(&SpellDisplay::default(), &me));
+        for d in restricted_abilities() {
+            assert!(!gate(&d, &me));
+        }
+        assert!(gate(&attack_by_effect(), &me));
+        assert!(gate(&attack_by_attribute(), &me));
+    }
+
+    /// `0x80b5fc`: a caster that is not the active player (a pet) passes both player-flag gates.
+    #[test]
+    fn the_player_flag_gates_are_the_active_players_alone() {
+        let pet = player(&[(PLAYER_FLAGS, 0x0180_0000)]);
+        let spells = Spells::empty_for_tests();
+        for flags in [0x0100_0000, 0x0080_0000] {
+            let caster = player(&[(PLAYER_FLAGS, flags)]);
+            assert!(walk_gate(
+                &spells,
+                &restricted_abilities()[0],
+                &caster,
+                &[],
+                |c| {
+                    c.active_player.store = None;
+                }
+            ));
+        }
+        assert!(!gate(&restricted_abilities()[0], &pet));
+    }
+
+    fn on_map(instance_type: Option<u32>, d: &SpellDisplay) -> bool {
+        walk_gate(&Spells::empty_for_tests(), d, &player(&[]), &[], |c| {
+            c.instance_type = instance_type;
+        })
+    }
+
+    /// `0x80b6b1`-`0x80b6b9`: in an arena either cooldown past 900000 ms, signed, refuses.
+    #[test]
+    fn an_arena_refuses_a_spell_with_a_cooldown_past_15_minutes() {
+        let d = |recovery_ms, category_recovery_ms| SpellDisplay {
+            recovery_ms,
+            category_recovery_ms,
+            ..Default::default()
+        };
+        for (long, short) in [
+            (d(900_001, 0), d(900_000, 0)),
+            (d(0, 900_001), d(0, 900_000)),
+        ] {
+            assert!(!on_map(Some(4), &long));
+            assert!(on_map(Some(4), &short), "strict");
+            for elsewhere in [None, Some(0), Some(3)] {
+                assert!(on_map(elsewhere, &long), "{elsewhere:?}");
+            }
+        }
+        assert!(on_map(Some(4), &d(u32::MAX, u32::MAX)), "signed");
+    }
+
+    /// `0x80b6bb`, `0x80b6a4`: `AttributesEx4` `0x10000` refuses in an arena, and `0x20000` passes
+    /// the whole arena leg.
+    #[test]
+    fn an_arena_reads_the_two_arena_attributes() {
+        let d = |attributes_ex4, recovery_ms| SpellDisplay {
+            attributes_ex4,
+            recovery_ms,
+            ..Default::default()
+        };
+        assert!(!on_map(Some(4), &d(0x1_0000, 0)));
+        assert!(on_map(Some(0), &d(0x1_0000, 0)));
+        assert!(on_map(Some(4), &d(0x3_0000, 0)), "exempt");
+        assert!(on_map(Some(4), &d(0x2_0000, 3_600_000)), "exempt");
+    }
+
+    /// `0x80b6cc`: `AttributesEx6` `0x2` refuses on a map with a row that is no arena.
+    #[test]
+    fn an_arena_only_spell_greys_on_any_other_map() {
+        let d = SpellDisplay {
+            attributes_ex6: 0x2,
+            ..Default::default()
+        };
+        for other in [0, 1, 2, 3] {
+            assert!(!on_map(Some(other), &d), "{other}");
+        }
+        assert!(on_map(Some(4), &d));
+        assert!(on_map(None, &d), "no row");
+        let exempt = SpellDisplay {
+            attributes_ex4: 0x2_0000,
+            ..d
+        };
+        assert!(on_map(Some(4), &exempt), "the exempt arena spell too");
+    }
+
+    const FLAGS_FIELD: u16 = benilla_protocol::field::FIELD_UNIT_FLAGS;
+    const CC_AURA: u32 = 900;
+
+    /// A unit under `flags` (bit 3 beside them) that is not in control of itself.
+    fn flagged(flags: u32) -> ObjectStore {
+        player(&[(FLAGS_FIELD, (1 << 3) | flags)])
+    }
+
+    fn uncontrolled(spells: &Spells, d: &SpellDisplay, store: &ObjectStore, held: &[u32]) -> bool {
+        walk_gate(spells, d, store, held, |c| c.has_control = false)
+    }
+
+    /// A catalog whose `CC_AURA` applies `aura_type`, with mechanic 5.
+    fn cc_spells(aura_type: u32) -> Spells {
+        let mut aura = SpellDisplay {
+            mechanic: 5,
+            ..Default::default()
+        };
+        aura.effect_apply_aura[0] = aura_type;
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog =
+            benilla_formats::SpellCatalog::from_displays([(CC_AURA, aura)].into_iter().collect());
+        spells
+    }
+
+    /// A spell that cancels `CC_AURA`: a mechanic immunity under `AttributesEx` `0x8000`.
+    fn breaker() -> SpellDisplay {
+        let mut d = SpellDisplay {
+            attributes_ex: 0x8000,
+            effects: [6, 0, 0],
+            ..Default::default()
+        };
+        d.effect_apply_aura[0] = 77;
+        d.effect_misc_value[0] = 5;
+        d
+    }
+
+    /// `0x80b6d6`, `0x80b6e4`: without control every spell greys, a stunned caster's too, unless
+    /// the call ignores control.
+    #[test]
+    fn no_control_greys_a_spell_unless_the_call_ignores_control() {
+        let spells = Spells::empty_for_tests();
+        let d = SpellDisplay::default();
+        for flags in [0, 0x4_0000, 0x80_0000, 0x40_0000, 0x10_0000] {
+            let me = flagged(flags);
+            assert!(!uncontrolled(&spells, &d, &me, &[]), "{flags:#x}");
+            assert!(walk_gate(&spells, &d, &me, &[], |_| {}), "control held");
+            assert!(walk_gate(&spells, &d, &me, &[], |c| {
+                c.has_control = false;
+                c.ignore_control = true;
+            }));
+        }
+    }
+
+    /// `0x80b6fa`-`0x80b75b`: fear and confusion each pass their own `AttributesEx5` bit, or a
+    /// spell that cancels their aura, type 7 and 5.
+    #[test]
+    fn a_feared_or_confused_caster_keeps_what_works_through_it() {
+        for (flag, other_flag, ex5, aura_type) in [
+            (0x80_0000, 0x40_0000, 0x2_0000, 7),
+            (0x40_0000, 0x80_0000, 0x4_0000, 5),
+        ] {
+            let spells = cc_spells(aura_type);
+            let me = flagged(flag);
+            let works_through = SpellDisplay {
+                attributes_ex5: ex5,
+                ..Default::default()
+            };
+            assert!(uncontrolled(&spells, &works_through, &me, &[]));
+            assert!(!uncontrolled(
+                &spells,
+                &works_through,
+                &flagged(other_flag),
+                &[]
+            ));
+            assert!(uncontrolled(&spells, &breaker(), &me, &[CC_AURA]));
+            assert!(
+                !uncontrolled(&spells, &breaker(), &me, &[]),
+                "nothing to cancel"
+            );
+            assert!(!uncontrolled(&spells, &breaker(), &flagged(0), &[CC_AURA]));
+            assert!(!uncontrolled(
+                &spells,
+                &SpellDisplay::default(),
+                &me,
+                &[CC_AURA]
+            ));
+        }
+    }
+
+    /// `0x80b76a`-`0x80b783`: a charmed caster keeps a spell that cancels one of the charm aura
+    /// types (`0x8046c0`).
+    #[test]
+    fn a_charmed_caster_keeps_what_cancels_the_charm() {
+        let charmed = player(&[(benilla_protocol::field::FIELD_UNIT_CHARMEDBY, 7)]);
+        for aura_type in [6, 177, 2] {
+            let spells = cc_spells(aura_type);
+            assert!(uncontrolled(&spells, &breaker(), &charmed, &[CC_AURA]));
+            assert!(!uncontrolled(&spells, &breaker(), &flagged(0), &[CC_AURA]));
+            assert!(!uncontrolled(
+                &spells,
+                &SpellDisplay::default(),
+                &charmed,
+                &[CC_AURA]
+            ));
+        }
+    }
+
+    /// `0x80b792`-`0x80b7a1`: on a taxi flight, a spell castable while mounted passes.
+    #[test]
+    fn a_taxi_flight_keeps_what_is_castable_mounted() {
+        let spells = Spells::empty_for_tests();
+        let d = SpellDisplay {
+            attributes: 0x0100_0000,
+            ..Default::default()
+        };
+        assert!(uncontrolled(&spells, &d, &flagged(0x10_0000), &[]));
+        assert!(!uncontrolled(&spells, &d, &flagged(0), &[]));
+    }
+
+    /// The player's walk and `IsUsableSpell`'s pet walk (`0x541765`, ignore-control 0) read our
+    /// control flag and the current map's row.
+    #[test]
+    fn the_spell_walks_read_our_control_and_the_map() {
+        use crate::spell::shapeshift_waiver_tests::{asked, Rig, ASKED};
+        let d = benilla_formats::SpellDisplay {
+            attributes_ex6: 0x2,
+            ..asked()
+        };
+        let mut rig = Rig::new(vec![(ASKED, d)], 0);
+        rig.pet(0);
+        let both = |rig: &mut Rig| (rig.usable(ASKED, false), rig.usable(ASKED, true));
+        let world = rig.app.world_mut();
+        world.insert_resource(benilla_assets::MapCatalogRes(
+            benilla_formats::MapCatalog::from_instance_types([(0, 0), (559, 4)]),
+        ));
+        world.insert_resource(benilla_world::world_map::CurrentMap(559));
+        world.insert_resource(crate::net::ControlFlag(true));
+        assert_eq!(both(&mut rig), (true, true));
+        rig.app
+            .world_mut()
+            .insert_resource(crate::net::ControlFlag(false));
+        assert_eq!(both(&mut rig), (false, false), "no control");
+        let world = rig.app.world_mut();
+        world.insert_resource(crate::net::ControlFlag(true));
+        world.insert_resource(benilla_world::world_map::CurrentMap(0));
+        assert_eq!(both(&mut rig), (false, false), "outside the arena");
     }
 }

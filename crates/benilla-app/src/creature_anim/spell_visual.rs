@@ -18,7 +18,7 @@ use crate::aura_visual::AuraProc;
 use crate::entities::mount::MountAnim;
 use crate::entities::ItemDisplays;
 use crate::items::{ItemObject, Items};
-use crate::net::{FieldChanged, NetCommands, NetEntity, ObjectStore};
+use crate::net::{ChannelChanged, FieldChanged, NetCommands, NetEntity, ObjectStore};
 use crate::unit_auras::UnitAuras;
 use benilla_assets::{LockRecover, WorldAssets};
 
@@ -273,7 +273,7 @@ pub(crate) enum ReleaseKind {
 }
 
 /// A kit play whose `CharProc` slots name a beam, the dispatcher's chain case, run at the kit tail
-/// and from the channel poll. Consumed by `crate::entities::chain_beam`.
+/// and by a channel's start. Consumed by `crate::entities::chain_beam`.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct ChainProcPlay {
     /// The caster end, owner of the hop array.
@@ -287,8 +287,8 @@ pub(crate) struct ChainProcPlay {
     pub(crate) from: Option<Entity>,
 }
 
-/// A unit's channel spell changing away from `spell_id` (`0x73eb50`), from the channel poll to
-/// [`arm_aura_state_fx`], which clears the spell's effects and unarms its aura slots.
+/// A unit's channel leaving `spell_id` (`0x73eb50`), from [`route_cast_visuals`], which clears the
+/// spell's effects, to [`arm_aura_state_fx`], which unarms its aura slots.
 #[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ChannelSpellLeft {
     pub(crate) entity: Entity,
@@ -394,6 +394,7 @@ mod list_clear_tests {
         };
         let mut app = App::new();
         app.add_message::<FieldChanged>()
+            .add_message::<crate::net::ChannelChanged>()
             .add_message::<SpellKitFx>()
             .add_message::<UnitEffectClear>()
             .add_systems(Update, arm_unit_edge_fx);
@@ -791,6 +792,7 @@ fn play_point_targeting_kit(
             scale,
             turn: Quat::IDENTITY,
             owner: Some((caster, spell_id)),
+            spell_id,
             kit_id: kit.id,
             looping: true,
             ride: deck_ride(deck, caster),
@@ -1136,8 +1138,13 @@ pub(super) struct KitEffectLanes<'w, 's> {
     /// The dispatcher's node cases (tint, anim rate, alpha), run for a replayed targeting kit
     /// (`0x72819c` -> `0x745230` -> `0x73b43b` -> `0x7265c0`).
     procs: MessageWriter<'w, AuraProc>,
+    /// The channel field's spell clear (`0x743b40`).
+    spell_clears: MessageWriter<'w, SpellEffectClear>,
     /// Our own spells' modifiers, which our cast time takes (`0x6d696e`).
     mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    /// The cast-time test's spell rank: the skill lines and the worn weapons' templates.
+    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    items: Option<Res<'w, Items>>,
 }
 
 /// The kit lanes [`route_cast_visuals`] writes but does not own, and the beam waits with their
@@ -1678,7 +1685,7 @@ fn play_proc_nodes(
 fn play_kit_at(
     kit: &VisualKit,
     pos: Vec3,
-    owner: Option<(Entity, u32)>,
+    (spell_id, holder): (u32, Option<Entity>),
     ride: Option<crate::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
@@ -1687,7 +1694,15 @@ fn play_kit_at(
 ) {
     let slots = kit.effects();
     play_models_at(
-        kit, slots, pos, owner, ride, visuals, sounds, shakes, bursts,
+        kit,
+        slots,
+        pos,
+        (spell_id, holder),
+        ride,
+        visuals,
+        sounds,
+        shakes,
+        bursts,
     );
 }
 
@@ -1696,16 +1711,24 @@ fn play_kit_at(
 fn play_area_kit_at(
     kit: &VisualKit,
     pos: Vec3,
-    owner: Option<(Entity, u32)>,
+    (spell_id, holder): (u32, Option<Entity>),
     ride: Option<crate::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
     shakes: &mut MessageWriter<SpellKitShake>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
-    let slots = area_slots(kit).filter(|&(tag, _)| owner.is_some() || tag != AREA_PLAY_TAGS[0]);
+    let slots = area_slots(kit).filter(|&(tag, _)| holder.is_some() || tag != AREA_PLAY_TAGS[0]);
     play_models_at(
-        kit, slots, pos, owner, ride, visuals, sounds, shakes, bursts,
+        kit,
+        slots,
+        pos,
+        (spell_id, holder),
+        ride,
+        visuals,
+        sounds,
+        shakes,
+        bursts,
     );
 }
 
@@ -1749,13 +1772,14 @@ fn play_models_at(
     kit: &VisualKit,
     slots: impl Iterator<Item = (u16, u32)>,
     pos: Vec3,
-    owner: Option<(Entity, u32)>,
+    (spell_id, holder): (u32, Option<Entity>),
     ride: Option<crate::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
     shakes: &mut MessageWriter<SpellKitShake>,
     bursts: &mut MessageWriter<crate::entities::dest_fx::GroundBurst>,
 ) {
+    let owner = holder.map(|unit| (unit, spell_id));
     let rows = visuals.model_attachments(kit.id).iter();
     let rows = rows
         .filter(|_| owner.is_some())
@@ -1780,6 +1804,7 @@ fn play_models_at(
             scale: point_scale(visuals, effect),
             turn: Quat::IDENTITY,
             owner,
+            spell_id,
             kit_id: kit.id,
             looping: false,
             ride,
@@ -1816,6 +1841,8 @@ pub(crate) struct DelayedAreaKit {
     /// The unit whose kit player holds it, through which its models ride the transport and in
     /// whose effect list they are, and the spell.
     pub(crate) source: Option<(Entity, u32)>,
+    /// The spell, which a cast with no caster has too.
+    pub(crate) spell_id: u32,
 }
 
 /// How long a [`DelayedAreaKit`] waits.
@@ -1901,7 +1928,14 @@ fn play_no_caster_dest(
     if let Some(kit) = visuals.kit(stages.instant_area_kit) {
         // Placed once: a no-caster effect has no unit to re-place it through (`0x6f7d79`).
         play_area_kit_at(
-            kit, c.dest, None, None, visuals, out.sounds, out.shakes, out.bursts,
+            kit,
+            c.dest,
+            (c.spell_id, None),
+            None,
+            visuals,
+            out.sounds,
+            out.shakes,
+            out.bursts,
         );
     }
     let speed = display.speed;
@@ -1963,6 +1997,7 @@ fn play_no_caster_dest(
         },
         deck: None,
         source: None,
+        spell_id: c.spell_id,
     });
 }
 
@@ -2004,6 +2039,7 @@ pub(super) fn play_delayed_area_kits(
                 pos,
                 deck,
                 source,
+                spell_id,
                 ..
             },
         )| {
@@ -2021,7 +2057,7 @@ pub(super) fn play_delayed_area_kits(
                 play_area_kit_at(
                     kit,
                     pos,
-                    source,
+                    (spell_id, source.map(|(unit, _)| unit)),
                     ride,
                     &visuals.0,
                     &mut sounds,
@@ -2546,7 +2582,7 @@ fn play_kit_split(
     };
     play_kit(entity, spell_id, &unit_legs, play, seq, visuals, out);
     let ride = deck_ride(deck, entity);
-    let owner = Some((entity, spell_id));
+    let owner = (spell_id, Some(entity));
     play_kit_at(
         kit, at, owner, ride, visuals, out.sounds, out.shakes, bursts,
     );
@@ -2718,6 +2754,8 @@ fn end_cast_hold(
 
 /// A channel's kit: the [`CastHold`], the sound, the beams, the trail, the body procs and the
 /// persistent models; the whole play waits for the spell's beam when its kit says so (`0x72af60`).
+/// `over`: a later update of this frame already ended the channel, and with it its beam (`0x73ebb4`).
+#[allow(clippy::too_many_arguments)]
 fn play_channel_kit(
     commands: &mut Commands,
     pending: &mut EntityHashMap<Option<u32>>,
@@ -2726,12 +2764,15 @@ fn play_channel_kit(
     kit: &VisualKit,
     visuals: &SpellVisualCatalog,
     out: &mut KitOut,
+    over: bool,
 ) {
     if waits_for_beam(entity, spell_id, kit, visuals, out) {
-        let what = WaitPlay::Channel {
-            kit: Box::new(*kit),
-        };
-        hold_kit(out, entity, spell_id, what);
+        if !over {
+            let what = WaitPlay::Channel {
+                kit: Box::new(*kit),
+            };
+            hold_kit(out, entity, spell_id, what);
+        }
         return;
     }
     if kit.anim_id == Some(super::select::STAND) {
@@ -2761,7 +2802,11 @@ fn play_channel_kit(
     }
     // The CharProc dispatcher's second caller: Drain Life's beam is reached only here, on the
     // rising edge, and lives until the field clears; every chain slot runs.
-    for proc in kit.char_procs().filter_map(|p| p.as_chain()) {
+    for proc in kit
+        .char_procs()
+        .filter_map(|p| p.as_chain())
+        .filter(|_| !over)
+    {
         out.chain.write(ChainProcPlay {
             entity,
             spell_id,
@@ -2811,7 +2856,7 @@ fn play_unit_area_kit(
         return;
     }
     let ride = deck_ride(deck, entity);
-    let owner = Some((entity, spell_id));
+    let owner = (spell_id, Some(entity));
     play_area_kit_at(
         kit, pos, owner, ride, visuals, out.sounds, out.shakes, bursts,
     );
@@ -2824,10 +2869,10 @@ type CastUnit = (
     Has<crate::net::SelfPlayer>,
 );
 
-/// Each unit's channel spell and object as last read, and the guid lookup for the old object.
+/// Each update's channel change, and the guid lookup for the old object.
 #[derive(bevy::ecs::system::SystemParam)]
-pub(super) struct ChannelPoll<'w, 's> {
-    previous: Local<'s, EntityHashMap<(u32, Option<u64>)>>,
+pub(super) struct ChannelEdges<'w, 's> {
+    updates: MessageReader<'w, 's, ChannelChanged>,
     index: Option<Res<'w, crate::net::GuidIndex>>,
 }
 
@@ -2838,9 +2883,9 @@ pub(super) struct ChannelPoll<'w, 's> {
 ///   `Spell.dbc` Speed is 0, else fly a [`MissileSpawn`].
 /// - Impact: a missile arrived on this unit ([`play_impact`]).
 /// - Fail: the hold drops silently, when the failed cast is the running one.
-/// - Channel: `UNIT_CHANNEL_SPELL`'s change, as the field handler has it (`0x73f4f0` ->
-///   `0x73eb50`); observers have no packet. A set field holds the channel kit's anim and rings its
-///   sound once, a cleared one drops it.
+/// - Channel: each update of the channel object or spell ([`ChannelChanged`]), as the field
+///   handler has it (`0x73f4f0` -> `0x73eb50`); observers have no packet. It ends the old spell,
+///   then a set field plays the channel kit again.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn route_cast_visuals(
     mut commands: Commands,
@@ -2857,13 +2902,13 @@ pub(super) fn route_cast_visuals(
     spells: Option<Res<crate::ui_action::Spells>>,
     mut weapon_src: WeaponVisualSrc,
     units: Query<CastUnit, Without<ItemObject>>,
-    (holds, changed, mut precasts_on): (
+    (holds, created, mut precasts_on): (
         Query<&CastHold>,
-        Query<(Entity, &ObjectStore), (Changed<ObjectStore>, Without<ItemObject>)>,
+        Query<Entity, (Added<ObjectStore>, Without<ItemObject>)>,
         // The spell whose precast kit plays on each unit, an animless kit's too.
         Local<EntityHashMap<u32>>,
     ),
-    mut channels: ChannelPoll,
+    mut channels: ChannelEdges,
 ) {
     let (Some(visuals), Some(spells)) = (visuals.as_deref(), spells.as_deref()) else {
         return; // no client data
@@ -2903,7 +2948,9 @@ pub(super) fn route_cast_visuals(
     let anim_effects = &mut effect_lanes.anim_effects;
     let torso_anims = &effect_lanes.torso;
     let procs = &mut effect_lanes.procs;
+    let spell_clears = &mut effect_lanes.spell_clears;
     let mods = &effect_lanes.mods;
+    let (skill_lines, items) = (&effect_lanes.skill_lines, &effect_lanes.items);
     let torso_of = |entity: Entity| torso_anims.torso(entity);
     // Nothing watches the waits for changes.
     let reached = waits.as_mut().map_or_else(Vec::new, |w| {
@@ -2929,13 +2976,20 @@ pub(super) fn route_cast_visuals(
     // The caster's own cast time getter (`0x73b275`).
     let timed = |e: Entity, spell_id: u32| {
         let unit = units.get(e).ok();
-        let level = unit.and_then(|u| u.1 .0.unit_level()).unwrap_or(0);
+        let own = unit.is_some_and(|u| u.3);
         let player = unit.is_some_and(|u| u.3 || u.1 .0.object_type() == Some(ObjectType::Player));
-        let mods = mods.as_deref().filter(|_| unit.is_some_and(|u| u.3));
-        spells
-            .catalog
-            .get(spell_id)
-            .is_some_and(|d| spells.has_cast_time(d, level, player, mods))
+        let mods = mods.as_deref().filter(|_| own);
+        spells.catalog.get(spell_id).is_some_and(|d| {
+            let level = crate::spell::unit_spell_level(
+                d,
+                unit.map(|u| u.1),
+                own,
+                skill_lines.as_deref().map(|s| &*s.catalog),
+                Some(&spells.catalog),
+                items.as_deref(),
+            );
+            spells.has_cast_time(d, level, player, mods)
+        })
     };
     // `holds` lags one command flush and an instant cast's START and GO drain together, so
     // `pending` overlays this frame's hold writes (else the cast pose sticks).
@@ -2974,6 +3028,7 @@ pub(super) fn route_cast_visuals(
                     wait: AreaKitWait::Secs(0.0),
                     deck,
                     source: Some((w.entity, w.spell_id)),
+                    spell_id: w.spell_id,
                 });
             }
             WaitPlay::Precast { kit, seq } => {
@@ -2999,6 +3054,7 @@ pub(super) fn route_cast_visuals(
                 &kit,
                 &visuals.0,
                 &mut out,
+                false,
             ),
             WaitPlay::Targeting { kit_id, at } => {
                 let Some(kit) = visuals.0.kit(kit_id) else {
@@ -3481,13 +3537,14 @@ pub(super) fn route_cast_visuals(
                     },
                     deck,
                     source: Some((go.caster, go.spell_id)),
+                    spell_id: go.spell_id,
                 });
             } else {
                 let ride = deck_ride(deck, go.caster);
                 play_area_kit_at(
                     kit,
                     at,
-                    Some((go.caster, go.spell_id)),
+                    (go.spell_id, Some(go.caster)),
                     ride,
                     &visuals.0,
                     out.sounds,
@@ -3700,24 +3757,33 @@ pub(super) fn route_cast_visuals(
         }
     }
 
-    // The channel: `UNIT_CHANNEL_SPELL` edges drive an observed unit's channel (the self-only
-    // `MSG_CHANNEL_*` do not); a cleared field drops the hold even with no other wire trace.
-    for (entity, store) in &changed {
-        let cur = store.0.unit_channel_spell();
-        let object = store.0.unit_channel_object();
-        let (prev, old) = channels.previous.get(&entity).copied().unwrap_or_default();
-        // The values callback watches the GUID and spell together (`0x741f50`, 12 bytes).
-        if (cur, object) == (prev, old) {
+    // The channel, each update's end and start in the order the updates arrived; observers get no
+    // packet (the `MSG_CHANNEL_*` are self-only).
+    let updates: Vec<ChannelChanged> = channels.updates.read().copied().collect();
+    // A new unit's create fires no handler; its init starts the channel off the field (`0x73ffec`).
+    let new_units = created
+        .iter()
+        .filter(|&e| updates.iter().all(|u| u.entity != e))
+        .map(|entity| ChannelChanged {
+            entity,
+            old_spell: 0,
+            old_object: None,
+        });
+    let edges: Vec<ChannelChanged> = new_units.chain(updates.iter().copied()).collect();
+    for (i, edge) in edges.iter().enumerate() {
+        let (entity, prev) = (edge.entity, edge.old_spell);
+        let Ok((_, store, ..)) = units.get(entity) else {
             continue;
-        }
-        if (cur, object) == (0, None) {
-            channels.previous.remove(&entity);
-        } else {
-            channels.previous.insert(entity, (cur, object));
-        }
+        };
+        // The start reads the live field (`0x73ec68`): ahead of a later update of this frame, that
+        // is the later one's old value.
+        let later = edges[i + 1..].iter().find(|l| l.entity == entity);
+        let cur = later.map_or_else(|| store.0.unit_channel_spell(), |l| l.old_spell);
         // Clear the previous object's state, impact and both impact variants (`0x73a557`-`0x73a592`).
         if prev != 0 && store.is_unit() {
-            let target = old.and_then(|guid| channels.index.as_ref()?.0.get(&guid).copied());
+            let target = edge
+                .old_object
+                .and_then(|guid| channels.index.as_ref()?.0.get(&guid).copied());
             if let (Some(target), Some(stages)) =
                 (target, resolve_stages(spells, &visuals.0, prev, || None))
             {
@@ -3738,30 +3804,20 @@ pub(super) fn route_cast_visuals(
                 }
             }
         }
-        if cur == prev {
-            continue;
-        }
-        // The old spell's effects are cleared and its aura slots unarmed, either way (`0x73eb50`).
+        // The old spell ends on the caster, the same spell again too (`0x73eb50`), ahead of the
+        // new channel's kit (`0x73ebb4`, `0x73ecf6`).
         if prev != 0 {
-            // Its loops end ahead of the new channel's kit (`0x73ebb4`, `0x73ecf6`).
             out.sounds.write(SpellKitSound::EndSpell {
                 entity,
                 spell_id: prev,
             });
+            clear_spell_visuals(out.fx, procs, spell_clears, entity, prev);
             channel_left.write(ChannelSpellLeft {
                 entity,
                 spell_id: prev,
             });
         }
         if cur != 0 {
-            if prev != 0 {
-                // A channel replacing a channel reaps the old spell's effects first.
-                out.fx.write(SpellKitFx::Reap {
-                    entity,
-                    spell_id: prev,
-                    class: FxClass::Hold,
-                });
-            }
             // No ranged fallback on the channel.
             if let Some(kit) = resolve_kit(spells, &visuals.0, cur, |s| s.channel, || None) {
                 play_channel_kit(
@@ -3772,24 +3828,17 @@ pub(super) fn route_cast_visuals(
                     &kit,
                     &visuals.0,
                     &mut out,
+                    later.is_some(),
                 );
             }
-        } else {
-            if held_spell(&pending, entity) == Some(prev) {
-                // Only the ending channel's own hold drops; an in-flight precast survives.
-                commands.entity(entity).try_remove::<CastHold>();
-                pending.insert(entity, None);
-            }
-            out.fx.write(SpellKitFx::Reap {
-                entity,
-                spell_id: prev,
-                class: FxClass::Hold,
-            });
+        } else if prev != 0 && held_spell(&pending, entity) == Some(prev) {
+            // Only the ending channel's own hold drops; an in-flight precast survives.
+            commands.entity(entity).try_remove::<CastHold>();
+            pending.insert(entity, None);
         }
     }
     // Streamed units despawn on range-out; drop their cache rows.
     precasts_on.retain(|e, _| units.contains(*e));
-    channels.previous.retain(|e, _| units.contains(*e));
 }
 
 /// One aura slot as the applied core keeps it (`unit+0xedc`): the slot's live spell and effect
@@ -3975,8 +4024,8 @@ fn mount_anim_of(
 /// `CharProc` columns go out as [`AuraProc`] edges and beams, and a kit arms for any leg (Stealth's
 /// kit 312 is one `CharProc`).
 ///
-/// A unit's channel leaving a spell ([`ChannelSpellLeft`]) clears that spell's effects and unstores
-/// its slots (`0x73eb50`), so their later removal plays nothing and they replay only on a new add
+/// A unit's channel leaving a spell ([`ChannelSpellLeft`]) unstores that spell's slots
+/// (`0x73eb50`), so their later removal plays nothing and they replay only on a new add
 /// or a display change, which re-adds every slot from the last (`0x728e70`, `0x73e692`).
 ///
 /// A kit with an anim-rate `CharProc` (11) on a unit whose model is not loaded stores the spell
@@ -4113,9 +4162,8 @@ pub(crate) fn arm_aura_state_fx(
             reached: false,
         });
     };
-    // The router's channel poll ran first this frame and ended the spell's loops.
+    // The router ran first this frame and cleared the spell's effects.
     for left in channel_left.read() {
-        clear_spell_visuals(&mut fx, &mut procs, &mut clears, left.entity, left.spell_id);
         for s in state.slots.get_mut(&left.entity).into_iter().flatten() {
             // `0x73eb50` clears every stored slot holding the leaving channel spell.
             if s.stored == left.spell_id {
@@ -4528,6 +4576,7 @@ pub(super) struct GoTrackSrc<'w> {
     templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
     locks: Option<Res<'w, crate::go_templates::Locks>>,
     factions: Option<Res<'w, crate::target::Factions>>,
+    reputations: Option<Res<'w, crate::net::Reputations>>,
     index: Option<Res<'w, crate::net::GuidIndex>>,
     self_guid: Option<Res<'w, crate::net::SelfGuid>>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
@@ -4602,11 +4651,20 @@ pub(super) fn arm_go_loot_fx(
                 self_dead,
                 f.gameobject_type_id(),
                 || {
-                    let reaction = crate::target::cursor_mode::go_reaction(
+                    // The creator is a player, which this scan's GameObject-keyed query holds too.
+                    let creator = |g| {
+                        let &e = track.index.as_deref()?.0.get(&g)?;
+                        objects.get(e).ok().map(|(_, s, ..)| s)
+                    };
+                    let empty = crate::net::Reputations::default();
+                    let reaction = Some(crate::target::ring::gameobject_reaction(
                         track.factions.as_deref(),
+                        track.reputations.as_deref().unwrap_or(&empty),
+                        crate::target::party_of(track.group.as_deref()),
+                        f.gameobject_created_by().and_then(creator),
                         f.gameobject_faction(),
                         me,
-                    );
+                    ));
                     let traps = crate::target::trap::TrapViewer {
                         locks: track.locks.as_deref().map(|l| &l.0),
                         me: me.map(|m| &m.0),
@@ -4618,17 +4676,12 @@ pub(super) fn arm_go_loot_fx(
                         .as_deref()
                         .and_then(|t| t.get(guid.0))
                         .map_or(0, |t| t.lock_id);
-                    // The creator is a player, which this scan's GameObject-keyed query holds too.
-                    let creator = |g| {
-                        let &e = track.index.as_deref()?.0.get(&g)?;
-                        objects.get(e).ok().map(|(_, s, ..)| &s.0)
-                    };
                     crate::target::cursor_mode::go_can_use(
                         f.gameobject_type_id(),
                         f.gameobject_flags(),
                         f.gameobject_dynamic_flags(),
                         reaction,
-                        traps.trap_open(f, lock_id, creator),
+                        traps.trap_open(f, lock_id, |g| creator(g).map(|s| &s.0)),
                     )
                 },
                 mask,

@@ -842,8 +842,7 @@ impl TradeSkillLive<'_, '_> {
         items.template(entry, 0, commands)
     }
 
-    /// The power cost's live inputs at the call: the player, the bar's slots and bindings, the
-    /// spell catalog, skill lines and worn items, borrowed together.
+    /// The power cost's live inputs at the call (`0x8012f0`).
     pub(crate) fn cost_ctx<'a>(
         &'a self,
         slots: Option<&'a crate::ui_action::ActionSlots>,
@@ -1199,23 +1198,24 @@ impl TradeSkillLive<'_, '_> {
         let store = self.store()?;
         let items = self.items.as_deref()?;
         let skill_catalog = self.skill_lines.as_deref().map(|s| &*s.catalog);
-        let skill = |id| crate::spell::spell_skill_value(Some(store), skill_catalog, id);
+        let level = |d: &benilla_formats::SpellDisplay| {
+            let catalog = Some(&spells.catalog);
+            crate::spell::player_spell_level(
+                d,
+                d.id,
+                Some(store),
+                skill_catalog,
+                catalog,
+                Some(items),
+            )
+        };
         let operands = crate::spell::text_caster::Operands::of(Some(store), items);
         let fallback = crate::spell::SpellModifiers::default();
         let mods = self.spell_mods.as_deref().unwrap_or(&fallback);
         let cost =
             |d: &SpellDisplay| crate::spell::usable::power_cost(d, store, mods, cost_ctx) as i32;
-        let cost_second = |d: &SpellDisplay| {
-            let level = crate::spell::player_spell_level(
-                d,
-                d.id,
-                Some(store),
-                cost_ctx.skill_lines,
-                cost_ctx.catalog,
-                cost_ctx.items,
-            );
-            crate::spell::usable::power_cost_per_second_at(d, level, mods)
-        };
+        let cost_second =
+            |d: &SpellDisplay| crate::spell::usable::power_cost_per_second_at(d, level(d), mods);
         let caster = crate::spell::text_caster::untracked(
             store,
             (known, self.me().and_then(|(_, auras)| auras)),
@@ -1229,7 +1229,7 @@ impl TradeSkillLive<'_, '_> {
             radii: &spells.radii,
             ranges: Some(&spells.ranges),
             variables: Some(spells.catalog.description_variables()),
-            skill: &skill,
+            level: &level,
             lookup: &|id| spells.catalog.get(spells.for_difficulty(id)),
             mods: Some(mods as &dyn benilla_formats::SpellMods),
             unmodified_points: false,

@@ -118,24 +118,17 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     ))
                 }
             };
-            let int = |v: &Value| match v {
-                Value::Integer(n) => Some(*n),
-                Value::Number(n) => Some(*n as i64),
-                Value::String(s) => s
-                    .to_str()
-                    .ok()?
-                    .trim()
-                    .parse::<f64>()
-                    .ok()
-                    .map(|n| n as i64),
-                _ => None,
+            // Each `is-number`-gated, then `lua_tointeger` (`0x81b767`, `0x81b784`): half to
+            // even, 0x80000000 past the i32 range; the default when the test fails.
+            let int = |v: Value, default: i32| -> mlua::Result<i64> {
+                Ok(i64::from(
+                    super::binding_abi::number_of(lua, v)?
+                        .map_or(default, super::binding_abi::tointeger),
+                ))
             };
-            get_text(
-                lua,
-                &token,
-                int(&ordinal).unwrap_or(-1),
-                int(&gender).unwrap_or(0),
-            )
+            let ordinal = int(ordinal, -1)?;
+            let gender = int(gender, 0)?;
+            get_text(lua, &token, ordinal, gender)
         })?,
     )
 }
@@ -198,5 +191,33 @@ mod tests {
             literals,
             "an empty twin is found, so the bare token is not read"
         );
+    }
+
+    /// The gender and the ordinal are each `is-number`-gated `lua_tointeger` (`0x81b767`,
+    /// `0x81b784`): half to even, so 2.6 is female and 3.5 is not, 1.5 counts as 2; past the i32
+    /// range and NaN are 0x80000000, neither female nor one.
+    #[test]
+    fn the_gender_and_ordinal_round_half_to_even() {
+        let s = UiScript::new().expect("VM");
+        s.run("TOKEN = 'plain' TOKEN_FEMALE = 'female' TOKEN_P1 = 'plural'")
+            .unwrap();
+        let got = |e: &str| s.eval::<String>(&format!("return {e}")).unwrap();
+        for (e, want) in [
+            ("GetText('TOKEN', 2.6, 1)", "female"),
+            ("GetText('TOKEN', 3.5, 1)", "plain"),
+            ("GetText('TOKEN', 2.5, 1)", "plain"),
+            ("GetText('TOKEN', '3', 1)", "female"),
+            ("GetText('TOKEN', 2 ^ 32 + 3, 1)", "plain"),
+            ("GetText('TOKEN', 0 / 0, 1)", "plain"),
+            ("GetText('TOKEN', 2, 1.5)", "plural"),
+            ("GetText('TOKEN', 2, 1.4)", "plain"),
+            ("GetText('TOKEN', 2, 0.5)", "plural"),
+            ("GetText('TOKEN', 2, 2 ^ 32 + 1)", "plural"),
+            ("GetText('TOKEN', 2, 0 / 0)", "plural"),
+            ("GetText('TOKEN', 2, '1')", "plain"),
+            ("GetText('TOKEN', 2, 'x')", "plural"),
+        ] {
+            assert_eq!(got(e), want, "{e}");
+        }
     }
 }

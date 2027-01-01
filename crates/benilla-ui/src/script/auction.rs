@@ -1107,17 +1107,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetAuctionSort",
         lua.create_function(|lua, args: MultiValue| {
             let a: Vec<Value> = args.into_iter().collect();
-            let (Some(kind), Some(index)) = (string_arg(a.first()), number(a.get(1))) else {
+            // `is-number` (`0x59ad5d`), then `lua_tointeger` (`0x59ad7e`): half to even, and
+            // 0x80000000 past the i32 range; 1 off, an unsigned test against the 12 criteria.
+            let index = match a.get(1) {
+                Some(v) => crate::script::binding_abi::number_of(lua, v.clone())?,
+                None => None,
+            };
+            let (Some(kind), Some(index)) = (string_arg(a.first()), index) else {
                 return Err(usage("Usage: GetAuctionSort(\"type\", \"index\")"));
             };
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            let found = list_index(&kind).and_then(|i| {
-                usize::try_from(trunc_i64(index) - 1)
-                    .ok()
-                    .and_then(|n| criteria(&model, i).get(n).copied())
-            });
+            let n = crate::script::binding_abi::tointeger(index).wrapping_sub(1) as u32;
+            let found =
+                list_index(&kind).and_then(|i| criteria(&model, i).get(n as usize).copied());
             Ok(MultiValue::from_vec(match found {
                 Some((column, rev)) => vec![
                     Value::String(lua.create_string(SORT_COLUMNS[usize::from(column)])?),

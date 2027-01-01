@@ -61,13 +61,15 @@ use bevy::app::AnimationSystems;
 use bevy::camera::Projection;
 use bevy::prelude::*;
 
-use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet, MoverGate, ObjectProp};
+use benilla_world::doodad_anim::{
+    DoodadAnimHost, DoodadGateSet, HostSequence, MoverGate, ObjectProp,
+};
 use benilla_world::ext_shadow::EntityCasts;
 use benilla_world::interact::WorldObject;
 use benilla_world::model_fade::{DespawnFade, ParentModel};
 #[cfg(test)]
 use benilla_world::rig_anim::ArmParams;
-use benilla_world::rig_anim::{AnimClock, AnimParked, AnimPlayer, RigPose};
+use benilla_world::rig_anim::{AnimClock, AnimParked, AnimPlayer, RigPose, WalkedCompletion};
 use benilla_world::scene_doodads::{DoodadPlace, SceneDoodads};
 use benilla_world::scene_list::{
     self, AttachedSlot, AttachmentPose, AttachmentVisibility, DetachedModel, DoodadOrder,
@@ -82,6 +84,7 @@ use benilla_world::world_unit::{MovedObject, ObjectHidden};
 use crate::creature_anim::events::{fire_clip_event, KeyOut, ScannedUnit};
 use crate::creature_anim::{AnimDriver, AnimSoundEvent, EventFrame};
 use crate::entities::dest_fx::{AreaModel, Shard, ShardEmitter};
+use crate::entities::destructible::BuildingDoodad;
 use crate::entities::mount::MountBody;
 use crate::entities::spell_fx::FxAttached;
 use crate::entities::{AppliedArtKit, HeldAttached, StalkerModel};
@@ -614,6 +617,29 @@ fn leave_doodad(
     }
 }
 
+/// The props of a destructible building's state sets, with the sequence each asks for.
+type BuildingProps<'w, 's> =
+    Query<'w, 's, (&'static mut BuildingDoodad, &'static mut HostSequence)>;
+
+/// A doodad's completion callback: a building set's finish handler, then the model's own roll,
+/// which a handler's arm leaves nothing to do (`0x831fc0`).
+#[allow(clippy::too_many_arguments)] // the walk's completion context
+fn end_doodad_pass(
+    sets: &mut BuildingProps,
+    entity: Entity,
+    ended: WalkedCompletion,
+    player: &mut AnimPlayer,
+    anims: &ModelAnimations,
+    catalog: Option<&benilla_formats::AnimDataCatalog>,
+    rng: &mut benilla_assets::AnimRng,
+    clock: &AnimClock,
+) {
+    if let Ok((mut set, mut request)) = sets.get_mut(entity) {
+        set.finish(&ended, &mut request, player, anims, catalog, rng, clock);
+    }
+    player.default_variation_rearm(ended, anims, rng, clock);
+}
+
 /// Fires the keys each linked unit, GameObject and placed doodad crossed this frame, in the
 /// animate list's order, over the list the frame's culls left: each model's keys are gathered as
 /// it is scanned, and only the models that fired any are put in walk order.
@@ -628,7 +654,7 @@ pub(crate) fn fire_scene_anim_keys(
         Query<(ScannedGo, PlacedGo, Has<ObjectHidden>), HeardGo>,
         Query<(ScannedUnit, Option<&MountBody>), HeardUnit>,
         Query<ScannedGo, KeyedMapModel>,
-        Query<(&DoodadAnimHost, &ModelAnimations, &mut AnimPlayer), With<MoverGate>>,
+        Query<(Entity, &DoodadAnimHost, &ModelAnimations, &mut AnimPlayer), With<MoverGate>>,
     )>,
     gone: Query<(), With<DespawnFade>>,
     map_models: KeyedMapModels,
@@ -639,6 +665,7 @@ pub(crate) fn fire_scene_anim_keys(
     mut rng: Option<ResMut<benilla_assets::AnimRng>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut ended: Option<ResMut<EndedUnits>>,
+    mut building_sets: BuildingProps,
 ) {
     let mut unheard = EndedUnits::default();
     let ended = ended.as_deref_mut().unwrap_or(&mut unheard);
@@ -714,7 +741,8 @@ pub(crate) fn fire_scene_anim_keys(
                             }
                         },
                         |p, comp, cb_clock| {
-                            p.default_variation_rearm(comp, anims, rng, cb_clock);
+                            let set = &mut building_sets;
+                            end_doodad_pass(set, entity, comp, p, anims, catalog, rng, cb_clock);
                         },
                     );
                 }
@@ -850,7 +878,7 @@ pub(crate) fn fire_scene_anim_keys(
     }
     // No map cull lists a prop riding a mover, so no list step orders it: one its mover draws rolls
     // its variation at its pass ends (`0x831fc0`) after the list.
-    for (host, anims, mut player) in &mut queries.p4() {
+    for (entity, host, anims, mut player) in &mut queries.p4() {
         if host.active {
             player.walk_callbacks(
                 anims,
@@ -858,7 +886,18 @@ pub(crate) fn fire_scene_anim_keys(
                 dt_ms,
                 false,
                 |_| {},
-                |p, end, walk| p.default_variation_rearm(end, anims, rng, walk),
+                |p, end, walk| {
+                    end_doodad_pass(
+                        &mut building_sets,
+                        entity,
+                        end,
+                        p,
+                        anims,
+                        catalog,
+                        rng,
+                        walk,
+                    );
+                },
             );
         }
     }
@@ -1485,6 +1524,11 @@ mod tests {
 
     /// A minimal app running the scene key walk and the doodad gate over a camera facing WoW +X.
     fn key_app() -> App {
+        key_app_gated(benilla_world::doodad_anim::add_doodad_gate)
+    }
+
+    /// [`key_app`] with the doodad gate `gate` adds.
+    fn key_app_gated(gate: fn(&mut App)) -> App {
         use bevy::time::TimeUpdateStrategy;
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
@@ -1523,7 +1567,7 @@ mod tests {
             PostUpdate,
             cull_scene_anim_list.before(benilla_world::doodad_anim::DoodadGateSet),
         );
-        benilla_world::doodad_anim::add_doodad_gate(&mut app);
+        gate(&mut app);
         app.add_systems(
             PostUpdate,
             benilla_world::rig_anim::advance_anim_clock
@@ -2072,8 +2116,11 @@ mod tests {
     /// A minimal app and a building with one exterior (`0x8`) group at 0-120 x 0-20 yd, whose box
     /// stays in view looking along WoW +X or +Y.
     fn exterior_group_app() -> (App, Entity) {
+        with_exterior_group(key_app())
+    }
+
+    fn with_exterior_group(mut app: App) -> (App, Entity) {
         use benilla_assets::{WmoGroupNav, WmoModel};
-        let mut app = key_app();
         let model = WmoModel {
             group_nav: vec![WmoGroupNav {
                 flags: 0x8,
@@ -4200,6 +4247,8 @@ mod tests {
         }
         assert!(fired.is_empty(), "no unreached doodad fires: {fired:?}");
     }
+
+    mod building_chain;
 }
 
 #[cfg(test)]

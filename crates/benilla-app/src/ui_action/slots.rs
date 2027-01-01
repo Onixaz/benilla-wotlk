@@ -105,9 +105,7 @@ fn slot_spell(
     }
 }
 
-/// A slot's spell as the power cost's totem branch reads it (`0x5a8c30`): a spell word's, a
-/// macro's bound spell (`0x5a89f0`), a macro item's or item's use spell (`0x5a89b0`, template's),
-/// a pet action's spell (`0x5a80e0`); 0 for none and -1 for an unresolved macro.
+/// A slot's spell as the power cost's totem branch reads it (`0x5a8c30`): 0 for none, -1 for an unresolved macro.
 pub(crate) fn cost_slot_spell(
     slot: u8,
     actions: &ActionSlots,

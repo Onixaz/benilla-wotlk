@@ -928,8 +928,14 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                     set_player: true,
                     set_group: true,
                 };
-                for line in group.apply_raid_difficulty(set, raid_map.kind()) {
+                let me = active.as_ref().and_then(|g| g.0).unwrap_or(0);
+                let (request, lines) = group.apply_raid_difficulty(set, &raid_map.kind(), me);
+                for line in lines {
                     ui_errors.line(line);
+                }
+                // A dynamic map's request goes ahead of the set (`0x525611`, `0x526254`).
+                if let Some(request) = request {
+                    let _ = commands.0.send(request);
                 }
                 let _ = commands
                     .0

@@ -221,7 +221,22 @@ fn convert_to_raid_is_live_only_for_a_party_leader() {
         "and no raid verbs"
     );
 
-    // A party we lead: the leader guid against ours (`0x52ccd4`).
+    // A party we lead: the leader guid against ours (`0x52ccd4`). Alice's `party1` snapshot too,
+    // as the units feed pushes it beside the roster: the stock LFD cooldown pane names each member
+    // on `PARTY_MEMBERS_CHANGED` with `%s` of `UnitName("party1")`, which raises on a nil
+    // (`0x818304`); 12340 answers a string for a party member, its name or the unknown text.
+    s.set_unit(
+        "party1",
+        Some(benilla_ui::script::UnitState {
+            exists: true,
+            name: Some("Alice".into()),
+            guid: 0xA,
+            is_player: true,
+            player_controlled: true,
+            is_connected: true,
+            ..Default::default()
+        }),
+    );
     s.set_party(PartyState {
         members: vec![PartyMemberInfo {
             name: "Alice".into(),

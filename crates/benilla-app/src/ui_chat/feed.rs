@@ -85,6 +85,8 @@ pub(crate) enum ChatLine {
         performer: u64,
         text_id: u32,
         target: String,
+        /// The voice file the sender picked, for the line's voice.
+        file_index: i32,
     },
     /// An area discovery (`SMSG_EXPLORATION_EXPERIENCE`).
     Discovery { area: String, xp: u32 },
@@ -239,6 +241,8 @@ pub(crate) struct ChatLog {
     whisper_sources: Vec<u64>,
     /// The guids our whispers reached, newest first, 128 deep (`0x4fb820`).
     whisper_dests: Vec<u64>,
+    /// `SendChatMessage`'s send rings and held lines.
+    pub(crate) throttle: crate::ui_chat::input::SendThrottle,
 }
 
 impl Default for ChatLog {
@@ -251,6 +255,7 @@ impl Default for ChatLog {
             invite_waiting: false,
             whisper_sources: Vec::new(),
             whisper_dests: Vec::new(),
+            throttle: Default::default(),
         }
     }
 }
@@ -288,7 +293,6 @@ impl ChatLog {
     }
 
     /// The source history, newest first.
-    #[cfg(test)]
     pub(crate) fn whisper_sources(&self) -> &[u64] {
         &self.whisper_sources
     }
@@ -417,11 +421,12 @@ pub(crate) trait ChatSink {
     }
 
     /// Add a text emote (`SMSG_TEXT_EMOTE`), which waits on its performer's name.
-    fn push_text_emote(&mut self, performer: u64, text_id: u32, target: String) {
+    fn push_text_emote(&mut self, performer: u64, text_id: u32, target: String, file_index: i32) {
         self.push_line(ChatLine::TextEmote {
             performer,
             text_id,
             target,
+            file_index,
         });
     }
 
@@ -1092,8 +1097,14 @@ enum Step {
     /// A channel notice: its channel writes around the line ([`deliver`]).
     Deliver(ChatEvent),
     /// A text emote's line, outside the add (`0x503660`): its event with line id 0 and no chat
-    /// record (`0x5038f3`, `0x503922`), then the sentence written raw to the log (`0x503945`).
-    TextEmote(ChatEvent),
+    /// record (`0x5038f3`, `0x503922`), then the sentence written raw to the log (`0x503945`),
+    /// then the voice (`0x50397b`), also with no sentence (`0x5037fb` -> `0x50394f`).
+    TextEmote {
+        event: Option<ChatEvent>,
+        performer: u64,
+        text_id: u32,
+        file_index: i32,
+    },
     /// A spoken line: its chat record, the line, then its bubble (`0x50a970`).
     Speech {
         event: ChatEvent,
@@ -1589,6 +1600,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
             performer,
             text_id,
             target,
+            file_index,
         } => {
             // The text emote's own line (`0x503660`), never the add's: no active player, no line
             // (`0x5036cb`); the performer's name record read with no callback, the handler having
@@ -1605,6 +1617,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                     performer,
                     text_id,
                     target,
+                    file_index,
                 }));
             };
             let Some(cat) = emote_texts.as_deref() else {
@@ -1628,18 +1641,23 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                 },
             );
             // No sentence is a real outcome: `/sit` prints nothing (`0x5037fb` -> `0x50394f`).
-            let Some(mut event) = event else {
-                return Built::Steps(steps);
-            };
             // arg3 the language record 0's name, empty with none (`0x503876`-`0x5038a6`); arg12 the
             // performer's guid (`0x5038e2`).
-            event.language = languages
-                .as_deref()
-                .and_then(|l| l.0.name(0))
-                .unwrap_or_default()
-                .to_string();
-            event.sender_guid = performer;
-            steps.push(Step::TextEmote(event));
+            let event = event.map(|mut event| {
+                event.language = languages
+                    .as_deref()
+                    .and_then(|l| l.0.name(0))
+                    .unwrap_or_default()
+                    .to_string();
+                event.sender_guid = performer;
+                event
+            });
+            steps.push(Step::TextEmote {
+                event,
+                performer,
+                text_id,
+                file_index,
+            });
         }
         ChatLine::Combat(mut line) => {
             // The item record comes first: uncached, it is asked with the composer's callback,
@@ -1726,9 +1744,10 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                 langs.is_gm(),
                 &commands,
             ),
-            Step::Fire(..) | Step::Speech { .. } | Step::TextEmote(_) | Step::WorldText { .. } => {
-                true
-            }
+            Step::Fire(..)
+            | Step::Speech { .. }
+            | Step::TextEmote { .. }
+            | Step::WorldText { .. } => true,
         });
     }
     Built::Steps(steps)
@@ -1797,20 +1816,36 @@ fn run_step(world: &mut World, script: &mut UiScript, step: Step) {
             let record = composed_record(&event);
             route_in_world(world, script, &event, record);
         }
-        Step::TextEmote(event) => {
-            crate::ui_script::safe_world::raise(
-                world,
-                "CHAT_MSG_TEXT_EMOTE",
-                event.script_args_with_line(0),
-            );
-            // The log flag as the listeners left it (`0x50392a`).
-            if script.logging_flags().0 {
-                if let Some(mut windows) = world.get_resource_mut::<ChatWindows>() {
-                    if windows.logs.0.is_open() {
-                        windows.logs.0.record(event.text.as_bytes());
+        Step::TextEmote {
+            event,
+            performer,
+            text_id,
+            file_index,
+        } => {
+            if let Some(event) = event {
+                crate::ui_script::safe_world::raise(
+                    world,
+                    "CHAT_MSG_TEXT_EMOTE",
+                    event.script_args_with_line(0),
+                );
+                // The log flag as the listeners left it (`0x50392a`).
+                if script.logging_flags().0 {
+                    if let Some(mut windows) = world.get_resource_mut::<ChatWindows>() {
+                        if windows.logs.0.is_open() {
+                            windows.logs.0.record(event.text.as_bytes());
+                        }
                     }
                 }
             }
+            let source = world
+                .get_resource::<GuidIndex>()
+                .and_then(|i| i.0.get(&performer).copied());
+            world.write_message(crate::sound::TextEmoteSound {
+                guid: performer,
+                source,
+                text_id,
+                file_index,
+            });
         }
         Step::Speech {
             event,
@@ -2549,6 +2584,7 @@ pub(crate) fn insert_add_resources(
     world.init_resource::<crate::text_filter::TextFilter>();
     world.init_resource::<crate::text_filter::TextFilterSwitches>();
     world.init_resource::<crate::net::ServerTime>();
+    world.init_resource::<Messages<crate::sound::TextEmoteSound>>();
     sent
 }
 

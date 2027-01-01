@@ -1,8 +1,8 @@
 //! The learn registrar's bar side (`0x542030`, reached from `SMSG_LEARNED_SPELL` through
 //! `0x6e7b00(spell, slot, 1, 1)`): a new rank replaces the rank below it wherever the bar holds
 //! it (`0x5aafd0`), and a low-level character's first rank goes onto the first empty button of
-//! the page the spell belongs to (`0x53b970`), through the `PlaceAction` path, so the server
-//! stores it as `CMSG_SET_ACTION_BUTTON` the same as a player drop.
+//! the page the spell belongs to (`0x53b970`), through the spell cursor and `PlaceAction`, so the
+//! server stores it as `CMSG_SET_ACTION_BUTTON` the same as a player drop.
 
 use std::collections::HashMap;
 

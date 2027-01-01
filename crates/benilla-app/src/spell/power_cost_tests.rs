@@ -308,9 +308,7 @@ fn a_pet_s_call_costs_no_totems() {
     assert_eq!(bar.info(false), (40, false), "the player's own");
 }
 
-/// The gate tests the caster's player type bit `0x10` (`0x801553`), not the active player: a pet
-/// that is a player object sums our bar's totems in the pet slot's usable walk (`0x5d413b`), at
-/// rank 0 for another player's object (`0x6dc1e9`), in every reader (`0x801319`, `0x7ff11f`).
+/// The gate asks for a player object (`0x801553`), not the active one: another player in the pet slot sums our bar, at rank 0 (`0x6dc1e9`).
 #[test]
 fn a_pet_that_is_a_player_object_s_call_sums_our_bar_in_its_slot_walk() {
     let asked = SpellDisplay {

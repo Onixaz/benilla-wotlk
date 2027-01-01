@@ -151,6 +151,7 @@ fn spray_footsteps(
             scale: visuals.effect_scale(id).map_or(size, |s| s.planted(size)),
             turn: Quat::from_rotation_y(yaw),
             owner: Some((unit, 0)),
+            spell_id: 0,
             kit_id: 0,
             looping: false,
             ride: None,

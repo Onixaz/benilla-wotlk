@@ -284,7 +284,8 @@ up. 12340 takes both only where the name reaches the archives or Windows:
 ## Performance gates
 
 Gates 12340 does not have, kept because they cost less than what they skip. None hides anything
-12340 would show on screen, and none stops a rig 12340's culls set animating.
+12340 would show on screen, but for the shadow in the last row, and none stops a rig 12340's culls
+set animating.
 
 | Where | 12340 | benilla |
 |---|---|---|
@@ -295,6 +296,7 @@ Gates 12340 does not have, kept because they cost less than what they skip. None
 | A hidden batch, or one of a unit or GameObject the culls left out (`crates/benilla-world/src/model_render/park.rs`) | leaves it in place (`0x793205` moves the model alone) | puts its mesh down after 30 frames undrawn, which takes it out of every per-mesh pass, and takes it up on the frame it is drawn again |
 | A left-out doodad's batches (`crates/benilla-world/src/model_render/visibility.rs`) | not reached at all (`0x821a20` walks the linked models) | one walk in 32 tests each for range, fade and window, so the hidden ones put their meshes down |
 | A culled body's shade (`crates/benilla-world/src/entity_shade.rs`) | samples it in every world object update (`0x7a06a0` at `0x7a1e44`) | keeps the sample running and writes the parts on the frame a cull keeps the body |
+| A hidden body's room (`crates/benilla-world/src/interior.rs`) | links the body again on its every move, in view or not (`0x7804e9`, `0x7a1bde`) | tests one out of view only while a shadow map takes it, and then each half yard, so its shadow can change maps up to half a yard past a door, or a frame after it comes into a map's reach |
 
 ## Bugs in 12340
 
@@ -983,3 +985,11 @@ means and records the difference here.
 - **benilla:** compares the value as it is stored, so a value set again runs nothing.
 - **The Mac build:** does as benilla does: its copy of the setter (`0x81e140`, i386) works in SSE
   single precision, so the value it compares (`0x81e205`–`0x81e220`) is the one it stores.
+
+### Light in a liquid: a `LightID` with no `LightParams` row
+
+- **12340:** An eye in a liquid whose `LiquidType` row has a `LightID` takes its colours from that
+  `LightParams` row. An id outside the table's range clears the record pointer (`0x7f330c`) and an
+  in-range slot with no row loads null (`0x7f3307`). The colour fill (`0x7ecd80`) then reads the
+  record's id through null (`0x7ebf50`). Every `LightID` in the shipped `LiquidType.dbc` has its row.
+- **benilla:** lights the eye as for a liquid without a `LightID`, from the zone's underwater slot.

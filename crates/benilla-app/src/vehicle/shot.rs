@@ -591,6 +591,11 @@ fn send_trajectory_casts_body(
             refused.push((cast, Some(NOT_READY)));
             continue;
         }
+        // A release is a second cast attempt (`0x80de60` -> `0x80cce0`), so it clicks again (`0x80d6de`-`0x80d70f`).
+        if freed {
+            let click = crate::spell::CastSound::of_spell(def);
+            ecs.queue(move |world: &mut World| click.play(world));
+        }
         // The trajectory test's cast time (`0x809f80` -> `0x809fd5` -> `0x7ff180`), unclamped.
         let lookup = |guid: u64| {
             let &entity = index.as_deref()?.0.get(&guid)?;
@@ -1214,9 +1219,11 @@ mod tests {
                 spell_id: SIGNAL_SHOT,
                 count: 1,
             });
+        crate::sound::ui::played::take();
         app.update();
         assert!(sent.try_recv().is_err(), "the held press sends nothing");
         assert_eq!(seen(&app), "", "the held press runs no selection update");
+        assert!(crate::sound::ui::played::take().is_empty());
         app.world_mut()
             .write_message(crate::creature_anim::AnimSoundEvent {
                 entity: mover,
@@ -1227,6 +1234,11 @@ mod tests {
                 effect: None,
             });
         app.update();
+        // The release is a second cast attempt (`0x80de60`), which clicks.
+        assert_eq!(
+            crate::sound::ui::played::take(),
+            ["KitName(\"GAMESPELLACTIVATE\")"]
+        );
         assert!(matches!(
             sent.try_recv(),
             Ok(crate::net::ClientCommand::PetCastTrajectory { spell_id, .. }) if spell_id == SIGNAL_SHOT
