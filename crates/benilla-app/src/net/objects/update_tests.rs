@@ -722,6 +722,7 @@ fn a_position_create_on_a_transport_rides_the_deck() {
                         },
                         orientation: 0.5,
                         seat: -1,
+                        time: Default::default(),
                     });
                 }
             },

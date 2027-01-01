@@ -782,6 +782,7 @@ fn a_relayed_swimmer_aboard_a_transport_stops_on_its_status() {
         },
         orientation: 0.0,
         seat: -1,
+        time: Default::default(),
     });
     let flags = relayed_frame(world, e, 50);
     assert_eq!(flags & SWIMMING, 0, "aboard, it stops");

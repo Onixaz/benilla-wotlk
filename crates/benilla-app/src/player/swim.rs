@@ -412,6 +412,7 @@ mod tests {
                 },
                 orientation: 0.0,
                 seat: 1,
+                time: Default::default(),
             },
             yaw: 0.0,
             fixed: false,

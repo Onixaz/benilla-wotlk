@@ -1537,6 +1537,7 @@ mod tests {
             },
             orientation: 0.0,
             seat: 0,
+            time: Default::default(),
         });
         let mut q = VecDeque::from([queued(1100.0, m)]);
         let mut boarding = Boarding {
@@ -2201,6 +2202,7 @@ mod tests {
                 },
                 orientation: 0.0,
                 seat: -1,
+                time: Default::default(),
             });
             VecDeque::from([queued(1000.0, m)])
         };
