@@ -221,6 +221,7 @@ mod bindings;
 mod cooldown;
 mod law;
 mod mechanics;
+mod quality;
 mod retrieving;
 mod scaling;
 mod set;

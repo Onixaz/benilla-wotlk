@@ -465,6 +465,48 @@ fn a_long_right_drag_keeps_the_yaw_inside_one_turn() {
     }
 }
 
+/// Each invert CVar flips its own axis alone, under either button (`0x60218a`-`0x6021e8`), and the
+/// right button's sync hands the body the yaw flipped once.
+#[test]
+fn each_invert_cvar_flips_its_own_axis_under_either_button() {
+    let turn = |button: LookButton, invert_yaw: bool, invert_pitch: bool| {
+        let mut rig = CameraControl::default();
+        let mut cam = FlyCam {
+            yaw: 0.0,
+            pitch: 0.0,
+            speed: 0.0,
+        };
+        let look = LookConfig {
+            invert_yaw,
+            invert_pitch,
+            ..LookConfig::default()
+        };
+        let m = crate::async_clock::LookMove {
+            delta: Vec2::new(100.0, 40.0),
+            at: 0,
+        };
+        let sync = turn_by_move(
+            &m,
+            (button, false),
+            &mut rig,
+            &mut cam,
+            look,
+            (&SubjectState::default(), &CameraOptions::default()),
+            false,
+        );
+        let facing = sync.map(|s| s.facing);
+        assert_eq!(facing, (button == LookButton::Right).then_some(cam.yaw));
+        (cam.yaw, cam.pitch)
+    };
+    for button in [LookButton::Left, LookButton::Right] {
+        let (yaw, pitch) = turn(button, false, false);
+        assert!(yaw < 0.0 && pitch < 0.0, "{yaw} {pitch}");
+        assert_eq!(turn(button, true, false), (-yaw, pitch));
+        assert_eq!(turn(button, false, true), (yaw, -pitch));
+        assert_eq!(turn(button, true, true), (-yaw, -pitch));
+    }
+}
+
 /// `MouselookStop` ends the session: the cursor comes back and the mouse turns nothing, and
 /// `IsMouselooking` answers nil.
 #[test]

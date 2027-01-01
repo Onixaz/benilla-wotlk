@@ -205,6 +205,7 @@ pub(crate) fn pool_wmo_objects(
             Entity,
             &WmoPortalInstance,
             &Transform,
+            &WmoPlacementOrder,
             Option<&mut ObjectPools>,
         ),
         With<WmoObjectDef>,
@@ -214,7 +215,7 @@ pub(crate) fn pool_wmo_objects(
     for entity in &lifted {
         commands.entity(entity).try_remove::<ObjectPools>();
     }
-    for (entity, instance, at, pools) in &mut placed {
+    for (entity, instance, at, order, pools) in &mut placed {
         let Some(model) = wmos.get(&instance.handle) else {
             continue;
         };
@@ -224,6 +225,7 @@ pub(crate) fn pool_wmo_objects(
                     instance: entity,
                     group,
                 }),
+                (order.0, group),
                 at,
                 model.group_bounds.get(usize::from(group)),
             )

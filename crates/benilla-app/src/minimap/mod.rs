@@ -986,7 +986,9 @@ fn emit_minimap(
         if let Some(icons) = &assets.object_icons {
             let object = |g: u64| {
                 let e = *guids.0.get(&g)?;
-                Some(&tracked.get(e).ok()?.3?.into_inner().0)
+                let store = tracked.get(e).ok()?.3?;
+                let tick = store.last_changed();
+                Some((store.into_inner(), tick))
             };
             let blip_world = blips::BlipWorld {
                 me: me.map(|(s, _)| s),

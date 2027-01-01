@@ -665,11 +665,7 @@ impl Objects<'_, '_> {
 
     /// A streamed object's merged descriptor fields, found as the reference does, by guid.
     pub fn object(&self, guid: u64) -> Option<&ObjectFields> {
-        self.index
-            .0
-            .get(&guid)
-            .and_then(|&e| self.stores.get(e).ok())
-            .map(|s| &s.0)
+        self.store(guid).map(|s| &s.0)
     }
 
     /// A streamed object's descriptor store by guid.

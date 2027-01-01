@@ -169,7 +169,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     .map(|s| s.to_string_lossy()),
                 _ => None,
             };
-            let volume = lua.coerce_number(volume).ok().flatten();
+            let volume = super::binding_abi::number_of(lua, volume)?;
             let (Some(file), Some(volume)) = (file, volume) else {
                 let who: Option<String> =
                     this.get::<mlua::Function>("GetName")?.call(this.clone())?;
@@ -179,8 +179,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         .unwrap_or(super::object::anchor_args::UNNAMED)
                 )));
             };
-            // `vol · (1/255)`, clamped into the sound's 0..1 (`0x95e600`).
-            let gain = ((volume as i32) as f32 / 255.0).clamp(0.0, 1.0);
+            // `lua_tointeger` (`0x9706ac`: half to even, 0x80000000 past the i32 range), then
+            // `vol · (1/255)` with the float reciprocal at `0xa45564`, clamped into the sound's
+            // 0..1 (`0x95e645`). The product is exact in f64 inside the clamp.
+            let volume = super::binding_abi::tointeger(volume);
+            let gain = (f64::from(volume) * f64::from(1.0_f32 / 255.0)).clamp(0.0, 1.0) as f32;
             let Some(captions) = host(lua).and_then(|host| host.open(h, &file, gain)) else {
                 return Ok(Value::Nil);
             };
@@ -402,5 +405,53 @@ mod tests {
         );
         assert_eq!(seen(&s), "show one, hide, finished");
         assert!(s.playing_movie().is_none());
+    }
+
+    /// A player that records each volume it is opened with.
+    struct Gains(Rc<RefCell<Vec<f32>>>);
+
+    impl MovieHost for Gains {
+        fn open(&self, _: FrameHandle, _: &str, volume: f32) -> Option<Vec<MovieCaption>> {
+            self.0.borrow_mut().push(volume);
+            None
+        }
+        fn close(&self, _: FrameHandle) {}
+    }
+
+    /// The volume is `lua_tointeger` (`0x9706ac`: half to even, 0x80000000 past the i32 range),
+    /// then times the float `1/255` and clamped (`0x95e645`): 127.5 is 128, and 2^32 + 255 and
+    /// 1e300 are silent, not loud.
+    #[test]
+    fn the_movie_volume_rounds_half_to_even_and_takes_the_float_reciprocal() {
+        let mut s = UiScript::new_glue().unwrap();
+        let gains = Rc::new(RefCell::new(Vec::new()));
+        s.set_movie_host(Box::new(Gains(gains.clone())));
+        s.run(
+            "M = CreateFrame('MovieFrame', 'MovieGain') \
+             for _, v in ipairs({ 3, 127.5, 128.5, 2 ^ 32 + 255, 1e300, -1, 300, 0 / 0, '6' }) do \
+                 M:StartMovie('x', v) \
+             end",
+        )
+        .unwrap();
+        let k = f64::from(1.0_f32 / 255.0);
+        let at = |v: f64| (v * k) as f32;
+        let want = [
+            at(3.0),
+            at(128.0),
+            at(128.0),
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            at(6.0),
+        ];
+        let got = gains.borrow().clone();
+        assert_eq!(
+            got.iter().map(|g| g.to_bits()).collect::<Vec<_>>(),
+            want.iter().map(|g| g.to_bits()).collect::<Vec<_>>(),
+            "{got:?}"
+        );
+        assert_ne!(at(3.0), 3.0_f32 / 255.0, "the product, not the quotient");
     }
 }

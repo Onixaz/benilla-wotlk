@@ -318,8 +318,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             Ok(held_possess().is_some_and(|p| p.bar_visible))
         })?,
     )?;
-    // GetPossessInfo(index) (`0x5d5820`): a zero index raises; the rounded index picks the spell
-    // (1) or its cancel button (2), anything else or no spell three nils.
+    // GetPossessInfo(index) (`0x5d5820`): a bare `lua_tonumber` of 0 raises (NaN passes); the
+    // inline cast under the chop control word (`0x5d58a7`: truncation, the qword's low dword), 1
+    // off, picks the spell (0) or its cancel button (1), anything else or no spell three nils.
     g.set(
         "GetPossessInfo",
         lua.create_function(|lua, index: Value| {
@@ -335,14 +336,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let Some(p) = held_possess() else {
                 return Ok(nils);
             };
-            #[allow(clippy::cast_possible_truncation)] // `0x5d58a7` rounds to an int
-            Ok(match index.round() as i64 {
-                1 if p.name.is_some() => (
+            Ok(match super::binding_abi::chop(index).wrapping_sub(1) {
+                0 if p.name.is_some() => (
                     str_or_nil(&p.icon)?,
                     str_or_nil(&p.name)?,
                     Value::Boolean(true),
                 ),
-                2 => (
+                1 => (
                     str_or_nil(&p.cancel_icon)?,
                     str_or_nil(&p.name)?,
                     Value::Boolean(p.cancel_enabled),
@@ -776,7 +776,7 @@ mod tests {
     }
 
     /// A held spell shows the bar; slot 1 is the spell, slot 2 the cancel button under the spell's
-    /// name, the rounded index picks between them, and a third slot is empty.
+    /// name, the truncated index picks between them, and a third slot is empty.
     #[test]
     fn a_held_possess_spell_fills_the_spell_and_cancel_slots() {
         let s = UiScript::new().unwrap();
@@ -808,9 +808,15 @@ mod tests {
             let spell = (held.icon.clone(), held.name.clone(), Some(true));
             let cancel = (held.cancel_icon.clone(), held.name.clone(), Some(true));
             assert_eq!(slot(&s, "1"), spell);
-            assert_eq!(slot(&s, "1.4"), spell, "rounded");
+            assert_eq!(slot(&s, "1.4"), spell, "truncated");
             assert_eq!(slot(&s, "'2'"), cancel, "a numeric string is a number");
-            assert_eq!(slot(&s, "1.6"), cancel, "rounded up");
+            // The inline cast chops (`0x5d58a7`): 1.7 is the spell, 2.5 the cancel button; the
+            // qword's low dword makes 2^32 + 1 the spell; -0.5 and NaN cast to 0, slot -1.
+            assert_eq!(slot(&s, "1.7"), spell, "not rounded up");
+            assert_eq!(slot(&s, "2.5"), cancel);
+            assert_eq!(slot(&s, "2 ^ 32 + 1"), spell);
+            assert_eq!(slot(&s, "-0.5"), (None, None, None));
+            assert_eq!(slot(&s, "0 / 0"), (None, None, None), "NaN is not 0");
             assert_eq!(slot(&s, "3"), (None, None, None));
 
             // A vehicle's control aura hides the bar; a sign-bit spell disables the cancel button; a
@@ -839,6 +845,54 @@ mod tests {
         let mut none_v = lend(None);
         crate::script::live::lending(&mut none_v, || {
             assert_eq!(slot(&s, "2"), (None, None, None));
+        });
+    }
+
+    /// `GameTooltip:SetPossession(slot)` (`0x6257c0`) takes the slot through the inline cast under
+    /// the chop control word (`0x625821`), so 1.9 and 2^32 + 1 are slot 1, and 0.5 or 2 nothing;
+    /// a non-number raises its usage naming the tooltip.
+    #[test]
+    fn the_possess_tooltip_slot_is_chopped() {
+        let s = UiScript::new().unwrap();
+        let mut loan_v = crate::script::live::TestView {
+            possess: Some(super::PossessView {
+                spell_id: 605,
+                bar_visible: true,
+                name: Some("possess-spell".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        crate::script::live::lending(&mut loan_v, || {
+            s.run(
+                r#"BX_Owner = CreateFrame("Frame", "BX_Owner")
+                   BX_PossTip = CreateFrame("GameTooltip", "BX_PossTip")
+                   function BX_Poss(slot)
+                       BX_PossTip:SetOwner(BX_Owner, "ANCHOR_NONE")
+                       BX_PossTip:ClearLines()
+                       BX_PossTip:SetPossession(slot)
+                       return BX_PossTip:NumLines() > 0 and BX_PossTipTextLeft1:GetText() or nil
+                   end"#,
+            )
+            .unwrap();
+            let shown = |slot: &str| {
+                s.eval::<Option<String>>(&format!("return BX_Poss({slot})"))
+                    .unwrap_or_else(|e| panic!("SetPossession({slot}): {e}"))
+            };
+            for slot in ["1", "1.9", "'1'", "2 ^ 32 + 1"] {
+                assert_eq!(shown(slot).as_deref(), Some("possess-spell"), "{slot}");
+            }
+            for slot in ["0.5", "2", "0", "-1", "0 / 0", "2 ^ 63"] {
+                assert_eq!(shown(slot), None, "SetPossession({slot})");
+            }
+            let err = s
+                .run("BX_PossTip:SetPossession('x')")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("Usage: BX_PossTip:SetPossession(slot)"),
+                "{err}"
+            );
         });
     }
 

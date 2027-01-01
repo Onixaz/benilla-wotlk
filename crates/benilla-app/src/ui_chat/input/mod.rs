@@ -10,9 +10,11 @@ use bevy::prelude::*;
 
 mod parse;
 mod send_text;
+mod throttle;
 #[cfg(test)]
 pub(super) use parse::lua_quoted_string;
 pub(super) use parse::{parse_line, ParsedChat};
+pub(crate) use throttle::{drain_queued_lines, SendThrottle};
 
 use crate::creature_anim::{move_flags, MovementState};
 use crate::net::{ClientCommand, NetCommands, SelfPlayer};
@@ -291,7 +293,7 @@ fn chat_arm(
                 return;
             };
             let wow = benilla_assets::coords::bevy_to_wow(feet);
-            let claim = world.claim(benilla_world::world_point::Subject::Player);
+            let claim = world.claim_at(benilla_world::world_point::Subject::Player, wow);
             let eye = world.claim(benilla_world::world_point::Subject::Eye);
             let verdict = world.liquid_at(benilla_world::world_point::Subject::Player, wow);
             let mut lines = vec![
@@ -1773,7 +1775,19 @@ pub(crate) fn send_chat_message(
     let Some(text) = send_text::sent_line(world, vm, &text) else {
         return Some(send_text::INVALID_ESCAPE);
     };
-    send_chat(world, wire, send.target, text, send.language);
+    // Whisper, Battle.net and channel lines are throttled (`0x50d74a`-`0x50d757`).
+    use crate::net::ChatKind as K;
+    if matches!(wire, K::Whisper | K::Bn | K::Channel) {
+        let line = throttle::Line {
+            kind: wire,
+            target: send.target,
+            text,
+            language: send.language,
+        };
+        throttle::send_or_queue(world, line);
+    } else {
+        send_chat(world, wire, send.target, text, send.language);
+    }
     None
 }
 

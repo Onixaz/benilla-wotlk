@@ -1100,6 +1100,7 @@ fn resist_burst(target: Entity, at: Vec3, turn: Quat, out: &mut ArrivalOut) {
         scale,
         turn: Quat::from_rotation_y(turn.to_euler(EulerRot::YXZ).0),
         owner: Some((target, 0)),
+        spell_id: 0,
         kit_id: 0,
         looping: false,
         ride: None,
@@ -2367,6 +2368,9 @@ pub(super) fn attach_missile_models(
                 // A free world model: its trail stays world-frozen, and trail and pool finish in place.
                 EffectHost {
                     missile: true,
+                    // A trajectory missile's own model, when its arc solved (`0x701e2e`-`0x701e88`;
+                    // `0x700af2` drops the flight's `0x10000` when none does).
+                    full_rate: missile.flight.as_ref().is_some_and(|f| f.arc.is_some()),
                     ..Default::default()
                 },
                 // A missile, not a kit effect: no kit stage and no Birth/Hold/Decay, one sequence.
@@ -3417,6 +3421,55 @@ mod tests {
             >>();
         let losses: Vec<_> = trails.iter(app.world()).copied().collect();
         assert_eq!(losses, [benilla_world::particles::OwnerLoss::Drain]);
+    }
+
+    /// A trajectory missile's own emitters keep their full rate (`0x701e2e`-`0x701e88`); any
+    /// other missile's model thins out with distance.
+    #[test]
+    fn a_trajectory_missiles_emitters_keep_their_full_rate() {
+        const PATH: &str = "Spells\\Emitter_Missile.mdx";
+        let marks = |trajectory: bool| {
+            let mut app = app();
+            app.init_resource::<Assets<benilla_assets::materials::WowModelMaterial>>()
+                .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+                .init_resource::<super::super::spell_fx::FxTintAnims>()
+                .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+                .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+                .init_resource::<benilla_world::rig_palette::RigPalettes>()
+                .init_resource::<super::super::MapLinks>()
+                .add_systems(Update, attach_missile_models.after(release_missiles));
+            let mut dm = super::super::empty_shell();
+            dm.parts = Some(Vec::new());
+            dm.emitters = vec![super::super::spell_fx::plain_effects().0];
+            app.world_mut()
+                .resource_mut::<SpellFx>()
+                .models
+                .insert(PATH.to_string(), dm);
+            let caster = caster(&mut app, Vec3::ZERO);
+            let mut spawn = ground_go(caster, Vec3::new(40.0, 0.0, 0.0));
+            spawn.path = Some(PATH.to_string());
+            spawn.trajectory = trajectory.then_some((
+                crate::creature_anim::Trajectory {
+                    pitch: 0.6,
+                    speed: 0.0,
+                    delay: 2.0,
+                    caster: 0xF130_0000_0000_0001,
+                    cast_id: 7,
+                },
+                None,
+            ));
+            app.world_mut().write_message(spawn);
+            for _ in 0..2 {
+                step(&mut app, 0.016);
+            }
+            let mut q = app.world_mut().query_filtered::<
+                Has<benilla_world::particles::FullEmissionRate>,
+                With<benilla_world::particles::ParticleEmitter>,
+            >();
+            q.iter(app.world()).collect::<Vec<bool>>()
+        };
+        assert_eq!(marks(true), [true]);
+        assert_eq!(marks(false), [false]);
     }
 
     /// An item missile keeps its display's own glow to hang once its model builds (`0x7322de`);

@@ -113,6 +113,15 @@ impl Plugin for UiChatPlugin {
                     .after(crate::ui_script::live::flush_unique_signals)
                     .run_if(in_state(crate::char_select::ClientState::InWorld)),
             )
+            // The held chat lines' pass, between the power regen's tick (`0x52b21a`) and the
+            // dynamic macros (`0x52b22e`), at `0x52b224`.
+            .add_systems(
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
+                input::drain_queued_lines
+                    .in_set(crate::game_loop::UiIdleStep::Rest)
+                    .after(crate::ui_rune::tick_runes)
+                    .before(crate::ui_script::live::flush_unique_signals),
+            )
             // The last-input stamp, ungated and ahead of the UI pass: the reference stamps raw
             // input before dispatch, so a key the chat box swallows still counts.
             .add_systems(
