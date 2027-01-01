@@ -241,8 +241,10 @@ pub(crate) fn resolve_unit_name<'s, 'a>(
 }
 
 /// [`resolve_unit_name`] with the gameobject cache read only by the leg that names an
-/// out-of-view caster by guid (`0x72a18a` -> `0x74d750`).
+/// out-of-view caster by guid (`0x72a18a` -> `0x74d750`). Marked inline: before the split, each
+/// caller inlined its unit and aura lookups into this body.
 #[allow(clippy::too_many_arguments)]
+#[inline]
 fn resolve_unit_name_with<'s, 'a>(
     guid: u64,
     follow: bool,
