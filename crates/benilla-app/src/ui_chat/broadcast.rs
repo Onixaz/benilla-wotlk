@@ -19,7 +19,7 @@ use benilla_formats::{chat_channel_flags as chan_flags, ServerMessagesCatalog};
 use crate::area::AreaTableRes;
 
 use super::edit::ChannelState;
-use super::event::{ChatEvent, ChatEventKind};
+use benilla_ui::frames::chat::event::{ChatEvent, ChatEventKind};
 
 /// `ServerMessages.dbc`, read once at startup: the shutdown and restart sentences.
 #[derive(Resource)]
@@ -65,7 +65,9 @@ pub(crate) fn defense_targets(
 ) -> Vec<String> {
     channels
         .iter_names()
-        .filter(|name| channels.slot_state(name) == Some(super::edit::SlotState::Joined))
+        .filter(|name| {
+            channels.slot_state(name) == Some(benilla_ui::frames::chat::edit::SlotState::Joined)
+        })
         .filter(|name| {
             let Some(row) = channels.channels.row_for_name(name) else {
                 return false; // a custom channel: no DBC row, no defense flag
@@ -257,7 +259,7 @@ mod tests {
     /// one is skipped.
     #[test]
     fn a_renamed_or_suspended_slot_hears_no_broadcast() {
-        use crate::ui_chat::edit::SlotState;
+        use benilla_ui::frames::chat::edit::SlotState;
         let mut s = state(&["LocalDefense - Westfall", "WorldDefense"]);
         s.joined[0].as_mut().unwrap().state = SlotState::Renamed;
         s.joined[1].as_mut().unwrap().state = SlotState::Suspended;

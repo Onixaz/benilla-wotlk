@@ -29,8 +29,8 @@ use crate::names::NameCache;
 use crate::ui_action::signals::SignalSink;
 #[cfg(test)]
 use crate::ui_chat::ChatLog;
-use crate::ui_chat::{ChatEvent, ChatEventKind};
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
+use benilla_ui::frames::chat::event::{ChatEvent, ChatEventKind};
 
 /// The frames up at once (`0x6fb180`, `0x6fb2c0`: `[0xca0694] < 4`).
 const MAX_SHOWN_ROLLS: u32 = 4;
@@ -755,7 +755,7 @@ fn compose(
         RollLine::AllPassed(p) => (p.item_id, p.random_property_id, p.random_suffix, None),
     };
     let t = items.template_cached(item)?;
-    let link = crate::ui_items::item_link_full(
+    let link = benilla_ui::frames::items::item_link_full(
         item,
         &benilla_ui::script::ItemLinkFields::roll(property as i32, suffix as i32),
         &catalogs.name(&t.name, property),
@@ -817,7 +817,7 @@ impl LootRollsLive<'_> {
             item_id: r.item_id,
             random_property_id: r.random_property_id,
             link: t.map(|t| {
-                crate::ui_items::item_link_full(
+                benilla_ui::frames::items::item_link_full(
                     r.item_id,
                     &benilla_ui::script::ItemLinkFields::roll(
                         r.random_property_id as i32,

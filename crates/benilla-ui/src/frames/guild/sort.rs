@@ -3,14 +3,13 @@
 //! leading rows. 12340 sorts its roster in place at three steps only: a parsed roster (`0x5cc954`),
 //! a moved show-offline word (`0x5ca89a`) and a sort verb (`0x5ca8b0`).
 
-use std::cmp::Ordering;
-
 use benilla_protocol::messages::GuildRosterMember;
+use std::cmp::Ordering;
 
 /// A `SortGuildRoster` column, in the reference's key order: `rank` 0, `level` 1, `name` 2, `zone`
 /// 3, `class` 4, `group` 5, `online` 6, `note` 7. The chain starts as `key[i] = i`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SortField {
+pub enum SortField {
     Rank,
     Level,
     Name,
@@ -37,7 +36,7 @@ const SORT_FIELDS: [SortField; 8] = [
 
 impl SortField {
     /// The column `SortGuildRoster` passes (`0x5cb000`): its index on the chain.
-    pub(super) fn from_column(column: u8) -> SortField {
+    pub fn from_column(column: u8) -> SortField {
         SORT_FIELDS
             .get(usize::from(column))
             .copied()
@@ -96,7 +95,7 @@ fn misses_last(a: &str, b: &str) -> Ordering {
 /// key to the front and the comparator walks the chain, so every column clicked before stays a
 /// tie-break, and one returned to keeps the direction it was left at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SortStack([(SortField, bool); 8]);
+pub struct SortStack([(SortField, bool); 8]);
 
 impl Default for SortStack {
     fn default() -> Self {
@@ -107,7 +106,7 @@ impl Default for SortStack {
 impl SortStack {
     /// `SortGuildRoster(field)`: a field already first flips its direction; any other moves to the
     /// front with the direction it was left.
-    pub(super) fn select(&mut self, field: SortField) {
+    pub fn select(&mut self, field: SortField) {
         let Some(at) = self.0.iter().position(|(f, _)| *f == field) else {
             return; // unreachable: the chain holds all eight, always
         };
@@ -147,7 +146,7 @@ impl SortStack {
 
     /// Sort the roster in place, unstable like the reference's MSVC CRT `qsort`; each member's zone
     /// and class name resolved once for the comparator's DBC reads.
-    pub(super) fn order(
+    pub fn order(
         &self,
         members: &mut Vec<GuildRosterMember>,
         show_offline: bool,
@@ -169,7 +168,7 @@ impl SortStack {
 
 /// One roster member with the zone and class names the comparator reads, `""` without a DBC row.
 #[derive(Clone, Debug, Default)]
-pub(super) struct RosterRow {
+pub(crate) struct RosterRow {
     member: GuildRosterMember,
     zone: String,
     class: String,

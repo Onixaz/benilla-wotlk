@@ -33,8 +33,8 @@ use benilla_assets::{LockRecover, WorldAssets};
 use faces::{hhea_ascent_ratio, register_font, CLIENT_FONTS};
 pub(crate) use gpu::{ensure_atlas, GlyphSheetPublish, UiTextPlugin};
 
-use super::outline::outlined_cell;
 use super::pack::{Cell, Sheet};
+use benilla_ui::text::outline::outlined_cell;
 
 /// The raster size floor in device pixels, the reference's `max(2, …)`.
 const MIN_PPEM: u16 = 2;
@@ -325,7 +325,7 @@ impl TextEngine {
     pub(super) fn ensure_str(&mut self, face: usize, ppem: u16, radius: u8, text: &str) {
         for ch in text
             .chars()
-            .filter(|&c| super::markup::icon_index(c).is_none())
+            .filter(|&c| benilla_ui::text::markup::icon_index(c).is_none())
         {
             self.ensure_char(face, ppem, Some(radius), ch);
         }
@@ -338,7 +338,7 @@ impl TextEngine {
     pub(super) fn ensure_metrics(&mut self, face: usize, ppem: u16, text: &str) {
         for ch in text
             .chars()
-            .filter(|&c| super::markup::icon_index(c).is_none())
+            .filter(|&c| benilla_ui::text::markup::icon_index(c).is_none())
         {
             self.ensure_char(face, ppem, None, ch);
         }
@@ -581,7 +581,7 @@ pub(crate) struct UiFontAtlas {
     /// Mirrored from the engine each frame, so the extract gate reads it without the lock.
     pub(crate) generation: u64,
     /// Per-region ellipsis display strings, the reference's `[string+0xf8]` cache.
-    pub(super) ellipsis: super::EllipsisMemo,
+    pub(super) ellipsis: benilla_ui::text::EllipsisMemo,
 }
 
 impl UiFontAtlas {
@@ -686,7 +686,7 @@ impl UiFontAtlas {
         Some(UiFontAtlas {
             engine: Arc::new(Mutex::new(test_engine(dpi)?)),
             generation: 0,
-            ellipsis: crate::ui_text::EllipsisMemo::default(),
+            ellipsis: benilla_ui::text::EllipsisMemo::default(),
         })
     }
 }

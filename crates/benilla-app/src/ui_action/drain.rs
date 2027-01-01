@@ -27,9 +27,9 @@ pub(super) enum ItemRoute {
 /// the inventory walk with the entry already bound.
 pub(super) fn item_action_route(
     template: &benilla_protocol::ItemInfo,
-    find: impl Fn(crate::ui_items::ItemSearch) -> Option<(u8, u8, u64)>,
+    find: impl Fn(benilla_ui::frames::items::ItemSearch) -> Option<(u8, u8, u64)>,
 ) -> ItemRoute {
-    let anywhere = |live_charges_only| crate::ui_items::ItemSearch {
+    let anywhere = |live_charges_only| benilla_ui::frames::items::ItemSearch {
         equipment_only: false,
         live_charges_only,
     };
@@ -40,7 +40,7 @@ pub(super) fn item_action_route(
             None => ItemRoute::Nowhere,
         };
     }
-    if let Some(pos) = find(crate::ui_items::ItemSearch {
+    if let Some(pos) = find(benilla_ui::frames::items::ItemSearch {
         equipment_only: true,
         live_charges_only: false,
     }) {
@@ -200,7 +200,9 @@ impl AttackPress<'_, '_> {
 
     /// `StartAttack` named nobody: the refusal, with the selection left alone (`0x72c2b0`).
     pub(crate) fn no_attack_target(sink: &mut dyn crate::ui_action::signals::SignalSink) {
-        sink.line(crate::ui_action::UiError::key("ERR_NO_ATTACK_TARGET"));
+        sink.line(benilla_ui::frames::action::errors::UiError::key(
+            "ERR_NO_ATTACK_TARGET",
+        ));
     }
 
     /// `StartAttack`'s swing at the selection a named unit left, past the nearest-enemy pick
@@ -498,7 +500,7 @@ pub(crate) fn use_action(
                 // whole cast ladder.
                 debug!("ui_action: item action {action} use (wire {bag_index}/{slot0})");
                 crate::ui_items::send_item_use(
-                    crate::ui_items::ItemUse {
+                    benilla_ui::frames::items::ItemUse {
                         guid: Some(guid),
                         start_quest: template.start_quest,
                         bag_index,

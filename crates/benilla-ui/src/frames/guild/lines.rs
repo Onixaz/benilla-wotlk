@@ -4,12 +4,11 @@
 //! and the sound. The `GUILD_MOTD` line is the FrameXML's (`ChatFrame.lua:1335-1340`) and
 //! `/ginfo`'s are not catalog rows (built in [`super::net`]), so neither is here.
 
+use crate::frames::action::errors::UiError;
+use crate::names::NameError;
 use benilla_protocol::messages::{
     guild_command, guild_command_error, guild_event, GuildCommandResult, GuildEventNotice,
 };
-use benilla_ui::names::NameError;
-
-use crate::ui_action::UiError;
 
 /// The strings the event handler's shared tail passes: one to three as they arrived, none for a
 /// count of 0 or 4 and up. Never padded: the reference's formatter copies a starved `%s` through as
@@ -24,7 +23,7 @@ fn emitted_params(notice: &GuildEventNotice) -> Vec<&str> {
 /// The line one `SMSG_GUILD_EVENT` prints, if any; ids map to keys as the handler's case arms do.
 /// `announce_signon` is the sign-on/sign-off pair's whole display condition, decided in
 /// `super::net::event`; no other arm has one.
-pub(super) fn event_line(notice: &GuildEventNotice, announce_signon: bool) -> Option<UiError> {
+pub fn event_line(notice: &GuildEventNotice, announce_signon: bool) -> Option<UiError> {
     let args = emitted_params(notice);
     let shared = |key: &'static str| Some(UiError::strings(key, &args));
     match notice.event {
@@ -69,7 +68,7 @@ pub(super) fn event_line(notice: &GuildEventNotice, announce_signon: bool) -> Op
 /// The line one `SMSG_GUILD_COMMAND_RESULT` prints, if any: on result 0 the [`guild_command`]
 /// tag picks it, otherwise the result code does (`0x6cc590`). Every `_S` key takes the name and
 /// every other key nothing.
-pub(super) fn command_line(result: &GuildCommandResult) -> Option<UiError> {
+pub fn command_line(result: &GuildCommandResult) -> Option<UiError> {
     let name = result.name.as_str();
     let named = |key: &'static str| Some(UiError::s(key, name));
     if result.result == guild_command_error::PLAYER_NO_MORE_IN_GUILD {
@@ -119,19 +118,20 @@ pub(super) fn command_line(result: &GuildCommandResult) -> Option<UiError> {
 
 /// `SMSG_GUILD_INVITE`'s notice line, printed beside the popup (`0x6cc3fa`, message `0x58`): the
 /// inviter twice, for the `|Hplayer:%s|h` link and the bracketed name, then the guild.
-pub(super) fn invite_line(inviter: &str, guild: &str) -> UiError {
+pub fn invite_line(inviter: &str, guild: &str) -> UiError {
     UiError::strings("ERR_INVITED_TO_GUILD_SSS", &[inviter, inviter, guild])
 }
 
 /// `SMSG_GUILD_DECLINE` (`0x6cc410`): our invitee said no (sent to the inviter only).
-pub(super) fn decline_line(name: &str) -> UiError {
+pub fn decline_line(name: &str) -> UiError {
     UiError::s("ERR_GUILD_DECLINE_S", name)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_ui::messages::{by_key, MsgKind};
+    use crate::frames::action::errors::UiError;
+    use crate::messages::{by_key, MsgKind};
 
     fn notice(event: u8, params: &[&str]) -> GuildEventNotice {
         GuildEventNotice {
@@ -145,12 +145,12 @@ mod tests {
         e.args
             .iter()
             .map(|a| match a {
-                crate::ui_action::FillArg::S(s) => s.as_str(),
-                crate::ui_action::FillArg::D(_)
-                | crate::ui_action::FillArg::Global(_)
-                | crate::ui_action::FillArg::Duration(_)
-                | crate::ui_action::FillArg::UnknownBeing
-                | crate::ui_action::FillArg::UnknownObject => {
+                crate::frames::action::errors::FillArg::S(s) => s.as_str(),
+                crate::frames::action::errors::FillArg::D(_)
+                | crate::frames::action::errors::FillArg::Global(_)
+                | crate::frames::action::errors::FillArg::Duration(_)
+                | crate::frames::action::errors::FillArg::UnknownBeing
+                | crate::frames::action::errors::FillArg::UnknownObject => {
                     unreachable!("guild lines push plain strings only")
                 }
             })

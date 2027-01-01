@@ -261,8 +261,8 @@ fn chat_arm(
                 "eye: [{:.1}, {:.1}, {:.1}], look: [{:.1}, {:.1}, {:.1}], minute: {minute}",
                 eye[0], eye[1], eye[2], look[0], look[1], look[2]
             );
-            script.push_event(super::event::ChatEvent::text_only(
-                super::event::ChatEventKind::System,
+            script.push_event(benilla_ui::frames::chat::event::ChatEvent::text_only(
+                benilla_ui::frames::chat::event::ChatEventKind::System,
                 format!("shot: {snippet}"),
             ));
             if let Some(path) = crate::local_state::shots_path() {
@@ -276,8 +276,8 @@ fn chat_arm(
                     .open(&path)
                     .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
                 if appended.is_ok() {
-                    script.push_event(super::event::ChatEvent::text_only(
-                        super::event::ChatEventKind::System,
+                    script.push_event(benilla_ui::frames::chat::event::ChatEvent::text_only(
+                        benilla_ui::frames::chat::event::ChatEventKind::System,
                         format!("shot: appended to {}", path.display()),
                     ));
                 }
@@ -286,8 +286,8 @@ fn chat_arm(
         ParsedChat::Liquid => {
             // Every candidate footprint, so a wrong surface shows beside the right one.
             let Ok((_, feet)) = self_player.single().map(|(_, _, t)| ((), t.translation())) else {
-                script.push_event(super::event::ChatEvent::text_only(
-                    super::event::ChatEventKind::System,
+                script.push_event(benilla_ui::frames::chat::event::ChatEvent::text_only(
+                    benilla_ui::frames::chat::event::ChatEventKind::System,
                     "liquid: no player yet".into(),
                 ));
                 return;
@@ -329,8 +329,8 @@ fn chat_arm(
             }
             lines.extend(candidates.into_iter().map(|c| format!("liquid:   {c}")));
             for line in lines {
-                script.push_event(super::event::ChatEvent::text_only(
-                    super::event::ChatEventKind::System,
+                script.push_event(benilla_ui::frames::chat::event::ChatEvent::text_only(
+                    benilla_ui::frames::chat::event::ChatEventKind::System,
                     line,
                 ));
             }
@@ -497,8 +497,8 @@ fn chat_arm(
             for line in lines {
                 // Also to the log: a scripted two-client run reads stdout, not the feed.
                 info!("{line}");
-                script.push_event(super::event::ChatEvent::text_only(
-                    super::event::ChatEventKind::System,
+                script.push_event(benilla_ui::frames::chat::event::ChatEvent::text_only(
+                    benilla_ui::frames::chat::event::ChatEventKind::System,
                     line,
                 ));
             }
@@ -544,8 +544,8 @@ fn chat_arm(
                 } else {
                     "partytest: no player position — cannot place a ping".to_string()
                 };
-                script.push_event(super::event::ChatEvent::text_only(
-                    super::event::ChatEventKind::System,
+                script.push_event(benilla_ui::frames::chat::event::ChatEvent::text_only(
+                    benilla_ui::frames::chat::event::ChatEventKind::System,
                     line,
                 ));
             }
@@ -607,8 +607,8 @@ fn chat_arm(
                     }
                     None => {
                         // `ERR_TARGET_NOT_IN_GROUP_S` (`GlobalStrings.lua:1861`).
-                        script.push_event(super::event::ChatEvent::text_only(
-                            super::event::ChatEventKind::System,
+                        script.push_event(benilla_ui::frames::chat::event::ChatEvent::text_only(
+                            benilla_ui::frames::chat::event::ChatEventKind::System,
                             format!("{name} is not in your party."),
                         ));
                     }
@@ -660,8 +660,8 @@ fn chat_arm(
                 "Misc: /afk, /dnd, /random [min] [max], /played, /logout, /quit",
                 "Instruments: /shot, /liquid, /reaction, /castvis, /chattest, /partytest",
             ] {
-                script.push_event(super::event::ChatEvent::text_only(
-                    super::event::ChatEventKind::System,
+                script.push_event(benilla_ui::frames::chat::event::ChatEvent::text_only(
+                    benilla_ui::frames::chat::event::ChatEventKind::System,
                     line.to_string(),
                 ));
             }
@@ -674,8 +674,8 @@ fn chat_arm(
                     continue;
                 };
                 if !line.is_empty() {
-                    script.push_event(super::event::ChatEvent::text_only(
-                        super::event::ChatEventKind::System,
+                    script.push_event(benilla_ui::frames::chat::event::ChatEvent::text_only(
+                        benilla_ui::frames::chat::event::ChatEventKind::System,
                         line,
                     ));
                 }
@@ -720,7 +720,9 @@ fn chat_arm(
                         crate::ui_action::show_line_in_world(
                             world,
                             "chat",
-                            crate::ui_action::UiError::key("ERR_NOEMOTEWHILERUNNING"),
+                            benilla_ui::frames::action::errors::UiError::key(
+                                "ERR_NOEMOTEWHILERUNNING",
+                            ),
                         );
                     });
                     return;
@@ -985,7 +987,7 @@ pub(crate) fn channel_arm(
             let Some(name) = channels
                 .leave_record(&name, id)
                 .and_then(|n| channels.slot(n))
-                .filter(|s| s.state == super::edit::SlotState::Joined)
+                .filter(|s| s.state == benilla_ui::frames::chat::edit::SlotState::Joined)
                 .map(|s| s.name.clone())
             else {
                 return ArmOutcome::Done;
@@ -1002,7 +1004,7 @@ pub(crate) fn channel_arm(
             for (i, slot) in channels.joined.iter().enumerate() {
                 let Some(slot) = slot
                     .as_ref()
-                    .filter(|s| s.state == super::edit::SlotState::Joined)
+                    .filter(|s| s.state == benilla_ui::frames::chat::edit::SlotState::Joined)
                 else {
                     continue;
                 };
@@ -1011,15 +1013,15 @@ pub(crate) fn channel_arm(
                 // measures the text from the entry's length on (`0x50db56`), past its end on a
                 // short text; this measures the text's length plus the entry's.
                 if text.len() + entry.len() >= LIST_CHANNELS_BUFFER {
-                    script.push_event(super::event::ChatEvent::text_only(
-                        super::event::ChatEventKind::ChannelList,
+                    script.push_event(benilla_ui::frames::chat::event::ChatEvent::text_only(
+                        benilla_ui::frames::chat::event::ChatEventKind::ChannelList,
                         std::mem::take(&mut text),
                     ));
                 }
                 text.push_str(&entry);
             }
-            script.push_event(super::event::ChatEvent::text_only(
-                super::event::ChatEventKind::ChannelList,
+            script.push_event(benilla_ui::frames::chat::event::ChatEvent::text_only(
+                benilla_ui::frames::chat::event::ChatEventKind::ChannelList,
                 text,
             ));
             return ArmOutcome::Done;
@@ -1083,7 +1085,7 @@ pub(crate) fn run_channel_command(
             world,
             &mut caller,
             "chat",
-            crate::ui_action::UiError::key("ERR_TOO_MANY_CHAT_CHANNELS"),
+            benilla_ui::frames::action::errors::UiError::key("ERR_TOO_MANY_CHAT_CHANNELS"),
         );
     }
     outcome == ArmOutcome::Done
@@ -1093,7 +1095,11 @@ pub(crate) fn run_channel_command(
 fn system_line(world: &mut World, text: String) {
     super::feed::add(
         world,
-        super::event::ChatEvent::text_only(super::event::ChatEventKind::System, text).into(),
+        benilla_ui::frames::chat::event::ChatEvent::text_only(
+            benilla_ui::frames::chat::event::ChatEventKind::System,
+            text,
+        )
+        .into(),
     );
 }
 
@@ -1254,7 +1260,7 @@ fn run_parsed(world: &mut World, msg: String, parsed: ParsedChat) {
 /// `/chattest`: one synthetic line of every renderable form (kinds, flags, the language header,
 /// channel prefixes, notices, item and player links) through the real event pipeline.
 fn chattest_battery(log: &mut impl super::ChatSink) {
-    use super::event::{ChatEvent, ChatEventKind as K};
+    use benilla_ui::frames::chat::event::{ChatEvent, ChatEventKind as K};
     let player = |kind: K, text: &str, sender: &str| {
         let mut e = ChatEvent::text_only(kind, text.into());
         e.sender = sender.into();
@@ -1452,7 +1458,7 @@ fn refuse(world: &mut World, vm: &benilla_ui::script::UiScript, key: &'static st
         world,
         &mut vm.share(),
         "chat",
-        crate::ui_action::UiError::key(key),
+        benilla_ui::frames::action::errors::UiError::key(key),
     );
 }
 
@@ -1617,8 +1623,8 @@ fn set_afk_with(world: &mut World, vm: Option<&benilla_ui::script::UiScript>, ms
             super::away::add_system(world, line);
         }
         let format = vm_string(vm, "MARKED_AFK_MESSAGE").unwrap_or_default();
-        let line = super::away::fill_one_bytes(format.as_bytes(), &body);
-        super::away::add_system(world, super::away::shown(&line));
+        let line = benilla_ui::frames::chat::away::fill_one_bytes(format.as_bytes(), &body);
+        super::away::add_system(world, benilla_ui::frames::chat::away::shown(&line));
         world.resource_mut::<super::away::AfkMirror>().0 = 1;
     }
     // Language 0 (`0x6dc724`), never the speaker's tongue.
@@ -1780,7 +1786,7 @@ pub(crate) fn send_chat_message(
                 >| is_dnd(&q),
             )
             .unwrap_or(false);
-        let out = super::away::dnd_line(&send.text, dnd, &strings);
+        let out = benilla_ui::frames::chat::away::dnd_line(&send.text, dnd, &strings);
         super::away::add_system(world, out.line);
         out.body
     } else {

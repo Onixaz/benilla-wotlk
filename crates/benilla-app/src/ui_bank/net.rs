@@ -47,7 +47,11 @@ fn on_buy_slot_result(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_script:
     if let SessionEvent::BuyBankSlotResult { result } = ev {
         debug!("net: bank slot purchase refused (code {result})");
         if let Some(key) = super::bank_slot_error_key(result) {
-            crate::ui_action::show_in_turn(&mut ui, "ui_bank", crate::ui_action::UiError::key(key));
+            crate::ui_action::show_in_turn(
+                &mut ui,
+                "ui_bank",
+                benilla_ui::frames::action::errors::UiError::key(key),
+            );
         }
     }
 }

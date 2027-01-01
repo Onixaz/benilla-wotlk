@@ -2,16 +2,15 @@
 //! it re-derives every service's state from the player's book, skills, level and the
 //! `SMSG_SEND_UNLEARN_SPELLS` list, so the wire state lasts only until the first.
 
-use std::collections::BTreeSet;
-
 use benilla_formats::{LearnEffect, SkillLineCatalog, SpellCatalog};
 use benilla_protocol::messages::trainer_spell_state::{GRAY, GREEN, RED};
 use benilla_protocol::messages::TrainerSpell;
+use std::collections::BTreeSet;
 
 /// One `PLAYER_SKILL_INFO` slot: the permanent bonus adds only to a non-zero value, as the
 /// skill-value getter `0x51a250` does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct SkillSlot {
+pub struct SkillSlot {
     pub skill_id: u32,
     pub step: u32,
     pub value_plus_perm: i32,
@@ -19,7 +18,7 @@ pub(super) struct SkillSlot {
 
 /// Everything `0x596b00` reads off the player, gathered once per re-evaluation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct PlayerView {
+pub struct PlayerView {
     /// The player's known-spell set, the bitmap the known-spell test (`0x7260e0`) reads.
     pub known: BTreeSet<u32>,
     /// The player's race and class, which the higher-rank walk's ability lookup keys on.
@@ -34,13 +33,13 @@ pub(super) struct PlayerView {
 
 impl PlayerView {
     /// The first slot holding the line, as both slot scans stop on it (`0x596c3d`, `0x596d84`).
-    pub(super) fn skill(&self, skill_id: u32) -> Option<&SkillSlot> {
+    pub fn skill(&self, skill_id: u32) -> Option<&SkillSlot> {
         self.skills.iter().find(|s| s.skill_id == skill_id)
     }
 }
 
 /// The spell is known, or a higher rank of it is (`0x7260e0`, `0x726160`).
-pub(super) fn known_or_higher(
+pub fn known_or_higher(
     id: u32,
     known: &BTreeSet<u32>,
     (race, class): (u8, u8),
@@ -51,7 +50,7 @@ pub(super) fn known_or_higher(
 
 /// One row of `0x596b00`: a wire spell with no `Spell.dbc` record keeps its wire state
 /// (`0x596b9c`); every other restarts at 0 (`0x596bad`).
-pub(super) fn re_derive(
+pub fn re_derive(
     wire: &TrainerSpell,
     spells: &SpellCatalog,
     skill_lines: &SkillLineCatalog,
@@ -128,7 +127,7 @@ pub(super) fn re_derive(
 }
 
 /// Every row in place; the reference's group recount (`0x596fe3`-`0x59708a`) is the engine's.
-pub(super) fn re_derive_all(
+pub fn re_derive_all(
     services: &mut [TrainerSpell],
     spells: &SpellCatalog,
     skill_lines: &SkillLineCatalog,

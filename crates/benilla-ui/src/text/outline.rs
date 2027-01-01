@@ -5,11 +5,11 @@
 //! `α(1−α)` term.
 
 /// An outline flag's ring reach in logical px (NORMAL 1, THICK 2), also the cache key's radius.
-pub(super) fn radius_of(outline: benilla_ui::script::Outline) -> u8 {
+pub fn radius_of(outline: crate::script::Outline) -> u8 {
     match outline {
-        benilla_ui::script::Outline::None => 0,
-        benilla_ui::script::Outline::Normal => 1,
-        benilla_ui::script::Outline::Thick => 2,
+        crate::script::Outline::None => 0,
+        crate::script::Outline::Normal => 1,
+        crate::script::Outline::Thick => 2,
     }
 }
 
@@ -32,13 +32,7 @@ const AA_NEIGHBOUR_LUT: [u8; 10] = [0, 17, 17, 51, 85, 119, 153, 187, 221, 255];
 /// It draws as one quad per glyph whose vertex colour tints the fill and leaves the ring black.
 /// Returns `(rgba, out_w, out_h, pad)`: the cell grows `pad` texels each side (the reference's
 /// `em+2`/`em+4`); the caller shifts the bearings by `pad`, and the advance stays.
-pub(super) fn outlined_cell(
-    cov: &[u8],
-    w: u32,
-    h: u32,
-    r: u8,
-    dpi: f32,
-) -> (Vec<u8>, u32, u32, u32) {
+pub fn outlined_cell(cov: &[u8], w: u32, h: u32, r: u8, dpi: f32) -> (Vec<u8>, u32, u32, u32) {
     let passes = (u32::from(r) * (dpi.round().max(1.0) as u32)).max(1);
     let pad = passes;
     let (out_w, out_h) = (w + 2 * pad, h + 2 * pad);

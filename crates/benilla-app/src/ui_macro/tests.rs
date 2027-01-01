@@ -55,8 +55,11 @@ fn a_saved_macro_table_round_trips_through_the_account_data() {
         "{character}"
     );
     let back = MacroState {
-        account: super::store::parse(&account, 0),
-        character: super::store::parse(&character, super::store::CHARACTER_BASE),
+        account: benilla_ui::frames::macros::store::parse(&account, 0),
+        character: benilla_ui::frames::macros::store::parse(
+            &character,
+            benilla_ui::frames::macros::store::CHARACTER_BASE,
+        ),
     };
     assert_eq!(back, state);
     std::fs::remove_dir_all(&tmp).ok();
@@ -383,7 +386,7 @@ fn macro_world(macros: MacroState) -> bevy::prelude::World {
 /// The macro pass looks up only an unresolved macro (`0x56617b`), which signals its slot (`0x566193` -> `0x5aa920`).
 #[test]
 fn the_book_updates_macro_pass_resolves_only_the_unresolved() {
-    use super::BoundSpell;
+    use benilla_ui::frames::macros::run::BoundSpell;
     let mut world = macro_world(MacroState {
         account: vec![
             macro_view("Fire", "/cast Fireball"),
@@ -415,7 +418,7 @@ fn the_book_updates_macro_pass_resolves_only_the_unresolved() {
 /// inside the call.
 #[test]
 fn the_book_updates_macro_pass_signals_each_macro_before_the_next_lookup() {
-    use super::BoundSpell;
+    use benilla_ui::frames::macros::run::BoundSpell;
     let mut world = macro_world(MacroState {
         account: vec![
             macro_view("Fire", "/cast Fireball"),
@@ -455,7 +458,7 @@ fn the_book_updates_macro_pass_signals_each_macro_before_the_next_lookup() {
 /// A rename parses nothing (`0x566d1a` skips `0x566d20`): every macro keeps the spell it had.
 #[test]
 fn a_rename_binds_nothing() {
-    use super::BoundSpell;
+    use benilla_ui::frames::macros::run::BoundSpell;
     let mut world = macro_world(MacroState {
         account: vec![
             macro_view("Fire", "/cast Fireball"),
@@ -476,7 +479,7 @@ fn a_rename_binds_nothing() {
 /// A body edit parses the edited macro alone (`0x5663a0` -> `0x565c40`); the others keep theirs.
 #[test]
 fn a_body_edit_binds_only_its_macro() {
-    use super::BoundSpell;
+    use benilla_ui::frames::macros::run::BoundSpell;
     let mut world = macro_world(MacroState {
         account: vec![
             macro_view("Fire", "/cast Fireball"),
@@ -499,7 +502,7 @@ fn a_body_edit_binds_only_its_macro() {
 /// A delete parses nothing (`0x566d50`): its set's later macros move down one index with their spells.
 #[test]
 fn a_delete_shifts_the_later_bindings() {
-    use super::BoundSpell;
+    use benilla_ui::frames::macros::run::BoundSpell;
     let mut world = macro_world(MacroState {
         account: vec![
             macro_view("A", "/cast Fireball"),
@@ -533,7 +536,7 @@ fn a_delete_shifts_the_later_bindings() {
 /// An edit binds its macro's spell inside its call, before its slot signal (`0x565c40`, `0x566d38`).
 #[test]
 fn an_edit_binds_its_macro_inside_the_call() {
-    use super::BoundSpell;
+    use benilla_ui::frames::macros::run::BoundSpell;
     let mut world = macro_world(MacroState {
         account: vec![macro_view("Fire", "/say hi")],
         character: Vec::new(),
@@ -594,8 +597,8 @@ fn a_macro_tooltip_reads_the_showtooltip_mark_and_the_binding() {
 /// entered (`0x567f97`, `0xbd0792`): a fresh login's character file lands before our create.
 #[test]
 fn a_macro_file_binds_then_sorts_and_signals_the_bar_only_in_the_world() {
-    use super::BoundSpell;
     use crate::account_data::store::{MACROS_ACCOUNT, MACROS_CHARACTER};
+    use benilla_ui::frames::macros::run::BoundSpell;
     let mut world = macro_world(MacroState::default());
     world.init_resource::<crate::ui_script::LeavingWorldArmed>();
     let mut script = world.remove_non_send_resource::<UiScript>().unwrap();

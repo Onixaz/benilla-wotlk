@@ -18,13 +18,11 @@ use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use benilla_session::query_cache::QueryCache;
 
 mod event_log;
-mod lines;
 pub(crate) mod live;
 pub(crate) mod request;
-mod sort;
 
+use benilla_ui::frames::guild::sort::{SortField, SortStack};
 pub(crate) use event_log::name_callback as event_log_callback;
-use sort::{SortField, SortStack};
 
 /// `GuildRoster()`'s silence after a request: the reference's 10 000 ms (`0x5ca9b0`).
 const ROSTER_REQUEST_THROTTLE_SECS: f64 = 10.0;
@@ -591,9 +589,9 @@ pub(crate) mod net {
     use super::*;
     use crate::area::AreaTableRes;
     use crate::ui_action::signals::SignalSink;
-    use crate::ui_action::UiError;
     use crate::ui_social::SocialState;
     use benilla_protocol::{SessionEvent, SessionEventKind};
+    use benilla_ui::frames::action::errors::UiError;
 
     use crate::net::NetHandlerApp;
 
@@ -755,13 +753,21 @@ pub(crate) mod net {
                     ScriptValue::Str(guild.clone()),
                 ],
             );
-            push_lines(&mut *ui, [lines::invite_line(&inviter, &guild)]);
+            push_lines(
+                &mut *ui,
+                [benilla_ui::frames::guild::lines::invite_line(
+                    &inviter, &guild,
+                )],
+            );
         }
     }
 
     fn on_decline(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
         if let SessionEvent::GuildDecline { name } = ev {
-            push_lines(&mut *ui, [lines::decline_line(&name)]);
+            push_lines(
+                &mut *ui,
+                [benilla_ui::frames::guild::lines::decline_line(&name)],
+            );
         }
     }
 
@@ -867,21 +873,30 @@ pub(crate) mod net {
             // The sign-on pair: the friend lines under their condition, no event (`0x6d9638`,
             // `0x6d96bb`).
             guild_event::SIGNED_ON | guild_event::SIGNED_OFF => {
-                push_lines(ui, lines::event_line(&notice, announce));
+                push_lines(
+                    ui,
+                    benilla_ui::frames::guild::lines::event_line(&notice, announce),
+                );
             }
             // The bank arms act in the guild bank's handler and return.
             0x0e..=0x13 => {}
             // The disband arm's bank half first (`0x6d9416`, `0x6d9426`), then the shared tail.
             guild_event::DISBANDED => {
                 crate::ui_guild_bank::disbanded(ui);
-                push_lines(ui, lines::event_line(&notice, announce));
+                push_lines(
+                    ui,
+                    benilla_ui::frames::guild::lines::event_line(&notice, announce),
+                );
                 update_roster(ui);
             }
             // The shared tail (`0x6d98a4`-`0x6d98f9`): the arm's line, then the stale-roster
             // update (`0x5ca0f0`), for the promotion and demotion, the member arms, the leader
             // arms and the default arm.
             _ => {
-                push_lines(ui, lines::event_line(&notice, announce));
+                push_lines(
+                    ui,
+                    benilla_ui::frames::guild::lines::event_line(&notice, announce),
+                );
                 update_roster(ui);
             }
         }
@@ -915,7 +930,7 @@ pub(crate) mod net {
     /// `SMSG_GUILD_COMMAND_RESULT`'s line, then its roster update.
     pub(crate) fn command_result(ui: &mut UiEvents, result: GuildCommandResult) {
         use benilla_protocol::messages::{guild_command, guild_command_error};
-        push_lines(ui, lines::command_line(&result));
+        push_lines(ui, benilla_ui::frames::guild::lines::command_line(&result));
         let update = match result.result {
             guild_command_error::PLAYER_NO_MORE_IN_GUILD => {
                 matches!(result.command, guild_command::UNK19 | guild_command::UNK20)

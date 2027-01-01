@@ -4,7 +4,8 @@
 //! instruments' `SlashCmdList` rows (dev builds), once the stock `ChatEdit_ParseText` finds no
 //! built-in; a probe's line reaches it directly.
 
-use crate::ui_chat::commands::{Command, DevCmd, SlashCommands, SlashIndex};
+use crate::ui_chat::commands::SlashCommands;
+use benilla_ui::frames::chat::commands::{Command, DevCmd, SlashIndex};
 
 /// Escape a typed string for a Lua double-quoted literal: `\` and `"` are escaped, and line
 /// terminators are dropped, since one would end the statement.
@@ -164,7 +165,7 @@ pub(in crate::ui_chat) fn lua_quoted_string(s: &str) -> String {
 /// The per-command argument grammar: each arm is the reference handler's body reduced to what it
 /// does with `msg`.
 fn slash_command(index: SlashIndex, args: &str) -> ParsedChat {
-    use SlashIndex as S;
+    use benilla_ui::frames::chat::commands::SlashIndex as S;
     match index {
         S::Reply => ParsedChat::Reply {
             text: args.to_string(),

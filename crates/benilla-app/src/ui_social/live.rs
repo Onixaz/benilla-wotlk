@@ -59,7 +59,7 @@ impl SocialLive<'_> {
             area: self
                 .areas
                 .as_deref()
-                .and_then(|a| super::who::friend_area(&a.0, slot.area)),
+                .and_then(|a| benilla_ui::frames::social::who::friend_area(&a.0, slot.area)),
             connected: slot.connected,
             flags: slot.flags,
             note: slot.note.clone(),
@@ -192,18 +192,20 @@ impl SocialLive<'_> {
         let Some(entry) = s.who.get(slot) else {
             return Some(None);
         };
-        let names = super::who::WhoNames {
+        let names = benilla_ui::frames::social::who::WhoNames {
             areas: self.areas.as_deref().map(|a| &a.0),
             races: self.races.as_deref().map_or(&[], |r| r.0.race_rows()),
             classes: self.classes.as_deref().map_or(&[], |c| c.0.names()),
             unknown: unknown.to_string(),
         };
-        Some(Some(super::who::who_row(entry, &names)))
+        Some(Some(benilla_ui::frames::social::who::who_row(
+            entry, &names,
+        )))
     }
 
     /// `SortWho`'s promote and sort (`0x6b4f9b`, `0x6b500b`) over the rows resolved here.
     pub(crate) fn sort_who(&mut self, sort_type: &str) -> bool {
-        let names = super::who::WhoNames {
+        let names = benilla_ui::frames::social::who::WhoNames {
             areas: self.areas.as_deref().map(|a| &a.0),
             races: self.races.as_deref().map_or(&[], |r| r.0.race_rows()),
             classes: self.classes.as_deref().map_or(&[], |c| c.0.names()),
@@ -216,9 +218,14 @@ impl SocialLive<'_> {
         s.who_sort.promote(sort_type);
         let mut rows: Vec<(WhoInfo, benilla_protocol::messages::WhoEntry)> = s.who[..s.who_count]
             .iter()
-            .map(|e| (super::who::who_row(e, &names), e.clone()))
+            .map(|e| {
+                (
+                    benilla_ui::frames::social::who::who_row(e, &names),
+                    e.clone(),
+                )
+            })
             .collect();
-        super::who::sort_rows(&s.who_sort, &mut rows);
+        benilla_ui::frames::social::who::sort_rows(&s.who_sort, &mut rows);
         for (i, (_, e)) in rows.into_iter().enumerate() {
             s.who[i] = e;
         }

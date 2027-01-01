@@ -263,11 +263,14 @@ impl ArenaTeamView<'_> {
 
 /// A `GlobalStrings` line shown through the message table, in turn with the handler's events.
 fn show_line(ui: &mut UiEvents, key: &'static str, args: Vec<String>) {
-    let args = args.into_iter().map(crate::ui_action::FillArg::S).collect();
+    let args = args
+        .into_iter()
+        .map(benilla_ui::frames::action::errors::FillArg::S)
+        .collect();
     crate::ui_action::show_in_turn(
         ui,
         "ui_arena_team",
-        crate::ui_action::UiError::args(key, args),
+        benilla_ui::frames::action::errors::UiError::args(key, args),
     );
 }
 

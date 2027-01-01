@@ -7,28 +7,28 @@
 //! pending-sale notices are invoices, whose numbers are in the body.
 
 /// The subject's `resultCode`; the reference keys its subject strings on `0..=6` (`0x56f69f`).
-pub(crate) mod auction_mail {
-    pub(crate) const OUTBID: i32 = 0;
-    pub(crate) const WON: i32 = 1;
-    pub(crate) const SOLD: i32 = 2;
-    pub(crate) const EXPIRED: i32 = 3;
-    pub(crate) const CANCELLED_TO_BIDDER: i32 = 4;
-    pub(crate) const CANCELLED: i32 = 5;
+pub mod auction_mail {
+    pub const OUTBID: i32 = 0;
+    pub const WON: i32 = 1;
+    pub const SOLD: i32 = 2;
+    pub const EXPIRED: i32 = 3;
+    pub const CANCELLED_TO_BIDDER: i32 = 4;
+    pub const CANCELLED: i32 = 5;
     /// A sale whose money is still on its way.
-    pub(crate) const SALE_PENDING: i32 = 6;
+    pub const SALE_PENDING: i32 = 6;
 }
 
 /// A parsed auction-mail subject.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct AuctionSubject {
-    pub(crate) entry: u32,
-    pub(crate) random_property: i32,
-    pub(crate) result: i32,
+pub struct AuctionSubject {
+    pub entry: u32,
+    pub random_property: i32,
+    pub result: i32,
 }
 
 impl AuctionSubject {
     /// Won, sold and a pending sale carry an invoice (`0x56f720`).
-    pub(crate) fn is_invoice(&self) -> bool {
+    pub fn is_invoice(&self) -> bool {
         matches!(
             self.result,
             auction_mail::WON | auction_mail::SOLD | auction_mail::SALE_PENDING
@@ -36,7 +36,7 @@ impl AuctionSubject {
     }
 
     /// `GetInboxInvoiceInfo`'s first value: `"seller"`, `"seller_temp_invoice"` or `"buyer"`.
-    pub(crate) fn invoice_kind(&self) -> &'static str {
+    pub fn invoice_kind(&self) -> &'static str {
         match self.result {
             auction_mail::SOLD => "seller",
             auction_mail::SALE_PENDING => "seller_temp_invoice",
@@ -67,7 +67,7 @@ fn str_to_int(s: &str) -> i32 {
 
 /// The subject parser (`0x56f520`): the item from the leading number, then each later field after
 /// the next colon, a missing one reading 0.
-pub(crate) fn parse_subject(subject: &str) -> AuctionSubject {
+pub fn parse_subject(subject: &str) -> AuctionSubject {
     let mut fields = subject.split(':');
     let entry = str_to_int(fields.next().unwrap_or_default()) as u32;
     let random_property = fields.next().map_or(0, str_to_int);
@@ -81,7 +81,7 @@ pub(crate) fn parse_subject(subject: &str) -> AuctionSubject {
 
 /// The `AUCTION_*_MAIL_SUBJECT` key a result code displays under (`0x56f69f`); the two cancel
 /// codes share one, and an unknown code shows an empty subject.
-pub(crate) fn subject_key(result: i32) -> Option<&'static str> {
+pub fn subject_key(result: i32) -> Option<&'static str> {
     Some(match result {
         auction_mail::OUTBID => "AUCTION_OUTBID_MAIL_SUBJECT",
         auction_mail::WON => "AUCTION_WON_MAIL_SUBJECT",
@@ -97,22 +97,22 @@ pub(crate) fn subject_key(result: i32) -> Option<&'static str> {
 
 /// The numbers an invoice body carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct InvoiceNumbers {
+pub struct InvoiceNumbers {
     /// The counterparty's guid, hex right-aligned in a 16-wide field.
-    pub(crate) player_guid: u64,
-    pub(crate) bid: u32,
-    pub(crate) buyout: u32,
-    pub(crate) deposit: u32,
-    pub(crate) consignment: u32,
-    pub(crate) money_delay: u32,
+    pub player_guid: u64,
+    pub bid: u32,
+    pub buyout: u32,
+    pub deposit: u32,
+    pub consignment: u32,
+    pub money_delay: u32,
     /// The packed time the pending sale's money is mailed.
-    pub(crate) eta: u32,
+    pub eta: u32,
 }
 
 /// A body read with the reference's `sscanf` formats: `%16I64X`, then `fields` `%d`s, each after
 /// a colon (`0x56eaac`-`0x56eb0a`). The scan stops at the first mismatch and every field it did
 /// not reach stays 0, so a body with more fields than the format reads its prefix.
-pub(crate) fn parse_body(body: &str, fields: usize) -> InvoiceNumbers {
+pub fn parse_body(body: &str, fields: usize) -> InvoiceNumbers {
     let mut nums = [0u32; 6];
     let rest = body.trim_start();
     let hex_len = rest
@@ -151,7 +151,7 @@ pub(crate) fn parse_body(body: &str, fields: usize) -> InvoiceNumbers {
 
 /// How many `%d`s each invoice kind reads after the guid: a seller four, a pending sale six, a
 /// buyer two (`0x56eaac`-`0x56eb0a`).
-pub(crate) fn body_fields(result: i32) -> usize {
+pub fn body_fields(result: i32) -> usize {
     match result {
         auction_mail::SOLD => 4,
         auction_mail::SALE_PENDING => 6,
@@ -161,7 +161,7 @@ pub(crate) fn body_fields(result: i32) -> usize {
 
 /// The packed-time decode's hour and minute: minutes in the low 6 bits, the hour in the
 /// next 5, an all-ones field reading -1.
-pub(crate) fn decode_hour_minute(packed: u32) -> (i32, i32) {
+pub fn decode_hour_minute(packed: u32) -> (i32, i32) {
     let minute = packed & 0x3f;
     let hour = (packed >> 6) & 0x1f;
     (

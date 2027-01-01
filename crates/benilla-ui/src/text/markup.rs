@@ -1,10 +1,12 @@
+//! The markup in a displayed string: colour runs, links, inline textures and escapes.
+
 /// The `|H<link>|h<text>|h` hyperlink a run sits in: the payload (`item:2000:0:0:0`) and the
 /// rebuilt markup, `OnHyperlinkClick`'s `arg2`. Every run of the link's text shares one, so spans
 /// group by pointer identity.
 #[derive(Debug, PartialEq)]
-pub(crate) struct LinkInfo {
-    pub(crate) link: String,
-    pub(crate) markup: String,
+pub struct LinkInfo {
+    pub link: String,
+    pub markup: String,
 }
 
 /// The character an embedded texture stands in as inside a run's text: the `k`th icon of a string
@@ -25,7 +27,7 @@ fn icon_char(k: usize) -> Option<char> {
 }
 
 /// The icon index a run character stands for, `None` for an ordinary character.
-pub(super) fn icon_index(c: char) -> Option<usize> {
+pub fn icon_index(c: char) -> Option<usize> {
     let c = u32::from(c);
     (ICON_BASE..ICON_END)
         .contains(&c)
@@ -34,14 +36,14 @@ pub(super) fn icon_index(c: char) -> Option<usize> {
 
 /// One `|T…|t` embedded texture of a string, in token order: its path and its spec's geometry.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct InlineIcon {
-    pub(crate) path: String,
-    pub(crate) geometry: benilla_ui::markup::TextureGeometry,
+pub struct InlineIcon {
+    pub path: String,
+    pub geometry: crate::markup::TextureGeometry,
 }
 
 /// The `|T` span's icon, `None` when the spec parser refuses it: the token then draws nothing.
 fn inline_icon(spec: &str) -> Option<InlineIcon> {
-    benilla_ui::markup::TextureSpec::parse(spec).map(|s| InlineIcon {
+    crate::markup::TextureSpec::parse(spec).map(|s| InlineIcon {
         path: s.path.to_string(),
         geometry: s.geometry,
     })
@@ -49,44 +51,43 @@ fn inline_icon(spec: &str) -> Option<InlineIcon> {
 
 /// `input`'s embedded textures in token order, the table its icon characters index; empty, and no
 /// walk, for a string with no `|T`.
-pub(super) fn icons_of(input: &str) -> Vec<InlineIcon> {
+pub fn icons_of(input: &str) -> Vec<InlineIcon> {
     if !input.contains("|T") {
         return Vec::new();
     }
-    benilla_ui::markup::tokens(input)
+    crate::markup::tokens(input)
         .filter_map(|(_, t)| match t.kind {
-            benilla_ui::markup::TokenKind::Texture { spec } => inline_icon(spec),
+            crate::markup::TokenKind::Texture { spec } => inline_icon(spec),
             _ => None,
         })
         .collect()
 }
 
-/// One colour run of a line: its text, its straight-alpha RGBA in 0..1 (as
-/// [`crate::ui_pass::UiQuad::color`]), and its link. An embedded texture is one character of the
+/// One colour run of a line: its text, its straight-alpha RGBA in 0..1, and its link. An embedded texture is one character of the
 /// text ([`icon_index`]).
 #[derive(Clone)]
-pub(super) struct ColorRun {
-    pub(super) text: String,
-    pub(super) color: [f32; 4],
-    pub(super) link: Option<std::sync::Arc<LinkInfo>>,
+pub struct ColorRun {
+    pub text: String,
+    pub color: [f32; 4],
+    pub link: Option<std::sync::Arc<LinkInfo>>,
 }
 
 /// [`parse_markup_icons`]'s lines alone, for the tests.
-#[cfg(test)]
-pub(super) fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRun>> {
+#[cfg(any(test, feature = "fixtures"))]
+pub fn parse_markup(input: &str, base_color: [f32; 4]) -> Vec<Vec<ColorRun>> {
     parse_markup_icons(input, base_color).0
 }
 
-/// Resolve `input`'s inline markup, whose grammar is [`benilla_ui::markup`]'s, into lines of
+/// Resolve `input`'s inline markup, whose grammar is [`crate::markup`]'s, into lines of
 /// [`ColorRun`]s and the string's [`InlineIcon`]s, which its icon characters index. `|n` breaks the
 /// line in every box. The reference skips it in a single-line box (`K & 0x200`, set by
 /// `SetMultiLine`), though its cursor model still parses it; no stock string carries `|n`, and a
 /// typed `|` becomes `||`.
-pub(super) fn parse_markup_icons(
+pub fn parse_markup_icons(
     input: &str,
     base_color: [f32; 4],
 ) -> (Vec<Vec<ColorRun>>, Vec<InlineIcon>) {
-    use benilla_ui::markup::TokenKind as T;
+    use crate::markup::TokenKind as T;
 
     let mut icons: Vec<InlineIcon> = Vec::new();
     let mut lines: Vec<Vec<ColorRun>> = Vec::new();
@@ -97,7 +98,7 @@ pub(super) fn parse_markup_icons(
     // `Arc` built at the closing `|h`.
     let mut link: Option<(String, String, Vec<usize>)> = None;
 
-    for (_, token) in benilla_ui::markup::tokens(input) {
+    for (_, token) in crate::markup::tokens(input) {
         match token.kind {
             T::Color(rgba) => {
                 flush(&mut runs, &mut cur, color, &mut link);
@@ -161,7 +162,7 @@ pub(super) fn parse_markup_icons(
 /// `"\n"`, is one blank line), and an empty string is zero lines of height 0. Not the EditBox's
 /// law, hence a seam of its own: a multiline EditBox ending in a break shows the empty row its
 /// caret sits on, through `line_rows`.
-pub(super) fn fontstring_lines(
+pub fn fontstring_lines(
     input: &str,
     base_color: [f32; 4],
 ) -> (Vec<Vec<ColorRun>>, Vec<InlineIcon>) {
@@ -211,14 +212,14 @@ fn flush(
 /// text, so its advance table charges
 /// escape bytes zero width: a glyph ending at drawn byte `e` files its width at raw `bounds[e]`,
 /// just past the glyph and before any escape after it, and `||` draws one byte from two.
-pub(super) fn visible_map(input: &str) -> (String, Vec<usize>) {
-    use benilla_ui::markup::TokenKind as T;
+pub fn visible_map(input: &str) -> (String, Vec<usize>) {
+    use crate::markup::TokenKind as T;
 
     let mut drawn = String::new();
     let mut bounds: Vec<usize> = Vec::new();
     let mut last_end = 0usize;
     let mut icons = 0usize;
-    for (at, token) in benilla_ui::markup::tokens(input) {
+    for (at, token) in crate::markup::tokens(input) {
         let c = match token.kind {
             T::Char(c) if icon_index(c).is_some() => continue,
             T::Char(c) => c,
@@ -371,8 +372,6 @@ mod markup_tests {
         assert_eq!(first.link, "player:Bob");
         assert_eq!(first.markup, "|Hplayer:Bob|h[Bob]|h");
     }
-
-    // ── visible_map ──
 
     /// Checks `visible_map` against `parse_markup` and the boundary map's invariants.
     fn check_map(raw: &str, expect_drawn: &str) -> Vec<usize> {

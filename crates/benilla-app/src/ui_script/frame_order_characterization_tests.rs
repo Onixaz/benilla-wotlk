@@ -1600,7 +1600,7 @@ fn the_chat_bubbles_world_step_against_the_world_frames_on_update() {
     crate::chat_bubble::spawn_bubble(
         rig.app.world_mut(),
         SPEAKER,
-        crate::ui_chat::ChatEventKind::Say,
+        benilla_ui::frames::chat::event::ChatEventKind::Say,
         "hello there",
     );
     rig.run(2);
@@ -1733,7 +1733,7 @@ fn the_bubbles_render_reads_the_world_steps_set_of_the_same_frame() {
     crate::chat_bubble::spawn_bubble(
         rig.app.world_mut(),
         SPEAKER,
-        crate::ui_chat::ChatEventKind::Say,
+        benilla_ui::frames::chat::event::ChatEventKind::Say,
         "well met",
     );
     rig.run(1);

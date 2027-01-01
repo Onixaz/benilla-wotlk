@@ -16,11 +16,13 @@ use benilla_ui::script::{
 use crate::items::{Items, RandomProperties};
 use crate::ui_action::ActionSlots;
 use crate::ui_chat::commands::SlashCommands;
-use crate::ui_items::ObjectLookup;
 use benilla_session::net::NetCommands;
+use benilla_ui::frames::items::ObjectLookup;
 
-use super::run::{self, ItemAt, MacroLookups, Program};
-use super::{BoundSpell, MacroBoundSpells};
+use super::run;
+use super::MacroBoundSpells;
+use benilla_ui::frames::macros::run::BoundSpell;
+use benilla_ui::frames::macros::run::{ItemAt, MacroLookups, Program};
 
 /// The backpack's first slot in the player's own run.
 const BACKPACK_FIRST: u8 = 23;
@@ -136,7 +138,7 @@ impl Held<'_> {
     /// Add each held item not yet noted to the table, once its record is in (`0x70aa40`); an item
     /// whose record is not in is asked for and noted at a later read.
     fn note_names(&self, table: &mut NameTable) {
-        for guid in crate::ui_items::held_guids(self.me, self.objects) {
+        for guid in benilla_ui::frames::items::held_guids(self.me, self.objects) {
             if table.noted.contains(&guid) {
                 continue;
             }
@@ -230,7 +232,7 @@ impl MacroBoundSpells {
             pet,
             held,
         };
-        let now = run::resolve(program, answer, &mut lookups);
+        let now = benilla_ui::frames::macros::run::resolve(program, answer, &mut lookups);
         self.0.insert(index, now) != Some(now)
     }
 

@@ -89,11 +89,11 @@ impl<'w, 's> LiveView<'w, 's> {
             return (false, false);
         };
         if item_id == 0
-            || crate::ui_items::count_of(
+            || benilla_ui::frames::items::count_of(
                 &me.0,
                 objects,
                 item_id,
-                crate::ui_items::InventoryScope::DEFAULT,
+                benilla_ui::frames::items::InventoryScope::DEFAULT,
             ) == 0
         {
             return (false, false);
@@ -164,7 +164,7 @@ impl<'w, 's> LiveView<'w, 's> {
                 out.spell = self.item_use_spell(button.action);
             }
             ACTION_KIND_MACRO => {
-                use crate::ui_macro::BoundSpell;
+                use benilla_ui::frames::macros::run::BoundSpell;
                 match self.bound.as_deref().and_then(|b| b.0.get(&button.action)) {
                     Some(BoundSpell::Spell(s)) => out.spell = *s,
                     // The macro's own pet flag, with no record test (`0x5a8a3d`).
@@ -359,7 +359,7 @@ impl<'w, 's> LiveView<'w, 's> {
                 &me.0,
                 objects,
                 r.item,
-                crate::ui_items::ItemSearch {
+                benilla_ui::frames::items::ItemSearch {
                     equipment_only,
                     live_charges_only,
                 },
@@ -501,7 +501,7 @@ impl<'w, 's> LiveView<'w, 's> {
     /// a macro bound to neither, to a spell with no record, or to an icon id with no row
     /// (`0x566c66` -> `0x566c93`).
     pub(super) fn bound_icon(&self, index: u32) -> Option<Option<String>> {
-        use crate::ui_macro::BoundSpell;
+        use benilla_ui::frames::macros::run::BoundSpell;
         let bound = self.bound.as_deref()?.0.get(&index);
         Some(match bound {
             Some(&BoundSpell::Item(item)) => self.item_art(item),
@@ -528,7 +528,7 @@ impl<'w, 's> LiveView<'w, 's> {
     /// `GetMacroSpell(macro)` (`0x567450`): `(name, rank)` of macro `index`'s bound spell from
     /// `Spell.dbc`, `Some(None)` when unbound or missing.
     pub(super) fn bound_spell_info(&self, index: u32) -> Option<Option<(String, String)>> {
-        use crate::ui_macro::BoundSpell;
+        use benilla_ui::frames::macros::run::BoundSpell;
         let bound = self.bound.as_deref()?;
         let Some(&BoundSpell::Spell(spell) | &BoundSpell::PetSpell(spell)) = bound.0.get(&index)
         else {
@@ -541,7 +541,7 @@ impl<'w, 's> LiveView<'w, 's> {
     /// `GetMacroItem(macro)` (`0x567200`): `(name, link)` for macro `index`'s bound item — first
     /// matching carried instance in the player's bags (`0x754a20`), else the cached template.
     pub(super) fn bound_item_info(&self, index: u32) -> Option<Option<(String, String)>> {
-        use crate::ui_macro::BoundSpell;
+        use benilla_ui::frames::macros::run::BoundSpell;
         let bound = self.bound.as_deref()?;
         let Some(&BoundSpell::Item(item_id)) = bound.0.get(&index) else {
             return Some(None);
@@ -553,7 +553,7 @@ impl<'w, 's> LiveView<'w, 's> {
         };
         let props = containers.props();
         if let Some(me) = objects.player_object() {
-            for guid in crate::ui_items::held_guids(me, objects) {
+            for guid in benilla_ui::frames::items::held_guids(me, objects) {
                 let Some(fields) = objects.object(guid) else {
                     continue;
                 };
@@ -567,13 +567,18 @@ impl<'w, 's> LiveView<'w, 's> {
                     fields.item_random_properties_id() as i32
                 };
                 let name = crate::items::item_display_name(&template.name, roll, props);
-                let link_fields = crate::ui_items::object_link_fields(fields, template.flags);
-                let link =
-                    crate::ui_items::item_link_full(item_id, &link_fields, &name, template.quality);
+                let link_fields =
+                    benilla_ui::frames::items::object_link_fields(fields, template.flags);
+                let link = benilla_ui::frames::items::item_link_full(
+                    item_id,
+                    &link_fields,
+                    &name,
+                    template.quality,
+                );
                 return Some(Some((name, link)));
             }
         }
-        let link = crate::ui_items::item_link(item_id, &template.name, template.quality);
+        let link = benilla_ui::frames::items::item_link(item_id, &template.name, template.quality);
         Some(Some((template.name.clone(), link)))
     }
 
@@ -712,11 +717,11 @@ impl<'w, 's> LiveView<'w, 's> {
         }
         spells.and_then(|s| s.catalog.get(r.spell)).map_or(0, |d| {
             crate::ui_action::slots::reagent_uses(d, |id| {
-                crate::ui_items::count_of(
+                benilla_ui::frames::items::count_of(
                     &me.0,
                     objects,
                     id,
-                    crate::ui_items::InventoryScope::DEFAULT,
+                    benilla_ui::frames::items::InventoryScope::DEFAULT,
                 )
             })
         })

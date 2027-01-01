@@ -13,14 +13,14 @@ use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::names::NameCache;
 use crate::net::Objects;
-use crate::ui_action::UiError;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
+use benilla_ui::frames::action::errors::UiError;
 
-use super::{lines, GuildRegistrarState, PetitionState, PetitionVendorState, Wait};
+use super::{GuildRegistrarState, PetitionState, PetitionVendorState, Wait};
 
 /// A composed line as a step shown inside the call.
 pub(super) fn step(line: UiError) -> PetitionStep {
-    use crate::ui_action::FillArg;
+    use benilla_ui::frames::action::errors::FillArg;
     let arg = match line.args.into_iter().next() {
         Some(FillArg::S(s)) => PetitionArg::S(s),
         Some(FillArg::D(d)) => PetitionArg::D(d),
@@ -83,7 +83,7 @@ impl Walk<'_, '_, '_> {
                 return Vec::new();
             }
         }
-        vec![step(lines::no_charter_line())]
+        vec![step(benilla_ui::frames::petition::lines::no_charter_line())]
     }
 
     /// The arena charter search and turn-in (`0x6dd680`): every charter's record asked with the arena callback; the first arena one (of the vendor's team size on a turn-in) is found, and a turn-in sends it with the vendor's banner or shows `ERR_NO_ARENA_CHARTER`.
@@ -115,7 +115,12 @@ impl Walk<'_, '_, '_> {
             return (found.is_some(), Vec::new());
         }
         let Some(item) = found else {
-            return (false, vec![step(lines::no_arena_charter_line())]);
+            return (
+                false,
+                vec![step(
+                    benilla_ui::frames::petition::lines::no_arena_charter_line(),
+                )],
+            );
         };
         let _ = self.commands.0.send(ClientCommand::TurnInArenaPetition {
             item,
@@ -389,12 +394,16 @@ impl PetitionLive<'_, '_> {
             }
             PetitionRequest::RenameRefused(key) => {
                 if self.state.petition.is_some() {
-                    out.steps.push(step(lines::name_refused_line(key)));
+                    out.steps.push(step(
+                        benilla_ui::frames::petition::lines::name_refused_line(key),
+                    ));
                 }
             }
             // The client's own name validator refused it; no packet is built.
             PetitionRequest::NameRefused(key) => {
-                out.steps.push(step(lines::name_refused_line(key)));
+                out.steps.push(step(
+                    benilla_ui::frames::petition::lines::name_refused_line(key),
+                ));
             }
         }
         out
@@ -449,7 +458,7 @@ impl PetitionLive<'_, '_> {
                 let needed = if (71..80).contains(&level) { 80 } else { 70 };
                 steps.push(step(UiError::args(
                     "ERR_ARENA_TEAM_LEVEL_TOO_LOW_I",
-                    vec![crate::ui_action::FillArg::D(needed)],
+                    vec![benilla_ui::frames::action::errors::FillArg::D(needed)],
                 )));
             }
         }
@@ -488,7 +497,7 @@ impl PetitionLive<'_, '_> {
             return Vec::new();
         }
         if target == self.me_guid() {
-            return vec![step(lines::self_offer_line())];
+            return vec![step(benilla_ui::frames::petition::lines::self_offer_line())];
         }
         // `0x5cf2ef` -> `0x729b30`: the full cooperation check including the attack leg.
         let empty = benilla_session::net::Reputations::default();
@@ -527,7 +536,9 @@ impl PetitionLive<'_, '_> {
             item,
             player: target,
         });
-        vec![step(lines::offered_line(&name))]
+        vec![step(benilla_ui::frames::petition::lines::offered_line(
+            &name,
+        ))]
     }
 }
 

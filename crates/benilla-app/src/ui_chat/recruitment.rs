@@ -294,7 +294,7 @@ fn cascade_leave(
     let slot = channels.slot(n)?;
     let (name, pending) = (
         slot.name.clone(),
-        slot.state == super::edit::SlotState::Pending,
+        slot.state == benilla_ui::frames::chat::edit::SlotState::Pending,
     );
     let _ = commands.0.send(channels.leave_command(name.clone()));
     channels.note_zone_channel_left(&name);

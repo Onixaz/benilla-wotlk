@@ -15,7 +15,8 @@ use crate::ui_script::live::UiEvents;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 use super::watch::LockStep;
-use super::{slot_guid, slot_guid_count, wire_pos, INVTYPE_AMMO};
+use super::{slot_guid, slot_guid_count};
+use benilla_ui::frames::items::{wire_pos, INVTYPE_AMMO};
 
 /// A carried item's auto-equip (`0x6dfee0`): the item goes up on the cursor (`0x520770`), then
 /// [`send_auto_equip`] runs as the held item's auto-equip, whose send clears the cursor with the
@@ -38,11 +39,11 @@ pub(crate) fn auto_equip_item(
         crate::ui_action::show_in_turn(
             ui,
             "ui_items",
-            crate::ui_action::UiError::key("ERR_EQUIP_TRADE_ITEM"),
+            benilla_ui::frames::action::errors::UiError::key("ERR_EQUIP_TRADE_ITEM"),
         );
         return false;
     }
-    let held = guid.and(super::carried_lua_pos(bag_index, slot));
+    let held = guid.and(benilla_ui::frames::items::carried_lua_pos(bag_index, slot));
     if let Some((bag, lua_slot)) = held {
         ui.write(move |s| s.hold_bag_item(bag, lua_slot));
     }
@@ -373,7 +374,9 @@ impl ScriptItemUse<'_, '_> {
         if self.trade.as_deref().is_some_and(|t| t.offers(guid)) {
             self.ladder
                 .press
-                .line(crate::ui_action::UiError::key("ERR_EQUIP_TRADE_ITEM"));
+                .line(benilla_ui::frames::action::errors::UiError::key(
+                    "ERR_EQUIP_TRADE_ITEM",
+                ));
             return;
         }
         send_equip_to_slot(
@@ -422,7 +425,7 @@ impl ScriptItemUse<'_, '_> {
             .unwrap_or((None, 0, None, None, false));
         debug!("ui_items: use equipped item, lua slot {id} (wire 255/{slot})");
         super::send_item_use(
-            super::ItemUse {
+            benilla_ui::frames::items::ItemUse {
                 guid,
                 start_quest,
                 bag_index: BAG_PLAYER_INVENTORY,
@@ -508,8 +511,10 @@ impl ScriptItemUse<'_, '_> {
         // keeps its plain use.
         let bank_open = bank.as_ref().is_some_and(|b| b.banker.is_some());
         if !direct && bank_open {
-            let withdrawing = bag == super::BANK_CONTAINER
-                || (super::BANK_BAG_ID_FIRST..=super::BANK_BAG_ID_LAST).contains(&bag);
+            let withdrawing = bag == benilla_ui::frames::items::BANK_CONTAINER
+                || (benilla_ui::frames::items::BANK_BAG_ID_FIRST
+                    ..=benilla_ui::frames::items::BANK_BAG_ID_LAST)
+                    .contains(&bag);
             if withdrawing {
                 debug!("ui_items: withdraw (lua bag {bag} → wire {bag_index}/{wire_slot})");
                 let _ = ladder.commands.0.send(ClientCommand::AutoStoreBankItem {
@@ -612,7 +617,7 @@ impl ScriptItemUse<'_, '_> {
                 c.guid, c.start_quest
             );
             super::send_item_use(
-                super::ItemUse {
+                benilla_ui::frames::items::ItemUse {
                     guid: Some(c.guid),
                     start_quest: c.start_quest,
                     bag_index,
@@ -698,7 +703,7 @@ impl ScriptItemUse<'_, '_> {
         // A plain use (food, potions, the hearthstone); quest-starters took the arm above.
         debug!("ui_items: use item (lua bag {bag} → wire {bag_index}/{wire_slot})");
         super::send_item_use(
-            super::ItemUse {
+            benilla_ui::frames::items::ItemUse {
                 guid: clicked.map(|c| c.guid),
                 start_quest: 0,
                 bag_index,
@@ -901,7 +906,8 @@ fn move_step(
 /// The equip deferral's positions: slots 0..=22 (equipment and equipped bags) and 67..=73 (bank
 /// bags) of the player's own array; the backpack and keyring are not.
 fn is_equip_position(bag_index: u8, slot: u8) -> bool {
-    let bank_bags = super::BANK_BAG_SLOT_FIRST..super::BANK_BAG_SLOT_FIRST + super::BANK_BAGS;
+    let bank_bags = benilla_ui::frames::items::BANK_BAG_SLOT_FIRST
+        ..benilla_ui::frames::items::BANK_BAG_SLOT_FIRST + super::BANK_BAGS;
     bag_index == BAG_PLAYER_INVENTORY && (slot <= 22 || bank_bags.contains(&slot))
 }
 
@@ -1688,7 +1694,7 @@ pub(super) fn equip_answer_step(
                     crate::ui_action::show_in_turn(
                         &mut ui,
                         "ui_items",
-                        crate::ui_action::UiError::key("ERR_EQUIP_TRADE_ITEM"),
+                        benilla_ui::frames::action::errors::UiError::key("ERR_EQUIP_TRADE_ITEM"),
                     );
                     return out;
                 }
@@ -3114,7 +3120,7 @@ mod bind_confirm_tests {
     ) -> (
         App,
         crossbeam_channel::Receiver<ClientCommand>,
-        Vec<crate::ui_action::UiError>,
+        Vec<benilla_ui::frames::action::errors::UiError>,
     ) {
         let template = ItemInfo {
             inventory_type: 9, // INVTYPE_WRISTS
@@ -3150,7 +3156,9 @@ mod bind_confirm_tests {
         let (app, rx, lines) = right_click_with_a_trade(true, true);
         assert_eq!(
             lines,
-            [crate::ui_action::UiError::key("ERR_EQUIP_TRADE_ITEM")]
+            [benilla_ui::frames::action::errors::UiError::key(
+                "ERR_EQUIP_TRADE_ITEM"
+            )]
         );
         assert!(rx.try_iter().next().is_none(), "nothing is sent");
         assert!(app

@@ -21,8 +21,8 @@ use crate::items::Items;
 use crate::net::Objects;
 use crate::pending_item_ops::PendingItemOps;
 use crate::portrait::PaperDollBooth;
-use crate::ui_items::item_link;
 use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
+use benilla_ui::frames::items::item_link;
 
 /// Equipment slots, 0-based (`EQUIPMENT_SLOT_*`): main hand, off hand, ranged.
 const SLOT_MAIN_HAND: u8 = 15;
@@ -348,8 +348,8 @@ fn skill_line(
     class: u8,
     old: u16,
     read: i32,
-) -> Option<crate::ui_action::UiError> {
-    use crate::ui_action::{FillArg, UiError};
+) -> Option<benilla_ui::frames::action::errors::UiError> {
+    use benilla_ui::frames::action::errors::{FillArg, UiError};
     let lines = world.get_resource::<crate::ui_spellbook::SkillLines>()?;
     let name = lines.catalog.line(skill_id)?.name.clone();
     if !lines.catalog.announces_skill_ups(skill_id, race, class) {
@@ -739,17 +739,17 @@ fn slot_view(
                 Some(name.clone()),
                 t.quality as i32,
                 t.display_info_id,
-                Some(crate::ui_items::item_link_full(
+                Some(benilla_ui::frames::items::item_link_full(
                     entry,
-                    &crate::ui_items::object_link_fields(obj, t.flags),
+                    &benilla_ui::frames::items::object_link_fields(obj, t.flags),
                     &name,
                     t.quality,
                 )),
-                crate::ui_items::equip_facts(
+                benilla_ui::frames::items::equip_facts(
                     Some(t.flags),
                     icons.and_then(|i| i.item_dbc.get(&entry)),
                 )
-                .container_with_items(crate::ui_items::container_has_items(obj)),
+                .container_with_items(benilla_ui::frames::items::container_has_items(obj)),
                 (t.class, t.subclass),
                 t.placeable_on_action_bar(),
             )
@@ -855,7 +855,7 @@ fn inventory_slot(
                 t.quality as i32,
                 t.display_info_id,
                 Some(item_link(ammo_id, &t.name, t.quality)),
-                crate::ui_items::equip_facts(
+                benilla_ui::frames::items::equip_facts(
                     Some(t.flags),
                     r.icons.and_then(|i| i.item_dbc.get(&ammo_id)),
                 ),

@@ -1,19 +1,19 @@
 //! The emit pass: a laid-out string into [`UiQuad`]s. [`measure`] decides widths, wraps and fits
 //! by the same per-character steps at one raster size, so the pen and its sum agree to the bit.
 
+use benilla_ui::text::layout::FontSpec;
 use bevy::math::Rect;
 use bevy::prelude::*;
 
-use benilla_ui::script::{JustifyH, JustifyV, Outline, TextWrap};
+use benilla_ui::script::{JustifyH, JustifyV, Outline};
 
 use crate::ui_pass::{UiQuad, UvRect};
 
 use super::engine::TextEngine;
-use super::markup::{fontstring_lines, icon_index};
+use benilla_ui::text::markup::{fontstring_lines, icon_index};
 
 mod measure;
 mod overflow;
-mod wrap;
 #[cfg(test)]
 mod wrap_style_tests;
 
@@ -46,27 +46,6 @@ pub(crate) enum TextSeat {
 pub(crate) struct Justify {
     pub h: JustifyH,
     pub v: JustifyV,
-}
-
-/// The face and size a `FontString` draws with; `None`s fall back to Friz Quadrata at
-/// [`super::DEFAULT_FONT_SIZE`].
-#[derive(Clone, Copy)]
-pub(crate) struct FontSpec<'a> {
-    pub path: Option<&'a str>,
-    /// The logical height, seam already folded in ([`super::drawn_px`]); the engine rounds it to
-    /// whole device pixels ([`TextEngine::ppem`]).
-    pub height: Option<f32>,
-    /// The glyph outline: it picks the ring-and-fill cell and, for THICK only, the step law's extra
-    /// `+1`, so it changes measured width too.
-    pub outline: Outline,
-    /// The `SetAlphaGradient` reveal `(start, length)`; on the spec, shadows fade with their fill.
-    pub alpha_gradient: Option<(f32, f32)>,
-    /// The line gap (`SetSpacing`), seam folded in like [`Self::height`]: lines step the font
-    /// height plus it (the FontString's string update hands `+0xf8` to the text block).
-    pub spacing: f32,
-    /// The wrap style bits: word wrap off lays one line, and the indent narrows and steps in every
-    /// row after the first ([`measure::layout_rows`]).
-    pub wrap: TextWrap,
 }
 
 /// A block of `lines` lines at height `size` and gap `spacing`: `N·S + (N-1)·gap`, as the text
@@ -260,7 +239,8 @@ pub(crate) fn layout_text_quads_full(
         let mut pending: Vec<PendingGlyph> = Vec::new();
         let mut pending_icons: Vec<PendingIcon> = Vec::new();
         // The line's link x-ranges, one per link: a link's runs are contiguous.
-        let mut line_links: Vec<(std::sync::Arc<super::markup::LinkInfo>, f32, f32)> = Vec::new();
+        let mut line_links: Vec<(std::sync::Arc<benilla_ui::text::markup::LinkInfo>, f32, f32)> =
+            Vec::new();
         // The pen in device px: every step is an integer, so the logical width is one division.
         let mut pen_dev = 0.0f32;
         for run in line {
@@ -442,7 +422,7 @@ mod gradient_tests {
 mod measure_fits_render {
     use super::*;
     use crate::ui_text::engine::test_engine;
-    use crate::ui_text::markup::parse_markup;
+    use benilla_ui::text::markup::parse_markup;
 
     const FACE: &str = "Fonts\\FRIZQT__.TTF";
 

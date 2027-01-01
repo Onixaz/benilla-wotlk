@@ -19,7 +19,6 @@ pub(crate) mod commands;
 /// The edit box's send path: the chat-type token passed to `SendChatMessage` and its wire kind.
 /// `pub(crate)` for `ui_script::chat_tests`, which joins the stock file's token to this resolve.
 pub(crate) mod edit;
-mod event;
 pub(crate) mod feed;
 mod frames;
 /// The idle handler: the 5-minute auto-sit and auto-AFK, and the 30-minute camp.
@@ -54,10 +53,7 @@ pub(crate) use channels::{apply_walk, WalkStep};
 /// The joined-channel roster and the `ChatChannels.dbc` catalog, named by `net`'s docs and tests.
 #[cfg_attr(not(test), allow(unused_imports))]
 pub(crate) use edit::ChannelState;
-/// Test-only: `ui_script::chat_tests` checks every fired name against the live `ChatTypeInfo`.
-#[cfg(test)]
-pub(crate) use event::{default_color, event_name};
-pub(crate) use event::{type_color, ChatEvent, ChatEventKind};
+
 #[cfg(test)]
 pub(crate) use feed::insert_add_resources;
 pub(crate) use feed::{

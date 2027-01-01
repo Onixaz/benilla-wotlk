@@ -57,7 +57,8 @@ use benilla_ui::script::{JustifyH, JustifyV, Outline};
 
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::ui_pass::{overlay_z, UiQuadAppend, UiQuads};
-use crate::ui_text::{layout_text_quads, FontSpec, Justify, UiFontAtlas};
+use crate::ui_text::{layout_text_quads, Justify, UiFontAtlas};
+use benilla_ui::text::layout::FontSpec;
 use benilla_world::view::WorldCamera;
 
 /// Spawn one floating text over `anchor`. The producer applies Gate A, so a spawn here shows

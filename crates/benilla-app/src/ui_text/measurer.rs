@@ -20,10 +20,10 @@ pub(crate) fn measure_request(
     r: &MeasureRequest,
 ) -> (f32, f32, f32) {
     let rs = seam * r.scale;
-    let spec = |wrap| super::FontSpec {
+    let spec = |wrap| benilla_ui::text::layout::FontSpec {
         path: r.font.as_deref(),
         // The render pass's drawn px: `GetStringWidth` and `GetStringHeight` report the drawn size.
-        height: super::drawn_px(r.height, r.text_height, rs),
+        height: benilla_ui::text::drawn_px(r.height, r.text_height, rs),
         // THICK adds 1 px per glyph to the step law, so the measure needs it.
         outline: r.outline,
         alpha_gradient: None, // alpha never changes metrics
@@ -52,9 +52,9 @@ pub(crate) fn editbox_advances(
     seam: f32,
     req: &EditBoxAdvanceRequest,
 ) -> (Vec<f32>, Vec<usize>, f32) {
-    let spec = super::FontSpec {
+    let spec = benilla_ui::text::layout::FontSpec {
         path: req.font.as_deref(),
-        height: super::drawn_px(req.height, None, seam * req.scale),
+        height: benilla_ui::text::drawn_px(req.height, None, seam * req.scale),
         outline: req.outline,
         alpha_gradient: None, // alpha never changes metrics
         spacing: req.spacing * seam * req.scale,

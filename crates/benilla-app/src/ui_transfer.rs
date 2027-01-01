@@ -9,8 +9,8 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 
 use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
-use crate::ui_action::{FillArg, UiError};
-use crate::ui_chat::{ChatEvent, ChatEventKind};
+use benilla_ui::frames::action::errors::{FillArg, UiError};
+use benilla_ui::frames::chat::event::{ChatEvent, ChatEventKind};
 
 /// `MapDifficulty.dbc`, for the difficulty refusal's own message; empty without client data.
 #[derive(Resource, Default)]

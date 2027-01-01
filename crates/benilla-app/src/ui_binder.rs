@@ -226,7 +226,7 @@ pub(crate) mod net {
             debug!("ui_binder: bound to area {area}, which AreaTable does not name — no line");
             return;
         };
-        errors.line(crate::ui_action::UiError::s(
+        errors.line(benilla_ui::frames::action::errors::UiError::s(
             "ERR_DEATHBIND_SUCCESS_S",
             name,
         ));
@@ -309,7 +309,8 @@ mod tests {
         vm.run(&String::from_utf8_lossy(&src)).expect("runs clean");
         let g = |key: &str| vm.lua().globals().get::<String>(key).ok();
 
-        let msg = crate::ui_action::UiError::s("ERR_DEATHBIND_SUCCESS_S", "Dolanaar");
+        let msg =
+            benilla_ui::frames::action::errors::UiError::s("ERR_DEATHBIND_SUCCESS_S", "Dolanaar");
         assert_eq!(msg.key, "ERR_DEATHBIND_SUCCESS_S");
         assert_eq!(
             crate::ui_action::ui_error_text(&msg, &g).as_deref(),

@@ -431,7 +431,11 @@ mod net {
             2 => "ERR_NOT_BARBER_SITTING",
             _ => return,
         };
-        crate::ui_action::show_in_turn(&mut ui, "ui_barber", crate::ui_action::UiError::key(key));
+        crate::ui_action::show_in_turn(
+            &mut ui,
+            "ui_barber",
+            benilla_ui::frames::action::errors::UiError::key(key),
+        );
     }
 
     /// A slot turning active closes the shop (`0x54b04c`).

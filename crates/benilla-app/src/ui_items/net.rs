@@ -5,12 +5,12 @@ use benilla_protocol::messages::{InventoryFailure, InventoryFailureTail};
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
-use super::EquipError;
 use crate::net::NetHandlerApp;
 use crate::pending_item_ops::PendingItemOps;
 use crate::ui_loot::LootLatch;
 use crate::ui_script::live::UiEvents;
 use benilla_session::net::{ObjectStore, SelfPlayer};
+use benilla_ui::frames::items::EquipError;
 
 pub(super) fn register(app: &mut App) {
     app.net_handler(SessionEventKind::InventoryFailure, on_inventory_failure)
@@ -128,14 +128,14 @@ pub(crate) fn show_equip_error(world: &mut World, e: EquipError) {
         .flatten();
     let key = match family {
         Some(_) => "ERR_WRONG_BAG_TYPE_SUBCLASS",
-        None => super::equip_error::equip_error_key(e.reason),
+        None => benilla_ui::frames::items::equip_error::equip_error_key(e.reason),
     };
     let mut args = Vec::new();
     if let Some(d) = e.required_level {
-        args.push(crate::ui_action::FillArg::D(i64::from(d)));
+        args.push(benilla_ui::frames::action::errors::FillArg::D(i64::from(d)));
     }
     if let Some(family) = family {
-        args.push(crate::ui_action::FillArg::S(family));
+        args.push(benilla_ui::frames::action::errors::FillArg::S(family));
     }
     let Some(mut ui) = world.get_resource_mut::<UiEvents>() else {
         return;
@@ -143,7 +143,7 @@ pub(crate) fn show_equip_error(world: &mut World, e: EquipError) {
     crate::ui_action::show_in_turn(
         &mut ui,
         "ui_items",
-        crate::ui_action::UiError::args(key, args),
+        benilla_ui::frames::action::errors::UiError::args(key, args),
     );
 }
 
@@ -158,17 +158,17 @@ fn unlock(world: &mut World, f: InventoryFailure) {
 fn limit_line(
     f: InventoryFailure,
     limit: impl FnOnce(u32) -> Option<(u32, String)>,
-) -> Option<crate::ui_action::UiError> {
+) -> Option<benilla_ui::frames::action::errors::UiError> {
     let InventoryFailureTail::LimitCategory(id) = f.tail else {
         return None;
     };
-    let key = super::equip_error::inventory_error_key(u32::from(f.reason))?;
+    let key = benilla_ui::frames::items::equip_error::inventory_error_key(u32::from(f.reason))?;
     let (quantity, name) = limit(id)?;
-    Some(crate::ui_action::UiError::args(
+    Some(benilla_ui::frames::action::errors::UiError::args(
         key,
         vec![
-            crate::ui_action::FillArg::D(i64::from(quantity)),
-            crate::ui_action::FillArg::S(name),
+            benilla_ui::frames::action::errors::FillArg::D(i64::from(quantity)),
+            benilla_ui::frames::action::errors::FillArg::S(name),
         ],
     ))
 }
@@ -236,8 +236,8 @@ mod tests {
         assert_eq!(
             line.args,
             vec![
-                crate::ui_action::FillArg::D(2),
-                crate::ui_action::FillArg::S("Healthstone".into())
+                benilla_ui::frames::action::errors::FillArg::D(2),
+                benilla_ui::frames::action::errors::FillArg::S("Healthstone".into())
             ]
         );
         assert!(limit_line(f, |_| None).is_none(), "no row, no line");

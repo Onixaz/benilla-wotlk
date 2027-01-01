@@ -32,8 +32,9 @@ use benilla_ui::script::{JustifyH, JustifyV, Outline, TitleRow};
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::names::NameCache;
 use crate::target::{highlight_variant, CombatFlash, Factions, RingVariant, Selection};
-use crate::ui_text::{layout_text_quads, FontSpec, Justify, TextSeat, UiFontAtlas};
+use crate::ui_text::{layout_text_quads, Justify, TextSeat, UiFontAtlas};
 use benilla_session::net::{Guid, NetCommands, NetEntity, ObjectStore, Reputations, SelfPlayer};
+use benilla_ui::text::layout::FontSpec;
 use benilla_world::view::WorldCamera;
 
 /// The height-scale law: `d > KNEE ? d/KNEE · RATE · FLOOR : FLOOR`, `d` the anchor's height above
@@ -155,7 +156,7 @@ pub(crate) fn image_casters(
 
 /// Whether aura `a` has an applied effect that applies aura 279 (`0x72d590`-`0x72d5a9`).
 fn applies_images(
-    a: &crate::unit_auras::UnitAura,
+    a: &benilla_ui::frames::unit_auras::UnitAura,
     effect_auras: &impl Fn(u32) -> Option<[u32; 3]>,
 ) -> bool {
     effect_auras(a.spell_id).is_some_and(|effects| {

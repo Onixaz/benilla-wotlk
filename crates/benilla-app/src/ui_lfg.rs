@@ -29,10 +29,10 @@ use crate::chr_classes::ChrClassTable;
 use crate::entities::ItemDisplays;
 use crate::names::NameCache;
 use crate::net::NetHandlerApp;
-use crate::ui_action::{FillArg, UiError};
 use crate::ui_party::GroupState;
 use benilla_session::char_select::ClientState;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
+use benilla_ui::frames::action::errors::{FillArg, UiError};
 
 /// The dungeon finder's engine.
 #[derive(Resource, Default)]

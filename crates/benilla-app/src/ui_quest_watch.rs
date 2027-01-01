@@ -108,7 +108,7 @@ fn poi_lines(
     quest_id: u32,
     get: &dyn Fn(&str) -> Option<String>,
 ) -> Option<QuestPoiLines> {
-    use crate::ui_items::{count_of, InventoryScope};
+    use benilla_ui::frames::items::{count_of, InventoryScope};
     let (quest_log, objects, items, commands) = (
         v.quest_log.as_deref()?,
         v.objects.as_ref()?,
@@ -273,7 +273,7 @@ impl QuestView<'_, '_> {
                 .map(|t| benilla_ui::script::QuestItemRecord {
                     name: t.name.clone(),
                     quality: t.quality,
-                    link: crate::ui_items::item_link(item_id, &t.name, t.quality),
+                    link: benilla_ui::frames::items::item_link(item_id, &t.name, t.quality),
                 }),
         )
     }
@@ -326,9 +326,9 @@ impl QuestView<'_, '_> {
             enchants: None,
         };
         // The link from the instance (`0x5e533d`) and the art from its entry (`0x5e536a`), read at the call like the charges (`0x5e539d`).
-        let link = crate::ui_items::item_link_full(
+        let link = benilla_ui::frames::items::item_link_full(
             id,
-            &crate::ui_items::object_link_fields(item, t.flags),
+            &benilla_ui::frames::items::object_link_fields(item, t.flags),
             &rolls.name(&t.name, item.item_random_properties_id()),
             t.quality,
         );

@@ -1,13 +1,14 @@
 //! The UI error line's resolvers and display ([`show_one`], [`show_in_turn`]). Cast failures
 //! resolve in [`super::cast_fail`] and show through `super::cast_refusal`.
 
+use benilla_ui::frames::action::errors::{Caster, FillArg, UiError};
 use benilla_ui::messages::MessageRecord;
 use benilla_ui::script::{ScriptValue, UiScript};
 use bevy::prelude::*;
 
 use crate::spell::validator::MountedGate;
-use crate::ui_items::{count_of, InventoryScope};
 use benilla_session::net::ObjectStore;
+use benilla_ui::frames::items::{count_of, InventoryScope};
 
 /// One cast failure. `arg` fills the message's `%s`; the reference raises its local refusals
 /// with none, except the crowd-control `0x8d`, which names the blocking aura's `SpellMechanic.dbc`
@@ -27,18 +28,6 @@ pub(crate) struct CastFail {
     pub redisplay: bool,
     /// The casting item of an item use, the pending record's caster (`0x80624d`), which `0xb6` names (`0x808a0a`).
     pub item: Option<u64>,
-}
-
-/// Who failed to cast, which picks the reference's handler: `SMSG_CAST_RESULT` and
-/// `SMSG_PET_CAST_FAILED` land in separate handlers, each with its own reason-to-errorId map; the
-/// rest of [`super::cast_fail::cast_fail_text`] is shared.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Caster {
-    /// Ours: `SMSG_CAST_RESULT` and every local refusal.
-    #[default]
-    Player,
-    /// The pet's or the charm's: `SMSG_PET_CAST_FAILED` only.
-    Pet,
 }
 
 impl CastFail {
@@ -68,91 +57,6 @@ impl CastFail {
 /// Where a message shows: the `kind` field (`+0x04`) of the reference's message record, read from
 /// the catalog ([`benilla_ui::messages`]).
 pub(crate) use benilla_ui::messages::MsgKind;
-
-/// One argText argument; the list is ordered and mixed because a template's specifiers are:
-/// `ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI` takes a string then an integer.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum FillArg {
-    S(String),
-    D(i64),
-    /// A GlobalStrings key whose text fills a `%s`, as the VM's string lookup (`0x819d40`) reads
-    /// it; a missing key shows the key itself.
-    Global(String),
-    /// Milliseconds that fill a `%s` as the rounded-up `INT_SPELL_DURATION` string (`0x61a9e0`).
-    Duration(u64),
-    /// The unit name's text for a unit it cannot name, filling a `%s` (`0x72a24d`-`0x72a267`): the
-    /// engine's lookup of `UNKNOWNOBJECT`, else "Unknown Being" when that reads empty.
-    UnknownBeing,
-    /// The by-guid name's text for an object it cannot name, filling a `%s` (`0x74d8ef`-`0x74d90b`):
-    /// the same lookup, else "UKNOWNOBJECT" when that reads empty.
-    UnknownObject,
-}
-
-/// One error-display message, whatever its surface: a GlobalStrings key and the argText the
-/// reference pushes after the id, at most three strings. Extra arguments are ignored and a starved
-/// specifier shows verbatim, as the reference's printf does, so a short list is passed short.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct UiError {
-    pub key: &'static str,
-    pub args: Vec<FillArg>,
-}
-
-impl UiError {
-    /// A message with no arguments.
-    pub(crate) fn key(key: &'static str) -> Self {
-        Self {
-            key,
-            args: Vec::new(),
-        }
-    }
-
-    /// One string, the `_S` family.
-    pub(crate) fn s(key: &'static str, s: impl Into<String>) -> Self {
-        Self {
-            key,
-            args: vec![FillArg::S(s.into())],
-        }
-    }
-
-    /// Several strings in push order, the `_SS`/`_SSS` family.
-    pub(crate) fn strings(key: &'static str, args: &[&str]) -> Self {
-        Self {
-            key,
-            args: args.iter().map(|s| FillArg::S((*s).to_string())).collect(),
-        }
-    }
-
-    /// A mixed list, for a template whose specifiers are not all `%s`.
-    pub(crate) fn args(key: &'static str, args: Vec<FillArg>) -> Self {
-        Self { key, args }
-    }
-
-    /// The first string argument.
-    #[cfg(test)]
-    pub(crate) fn arg_s(&self) -> Option<&str> {
-        self.args.iter().find_map(|a| match a {
-            FillArg::S(s) => Some(s.as_str()),
-            FillArg::D(_)
-            | FillArg::Global(_)
-            | FillArg::Duration(_)
-            | FillArg::UnknownBeing
-            | FillArg::UnknownObject => None,
-        })
-    }
-
-    /// The first integer argument.
-    #[cfg(test)]
-    pub(crate) fn arg_d(&self) -> Option<i64> {
-        self.args.iter().find_map(|a| match a {
-            FillArg::D(d) => Some(*d),
-            FillArg::S(_)
-            | FillArg::Global(_)
-            | FillArg::Duration(_)
-            | FillArg::UnknownBeing
-            | FillArg::UnknownObject => None,
-        })
-    }
-}
 
 /// Where a line that arrives already resolved shows, with no key and no catalog record: the reference's message sink called as `(text, flag)` without the error display, flag 1 firing `UI_ERROR_MESSAGE` and 0 `UI_INFO_MESSAGE`, in the caller's turn. `SMSG_NOTIFICATION` passes 1, `SMSG_AREA_TRIGGER_MESSAGE` passes 0.
 pub(crate) trait TextSink {
@@ -735,7 +639,8 @@ mod mount_error_tests {
 
 #[cfg(test)]
 mod ui_error_tests {
-    use super::{ui_error_text, FillArg, UiError};
+    use super::ui_error_text;
+    use benilla_ui::frames::action::errors::{FillArg, UiError};
 
     fn filled(key: &'static str, s: Option<&str>, d: Option<u32>) -> UiError {
         let mut args = Vec::new();
@@ -941,34 +846,6 @@ mod attack_actor_tests {
             refusal(Some(&ObjectStore(ObjectFields::default())), Some(7)),
             None
         );
-    }
-
-    #[test]
-    fn every_attack_error_key_resolves_in_the_real_global_strings() {
-        let data = benilla_formats::wow_data_or_skip!();
-        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-        let src = chain
-            .read_file("Interface\\FrameXML\\GlobalStrings.lua")
-            .expect("GlobalStrings.lua in the chain");
-        let s = benilla_ui::script::UiScript::new().expect("VM");
-        s.run(&String::from_utf8_lossy(&src)).expect("runs clean");
-        let g = |key: &str| s.lua().globals().get::<String>(key).ok();
-
-        for key in [
-            "ERR_NO_ATTACK_TARGET",               // 0xa0
-            "ERR_INVALID_ATTACK_TARGET",          // 0xa1
-            "ERR_ATTACK_STUNNED",                 // 0xa2
-            "ERR_ATTACK_PACIFIED",                // 0xa3
-            "ERR_ATTACK_MOUNTED",                 // 0xa4
-            "ERR_ATTACK_FLEEING",                 // 0xa5
-            "ERR_ATTACK_CONFUSED",                // 0xa6
-            "ERR_ATTACK_CHARMED",                 // 0xa7
-            "ERR_ATTACK_DEAD",                    // 0xa8
-            "ERR_ATTACK_PREVENTED_BY_MECHANIC_S", // 0xa9
-        ] {
-            assert!(!g(key).unwrap_or_default().is_empty(), "{key} missing");
-        }
-        assert_eq!(g("ERR_ATTACK_DEAD").unwrap(), "Can't attack while dead.");
     }
 }
 
@@ -1289,7 +1166,8 @@ mod chat_arm_tests {
     use benilla_ui::script::UiScript;
     use bevy::prelude::*;
 
-    use super::{show_line_in_world, UiError};
+    use super::show_line_in_world;
+    use benilla_ui::frames::action::errors::UiError;
 
     /// A world past its entry with a spy on the chat events and `PLAYER_TARGET_CHANGED`, each
     /// entry carrying `STATE` as the listener read it.

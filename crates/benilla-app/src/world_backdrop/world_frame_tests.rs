@@ -615,7 +615,7 @@ fn clock(rig: &mut Rig, ms: u64) {
 /// A line of the creature's, its bubble in whole, on a clock of 50 ms a frame.
 fn say_shown(rig: &mut Rig) {
     clock(rig, 50);
-    let say = crate::ui_chat::ChatEventKind::MonsterSay;
+    let say = benilla_ui::frames::chat::event::ChatEventKind::MonsterSay;
     let line = "one two three four five six seven eight nine ten";
     crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, line);
     rig.run(8);
@@ -662,7 +662,7 @@ fn the_overlays_land_in_the_rect_on_its_frame() {
     let foot = |r: Rect| Vec2::new(r.center().x, r.max.y);
     clock(&mut rig, 10);
     creature(&mut rig, 1.0);
-    let say = crate::ui_chat::ChatEventKind::MonsterSay;
+    let say = benilla_ui::frames::chat::event::ChatEventKind::MonsterSay;
     crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, "one two three");
     let bubble = seen(&mut rig, &|rig| drawn(rig, BUBBLES).map(foot));
     check("the bubble", bubble, 1.5);
@@ -712,7 +712,7 @@ fn an_overlay_off_the_rect_is_its_callers_to_refuse() {
     rig.run(2);
     assert_eq!(drawn(&rig, BUBBLES), None, "faded out");
     // A new line of a speaker the scene leaves out never shows (`0x56c5fd`).
-    let say = crate::ui_chat::ChatEventKind::MonsterSay;
+    let say = benilla_ui::frames::chat::event::ChatEventKind::MonsterSay;
     crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, "one two three");
     for _ in 0..8 {
         rig.run(1);
@@ -800,7 +800,7 @@ fn a_bubble_keeps_its_seat_through_an_empty_rect() {
         return;
     };
     creature(&mut rig, 1.0);
-    let say = crate::ui_chat::ChatEventKind::MonsterSay;
+    let say = benilla_ui::frames::chat::event::ChatEventKind::MonsterSay;
     // No height, on the window's bottom edge.
     place(&mut rig, 0.0, 1.0, 1.0, 1.0);
     crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, "one two three");
@@ -972,7 +972,7 @@ fn a_hidden_interface_draws_no_bubble() {
     let after = drawn(&rig, BUBBLES).expect("a bubble");
     assert!(after.min.x > seated.min.x + 20.0, "{seated:?}, {after:?}");
 
-    let say = crate::ui_chat::ChatEventKind::MonsterSay;
+    let say = benilla_ui::frames::chat::event::ChatEventKind::MonsterSay;
     lua(&mut rig, "SetUIVisibility(false)");
     crate::chat_bubble::spawn_bubble(rig.app.world_mut(), NPC, say, "one two three");
     rig.run(8);
