@@ -310,19 +310,22 @@ fn the_edge_lists_are_sorted_and_apart() {
 
 /// The messages `PostUpdate` writes and `Update` reads, so the next frame does: (message, owner),
 /// each with the issue that runs its work where it is written. Sorted; it only shrinks.
-const LATE_LEFT: &[(&str, u32)] = &[
-    ("benilla_app::creature_anim::events::AnimSoundEvent", 2324),
-    ("benilla_app::creature_anim::impact::DefenseAnim", 2324),
-    ("benilla_app::creature_anim::impact::SwingImpact", 2324),
-    ("benilla_app::creature_anim::impact::SwingSlowdown", 2324),
-    ("benilla_app::creature_anim::spell_visual::SpellKitFx", 2324),
-    ("benilla_app::entities::dest_fx::GroundBurst", 2324),
-    ("benilla_app::ui_session::InteractCue", 2327),
-];
+const LATE_LEFT: &[(&str, u32)] = &[("benilla_app::ui_session::InteractCue", 2327)];
 
 /// The ones that stay, each with why the next frame's read is right, or none is made:
 /// (message, why). Sorted.
-const LATE_KEPT: &[(&str, &str)] = &[];
+const LATE_KEPT: &[(&str, &str)] = &[
+    (
+        "benilla_app::creature_anim::events::AnimSoundEvent",
+        "the trajectory update (`0x6fe7e0` at `0x4fabb2`) sends on the release keys the last \
+         frame's render fired",
+    ),
+    (
+        "benilla_app::net::DrivenMove",
+        "none is made: the held move that a grab's key runs (`0x747990`) builds its path in that \
+         same step",
+    ),
+];
 
 /// `PostUpdate`'s exclusive systems, whose declared access shows no message, each with the messages
 /// it writes, by type path.
@@ -330,10 +333,16 @@ const EXCLUSIVE_MESSAGE_WRITERS: &[(&str, &[&str])] = &[
     (
         "::creature_anim::impact::route_swing_impacts",
         &[
-            "benilla_app::creature_anim::impact::DefenseAnim",
+            "benilla_app::creature_anim::impact::KeyPlay",
             "benilla_app::creature_anim::impact::SwingImpact",
-            "benilla_app::creature_anim::impact::SwingSlowdown",
             "benilla_app::creature_anim::impact::UnansweredHit",
+        ],
+    ),
+    (
+        "::vehicle::passenger::answer_vehicle_keys",
+        &[
+            "benilla_app::creature_anim::impact::KeyPlay",
+            "benilla_app::net::DrivenMove",
         ],
     ),
     // None of their own; what a handler they run asks for is a verb's request

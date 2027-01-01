@@ -1515,7 +1515,9 @@ mod driver;
 // A monster move's anim tier, applied at its effect start.
 mod spline_tier;
 pub(crate) use driver::wound::KeyWound;
-use driver::{drive_animations, drive_ended_units, drive_hand_grip, wound::play_key_wounds};
+use driver::{
+    drive_animations, drive_ended_units, drive_hand_grip, play_keys, wound::play_key_wounds,
+};
 pub(crate) use driver::{live_oneshot_id, oneshot_is_live, refuses_wound_anim};
 pub(crate) use spline_tier::{
     fly_to_ground_ms, landing_start, PendingSplineTier, SplineDrowns, SplineTier,
@@ -1535,7 +1537,7 @@ use breath::{classify_breath, fire_breath};
 mod impact;
 pub(crate) use impact::route_swing_impacts;
 pub(crate) use impact::{
-    defends, DefenseAnim, PendingImpacts, SpellClang, SwingImpact, SwingSlowdown, UnansweredHit,
+    defends, DefenseAnim, KeyPlay, PendingImpacts, SpellClang, SwingImpact, UnansweredHit,
 };
 
 /// The melee blood spurt.
@@ -2075,6 +2077,16 @@ pub(crate) struct UnitPreAnimate;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct UnitKeyHandlers;
 
+/// The rounds of the units' keys inside [`UnitKeyHandlers`], behind the handlers that only ready a
+/// model: a grab or a throw, a combat key's round, and the clips and effects that these and a
+/// breath or a step start, each in the keys' order.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct KeyRounds;
+
+/// The effect models the units' keys play, made and attached last in [`KeyRounds`].
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct KeyEffects;
+
 /// Adds the units' completion callback (`0x73b510`) behind the walk that ends their sequences: ahead
 /// of the handlers, which hear the keys at the start of what it plays, and of the animate. Nothing
 /// behind it in the frame reads what it queues, so it waits for no flush.
@@ -2088,6 +2100,36 @@ fn answer_sequence_ends(app: &mut App) {
             .before_ignore_deferred(UnitKeyHandlers)
             .before_ignore_deferred(benilla_world::rig_anim::step_anim_players),
     );
+}
+
+/// Adds the units' key rounds ([`KeyRounds`]).
+fn answer_keys(app: &mut App) {
+    app.configure_sets(
+        PostUpdate,
+        (
+            KeyRounds.in_set(UnitKeyHandlers),
+            KeyEffects.in_set(KeyRounds),
+        ),
+    );
+    app.add_systems(
+        PostUpdate,
+        (
+            // The impact keys' round (`0x755e40` -> `0x755a60`), its `UNIT_COMBAT` raised in the
+            // walk, after the world update's missile lists logged their misses.
+            route_swing_impacts,
+            // What the keys start on the units, a grab's or a throw's held move among it.
+            play_keys.run_if(on_message::<KeyPlay>),
+            blood_spurts.run_if(on_message::<SwingImpact>),
+        )
+            .chain()
+            .in_set(KeyRounds)
+            .before(KeyEffects),
+    );
+    app.add_message::<AnimSoundEvent>()
+        .add_message::<SwingImpact>()
+        .add_message::<UnansweredHit>()
+        .add_message::<KeyPlay>()
+        .init_resource::<PendingImpacts>();
 }
 
 /// Drives unit animation in the objects' display (`0x4d4b30`), after the frame's movement.
@@ -2124,23 +2166,17 @@ impl Plugin for CreatureAnimPlugin {
                     // skip-while-releasing guard cancels a gun's blast on its first frame.
                     crate::ranged_flex::reset_ranged_props_on_unnock,
                     fire_breath,
-                    // The impact keys' round (`0x755e40` -> `0x755a60`), its `UNIT_COMBAT` raised
-                    // in the walk, after the world update's missile lists logged their misses.
-                    route_swing_impacts,
                 )
                     .chain()
-                    .in_set(UnitKeyHandlers),
+                    .in_set(UnitKeyHandlers)
+                    .before(KeyRounds),
             ),
         );
+        answer_keys(app);
         answer_sequence_ends(app);
-        app.add_message::<AnimSoundEvent>()
-            .add_message::<SwingMessage>()
-            .add_message::<SwingImpact>()
-            .add_message::<UnansweredHit>()
+        app.add_message::<SwingMessage>()
             .add_message::<DefenseAnim>()
             .add_message::<SpellClang>()
-            .add_message::<SwingSlowdown>()
-            .init_resource::<PendingImpacts>()
             .init_resource::<PlaySeq>()
             .init_resource::<gesture::GestureQueue>()
             .add_message::<EmoteAnim>()
@@ -2215,7 +2251,6 @@ impl Plugin for CreatureAnimPlugin {
                     // since the swap crosses from last frame's teardown, armed by the same wire
                     // burst.
                     (arm_morph_latch, replay_morph_kit).chain(),
-                    blood_spurts,
                     (hard_landing_dust, bump_flight_ceiling).chain(),
                     emote_to_anim,
                     gesture::drive_gestures,

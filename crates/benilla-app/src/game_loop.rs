@@ -1059,19 +1059,19 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
                 });
             }
         }
-        // Bevy's PostUpdate systems that conflict with the swing impacts' exclusive step run ahead
-        // of it, so the scene's handlers see the engine's updates first.
-        let impacts = graph
+        // Bevy's PostUpdate systems that conflict with the key handlers' exclusive steps run ahead
+        // of them, so the scene's handlers see the engine's updates first.
+        let handlers: Vec<SystemKey> = graph
             .systems
             .iter()
-            .find(|(_, system, _)| {
-                system
-                    .name()
-                    .to_string()
-                    .ends_with("::creature_anim::impact::route_swing_impacts")
+            .filter(|(_, system, _)| {
+                let name = system.name().to_string();
+                name.ends_with("::creature_anim::impact::route_swing_impacts")
+                    || name.ends_with("::vehicle::passenger::answer_vehicle_keys")
             })
-            .map(|(key, _, _)| key);
-        if let Some(impacts) = impacts {
+            .map(|(key, _, _)| key)
+            .collect();
+        for handler in handlers {
             for suffix in [
                 "bevy_sprite_render::texture_slice::computed_slices::compute_slices_on_asset_event",
                 "bevy_light::directional_light::validate_shadow_map_size",
@@ -1083,7 +1083,7 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
                     .find(|(_, system, _)| system.name().to_string().ends_with(suffix))
                     .map(|(key, _, _)| key);
                 if let Some(engine_key) = engine_key {
-                    add.push((engine_key, impacts));
+                    add.push((engine_key, handler));
                 }
             }
         }
@@ -1139,10 +1139,11 @@ pub(crate) fn map_post_sets(app: &mut App) {
             // A model's completion callback, queued behind its keys (`0x8323dc` after `0x8323bf`)
             // and called inside the advance (`0x832415`), so ahead of the animate. A unit's and a
             // GameObject's are called each at its model's place in the walk, on disjoint models;
-            // the impacts' raise lends the whole World, so the GameObject's take theirs after it.
+            // a unit's combat key lends the whole World, so the GameObject's take theirs after
+            // what the units' keys start.
             crate::go_anim::GoCompletion
                 .after(crate::go_anim::AnimKeyFire)
-                .after(crate::creature_anim::route_swing_impacts)
+                .after(crate::creature_anim::KeyRounds)
                 .before(benilla_world::rig_anim::step_anim_players)
                 .in_set(WorldWork::Scene),
             // The world render's readers of the keys, the sounds and shakes the scene's keys play,

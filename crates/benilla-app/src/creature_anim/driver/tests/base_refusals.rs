@@ -2853,7 +2853,7 @@ fn a_missed_swing_slows_on_the_torso_and_the_base() {
     let unit = rig.unit;
     rig.app
         .world_mut()
-        .write_message(crate::creature_anim::SwingSlowdown(unit));
+        .write_message(crate::creature_anim::KeyPlay::Slow(unit));
     rig.app.update();
     let torso = rig.drv().overlay.unwrap().bone;
     let slot = |rig: &Rig, bone| {

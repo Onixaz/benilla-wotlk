@@ -3,6 +3,7 @@
 use benilla_assets::ModelAnimations;
 use benilla_formats::AnimDataCatalog;
 use benilla_world::rig_anim::{AnimClock, AnimPlayer};
+use bevy::ecs::query::QueryItem;
 use bevy::prelude::*;
 
 use super::super::Engaged;
@@ -13,11 +14,10 @@ use crate::aura_visual::AuraNodes;
 /// SitGroundUp (98), read as a clip's behavior.
 const SIT_GROUND_UP: u16 = 98;
 
-/// A wound trigger: a melee hit, severity its crit bit, or a spell's.
+/// A spell's wound trigger, a hit's or a kit's.
 #[derive(Clone, Copy)]
-pub(super) enum WoundEdge {
-    Melee(u32),
-    Spell { crit: bool },
+pub(super) struct WoundEdge {
+    pub(super) crit: bool,
 }
 
 /// A flinch's turn in the frame: its `PlaySeq` stamp, then ahead of the kit's own, the kit's, behind it.
@@ -26,7 +26,7 @@ pub(super) type WoundTurn = (u64, u8);
 impl WoundEdge {
     /// A kit's wound id: CombatCritical alone is severe (`0x73b370`-`0x73b37b`).
     pub(super) fn kit(anim_id: u16) -> Self {
-        Self::Spell {
+        Self {
             crit: anim_id == 10,
         }
     }
@@ -52,21 +52,13 @@ pub(crate) struct KeyWound {
 /// Plays the wounds the effects' keys raise, among the units' key handlers: a key fires inside the
 /// time advance (`0x79ac08`), the scene's clock already moved (`0x81c9cd`), so the wound starts at
 /// this frame's clock and its first frame is posed in it (`0x79ac13`).
-#[allow(clippy::type_complexity)] // the wound's unit row
 pub(in super::super) fn play_key_wounds(
     time: Res<Time>,
     anim_clock: Option<Res<AnimClock>>,
     mut wounds: MessageReader<KeyWound>,
     anim_data: Option<Res<super::super::AnimData>>,
     session_rng: Res<benilla_assets::AnimRng>,
-    mut units: Query<(
-        &ModelAnimations,
-        &mut AnimPlayer,
-        &mut AnimDriver,
-        &mut UnitAnimRng,
-        Option<&AuraNodes>,
-        Has<Engaged>,
-    )>,
+    mut units: Query<Struck>,
 ) {
     let catalog = anim_data.as_deref().map(|d| &d.0);
     let clock = anim_clock.map_or_else(
@@ -77,28 +69,47 @@ pub(in super::super) fn play_key_wounds(
         |c| AnimClock::in_walk(c.now_ms, c.prev_ms),
     );
     for wound in wounds.read() {
-        let Ok((anims, mut player, mut drv, mut rng, nodes, engaged)) = units.get_mut(wound.entity)
-        else {
-            continue;
-        };
-        let Some(flinch) = drv.flinch else { continue };
-        let rng = rng
-            .bypass_change_detection()
-            .stream(&session_rng, wound.entity);
-        let id = select::wound_anim(0, engaged);
-        wound_play(
-            wound.entity,
-            &mut drv,
-            &mut player,
-            anims,
-            catalog,
-            rng,
-            id,
-            &flinch,
-            nodes,
-            &clock,
-        );
+        if let Ok(unit) = units.get_mut(wound.entity) {
+            strike(wound.entity, unit, 0, catalog, &session_rng, &clock);
+        }
     }
+}
+
+/// A unit a key's wound plays on.
+pub(super) type Struck = (
+    &'static ModelAnimations,
+    &'static mut AnimPlayer,
+    &'static mut AnimDriver,
+    &'static mut UnitAnimRng,
+    Option<&'static AuraNodes>,
+    Has<Engaged>,
+);
+
+/// A key's wound on `entity`, its severity off the hit's `hit_info` (`0x736640`): what its own pass
+/// left for one, and nothing on a dead unit.
+pub(super) fn strike(
+    entity: Entity,
+    (anims, mut player, mut drv, mut rng, nodes, engaged): QueryItem<'_, '_, Struck>,
+    hit_info: u32,
+    catalog: Option<&AnimDataCatalog>,
+    session_rng: &benilla_assets::AnimRng,
+    clock: &AnimClock,
+) {
+    let Some(flinch) = drv.flinch else { return };
+    let rng = rng.bypass_change_detection().stream(session_rng, entity);
+    let id = select::wound_anim(hit_info, engaged);
+    wound_play(
+        entity,
+        &mut drv,
+        &mut player,
+        anims,
+        catalog,
+        rng,
+        id,
+        &flinch,
+        nodes,
+        clock,
+    );
 }
 
 /// Plays wound `id` past the reference's entry gates in order: `DO_NOT_PLAY_WOUND_ANIM`

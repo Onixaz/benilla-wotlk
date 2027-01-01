@@ -76,12 +76,19 @@ pub(crate) struct FxDecay;
 
 /// The scene clock in whole ms an `Update` arm sees: the elapsed ms before this frame's advance
 /// (`[scene+0xc]` ahead of `0x81c9c0`).
-pub(super) fn update_clock(time: &Time, clock: Option<&AnimClock>) -> AnimClock {
+pub(in crate::entities) fn update_clock(time: &Time, clock: Option<&AnimClock>) -> AnimClock {
     let now_ms = match clock {
         Some(c) => c.now_ms,
         None => time.elapsed().saturating_sub(time.delta()).as_millis() as i64,
     };
     AnimClock::at(now_ms)
+}
+
+/// The scene clock inside the frame's key walk (`0x81c9cd`), where a sequence starts on this frame's
+/// time (`0x826bc2`).
+pub(in crate::entities) fn key_clock(time: &Time, clock: Option<&AnimClock>) -> AnimClock {
+    let (prev_ms, now_ms) = walk_window_ms(time, clock);
+    AnimClock::in_walk(now_ms, prev_ms)
 }
 
 /// The frame's `(prev_ms, now_ms)` walk window for spell-effect callbacks.

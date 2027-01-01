@@ -9,6 +9,7 @@ use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 
 mod base_refusals;
 mod held_props;
+mod key_rounds;
 mod loot_get_up;
 mod move_events;
 mod posed_pick;
@@ -220,11 +221,17 @@ fn app() -> App {
             .chain()
             .in_set(bevy::app::AnimationSystems),
     );
+    crate::creature_anim::answer_keys(&mut app);
+    app.add_message::<crate::entities::spell_fx::KeyKitFx>();
+    app.configure_sets(
+        PostUpdate,
+        crate::creature_anim::UnitKeyHandlers
+            .after(benilla_world::rig_anim::advance_anim_clock)
+            .before(step_player_clocks),
+    );
     app.add_message::<crate::ui_session::InteractCue>();
     app.add_message::<SwingMessage>()
-        .add_message::<crate::creature_anim::SwingImpact>()
         .add_message::<crate::creature_anim::DefenseAnim>()
-        .add_message::<crate::creature_anim::SwingSlowdown>()
         .add_message::<EmoteAnim>()
         .add_message::<super::super::BaseAnimRecompute>()
         .add_message::<super::super::PrecastAnim>()
@@ -1117,9 +1124,9 @@ fn whiff_slowdown_spares_a_non_swing_oneshot() {
     });
     app.update();
     app.world_mut()
-        .write_message(crate::creature_anim::SwingSlowdown(spinner));
+        .write_message(crate::creature_anim::KeyPlay::Slow(spinner));
     app.world_mut()
-        .write_message(crate::creature_anim::SwingSlowdown(swinger));
+        .write_message(crate::creature_anim::KeyPlay::Slow(swinger));
     app.update();
 
     let speed = |app: &App, unit: Entity, clip_idx: u16| {
@@ -12020,7 +12027,9 @@ fn walk_keys(app: &mut App) {
     }
     app.configure_sets(
         PostUpdate,
-        crate::go_anim::AnimKeyFire.after(benilla_world::rig_anim::advance_anim_clock),
+        crate::go_anim::AnimKeyFire
+            .after(benilla_world::rig_anim::advance_anim_clock)
+            .before(crate::creature_anim::UnitKeyHandlers),
     );
 }
 

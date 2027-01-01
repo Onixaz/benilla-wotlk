@@ -514,6 +514,11 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ),
     ("benilla_app::aura_visual::", "Post/Scene"),
     ("benilla_app::creature_anim::", "Post/Scene"),
+    (
+        "benilla_app::vehicle::passenger::answer_vehicle_keys",
+        "Post/Scene",
+    ),
+    ("benilla_app::footstep_spray::", "Post/Scene"),
     ("benilla_app::quest_markers::", "Post/Scene"),
     ("benilla_world::liquid::", "Post/Scene"),
     ("benilla_world::wdl::cull_horizon_areas", "Post/Scene"),
@@ -614,7 +619,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::camera_shake::", "Render/World"),
     ("benilla_app::death::", "Render/World"),
     ("benilla_app::footprints::", "Render/World"),
-    ("benilla_app::footstep_spray::", "Render/World"),
     ("benilla_app::unit_liquid::", "Render/World"),
     ("benilla_app::pipe_warm::", "Render/World"),
     // The scene render (`0x79a870`): the kit play's shakes from the world update ahead of the
@@ -2127,8 +2131,54 @@ fn the_key_walk_runs_before_the_animate_and_the_draws() {
             "::ranged_flex::reset_ranged_props_on_unnock",
             "::rig_anim::pose::evaluate_rig_poses",
         ),
+        // The units' key handlers run their effects whole (`0x732650`): what each starts is posed by
+        // the animate behind the walk (`0x821a20` at `0x79ac13`).
+        (
+            "::vehicle::passenger::answer_vehicle_keys",
+            "::creature_anim::driver::play_keys",
+        ),
         (
             "::creature_anim::impact::route_swing_impacts",
+            "::creature_anim::driver::play_keys",
+        ),
+        (
+            "::creature_anim::driver::play_keys",
+            "::creature_anim::blood::blood_spurts",
+        ),
+        (
+            "::creature_anim::blood::blood_spurts",
+            "::entities::spell_fx::play_key_fx",
+        ),
+        (
+            "::creature_anim::breath::fire_breath",
+            "::entities::spell_fx::play_key_fx",
+        ),
+        (
+            "::entities::spell_fx::play_key_fx",
+            "::entities::spell_fx::attach_key_fx",
+        ),
+        (
+            "::entities::spell_fx::attach_key_fx",
+            "::entities::spell_fx::fire_key_fx_starts",
+        ),
+        (
+            "::footstep_spray::spray_footsteps",
+            "::entities::dest_fx::spawn_key_bursts",
+        ),
+        (
+            "::entities::dest_fx::spawn_key_bursts",
+            "::entities::dest_fx::attach_key_bursts",
+        ),
+        (
+            "::entities::spell_fx::fire_key_fx_starts",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::entities::dest_fx::attach_key_bursts",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::creature_anim::driver::play_keys",
             "::rig_anim::pose::evaluate_rig_poses",
         ),
         (
@@ -2213,6 +2263,10 @@ fn the_render_runs_in_its_sub_order() {
         (
             "::scene_keys::fire_scene_anim_keys",
             "::footstep_spray::spray_footsteps",
+        ),
+        (
+            "::footstep_spray::spray_footsteps",
+            "::rig_anim::pose::step_anim_players",
         ),
         (
             "::sound::emitter_pool::follow_and_release_emitters",

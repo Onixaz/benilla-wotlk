@@ -11,7 +11,7 @@ use benilla_world::rig_anim::{AnimPlayer, SceneMover};
 use benilla_world::scene_list::ModelReach;
 use benilla_world::world_unit::ObjectHidden;
 
-use super::spell_fx::{attach_effect_visuals, release_root, EffectHost, FxMaterials};
+use super::spell_fx::{attach_effect_visuals, release_root, update_clock, EffectHost, FxMaterials};
 use super::{GameObjects, MapLinks};
 use crate::go_templates::GameObjectTemplates;
 use crate::net::{GuidIndex, NetCommands};
@@ -225,7 +225,7 @@ pub(super) fn attach_placement_preview(
             false,
             EffectHost {
                 room_lit: true,
-                arm_clock_ms: Some(time.elapsed().saturating_sub(time.delta()).as_millis() as i64),
+                arm_clock: Some(update_clock(&time, None)),
                 ..default()
             },
             None,

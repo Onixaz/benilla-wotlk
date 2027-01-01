@@ -987,6 +987,33 @@ pub(crate) fn dev_systems(app: &mut App) {
     );
 }
 
+/// Adds the effects the units' key handlers play, made and attached in the handler (`0x6f9260` at
+/// `0x732d78`, the spurt's in the victim's round `0x755e40`, the step's at `0x723ded`), so the
+/// animate that follows poses them on the frame's own time.
+pub(crate) fn key_effects(app: &mut App) {
+    app.init_resource::<spell_fx::KeyFx>()
+        .init_resource::<dest_fx::KeyPoints>()
+        .add_message::<spell_fx::KeyKitFx>()
+        .add_message::<dest_fx::KeyBurst>()
+        .add_systems(
+            PostUpdate,
+            (
+                (
+                    spell_fx::play_key_fx,
+                    spell_fx::attach_key_fx,
+                    spell_fx::fire_key_fx_starts,
+                )
+                    .chain()
+                    .run_if(on_message::<spell_fx::KeyKitFx>),
+                (dest_fx::spawn_key_bursts, dest_fx::attach_key_bursts)
+                    .chain()
+                    .run_if(on_message::<dest_fx::KeyBurst>),
+            )
+                .chain()
+                .in_set(crate::creature_anim::KeyEffects),
+        );
+}
+
 impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MapLinks>()
@@ -999,6 +1026,7 @@ impl Plugin for EntitiesPlugin {
             .add_observer(queue_map_link_order);
         app.add_message::<mount::MountDropped>();
         app.add_plugins(UnitPreAnimatePlugin);
+        key_effects(app);
         mount::register(app);
         mirror_image::register(app);
         live_display::register(app);
@@ -1224,9 +1252,9 @@ impl Plugin for EntitiesPlugin {
                 .in_set(crate::creature_anim::UnitKeyHandlers)
                 // A completion callback (`0x832415`), as a GameObject's: after the keys' handlers,
                 // the ranged weapon's Stand re-arms among them, which it rolls the same frame, and
-                // the impacts' raise, which lends the whole World; on models disjoint from the
-                // GameObjects', whose completions it runs ahead of in a fixed order.
-                .after(crate::creature_anim::route_swing_impacts)
+                // what those start; on models disjoint from the GameObjects', whose completions it
+                // runs ahead of in a fixed order.
+                .after(crate::creature_anim::KeyRounds)
                 .before(crate::go_anim::GoCompletion),
         )
         .init_resource::<ChainLocations>()
