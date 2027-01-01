@@ -849,8 +849,25 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         "::units::entities::destructible::defs::tend_building_defs",
         IdleHandler::Movement,
     ),
+    // The units' move (`0x6f13e0` at `0x6f14cc`), the swim verbs the last one queued first.
+    (
+        "::net::motion::spline::mark_swimming_creatures",
+        IdleHandler::Movement,
+    ),
+    (
+        "::net::motion::spline::sample_splines",
+        IdleHandler::Movement,
+    ),
     (
         "::net::motion::remote::move_remote_units",
+        IdleHandler::Movement,
+    ),
+    (
+        "::net::motion::body::move_spline_units",
+        IdleHandler::Movement,
+    ),
+    (
+        "::net::motion::facing::apply_walk_end_facing",
         IdleHandler::Movement,
     ),
     (
