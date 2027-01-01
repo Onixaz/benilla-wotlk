@@ -133,22 +133,11 @@ pub(crate) fn change_player_difficulty(
     vm: &mut benilla_ui::script::UiScript,
     difficulty: u32,
 ) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let rem = world
+    let refusal = world
         .get_resource::<crate::ui_party::GroupState>()
-        .and_then(|g| g.difficulty_cooldown_remaining_at(now));
-    if let Some(secs) = rem {
-        crate::ui_action::show_line_with_vm(
-            world,
-            vm,
-            "ui_transfer",
-            UiError::args(
-                "ERR_DIFFICULTY_CHANGE_COOLDOWN_S",
-                vec![FillArg::Duration(u64::from(secs) * 1000)],
-            ),
-        );
+        .and_then(|g| g.difficulty_cooldown_line());
+    if let Some(line) = refusal {
+        crate::ui_action::show_line_with_vm(world, vm, "ui_transfer", line);
         return;
     }
     if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
