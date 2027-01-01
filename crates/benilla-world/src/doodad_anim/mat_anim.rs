@@ -167,17 +167,19 @@ pub fn sample_mat_anim(
     time: Res<Time>,
     hosts: HostClocks,
     links: Query<&crate::scene_list::SceneAnimLinked>,
-    mut q: Query<(&mut MatAnim, Option<&crate::rig_anim::SceneStopped>)>,
+    mut q: Query<&mut MatAnim, Without<crate::rig_anim::SceneStopped>>,
+    mut stood: Query<(&mut MatAnim, &crate::rig_anim::SceneStopped)>,
 ) {
     let now = time.elapsed_secs();
     // The scene clock in f64: a long-uptime f32 drifts whole milliseconds.
     let shared = time.elapsed_secs_f64();
     // Each instance reads its host and writes only itself; a sample that lands where it stood
     // leaves the row unmarked, since the Visibility authority re-walks every marked batch. Reading
-    // `frozen` through `Mut` marks nothing.
+    // `frozen` through `Mut` marks nothing. The world's instances never stand, and the filter keeps
+    // the stop mark out of their per-instance work.
     q.par_iter_mut()
         .batching_strategy(bevy::ecs::batching::BatchingStrategy::fixed(SAMPLE_CHUNK))
-        .for_each(|(mut m, stopped)| {
+        .for_each(|mut m| {
             if m.frozen {
                 return;
             }
@@ -185,19 +187,19 @@ pub fn sample_mat_anim(
             if m.gseq_attach.is_some() && m.host.is_some_and(left_out) {
                 return;
             }
-            match stopped {
-                // A model frame's scene that stands (a hidden pane's, a round portrait's) holds
-                // its sample. Its first is taken at the time the scene stood, so the gseq cursor
-                // opens at zero, as a model's copy stamps its origin from its scene's time
-                // (`0x834855`) and a still's scene never advances.
-                Some(s) if m.gseq_attach.is_none() => {
-                    let since = s.since();
-                    sample_one(&mut m, &hosts, since.as_secs_f32(), since.as_secs_f64());
-                }
-                Some(_) => {}
-                None => sample_one(&mut m, &hosts, now, shared),
-            }
+            sample_one(&mut m, &hosts, now, shared);
         });
+    // A model frame's scene that stands (a hidden pane's, a round portrait's) holds its sample.
+    // Its first is taken at the time the scene stood, so the gseq cursor opens at zero, as a
+    // model's copy stamps its origin from its scene's time (`0x834855`) and a still's scene never
+    // advances.
+    stood.par_iter_mut().for_each(|(mut m, s)| {
+        if m.frozen || m.gseq_attach.is_some() {
+            return;
+        }
+        let since = s.since();
+        sample_one(&mut m, &hosts, since.as_secs_f32(), since.as_secs_f64());
+    });
 }
 
 /// What a hosted instance reads its sequence from: the host's player and its clips.
