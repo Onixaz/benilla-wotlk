@@ -1151,6 +1151,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if !crate::script::live::has_item_control() {
                 return Ok(());
             }
+            // `0x5d8086`-`0x5d80ae`: the bank container's slots 1-28, our player's slots 39-66
+            // (`0x5d7419`), refuse the whole call while no banker is set (`0xbeb9a0`), before the
+            // cursor is read, so a held item's swap or split carry goes nowhere too.
+            if bag == crate::frames::items::BANK_CONTAINER
+                && (1..=28).contains(&slot)
+                && crate::script::read_live(|l| l.banker().is_none()) == Some(true)
+            {
+                return Ok(());
+            }
             pickup_container_item(&mut crate::script::model_mut_of(lua), bag, slot);
             Ok(())
         })?,

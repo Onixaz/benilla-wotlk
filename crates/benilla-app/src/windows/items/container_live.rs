@@ -267,7 +267,9 @@ impl ContainerLive<'_, '_> {
         Some(self.resolve(me, lent, bag, guid, clock))
     }
 
-    /// The item guid in 1-based slot `slot` of container `bag`, 0 for none.
+    /// The item guid in 1-based slot `slot` of container `bag`, 0 for none. By Lua index, the
+    /// bank's slots (player slots 39-66) hold no item without a banker set: the slot's item read
+    /// (`0x754390`) refuses our player's bank bands then (`0x75439c`-`0x7543ba`).
     fn slot_guid(
         &self,
         me: &ObjectFields,
@@ -276,6 +278,9 @@ impl ContainerLive<'_, '_> {
         slot: u32,
         read: BagRead,
     ) -> u64 {
+        if read == BagRead::Index && bag == BANK_CONTAINER && !lent.banker {
+            return 0;
+        }
         slot.checked_sub(1)
             .and_then(|j| {
                 self.layout(me, lent, bag, read)?
