@@ -1079,14 +1079,12 @@ fn is_loading(world: &World, model: Entity) -> bool {
 /// A vehicle first built with a mount gets its mount model only once its body's has loaded, where
 /// 12340 has both to queue on at once: what was asked moves to the mount.
 fn requeue_on_mount(world: &mut World) {
-    let mut moved = world.query_filtered::<(Entity, &MountChild), (
-        With<crate::creature_anim::LoadSeat>,
-        Without<crate::creature_anim::AnimDriver>,
-        Without<crate::entities::VisualAttached>,
-    )>();
-    let moved: Vec<(Entity, Entity)> = moved.iter(world).map(|(e, m)| (e, m.0)).collect();
-    for (body, mount) in moved {
+    for (body, mount) in world.run_system_cached(queued_bodies).unwrap_or_default() {
         use crate::creature_anim::LoadSeat;
+        // A mount already gone takes nothing over.
+        if world.get_entity(mount).is_err() {
+            continue;
+        }
         let mut queue = world
             .entity_mut(body)
             .take::<LoadSeat>()
@@ -1239,6 +1237,21 @@ pub(super) fn track_passengers(
     for (unit, ride) in astray {
         update_transport(world, unit, ride, false);
     }
+}
+
+/// The bodies still holding what was asked of them while loading, each with its mount.
+#[allow(clippy::type_complexity)] // one filter, named above
+fn queued_bodies(
+    bodies: Query<
+        (Entity, &MountChild),
+        (
+            With<crate::creature_anim::LoadSeat>,
+            Without<crate::creature_anim::AnimDriver>,
+            Without<crate::entities::VisualAttached>,
+        ),
+    >,
+) -> Vec<(Entity, Entity)> {
+    bodies.iter().map(|(body, mount)| (body, mount.0)).collect()
 }
 
 /// The units whose wait is over.
