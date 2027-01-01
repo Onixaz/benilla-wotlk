@@ -1001,12 +1001,14 @@ pub(in crate::net) fn mark_swimming_creatures(
                 }
             } else if b.swim_owed != SwimOwed::None || b.listed {
                 let own = collision.copied().unwrap_or_default();
-                // The heights the decisions owed read, in order; one decision past them.
+                // The heights the decisions owed read, in order; one decision past them. A block
+                // the create left still is decided in the constructor first (`0x73fb44` ->
+                // `0x6eb9a6`), on the constructor's height (`0x6ebd75`).
+                let ctor = Some(CollisionHeight::default());
                 let heights = match b.swim_owed {
-                    SwimOwed::Create => [Some(CollisionHeight::default()), None],
-                    SwimOwed::CreatePlayer { still: true } => {
-                        [Some(CollisionHeight::default()), Some(own)]
-                    }
+                    SwimOwed::Create { still: true } => [ctor, ctor],
+                    SwimOwed::Create { still: false } => [ctor, None],
+                    SwimOwed::CreatePlayer { still: true } => [ctor, Some(own)],
                     _ => [Some(own), None],
                 };
                 if held {
@@ -1021,20 +1023,25 @@ pub(in crate::net) fn mark_swimming_creatures(
                             .liquid_at_claimed(claim, wow)
                             .map(|hit| hit.surface_z - wow[2]);
                         // The decisions on the constructor's height run before the unit has its
-                        // splash sound (`0x73f718` zeroes it, `0x73fef2` sets it): a creature's
-                        // create (`0x73fd0b`) and a still player's movement (`0x73fb44`). A
-                        // player's init (`0x6e8397`) runs after, on its own height.
+                        // splash sound (`0x73f718` zeroes it, `0x73fef2` sets it): the
+                        // constructor's and a creature's create (`0x73fd0b`). A player's init
+                        // (`0x6e8397`) runs after, on its own height.
                         let silent = match b.swim_owed {
-                            SwimOwed::Create | SwimOwed::CreatePlayer { still: true } => 1,
+                            SwimOwed::Create { still: true } => 2,
+                            SwimOwed::Create { still: false }
+                            | SwimOwed::CreatePlayer { still: true } => 1,
                             _ => 0,
                         };
-                        // The constructor's own decision (a still player's, `0x73fb44`) reads no
-                        // liquid: the unit's map entity is made after the constructor (`0x4d401a`,
-                        // then `0x743760` -> `0x7438b0`), so `0x77f1e0` finds none (`0x77f1e8`) and
-                        // its depth is 0 (`0x730d42`). Its splash line cannot cross and stores 0.
+                        // The constructor's own decision reads no liquid: the unit's map entity is
+                        // made after the constructor (`0x4d401a`, then `0x743760` -> `0x7438b0`),
+                        // so `0x77f1e0` finds none (`0x77f1e8`) and its depth is 0 (`0x730d42`).
+                        // Dry, its splash line cannot cross and stores 0; swimming, it stops the
+                        // swim at once (`0x730e8f` -> `0x721290` -> `0x7212f0` -> `0x6eb020`),
+                        // which the create's decision then finds stopped.
                         let constructed = usize::from(matches!(
                             b.swim_owed,
-                            SwimOwed::CreatePlayer { still: true }
+                            SwimOwed::Create { still: true }
+                                | SwimOwed::CreatePlayer { still: true }
                         ));
                         // The walk's verdict is queued (`0x6f0bba`); one as its movement arrives
                         // runs at once (`0x6eb9a6`), with no event.
@@ -1043,7 +1050,7 @@ pub(in crate::net) fn mark_swimming_creatures(
                             SwimOwed::Status => {
                                 b.block.flags & benilla_movement::flags::KEEPS_LISTED != 0
                             }
-                            SwimOwed::Create | SwimOwed::CreatePlayer { .. } => false,
+                            SwimOwed::Create { .. } | SwimOwed::CreatePlayer { .. } => false,
                         };
                         if b.swim_owed != SwimOwed::None {
                             b.swim_owed = SwimOwed::None;
@@ -1059,10 +1066,15 @@ pub(in crate::net) fn mark_swimming_creatures(
                                     create: i < silent,
                                 });
                             }
-                            let swims =
-                                block_swims(&b.block, depth, height.0, store.0.unit_flags());
+                            let swims = block_swims(&b.block, read, height.0, store.0.unit_flags());
                             if swims != was {
                                 super::body::swim_decided(b, swims);
+                                // A start at once takes the body off the movers list unless
+                                // something keeps it there (`0x721210` -> `0x6ebf70` ->
+                                // `0x6eaf50`), as after the constructor's stop listed it.
+                                if swims && !queued {
+                                    super::body::unlist(b, true, &mut facets.source());
+                                }
                                 // The queued verb's own move event (`0x6eff05`, `0x6efaaa`).
                                 b.repick.event(queued);
                                 // One word in the reference: the stop clears the granted swim too.
@@ -2402,10 +2414,12 @@ mod server_moved_players {
         assert!(!b.listed, "and still");
     }
 
-    /// A new unit's one decision reads the default height (`0x73fd0b` before `0x73febf`): a tall
-    /// swimmer over its own line stays where the server put it, and goes on staying there; a small
-    /// one stopped by it swims on in its own box a frame later. Its next status, and each frame
-    /// that moves it, reads its own height.
+    /// A new unit's create decision reads the default height (`0x73fd0b` before `0x73febf`), after
+    /// the constructor's over no liquid stopped the swim it was sent still (`0x730e8f`): a tall
+    /// swimmer over its own line swims again and, off the movers list (`0x6ebf70` -> `0x6eaf50`),
+    /// goes on swimming where the server put it; a small one the default's line leaves stopped
+    /// swims on in its own box a frame later. Its next status, and each frame that moves it, reads
+    /// its own height.
     #[test]
     fn a_new_unit_is_decided_once_on_the_default_height() {
         use benilla_movement::flags::{FALLING, SWIMMING};
@@ -2419,8 +2433,9 @@ mod server_moved_players {
             (app, unit, mark)
         };
         // Tall, over its own line of 6 yd and under the default's.
-        let (mut app, unit, mark) = new(8.0, 2.5, SwimOwed::Create);
+        let (mut app, unit, mark) = new(8.0, 2.5, SwimOwed::Create { still: true });
         assert!(swims_after(&mut app, unit, mark), "the default's line");
+        assert!(!block(&app, unit).listed, "off the list again");
         app.world_mut()
             .get_mut::<crate::net::ObjectStore>(unit)
             .unwrap()
@@ -2433,7 +2448,7 @@ mod server_moved_players {
         assert!(!swims_after(&mut app, unit, mark), "its own line");
         assert_eq!(word(&app, unit), FALLING);
         // Small, under its own line of 0.375 yd and over the default's.
-        let (mut app, unit, mark) = new(0.5, 1.0, SwimOwed::Create);
+        let (mut app, unit, mark) = new(0.5, 1.0, SwimOwed::Create { still: true });
         assert!(!swims_after(&mut app, unit, mark), "the default's line");
         assert_eq!(word(&app, unit), FALLING);
         assert!(swims_after(&mut app, unit, mark), "its own, a frame on");
@@ -2476,7 +2491,7 @@ mod server_moved_players {
         app.world_mut()
             .get_mut::<crate::net::UnitBody>(unit)
             .unwrap()
-            .swim_owed = SwimOwed::Create;
+            .swim_owed = SwimOwed::Create { still: false };
         at_depth(&mut app, unit, 0.5);
         let got = dried(&mut app, mark);
         assert!(got.iter().all(|d| d.unit == Decided::Unit(unit)));
@@ -2540,6 +2555,117 @@ mod server_moved_players {
                         .all(|(a, b)| (a - b).abs() < 1e-4),
                 "the constructor's reads no liquid: {got:?}"
             );
+        }
+    }
+
+    /// A unit created still is decided in its constructor over no liquid (`0x73fb44` ->
+    /// `0x6eb9a6`; no map entity yet, `0x77f1e8`): dry, at depth 0, which crosses nothing; swimming,
+    /// it stops the swim at once (`0x730e8f` -> `0x721290` -> `0x6eb020`), so the create's decision
+    /// (`0x73fd0b`, a player's init `0x6e8397`) finds it dry, runs the splash line at the real
+    /// depth and may start the swim again. One created moving has the create's decision alone.
+    #[test]
+    fn a_still_create_s_constructor_decision_reads_no_liquid() {
+        use crate::player::DEFAULT_COLLISION_HEIGHT as CTOR;
+        use benilla_movement::flags::{FALLING, SWIMMING};
+        // (sent swimming, owed, own height, depth) -> (depth, height, silent) handed on, swims after.
+        let cases: [(u32, SwimOwed, f32, f32, &[(f32, f32, bool)], bool); 8] = [
+            // Dry and still: the constructor's at depth 0, then the create's, both silent.
+            (
+                0,
+                SwimOwed::Create { still: true },
+                0.5,
+                0.5,
+                &[(0.0, CTOR, true), (0.5, CTOR, true)],
+                false,
+            ),
+            (
+                0,
+                SwimOwed::Create { still: false },
+                0.5,
+                0.5,
+                &[(0.5, CTOR, true)],
+                false,
+            ),
+            // Sent swimming, 1 yd deep: stopped, then dry on the default's line (0.81 under 1.0),
+            // too shallow for its start (1.52).
+            (
+                SWIMMING,
+                SwimOwed::Create { still: true },
+                0.5,
+                1.0,
+                &[(1.0, CTOR, true)],
+                false,
+            ),
+            (
+                SWIMMING,
+                SwimOwed::Create { still: false },
+                0.5,
+                1.0,
+                &[],
+                false,
+            ),
+            // Sent swimming, 2.5 yd deep: stopped, then started again.
+            (
+                SWIMMING,
+                SwimOwed::Create { still: true },
+                8.0,
+                2.5,
+                &[(2.5, CTOR, true)],
+                true,
+            ),
+            (
+                SWIMMING,
+                SwimOwed::Create { still: false },
+                8.0,
+                2.5,
+                &[],
+                true,
+            ),
+            // A player: its init's on its own height sounds.
+            (
+                SWIMMING,
+                SwimOwed::CreatePlayer { still: true },
+                2.0,
+                2.5,
+                &[(2.5, 2.0, false)],
+                true,
+            ),
+            (
+                SWIMMING,
+                SwimOwed::CreatePlayer { still: false },
+                2.0,
+                2.5,
+                &[],
+                true,
+            ),
+        ];
+        for (flags, owed, own, depth, want, swims) in cases {
+            let case = format!("{owed:?} flags {flags:#x} own {own} depth {depth}");
+            let (mut app, unit, mark) = submerged(flags, 0);
+            app.init_resource::<crate::player::DryDecisions>();
+            at_depth(&mut app, unit, depth);
+            let mut e = app.world_mut().entity_mut(unit);
+            e.insert(CollisionHeight(own));
+            e.get_mut::<crate::net::UnitBody>().unwrap().swim_owed = owed;
+            let got = dried(&mut app, mark);
+            let seen: Vec<_> = got.iter().map(|d| (d.depth, d.h, d.create)).collect();
+            assert_eq!(seen.len(), want.len(), "{case}: {got:?}");
+            for (g, w) in seen.iter().zip(want) {
+                assert!((g.0 - w.0).abs() < 1e-4, "{case}: {got:?}");
+                assert_eq!((g.1, g.2), (w.1, w.2), "{case}: {got:?}");
+            }
+            let b = block(&app, unit);
+            let word = b.block.flags & (SWIMMING | FALLING);
+            assert_eq!(word & SWIMMING != 0, swims, "{case}");
+            if swims {
+                assert_eq!(word, SWIMMING, "{case}: the start ends the fall");
+            }
+            if flags == SWIMMING && !swims {
+                assert_eq!(word, FALLING, "{case}: the stop's fall");
+            }
+            if swims {
+                assert!(!b.listed, "{case}: a start at once unlists");
+            }
         }
     }
 

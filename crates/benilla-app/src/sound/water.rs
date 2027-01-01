@@ -133,8 +133,9 @@ fn water_splashes(
         crossings.0.insert(entity);
         // A decision on the constructor's height has no sound: it runs (`0x73fd0b`, or in the
         // constructor for a body created still, `0x73fb44`) before the create sets the splash kit
-        // (`0x73fef2`). The constructor's reads no liquid (no map entity yet, `0x77f1e8`), so it
-        // stores 0 and never crosses. A player's init runs after both (`0x6e8397`), on its own
+        // (`0x73fef2`). The constructor's reads no liquid (no map entity yet, `0x77f1e8`), so dry
+        // it stores 0 and never crosses, and swimming it stops the swim (`0x730e8f`), which makes
+        // the next decision a dry one. A player's init runs after both (`0x6e8397`), on its own
         // height at the real depth, and sounds when that line lies under the depth, still or moving.
         if create {
             continue;

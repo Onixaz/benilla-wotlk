@@ -371,13 +371,14 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             unit_body::now_ms(&sc.real),
         );
         // A revived unit runs no constructor (`0x4d6c44`), so only a new one has yet to take its box.
-        // A new player's init decides it again, on its own box (`0x6e8397`).
+        // A new player's init decides it again, on its own box (`0x6e8397`). A block the create
+        // leaves still is decided in the constructor first (`0x6eb98f` -> `0x6eb9a6`).
         if let Some(b) = body.as_mut().filter(|b| b.swim_owed != SwimOwed::None) {
-            b.swim_owed = match (kind, mover) {
-                (EntityKind::Player, Some(m)) => SwimOwed::CreatePlayer {
-                    still: m.flags.bits() & benilla_movement::flags::KEEPS_LISTED == 0,
-                },
-                _ => SwimOwed::Create,
+            let still =
+                mover.is_some_and(|m| m.flags.bits() & benilla_movement::flags::KEEPS_LISTED == 0);
+            b.swim_owed = match kind {
+                EntityKind::Player => SwimOwed::CreatePlayer { still },
+                _ => SwimOwed::Create { still },
             };
         }
         object_create(

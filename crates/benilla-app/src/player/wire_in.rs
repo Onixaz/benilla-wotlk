@@ -1804,10 +1804,11 @@ fn apply_self_create(player: &mut Player, c: &SelfCreateMover, now_ms: u32) {
     // The block's word zeroed (`0x6f1584`), then the create's forced in (`0x6eb730` at `0x6f161c`):
     // a key held into a far worldport leaves no move behind it.
     player.driven.block.flags = c.flags.bits() & CREATE_FLAG_MASK;
-    // A block left still by the apply is decided there (`0x6eb9a6`), in the constructor: dry, it
-    // runs the splash line with no sound yet ([`super::swim::DryDecision`]).
+    // A block left still by the apply is decided there (`0x6eb9a6`), in the constructor, over no
+    // liquid: dry, it runs the splash line with no sound yet ([`super::swim::DryDecision`]);
+    // swimming, it stops the swim. Our first decision makes it, ahead of the init's.
     let still = player.driven.block.flags & benilla_movement::flags::KEEPS_LISTED == 0;
-    player.created_still = still && !player.swimming;
+    player.created_still = still;
     // The pitch goes into the block as it is, a write from outside the move.
     player.mover_pitch = c.pitch;
     player.driven.block.pitch = c.pitch;
@@ -2229,8 +2230,8 @@ mod self_move_tests {
         assert!(!p.modes.can_fly && !p.flying && !p.modes.hover && !p.modes.rooted);
     }
 
-    /// A create block left still and dry is swim-decided in the constructor (`0x6eb98f` ->
-    /// `0x6eb9a6`), silently; a moving one (`0xc010ff`) or a swimmer is not handed on as such.
+    /// A create block left still is swim-decided in the constructor (`0x6eb98f` -> `0x6eb9a6`),
+    /// swimming or not; a moving one (`0xc010ff`) is not.
     #[test]
     fn our_still_create_owes_its_constructor_decision() {
         for (flags, want) in [
@@ -2238,7 +2239,8 @@ mod self_move_tests {
             (f::ROOT, true),
             (f::FORWARD, false),
             (f::FALLING, false),
-            (f::SWIMMING, false),
+            (f::SWIMMING, true),
+            (f::SWIMMING | f::FORWARD, false),
         ] {
             let mut p = super::Player::default();
             super::apply_self_create(

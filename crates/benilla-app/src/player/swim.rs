@@ -115,13 +115,15 @@ fn update_swimming_as(
     if player.modes.flags2 & SKIPS_SWIM_DECISION != 0 {
         return player.swimming;
     }
+    // The constructor's decision, over no liquid, on a body created still: a swimmer it stopped.
+    let created_dry = created && !constructor_stop(player);
     let was = player.swimming;
     let can_swim = may_swim(unit_flags) && !player.on_transport();
     // No liquid reads as depth 0 (`0x730d42`), which enters nothing.
     let depth = surface_y.map(|level| depth_over_feet(level, player.pos.y));
     let h = player.collision_height.0;
     if !was {
-        hand_on_dry(player, created, depth.unwrap_or(0.0), h);
+        hand_on_dry(player, created_dry, depth.unwrap_or(0.0), h);
     }
     let swims = if was {
         player.flying || (deep_enough_to_stay(depth, h) && can_swim)
@@ -227,18 +229,43 @@ pub(crate) fn hand_mover_decisions_on(world: &mut World) {
 /// moves it out of our control (a fear), 12340's walk decides it after each update (`0x6f0bba`).
 /// Benilla leaves that body's swim to the server's word, so only the splash line is handed on, in
 /// each frame that moves the body, from the word's SWIMMING (`swims`) and the depth at `feet_z`.
+///
+/// On a body created still the constructor's decision went first (see [`constructor_stop`]): a
+/// swimmer it stopped is decided dry here, on the real depth, though its swim is left to the word.
 pub(super) fn splash_only(player: &mut Player, surface_y: Option<f32>, feet_z: f32, swims: bool) {
     let created = std::mem::take(&mut player.created_still);
-    if player.modes.flags2 & SKIPS_SWIM_DECISION != 0 || swims {
+    if player.modes.flags2 & SKIPS_SWIM_DECISION != 0 {
+        return;
+    }
+    let stopped = created && swims && !player.flying;
+    if swims && !stopped {
         return;
     }
     let depth = surface_y.map_or(0.0, |level| depth_over_feet(level, feet_z));
     let h = player.collision_height.0;
-    hand_on_dry(player, created, depth, h);
+    hand_on_dry(player, created && !stopped, depth, h);
+}
+
+/// The swimming side of the decision our body's constructor made on a body created still
+/// (`0x73fb44` -> `0x73c260` -> `0x6f1520` -> `0x6eb9a6`): it reads no liquid, since the body's map
+/// entity is made only after the constructor (`0x4d401a`, then `0x743760` -> `0x7438b0`), so
+/// `0x77f1e0` finds none (`0x77f1e8`) and a swimmer is stopped (`0x730e8f`), unless it flies
+/// (`0x730e83`). The stop is the raw verb at once (`0x721290` with 1 -> `0x7212f0` -> `0x6eb020` ->
+/// `0x98bff0`), no event and no message: our body becomes the active mover only in its init
+/// (`0x6e8378` -> `0x6e7f50` -> `0x717c5d`). It ends the swim and its pitch and starts a fall from
+/// rest; the init's decision that follows finds the body dry. Whether it stopped one.
+fn constructor_stop(player: &mut Player) -> bool {
+    if !player.swimming || player.flying {
+        return false;
+    }
+    player.driven.block.stop_swim();
+    player.swimming = false;
+    stop_pitch(player, true);
+    true
 }
 
 /// Hands on a dry decision of the unit we drive, at `depth` on its height `h`. The first after our
-/// body's create runs behind the one its constructor made on a body created still (`0x73fb44` ->
+/// body's create runs behind the one its constructor made dry on a body created still (`0x73fb44` ->
 /// `0x73c260` -> `0x6f1520` -> `0x6eb9a6`), on the constructor's height (`0x6ebd75`) and with no
 /// splash sound yet (`0x73f718`). That one reads no liquid: the body's map entity is made only after
 /// the constructor (`0x4d401a`, then `0x743760` -> `0x7438b0`), so `0x77f1e0` finds none
@@ -919,11 +946,13 @@ mod tests {
         assert!(handed(&mut p).is_empty(), "skipped");
     }
 
-    /// Our body created still has had a silent decision in its constructor (`0x73fb44` ->
-    /// `0x6eb9a6`, before `0x73fef2`): the first decision after the create hands it on first, on
-    /// the constructor's height (`0x6ebd75`) and depth 0, as no map entity is there yet for its
-    /// liquid (`0x77f1e8`), and only once. One created swimming, or whose decision is skipped, has
-    /// nothing from it.
+    /// Our body created still has had a decision in its constructor (`0x73fb44` -> `0x6eb9a6`,
+    /// before `0x73fef2`) over no liquid, as no map entity is there yet (`0x77f1e8`). Dry, the
+    /// first decision after the create hands it on first, silent, on the constructor's height
+    /// (`0x6ebd75`) and depth 0, and only once. Swimming, it stopped the swim (`0x730e8f`): the
+    /// first decision finds the body dry, hands on its own line at the real depth and starts the
+    /// swim again when deep enough. A flyer keeps its swim (`0x730e83`); a skipped decision
+    /// (`0x730d1f`) has nothing from it.
     #[test]
     fn our_body_s_constructor_decision_goes_first_and_silent() {
         let all = |p: &mut Player| -> Vec<(f32, f32, bool)> {
@@ -950,11 +979,55 @@ mod tests {
             [(0.0, ctor, true), (1.0, HUMAN_MALE, false)],
             "out of control too"
         );
+        // Swimming, 3 yd deep: stopped, decided dry on our own line (0.81 under 3.0), swims again.
         let mut p = player_at(0.0);
         p.swimming = true;
+        p.mover_pitch = 0.5;
+        p.driven.block.start_swim();
+        p.created_still = true;
+        assert!(update_swimming(&mut p, Some(3.0), PLAYER), "swims again");
+        assert_eq!(all(&mut p), [(3.0, HUMAN_MALE, false)], "swimming");
+        assert!(!p.created_still);
+        assert_eq!(p.mover_pitch, 0.0, "the stop ends the pitch");
+        // 1 yd deep: stopped and left dry, falling from rest.
+        let mut p = player_at(0.0);
+        p.swimming = true;
+        p.driven.block.start_swim();
+        p.created_still = true;
+        assert!(
+            !update_swimming(&mut p, Some(1.0), PLAYER),
+            "too shallow to start"
+        );
+        assert_eq!(all(&mut p), [(1.0, HUMAN_MALE, false)], "shallow");
+        let word = p.driven.block.flags;
+        assert_eq!(
+            word & (benilla_movement::flags::SWIMMING | benilla_movement::flags::FALLING),
+            benilla_movement::flags::FALLING,
+            "the stop's fall"
+        );
+        // Created moving, the swimmer is decided swimming: nothing handed on.
+        let mut p = player_at(0.0);
+        p.swimming = true;
+        update_swimming(&mut p, Some(3.0), PLAYER);
+        assert!(all(&mut p).is_empty(), "moving");
+        // A flyer is left swimming.
+        let mut p = player_at(0.0);
+        p.swimming = true;
+        p.flying = true;
         p.created_still = true;
         update_swimming(&mut p, Some(3.0), PLAYER);
-        assert!(all(&mut p).is_empty() && !p.created_still, "swimming");
+        assert!(all(&mut p).is_empty() && p.swimming, "flying");
+        // Out of control, the stopped swimmer's line is handed on, its swim left to the word.
+        let mut p = player_at(0.0);
+        p.created_still = true;
+        splash_only(&mut p, Some(1.0), 0.0, true);
+        assert_eq!(
+            all(&mut p),
+            [(1.0, HUMAN_MALE, false)],
+            "out of control, swimming"
+        );
+        splash_only(&mut p, Some(1.0), 0.0, true);
+        assert!(all(&mut p).is_empty(), "then the word's swim");
         let mut p = player_at(0.0);
         p.modes.flags2 = SKIPS_SWIM_DECISION;
         p.created_still = true;
