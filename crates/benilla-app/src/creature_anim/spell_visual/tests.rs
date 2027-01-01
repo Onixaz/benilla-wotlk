@@ -3207,6 +3207,108 @@ fn a_go_loot_sparkle_follows_dynamic_bit_8_and_the_model_load() {
     );
 }
 
+/// The tracking sparkle's use check (`0x6dca90`) takes a GameObject's creator's reaction ahead of
+/// its own faction's (`0x70edd0`).
+#[test]
+fn a_tracked_go_sparkle_takes_its_creators_reaction() {
+    use crate::spell::targeting::corpse_fixture as cfx;
+    use benilla_formats::{LockCatalog, LockSlot, LOCK_KEY_SKILL, MAX_LOCK_SLOTS};
+    use benilla_protocol::field::{
+        FIELD_GAMEOBJECT_BYTES_1, FIELD_GAMEOBJECT_CREATED_BY, FIELD_GAMEOBJECT_FACTION,
+        FIELD_OBJECT_TYPE, FIELD_PLAYER_TRACK_RESOURCES, FIELD_UNIT_FACTIONTEMPLATE,
+        FIELD_UNIT_HEALTH,
+    };
+    use benilla_protocol::ObjectFields;
+    const CHEST: u64 = 0xF110_0000_0000_0001;
+    const CREATOR: u64 = 30;
+    let store = |pairs: &[(u16, u32)]| crate::net::ObjectStore(ObjectFields::from_pairs(pairs));
+    for (creator_template, sparkles) in [(Some(2), false), (Some(1), true), (None, true)] {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        app.add_message::<SpellKitFx>()
+            .add_message::<crate::net::FieldChanged>();
+        app.insert_resource(SpellVisuals(
+            SpellVisualCatalog::from_tables(HashMap::new(), HashMap::new()).with_hardcoded(
+                "HARDCODED Loot Art",
+                14,
+                "Particles\\LootFX.mdl",
+            ),
+        ));
+        // Lock 38 asks `LockType` 3, the bit 2 our tracking mask carries.
+        let mut slots = [LockSlot::default(); MAX_LOCK_SLOTS];
+        slots[0] = LockSlot {
+            key_type: LOCK_KEY_SKILL,
+            index: 3,
+            skill: 0,
+            action: 0,
+        };
+        app.insert_resource(crate::go_templates::Locks(LockCatalog::from_rows([(
+            38, slots,
+        )])));
+        let mut templates = crate::go_templates::GameObjectTemplates::default();
+        let mut data = [0i32; 24];
+        data[0] = 38;
+        templates.insert(0, 3, 0, "Vein".into(), &data);
+        app.insert_resource(templates);
+        app.insert_resource(cfx::factions());
+        app.world_mut().spawn((
+            crate::net::SelfPlayer,
+            store(&[
+                (FIELD_UNIT_FACTIONTEMPLATE, 1),
+                (FIELD_UNIT_HEALTH, 100),
+                (FIELD_PLAYER_TRACK_RESOURCES, 1 << 2),
+            ]),
+        ));
+        let spawn = |app: &mut App, guid: u64, kind, fields| {
+            app.world_mut()
+                .spawn((
+                    fields,
+                    crate::net::NetEntity {
+                        kind,
+                        display_id: None,
+                        scale: 1.0,
+                    },
+                    crate::net::Guid(guid),
+                    crate::entities::OverheadFallback(2.0),
+                ))
+                .id()
+        };
+        let chest = spawn(
+            &mut app,
+            CHEST,
+            benilla_protocol::EntityKind::GameObject,
+            store(&[
+                (FIELD_GAMEOBJECT_BYTES_1, 3 << 8),
+                (FIELD_GAMEOBJECT_FACTION, 1),
+                (FIELD_GAMEOBJECT_CREATED_BY, CREATOR as u32),
+            ]),
+        );
+        let mut index = crate::net::GuidIndex::default();
+        if let Some(template) = creator_template {
+            let fields = [
+                (FIELD_OBJECT_TYPE, 0x9),
+                (FIELD_UNIT_FACTIONTEMPLATE, template),
+            ];
+            let creator = spawn(
+                &mut app,
+                CREATOR,
+                benilla_protocol::EntityKind::Unit,
+                store(&fields),
+            );
+            index.0.insert(CREATOR, creator);
+        }
+        app.insert_resource(index);
+        app.add_systems(Update, super::arm_go_loot_fx);
+        app.update();
+        let armed = app
+            .world_mut()
+            .resource_mut::<Messages<SpellKitFx>>()
+            .drain()
+            .any(|fx| matches!(fx, SpellKitFx::Begin { entity, .. } if entity == chest));
+        assert_eq!(armed, sparkles, "{creator_template:?}");
+    }
+}
+
 /// An instant hit on the caster takes the caster impact kit and one on anyone else the target
 /// impact kit, each falling back on the impact kit (`0x800d00`); a missile arrival with a point
 /// sounds its kit there, not on the unit (`0x702e5a`).
