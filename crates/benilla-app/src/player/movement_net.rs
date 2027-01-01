@@ -826,6 +826,17 @@ pub(crate) fn transport_changed(
     send_now(sender, player, MoveKind::ChangeTransport, flags, at, tail);
 }
 
+/// `CMSG_MOVE_CHNG_TRANSPORT` now, a monster move having forced the mover onto a deck or off one
+/// (`0x6f0cd7` -> `0x71f0c0`), with its block's status `st`.
+pub(super) fn transport_forced(
+    sender: &Sender<ClientCommand>,
+    player: &mut Player,
+    st: WireStatus,
+) {
+    let flags2 = player.move_flags2();
+    send_status(sender, player, flags2, MoveKind::ChangeTransport, st);
+}
+
 /// What a swim stop on the mover's block (`0x98bff0`) leaves of a status `word` the walk wrote, as
 /// 12340's message builds the word from the block after it: SWIMMING and the climb bits gone
 /// (`0x98c001`, `0x98c00c`), the pitch bits too unless `ALWAYS_ALLOW_PITCHING` keeps them
