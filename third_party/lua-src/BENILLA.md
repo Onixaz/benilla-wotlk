@@ -49,8 +49,8 @@ not carried:
 ## The integer conversions
 
 The reference's Lua is built for 32-bit x86 with MSVC, where a conversion to an integer is a 32-bit
-one; a 64-bit build of stock 5.1 truncates into 64 bits instead. Two hunks give the reference's
-answers on every build:
+one and int arithmetic wraps; a 64-bit build of stock 5.1 truncates into 64 bits instead, and gcc
+may drop a test that relies on a wrap. Three hunks give the reference's answers on every build:
 
 - `lapi.c`: `lua_tointeger`, behind `luaL_checkinteger`, `luaL_optinteger`, `luaL_checkint` and
   `luaL_optint`, rounds half to even into 32 bits and answers -2147483648 for NaN and anything past
@@ -61,6 +61,11 @@ answers on every build:
 - `lstrlib.c`: `string.format`'s `%d` and `%i` truncate into 32 bits (`0x88b9c0`, -2147483648 past
   the range), and `%o`, `%u`, `%x` and `%X` print the low 32 bits of the truncation into 64 (0 past
   +-2^63), as the reference's 32-bit `long` does (`0x853c50`).
+- `lbaselib.c`: `unpack` is 5.1.1's (`0x854860`): it counts `e - i + 1` in 32 bits that wrap, in
+  unsigned arithmetic, returns nothing for a count of 0 or below, raises `stack overflow (table too
+  big to unpack)` for a count the stack cannot hold, and tests `i > e` only after that, returning
+  the top slots of its frame for a wrapped count that fits. Stock 5.1.5's overflow test is a
+  signed one that gcc drops, so a start of -2147483648 ran off the stack.
 
 ## The command that proves it
 
@@ -70,4 +75,5 @@ diff -r --strip-trailing-cr third_party/lua-src/lua-5.1.5 \
   ~/.cargo/registry/src/*/lua-src-550.0.0/lua-5.1.5
 ```
 
-That must print the owner tag's hunks and the integer conversions' hunks, and nothing else.
+That must print the owner tag's hunks and the integer conversions' hunks (`lapi.c`, `lstrlib.c`,
+`lbaselib.c`'s `unpack`), and nothing else.

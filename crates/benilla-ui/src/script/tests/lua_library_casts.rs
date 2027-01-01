@@ -114,6 +114,70 @@ fn the_base_library_reads_integers_through_12340s_tointeger() {
     ]);
 }
 
+/// `unpack` counts `e - i + 1` in 32 bits that wrap (`0x8548a3`): a count of 0 or below returns
+/// nothing, a count the stack cannot hold raises "stack overflow (table too big to unpack)"
+/// (`0x8548bb`), and only then is `i > e` an empty range. A start past the 32-bit range, infinity
+/// or NaN is -2147483648, whose count from there wraps below 0.
+#[test]
+fn unpack_takes_12340s_wrapped_count() {
+    check(&[
+        ("return unpack({'a', 'b', 'c'})", "a,b,c"),
+        ("return unpack({'a', 'b', 'c'}, 2, 3)", "b,c"),
+        ("return unpack({'a', 'b', 'c'}, 4)", ""),
+        ("return unpack({'a', 'b', 'c'}, -1)", "nil,nil,a,b,c"),
+        ("return unpack({'a', 'b', 'c'}, 2^31)", ""),
+        ("return unpack({'a', 'b', 'c'}, 2^32 + 2)", ""),
+        ("return unpack({'a', 'b', 'c'}, -2^31)", ""),
+        ("return unpack({'a', 'b', 'c'}, -2^31 + 1)", ""),
+        ("return unpack({'a', 'b', 'c'}, 1/0)", ""),
+        ("return unpack({'a', 'b', 'c'}, -1/0)", ""),
+        ("return unpack({'a', 'b', 'c'}, 0/0)", ""),
+        // 2^32 elements wrap to 0, and 2^31 to -2147483648.
+        ("return unpack({'a', 'b', 'c'}, -2^31, 2^31 - 1)", ""),
+        ("return unpack({'a', 'b', 'c'}, 0, 2^31 - 1)", ""),
+        // The loop stops at 2147483647.
+        ("return unpack({}, 2^31 - 3, 2^31 - 1)", "nil,nil,nil"),
+        ("return unpack({'a', 'b', 'c'}, 1, 0/0)", ""),
+        (
+            "return select(2, pcall(unpack, {}, 1, 1e6))",
+            "stack overflow (table too big to unpack)",
+        ),
+        (
+            "return select(2, pcall(unpack, {}, 1, 2^31 - 1))",
+            "stack overflow (table too big to unpack)",
+        ),
+        // From 5 to -2147483648 wraps to 2147483644 elements, before the test of i > e.
+        (
+            "return select(2, pcall(unpack, {'a', 'b', 'c'}, 5, 0/0))",
+            "stack overflow (table too big to unpack)",
+        ),
+        // A wrapped count of 2 that fits the stack returns the top two slots: the last arguments.
+        (
+            "return select(2, pcall(unpack, {'a', 'b', 'c'}, 2^31 - 1, 2^32))",
+            "2147483647,4294967296",
+        ),
+    ]);
+}
+
+/// The stock callers' int arithmetic on -2147483648 and 2147483647 wraps in 32 bits, as in 12340:
+/// the `ipairs` iterator's next index (`0x85473c`) and `math.random`'s span `u - l + 1`
+/// (`0x8516c5`).
+#[test]
+fn the_stock_library_wraps_12340s_int_arithmetic() {
+    check(&[
+        (
+            "local f = ipairs({}) return f({[-2^31] = 'x'}, 2^31 - 1)",
+            "-2147483648,x",
+        ),
+        // A span of 2^31 + 1 wraps to -2147483647, so every answer is -2^31 or below.
+        (
+            "for _ = 1, 50 do if math.random(2^32 + 1, 0) > -2^31 then return false end end \
+             return true",
+            "true",
+        ),
+    ]);
+}
+
 /// The math library's integer arguments round half to even (`math.ldexp` `0x85152a`, `random`
 /// `0x85169a`, `0x8516a7`, `0x8516fc`).
 #[test]
