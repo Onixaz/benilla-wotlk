@@ -2757,7 +2757,7 @@ fn drive_unit(
         && !unsplit
         && move_event::may_turn(
             &mv,
-            drv.arm.holds() || matches!(drv.mode, Mode::Land { id: 39, .. }),
+            drv.arm.holds_turn(),
             drv.torso_anim(&player, anims)
                 .map(|id| select::behavior_of(id, catalog)),
         );

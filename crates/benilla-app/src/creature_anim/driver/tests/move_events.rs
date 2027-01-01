@@ -1929,3 +1929,128 @@ fn a_precast_kit_shows_at_once_on_a_faller() {
         }
     }
 }
+
+/// The base's anim, as asked for, and whether the word holds JumpEnd's `0x4`.
+fn base_and_hold(app: &App, unit: Entity) -> (Option<u16>, bool) {
+    let drv = app.world().get::<AnimDriver>(unit).unwrap();
+    (drv.arm.asked_base(), drv.arm.bits() & 0x4 != 0)
+}
+
+/// A body that jumped on the spot and landed, its JumpEnd (39) on the base.
+fn landed_standing(kind: Body) -> (App, Entity, Entity) {
+    let (mut app, host, anim) = fighter(kind);
+    jumps(&mut app, host, MoveFlags::empty());
+    lands(&mut app, host, MoveFlags::empty(), None);
+    assert_eq!(landing(&app, anim), Some(39), "{kind:?}");
+    (app, host, anim)
+}
+
+/// JumpEnd's `0x4` (`0x7380c2`) refuses a turn's shuffle (`0x71df13`) and the default pick
+/// (`0x71e36a`); its end clears it and picks again, the turn still held (`0x73b956`).
+#[test]
+fn a_turn_in_jump_end_shuffles_only_from_its_end() {
+    for kind in [Body::Own, Body::Possessed, Body::Watched] {
+        for (turn, shuffle) in [(move_flags::LEFT, 11), (move_flags::RIGHT, 12)] {
+            let (mut app, host, anim) = landed_standing(kind);
+            let what = format!("{kind:?} {turn:?}");
+            // The turn's start and stop, then its start again.
+            for flags in [turn, MoveFlags::empty(), turn] {
+                moves(&mut app, host, flags, 0.0);
+                raise(&mut app, host);
+                for _ in 0..3 {
+                    app.update();
+                    assert_eq!(base_and_hold(&app, anim), (Some(39), true), "{what}");
+                }
+            }
+            advance(&mut app, 5_000);
+            app.update();
+            assert_eq!(base_and_hold(&app, anim), (Some(shuffle), false), "{what}");
+        }
+    }
+}
+
+/// With no turn JumpEnd plays out to Stand.
+#[test]
+fn a_standing_landing_ends_in_stand() {
+    for kind in BODIES {
+        let (mut app, _, anim) = landed_standing(kind);
+        app.update();
+        assert_eq!(base_and_hold(&app, anim).0, Some(39), "{kind:?}");
+        advance(&mut app, 5_000);
+        app.update();
+        app.update();
+        assert_eq!(base_and_hold(&app, anim), (Some(0), false), "{kind:?}");
+    }
+}
+
+/// An arm over JumpEnd clears `0x4` with no second pick (`0x73be4d`): a move's run, a one-shot, and
+/// the Ready idle, whose stage reads no hold bit (`0x71e0d6`).
+#[test]
+fn an_interrupted_jump_end_drops_its_hold() {
+    for kind in [Body::Own, Body::Possessed, Body::Watched] {
+        let (mut app, host, anim) = landed_standing(kind);
+        moves(&mut app, host, move_flags::FORWARD, 7.0);
+        raise(&mut app, host);
+        app.update();
+        app.update();
+        assert_eq!(base_and_hold(&app, anim), (Some(5), false), "{kind:?} runs");
+
+        let (mut app, _, anim) = landed_standing(kind);
+        swing(&mut app, anim);
+        app.update();
+        app.update();
+        assert_eq!(
+            base_and_hold(&app, anim),
+            (Some(57), false),
+            "{kind:?} swings"
+        );
+
+        let (mut app, _, anim) = landed_standing(kind);
+        app.world_mut().entity_mut(anim).insert(Engaged(0));
+        super::super::super::RepickBy::ENTER.stamp(app.world_mut(), anim);
+        app.update();
+        app.update();
+        assert_eq!(
+            base_and_hold(&app, anim),
+            (Some(25), false),
+            "{kind:?} fights"
+        );
+    }
+}
+
+/// A mount's anim is armed past the helper that sets the bits (`0x739173`), so a turn's shuffle
+/// replaces its JumpEnd.
+#[test]
+fn a_turn_replaces_a_mounts_jump_end() {
+    let (mut app, host, anim) = landed_standing(Body::Mount);
+    assert_eq!(base_and_hold(&app, anim), (Some(39), false));
+    moves(&mut app, host, move_flags::LEFT, 0.0);
+    raise(&mut app, host);
+    app.update();
+    app.update();
+    assert_eq!(base_and_hold(&app, anim), (Some(11), false));
+}
+
+/// A seat exit's JumpEnd holds the same bit, so a turn does not replace it.
+#[test]
+fn a_turn_in_a_seat_exits_jump_end_starts_no_shuffle() {
+    let (mut app, host, anim) = fighter(Body::Own);
+    let pose = crate::vehicle::SeatPose {
+        lower: [None, Some(12)],
+        ..exit_pose(Some(39), false)
+    };
+    app.world_mut().entity_mut(anim).insert(pose);
+    app.update();
+    app.world_mut()
+        .entity_mut(anim)
+        .remove::<crate::vehicle::SeatPose>();
+    app.update();
+    app.update();
+    assert_eq!(base_and_hold(&app, anim), (Some(39), true));
+    moves(&mut app, host, move_flags::LEFT, 0.0);
+    raise(&mut app, host);
+    for _ in 0..3 {
+        app.update();
+        assert_eq!(base_and_hold(&app, anim), (Some(39), true));
+    }
+}
