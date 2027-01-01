@@ -144,6 +144,47 @@ pub(crate) fn item_fits_slot(facts: EquipFacts, slot: i32) -> bool {
     item_can_go_in_slot(facts, slot)
 }
 
+/// A cursor item's facts for the slot validation: the record's fields read by entry at the call
+/// (`0x7082d3`) and its object's contents counted at the call (`0x6d4a54`); with no view lent the
+/// item's carried facts stand.
+fn cursor_facts(model: &super::Model, item: &super::CursorItem) -> EquipFacts {
+    let stored = item.equip;
+    let mut facts = match super::read_live(|l| l.item_equip_facts(item.item_id)) {
+        Some(Some(Some(f))) => f,
+        Some(Some(None)) => fixture_template(model, item.item_id).unwrap_or_default(),
+        _ => fixture_template(model, item.item_id).unwrap_or(stored),
+    };
+    facts.container_items = if item.guid == 0 {
+        stored.container_items
+    } else {
+        match super::read_live(|l| l.item_object_container_items(item.guid)) {
+            Some(Some(Some(has))) => has,
+            Some(Some(None)) => false,
+            _ => stored.container_items,
+        }
+    };
+    facts
+}
+
+/// The item record `entry`'s four equip fields a fixture staged, `None` outside test builds.
+#[cfg(any(test, feature = "fixtures"))]
+fn fixture_template(model: &super::Model, entry: u32) -> Option<EquipFacts> {
+    model
+        .item_templates
+        .get(&entry)
+        .map(|v| EquipFacts::new(v.class, v.subclass, v.inventory_type, v.flags))
+}
+
+#[cfg(not(any(test, feature = "fixtures")))]
+fn fixture_template(_model: &super::Model, _entry: u32) -> Option<EquipFacts> {
+    None
+}
+
+/// The slot validation (`0x6d4a00`) for the cursor item `item` in 0-based `slot`, its record and object read at the call.
+pub(crate) fn cursor_fits_slot(model: &super::Model, item: &super::CursorItem, slot: i32) -> bool {
+    item_fits_slot(cursor_facts(model, item), slot)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -47,6 +47,8 @@ fn is_ranged_hand(inventory_type: u8) -> bool {
 struct HandItem {
     item: CharEnumItem,
     facts: EquipFacts,
+    /// The hand's item id the pairing checks (`0xc0e4f8`, `0xc0e4fc`), zero once an eviction cleared it.
+    id: u32,
 }
 
 /// The hand pairing (`0x597c50`): whether a main-hand type and an off-hand type coexist, asking
@@ -55,20 +57,31 @@ fn hands_pair(
     main: u8,
     off: u8,
     dual_wield: bool,
+    main_set: bool,
     main_facts: EquipFacts,
+    off_set: bool,
     off_facts: EquipFacts,
     off_fits: &dyn Fn(EquipFacts) -> bool,
 ) -> bool {
     if main != 13 && main != 21 {
-        return main == 17 && off != 15 && off_fits(main_facts);
+        return main == 17 && off != 15 && main_set && off_fits(main_facts);
     }
     if off == 14 || off == 23 {
         return true;
     }
     if off != 13 && off != 22 {
-        return (off == 21 || off == 17) && off_fits(off_facts);
+        return (off == 21 || off == 17) && off_set && off_fits(off_facts);
     }
     dual_wield
+}
+
+/// The look slot a hand item is drawn in: a ranged hand item in 17, else its hand (`15` main, `16` off).
+fn hand_visual_slot(hand: u32, inventory_type: u8) -> usize {
+    if is_ranged_hand(inventory_type) {
+        17
+    } else {
+        hand as usize
+    }
 }
 
 /// One `DressUpModel` pane's model: its substitutions over the player's own gear.
@@ -190,14 +203,14 @@ impl DressUpRoom {
     fn try_on_with_visual(
         &mut self,
         pane: Pane,
-        item: u32,
+        entry: u32,
         visual: u32,
         cat: &DressUpCatalogs<'_>,
         waits: Option<&mut RecordWaits>,
     ) -> Option<usize> {
-        let Some(t) = cat.items.ask_template(item, 0, cat.commands) else {
+        let Some(t) = cat.items.ask_template(entry, 0, cat.commands) else {
             if let Some(w) = waits {
-                w.wait(item, RecordWait::DressUp(pane), false);
+                w.wait(entry, RecordWait::DressUp(pane), false);
             }
             return None;
         };
@@ -219,7 +232,7 @@ impl DressUpRoom {
             enchant_visual: visual,
         };
         if is_hand_item(u32::from(inventory_type)) {
-            return Some(self.try_on_hand(item, facts, cat));
+            return Some(self.try_on_hand(entry, item, facts, cat));
         }
         // A non-worn item maps to no slot and previews nothing.
         let slot = equip_slot(inventory_type)?;
@@ -231,6 +244,7 @@ impl DressUpRoom {
     /// when the off-hand check allows it, and the companion hand must accept the new item.
     fn try_on_hand(
         &mut self,
+        entry: u32,
         item: CharEnumItem,
         facts: EquipFacts,
         cat: &DressUpCatalogs<'_>,
@@ -261,7 +275,7 @@ impl DressUpRoom {
             self.next_is_off = false;
             16
         };
-        self.place_hand(hand, item, facts, cat);
+        self.place_hand(hand, entry, item, facts, cat);
         if is_ranged_hand(inv as u8) {
             17
         } else if hand == 15 {
@@ -277,53 +291,78 @@ impl DressUpRoom {
         hand
     }
 
-    /// Place `item` in explicit `hand` (15 or 16) and evict the other hand the compatibility
-    /// check refuses (`0x598600`-`0x5986bb`).
+    /// Place `item` in explicit `hand` (15 or 16): the other hand the pairing refuses is evicted
+    /// (`0x598600`-`0x59868b`), the hand's own previous item comes off (`0x5986c1`) and the item
+    /// takes its look slot (`0x59871e`, a missing display row leaves the state without a visual).
     fn place_hand(
         &mut self,
         hand: u32,
+        entry: u32,
         item: CharEnumItem,
         facts: EquipFacts,
         cat: &DressUpCatalogs<'_>,
     ) {
         let off_fits = |f: EquipFacts| can_go_in_slot(f, 0x10, false, cat.equip_bypass);
         let dual = cat.can_dual_wield;
+        let old = if hand == 15 {
+            self.main_hand
+        } else {
+            self.off_hand
+        };
+        if let Some(old) = old {
+            self.worn[hand_visual_slot(hand, old.item.inventory_type)] = None;
+        }
         if hand == 15 {
             if let Some(off) = self.off_hand {
                 if !hands_pair(
                     facts.inventory_type as u8,
                     off.item.inventory_type,
                     dual,
+                    true,
                     facts,
+                    off.id != 0,
                     off.facts,
                     &off_fits,
                 ) {
                     // The reference leaves the evicted hand's struct set (`0x59866c`); clear it so
                     // the next try-on sees the empty hand.
                     self.off_hand = None;
+                    self.worn[hand_visual_slot(16, off.item.inventory_type)] = None;
                 }
             }
-            self.main_hand = Some(HandItem { item, facts });
+            self.main_hand = Some(HandItem {
+                item,
+                facts,
+                id: entry,
+            });
+            self.worn[hand_visual_slot(15, item.inventory_type)] = Some(item);
         } else {
             if let Some(main) = self.main_hand {
                 if !hands_pair(
                     main.item.inventory_type,
                     facts.inventory_type as u8,
                     dual,
+                    main.id != 0,
                     main.facts,
+                    true,
                     facts,
                     &off_fits,
                 ) {
                     self.main_hand = None;
+                    self.worn[hand_visual_slot(15, main.item.inventory_type)] = None;
                 }
             }
-            self.off_hand = Some(HandItem { item, facts });
+            self.off_hand = Some(HandItem {
+                item,
+                facts,
+                id: entry,
+            });
+            self.worn[hand_visual_slot(16, item.inventory_type)] = Some(item);
         }
-        self.sync_hand_slots();
     }
 
-    /// Seed the hand state from the player's visible main and off hands (`0x598b84`-`0x598be3`):
-    /// slots 15 then 16, each with its own hand.
+    /// Seed the hands from the player's visible main and off hands (`0x598b21`-`0x598c4d`): slots
+    /// 15 then 16, then both hand structs reset to the visible items whatever the seeding evicted.
     fn seed_hands(
         &mut self,
         store: &ObjectStore,
@@ -338,27 +377,37 @@ impl DressUpRoom {
             let Some(t) = items.template_cached(entry) else {
                 continue;
             };
-            if !is_hand_item(t.inventory_type) {
+            if !is_hand_item(t.inventory_type) || t.display_info_id == 0 {
                 continue;
             }
             let facts = EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags);
-            self.place_hand(hand, own.equipment[slot as usize], facts, cat);
+            self.place_hand(hand, entry, own.equipment[slot as usize], facts, cat);
         }
-    }
-
-    /// Mirror the hands into their render slots: melee in 15/16, ranged in 17.
-    fn sync_hand_slots(&mut self) {
-        for slot in HELD_SLOTS {
-            self.worn[slot] = None;
-        }
-        for (hand, held) in [(15usize, self.main_hand), (16, self.off_hand)] {
-            let Some(hand_item) = held else { continue };
-            let slot = if is_ranged_hand(hand_item.item.inventory_type) {
-                17
+        // `0x598be9`-`0x598c4d`: the hand structs come from the visible main and off hand, or
+        // zeroed, whatever the seeding evicted; the item ids stay as the seeding left them.
+        for (slot, is_main) in [(15u8, true), (16u8, false)] {
+            let kept = if is_main {
+                self.main_hand.is_some()
             } else {
-                hand
+                self.off_hand.is_some()
             };
-            self.worn[slot] = Some(hand_item.item);
+            let hand = store
+                .0
+                .player_visible_item_entry(slot)
+                .filter(|&e| e != 0)
+                .and_then(|entry| {
+                    let t = items.template_cached(entry)?;
+                    (t.class != 0).then(|| HandItem {
+                        item: own.equipment[slot as usize],
+                        facts: EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags),
+                        id: if kept { entry } else { 0 },
+                    })
+                });
+            if is_main {
+                self.main_hand = hand;
+            } else {
+                self.off_hand = hand;
+            }
         }
     }
 }
@@ -401,6 +450,7 @@ impl DressUpLive<'_, '_> {
         intent: DressUpIntent,
         waits: Option<&mut RecordWaits>,
         actions: Option<&crate::ui_action::PlayerActions>,
+        pane_is_player: bool,
     ) {
         let (Some(rooms), Some(items), Some(commands)) = (
             self.rooms.as_mut(),
@@ -411,7 +461,9 @@ impl DressUpLive<'_, '_> {
         };
         let spells = self.spells.as_deref();
         let store = self.self_q.single().ok();
-        let can_dual_wield = store.is_some() && crate::ui_items::can_dual_wield(actions, spells);
+        // The dual-wield answer reads the player only when the pane's unit is the active player (`0x5984ee`, `0x598530`, `0x5985a1`, `0x598612`).
+        let can_dual_wield =
+            pane_is_player && store.is_some() && crate::ui_items::can_dual_wield(actions, spells);
         let equip_bypass = |class: u32, subclass: u32, slot: u32| {
             crate::ui_items::equip_bypass_allows(actions, spells, class, subclass, slot)
         };
@@ -493,6 +545,16 @@ pub(crate) fn record_callback(world: &mut World, entry: u32, landed: bool, pane:
     if !landed {
         return;
     }
+    // The pane's stored unit guid (`0x5984ee`) against the active player.
+    let pane_is_player = {
+        let unit = world
+            .get_non_send_resource::<UiScript>()
+            .and_then(|s| s.model_pane_unit(pane));
+        let me = world
+            .get_resource::<crate::net::SelfGuid>()
+            .and_then(|g| g.0);
+        unit.is_some() && unit == me
+    };
     let mut state = SystemState::<(
         DressUpLive,
         Option<NonSendMut<RecordWaits>>,
@@ -504,6 +566,7 @@ pub(crate) fn record_callback(world: &mut World, entry: u32, landed: bool, pane:
         DressUpIntent::TryOn(entry, [0; 4]),
         waits.as_deref_mut(),
         actions.as_deref(),
+        pane_is_player,
     );
     state.apply(world);
 }
@@ -694,28 +757,21 @@ fn own_look(store: &ObjectStore, items: &Items, glow: &WornGlow<'_>) -> Option<F
 
 /// The pane's model now: the rebuild's look with the room's edits written in. A substitution wins
 /// over the player's own piece; after `Undress` the player's own pieces are off, the hand lanes
-/// too (`0x597bfa`, `0x597c35`).
+/// too (`0x597bfa`, `0x597c35`). A hand draws what its last try-on put there (`0x59871e`), never the
+/// hand struct's reset facts (`0x598be9`).
 fn room_look(own: &FrameLook, room: &DressUpRoom) -> FrameLook {
     let mut equipment = [CharEnumItem::default(); 19];
     for slot in LOOK_SLOTS {
         let idx = slot as usize;
-        if HELD_SLOTS.contains(&idx) {
-            continue;
-        }
-        equipment[idx] = match room.worn[idx] {
-            Some(worn) => worn,
-            None if room.bare => CharEnumItem::default(),
-            None => own.equipment[idx],
-        };
-    }
-    for (hand, held) in [(15usize, room.main_hand), (16, room.off_hand)] {
-        let Some(hand_item) = held else { continue };
-        let slot = if is_ranged_hand(hand_item.item.inventory_type) {
-            17
+        equipment[idx] = if HELD_SLOTS.contains(&idx) {
+            room.worn[idx].unwrap_or_default()
         } else {
-            hand
+            match room.worn[idx] {
+                Some(worn) => worn,
+                None if room.bare => CharEnumItem::default(),
+                None => own.equipment[idx],
+            }
         };
-        equipment[slot] = hand_item.item;
     }
     FrameLook {
         held: FrameLook::drawn_held(&equipment),

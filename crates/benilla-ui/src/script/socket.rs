@@ -131,6 +131,7 @@ fn cursor_item(held: &Held) -> cursor::CursorItem {
         Held::Bag(_, _, s) => cursor::CursorItem {
             bag,
             slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.texture.clone(),
             link: s.link.clone(),
@@ -142,6 +143,7 @@ fn cursor_item(held: &Held) -> cursor::CursorItem {
         Held::Worn(_, s) => cursor::CursorItem {
             bag,
             slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.icon.clone(),
             link: s.link.clone(),

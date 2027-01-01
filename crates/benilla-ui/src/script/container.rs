@@ -380,6 +380,7 @@ impl super::UiScript {
         let item = CursorItem {
             bag,
             slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.texture.clone(),
             link: s.link.clone(),
@@ -544,6 +545,7 @@ fn take_slot_item(model: &mut crate::script::ModelGuard<'_>, bag: i64, slot: u32
     let item = CursorItem {
         bag,
         slot,
+        guid: s.guid,
         item_id: s.item_id,
         texture: s.texture.clone(),
         link: s.link.clone(),

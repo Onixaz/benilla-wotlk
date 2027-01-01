@@ -112,7 +112,11 @@ impl Hands {
         }
         let me = app
             .world_mut()
-            .spawn((SelfPlayer, ObjectStore(ObjectFields::from_pairs(&fields))))
+            .spawn((
+                SelfPlayer,
+                crate::net::Guid(ME),
+                ObjectStore(ObjectFields::from_pairs(&fields)),
+            ))
             .id();
         let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
         index.0.insert(ME, me);
@@ -326,8 +330,10 @@ fn dressed(h: &mut Hands, steps: &str) -> (u32, u32) {
     };
     for step in steps.split(' ') {
         if step == "dress" {
+            // The pane's stored unit is the active player (`+0x368`), as stock `SetUnit` leaves it.
+            h.lua("PANE:SetUnit('player')");
             with_world_view(h.app.world_mut(), |v| {
-                v.dress_up(pane, DressUpIntent::Dress)
+                v.dress_up(pane, DressUpIntent::Dress, Some(ME))
             });
         } else {
             h.lua(&format!("PANE:TryOn({step})"));
@@ -655,4 +661,92 @@ fn the_shipped_spell_opens_the_off_hand_from_its_learn_to_its_unlearn() {
         .map(|c| format!("{c:?}"))
         .collect();
     assert_eq!(swaps, ["SwapInvItem { src_slot: 23, dst_slot: 16 }"]);
+}
+
+/// A held item's template is read at the slot check (`0x7082d3`): with its record not cached the
+/// off hand refuses it, and the record landing opens the off hand with the item still held.
+#[test]
+fn a_record_landing_while_the_item_is_held_opens_its_slots() {
+    let mut h = Hands::holding(&[(PACK, 300, GREATSWORD)]);
+    h.app
+        .world_mut()
+        .resource_mut::<Items>()
+        .insert_template(300, None);
+    h.lua("PickupContainerItem(0, 1)");
+    h.know(&[TITANS_GRIP]);
+    assert_eq!(h.hands(), (false, false), "no record: no slot");
+    h.app
+        .world_mut()
+        .resource_mut::<Items>()
+        .insert_template(300, Some(record(300, GREATSWORD)));
+    assert_eq!(
+        h.hands(),
+        (true, true),
+        "the record landed: the off hand opens"
+    );
+    assert_eq!(h.eval("return tostring(CursorHasItem())"), "1");
+}
+
+/// A held bag's non-empty count is read at the slot validation (`0x6d4a54`-`0x6d4a66`): an empty
+/// bag reaches the bank vault slots, and its first item landing there shuts them while held.
+#[test]
+fn a_held_bag_that_fills_leaves_the_bank_slots() {
+    let mut h = Hands::holding(&[(19, 300, (1, 0, 18, 0))]);
+    test_spawn_item(h.app.world_mut(), guid(300), bag_fields(0), true);
+    h.lua("PickupBagFromSlot(20)");
+    assert_eq!(h.eval("return CursorCanGoInSlot(40) and 'Y' or 'N'"), "Y");
+    let bag = h.app.world().resource::<crate::net::GuidIndex>().0[&guid(300)];
+    h.app
+        .world_mut()
+        .get_mut::<ObjectStore>(bag)
+        .unwrap()
+        .0
+        .merge(bag_fields(guid(301)));
+    assert_eq!(
+        h.eval("return CursorCanGoInSlot(40) and 'Y' or 'N'"),
+        "N",
+        "the vault slot turns away a held bag with an item in it"
+    );
+    assert_eq!(h.eval("return CursorCanGoInSlot(21) and 'Y' or 'N'"), "Y");
+    assert_eq!(h.eval("return CursorCanGoInSlot(69) and 'Y' or 'N'"), "Y");
+}
+
+/// The try-on's dual-wield read answers only while the pane's stored unit is the active player
+/// (`0x5984ee`, `0x5984f8`): the same one-handers take the off hand on the player's pane and the
+/// main hand on a pane whose unit is another (`0x598530`).
+#[test]
+fn a_pane_on_another_unit_reads_no_dual_wield() {
+    for (unit, want) in [("player", (4u32, 5u32)), ("target", (5, 2))] {
+        let worn = [(MAIN, 1, ONE_HANDER), (OFF, 2, SHIELD)];
+        let tries = [(4, ONE_HANDER), (5, ONE_HANDER)];
+        let mut h = room(&worn, &tries, &[DUAL_WIELD]);
+        h.app.insert_resource(crate::target::Selection {
+            guid: Some(0x7777),
+            ..Default::default()
+        });
+        h.lua("PANE = PANE or CreateFrame('DressUpModel', 'TestPane')");
+        let pane = {
+            let script = h.app.world().non_send_resource::<UiScript>();
+            script.shown_model_pane("TestPane").expect("the pane").0
+        };
+        with_world_view(h.app.world_mut(), |v| {
+            v.dress_up(pane, DressUpIntent::Dress, Some(ME))
+        });
+        h.lua(&format!("PANE:SetUnit('{unit}')"));
+        h.lua("PANE:TryOn(4) PANE:TryOn(5)");
+        let rooms = h.app.world().resource::<crate::ui_dressup::DressUpRooms>();
+        let at = |slot: u8| rooms.worn_display(pane.bits(), slot.into()).unwrap_or(0) / 10;
+        assert_eq!((at(MAIN), at(OFF)), want, "pane unit {unit}");
+    }
+}
+
+/// The rebuild resets both hand structs to the unit's visible hands after seeding, whatever the
+/// seeding evicted (`0x598be9`-`0x598c4d`): the evicted two-hander still occupies the main hand,
+/// so the next one-hander takes the turn and the second goes to the off hand.
+#[test]
+fn the_rebuild_resets_the_hands_from_the_visible_items() {
+    let worn = [(MAIN, 1, GREATSWORD), (OFF, 2, OFF_SWORD)];
+    let tries = [(3, ONE_HANDER), (4, ONE_HANDER)];
+    let mut h = room(&worn, &tries, &[DUAL_WIELD]);
+    assert_eq!(dressed(&mut h, "dress 3 4"), (3, 4));
 }

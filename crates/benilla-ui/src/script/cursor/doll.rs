@@ -55,6 +55,7 @@ pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, i
                 .map(|s| CursorItem {
                     bag: EQUIPMENT_BAG,
                     slot: id,
+                    guid: s.guid,
                     item_id: s.item_id,
                     texture: s.icon.clone(),
                     link: s.link.clone(),
@@ -84,7 +85,7 @@ pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, i
             }
             // A misfit takes the auto-equip path, the server picking the slot (`0x5e89f3`); every
             // item fits a bank bag slot.
-            if !super::bag_verbs::fits_slot(&held, id) {
+            if !super::bag_verbs::fits_slot(model, &held, id) {
                 return auto_equip_cursor_item(model);
             }
             // A locked item in the slot refuses the swap, the cursor as it was (`0x5e8976`).
@@ -151,7 +152,7 @@ pub(super) fn equip_cursor_item(model: &mut crate::script::ModelGuard<'_>, id: i
             clear_cursor(model);
             return;
         }
-        if super::bag_verbs::fits_slot(&held, id) {
+        if super::bag_verbs::fits_slot(model, &held, id) {
             crate::script::container::swap_held(model, &held, EQUIPMENT_BAG, id);
             set_item_lock(model, EQUIPMENT_BAG, id, true);
             return;
@@ -164,12 +165,10 @@ pub(super) fn equip_cursor_item(model: &mut crate::script::ModelGuard<'_>, id: i
     auto_equip_held(model, true);
 }
 
-/// `CursorCanGoInSlot(id)`, the doll slot's highlight on `CURSOR_UPDATE`
-/// (`PaperDollFrame.lua:609-615`): the client's slot check (`0x7082b0`) on the held item's facts,
-/// read at the call.
+/// `CursorCanGoInSlot(id)`, the doll slot's highlight on `CURSOR_UPDATE` (`PaperDollFrame.lua:609-615`): the slot validation (`0x6d4a00`) on the held item's record and object read at the call.
 pub(super) fn cursor_can_go_in_slot(model: &Model, id: u32) -> bool {
     match &model.cursor {
-        Some(CursorPayload::Item(item)) => super::bag_verbs::fits_slot(item, id),
+        Some(CursorPayload::Item(item)) => super::bag_verbs::fits_slot(model, item, id),
         _ => false,
     }
 }
@@ -800,6 +799,7 @@ mod tests {
             s.set_cursor_for_test(CursorPayload::Item(CursorItem {
                 bag: 0,
                 slot: 1,
+                guid: 0,
                 item_id: 3000,
                 texture: None,
                 link: None,

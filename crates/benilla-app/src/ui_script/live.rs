@@ -2970,6 +2970,17 @@ impl LiveState for LiveView<'_, '_> {
         ))
     }
 
+    fn item_equip_facts(&self, entry: u32) -> Option<Option<benilla_ui::script::EquipFacts>> {
+        let items = self.items.as_deref()?;
+        Some(items.template_cached(entry).map(|t| {
+            benilla_ui::script::EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags)
+        }))
+    }
+
+    fn item_object_container_items(&self, guid: u64) -> Option<Option<bool>> {
+        Some(self.containers.as_ref()?.item_container_has_items(guid))
+    }
+
     fn bind_location(&self) -> Option<String> {
         self.item_records
             .as_ref()?
@@ -4004,10 +4015,14 @@ impl LiveState for LiveView<'_, '_> {
         &mut self,
         pane: benilla_ui::widget::FrameHandle,
         intent: benilla_ui::script::DressUpIntent,
+        unit: Option<u64>,
     ) {
+        // The dual-wield read needs the pane's unit to be the active player (`0x5984ee`, `0x5984f8`).
+        let pane_is_player = unit.is_some() && unit == self.self_guid.as_deref().and_then(|g| g.0);
         let waits = self.record_waits.as_deref_mut();
         let actions = self.actions.as_deref();
-        self.dressup.dress_up(pane.bits(), intent, waits, actions);
+        self.dressup
+            .dress_up(pane.bits(), intent, waits, actions, pane_is_player);
     }
 
     fn barber(&self) -> Option<benilla_ui::script::BarberRead<'_>> {

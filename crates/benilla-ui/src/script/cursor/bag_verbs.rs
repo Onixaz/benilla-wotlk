@@ -29,19 +29,17 @@ fn autostore_container(live: u32) -> Option<i64> {
 /// The seven bank bag slots' ids (`BankButtonIDToInvSlotID(5..=11, isBag)`).
 pub(super) const BANK_BAG_INV_SLOTS: std::ops::RangeInclusive<u32> = 68..=74;
 
-/// Whether the held item is a container: `INVTYPE_BAG`, the only type whose table row (`0xa2d288`)
-/// carries the four bag slots.
+/// Whether the held item is a container: `INVTYPE_BAG` 18, the type whose table row (`0xa2d288`) carries the bag slots.
 fn is_container(item: &CursorItem) -> bool {
     item.equip.inventory_type == 18
 }
 
-/// Whether the held item may go in live slot `id`: the client's slot check (`0x7082b0`) reads the
-/// item's facts at the call, with every 0-based slot from 23 (`0x7084ce`) answering yes.
-pub(super) fn fits_slot(item: &CursorItem, id: u32) -> bool {
+/// Whether the held item may go in live slot `id`: the slot validation (`0x6d4a00`) reads the item's record and object at the call, every 0-based slot from 23 answering yes (`0x7084ce`).
+pub(super) fn fits_slot(model: &crate::script::Model, item: &CursorItem, id: u32) -> bool {
     let Ok(id) = i32::try_from(id) else {
         return false;
     };
-    super::super::item_slot::item_fits_slot(item.equip, id - 1)
+    super::super::item_slot::cursor_fits_slot(model, item, id - 1)
 }
 
 /// `PutItemInBag(inventorySlot)` (`0x5ea780` -> `0x5e8d30`): true (the reference's `1`) when the click was consumed against an occupied slot, else false (nil). An empty cursor's nil is what lets `BagSlotButton_OnClick` open the bag.
@@ -186,6 +184,7 @@ pub(super) fn pickup_bag_from_slot(model: &mut crate::script::ModelGuard<'_>, li
         .map(|s| CursorItem {
             bag: EQUIPMENT_BAG,
             slot: live,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.icon.clone(),
             link: s.link.clone(),

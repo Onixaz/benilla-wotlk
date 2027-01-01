@@ -302,6 +302,7 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
@@ -350,6 +351,7 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: None, // no link ⇒ an empty name, not an error

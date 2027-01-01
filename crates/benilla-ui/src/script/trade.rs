@@ -616,6 +616,7 @@ pub(super) fn use_container_item(
         CursorItem {
             bag,
             slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.texture,
             link: s.link,
@@ -1917,6 +1918,7 @@ mod tests {
         s.model_mut().cursor = Some(CursorPayload::Item(CursorItem {
             bag: cursor::EQUIPMENT_BAG,
             slot: 20,
+            guid: 0,
             item_id: 4500,
             texture: None,
             link: None,

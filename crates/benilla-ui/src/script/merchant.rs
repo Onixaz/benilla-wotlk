@@ -1837,6 +1837,7 @@ mod tests {
         s.model_mut().cursor = Some(CursorPayload::Item(CursorItem {
             bag: 0,
             slot: 7,
+            guid: 0,
             item_id: 4540,
             texture: None,
             link: None,

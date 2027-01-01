@@ -317,6 +317,7 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: Some("Interface\\Icons\\INV_Misc_Food_16".into()),
             link: None,
@@ -414,6 +415,7 @@ mod tests {
             bar_placeable: false, // no on-use spell, InventoryType 0
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 2589, // Linen Cloth
             texture: Some("Interface\\Icons\\INV_Fabric_Linen_01".into()),
             link: None,
@@ -500,6 +502,7 @@ mod tests {
             bar_placeable: true, // equippable (BAG), even with no on-use spell
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 4496, // Small Brown Pouch
             texture: Some("Interface\\Icons\\INV_Misc_Bag_08".into()),
             link: None,

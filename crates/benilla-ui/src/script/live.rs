@@ -1874,6 +1874,16 @@ pub trait LiveState {
         None
     }
 
+    /// Item record `entry`'s class, subclass, `InventoryType` and flags read at the call (`0x67ca30`); `Some(None)` for a record the cache misses, `None` where no view lends the cache.
+    fn item_equip_facts(&self, _entry: u32) -> Option<Option<super::EquipFacts>> {
+        None
+    }
+
+    /// Whether item object `guid` is a container holding at least one item, read at the call (`0x6d4a5b`-`0x6d4a66`); `Some(None)` for an object not held, `None` where no view lends the objects.
+    fn item_object_container_items(&self, _guid: u64) -> Option<Option<bool>> {
+        None
+    }
+
     /// The bind point's area name at the call, through the catalog the `$z` token reads; `None` where no view lends it.
     fn bind_location(&self) -> Option<String> {
         None
@@ -2549,8 +2559,14 @@ pub trait LiveState {
     /// The seed's and a cycle's colours onto our body (`0x5993b0`).
     fn apply_guild_color(&mut self, _design: [i32; 5]) {}
 
-    /// A `DressUpModel` pane's own model edited inside its verb's call: undress (`0x597ba0`), re-dress from its unit (`0x5977e0`) or a try-on (`0x597fc0`), whose record miss asks inside the call and leaves the pane's callback (`0x5980fa`).
-    fn dress_up(&mut self, _pane: crate::widget::FrameHandle, _intent: super::DressUpIntent) {}
+    /// A `DressUpModel` pane's own model edited inside its verb's call: undress (`0x597ba0`), re-dress from its unit (`0x5977e0`) or a try-on (`0x597fc0`), whose record miss asks inside the call and leaves the pane's callback (`0x5980fa`); `unit` is the pane's stored unit guid (`+0x368`).
+    fn dress_up(
+        &mut self,
+        _pane: crate::widget::FrameHandle,
+        _intent: super::DressUpIntent,
+        _unit: Option<u64>,
+    ) {
+    }
 
     /// The gossip globals at the call (`0xc00ef0`, `0xc00bf0`, `0xbfc968`, `0xc00be8`); `None` with no view.
     fn gossip(&self) -> Option<super::GossipRead<'_>> {
@@ -3179,6 +3195,8 @@ pub(crate) struct TestView {
     pub hair_tokens: Option<(String, String)>,
     /// The dressing-room edits the verbs made, in call order.
     pub dressup: Vec<(crate::widget::FrameHandle, super::DressUpIntent)>,
+    /// Each dressing-room edit's pane unit guid (`+0x368`), in call order.
+    pub dressup_units: Vec<Option<u64>>,
     /// The charter, taxi and trainer acts the verbs made inside their calls, which this view
     /// records and leaves to the test's seeded windows.
     pub petition_acts: Vec<super::PetitionRequest>,
@@ -3828,8 +3846,14 @@ impl LiveState for TestView {
         self.item_tables.as_ref()
     }
 
-    fn dress_up(&mut self, pane: crate::widget::FrameHandle, intent: super::DressUpIntent) {
+    fn dress_up(
+        &mut self,
+        pane: crate::widget::FrameHandle,
+        intent: super::DressUpIntent,
+        unit: Option<u64>,
+    ) {
         self.dressup.push((pane, intent));
+        self.dressup_units.push(unit);
     }
 
     fn petition_act(&mut self, act: super::PetitionRequest) -> Option<super::PetitionOutcome> {

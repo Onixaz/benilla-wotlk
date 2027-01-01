@@ -104,6 +104,8 @@ pub struct CursorItem {
     pub bag: i64,
     /// The 1-based source slot.
     pub slot: u32,
+    /// The item object's guid, which the slot check reads its container count by (`0x513680`, `0x6d4a54`); 0 in a fixture.
+    pub guid: u64,
     pub item_id: u32,
     pub texture: Option<String>,
     pub link: Option<String>,
@@ -111,8 +113,7 @@ pub struct CursorItem {
     pub count: Option<u32>,
     /// Quality (0..6) at pickup, for a world drop's `DELETE_ITEM_CONFIRM`.
     pub quality: Option<u32>,
-    /// The item's equip-check facts: class, subclass, `InventoryType` and template flags, read
-    /// by `CursorCanGoInSlot` and the doll's drop (`0x7082b0`).
+    /// The source view's equip-check facts, the stand-in when no live view is lent (`0x7082b0`).
     pub equip: super::EquipFacts,
     /// Whether `PlaceAction` accepts it, its only item filter.
     pub bar_placeable: bool,
@@ -667,6 +668,7 @@ pub(crate) fn split_container_item(
     let item = CursorItem {
         bag,
         slot,
+        guid: s.guid,
         item_id: s.item_id,
         texture: s.texture.clone(),
         link: s.link.clone(),
@@ -1148,6 +1150,7 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: Some("|Hitem:117|h[Tough Jerky]|h".into()),
@@ -1241,6 +1244,7 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: None,
@@ -1344,6 +1348,7 @@ mod tests {
         s.set_cursor_for_test(CursorPayload::Item(CursorItem {
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
@@ -1683,6 +1688,7 @@ mod tests {
         let item = CursorPayload::Item(CursorItem {
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 159,
             texture: None,
             link: None,

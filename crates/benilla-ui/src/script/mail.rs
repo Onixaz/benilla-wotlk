@@ -374,6 +374,7 @@ pub(super) fn use_container_item(
         CursorItem {
             bag,
             slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.texture,
             link: s.link,
