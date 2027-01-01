@@ -132,6 +132,8 @@ pub(crate) fn on_cvar(
         "camerasmoothyaw" => follow.smooth_yaw = ev.flag(),
         "camerapitchsmoothmin" => follow.pitch_min = v,
         "camerapitchsmoothmax" => follow.pitch_max = v,
+        "camerasmoothtimemin" => follow.time_min = v,
+        "camerasmoothtimemax" => follow.time_max = v,
         key => follow.rows.set(key, v),
     }
 }
@@ -195,9 +197,6 @@ impl LookConfig {
 pub(crate) const FOLLOW_SPEED_DEFAULT: f32 = 180.0;
 /// The 1.12 slider's own range for [`FollowConfig::yaw_speed`].
 pub(crate) const FOLLOW_SPEED_RANGE: std::ops::RangeInclusive<f32> = 90.0..=270.0;
-/// `cameraSmoothTimeMin`/`Max`: 0.1 s and 2.0 s.
-const FOLLOW_TIME_MIN: f32 = 0.1;
-const FOLLOW_TIME_MAX: f32 = 2.0;
 /// The reference's 0.001 already-there and same-arm epsilon.
 const FOLLOW_EPS: f32 = 1.0e-3;
 
@@ -336,7 +335,18 @@ pub(crate) struct FollowConfig {
     /// `cameraPitchSmoothMin` and `Max`, degrees down: a pitch between them stays (`0x5fff00`).
     pub(crate) pitch_min: f32,
     pub(crate) pitch_max: f32,
+    /// `cameraSmoothTimeMin` and `Max`, seconds: what a return takes at least and at most
+    /// (`0x602bb5`-`0x602d80`).
+    pub(crate) time_min: f32,
+    pub(crate) time_max: f32,
     pub(crate) rows: SmoothRows,
+}
+
+impl FollowConfig {
+    /// `secs` within the two limits; the maximum wins where they cross.
+    fn time(&self, secs: f32) -> f32 {
+        secs.max(self.time_min).min(self.time_max)
+    }
 }
 
 impl Default for FollowConfig {
@@ -350,6 +360,8 @@ impl Default for FollowConfig {
             smooth_yaw: true,
             pitch_min: 0.0,
             pitch_max: 30.0,
+            time_min: 0.1,
+            time_max: 2.0,
             rows: SmoothRows::default(),
         }
     }
@@ -414,7 +426,7 @@ struct FollowArm {
     /// The target offset: 0, directly behind, at the defaults, since `cameraYawSmoothMin`/`Max`
     /// are both 0 and the reference substitutes the crossed bound when the offset is outside them.
     to: f32,
-    /// Seconds the move takes, already clamped to `[FOLLOW_TIME_MIN, FOLLOW_TIME_MAX]`.
+    /// Seconds the move takes, already within `cameraSmoothTimeMin`/`Max`.
     dur: f32,
     /// Seconds of dead time before it starts (`Track`/`Fear` under Smart: 0.4).
     delay: f32,
@@ -586,7 +598,7 @@ impl FollowRig {
             .then(|| self.arm_yaw(input, cam_yaw, rows.armed(style, state, VIEW_YAW)))
             .flatten();
         let longest = pitched.map_or(0.0, |p| p.0).max(yawed.unwrap_or(0.0));
-        let shared = longest.clamp(FOLLOW_TIME_MIN, FOLLOW_TIME_MAX);
+        let shared = input.cfg.time(longest);
         if let Some(arm) = self.arm.as_mut().filter(|_| yawed.is_some()) {
             arm.dur = shared;
         }
@@ -627,7 +639,7 @@ impl FollowRig {
             return Some(a.dur);
         }
         let rate = input.cfg.yaw_speed.to_radians().max(FOLLOW_EPS);
-        let dur = (gap / rate * factor).clamp(FOLLOW_TIME_MIN, FOLLOW_TIME_MAX);
+        let dur = input.cfg.time(gap / rate * factor);
         self.arm = Some(FollowArm {
             from,
             to,
@@ -3621,6 +3633,13 @@ mod tests {
         cam.yaw = 1.5;
         degrees_near(cam.go(0.335).down(), 30.0);
         assert_eq!(cam.yaw, 1.5);
+        // The limits are the CVars': 15 degrees in the least time, 59 in the most.
+        for (down, min, max, secs) in [(45.0, 1.0, 2.0, 1.0), (89.0, 0.1, 0.4, 0.4)] {
+            let mut cam = Returning::new(FollowStyle::Smarter, down);
+            (cam.cfg.time_min, cam.cfg.time_max) = (min, max);
+            degrees_near(cam.go(secs / 2.0).down(), (down + 30.0) / 2.0);
+            degrees_near(cam.run(follow_cmd::FORWARD, secs / 2.0 + 0.01).down(), 30.0);
+        }
         // Under tracking, the ceiling: 59 degrees at a factor of 10 lasts 2 s.
         let mut cam = Returning::new(FollowStyle::Smarter, 89.0);
         cam.run(0, 0.001).run(follow_cmd::TRACK, 1.4);
@@ -3847,7 +3866,7 @@ mod tests {
         assert_eq!(mixed.state(false), FollowState::Move);
     }
 
-    /// The engine's 0/1/2, which the stock dropdown writes; the validator's 3 reads as Never.
+    /// The CVar is the tables' row index (`0xad1b94`); past them nothing returns.
     #[test]
     fn the_follow_style_is_the_tables_row_index() {
         for (v, style) in [

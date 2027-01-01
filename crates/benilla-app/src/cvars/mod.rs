@@ -1337,6 +1337,8 @@ mod tests {
         assert_eq!(d["cameraSmoothYaw"] != 0.0, follow.smooth_yaw);
         assert_eq!(d["cameraPitchSmoothMin"], follow.pitch_min);
         assert_eq!(d["cameraPitchSmoothMax"], follow.pitch_max);
+        assert_eq!(d["cameraSmoothTimeMin"], follow.time_min);
+        assert_eq!(d["cameraSmoothTimeMax"], follow.time_max);
         assert_eq!(d["autoLootDefault"] != 0.0, LootConfig::default().auto_loot);
         assert_eq!(
             d["showLootSpam"] != 0.0,
@@ -1645,12 +1647,15 @@ mod tests {
         apply(&mut app, "cameraSmoothYaw", "0");
         apply(&mut app, "cameraPitchSmoothMin", "-5");
         apply(&mut app, "cameraPitchSmoothMax", "45");
+        apply(&mut app, "cameraSmoothTimeMin", "0.2");
+        apply(&mut app, "cameraSmoothTimeMax", "3");
         // A row of either family, by its name in any case; `Smart` is a prefix of `Smarter`.
         apply(&mut app, "cameraSmoothSmarterIdleFactor", "2");
         apply(&mut app, "camerasmoothviewdatasmartpitchdelay", "0.5");
         let follow = *res::<FollowConfig>(&app);
         assert!(!follow.smooth_pitch && !follow.smooth_yaw);
         assert_eq!((follow.pitch_min, follow.pitch_max), (-5.0, 45.0));
+        assert_eq!((follow.time_min, follow.time_max), (0.2, 3.0));
         assert_eq!(follow.rows.state[4][0], [0.0, 2.0]);
         assert_eq!(follow.rows.view[1][1], [0.5, 0.0]);
         assert_eq!(follow.rows.state[1][0], [0.0, 0.0], "not Smart's");
