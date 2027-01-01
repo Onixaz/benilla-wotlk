@@ -1,9 +1,10 @@
 //! The region paint methods: what a Texture shows and how it is tinted, blended, cropped and
 //! layered.
 
+use crate::script::binding_abi::as_f32;
 use mlua::{Lua, MultiValue, Table, Value};
 
-use crate::script::object::{as_f32, draw_layer_from_str, draw_layer_name};
+use crate::script::object::{draw_layer_from_str, draw_layer_name};
 use crate::script::{BlendMode, RegionData, TexCoords};
 
 use super::region_handle_of;

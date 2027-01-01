@@ -31,12 +31,6 @@ impl super::UiScript {
         })
     }
 
-    /// A duel call from the app's Rust slash parser: `/forfeit`, which the reference's
-    /// `SlashCmdList` handler sends through `CancelDuel`.
-    pub fn duel_request(&mut self, request: DuelRequest) {
-        super::calls::make(&self.lua, super::ScriptCall::Duel(request));
-    }
-
     /// `StartDuel(name)` from the app's Rust slash parser, the stock `/duel` handler's one call.
     pub fn start_duel(&mut self, name: &str) {
         start_duel(&self.lua, name, false);

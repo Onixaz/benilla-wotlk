@@ -4,6 +4,8 @@
 //! `SMSG_QUEST_POI_QUERY_RESPONSE`), and the verbs the stock `WatchFrame.lua` reads per watched
 //! quest: the special item, the completion text and the link.
 
+use crate::script::binding_abi::string;
+use crate::script::model_ref_of;
 use mlua::{IntoLuaMulti, Lua, MultiValue, ObjectLike, Table, Value};
 
 use super::binding_abi::{chop_arg, flag, ftol_arg};
@@ -486,15 +488,6 @@ pub(crate) fn rebuild_poi_asks(model: &Model) -> Vec<u32> {
     asks.into_iter().map(|(_, id)| id).collect()
 }
 
-fn model_ref(lua: &Lua) -> mlua::AppDataRef<'_, super::ModelCell> {
-    lua.app_data_ref::<super::ModelCell>()
-        .expect("model app_data")
-}
-
-fn text(lua: &Lua, s: &str) -> mlua::Result<Value> {
-    Ok(Value::String(lua.create_string(s)?))
-}
-
 /// Register the tracker's globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -502,7 +495,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetNumQuestWatches() (`0x5df5d0`).
     g.set(
         "GetNumQuestWatches",
-        lua.create_function(|lua, ()| Ok(model_ref(lua).quest_watch.watches.len() as i64))?,
+        lua.create_function(|lua, ()| Ok(model_ref_of(lua).quest_watch.watches.len() as i64))?,
     )?;
 
     // IsQuestWatched(index) (`0x5df610`) → 1 or nil.
@@ -510,7 +503,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "IsQuestWatched",
         lua.create_function(|lua, v: Value| {
             let index = chop_arg(lua, v, "Usage: IsQuestWatched(index)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let watched = quest_at(&model, i64::from(index)).is_some_and(|e| {
                 model
                     .quest_watch
@@ -553,7 +546,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestIndexForWatch",
         lua.create_function(|lua, v: Value| {
             let w = chop_arg(lua, v, "Usage: GetQuestIndexForWatch(index)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let index = usize::try_from(w.wrapping_sub(1))
                 .ok()
                 .and_then(|i| model.quest_watch.watches.get(i))
@@ -570,7 +563,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestWatchIndex",
         lua.create_function(|lua, v: Value| {
             let index = chop_arg(lua, v, "Usage: GetQuestWatchIndex(index)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let at = quest_at(&model, i64::from(index)).and_then(|e| {
                 model
                     .quest_watch
@@ -623,7 +616,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestSortIndex",
         lua.create_function(|lua, v: Value| {
             let index = ftol_arg(lua, v, "Usage: GetQuestSortIndex(questIndex)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let entries = &model.quest_log;
             let Some(row) = usize::try_from(index.wrapping_sub(1))
                 .ok()
@@ -639,12 +632,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetQuestLogCompletionText",
         lua.create_function(|lua, v: Value| {
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let Some(row) = completion_row(lua, &model, v)? else {
                 return Ok(MultiValue::new());
             };
             let entry = super::quest_log::entry_at(lua, &model, row).unwrap_or_default();
-            let text_value = text(lua, &entry.completion_text)?;
+            let text_value = string(lua, &entry.completion_text)?;
             Ok(MultiValue::from_vec(vec![text_value]))
         })?,
     )?;
@@ -655,7 +648,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestLink",
         lua.create_function(|lua, v: Value| {
             let index = ftol_arg(lua, v, "Usage: GetQuestLink(questID)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let Some(e) =
                 quest_at(&model, i64::from(index)).map(|r| super::quest_log::resolve(lua, r))
             else {
@@ -665,7 +658,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let level = e.level as i32;
             let color = quest_color(if level == -1 { player } else { level }, player);
             let link = format!("{color}|Hquest:{}:{level}|h[{}]|h|r", e.quest_id, e.title);
-            text(lua, &link)
+            string(lua, &link)
         })?,
     )?;
 
@@ -674,13 +667,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestLogSpecialItemInfo",
         lua.create_function(|lua, v: Value| {
             let index = chop_arg(lua, v, "Usage: GetQuestLogSpecialItemInfo(index)")?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let Some(item) = special_item(&model, index) else {
                 return Ok(MultiValue::new());
             };
             Ok(MultiValue::from_vec(vec![
-                text(lua, &item.link)?,
-                text(lua, &item.texture)?,
+                string(lua, &item.link)?,
+                string(lua, &item.texture)?,
                 Value::Integer(i64::from(item.charges)),
             ]))
         })?,
@@ -692,12 +685,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetQuestLogSpecialItemCooldown",
         lua.create_function(|lua, v: Value| {
             let index = chop_arg(lua, v, "Usage: GetQuestLogSpecialItemCooldown(index)")?;
-            let at = special_item(&model_ref(lua), index).map(|i| (i.bag, i.slot));
+            let at = special_item(&model_ref_of(lua), index).map(|i| (i.bag, i.slot));
             let Some((bag, slot)) = at else {
                 return Ok(MultiValue::new());
             };
             let now = super::clock::now(lua);
-            let cooldown = super::container::index_cooldown(&model_ref(lua), bag, slot);
+            let cooldown = super::container::index_cooldown(&model_ref_of(lua), bag, slot);
             super::container::history_answer(cooldown, now).into_lua_multi(lua)
         })?,
     )?;
@@ -717,7 +710,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .coerce_string(unit)?
                 .map(|s| s.to_string_lossy())
                 .unwrap_or_default();
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             // The token resolves at the call; a missing or empty one is the target (`0x60b029`).
             let target = if token.is_empty() {
                 Some(model.target_guid()).filter(|&g| g != 0)
@@ -770,7 +763,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 v,
                 "Usage: Script_QuestPOIGetQuestIDByVisibleIndex(index)",
             )?;
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let id = usize::try_from(index.wrapping_sub(1))
                 .ok()
                 .filter(|&i| i < POI_SLOTS)
@@ -820,7 +813,7 @@ fn quest_color(level: i32, player: i32) -> &'static str {
 /// `GameTooltip:SetQuestLogSpecialItem(index)` (`0x630990`): the item instance's hover, as the bag
 /// slot's.
 pub(super) fn set_tooltip_item(lua: &Lua, this: &Table, index: i32) -> mlua::Result<()> {
-    let at = special_item(&model_ref(lua), index).map(|i| (i.bag, i.slot));
+    let at = special_item(&model_ref_of(lua), index).map(|i| (i.bag, i.slot));
     if let Some((bag, slot)) = at {
         this.call_method::<MultiValue>("SetBagItem", (bag, slot))?;
     }

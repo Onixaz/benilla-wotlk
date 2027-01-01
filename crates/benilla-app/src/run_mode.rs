@@ -47,8 +47,8 @@ pub(crate) fn unattended() -> bool {
 
 /// A run stuck on a dialog: `true` (exit) only when the run is [`unattended`], logging the `FATAL`
 /// marker a leg runner greps for; otherwise the dialog stays up, with a hint when the credentials
-/// came from the environment. The call sites in [`crate::login`] and [`crate::char_select`] share
-/// it so the verdict and the marker cannot drift apart.
+/// came from the environment. The call sites in [`crate::glue::login`] and
+/// [`crate::glue::char_select`] share it so the verdict and the marker cannot drift apart.
 pub(crate) fn fatal_when_driverless(why: &str) -> bool {
     if unattended() {
         error!("login: FATAL — {why}; exiting");
@@ -67,14 +67,14 @@ pub(crate) fn fatal_when_driverless(why: &str) -> bool {
 /// The screen the client starts on: a player at the login screen, a capture straight in the world,
 /// a glue capture on the screen it photographs. Needed before the plugins build, so it forwards
 /// into the dev half rather than reading a resource.
-pub(crate) fn start_state() -> crate::char_select::ClientState {
+pub(crate) fn start_state() -> benilla_session::char_select::ClientState {
     #[cfg(feature = "dev")]
     {
-        crate::capture::start_state()
+        crate::dev::capture::start_state()
     }
     #[cfg(not(feature = "dev"))]
     {
-        crate::char_select::ClientState::Login
+        benilla_session::char_select::ClientState::Login
     }
 }
 
@@ -111,8 +111,8 @@ pub(crate) fn free_fly_hint() -> String {
 
 /// This crate's source directory on a dev build, `None` in a player build. The `cfg` must be real,
 /// not a runtime check: `env!("CARGO_MANIFEST_DIR")` names the build machine, and the literal must
-/// be absent from a player binary. Read by [`crate::ui_script`] for the live `assets/ui`, which are
-/// benilla's own files whoever the launcher is; the launcher's folder is
+/// be absent from a player binary. Read by [`crate::ui_host::script`] for the live `assets/ui`,
+/// which are benilla's own files whoever the launcher is; the launcher's folder is
 /// [`benilla_formats::project_folder`]. Held by [`tests::the_dev_plane_has_exactly_one_door`].
 pub(crate) fn dev_source_dir() -> Option<&'static std::path::Path> {
     #[cfg(feature = "dev")]
@@ -202,12 +202,12 @@ pub(crate) struct FastPath {
     pub(crate) identity: Option<DeclaredIdentity>,
 }
 
-/// The env fast path's account ([`crate::login`]), `None` unless [`env_login`]. `$WOW_USER` and
-/// `$WOW_PASS` name it, else `$WOW_PROBE_AS` names a `.probe-identity` entry, or `pool` for the
+/// The env fast path's account ([`crate::glue::login`]), `None` unless [`env_login`]. `$WOW_USER`
+/// and `$WOW_PASS` name it, else `$WOW_PROBE_AS` names a `.probe-identity` entry, or `pool` for the
 /// first pool entry no other run on this machine holds. A login kicks whoever holds the account,
 /// so a declared account is leased for the life of the process (an OS file lock,
-/// [`crate::local_state::probe_lease_path`], released when the process ends however it ends), and
-/// the answer is `Err(explanation)` when another run holds it, or when this checkout declares
+/// [`crate::host::local_state::probe_lease_path`], released when the process ends however it ends),
+/// and the answer is `Err(explanation)` when another run holds it, or when this checkout declares
 /// accounts and the login is for none of them (`WOW_ALLOW_ACCOUNT=1` lets that one through,
 /// unleased). Decided once, the lease with it.
 pub(crate) fn fast_path() -> Option<Result<FastPath, String>> {
@@ -218,7 +218,10 @@ pub(crate) fn fast_path() -> Option<Result<FastPath, String>> {
         resolve(
             |key| std::env::var(key).ok(),
             &declared_identities(),
-            |user| crate::local_state::probe_lease_path(user).map_or(Ok(true), |p| take_lease(&p)),
+            |user| {
+                crate::host::local_state::probe_lease_path(user)
+                    .map_or(Ok(true), |p| take_lease(&p))
+            },
         )
     };
     // A unit test changes the environment between calls, so it decides every time.
@@ -418,14 +421,14 @@ mod tests {
     fn the_dev_plane_has_exactly_one_door() {
         // Compiled out by `--no-default-features`, plus this module, the door itself.
         const DEV_ROOTS: &[&str] = &[
-            "capture/",
-            "debug_panel/",
-            "asset_churn.rs",
+            "dev/capture/",
+            "dev/debug_panel/",
+            "dev/asset_churn.rs",
             "dev.rs",
-            "hover_log.rs",
-            "perf/",
-            "preflight.rs",
-            "probe_shield.rs",
+            "dev/hover_log.rs",
+            "host/perf/",
+            "dev/preflight.rs",
+            "dev/probe_shield.rs",
             "lib.rs",
             "run_mode.rs",
         ];
@@ -483,7 +486,7 @@ mod tests {
     /// Env credentials log in without typing but do not make the run unattended.
     #[test]
     fn env_credentials_are_not_a_claim_about_who_is_in_the_room() {
-        use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
+        use crate::host::local_state::test_env::{EnvGuard, ENV_LOCK};
         let _lock = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

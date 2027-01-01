@@ -3,7 +3,7 @@
 //! when the vendor's faction has a reputation slot (`rep_index >= 0`): Friendly 5%, Honored 10%,
 //! Revered 15%, Exalted 20%, and 0 otherwise; no PvP rank term exists in 3.3.5a.
 
-use crate::net::{ObjectStore, Reputations};
+use benilla_session::net::{ObjectStore, Reputations};
 
 use super::{ring_reaction, Factions, GroupMembers};
 

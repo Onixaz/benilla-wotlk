@@ -10,7 +10,7 @@ use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
 use crate::net::handlers::dispatch;
-use crate::net::SelfGuid;
+use benilla_session::net::SelfGuid;
 
 const ME: u64 = 0x7;
 const MEMBER: u64 = 0x8;
@@ -132,7 +132,7 @@ fn a_charmed_and_summoned_unit_signals_both() {
 fn a_party_members_pet_signals_the_members_token() {
     let mut app = client();
     app.world_mut()
-        .resource_mut::<crate::ui_party::GroupState>()
+        .resource_mut::<crate::windows::party::GroupState>()
         .apply_list(
             0,
             0,
@@ -157,7 +157,7 @@ fn a_party_members_pet_signals_the_members_token() {
 fn a_totems_signal_is_ahead_of_its_slot() {
     let mut app = client();
     app.world_mut()
-        .resource_mut::<crate::ui_totem::Totems>()
+        .resource_mut::<crate::windows::totem::Totems>()
         .set_slot_for_test(0, PET);
     let heard = seen(&mut app, vec![pet(&[(FIELD_UNIT_SUMMONEDBY, ME)])]);
     assert_eq!(heard, ["UNIT_PET player 1", "PLAYER_TOTEM_UPDATE 1 1"]);

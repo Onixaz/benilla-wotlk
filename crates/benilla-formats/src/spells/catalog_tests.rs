@@ -1913,3 +1913,20 @@ fn real_weapon_proficiency_spells_fill_the_weapon_skill_table() {
         );
     }
 }
+
+/// `MinFactionID` and `MinReputation` are columns 219 and 220: 42636 needs rank 2 with faction
+/// 570, 51186 rank 3 with 1104.
+#[test]
+fn real_reputation_columns_name_their_faction_and_rank() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let spells = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
+    for (id, faction, rank) in [(42636u32, 570u32, 2u32), (51186, 1104, 3)] {
+        let d = spells.get(id).expect("the spell");
+        assert_eq!(
+            (d.min_faction_id, d.min_reputation),
+            (faction, rank),
+            "{id}"
+        );
+    }
+}

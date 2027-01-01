@@ -2,13 +2,15 @@
 //! `0x5b8c30`). Days and indices are 1-based, the month offset -1, 0 or 1 (the shown month's
 //! neighbours).
 
+use crate::script::binding_abi::string;
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Value};
 
 use super::engine::{calendar_type, kind, mark, max_create_date, CalendarModel, DayEvent};
 use super::time::WowTime;
 use super::{fire_signals, with_calendar};
 use crate::script::get_text::global_text;
-use crate::script::{Model, ModelCell};
+use crate::script::Model;
 
 /// The reference's month-name table (`0xacffb4`).
 const MONTH_NAMES: [&str; 12] = [
@@ -74,10 +76,6 @@ const SORT_CRITERIA: [&str; 6] = ["name", "level", "class", "status", "party", "
 /// bounds.
 const EXPANSION_MAX_LEVELS: [f64; 3] = [60.0, 70.0, 80.0];
 
-fn model(lua: &Lua) -> mlua::AppDataRef<'_, ModelCell> {
-    lua.app_data_ref::<ModelCell>().expect("model app_data")
-}
-
 /// Run on the calendar with its context, then fire what it signalled.
 fn run<R>(lua: &Lua, f: impl FnOnce(&mut CalendarModel, &super::Ctx) -> R) -> R {
     let r = with_calendar(&mut crate::script::model_mut_of(lua), f);
@@ -132,13 +130,9 @@ impl<T> Zip3<T> for (Option<T>, Option<T>, Option<T>) {
     }
 }
 
-fn s(lua: &Lua, text: &str) -> mlua::Result<Value> {
-    Ok(Value::String(lua.create_string(text)?))
-}
-
 fn opt_s(lua: &Lua, text: Option<&str>) -> mlua::Result<Value> {
     match text {
-        Some(t) => s(lua, t),
+        Some(t) => string(lua, t),
         None => Ok(Value::Nil),
     }
 }
@@ -236,7 +230,7 @@ fn day_texture(model: &Model, e: &DayEvent) -> String {
 /// A creator's name for a Lua answer, the name cache's record looked up at the call; one not
 /// cached is asked for inside the call and repaints on landing (`0x5b78d0`).
 fn creator_name(lua: &Lua, guid: u64) -> String {
-    if let Some(name) = model(lua).calendar.names.get(&guid) {
+    if let Some(name) = model_ref_of(lua).calendar.names.get(&guid) {
         return name.name.clone();
     }
     let name = crate::script::model_mut_of(lua).calendar.name_or_ask(guid);
@@ -283,7 +277,7 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             MONTH_NAMES
                 .iter()
-                .map(|t| s(lua, &global_text(lua, t)))
+                .map(|t| string(lua, &global_text(lua, t)))
                 .collect::<mlua::Result<MultiValue>>()
         })?,
     )?;
@@ -293,7 +287,7 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             WEEKDAY_NAMES
                 .iter()
-                .map(|t| s(lua, &global_text(lua, t)))
+                .map(|t| string(lua, &global_text(lua, t)))
                 .collect::<mlua::Result<MultiValue>>()
         })?,
     )?;
@@ -301,7 +295,7 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
     set(
         lua,
         "CalendarGetDate",
-        lua.create_function(|lua, ()| Ok(date4(&model(lua).calendar.now())))?,
+        lua.create_function(|lua, ()| Ok(date4(&model_ref_of(lua).calendar.now())))?,
     )?;
     // CalendarGetMinDate() (`0x5b81f0`): the 24th of November 2004.
     set(
@@ -328,7 +322,7 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarGetMinHistoryDate",
         lua.create_function(|lua, ()| {
-            let now = model(lua).calendar.now();
+            let now = model_ref_of(lua).calendar.now();
             let mut d = WowTime {
                 weekday: now.weekday,
                 ..WowTime::date(now.month, now.month_day, now.year)
@@ -341,7 +335,9 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
     set(
         lua,
         "CalendarGetMaxCreateDate",
-        lua.create_function(|lua, ()| Ok(date4(&max_create_date(&model(lua).calendar.now()))))?,
+        lua.create_function(|lua, ()| {
+            Ok(date4(&max_create_date(&model_ref_of(lua).calendar.now())))
+        })?,
     )?;
     // CalendarGetMonth([offset]) (`0x5b99f0`): month, year, days, weekday of the 1st.
     set(
@@ -349,7 +345,7 @@ fn install_dates(lua: &Lua) -> mlua::Result<()> {
         "CalendarGetMonth",
         lua.create_function(|lua, a: MultiValue| {
             let offset = num(lua, a.front()).map_or(0, int);
-            let (month, year, days, weekday) = model(lua).calendar.month(offset);
+            let (month, year, days, weekday) = model_ref_of(lua).calendar.month(offset);
             Ok((n(month + 1), n(year + 2000), n(days as u32), n(weekday + 1)))
         })?,
     )?;
@@ -415,7 +411,7 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
             let (Some(o), Some(d)) = (num(lua, a.front()), num(lua, a.get(1))) else {
                 return Err(usage("Usage: CalendarGetNumDayEvents([-1,0,1], monthDay)"));
             };
-            Ok(model(lua).calendar.num_day_events(int(o), index0(d)) as f64)
+            Ok(model_ref_of(lua).calendar.num_day_events(int(o), index0(d)) as f64)
         })?,
     )?;
     // CalendarGetFirstPendingInvite(offset, monthDay) (`0x5b9e10`): 1-based, 0 none.
@@ -427,7 +423,7 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
                 return Err(usage("Usage: CalendarGetDay([-1,0,1], monthDay)"));
             };
             Ok(i64::from(
-                model(lua).calendar.first_pending(int(o), index0(d)) + 1,
+                model_ref_of(lua).calendar.first_pending(int(o), index0(d)) + 1,
             ))
         })?,
     )?;
@@ -441,30 +437,30 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
                 &a,
                 "Usage: CalendarGetDayEvent([-1.0.1], monthDay, index)",
             )?;
-            let e = model(lua).calendar.day_event(o, d, i).cloned();
+            let e = model_ref_of(lua).calendar.day_event(o, d, i).cloned();
             let Some(e) = e else {
                 return Ok(MultiValue::from_vec(vec![
                     Value::Nil,
                     n(0.0),
                     n(0.0),
-                    s(lua, "")?,
-                    s(lua, "")?,
+                    string(lua, "")?,
+                    string(lua, "")?,
                     n(0.0),
-                    s(lua, "")?,
-                    s(lua, "")?,
+                    string(lua, "")?,
+                    string(lua, "")?,
                     n(0.0),
-                    s(lua, "")?,
-                    n(0.0),
-                    n(0.0),
+                    string(lua, "")?,
                     n(0.0),
                     n(0.0),
-                    s(lua, "")?,
+                    n(0.0),
+                    n(0.0),
+                    string(lua, "")?,
                 ]));
             };
             let start = WowTime::decode(e.start);
             let lockout = e.kind & (kind::RAID_LOCKOUT | kind::RAID_RESET) != 0;
             let (title, texture, difficulty) = {
-                let m = model(lua);
+                let m = model_ref_of(lua);
                 let title = if e.kind & kind::HOLIDAY != 0 {
                     m.calendar
                         .holiday(e.event_id as u32)
@@ -498,13 +494,13 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
                 opt_s(lua, title.as_deref())?,
                 n(start.hour),
                 n(start.minute),
-                s(lua, calendar_type(e.kind))?,
-                s(lua, sequence_label(&e))?,
+                string(lua, calendar_type(e.kind))?,
+                string(lua, sequence_label(&e))?,
                 n(e.event_type + 1),
-                s(lua, &texture)?,
-                s(lua, role_label(&e))?,
+                string(lua, &texture)?,
+                string(lua, role_label(&e))?,
                 n(i32::from(e.invite_status) + 1),
-                s(lua, &creator)?,
+                string(lua, &creator)?,
                 n(if lockout {
                     (e.end as i32 + 1) as f64
                 } else {
@@ -513,7 +509,7 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
                 n(i32::from(is_sign_up(&e)) + 1),
                 n(e.sequence_index + 1),
                 n(e.sequence_length),
-                s(lua, &difficulty)?,
+                string(lua, &difficulty)?,
             ]))
         })?,
     )?;
@@ -527,14 +523,14 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
                 &a,
                 "Usage: CalendarGetDayEventSequenceInfo([-1.0.1], monthDay, index)",
             )?;
-            let m = model(lua);
+            let m = model_ref_of(lua);
             Ok(match m.calendar.day_event(o, d, i) {
                 Some(e) => (
                     n(e.sequence_index),
                     n(e.sequence_length),
-                    s(lua, sequence_label(e))?,
+                    string(lua, sequence_label(e))?,
                 ),
-                None => (n(0.0), n(0.0), s(lua, "")?),
+                None => (n(0.0), n(0.0), string(lua, "")?),
             })
         })?,
     )?;
@@ -561,7 +557,7 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
             lua,
             name,
             lua.create_function(move |lua, ()| {
-                Ok(match model(lua).calendar.event_index(context) {
+                Ok(match model_ref_of(lua).calendar.event_index(context) {
                     Some((month, day, index)) => {
                         (i64::from(month), i64::from(day) + 1, i64::from(index) + 1)
                     }
@@ -589,7 +585,7 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
                 &a,
                 "Usage: CalendarGetHolidayInfo([-1,0,1], monthDay, index)",
             )?;
-            let m = model(lua);
+            let m = model_ref_of(lua);
             let found = m.calendar.day_event(o, d, i).and_then(|e| {
                 let h = m.calendar.holiday(e.event_id as u32)?;
                 let texture = m
@@ -599,9 +595,11 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
                 Some((h.name.clone()?, h.description.clone()?, texture))
             });
             Ok(match found {
-                Some((name, description, texture)) => {
-                    (s(lua, &name)?, s(lua, &description)?, s(lua, &texture)?)
-                }
+                Some((name, description, texture)) => (
+                    string(lua, &name)?,
+                    string(lua, &description)?,
+                    string(lua, &texture)?,
+                ),
                 None => (Value::Nil, Value::Nil, Value::Nil),
             })
         })?,
@@ -616,27 +614,27 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
                 &a,
                 "Usage: CalendarGetRaidInfo([-1,0,1], monthDay, index)",
             )?;
-            let m = model(lua);
+            let m = model_ref_of(lua);
             let Some(e) = m.calendar.day_event(o, d, i) else {
                 return Ok(MultiValue::from_vec(vec![
                     Value::Nil,
-                    s(lua, "")?,
+                    string(lua, "")?,
                     n(0.0),
                     n(0.0),
                     n(0.0),
                     n(0.0),
-                    s(lua, "")?,
+                    string(lua, "")?,
                 ]));
             };
             let start = WowTime::decode(e.start);
             Ok(MultiValue::from_vec(vec![
-                s(lua, m.calendar.map_name(e.holiday_id).unwrap_or_default())?,
-                s(lua, calendar_type(e.kind))?,
+                string(lua, m.calendar.map_name(e.holiday_id).unwrap_or_default())?,
+                string(lua, calendar_type(e.kind))?,
                 n(e.event_id as i32),
                 n(start.hour),
                 n(start.minute),
                 n(e.end as i32 + 1),
-                s(lua, &difficulty_name(lua, &m, e.holiday_id, e.end))?,
+                string(lua, &difficulty_name(lua, &m, e.holiday_id, e.end))?,
             ]))
         })?,
     )?;
@@ -644,7 +642,7 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
     set(
         lua,
         "CalendarGetNumPendingInvites",
-        lua.create_function(|lua, ()| Ok(f64::from(model(lua).calendar.count_pending())))?,
+        lua.create_function(|lua, ()| Ok(f64::from(model_ref_of(lua).calendar.count_pending())))?,
     )?;
     // OpenCalendar() (`0x5bd7e0`): the first open fetches the calendar.
     set(
@@ -664,7 +662,7 @@ fn install_days(lua: &Lua) -> mlua::Result<()> {
     set(
         lua,
         "CalendarIsActionPending",
-        lua.create_function(|lua, ()| Ok(b(model(lua).calendar.action_pending)))?,
+        lua.create_function(|lua, ()| Ok(b(model_ref_of(lua).calendar.action_pending)))?,
     )?;
     set(
         lua,
@@ -695,16 +693,16 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarGetEventInfo",
         lua.create_function(|lua, ()| {
-            let cur = model(lua).calendar.current.clone();
+            let cur = model_ref_of(lua).calendar.current.clone();
             let Some(cur) = cur else {
-                let mut out = vec![Value::Nil, Value::Nil, s(lua, "")?];
+                let mut out = vec![Value::Nil, Value::Nil, string(lua, "")?];
                 out.extend(std::iter::repeat_n(n(0.0), 16));
                 out.extend([Value::Nil, Value::Nil, Value::Nil, n(0.0), n(0.0)]);
-                out.push(s(lua, "")?);
+                out.push(string(lua, "")?);
                 return Ok(MultiValue::from_vec(out));
             };
             let creator = creator_name(lua, cur.creator);
-            let m = model(lua);
+            let m = model_ref_of(lua);
             let me = m.calendar.player.as_ref().map_or(0, |p| p.guid);
             let texture = m.calendar.texture_index(cur.event_type, cur.texture);
             let pending = m.calendar.has_pending(cur.event_id);
@@ -718,9 +716,9 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
             let title = crate::script::calls::masked(lua, &cur.title);
             let description = crate::script::calls::masked(lua, &cur.description);
             let mut out = vec![
-                s(lua, &title)?,
-                s(lua, &description)?,
-                s(lua, &creator)?,
+                string(lua, &title)?,
+                string(lua, &description)?,
+                string(lua, &creator)?,
                 n(cur.event_type as i32 + 1),
                 n(cur.repeat as i32 + 1),
                 n(cur.max_size),
@@ -736,7 +734,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
                 one_or_nil(pending),
                 n(status),
                 n(invite_type),
-                s(lua, calendar_type(cur.flags))?,
+                string(lua, calendar_type(cur.flags))?,
             ]);
             Ok(MultiValue::from_vec(out))
         })?,
@@ -746,7 +744,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarEventGetNumInvites",
         lua.create_function(|lua, ()| {
-            Ok(model(lua)
+            Ok(model_ref_of(lua)
                 .calendar
                 .current
                 .as_ref()
@@ -760,7 +758,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, a: MultiValue| {
             let index =
                 num(lua, a.front()).ok_or_else(|| usage("Usage: CalendarEventGetInvite(index)"))?;
-            let invite = model(lua)
+            let invite = model_ref_of(lua)
                 .calendar
                 .current
                 .as_ref()
@@ -778,7 +776,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
                     Value::Nil,
                 ]));
             };
-            let m = model(lua);
+            let m = model_ref_of(lua);
             let named = m.calendar.names.get(&invite.guid);
             let me = m.calendar.player.as_ref().map_or(0, |p| p.guid);
             let (class_name, class_file) = named
@@ -787,12 +785,12 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
                     (c.class_name.clone(), c.class_file.clone())
                 });
             Ok(MultiValue::from_vec(vec![
-                s(lua, named.map_or("", |c| c.name.as_str()))?,
+                string(lua, named.map_or("", |c| c.name.as_str()))?,
                 n(invite.level),
-                s(lua, &class_name)?,
-                s(lua, &class_file)?,
+                string(lua, &class_name)?,
+                string(lua, &class_file)?,
                 Value::Integer(i64::from(invite.status) + 1),
-                s(
+                string(
                     lua,
                     match invite.moderator {
                         1 => "MODERATOR",
@@ -802,7 +800,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
                 )?,
                 b(me != 0 && me == invite.guid),
                 Value::Integer(i64::from(invite.invite_type) + 1),
-                s(lua, &invite.notes)?,
+                string(lua, &invite.notes)?,
             ]))
         })?,
     )?;
@@ -813,7 +811,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, a: MultiValue| {
             let index = num(lua, a.front())
                 .ok_or_else(|| usage("Usage: CalendarEventGetInviteResponseTime(index)"))?;
-            let time = model(lua)
+            let time = model_ref_of(lua)
                 .calendar
                 .current
                 .as_ref()
@@ -834,7 +832,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarEventGetSelectedInvite",
         lua.create_function(|lua, ()| {
-            Ok(model(lua)
+            Ok(model_ref_of(lua)
                 .calendar
                 .current
                 .as_ref()
@@ -860,7 +858,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarEventHasPendingInvite",
         lua.create_function(|lua, ()| {
-            let m = model(lua);
+            let m = model_ref_of(lua);
             Ok(b(m
                 .calendar
                 .current
@@ -872,7 +870,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarEventHaveSettingsChanged",
         lua.create_function(|lua, ()| {
-            Ok(b(model(lua)
+            Ok(b(model_ref_of(lua)
                 .calendar
                 .current
                 .as_ref()
@@ -883,7 +881,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarEventIsModerator",
         lua.create_function(|lua, ()| {
-            let m = model(lua);
+            let m = model_ref_of(lua);
             let me = m.calendar.player.as_ref().map_or(0, |p| p.guid);
             Ok(b(m
                 .calendar
@@ -901,7 +899,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarEventGetCalendarType",
         lua.create_function(|lua, ()| {
-            let t = model(lua)
+            let t = model_ref_of(lua)
                 .calendar
                 .current
                 .as_ref()
@@ -916,7 +914,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             EVENT_TYPES
                 .iter()
-                .map(|t| s(lua, &global_text(lua, t)))
+                .map(|t| string(lua, &global_text(lua, t)))
                 .collect::<mlua::Result<MultiValue>>()
         })?,
     )?;
@@ -926,7 +924,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             REPEAT_OPTIONS
                 .iter()
-                .map(|t| s(lua, &global_text(lua, t)))
+                .map(|t| string(lua, &global_text(lua, t)))
                 .collect::<mlua::Result<MultiValue>>()
         })?,
     )?;
@@ -938,7 +936,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, a: MultiValue| {
             let lua_type = num(lua, a.front())
                 .ok_or_else(|| usage("Usage: CalendarEventGetTextures(eventType)"))?;
-            let m = model(lua);
+            let m = model_ref_of(lua);
             let mut out = Vec::new();
             for &id in m.calendar.textures_for(lua_type) {
                 match m.lfg_catalog.dungeon(id) {
@@ -949,13 +947,18 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
                             String::new()
                         };
                         out.extend([
-                            s(lua, &d.name)?,
-                            s(lua, &d.texture)?,
+                            string(lua, &d.name)?,
+                            string(lua, &d.texture)?,
                             Value::Integer(i64::from(d.expansion_level)),
-                            s(lua, &difficulty)?,
+                            string(lua, &difficulty)?,
                         ]);
                     }
-                    None => out.extend([s(lua, "")?, s(lua, "")?, Value::Integer(-1), s(lua, "")?]),
+                    None => out.extend([
+                        string(lua, "")?,
+                        string(lua, "")?,
+                        Value::Integer(-1),
+                        string(lua, "")?,
+                    ]),
                 }
             }
             Ok(MultiValue::from_vec(out))
@@ -993,7 +996,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarEventGetInviteSortCriterion",
         lua.create_function(|lua, ()| {
-            let m = model(lua);
+            let m = model_ref_of(lua);
             let (name, reverse) = m.calendar.current.as_ref().map_or(("", false), |c| {
                 let t = c.sort_type as usize;
                 (
@@ -1001,7 +1004,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
                     c.reverse.get(t).copied().unwrap_or(false),
                 )
             });
-            Ok((s(lua, name)?, b(reverse)))
+            Ok((string(lua, name)?, b(reverse)))
         })?,
     )?;
     // CalendarEventGetStatusOptions(index) (`0x5bb130`): `(status, text)` pairs a moderator may
@@ -1013,7 +1016,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
             let index = num(lua, a.front())
                 .ok_or_else(|| usage("Usage: CalendarEventGetStatusOptions(index)"))?;
             let (allowed, options) = {
-                let m = model(lua);
+                let m = model_ref_of(lua);
                 let me = m.calendar.player.as_ref().map_or(0, |p| p.guid);
                 match m.calendar.current.as_ref() {
                     None => return Ok(MultiValue::new()),
@@ -1033,7 +1036,7 @@ fn install_event(lua: &Lua) -> mlua::Result<()> {
             let mut out = Vec::new();
             for st in options {
                 out.push(Value::Integer(i64::from(st) + 1));
-                out.push(s(lua, &global_text(lua, STATUS_STRINGS[st as usize]))?);
+                out.push(string(lua, &global_text(lua, STATUS_STRINGS[st as usize]))?);
             }
             Ok(MultiValue::from_vec(out))
         })?,
@@ -1108,7 +1111,7 @@ enum Target {
 }
 
 fn target(lua: &Lua, a: &MultiValue, text: &'static str) -> mlua::Result<Target> {
-    let m = model(lua);
+    let m = model_ref_of(lua);
     match day_index_opt(lua, a) {
         Some((o, d, i)) => Ok(m
             .calendar
@@ -1152,7 +1155,7 @@ fn install_context(lua: &Lua) -> mlua::Result<()> {
     set(
         lua,
         "CalendarContextEventClipboard",
-        lua.create_function(|lua, ()| Ok(b(model(lua).calendar.clipboard_full())))?,
+        lua.create_function(|lua, ()| Ok(b(model_ref_of(lua).calendar.clipboard_full())))?,
     )?;
     // CalendarContextInviteIsPending (`0x5ba700`) and ModeratorStatus (`0x5ba7f0`): with no
     // numbers they only raise without a context event, and otherwise answer false and nil.
@@ -1160,7 +1163,7 @@ fn install_context(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarContextInviteIsPending",
         lua.create_function(|lua, a: MultiValue| {
-            let m = model(lua);
+            let m = model_ref_of(lua);
             Ok(b(match day_index_opt(lua, &a) {
                 Some((o, d, i)) => m
                     .calendar
@@ -1179,7 +1182,7 @@ fn install_context(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarContextInviteModeratorStatus",
         lua.create_function(|lua, a: MultiValue| {
-            let m = model(lua);
+            let m = model_ref_of(lua);
             match day_index_opt(lua, &a) {
                 Some((o, d, i)) => {
                     let role = m.calendar.day_event(o, d, i).map(role_label);
@@ -1203,7 +1206,9 @@ fn install_context(lua: &Lua) -> mlua::Result<()> {
                 "Usage: CalendarContextInviteStatus([-1.0.1], monthDay, index)",
             )? {
                 Target::Missing => Ok(0),
-                Target::Event(id) => Ok(i64::from(model(lua).calendar.get(id).invite_status) + 1),
+                Target::Event(id) => {
+                    Ok(i64::from(model_ref_of(lua).calendar.get(id).invite_status) + 1)
+                }
             }
         })?,
     )?;
@@ -1217,7 +1222,7 @@ fn install_context(lua: &Lua) -> mlua::Result<()> {
                 "Usage: CalendarContextInviteType([-1.0.1], monthDay, index)",
             )? {
                 Target::Missing => Ok(0),
-                Target::Event(id) => Ok(if is_sign_up(model(lua).calendar.get(id)) {
+                Target::Event(id) => Ok(if is_sign_up(model_ref_of(lua).calendar.get(id)) {
                     2
                 } else {
                     1
@@ -1368,7 +1373,7 @@ fn install_context(lua: &Lua) -> mlua::Result<()> {
                 &a,
                 "Usage: CalendarContextEventCanComplain([-1.0.1], monthDay, index)",
             )?;
-            let m = model(lua);
+            let m = model_ref_of(lua);
             Ok(b(match t {
                 Target::Event(id) => {
                     !m.calendar.action_pending && m.calendar.can_complain(m.calendar.get(id))
@@ -1423,7 +1428,9 @@ fn install_context(lua: &Lua) -> mlua::Result<()> {
             )?;
             match t {
                 Target::Missing => Ok(Value::Nil),
-                Target::Event(id) => s(lua, calendar_type(model(lua).calendar.get(id).kind)),
+                Target::Event(id) => {
+                    string(lua, calendar_type(model_ref_of(lua).calendar.get(id).kind))
+                }
             }
         })?,
     )?;
@@ -1510,7 +1517,7 @@ fn install_editor(lua: &Lua) -> mlua::Result<()> {
         lua,
         "CalendarDefaultGuildFilter",
         lua.create_function(|lua, ()| {
-            let m = model(lua);
+            let m = model_ref_of(lua);
             if m.calendar.player.is_none() {
                 return Ok((n(0.0), n(0.0), n(0.0)));
             }
