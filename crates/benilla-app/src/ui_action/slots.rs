@@ -122,10 +122,13 @@ struct ItemSpells<'w, 's> {
 impl ItemSpells<'_, '_> {
     /// `item`'s use spell, 0 for none; its template is read with no ask (`0x706b90`).
     fn of(&self, item: u32) -> u32 {
+        let Some(items) = self.items.as_deref() else {
+            return 0;
+        };
         crate::ui_items::slot_use_spell(
             self.me.iter().next().map(|s| &s.0),
             &self.objects,
-            self.items.as_deref().and_then(|i| i.template_cached(item)),
+            items,
             self.enchants.as_deref(),
             item,
         )

@@ -41,11 +41,6 @@ impl<'w, 's> ContainerLive<'w, 's> {
         (&self.objects, &self.items, &self.commands)
     }
 
-    /// `SpellItemEnchantment.dbc`, `None` without it.
-    pub(crate) fn enchants(&self) -> Option<&crate::items::Enchants> {
-        self.enchants.as_deref()
-    }
-
     /// `ItemRandomProperties.dbc`, `None` without it.
     pub(crate) fn props(&self) -> Option<&crate::items::RandomProperties> {
         self.props.as_deref()
