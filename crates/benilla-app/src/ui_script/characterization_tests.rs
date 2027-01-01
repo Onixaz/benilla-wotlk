@@ -8769,7 +8769,7 @@ fn a_live_learn_names_what_the_registrar_names() {
     assert_eq!(unlisted(&rig), [HORSE, HERB_GATHERING_2, CAT]);
 }
 
-/// A live learn's order: book, tab flash, tutorial, placement (`0x542cd4`, `0x542d16`, `0x542d1d`, `0x542de3`).
+/// A live learn's order: book, tab flash, tutorial, then the placement through the spell cursor, its setter and its drop (`0x542cd4`, `0x542d16`, `0x542d1d`, `0x542ddd`, `0x542de3`).
 #[test]
 fn a_learns_bar_placement_signals_after_the_book_update() {
     let Some(mut rig) = Rig::login_after(
@@ -8791,6 +8791,9 @@ fn a_learns_bar_placement_signals_after_the_book_update() {
         "SPELLS_CHANGED",
         "LEARNED_SPELL_IN_TAB",
         "TUTORIAL_TRIGGER",
+        "CURSOR_UPDATE",
+        "ACTIONBAR_SHOWGRID",
+        "ACTIONBAR_HIDEGRID",
         "ACTIONBAR_SLOT_CHANGED",
     ];
     assert_eq!(
@@ -8799,9 +8802,85 @@ fn a_learns_bar_placement_signals_after_the_book_update() {
             "SPELLS_CHANGED | act1=nil:nil",
             "LEARNED_SPELL_IN_TAB 2 | act1=nil:nil",
             "TUTORIAL_TRIGGER 40 | act1=nil:nil",
+            "CURSOR_UPDATE | act1=nil:nil",
+            "ACTIONBAR_SHOWGRID | act1=nil:nil",
+            "ACTIONBAR_HIDEGRID | act1=nil:nil",
+            "CURSOR_UPDATE | act1=nil:nil",
             "ACTIONBAR_SLOT_CHANGED 1 | act1=spell:2",
         ]
     );
+}
+
+/// The learn's spell setter clears a held item, unlocking it (`0x520a0a`), and the drop places the spell, not the item (`0x542de3`).
+#[test]
+fn a_learns_bar_placement_drops_a_held_item() {
+    use benilla_protocol::field::{
+        FIELD_ITEM_CONTAINED, FIELD_ITEM_OWNER, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
+        FIELD_PLAYER_PACK_SLOT_1,
+    };
+    const ARROWS: u64 = 0x4000_0000_0000_0400;
+    let Some((mut rig, rx)) = Rig::login_tapped(
+        vec![book(&[FIREBALL_1])],
+        &[OBJECT_TYPE_PLAYER, (FIELD_UNIT_LEVEL, 1)],
+    ) else {
+        return;
+    };
+    let pairs = [
+        (FIELD_OBJECT_ENTRY, 2512),
+        (FIELD_ITEM_OWNER, ME as u32),
+        (FIELD_ITEM_OWNER + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_CONTAINED, ME as u32),
+        (FIELD_ITEM_CONTAINED + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_STACK_COUNT, 20),
+    ];
+    rig.packets(
+        vec![
+            SessionEvent::ItemCreate {
+                guid: ARROWS,
+                container: false,
+                fields: ObjectFields::from_pairs(&pairs).into_created(ObjectType::Item),
+            },
+            self_values(&[
+                (FIELD_PLAYER_PACK_SLOT_1, ARROWS as u32),
+                (FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROWS >> 32) as u32),
+            ]),
+        ],
+        2,
+    );
+    lua(&mut rig, "PickupContainerItem(0, 1)");
+    rig.run(1);
+    rx.try_iter().for_each(drop);
+    let seen = rig.packets(
+        vec![SessionEvent::SpellLearned {
+            spell_id: FROSTBOLT_1,
+        }],
+        3,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["ITEM_UNLOCKED", "ACTIONBAR_SLOT_CHANGED"],
+            &["lock01", "act1"]
+        ),
+        [
+            "ITEM_UNLOCKED 0 1 | lock01=nil act1=nil:nil",
+            "ACTIONBAR_SLOT_CHANGED 1 | lock01=nil act1=spell:2",
+        ]
+    );
+    let writes: Vec<(u8, u32)> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            crate::net::ClientCommand::SetActionButton { button, packed } => Some((button, packed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(writes, [(0, FROSTBOLT_1)]);
+    let held: bool = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<bool>("return GetCursorInfo() ~= nil")
+    })
+    .expect("a VM")
+    .expect("the cursor read");
+    assert!(!held, "the item left the cursor");
 }
 
 /// The rank replace re-points a bar macro on the old rank, by supersede (`0x6e7e46`) and live learn (`0x6e7b46`), with no slot signal (`0x5ab0f3`).
