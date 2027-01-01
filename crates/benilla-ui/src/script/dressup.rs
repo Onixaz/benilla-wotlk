@@ -187,7 +187,7 @@ mod tests {
     }
 
     /// A number is `_ftol2` (`0x59887f`) and its dword the id asked for: NaN and every number past
-    /// the i32 range ask for 0x8000_0000, a negative for the id 2^32 below it, where a 64-bit
+    /// the i32 range ask for 0x8000_0000, a negative for the id 2^32 above it, where a 64-bit
     /// truncation asked for 2^31 + 5 as itself and dropped the rest.
     #[test]
     fn try_on_takes_12340s_ftol_id() {
@@ -269,6 +269,8 @@ mod tests {
                     DressUpIntent::Dress,
                     DressUpIntent::Dress,
                     DressUpIntent::TryOn(117, [0; 4]),
+                    // -5 is `_ftol2`'s dword 2^32 - 5 (`0x59887f`), an id like any other.
+                    DressUpIntent::TryOn(0xffff_fffb, [0; 4]),
                 ]
             );
             assert_eq!(
