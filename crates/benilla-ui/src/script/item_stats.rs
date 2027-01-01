@@ -600,11 +600,33 @@ fn read_record(
     let live = super::read_live(|l| l.item_record(id, tooltip))
         .flatten()
         .flatten();
+    or_fixture(model, id, live)
+}
+
+/// [`item_record`] through `live`, a view that a read already holds, so that a verb reading more
+/// than the record builds one view for all of it.
+pub(crate) fn item_record_in(
+    model: &super::Model,
+    live: &dyn super::LiveState,
+    id: u32,
+) -> Option<ItemTemplateView> {
+    if id == 0 {
+        return None;
+    }
+    or_fixture(model, id, live.item_record(id, None).flatten())
+}
+
+/// The view's record, or where it has none a test's or a capture fixture's.
+fn or_fixture(
+    model: &super::Model,
+    id: u32,
+    live: Option<ItemTemplateView>,
+) -> Option<ItemTemplateView> {
     #[cfg(any(test, feature = "fixtures"))]
     if live.is_none() {
         return model.item_templates.get(&id).cloned();
     }
-    let _ = model;
+    let _ = (model, id);
     live
 }
 
