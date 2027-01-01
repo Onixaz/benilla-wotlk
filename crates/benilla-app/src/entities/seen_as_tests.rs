@@ -18,6 +18,9 @@ use crate::net::ClientCommand;
 const NATIVE: u32 = 49;
 const CREATURE: u32 = 15_880;
 const ENTRY: u32 = 23_697;
+/// The aura's spell and its target impact kit.
+const GOGGLES: u32 = 42_156;
+const KIT: u32 = 130;
 /// Faction templates: ours, and one hostile to us.
 const OURS: u32 = 1;
 const ENEMY: u32 = 2;
@@ -68,6 +71,7 @@ fn world() -> (App, Receiver<ClientCommand>) {
         .init_resource::<CreatureVision>()
         .insert_resource(factions())
         .add_message::<DisplaySwapped>()
+        .add_message::<VisionMoved>()
         .add_systems(Update, (update_seen_as, refresh_live_display).chain());
     (app, rx)
 }
@@ -140,7 +144,7 @@ fn me(app: &mut App) -> Entity {
 fn aura(app: &mut App, misc_b: i32, removed: bool) {
     app.world_mut()
         .resource_mut::<CreatureVision>()
-        .aura_moved(&goggles(misc_b), removed);
+        .aura_moved(GOGGLES, &goggles(misc_b), removed);
 }
 
 /// One frame, then the rebuild a swap asks for, and the display the unit is drawn with.
@@ -236,6 +240,55 @@ fn misc_value_b_limits_the_change_to_players_we_are_hostile_to() {
     assert_eq!(drawn(&mut app, friend), NATIVE);
 }
 
+/// The aura's start plays its kit on each unit it changes, and its end on every humanoid, the
+/// players-only bit gone with it (`0x6d73bf`, `0x6d734b`).
+#[test]
+fn the_auras_start_and_end_play_its_kit_on_the_units_it_passes() {
+    let mut app = cached_world();
+    let visual = 9_571;
+    let mut spells = crate::ui_action::Spells::empty_for_tests();
+    let display = || SpellDisplay {
+        visual,
+        ..goggles(1)
+    };
+    spells.catalog =
+        benilla_formats::SpellCatalog::from_displays(HashMap::from([(GOGGLES, display())]));
+    let stages = benilla_formats::VisualStages {
+        target_impact: KIT,
+        ..Default::default()
+    };
+    app.insert_resource(spells)
+        .insert_resource(SpellVisuals(
+            benilla_formats::SpellVisualCatalog::from_tables(
+                HashMap::from([(visual, stages)]),
+                HashMap::new(),
+            ),
+        ))
+        .init_resource::<PlaySeq>()
+        .add_message::<KitPush>();
+    me(&mut app);
+    let npc = spawn(&mut app, NPC);
+    let enemy = spawn(&mut app, PLAYER);
+    let move_aura = |app: &mut App, removed| {
+        let mut vision = app.world_mut().resource_mut::<CreatureVision>();
+        let moved = vision.aura_moved(GOGGLES, &display(), removed).unwrap();
+        app.world_mut().write_message(moved);
+        app.update();
+        let mut kits = app.world_mut().resource_mut::<Messages<KitPush>>();
+        kits.drain()
+            .map(|p| (p.entity, p.kit_id, p.stage))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(move_aura(&mut app, false), [(enemy, KIT, 1)]);
+    let mut ended = move_aura(&mut app, true);
+    ended.sort();
+    let mut humanoids = [(npc, KIT, 1), (enemy, KIT, 1)];
+    humanoids.sort();
+    assert_eq!(ended, humanoids);
+    app.update();
+    assert!(app.world().resource::<Messages<KitPush>>().is_empty());
+}
+
 #[test]
 fn a_morphed_unit_keeps_its_form() {
     let mut app = cached_world();
@@ -287,8 +340,8 @@ fn the_pick_is_among_the_set_displays() {
 #[test]
 fn any_removal_clears_the_creature() {
     let mut vision = CreatureVision::default();
-    vision.aura_moved(&goggles(0), false);
-    vision.aura_moved(&goggles(1), false);
+    vision.aura_moved(GOGGLES, &goggles(0), false);
+    vision.aura_moved(GOGGLES, &goggles(1), false);
     assert_eq!(
         vision,
         CreatureVision {
@@ -296,11 +349,11 @@ fn any_removal_clears_the_creature() {
             players_only: true
         }
     );
-    vision.aura_moved(&goggles(0), true);
+    vision.aura_moved(GOGGLES, &goggles(0), true);
     assert_eq!(vision, CreatureVision::default());
     // Another spell's auras move nothing.
-    vision.aura_moved(&goggles(0), false);
-    vision.aura_moved(&SpellDisplay::default(), true);
+    vision.aura_moved(GOGGLES, &goggles(0), false);
+    vision.aura_moved(GOGGLES, &SpellDisplay::default(), true);
     assert_eq!(vision.entry, ENTRY);
 }
 
@@ -318,7 +371,7 @@ fn the_shipped_spells_name_their_creatures() {
         (61_931, true),
     ] {
         let mut vision = CreatureVision::default();
-        vision.aura_moved(catalog.get(spell).expect("the spell"), false);
+        vision.aura_moved(spell, catalog.get(spell).expect("the spell"), false);
         assert_ne!(vision.entry, 0, "spell {spell}");
         assert_eq!(vision.players_only, players_only, "spell {spell}");
     }

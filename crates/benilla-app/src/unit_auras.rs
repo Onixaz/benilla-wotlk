@@ -387,6 +387,7 @@ type OwnAuraWatch<'w> = (
     Option<ResMut<'w, TrackingSpell>>,
     Option<ResMut<'w, crate::ui_script::live::UiEvents>>,
     Option<ResMut<'w, crate::entities::seen_as::CreatureVision>>,
+    Option<ResMut<'w, Messages<crate::entities::seen_as::VisionMoved>>>,
 );
 
 /// A packet for a unit not in the object manager is skipped whole (`0x7300f1`); a unit's first
@@ -422,7 +423,7 @@ fn on_aura_update(
     if !store.is_unit() {
         return; // the lookup is unit-typed (`0x4d4db0`, mask 8)
     }
-    let (me, spells, caches, book, mut tracking, mut ui, mut vision) = own;
+    let (me, spells, caches, book, mut tracking, mut ui, mut vision, mut vision_moved) = own;
     let mine = me.is_some_and(|m| m.0 == Some(update.unit));
     let all_moves = own_aura_moves(auras.as_deref(), &update);
     // The reader's `changed` (`0x72fb6e`): a single update's adds and removals set it (`0x72f82a`,
@@ -441,7 +442,10 @@ fn on_aura_update(
     if let (Some(vision), Some(spells)) = (vision.as_mut(), spells.as_deref()) {
         for &(spell, removed) in moves.iter().flatten() {
             if let Some(record) = spells.catalog.get(spell) {
-                vision.aura_moved(record, removed);
+                let moved = vision.aura_moved(spell, record, removed);
+                if let (Some(moved), Some(out)) = (moved, vision_moved.as_mut()) {
+                    out.write(moved);
+                }
             }
         }
     }

@@ -8,6 +8,8 @@ use benilla_formats::{Reaction, SpellDisplay};
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
+use crate::creature_anim::spell_visual::spell_visual_id;
+use crate::creature_anim::{KitPush, PlaySeq, SpellVisuals};
 use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
 use crate::net::{Guid, NetCommands, NetEntity, ObjectStore, Reputations, SelfPlayer};
@@ -26,10 +28,24 @@ pub(crate) struct CreatureVision {
     players_only: bool,
 }
 
+/// Our aura of `spell` came or went and left `vision`: every unit that passes it plays the spell's
+/// target impact kit (`0x6d73d0` over the objects, `0x6d7320`), its end over every humanoid.
+#[derive(Message, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VisionMoved {
+    vision: CreatureVision,
+    spell: u32,
+}
+
 impl CreatureVision {
     /// One of our auras came or went. The last one added stands, and any removal clears it,
-    /// whatever else we hold (`0x71ea00` stores zeros).
-    pub(crate) fn aura_moved(&mut self, spell: &SpellDisplay, removed: bool) {
+    /// whatever else we hold (`0x71ea00` stores zeros). The move, for a spell of the type.
+    pub(crate) fn aura_moved(
+        &mut self,
+        id: u32,
+        spell: &SpellDisplay,
+        removed: bool,
+    ) -> Option<VisionMoved> {
+        let mut moved = None;
         for (i, &aura) in spell.effect_apply_aura.iter().enumerate() {
             if aura != SPELL_AURA_CREATURE_VISION {
                 continue;
@@ -43,7 +59,12 @@ impl CreatureVision {
                     players_only: spell.effect_misc_value_b[i] & 1 != 0,
                 }
             };
+            moved = Some(VisionMoved {
+                vision: *self,
+                spell: id,
+            });
         }
+        moved
     }
 }
 
@@ -97,7 +118,16 @@ fn pick_display(slots: [u32; 4], roll: u32) -> Option<u32> {
     (set != 0).then(|| slots[(roll % set) as usize])
 }
 
-/// Give each unit its creature and take it back (`0x72e270`), ahead of the display swap.
+/// What a [`VisionMoved`] plays: the kit's id from the catalogs, and the kit lane.
+type VisionKits<'w, 's> = (
+    Option<Res<'w, SpellVisuals>>,
+    Option<ResMut<'w, PlaySeq>>,
+    Option<ResMut<'w, Messages<KitPush>>>,
+    Local<'s, Vec<VisionMoved>>,
+);
+
+/// Play each aura move's kit on the units it changes (`0x6d7320`), then give each unit its creature
+/// and take it back (`0x72e270`), ahead of the display swap.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system's inputs
 pub(super) fn update_seen_as(
     mut commands: Commands,
@@ -117,7 +147,11 @@ pub(super) fn update_seen_as(
     reputations: Option<Res<Reputations>>,
     group: Option<Res<crate::ui_party::GroupState>>,
     net: Option<Res<NetCommands>>,
+    mut moved: MessageReader<VisionMoved>,
+    (visuals, mut play_seq, mut pushes, mut moves): VisionKits,
 ) {
+    moves.clear();
+    moves.extend(moved.read());
     let (Some(names), Some(net)) = (names, net) else {
         return;
     };
@@ -130,13 +164,13 @@ pub(super) fn update_seen_as(
         if !matches!(net_entity.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
         }
-        // Nothing to give and nothing to take back.
-        if vision.entry == 0 && worn.is_none() {
+        // Nothing to give, nothing to take back and nothing to play.
+        if vision.entry == 0 && worn.is_none() && moves.is_empty() {
             continue;
         }
-        let changed = vision.entry != 0
-            && is_changed_unit(
-                *vision,
+        let passes = |vision: CreatureVision| {
+            is_changed_unit(
+                vision,
                 types.of(store),
                 own,
                 net_entity.kind == EntityKind::Player,
@@ -153,7 +187,31 @@ pub(super) fn update_seen_as(
                         )
                     })
                 },
-            );
+            )
+        };
+        for &VisionMoved { vision, spell } in moves.iter() {
+            let kit = spells
+                .as_deref()
+                .zip(visuals.as_deref())
+                .and_then(|(s, v)| {
+                    let visual = spell_visual_id(s.catalog.get(spell)?);
+                    Some(v.0.stages(visual)?.target_impact).filter(|&kit| kit != 0)
+                });
+            let (Some(kit_id), Some(seq), Some(pushes)) = (kit, play_seq.as_mut(), pushes.as_mut())
+            else {
+                continue;
+            };
+            if passes(vision) {
+                // The play's type 6 is type 1's case (`0x745d7c`).
+                pushes.write(KitPush {
+                    entity,
+                    kit_id,
+                    seq: seq.next(),
+                    stage: 1,
+                });
+            }
+        }
+        let changed = vision.entry != 0 && passes(*vision);
         if !changed {
             if worn.is_some() {
                 commands.entity(entity).remove::<SeenAsCreature>();
@@ -193,10 +251,12 @@ fn end_session_vision(mut vision: ResMut<CreatureVision>) {
 }
 
 pub(super) fn register(app: &mut App) {
-    app.init_resource::<CreatureVision>().add_systems(
-        OnExit(crate::char_select::ClientState::InWorld),
-        end_session_vision,
-    );
+    app.init_resource::<CreatureVision>()
+        .add_message::<VisionMoved>()
+        .add_systems(
+            OnExit(crate::char_select::ClientState::InWorld),
+            end_session_vision,
+        );
 }
 
 #[cfg(test)]
