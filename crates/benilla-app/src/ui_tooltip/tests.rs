@@ -93,6 +93,9 @@ impl TestCtx {
             item_dbc: None,
             skill_lines: self.skill_lines.as_ref(),
             spell_mods: &self.spell_mods,
+            slots: None,
+            bound: None,
+            pet_bar: None,
             get: self.get.as_ref(),
             known: &NO_SPELLS,
             auras: None,
@@ -218,6 +221,110 @@ fn a_pet_view_costs_seduction_from_the_pets_base_mana() {
     let v = spell_tooltip_view(6358, &spells, &mut t.pet_ctx(&objects, Some(&player), None))
         .expect("Seduction view");
     assert_eq!(v.cost, None);
+}
+
+/// The cast line's mana test is signed (`0x624564`): a null caster's -1 (`0x8012fd`) reads "Instant".
+#[test]
+fn an_instant_mana_spell_without_a_caster_reads_instant() {
+    use benilla_formats::{SpellCatalog, SpellDisplay};
+    let _data = benilla_formats::wow_data_or_skip!();
+    const SPELL: u32 = 900_701;
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [(
+            SPELL,
+            SpellDisplay {
+                id: SPELL,
+                name: "Instant".into(),
+                mana_cost: 100,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let player = ObjectStore(unit(60, 1373));
+    let mut ctx = t.ctx_for(&objects, 0, None, Some(&player));
+    ctx.caster = ViewCaster::Pet(None);
+    let v = spell_tooltip_view(SPELL, &spells, &mut ctx).expect("the pet view");
+    assert_eq!(v.cast_time.as_deref(), Some("Instant"), "no pet");
+    let mut ctx = t.ctx_for(&objects, 0, None, Some(&player));
+    ctx.caster = ViewCaster::Inspect(None);
+    let v = spell_tooltip_view(SPELL, &spells, &mut ctx).expect("the inspect view");
+    assert_eq!(v.cast_time.as_deref(), Some("Instant"), "no inspect target");
+    let pet = unit(60, 0);
+    let mut ctx = t.ctx_for(&objects, 0, None, Some(&player));
+    ctx.caster = ViewCaster::Pet(Some(&pet));
+    let v = spell_tooltip_view(SPELL, &spells, &mut ctx).expect("the pet view");
+    assert_eq!(
+        v.cast_time.as_deref(),
+        Some("Instant cast"),
+        "a pet pays the cost"
+    );
+}
+
+/// A channeled spell's negative cast time still reads "Channeled": the channel arm (`0x6244ee`) precedes the negative-time arm (`0x62450d`).
+#[test]
+fn a_channeled_spell_with_a_negative_time_reads_channeled() {
+    const VOLLEY: u32 = 58434;
+    let Some(spells) = real_spells() else { return };
+    let d = spells.catalog.get(VOLLEY).expect("Volley 58434");
+    assert!(d.tooltip_channeled(), "AttributesEx {:#x}", d.attributes_ex);
+    assert!(d.tooltip_on_next_ranged(), "Attributes {:#x}", d.attributes);
+    let row = spells
+        .cast_times
+        .get(d.casting_time_index)
+        .expect("Volley's cast-time row");
+    assert!(
+        row.resolved_ms(80, d.base_level) < 0,
+        "the negative time the channel arm precedes"
+    );
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let player = ObjectStore(unit(80, 1000));
+    let v = spell_tooltip_view(
+        VOLLEY,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&player)),
+    )
+    .expect("the Volley view");
+    assert_eq!(v.cast_time.as_deref(), Some("Channeled"));
+}
+
+/// `AttributesEx6` `0x1` empties the cooldown cell (`0x62459f`-`0x6245a6`).
+#[test]
+fn a_hidden_cooldown_leaves_its_cell_empty() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let player = ObjectStore(unit(80, 1000));
+    let mut cell = |id: u32, spells: &Spells| {
+        spell_tooltip_view(id, spells, &mut t.ctx_for(&objects, 0, None, Some(&player)))
+            .expect("the view")
+            .cooldown
+    };
+    let mut spells = Spells::empty_for_tests();
+    for (ex6, want) in [(0x0, Some("1 min cooldown")), (0x1, None)] {
+        let d = benilla_formats::SpellDisplay {
+            attributes_ex6: ex6,
+            recovery_ms: 60_000,
+            ..Default::default()
+        };
+        spells.catalog =
+            benilla_formats::SpellCatalog::from_displays([(1, d)].into_iter().collect());
+        assert_eq!(cell(1, &spells).as_deref(), want, "{ex6:#x}");
+    }
+    // Chimera Shot - Scorpid, 60 s in the shipped row.
+    const SCORPID: u32 = 53359;
+    let Some(shipped) = real_spells() else { return };
+    let d = shipped.catalog.get(SCORPID).expect("53359");
+    assert_eq!(d.recovery_ms.max(d.category_recovery_ms), 60_000);
+    assert_eq!(cell(SCORPID, &shipped), None);
 }
 
 /// The `$g`/`$G` branch reads the active player's `UNIT_FIELD_BYTES_0` byte 2: the first form on 0,
@@ -2941,4 +3048,123 @@ fn the_owner_line_names_an_uncached_owner_as_the_by_guid_name_does() {
             quest_lines(&app)
         );
     }
+}
+
+/// The cost cell's per-second part and `$p` read `0x7ff100`: the skill rank over five, op 14, and 0 with no caster unit.
+#[test]
+fn the_per_second_cost_follows_the_rank_and_op_14() {
+    use benilla_formats::{SkillLineCatalog, SpellCatalog, SpellDisplay};
+    use benilla_protocol::field as f;
+    const SPELL: u32 = 900_501;
+    const LINE: u32 = 65;
+    const ME: u64 = 0x10;
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [(
+            SPELL,
+            SpellDisplay {
+                id: SPELL,
+                name: "Funnel".into(),
+                description: Some("Drains $p per sec.".into()),
+                mana_cost: 10,
+                mana_per_second: 10,
+                mana_per_second_per_level: 3,
+                base_level: 10,
+                spell_family: 3,
+                spell_family_flags: 1 << 5,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let mut t = TestCtx::new();
+    t.skill_lines = Some(SkillLineCatalog::from_spell_lines([(SPELL, LINE)]));
+    t.spell_mods.set_class_family(3);
+    t.spell_mods.set(true, 5, crate::spell::OP_COST, 100);
+    t.spell_mods.set(false, 5, crate::spell::OP_COST, -50);
+    let base = f::FIELD_PLAYER_SKILL_INFO_1_1;
+    let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+        (f::FIELD_OBJECT_TYPE, 0x19),
+        (f::FIELD_OBJECT_GUID, ME as u32),
+        (f::FIELD_OBJECT_GUID + 1, (ME >> 32) as u32),
+        (f::FIELD_UNIT_HEALTH, 100),
+        (f::FIELD_UNIT_LEVEL, 60),
+        (f::FIELD_UNIT_BASE_MANA, 1000),
+        (base, LINE),
+        (base + 1, 100u32 | 375 << 16),
+    ]));
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let v = spell_tooltip_view(
+        SPELL,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&store)),
+    )
+    .expect("view");
+    // Per second: (10 + 3 * (20 - 10)) * 50% = 20; flat: (10 + 100) * 50% = 55.
+    assert_eq!(v.cost.as_deref(), Some("55 Mana, plus 20 per sec"));
+    assert!(
+        v.description.contains("Drains 20 per sec."),
+        "{}",
+        v.description
+    );
+    // No caster: cost -1 (`0x8012fd`) leaves the cell empty, and `$p` reads 0 (`0x7ff107`).
+    let v =
+        spell_tooltip_view(SPELL, &spells, &mut t.ctx_for(&objects, 0, None, None)).expect("view");
+    assert_eq!(v.cost, None);
+    assert!(
+        v.description.contains("Drains 0 per sec."),
+        "{}",
+        v.description
+    );
+}
+
+/// The cost cell divides both columns by the power's display scale before its tests (`0x623bfe`, `0x623c15`, `0x623d8a`-`0x623d9a`).
+#[test]
+fn the_cost_cell_divides_before_it_tests_its_columns() {
+    use benilla_formats::{SpellCatalog, SpellDisplay};
+    let _data = benilla_formats::wow_data_or_skip!();
+    let spell = |id: u32, mana_cost: u32, per_second: u32| {
+        (
+            id,
+            SpellDisplay {
+                id,
+                name: "Rage".into(),
+                power_type: 1,
+                mana_cost,
+                mana_per_second: per_second,
+                ..Default::default()
+            },
+        )
+    };
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [spell(900_601, 5, 0), spell(900_602, 100, 5)]
+            .into_iter()
+            .collect(),
+    );
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+        (benilla_protocol::field::FIELD_UNIT_LEVEL, 60),
+    ]));
+    let v = spell_tooltip_view(
+        900_601,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&store)),
+    )
+    .expect("view");
+    assert_eq!(v.cost, None, "5 / 10 is 0");
+    let v = spell_tooltip_view(
+        900_602,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&store)),
+    )
+    .expect("view");
+    assert_eq!(v.cost.as_deref(), Some("10 Rage"), "5 / 10 per second is 0");
 }

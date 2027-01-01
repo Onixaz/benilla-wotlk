@@ -208,6 +208,8 @@ pub(crate) struct UsableCtx<'a> {
     pub(crate) cooldowns: &'a Cooldowns,
     /// The talent spell-modifier tables leg 12's cost goes through.
     pub(crate) spell_mods: &'a SpellModifiers,
+    /// The power cost's live inputs (the totem branch's bar and catalog), borrowed once per walk.
+    pub(crate) cost: PowerCostCtx<'a>,
     pub(crate) predicted: Predicted,
     /// Every carried entry's count for the frame ([`crate::ui_items::carried_counts`]).
     pub(crate) carried: &'a std::collections::HashMap<u32, u32>,
@@ -1174,7 +1176,7 @@ pub(crate) fn spell_usable(
     let affordable = if d.power_type == POWER_RUNE {
         ctx.runes.is_some_and(|r| r.has_runes(d, ctx.spell_mods))
     } else {
-        can_afford(d, ctx.store, ctx.spell_mods, ctx.predicted)
+        can_afford(d, ctx.store, ctx.spell_mods, ctx.predicted, &ctx.cost)
     };
     if !affordable {
         return (false, true);
@@ -1182,9 +1184,153 @@ pub(crate) fn spell_usable(
     (true, false)
 }
 
-/// The power-cost lookup (`0x8012f0`) at the caster's own level, the one cost for all its callers.
-pub(crate) fn power_cost(d: &SpellDisplay, store: &ObjectStore, mods: &SpellModifiers) -> u32 {
-    power_cost_at(d, &store.0, store.0.unit_level().unwrap_or(0), mods)
+/// The live values the power cost reads past the unit's fields (`0x8012f0`): the active player, the bar its totem branch walks (`0x5a8c30`), the spell tables and the worn items.
+#[derive(Clone, Copy)]
+pub(crate) struct PowerCostCtx<'a> {
+    pub(crate) player: Option<&'a ObjectStore>,
+    pub(crate) slots: Option<&'a crate::ui_action::ActionSlots>,
+    pub(crate) bound: Option<&'a crate::ui_macro::MacroBoundSpells>,
+    pub(crate) pet_bar: Option<&'a crate::ui_pet::PetBar>,
+    pub(crate) catalog: Option<&'a benilla_formats::SpellCatalog>,
+    pub(crate) skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
+    pub(crate) items: Option<&'a Items>,
+}
+
+impl<'a> PowerCostCtx<'a> {
+    /// No player, action bar, catalog or items: the cost reads its unit's fields alone.
+    pub(crate) const NONE: PowerCostCtx<'a> = PowerCostCtx {
+        player: None,
+        slots: None,
+        bound: None,
+        pet_bar: None,
+        catalog: None,
+        skill_lines: None,
+        items: None,
+    };
+}
+
+/// The caster's spell rank over five (`0x801319`), capped at `maxLevel`: a player's skill, ours alone (`0x6dc330`, `0x6dc1e9`), else the unit's level (`0x71aa70`).
+pub(crate) fn caster_spell_level(
+    d: &SpellDisplay,
+    unit: &benilla_protocol::ObjectFields,
+    ctx: &PowerCostCtx,
+) -> u32 {
+    if unit.object_type() == Some(benilla_protocol::messages::ObjectType::Player) {
+        if let Some(player) = ctx.player.filter(|p| std::ptr::eq(&p.0, unit)) {
+            return crate::spell::player_spell_level(
+                d,
+                d.id,
+                Some(player),
+                ctx.skill_lines,
+                ctx.catalog,
+                ctx.items,
+            );
+        }
+        crate::spell::inspect_spell_level(
+            d,
+            d.id,
+            Some(unit),
+            ctx.player,
+            ctx.skill_lines,
+            ctx.catalog,
+            ctx.items,
+        )
+    } else {
+        crate::spell::pet_spell_level(d, unit.unit_level())
+    }
+}
+
+/// `0x80132d`: the rank only scales the per-level term, so a spell without one skips the read.
+fn cost_level(d: &SpellDisplay, rank: impl FnOnce() -> u32) -> u32 {
+    if d.mana_cost_per_level == 0 {
+        0
+    } else {
+        rank()
+    }
+}
+
+/// `SPELL_EFFECT_CAST_BUTTON` (97): the effect whose misc values name a totem call's bar slots.
+const EFFECT_CAST_BUTTON: u32 = 97;
+/// `AttributesEx7` bit `0x20`: the bar slot's spell is a totem the call's cost sums (`0x8015f3`).
+const ATTR_EX7_TOTEM_COST: u32 = 0x20;
+/// The first totem call bar slot (`0x8015b4`: `+ 0x84`), twelve in all (`0x80158f`, `0x8015a1`).
+const TOTEM_SLOT_BASE: u32 = 132;
+const TOTEM_SLOT_LIMIT: u32 = 12;
+
+/// The totem branch (`0x80154a`-`0x801632`): each effect 97's `(first, count)` adds the whole cost of every bar slot `132 + first + j` whose spell has `AttributesEx7` `0x20`, uncapped and not de-duplicated.
+fn totem_cost(
+    d: &SpellDisplay,
+    unit: &benilla_protocol::ObjectFields,
+    cost: i32,
+    mods: &SpellModifiers,
+    ctx: &PowerCostCtx,
+) -> i32 {
+    let mut cost = cost;
+    for i in 0..3 {
+        if d.effects[i] != EFFECT_CAST_BUTTON {
+            continue;
+        }
+        // `first` below 12 and `first + count` to 12 unsigned (`0x80158f`, `0x8015a1`), `count` above 0 signed (`0x8015ac`).
+        let first = d.effect_misc_value[i] as u32;
+        let count = d.effect_misc_value_b[i];
+        if first >= TOTEM_SLOT_LIMIT
+            || first.wrapping_add(count as u32) > TOTEM_SLOT_LIMIT
+            || count <= 0
+        {
+            continue;
+        }
+        for j in 0..count as u32 {
+            let slot = (first + j + TOTEM_SLOT_BASE) as u8;
+            let spell_id = match ctx.slots {
+                Some(slots) => crate::ui_action::slots::cost_slot_spell(
+                    slot,
+                    slots,
+                    ctx.bound,
+                    ctx.items,
+                    ctx.pet_bar,
+                ),
+                None => 0,
+            };
+            // `0x8015c6`/`0x8015ca`: an empty slot and any high nibble skip; `0x8015ef` misses.
+            if spell_id == 0 || (spell_id as u32) & 0xf000_0000 != 0 {
+                continue;
+            }
+            let Some(inner) = ctx
+                .catalog
+                .and_then(|c| c.get(spell_id as u32))
+                .filter(|inner| inner.attributes_ex7 & ATTR_EX7_TOTEM_COST != 0)
+            else {
+                continue;
+            };
+            let inner_level = cost_level(inner, || caster_spell_level(inner, unit, ctx));
+            cost = cost.wrapping_add(power_cost_at(inner, unit, inner_level, mods, ctx) as i32);
+        }
+    }
+    cost
+}
+
+/// The power cost (`0x8012f0`) of a cast by `store`, at its own spell rank over five.
+pub(crate) fn power_cost(
+    d: &SpellDisplay,
+    store: &ObjectStore,
+    mods: &SpellModifiers,
+    ctx: &PowerCostCtx,
+) -> u32 {
+    let ctx = PowerCostCtx {
+        player: Some(store),
+        ..*ctx
+    };
+    let level = cost_level(d, || {
+        crate::spell::player_spell_level(
+            d,
+            d.id,
+            Some(store),
+            ctx.skill_lines,
+            ctx.catalog,
+            ctx.items,
+        )
+    });
+    power_cost_at(d, &store.0, level, mods, &ctx)
 }
 
 /// The spell's `fint`: `fistp` under the default FPU state, rounding half to even, not truncating.
@@ -1240,6 +1386,7 @@ pub(crate) fn power_cost_at(
     unit: &benilla_protocol::ObjectFields,
     level: u32,
     mods: &SpellModifiers,
+    ctx: &PowerCostCtx,
 ) -> u32 {
     let base = match cost_basis(d) {
         CostBasis::None => 0,
@@ -1254,7 +1401,28 @@ pub(crate) fn power_cost_at(
         + i64::from(weapon_cost(d, unit, mods));
     let cost = cost.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     let cost = mods.apply(d, OP_COST, school_cost(unit, d, cost));
-    u32::try_from(npc_scaled_cost(d, unit, mods, cost)).unwrap_or(0)
+    let cost = npc_scaled_cost(d, unit, mods, cost);
+    // `0x80154a`-`0x801632`: the totem branch runs last, before the final clamp at 0.
+    let cost = if unit.object_type() == Some(benilla_protocol::messages::ObjectType::Player)
+        && d.effects.contains(&EFFECT_CAST_BUTTON)
+    {
+        totem_cost(d, unit, cost, mods, ctx)
+    } else {
+        cost
+    };
+    u32::try_from(cost).unwrap_or(0)
+}
+
+/// The per-second power cost (`0x7ff100`) at the caster's spell level, op 14's percentage on a positive sum alone, truncating (`0x7ff163`-`0x7ff174`).
+pub(crate) fn power_cost_per_second_at(d: &SpellDisplay, level: u32, mods: &SpellModifiers) -> i32 {
+    let cost = (d.mana_per_second as i32).wrapping_add(
+        (d.mana_per_second_per_level as i32)
+            .wrapping_mul((level as i32).wrapping_sub(d.base_level as i32)),
+    );
+    match mods.pct_of(d, OP_COST) {
+        Some(pct) if cost > 0 => cost.wrapping_mul(pct) / 100,
+        _ => cost,
+    }
 }
 
 /// The speed the weapon term reads (`0x801396`-`0x801445`): the form's round time, else the hand's.
@@ -1362,9 +1530,15 @@ pub(crate) fn can_afford(
     store: &ObjectStore,
     mods: &SpellModifiers,
     predicted: Predicted,
+    ctx: &PowerCostCtx,
 ) -> bool {
     let unit = &store.0;
-    let cost = power_cost(d, store, mods);
+    let ctx = PowerCostCtx {
+        player: Some(store),
+        ..*ctx
+    };
+    let level = cost_level(d, || caster_spell_level(d, unit, &ctx));
+    let cost = power_cost_at(d, unit, level, mods, &ctx);
     let health = |on| unit.unit_health_read(on).unwrap_or(0);
     match d.power_type as i32 {
         POWER_HEALTH => cost < health(predicted.health),
@@ -1378,6 +1552,9 @@ pub(crate) fn can_afford(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No bar, catalog or items for the costs in these tests.
+    const NO_COST: PowerCostCtx<'static> = PowerCostCtx::NONE;
     use benilla_protocol::ObjectFields;
 
     /// Both CVars at their default.
@@ -1735,6 +1912,7 @@ mod tests {
             item_dbc: None,
             carried_tools: &[],
             spell_mods,
+            cost: PowerCostCtx::NONE,
             predicted: ON,
             runes: None,
             combo_points: 0,
@@ -2079,14 +2257,20 @@ mod tests {
             ..Default::default()
         };
         // Fire and frost: 130 - 30, times 1 - 0.1.
-        assert_eq!(power_cost(&spell(1 << 2 | 1 << 3), &store, &mods), 90);
+        assert_eq!(
+            power_cost(&spell(1 << 2 | 1 << 3), &store, &mods, &NO_COST),
+            90
+        );
         // Frost and nature: 130 - 30, times 1 - 0.5.
-        assert_eq!(power_cost(&spell(1 << 3 | 1 << 4), &store, &mods), 50);
+        assert_eq!(
+            power_cost(&spell(1 << 3 | 1 << 4), &store, &mods, &NO_COST),
+            50
+        );
         // Fire alone raises the cost by 12 before the cut.
-        assert_eq!(power_cost(&spell(1 << 2), &store, &mods), 128);
+        assert_eq!(power_cost(&spell(1 << 2), &store, &mods, &NO_COST), 128);
         // A mask of a school with no value, and an empty one, leave the cost.
-        assert_eq!(power_cost(&spell(1), &store, &mods), 130);
-        assert_eq!(power_cost(&spell(0), &store, &mods), 130);
+        assert_eq!(power_cost(&spell(1), &store, &mods, &NO_COST), 130);
+        assert_eq!(power_cost(&spell(0), &store, &mods, &NO_COST), 130);
     }
 
     /// Flat, then multiplier, then `SPELLMOD_COST`, each rounding as the reference does.
@@ -2105,7 +2289,7 @@ mod tests {
         mods.set(true, 5, OP_COST, 5);
         mods.set(false, 5, OP_COST, -50);
         // (100 + 10) * 2 = 220, then (220 + 5) * 50 / 100, truncating.
-        assert_eq!(power_cost(&d, &store, &mods), 112);
+        assert_eq!(power_cost(&d, &store, &mods, &NO_COST), 112);
         // `fistp` rounds to nearest with ties to even: 37.5 is 38, 22.5 is 22, 22.6 is 23.
         for (cost, multiplier, shown) in [(50, 0.75, 38), (30, 0.75, 22), (30, 0.7533, 23)] {
             let store = player(&[(COST_MULTIPLIER, pct(multiplier as f32 - 1.0))]);
@@ -2115,7 +2299,7 @@ mod tests {
                 ..Default::default()
             };
             assert_eq!(
-                power_cost(&d, &store, &SpellModifiers::default()),
+                power_cost(&d, &store, &SpellModifiers::default(), &NO_COST),
                 shown,
                 "{cost} at {multiplier}"
             );
@@ -2132,12 +2316,12 @@ mod tests {
             school_mask,
             ..Default::default()
         };
-        assert_eq!(power_cost(&spell(1), &store, &mods), 0);
+        assert_eq!(power_cost(&spell(1), &store, &mods, &NO_COST), 0);
         let free = SpellDisplay {
             school_mask: 2,
             ..Default::default()
         };
-        assert_eq!(power_cost(&free, &store, &mods), 15);
+        assert_eq!(power_cost(&free, &store, &mods, &NO_COST), 15);
     }
 
     /// The power gate pays the modified cost too.
@@ -2153,13 +2337,14 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_POWER1, 80),
             (COST_MULTIPLIER + 2, pct(-0.25)),
         ]);
-        assert_eq!(power_cost(&d, &store, &mods), 75);
-        assert!(can_afford(&d, &store, &mods, ON));
+        assert_eq!(power_cost(&d, &store, &mods, &NO_COST), 75);
+        assert!(can_afford(&d, &store, &mods, ON, &NO_COST));
         assert!(!can_afford(
             &d,
             &player(&[(benilla_protocol::field::FIELD_UNIT_POWER1, 80)]),
             &mods,
-            ON
+            ON,
+            &NO_COST
         ));
     }
 
@@ -2189,7 +2374,7 @@ mod tests {
             ObjectFields::from_pairs(&[(OBJECT_TYPE, ty), (UNIT_LEVEL, level)])
         };
         let cost = |d: &SpellDisplay, u: &ObjectFields| {
-            power_cost_at(d, u, u.unit_level().unwrap_or(0), &mods)
+            power_cost_at(d, u, u.unit_level().unwrap_or(0), &mods, &NO_COST)
         };
         // Level 30 pays half again, level 10 half, and the spell's own level the base.
         assert_eq!(cost(&spell, &unit(TYPE_UNIT, 30)), 135);
@@ -2203,7 +2388,10 @@ mod tests {
         // A level past the table reads 0, which leaves the cost.
         assert_eq!(cost(&spell, &unit(TYPE_UNIT, 101)), 90);
         // The caster's own level, never the per-level term's skill level.
-        assert_eq!(power_cost_at(&spell, &unit(TYPE_UNIT, 30), 7, &mods), 135);
+        assert_eq!(
+            power_cost_at(&spell, &unit(TYPE_UNIT, 30), 7, &mods, &NO_COST),
+            135
+        );
     }
 
     /// The pet bar's gate pays the scaled cost through the same lookup.
@@ -2223,8 +2411,8 @@ mod tests {
                 (benilla_protocol::field::FIELD_UNIT_POWER1, mana),
             ]))
         };
-        assert!(!can_afford(&spell, &pet(134), &mods, ON));
-        assert!(can_afford(&spell, &pet(135), &mods, ON));
+        assert!(!can_afford(&spell, &pet(134), &mods, ON, &NO_COST));
+        assert!(can_afford(&spell, &pet(135), &mods, ON, &NO_COST));
     }
 
     /// `AttributesEx4` bit 10 with the hand `AttributesEx3` bit 24 picks.
@@ -2253,7 +2441,7 @@ mod tests {
         let mut mods = SpellModifiers::default();
         mods.set_weapon_speed(MY_GUID, [2600, 1450]);
         let mine = ObjectFields::from_pairs(&[(OBJECT_GUID, MY_GUID as u32)]);
-        let cost = |d: &SpellDisplay, u: &ObjectFields| power_cost_at(d, u, 0, &mods);
+        let cost = |d: &SpellDisplay, u: &ObjectFields| power_cost_at(d, u, 0, &mods, &NO_COST);
         assert_eq!(cost(&shiv(false), &mine), 46, "main hand, 2.6 s");
         assert_eq!(cost(&shiv(true), &mine), 34, "off hand, 1.45 s floors");
         // Another unit, the charmed one included, is not the active player.
@@ -2426,8 +2614,8 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 4_000),
             (benilla_protocol::field::FIELD_UNIT_BASE_HEALTH, 1_689),
         ]);
-        assert_eq!(power_cost(&bloodrage, &with_gear, &mods), 337);
-        assert!(can_afford(&bloodrage, &with_gear, &mods, ON));
+        assert_eq!(power_cost(&bloodrage, &with_gear, &mods, &NO_COST), 337);
+        assert!(can_afford(&bloodrage, &with_gear, &mods, ON, &NO_COST));
         assert_eq!(walk(&bloodrage, &with_gear), (true, false));
 
         let below_cost = player(&[
@@ -2435,7 +2623,7 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 4_000),
             (benilla_protocol::field::FIELD_UNIT_BASE_HEALTH, 1_689),
         ]);
-        assert!(!can_afford(&bloodrage, &below_cost, &mods, ON));
+        assert!(!can_afford(&bloodrage, &below_cost, &mods, ON, &NO_COST));
         assert_eq!(walk(&bloodrage, &below_cost), (false, true));
 
         let equal_cost = player(&[
@@ -2443,7 +2631,7 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 4_000),
             (benilla_protocol::field::FIELD_UNIT_BASE_HEALTH, 1_689),
         ]);
-        assert!(!can_afford(&bloodrage, &equal_cost, &mods, ON));
+        assert!(!can_afford(&bloodrage, &equal_cost, &mods, ON, &NO_COST));
         assert_eq!(walk(&bloodrage, &equal_cost), (false, true));
 
         let without_gear = player(&[
@@ -2451,7 +2639,7 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 1_689),
             (benilla_protocol::field::FIELD_UNIT_BASE_HEALTH, 1_689),
         ]);
-        assert_eq!(power_cost(&bloodrage, &without_gear, &mods), 337);
+        assert_eq!(power_cost(&bloodrage, &without_gear, &mods, &NO_COST), 337);
     }
 
     /// The power check (`0x8017e0`): health must exceed a `POWER_HEALTH` cost, -1 reads health
@@ -2470,12 +2658,12 @@ mod tests {
                 (benilla_protocol::field::FIELD_UNIT_POWER1, 0),
             ])
         };
-        assert!(can_afford(&flat(-2), &health(101), &mods, ON));
-        assert!(!can_afford(&flat(-2), &health(100), &mods, ON));
-        assert!(!can_afford(&flat(-2), &health(99), &mods, ON));
-        assert!(can_afford(&flat(-1), &health(101), &mods, ON));
-        assert!(can_afford(&flat(-1), &health(100), &mods, ON));
-        assert!(!can_afford(&flat(-1), &health(99), &mods, ON));
+        assert!(can_afford(&flat(-2), &health(101), &mods, ON, &NO_COST));
+        assert!(!can_afford(&flat(-2), &health(100), &mods, ON, &NO_COST));
+        assert!(!can_afford(&flat(-2), &health(99), &mods, ON, &NO_COST));
+        assert!(can_afford(&flat(-1), &health(101), &mods, ON, &NO_COST));
+        assert!(can_afford(&flat(-1), &health(100), &mods, ON, &NO_COST));
+        assert!(!can_afford(&flat(-1), &health(99), &mods, ON, &NO_COST));
         assert!(can_afford(
             &flat(0),
             &player(&[
@@ -2483,7 +2671,8 @@ mod tests {
                 (benilla_protocol::field::FIELD_UNIT_POWER1, 100)
             ]),
             &mods,
-            ON
+            ON,
+            &NO_COST
         ));
         assert!(!can_afford(
             &flat(0),
@@ -2492,7 +2681,8 @@ mod tests {
                 (benilla_protocol::field::FIELD_UNIT_POWER1, 99)
             ]),
             &mods,
-            ON
+            ON,
+            &NO_COST
         ));
     }
 
@@ -2506,9 +2696,9 @@ mod tests {
             ..Default::default()
         };
         let mut store = player(&[(benilla_protocol::field::FIELD_UNIT_HEALTH, 100)]);
-        assert!(!can_afford(&spell, &store, &mods, ON));
+        assert!(!can_afford(&spell, &store, &mods, ON, &NO_COST));
         assert!(store.0.set_predicted_health(101));
-        assert!(can_afford(&spell, &store, &mods, ON));
+        assert!(can_afford(&spell, &store, &mods, ON, &NO_COST));
     }
 
     /// With its CVar at 0 the check reads the field: health under `predictedHealth`, power and
@@ -2543,9 +2733,18 @@ mod tests {
             (0, power_off, health_off),
         ] {
             let spell = flat(power_type);
-            assert!(can_afford(&spell, &store, &mods, ON), "{power_type}");
-            assert!(can_afford(&spell, &store, &mods, other), "{power_type}");
-            assert!(!can_afford(&spell, &store, &mods, off), "{power_type}");
+            assert!(
+                can_afford(&spell, &store, &mods, ON, &NO_COST),
+                "{power_type}"
+            );
+            assert!(
+                can_afford(&spell, &store, &mods, other, &NO_COST),
+                "{power_type}"
+            );
+            assert!(
+                !can_afford(&spell, &store, &mods, off, &NO_COST),
+                "{power_type}"
+            );
         }
     }
 
@@ -2582,7 +2781,11 @@ mod tests {
                 mana_cost_pct: 20,
                 ..Default::default()
             };
-            assert_eq!(power_cost(&spell, &store, &mods), cost, "type {power_type}");
+            assert_eq!(
+                power_cost(&spell, &store, &mods, &NO_COST),
+                cost,
+                "type {power_type}"
+            );
         }
     }
 
@@ -2604,19 +2807,19 @@ mod tests {
         let mut mods = SpellModifiers::default();
         mods.set_class_family(3);
         assert_eq!(
-            power_cost(&d, &store, &mods),
+            power_cost(&d, &store, &mods, &NO_COST),
             100,
             "no packet yet — the flat DBC cost"
         );
         assert!(
-            !can_afford(&d, &store, &mods, ON),
+            !can_afford(&d, &store, &mods, ON, &NO_COST),
             "80 mana does not buy a 100 mana spell"
         );
 
         mods.set(false, 5, OP_COST, -30);
-        assert_eq!(power_cost(&d, &store, &mods), 70);
+        assert_eq!(power_cost(&d, &store, &mods, &NO_COST), 70);
         assert!(
-            can_afford(&d, &store, &mods, ON),
+            can_afford(&d, &store, &mods, ON, &NO_COST),
             "the talent brings it inside the pool, so the cast attempt must send the cast"
         );
 
@@ -2625,7 +2828,7 @@ mod tests {
             spell_family: 4,
             ..d
         };
-        assert_eq!(power_cost(&other_class, &store, &mods), 100);
+        assert_eq!(power_cost(&other_class, &store, &mods, &NO_COST), 100);
     }
 
     /// Each gate trips alone; only the power leg raises notEnoughMana.
@@ -3431,6 +3634,7 @@ mod tests {
                 item_dbc: None,
                 carried_tools: &[],
                 spell_mods: &SpellModifiers::default(),
+                cost: PowerCostCtx::NONE,
                 predicted: ON,
                 runes: None,
                 combo_points: 0,
@@ -4193,6 +4397,471 @@ mod tests {
         };
         assert_eq!(walk(None), (false, false), "main hand alone");
         assert_eq!(walk(Some(OFF)), (true, false), "both hands");
+    }
+
+    /// One bar slot word for the totem-cost tests.
+    fn slot_word(slot: u8, action: u32, kind: u8) -> benilla_protocol::messages::ActionButton {
+        benilla_protocol::messages::ActionButton { slot, action, kind }
+    }
+
+    /// A totem spell row for the cost tests: `AttributesEx7` `0x20` when `totem`.
+    fn totem_spell(id: u32, mana_cost: u32, totem: bool) -> (u32, SpellDisplay) {
+        (
+            id,
+            SpellDisplay {
+                id,
+                mana_cost,
+                attributes_ex7: if totem { 0x20 } else { 0 },
+                ..Default::default()
+            },
+        )
+    }
+
+    /// A spell carrying effect 97 on all three slots, each naming `(first, count)`.
+    fn call_spell(mana_cost: u32, effects: [(i32, i32); 3]) -> SpellDisplay {
+        SpellDisplay {
+            mana_cost,
+            effects: [EFFECT_CAST_BUTTON; 3],
+            effect_misc_value: effects.map(|e| e.0),
+            effect_misc_value_b: effects.map(|e| e.1),
+            ..Default::default()
+        }
+    }
+
+    /// The caster's fields: object type `ty` at level 60.
+    fn cost_caster(ty: u32) -> ObjectFields {
+        ObjectFields::from_pairs(&[(OBJECT_TYPE, ty), (UNIT_LEVEL, 60)])
+    }
+
+    /// The bar state the totem branch reads, owned for one test.
+    struct TotemBar {
+        slots: crate::ui_action::ActionSlots,
+        bound: crate::ui_macro::MacroBoundSpells,
+        pet_bar: crate::ui_pet::PetBar,
+        items: Items,
+        catalog: benilla_formats::SpellCatalog,
+    }
+
+    impl TotemBar {
+        fn new(rows: Vec<(u32, SpellDisplay)>) -> Self {
+            Self {
+                slots: Default::default(),
+                bound: Default::default(),
+                pet_bar: Default::default(),
+                items: Default::default(),
+                catalog: benilla_formats::SpellCatalog::from_displays(rows.into_iter().collect()),
+            }
+        }
+
+        fn set(&mut self, slot: u8, action: u32, kind: u8) -> &mut Self {
+            self.slots
+                .buttons
+                .insert(slot, slot_word(slot, action, kind));
+            self
+        }
+
+        fn ctx(&self) -> PowerCostCtx<'_> {
+            PowerCostCtx {
+                player: None,
+                slots: Some(&self.slots),
+                bound: Some(&self.bound),
+                pet_bar: Some(&self.pet_bar),
+                catalog: Some(&self.catalog),
+                skill_lines: None,
+                items: Some(&self.items),
+            }
+        }
+    }
+
+    fn call_cost(bar: &TotemBar, call: &SpellDisplay, caster: &ObjectFields) -> u32 {
+        power_cost_at(call, caster, 60, &SpellModifiers::default(), &bar.ctx())
+    }
+
+    #[test]
+    fn a_pet_caster_takes_no_totem_branch() {
+        use benilla_protocol::messages::ACTION_KIND_SPELL;
+        let mut bar = TotemBar::new(vec![totem_spell(101, 40, true)]);
+        bar.set(132, 101, ACTION_KIND_SPELL);
+        let call = call_spell(10, [(0, 1), (0, 0), (0, 0)]);
+        assert_eq!(call_cost(&bar, &call, &cost_caster(TYPE_PLAYER)), 50);
+        assert_eq!(call_cost(&bar, &call, &cost_caster(TYPE_UNIT)), 10);
+    }
+
+    #[test]
+    fn a_spell_without_effect_97_takes_no_totem_branch() {
+        use benilla_protocol::messages::ACTION_KIND_SPELL;
+        let mut bar = TotemBar::new(vec![totem_spell(101, 40, true)]);
+        bar.set(132, 101, ACTION_KIND_SPELL);
+        // Another effect whose misc values would name slot 132 if effect 97 were not tested.
+        let plain = SpellDisplay {
+            mana_cost: 10,
+            effects: [6, 0, 0],
+            effect_misc_value: [0, 0, 0],
+            effect_misc_value_b: [1, 0, 0],
+            ..Default::default()
+        };
+        assert_eq!(call_cost(&bar, &plain, &cost_caster(TYPE_PLAYER)), 10);
+    }
+
+    #[test]
+    fn the_slot_range_bounds_read_unsigned() {
+        use benilla_protocol::messages::ACTION_KIND_SPELL;
+        let mut bar = TotemBar::new(vec![totem_spell(101, 40, true), totem_spell(102, 50, true)]);
+        bar.set(131, 102, ACTION_KIND_SPELL);
+        bar.set(132, 101, ACTION_KIND_SPELL);
+        bar.set(142, 101, ACTION_KIND_SPELL);
+        bar.set(143, 102, ACTION_KIND_SPELL);
+        bar.set(144, 102, ACTION_KIND_SPELL);
+        let cost = |first, count| {
+            call_cost(
+                &bar,
+                &call_spell(10, [(first, count), (0, 0), (0, 0)]),
+                &cost_caster(TYPE_PLAYER),
+            )
+        };
+        assert_eq!(cost(12, 1), 10, "first 12 skips");
+        // -1 wraps the sum to 0: only the unsigned first < 12 check refuses slot 131's totem.
+        assert_eq!(cost(-1, 1), 10, "a negative first reads unsigned");
+        assert_eq!(cost(10, 3), 10, "first + count 13 skips");
+        assert_eq!(cost(10, 2), 100, "first + count 12 counts both");
+        assert_eq!(cost(0, 0), 10, "count 0 skips");
+        assert_eq!(cost(10, -1), 10, "count negative skips");
+        assert_eq!(cost(4, -4), 10, "count negative after the sum check");
+    }
+
+    #[test]
+    fn a_slot_s_spell_must_be_a_totem_and_empty_slots_are_skipped() {
+        use benilla_protocol::messages::ACTION_KIND_SPELL;
+        // A trap row at id 0: an empty slot's 0 must skip before the lookup (`0x8015c6`).
+        let mut bar = TotemBar::new(vec![
+            totem_spell(101, 40, true),
+            totem_spell(102, 30, false),
+            totem_spell(0, 77, true),
+        ]);
+        bar.set(132, 102, ACTION_KIND_SPELL);
+        let call = call_spell(10, [(0, 1), (0, 0), (0, 0)]);
+        let p = cost_caster(TYPE_PLAYER);
+        assert_eq!(call_cost(&bar, &call, &p), 10, "no AttributesEx7 0x20");
+        bar.set(132, 101, ACTION_KIND_SPELL);
+        assert_eq!(call_cost(&bar, &call, &p), 50, "a totem");
+        bar.set(132, 999, ACTION_KIND_SPELL);
+        assert_eq!(call_cost(&bar, &call, &p), 10, "row missing");
+        bar.slots.buttons.clear();
+        assert_eq!(call_cost(&bar, &call, &p), 10, "empty slot");
+    }
+
+    #[test]
+    fn macro_and_item_slots_resolve_their_bound_or_use_spell() {
+        use benilla_protocol::messages::{ItemUseSpell, ACTION_KIND_ITEM, ACTION_KIND_MACRO};
+        use benilla_ui::frames::macros::run::BoundSpell;
+        // Rows the skips must refuse: an unresolved macro's -1 (`0x8015ca`) and an empty slot's 0 (`0x8015c6`).
+        let mut bar = TotemBar::new(vec![
+            totem_spell(101, 40, true),
+            totem_spell(102, 30, true),
+            totem_spell(u32::MAX, 1000, true),
+            totem_spell(0, 1000, true),
+        ]);
+        let p = cost_caster(TYPE_PLAYER);
+        let call = call_spell(10, [(0, 2), (0, 0), (0, 0)]);
+        bar.bound.0.insert(7, BoundSpell::Spell(101));
+        bar.set(132, 7, ACTION_KIND_MACRO);
+        bar.bound.0.insert(8, BoundSpell::PetSpell(102));
+        bar.set(133, 8, ACTION_KIND_MACRO);
+        assert_eq!(call_cost(&bar, &call, &p), 80, "bound spells");
+        let item = |spell_id| {
+            let mut t = crate::items::test_template("Totem Item");
+            t.use_spell = Some(ItemUseSpell {
+                spell_id,
+                cooldown_ms: 0,
+                category: 0,
+                category_cooldown_ms: 0,
+            });
+            t
+        };
+        bar.items.insert_template(500, Some(item(101)));
+        bar.items.insert_template(501, Some(item(102)));
+        bar.slots.buttons.clear();
+        bar.set(132, 500, ACTION_KIND_ITEM);
+        bar.bound.0.insert(9, BoundSpell::Item(501));
+        bar.set(133, 9, ACTION_KIND_MACRO);
+        assert_eq!(call_cost(&bar, &call, &p), 80, "item use spells");
+        bar.bound.0.insert(10, BoundSpell::Unresolved);
+        bar.set(133, 10, ACTION_KIND_MACRO);
+        assert_eq!(call_cost(&bar, &call, &p), 50, "unresolved macro -1");
+        bar.bound.0.insert(11, BoundSpell::None);
+        bar.set(133, 11, ACTION_KIND_MACRO);
+        assert_eq!(call_cost(&bar, &call, &p), 50, "a macro without a spell");
+        bar.set(133, 9999, ACTION_KIND_ITEM);
+        assert_eq!(call_cost(&bar, &call, &p), 50, "item template missing");
+        let mut pet = crate::ui_pet::PetBar::default();
+        pet.spells.pet_guid = 0x77;
+        pet.spells.bar[0] = benilla_protocol::messages::PetActionEntry::from((1u32 << 24) | 102);
+        bar.pet_bar = pet;
+        bar.set(133, 0, crate::ui_action::ACTION_KIND_PET);
+        assert_eq!(call_cost(&bar, &call, &p), 80, "pet action spell");
+    }
+
+    #[test]
+    fn every_effect_sums_and_a_slot_named_twice_counts_twice() {
+        use benilla_protocol::messages::ACTION_KIND_SPELL;
+        let mut bar = TotemBar::new(vec![totem_spell(101, 40, true), totem_spell(102, 30, true)]);
+        bar.set(132, 101, ACTION_KIND_SPELL);
+        bar.set(133, 102, ACTION_KIND_SPELL);
+        let p = cost_caster(TYPE_PLAYER);
+        let two = call_spell(10, [(0, 1), (1, 1), (0, 0)]);
+        assert_eq!(call_cost(&bar, &two, &p), 80, "two effects");
+        let twice = call_spell(10, [(0, 1), (0, 1), (0, 0)]);
+        assert_eq!(call_cost(&bar, &twice, &p), 90, "one slot twice");
+    }
+
+    #[test]
+    fn an_inner_totem_pays_its_own_percentage_and_op_14_before_the_sum() {
+        use benilla_protocol::messages::ACTION_KIND_SPELL;
+        let inner = SpellDisplay {
+            id: 101,
+            mana_cost: 100,
+            mana_cost_pct: 20,
+            attributes_ex7: 0x20,
+            spell_family: 3,
+            spell_family_flags: 1 << 5,
+            ..Default::default()
+        };
+        let mut bar = TotemBar::new(vec![(101, inner), totem_spell(102, 30, true)]);
+        bar.set(132, 101, ACTION_KIND_SPELL);
+        bar.set(133, 102, ACTION_KIND_SPELL);
+        // Base mana 500: the inner spell's 20% adds 100; op 14's flat +10 then 50% scales it.
+        let caster = ObjectFields::from_pairs(&[
+            (OBJECT_TYPE, TYPE_PLAYER),
+            (UNIT_LEVEL, 60),
+            (benilla_protocol::field::FIELD_UNIT_BASE_MANA, 500),
+        ]);
+        let mut mods = SpellModifiers::default();
+        mods.set_class_family(3);
+        mods.set(true, 5, OP_COST, 10);
+        mods.set(false, 5, OP_COST, -50);
+        let call = call_spell(10, [(0, 2), (0, 0), (0, 0)]);
+        // The call (family 0) pays no op 14: 10 + 30 + ((100 + 100) + 10) * 50 / 100.
+        assert_eq!(power_cost_at(&call, &caster, 60, &mods, &bar.ctx()), 145);
+    }
+
+    #[test]
+    fn the_final_clamp_runs_after_the_sum() {
+        use benilla_protocol::messages::ACTION_KIND_SPELL;
+        let mut bar = TotemBar::new(vec![
+            totem_spell(101, 30, true),
+            totem_spell(102, 200, true),
+        ]);
+        bar.set(132, 101, ACTION_KIND_SPELL);
+        bar.set(133, 102, ACTION_KIND_SPELL);
+        let call = SpellDisplay {
+            mana_cost: 0,
+            effects: [EFFECT_CAST_BUTTON; 3],
+            effect_misc_value: [0, 1, 0],
+            effect_misc_value_b: [1, 1, 0],
+            spell_family: 3,
+            spell_family_flags: 1 << 5,
+            ..Default::default()
+        };
+        let caster = cost_caster(TYPE_PLAYER);
+        // The call's own op 14 flat -100 drives it below zero; the inner costs add after.
+        let mut mods = SpellModifiers::default();
+        mods.set_class_family(3);
+        mods.set(true, 5, OP_COST, -100);
+        assert_eq!(
+            power_cost_at(&call, &caster, 60, &mods, &bar.ctx()),
+            130,
+            "-100 + 30 + 200"
+        );
+        bar.slots.buttons.remove(&133);
+        assert_eq!(
+            power_cost_at(&call, &caster, 60, &mods, &bar.ctx()),
+            0,
+            "-100 + 30 + 30 clamps at 0"
+        );
+    }
+
+    /// A player skill slot: `line` at `value`, max 375.
+    fn skill_cell(slot: u16, line: u32, value: u16) -> [(u16, u32); 2] {
+        let base = benilla_protocol::field::FIELD_PLAYER_SKILL_INFO_1_1 + 3 * slot;
+        [(base, line), (base + 1, u32::from(value) | 375 << 16)]
+    }
+
+    #[test]
+    fn the_per_level_term_reads_the_spells_rank_over_five() {
+        use benilla_formats::SkillLineCatalog;
+        const SPELL: u32 = 700;
+        const LINE: u32 = 65;
+        let spell = |max_level| SpellDisplay {
+            id: SPELL,
+            mana_cost: 100,
+            mana_cost_per_level: 3,
+            base_level: 10,
+            max_level,
+            ..Default::default()
+        };
+        let skill = SkillLineCatalog::from_spell_lines([(SPELL, LINE)]);
+        let mut fields = vec![
+            (OBJECT_TYPE, TYPE_PLAYER),
+            (UNIT_LEVEL, 60),
+            (OBJECT_GUID, MY_GUID as u32),
+            (OBJECT_GUID + 1, (MY_GUID >> 32) as u32),
+        ];
+        fields.extend(skill_cell(0, LINE, 100));
+        let store = ObjectStore(ObjectFields::from_pairs(&fields));
+        let ctx = PowerCostCtx {
+            player: Some(&store),
+            slots: None,
+            bound: None,
+            pet_bar: None,
+            catalog: None,
+            skill_lines: Some(&skill),
+            items: None,
+        };
+        // 100 skill over five is 20: 100 + 3 * (20 - 10), not the unit level 60.
+        assert_eq!(
+            power_cost(&spell(0), &store, &SpellModifiers::default(), &ctx),
+            130
+        );
+        // `maxLevel` 15 caps the rank at 15.
+        assert_eq!(
+            power_cost(&spell(15), &store, &SpellModifiers::default(), &ctx),
+            115
+        );
+        // A pet reads its own level times five, capped by `maxLevel`.
+        let pet = ObjectStore(ObjectFields::from_pairs(&[
+            (OBJECT_TYPE, TYPE_UNIT),
+            (UNIT_LEVEL, 12),
+        ]));
+        let pet_ctx = PowerCostCtx {
+            player: Some(&store),
+            ..ctx
+        };
+        assert_eq!(caster_spell_level(&spell(0), &pet.0, &pet_ctx), 12);
+        // `maxLevel` 10 caps a level-12 pet's rank at 10.
+        assert_eq!(caster_spell_level(&spell(10), &pet.0, &pet_ctx), 10);
+        let pet_mana = ObjectStore(ObjectFields::from_pairs(&[
+            (OBJECT_TYPE, TYPE_UNIT),
+            (UNIT_LEVEL, 12),
+            (benilla_protocol::field::FIELD_UNIT_POWER1, 106),
+        ]));
+        assert!(can_afford(
+            &spell(15),
+            &pet_mana,
+            &SpellModifiers::default(),
+            ON,
+            &pet_ctx
+        ));
+        let pet_low = ObjectStore(ObjectFields::from_pairs(&[
+            (OBJECT_TYPE, TYPE_UNIT),
+            (UNIT_LEVEL, 12),
+            (benilla_protocol::field::FIELD_UNIT_POWER1, 105),
+        ]));
+        assert!(!can_afford(
+            &spell(15),
+            &pet_low,
+            &SpellModifiers::default(),
+            ON,
+            &pet_ctx
+        ));
+    }
+
+    #[test]
+    fn the_per_level_term_follows_the_weapon_skill_swap() {
+        use benilla_formats::{SkillLineCatalog, SpellCatalog};
+        const SPELL: u32 = 701;
+        const WEAPON: u32 = 702;
+        const LINE: u32 = 65;
+        const WLINE: u32 = 66;
+        const ENTRY: u32 = 500;
+        let strike = || SpellDisplay {
+            id: SPELL,
+            mana_cost: 100,
+            mana_cost_per_level: 2,
+            base_level: 10,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 7,
+            ..Default::default()
+        };
+        let weapon = SpellDisplay {
+            id: WEAPON,
+            attributes: 0x40,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 7,
+            ..Default::default()
+        };
+        let catalog = SpellCatalog::from_displays(
+            [(SPELL, strike()), (WEAPON, weapon)].into_iter().collect(),
+        );
+        let skill = SkillLineCatalog::from_spell_lines([(SPELL, LINE), (WEAPON, WLINE)]);
+        let mut items = Items::default();
+        let mut sword = crate::items::test_template("Sword");
+        sword.class = 2;
+        sword.subclass = 7;
+        items.insert_template(ENTRY, Some(sword));
+        let mut fields = vec![
+            (OBJECT_TYPE, TYPE_PLAYER),
+            (UNIT_LEVEL, 60),
+            (OBJECT_GUID, MY_GUID as u32),
+            (OBJECT_GUID + 1, (MY_GUID >> 32) as u32),
+            (
+                benilla_protocol::field::player_visible_item_entry_field(15),
+                ENTRY,
+            ),
+        ];
+        fields.extend(skill_cell(0, WLINE, 350));
+        fields.extend(skill_cell(1, LINE, 100));
+        let store = ObjectStore(ObjectFields::from_pairs(&fields));
+        let ctx = PowerCostCtx {
+            player: Some(&store),
+            slots: None,
+            bound: None,
+            pet_bar: None,
+            catalog: Some(&catalog),
+            skill_lines: Some(&skill),
+            items: Some(&items),
+        };
+        // Swords 350 over five is 70, not the spell's own line's 100 over five (20).
+        assert_eq!(
+            power_cost(&strike(), &store, &SpellModifiers::default(), &ctx),
+            220
+        );
+        // Without the worn sword's template the spell stays on its own line.
+        let bare = PowerCostCtx { items: None, ..ctx };
+        assert_eq!(
+            power_cost(&strike(), &store, &SpellModifiers::default(), &bare),
+            120
+        );
+    }
+
+    #[test]
+    fn the_per_second_cost_reads_the_rank_and_op_14_only_when_positive() {
+        let spell = |mana_per_second, per_level, base_level| SpellDisplay {
+            mana_per_second,
+            mana_per_second_per_level: per_level,
+            base_level,
+            spell_family: 3,
+            spell_family_flags: 1 << 5,
+            ..Default::default()
+        };
+        let mut mods = SpellModifiers::default();
+        mods.set_class_family(3);
+        // Flat 100 is ignored; the percentage 50 applies.
+        mods.set(true, 5, OP_COST, 100);
+        mods.set(false, 5, OP_COST, -50);
+        // Rank 30 less base 10 is 20: 10 + 3 * 20 = 70, halved is 35.
+        assert_eq!(power_cost_per_second_at(&spell(10, 3, 10), 30, &mods), 35);
+        // The division truncates toward zero: 7 * 50 / 100 = 3.
+        assert_eq!(power_cost_per_second_at(&spell(7, 0, 0), 10, &mods), 3);
+        // A positive sum the modifier brings to a fraction truncates too: 25 * 50 / 100 = 12.
+        assert_eq!(power_cost_per_second_at(&spell(10, 3, 10), 15, &mods), 12);
+        // A nonpositive sum skips op 14 and is returned as it stands.
+        assert_eq!(power_cost_per_second_at(&spell(0, 3, 10), 0, &mods), -30);
+        assert_eq!(power_cost_per_second_at(&spell(0, 0, 0), 0, &mods), 0);
+        // Without the class match the raw sum stands.
+        assert_eq!(
+            power_cost_per_second_at(&spell(10, 3, 10), 30, &SpellModifiers::default()),
+            70
+        );
     }
 
     /// The walk on `store` with `held` auras and `set`'s context changes.
