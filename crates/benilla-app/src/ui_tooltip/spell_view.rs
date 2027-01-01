@@ -350,7 +350,7 @@ pub(crate) fn build_view(
         })
         .flatten();
     // No cast line for a TRADE_SKILL or ATTACK `Effect[0]`, a passive or a craft spell (`0x624432`-`0x624457`).
-    // Else the unclamped time: negative is "Instant cast", zero only for a mana spell with a cost.
+    // Else the unclamped time: negative is "Instant cast", zero only for a mana spell with a positive signed cost (`0x624564`).
     let cast_time = if d.tooltip_omits_cast_line() {
         None
     } else {
@@ -384,7 +384,7 @@ pub(crate) fn build_view(
                 "SPELL_ON_NEXT_RANGED"
             } else if d.tooltip_channeled() {
                 "SPELL_CAST_CHANNELED"
-            } else if d.power_type == 0 && resolved_cost > 0 {
+            } else if d.power_type == 0 && resolved_cost as i32 > 0 {
                 "SPELL_CAST_TIME_INSTANT"
             } else {
                 "SPELL_CAST_TIME_INSTANT_NO_MANA"

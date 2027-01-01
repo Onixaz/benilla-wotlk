@@ -222,6 +222,49 @@ fn a_pet_view_costs_seduction_from_the_pets_base_mana() {
     assert_eq!(v.cost, None);
 }
 
+/// The cast line's mana test is signed (`0x624564`): a null caster's -1 (`0x8012fd`) reads "Instant".
+#[test]
+fn an_instant_mana_spell_without_a_caster_reads_instant() {
+    use benilla_formats::{SpellCatalog, SpellDisplay};
+    let _data = benilla_formats::wow_data_or_skip!();
+    const SPELL: u32 = 900_701;
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [(
+            SPELL,
+            SpellDisplay {
+                id: SPELL,
+                name: "Instant".into(),
+                mana_cost: 100,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let player = ObjectStore(unit(60, 1373));
+    let mut ctx = t.ctx_for(&objects, 0, None, Some(&player));
+    ctx.caster = ViewCaster::Pet(None);
+    let v = spell_tooltip_view(SPELL, &spells, &mut ctx).expect("the pet view");
+    assert_eq!(v.cast_time.as_deref(), Some("Instant"), "no pet");
+    let mut ctx = t.ctx_for(&objects, 0, None, Some(&player));
+    ctx.caster = ViewCaster::Inspect(None);
+    let v = spell_tooltip_view(SPELL, &spells, &mut ctx).expect("the inspect view");
+    assert_eq!(v.cast_time.as_deref(), Some("Instant"), "no inspect target");
+    let pet = unit(60, 0);
+    let mut ctx = t.ctx_for(&objects, 0, None, Some(&player));
+    ctx.caster = ViewCaster::Pet(Some(&pet));
+    let v = spell_tooltip_view(SPELL, &spells, &mut ctx).expect("the pet view");
+    assert_eq!(
+        v.cast_time.as_deref(),
+        Some("Instant cast"),
+        "a pet pays the cost"
+    );
+}
+
 /// The `$g`/`$G` branch reads the active player's `UNIT_FIELD_BYTES_0` byte 2: the first form on 0,
 /// the second on anything else. A female player's Conjure Food and Water (587, 5504) tooltips read
 /// "her allies" and Hellfire (1949) "to herself".
