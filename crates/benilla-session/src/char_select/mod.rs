@@ -211,6 +211,9 @@ mod tests {
                 characters: 1,
                 realm_type,
                 flags: 0,
+                lock: 0,
+                version: [0; 3],
+                build: 0,
                 category: 1,
                 id: 1,
             });

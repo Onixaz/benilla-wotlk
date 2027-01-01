@@ -183,6 +183,9 @@ pub(super) fn realm(name: &str) -> RealmInfo {
         characters: 0,
         realm_type: 0,
         flags: 0,
+        lock: 0,
+        version: [0; 3],
+        build: 0,
         category: 1,
         id: 1,
     }
@@ -1578,6 +1581,47 @@ fn closing_the_realm_list_lets_the_next_login_through() {
             .as_deref(),
         Some("Alpha")
     );
+}
+
+/// The stock list shows a locked realm as "Locked", and a realm flagged `0x04` with its version
+/// after the name.
+#[test]
+fn the_stock_list_shows_a_locked_realm_and_a_realms_version() {
+    let _ = benilla_formats::wow_data_or_skip!();
+    let (mut app, _realmd) = live_app(
+        |world| {
+            let mut alpha = FakeRealm::new("Alpha", world);
+            alpha.lock = 1;
+            let mut beta = FakeRealm::new("Beta", world);
+            beta.flags = 0x04;
+            beta.build = ([3, 3, 5], 12340);
+            vec![alpha, beta]
+        },
+        "Gone",
+    );
+    app.world_mut().resource_mut::<GlueMgr>().realm_cells.chosen = Some(0);
+    // The fresh VM takes the cells on the next frame.
+    app.world_mut().resource_mut::<GlueMgr>().vm = None;
+    app.update();
+
+    log_in(&mut app);
+    until(&mut app, "the realm list", |app| shown(app, "RealmList"));
+    assert_eq!(
+        vm(&app)
+            .eval::<(String, String, String, bool)>(
+                "return RealmListRealmButton1:GetText(), RealmListRealmButton1Load:GetText(), \
+                 RealmListRealmButton2:GetText(), \
+                 RealmListRealmButton2Load:GetText() == REALM_LOCKED"
+            )
+            .unwrap(),
+        (
+            "Alpha".into(),
+            "Locked".into(),
+            "Beta (3.3.5)".into(),
+            false
+        )
+    );
+    assert_eq!(vm(&app).errors(), Vec::<String>::new());
 }
 
 /// A server that lists no realm: the connect fails `REALM_LIST_REALM_NOT_FOUND`, the failure arm
