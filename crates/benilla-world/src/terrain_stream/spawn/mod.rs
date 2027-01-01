@@ -685,6 +685,7 @@ pub(super) fn spawn_loaded_placements(
                                     instance,
                                     group: gi as u16,
                                 }),
+                                (p.placement_order, gi as u16),
                                 &p.transform,
                                 m.group_bounds.get(gi),
                             ),

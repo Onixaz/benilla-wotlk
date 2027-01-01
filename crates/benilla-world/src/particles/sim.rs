@@ -11,8 +11,8 @@ use super::buffer::{
 use super::quads::{expand_quads, CamBasis, DrawFrame};
 use super::{
     accumulate_emission, drawn_count, emit_local, farthest_first, life_of, next_u32, pool_slots,
-    rand01, rand_s11, take_births, BirthRolls, ChildDraw, ChildEmitter, EmitterFade, ModelTumble,
-    OwnerLoss, Particle, ParticleEmitter, ParticleTuning,
+    rand01, rand_s11, take_births, BirthRolls, ChildDraw, ChildEmitter, EmitterFade,
+    FullEmissionRate, ModelTumble, OwnerLoss, Particle, ParticleEmitter, ParticleTuning,
 };
 
 /// The emitter-constant inputs of one integrator step ([`integrate_particle`]).
@@ -472,6 +472,7 @@ pub(super) fn simulate_particles(
             Option<&RenderLayers>,
             Option<&EffectLightOverride>,
             Option<&crate::interior::EmitterLitBy>,
+            Has<FullEmissionRate>,
         ),
         crate::view::SceneObject,
     >,
@@ -532,6 +533,7 @@ pub(super) fn simulate_particles(
                 layers,
                 light_override,
                 lit_by,
+                full_rate,
             )| {
                 let ParticleEmitter {
                     def,
@@ -936,16 +938,17 @@ pub(super) fn simulate_particles(
                 //    rising edge, at the rate track step-sampled on the clip clock; the enabled track
                 //    (file +0x1dc) gates new births only. The reference's one particle distance
                 //    mechanism is this emission LOD: × clamp(1 − (camDist − 50)·0.02, 0.25, 1), then ×
-                //    `particleDensity`.
+                //    `particleDensity`. A [`FullEmissionRate`] emitter skips the LOD (`0x97d8cf`).
                 let emitting = !*draining && gate_on;
                 let rate = vary_rate(def, base_rate, rng);
                 let dist_lod = (1.0 - (placement.translation.distance(e_cam_pos) - 50.0) * 0.02)
                     .clamp(0.25, 1.0);
+                let own_lod = if full_rate { 1.0 } else { dist_lod };
                 let burst = accumulate_emission(
                     def.burst(),
                     rate,
                     emitting,
-                    density * dist_lod,
+                    density * own_lod,
                     dt,
                     accumulator,
                     gate_prev,

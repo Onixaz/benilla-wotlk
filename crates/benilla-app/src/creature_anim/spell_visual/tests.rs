@@ -2823,6 +2823,7 @@ fn a_dest_go_plays_the_impact_area_kit_unless_a_missile_or_a_beam_carries_it() {
                 to: at
             },
             deck: None,
+            spell_id: 1,
             source: Some((caster, 1)),
         }]
     );
@@ -2958,6 +2959,7 @@ fn a_go_plays_the_area_kits_at_each_extra_point() {
         pos,
         wait,
         deck,
+        spell_id: 1,
         source: Some((caster, 1)),
     };
     assert_eq!(
@@ -3007,6 +3009,7 @@ fn a_delayed_area_kit_on_a_transport_plays_where_it_has_moved() {
             pos: at_go,
             wait: super::AreaKitWait::Secs(0.0),
             deck,
+            spell_id: 0,
             source: None,
         });
     }
@@ -3063,6 +3066,7 @@ fn a_point_kits_models_belong_to_the_unit_that_plays_it() {
             pos: Vec3::ZERO,
             wait: super::AreaKitWait::Secs(0.0),
             deck: None,
+            spell_id: SPELL,
             source,
         });
     }
@@ -4443,7 +4447,7 @@ fn a_point_kits_sound_is_its_models_or_its_units() {
             super::play_area_kit_at(
                 &kit,
                 Vec3::X,
-                owner,
+                (9, owner.map(|(unit, _)| unit)),
                 None,
                 &visuals,
                 &mut sounds,
@@ -4500,7 +4504,7 @@ fn a_no_caster_kit_plants_its_base_and_world_models() {
         super::play_area_kit_at(
             &kit,
             Vec3::X,
-            None,
+            (0, None),
             None,
             &visuals,
             &mut sounds,
@@ -5960,6 +5964,7 @@ fn a_held_area_kit_plays_on_its_keyed_connect() {
             pos,
             wait: super::AreaKitWait::Secs(0.0),
             deck: None,
+            spell_id: SPELL,
             source: Some((caster, SPELL)),
         }]
     );

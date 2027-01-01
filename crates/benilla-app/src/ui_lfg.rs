@@ -87,6 +87,10 @@ pub(crate) fn initialize_game(world: &mut World) {
     if let Some(mut engine) = world.get_resource_mut::<LfgEngine>() {
         engine.0.initialize_game(expansion);
     }
+    // `[0xbd0894]`, zeroed by the game init (`0x52b906`).
+    if let Some(mut difficulty) = world.get_resource_mut::<InstanceDifficulty>() {
+        difficulty.0 = 0;
+    }
 }
 
 /// The game's shutdown at logout (`0x406510` -> `0x55af20`), with no event.
@@ -808,6 +812,15 @@ mod tests {
             .unwrap();
         assert_eq!(world.resource::<GroupState>().difficulties.dynamic, 1);
         assert_eq!(world.resource::<InstanceDifficulty>().0, 3);
+    }
+
+    /// The game init zeroes the instance difficulty (`0x52b906`).
+    #[test]
+    fn the_game_init_zeroes_the_instance_difficulty() {
+        let mut world = World::new();
+        world.insert_resource(InstanceDifficulty(3));
+        initialize_game(&mut world);
+        assert_eq!(world.resource::<InstanceDifficulty>().0, 0);
     }
 
     /// The load's slot check (`0x52cc30`): a held slot whose dungeon is on another map than the UI's zeroes with `LFG_UPDATE` (`0x52ccbd`, `0x52ccc7`); one on the UI's map, or with no row (`0x52cca9`), is kept silently.
