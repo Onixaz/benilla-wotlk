@@ -114,11 +114,16 @@ static int luaB_setmetatable (lua_State *L) {
 }
 
 
-static void getfunc (lua_State *L, int opt) {
+/*
+** 3.3.5a's getfunc (0x854340) reads the level with luaL_optint for getfenv
+** and setfenv alike (0x85436b), so setfenv(nil, t) sets the caller's
+** environment. Stock 5.1 requires the level for setfenv.
+*/
+static void getfunc (lua_State *L) {
   if (lua_isfunction(L, 1)) lua_pushvalue(L, 1);
   else {
     lua_Debug ar;
-    int level = opt ? luaL_optint(L, 1, 1) : luaL_checkint(L, 1);
+    int level = luaL_optint(L, 1, 1);
     luaL_argcheck(L, level >= 0, 1, "level must be non-negative");
     if (lua_getstack(L, level, &ar) == 0)
       luaL_argerror(L, 1, "invalid level");
@@ -131,7 +136,7 @@ static void getfunc (lua_State *L, int opt) {
 
 
 static int luaB_getfenv (lua_State *L) {
-  getfunc(L, 1);
+  getfunc(L);
   if (lua_iscfunction(L, -1))  /* is a C function? */
     lua_pushvalue(L, LUA_GLOBALSINDEX);  /* return the thread's global env. */
   else
@@ -142,7 +147,7 @@ static int luaB_getfenv (lua_State *L) {
 
 static int luaB_setfenv (lua_State *L) {
   luaL_checktype(L, 2, LUA_TTABLE);
-  getfunc(L, 0);
+  getfunc(L);
   lua_pushvalue(L, 2);
   if (lua_isnumber(L, 1) && lua_tonumber(L, 1) == 0) {
     /* change environment of current thread */

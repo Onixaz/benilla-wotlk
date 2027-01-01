@@ -48,6 +48,7 @@ mod removemulti;
 mod resize_bounds;
 mod script_names;
 mod scrollframe;
+mod setfenv;
 mod setparent;
 mod simplehtml;
 mod size_changed;
