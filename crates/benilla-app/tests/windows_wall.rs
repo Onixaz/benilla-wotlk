@@ -18,11 +18,11 @@ const CEILINGS: &[(&str, usize)] = &[
     ("host", 9),
     ("items", 4),
     ("net", 58),
-    ("player", 32),
+    ("player", 33),
     ("sound", 11),
     ("spell", 69),
     ("target", 56),
-    ("ui", 156),
+    ("ui", 157),
     ("units", 105),
     ("world", 11),
 ];

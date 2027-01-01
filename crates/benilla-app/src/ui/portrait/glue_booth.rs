@@ -21,9 +21,9 @@ use super::framing::{
     stock_pane_view, ArtExtent, GLUE_AUTHORED_ASPECT, PORTRAIT_ASPECT,
 };
 use super::{
-    aim, body_frame, spawn_booth_model, Booth, BoothBillboardSpec, BoothCam, BoothCams,
-    BoothInstance, BoothLight, BoothMotion, BoothPart, BoothTwins, Booths, PortraitImages,
-    PortraitSource, VariantLane, BOOTH_SETTLE_FRAMES, GLUE_LAYER,
+    aim, body_frame, spawn_booth_model, Booth, BoothBillboardSpec, BoothCam, BoothCams, BoothLight,
+    BoothMotion, BoothPart, BoothTwins, Booths, PortraitImages, PortraitSource, VariantLane,
+    BOOTH_SETTLE_FRAMES, GLUE_LAYER,
 };
 
 /// The glue booth slot token (its key in [`super::PortraitImages`] / [`Booths`]).
@@ -1140,11 +1140,9 @@ pub(super) fn sync_glue_scene(
             if let Some(bb) = &s.geometry.billboard {
                 scene_cards.push(BoothBillboardSpec {
                     sort: s.geometry.sort,
-                    attached: false,
                     mesh: static_mesh,
                     material,
                     bone: bb.bone,
-                    offset: Vec3::ZERO,
                     kind: bb.kind,
                     twins: twins.clone(),
                     alpha_anim: s.alpha_anim.clone(),
@@ -1186,7 +1184,6 @@ pub(super) fn sync_glue_scene(
             scene.root,
             booth.layer.clone(),
             &scene_parts,
-            &[],
             Some((
                 &model.skeleton,
                 &model.inverse_bindposes,
@@ -1194,9 +1191,7 @@ pub(super) fn sync_glue_scene(
             )),
             anim_data.as_deref().map(|a| &a.0),
             BoothMotion::Loop, // sequence 0 loops: flags wave, clouds drift
-            [false, false],    // the backdrop scene has no hands to grip
             &scene_cards,
-            BoothInstance::default(),
         );
         // The scene's own emitters, fogged by the scene's buffer: the ModelFFX fog covers them.
         let (emitters, fx_frames) = super::spawn_booth_own_emitters(

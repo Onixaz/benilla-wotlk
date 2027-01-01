@@ -559,7 +559,7 @@ pub(in crate::net) enum RelayOutcome {
     /// The unit's first packet, placed at once.
     Seed,
     /// A server-authored pose for our own mover, handed to the controller as a
-    /// [`crate::net::SelfMoveMessage`] at arrival. Deviation: the reference paces a self move
+    /// [`benilla_session::net::SelfMoveMessage`] at arrival. Deviation: the reference paces a self move
     /// through the same replay chain as a remote's, which would only delay a correction to our own
     /// pose.
     SelfMover,
@@ -1485,6 +1485,95 @@ pub(in crate::net) fn fall_arc_step(
         (true, true) => (fall_start_z, None),    // still airborne
         (true, false) => (None, fall_start_z.map(|start| start - packet_z)), // landing edge
         (false, false) => (None, None),          // grounded
+    }
+}
+
+/// A watched unit's body on a floor at height zero as far as `edge` along x, and another 30 yd
+/// under it everywhere, moved as a frame of [`move_remote_units`] moves it.
+#[cfg(test)]
+pub(crate) struct WatchedBody {
+    pub(crate) block: MoveBlock,
+    lists: FacetLists,
+    listed: bool,
+    edge: f32,
+}
+
+#[cfg(test)]
+impl WatchedBody {
+    pub(crate) fn standing(edge: f32) -> Self {
+        Self {
+            block: MoveBlock {
+                run_speed: 7.0,
+                walk_speed: 2.5,
+                run_back_speed: 4.5,
+                collision_radius: 0.3,
+                collision_height: 2.0,
+                step_height: 1.0,
+                ..MoveBlock::default()
+            },
+            lists: FacetLists::default(),
+            listed: true,
+            edge,
+        }
+    }
+
+    /// Queues `mv` to run at `fire` ms, taken as it arrives when that is past.
+    pub(crate) fn queue(rm: &mut RemoteMotion, fire: u32, mv: RelayMove) {
+        rm.pending.push_back(PendingMove {
+            fire_ms: f64::from(fire),
+            mv,
+            armed: false,
+        });
+    }
+
+    /// The update from `last` to `now` ms, into `rm`; what it tells the unit's animation.
+    pub(crate) fn update(
+        &mut self,
+        rm: &mut RemoteMotion,
+        last: u32,
+        now: u32,
+    ) -> Option<super::MoveEventCue> {
+        use benilla_movement::math::{Bounds, Facet, Plane};
+        let edge = self.edge;
+        let mut world =
+            move |_: &Bounds, _: &Bounds, _: u32, f: &mut Vec<Facet>, ids: &mut Vec<u64>| {
+                for (z, to) in [(0.0, edge), (-30.0, 1000.0)] {
+                    let at = |x, y| MVec3::new(x, y, z);
+                    for v in [
+                        [at(-1000.0, -1000.0), at(to, -1000.0), at(to, 1000.0)],
+                        [at(-1000.0, -1000.0), at(to, 1000.0), at(-1000.0, 1000.0)],
+                    ] {
+                        f.push(Facet {
+                            plane: Plane::new(MVec3::new(0.0, 0.0, 1.0), -z),
+                            v,
+                        });
+                        ids.push(ids.len() as u64 + 1);
+                    }
+                }
+                true
+            };
+        let (_, _, mut repick) = move_body(
+            &mut self.block,
+            &mut self.lists,
+            &mut rm.pending,
+            &mut rm.fall,
+            &mut RelaySwim {
+                listed: &mut self.listed,
+                owed: &mut false,
+                decide: &mut |_: &mut MoveBlock| Some(false),
+            },
+            last,
+            now,
+            &[],
+            &mut Boarding {
+                held: &|_| true,
+                refused: None,
+            },
+            &mut world,
+            None,
+        );
+        rm.mirror(&self.block, None);
+        repick.take()
     }
 }
 

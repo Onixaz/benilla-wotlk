@@ -867,6 +867,10 @@ impl CastLadder<'_, '_> {
         let count = rest.map_or_else(|| self.pending.take_count(), |(_, count)| count);
         let from = rest.map_or(Rung::Top, |(from, _)| from);
         let rest = from > Rung::Top;
+        // `0x80d06f`, under a pet caster too.
+        if !rest && !self.press.macro_allows(Some(d)) {
+            return;
+        }
         let commit = CastCommit::Pet { caster: pet };
         let gate = self.finishes(ctx.self_guid);
         let attempt = Attempt {
@@ -1814,8 +1818,28 @@ fn send_spell_cast(
         gate: refusal_selects,
     };
     let top = from == Rung::Top;
-    // The cast attempt's first branch (ahead of every gate): an `Effect[0] == TRADE_SKILL` cast
-    // never reaches the wire; the crafting window opens instead.
+    // The re-press toggle: pressing the running auto-repeat spell cancels it. The reference does
+    // this in the action-button handler, before the cast attempt is called.
+    if top && !chained && def.is_some_and(|d| d.auto_repeat()) && auto_repeat.0 == Some(spell_id) {
+        debug!("ui_action: cast {spell_id} re-pressed — auto-repeat toggles off");
+        let self_e = self_player.single().ok().map(|(e, ..)| e);
+        crate::units::creature_anim::cancel_auto_repeat_local(
+            self_e,
+            auto_repeat,
+            ecs,
+            commands,
+            &mut *press,
+        );
+        return;
+    }
+    // `0x80d06f`: in a macro, a global-cooldown cast after a refused one is released with no line
+    // (`0x80d249`).
+    if top && !press.macro_allows(def) {
+        debug!("ui_action: cast {spell_id} dropped, the macro's earlier cast was refused");
+        return;
+    }
+    // The cast attempt's first branch below that: an `Effect[0] == TRADE_SKILL` cast never reaches
+    // the wire; the crafting window opens instead.
     if top && def.is_some_and(|d| d.effects[0] == benilla_formats::SPELL_EFFECT_TRADE_SKILL) {
         debug!("ui_action: cast {spell_id} is a profession opener — the crafting book opens, no packet");
         press.trade_skill_open(spell_id);
@@ -1831,20 +1855,6 @@ fn send_spell_cast(
                 target: 0,
             });
         }
-        return;
-    }
-    // The re-press toggle: pressing the running auto-repeat spell cancels it. The reference does
-    // this in the action-button handler, before the cast attempt is called.
-    if top && !chained && def.is_some_and(|d| d.auto_repeat()) && auto_repeat.0 == Some(spell_id) {
-        debug!("ui_action: cast {spell_id} re-pressed — auto-repeat toggles off");
-        let self_e = self_player.single().ok().map(|(e, ..)| e);
-        crate::units::creature_anim::cancel_auto_repeat_local(
-            self_e,
-            auto_repeat,
-            ecs,
-            commands,
-            &mut *press,
-        );
         return;
     }
     if top {
@@ -1870,7 +1880,7 @@ fn send_spell_cast(
     }
     // `0x80d1f4`: an Attack-effect spell presses the attack icon at the attempt's target; return 1
     // ends the record with 0xbb (`0x80d222` -> `0x8055c0`), else it is released silently
-    // (`0x80d24b`; the macro state clear `0x80d241` is not modelled). No packet either way.
+    // (`0x80d24b`). No packet either way.
     if top && def.is_some_and(|d| d.is_melee_auto_attack()) {
         debug!("ui_action: cast {spell_id} presses the attack icon, no packet");
         let call = crate::windows::cast::AttackIconCall {
@@ -2981,12 +2991,16 @@ impl<'a> Attempt<'a> {
         press: &'r mut crate::windows::cast::PressSignals<'w>,
         pending: &'r mut crate::spell::PendingCast,
         target: u64,
-    ) -> RefusalAt<'r, 'w> {
+    ) -> RefusalAt<'r, 'w>
+    where
+        'a: 'r,
+    {
         RefusalAt {
             press,
             pending,
             record: attempt_record(self.commit, self.spell_id, self.count, self.caster, target),
             tail: self.tail(target),
+            def: self.def,
         }
     }
 
@@ -3005,6 +3019,7 @@ impl<'a> Attempt<'a> {
 
 /// A [`CastRefusals`] sink that files the attempt's record and queues its finish with each refusal.
 struct RefusalAt<'a, 'w> {
+    def: Option<&'a benilla_formats::SpellDisplay>,
     press: &'a mut crate::windows::cast::PressSignals<'w>,
     pending: &'a mut crate::spell::PendingCast,
     record: crate::spell::PendingRecord,
@@ -3013,6 +3028,8 @@ struct RefusalAt<'a, 'w> {
 
 impl crate::windows::action::CastRefusals for RefusalAt<'_, '_> {
     fn refuse(&mut self, fail: crate::windows::action::CastFail) {
+        // `0x808200` closes the macro's global-cooldown casts (`0x8085b1`).
+        self.press.macro_refused(self.def);
         if self.tail.caster == 0 {
             self.press.refuse(fail);
             return;
@@ -3080,6 +3097,10 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
     };
     // The tail, then the setter's rest (`0x524f59`-`0x524f98`), ahead of the attempt's rest.
     crate::target::setter_tail(world, setter_rest);
+    if picked.is_none() {
+        // `0x80d671`: the failed pick's release.
+        crate::windows::cast::macro_refused_in_world(world, held.spell_id);
+    }
     if let Some(unit) = picked {
         // The rest goes on at the unit the pick bound into the attempt's guid argument (`0x80d65e`), whatever the setter's listeners select.
         world

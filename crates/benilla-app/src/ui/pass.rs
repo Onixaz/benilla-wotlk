@@ -89,6 +89,9 @@ pub(crate) struct UiQuad {
     pub uv: UvRect,
     /// Straight-alpha tint in client-space sRGB, the raw FrameXML/Lua value, never converted.
     pub color: [f32; 4],
+    /// A texture gradient's colours at TL, TR, BR, BL, drawn in place of [`Self::color`]. Boxed:
+    /// few quads have one.
+    pub gradient: Option<Box<[[f32; 4]; 4]>>,
     /// WoW `ADD` blend (blend mode 3, `glBlendFunc(GL_SRC_ALPHA, GL_ONE)`) instead of straight
     /// alpha.
     pub additive: bool,
@@ -168,6 +171,7 @@ impl Default for UiQuad {
             texture: None,
             uv: UvRect::FULL,
             color: [1.0, 1.0, 1.0, 1.0],
+            gradient: None,
             additive: false,
             circular: false,
             desaturated: false,
@@ -211,7 +215,8 @@ impl UiQuad {
             z_key,
             texture,
             uv,
-            color: _,
+            color,
+            gradient,
             additive,
             circular,
             desaturated,
@@ -230,6 +235,9 @@ impl UiQuad {
             && *z_key == o.z_key
             && *texture == o.texture
             && *uv == o.uv
+            // A colour patch writes one colour to all four vertices.
+            && *gradient == o.gradient
+            && (gradient.is_none() || *color == o.color)
             && *additive == o.additive
             && *circular == o.circular
             && *desaturated == o.desaturated
@@ -551,24 +559,41 @@ fn clip_quad(rect: Rect, uv: UvRect, clip: Rect) -> Option<(Rect, UvRect)> {
     }
     // A bilinear sample of the four corner UVs at the clipped edges' fractions: an axis-aligned
     // crop stays a separable lerp (a mirror survives), and a rotated backdrop edge keeps its turn.
+    let new_uv = UvRect::from_corners(clip_corners(rect, clipped, uv.corners));
+    Some((clipped, new_uv))
+}
+
+/// Values held at `rect`'s TL, TR, BR, BL corners, resampled bilinearly at `clipped`'s.
+fn clip_corners<const N: usize>(
+    rect: Rect,
+    clipped: Rect,
+    corners: [[f32; N]; 4],
+) -> [[f32; N]; 4] {
+    let (w, h) = (rect.width(), rect.height());
     let t_min_x = (clipped.min.x - rect.min.x) / w;
     let t_max_x = (clipped.max.x - rect.min.x) / w;
     let t_min_y = (clipped.min.y - rect.min.y) / h;
     let t_max_y = (clipped.max.y - rect.min.y) / h;
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-    let [tl, tr, br, bl] = uv.corners;
-    let bilerp = |fx: f32, fy: f32| -> [f32; 2] {
-        let top = [lerp(tl[0], tr[0], fx), lerp(tl[1], tr[1], fx)];
-        let bot = [lerp(bl[0], br[0], fx), lerp(bl[1], br[1], fx)];
-        [lerp(top[0], bot[0], fy), lerp(top[1], bot[1], fy)]
+    let [tl, tr, br, bl] = corners;
+    let bilerp = |fx: f32, fy: f32| -> [f32; N] {
+        std::array::from_fn(|i| lerp(lerp(tl[i], tr[i], fx), lerp(bl[i], br[i], fx), fy))
     };
-    let new_uv = UvRect::from_corners([
+    [
         bilerp(t_min_x, t_min_y),
         bilerp(t_max_x, t_min_y),
         bilerp(t_max_x, t_max_y),
         bilerp(t_min_x, t_max_y),
-    ]);
-    Some((clipped, new_uv))
+    ]
+}
+
+/// The colours at the corners of `drawn`, what is left of `q`'s rect after its clip.
+fn vertex_colors(q: &UiQuad, drawn: Rect) -> [[f32; 4]; 4] {
+    match &q.gradient {
+        None => [q.color; 4],
+        Some(g) if drawn == q.rect => **g,
+        Some(g) => clip_corners(q.rect, drawn, **g),
+    }
 }
 
 /// One run: contiguous quads, in `z_key` order, sharing a texture and every material flag.
@@ -615,7 +640,7 @@ impl Run {
         &mut self,
         rect: Rect,
         uv: UvRect,
-        color: [f32; 4],
+        colors: [[f32; 4]; 4],
         rotation: f32,
         to_world: impl Fn(Vec2) -> Vec2,
     ) {
@@ -635,18 +660,18 @@ impl Run {
                 *p = center + Vec2::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos);
             }
         }
-        self.push_corners(corners, color, to_world);
+        self.push_corners(corners, colors, to_world);
     }
 
     /// Append four screen corners with their UVs as the fan `(0,1,2)(0,2,3)`.
     fn push_corners(
         &mut self,
         corners: [(Vec2, Vec2); 4],
-        color: [f32; 4],
+        colors: [[f32; 4]; 4],
         to_world: impl Fn(Vec2) -> Vec2,
     ) {
         let base = self.positions.len() as u32;
-        for (p, t) in corners {
+        for ((p, t), color) in corners.into_iter().zip(colors) {
             let w = to_world(p);
             self.positions.push([w.x, w.y, 0.0]);
             self.uvs.push([t.x, t.y]);
@@ -1071,11 +1096,14 @@ fn rebuild_ui_mesh(
                         (c[2], Vec2::from(br)),
                         (c[3], Vec2::from(bl)),
                     ],
-                    q.color,
+                    [q.color; 4],
                     to_world,
                 );
             }
-            (None, Some((rect, uv))) => run.push_quad(rect, uv, q.color, q.rotation, to_world),
+            (None, Some((rect, uv))) => {
+                let colors = vertex_colors(q, rect);
+                run.push_quad(rect, uv, colors, q.rotation, to_world);
+            }
             (None, None) => unreachable!("plain is Some when corners is None"),
         }
     }
@@ -1625,6 +1653,40 @@ mod tests {
         assert!((tr[0] - 0.546_875).abs() < 1e-6); // lerp(1.0, 0.09375, 0.5)
         assert_eq!(tl[1], 0.0);
         assert_eq!(cuv.corners[3][1], 0.78125); // BL.v
+    }
+
+    /// A gradient quad cut to half its width takes the colours at the cut, as it does the UVs.
+    #[test]
+    fn a_clipped_gradient_takes_the_colours_at_the_cut() {
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let clear_blue = [0.0, 0.0, 1.0, 0.0];
+        let mut app = rebuild_app();
+        app.world_mut().resource_mut::<UiQuads>().quads = vec![UiQuad {
+            rect: Rect::new(0.0, 0.0, 200.0, 50.0),
+            gradient: Some(Box::new([red, clear_blue, clear_blue, red])),
+            ..default()
+        }];
+        app.update();
+        assert_eq!(frame_colors(&app), [red, clear_blue, clear_blue, red]);
+
+        let mut quads = app.world_mut().resource_mut::<UiQuads>();
+        quads.quads[0].clip = Some(Rect::new(0.0, 0.0, 100.0, 50.0));
+        quads.dirty = true;
+        app.update();
+        let half = [0.5, 0.0, 0.5, 0.5];
+        assert_eq!(frame_colors(&app), [red, half, half, red]);
+    }
+
+    /// A colour patch writes one colour to all four vertices, so a changed gradient rebuilds.
+    #[test]
+    fn a_changed_gradient_is_not_a_colour_patch() {
+        let plain = UiQuad::default();
+        let graded = UiQuad {
+            gradient: Some(Box::new([[1.0; 4]; 4])),
+            ..default()
+        };
+        assert!(!graded.eq_but_colour(&plain) && !plain.eq_but_colour(&graded));
+        assert!(graded.eq_but_colour(&graded.clone()));
     }
 
     /// The glue scene drops everything under its last marker, a marker breaks the run, and

@@ -58,31 +58,17 @@ pub(in crate::units::entities) struct SeatWriters<'w, 's> {
 }
 
 impl SeatWriters<'_, '_> {
-    /// Move every cached seat under `root` to `bone`, shifting each offset by `delta` (a mirror's
-    /// offset also holds a model-local term, a card's pivot, that stays) and setting `attach` for
-    /// the widgets' attach reset. Recursive: glow instances hang two levels down.
+    /// Move every cached seat under `root` to `bone`, shifting each offset by `delta`, and set
+    /// `attach` for the frames' look key and its attach reset. Recursive: glow instances hang two
+    /// levels down.
     fn reseat(&mut self, root: Entity, bone: u16, attach: u16, delta: Vec3) {
         let mut stack = vec![root];
         while let Some(e) = stack.pop() {
             if let Ok(mut r) = self.riders.get_mut(e) {
-                r.bone = bone;
-                r.offset += delta;
                 r.attach = Some(attach);
             }
             if let Ok(mut c) = self.cards.get_mut(e) {
-                c.bone = bone;
                 c.attach = Some(attach);
-                c.seat = match c.seat {
-                    crate::ui::portrait::PortraitSeat::Body => {
-                        crate::ui::portrait::PortraitSeat::Body
-                    }
-                    crate::ui::portrait::PortraitSeat::Rider { origin, pivot } => {
-                        crate::ui::portrait::PortraitSeat::Rider {
-                            origin: origin + delta,
-                            pivot,
-                        }
-                    }
-                };
             }
             if let Ok(mut f) = self.effects.get_mut(e) {
                 f.bone = bone;
@@ -672,12 +658,10 @@ fn spawn_slot(
                     common,
                     // The picker's triangles; the render meshes are `RENDER_WORLD`-only.
                     benilla_world::interact::PickMesh(part.geometry.clone()),
-                    // The booth's mirror: the static mesh and steady material at the bone's bind pose.
+                    // The frames' look key ([`crate::ui::portrait::PortraitRider`]).
                     crate::ui::portrait::PortraitRider {
                         static_mesh: part.mesh.clone(),
                         material: part.material.clone(),
-                        bone,
-                        offset,
                         attach: Some(hs.attach),
                     },
                 )),
@@ -735,8 +719,8 @@ fn spawn_slot(
     });
     // The billboard cards: world-root entities following `root`, which they despawn with.
     for (info, part) in billboard_parts {
-        // The booths mirror only the unit's descendants, so the card's mirror sits under `root`,
-        // seated at the attach point plus the batch's own pivot. A frame's copy mirrors nothing.
+        // The frames' look key reads only the unit's descendants, so the card's key sits under
+        // `root`. A frame's unit carries none.
         if world {
             commands.entity(root).with_child((
                 Transform::default(),
@@ -744,11 +728,7 @@ fn spawn_slot(
                 crate::ui::portrait::PortraitBillboard {
                     mesh: part.mesh.clone(),
                     material: part.material.clone(),
-                    bone,
-                    seat: crate::ui::portrait::PortraitSeat::Rider {
-                        origin: offset,
-                        pivot: info.pivot,
-                    },
+                    seat: crate::ui::portrait::PortraitSeat::Rider,
                     attach: Some(hs.attach),
                 },
             ));
@@ -824,7 +804,7 @@ fn spawn_slot(
     // scale is the wearer's, which the effects' draw-order rung is measured in.
     let spawn_tf = Transform::from_translation(Vec3::splat(root.to_bits() as f32))
         .with_scale(Vec3::splat(ctx.scale));
-    // The booths' mirror of those emitters, which are not unit descendants.
+    // The frames' look key of those emitters, which are not unit descendants.
     if world && !dm.emitters.is_empty() {
         commands
             .entity(root)
@@ -832,7 +812,7 @@ fn spawn_slot(
                 bone,
                 offset,
                 attach: Some(hs.attach),
-                emitters: dm.emitters.clone(),
+                emitters: dm.emitters.len(),
             });
     }
     // A still's scene steps no particle ([`SceneOf::ticks_effects`]).
@@ -2425,14 +2405,10 @@ mod tests {
             .query::<&crate::ui::portrait::PortraitBillboard>();
         let published: Vec<_> = cards.iter(app.world()).collect();
         assert_eq!(published.len(), 1, "one camera-facing batch, one mirror");
-        assert_eq!(published[0].bone, 3, "the BODY bone, not the item's bone 1");
         assert_eq!(
             published[0].seat,
-            crate::ui::portrait::PortraitSeat::Rider {
-                origin: ATTACH,
-                pivot: PIVOT,
-            },
-            "a rig-less rider's card carries attach + its own pivot",
+            crate::ui::portrait::PortraitSeat::Rider,
+            "a rider's card is keyed as a rider's, kept on a mount",
         );
 
         let mut fx = app
@@ -2445,11 +2421,7 @@ mod tests {
             published[0].offset, ATTACH,
             "the host seats at the attach point; each emitter's own pivot is applied inside",
         );
-        assert_eq!(published[0].emitters.len(), 1);
-        assert!(
-            published[0].emitters[0].billboard.is_some(),
-            "the billboard-chain arm survives the carry — it is what the booth builds a frame from",
-        );
+        assert_eq!(published[0].emitters, 1, "the effect model's emitter count");
     }
 
     /// A card joins the wearer's pending fade and keeps its authored 0.30 weight.
@@ -2786,13 +2758,16 @@ mod tests {
             BACK_AT,
             "…at the new attach point's offset"
         );
-        let seat = app
+        let keyed = app
             .world_mut()
             .query::<&crate::ui::portrait::PortraitRider>()
             .iter(app.world())
-            .find(|r| r.offset.distance(BACK_AT) < 1e-5)
-            .map(|r| r.bone);
-        assert_eq!(seat, Some(2), "the rider's cached seat followed the move");
+            .filter(|r| r.attach == Some(SHEATH_BACK))
+            .count();
+        assert!(
+            keyed > 0,
+            "the rider's look key followed the move to the sheath point"
+        );
         // The palette rider follows too, or the sword would draw at the hand it left.
         let rider = app
             .world()

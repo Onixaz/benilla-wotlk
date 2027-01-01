@@ -434,9 +434,13 @@ pub(super) fn set_callback(lua: &Lua, name: &str, value: &str) {
             super::binding_abi::str_bool_or_default(value.as_bytes(), false),
         );
     }
+    if name.eq_ignore_ascii_case("threatWarning") && read_cvar(lua, name, |_| ()).is_some() {
+        super::instance::threat_warning_changed(lua, value);
+    }
     if name.eq_ignore_ascii_case("previewTalents") && read_cvar(lua, name, |_| ()).is_some() {
         super::talent::preview_talents_changed(lua);
     }
+    super::ui_scale::cvar_callback(lua, name, value);
     if name.eq_ignore_ascii_case("guildRecruitmentChannel")
         && read_cvar(lua, name, |_| ()).is_some()
     {

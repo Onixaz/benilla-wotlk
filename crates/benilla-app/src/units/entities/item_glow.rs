@@ -251,18 +251,14 @@ pub(super) fn attach_item_glows(
             let seat = glow.offset + at;
             for p in dm.parts.iter().flatten().filter(|_| world) {
                 match &p.billboard {
-                    Some(info) => {
+                    Some(_) => {
                         commands.entity(instance).with_child((
                             Transform::default(),
                             Visibility::default(),
                             crate::ui::portrait::PortraitBillboard {
                                 mesh: p.mesh.clone(),
                                 material: p.material.clone(),
-                                bone: glow.bone,
-                                seat: crate::ui::portrait::PortraitSeat::Rider {
-                                    origin: seat,
-                                    pivot: info.pivot,
-                                },
+                                seat: crate::ui::portrait::PortraitSeat::Rider,
                                 attach: Some(glow.attach),
                             },
                         ));
@@ -274,8 +270,6 @@ pub(super) fn attach_item_glows(
                             crate::ui::portrait::PortraitRider {
                                 static_mesh: p.mesh.clone(),
                                 material: p.material.clone(),
-                                bone: glow.bone,
-                                offset: seat,
                                 attach: Some(glow.attach),
                             },
                         ));
@@ -289,7 +283,7 @@ pub(super) fn attach_item_glows(
                         bone: glow.bone,
                         offset: seat,
                         attach: Some(glow.attach),
-                        emitters: dm.emitters.clone(),
+                        emitters: dm.emitters.len(),
                     });
             }
             super::spell_fx::attach_effect_visuals_in(

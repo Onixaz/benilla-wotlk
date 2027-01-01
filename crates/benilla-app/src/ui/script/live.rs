@@ -637,6 +637,10 @@ impl LiveState for LiveView<'_, '_> {
         )
     }
 
+    fn unit_pair_can(&self, actor: u64, target: u64, assist: bool) -> Option<bool> {
+        self.unit_live.pair_can(actor, target, assist)
+    }
+
     fn unit_state(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitState>> {
         self.unit_live.state(guid)
     }

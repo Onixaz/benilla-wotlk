@@ -336,15 +336,11 @@ pub(super) fn spawn_part(
         ),
         || {
             (
-                // The portrait booth's mirror: the static mesh and the steady material, never a
-                // fade variant, with its fade twins.
+                // The frames' look key: the static mesh and the steady material, never a fade
+                // variant.
                 crate::ui::portrait::PortraitPart {
                     static_mesh: part.mesh.clone(),
                     material: mats.steady.clone(),
-                    twins: crate::ui::portrait::BoothTwins {
-                        blend: set.blend.cloned(),
-                        zfill: set.zfill.cloned(),
-                    },
                 },
                 // The render meshes are `RENDER_WORLD`-only, so the ray pickers read this geometry.
                 benilla_world::interact::PickMesh(part.geometry.clone()),
@@ -470,7 +466,6 @@ fn spawn_billboard_part(
             || crate::ui::portrait::PortraitBillboard {
                 mesh: part.mesh.clone(),
                 material: part.material.clone(),
-                bone: info.bone,
                 // A batch of the host's body, so a mount's glow card prunes with the mount
                 // (`DressedLook::collect`).
                 seat: crate::ui::portrait::PortraitSeat::Body,

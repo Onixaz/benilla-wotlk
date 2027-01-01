@@ -1520,6 +1520,10 @@ fn drive_unit(
     let moving = mv.flags.intersects(move_flags::ANY_MOVE);
     let falling = mv.flags.intersects(move_flags::FALLING);
     let last_fall = std::mem::replace(&mut drv.fall, mv.fall);
+    // A far fall latched on one under way, which a status written over a landed unit is not
+    // (`0x6eb32a` -> `0x73ad00`).
+    let far = mv.flags.intersects(move_flags::FALLING_FAR);
+    let latched_far = std::mem::replace(&mut drv.near_fall, falling && !far) && falling && far;
     // Resting: Gait mode, nothing in flight or pending, grounded and still.
     if cost.on {
         cost.rows.fetch_add(1, Ordering::Relaxed);
@@ -3208,6 +3212,7 @@ fn drive_unit(
         touchdown: touchdown && !no_landing,
         lands_silent: landed.is_some() && !touchdown && !quiet,
         arc_start,
+        fall_plays: launches || latched_far,
         replayed,
         past_landing,
         landing,

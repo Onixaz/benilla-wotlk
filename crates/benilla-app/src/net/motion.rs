@@ -34,6 +34,8 @@ pub(crate) use modes::{standing_bits, SwimFlyTransition, UnitMoveModes};
 pub(crate) use relay::{PendingMove, RelayMove};
 pub(crate) use remote::jump_seed;
 pub(super) use remote::move_remote_units;
+#[cfg(test)]
+pub(crate) use remote::WatchedBody;
 pub(in crate::net) use remote::{apply_move, trace_relay, RelayOutcome};
 pub(crate) use remote::{flush_relay, leave_transport, store_queued_speeds};
 pub(crate) use remote::{RemoteBody, RemoteMotion};

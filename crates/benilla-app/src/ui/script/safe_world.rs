@@ -27,6 +27,7 @@ pub(crate) fn lend_to<R>(
     benilla_ui::script::set_apply(&lua, crate::ui::script_calls::apply_in_call);
     benilla_ui::script::set_world_frame_step(&lua, crate::game_loop::run_world_frame_work);
     benilla_ui::script::set_answer(&lua, crate::ui::script_calls::answer_in_call);
+    world.insert_resource(crate::windows::cast::MacroCasts(script.macro_run()));
     // The host's CVar writes since Lua last ran are what `GetCVar` answers (one table, `0x7668c0`).
     crate::host::cvars::reach_vm(world, script);
     // A VM held out of the `World` (the world-entry addon walk, `/reload`) sits in it for the loan,
