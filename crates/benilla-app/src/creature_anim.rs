@@ -1702,6 +1702,8 @@ pub(crate) struct AnimDriver {
     /// This pass is not the scene walk's, which alone hears a loop's pass end (`0x8323dc`): a model
     /// off the animate list loops on, and its next end back on the list is answered.
     unwalked: bool,
+    /// Whether the last pass saw a fall not yet far.
+    near_fall: bool,
     /// The directions the last pass travelled in.
     travelled: select::move_flags::MoveFlags,
     /// The [`RepickCue`] last seen.
@@ -1960,6 +1962,7 @@ impl Default for AnimDriver {
             repicked: None,
             base_ended: false,
             unwalked: false,
+            near_fall: false,
             travelled: select::move_flags::MoveFlags::empty(),
             repick_cue: RepickCue::default(),
             kit_clears: 0,
