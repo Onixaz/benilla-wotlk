@@ -71,6 +71,7 @@ impl<'w, 's> LiveView<'w, 's> {
             commands: Some(commands),
             tool_categories: self.totem_categories.as_deref().map(|t| &t.0),
             sub_classes: self.sub_classes.as_deref().map(|s| &s.0),
+            enchants: self.containers.as_ref().and_then(|c| c.enchants()),
         }
         .reads()?;
         Some(f(&reads))
@@ -181,16 +182,19 @@ impl<'w, 's> LiveView<'w, 's> {
         Some(out)
     }
 
-    /// An item's use spell (`0x5a89b0`), off its cached template; the use enchant's spell is not
-    /// built.
+    /// An item's use spell, its use enchant's for one with none (`0x5a89b0`).
     fn item_use_spell(&self, item_id: u32) -> u32 {
-        let Some((_, items, commands)) = self.containers.as_ref().map(|c| c.item_reads()) else {
+        let Some(c) = self.containers.as_ref() else {
             return 0;
         };
-        items
-            .template(item_id, 0, commands)
-            .and_then(|t| t.use_spell)
-            .map_or(0, |u| u.spell_id)
+        let (objects, items, commands) = c.item_reads();
+        crate::ui_items::slot_use_spell(
+            self.me().map(|(_, s)| &s.0),
+            objects,
+            items.template(item_id, 0, commands),
+            c.enchants(),
+            item_id,
+        )
     }
 
     /// The spell an item slot's history read takes (`0x5a8e40`), `None` when nothing is read. The
@@ -199,9 +203,10 @@ impl<'w, 's> LiveView<'w, 's> {
     /// then no worn copy is searched, `0x5a86c4`) reads its first such block with an id above 0,
     /// read signed (`0x809074`), and nothing when each is `-1` (`0x809086`). Otherwise a worn copy
     /// (`0x5a86b0`, equipment slots 0-18 in any state) reads by its own use spell (`0x8090c0`),
-    /// here 0 since its use enchant is not built; with none worn nothing is read (`0x809030`).
+    /// its use enchant's, 0 with none; with none worn nothing is read (`0x809030`).
     fn item_history_spell(&self, item_id: u32) -> Option<u32> {
-        let (objects, items, _) = self.containers.as_ref()?.item_reads();
+        let c = self.containers.as_ref()?;
+        let (objects, items, _) = c.item_reads();
         let t = items.template_cached(item_id)?;
         if t.spells.iter().any(|s| s.trigger == 0 && s.spell_id != 0) {
             return t
@@ -211,16 +216,9 @@ impl<'w, 's> LiveView<'w, 's> {
                 .map(|s| s.spell_id);
         }
         let (_, me) = self.me()?;
-        crate::ui_items::find_item(
-            &me.0,
-            objects,
-            item_id,
-            crate::ui_items::ItemSearch {
-                equipment_only: true,
-                live_charges_only: false,
-            },
-        )?;
-        Some(0)
+        let enchants = c.enchants();
+        let copy = crate::ui_items::enchant_copy(&me.0, objects, Some(t), enchants, item_id)?;
+        Some(crate::items::object_use_spell(copy, Some(t), enchants))
     }
 
     /// Run `f` over the call's spell answers.

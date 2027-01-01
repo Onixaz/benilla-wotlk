@@ -721,6 +721,46 @@ pub(crate) fn find_item(
     })
 }
 
+/// The use spell of an item an action slot names (`0x5a89b0`): the template's first on-use
+/// block's (`0x706b90`), else the use enchant's on the worn copy [`enchant_copy`] picks; 0 with
+/// neither, or with no template.
+pub(crate) fn slot_use_spell(
+    me: Option<&ObjectFields>,
+    objects: &Objects,
+    template: Option<&ItemInfo>,
+    enchants: Option<&crate::items::Enchants>,
+    entry: u32,
+) -> u32 {
+    if let Some(u) = template.and_then(|t| t.use_spell) {
+        return u.spell_id;
+    }
+    me.and_then(|me| enchant_copy(me, objects, template, enchants, entry))
+        .map_or(0, |f| crate::items::object_use_spell(f, template, enchants))
+}
+
+/// The copy an item with no use spell is read through (`0x5a86b0`), in equipment slots 0-18 in
+/// any state: the first with a use spell and charges left (mask `0xa1`), else the first (`0x81`).
+pub(crate) fn enchant_copy<'a>(
+    me: &ObjectFields,
+    objects: &'a Objects,
+    template: Option<&ItemInfo>,
+    enchants: Option<&crate::items::Enchants>,
+    entry: u32,
+) -> Option<&'a ObjectFields> {
+    let worn = || {
+        collect_inventory(me, objects, InventoryScope::EQUIPMENT_ONLY)
+            .into_iter()
+            .filter_map(|(_, _, guid)| objects.object(guid))
+            .filter(move |f| f.object_entry() == Some(entry))
+    };
+    worn()
+        .find(|f| {
+            crate::items::object_use_spell(f, template, enchants) != 0
+                && crate::items::object_charges_left(f, template, enchants) != 0
+        })
+        .or_else(|| worn().next())
+}
+
 /// Every occupied slot `scope` reaches, in the walker's order, for a predicate judged afterwards
 /// against the template cache.
 pub(crate) fn collect_inventory(
