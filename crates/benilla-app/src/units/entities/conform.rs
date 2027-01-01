@@ -310,7 +310,7 @@ pub(super) fn conform_units(
             // (`0x987490`), which a flying path banks.
             let (body, relayed, own) = blocks;
             let normal = body
-                .map(|b| b.block.floor_normal)
+                .map(|b| b.world_floor_normal())
                 .or(relayed.map(|r| r.block.floor_normal))
                 .or(own
                     .then(|| player.as_ref().map(|p| p.floor_normal()))

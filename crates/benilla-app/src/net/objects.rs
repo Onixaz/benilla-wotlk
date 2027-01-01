@@ -4,6 +4,7 @@
 //! live components by the time the next packet reads them.
 use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::bevy_to_wow;
+use benilla_movement::matrix::{affine_inverse, transform};
 use benilla_protocol::{
     guid, EntityKind, MonsterMoveFacing, MoveSpeeds, ObjectFields, SpeedKind, SplineMode,
 };
@@ -1462,10 +1463,12 @@ fn take_monster_move(
                 )
             })
             .filter(|_| transport.is_none_or(deck));
-        // The movement layer moves any unit by its path but ours, and a deck path stays the
-        // rider's.
+        // The movement layer moves any unit by its path but ours, in the world or on a deck; a
+        // vehicle seat's path stays the rider's.
         let bodied = entity.filter(|&e| {
-            transport.is_none() && sc.self_guid.0 != Some(guid) && !sc.active_movers.contains(e)
+            !transport.is_some_and(crate::units::vehicle::is_vehicle_transport)
+                && sc.self_guid.0 != Some(guid)
+                && !sc.active_movers.contains(e)
         });
         // Our own body away from the mover we drive keeps its root in its own modes; a seat's
         // path stays the rider's.
@@ -1580,9 +1583,8 @@ fn take_monster_move(
                     .map_or(drawn, yaw),
             )
         });
-        // The move takes the unit off its transport first (`0x73c926` -> `0x98c730`): it stands in the
-        // world where that carried it.
-        let off = bodied.filter(|&e| sc.riders.contains(e)).and_then(|e| {
+        // Where a unit off a vehicle's seat stands, in the world where that carried it.
+        let stood = bodied.and_then(|e| {
             let own = sc.transforms.get(e).ok()?;
             Some(own.translation).zip(faces)
         });
@@ -1600,20 +1602,19 @@ fn take_monster_move(
                     &sc.transforms,
                 )),
             };
-            if let Some((at, yaw)) = off {
-                body.off_transport(at, yaw);
-            }
             let index = &sc.index;
             let transforms = &sc.transforms;
+            let at = |g: u64| transforms.get(*index.0.get(&g)?).ok();
+            let matrix = |g: u64| at(g).map(crate::game_world::facet_objects::world_object_matrix);
+            // The move changes its transport first (`0x73c926` -> `0x6ec400`).
+            let tail = sc.riders.get(e).ok();
+            let from = tail.and_then(|r| matrix(r.transport_guid));
+            body.ride(tail, from, stood, transport.map(|t| (t, matrix(t))));
+            let into = body.deck.as_ref().map(affine_inverse);
             let target = |g: u64| {
-                index
-                    .0
-                    .get(&g)
-                    .and_then(|&te| transforms.get(te).ok())
-                    .map(|t| {
-                        let [x, y, z] = bevy_to_wow(t.translation);
-                        benilla_movement::math::Vec3::new(x, y, z)
-                    })
+                let [x, y, z] = bevy_to_wow(at(g)?.translation);
+                let p = benilla_movement::math::Vec3::new(x, y, z);
+                Some(into.as_ref().map_or(p, |m| transform(p, m)))
             };
             unit_body::monster_move(
                 body,
@@ -1634,11 +1635,17 @@ fn take_monster_move(
                 .path
                 .as_ref()
                 .is_some_and(benilla_movement::spline::Path::live);
-            let faced = body.block.facing;
+            let p = body.block.position;
+            let took = TookPath {
+                live,
+                position: [p.x, p.y, p.z],
+                facing: body.block.facing,
+            };
+            let faced = took.facing + body.deck_yaw();
             if let Some(b) = seeded {
                 sc.commands.entity(e).insert(b);
             }
-            (live, faced)
+            (took, faced)
         });
         monster_move(
             guid,
@@ -1657,7 +1664,7 @@ fn take_monster_move(
             cycle,
             spline_flags,
             rooted,
-            took.map(|(live, _)| live),
+            took.map(|(took, _)| took),
             drawn_at,
             faces,
             cue,
@@ -1667,7 +1674,8 @@ fn take_monster_move(
             &sc.riders,
         );
         // A relayed unit left with no path stands on its body, level at that facing.
-        if let Some((e, (false, faced))) = bodied.filter(|&e| sc.remote.contains(e)).zip(took) {
+        let stands = took.filter(|(took, _)| !took.live);
+        if let Some((e, (_, faced))) = bodied.filter(|&e| sc.remote.contains(e)).zip(stands) {
             sc.commands
                 .entity(e)
                 .remove::<(RemoteMotion, super::motion::RemoteBody)>();
@@ -2367,6 +2375,11 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
             let e = ent.id();
             ent.world_scope(|world| crate::units::vehicle::vehicle_disabled(world, guid, e));
         }
+        // A transport's takes off the units its deck carries (`0x70ffd0`).
+        if ent.contains::<crate::game_world::transport::Transport>() {
+            let e = ent.id();
+            ent.world_scope(|world| super::motion::transport_disabled(world, guid, e));
+        }
     }
     ent.remove::<Guid>();
     // The movement disable (`0x6ec390` at `0x735198`) deletes the spline and frees the move queue.
@@ -2401,11 +2414,21 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     });
 }
 
+/// A body as its monster move left it: whether a path moves it, and where it is and faces in the
+/// frame of its transport, or the world's.
+#[derive(Clone, Copy)]
+struct TookPath {
+    live: bool,
+    position: [f32; 3],
+    facing: f32,
+}
+
 /// `SMSG_MONSTER_MOVE` or `SMSG_MONSTER_MOVE_TRANSPORT`: settles transport membership, snaps the
 /// facing, then attaches or clears the spline. With a `transport`, `start`, the path and an
 /// `Angle` or `Spot` facing are deck-local and the unit rides as a [`TransportRider`]; without one,
 /// a riding unit leaves the deck, as vmangos drops it (`MoveSplineInit.cpp:156-159`). `faces` is the
-/// unit's movement facing in the world, and `cue` animates its change of seat (`0x74b840`).
+/// unit's movement facing in the world, and `cue` animates its change of seat (`0x74b840`). A unit
+/// with a `body` is where that has it.
 fn monster_move(
     guid: u64,
     transport: Option<u64>,
@@ -2423,7 +2446,7 @@ fn monster_move(
     cycle: Option<benilla_protocol::SplineCycle>,
     spline_flags: u32,
     rooted: bool,
-    body: Option<bool>,
+    body: Option<TookPath>,
     drawn_at: Option<[f32; 3]>,
     faces: Option<f32>,
     cue: bool,
@@ -2521,8 +2544,8 @@ fn monster_move(
             };
             let ride = crate::game_world::transport::TransportRider {
                 transport_guid: t,
-                local_pos,
-                local_orientation: local_facing.unwrap_or(held),
+                local_pos: body.map_or(local_pos, |b| b.position),
+                local_orientation: body.map_or_else(|| local_facing.unwrap_or(held), |b| b.facing),
                 seat,
             };
             // Its transport change animates a vehicle seat's enter (`0x73c8ee`), but behind a teleport
@@ -2548,8 +2571,9 @@ fn monster_move(
             crate::units::creature_anim::RangedHold,
         )>();
         // A body's path is the movement layer's; the walk beside it only tells the animation.
-        if let Some(live) = body {
-            let walk = live
+        if let Some(body) = body {
+            let walk = body
+                .live
                 .then(|| {
                     monster_move_spline(
                         path,
@@ -5742,6 +5766,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod deck_tests;
 #[cfg(test)]
 mod relay_tests;
 #[cfg(test)]

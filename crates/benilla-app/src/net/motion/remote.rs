@@ -1020,7 +1020,7 @@ pub(in crate::net) type Deck = (u64, Matrix, f32);
 /// The transport `guid` as a frame to move in (`0x74b4c0`).
 fn deck_frame(guid: u64, t: &Transform) -> Deck {
     let m = crate::player::deck_matrix(t);
-    (guid, m, m.rows[0][1].atan2(m.rows[0][0]))
+    (guid, m, crate::player::matrix_yaw(&m))
 }
 
 /// The deck `guid`, streamed.
@@ -1150,7 +1150,7 @@ fn move_body(
         // `0x6ed907`-`0x6ed922`: then a moving body is listed, and a still one leaves the list
         // (`0x6eaf50`); the statuses queued behind it came later.
         *swim.listed = block.flags & KEEPS_LISTED != 0
-            || (*swim.listed && hover_keeps_listed(block, lists, world));
+            || (*swim.listed && hover_keeps_listed(block, lists, None, world));
         if boards {
             *refused = Some((p.mv, false));
         } else {
@@ -1192,7 +1192,7 @@ fn move_body(
     if walked
         && block.flags & KEEPS_LISTED == 0
         && pending.is_empty()
-        && !hover_keeps_listed(block, lists, world)
+        && !hover_keeps_listed(block, lists, None, world)
     {
         *swim.listed = false;
     }
