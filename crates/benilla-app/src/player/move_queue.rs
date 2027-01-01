@@ -3,7 +3,7 @@
 //! update runs the events due in call order (`0x6ef860` at `0x6f0b58`), cutting its span at each
 //! one's time (`0x6f0a5e`).
 
-use crate::creature_anim::move_event::run_mode_repicks;
+use crate::units::creature_anim::move_event::run_mode_repicks;
 use benilla_session::net::MoveKind;
 
 /// One input move event, as the queue holds it.

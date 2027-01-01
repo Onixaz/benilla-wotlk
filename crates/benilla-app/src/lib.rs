@@ -33,221 +33,35 @@ static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// native stack does (it needs about 0.75 MiB at that limit; the PE default is 1 MiB).
 pub const MAIN_THREAD_STACK: usize = 8 << 20;
 
-mod account_data;
 pub mod addon_harness;
-mod area;
-mod area_poi;
-mod area_trigger;
-#[cfg(feature = "dev")]
-mod asset_churn;
-mod async_clock;
-mod aura_visual;
-mod auto_combat;
-mod banned_addons;
-mod bindings;
-mod blob_shadow;
-mod bowstring;
-#[cfg(test)]
-mod camera_characterization_tests;
-mod camera_shake;
-#[cfg(feature = "dev")]
-mod capture;
-mod char_select;
-mod chat_bubble;
-mod chr_classes;
-mod cinematic;
-mod client_logs;
-mod combat_log;
-mod combat_text;
-mod console;
 mod crash;
-mod creature_anim;
-mod creature_type;
-mod cursor;
-mod cvars;
-mod death;
-#[cfg(feature = "dev")]
-mod debug_panel;
 /// The dev/player seam: the instrument groups and the boundary rule. Always compiled; what it holds
 /// is not.
 mod dev;
-#[cfg(test)]
-mod drawn_frame;
-mod entities;
-mod facet_objects;
-mod far_sight;
-mod fishing_line;
-mod footfall;
-mod footprints;
-mod footstep_spray;
-mod fps_limit;
 mod game_loop;
 mod game_plugins;
-mod go_anim;
-mod go_difficulty;
-mod go_templates;
-#[cfg(feature = "dev")]
-mod hover_log;
 mod items;
-mod loading_screen;
-mod local_state;
-mod locale_names;
-mod login;
-mod loose_files;
-mod minimap;
-mod model_frame;
-mod nameplates;
-mod names;
 mod net;
-mod npc_text;
-mod outdoor_pvp;
-mod pending_item_ops;
-/// Ships in part (the FPS journal and the clocks it reads); the rest is `dev`.
-mod perf;
-mod pipe_warm;
 mod player;
-mod poi_marker;
-mod portrait;
-#[cfg(feature = "dev")]
-mod preflight;
-#[cfg(feature = "dev")]
-mod probe_shield;
-mod query_cache;
-mod quest_markers;
-mod raid_marks;
-mod ranged_flex;
-mod realmlist;
 mod run_mode;
-mod scene_keys;
-mod screen_fade;
-mod screen_layer;
-mod screenshot;
-mod script_calls;
 mod shaders;
 
-mod game_tip;
-mod item_names;
-mod opaque2d;
+mod glue;
+mod host;
 /// Where "the client is going down" is observed, in `Last`; every system that persists state on the
 /// way out registers through it.
 mod shutdown;
-mod smart_rect;
 mod sound;
 /// The two talent spell-modifier tables (`SMSG_SET_FLAT_/PCT_SPELL_MODIFIER`) and the read that
 /// puts them on a number.
 mod spell;
-mod startup_box;
-/// The melee swing refusal's latch + 4 s repeat (`SMSG_ATTACKSWING_*`).
-mod swing_refusal;
 mod target;
 #[cfg(test)]
 pub(crate) mod test_support;
-mod text_filter;
-mod textinput;
-/// The scripted session, `WOW_TRAIN`: in a dev build and the PGO training build
-/// (`scripts/pgo-train.sh`), never a player build.
-#[cfg(any(feature = "dev", pgo_train))]
-mod train;
-mod transport;
-mod tutorial;
-mod ui_achievement;
-mod ui_action;
-mod ui_arena;
-mod ui_arena_team;
-mod ui_auction;
-mod ui_aura;
-mod ui_bank;
-mod ui_barber;
-mod ui_battlefield;
-mod ui_battlefield_positions;
-mod ui_battlefield_score;
-mod ui_bind_confirm;
-mod ui_binder;
-mod ui_calendar;
-mod ui_cast;
-mod ui_char;
-mod ui_chat;
-mod ui_companion;
-mod ui_currency;
-mod ui_dialog_verbs;
-mod ui_dressup;
-mod ui_duel;
-mod ui_focus;
-mod ui_follow;
-mod ui_gamma;
-mod ui_glyph;
-mod ui_gm_ticket;
-mod ui_gossip;
-mod ui_guild;
-mod ui_guild_bank;
-mod ui_honor;
-mod ui_inspect;
-mod ui_instance;
-mod ui_item_text;
-mod ui_items;
-mod ui_layout;
-mod ui_lfg;
-mod ui_logout;
-mod ui_loot;
-mod ui_loot_roll;
-mod ui_macro;
-mod ui_mail;
-mod ui_merchant;
-mod ui_mirror;
-mod ui_models;
-mod ui_movie;
-mod ui_notices;
-mod ui_party;
-mod ui_pass;
-mod ui_pass_render;
-mod ui_pet;
-mod ui_pet_book;
-mod ui_pet_doll;
-mod ui_pet_stats;
-mod ui_petition;
-mod ui_quest;
-mod ui_quest_log;
-mod ui_quest_share;
-mod ui_quest_watch;
-mod ui_reputation;
-mod ui_rune;
-mod ui_saved;
-mod ui_script;
-mod ui_session;
-mod ui_shapeshift;
-mod ui_social;
-mod ui_socket;
-mod ui_spell_info;
-mod ui_spellbook;
-mod ui_stable;
-mod ui_summon;
-mod ui_tabard;
-mod ui_talent;
-mod ui_talent_wipe;
-mod ui_taxi;
-mod ui_text;
-mod ui_threat;
-mod ui_title;
-mod ui_tooltip;
-mod ui_totem;
-mod ui_trade;
-mod ui_tradeskill;
-mod ui_trainer;
-mod ui_transfer;
-mod ui_unit;
-mod ui_warden;
-mod ui_world_map;
-mod unit_auras;
-mod unit_liquid;
-mod vehicle;
-mod video;
-mod vplates;
-mod warden;
-mod wdb;
-mod weapon_trail;
-mod world_backdrop;
-mod world_state;
-mod world_state_ui;
+mod ui;
+mod units;
+mod windows;
+mod world;
 
 use bevy::prelude::*;
 
@@ -281,14 +95,14 @@ pub fn run_with(build: BuildId, extend: impl FnOnce(&mut App)) -> AppExit {
 /// build resolves it from the launcher's folder, which [`run_with`] sets, so ask from `extend` or
 /// a system, never before.
 pub fn config_dir() -> Option<std::path::PathBuf> {
-    local_state::home()
+    host::local_state::home()
 }
 
 /// The addon folder, `Interface\AddOns\` under `benilla-config/` (or the install, for the drop-in
 /// `Wow.exe`), where benilla finds addons and their art and fonts: an addon a crate on top ships
 /// is written here. `None` and timing as [`config_dir`].
 pub fn addons_dir() -> Option<std::path::PathBuf> {
-    local_state::addons_dir()
+    host::local_state::addons_dir()
 }
 
 /// What a crate on top of benilla adds to the built app ([`run_with`]).
@@ -339,14 +153,14 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     }
 
     // The locale, before anything opens the chain or a script asks (`0x402d50`, `0x4068ce`).
-    let locale = benilla_formats::boot_locale(cvars::boot_cvar("locale").as_deref());
+    let locale = benilla_formats::boot_locale(host::cvars::boot_cvar("locale").as_deref());
     benilla_ui::locale::set(locale.index, &locale.existing);
-    locale_names::boot(locale);
+    host::locale_names::boot(locale);
 
     // From here a panic leaves `Errors\<YYYY-MM-DD HH.MM.SS> Crash.txt`; armed before the
     // `App` exists, so a panic while plugins build is reported too.
     crash::install(build);
-    client_logs::write_cpu_log();
+    host::client_logs::write_cpu_log();
 
     let mut app = App::new();
     // The panel footer and the build banner read the stamp back.
@@ -401,7 +215,7 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
         // baselines; set before plugins build so `ClutterConfig::from_env` reads it. The frame
         // clock, frozen in `capture`, is the other source of drift.
         std::env::set_var("WOW_CLUTTER_DENSITY", "0");
-        // Anim-LOD park/wake (`creature_anim::lod::gate_rig_animation`) hangs on asset-load timing,
+        // Anim-LOD park/wake (`units::creature_anim::lod::gate_rig_animation`) hangs on asset-load timing,
         // which the frozen clock does not control, so captures turn it off unless overridden. A rig
         // in frame should never be parked, so the shot keeps its subject.
         if std::env::var("WOW_NO_ANIM_LOD").is_err() {
@@ -432,37 +246,37 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
         // Born in the player's display mode (`gxWindow` read straight off `Config.wtf`) rather
         // than flipped into it at `Startup`, which would flash on every launch and, under
         // gamescope, spend the first second in the input state fullscreen is meant to end.
-        // Instrumented runs stay windowed (`video::windowed_env`).
-        mode: video::boot_window_mode(),
-        resolution: video::at_requested_dpi(
+        // Instrumented runs stay windowed (`host::video::windowed_env`).
+        mode: host::video::boot_window_mode(),
+        resolution: host::video::at_requested_dpi(
             // `$WOW_WIN=WxH` (logical px) overrides the size. FFXGlow's blur is pinned in
             // texels, so thin bright features self-amplify at high resolution; matching the
             // reference's pixel density (`WOW_WIN=512x288` on a 2× display is 1024×576)
             // isolates that term.
-            video::requested_window_size()
+            host::video::requested_window_size()
                 // A run that reads no pixels gets a small window: it is held `AlwaysOnTop`
-                // against the occlusion throttle (`capture::ProbeFocusPlugin`), and small and
+                // against the occlusion throttle (`dev::capture::ProbeFocusPlugin`), and small and
                 // cornered keeps it out of the way. Pixel runs keep the full size.
                 .unwrap_or(if benilla_world::bgwin::no_pixel_run() {
                     UVec2::new(640, 360)
                 } else {
                     // The player's `gxResolution`; `bevy_winit` ignores it while fullscreen.
-                    video::boot_windowed_size()
+                    host::video::boot_windowed_size()
                 })
                 .into(),
         ),
         // `$WOW_NOVSYNC=1` uncaps presentation from boot so a headless FPS-journal run measures
         // frame cost, not the vsync ceiling; otherwise the player's `gxVSync` takes over from
-        // `Startup` ([`crate::video`]).
-        present_mode: video::present_mode(!video::novsync_env()),
+        // `Startup` ([`crate::host::video`]).
+        present_mode: host::video::present_mode(!host::video::novsync_env()),
         // `gxTripleBuffer`'s frames in flight from birth; `video` re-asserts it at each restart.
-        desired_maximum_frame_latency: video::boot_frame_latency(),
+        desired_maximum_frame_latency: host::video::boot_frame_latency(),
         // A background run opens unfocused, so it cannot take keystrokes meant for another app, and
         // is born `AlwaysOnBottom` (`kCGNormalWindowLevel - 1`), so winit's two raises before the
         // first frame cannot flash it on top. `BgWinPlugin` promotes it to Normal once the launch
         // settles, so it can still be raised.
         focused: !background,
-        // Shown once fitted to the monitor (`video::BootReveal`), never at the OS's default spot
+        // Shown once fitted to the monitor (`host::video::BootReveal`), never at the OS's default spot
         // and size, unpainted.
         visible: false,
         window_level: if background {
@@ -489,7 +303,7 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     // The FPS journal ships: `/console fpsJournal 1` appends a per-second row of position, frame
     // cost and the GPU's per-pass split to `benilla-config/Diagnostics/fps-journal.csv`;
     // `WOW_FPS_JOURNAL=<csv>` is the harness lever.
-    .add_plugins(perf::FpsJournalPlugin)
+    .add_plugins(host::perf::FpsJournalPlugin)
     // The game as one group on top of the engine; `game_plugins.rs` has its members, its
     // load-bearing ordering edges and the test that builds it headless.
     .add_plugins(game_plugins::GamePlugins {
@@ -552,6 +366,6 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     app.add_plugins(dev::DevProbesPlugin);
 
     // Returns the app's exit status: a failed capture sets `AppExit::error()`
-    // (`capture::drive_capture`), which must not exit 0 with no PNG on disk.
+    // (`dev::capture::drive_capture`), which must not exit 0 with no PNG on disk.
     app.run()
 }

@@ -1281,7 +1281,8 @@ impl Plugin for FfxGlowPlugin {
                 ),
             )
             // Bevy's transparent 2D node, replaced under its own label so the edges survive; the
-            // opaque node (`benilla_app::opaque2d`) skips when empty, leaving this pass the clear.
+            // opaque node (`benilla_app::ui::opaque2d`) skips when empty, leaving this pass the
+            // clear.
             .add_render_graph_node::<ViewNodeRunner<FfxTransparent2dNode>>(
                 Core2d,
                 Node2d::MainTransparentPass,

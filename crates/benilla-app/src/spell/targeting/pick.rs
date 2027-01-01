@@ -155,7 +155,7 @@ pub(crate) struct UnitPick {
 /// Publish [`UnitPick`] before the input pass, beside [`super::PicksSelf`].
 pub(crate) fn publish_unit_pick(
     targeting: Res<SpellTargeting>,
-    spells: Option<Res<crate::ui_action::Spells>>,
+    spells: Option<Res<crate::windows::action::Spells>>,
     mut pick: ResMut<UnitPick>,
 ) {
     let flags = targeting
@@ -253,8 +253,8 @@ impl PickChecks<'_, '_> {
         lock_id: Option<u32>,
         go_state: u32,
         flag_locked: bool,
-        locks: Option<&crate::go_templates::Locks>,
-        spells: Option<&crate::ui_action::Spells>,
+        locks: Option<&crate::world::go_templates::Locks>,
+        spells: Option<&crate::windows::action::Spells>,
     ) -> bool {
         let Some(flags) = self.pick.flags else {
             return true;
@@ -584,7 +584,7 @@ mod tests {
         world.insert_resource(fx::factions());
         world.insert_resource(Reputations::default());
         world.init_resource::<GuidIndex>();
-        world.init_resource::<crate::ui_party::GroupState>();
+        world.init_resource::<crate::windows::party::GroupState>();
         world.insert_resource(SelfGuid(Some(1)));
         let me = world
             .spawn((
@@ -608,7 +608,7 @@ mod tests {
 
     fn seat(world: &mut World, guid: u64) {
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .members
             .push(GroupMemberEntry {
                 name: String::new(),
@@ -618,7 +618,7 @@ mod tests {
                 roles: 0,
             });
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .reseat_party();
     }
 
@@ -685,13 +685,13 @@ mod tests {
         seat(&mut world, 3);
         assert!(asked(&mut world, RAID, stranger), "seated now");
         // Nobody is anybody's party once the roster is empty.
-        world.init_resource::<crate::ui_party::GroupState>();
+        world.init_resource::<crate::windows::party::GroupState>();
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .members
             .clear();
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .reseat_party();
         assert!(!asked(&mut world, PARTY_WORD, stranger));
         assert!(

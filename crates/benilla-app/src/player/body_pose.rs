@@ -1,7 +1,7 @@
 //! Writes the frame onto the driven body after the mover and [`super::gait`]: the transform and
 //! `MovementState` any streamed unit carries, and the landing report.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
 use super::{wrap_pi, BodyQuery, Player};
@@ -10,7 +10,7 @@ use super::{wrap_pi, BodyQuery, Player};
 pub(super) fn drive(
     player: &mut Player,
     body: &mut BodyQuery,
-    hard_landing: &mut MessageWriter<crate::creature_anim::HardLanding>,
+    hard_landing: &mut MessageWriter<crate::units::creature_anim::HardLanding>,
     swimming: bool,
     anim_flags: MoveFlags,
     hard_landing_at: Option<(f32, bool)>,
@@ -25,7 +25,7 @@ pub(super) fn drive(
         t.translation = player.pos;
         // The active mover's own eased pitch and fly bank (`0x719b80`); the wire tail streams
         // the raw aim.
-        t.rotation = crate::creature_anim::smoothed_swim_rotation(
+        t.rotation = crate::units::creature_anim::smoothed_swim_rotation(
             player.model_yaw,
             player.swim_body_pitch,
             player.swim_body_roll,
@@ -33,7 +33,7 @@ pub(super) fn drive(
         // The landing predictor plays a hard landing's grunt and dust this frame; the server's
         // `SMSG_ENVIRONMENTALDAMAGELOG` dust follows a round trip later, as in the reference.
         if let Some((descent, voiced)) = hard_landing_at {
-            hard_landing.write(crate::creature_anim::HardLanding {
+            hard_landing.write(crate::units::creature_anim::HardLanding {
                 entity,
                 descent,
                 voiced,
@@ -49,7 +49,9 @@ pub(super) fn drive(
             };
             motion.base_speed = Some(player.driven.block.move_speed(false) as f32);
             motion.vertical_speed = player.vel_y;
-            motion.air = Some(crate::creature_anim::AirState::of(&player.driven.block));
+            motion.air = Some(crate::units::creature_anim::AirState::of(
+                &player.driven.block,
+            ));
             motion.fall = player.fall;
             motion.flags = anim_flags;
             // The client copy as it stands now, which a call of this pass may have set (`0x6e2b5a`).
@@ -77,8 +79,8 @@ fn twist_gap_override() -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::creature_anim::{move_flags, MovementState};
     use crate::net::MoveEventCue;
+    use crate::units::creature_anim::{move_flags, MovementState};
     use bevy::ecs::system::RunSystemOnce;
 
     /// A runner a slope stops keeps its base speed (`0x987570`), and the frame's move event reaches
@@ -86,7 +88,7 @@ mod tests {
     #[test]
     fn a_blocked_runner_keeps_its_base_speed_and_its_event_is_stamped_once() {
         let mut app = App::new();
-        app.add_message::<crate::creature_anim::HardLanding>();
+        app.add_message::<crate::units::creature_anim::HardLanding>();
         let world = app.world_mut();
         let mut player = Player::default();
         player.driven.block.flags = move_flags::FORWARD.bits();
@@ -106,7 +108,7 @@ mod tests {
                 .run_system_once(
                     |mut player: ResMut<Player>,
                      mut body: BodyQuery,
-                     mut landing: MessageWriter<crate::creature_anim::HardLanding>| {
+                     mut landing: MessageWriter<crate::units::creature_anim::HardLanding>| {
                         let f = move_flags::FORWARD;
                         drive(&mut player, &mut body, &mut landing, false, f, None);
                     },

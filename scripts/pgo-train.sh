@@ -67,7 +67,7 @@ mkdir -p "$out"
 # training build is the optimized build's own (that cargo profile, no `dev`, the host target) in a
 # folder of its own, which never invalidates it. The explicit target keeps the flag off build
 # scripts and proc macros; the encoded form carries a path with spaces. `--cfg pgo_train` compiles
-# in the `auto` session's driver (crates/benilla-app/src/train.rs), inert without WOW_TRAIN:
+# in the `auto` session's driver (crates/benilla-app/src/dev/train.rs), inert without WOW_TRAIN:
 # rustflags are no part of that hash, so the names stay the player build's.
 train="$root/target/pgo-train"
 raw="$train/raw"

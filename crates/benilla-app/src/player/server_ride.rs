@@ -3,15 +3,15 @@
 //! each step through the frame `0x762e00`) while the input yields to it (`0x5fa060`), and owed back
 //! as `CMSG_MOVE_SPLINE_DONE` when it ends or is put at its end (`0x6eae70` -> `0x71f210`).
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::bevy_to_wow;
 use benilla_movement::math::Vec3 as MVec3;
 use benilla_movement::spline::Path;
 use benilla_movement::world::FacetSource;
 use bevy::prelude::*;
 
-use crate::creature_anim::{move_flags, BodyTwist, FallStart, MovementState};
 use crate::net::{MoveEventCue, Spline, SplineStopped};
+use crate::units::creature_anim::{move_flags, BodyTwist, FallStart, MovementState};
 use benilla_session::net::{
     ClientCommand, DrivenCreate, DrivenMove, Embodied, GuidIndex, NetCommands, ObjectStore,
 };
@@ -73,7 +73,7 @@ pub(super) fn drive_self_ride(world: &mut World, idle_ms: u32) {
 /// (`0x73c8e0` from `0x73f64e`): its path is on the block from then on (`0x6eb680`), which the
 /// mover setter's gate reads (`0x7290c1`-`0x7290d8`), and its sync runs (`0x73d18b`).
 pub(crate) fn build_ride_at_receipt(world: &mut World) {
-    let now_ms = crate::async_clock::now(world);
+    let now_ms = crate::host::async_clock::now(world);
     build_held(world, now_ms);
     // A path that did not start leaves no walk beside it, only the facing it gave the block.
     let facing = world
@@ -270,7 +270,7 @@ fn mirror_body(mut commands: Commands, mut player: ResMut<Player>, mut q: RideBo
     // tilt is the block's floor normal, which a flying path banks (`0x98ca00`).
     let afloat =
         b.flags & (benilla_movement::flags::SWIMMING | benilla_movement::flags::FLYING) != 0;
-    transform.rotation = crate::creature_anim::smoothed_swim_rotation(
+    transform.rotation = crate::units::creature_anim::smoothed_swim_rotation(
         p.face_yaw,
         if afloat { b.pitch } else { 0.0 },
         0.0,
@@ -279,7 +279,7 @@ fn mirror_body(mut commands: Commands, mut player: ResMut<Player>, mut q: RideBo
         motion.speed = b.move_speed(false) as f32;
         motion.base_speed = None;
         motion.vertical_speed = p.vel_y;
-        motion.air = Some(crate::creature_anim::AirState::of(b));
+        motion.air = Some(crate::units::creature_anim::AirState::of(b));
         motion.fall = p.fall;
         motion.flags = p.move_flags;
         motion.stand_state = 0;
@@ -774,7 +774,7 @@ pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: b
     {
         return;
     }
-    let now_ms = crate::async_clock::now(world);
+    let now_ms = crate::host::async_clock::now(world);
     let Ok(Some((local, pos, yaw))) =
         world.run_system_cached_with(our_body_move, (now_ms, m, seat))
     else {
@@ -783,7 +783,7 @@ pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: b
     let mut q = world.query_filtered::<(
         Entity,
         &mut Transform,
-        Option<&mut crate::transport::TransportRider>,
+        Option<&mut crate::world::transport::TransportRider>,
     ), With<benilla_session::net::SelfPlayer>>();
     let Ok((e, mut t, rider)) = q.single_mut(world) else {
         return;
@@ -1067,7 +1067,7 @@ mod tests {
     /// (`0x6e9cfb`); the start goes with the arc.
     #[test]
     fn a_parabolic_path_starts_our_jump() {
-        use crate::creature_anim::AirState;
+        use crate::units::creature_anim::AirState;
         use benilla_movement::spline::{FIXED_FACING, PARABOLIC};
         for (flags, delay) in [
             (PARABOLIC, 0),

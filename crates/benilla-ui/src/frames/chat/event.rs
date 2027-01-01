@@ -79,8 +79,8 @@ pub enum ChatEventKind {
 }
 
 impl ChatEventKind {
-    /// Every kind, for the exhaustive sweeps; `ui_chat::tests::every_kind_is_in_all` fails when one
-    /// is missing.
+    /// Every kind, for the exhaustive sweeps; `windows::chat::tests::every_kind_is_in_all` fails
+    /// when one is missing.
     #[cfg(any(test, feature = "fixtures"))]
     pub const ALL: &'static [ChatEventKind] = {
         use crate::frames::chat::event::ChatEventKind as K;

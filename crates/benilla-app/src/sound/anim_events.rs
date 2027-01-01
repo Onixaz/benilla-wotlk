@@ -12,13 +12,13 @@
 //!
 //! `$CST`/`$CSL`/`$CSR` sound nothing here: their handler launches the unit's queued missiles from
 //! the event's point, and the only sound is each missile's own flight loop, which the launch in
-//! `crate::entities::missile` starts. The `$FD*` fidgets are routed by [`super::creature`], `$AH*`
-//! and `$CSS` by [`super::combat`]; any other tag is trace-logged.
+//! `crate::units::entities::missile` starts. The `$FD*` fidgets are routed by [`super::creature`],
+//! `$AH*` and `$CSS` by [`super::combat`]; any other tag is trace-logged.
 
 use bevy::prelude::*;
 
-use crate::creature_anim::{AnimSoundEvent, EffectSound, StrikeSounds};
-use crate::entities::mount::MountBody;
+use crate::units::creature_anim::{AnimSoundEvent, EffectSound, StrikeSounds};
+use crate::units::entities::mount::MountBody;
 use benilla_assets::WorldAssets;
 use benilla_protocol::EntityKind;
 use benilla_session::net::{ActiveMover, NetEntity, ObjectStore};
@@ -45,7 +45,7 @@ type KeyUnits<'w, 's> = Query<'w, 's, (Option<&'static ObjectStore>, Has<ActiveM
 
 type DoodadKeys = Or<(
     With<benilla_world::doodad_anim::DoodadAnimHost>,
-    With<crate::transport::Transport>,
+    With<crate::world::transport::Transport>,
 )>;
 
 /// The unit object a `$CSD` voice from `entity` is attached to: a mount model is none, so its
@@ -121,7 +121,7 @@ pub(super) fn route_anim_events(
     // differ from the placed-M2 handler's and whose display-slot arm runs in the key's place.
     mut go_lane: super::gameobject::GoDisplayLane,
     // The attachment read `$CSD` needs.
-    attach: crate::entities::AttachPoints,
+    attach: crate::units::entities::AttachPoints,
     (owners, bodies): (VoiceOwners, Bodies),
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,

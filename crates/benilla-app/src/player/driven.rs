@@ -17,8 +17,8 @@ use benilla_movement::verbs::Speed;
 use benilla_movement::world::FacetSource;
 use bevy::prelude::*;
 
-use crate::creature_anim::move_event::Repicks;
-use crate::creature_anim::FallStart;
+use crate::units::creature_anim::move_event::Repicks;
+use crate::units::creature_anim::FallStart;
 
 /// Every movement send sets the heartbeat's deadline this far past its own time (`0x6e9b95`).
 pub(super) const HEARTBEAT_MS: u32 = 500;
@@ -62,7 +62,7 @@ pub(super) struct Deck {
     pub(super) yaw: f32,
     pub(super) matrix: Matrix,
     /// Its hull, deck-local, which `0x74b5e0` tests; `None` for one whose model is not read.
-    pub(super) hull: Option<crate::transport::TransportHull>,
+    pub(super) hull: Option<crate::world::transport::TransportHull>,
 }
 
 /// The transports in the world this frame: the objects flagged one (`0x712f20`).
@@ -1009,7 +1009,7 @@ impl super::Player {
             .seat
             .map_or(self.driven.block.transport, |s| s.pose.guid);
         if !driven
-            || crate::vehicle::is_vehicle_transport(carrier)
+            || crate::units::vehicle::is_vehicle_transport(carrier)
             || self.driven.block.flags & mf::FLYING != 0
         {
             return false;
@@ -1426,7 +1426,7 @@ mod tests {
         deck_matrix, Asked, Deck, Driven, FallStart, Intent, MVec3, MoveBlock, PlayerUnit, Repicks,
         Unit,
     };
-    use crate::transport::TransportHull;
+    use crate::world::transport::TransportHull;
     use benilla_movement::flags as mf;
     use bevy::prelude::*;
 
@@ -1846,7 +1846,7 @@ mod tests {
         );
         assert_eq!(
             sent.status.flags,
-            crate::creature_anim::move_flags::ON_TRANSPORT
+            crate::units::creature_anim::move_flags::ON_TRANSPORT
         );
         let t = sent.status.transport.expect("its transport block");
         assert_eq!(
@@ -2528,7 +2528,7 @@ mod tests {
     fn a_landing_after_a_told_fall_is_reported_at_no_drop() {
         use super::super::move_queue::{MoveEvent, Queued};
         use super::super::movement_net::{OwedAck, Sent};
-        use crate::creature_anim::move_flags;
+        use crate::units::creature_anim::move_flags;
         use benilla_movement::math::{Bounds, Facet, Plane};
         let mut floor = |_: &Bounds, _: &Bounds, _: u32, f: &mut Vec<Facet>, i: &mut Vec<u64>| {
             f.push(Facet {

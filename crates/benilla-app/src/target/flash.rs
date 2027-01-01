@@ -10,7 +10,7 @@
 
 use bevy::prelude::*;
 
-use crate::creature_anim::Engaged;
+use crate::units::creature_anim::Engaged;
 use benilla_session::net::{ObjectStore, Reputations, SelfPlayer};
 
 use super::relations::can_attack;
@@ -64,7 +64,7 @@ pub(super) fn drive_flash(
     engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
     factions: Option<Res<Factions>>,
     reputations: Res<Reputations>,
-    group: Option<Res<crate::ui_party::GroupState>>,
+    group: Option<Res<crate::windows::party::GroupState>>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     units: Query<Option<&ObjectStore>, Without<SelfPlayer>>,
 ) {

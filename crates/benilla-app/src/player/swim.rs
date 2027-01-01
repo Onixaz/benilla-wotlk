@@ -34,9 +34,9 @@ pub(crate) fn may_swim(unit_flags: u32) -> bool {
 pub(crate) const SKIPS_SWIM_DECISION: u16 = 0x4;
 
 /// The depth over the feet (yd) past which a unit swims: 0.75 × its own collision height
-/// ([`crate::entities::CollisionHeight`]), about 1.52 yd for a human male and 0.86 for a gnome
-/// female. The reference keeps this line on the 53-bit x87 and never rounds it to an f32 for the
-/// start and the hop (`0x730d90`-`0x730d9c`); `0.75·h` is exact in an f64.
+/// ([`crate::units::entities::CollisionHeight`]), about 1.52 yd for a human male and 0.86 for a
+/// gnome female. The reference keeps this line on the 53-bit x87 and never rounds it to an f32 for
+/// the start and the hop (`0x730d90`-`0x730d9c`); `0.75·h` is exact in an f64.
 pub(crate) fn swim_enter_depth(h: f32) -> f64 {
     f64::from(SWIM_DEPTH_FRAC) * f64::from(h)
 }
@@ -169,7 +169,7 @@ pub(super) fn decide(
 ) -> bool {
     let swimming = update_swimming(player, surface_y, unit_flags);
     if swimming && !was {
-        crate::tutorial::swim_start(commands);
+        crate::windows::tutorial::swim_start(commands);
     }
     swimming
 }
@@ -195,7 +195,7 @@ pub(super) fn decide_on_path(
     }
     super::server_ride::mirror_word(player);
     if swimming && !was {
-        crate::tutorial::swim_start(commands);
+        crate::windows::tutorial::swim_start(commands);
     }
     swimming
 }
@@ -239,8 +239,10 @@ pub(super) fn status_edge(commands: &mut Commands, was: bool, status: bool) {
             if let Some(mut n) = world.get_resource_mut::<UsableUpdates>() {
                 n.0 += 1;
             }
-            crate::ui_action::usable_cache::step(crate::ui_action::usable_cache::Pass::Full)(world);
-            crate::ui_script::live::fire_handler_events(world);
+            crate::windows::action::usable_cache::step(
+                crate::windows::action::usable_cache::Pass::Full,
+            )(world);
+            crate::ui::script::live::fire_handler_events(world);
         });
     }
 }
@@ -277,7 +279,7 @@ mod tests {
     fn player_of_height(y: f32, h: f32) -> Player {
         Player {
             pos: Vec3::new(0.0, y, 0.0),
-            collision_height: crate::entities::CollisionHeight(h),
+            collision_height: crate::units::entities::CollisionHeight(h),
             ..Default::default()
         }
     }
@@ -375,7 +377,7 @@ mod tests {
 
         // The jump key's: 1.01549997926 over half of 2.031 (1.01549994946), from the level
         // itself only.
-        let deep = crate::creature_anim::net::deep_in_liquid;
+        let deep = crate::units::creature_anim::net::deep_in_liquid;
         assert!(deep(got, z, HUMAN_MALE), "deep");
         assert!(
             !deep(Some(rebuilt), z, HUMAN_MALE),
@@ -732,8 +734,8 @@ mod tests {
         let deep = swim_enter_depth(HUMAN_MALE) as f32 + 1.0;
         let shallow = swim_exit_depth(HUMAN_MALE) - 0.5;
         let run = |mut player: Player, depth: f32| -> String {
-            let mut w = crate::ui_action::usable_cache::tests::world(Vec::new(), &[], &[]);
-            w.insert_resource(crate::tutorial::Tutorials::banked_for_test());
+            let mut w = crate::windows::action::usable_cache::tests::world(Vec::new(), &[], &[]);
+            w.insert_resource(crate::windows::tutorial::Tutorials::banked_for_test());
             let script = benilla_ui::script::UiScript::new().unwrap();
             script
                 .run(

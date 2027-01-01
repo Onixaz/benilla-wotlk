@@ -1,10 +1,10 @@
 //! The movement modes the server grants a unit we do not control: the `SMSG_SPLINE_MOVE_*` state.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::SplineMode;
 use bevy::prelude::*;
 
-use crate::creature_anim::move_flags;
+use crate::units::creature_anim::move_flags;
 
 /// A streamed unit's server-granted movement modes as `MOVEMENTFLAGS` bits: root, water-walk,
 /// feather-fall, hover, walk-mode and swim. The reference keeps one flags dword per unit

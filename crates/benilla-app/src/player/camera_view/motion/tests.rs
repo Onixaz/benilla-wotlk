@@ -245,10 +245,10 @@ fn a_script_s_start_turns_the_camera_until_its_stop() {
     let cam = world.spawn((WorldCamera, FlyCam::test_default())).id();
     world.insert_non_send_resource(benilla_ui::script::UiScript::new().expect("a VM"));
     let script = |world: &mut World, lua: &str| {
-        crate::ui_script::live::with_live_world(world, |s| s.run(lua).expect("the script runs"))
+        crate::ui::script::live::with_live_world(world, |s| s.run(lua).expect("the script runs"))
             .expect("the VM");
     };
-    let now = crate::async_clock::now(world);
+    let now = crate::host::async_clock::now(world);
     world.resource_mut::<InputEventTime>().0 = now.wrapping_sub(2000);
     script(world, "MoveViewLeftStart(0.1)");
     world.resource_mut::<InputEventTime>().0 = now.wrapping_sub(1000);

@@ -18,10 +18,10 @@ use super::{
     ActiveChannel, AutoRepeatActive, CastCommit, CastLadder, CooldownList, Cooldowns, PendingCast,
     QueuedMeleeSpell,
 };
-use crate::creature_anim::{CastEvent, CastEventKind, Casting, SpellGoTargets};
-use crate::ui_action::{CastRefusals, PlayerActions, Spells};
-use crate::ui_cast::CastBarEdge;
-use crate::ui_spellbook::LearnedInTab;
+use crate::units::creature_anim::{CastEvent, CastEventKind, Casting, SpellGoTargets};
+use crate::windows::action::{CastRefusals, PlayerActions, Spells};
+use crate::windows::cast::CastBarEdge;
+use crate::windows::spellbook::LearnedInTab;
 use benilla_ui::frames::action::errors::UiError;
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
@@ -33,7 +33,7 @@ use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPl
 /// Register the spell's handlers; called from [`super::SpellPlugin`].
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
-    app.init_resource::<crate::ui_action::LastFailure>();
+    app.init_resource::<crate::windows::action::LastFailure>();
     app.net_handler(K::SpellBook, on_spell_book)
         .net_handler(K::ActionButtons, on_action_buttons)
         .net_handler(K::Disconnected, on_session_end)
@@ -70,33 +70,33 @@ pub(crate) struct Lifecycle<'w> {
     spells: Option<Res<'w, Spells>>,
     net: Res<'w, NetCommands>,
     actions: ResMut<'w, PlayerActions>,
-    slots: ResMut<'w, crate::ui_action::ActionSlots>,
+    slots: ResMut<'w, crate::windows::action::ActionSlots>,
     /// The macros' bound spells, which the rank replace re-points (`0x5ab0f3`).
-    bound: Option<ResMut<'w, crate::ui_macro::MacroBoundSpells>>,
+    bound: Option<ResMut<'w, crate::windows::macros::MacroBoundSpells>>,
     /// The book the update rebuilds (`0x53ca70`).
-    book: ResMut<'w, crate::ui_spellbook::SpellBook>,
+    book: ResMut<'w, crate::windows::spellbook::SpellBook>,
     summons: Res<'w, super::SummonSlots>,
     /// The companion lists the known-spell adds file into (`0x5426a5`).
-    companions: ResMut<'w, crate::ui_companion::CompanionLists>,
+    companions: ResMut<'w, crate::windows::companion::CompanionLists>,
     /// The known-spell buffer our object's init replays (`0xc9eb3c`).
-    known_buffer: ResMut<'w, crate::ui_companion::KnownSpellBuffer>,
-    names: Res<'w, crate::names::NameCache>,
-    name_waits: Option<ResMut<'w, crate::names::NameWaits>>,
-    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
-    ui: ResMut<'w, crate::ui_script::live::UiEvents>,
+    known_buffer: ResMut<'w, crate::windows::companion::KnownSpellBuffer>,
+    names: Res<'w, crate::units::names::NameCache>,
+    name_waits: Option<ResMut<'w, crate::units::names::NameWaits>>,
+    skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
+    ui: ResMut<'w, crate::ui::script::live::UiEvents>,
     multicast: ResMut<'w, super::multicast::MultiCastLists>,
     /// The book update's school masks, which the not-interruptible test reads.
-    schools: ResMut<'w, crate::ui_cast::InterruptSchools>,
+    schools: ResMut<'w, crate::windows::cast::InterruptSchools>,
     pending: ResMut<'w, PendingCast>,
     queued_melee: ResMut<'w, QueuedMeleeSpell>,
     cooldowns: ResMut<'w, Cooldowns>,
     auto_repeat: ResMut<'w, AutoRepeatActive>,
     channel: ResMut<'w, ActiveChannel>,
     spell_mods: ResMut<'w, crate::spell::SpellModifiers>,
-    pet_bar: ResMut<'w, crate::ui_pet::PetBar>,
+    pet_bar: ResMut<'w, crate::windows::pet::PetBar>,
     /// The animation call-order counter: every animation-bearing message stamps `next()`, in packet
     /// order.
-    play_seq: ResMut<'w, crate::creature_anim::PlaySeq>,
+    play_seq: ResMut<'w, crate::units::creature_anim::PlaySeq>,
 }
 
 impl Lifecycle<'_> {
@@ -111,15 +111,15 @@ impl Lifecycle<'_> {
             Some(old) => spell == old,
             None => record.is_some_and(|(c, r)| learn_place::is_rank_below(c, r, spell)),
         };
-        if crate::ui_macro::replace_rank(&mut bound.0, &self.slots, new, replaces) {
+        if crate::windows::macros::replace_rank(&mut bound.0, &self.slots, new, replaces) {
             debug!("net: a bar macro re-pointed at spell {new}");
-            self.ui.world(crate::ui_macro::sync_vm_bindings);
+            self.ui.world(crate::windows::macros::sync_vm_bindings);
         }
     }
 
     /// The book update (`0x53ca70`): book, school masks, macro pass when `macros`, `SPELLS_CHANGED`, then `LEARNED_SPELL_IN_TAB` (`0x542d16`).
     fn update_book(&mut self, learned: &LearnedInTab, macros: bool) {
-        let inputs = crate::ui_spellbook::BookInputs {
+        let inputs = crate::windows::spellbook::BookInputs {
             known: &self.actions.spells,
             spells: self.spells.as_deref(),
             summons: &self.summons.0,
@@ -142,24 +142,24 @@ pub(crate) struct Scene<'w, 's> {
         'w,
         's,
         (
-            Has<crate::creature_anim::Engaged>,
-            Has<crate::creature_anim::AttackSent>,
+            Has<crate::units::creature_anim::Engaged>,
+            Has<crate::units::creature_anim::AttackSent>,
         ),
         With<SelfPlayer>,
     >,
     /// Our swing-sent and stop flags, which the deferred start's melee enter reads.
-    swing: Option<Res<'w, crate::creature_anim::SwingFlags>>,
+    swing: Option<Res<'w, crate::units::creature_anim::SwingFlags>>,
     stores: Query<'w, 's, &'static mut ObjectStore>,
     items: ResMut<'w, crate::items::Items>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
-    loot_latch: ResMut<'w, crate::ui_loot::LootLatch>,
+    loot_latch: ResMut<'w, crate::windows::loot::LootLatch>,
     cast_events: MessageWriter<'w, CastEvent>,
     go_targets: MessageWriter<'w, SpellGoTargets>,
-    sheaths: MessageWriter<'w, crate::creature_anim::SheathRequest>,
+    sheaths: MessageWriter<'w, crate::units::creature_anim::SheathRequest>,
     /// Where a GO's extra points' transports are.
     decks: Query<'w, 's, &'static GlobalTransform>,
     /// Our sent trajectory casts, whose start sets no cast state.
-    local_trajectory: Option<Res<'w, crate::vehicle::LocalTrajectoryGos>>,
+    local_trajectory: Option<Res<'w, crate::units::vehicle::LocalTrajectoryGos>>,
     /// The frame clock in ms (`[0xcd76ac]`), for `0x71c390`'s five-second mana rule.
     real_time: Option<Res<'w, Time<Real>>>,
 }
@@ -225,8 +225,8 @@ fn on_action_buttons(In(ev): In<SessionEvent>, mut l: Lifecycle) {
 /// `0x52b550` from `0x405540`) before the login goes out; the lock lives on the player object.
 fn on_session_end(
     In(ev): In<SessionEvent>,
-    mut slots: ResMut<crate::ui_action::ActionSlots>,
-    last_failure: Option<ResMut<crate::ui_action::LastFailure>>,
+    mut slots: ResMut<crate::windows::action::ActionSlots>,
+    last_failure: Option<ResMut<crate::windows::action::LastFailure>>,
 ) {
     if let SessionEvent::Disconnected { .. } = ev {
         clear_bar(&mut slots);
@@ -241,7 +241,7 @@ fn on_session_end(
 
 /// The bar and its lock emptied without a send; the stored table stays (`0xad9f6c` is only
 /// overwritten).
-fn clear_bar(actions: &mut crate::ui_action::ActionSlots) {
+fn clear_bar(actions: &mut crate::windows::action::ActionSlots) {
     if !actions.buttons.is_empty() {
         actions.buttons.clear();
         actions.dirty = true;
@@ -283,14 +283,14 @@ fn on_spell_learned(
         // The registrar's stance and reactive lists (`0x542647`), past which a live learn signals
         // `UPDATE_SHAPESHIFT_FORMS`.
         if learner.is_some() {
-            use crate::ui_action::usable_cache::{edit_step, ListEdit};
+            use crate::windows::action::usable_cache::{edit_step, ListEdit};
             l.ui.world(edit_step(ListEdit::Learn {
                 spell: spell_id,
                 replaces: None,
             }));
             // Past the registrar our player's add files a recipe and rebuilds whole (`0x6e7b52`, then `0x6e7c1a`).
             if is_recipe(l.spells.as_deref(), spell_id) {
-                l.ui.world(move |w| crate::ui_tradeskill::recipe_learned(w, spell_id));
+                l.ui.world(move |w| crate::windows::tradeskill::recipe_learned(w, spell_id));
             }
         }
         // The totem lists, and a live learn's refill (`0x542d33`, `0x542df1`).
@@ -317,7 +317,7 @@ fn on_spell_learned(
         // A live learn's book update, tab flash and tutorial at its step, then the placement (`0x542cbf`-`0x542d1d`, `0x542de3`).
         if !flash.0.is_empty() {
             l.update_book(&flash, true);
-            l.ui.world(|w| crate::tutorial::trigger_at_step(w, LEARN_TUTORIAL));
+            l.ui.world(|w| crate::windows::tutorial::trigger_at_step(w, LEARN_TUTORIAL));
         }
         if let Some(page) = place {
             l.ui.world(move |world| learn_place_step(world, spell_id, page));
@@ -338,7 +338,7 @@ const LEARN_TUTORIAL: u32 = 0x27;
 /// A live learn's first-rank placement on `page`'s first empty button, after the book's listeners: the spell through the cursor and `PlaceAction` (`0x542dc0`-`0x542de3`).
 fn learn_place_step(world: &mut World, spell_id: u32, page: u8) {
     let Some(slot) = world
-        .get_resource::<crate::ui_action::ActionSlots>()
+        .get_resource::<crate::windows::action::ActionSlots>()
         .and_then(|bar| learn_place::first_empty_slot(bar, page))
     else {
         return;
@@ -347,7 +347,7 @@ fn learn_place_step(world: &mut World, spell_id: u32, page: u8) {
         .get_resource::<Spells>()
         .and_then(|s| s.catalog.get(spell_id)?.icon.clone());
     info!("net: learned spell {spell_id} placed on bar slot {slot} (page {page})");
-    crate::ui_script::live::with_live_world(world, |script| {
+    crate::ui::script::live::with_live_world(world, |script| {
         script.place_learned_spell(spell_id, icon, u32::from(slot) + 1);
     });
 }
@@ -359,7 +359,7 @@ fn on_spell_removed(In(ev): In<SessionEvent>, mut l: Lifecycle, commands: Comman
     let recipe = our_object_exists(&l) && is_recipe(l.spells.as_deref(), spell_id);
     if recipe {
         // Our player's removal (`0x6e7878` -> `0x6e71d0`) rebuilds a recipe's list (`0x6e72e6`) before the book removal (`0x6e7361`), so its listeners still find the recipe in the known list.
-        l.ui.world(move |w| crate::ui_tradeskill::recipe_removed(w, spell_id));
+        l.ui.world(move |w| crate::windows::tradeskill::recipe_removed(w, spell_id));
         l.ui.world(move |w| {
             if let Err(e) = w.run_system_cached_with(spell_removed, spell_id) {
                 error!("net: the spell removal did not run: {e}");
@@ -386,14 +386,14 @@ fn spell_removed(In(spell_id): In<u32>, mut l: Lifecycle, mut commands: Commands
     unlearn_totem(&mut l.multicast, spell_id);
     // The plain unlearn drops its stance entry (`0x53fe44`, notify clear, `0x6e7361`).
     if exists {
-        use crate::ui_action::usable_cache::{edit_step, ListEdit};
+        use crate::windows::action::usable_cache::{edit_step, ListEdit};
         l.ui.world(edit_step(ListEdit::Remove(spell_id)));
     }
     // The removal ends in the book update, a spell it held or not (`0x5401b8`), then the bar's
     // spell removal (`0x6e7367` -> `0x5aab90`) and cursor spell drop (`0x6e738d`-`0x6e7396`).
     if exists {
         l.update_book(&LearnedInTab::default(), held);
-        l.ui.world(move |world| crate::ui_action::slots::remove_spell(world, spell_id));
+        l.ui.world(move |world| crate::windows::action::slots::remove_spell(world, spell_id));
         // The drop's clear plays its sound, a verb that needs the `World` lent.
         l.ui.write(move |script| script.drop_cursor_spell(spell_id));
     }
@@ -412,7 +412,7 @@ fn companion_remove(l: &mut Lifecycle, spell_id: u32) {
     if !companion && !l.companions.random_pool().contains(&spell_id) {
         return;
     }
-    let mut cx = crate::ui_companion::CompanionCx {
+    let mut cx = crate::windows::companion::CompanionCx {
         catalog: &spells.catalog,
         summons: &l.summons.0,
         names: &l.names,
@@ -420,7 +420,7 @@ fn companion_remove(l: &mut Lifecycle, spell_id: u32) {
         commands: &l.net,
         ui: &mut l.ui,
     };
-    crate::ui_companion::remove_known(&mut l.companions, spell_id, &mut cx);
+    crate::windows::companion::remove_known(&mut l.companions, spell_id, &mut cx);
 }
 
 /// Whether the object manager holds our object, from its create on (`0x6e7840`), not from the frame's tag.
@@ -454,10 +454,10 @@ fn companion_add(l: &mut Lifecycle, (race, class): (u8, u8), spell_id: u32) {
         .get(spell_id)
         .and_then(|d| d.companion_kind(&l.summons.0))
         .is_some();
-    if !companion && line != Some(crate::ui_companion::SKILL_LINE_COMPANIONS) {
+    if !companion && line != Some(crate::windows::companion::SKILL_LINE_COMPANIONS) {
         return;
     }
-    let mut cx = crate::ui_companion::CompanionCx {
+    let mut cx = crate::windows::companion::CompanionCx {
         catalog: &spells.catalog,
         summons: &l.summons.0,
         names: &l.names,
@@ -466,10 +466,10 @@ fn companion_add(l: &mut Lifecycle, (race, class): (u8, u8), spell_id: u32) {
         ui: &mut l.ui,
     };
     if let Some(id) =
-        crate::ui_companion::add_known(&mut l.companions, spell_id, true, line, &mut cx)
+        crate::windows::companion::add_known(&mut l.companions, spell_id, true, line, &mut cx)
     {
         // The companion add's tutorial at its step (`0x542751`).
-        crate::tutorial::queue_trigger(&mut l.ui, id);
+        crate::windows::tutorial::queue_trigger(&mut l.ui, id);
     }
 }
 
@@ -509,7 +509,7 @@ fn on_spell_superceded(
                 let held = l.actions.spells.remove(&old_spell_id);
                 l.update_book(&LearnedInTab::default(), held);
                 // The registrar's language case (`0x542ec6` -> `0x5420ec`).
-                crate::ui_unit::player::language_learned(
+                crate::windows::unit::player::language_learned(
                     &mut *l.ui,
                     l.spells.as_deref(),
                     new_spell_id,
@@ -519,7 +519,7 @@ fn on_spell_superceded(
             None => {
                 // The rest of the pair before our object (removal, book update, flash) is #1646.
                 // The pair's registrar runs before the stream check (`0x6e7e53`), so its language case signals too (`0x5420ec`).
-                crate::ui_unit::player::language_learned(
+                crate::windows::unit::player::language_learned(
                     &mut *l.ui,
                     l.spells.as_deref(),
                     new_spell_id,
@@ -554,7 +554,7 @@ fn on_spell_superceded(
         if me.is_some() {
             // The removal kept the old rank's stance entry (notify set, `0x542eb7`); the registrar
             // replaces it in place (`0x54252d`).
-            use crate::ui_action::usable_cache::{edit_step, ListEdit};
+            use crate::windows::action::usable_cache::{edit_step, ListEdit};
             l.ui.world(edit_step(ListEdit::Learn {
                 spell: new_spell_id,
                 replaces: Some(old_spell_id),
@@ -572,10 +572,10 @@ fn on_spell_superceded(
                 l.update_book(&flash, true);
             }
             // Then our player's removal (`0x6e7e81`): the list rebuilds (`0x6e72e6`), then the book update (`0x6e7361`; bar and cursor legs #1351).
-            l.ui.world(move |w| crate::ui_tradeskill::recipe_removed(w, old_spell_id));
+            l.ui.world(move |w| crate::windows::tradeskill::recipe_removed(w, old_spell_id));
             l.update_book(&LearnedInTab::default(), false);
             // Then our player's add (`0x6e7e92`): a recipe joins its array and rebuilds (`0x6e7c1a`).
-            l.ui.world(move |w| crate::ui_tradeskill::recipe_learned(w, new_spell_id));
+            l.ui.world(move |w| crate::windows::tradeskill::recipe_learned(w, new_spell_id));
         }
     }
 }
@@ -583,12 +583,12 @@ fn on_spell_superceded(
 /// What the cast-result handler reaches beyond the ladder.
 #[derive(SystemParam)]
 pub(crate) struct Reply<'w, 's> {
-    ui: ResMut<'w, crate::ui_script::live::UiEvents>,
+    ui: ResMut<'w, crate::ui::script::live::UiEvents>,
     self_guid: Res<'w, SelfGuid>,
     index: Res<'w, GuidIndex>,
     casting: Query<'w, 's, &'static Casting>,
     cast_events: MessageWriter<'w, CastEvent>,
-    play_seq: ResMut<'w, crate::creature_anim::PlaySeq>,
+    play_seq: ResMut<'w, crate::units::creature_anim::PlaySeq>,
 }
 
 /// The cast-failed handler (`0x808200`): its line, its cast's end, then its finish ([`finish_ours`]), whose `modalNextSpell` chain goes out before the next packet.
@@ -603,7 +603,7 @@ fn on_cast_result(In(ev): In<SessionEvent>, mut ladder: CastLadder, mut r: Reply
         wire_reason,
     } = ev
     {
-        use crate::ui_action::signals::{cooldown_site, spellbook, Tail};
+        use crate::windows::action::signals::{cooldown_site, spellbook, Tail};
         let row = ladder
             .spells
             .as_deref()
@@ -636,12 +636,12 @@ fn on_cast_result(In(ev): In<SessionEvent>, mut ladder: CastLadder, mut r: Reply
             .filter(|&c| c != 0 && Some(c) != r.self_guid.0);
         if !success {
             if let Some(reason) = reason {
-                let state = crate::ui_action::RepeatState {
+                let state = crate::windows::action::RepeatState {
                     repeat: ladder.auto_repeat.0,
                     ranged: ladder.auto_repeat.1,
                 };
                 r.ui.world(move |world| {
-                    crate::ui_action::cancel_repeat_on_refusal(
+                    crate::windows::action::cancel_repeat_on_refusal(
                         world,
                         spell_id,
                         reason,
@@ -691,16 +691,16 @@ fn on_cast_result(In(ev): In<SessionEvent>, mut ladder: CastLadder, mut r: Reply
         // handler is ours.
         let failed_ours = !success && reason.is_some() && r.self_guid.0.is_some();
         if let (false, Some(reason)) = (success, reason) {
-            let fail = crate::ui_action::CastFail {
+            let fail = crate::windows::action::CastFail {
                 arg,
                 arg2,
                 item,
-                ..crate::ui_action::CastFail::local(spell_id, reason)
+                ..crate::windows::action::CastFail::local(spell_id, reason)
             };
             match (reason, r.self_guid.0) {
                 (0x17, Some(caster)) => {
                     r.ui.world(move |world| {
-                        crate::ui_action::note_dont_report(world, spell_id, reason);
+                        crate::windows::action::note_dont_report(world, spell_id, reason);
                     });
                     r.ui.cast_edge(CastBarEdge::Failed {
                         caster,
@@ -712,8 +712,8 @@ fn on_cast_result(In(ev): In<SessionEvent>, mut ladder: CastLadder, mut r: Reply
                 (0x17, None) => {}
                 // The line, then the end, on `DONT_REPORT` after a silent exit (`0x8086ff`).
                 (_, Some(caster)) => r.ui.world(move |world| {
-                    crate::ui_action::play_refusal_fizzle(world, spell_id);
-                    crate::ui_action::refuse_then_end(world, fail, caster, cast_count);
+                    crate::windows::action::play_refusal_fizzle(world, spell_id);
+                    crate::windows::action::refuse_then_end(world, fail, caster, cast_count);
                 }),
                 (_, None) => r.ui.refuse(fail),
             }
@@ -776,7 +776,7 @@ fn finish_steps(
 /// `unit` names our controlled pet or vehicle when it cast: the chained spell goes out with that
 /// unit as caster (`0x805599`), the player's otherwise.
 fn finish_ours(
-    ui: &mut crate::ui_script::live::UiEvents,
+    ui: &mut crate::ui::script::live::UiEvents,
     spell_id: u32,
     cast_count: u8,
     select: bool,
@@ -812,7 +812,7 @@ pub(crate) fn finish_refused(world: &mut World, finish: super::RefusalFinish) {
         gate,
         target,
     } = finish;
-    if !crate::ui_action::refusal_unit_present(world, caster) {
+    if !crate::windows::action::refusal_unit_present(world, caster) {
         return;
     }
     let action = if gate {
@@ -835,7 +835,7 @@ pub(crate) fn finish_refused(world: &mut World, finish: super::RefusalFinish) {
 fn chain_action(
     In(spell_id): In<u32>,
     spells: Option<Res<Spells>>,
-    modal: crate::auto_combat::ModalNextSpell,
+    modal: crate::spell::auto_combat::ModalNextSpell,
 ) -> Option<ChainAction> {
     next_of(spells.as_deref(), modal.get(), spell_id)
 }
@@ -847,7 +847,7 @@ fn modal_chain(
     In((spell_id, cast_count)): In<(u32, u8)>,
     pending: Res<PendingCast>,
     spells: Option<Res<Spells>>,
-    modal: crate::auto_combat::ModalNextSpell,
+    modal: crate::spell::auto_combat::ModalNextSpell,
 ) -> Option<Chained> {
     let action = chain_of(
         &pending,
@@ -899,13 +899,13 @@ fn next_of(spells: Option<&Spells>, modal: Option<u32>, spell_id: u32) -> Option
 fn chain_attack_icon(world: &mut World) {
     type ChainSelf<'a> = (
         &'a benilla_session::net::ObjectStore,
-        Has<crate::creature_anim::Engaged>,
-        Has<crate::creature_anim::AttackSent>,
+        Has<crate::units::creature_anim::Engaged>,
+        Has<crate::units::creature_anim::AttackSent>,
     );
     let ok = world
         .run_system_cached(
             |me: Query<ChainSelf, With<SelfPlayer>>,
-             mode: Option<Res<crate::auto_combat::CombatModeFlags>>| {
+             mode: Option<Res<crate::spell::auto_combat::CombatModeFlags>>| {
                 let Ok((store, engaged, sent)) = me.single() else {
                     return false;
                 };
@@ -917,7 +917,7 @@ fn chain_attack_icon(world: &mut World) {
         )
         .unwrap_or(false);
     if ok {
-        crate::ui_action::attack_icon_in_world(world, None);
+        crate::windows::action::attack_icon_in_world(world, None);
     }
 }
 
@@ -931,14 +931,14 @@ pub(crate) fn finish_stopped_cursor(world: &mut World, spell_id: u32, unit: Opti
 fn cursor_chain(
     In(spell_id): In<u32>,
     spells: Option<Res<Spells>>,
-    modal: crate::auto_combat::ModalNextSpell,
+    modal: crate::spell::auto_combat::ModalNextSpell,
 ) -> Option<ChainAction> {
     next_of(spells.as_deref(), modal.get(), spell_id)
 }
 
 /// The finish's selection update (`0x8055b5`).
-fn select_now(mut ui: ResMut<crate::ui_script::live::UiEvents>) {
-    crate::ui_action::signals::selection(&mut ui);
+fn select_now(mut ui: ResMut<crate::ui::script::live::UiEvents>) {
+    crate::windows::action::signals::selection(&mut ui);
 }
 
 /// The `modalNextSpell` chain's send at the held record's target (`0x805587`-`0x805595`), the selection when it is 0 (`0x80cb42`-`0x80cb4e`), through every rung a press takes; its `UNIT_SPELLCAST_SENT` in the handler's turn (`0x80b556`). With `unit`, our controlled
@@ -947,7 +947,7 @@ fn send_chained(
     In((next, unit, target)): In<(u32, Option<u64>, u64)>,
     mut ladder: CastLadder,
     targeting: CastTargeting,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ui: ResMut<crate::ui::script::live::UiEvents>,
 ) {
     if let Some(unit) = unit {
         let owner_casts =
@@ -984,7 +984,7 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
             power,
             l.spells.as_deref().and_then(|s| s.catalog.get(spell_id)),
         ) {
-            crate::ui_unit::apply_cast_power(
+            crate::windows::unit::apply_cast_power(
                 caster,
                 d,
                 power,
@@ -1024,8 +1024,8 @@ fn on_spell_start(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Scene) {
 /// The loot state our own cast arms the auto-loot flag in.
 #[derive(SystemParam)]
 struct SpellGoLoot<'w> {
-    loot: ResMut<'w, crate::ui_loot::LootState>,
-    cfg: Res<'w, crate::ui_loot::LootConfig>,
+    loot: ResMut<'w, crate::windows::loot::LootState>,
+    cfg: Res<'w, crate::windows::loot::LootConfig>,
     script: Option<NonSend<'w, benilla_ui::script::UiScript>>,
 }
 
@@ -1065,15 +1065,15 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
             .filter_map(|(p, deck)| {
                 let at = benilla_assets::coords::wow_to_bevy(p);
                 if deck == 0 {
-                    return Some(crate::entities::DeckPoint {
+                    return Some(crate::units::entities::DeckPoint {
                         at,
                         deck: None,
                         world: at,
                     });
                 }
                 let e = *l.index.0.get(&deck)?;
-                let world = crate::entities::deck_place(at, sc.decks.get(e).ok()?);
-                Some(crate::entities::DeckPoint {
+                let world = crate::units::entities::deck_place(at, sc.decks.get(e).ok()?);
+                Some(crate::units::entities::DeckPoint {
                     at,
                     deck: Some(e),
                     world,
@@ -1098,7 +1098,7 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
                     .real_time
                     .as_deref()
                     .map_or(0, |t| t.elapsed().as_millis() as u32);
-                crate::ui_unit::apply_cast_power(
+                crate::windows::unit::apply_cast_power(
                     caster,
                     d,
                     power,
@@ -1132,7 +1132,7 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
             go_target,
             (target_mask, src.flatten(), dest.flatten(), points, here),
             ammo.map(
-                |(display_id, inventory_type)| crate::creature_anim::ItemModel {
+                |(display_id, inventory_type)| crate::units::creature_anim::ItemModel {
                     display_id,
                     inventory_type,
                 },
@@ -1164,7 +1164,7 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
         // After the chest arm, the effect loop arms the auto-loot flag (`0x80f780`).
         let display = l.spells.as_deref().and_then(|s| s.catalog.get(spell_id));
         if let (true, Some(d)) = (l.self_guid.0 == Some(caster), display) {
-            let closed = crate::ui_loot::arm_on_spell_go(
+            let closed = crate::windows::loot::arm_on_spell_go(
                 &d.effects,
                 &mut arm.loot,
                 &arm.cfg,
@@ -1173,7 +1173,7 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
                 &l.net,
                 &mut *l.ui,
             );
-            crate::ui_loot::deselect_dead_in_turn(&mut l.ui, closed);
+            crate::windows::loot::deselect_dead_in_turn(&mut l.ui, closed);
         }
     }
 }
@@ -1294,9 +1294,9 @@ fn on_cancel_auto_repeat(In(ev): In<SessionEvent>, mut l: Lifecycle, mut sc: Sce
 /// The five cooldown packets, routed by the caster guid: `SMSG_SPELL_COOLDOWN` and
 /// `SMSG_COOLDOWN_CHEAT` through [`addressed_store`], the other three through
 /// [`pet_or_player_store`]. Each ends in the spellbook's cooldown signals and its list's own
-/// ([`crate::ui_action::signals`]).
+/// ([`crate::windows::action::signals`]).
 fn on_cooldown_packet(In(ev): In<SessionEvent>, mut l: Lifecycle, stores: Query<&ObjectStore>) {
-    use crate::ui_action::signals::{cooldown_site, Tail};
+    use crate::windows::action::signals::{cooldown_site, Tail};
     let pet = |caster: u64| l.pet_bar.has_bar() && l.pet_bar.spells.pet_guid == caster;
     let me = |caster: u64| l.self_guid.0 == Some(caster);
     // `(usable, tail)` of the site the packet reaches, or none.
@@ -1414,10 +1414,10 @@ fn on_item_cooldown(In(ev): In<SessionEvent>, mut l: Lifecycle, sc: Scene) {
     {
         item_cooldown(item_guid, spell_id, &l.index, &sc.stores, &mut l.cooldowns);
         // Whether or not the item resolved (`0x80719d`, `0x8071a2`).
-        crate::ui_action::signals::cooldown_site(
+        crate::windows::action::signals::cooldown_site(
             &mut l.ui,
             false,
-            crate::ui_action::signals::Tail::Bags,
+            crate::windows::action::signals::Tail::Bags,
         );
     }
 }
@@ -1484,7 +1484,7 @@ fn on_reset_ranged_combat_timer(In(ev): In<SessionEvent>, mut l: Lifecycle) {
         );
         // The spellbook's cooldown signals after each record, inside the loop (`0x807364`).
         for _ in 0..added {
-            crate::ui_action::signals::spellbook(&mut l.ui);
+            crate::windows::action::signals::spellbook(&mut l.ui);
         }
     }
 }
@@ -1535,7 +1535,7 @@ fn spell_failure(
     commands: &mut Commands,
     net: &benilla_session::net::NetCommands,
     sounds: &mut MessageWriter<benilla_session::net::ServerSoundMessage>,
-    sink: &mut dyn crate::ui_action::signals::SignalSink,
+    sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) {
     let Some(spells) = spells else {
         return;
@@ -1553,7 +1553,13 @@ fn spell_failure(
     }
     // The shared numbering of wire 0x34-0x36.
     if self_guid.0 == Some(caster) && matches!(reason, 0x2f..=0x31) {
-        crate::creature_anim::cancel_auto_repeat_local(Some(e), auto_repeat, commands, net, sink);
+        crate::units::creature_anim::cancel_auto_repeat_local(
+            Some(e),
+            auto_repeat,
+            commands,
+            net,
+            sink,
+        );
     }
 }
 
@@ -1576,7 +1582,7 @@ fn addressed_store<'a>(
     caster: u64,
     self_guid: &SelfGuid,
     player: &'a mut crate::spell::Cooldowns,
-    pet: &'a mut crate::ui_pet::PetBar,
+    pet: &'a mut crate::windows::pet::PetBar,
 ) -> Option<&'a mut crate::spell::Cooldowns> {
     if self_guid.0 == Some(caster) {
         Some(player)
@@ -1593,7 +1599,7 @@ fn addressed_store<'a>(
 fn pet_or_player_store<'a>(
     caster: u64,
     player: &'a mut crate::spell::Cooldowns,
-    pet: &'a mut crate::ui_pet::PetBar,
+    pet: &'a mut crate::windows::pet::PetBar,
 ) -> &'a mut crate::spell::Cooldowns {
     if pet.has_bar() && pet.spells.pet_guid == caster {
         &mut pet.cooldowns
@@ -1663,9 +1669,9 @@ fn action_buttons(
     state: u8,
     buttons: Vec<ActionButton>,
     player: bool,
-    (book, actions): (&PlayerActions, &mut crate::ui_action::ActionSlots),
+    (book, actions): (&PlayerActions, &mut crate::windows::action::ActionSlots),
     net: &NetCommands,
-    ui: &mut crate::ui_script::live::UiEvents,
+    ui: &mut crate::ui::script::live::UiEvents,
 ) {
     debug!(
         "net: action bar — state {state}, {} occupied slots",
@@ -1690,16 +1696,18 @@ fn action_buttons(
             Some(&b) => {
                 actions.buttons.insert(slot, b);
                 actions.dirty = true;
-                ui.world(move |world| crate::ui_action::slots::slot_set_silently(world, slot));
+                ui.world(move |world| {
+                    crate::windows::action::slots::slot_set_silently(world, slot)
+                });
             }
             None => {
                 if actions.write_slot(slot, 0, net) {
-                    crate::ui_action::slots::changed_in_turn(ui, slot);
+                    crate::windows::action::slots::changed_in_turn(ui, slot);
                 }
             }
         }
     }
-    ui.world(crate::ui_action::slots::bar_changed);
+    ui.world(crate::windows::action::slots::bar_changed);
 }
 
 /// Whether a table slot goes on the bar: a spell word (kind nibble 0) only if the spell is known,
@@ -1721,10 +1729,10 @@ fn slot_stands(b: &ActionButton, actions: &PlayerActions, sets: bool) -> bool {
 pub(crate) fn put_action_table(world: &mut World) {
     let slots = world
         .get_resource::<PlayerActions>()
-        .zip(world.get_resource::<crate::ui_action::ActionSlots>())
+        .zip(world.get_resource::<crate::windows::action::ActionSlots>())
         .map(|(book, bar)| put_table(book, bar.table.as_deref()))
         .unwrap_or_default();
-    if let Some(mut bar) = world.get_resource_mut::<crate::ui_action::ActionSlots>() {
+    if let Some(mut bar) = world.get_resource_mut::<crate::windows::action::ActionSlots>() {
         for &b in &slots {
             bar.buttons.insert(b.slot, b);
         }
@@ -1732,9 +1740,9 @@ pub(crate) fn put_action_table(world: &mut World) {
     }
     let slots: Vec<u8> = slots.into_iter().map(|b| b.slot).collect();
     for slot in slots {
-        crate::ui_action::slots::slot_set_silently(world, slot);
+        crate::windows::action::slots::slot_set_silently(world, slot);
     }
-    crate::ui_action::slots::bar_changed(world);
+    crate::windows::action::slots::bar_changed(world);
 }
 
 /// The table's slots that go on the bar, in slot order.
@@ -1754,7 +1762,7 @@ fn put_table(book: &PlayerActions, table: Option<&[ActionButton]>) -> Vec<Action
 /// Hidden, recipe, companion (#263) and unbooked learns skip tab and bar (`0x54265c`-`0x542856`).
 fn learned_spell(
     spell_id: u32,
-    (actions, bar): (&mut PlayerActions, &mut crate::ui_action::ActionSlots),
+    (actions, bar): (&mut PlayerActions, &mut crate::windows::action::ActionSlots),
     spells: Option<&Spells>,
     errors: &mut dyn LearnOut,
     tab_flash: &mut LearnedInTab,
@@ -1781,7 +1789,7 @@ fn learned_spell(
         }
     }
     // The registrar's language case right after the book bitmask (`0x54208a`, `0x5420ec`), ahead of its line.
-    crate::ui_unit::player::language_learned(&mut *errors, spells, spell_id);
+    crate::windows::unit::player::language_learned(&mut *errors, spells, spell_id);
     let recipe =
         display.is_some_and(|d| d.attributes & benilla_formats::SPELL_ATTR_IS_TRADESKILL != 0);
     if let Some(d) = display {
@@ -1807,19 +1815,19 @@ fn learned_spell(
 }
 
 /// Where a learn's writes signal, in its order: a bar slot it wrote (`0x5aae80`) and its line.
-trait LearnOut: crate::ui_action::signals::SignalSink {
+trait LearnOut: crate::windows::action::signals::SignalSink {
     fn slot_changed(&mut self, slot: u8);
 }
 
-impl LearnOut for crate::ui_script::live::UiEvents {
+impl LearnOut for crate::ui::script::live::UiEvents {
     fn slot_changed(&mut self, slot: u8) {
-        crate::ui_action::slots::changed_in_turn(self, slot);
+        crate::windows::action::slots::changed_in_turn(self, slot);
     }
 }
 
 /// A test's record of the lines; the slots are read off the bar.
 #[cfg(test)]
-impl LearnOut for crate::ui_action::signals::LinesSeen {
+impl LearnOut for crate::windows::action::signals::LinesSeen {
     fn slot_changed(&mut self, _: u8) {}
 }
 
@@ -1835,7 +1843,7 @@ const ATTR_EX4_NOT_IN_SPELLBOOK: u32 = 0x8000;
 fn announce_learn(
     spell_id: u32,
     spells: Option<&Spells>,
-    errors: &mut dyn crate::ui_action::signals::SignalSink,
+    errors: &mut dyn crate::windows::action::signals::SignalSink,
 ) {
     let Some(display) = spells.and_then(|s| s.catalog.get(spell_id)) else {
         return;
@@ -1878,7 +1886,7 @@ fn removed_spell(
 fn announce_unlearn(
     spell_id: u32,
     spells: Option<&Spells>,
-    errors: &mut dyn crate::ui_action::signals::SignalSink,
+    errors: &mut dyn crate::windows::action::signals::SignalSink,
 ) {
     let Some(display) = spells.and_then(|s| s.catalog.get(spell_id)) else {
         return;
@@ -1890,14 +1898,14 @@ fn announce_unlearn(
 }
 
 /// `SMSG_SUPERCEDED_SPELL`: the new rank replaces the old in the book. The bar follows from the
-/// book in `ui_action::ranks`, not from here: vmangos sends no fresh `SMSG_ACTION_BUTTONS`
+/// book in `windows::action::ranks`, not from here: vmangos sends no fresh `SMSG_ACTION_BUTTONS`
 /// (`Player::learnSpell`), and suppresses this packet while the character loads (`IsInWorld()`).
 fn superceded_spell(
     old_spell_id: u32,
     new_spell_id: u32,
     actions: &mut PlayerActions,
     spells: Option<&Spells>,
-    errors: &mut dyn crate::ui_action::signals::SignalSink,
+    errors: &mut dyn crate::windows::action::signals::SignalSink,
     tab_flash: &mut LearnedInTab,
 ) {
     debug!("net: superceded spell {old_spell_id} -> {new_spell_id}");
@@ -1948,7 +1956,7 @@ fn cast_result(
     spells: Option<&Spells>,
     net: &benilla_session::net::NetCommands,
     seq: u64,
-    sink: &mut dyn crate::ui_action::signals::SignalSink,
+    sink: &mut dyn crate::windows::action::signals::SignalSink,
     release: bool,
     cancel_repeat: bool,
 ) {
@@ -1986,7 +1994,7 @@ fn cast_result(
             && auto_repeat.0 == Some(spell_id)
             && should_cancel_repeat_on_failure(auto_repeat, spell_id, wire_reason)
         {
-            crate::creature_anim::cancel_auto_repeat_local(
+            crate::units::creature_anim::cancel_auto_repeat_local(
                 self_e,
                 auto_repeat,
                 commands,
@@ -2048,9 +2056,9 @@ fn spell_start(
     cast_events: &mut MessageWriter<CastEvent>,
     self_guid: &SelfGuid,
     controlled_pet: bool,
-    ui: &mut crate::ui_script::live::UiEvents,
-    spells: Option<&crate::ui_action::Spells>,
-    local_trajectory: Option<&crate::vehicle::LocalTrajectoryGos>,
+    ui: &mut crate::ui::script::live::UiEvents,
+    spells: Option<&crate::windows::action::Spells>,
+    local_trajectory: Option<&crate::units::vehicle::LocalTrajectoryGos>,
     seq: u64,
 ) {
     debug!(
@@ -2069,18 +2077,18 @@ fn spell_start(
                 Some(display_id) => {
                     commands
                         .entity(e)
-                        .insert(crate::creature_anim::NockedAmmo { display_id });
+                        .insert(crate::units::creature_anim::NockedAmmo { display_id });
                 }
                 None => {
                     commands
                         .entity(e)
-                        .remove::<crate::creature_anim::NockedAmmo>();
+                        .remove::<crate::units::creature_anim::NockedAmmo>();
                 }
             }
         }
     }
-    // A ranged-slot spell (`Attributes & 2`) never opens a bar ([`crate::ui_cast`]'s gate); the
-    // trace says so here.
+    // A ranged-slot spell (`Attributes & 2`) never opens a bar ([`crate::windows::cast`]'s gate);
+    // the trace says so here.
     let ranged_slot = spells
         .and_then(|s| s.catalog.get(spell_id))
         .is_some_and(|d| d.ranged_slot());
@@ -2110,10 +2118,10 @@ fn spell_start(
     // Our cast's or controlled pet/vehicle's start visuals end in the selection update
     // (`0x806961`, `0x805330` at `0x8054c0`-`0x8054e5`, checking `0x7fe8d0`).
     if (self_guid.0 == Some(caster) || controlled_pet) && cast_count != 0 && !hidden {
-        crate::ui_action::signals::selection(ui);
+        crate::windows::action::signals::selection(ui);
     }
     // The combat log's start entry, behind the start's visuals (`0x8069e0`).
-    crate::combat_log::queue_cast_start(ui, caster, spell_id, cast_flags);
+    crate::spell::combat_log::queue_cast_start(ui, caster, spell_id, cast_flags);
     if let Some(&e) = index.0.get(&caster).filter(|_| !hidden) {
         let fresh = Casting {
             spell_id,
@@ -2127,7 +2135,7 @@ fn spell_start(
             && spells
                 .and_then(|s| s.catalog.get(spell_id))
                 .is_none_or(|d| {
-                    crate::ui_cast::raises_events(d, self_guid.0 == Some(caster), false)
+                    crate::windows::cast::raises_events(d, self_guid.0 == Some(caster), false)
                 });
         // Our sent trajectory cast takes no free state and plays no precast at its start (`0x8053d6`):
         // its visuals played at the press.
@@ -2227,8 +2235,8 @@ fn select_hostile_cast_starter(world: &mut World, caster: u64) {
              stores: Query<&ObjectStore>,
              factions: Option<Res<crate::target::ring::Factions>>,
              reputations: Res<benilla_session::net::Reputations>,
-             group: Option<Res<crate::ui_party::GroupState>>,
-             names: Option<Res<crate::names::NameCache>>| {
+             group: Option<Res<crate::windows::party::GroupState>>,
+             names: Option<Res<crate::units::names::NameCache>>| {
                 let Some(me_guid) = self_guid.0.filter(|&g| g != 0 && g != caster) else {
                     return false;
                 };
@@ -2269,8 +2277,8 @@ const GO_TYPE_CHEST: i32 = 3;
 fn arm_chest_loot(
     guid: u64,
     store: Option<&ObjectStore>,
-    latch: &mut crate::ui_loot::LootLatch,
-    sink: &mut dyn crate::ui_action::signals::SignalSink,
+    latch: &mut crate::windows::loot::LootLatch,
+    sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) {
     if store.is_some_and(|s| s.0.gameobject_type_id() == GO_TYPE_CHEST) {
         debug!("net: spell go — chest {guid:#x} becomes the loot target (kneel arm)");
@@ -2294,7 +2302,7 @@ type GoPoints = (
     u32,
     Option<PlacedPoint>,
     Option<PlacedPoint>,
-    Vec<crate::entities::DeckPoint>,
+    Vec<crate::units::entities::DeckPoint>,
     bool,
 );
 
@@ -2310,7 +2318,7 @@ fn resolve_point(
         return Some((at, None));
     }
     let (e, g) = deck(transport)?;
-    Some((crate::entities::deck_place(at, &g), Some((e, at))))
+    Some((crate::units::entities::deck_place(at, &g), Some((e, at))))
 }
 
 /// What an item's launched use `spell_id` records (`0x80fa8b`-`0x80fadc`): nothing unless it is the
@@ -2352,7 +2360,7 @@ fn spell_go(
     go_target: Option<u64>,
     // The targets' mask with their source, dest and extra points.
     (target_mask, src, dest, points, transports_here): GoPoints,
-    ammo: Option<crate::creature_anim::ItemModel>,
+    ammo: Option<crate::units::creature_anim::ItemModel>,
     item_caster: Option<u64>,
     trajectory: Option<(f32, u32)>,
     commands: &mut Commands,
@@ -2362,11 +2370,11 @@ fn spell_go(
     go_targets: &mut MessageWriter<SpellGoTargets>,
     self_guid: &SelfGuid,
     stores: &Query<&mut ObjectStore>,
-    ui: &mut crate::ui_script::live::UiEvents,
+    ui: &mut crate::ui::script::live::UiEvents,
     pending: &mut PendingCast,
     queued_melee: &mut QueuedMeleeSpell,
     // The loot-target latch, armed here for a chest.
-    loot_latch: &mut crate::ui_loot::LootLatch,
+    loot_latch: &mut crate::windows::loot::LootLatch,
     // The cooldown store and what it reads; the last member is the pet's, the second bank this
     // handler inserts into ([`pet_go_cooldown`]).
     cooldown_ctx: (
@@ -2374,15 +2382,15 @@ fn spell_go(
         Option<&Spells>,
         ItemTables,
         &benilla_session::net::NetCommands,
-        &mut crate::ui_pet::PetBar,
+        &mut crate::windows::pet::PetBar,
         &crate::spell::SpellModifiers,
     ),
     // The GO-deferred auto-attack start's writes, the attack-target test it gates on (`0x80f812`,
     // the attack-sent guid `[+0xa20]`) and our flags.
     attack_ctx: (
         &mut crate::spell::AutoRepeatActive,
-        &mut MessageWriter<crate::creature_anim::SheathRequest>,
-        (bool, crate::creature_anim::SwingFlags),
+        &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
+        (bool, crate::units::creature_anim::SwingFlags),
     ),
     seq: u64,
 ) {
@@ -2401,7 +2409,7 @@ fn spell_go(
     // Any other caster's go releases that caster's own record there too (`0x8055a2`, `0x805100`).
     let ours = self_guid.0 == Some(caster);
     let owned = ours || is_controlled_unit(caster, self_guid, index, stores);
-    let finish = |ui: &mut crate::ui_script::live::UiEvents,
+    let finish = |ui: &mut crate::ui::script::live::UiEvents,
                   pending: &mut PendingCast,
                   queued_melee: &mut QueuedMeleeSpell| {
         if !owned {
@@ -2439,9 +2447,9 @@ fn spell_go(
         cast_flags,
     });
     // The combat log's cast or proc entry and the misses, behind the end (`0x80e9f3`).
-    crate::combat_log::queue_spell_go(
+    crate::spell::combat_log::queue_spell_go(
         ui,
-        crate::combat_log::SpellGoLog {
+        crate::spell::combat_log::SpellGoLog {
             caster,
             item_caster,
             spell_id,
@@ -2503,7 +2511,7 @@ fn spell_go(
             {
                 debug!("net: spell go {spell_id} — deferred auto-attack start at {guid:#x}");
                 let channel = stores.get(me).map_or(0, |s| s.0.unit_channel_spell());
-                let read = crate::creature_anim::MeleeRead {
+                let read = crate::units::creature_anim::MeleeRead {
                     attacking,
                     seen,
                     cast_skip: crate::spell::cast_interrupted_by_combat(
@@ -2513,7 +2521,7 @@ fn spell_go(
                     ),
                     ranged_cast: crate::spell::ranged_cast_pending(Some(&*pending), spells),
                 };
-                crate::creature_anim::start_attack_local(
+                crate::units::creature_anim::start_attack_local(
                     me,
                     guid,
                     read,
@@ -2572,10 +2580,10 @@ fn spell_go(
         }
         // The insert's signals, the usable update for an on-hold one (`0x80fa30`-`0x80fa40`,
         // `0x80fc32`-`0x80fc42`).
-        crate::ui_action::signals::cooldown_site(
+        crate::windows::action::signals::cooldown_site(
             ui,
             display.is_some_and(|d| d.cooldown_on_event()),
-            crate::ui_action::signals::Tail::Bags,
+            crate::windows::action::signals::Tail::Bags,
         );
         if benilla_assets::trace::enabled() {
             if let Some(d) = display {
@@ -2600,10 +2608,10 @@ fn spell_go(
             .start_pet_spell(spell_id, d, cast_flags, speed, now, spell_mods);
         // The pet's insert signals the same way, then the pet bar's (`0x80fe3b`-`0x80fe4b`), and
         // no `PET_BAR_UPDATE`.
-        crate::ui_action::signals::cooldown_site(
+        crate::windows::action::signals::cooldown_site(
             ui,
             d.cooldown_on_event(),
-            crate::ui_action::signals::Tail::Pet,
+            crate::windows::action::signals::Tail::Pet,
         );
         if benilla_assets::trace::enabled() {
             let (recovery_ms, category_ms) = spell_mods.pet_cooldowns(d);
@@ -2695,13 +2703,15 @@ fn spell_go(
                 points,
                 ammo,
                 seq,
-                trajectory: trajectory.map(|(pitch, delay_ms)| crate::creature_anim::Trajectory {
-                    pitch,
-                    // The cast's own aimed speed (`0x733705`), which a GO does not carry.
-                    speed: 0.0,
-                    delay: delay_ms as f32 / 1000.0,
-                    caster,
-                    cast_id: cast_count,
+                trajectory: trajectory.map(|(pitch, delay_ms)| {
+                    crate::units::creature_anim::Trajectory {
+                        pitch,
+                        // The cast's own aimed speed (`0x733705`), which a GO does not carry.
+                        speed: 0.0,
+                        delay: delay_ms as f32 / 1000.0,
+                        caster,
+                        cast_id: cast_count,
+                    }
                 }),
                 // A reflect with no outcome of its own lands on the caster (`0x80f44b`).
                 reflected: reflects.iter().filter(|(_, r)| *r == 0).count() as u8,
@@ -2768,7 +2778,7 @@ fn spell_delayed(
     caster: u64,
     delay_ms: u32,
     self_guid: &SelfGuid,
-    ui: &mut crate::ui_script::live::UiEvents,
+    ui: &mut crate::ui::script::live::UiEvents,
 ) {
     debug!("net: spell delayed by {caster:#x} (+{delay_ms}ms pushback)");
     ui.cast_edge(CastBarEdge::Delayed { caster, delay_ms });
@@ -2790,7 +2800,7 @@ fn cancel_auto_repeat(
     self_guid: &SelfGuid,
     index: &GuidIndex,
     commands: &mut Commands,
-    sink: &mut dyn crate::ui_action::signals::SignalSink,
+    sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) {
     let Some(&e) = index.0.get(&guid) else {
         debug!("net: cancel auto-repeat for {guid:#x}, not streamed — ignored");
@@ -2798,9 +2808,9 @@ fn cancel_auto_repeat(
     };
     debug!("net: cancel auto-repeat for {guid:#x}");
     if self_guid.0 == Some(guid) {
-        crate::creature_anim::clear_auto_repeat(Some(e), auto_repeat, commands, sink);
+        crate::units::creature_anim::clear_auto_repeat(Some(e), auto_repeat, commands, sink);
     }
-    crate::creature_anim::end_ranged_mode(e, commands);
+    crate::units::creature_anim::end_ranged_mode(e, commands);
 }
 
 /// Whether `caster` is the active player's currently controlled unit (`0x7fe8d0`:
@@ -2921,7 +2931,7 @@ fn channel_start(
     spell_id: u32,
     duration_ms: u32,
     channel: &mut ActiveChannel,
-    ui: &mut crate::ui_script::live::UiEvents,
+    ui: &mut crate::ui::script::live::UiEvents,
 ) {
     if duration_ms as i32 <= 0 || !streamed {
         debug!("net: channel start {spell_id} on {caster:#x} for {duration_ms} ms dropped");
@@ -2943,7 +2953,7 @@ fn channel_update(
     own: bool,
     remaining_ms: u32,
     channel: &mut ActiveChannel,
-    ui: &mut crate::ui_script::live::UiEvents,
+    ui: &mut crate::ui::script::live::UiEvents,
 ) {
     if own {
         channel.update(remaining_ms, Instant::now());
@@ -2991,7 +3001,7 @@ fn spell_chain_targets(
             .collect();
         commands
             .entity(e)
-            .try_insert(crate::entities::ChainHops { spell_id, hops });
+            .try_insert(crate::units::entities::ChainHops { spell_id, hops });
     }
 }
 
@@ -3374,7 +3384,7 @@ mod tests {
     /// nothing back.
     #[test]
     fn a_cancel_acts_on_the_unit_its_guid_names() {
-        use crate::creature_anim::{AutoRepeatArmed, NockLatch, NockedAmmo};
+        use crate::units::creature_anim::{AutoRepeatArmed, NockLatch, NockedAmmo};
         use bevy::ecs::system::RunSystemOnce;
 
         let mut world = World::new();
@@ -3454,7 +3464,7 @@ mod tests {
     #[derive(Default)]
     struct LearnOrder(Vec<String>);
 
-    impl crate::ui_action::signals::SignalSink for LearnOrder {
+    impl crate::windows::action::signals::SignalSink for LearnOrder {
         fn signal(&mut self, _: &'static str) {}
 
         fn fire(&mut self, event: &'static str, _: Vec<benilla_ui::script::ScriptValue>) {
@@ -3498,7 +3508,7 @@ mod tests {
                 })
                 .collect(),
         );
-        let mut bar = crate::ui_action::ActionSlots::default();
+        let mut bar = crate::windows::action::ActionSlots::default();
         bar.buttons.insert(
             0,
             ActionButton {
@@ -3548,7 +3558,7 @@ mod tests {
                 668,
                 (
                     &mut PlayerActions::default(),
-                    &mut crate::ui_action::ActionSlots::default(),
+                    &mut crate::windows::action::ActionSlots::default(),
                 ),
                 Some(&spells),
                 &mut order,
@@ -3588,7 +3598,7 @@ mod tests {
                 3275,
                 (
                     &mut PlayerActions::default(),
-                    &mut crate::ui_action::ActionSlots::default(),
+                    &mut crate::windows::action::ActionSlots::default(),
                 ),
                 Some(&spells),
                 &mut order,
@@ -3615,8 +3625,8 @@ mod tests {
             },
         );
         let mut actions = PlayerActions::default();
-        let mut bar = crate::ui_action::ActionSlots::default();
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut bar = crate::windows::action::ActionSlots::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         let mut flash = LearnedInTab::default();
         learned_spell(
             78,
@@ -3648,12 +3658,12 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         learned_spell(
             133,
             (
                 &mut PlayerActions::default(),
-                &mut crate::ui_action::ActionSlots::default(),
+                &mut crate::windows::action::ActionSlots::default(),
             ),
             Some(&spells),
             &mut errors,
@@ -3674,12 +3684,12 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         learned_spell(
             2550,
             (
                 &mut PlayerActions::default(),
-                &mut crate::ui_action::ActionSlots::default(),
+                &mut crate::windows::action::ActionSlots::default(),
             ),
             Some(&spells),
             &mut errors,
@@ -3726,7 +3736,7 @@ mod tests {
         );
         let mut actions = PlayerActions::default();
         actions.spells.insert(78);
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         let mut flash = LearnedInTab::default();
         superceded_spell(
             78,
@@ -3758,12 +3768,12 @@ mod tests {
                 ..Default::default()
             },
         );
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         learned_spell(
             668,
             (
                 &mut PlayerActions::default(),
-                &mut crate::ui_action::ActionSlots::default(),
+                &mut crate::windows::action::ActionSlots::default(),
             ),
             Some(&spells),
             &mut errors,
@@ -3776,7 +3786,7 @@ mod tests {
             99999,
             (
                 &mut PlayerActions::default(),
-                &mut crate::ui_action::ActionSlots::default(),
+                &mut crate::windows::action::ActionSlots::default(),
             ),
             Some(&spells),
             &mut errors,
@@ -3794,8 +3804,8 @@ mod tests {
     #[test]
     fn learned_spell_adds_to_the_book_once() {
         let mut actions = PlayerActions::default();
-        let mut bar = crate::ui_action::ActionSlots::default();
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut bar = crate::windows::action::ActionSlots::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         learned_spell(
             6603,
             (&mut actions, &mut bar),
@@ -3830,9 +3840,9 @@ mod tests {
     #[allow(clippy::too_many_arguments)]
     fn learn_and_place(
         spell_id: u32,
-        (actions, bar): (&mut PlayerActions, &mut crate::ui_action::ActionSlots),
+        (actions, bar): (&mut PlayerActions, &mut crate::windows::action::ActionSlots),
         spells: Option<&Spells>,
-        errors: &mut crate::ui_action::signals::LinesSeen,
+        errors: &mut crate::windows::action::signals::LinesSeen,
         tab_flash: &mut LearnedInTab,
         learner: Option<Learner>,
         net: &NetCommands,
@@ -3899,7 +3909,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let net = NetCommands(tx);
         let mut actions = PlayerActions::default();
-        let mut bar = crate::ui_action::ActionSlots::default();
+        let mut bar = crate::windows::action::ActionSlots::default();
         bar.buttons.insert(
             0,
             ActionButton {
@@ -3908,7 +3918,7 @@ mod tests {
                 kind: ACTION_KIND_SPELL,
             },
         );
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         let mut flash = LearnedInTab::default();
 
         learn_and_place(
@@ -4053,8 +4063,8 @@ mod tests {
             (1006, Some("ERR_LEARN_SPELL_S"), true),
         ] {
             let mut actions = PlayerActions::default();
-            let mut bar = crate::ui_action::ActionSlots::default();
-            let mut errors = crate::ui_action::signals::LinesSeen::default();
+            let mut bar = crate::windows::action::ActionSlots::default();
+            let mut errors = crate::windows::action::signals::LinesSeen::default();
             let mut flash = LearnedInTab::default();
             learn_and_place(
                 id,
@@ -4086,8 +4096,8 @@ mod tests {
         );
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut actions = PlayerActions::default();
-        let mut bar = crate::ui_action::ActionSlots::default();
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut bar = crate::windows::action::ActionSlots::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         let mut flash = LearnedInTab::default();
         learned_spell(
             133,
@@ -4106,11 +4116,12 @@ mod tests {
         assert!(flash.0.is_empty(), "no flash");
     }
 
-    /// A rank-up moves the book and marks the store dirty; the bar follows in `ui_action::ranks`.
+    /// A rank-up moves the book and marks the store dirty; the bar follows in
+    /// `windows::action::ranks`.
     #[test]
     fn superceded_spell_swaps_the_book_and_leaves_the_bar_to_the_rank_pass() {
         let mut actions = PlayerActions::default();
-        let mut bar = crate::ui_action::ActionSlots::default();
+        let mut bar = crate::windows::action::ActionSlots::default();
         actions.spells.insert(78); // Heroic Strike rank 1, known
         bar.buttons.insert(
             0,
@@ -4126,7 +4137,7 @@ mod tests {
             284,
             &mut actions,
             None,
-            &mut crate::ui_action::signals::LinesSeen::default(),
+            &mut crate::windows::action::signals::LinesSeen::default(),
             &mut LearnedInTab::default(),
         );
 
@@ -4149,8 +4160,8 @@ mod tests {
     /// running Fireball bar: the edge is keyed to our `Casting`.
     #[test]
     fn every_go_reaches_the_unit_cast_feed() {
-        use crate::combat_text::CombatTextSpawn;
-        use crate::creature_anim::Casting;
+        use crate::units::combat_text::CombatTextSpawn;
+        use crate::units::creature_anim::Casting;
         use benilla_session::net::{Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
@@ -4158,16 +4169,16 @@ mod tests {
         app.add_message::<CastEvent>()
             .add_message::<SpellGoTargets>()
             .add_message::<CombatTextSpawn>()
-            .add_message::<crate::creature_anim::SheathRequest>()
+            .add_message::<crate::units::creature_anim::SheathRequest>()
             .add_message::<crate::player::StandStateRequest>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
-            .init_resource::<crate::ui_script::live::UiEvents>()
+            .init_resource::<crate::ui::script::live::UiEvents>()
             .init_resource::<PendingCast>()
             .init_resource::<QueuedMeleeSpell>()
             .init_resource::<Cooldowns>()
             .init_resource::<crate::spell::SpellModifiers>()
-            .init_resource::<crate::ui_pet::PetBar>()
+            .init_resource::<crate::windows::pet::PetBar>()
             .init_resource::<AutoRepeatActive>()
             .init_resource::<crate::items::Items>();
 
@@ -4205,13 +4216,13 @@ mod tests {
                           mut go_targets: MessageWriter<SpellGoTargets>,
                           self_guid: Res<SelfGuid>,
                           stores: Query<&mut ObjectStore>,
-                          mut cast_bar: ResMut<crate::ui_script::live::UiEvents>,
+                          mut cast_bar: ResMut<crate::ui::script::live::UiEvents>,
                           mut pending: ResMut<PendingCast>,
                           mut queued_melee: ResMut<QueuedMeleeSpell>,
                           mut cooldowns: ResMut<Cooldowns>,
-                          mut pet_bar: ResMut<crate::ui_pet::PetBar>,
+                          mut pet_bar: ResMut<crate::windows::pet::PetBar>,
                           mut items: ResMut<crate::items::Items>,
-                          mut sheath: MessageWriter<crate::creature_anim::SheathRequest>| {
+                          mut sheath: MessageWriter<crate::units::creature_anim::SheathRequest>| {
                         let net_commands = benilla_session::net::NetCommands(tx.clone());
                         spell_go(
                             10,
@@ -4238,7 +4249,7 @@ mod tests {
                             &mut cast_bar,
                             &mut pending,
                             &mut queued_melee,
-                            &mut crate::ui_loot::LootLatch::default(),
+                            &mut crate::windows::loot::LootLatch::default(),
                             (
                                 &mut cooldowns,
                                 None,
@@ -4289,7 +4300,7 @@ mod tests {
         };
         assert_eq!(
             app.world()
-                .resource::<crate::ui_script::live::UiEvents>()
+                .resource::<crate::ui::script::live::UiEvents>()
                 .cast_edges(),
             vec![go(6136, 0), go(133, 1), go(133, 0)]
         );
@@ -4306,13 +4317,13 @@ mod tests {
         fire_go(&mut app, 10, false, 0);
         assert_eq!(
             app.world()
-                .resource::<crate::ui_script::live::UiEvents>()
+                .resource::<crate::ui::script::live::UiEvents>()
                 .cast_edges()
                 .len(),
             3
         );
         assert_eq!(app.world().resource::<PendingCast>().committed(), Some(10));
-        crate::ui_script::live::fire_handler_events(app.world_mut());
+        crate::ui::script::live::fire_handler_events(app.world_mut());
         assert_eq!(app.world().resource::<PendingCast>().committed(), None);
         // Held, but its pending cast is no longer listed (`0x805f30`).
         assert_eq!(
@@ -4331,7 +4342,7 @@ mod tests {
                           casting: Query<&Casting>,
                           mut cast_events: MessageWriter<CastEvent>,
                           self_guid: Res<SelfGuid>,
-                          mut cast_bar: ResMut<crate::ui_script::live::UiEvents>| {
+                          mut cast_bar: ResMut<crate::ui::script::live::UiEvents>| {
                         spell_start(
                             10,
                             count,
@@ -4401,7 +4412,7 @@ mod tests {
     /// short. The same start on a caster with no local trajectory cast sets both.
     #[test]
     fn our_trajectory_cast_s_start_sets_no_state_and_plays_no_precast() {
-        use crate::creature_anim::Casting;
+        use crate::units::creature_anim::Casting;
         use bevy::ecs::system::RunSystemOnce;
         const THROW: u32 = 66456;
         const VEHICLE: u64 = 0x2A;
@@ -4410,8 +4421,8 @@ mod tests {
         app.add_message::<CastEvent>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
-            .init_resource::<crate::ui_script::live::UiEvents>()
-            .init_resource::<crate::vehicle::LocalTrajectoryGos>();
+            .init_resource::<crate::ui::script::live::UiEvents>()
+            .init_resource::<crate::units::vehicle::LocalTrajectoryGos>();
         let vehicle = app
             .world_mut()
             .spawn(benilla_session::net::Guid(VEHICLE))
@@ -4429,8 +4440,8 @@ mod tests {
                           casting: Query<&Casting>,
                           mut cast_events: MessageWriter<CastEvent>,
                           self_guid: Res<SelfGuid>,
-                          mut cast_bar: ResMut<crate::ui_script::live::UiEvents>,
-                          local: Res<crate::vehicle::LocalTrajectoryGos>| {
+                          mut cast_bar: ResMut<crate::ui::script::live::UiEvents>,
+                          local: Res<crate::units::vehicle::LocalTrajectoryGos>| {
                         spell_start(
                             VEHICLE,
                             3,
@@ -4465,7 +4476,7 @@ mod tests {
         };
 
         app.world_mut()
-            .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
+            .resource_mut::<crate::units::vehicle::LocalTrajectoryGos>()
             .record(vehicle, THROW, 0.0, 0);
         assert_eq!(
             start(&mut app),
@@ -4473,7 +4484,7 @@ mod tests {
             "our sent throw"
         );
         app.world_mut()
-            .resource_mut::<crate::vehicle::LocalTrajectoryGos>()
+            .resource_mut::<crate::units::vehicle::LocalTrajectoryGos>()
             .take(vehicle, THROW);
         assert_eq!(
             start(&mut app),
@@ -4488,7 +4499,7 @@ mod tests {
     /// send's count being the writer's (`0x7fed81`). A start that sets no state plays none.
     #[test]
     fn a_sent_state_gives_way_to_the_servers_start_or_failure() {
-        use crate::creature_anim::Casting;
+        use crate::units::creature_anim::Casting;
         use benilla_session::net::{Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
@@ -4496,8 +4507,8 @@ mod tests {
         app.add_message::<CastEvent>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
-            .init_resource::<crate::ui_action::RefusalsSeen>()
-            .init_resource::<crate::ui_script::live::UiEvents>()
+            .init_resource::<crate::windows::action::RefusalsSeen>()
+            .init_resource::<crate::ui::script::live::UiEvents>()
             .init_resource::<PendingCast>()
             .init_resource::<QueuedMeleeSpell>()
             .init_resource::<Cooldowns>()
@@ -4525,7 +4536,7 @@ mod tests {
                           casting: Query<&Casting>,
                           mut cast_events: MessageWriter<CastEvent>,
                           self_guid: Res<SelfGuid>,
-                          mut cast_bar: ResMut<crate::ui_script::live::UiEvents>| {
+                          mut cast_bar: ResMut<crate::ui::script::live::UiEvents>| {
                         spell_start(
                             10,
                             count,
@@ -4649,12 +4660,12 @@ mod tests {
     /// it is timed and shows a bar (`0x805409`-`0x80545c`); a ranged slot shows none (`0x80541c`).
     #[test]
     fn a_start_clears_the_held_cast_before_its_own_visuals() {
-        use crate::creature_anim::{CastEventKind, Casting};
+        use crate::units::creature_anim::{CastEventKind, Casting};
         use bevy::ecs::system::RunSystemOnce;
         const HELD: u32 = 133;
         const OTHER: u32 = 116;
         const RANGED: u32 = 75;
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         let display = |attributes| benilla_formats::SpellDisplay {
             attributes,
             ..Default::default()
@@ -4692,7 +4703,7 @@ mod tests {
             app.add_message::<CastEvent>()
                 .init_resource::<GuidIndex>()
                 .insert_resource(SelfGuid(Some(20)))
-                .init_resource::<crate::ui_script::live::UiEvents>()
+                .init_resource::<crate::ui::script::live::UiEvents>()
                 .insert_resource(spells.clone());
             let caster = app.world_mut().spawn(benilla_session::net::Guid(20)).id();
             app.world_mut()
@@ -4715,8 +4726,8 @@ mod tests {
                           casting: Query<&Casting>,
                           mut cast_events: MessageWriter<CastEvent>,
                           self_guid: Res<SelfGuid>,
-                          spells: Res<crate::ui_action::Spells>,
-                          mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                          spells: Res<crate::windows::action::Spells>,
+                          mut ui: ResMut<crate::ui::script::live::UiEvents>| {
                         spell_start(
                             20,
                             count,
@@ -4762,7 +4773,7 @@ mod tests {
     /// (`0x805409`-`0x80547d`).
     #[test]
     fn a_trajectory_casts_start_clears_a_hidden_state_and_sets_none() {
-        use crate::creature_anim::{CastEventKind, Casting};
+        use crate::units::creature_anim::{CastEventKind, Casting};
         use bevy::ecs::system::RunSystemOnce;
         const HELD: u32 = 133;
         const SHOT: u32 = 62306;
@@ -4784,7 +4795,7 @@ mod tests {
             app.add_message::<CastEvent>()
                 .init_resource::<GuidIndex>()
                 .insert_resource(SelfGuid(Some(20)))
-                .init_resource::<crate::ui_script::live::UiEvents>();
+                .init_resource::<crate::ui::script::live::UiEvents>();
             let caster = app.world_mut().spawn(benilla_session::net::Guid(20)).id();
             app.world_mut()
                 .resource_mut::<GuidIndex>()
@@ -4799,7 +4810,7 @@ mod tests {
                     hidden,
                 });
             }
-            let mut sent = crate::vehicle::LocalTrajectoryGos::default();
+            let mut sent = crate::units::vehicle::LocalTrajectoryGos::default();
             sent.record(caster, SHOT, 0.0, 1);
             app.insert_resource(sent);
             app.world_mut()
@@ -4809,8 +4820,8 @@ mod tests {
                           casting: Query<&Casting>,
                           mut cast_events: MessageWriter<CastEvent>,
                           self_guid: Res<SelfGuid>,
-                          sent: Res<crate::vehicle::LocalTrajectoryGos>,
-                          mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                          sent: Res<crate::units::vehicle::LocalTrajectoryGos>,
+                          mut ui: ResMut<crate::ui::script::live::UiEvents>| {
                         spell_start(
                             20,
                             2,
@@ -4855,7 +4866,7 @@ mod tests {
     fn a_channel_arms_the_mirror_and_feeds_its_edges() {
         const BLIZZARD: u32 = 10;
         let t0 = Instant::now();
-        let mut feed = crate::ui_script::live::UiEvents::default();
+        let mut feed = crate::ui::script::live::UiEvents::default();
         let mut channel = ActiveChannel::default();
         channel_start(10, true, true, BLIZZARD, 8_000, &mut channel, &mut feed);
         assert_eq!(
@@ -4928,13 +4939,13 @@ mod tests {
         mods: crate::spell::SpellModifiers,
         cast_flags: u32,
     ) -> (u32, u32, u32, u64) {
-        use crate::combat_text::CombatTextSpawn;
-        use crate::creature_anim::Casting;
+        use crate::units::combat_text::CombatTextSpawn;
+        use crate::units::creature_anim::Casting;
         use benilla_session::net::{Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
         const SPELL: u32 = 2649;
-        let spells = crate::ui_action::Spells {
+        let spells = crate::windows::action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
             instance_difficulty: Default::default(),
@@ -4951,16 +4962,16 @@ mod tests {
         app.add_message::<CastEvent>()
             .add_message::<SpellGoTargets>()
             .add_message::<CombatTextSpawn>()
-            .add_message::<crate::creature_anim::SheathRequest>()
+            .add_message::<crate::units::creature_anim::SheathRequest>()
             .add_message::<crate::player::StandStateRequest>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
-            .init_resource::<crate::ui_script::live::UiEvents>()
+            .init_resource::<crate::ui::script::live::UiEvents>()
             .init_resource::<PendingCast>()
             .init_resource::<QueuedMeleeSpell>()
             .init_resource::<Cooldowns>()
             .init_resource::<crate::spell::SpellModifiers>()
-            .init_resource::<crate::ui_pet::PetBar>()
+            .init_resource::<crate::windows::pet::PetBar>()
             .init_resource::<crate::items::Items>();
         app.world_mut()
             .resource_mut::<Cooldowns>()
@@ -5000,13 +5011,13 @@ mod tests {
                       mut go_targets: MessageWriter<SpellGoTargets>,
                       self_guid: Res<SelfGuid>,
                       stores: Query<&mut ObjectStore>,
-                      mut cast_bar: ResMut<crate::ui_script::live::UiEvents>,
+                      mut cast_bar: ResMut<crate::ui::script::live::UiEvents>,
                       mut pending: ResMut<PendingCast>,
                       mut queued_melee: ResMut<QueuedMeleeSpell>,
                       mut cooldowns: ResMut<Cooldowns>,
-                      mut pet_bar: ResMut<crate::ui_pet::PetBar>,
+                      mut pet_bar: ResMut<crate::windows::pet::PetBar>,
                       mut items: ResMut<crate::items::Items>,
-                      mut sheath: MessageWriter<crate::creature_anim::SheathRequest>| {
+                      mut sheath: MessageWriter<crate::units::creature_anim::SheathRequest>| {
                     let net_commands = benilla_session::net::NetCommands(tx.clone());
                     spell_go(
                         caster,
@@ -5033,7 +5044,7 @@ mod tests {
                         &mut cast_bar,
                         &mut pending,
                         &mut queued_melee,
-                        &mut crate::ui_loot::LootLatch::default(),
+                        &mut crate::windows::loot::LootLatch::default(),
                         (
                             &mut cooldowns,
                             Some(&spells),
@@ -5057,10 +5068,10 @@ mod tests {
         let world = app.world();
         (
             armed(world.resource::<Cooldowns>()),
-            armed(&world.resource::<crate::ui_pet::PetBar>().cooldowns),
-            world.resource::<crate::ui_pet::PetBar>().bar_signals,
+            armed(&world.resource::<crate::windows::pet::PetBar>().cooldowns),
+            world.resource::<crate::windows::pet::PetBar>().bar_signals,
             world
-                .resource::<crate::ui_pet::PetBar>()
+                .resource::<crate::windows::pet::PetBar>()
                 .cooldowns
                 .generation,
         )
@@ -5072,18 +5083,18 @@ mod tests {
         const DOOR: i32 = 0;
         for (kind, arms) in [(GO_TYPE_CHEST, true), (DOOR, false)] {
             let mut world = World::new();
-            world.init_resource::<crate::ui_script::live::UiEvents>();
+            world.init_resource::<crate::ui::script::live::UiEvents>();
             let me = world.spawn(SelfPlayer).id();
             let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
                 (kind as u32) << 8,
             )]));
-            let mut latch = crate::ui_loot::LootLatch::default();
-            let mut ui = world.resource_mut::<crate::ui_script::live::UiEvents>();
+            let mut latch = crate::windows::loot::LootLatch::default();
+            let mut ui = world.resource_mut::<crate::ui::script::live::UiEvents>();
             arm_chest_loot(9, Some(&store), &mut latch, &mut *ui);
             assert_eq!(latch.0, arms.then_some(9));
-            crate::ui_script::live::fire_handler_events(&mut world);
-            let told = world.get::<crate::creature_anim::RepickCue>(me);
+            crate::ui::script::live::fire_handler_events(&mut world);
+            let told = world.get::<crate::units::creature_anim::RepickCue>(me);
             assert_eq!(told.is_some(), arms, "type {kind}");
         }
     }
@@ -5298,9 +5309,9 @@ mod tests {
     /// packet parks its list on the caster under its spell, less the caster's own guid.
     #[test]
     fn the_go_leaves_the_hop_fill_to_the_spawner_and_the_816_packet_tags_its_list() {
-        use crate::combat_text::CombatTextSpawn;
-        use crate::creature_anim::Casting;
-        use crate::entities::ChainHops;
+        use crate::units::combat_text::CombatTextSpawn;
+        use crate::units::creature_anim::Casting;
+        use crate::units::entities::ChainHops;
         use benilla_session::net::Guid;
         use bevy::ecs::system::RunSystemOnce;
 
@@ -5308,16 +5319,16 @@ mod tests {
         app.add_message::<CastEvent>()
             .add_message::<SpellGoTargets>()
             .add_message::<CombatTextSpawn>()
-            .add_message::<crate::creature_anim::SheathRequest>()
+            .add_message::<crate::units::creature_anim::SheathRequest>()
             .add_message::<crate::player::StandStateRequest>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
-            .init_resource::<crate::ui_script::live::UiEvents>()
+            .init_resource::<crate::ui::script::live::UiEvents>()
             .init_resource::<PendingCast>()
             .init_resource::<QueuedMeleeSpell>()
             .init_resource::<Cooldowns>()
             .init_resource::<crate::spell::SpellModifiers>()
-            .init_resource::<crate::ui_pet::PetBar>()
+            .init_resource::<crate::windows::pet::PetBar>()
             .init_resource::<crate::items::Items>();
 
         // A caster and two streamed victims; guid 40 is never streamed to us.
@@ -5353,13 +5364,13 @@ mod tests {
                       mut go_targets: MessageWriter<SpellGoTargets>,
                       self_guid: Res<SelfGuid>,
                       stores: Query<&mut ObjectStore>,
-                      mut cast_bar: ResMut<crate::ui_script::live::UiEvents>,
+                      mut cast_bar: ResMut<crate::ui::script::live::UiEvents>,
                       mut pending: ResMut<PendingCast>,
                       mut queued_melee: ResMut<QueuedMeleeSpell>,
                       mut cooldowns: ResMut<Cooldowns>,
-                      mut pet_bar: ResMut<crate::ui_pet::PetBar>,
+                      mut pet_bar: ResMut<crate::windows::pet::PetBar>,
                       mut items: ResMut<crate::items::Items>,
-                      mut sheath: MessageWriter<crate::creature_anim::SheathRequest>| {
+                      mut sheath: MessageWriter<crate::units::creature_anim::SheathRequest>| {
                     let net_commands = benilla_session::net::NetCommands(tx.clone());
                     spell_go(
                         10,
@@ -5386,7 +5397,7 @@ mod tests {
                         &mut cast_bar,
                         &mut pending,
                         &mut queued_melee,
-                        &mut crate::ui_loot::LootLatch::default(),
+                        &mut crate::windows::loot::LootLatch::default(),
                         (
                             &mut cooldowns,
                             None,
@@ -5432,7 +5443,7 @@ mod tests {
     /// reference makes it the full cancel: the key and the shooting idle both drop.
     #[test]
     fn a_cast_result_fail_of_the_cached_auto_repeat_spell_disarms_the_shooting_idle() {
-        use crate::creature_anim::AutoRepeatArmed;
+        use crate::units::creature_anim::AutoRepeatArmed;
         use benilla_session::net::{Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
@@ -5440,8 +5451,8 @@ mod tests {
         app.add_message::<CastEvent>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
-            .init_resource::<crate::ui_action::RefusalsSeen>()
-            .init_resource::<crate::ui_script::live::UiEvents>()
+            .init_resource::<crate::windows::action::RefusalsSeen>()
+            .init_resource::<crate::ui::script::live::UiEvents>()
             .init_resource::<PendingCast>()
             .init_resource::<QueuedMeleeSpell>()
             .init_resource::<Cooldowns>()
@@ -5454,7 +5465,7 @@ mod tests {
                 Guid(10),
                 SelfPlayer,
                 AutoRepeatArmed,
-                crate::creature_anim::NockedAmmo { display_id: 5996 },
+                crate::units::creature_anim::NockedAmmo { display_id: 5996 },
             ))
             .id();
         app.world_mut()
@@ -5531,7 +5542,7 @@ mod tests {
         assert!(
             app.world()
                 .entity(self_e)
-                .get::<crate::creature_anim::NockedAmmo>()
+                .get::<crate::units::creature_anim::NockedAmmo>()
                 .is_none(),
             "the cancel un-nocks"
         );
@@ -5550,7 +5561,7 @@ mod tests {
         let mut actions = PlayerActions::default();
         actions.spells.extend([14522, 14788, 14789]);
 
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         removed_spell(14788, &mut actions, None, &mut errors);
         assert!(!actions.spells.contains(&14788));
         assert!(actions.dirty);
@@ -5571,7 +5582,7 @@ mod tests {
             ..Default::default()
         };
 
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         removed_spell(
             11069,
             &mut PlayerActions::default(),
@@ -5600,7 +5611,7 @@ mod tests {
             ),
             (0x80, 0, "DO_NOT_DISPLAY — the sign test"),
         ] {
-            let mut errors = crate::ui_action::signals::LinesSeen::default();
+            let mut errors = crate::windows::action::signals::LinesSeen::default();
             removed_spell(
                 11069,
                 &mut PlayerActions::default(),
@@ -5611,7 +5622,7 @@ mod tests {
         }
 
         // An unknown id says nothing, like every other display path here.
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         removed_spell(
             99999,
             &mut PlayerActions::default(),
@@ -5634,12 +5645,12 @@ mod tests {
             },
         );
 
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         learned_spell(
             1234,
             (
                 &mut PlayerActions::default(),
-                &mut crate::ui_action::ActionSlots::default(),
+                &mut crate::windows::action::ActionSlots::default(),
             ),
             Some(&spells),
             &mut errors,
@@ -5651,7 +5662,7 @@ mod tests {
         assert_eq!(errors.0.len(), 1, "the learn block never reads castUI");
         assert_eq!(errors.0[0].key, "ERR_LEARN_SPELL_S");
 
-        let mut errors = crate::ui_action::signals::LinesSeen::default();
+        let mut errors = crate::windows::action::signals::LinesSeen::default();
         removed_spell(
             1234,
             &mut PlayerActions::default(),
@@ -5667,8 +5678,8 @@ mod tests {
     /// - another caster's Backstab, nothing.
     #[test]
     fn a_go_deferred_spell_swings_at_its_first_hit_and_the_hunter_shots_do_not() {
-        use crate::combat_text::CombatTextSpawn;
-        use crate::creature_anim::{Casting, Engaged};
+        use crate::units::combat_text::CombatTextSpawn;
+        use crate::units::creature_anim::{Casting, Engaged};
         use benilla_session::net::{ClientCommand, Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
@@ -5679,7 +5690,7 @@ mod tests {
             attributes_ex2: ex2,
             ..Default::default()
         };
-        let make_spells = || crate::ui_action::Spells {
+        let make_spells = || crate::windows::action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
             instance_difficulty: Default::default(),
@@ -5706,16 +5717,16 @@ mod tests {
             app.add_message::<CastEvent>()
                 .add_message::<SpellGoTargets>()
                 .add_message::<CombatTextSpawn>()
-                .add_message::<crate::creature_anim::SheathRequest>()
+                .add_message::<crate::units::creature_anim::SheathRequest>()
                 .add_message::<crate::player::StandStateRequest>()
                 .init_resource::<GuidIndex>()
                 .init_resource::<SelfGuid>()
-                .init_resource::<crate::ui_script::live::UiEvents>()
+                .init_resource::<crate::ui::script::live::UiEvents>()
                 .init_resource::<PendingCast>()
                 .init_resource::<QueuedMeleeSpell>()
                 .init_resource::<Cooldowns>()
                 .init_resource::<crate::spell::SpellModifiers>()
-                .init_resource::<crate::ui_pet::PetBar>()
+                .init_resource::<crate::windows::pet::PetBar>()
                 .init_resource::<crate::items::Items>();
             let self_e = app
                 .world_mut()
@@ -5746,13 +5757,13 @@ mod tests {
                           mut go_targets: MessageWriter<SpellGoTargets>,
                           self_guid: Res<SelfGuid>,
                           stores: Query<&mut ObjectStore>,
-                          mut cast_bar: ResMut<crate::ui_script::live::UiEvents>,
+                          mut cast_bar: ResMut<crate::ui::script::live::UiEvents>,
                           mut pending: ResMut<PendingCast>,
                           mut queued_melee: ResMut<QueuedMeleeSpell>,
                           mut cooldowns: ResMut<Cooldowns>,
-                          mut pet_bar: ResMut<crate::ui_pet::PetBar>,
+                          mut pet_bar: ResMut<crate::windows::pet::PetBar>,
                           mut items: ResMut<crate::items::Items>,
-                          mut sheath: MessageWriter<crate::creature_anim::SheathRequest>| {
+                          mut sheath: MessageWriter<crate::units::creature_anim::SheathRequest>| {
                         let net_commands = benilla_session::net::NetCommands(tx.clone());
                         spell_go(
                             caster,
@@ -5780,7 +5791,7 @@ mod tests {
                             &mut cast_bar,
                             &mut pending,
                             &mut queued_melee,
-                            &mut crate::ui_loot::LootLatch::default(),
+                            &mut crate::windows::loot::LootLatch::default(),
                             (
                                 &mut cooldowns,
                                 Some(&spells),
@@ -5835,7 +5846,7 @@ mod tests {
         const SERPENT_STING: u32 = 1978;
         const AUTO_SHOT: u32 = 75;
 
-        let spells = || crate::ui_action::Spells {
+        let spells = || crate::windows::action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
             instance_difficulty: Default::default(),
@@ -5920,7 +5931,7 @@ mod tests {
     #[test]
     fn a_set_table_bars_known_spells_and_listed_sets_only() {
         let mut actions = PlayerActions::default();
-        let mut bar = crate::ui_action::ActionSlots::default();
+        let mut bar = crate::windows::action::ActionSlots::default();
         actions.spells.insert(133);
         actions
             .equipment_sets
@@ -5946,7 +5957,7 @@ mod tests {
             true,
             (&actions, &mut bar),
             &NetCommands(tx),
-            &mut crate::ui_script::live::UiEvents::default(),
+            &mut crate::ui::script::live::UiEvents::default(),
         );
         let mut barred: Vec<u8> = bar.buttons.keys().copied().collect();
         barred.sort_unstable();
@@ -5964,14 +5975,14 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let net = NetCommands(tx);
         let mut actions = PlayerActions::default();
-        let mut bar = crate::ui_action::ActionSlots::default();
+        let mut bar = crate::windows::action::ActionSlots::default();
         action_buttons(
             ACTION_BUTTONS_LOCK,
             Vec::new(),
             false,
             (&actions, &mut bar),
             &net,
-            &mut crate::ui_script::live::UiEvents::default(),
+            &mut crate::ui::script::live::UiEvents::default(),
         );
         assert!(!bar.locked, "no player, no lock");
         action_buttons(
@@ -5980,7 +5991,7 @@ mod tests {
             true,
             (&actions, &mut bar),
             &net,
-            &mut crate::ui_script::live::UiEvents::default(),
+            &mut crate::ui::script::live::UiEvents::default(),
         );
         bar.write_slot(5, 133, &net);
         assert!(bar.buttons.is_empty() && rx.try_iter().next().is_none());
@@ -5997,7 +6008,7 @@ mod tests {
             true,
             (&actions, &mut bar),
             &net,
-            &mut crate::ui_script::live::UiEvents::default(),
+            &mut crate::ui::script::live::UiEvents::default(),
         );
         assert!(bar.buttons.is_empty(), "state 0 only stores");
 
@@ -6007,7 +6018,7 @@ mod tests {
         put_action_table(app.world_mut());
         let mut barred: Vec<u8> = app
             .world()
-            .resource::<crate::ui_action::ActionSlots>()
+            .resource::<crate::windows::action::ActionSlots>()
             .buttons
             .keys()
             .copied()
@@ -6024,14 +6035,14 @@ mod tests {
         let net = NetCommands(tx);
         let mut app = App::new();
         app.init_resource::<PlayerActions>();
-        app.init_resource::<crate::ui_action::ActionSlots>();
+        app.init_resource::<crate::windows::action::ActionSlots>();
         let end = app.world_mut().register_system(on_session_end);
         let enter = |app: &mut App, spells: &[u32], table: Vec<ActionButton>| {
             {
                 let world = app.world_mut();
                 // AzerothCore's login sends state 1 before our player streams: stored, not barred.
                 world.resource_mut::<PlayerActions>().spells = spells.iter().copied().collect();
-                world.resource_scope(|world, mut bar: Mut<crate::ui_action::ActionSlots>| {
+                world.resource_scope(|world, mut bar: Mut<crate::windows::action::ActionSlots>| {
                     let actions = world.resource::<PlayerActions>();
                     action_buttons(
                         ACTION_BUTTONS_SET,
@@ -6039,14 +6050,14 @@ mod tests {
                         false,
                         (actions, &mut bar),
                         &net,
-                        &mut crate::ui_script::live::UiEvents::default(),
+                        &mut crate::ui::script::live::UiEvents::default(),
                     );
                 });
             }
             put_action_table(app.world_mut());
             let mut barred: Vec<u8> = app
                 .world()
-                .resource::<crate::ui_action::ActionSlots>()
+                .resource::<crate::windows::action::ActionSlots>()
                 .buttons
                 .keys()
                 .copied()
@@ -6061,7 +6072,7 @@ mod tests {
         ];
         assert_eq!(enter(&mut app, &[133, 66], mage), [0, 9]);
         app.world_mut()
-            .resource_mut::<crate::ui_action::ActionSlots>()
+            .resource_mut::<crate::windows::action::ActionSlots>()
             .dirty = false;
 
         app.world_mut()
@@ -6073,7 +6084,9 @@ mod tests {
                 },
             )
             .unwrap();
-        let bar = app.world().resource::<crate::ui_action::ActionSlots>();
+        let bar = app
+            .world()
+            .resource::<crate::windows::action::ActionSlots>();
         assert!(bar.buttons.is_empty() && !bar.locked);
         assert!(bar.dirty, "the rank pass re-reads the emptied slots");
 
@@ -6090,7 +6103,7 @@ mod tests {
     #[test]
     fn a_channel_with_no_positive_duration_or_no_unit_opens_nothing() {
         let t0 = Instant::now();
-        let mut feed = crate::ui_script::live::UiEvents::default();
+        let mut feed = crate::ui::script::live::UiEvents::default();
         let mut channel = ActiveChannel::default();
         channel_start(10, true, true, 10, 0, &mut channel, &mut feed);
         channel_start(10, true, true, 10, u32::MAX, &mut channel, &mut feed);
@@ -6104,7 +6117,7 @@ mod tests {
     #[test]
     fn event_clear_and_modify_route_a_stranger_to_the_player() {
         let mut player = Cooldowns::default();
-        let mut pet = crate::ui_pet::PetBar::default();
+        let mut pet = crate::windows::pet::PetBar::default();
         let t0 = Instant::now();
         player.start_recovery(1, 10_000, t0);
         pet_or_player_store(0xF140_0000_0000_0001, &mut player, &mut pet).clear_spell(1);
@@ -6132,7 +6145,7 @@ mod tests {
             attributes_ex4: ex4,
             ..Default::default()
         };
-        let spells = crate::ui_action::Spells {
+        let spells = crate::windows::action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
             instance_difficulty: Default::default(),
@@ -6177,7 +6190,7 @@ mod tests {
     fn a_dont_report_failure_reverts_a_parked_on_event_record() {
         use bevy::ecs::system::RunSystemOnce;
         const STEALTH: u32 = 1784;
-        let spells = crate::ui_action::Spells {
+        let spells = crate::windows::action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
             instance_difficulty: Default::default(),
@@ -6203,7 +6216,7 @@ mod tests {
         app.add_message::<CastEvent>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
-            .init_resource::<crate::ui_action::RefusalsSeen>()
+            .init_resource::<crate::windows::action::RefusalsSeen>()
             .init_resource::<PendingCast>()
             .init_resource::<QueuedMeleeSpell>()
             .init_resource::<Cooldowns>()
@@ -6279,7 +6292,7 @@ mod tests {
         use benilla_session::net::{Guid, SelfPlayer, ServerSoundMessage};
         use bevy::ecs::system::RunSystemOnce;
         const SHOT: u32 = 75;
-        let spells = crate::ui_action::Spells {
+        let spells = crate::windows::action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
             instance_difficulty: Default::default(),
@@ -6383,24 +6396,24 @@ mod tests {
 
         let mut app = App::new();
         app.add_message::<CastEvent>()
-            .add_message::<crate::creature_anim::SheathRequest>()
+            .add_message::<crate::units::creature_anim::SheathRequest>()
             .init_resource::<GuidIndex>()
             .init_resource::<SelfGuid>()
             .init_resource::<Selection>()
             .init_resource::<crate::target::AssistAttack>()
-            .init_resource::<crate::ui_loot::LootState>()
-            .init_resource::<crate::ui_loot::LootLatch>()
-            .init_resource::<crate::ui_script::live::UiEvents>()
+            .init_resource::<crate::windows::loot::LootState>()
+            .init_resource::<crate::windows::loot::LootLatch>()
+            .init_resource::<crate::ui::script::live::UiEvents>()
             .init_resource::<benilla_session::net::Reputations>()
-            .init_resource::<crate::ui_party::GroupState>()
+            .init_resource::<crate::windows::party::GroupState>()
             .init_resource::<crate::target::SetterRestHold>()
-            .init_resource::<crate::creature_anim::SwingFlags>()
-            .init_resource::<crate::auto_combat::CombatModeFlags>()
+            .init_resource::<crate::units::creature_anim::SwingFlags>()
+            .init_resource::<crate::spell::auto_combat::CombatModeFlags>()
             .init_resource::<AutoRepeatActive>()
             .init_resource::<crate::spell::QueuedMeleeSpell>()
             .init_resource::<crate::spell::PendingCast>()
             .init_resource::<crate::spell::SpellTargeting>()
-            .init_resource::<crate::creature_anim::PlaySeq>()
+            .init_resource::<crate::units::creature_anim::PlaySeq>()
             .insert_resource(Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(
                     [(
@@ -6489,7 +6502,7 @@ mod tests {
                               self_guid: Res<SelfGuid>,
                               spells: Res<Spells>,
                               mut cast_events: MessageWriter<CastEvent>,
-                              mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                              mut ui: ResMut<crate::ui::script::live::UiEvents>| {
                             spell_start(
                                 caster,
                                 0,
@@ -6514,7 +6527,7 @@ mod tests {
                         },
                     )
                     .unwrap();
-                crate::ui_script::live::UiEvents::run_steps(app.world_mut());
+                crate::ui::script::live::UiEvents::run_steps(app.world_mut());
             };
 
         // Missing TARGET_FLAG_UNIT (0x2): ignored.
@@ -6673,7 +6686,7 @@ mod tests {
                     .is_some(),
                 "record stays until finish step after cast listeners"
             );
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui::script::live::fire_handler_events(world);
             assert!(world
                 .resource::<PendingCast>()
                 .find(GRAB_PYRITE, 4)
@@ -6698,7 +6711,7 @@ mod tests {
             world
                 .run_system_once_with(on_spell_go, spell_go_ev(VEHICLE, 5, 0x1))
                 .unwrap();
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui::script::live::fire_handler_events(world);
             assert!(world
                 .resource::<PendingCast>()
                 .find(GRAB_PYRITE, 5)
@@ -6713,7 +6726,7 @@ mod tests {
             world
                 .run_system_once_with(on_spell_go, spell_go_ev(VEHICLE, 0, 0x100))
                 .unwrap();
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui::script::live::fire_handler_events(world);
             assert!(seen(world).is_empty(), "{:?}", seen(world));
         }
 
@@ -6724,7 +6737,7 @@ mod tests {
             world
                 .run_system_once_with(on_spell_go, spell_go_ev(OTHER, 4, 0x100))
                 .unwrap();
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui::script::live::fire_handler_events(world);
             assert!(seen(world).is_empty(), "{:?}", seen(world));
         }
 
@@ -6752,7 +6765,7 @@ mod tests {
                     },
                 )
                 .unwrap();
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui::script::live::fire_handler_events(world);
             assert!(world
                 .resource::<PendingCast>()
                 .find(GRAB_PYRITE, 6)
@@ -6786,7 +6799,7 @@ mod tests {
                     },
                 )
                 .unwrap();
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui::script::live::fire_handler_events(world);
             let got = seen(world);
             let expected: &[&str] = if expect {
                 &["ACTIONBAR_UPDATE_STATE", "CURRENT_SPELL_CAST_CHANGED"]

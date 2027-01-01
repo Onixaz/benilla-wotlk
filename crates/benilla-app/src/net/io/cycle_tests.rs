@@ -172,7 +172,7 @@ fn the_stock_policy_enumerates_only_when_asked() {
 fn the_parks_addon_reply_carries_the_servers_bans() {
     let (realmd, world) = fake::servers(|world| vec![FakeRealm::new(REALM, world)]);
     let sent = &benilla_protocol::messages::STOCK_SECURE_ADDONS_WOTLK;
-    let ban = crate::banned_addons::ban_of(7, "Cheater", "1.0", 1_234);
+    let ban = crate::ui::banned_addons::ban_of(7, "Cheater", "1.0", 1_234);
     let mut body = Vec::new();
     for i in 0..sent.len() {
         // The first addon's record bans it, the rest hide theirs; no key, no URL.

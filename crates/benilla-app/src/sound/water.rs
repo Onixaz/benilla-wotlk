@@ -4,7 +4,7 @@
 //! as in water. Wading below the line makes only the footstep splashes, and a unit that swims makes
 //! neither ([`Splasher`]).
 //!
-//! The ring is the foam's ([`crate::unit_liquid`]), which is handed the crossings
+//! The ring is the foam's ([`crate::units::unit_liquid`]), which is handed the crossings
 //! ([`LineCrossings`]): it asks for neither a race nor a sound.
 //!
 //! The sound is the race's ([`RaceSplashes`]), so a unit with no race, as servers send creatures,
@@ -17,11 +17,11 @@ use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
 
-use crate::creature_anim::select::unify;
-use crate::creature_anim::{move_flags, MovementState};
-use crate::entities::CollisionHeight;
 use crate::net::{CreatureSwimming, RemoteMotion, Spline, UnitBody, UnitMoveModes};
 use crate::player::{Player, SKIPS_SWIM_DECISION};
+use crate::units::creature_anim::select::unify;
+use crate::units::creature_anim::{move_flags, MovementState};
+use crate::units::entities::CollisionHeight;
 use benilla_assets::WorldAssets;
 use benilla_protocol::EntityKind;
 use benilla_session::net::{ActiveMover, Embodied, NetEntity, ObjectStore};

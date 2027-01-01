@@ -14,7 +14,7 @@ use super::advanced::{self, AdvancedSounds};
 use super::kit::{SoundCategory, SoundKits};
 use super::mixer::{self, StreamingSoundHandle};
 use super::{SoundConfig, SoundOutput};
-use crate::cinematic::Cinematic;
+use crate::world::cinematic::Cinematic;
 
 /// A stopped narration is cut with no fade: every release in the reference is plain. The 0.25 s
 /// fade the reference schedules at both edges is a screen fade.

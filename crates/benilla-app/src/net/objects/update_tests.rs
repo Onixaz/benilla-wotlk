@@ -2,7 +2,7 @@
 //! and every revive path, the movement block, the create's attack target, spawn bool and
 //! passenger pose.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL};
 use benilla_protocol::wire::Vector3d;
 use benilla_protocol::{
@@ -244,7 +244,7 @@ fn killable(health: u32) -> App {
     use benilla_protocol::field::{FIELD_OBJECT_ENTRY, FIELD_UNIT_MAXHEALTH};
     let mut app = world();
     let w = app.world_mut();
-    w.resource_mut::<crate::names::NameCache>()
+    w.resource_mut::<crate::units::names::NameCache>()
         .insert_creature(7, Some(Default::default()));
     let fields = ObjectFields::from_pairs(&[
         (FIELD_OBJECT_TYPE, 0x9),
@@ -261,7 +261,7 @@ fn killable(health: u32) -> App {
 fn deaths(w: &mut World) -> (Vec<(Entity, bool)>, usize) {
     let mut sounds = w.resource_mut::<Messages<crate::sound::DeathSound>>();
     let heard = sounds.drain().map(|d| (d.entity, d.cries)).collect();
-    let log = &w.resource::<crate::combat_log::CombatLog>().store;
+    let log = &w.resource::<crate::spell::combat_log::CombatLog>().store;
     let died = |e: &&benilla_ui::script::CombatLogEntry| {
         e.event == benilla_ui::script::CombatLogEvent::UnitDied && e.dest.guid == MOB
     };
@@ -302,7 +302,7 @@ fn a_unit_revived_at_no_health_dies_once() {
         dispatch(w, vec![block, SessionEvent::ObjectUpdateEnd]);
         let e = entity(w, MOB).expect("revived");
         assert_eq!(deaths(w), (vec![(e, true)], 1), "create: {by_create}");
-        assert!(w.get::<crate::creature_anim::Engaged>(e).is_none());
+        assert!(w.get::<crate::units::creature_anim::Engaged>(e).is_none());
     }
 }
 
@@ -365,7 +365,7 @@ fn a_revive_with_no_death_runs_none_and_re_picks_nothing() {
         dispatch(w, vec![values(7), values(8)]);
         assert_eq!(deaths(w), (vec![], logged));
         let e = entity(w, MOB).expect("revived");
-        let cued = |w: &World| w.get::<crate::creature_anim::RepickCue>(e).is_some();
+        let cued = |w: &World| w.get::<crate::units::creature_anim::RepickCue>(e).is_some();
         assert!(!cued(w), "not in the reviving update");
         dispatch(w, vec![SessionEvent::ObjectUpdateEnd, values(9)]);
         assert!(cued(w), "past its re-enable");
@@ -376,7 +376,7 @@ fn a_revive_with_no_death_runs_none_and_re_picks_nothing() {
 /// block of the reviving update fires no `UNIT_HEALTH`, while its type handlers run (`UNIT_FACTION`).
 #[test]
 fn a_reviving_update_runs_no_script_watch() {
-    use crate::ui_script::live::UiEvents;
+    use crate::ui::script::live::UiEvents;
     use bevy::ecs::system::RunSystemOnce;
     let mut app = killable(100);
     let w = app.world_mut();
@@ -469,7 +469,10 @@ fn a_unit_destroyed_by_its_death_cries_and_fades_dying() {
         dispatch(w, packet);
         let heard = deaths(w).0;
         assert_eq!(heard, if dies { vec![(e, true)] } else { vec![] });
-        assert_eq!(w.get::<crate::death::DestroyedDying>(e).is_some(), dies);
+        assert_eq!(
+            w.get::<crate::player::death::DestroyedDying>(e).is_some(),
+            dies
+        );
         let left = w.get::<ObjectStore>(e).unwrap().0.unit_health();
         assert_eq!(left.unwrap_or(0) == 0, dies || health == 0);
     }
@@ -481,18 +484,18 @@ fn a_unit_destroyed_by_its_death_cries_and_fades_dying() {
 /// `0x735630`), which is all a destroy with no byte runs.
 #[test]
 fn a_destroys_death_runs_its_ungated_steps_for_a_seated_unit_too() {
-    use crate::creature_anim::{EffectListClear, Engaged, UnitEffectClear};
     use crate::sound::UnitVoicesEnd;
+    use crate::units::creature_anim::{EffectListClear, Engaged, UnitEffectClear};
     for (byte, seated) in [(true, false), (true, true), (false, false)] {
         let mut app = killable(100);
         let w = app.world_mut();
         let e = entity(w, MOB).unwrap();
         w.entity_mut(e).insert(Engaged(ME));
         if seated {
-            w.entity_mut(e).insert(crate::vehicle::Passenger {
+            w.entity_mut(e).insert(crate::units::vehicle::Passenger {
                 vehicle: 0xF150_0000_0000_0001,
                 seat: 0,
-                state: crate::vehicle::SEATED,
+                state: crate::units::vehicle::SEATED,
             });
         }
         deaths(w);
@@ -505,7 +508,10 @@ fn a_destroys_death_runs_its_ungated_steps_for_a_seated_unit_too() {
         dispatch(w, packet);
         let anim = byte && !seated;
         assert_eq!(deaths(w).0.len(), usize::from(anim), "the gated cry");
-        assert_eq!(w.get::<crate::death::DestroyedDying>(e).is_some(), anim);
+        assert_eq!(
+            w.get::<crate::player::death::DestroyedDying>(e).is_some(),
+            anim
+        );
         assert_eq!(w.get::<Engaged>(e).is_none(), byte);
         let (mut modes, mut voices) = (vec![EffectListClear::Release], vec![false]);
         if byte {
@@ -532,7 +538,7 @@ fn a_swimming_player_destroyed_by_its_death_drowns() {
     const DROWN: u16 = 131;
     for (flags, play) in [
         (MoveFlags::empty(), DEATH_START),
-        (crate::creature_anim::move_flags::SWIMMING, DROWN),
+        (crate::units::creature_anim::move_flags::SWIMMING, DROWN),
     ] {
         let mut app = world();
         let w = app.world_mut();
@@ -564,8 +570,8 @@ fn a_swimming_player_destroyed_by_its_death_drowns() {
             ],
         );
         assert!(w.get::<crate::net::RemoteMotion>(e).is_none(), "disabled");
-        let dying = w.get::<crate::death::DestroyedDying>(e);
-        assert_eq!(dying, Some(&crate::death::DestroyedDying(play)));
+        let dying = w.get::<crate::player::death::DestroyedDying>(e);
+        assert_eq!(dying, Some(&crate::player::death::DestroyedDying(play)));
     }
 }
 
@@ -695,14 +701,15 @@ fn a_create_seeds_its_attack_target_and_create2_marks_the_spawn() {
     );
     let fighter = entity(w, FIGHTER).unwrap();
     assert_eq!(
-        w.get::<crate::creature_anim::Engaged>(fighter).map(|e| e.0),
+        w.get::<crate::units::creature_anim::Engaged>(fighter)
+            .map(|e| e.0),
         Some(ME)
     );
     assert!(w.get::<FreshSpawn>(fighter).is_some());
     assert!(w.get::<FreshSpawn>(entity(w, TRAP).unwrap()).is_some());
     assert!(w.get::<FreshSpawn>(entity(w, OTHER).unwrap()).is_none());
     assert!(
-        w.get::<crate::creature_anim::Engaged>(entity(w, MOB).unwrap())
+        w.get::<crate::units::creature_anim::Engaged>(entity(w, MOB).unwrap())
             .is_none(),
         "no HAS_TARGET, no attack target"
     );
@@ -737,12 +744,13 @@ fn a_position_create_on_a_transport_rides_the_deck() {
     );
     let e = entity(w, TRAP).unwrap();
     let deck = w
-        .get::<crate::transport::DeckPassenger>(e)
+        .get::<crate::world::transport::DeckPassenger>(e)
         .expect("a deck passenger");
     assert_eq!(deck.transport_guid, SHIP);
     assert_eq!(deck.local_pos, [1.5, -2.0, 3.0]);
     assert!(
-        w.get::<crate::transport::TransportRider>(e).is_none(),
+        w.get::<crate::world::transport::TransportRider>(e)
+            .is_none(),
         "not a unit rider"
     );
     assert_eq!(
@@ -776,7 +784,7 @@ fn a_health_fall_reddens_the_units_plate() {
     let red_after = |health: u32| {
         let mut app = world();
         let mut script = benilla_ui::script::UiScript::new().unwrap();
-        crate::vplates::test_plate::bind(&mut script, MOB);
+        crate::units::vplates::test_plate::bind(&mut script, MOB);
         let w = app.world_mut();
         w.insert_non_send_resource(script);
         dispatch(
@@ -786,8 +794,10 @@ fn a_health_fall_reddens_the_units_plate() {
                 fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, health)]),
             }],
         );
-        crate::ui_script::live::fire_handler_events(w);
-        crate::vplates::test_plate::red(w.non_send_resource::<benilla_ui::script::UiScript>())
+        crate::ui::script::live::fire_handler_events(w);
+        crate::units::vplates::test_plate::red(
+            w.non_send_resource::<benilla_ui::script::UiScript>(),
+        )
     };
     assert!(red_after(60));
     assert!(red_after(0), "a killing blow too");
@@ -797,7 +807,7 @@ fn a_health_fall_reddens_the_units_plate() {
 /// `MOB`'s plate bound and focused, with its `OnShow` and `OnHide` counted in `Shown` and `Hid`.
 fn focused_plate() -> benilla_ui::script::UiScript {
     let mut script = benilla_ui::script::UiScript::new().unwrap();
-    crate::vplates::test_plate::bind(&mut script, MOB);
+    crate::units::vplates::test_plate::bind(&mut script, MOB);
     script
         .run(
             r#"Shown, Hid = 0, 0
@@ -858,11 +868,11 @@ fn the_name_and_creature_answers_release_the_plate() {
         .unwrap()
         .0
         .merge(ObjectFields::from_pairs(&[(2, 0x9)]));
-    crate::ui_tooltip::unit_name_landed(w, MOB);
-    crate::ui_script::live::fire_handler_events(w);
+    crate::windows::tooltip::unit_name_landed(w, MOB);
+    crate::ui::script::live::fire_handler_events(w);
     let seen = |w: &World| plate_seen(w.non_send_resource::<benilla_ui::script::UiScript>()).1;
     assert_eq!(seen(w), 1, "the name answer");
-    crate::vplates::test_plate::walk(
+    crate::units::vplates::test_plate::walk(
         &mut w.non_send_resource_mut::<benilla_ui::script::UiScript>(),
         &[MOB],
     );
@@ -876,11 +886,11 @@ fn the_name_and_creature_answers_release_the_plate() {
         .unwrap()
         .0
         .merge(ObjectFields::from_pairs(&[(3, 7)]));
-    crate::ui_tooltip::creature_landed(w, 8);
-    crate::ui_script::live::fire_handler_events(w);
+    crate::windows::tooltip::creature_landed(w, 8);
+    crate::ui::script::live::fire_handler_events(w);
     assert_eq!(seen(w), 1, "another entry's answer");
-    crate::ui_tooltip::creature_landed(w, 7);
-    crate::ui_script::live::fire_handler_events(w);
+    crate::windows::tooltip::creature_landed(w, 7);
+    crate::ui::script::live::fire_handler_events(w);
     assert_eq!(seen(w), 2, "the creature answer");
 }
 
@@ -903,7 +913,7 @@ fn a_values_update_that_re_picks_takes_its_turn_among_the_emotes() {
         guid: MOB,
         emote_id: 3,
     };
-    let cue = |w: &World| w.get::<crate::creature_anim::RepickCue>(e).copied();
+    let cue = |w: &World| w.get::<crate::units::creature_anim::RepickCue>(e).copied();
     dispatch(w, vec![values(FIELD_UNIT_LEVEL, 10)]);
     dispatch(w, vec![values(FIELD_UNIT_FLAGS, 0x8)]);
     assert_eq!(cue(w), None);
@@ -957,7 +967,7 @@ fn a_values_update_that_re_picks_takes_its_turn_among_the_emotes() {
         guid: ME,
         fields: ObjectFields::from_pairs(&[(field, value)]),
     };
-    let own = |w: &World| w.get::<crate::creature_anim::RepickCue>(me).copied();
+    let own = |w: &World| w.get::<crate::units::creature_anim::RepickCue>(me).copied();
     dispatch(w, vec![mine(FIELD_UNIT_FLAGS, 0x408)]);
     dispatch(w, vec![mine(FIELD_UNIT_FLAGS, 0x8)]);
     assert_eq!(own(w), None);
@@ -969,7 +979,7 @@ fn a_values_update_that_re_picks_takes_its_turn_among_the_emotes() {
 /// neither re-picks the base, our own packets neither.
 #[test]
 fn an_attack_start_and_an_attack_stop_re_pick_nothing() {
-    use crate::creature_anim::{Engaged, RepickCue};
+    use crate::units::creature_anim::{Engaged, RepickCue};
     let mut app = world();
     let w = app.world_mut();
     for (attacker, victim) in [(MOB, ME), (ME, MOB)] {
@@ -1004,7 +1014,9 @@ fn a_despawn_anim_marks_a_transport_as_any_gameobject() {
             ],
         );
         let e = entity(w, guid).unwrap();
-        let marked = w.get::<crate::go_anim::DespawnAnimAnnounced>(e).is_some();
+        let marked = w
+            .get::<crate::world::go_anim::DespawnAnimAnnounced>(e)
+            .is_some();
         assert!(marked, "{guid:#x}");
     }
 }
@@ -1023,7 +1035,7 @@ fn only_a_destroy_holds_a_dynamic_object_for_its_decay() {
             vec![create(AREA, EntityKind::DynamicObject, [5.0; 3], &[])],
         );
         let e = entity(w, AREA).unwrap();
-        let decay = crate::entities::dest_fx::decaying_model_for_tests();
+        let decay = crate::units::entities::dest_fx::decaying_model_for_tests();
         w.spawn((decay, ChildOf(e)));
         // AzerothCore announces a despawn anim ahead of the destroy, which marks a GameObject
         // alone (`0x70bf13`).
@@ -1037,7 +1049,7 @@ fn only_a_destroy_holds_a_dynamic_object_for_its_decay() {
             vec![SessionEvent::GameObjectDespawnAnim { guid: AREA }, gone],
         );
         assert_eq!(entity(w, AREA), None, "gone to the server's ids at once");
-        assert!(w.get::<crate::go_anim::PendingDestroy>(e).is_none());
+        assert!(w.get::<crate::world::go_anim::PendingDestroy>(e).is_none());
         assert_eq!(
             w.get::<benilla_world::model_fade::DespawnFade>(e).is_none(),
             destroyed
