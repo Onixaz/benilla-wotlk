@@ -372,10 +372,6 @@ fn repoint_part(
     }
     if let Some(mut p) = portrait {
         p.material = m.steady.clone();
-        p.twins = crate::portrait::BoothTwins {
-            blend: m.fade_blend.cloned(),
-            zfill: m.zfill.cloned(),
-        };
     }
     let want = match lit {
         Some(mut lit) => lit.repoint(m.steady, m.bake).clone(),
