@@ -380,7 +380,7 @@ pub use container::{
 pub use cursor::item_lock_args;
 pub use cursor::money::coin_icon;
 pub use cursor::{
-    CursorAction, CursorEquipmentSet, CursorGuildBankItem, CursorItem, CursorMacro,
+    CursorAction, CursorAmmo, CursorEquipmentSet, CursorGuildBankItem, CursorItem, CursorMacro,
     CursorMerchantItem, CursorMoney, CursorPayload, CursorPetAction, CursorSpell, CursorStablePet,
     EnchantConfirm, WorldPick, EQUIPMENT_BAG,
 };

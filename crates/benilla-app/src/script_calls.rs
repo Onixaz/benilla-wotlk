@@ -7173,6 +7173,91 @@ mod tests {
         assert_eq!(repeat_state(&f).1, 0, "no record is left");
     }
 
+    /// The ammo slot's clicks on the wire (`0x5e8667`-`0x5e87ce`): arrows from the pack load by
+    /// entry, a click takes them off with entry 0, and dropping them back loads them again.
+    #[test]
+    fn the_ammo_slot_clicks_send_set_ammo() {
+        use benilla_protocol::field as p;
+        use benilla_protocol::SessionEvent;
+        const ARROWS: u64 = 0x4000_0000_0000_0a0a;
+        const ARROW_ENTRY: u32 = 2512;
+        let mut f = frame(false);
+        let world = f.app.world_mut();
+        let mut arrow = crate::items::test_template("Arrow");
+        (arrow.class, arrow.subclass) = (6, 2);
+        world
+            .resource_mut::<crate::items::Items>()
+            .insert_template(ARROW_ENTRY, Some(arrow));
+        crate::items::test_spawn_item(
+            world,
+            ARROWS,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (p::FIELD_OBJECT_TYPE, 0x3),
+                (p::FIELD_OBJECT_ENTRY, ARROW_ENTRY),
+                (p::FIELD_ITEM_OWNER, ME as u32),
+                (p::FIELD_ITEM_CONTAINED, ME as u32),
+                (p::FIELD_ITEM_STACK_COUNT, 200),
+            ])
+            .into_created(benilla_protocol::messages::ObjectType::Item),
+            false,
+        );
+        let me = world.resource::<GuidIndex>().0[&ME];
+        let mut store = world.get_mut::<ObjectStore>(me).expect("our fields");
+        store.0 = std::mem::take(&mut store.0)
+            .into_created(benilla_protocol::messages::ObjectType::Player);
+        store.0.merge(benilla_protocol::ObjectFields::from_pairs(&[
+            (p::FIELD_PLAYER_PACK_SLOT_1, ARROWS as u32),
+            (p::FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROWS >> 32) as u32),
+        ]));
+        f.rx.try_iter().count();
+        // The entries sent by one verb, then the server's answer in the ammo field.
+        let click = |f: &mut Frame, verb: &str| {
+            run(f, verb);
+            let sent: Vec<u32> =
+                f.rx.try_iter()
+                    .filter_map(|c| match c {
+                        ClientCommand::SetAmmo { entry } => Some(entry),
+                        _ => None,
+                    })
+                    .collect();
+            if let [entry] = sent[..] {
+                crate::net::handlers::dispatch(
+                    f.app.world_mut(),
+                    vec![SessionEvent::ObjectValues {
+                        guid: ME,
+                        fields: benilla_protocol::ObjectFields::from_pairs(&[(
+                            p::FIELD_PLAYER_AMMO_ID,
+                            entry,
+                        )]),
+                    }],
+                );
+            }
+            sent
+        };
+        let state = |f: &mut Frame| {
+            run(
+                f,
+                r#"State = format("%s %s %s", tostring((GetInventoryItemID("player", 0))),
+                    tostring((GetCursorInfo())), tostring(GetInventoryItemCount("player", 0)))"#,
+            );
+            f.app
+                .world()
+                .non_send_resource::<UiScript>()
+                .eval::<String>("return State")
+                .unwrap()
+        };
+
+        assert_eq!(
+            click(&mut f, "PickupContainerItem(0, 1) PickupInventoryItem(0)"),
+            [ARROW_ENTRY]
+        );
+        assert_eq!(state(&mut f), "2512 nil 200");
+        assert_eq!(click(&mut f, "PickupInventoryItem(0)"), [0]);
+        assert_eq!(state(&mut f), "nil item 1");
+        assert_eq!(click(&mut f, "PickupInventoryItem(0)"), [ARROW_ENTRY]);
+        assert_eq!(state(&mut f), "2512 nil 200");
+    }
+
     /// A bow and its arrows on the wire: each packet that moves the ammo field (`0x5e84a2`) or
     /// the arrows' slot (`0x5d7074`) repaints the button in its turn, through the equipped-item check
     /// (`0x80b7db`).
