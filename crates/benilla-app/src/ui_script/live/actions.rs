@@ -71,6 +71,7 @@ impl<'w, 's> LiveView<'w, 's> {
             commands: Some(commands),
             tool_categories: self.totem_categories.as_deref().map(|t| &t.0),
             sub_classes: self.sub_classes.as_deref().map(|s| &s.0),
+            skill_lines: self.skill_lines.as_deref().map(|l| &*l.catalog),
         }
         .reads()?;
         Some(f(&reads))

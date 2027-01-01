@@ -105,6 +105,51 @@ fn slot_spell(
     }
 }
 
+/// A slot's spell as the power cost's totem branch reads it (`0x5a8c30`): 0 for none, -1 for an unresolved macro.
+pub(crate) fn cost_slot_spell(
+    slot: u8,
+    actions: &ActionSlots,
+    bound: Option<&crate::ui_macro::MacroBoundSpells>,
+    items: Option<&Items>,
+    pet_bar: Option<&crate::ui_pet::PetBar>,
+) -> i32 {
+    use crate::ui_action::ACTION_KIND_PET;
+    use crate::ui_macro::BoundSpell;
+    let Some(button) = actions.buttons.get(&slot) else {
+        return 0;
+    };
+    let use_spell = |item: u32| -> i32 {
+        items
+            .and_then(|i| i.template_cached(item))
+            .and_then(|t| t.use_spell)
+            .map_or(0, |u| u.spell_id as i32)
+    };
+    match button.kind {
+        ACTION_KIND_SPELL => button.action as i32,
+        ACTION_KIND_MACRO => match bound.and_then(|b| b.0.get(&button.action)) {
+            Some(BoundSpell::Spell(id) | BoundSpell::PetSpell(id)) => *id as i32,
+            Some(BoundSpell::Item(item)) => use_spell(*item),
+            Some(BoundSpell::None) | None => 0,
+            Some(BoundSpell::Unresolved) => -1,
+        },
+        ACTION_KIND_ITEM => use_spell(button.action),
+        k if k == ACTION_KIND_PET => {
+            let Some(bar) = pet_bar.filter(|b| b.spells.pet_guid != 0) else {
+                return 0;
+            };
+            let Some(entry) = bar.spells.bar.get(button.action as usize).copied() else {
+                return 0;
+            };
+            if entry.is_empty() || !entry.is_spell() {
+                0
+            } else {
+                entry.action() as i32
+            }
+        }
+        _ => 0,
+    }
+}
+
 /// The bar's spell removal (`0x5aab90`, called from the unlearn routine `0x6e7367`): walks all 144
 /// slots; for each slot whose resolved spell (`0x5a8c30`) is `spell_id`, re-finds a macro slot's
 /// spell (`0x5650c0`, `0x5aabdc`) and clears the slot (`0x5aaa90`), sending `CMSG_SET_ACTION_BUTTON`

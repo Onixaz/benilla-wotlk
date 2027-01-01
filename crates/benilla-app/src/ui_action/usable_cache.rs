@@ -244,6 +244,8 @@ pub(crate) struct UsableTables<'w> {
     totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
     /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
     sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
+    /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the power cost's spell-rank hop (`0x6dc330`).
+    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
 }
 
 /// Where a walk's reads come from: the update sites' parameters ([`UsableInputs`]) or the view lent
@@ -272,6 +274,8 @@ pub(crate) struct Sources<'a, 'w, 's> {
     pub(crate) rune_costs: Option<&'a crate::ui_rune::RuneCosts>,
     pub(crate) items: Option<&'a Items>,
     pub(crate) commands: Option<&'a NetCommands>,
+    /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the power cost's spell-rank hop (`0x6dc330`).
+    pub(crate) skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     /// `TotemCategory.dbc`, for the token check's tool leg (`0x80923a`).
     pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
     /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
@@ -321,6 +325,10 @@ pub(crate) struct Reads<'a, 'w, 's> {
     /// `autoSelfCast`, for the target leg's fallback to the player.
     auto_self_cast: bool,
     names: Option<&'a crate::names::NameCache>,
+    /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the power cost's spell-rank hop (`0x6dc330`).
+    skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
+    /// The power cost's live inputs, borrowed once for the walk.
+    cost: usable::PowerCostCtx<'a>,
     /// `SpellItemEnchantment.dbc`, for the item slots' use enchants.
     enchants: Option<&'a crate::items::Enchants>,
 }
@@ -431,6 +439,16 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             instance_type: self.world.instance_type(),
             auto_self_cast: self.world.auto.self_cast(),
             names: self.world.names.as_deref(),
+            skill_lines: self.skill_lines,
+            cost: usable::PowerCostCtx {
+                player: me.map(|(_, s)| s),
+                slots: Some(slots),
+                bound: self.bound,
+                pet_bar: self.pet_bar,
+                catalog: Some(&spells.catalog),
+                skill_lines: self.skill_lines,
+                items: Some(items),
+            },
             enchants: self.world.enchants.as_deref(),
         })
     }
@@ -472,6 +490,7 @@ impl UsableInputs<'_, '_> {
             commands: t.commands.as_deref(),
             tool_categories: t.totem_categories.as_deref().map(|c| &c.0),
             sub_classes: t.sub_classes.as_deref().map(|s| &s.0),
+            skill_lines: t.skill_lines.as_deref().map(|s| &*s.catalog),
         }
         .reads()?;
         Some(f(&reads))
@@ -492,7 +511,7 @@ impl usable::UnitStoreLookup for Reads<'_, '_, '_> {
     }
 }
 
-impl Reads<'_, '_, '_> {
+impl<'a, 'w, 's> Reads<'a, 'w, 's> {
     /// The active player and its auras, the target leg's `autoSelfCast` unit.
     fn active_player(&self) -> usable::ActivePlayer<'_> {
         usable::ActivePlayer {
@@ -524,6 +543,7 @@ impl Reads<'_, '_, '_> {
             item_dbc: self.item_dbc,
             carried_tools: &self.carried_tools,
             spell_mods: self.mods,
+            cost: self.cost,
             predicted: self.predicted,
             runes: self.rune_check,
             combo_points: self.combo.0,
@@ -565,12 +585,25 @@ impl Reads<'_, '_, '_> {
         ))
     }
 
+    /// The power cost's live inputs, borrowed for one call.
+    fn cost(&self) -> usable::PowerCostCtx<'a> {
+        usable::PowerCostCtx {
+            player: self.me.map(|(_, s)| s),
+            slots: Some(self.slots),
+            bound: self.bound,
+            pet_bar: self.pet_bar,
+            catalog: Some(&self.spells.catalog),
+            skill_lines: self.skill_lines,
+            items: Some(self.items),
+        }
+    }
+
     /// The power check alone (`0x8017e0`) for the player's spell.
     fn has_power(&self, store: &ObjectStore, d: &benilla_formats::SpellDisplay) -> bool {
         if d.power_type == usable::POWER_RUNE {
             self.rune_check.is_some_and(|r| r.has_runes(d, self.mods))
         } else {
-            usable::can_afford(d, store, self.mods, self.predicted)
+            usable::can_afford(d, store, self.mods, self.predicted, &self.cost())
         }
     }
 
@@ -778,6 +811,7 @@ impl Reads<'_, '_, '_> {
             item_dbc: None,
             carried_tools: &[],
             spell_mods: self.mods,
+            cost: self.cost(),
             predicted: self.predicted,
             runes: None,
             place: self.place.1,
@@ -817,7 +851,13 @@ impl Reads<'_, '_, '_> {
                         .objects
                         .entity(bar.spells.pet_guid)
                         .and_then(|e| self.stores.get(e).ok())?;
-                    return Some(usable::can_afford(d, pet, self.mods, self.predicted));
+                    return Some(usable::can_afford(
+                        d,
+                        pet,
+                        self.mods,
+                        self.predicted,
+                        &self.cost(),
+                    ));
                 }
                 _ => return None,
             },
@@ -833,7 +873,13 @@ impl Reads<'_, '_, '_> {
                         .objects
                         .entity(bar.spells.pet_guid)
                         .and_then(|e| self.stores.get(e).ok())?;
-                    return Some(usable::can_afford(d, pet, self.mods, self.predicted));
+                    return Some(usable::can_afford(
+                        d,
+                        pet,
+                        self.mods,
+                        self.predicted,
+                        &self.cost(),
+                    ));
                 }
                 entry.action()
             }

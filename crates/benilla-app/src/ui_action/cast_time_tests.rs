@@ -513,6 +513,23 @@ fn unit_cast_facts_take_the_pet_number_and_the_active_players_slot() {
     assert!(pet_caster.is_pet);
     assert_eq!(pet_caster.level, 70, "the pet info's pet's level");
     assert_eq!(pet_caster.cast_speed, 0.5, "the charm unit's cast speed");
+    // A charmed player in the pet's place: another player's skill reads 0 (`0x6dc1e9`).
+    let charmed = benilla_protocol::ObjectFields::from_pairs(&[
+        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+        (benilla_protocol::field::FIELD_UNIT_LEVEL, 70),
+    ]);
+    let of_charmed = unit_cast_facts(
+        &def,
+        SPELL,
+        5,
+        Some(&player),
+        SUMMON,
+        Some(&catalog),
+        None,
+        &|guid| (guid == SUMMON).then_some(&charmed),
+        Some(&items),
+    );
+    assert_eq!(of_charmed.level, 0, "a charmed player's rank");
     // A pet takes the ranged 500 and no weapon scale: 1000 * 0.5 = 500, + 500 = 1000.
     let spells = spells_with(row(1000, 0, 0));
     let mods = SpellModifiers::default();
