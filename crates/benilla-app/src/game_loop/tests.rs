@@ -631,7 +631,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::go_anim::", "Post/Scene"),
     ("benilla_app::ranged_flex::", "Post/Scene"),
     ("benilla_app::sound::", "Render/World"),
-    ("benilla_app::ui_session::", "Render/World"),
     ("benilla_app::ui_title::", "Render/World"),
     (
         "benilla_app::world_backdrop::claim_backdrop",

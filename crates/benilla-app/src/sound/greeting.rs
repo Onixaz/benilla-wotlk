@@ -22,8 +22,7 @@
 //! another target plays the new hello with no goodbye for the old one. Every NPC window opener sets
 //! the target, the taxi map's `SMSG_SHOWTAXINODES` open (`0x5932e0`) among them, and the NPC sound
 //! itself stays silent while the player is dead or a ghost or the NPC reads dead
-//! ([`npc_sound_silenced`]). The set and the clear hand their line here as an
-//! [`InteractCue::Sound`].
+//! ([`npc_sound_silenced`]). The line plays inside the set or the clear ([`play_window_greeting`]).
 
 use bevy::prelude::*;
 
@@ -32,7 +31,6 @@ use benilla_protocol::EntityKind;
 
 use crate::net::{ActiveMover, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use crate::target::{reaction_from_player, ring_reaction, ReactionInputs};
-use crate::ui_session::InteractCue;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::field::UNIT_DYNFLAG_DEAD;
 use benilla_protocol::ObjectFields;
@@ -267,49 +265,56 @@ fn npc_sound_silenced(player: Option<&ObjectFields>, npc: Option<&ObjectFields>)
         })
 }
 
-/// The window hello and goodbye, as the interact target's set and clear call them (`0x51fda4`, `0x518da5`).
+/// The window hello or goodbye of the NPC at `guid`, inside the interact target's set or clear
+/// (`0x51fda4`, `0x518da5`).
+pub(crate) fn play_window_greeting(world: &mut World, guid: u64, hello: bool) {
+    #[cfg(test)]
+    super::ui::played::note(format!(
+        "npc {} {guid:#x}",
+        if hello { "hello" } else { "goodbye" }
+    ));
+    // Without client data there is no row to play.
+    if !world.contains_resource::<NpcGreetings>() {
+        return;
+    }
+    crate::script_calls::step_ran(
+        world.run_system_cached_with(window_greeting_step, (guid, hello)),
+    );
+}
+
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
-fn play_window_greetings(
-    mut cues: MessageReader<InteractCue>,
+fn window_greeting_step(
+    In((guid, hello)): In<(u64, bool)>,
     index: Res<GuidIndex>,
     units: GreetedUnits,
-    greetings: Option<Res<NpcGreetings>>,
+    greetings: Res<NpcGreetings>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
-    mut out: NonSendMut<SoundOutput>,
+    out: Option<NonSendMut<SoundOutput>>,
     config: Res<SoundConfig>,
     cam: Query<&Transform, (With<WorldCamera>, Without<NetEntity>)>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
 ) {
-    let lines: Vec<(u64, bool)> = cues
-        .read()
-        .filter_map(|c| match *c {
-            InteractCue::Sound { guid, hello } => Some((guid, hello)),
-            _ => None,
-        })
-        .collect();
-    let (Some(greetings), Some(mut kits), Some(assets)) = (greetings, kits, assets) else {
+    let (Some(mut kits), Some(assets), Some(mut out)) = (kits, assets, out) else {
         return;
     };
-    let listener = cam.single().map(|t| t.translation).unwrap_or(Vec3::ZERO);
-    for (guid, hello) in lines {
-        // A despawned NPC resolves nothing: the reference's sound needs the held unit (`0x518d8b`).
-        let Some(&npc) = index.0.get(&guid) else {
-            continue;
-        };
-        let Some((row, pos)) = resolve(npc, &units, &greetings) else {
-            continue;
-        };
-        let npc_fields = units.get(npc).ok().and_then(|(_, _, s)| s).map(|s| &s.0);
-        if npc_sound_silenced(self_q.single().ok().map(|s| &s.0), npc_fields) {
-            continue;
-        }
-        let kit_id = if hello { row.hello } else { row.goodbye };
-        // Both window lines free-pick their take (`variation = -1`).
-        play_line(
-            npc, kit_id, None, pos, listener, &mut kits, &assets, &mut out, &config,
-        );
+    // A despawned NPC resolves nothing: the reference's sound needs the held unit (`0x518d8b`).
+    let Some(&npc) = index.0.get(&guid) else {
+        return;
+    };
+    let Some((row, pos)) = resolve(npc, &units, &greetings) else {
+        return;
+    };
+    let npc_fields = units.get(npc).ok().and_then(|(_, _, s)| s).map(|s| &s.0);
+    if npc_sound_silenced(self_q.single().ok().map(|s| &s.0), npc_fields) {
+        return;
     }
+    let kit_id = if hello { row.hello } else { row.goodbye };
+    let listener = cam.single().map(|t| t.translation).unwrap_or(Vec3::ZERO);
+    // Both window lines free-pick their take (`variation = -1`).
+    play_line(
+        npc, kit_id, None, pos, listener, &mut kits, &assets, &mut out, &config,
+    );
 }
 
 /// A disabled object's area loop fades (`0x704980`); a freed unit's body loop and greeting end (`0x734bbf`) and its other handles go.
@@ -334,11 +339,7 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(Startup, load_npc_greetings.after(AssetSet::Open))
         .add_systems(
             PostUpdate,
-            (
-                play_select_greetings,
-                play_window_greetings,
-                stop_on_despawn,
-            )
+            (play_select_greetings, stop_on_despawn)
                 .in_set(super::SoundPlays)
                 .in_set(WorldStage::Present),
         );

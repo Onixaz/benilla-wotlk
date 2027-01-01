@@ -713,8 +713,6 @@ struct FrameAsks {
     kits_done: EntityHashSet,
     /// Sheath requests; the last sheath-state set wins.
     pending_sheath: EntityHashMap<SheathRequest>,
-    /// The units whose base the interact target's set or clear re-picked this frame.
-    repicks: EntityHashSet,
 }
 
 /// `WOW_ANIM_COST=1` counts the frame's resting rows, the ones an input memo could skip; no skip
@@ -742,9 +740,8 @@ pub(super) fn drive_animations(
     mut sheath_requests: MessageReader<SheathRequest>,
     mut sheath_swaps: MessageWriter<SheathSwapMessage>,
     // One tuple: Bevy takes 16 parameters.
-    (mut recomputes, mut cues, mut precasts, mut effect_adds): (
+    (mut recomputes, mut precasts, mut effect_adds): (
         MessageReader<BaseAnimRecompute>,
-        MessageReader<crate::ui_session::InteractCue>,
         MessageReader<PrecastAnim>,
         MessageReader<super::AnimKitEffectAdd>,
     ),
@@ -772,7 +769,6 @@ pub(super) fn drive_animations(
         pending_recompute,
         kits_done,
         pending_sheath,
-        repicks,
     } = &mut asks;
     let mut lay = |unit: Entity, turn: WoundTurn, edge: WoundEdge| {
         let last = pending_wound.entry(unit).or_insert((turn, edge));
@@ -890,10 +886,6 @@ pub(super) fn drive_animations(
     for (child, req) in to_mount {
         pending.entry(child).or_default().push(req);
     }
-    repicks.extend(cues.read().filter_map(|c| match *c {
-        crate::ui_session::InteractCue::RePick(guid) => world.entity_of(guid),
-        _ => None,
-    }));
     // In `PlaySeq` order.
     for reqs in pending.values_mut() {
         reqs.sort_by_key(|&(_, seq)| seq);
@@ -1112,7 +1104,6 @@ fn drive_unit(
                 pending_recompute,
                 kits_done,
                 pending_sheath,
-                repicks,
             },
         creatures,
         vehicle_tables,
@@ -1410,6 +1401,8 @@ fn drive_unit(
     let always_told = (repick_cue.always != cue_before.always).then_some(repick_cue.always);
     let enter_told = (repick_cue.enter != cue_before.enter).then_some(repick_cue.enter);
     let told = stand_told.max(always_told).max(enter_told);
+    // One ahead of the model's load is the load's own pick (`0x73e9a0`).
+    let interact_told = !first && repick_cue.interact != cue_before.interact;
     // The move events since the last pass; the polled turn joins them below.
     let own_event = drv.moves.is_new(move_event);
     let landed = drv.moves.landing(found);
@@ -2898,11 +2891,8 @@ fn drive_unit(
     // `mode::run` re-pick, which is what ends a turn-shuffle.
     let main = player.root_clip();
     // A unit left lying by a dying kit lies to its anim's end or the next event (`0x73ba72`).
-    let lies_on = lies_on
-        && !cut
-        && !moved
-        && !repicks.contains(&entity)
-        && !pending_recompute.contains_key(&entity);
+    let lies_on =
+        lies_on && !cut && !moved && !interact_told && !pending_recompute.contains_key(&entity);
     if let Some((idx, s)) = main
         .filter(|_| lies_on)
         .and_then(|idx| Some((idx, player.root()?)))
@@ -3080,7 +3070,7 @@ fn drive_unit(
     // live one-shot as any base arm, a pose's to its loop (`0x71e23f`); the forced key change runs
     // the chooser next pass whatever the state emote did (`0x73ac30`).
     let interacting = interact == Some(entity);
-    if repicks.contains(&entity) && !latched && !drv.arm.closed() {
+    if interact_told && !latched && !drv.arm.closed() {
         // The set re-picks with the NPC named, so it ends a hold; the clear re-picks with it still
         // named, so the state stays passed over until the next re-pick.
         drv.interact_hold = !interacting;

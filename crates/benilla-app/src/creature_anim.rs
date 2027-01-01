@@ -787,6 +787,8 @@ pub(crate) struct RepickCue {
     pub(crate) always: u64,
     /// Our melee enter, whose flag `0x40` spares a running swing (`0x6e286d`, `0x71e0ff`).
     pub(crate) enter: u64,
+    /// The interact target's set to the unit or its clear (`0x51fdaf`, `0x518db0`).
+    pub(crate) interact: u64,
 }
 
 /// What of a unit's change re-picks its base.
@@ -795,6 +797,7 @@ pub(crate) struct RepickBy {
     pub(crate) stand: bool,
     pub(crate) always: bool,
     pub(crate) enter: bool,
+    pub(crate) interact: bool,
 }
 
 impl RepickBy {
@@ -802,16 +805,25 @@ impl RepickBy {
         stand: true,
         always: false,
         enter: false,
+        interact: false,
     };
     pub(crate) const ENTER: Self = Self {
         stand: false,
         always: false,
         enter: true,
+        interact: false,
     };
     pub(crate) const ALWAYS: Self = Self {
         stand: false,
         always: true,
         enter: false,
+        interact: false,
+    };
+    pub(crate) const INTERACT: Self = Self {
+        stand: false,
+        always: false,
+        enter: false,
+        interact: true,
     };
 
     pub(crate) fn any(self) -> bool {
@@ -837,6 +849,7 @@ impl RepickBy {
             (self.stand, &mut cue.stand),
             (self.always, &mut cue.always),
             (self.enter, &mut cue.enter),
+            (self.interact, &mut cue.interact),
         ] {
             if hit {
                 *at = seq.max(*at);
@@ -855,6 +868,17 @@ pub(crate) fn repick_ours(world: &mut World) {
         .next();
     if let Some(me) = me {
         RepickBy::ALWAYS.stamp(world, me);
+    }
+}
+
+/// The unit's base re-picked by the interact target's set to it or clear of it, at its step
+/// (`0x51fdaf`, `0x518db0`); a unit not held has none.
+pub(crate) fn repick_interact(world: &mut World, guid: u64) {
+    let unit = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|index| index.0.get(&guid).copied());
+    if let Some(unit) = unit {
+        RepickBy::INTERACT.stamp(world, unit);
     }
 }
 
@@ -885,7 +909,7 @@ pub(crate) fn field_repicks(e: &crate::net::FieldChanged, own: bool) -> RepickBy
     RepickBy {
         stand: e.index == FIELD_UNIT_BYTES_1 && moved & 0xff != 0,
         always,
-        enter: false,
+        ..RepickBy::default()
     }
 }
 
@@ -1630,7 +1654,7 @@ pub(crate) struct AnimDriver {
     /// refused while a lock holds (`0x73869b`), so a stun's knockdown survives the root's Stand.
     arm: driver::play::BaseArm,
     /// The re-pick events' inputs as last observed: a change is an event that re-picks the base
-    /// (`0x73ac30`); between events the pick holds. The [`RepickCue`] and the interact cue force one.
+    /// (`0x73ac30`); between events the pick holds. The [`RepickCue`] forces one.
     pick_key: Option<driver::mode::PickKey>,
     /// The move events seen on the unit (`0x73ed10`), each a re-pick.
     moves: move_event::MovesSeen,

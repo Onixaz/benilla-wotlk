@@ -50,11 +50,7 @@ const LOOT: u16 = 50;
 const LOAD_BOW: u16 = 105;
 
 /// A handler that re-picks whatever the state is.
-const ALWAYS: RepickBy = RepickBy {
-    stand: false,
-    always: true,
-    enter: false,
-};
+const ALWAYS: RepickBy = RepickBy::ALWAYS;
 
 /// The kits' and gaits' clips; the locking ones last two seconds.
 const CLIPS: [(u16, f32, bool); 37] = [

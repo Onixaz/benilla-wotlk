@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The owners of the game loop's censuses: every row of `FEEDS` (feed_census_tests.rs),
 # `RAISES_BEFORE_A_WRITE` (raise_step_census_tests.rs), `MESSAGE_REQUESTS`
-# (request_census_tests.rs), `EDGES_LEFT` and `LATE_LEFT` (game_loop/tests/edges.rs) names the
-# issue that takes it off its list. A `cargo test` cannot see an issue's state, so this reads it
+# (request_census_tests.rs) and `EDGES_LEFT` (game_loop/tests/edges.rs) names the issue that
+# takes it off its list. A `cargo test` cannot see an issue's state, so this reads it
 # through `gh`: it fails while an owner is closed, so a part cannot close with its rows still
 # listed, and with `--pr`, when the pull request closes an issue that still owns rows in this tree.
 #

@@ -308,12 +308,8 @@ fn the_edge_lists_are_sorted_and_apart() {
     );
 }
 
-/// The messages `PostUpdate` writes and `Update` reads, so the next frame does: (message, owner),
-/// each with the issue that runs its work where it is written. Sorted; it only shrinks.
-const LATE_LEFT: &[(&str, u32)] = &[("benilla_app::ui_session::InteractCue", 2327)];
-
-/// The ones that stay, each with why the next frame's read is right, or none is made:
-/// (message, why). Sorted.
+/// The messages `PostUpdate` writes and `Update` reads, so the next frame does, each with why that
+/// read is right, or none is made: (message, why). Sorted.
 const LATE_KEPT: &[(&str, &str)] = &[
     (
         "benilla_app::creature_anim::events::AnimSoundEvent",
@@ -467,7 +463,7 @@ fn late_messages(app: &mut App) -> BTreeMap<String, (Vec<String>, Vec<String>)> 
 }
 
 /// A message `PostUpdate` writes for a system in `Update` runs its work a frame late, where 12340
-/// calls it: each is listed with its issue, or with why the next frame is right.
+/// calls it: each is listed with why the next frame is right.
 #[test]
 fn no_message_crosses_into_the_next_frame_unlisted() {
     let mut app = census_client();
@@ -477,11 +473,7 @@ fn no_message_crosses_into_the_next_frame_unlisted() {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let listed: BTreeSet<&str> = LATE_LEFT
-        .iter()
-        .map(|(k, _)| *k)
-        .chain(LATE_KEPT.iter().map(|(k, _)| *k))
-        .collect();
+    let listed: BTreeSet<&str> = LATE_KEPT.iter().map(|(k, _)| *k).collect();
     let new: Vec<String> = late
         .iter()
         .filter(|(k, _)| !listed.contains(k.as_str()))
@@ -514,19 +506,9 @@ fn no_message_crosses_into_the_next_frame_unlisted() {
 }
 
 #[test]
-fn the_late_lists_are_sorted_and_apart() {
-    assert!(
-        LATE_LEFT.windows(2).all(|w| w[0].0 < w[1].0),
-        "LATE_LEFT is sorted"
-    );
+fn the_late_list_is_sorted() {
     assert!(
         LATE_KEPT.windows(2).all(|w| w[0].0 < w[1].0),
         "LATE_KEPT is sorted"
-    );
-    assert!(
-        LATE_LEFT
-            .iter()
-            .all(|(k, _)| LATE_KEPT.iter().all(|(l, _)| k != l)),
-        "a message is either left to move or kept, not both"
     );
 }

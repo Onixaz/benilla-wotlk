@@ -229,7 +229,6 @@ fn app() -> App {
             .after(benilla_world::rig_anim::advance_anim_clock)
             .before(step_player_clocks),
     );
-    app.add_message::<crate::ui_session::InteractCue>();
     app.add_message::<SwingMessage>()
         .add_message::<crate::creature_anim::DefenseAnim>()
         .add_message::<EmoteAnim>()
@@ -9117,12 +9116,7 @@ fn a_channel_held_state_play_adds_its_effect_once() {
         "the held play's effect, once, at the head"
     );
     assert_eq!(gait_of(&app, unit), Some(14), "re-picked ahead of it");
-    let always = super::super::RepickBy {
-        stand: false,
-        always: true,
-        enter: false,
-    };
-    always.stamp_at(app.world_mut(), unit, u64::MAX);
+    super::super::RepickBy::ALWAYS.stamp_at(app.world_mut(), unit, u64::MAX);
     app.update();
     assert_eq!(gait_of(&app, unit), Some(40), "the next pick reads it");
 }

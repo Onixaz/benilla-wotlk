@@ -8,26 +8,18 @@ use bevy::prelude::*;
 
 use crate::net::{GuidIndex, ObjectStore, SelfPlayer};
 
-/// Owns [`InteractTarget`], its watchdog and its cues.
+/// Owns [`InteractTarget`] and its watchdog.
 pub(crate) struct UiSessionPlugin;
 
 impl Plugin for UiSessionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InteractTarget>()
             .init_resource::<InteractRange>()
-            .add_message::<InteractCue>()
             // The world frame's update (`0x4fa040` -> `0x51fde0` at `0x4fa34a`), after its hit test
             // (`0x4fa13a`) and object track (`0x4fa329`).
             .add_systems(
                 crate::game_loop::WorldFrameWork,
                 update_interact_target.after(crate::ui_tooltip::MouseoverTrackSet),
-            )
-            .add_systems(
-                PostUpdate,
-                // The interact cues' sounds, in the render ahead of the sound stage.
-                deliver_interact_cues
-                    .in_set(crate::game_loop::RenderStep::World)
-                    .before(benilla_world::schedule::WorldStage::Present),
             );
     }
 }
@@ -154,44 +146,25 @@ fn interact_watch_step(
     clear.then_some(guid)
 }
 
-/// What the interact target's set and clear do to the unit they name: the NPC sound and the base re-pick.
-#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum InteractCue {
-    /// The NPC sound's hello on a set to a new unit (`0x51fda4`) or goodbye on a clear with no new target (`0x518da5`).
-    Sound { guid: u64, hello: bool },
-    /// The base animation's re-pick (`0x51fdaf`, `0x518db0`).
-    RePick(u64),
-}
-
-/// The interact target (`0xbd07a8`): every NPC window's open sets it (`0x51fce0`) and the interaction close zeroes it first (`0x512e89`); the `"npc"` token, the portrait, the face-me and the animation read it. Field 1 holds the cues a set or clear made inside a Lua call, played once the call returns.
+/// The interact target (`0xbd07a8`): every NPC window's open sets it (`0x51fce0`) and the interaction close zeroes it first (`0x512e89`); the `"npc"` token, the portrait, the face-me and the animation read it. Field 1 is the unit a Lua call's write just cleared, whose legs [`finish_clear_in_call`] runs as the write ends, inside the call.
 #[derive(Resource, Default, Debug, PartialEq, Eq)]
-pub(crate) struct InteractTarget(pub(crate) Option<u64>, pub(crate) Vec<InteractCue>);
+pub(crate) struct InteractTarget(pub(crate) Option<u64>, pub(crate) Option<u64>);
 
 impl InteractTarget {
     /// A target holding `guid`.
     #[cfg(test)]
     pub(crate) fn holding(guid: u64) -> Self {
-        Self(Some(guid), Vec::new())
+        Self(Some(guid), None)
     }
 
-    /// The clear's own legs on a held `guid` (`0x518d50`): a non-player unit plays the goodbye unless a new target follows (`0x518d9b`-`0x518da5`) and re-picks its base (`0x518db0`); then the zero (`0x512e89`); a GameObject's close follows the walk ([`crate::go_anim::interact_go`], `0x5130c4`). Whether `guid` was held.
-    fn clear_held(&mut self, guid: u64, replaced: bool) -> bool {
+    /// The clear inside a Lua call (`0x518d50` with 0): the held `guid`'s zero (`0x512e89`), its legs left to the write's end ([`finish_clear_in_call`]) and the window's own leg to the caller; whether it was held.
+    pub(crate) fn clear_in_call(&mut self, guid: u64) -> bool {
         if self.0 != Some(guid) {
             return false;
         }
-        if benilla_protocol::guid::is_creature_or_pet(guid) {
-            if !replaced {
-                self.1.push(InteractCue::Sound { guid, hello: false });
-            }
-            self.1.push(InteractCue::RePick(guid));
-        }
+        self.1 = Some(guid);
         self.0 = None;
         true
-    }
-
-    /// The clear inside a Lua call (`0x518d50` with 0): the held `guid`'s legs and zero, the window's own leg left to the caller; whether it was held.
-    pub(crate) fn clear_in_call(&mut self, guid: u64) -> bool {
-        self.clear_held(guid, false)
     }
 
     /// The interaction close run straight, with no clear ahead of it (the world leave's `0x528dce`): the zero (`0x512e89`); the old target, whose GameObject leg follows the walk.
@@ -200,25 +173,27 @@ impl InteractTarget {
     }
 }
 
-/// Hand the cues the target's set and clear made to their players.
-fn flush_cues(world: &mut World) {
-    let cues = match world.get_resource_mut::<InteractTarget>() {
-        Some(mut t) if !t.1.is_empty() => std::mem::take(&mut t.1),
-        _ => return,
-    };
-    if world.contains_resource::<Messages<InteractCue>>() {
-        world.write_message_batch(cues);
+/// What the target's set and clear do to the unit they name, a non-player's alone: the NPC sound, its hello on a set to a new unit (`0x51fda4`) and its goodbye on a clear with no new target (`0x518da5`), none with `hello` absent, then the base's re-pick (`0x51fdaf`, `0x518db0`).
+fn unit_legs(world: &mut World, guid: u64, hello: Option<bool>) {
+    if !benilla_protocol::guid::is_creature_or_pet(guid) {
+        return;
     }
+    if let Some(hello) = hello {
+        crate::sound::play_window_greeting(world, guid, hello);
+    }
+    crate::creature_anim::repick_interact(world, guid);
 }
 
-/// The cues a set or clear made inside a Lua call, played after the call.
-pub(crate) fn deliver_interact_cues(
-    mut target: ResMut<InteractTarget>,
-    mut out: MessageWriter<InteractCue>,
-) {
-    if !target.1.is_empty() {
-        out.write_batch(std::mem::take(&mut target.1));
-    }
+/// The unit legs of a clear a Lua call's write made, as the write ends, ahead of the window's events (`0x518da5`, `0x518db0` before `0x518db7`).
+pub(crate) fn finish_clear_in_call(world: &mut World) {
+    let cleared = world
+        .get_resource::<InteractTarget>()
+        .and_then(|target| target.1);
+    let Some(guid) = cleared else {
+        return;
+    };
+    world.resource_mut::<InteractTarget>().1 = None;
+    unit_legs(world, guid, Some(false));
 }
 
 /// The interact target's world entity, for the readers that steer or bake by it.
@@ -237,14 +212,12 @@ pub(crate) fn set_interact_target(world: &mut World, guid: u64) {
     crate::ui_script::live::in_turn(world, move |w| {
         if let Some(mut t) = w.get_resource_mut::<InteractTarget>() {
             t.0 = Some(guid);
-            if benilla_protocol::guid::is_creature_or_pet(guid) && !same {
-                t.1.push(InteractCue::Sound { guid, hello: true });
-                t.1.push(InteractCue::RePick(guid));
-            }
+        }
+        if !same {
+            unit_legs(w, guid, Some(true));
         }
         // A GameObject starts its interaction inside the set (`0x51fdc2` -> `0x70bab0`).
         crate::go_anim::interact_go(w, guid, true);
-        flush_cues(w);
         let reach = w
             .get_resource::<GuidIndex>()
             .and_then(|i| i.0.get(&guid).copied())
@@ -263,15 +236,18 @@ pub(crate) fn clear_interact_target(world: &mut World, guid: u64) {
 
 /// The clear with its second argument: `replaced` is the setter's "a new target follows" (`0x51fd0c`-`0x51fd16`), which keeps the goodbye quiet.
 fn clear_with(world: &mut World, guid: u64, replaced: bool) {
-    let cleared = world
-        .get_resource_mut::<InteractTarget>()
-        .is_some_and(|mut t| t.clear_held(guid, replaced));
-    if cleared {
-        close_window_on(world, guid);
-        // The close's GameObject leg, past the walk (`0x5130b5`-`0x5130c4` -> `0x70bac0`).
-        crate::go_anim::interact_go(world, guid, false);
-        flush_cues(world);
+    let held = world
+        .get_resource::<InteractTarget>()
+        .is_some_and(|t| t.0 == Some(guid));
+    if !held {
+        return;
     }
+    unit_legs(world, guid, (!replaced).then_some(false));
+    // The close's zero (`0x512e89`), then its walk.
+    world.resource_mut::<InteractTarget>().0 = None;
+    close_window_on(world, guid);
+    // The close's GameObject leg, past the walk (`0x5130b5`-`0x5130c4` -> `0x70bac0`).
+    crate::go_anim::interact_go(world, guid, false);
 }
 
 /// The interact target's clear on whatever it holds (`0x518d50` passed `0xbd07a8` itself): the interaction close always runs.
