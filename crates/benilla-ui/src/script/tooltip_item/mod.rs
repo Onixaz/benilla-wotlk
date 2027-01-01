@@ -205,19 +205,24 @@ pub(super) fn render_by_id(lua: &Lua, this: &Table, item_id: u32, sell: Sell) ->
     render_item(lua, this, item_id, flags, None)
 }
 
-/// An action slot's item (`0x631000`): the found copy's price, and `cooldown_ms` left of its
-/// cooldown, 0 for none.
+/// An action slot's item (`0x631000`): the found copy's price and charges, and `cooldown_ms` left of
+/// its cooldown, 0 for none. A `macro_item` (`0x630eb8`) counts the charges of every copy.
 pub(super) fn render_action_item(
     lua: &Lua,
     this: &Table,
     item_id: u32,
     cooldown_ms: u32,
+    macro_item: bool,
 ) -> mlua::Result<()> {
     let (sell, copy) = carried_sell(lua, item_id);
     let flags = BuilderFlags {
         sell,
         cooldown_ms,
-        charges: copy.map_or(ChargeSource::Object, ChargeSource::Left),
+        charges: match copy {
+            Some(_) if macro_item => ChargeSource::Carried(item_id),
+            Some(guid) => ChargeSource::Left(guid),
+            None => ChargeSource::Object,
+        },
         ..Default::default()
     };
     render_item(lua, this, item_id, flags, None)

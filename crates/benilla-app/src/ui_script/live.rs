@@ -3038,6 +3038,17 @@ impl LiveState for LiveView<'_, '_> {
         ))
     }
 
+    fn item_type_charges(&self, item_id: u32) -> Option<u32> {
+        let (_, me) = self.me()?;
+        let (objects, items, _) = self.containers.as_ref()?.item_reads();
+        Some(crate::ui_items::item_type_charges(
+            &me.0,
+            objects,
+            items.template_cached(item_id),
+            item_id,
+        ))
+    }
+
     fn item_use_line(
         &self,
         spell_id: u32,

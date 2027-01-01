@@ -231,6 +231,8 @@ pub(super) enum ChargeSource {
     Object,
     /// The charges left of the item object with this guid, which `SetAction` passes (`0x631269`).
     Left(u64),
+    /// The charges left on all carried copies of this item, which an item macro passes (`0x630e74`).
+    Carried(u32),
     /// The first on-use spell's charges of the item object with this guid, and no line for an item
     /// with no such spell (`SetTradePlayerItem`, `0x62f154`, `0x62f194`).
     FirstUse(u64),
@@ -1037,7 +1039,7 @@ fn render_lines(
     let object_guid = match flags.charges {
         ChargeSource::Object => inst.filter(|i| i.is_object).map_or(0, |i| i.guid),
         ChargeSource::Left(guid) | ChargeSource::FirstUse(guid) => guid,
-        ChargeSource::Block(_) | ChargeSource::Hidden => 0,
+        ChargeSource::Block(_) | ChargeSource::Carried(_) | ChargeSource::Hidden => 0,
     };
     let object = (object_guid != 0)
         .then(|| crate::script::read_live(|l| l.item_object_charges(object_guid)).flatten())
@@ -1073,6 +1075,9 @@ fn render_lines(
             ChargeSource::Hidden => continue,
             ChargeSource::Block(n) => n,
             ChargeSource::Left(_) => held.map_or(line.charges, |o| o.left),
+            ChargeSource::Carried(item) => crate::script::read_live(|l| l.item_type_charges(item))
+                .flatten()
+                .map_or(line.charges, |n| n as i32),
             ChargeSource::FirstUse(_) => match held {
                 Some(o) => match o.first_use {
                     Some(n) => n,

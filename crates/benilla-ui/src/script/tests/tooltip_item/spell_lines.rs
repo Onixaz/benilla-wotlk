@@ -16,6 +16,8 @@ const GUID: u64 = 0x4000_0000_0000_0009;
 struct Held {
     charges: Option<ItemObjectCharges>,
     use_line: Option<ItemUseLine>,
+    /// The charges of every carried copy together.
+    carried: Option<u32>,
 }
 
 impl LiveState for Held {
@@ -41,6 +43,19 @@ impl LiveState for Held {
 
     fn item_object_charges(&self, guid: u64) -> Option<ItemObjectCharges> {
         self.charges.filter(|_| guid == GUID)
+    }
+
+    fn item_type_charges(&self, item_id: u32) -> Option<u32> {
+        self.carried.filter(|_| item_id == 4000)
+    }
+
+    /// Macro 1 shows the item.
+    fn macro_tooltip(&self, index: u32) -> Option<MacroTooltip> {
+        (index == 1).then_some(MacroTooltip {
+            show_tooltip: true,
+            item: 4000,
+            ..Default::default()
+        })
     }
 
     fn item_use_line(&self, spell_id: u32, _: GlobalStrings<'_>) -> Option<ItemUseLine> {
@@ -314,5 +329,31 @@ fn a_blocks_charges_print_in_place_of_the_templates() {
         s.trade_updated(copy, TradeCells::default());
         let got = hover(&mut s, &mut Held::default(), "TT:SetTradeTargetItem(1)");
         assert_eq!(got, [green("[ONUSE] Zap."), white(want)]);
+    }
+}
+
+/// An item slot prints the found copy's charges (`0x631269`), an item macro those of every copy
+/// (`0x630e74`).
+#[test]
+fn an_item_macro_counts_the_charges_of_every_copy() {
+    let mut s = setup(vec![line(0, 0, -10, 0, "Zap.")]);
+    bag(&mut s, Vec::new(), None);
+    s.set_macros(MacroState {
+        account: vec![MacroView::default()],
+        character: Vec::new(),
+    });
+    for (kind, action, want) in [(0x80, 4000, "[CHARGES 4 x]"), (0x40, 1, "[CHARGES 14 x]")] {
+        s.set_action(
+            1,
+            Some(ActionSlot {
+                kind,
+                action,
+                ..Default::default()
+            }),
+        );
+        let mut held = object([-4, 0, 0, 0, 0], -4);
+        held.carried = Some(14);
+        let got = hover(&mut s, &mut held, "TT:SetAction(1)");
+        assert_eq!(got, [green("[ONUSE] Zap."), white(want)], "{kind:#x}");
     }
 }

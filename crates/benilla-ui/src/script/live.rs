@@ -1648,6 +1648,12 @@ pub trait LiveState {
         None
     }
 
+    /// The charges left on all carried copies of `item_id` together (`0x754d50`); `None` without a
+    /// view.
+    fn item_type_charges(&self, _item_id: u32) -> Option<u32> {
+        None
+    }
+
     /// `spell_id`'s text and cooldown as an item's use enchant prints them (`0x62c68e`-`0x62c733`);
     /// `None` for no row or no description.
     fn item_use_line(
