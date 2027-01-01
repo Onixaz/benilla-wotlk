@@ -129,7 +129,7 @@ impl super::UiScript {
     /// Advance a frame as the reference's pump does (the UI root's layer update `0x495320`): the
     /// `GetTime()` clock and queued events, the layout drained (the pending resizes), the update
     /// walk ([`Self::update_walk`]), the layout drained again, then the hover re-pick; then the
-    /// model panes' paint callbacks.
+    /// render's callbacks ([`Self::paint_panes`]).
     pub fn tick(&mut self, elapsed: f32) {
         self.tick_anchored(elapsed, std::time::Instant::now());
     }
@@ -139,13 +139,15 @@ impl super::UiScript {
     /// the reference's stored starts do.
     pub fn tick_anchored(&mut self, elapsed: f32, anchor: std::time::Instant) {
         self.tick_layer(elapsed, anchor, Some(elapsed));
+        self.paint_panes();
     }
 
-    /// [`Self::tick_anchored`], with `paint` the seconds the paint of the UI's layer hands its
+    /// [`Self::tick_anchored`] up to the render, which the host runs behind the world's own
+    /// ([`Self::paint_panes`]), with `paint` the seconds the paint of the UI's layer hands its
     /// update, `None` when it has none: a minimized window paints no layer (`0x4a875f`), and a
     /// layer under an opaque one has no visible rect and gets no update (`0x4a88b7`, its callback
     /// at `0x4a8a40` never reached). The clock and the queued events then advance, and no
-    /// `OnUpdate`, animation or pane script runs.
+    /// `OnUpdate` or animation runs.
     pub fn tick_layer(&mut self, elapsed: f32, anchor: std::time::Instant, paint: Option<f32>) {
         // The clock is no extract input and a drained queue is no change: the mutation count
         // stands ([`ModelCell`]); the events fired below bump it through their verbs.
@@ -221,13 +223,8 @@ impl super::UiScript {
             self.mouse_walk(x, y, true);
         }
         leg(self, "hover repick");
-        if paint.is_some() {
-            self.paint_model_panes();
-            leg(self, "model panes");
-            super::minimap::paint(&self.lua);
-            leg(self, "minimap paint");
-        }
-        // `WOW_UI_HANDLERS=<secs>`: last, so its report covers everything this tick fired.
+        // `WOW_UI_HANDLERS=<secs>`: last, so its report covers everything this tick fired, and the
+        // last render's panes.
         self.report_handler_profile(elapsed);
         leg(self, "handler profile");
         if tracing {
@@ -248,14 +245,14 @@ impl super::UiScript {
 }
 
 impl UiScript {
-    /// The model panes' paint (`0x95fc30`), in draw order: a pane with a model, a resolved rect and
-    /// a screen-clamped viewport with area fires `OnUpdateModel` (`0x95fba0`), then its scene
-    /// animates, which fires `OnAnimFinished` (`0x95f370`) once per arm when the armed sequence
-    /// completes naturally, a loop's first pass included.
-    fn paint_model_panes(&mut self) {
+    /// The callbacks of the UI's render (`0x495410`) that reach its frames, in draw order, behind
+    /// the world frame's own in the lowest stratum (`0x4faf90`, queued at `0x4fb0a1`): each model
+    /// pane's (`0x95fc30`, queued at `0x960264`) and the minimap's compass turn (`0x57d5b0` in
+    /// `0x581e80`, queued at `0x5832da`).
+    pub fn paint_panes(&mut self) {
         // The roster compaction is bookkeeping: the count stands.
         let quiet = self.visual_epoch();
-        let panes: Vec<(FrameHandle, u32, bool)> = {
+        let panes: Vec<(FrameHandle, Painted)> = {
             let mut model = self.model_mut();
             // Kept by `SetScript`; a destroyed frame's handle compacts out on its first miss.
             if model
@@ -273,7 +270,7 @@ impl UiScript {
                 model.on_update_model_frames = live;
             }
             let screen = model.screen;
-            let mut panes: Vec<((crate::order::Strata, u16, u32), FrameHandle, bool)> = model
+            let mut panes: Vec<((crate::order::Strata, u16, u32), FrameHandle, Painted)> = model
                 .arena
                 .ticked_kinds()
                 .iter()
@@ -293,59 +290,81 @@ impl UiScript {
                     if view.width() <= 0.0 || view.height() <= 0.0 {
                         return None;
                     }
-                    Some((g.walk_key(), h, model.on_update_model_frames.contains(&h)))
+                    let id = *model.frame_to_id.get(&h)?;
+                    let handler = model.on_update_model_frames.contains(&h);
+                    Some((g.walk_key(), h, Painted::Model { id, handler }))
                 })
                 .collect();
+            panes.extend(model.arena.minimap_kinds().iter().filter_map(|&h| {
+                let g = model.arena.glance(h)?;
+                g.visible.then(|| (g.walk_key(), h, Painted::Minimap))
+            }));
             panes.sort_unstable_by_key(|&(key, ..)| key);
-            panes
-                .into_iter()
-                .map(|(_, h, handler)| (h, model.frame_id(h), handler))
-                .collect()
+            panes.into_iter().map(|(_, h, kind)| (h, kind)).collect()
         };
         self.restore_epoch(quiet);
-        for (h, id, handler) in panes {
-            if handler {
-                if let Err(e) =
-                    event::fire_widget_handler(&self.lua, id, "OnUpdateModel", Vec::new())
-                {
-                    self.push_error(e);
-                }
-            }
-            // Completion is read after `OnUpdateModel`, whose handler may re-arm.
-            let finished = {
-                let model = self.model_ref();
-                let Some(crate::widget::KindState::Model(m)) =
-                    model.arena.frame(h).map(|f| &f.kind_state)
-                else {
-                    continue;
-                };
-                let Some(path) = m.path.as_deref() else {
-                    continue;
-                };
-                model
-                    .model_facts
-                    .get(&crate::widget::model_key(path))
-                    .is_some_and(|facts| m.completion_due(facts))
-            };
-            if !finished {
-                continue;
-            }
-            if let Some(crate::widget::KindState::Model(m)) = self
-                .model_mut()
-                .arena
-                .frame_mut(h)
-                .map(|f| &mut f.kind_state)
-            {
-                if let Some(a) = &mut m.armed {
-                    a.finished = true;
-                }
-            }
-            if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnAnimFinished", Vec::new())
-            {
-                self.push_error(e);
+        for (h, kind) in panes {
+            match kind {
+                Painted::Model { id, handler } => self.paint_model_pane(h, id, handler),
+                Painted::Minimap => super::minimap::paint(&self.lua, h),
             }
         }
     }
+
+    /// One model pane's paint (`0x95fc30`): it fires `OnUpdateModel` (`0x95fba0`) where it has the
+    /// `handler`, then its scene animates, which fires `OnAnimFinished` (`0x95f370`) once per arm
+    /// when the armed sequence completes naturally, a loop's first pass included.
+    fn paint_model_pane(&mut self, h: FrameHandle, id: u32, handler: bool) {
+        if handler {
+            if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnUpdateModel", Vec::new()) {
+                self.push_error(e);
+            }
+        }
+        // Completion is read after `OnUpdateModel`, whose handler may re-arm.
+        let finished = {
+            let model = self.model_ref();
+            let Some(crate::widget::KindState::Model(m)) =
+                model.arena.frame(h).map(|f| &f.kind_state)
+            else {
+                return;
+            };
+            let Some(path) = m.path.as_deref() else {
+                return;
+            };
+            model
+                .model_facts
+                .get(&crate::widget::model_key(path))
+                .is_some_and(|facts| m.completion_due(facts))
+        };
+        if !finished {
+            return;
+        }
+        if let Some(crate::widget::KindState::Model(m)) = self
+            .model_mut()
+            .arena
+            .frame_mut(h)
+            .map(|f| &mut f.kind_state)
+        {
+            if let Some(a) = &mut m.armed {
+                a.finished = true;
+            }
+        }
+        if let Err(e) = event::fire_widget_handler(&self.lua, id, "OnAnimFinished", Vec::new()) {
+            self.push_error(e);
+        }
+    }
+}
+
+/// What a frame's render callback does to the UI's state ([`UiScript::paint_panes`]).
+enum Painted {
+    /// A pane with a model, a resolved rect and a screen-clamped viewport with area.
+    Model {
+        id: u32,
+        /// It has an `OnUpdateModel`.
+        handler: bool,
+    },
+    /// A shown minimap.
+    Minimap,
 }
 
 /// The events that do not fire at their step: every push onto the deferred queue, by file. The

@@ -2281,6 +2281,17 @@ fn the_render_runs_in_its_sub_order() {
             "::chat_bubble::draw_bubbles",
         ),
         ("::chat_bubble::draw_bubbles", "::ui_models::compose_tiles"),
+        // The world frame's render callback, its update's last event and its scene's time advance
+        // (`0x4faf90`), ahead of the model panes' (`0x95fc30`) and the minimap's (`0x581e80`),
+        // which the frames above it queue (`0x495410`).
+        (
+            "::ui_notices::world_state_ui_timers",
+            "::ui_script::extract::paint_script",
+        ),
+        (
+            "::rig_anim::pose::step_anim_players",
+            "::ui_script::extract::paint_script",
+        ),
         // The movie's timing in its frame's render callback, as the batches render (`0x95f340`
         // queues `0x95f2e0` at `0x95f362`), after the walk and the batches' build.
         (

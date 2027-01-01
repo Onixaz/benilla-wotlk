@@ -792,8 +792,8 @@ const SCROLLFRAME_SCRIPTS: &[&str] = &[
 /// the Slider's `+0x330`; `OnMinMaxChanged` fires from `SetMinMaxValues` on a new range
 /// ([`statusbar`]).
 const VALUE_SCRIPTS: &[&str] = &["OnValueChanged", "OnMinMaxChanged"];
-/// Model and the character models (`0x95f420`), fired by the tick's model pass
-/// (`tick_model_panes`): `OnUpdateModel` at the top of a visible pane's paint, `OnAnimFinished`
+/// Model and the character models (`0x95f420`), fired by the render
+/// ([`UiScript::paint_panes`]): `OnUpdateModel` at the top of a visible pane's paint, `OnAnimFinished`
 /// when the armed sequence completes.
 const MODEL_SCRIPTS: &[&str] = &["OnUpdateModel", "OnAnimFinished"];
 /// ColorSelect (`0x96dc50`), slot `+0x338`, fired by its `SetColorRGB`.

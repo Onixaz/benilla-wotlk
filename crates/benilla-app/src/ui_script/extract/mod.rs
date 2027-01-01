@@ -813,10 +813,11 @@ fn tick_lent(
 /// `resolve` for what was written since the tick, the walk, and the conversion into [`UiQuads`].
 /// Exclusive: the resolve fires `OnSizeChanged` and the scroll-range handlers, with the `World`
 /// lent. At its head the model files that landed run their panes' load completion
-/// ([`crate::ui_models::land_files`]); the panes' models draw behind the walk
-/// (`crate::ui_models::sync_tiles`).
+/// ([`crate::ui_models::land_files`]), then the panes' render callbacks run ([`paint_panes`]); the
+/// panes' models draw behind the walk (`crate::ui_models::sync_tiles`).
 pub(crate) fn paint_script(world: &mut World) {
     crate::ui_models::land_files(world);
+    paint_panes(world);
     let Ok(Some(start)) = world.run_system_cached(paint_measure) else {
         return;
     };
@@ -833,6 +834,24 @@ pub(crate) fn paint_script(world: &mut World) {
     }
     if let Err(e) = world.run_system_cached_with(paint_extract, start) {
         warn!("ui_script: the paint's extract did not run: {e}");
+    }
+}
+
+/// The scripts and the compass turn of the frames' render callbacks (`0x495410`), behind the world
+/// frame's, which updates and renders the world (`0x4faf90`): ahead of the measure and the resolve,
+/// so what a script writes paints this frame. None runs where the layer was not painted.
+fn paint_panes(world: &mut World) {
+    let live = world
+        .get_resource::<super::UiPassState>()
+        .is_some_and(|pass| pass.live);
+    let painted = world
+        .get_resource::<super::UiLayerPainted>()
+        .is_none_or(|painted| painted.0);
+    if live && painted {
+        super::safe_world::lend(world, |script| {
+            script.epoch_trace_phase("panes");
+            script.paint_panes();
+        });
     }
 }
 
@@ -2560,6 +2579,70 @@ mod extract_gate_tests {
         // Both halves of the pass: the quads are the paint half's.
         app.add_systems(Update, (tick_script, paint_script).chain());
         app
+    }
+
+    /// A pane's `OnUpdateModel` runs in the render (`0x95fba0` in `0x95fc30`), behind the world
+    /// update's `WORLD_STATE_UI_TIMER_UPDATE` (`0x5488f0`), and what it writes paints that frame.
+    /// A layer that is not painted runs none.
+    #[test]
+    fn a_panes_script_follows_the_world_update_and_paints_its_write() {
+        let mut app = app_from_script(
+            r#"
+            LOG = {}
+            local note = function(what) table.insert(LOG, what) end
+            local f = CreateFrame("Frame")
+            f:SetScript("OnUpdate", function() note("OnUpdate") end)
+            f:SetScript("OnEvent", function(_, event) note(event) end)
+            f:RegisterEvent("WORLD_STATE_UI_TIMER_UPDATE")
+            local box = CreateFrame("Frame")
+            box:SetPoint("TOPLEFT", 0, 0)
+            box:SetWidth(50); box:SetHeight(50)
+            local mark = box:CreateTexture(nil, "ARTWORK")
+            mark:SetTexture(1, 0, 0)
+            mark:SetAllPoints()
+            local pane = CreateFrame("Model")
+            pane:SetPoint("TOPLEFT", 100, -100)
+            pane:SetWidth(64); pane:SetHeight(64)
+            pane:SetModel("Interface\\Pane.m2")
+            pane:SetScript("OnUpdateModel", function()
+                note("OnUpdateModel")
+                box:SetWidth(box:GetWidth() + 30)
+            end)
+        "#,
+        );
+        app.init_resource::<crate::ui_script::UiLayerPainted>()
+            .init_resource::<crate::video::WindowMinimized>()
+            .add_systems(
+                Update,
+                (|mut script: NonSendMut<UiScript>| {
+                    script.fire_event("WORLD_STATE_UI_TIMER_UPDATE", Vec::new());
+                })
+                .after(tick_script)
+                .before(paint_script),
+            );
+        let mut frame = || {
+            app.update();
+            let world = app.world();
+            let log: String = world
+                .non_send_resource::<UiScript>()
+                .eval("local s = table.concat(LOG, ' ') LOG = {} return s")
+                .unwrap();
+            let width = world.resource::<UiQuads>().quads[0].rect.width();
+            (log, width)
+        };
+        let order = "OnUpdate WORLD_STATE_UI_TIMER_UPDATE OnUpdateModel";
+        assert_eq!(frame(), (order.to_string(), 80.0));
+        assert_eq!(frame(), (order.to_string(), 110.0));
+        app.world_mut()
+            .resource_mut::<crate::video::WindowMinimized>()
+            .0 = true;
+        app.update();
+        let log: String = app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval("return table.concat(LOG, ' ')")
+            .unwrap();
+        assert_eq!(log, "WORLD_STATE_UI_TIMER_UPDATE");
     }
 
     #[test]
