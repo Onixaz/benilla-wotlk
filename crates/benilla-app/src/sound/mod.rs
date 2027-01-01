@@ -19,6 +19,7 @@ mod emitter_pool;
 mod emote;
 pub(crate) mod engine;
 pub(crate) mod footsteps;
+mod form;
 mod gameobject;
 mod glue;
 mod greeting;
@@ -54,6 +55,7 @@ pub(crate) use creature::UnitVoicesEnd;
 pub(crate) use creature::{stop_voices, DeathSound};
 pub(crate) mod zone_slots;
 pub(crate) use emote::EmoteSounds;
+pub(crate) use form::form_moved;
 /// First-play kit decodes so far, for the probe's tail line.
 pub(crate) fn kit_decodes() -> u32 {
     kit::DECODES.load(std::sync::atomic::Ordering::Relaxed)
