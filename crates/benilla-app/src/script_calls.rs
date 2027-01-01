@@ -1199,6 +1199,8 @@ fn apply_one(
                         cast_as_pet(&mut appliers.p3(), out);
                         if held {
                             appliers.p3().ladder.press.defer(ui.0);
+                            // The click after the send (`0x5abe25`), ahead of the selection signal.
+                            crate::ui_action::signals::SignalSink::sound(ui, PET_PRESS_KIT);
                             appliers.p3().ladder.ecs.queue(|world: &mut World| {
                                 world
                                     .get_resource_or_init::<crate::ui_script::live::UiEvents>()
@@ -1288,8 +1290,25 @@ fn apply_one(
                 // A string that is no unit makes no press (`0x5d68d2`).
                 if at != Some(None) {
                     let at = at.flatten();
-                    let out = pet_press(&mut appliers.p6(), ui, |p, s| p.press_slot(slot, at, s));
-                    cast_as_pet(&mut appliers.p3(), out);
+                    // An empty slot queues no action.
+                    let (pet, held) = {
+                        let press = appliers.p6();
+                        let spells = &press.bar.as_ref().spells;
+                        let word = (slot as usize)
+                            .checked_sub(1)
+                            .and_then(|i| spells.bar.get(i));
+                        (spells.pet_guid != 0, word.is_some_and(|w| !w.is_empty()))
+                    };
+                    if held {
+                        let out =
+                            pet_press(&mut appliers.p6(), ui, |p, s| p.press_slot(slot, at, s));
+                        cast_as_pet(&mut appliers.p3(), out);
+                    }
+                    if pet {
+                        // The click after the send, whatever the slot holds (`0x5d68e8`).
+                        appliers.p3().ladder.press.defer(ui.0);
+                        crate::ui_action::signals::SignalSink::sound(ui, PET_PRESS_KIT);
+                    }
                 }
             }
             ScriptCall::PetOrder(packed) => {
@@ -1326,6 +1345,9 @@ fn apply_one(
     }
     applied
 }
+
+/// The click of a pet press on the main bar or through `CastPetAction` (`0xa166a4`).
+const PET_PRESS_KIT: &str = "GAMEABILITYACTIVATE";
 
 /// An applier's sink over the handler queue: its signals and lines queue, a line for the VM's own message display
 /// (`0x5216f0`), to fire once the applier's borrows end.
@@ -7055,5 +7077,350 @@ mod tests {
             .non_send_resource::<benilla_ui::script::UiScript>()
             .eval("return IsUsableAction(1) and 'lit' or 'grey'")
             .unwrap()
+    }
+
+    use bevy::ecs::system::RunSystemOnce;
+
+    const ABILITY: &str = "KitName(\"GAMEABILITYACTIVATE\")";
+    const SPELL: &str = "KitName(\"GAMESPELLACTIVATE\")";
+    /// A spell id no fixture has, which the click tests define per case.
+    const CLICKED: u32 = 5171;
+
+    /// The catalog holds `CLICKED` alone, known in the book, with action button 1 on it.
+    fn with_clicked(f: &mut Frame, display: benilla_formats::SpellDisplay) {
+        let world = f.app.world_mut();
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays([(CLICKED, display)].into()),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        world
+            .resource_mut::<crate::ui_action::PlayerActions>()
+            .spells
+            .insert(CLICKED);
+    }
+
+    /// Run `lua` with a listener that sounds `sent` at `UNIT_SPELLCAST_SENT`, and answer the
+    /// clicks, item kits and that mark, in the order heard.
+    fn clicks(f: &mut Frame, lua: &str) -> Vec<String> {
+        crate::sound::ui::played::take();
+        run(
+            f,
+            &format!(
+                r#"local l = CreateFrame("Frame")
+                l:RegisterEvent("UNIT_SPELLCAST_SENT")
+                l:SetScript("OnEvent", function() PlaySound("sent") end)
+                {lua}"#
+            ),
+        );
+        click_log()
+    }
+
+    fn click_log() -> Vec<String> {
+        crate::sound::ui::played::take()
+            .into_iter()
+            .filter(|s| {
+                ["ACTIVATE", "\"sent\"", "item ", "Wrapped"]
+                    .iter()
+                    .any(|k| s.contains(k))
+            })
+            .collect()
+    }
+
+    const SENT: &str = "KitName(\"sent\")";
+
+    /// `0x80d6ef`: a cast clicks by `Attributes & 0x10`, ahead of its send (`0x80d727`), from the
+    /// bar and from a script.
+    #[test]
+    fn a_cast_clicks_ahead_of_its_send_by_the_ability_attribute() {
+        for (attributes, kit) in [(0x10, ABILITY), (0, SPELL)] {
+            for lua in [
+                format!("CastSpellByID({CLICKED})"),
+                "CastSpell(1, 'spell')".to_string(),
+            ] {
+                let mut f = frame(true);
+                with_clicked(
+                    &mut f,
+                    benilla_formats::SpellDisplay {
+                        attributes,
+                        ..Default::default()
+                    },
+                );
+                if lua.starts_with("CastSpell(") {
+                    f.app
+                        .world_mut()
+                        .insert_resource(crate::ui_spellbook::SpellBook::of(SpellBookState {
+                            tabs: vec![SpellTabView {
+                                name: "Holy".into(),
+                                texture: None,
+                                offset: 0,
+                                num_spells: 1,
+                            }],
+                            slots: vec![SpellSlotView {
+                                spell_id: CLICKED,
+                                name: "Clicked".into(),
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }));
+                    run(&mut f, "");
+                }
+                assert_eq!(clicks(&mut f, &lua), [kit, SENT], "{lua} {attributes:#x}");
+            }
+        }
+    }
+
+    /// A refusal above the click's step is silent, here crowd control (`0x80d6d1`), the rung just
+    /// above it, also for an enemy word with nothing selected, which the resolve below refuses.
+    #[test]
+    fn a_cast_refused_above_the_step_is_silent() {
+        for (selected, word) in [(true, 0), (false, 6)] {
+            refused_above_the_step(selected, word);
+        }
+    }
+
+    fn refused_above_the_step(selected: bool, implicit_target_a1: u32) {
+        let mut f = frame(selected);
+        with_clicked(
+            &mut f,
+            benilla_formats::SpellDisplay {
+                implicit_target_a1,
+                ..Default::default()
+            },
+        );
+        let world = f.app.world_mut();
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(world)
+            .expect("our player");
+        world
+            .entity_mut(me)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                // Stunned.
+                (FLAGS, 0x4_0008),
+            ])));
+        assert_eq!(
+            clicks(&mut f, &format!("CastSpellByID({CLICKED})")),
+            Vec::<String>::new()
+        );
+        assert_eq!(casts(&f), vec![]);
+    }
+
+    /// A press the target resolve refuses, or that arms the cursor, has already clicked; the
+    /// cursor's click sends with no second attempt (`0x80bc80`).
+    #[test]
+    fn a_cast_refused_or_parked_below_the_step_has_clicked() {
+        // An enemy word with nothing selected.
+        let mut f = frame(false);
+        with_clicked(
+            &mut f,
+            benilla_formats::SpellDisplay {
+                implicit_target_a1: 6,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            clicks(&mut f, &format!("CastSpellByID({CLICKED})")),
+            [SPELL]
+        );
+        assert_eq!(casts(&f), vec![], "refused");
+
+        let mut f = frame(false);
+        with_clicked(
+            &mut f,
+            benilla_formats::SpellDisplay {
+                targets: 0x40,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            clicks(&mut f, &format!("CastSpellByID({CLICKED})")),
+            [SPELL]
+        );
+        assert_eq!(casts(&f), vec![], "the cursor waits");
+        f.app
+            .world_mut()
+            .run_system_once(|mut ladder: crate::spell::CastLadder| {
+                ladder.commit_targeted(
+                    CLICKED,
+                    CastCommit::Spell,
+                    crate::spell::TargetedBind::Dest(
+                        benilla_protocol::messages::TargetPoint::default(),
+                    ),
+                );
+                assert!(
+                    !ladder
+                        .press
+                        .pending()
+                        .iter()
+                        .any(|e| matches!(e, crate::ui_cast::CastBarEdge::CastSound(_))),
+                    "the cursor's click makes no second click"
+                );
+            })
+            .expect("one-shot");
+    }
+
+    /// `0x80d6e5` -> `0x4d0020`: an item's click is its own use kit, silent without one, and a
+    /// wrapped item's is the gift paper's.
+    #[test]
+    fn an_item_use_clicks_its_own_kit() {
+        const ITEM: u64 = 0x4000_0000_0000_0051;
+        const ENTRY: u32 = 777;
+        for (case, group, flags, heard) in [
+            ("a use kit", 1, 0, vec!["item Use kit 275"]),
+            ("a row with no use kit", 7, 0, vec![]),
+            ("no row", 0, 0, vec![]),
+            (
+                "wrapped",
+                1,
+                0x8,
+                vec!["KitName(\"(DONOTRENAME)WrappedItemPickup\")"],
+            ),
+        ] {
+            let mut f = frame(true);
+            with_clicked(&mut f, Default::default());
+            let world = f.app.world_mut();
+            world.insert_resource(crate::entities::ItemDisplays::icons_for_tests(
+                benilla_formats::ItemDisplayCatalog::from_displays(
+                    [(
+                        5,
+                        benilla_formats::ItemDisplay {
+                            group_sounds: group,
+                            ..Default::default()
+                        },
+                    )]
+                    .into(),
+                ),
+            ));
+            world.insert_resource(crate::sound::ui::ItemSounds::for_tests(
+                benilla_formats::ItemGroupSoundsCatalog::from_rows([
+                    (1, [273, 274, 275, 0]),
+                    (7, [1185, 1202, 0, 0]),
+                ]),
+            ));
+            let mut template = crate::items::test_template("Potion");
+            template.display_info_id = 5;
+            world
+                .resource_mut::<crate::items::Items>()
+                .insert_template(ENTRY, Some(template));
+            let item = world
+                .spawn((
+                    Guid(ITEM),
+                    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x3),
+                        (benilla_protocol::field::FIELD_ITEM_FLAGS, flags),
+                    ])),
+                ))
+                .id();
+            world.resource_mut::<GuidIndex>().0.insert(ITEM, item);
+            crate::sound::ui::played::take();
+            world
+                .run_system_once(
+                    |targeting: crate::spell::cast_target::CastTargeting,
+                     mut ladder: crate::spell::CastLadder,
+                     mut ui: ResMut<crate::ui_script::live::UiEvents>| {
+                        ladder.send(
+                            CLICKED,
+                            &targeting.context(),
+                            CastCommit::Item {
+                                bag_index: 255,
+                                slot: 23,
+                                entry: ENTRY,
+                                item_guid: ITEM,
+                                on_object: None,
+                            },
+                        );
+                        ladder.press.defer(&mut ui);
+                    },
+                )
+                .expect("one-shot");
+            crate::ui_script::live::fire_handler_events(world);
+            assert_eq!(click_log(), heard, "{case}");
+        }
+    }
+
+    /// `0x5d68e8`, `0x5abe25`: a pet press on the main bar or through `CastPetAction` clicks after
+    /// its send, whatever the slot holds; a unit that is none clicks nothing.
+    #[test]
+    fn a_pet_press_clicks_after_its_send() {
+        const PET: u64 = 0x52;
+        // The command word: Follow.
+        const FOLLOW: u32 = 0x0700_0001;
+        let pet_bar_frame = |word: u32| {
+            let mut f = frame(false);
+            with_controlled_pet(&mut f, PET, 0);
+            let world = f.app.world_mut();
+            world.resource_mut::<crate::ui_pet::PetBar>().spells.bar[0] =
+                benilla_protocol::messages::PetActionEntry::from(word);
+            world
+                .resource_mut::<crate::ui_action::ActionSlots>()
+                .buttons
+                .insert(
+                    1,
+                    ActionButton {
+                        slot: 1,
+                        action: 0,
+                        kind: crate::ui_action::ACTION_KIND_PET,
+                    },
+                );
+            crate::sound::ui::played::watch(&f.rx);
+            f
+        };
+        let sent = |n: usize| vec![format!("{ABILITY} after {n}")];
+        for (case, word, lua, heard) in [
+            ("a command", FOLLOW, "CastPetAction(1)", sent(1)),
+            (
+                "a command at a unit",
+                FOLLOW,
+                "CastPetAction(1, 'player')",
+                sent(1),
+            ),
+            ("an empty slot", 0, "CastPetAction(1)", sent(0)),
+            (
+                "an empty slot at a unit",
+                0,
+                "CastPetAction(1, 'player')",
+                sent(0),
+            ),
+            (
+                "no unit",
+                FOLLOW,
+                "pcall(CastPetAction, 1, 'nobody-')",
+                vec![],
+            ),
+            ("the main bar", FOLLOW, "UseAction(2)", sent(1)),
+            (
+                "an empty pet slot on the main bar",
+                0,
+                "UseAction(2)",
+                vec![],
+            ),
+            ("the pet orders", FOLLOW, "PetFollow()", vec![]),
+        ] {
+            let mut f = pet_bar_frame(word);
+            assert_eq!(clicks(&mut f, lua), heard, "{case}");
+        }
+    }
+
+    /// A pet's spell runs the cast attempt (`0x5d445a`), which clicks for the spell, then the
+    /// press's own click follows: sent at the enemy selected, or refused by the resolve without one.
+    #[test]
+    fn a_pet_spell_clicks_for_the_attempt_and_for_the_press() {
+        for (case, selected_before, wire) in [
+            ("sent", true, vec![("pet cast", OLD)]),
+            ("refused by the resolve", false, vec![]),
+        ] {
+            let mut f = frame(selected_before);
+            with_factions(&mut f, FOE, &[]);
+            with_pet_ability(&mut f, 0, 0);
+            assert_eq!(
+                clicks(&mut f, "CastPetAction(1)"),
+                [SPELL, ABILITY],
+                "{case}"
+            );
+            assert_eq!(pet_wire(&f), wire, "{case}");
+        }
     }
 }

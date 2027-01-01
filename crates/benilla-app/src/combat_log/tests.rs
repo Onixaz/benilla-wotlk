@@ -419,6 +419,56 @@ fn heals_float_over_others_and_centre_over_you() {
     assert_eq!(c[0].1[1], ScriptValue::Int(50));
 }
 
+/// A periodic heal past 30 s floats nothing, its duration read at our own spell level whoever heals and with no `baseLevel` off (`0x750914`-`0x75093f`): 25 s and 100 ms a level are 31 s at our rank 300 and 29 s at 200.
+#[test]
+fn a_long_periodic_heal_is_measured_at_our_spell_level() {
+    use benilla_protocol::messages::FIELD_PLAYER_SKILL_INFO_1_1;
+    for (rank, shown) in [(300, false), (200, true)] {
+        let mut app = rig();
+        let mut spells = spells();
+        let renew = SpellDisplay {
+            id: HEAL,
+            duration_index: 9,
+            base_level: 40,
+            ..spell("Renew", 2, 1)
+        };
+        spells.catalog = SpellCatalog::from_displays([(HEAL, renew)].into());
+        spells.durations = benilla_formats::SpellDurationCatalog::from_rows([(
+            9,
+            benilla_formats::SpellDuration {
+                base_ms: 25_000,
+                per_level_ms: 100,
+                max_ms: 60_000,
+            },
+        )]);
+        app.insert_resource(spells)
+            .insert_resource(crate::ui_spellbook::SkillLines {
+                catalog: std::sync::Arc::new(benilla_formats::SkillLineCatalog::from_spell_lines(
+                    [(HEAL, 56)],
+                )),
+            });
+        let me = app.world().resource::<GuidIndex>().0[&ME];
+        app.world_mut()
+            .entity_mut(me)
+            .insert(ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (FIELD_UNIT_LEVEL, 80),
+                (FIELD_PLAYER_SKILL_INFO_1_1, 56),
+                (FIELD_PLAYER_SKILL_INFO_1_1 + 1, rank | 400 << 16),
+            ])));
+        run(&mut app, |log| {
+            log.heal(ME, MOB, HEAL, 120, 0, 0, false, true);
+            log.heal(MOB, ME, HEAL, 120, 0, 0, false, true);
+        });
+        let over_you = centre(&mut app).iter().any(|c| c.0 == "PERIODIC_HEAL");
+        assert_eq!(
+            (!floated(&mut app).is_empty(), over_you),
+            (shown, shown),
+            "rank {rank}"
+        );
+    }
+}
+
 /// A cast-time spell logs its start, never its success; an instant logs its success.
 #[test]
 fn cast_start_and_success_split_on_the_cast_time() {

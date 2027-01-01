@@ -13,9 +13,9 @@ use crate::visited::Visited;
 /// The query kinds a game object answers to.
 pub const OBJECTS: u32 = 0xf0_0000;
 /// An entity's static flag (`+0x7c`): it collides; the list's colliding entities come first.
-const SOLID: u32 = 0x2;
+pub(crate) const SOLID: u32 = 0x2;
 /// An entity's static flag (`+0x7c`) that keeps it out of the query.
-const SKIPPED: u32 = 0x4;
+pub(crate) const SKIPPED: u32 = 0x4;
 
 /// A game object as a chunk or group lists it (an entity of `chunk+0xdc`, `group+0x84`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

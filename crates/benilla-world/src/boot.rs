@@ -30,9 +30,9 @@ pub fn tuned_default_plugins(primary_window: Window) -> PluginGroupBuilder {
             ..default()
         })
         // Asset loads parse synchronously on the IO pool, so a dense teleport waits on its width:
-        // IO takes half the cores, floor 2 and ceiling 8. Pipeline compiles and collider builds
-        // share async compute, so the loading cover's pipeline warm waits on its width: it takes
-        // half the cores too, floor 1 and ceiling 4. Compute, where every frame's parallel passes
+        // IO takes half the cores, floor 2 and ceiling 8. Pipeline compiles run on
+        // async compute, so the loading cover's pipeline warm waits on its width: it takes half
+        // the cores too, floor 1 and ceiling 4. Compute, where every frame's parallel passes
         // run, keeps the size the quarter split left it ([`pool_split`]), so the IO and async
         // threads ride on top, idle outside a load. Workers spawn at default QoS, behind any background
         // build: compute is user-interactive, IO and async compute user-initiated, and
@@ -88,8 +88,7 @@ struct PoolSplit {
 }
 
 /// IO gets half of `cores`, clamped to 2..=8, and async compute half, clamped to 1..=8 (so
-/// shader-pipeline compilation and off-thread collider builds scale across desktop cores). Compute
-/// gets what Bevy's quarter split for the two (2..=8 and 1..=4) leaves, at least 1, unless
+/// shader-pipeline compilation scales across desktop cores). Compute gets what Bevy's quarter split for the two (2..=8 and 1..=4) leaves, at least 1, unless
 /// `compute_override` names it.
 fn pool_split(cores: usize, compute_override: Option<usize>) -> PoolSplit {
     let share = |percent: f32| (cores as f32 * percent).round() as usize;

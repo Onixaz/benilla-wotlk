@@ -74,6 +74,8 @@ pub(super) const UNIT_FLAG_LOOT_SUPPRESS: u32 = 0x1000_0000;
 
 /// Birth (127), a CREATE_OBJECT2 creature's first animation when its model has it.
 pub(super) const BIRTH: u16 = 127;
+/// JumpEnd, the standing landing.
+pub(super) const JUMP_END: u16 = 39;
 
 /// The stand state byte for `UNIT_SUBMERGED` (9).
 const UNIT_SUBMERGED: u8 = 9;
@@ -535,10 +537,9 @@ pub(super) enum Mode {
     Entering(Special),
     /// Looping a Special until its condition clears.
     Looping(Special),
-    /// The jump landing ([`jump_land_pick`]): JumpLandRun (187) sets no hold bit, so any re-pick
-    /// event (`0x73ac30`) cuts it; JumpEnd (39) cuts on a `0x40f` change, an approximation of
-    /// its hold bit `0x4` (`0x7380c2`; #2060). It plays through to Gait when its clip ends.
-    Land { id: u16, flags: MoveFlags },
+    /// The jump landing ([`jump_land_pick`]): a re-pick event (`0x73ac30`) hands it to the gait's
+    /// pick, where JumpEnd's `0x4` (`0x7380c2`) refuses some. It plays through when its clip ends.
+    Land { id: u16 },
     /// An action one-shot full-body on bone 0 (standing, or a mid-air cast or emote); `under` is
     /// the Special it replaced. Its end (`0x73ba72`) and a move event (`0x73ed10`) re-pick, mid-air to
     /// Fall 40 (`0x724266`).

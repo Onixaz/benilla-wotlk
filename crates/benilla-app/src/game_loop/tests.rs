@@ -245,6 +245,7 @@ const CENSUS: &[(&str, &str)] = &[
     // A game object's state, sequence and door collision change in the values update's field
     // handler (`0x711050` -> `0x70d690` at `0x7110a4`) and the GameObject packets' handlers.
     ("benilla_app::go_anim::", "Net"),
+    ("benilla_app::facet_objects::set_door_solid_bits", "Net"),
     ("benilla_app::nameplates::", "Net"),
     ("benilla_app::net::", "Net"),
     ("benilla_app::poi_marker::", "Net"),
@@ -369,10 +370,6 @@ const CENSUS: &[(&str, &str)] = &[
     ),
     // A game object's model-loaded arm (`0x713f50`): its state at `0x714015`, its deferred one-shot
     // at `0x71407a`, where its model attaches.
-    (
-        "benilla_app::go_anim::arm_loaded_collision",
-        "World/Objects",
-    ),
     ("benilla_app::go_anim::drive_go_anim", "World/Objects"),
     ("benilla_app::go_anim::arm_spawn_anim", "World/Objects"),
     ("benilla_app::go_anim::seed_go_state", "World/Objects"),
@@ -454,8 +451,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::capture::waterfx::", "Net"),
     // Engine systems: another crate's system takes no set from outside its plugin, so these run
     // in `Update` unslotted. None is 12340 work.
-    // the physics crate's collider set-up, which benilla's collision does not use.
-    ("avian3d::", "Engine"),
     // the terminal's Ctrl-C exit flag.
     ("bevy_app::", "Engine"),
     // the order-independent transparency's MSAA check.
@@ -793,10 +788,6 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         IdleHandler::Movement,
     ),
     ("::player::controller::control", IdleHandler::Movement),
-    (
-        "::go_anim::publish_ghost_door_exclusions",
-        IdleHandler::Movement,
-    ),
     ("::player::drunk::wobble_mover", IdleHandler::WorldFrame),
     ("::player::follow::steer_follow", IdleHandler::WorldFrame),
     (
@@ -1300,7 +1291,7 @@ fn a_game_objects_state_arms_in_the_poll_ahead_of_the_movement_idle() {
             .unwrap_or_else(|| panic!("{path} runs"))
     };
     let idle = at("benilla_app::game_loop::run_idle");
-    let system = "benilla_app::go_anim::drive_go_collision";
+    let system = "benilla_app::facet_objects::set_door_solid_bits";
     assert!(
         at(system) < idle,
         "{system} runs after the movement idle that reads its door"
@@ -1385,57 +1376,6 @@ fn the_taxi_tables_load_at_the_clients_init() {
         startup.names.values().any(|n| n == load),
         "{load} runs at startup"
     );
-}
-
-/// A door's solid bit is set where its model loads (`0x713f50`): the type's leg at `0x714015`
-/// (`0x70fcd0` -> `0x70d600`, a door's state set `0x70d8d0` writing it at `0x70d8ec`), so a door
-/// that loads open is passable for every collider trace after the objects' display that attached
-/// it, in the same frame.
-#[test]
-fn a_door_loaded_open_is_passable_from_the_objects_display_that_attached_it() {
-    let mut app = census_client();
-    let f = frame(&mut app, Update);
-    if !named(&f) {
-        eprintln!("skipped: this build carries no system names");
-        return;
-    }
-    let at = |path: &str| {
-        f.order
-            .iter()
-            .position(|k| f.names[&NodeId::System(*k)] == path)
-            .unwrap_or_else(|| panic!("{path} runs"))
-    };
-    let arm = at("benilla_app::go_anim::arm_loaded_collision");
-    assert!(
-        at("benilla_app::entities::attach::attach_entity_visuals") < arm,
-        "the collision arm reads the collider the attach inserted"
-    );
-    assert_eq!(
-        f.slot.get(&NodeId::System(f.order[arm])).copied(),
-        Some("World/Objects"),
-        "the collision arm is the model load's"
-    );
-    let later = [
-        "World/Stream",
-        "World/DayNight",
-        "World/Weather",
-        "World/World",
-        "World/Tail",
-        "World/Facing",
-        "World/StateTimers",
-    ];
-    for (i, key) in f.order.iter().enumerate() {
-        let Some(slot) = f.slot.get(&NodeId::System(*key)) else {
-            continue;
-        };
-        if later.contains(slot) {
-            assert!(
-                arm < i,
-                "{} in {slot} runs before the collision arm",
-                f.names[&NodeId::System(*key)]
-            );
-        }
-    }
 }
 
 /// A cinematic begins at its fade's end (`0x527fe0`), called from the fading layer's paint
@@ -2480,51 +2420,6 @@ const LATE_SHOWS: &[&str] = &[
     "benilla_app::portrait::frame_units::frame_lights",
     "benilla_app::portrait::booth::push_booth_mat_alpha",
 ];
-
-/// avian's two collider constructors, added to `Update` unordered and sharing the mesh collider
-/// cache, run in the order `EngineAfterLoop` gives them: the single entities' before the
-/// hierarchies', so no frame picks the order.
-#[test]
-fn avians_collider_constructors_run_in_their_tuples_order() {
-    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
-    let (single, hierarchy) = (
-        "::init_collider_constructors",
-        "::init_collider_constructor_hierarchies",
-    );
-    let mut app = headless_client();
-    let update = census(&mut app, Update, SyncPoints::Declared);
-    let key = |suffix: &str| {
-        let hits: Vec<SystemKey> = update
-            .systems
-            .iter()
-            .filter(|(_, s)| s.name.ends_with(suffix))
-            .map(|(k, _)| *k)
-            .collect();
-        assert_eq!(hits.len(), 1, "one `…{suffix}` in `Update`");
-        hits[0]
-    };
-    let (a, b) = (key(single), key(hierarchy));
-    let unordered = update
-        .conflicts
-        .iter()
-        .any(|(x, y, _)| (*x, *y) == (a, b) || (*x, *y) == (b, a));
-    assert!(
-        !unordered,
-        "the collider constructors run in no declared order"
-    );
-    let order: Vec<SystemKey> =
-        app.world_mut()
-            .schedule_scope(Update.intern(), |world, schedule| {
-                schedule.initialize(world).expect("the schedule builds");
-                schedule
-                    .systems()
-                    .expect("initialized")
-                    .map(|(k, _)| k)
-                    .collect()
-            });
-    let at = |k: SystemKey| order.iter().position(|&o| o == k).expect("built");
-    assert!(at(a) < at(b), "the hierarchies' constructor runs first");
-}
 
 /// One schedule's systems with their slot and their declared access, read off the graph before it
 /// builds, and whether it is exclusive (`&mut World`, no declared access).

@@ -195,7 +195,7 @@ pub(super) fn to_wow(v: Vec3) -> Vec3 {
 /// The flight's world test in WoW coordinates: where a segment first meets a body, and its
 /// fraction.
 pub(super) fn world_hit<'a>(
-    world: &'a benilla_world::collision::WorldCollision<'_, '_>,
+    world: &'a benilla_world::collision::WorldCollision<'_>,
 ) -> impl FnMut(Vec3, Vec3) -> Option<(Vec3, f32)> + 'a {
     move |a, b| {
         let (a, b) = (
@@ -203,7 +203,9 @@ pub(super) fn world_hit<'a>(
             benilla_assets::coords::wow_to_bevy(b.to_array()),
         );
         let (dir, len) = Dir3::new_and_length(b - a).ok()?;
-        let d = world.ray_body(a, dir, len)?.distance;
+        let d = world
+            .ray(a, dir, len, benilla_world::collision::GROUND)?
+            .distance;
         Some((to_wow(a + dir * d), d / len))
     }
 }
@@ -590,6 +592,11 @@ fn send_trajectory_casts_body(
             );
             refused.push((cast, Some(NOT_READY)));
             continue;
+        }
+        // A release is a second cast attempt (`0x80de60` -> `0x80cce0`), so it clicks again (`0x80d6de`-`0x80d70f`).
+        if freed {
+            let click = crate::spell::CastSound::of_spell(def);
+            ecs.queue(move |world: &mut World| click.play(world));
         }
         // The trajectory test's cast time (`0x809f80` -> `0x809fd5` -> `0x7ff180`), unclamped.
         let lookup = |guid: u64| {
@@ -1046,14 +1053,11 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         app.add_message::<crate::creature_anim::CastEvent>()
             .add_message::<crate::creature_anim::AnimSoundEvent>();
-        app.init_resource::<benilla_world::collision::MoverTraceExclusions>();
         app.add_plugins((
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            avian3d::prelude::PhysicsPlugins::new(PostUpdate),
         ));
         app.init_asset::<Mesh>()
-            .init_resource::<benilla_world::collision::ColliderEpoch>()
             .init_resource::<crate::creature_anim::PlaySeq>();
         app.finish();
         app.cleanup();
@@ -1214,9 +1218,11 @@ mod tests {
                 spell_id: SIGNAL_SHOT,
                 count: 1,
             });
+        crate::sound::ui::played::take();
         app.update();
         assert!(sent.try_recv().is_err(), "the held press sends nothing");
         assert_eq!(seen(&app), "", "the held press runs no selection update");
+        assert!(crate::sound::ui::played::take().is_empty());
         app.world_mut()
             .write_message(crate::creature_anim::AnimSoundEvent {
                 entity: mover,
@@ -1227,6 +1233,11 @@ mod tests {
                 effect: None,
             });
         app.update();
+        // The release is a second cast attempt (`0x80de60`), which clicks.
+        assert_eq!(
+            crate::sound::ui::played::take(),
+            ["KitName(\"GAMESPELLACTIVATE\")"]
+        );
         assert!(matches!(
             sent.try_recv(),
             Ok(crate::net::ClientCommand::PetCastTrajectory { spell_id, .. }) if spell_id == SIGNAL_SHOT

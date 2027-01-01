@@ -1678,7 +1678,7 @@ fn note_resident(rig: &mut Rig, handle: bevy::prelude::Handle<benilla_assets::Wm
     rig.app
         .world_mut()
         .resource_mut::<benilla_world::interior::WmoResidency>()
-        .update([handle.id()]);
+        .update([(1, handle.id())]);
     note_placement(rig);
 }
 

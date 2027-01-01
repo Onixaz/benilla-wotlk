@@ -29,6 +29,13 @@ pub struct ItemGroupSoundsCatalog {
 }
 
 impl ItemGroupSoundsCatalog {
+    /// A catalog of `(group, kits)` rows, for tests.
+    pub fn from_rows(rows: impl IntoIterator<Item = (u32, [u32; 4])>) -> Self {
+        Self {
+            groups: rows.into_iter().collect(),
+        }
+    }
+
     /// The `SoundEntries` id for a group's gesture; an unknown group or a 0 slot plays nothing in
     /// the client.
     pub fn kit(&self, group: u32, gesture: ItemGesture) -> Option<u32> {

@@ -52,10 +52,10 @@ pub struct TokenContext<'a> {
     pub ranges: Option<&'a SpellRangeCatalog>,
     /// `SpellDescriptionVariables.dbc`, the `$name=` definitions a description's `$<name>` reads.
     pub variables: Option<&'a SpellDescriptionVariablesCatalog>,
-    /// The active player's skill in a spell's `SkillLineAbility` line, bonuses included, by spell
-    /// id; 0 without a player or a line. Every per-level term scales by the level derived from it
-    /// (`0x7ff070`, [`SpellDisplay::skill_level`]).
-    pub skill: &'a dyn Fn(u32) -> u32,
+    /// The spell level (`0x7ff070`) of the view's caster: its spell rank over five, through the
+    /// weapon-skill swap and capped at `maxLevel`; 0 without a caster. Every per-level term scales
+    /// by it.
+    pub level: &'a dyn Fn(&SpellDisplay) -> u32,
     pub lookup: &'a dyn Fn(u32) -> Option<&'a SpellDisplay>,
     /// The caster's live spell-modifier tables; absent for contexts without a caster.
     pub mods: Option<&'a dyn SpellMods>,
@@ -94,11 +94,6 @@ fn fixed(ctx: &TokenContext, decimals: u8, v: f64) -> String {
     (ctx.printf)(&format!("%.{decimals}f"), &[TokenNumber::Float(v)])
 }
 
-/// The spell level (`0x7ff070`) for the active player.
-fn skill_level(ctx: &TokenContext, d: &SpellDisplay) -> u32 {
-    d.skill_level((ctx.skill)(d.id))
-}
-
 /// The effect's modifier type (`0x7fd440`, jump tables `0x7fd498` and `0x7fd53c`): whether the
 /// effect's points round to whole numbers, whether its damage is periodic, and whether it takes a
 /// damage op at all.
@@ -123,23 +118,18 @@ fn classify(effect: u32, aura: u32) -> (bool, bool, bool) {
 /// op 2 for auras 10, 103 and 183. Both quantize to 1/128; a rounding effect floors the minimum and
 /// ceils the maximum.
 fn effect_points(d: &SpellDisplay, slot: usize, ctx: &TokenContext, level: u32) -> (f32, f32) {
-    let skill = if level == 0 { (ctx.skill)(d.id) } else { 0 };
+    let level = if level == 0 { (ctx.level)(d) } else { level };
     let mods = ctx.mods.filter(|_| !ctx.unmodified_points);
-    effect_points_with(d, slot, skill, mods, level)
+    effect_points_with(d, slot, mods, level)
 }
 
 fn effect_points_with(
     d: &SpellDisplay,
     slot: usize,
-    skill: u32,
     mods: Option<&dyn SpellMods>,
     level: u32,
 ) -> (f32, f32) {
-    let level = if level == 0 {
-        d.skill_level(skill)
-    } else {
-        level
-    } as i32;
+    let level = level as i32;
     let base_level = d.base_level as i32;
     let delta = if base_level > 0 {
         level.wrapping_sub(base_level)
@@ -180,14 +170,14 @@ fn effect_points_with(
 }
 
 /// The effect's whole bounds (`0x8016c0`): the slot's min and max at the active player's spell
-/// level from its `skill` value, with `mods`, each truncated toward zero.
+/// `level` (`0x7ff070`), with `mods`, each truncated toward zero.
 pub fn effect_points_int(
     d: &SpellDisplay,
     slot: usize,
-    skill: u32,
+    level: u32,
     mods: Option<&dyn SpellMods>,
 ) -> (i32, i32) {
-    let (min, max) = effect_points_with(d, slot, skill, mods, 0);
+    let (min, max) = effect_points_with(d, slot, mods, level);
     (min.trunc() as i32, max.trunc() as i32)
 }
 
@@ -242,7 +232,7 @@ fn duration_ms(d: &SpellDisplay, ctx: &TokenContext, haste: bool) -> i32 {
     let Some(row) = ctx.durations.get(d.duration_index) else {
         return 0;
     };
-    let levels = (skill_level(ctx, d) as i32).wrapping_sub(d.base_level as i32);
+    let levels = ((ctx.level)(d) as i32).wrapping_sub(d.base_level as i32);
     let resolved = row
         .base_ms
         .wrapping_add(levels.wrapping_mul(row.per_level_ms))
@@ -1130,7 +1120,7 @@ pub fn substitute(text: &str, spell: &SpellDisplay, ctx: &TokenContext) -> Strin
     let mut parser = Parser {
         ctx,
         spell,
-        level: skill_level(ctx, spell),
+        level: (ctx.level)(spell),
         variables: Vec::new(),
         last_number: 0,
     };

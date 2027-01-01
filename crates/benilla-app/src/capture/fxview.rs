@@ -35,7 +35,7 @@ pub(crate) fn drive_fx_view(
     mut anim_table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
     ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
     mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
-    spatial: avian3d::prelude::SpatialQuery,
+    collision: benilla_world::collision::WorldCollision,
     mut transforms: Query<&mut Transform>,
 ) {
     let (Some(req), Some(mut state)) = (req, state) else {
@@ -54,13 +54,9 @@ pub(crate) fn drive_fx_view(
         // `WOW_FX_DISPLAY`, the unit lane: the component set `net::apply` gives a streamed
         // creature, so the unit pipeline builds it with every unit-only term; seated on terrain.
         if let Some(display) = req.display {
-            if let Some(hit) = spatial.cast_ray(
-                pos,
-                Dir3::NEG_Y,
-                500.0,
-                true,
-                &benilla_world::collision::WorldCollision::body_filter(),
-            ) {
+            if let Some(hit) =
+                collision.ray(pos, Dir3::NEG_Y, 500.0, benilla_world::collision::GROUND)
+            {
                 pos.y -= hit.distance;
             }
             pos.y += req.up;
@@ -90,13 +86,9 @@ pub(crate) fn drive_fx_view(
         // machine, not the effect pool. The descriptor carries only display, TYPE_ID and STATE, the
         // fields the machine reads; seated on terrain.
         if let Some(display) = req.go {
-            if let Some(hit) = spatial.cast_ray(
-                pos,
-                Dir3::NEG_Y,
-                500.0,
-                true,
-                &benilla_world::collision::WorldCollision::body_filter(),
-            ) {
+            if let Some(hit) =
+                collision.ray(pos, Dir3::NEG_Y, 500.0, benilla_world::collision::GROUND)
+            {
                 pos.y -= hit.distance;
             }
             pos.y += req.up;
@@ -123,13 +115,9 @@ pub(crate) fn drive_fx_view(
         }
         // `WOW_FX_GROUND=1`: a ground-anchored effect's quads decal onto terrain inside their slab.
         if req.ground {
-            if let Some(hit) = spatial.cast_ray(
-                pos,
-                Dir3::NEG_Y,
-                500.0,
-                true,
-                &benilla_world::collision::WorldCollision::body_filter(),
-            ) {
+            if let Some(hit) =
+                collision.ray(pos, Dir3::NEG_Y, 500.0, benilla_world::collision::GROUND)
+            {
                 pos.y -= hit.distance;
             }
         }

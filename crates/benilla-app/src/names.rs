@@ -51,7 +51,6 @@ pub(crate) mod type_flags {
 
     /// `0x20`: its one reader picks the exertion and injury sound group (`0x746b30`); it sets no
     /// model animating.
-    #[cfg(test)]
     pub(crate) const MORE_AUDIBLE: u32 = 0x20;
 
     /// `0x40`: a harmful spell's kit neither tints (proc 1, `0x72668c`) nor flashes (proc 13,

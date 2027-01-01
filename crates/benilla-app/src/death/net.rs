@@ -422,9 +422,9 @@ fn durability_damage_death(log: &mut crate::ui_script::live::UiEvents) {
 }
 
 /// The acked movement modes (root, water-walk, feather-fall, hover, flight, gravity), forwarded to
-/// the controller ([`crate::player::wire_in`]), which applies and acks those naming the unit it
-/// moves: our own body or a possessed one (`0x732450` resolves any unit by guid). Our own
-/// water-walk is also mirrored into [`DeathNet`] as a ghost cue.
+/// the controller ([`crate::player::wire_in`]), which applies and acks each on the unit it names,
+/// the mover or not (`0x732450` resolves any unit by guid). Our own water-walk is also mirrored
+/// into [`DeathNet`] as a ghost cue.
 /// One acked event each (`0x6eed70`, `0x6eee50`, `0x6eeef0`, `0x6ef060`, `0x6ef150`, `0x6ee690`).
 fn move_mode(
     m: MoveModeMessage,

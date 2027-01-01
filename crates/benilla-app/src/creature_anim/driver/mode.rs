@@ -220,6 +220,24 @@ fn state_anim(f: &Frame<'_>) -> Option<u16> {
     })
 }
 
+/// Whether a stage ahead of the stand state (`0x72462b`) claims the pick: the cast hold
+/// (`0x7245e2`), the Ready idle (`0x7245f7`), the shuffle (`0x72460b`) or the ranged idle
+/// (`0x72461b`), none of which refuses a sitting, sleeping or kneeling unit.
+fn outranks_stand_state(f: &Frame<'_>, drv: &AnimDriver, torso: Option<u16>) -> bool {
+    let turning = f.mv.flags.intersects(move_flags::LEFT | move_flags::RIGHT)
+        && move_event::may_turn(
+            &f.mv,
+            drv.arm.holds_turn(),
+            torso.map(|id| select::behavior_of(id, f.catalog)),
+        );
+    // A hold with no anim claims nothing (`0x722597`).
+    f.cast_hold
+        .is_some_and(|h| h.anim_id != 0 || f.cast_start.is_some())
+        || f.engaged
+        || turning
+        || select::ranged_idle_gate(f.auto_repeat, drv.sheath_cur)
+}
+
 /// What the chooser offers a seated passenger's torso.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum TorsoPick {
@@ -286,7 +304,7 @@ pub(super) fn seated_pick(
     }
     let turns = f.mv.flags & (move_flags::LEFT | move_flags::RIGHT);
     let behavior = playing.map(|id| select::behavior_of(id, f.catalog));
-    if !turns.is_empty() && move_event::may_turn(&f.mv, drv.arm.holds(), behavior) {
+    if !turns.is_empty() && move_event::may_turn(&f.mv, drv.arm.holds_turn(), behavior) {
         let left = turns.intersects(move_flags::LEFT);
         let id = if left {
             select::SHUFFLE_LEFT
@@ -508,7 +526,7 @@ pub(super) fn run(
     let override_raw = kit_override_raw(kit_override, mounted);
     let base = |id: u16| base_play_id(id, override_id, catalog);
     // A held one-shot's end (`0x73b510`): Submerge clears `0x400000` and plays Submerged (202)
-    // (`0x73b934`); Birth clears `0x8` and re-picks (`0x73b971`).
+    // (`0x73b934`); JumpEnd clears `0x4` and Birth `0x8`, and each re-picks (`0x73b956`, `0x73b971`).
     match drv.arm.hold_ended(player, anims, catalog, clock.now_ms) {
         Some(HoldEnd::Submerge) => play_direct_base(
             drv,
@@ -522,8 +540,11 @@ pub(super) fn run(
             anim_tier,
             clock,
         ),
-        Some(HoldEnd::Birth)
-            if matches!(drv.mode, Mode::Gait | Mode::Swing { under: None, .. }) =>
+        Some(HoldEnd::Birth | HoldEnd::JumpEnd)
+            if matches!(
+                drv.mode,
+                Mode::Gait | Mode::Land { .. } | Mode::Swing { under: None, .. }
+            ) =>
         {
             drv.mode = Mode::Gait;
             drv.gait = None;
@@ -748,6 +769,16 @@ pub(super) fn run(
         }
         None => oneshot_finished(player, anims, base(id), catalog, now_ms),
     };
+    // A re-pick of a posed unit asks the stages ahead of the stand state too; one that claims it
+    // leaves the pose for the ordinary pick. A state kit's anim replaces either (`0x738db0`).
+    if event
+        && kit_override.is_none()
+        && matches!(drv.mode, Mode::Entering(sp @ select::Special::Pose(_)) | Mode::Looping(sp @ select::Special::Pose(_)) if special == Some(sp))
+        && outranks_stand_state(&f, drv, drv.torso_anim(player, anims))
+    {
+        drv.mode = Mode::Gait;
+        drv.gait = None;
+    }
     match drv.mode {
         Mode::Entering(select::Special::Jump) | Mode::Looping(select::Special::Jump)
             if no_landing && special.is_none() =>
@@ -786,7 +817,11 @@ pub(super) fn run(
                     past_landing,
                     clock,
                 );
-            } else if over(drv, player, sp.enter()) {
+            } else if over(drv, player, sp.enter())
+                // A re-pick on the way down to a sleep or a kneel finds the stand state stored
+                // and picks the loop (`0x71e24d`, `0x71e28f`); a sit's 96 stays (`0x71e23a`).
+                || event && matches!(sp, select::Special::Pose(3 | 8))
+            {
                 play_requested(
                     drv,
                     player,
@@ -860,7 +895,7 @@ pub(super) fn run(
                 );
             }
         }
-        Mode::Land { id, flags } => {
+        Mode::Land { id } => {
             // The jump landing (39/187), a freely overwritten pick.
             if let Some(sp) = special {
                 drv.mode = enter_special(
@@ -875,13 +910,9 @@ pub(super) fn run(
                     override_raw,
                     clock,
                 );
-            } else if id == 187 && event {
-                // JumpLandRun sets no hold bit (`0x737ef0`), so any re-pick (`0x73ac30`) cuts it.
-                drv.mode = Mode::Gait;
-                drv.gait = None;
-            } else if id == 39 && landing_repicks(mv.flags, flags) {
-                // Approximation of JumpEnd's hold bit `0x4` (`0x7380c2`, `0x71e36a`; #2060): a
-                // direction or gravity-off flag change re-picks, other changes keep the clip.
+            } else if event {
+                // A re-pick (`0x73ac30`). Over JumpLandRun, which holds no bit, any pick lands;
+                // over JumpEnd its `0x4` refuses the shuffle and the default one.
                 drv.mode = Mode::Gait;
                 drv.gait = None;
             } else if over(drv, player, id) {
@@ -955,8 +986,16 @@ pub(super) fn run(
                     Mode::Gait // unreachable: special != under with under None ⇒ special Some
                 };
             } else if let Some(sp @ select::Special::Pose(_)) = under {
-                // A pose under the one-shot: on finish, straight back to its loop, never the enter.
-                if swing_over(drv, player, anims, id, catalog, clock.now_ms) {
+                // A pose under the one-shot: its end re-picks (`0x73ba72`), which finds the loop,
+                // never the enter, unless a stage ahead of the stand state claims it.
+                let over = swing_over(drv, player, anims, id, catalog, clock.now_ms);
+                if over
+                    && kit_override.is_none()
+                    && outranks_stand_state(&f, drv, drv.torso_anim(player, anims))
+                {
+                    drv.mode = Mode::Gait;
+                    drv.gait = None;
+                } else if over {
                     play_requested(
                         drv,
                         player,
@@ -1190,12 +1229,7 @@ pub(super) fn run(
                 && !mv.flags.intersects(move_flags::ANY_MOVE)
                 && torso == Some(select::LOOT_HOLD)
                 && store.is_some_and(|s| s.0.unit_flags() & select::UNIT_FLAG_LOOT_SUPPRESS == 0);
-            // The hold's, the Ready idle's and the ranged idle's picks are ahead of a way down
-            // (`0x7245e2`, `0x7245f7`, `0x72461b`, then `0x72462b`).
-            let outranked = (prev_stand == 0 || drv.gait.is_some())
-                && (engaged
-                    || cast_hold.is_some()
-                    || select::ranged_idle_gate(auto_repeat, drv.sheath_cur));
+            let outranked = outranks_stand_state(&f, drv, torso);
             // The get-up is a loot pick, ahead of the stand state too (`0x7245cd`, `0x72462b`).
             let special = special
                 .filter(|sp| !((outranked || gets_up) && matches!(sp, select::Special::Pose(_))));
@@ -1280,7 +1314,7 @@ pub(super) fn run(
                 let mut turning = mv;
                 if !move_event::may_turn(
                     &mv,
-                    drv.arm.holds(),
+                    drv.arm.holds_turn(),
                     torso.map(|id| select::behavior_of(id, catalog)),
                 ) {
                     turning.flags &= !(move_flags::LEFT | move_flags::RIGHT);
@@ -1379,6 +1413,14 @@ pub(super) fn run(
                 // The default pick leaves the tier transition's own anim to its end
                 // (`0x71e385`-`0x71e398`).
                 if settling && !key.base_done && cands == select::idle_fallback(&turning) {
+                    return;
+                }
+                // The default stage picks none over a held JumpEnd (`0x71e36a`).
+                if drv.arm.holds_default()
+                    && seat_pose.is_none()
+                    && cands == select::idle_fallback(&turning)
+                {
+                    drv.gait = drv.gait.or(drv.arm.asked_base());
                     return;
                 }
                 // The first anim-kit effect that qualifies replaces the pick, the submerge stage's
@@ -1727,12 +1769,4 @@ pub(super) fn play_direct_base(
     drv.mode = Mode::Gait;
     drv.gait = Some(target);
     drv.deferred = None;
-}
-
-/// Whether a flag change cuts JumpEnd 39 as an approximation of its hold bit `0x4` (`0x7380c2`,
-/// `0x71e36a`, `0x71df13`; #2060): a direction (`0x1`-`0x8`) or gravity-off (`0x400`) change
-/// re-picks, while a `FALLING`/`SPLINE_ELEVATION` flicker and other flag changes keep the clip.
-fn landing_repicks(now: move_flags::MoveFlags, at_landing: move_flags::MoveFlags) -> bool {
-    let mask = move_flags::DIRECTIONS.bits() | move_flags::DISABLE_GRAVITY.bits();
-    (now.bits() ^ at_landing.bits()) & mask != 0
 }

@@ -12,7 +12,7 @@
 //! Untraced: whether the followed unit's z is swept or pinned entering the submerge band (the
 //! mover's liquid update); ours is pinned.
 
-use super::camera_channel::{Arm, SmoothChannel};
+use super::camera_channel::{Arm, Armed, SmoothChannel};
 use super::camera_dynamics::CameraOptions;
 use super::view_subject::Target;
 
@@ -217,6 +217,28 @@ impl DiveTilt {
     /// Move a running turn's goal; `false` with none running.
     pub(super) fn move_goal(&mut self, goal: impl FnOnce(f32) -> f32) -> bool {
         self.channel.move_goal(goal)
+    }
+
+    /// Arm the auto-return's ease from `pitch` on the turn's channel (`0x601190`): the duration of
+    /// the ease now running to `arm`'s target and whether it is new, or `None` already there.
+    pub(super) fn ease(&mut self, pitch: f32, arm: &Arm) -> Option<(f32, bool)> {
+        if pitch != self.channel.live() {
+            self.channel.snap(pitch);
+        }
+        let armed = self.channel.arm(arm);
+        let duration = self.channel.duration()?;
+        (armed != Armed::AtRest).then_some((duration, armed == Armed::Started))
+    }
+
+    /// Give the running turn `duration` seconds from its start, as the channels armed together
+    /// share one (`0x602d90`).
+    pub(super) fn lasting(&mut self, duration: f32) {
+        self.channel.set_duration(duration);
+    }
+
+    /// One step of the running turn: the pitch after `dt`.
+    pub(super) fn step(&mut self, dt: f32) -> f32 {
+        self.channel.advance(dt)
     }
 
     /// Ends a running turn where it is, as the start of a mouse-look does (`0x602046`-`0x60205d`).

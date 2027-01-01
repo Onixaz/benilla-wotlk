@@ -12,7 +12,8 @@
 use benilla_assets::coords::wow_to_bevy;
 use benilla_formats::GroundQuad;
 use bevy::camera::primitives::{Frustum, Sphere};
-use bevy::math::Affine3A;
+use bevy::math::bounding::{Aabb3d, BoundingVolume};
+use bevy::math::{Affine3A, Vec3A};
 use bevy::prelude::*;
 
 use crate::decal::{DecalFrame, GroundPatch, ReceiverStamp, Receivers, WorldDecal};
@@ -339,7 +340,7 @@ impl Sheet {
     /// The low and high corners in x and z of the ground it can reach.
     fn rect(&self) -> (Vec2, Vec2) {
         let b = self.frame.gather_aabb();
-        (Vec2::new(b.mins.x, b.mins.z), Vec2::new(b.maxs.x, b.maxs.z))
+        (Vec2::new(b.min.x, b.min.z), Vec2::new(b.max.x, b.max.z))
     }
 }
 
@@ -518,14 +519,13 @@ fn map_clusters(
             }
         }
         let (min, max) = (cluster.min, cluster.min + cluster.side);
-        let need = avian3d::parry::bounding_volume::Aabb::new(
-            Vec3::new(min.x, heights.0, min.y),
-            Vec3::new(max.x, heights.1, max.y),
-        );
-        let center = (need.mins + need.maxs) * 0.5;
+        let need = Aabb3d {
+            min: Vec3A::new(min.x, heights.0, min.y),
+            max: Vec3A::new(max.x, heights.1, max.y),
+        };
         let sphere = Sphere {
-            center: center.into(),
-            radius: need.half_extents().length(),
+            center: need.center(),
+            radius: need.half_size().length(),
         };
         if !frustum.intersects_sphere(&sphere, false) {
             continue;
@@ -579,7 +579,7 @@ fn map_clusters(
                 blend: EffectBlend::Add,
                 fog: cluster.fog,
                 lighting: super::particles::buffer::EffectLighting::None,
-                anchor: center,
+                anchor: need.center().into(),
                 bias: crate::sky_order::Rung::GROUND_FX,
                 sort: None,
                 raster_bias: crate::sky_order::Rung::DECAL_RASTER,
@@ -608,8 +608,11 @@ pub fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collision::GroundDecalSurface;
-    use avian3d::prelude::Collider;
+    use crate::terrain_stream::FacetMap;
+
+    /// The guids of the decks that the tests stand in the map.
+    const NEAR: u64 = 1;
+    const SHIP: u64 = 2;
 
     /// The ground effects have mode 0 or 2 (`0x77f525`-`0x77f52c`), never bit 0: they stay off the
     /// lifts.
@@ -715,22 +718,15 @@ mod tests {
         }
     }
 
-    /// A GameObject's deck, 40 yd square and facing up.
-    fn deck(x: f32, y: f32) -> impl Bundle {
-        let faces = Collider::trimesh(
-            vec![
-                Vec3::new(-20.0, 0.0, -20.0),
-                Vec3::new(20.0, 0.0, -20.0),
-                Vec3::new(20.0, 0.0, 20.0),
-                Vec3::new(-20.0, 0.0, 20.0),
-            ],
-            vec![[0, 2, 1], [0, 3, 2]],
-        );
-        (
-            crate::decal::PosedDecalSurface(faces),
-            Transform::from_xyz(x, y, 0.0),
-            Visibility::Inherited,
-        )
+    /// Stands a GameObject's deck, 40 yd square and facing up, or moves it there.
+    fn put_deck(world: &mut World, guid: u64, x: f32, y: f32, shown: bool) {
+        let pose = Transform::from_xyz(x, y, 0.0);
+        let mut map = world.get_resource_or_init::<FacetMap>();
+        map.put_deck(guid, 20.0, pose, shown);
+    }
+
+    fn take_deck(world: &mut World, guid: u64) {
+        world.resource_mut::<FacetMap>().take_object(guid);
     }
 
     /// A ground effect lies on a GameObject's world model (`0x7a6997`), not on a hidden one
@@ -780,13 +776,13 @@ mod tests {
             at
         };
         assert!(heights(&mut world).is_empty(), "no ground");
-        let ship = world.spawn(deck(0.0, 0.5)).id();
+        put_deck(&mut world, SHIP, 0.0, 0.5, true);
         assert_eq!(heights(&mut world), [0.5], "arrived");
-        world.get_mut::<Transform>(ship).unwrap().translation.y = 0.25;
+        put_deck(&mut world, SHIP, 0.0, 0.25, true);
         assert_eq!(heights(&mut world), [0.25], "moved");
-        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Hidden;
+        put_deck(&mut world, SHIP, 0.0, 0.25, false);
         assert!(heights(&mut world).is_empty(), "hidden");
-        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Inherited;
+        put_deck(&mut world, SHIP, 0.0, 0.25, true);
         assert_eq!(heights(&mut world), [0.25], "shown again");
 
         // A mark in the cached triangles, which a new projection takes away.
@@ -795,15 +791,14 @@ mod tests {
             draw(world);
             world.get::<GroundFxDecal>(effect).unwrap().cache[0].uv == [9.0; 2]
         };
-        let other = world.spawn(deck(300.0, 0.0)).id();
-        for x in [280.0, 100.0] {
-            world.get_mut::<Transform>(other).unwrap().translation.x = x;
+        for x in [300.0, 280.0, 100.0] {
+            put_deck(&mut world, NEAR, x, 0.0, true);
             assert!(marked(&mut world), "a ship {x} yards off");
         }
-        world.get_mut::<Transform>(other).unwrap().translation.x = 15.0;
+        put_deck(&mut world, NEAR, 15.0, 0.0, true);
         assert!(!marked(&mut world), "the ship under the effect");
-        world.despawn(other);
-        world.despawn(ship);
+        take_deck(&mut world, NEAR);
+        take_deck(&mut world, SHIP);
         assert!(heights(&mut world).is_empty(), "left");
     }
 
@@ -813,8 +808,8 @@ mod tests {
     fn a_shared_map_follows_a_deck_under_its_sheets() {
         use bevy::ecs::system::SystemState;
         let mut world = World::new();
-        let near = world.spawn(deck(0.0, 0.5)).id();
-        let ship = world.spawn(deck(300.0, 0.0)).id();
+        put_deck(&mut world, NEAR, 0.0, 0.5, true);
+        put_deck(&mut world, SHIP, 300.0, 0.0, true);
         let mut state: SystemState<WorldDecal> = SystemState::new(&mut world);
         let mut clusters = Vec::new();
         let mut draw = |world: &World, clusters: &mut Vec<Cluster>| {
@@ -839,14 +834,14 @@ mod tests {
             at
         };
         assert_eq!(draw(&world, &mut clusters), [0.5]);
-        world.get_mut::<Transform>(near).unwrap().translation.y = 0.25;
+        put_deck(&mut world, NEAR, 0.0, 0.25, true);
         assert_eq!(draw(&world, &mut clusters), [0.25], "moved");
         // A mark in the kept ground, which a new gather takes away.
         clusters[0].tris[0].0[0].color[1] = 9.0;
-        world.get_mut::<Transform>(ship).unwrap().translation.x = 200.0;
+        put_deck(&mut world, SHIP, 200.0, 0.0, true);
         assert_eq!(draw(&world, &mut clusters), [0.25]);
         assert_eq!(clusters[0].tris[0].0[0].color[1], 9.0, "the ship elsewhere");
-        world.entity_mut(near).insert(Visibility::Hidden);
+        put_deck(&mut world, NEAR, 0.0, 0.25, false);
         assert!(draw(&world, &mut clusters).is_empty(), "hidden");
     }
 
@@ -855,17 +850,17 @@ mod tests {
     #[test]
     fn overlapping_sheets_share_a_map() {
         use bevy::ecs::system::SystemState;
-        let (mut verts, mut faces) = (Vec::new(), Vec::new());
-        for z in -60..60 {
-            for x in -60..60 {
-                let i = verts.len() as u32;
+        let mut faces = Vec::new();
+        for z in -40..40 {
+            for x in -40..40 {
                 let at = |x: i32, z: i32| Vec3::new(x as f32 * 4.0, 0.0, z as f32 * 4.0);
-                verts.extend([at(x, z), at(x, z + 1), at(x + 1, z)]);
-                faces.push([i, i + 1, i + 2]);
+                faces.push([at(x, z), at(x, z + 1), at(x + 1, z)]);
             }
         }
         let mut world = World::new();
-        world.spawn((Collider::trimesh(verts, faces), GroundDecalSurface));
+        world
+            .get_resource_or_init::<FacetMap>()
+            .add_faces(&faces, 0x20);
         let mut state: SystemState<WorldDecal> = SystemState::new(&mut world);
         let ground = state.get(&world);
         let mut posed: Vec<Posed> = (0..8)
