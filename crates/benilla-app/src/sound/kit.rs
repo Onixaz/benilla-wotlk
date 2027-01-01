@@ -2004,7 +2004,8 @@ pub(super) fn apply_kit_debug(
     info!("sound debug: kit \"{query}\" played x{copies}");
 }
 
-/// Every live kit channel stops with the game (`0x40665a`), ahead of the glue screens' clicks.
+/// Every live kit channel stops with the game (`0x406650`), the advanced sounds with them
+/// (`0x40665a`), ahead of the glue screens' clicks.
 pub(crate) fn stop_all_channels(world: &mut World) {
     let Some(mut out) = world.get_non_send_resource_mut::<SoundOutput>() else {
         return;

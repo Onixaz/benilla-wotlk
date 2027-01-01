@@ -71,7 +71,7 @@ fn destroy(world: &mut World) {
     crate::ui_script::end_ui_session(world);
     shutdown_game_ui(world);
     // The zone sounds' shutdown takes their idle off the list (`0x4c9bf6`), then the water sounds'
-    // (`0x4d276f`); then every sound stops (`0x40665a`).
+    // (`0x4d276f`); then every sound stops (`0x406650`).
     unregister_idle(world, IdleHandler::ZoneSounds);
     unregister_idle(world, IdleHandler::WaterSounds);
     crate::sound::end_game(world);
@@ -100,7 +100,6 @@ pub(crate) fn destroy_game_head(world: &mut World) {
     // Our player goes with the object manager (`0x406601` -> `0x6e5090`), its world leave first.
     crate::cinematic::abandon_on_leaving_world(world);
     crate::ui_unit::destroy_active_player(world);
-    crate::net::clear_forced_reactions(world);
 }
 
 /// The object manager's destroy (`0x406601`) behind our player's: every object, live or parked,

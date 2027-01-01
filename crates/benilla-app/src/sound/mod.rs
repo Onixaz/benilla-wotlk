@@ -75,7 +75,7 @@ pub(crate) use water::{LineCrossings, SplashLine};
 pub(crate) use zone::clear_for_new_world;
 
 /// The sound half of the game's destroy: the zone sounds' shutdown (`0x4c9bf0`), then every sound's
-/// stop (`0x40665a`).
+/// stop (`0x406650`).
 pub(crate) fn end_game(world: &mut World) {
     zone::leave_world(world);
     reverb::leave_world(world);

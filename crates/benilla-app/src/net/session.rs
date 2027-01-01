@@ -550,8 +550,7 @@ fn on_reputations(
     }
 }
 
-/// The forced reactions empty with our player's destroy, whose world leave clears them
-/// (`0x5d24c0`).
+/// The forced reactions empty at the game UI's world leave (`0x528d1e` -> `0x5d24c0`).
 pub(crate) fn clear_forced_reactions(world: &mut World) {
     if let Some(mut reputations) = world.get_resource_mut::<Reputations>() {
         reputations.1.clear();

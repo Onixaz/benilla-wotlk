@@ -991,6 +991,7 @@ pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
         chat.leave_world();
     }
     // The modules' parts, inspect to the interaction close (`0x528cd3`-`0x528dce`).
+    crate::net::clear_forced_reactions(world);
     crate::ui_battlefield::leave_world(world);
     super::live::fire_handler_events(world);
     // The focus outside the group cleared (`0x528e44`).
@@ -1704,6 +1705,9 @@ mod tests {
             world.insert_resource(PossessSpell(42, false));
             world.insert_resource(crate::net::SelfGuid(Some(7)));
             world.insert_resource(crate::vehicle::MoverGlobal(7));
+            let mut reputations = crate::net::Reputations::default();
+            reputations.1.push((54, 4));
+            world.insert_resource(reputations);
             let mut follow = crate::player::FollowState::default();
             follow.start(42, 0);
             world.insert_resource(follow);
@@ -1742,6 +1746,12 @@ mod tests {
         let mut world = world_at();
         crate::ui_unit::destroy_active_player(&mut world);
         assert_eq!(seen(&world), format!("PLAYER_REGEN_ENABLED {leave}"));
+        // The reputation's part of the leave (`0x528d1e` -> `0x5d24c0`).
+        let forced = |world: &World| {
+            let reputations = world.resource::<crate::net::Reputations>();
+            reputations.forced_reaction(54)
+        };
+        assert_eq!(forced(&world), None, "the forced reactions clear");
         assert!(!run_leave_world_sweep(&mut world), "once per world");
 
         // The quit and the logout: the player's destroy, then the shutdown with no player.
@@ -1772,6 +1782,7 @@ mod tests {
                  {leave_unfocused} PLAYER_LOGOUT"
             )
         );
+        assert_eq!(forced(&world), None, "at a `/reload` too");
 
         // The leave's gate passes the active player (`0x52d321`-`0x52d333`) and its summon
         // (`0x52d33b`-`0x52d376`), so a focus on either is kept (`0x528e4e`).
