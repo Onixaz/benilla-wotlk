@@ -238,8 +238,8 @@ fn apply_write(lua: &Lua, entries: &[(u32, u32)]) {
     crate::script::tick::fire_event_into(lua, "PET_BAR_UPDATE", Vec::new());
 }
 
-/// `TogglePetAutocast`'s cursor fork (`0x5d6763`-`0x5d6781`): the cursor clears whatever it held, and a pet action held before drops on `slot` with no pickup gate; whether one was held.
-pub(crate) fn toggle_cursor_fork(lua: &Lua, slot: u32) -> bool {
+/// The cursor fork of `TogglePetAutocast` (`0x5d6763`-`0x5d6781`) and `CastPetAction` (`0x5d6867`-`0x5d687f`): the cursor clears whatever it held, and a pet action held before drops on `slot` with no pickup gate; whether one was held.
+pub(crate) fn drop_held_on(lua: &Lua, slot: u32) -> bool {
     let held = held_pet_action(lua);
     super::clear_cursor(&mut crate::script::model_mut_of(lua));
     let Some(held) = held else {
@@ -390,6 +390,33 @@ mod tests {
                 "one pair, 0-based, the id zeroed and everything else kept"
             );
         });
+    }
+
+    /// `CastPetAction` with a pet action held drops it on the slot and presses nothing (`0x5d6854`-`0x5d688c`), unless the pet is possessed or missing.
+    #[test]
+    fn a_press_with_a_pet_action_held_drops_it() {
+        for allowed in [true, false] {
+            let s = UiScript::new().unwrap();
+            let mut pets_v = crate::script::live::lend_pets(true, true, true, hunter_bar());
+            crate::script::live::lending(&mut pets_v, || {
+                s.run("PickupPetAction(4)").unwrap();
+            });
+            crate::script::live::take_test_pet_writes();
+            // The pickup blanked slot 4.
+            let mut bar = hunter_bar();
+            bar[3] = view(CLAW & 0xFFFF_0000, "");
+            let mut pets_v = crate::script::live::lend_pets(true, true, allowed, bar);
+            crate::script::live::lending(&mut pets_v, || {
+                s.run("CastPetAction(5)").unwrap();
+            });
+            let wrote = crate::script::live::take_test_pet_writes();
+            assert_eq!(!wrote.is_empty(), allowed, "{wrote:?}");
+            let held = match s.cursor_payload() {
+                Some(CursorPayload::PetAction(held)) => held.packed,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(held, if allowed { GROWL } else { CLAW });
+        }
     }
 
     #[test]

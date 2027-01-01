@@ -18,7 +18,7 @@ mod pet;
 
 pub(crate) use bar::use_action_places;
 pub(crate) use drag::{abandon_drags, arm_drag, end_drag, start_next_drag, DragRecord};
-pub(crate) use pet::toggle_cursor_fork;
+pub(crate) use pet::drop_held_on;
 
 /// Sentinel bag id for the player's equipped slots, whose `slot` is a 1-based inventory slot id
 /// (`GetInventorySlotInfo`'s, HeadSlot = 1). Never a Lua value, and disjoint from every real bag
@@ -104,6 +104,8 @@ pub struct CursorItem {
     pub bag: i64,
     /// The 1-based source slot.
     pub slot: u32,
+    /// The item object's guid, which the slot check reads its container count by (`0x513680`, `0x6d4a54`); 0 in a fixture.
+    pub guid: u64,
     pub item_id: u32,
     pub texture: Option<String>,
     pub link: Option<String>,
@@ -111,9 +113,8 @@ pub struct CursorItem {
     pub count: Option<u32>,
     /// Quality (0..6) at pickup, for a world drop's `DELETE_ITEM_CONFIRM`.
     pub quality: Option<u32>,
-    /// The 1-based inventory slot ids the item can be equipped into, empty if none: the paper
-    /// doll's place and `CursorCanGoInSlot` read it.
-    pub equip_slots: Vec<u8>,
+    /// The source view's equip-check facts, the stand-in when no live view is lent (`0x7082b0`).
+    pub equip: super::EquipFacts,
     /// Whether `PlaceAction` accepts it, its only item filter.
     pub bar_placeable: bool,
 }
@@ -129,7 +130,7 @@ pub(super) fn held_count(model: &super::Model, item: &CursorItem) -> u32 {
         .map_or(1, |s| s.count.max(1))
 }
 
-/// A spell payload, mode 3, from `PickupSpell` on the player's spellbook.
+/// A spell payload, mode 3, from `PickupSpell` on the player's spellbook, a companion pickup or a learn's placement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CursorSpell {
     pub book_slot: u32,
@@ -305,6 +306,14 @@ pub(crate) fn guid_at(model: &Model, bag: i64, slot: u32) -> Option<u64> {
     }
     let held = super::container::live_slot(model, bag, slot)?;
     (held.item_id != 0).then_some(held.guid)
+}
+
+/// Whether the slot holds the held item itself, by guid (`0x5d8240`, `0x5e8950`, `0x51a48e`, `0x5e8e15`); a zero-guid fixture compares its source slot.
+pub(crate) fn holds_item_at(model: &Model, held: &CursorItem, bag: i64, slot: u32) -> bool {
+    if held.guid != 0 {
+        return guid_at(model, bag, slot) == Some(held.guid);
+    }
+    held.bag == bag && held.slot == slot
 }
 
 /// Whether the item at `(bag, slot)` is locked (`item+0x394` bit 0), beside what its slot's own read reports.
@@ -667,13 +676,14 @@ pub(crate) fn split_container_item(
     let item = CursorItem {
         bag,
         slot,
+        guid: s.guid,
         item_id: s.item_id,
         texture: s.texture.clone(),
         link: s.link.clone(),
         quality: s.quality,
         count: (n < s.count).then_some(n),
         bar_placeable: s.bar_placeable,
-        equip_slots: s.equip_slots.clone(),
+        equip: s.equip,
     };
     clear_cursor(model);
     // A targeting cursor stops after the clear (`0x5d85f4`).
@@ -769,6 +779,31 @@ impl super::UiScript {
         if holds {
             clear_cursor(&mut self.model_mut());
         }
+    }
+
+    /// A learned first rank's placement: the spell onto the cursor through its setter (`0x542ddd` -> `0x520960`), which leaves the cursor alone for a spell with no `icon` (`0x5209ff`), then `PlaceAction` on the 1-based `action` (`0x542de3` -> `0x5ab120`).
+    pub fn place_learned_spell(&mut self, spell_id: u32, icon: Option<String>, action: u32) {
+        let mut changed = Vec::new();
+        let placed = {
+            let mut model = self.model_mut();
+            if let Some(texture) = icon.filter(|i| !i.is_empty()) {
+                set_cursor(
+                    &mut model,
+                    CursorPayload::Spell(CursorSpell {
+                        book_slot: 0,
+                        book_type: "spell".to_string(),
+                        spell_id,
+                        texture: Some(texture),
+                        passive: false,
+                    }),
+                );
+            }
+            bar::place_action(&mut model, action, &mut changed)
+        };
+        if let Err(line) = placed {
+            super::ui_errors::show_line_now(self.lua(), line);
+        }
+        super::action_slots::signal_all(self.lua(), changed);
     }
 
     /// The object click's clear (`0x527870`): only a virtual item clears (`0x527873` ->
@@ -1074,7 +1109,7 @@ mod tests {
                 item_id: 117,
                 link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
                 locked: false,
-                equip_slots: Vec::new(),
+                equip: Default::default(),
                 cooldown: None,
                 readable: false,
                 creator: None,
@@ -1148,12 +1183,13 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: Some("|Hitem:117|h[Tough Jerky]|h".into()),
             count: None,
             quality: Some(3),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         }));
         assert!(s.eval::<bool>("return CursorHasItem()").unwrap());
         assert!(!s.eval::<bool>("return CursorHasSpell()").unwrap());
@@ -1241,12 +1277,13 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: None,
             count: None,
             quality: None,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         });
         for (pick, prompts) in [
             (WorldPick::Terrain, true),
@@ -1344,12 +1381,13 @@ mod tests {
         s.set_cursor_for_test(CursorPayload::Item(CursorItem {
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
             count: None,
             quality: Some(1),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             bar_placeable: true,
         }));
         assert_eq!(
@@ -1683,12 +1721,13 @@ mod tests {
         let item = CursorPayload::Item(CursorItem {
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 159,
             texture: None,
             link: None,
             count: None,
             quality: None,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             bar_placeable: true,
         });
         for (payload, clears) in [

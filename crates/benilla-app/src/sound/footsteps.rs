@@ -6,7 +6,8 @@
 //! the reference's -1 and is silent.
 //!
 //! Only `$FSD` sounds; the per-foot side tags (`$FL`, `$FR`, `$SL`, …) go to the visual footfall
-//! ([`crate::footprints`]) and play nothing ([`crate::creature_anim::is_footstep_sound`]).
+//! ([`crate::units::footprints`]) and play nothing
+//! ([`crate::units::creature_anim::is_footstep_sound`]).
 //!
 //! `$FSD` plays an armor foley and then the terrain step. The foley is the reference's first act
 //! after the state gates (`0x74729e`), ahead of the class gate, so a class-0 creature still
@@ -36,17 +37,15 @@ use bevy::prelude::*;
 
 use benilla_formats::FootstepCatalog;
 
-use crate::creature_anim::select::unify;
-use crate::creature_anim::{is_footstep_sound, move_flags, AnimSoundEvent, MovementState};
-use crate::entities::Creatures;
 use crate::items::Items;
-use crate::net::{
-    CreatureSwimming, NetCommands, NetEntity, ObjectStore, RemoteMotion, SelfPlayer, Spline,
-    UnitMoveModes,
-};
-use crate::unit_liquid::{UnitLiquid, UnitLiquids, SURFACE_EPS};
+use crate::net::{CreatureSwimming, RemoteMotion, Spline, UnitMoveModes};
+use crate::units::creature_anim::select::unify;
+use crate::units::creature_anim::{is_footstep_sound, move_flags, AnimSoundEvent, MovementState};
+use crate::units::entities::Creatures;
+use crate::units::unit_liquid::{UnitLiquid, UnitLiquids, SURFACE_EPS};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
+use benilla_session::net::{NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 
@@ -54,7 +53,7 @@ use super::creature::Voices;
 use super::kit::{play_kit_ext, Bus, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};
 use super::{AudioListener, SoundConfig, SoundOutput};
 
-/// The terrain-chain catalog; [`crate::footprints`] reads its `TerrainType.Flags` gate too.
+/// The terrain-chain catalog; [`crate::units::footprints`] reads its `TerrainType.Flags` gate too.
 #[derive(Resource)]
 pub(crate) struct Footsteps(pub(crate) FootstepCatalog);
 
@@ -106,7 +105,7 @@ fn step_kit(
 /// your own character.
 type RootState = (
     (&'static NetEntity, &'static GlobalTransform),
-    Option<&'static crate::vehicle::Passenger>,
+    Option<&'static crate::units::vehicle::Passenger>,
     Option<&'static ObjectStore>,
     Option<&'static MovementState>,
     Option<&'static RemoteMotion>,
@@ -121,7 +120,7 @@ type RootState = (
 type FoleyTables<'w> = (
     Option<Res<'w, super::Materials>>,
     Option<Res<'w, Creatures>>,
-    Option<Res<'w, crate::entities::ItemDisplays>>,
+    Option<Res<'w, crate::units::entities::ItemDisplays>>,
 );
 
 fn footstep_sounds(
@@ -330,6 +329,7 @@ pub(crate) mod tests {
                 group_bounds: vec![bounds],
                 group_flags: vec![0x8],
                 ground_types: vec![terrain],
+                blended: Vec::new(),
                 portals: Default::default(),
                 loaded: true,
                 groups: vec![Some(Arc::new(group))],
@@ -518,7 +518,7 @@ pub(crate) mod tests {
             world.insert_resource(Footsteps(steps));
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(NetCommands(crossbeam_channel::unbounded().0));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             world.init_resource::<Messages<AnimSoundEvent>>();
             // A display whose voice has a character's footstep class.
             let net = NetEntity {
@@ -534,7 +534,7 @@ pub(crate) mod tests {
             if marked {
                 world
                     .entity_mut(rider)
-                    .insert(crate::entities::NoLiquidFlags);
+                    .insert(crate::units::entities::NoLiquidFlags);
             }
             world.write_message(AnimSoundEvent {
                 entity: mount,
@@ -614,7 +614,7 @@ pub(crate) mod tests {
             world.insert_resource(Footsteps(steps));
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(super::super::Materials(materials));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
             world.insert_resource(NetCommands(tx));
             let mut items = Items::default();
@@ -688,7 +688,7 @@ pub(crate) mod tests {
                 items.insert_template(CHEST, Some(plate));
             }
             world.insert_resource(items);
-            let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            let mut displays = crate::units::entities::ItemDisplays::icons_for_tests(
                 benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
             );
             let row = benilla_formats::ItemDbcRow {
@@ -716,11 +716,13 @@ pub(crate) mod tests {
                 world.entity_mut(unit).insert(SelfPlayer);
             }
             if seated {
-                world.entity_mut(unit).insert(crate::vehicle::Passenger {
-                    vehicle: 1,
-                    seat: 0,
-                    state: crate::vehicle::SEATED,
-                });
+                world
+                    .entity_mut(unit)
+                    .insert(crate::units::vehicle::Passenger {
+                        vehicle: 1,
+                        seat: 0,
+                        state: crate::units::vehicle::SEATED,
+                    });
             }
             let steps_as = if mounted {
                 let mount = (net(EntityKind::Unit), GlobalTransform::default());

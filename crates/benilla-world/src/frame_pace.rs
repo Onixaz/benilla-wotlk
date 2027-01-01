@@ -162,7 +162,7 @@ pub(crate) fn pace_virtual_time(
     *generic = virt.as_generic();
 }
 
-/// The most physics catch-up one frame runs: the collision step has no reference clock to follow.
+/// The most fixed-step catch-up one frame runs: no step of the game's runs in them.
 const MAX_FIXED_CATCH_UP: Duration = Duration::from_millis(250);
 
 /// Takes Bevy's 250 ms cap off the virtual clock.

@@ -21,7 +21,6 @@ fn sim_app() -> App {
         .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
         .init_resource::<crate::liquid::Underwater>()
         .init_resource::<crate::liquid::WaterIndex>()
-        .init_resource::<avian3d::collider_tree::ColliderTrees>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(100),
         ))
@@ -457,6 +456,62 @@ fn a_pour_and_a_childs_pour_start_half_an_interval_in() {
     }
     assert_eq!(born, Some(300), "the step that passes 250 ms");
     assert_eq!(child_born, Some(500), "250 ms of its parent's particle");
+}
+
+/// Births of an emitter of `rate` a second 100 yd off over 2 s, and of its child emitter of the
+/// same rate, marked [`FullEmissionRate`] or not.
+fn births_at_100_yd(marked: bool) -> (usize, usize) {
+    let mut app = sim_app();
+    let at = benilla_assets::coords::wow_to_bevy([100.0, 0.0, 0.0]);
+    let e = spawn_framed(&mut app, EmitterFrames::default(), at, None);
+    let mut def = crate::testing::plain_particle_def();
+    def.timing = benilla_formats::EmitTiming::constant(40.0);
+    def.params = benilla_formats::EmitParams::constant(ParamsNow {
+        lifespan: 60.0,
+        ..crate::testing::particle_params_now()
+    });
+    {
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        c.def.timing = def.timing.clone();
+        c.def.params = def.params.clone();
+        c.children = vec![ChildEmitter::bare(def)];
+    }
+    if marked {
+        app.world_mut().entity_mut(e).insert(FullEmissionRate);
+    }
+    // The first update steps no time.
+    for _ in 0..21 {
+        app.update();
+    }
+    let c = cloud(&app, e);
+    (c.live(), c.children[0].particles.len())
+}
+
+/// The distance factor is 0.25 at 100 yd (`0x97d8dc`-`0x97d919`), and an emitter with the flag
+/// skips it (`0x97d8cf`).
+#[test]
+fn a_full_rate_emitter_keeps_its_rate_at_100_yd() {
+    let (marked, _) = births_at_100_yd(true);
+    let (unmarked, _) = births_at_100_yd(false);
+    assert_eq!((marked, unmarked), (80, 20));
+}
+
+/// A recursion model's emitters never take the flag from their parent's, which `0x6f75f0` walks
+/// alone: a particle of either parent births at the factor's quarter.
+#[test]
+fn a_full_rate_emitters_children_still_thin_out() {
+    let (marked, marked_child) = births_at_100_yd(true);
+    let (unmarked, unmarked_child) = births_at_100_yd(false);
+    // Four times the parents, so about four times the children, never sixteen.
+    let per_parent = |child: usize, parent: usize| child as f32 / parent as f32;
+    let (a, b) = (
+        per_parent(marked_child, marked),
+        per_parent(unmarked_child, unmarked),
+    );
+    assert!(
+        (a / b - 1.0).abs() < 0.1,
+        "{marked_child}/{marked} against {unmarked_child}/{unmarked}"
+    );
 }
 
 /// A baked attachment visibility table whose id 0 holds a constant `shown` byte.
@@ -1931,6 +1986,144 @@ fn an_ended_effects_particles_follow_its_parents_alpha() {
             cloud(&app, e).alpha,
             shown,
             "the parent is gone too: Benilla's choice"
+        );
+    }
+}
+
+/// A frame scene's model on a booth's layer: a unit under the frame's root, a joint with no
+/// visibility of its own under the unit and a kit model hung there, a cloud on the unit's body
+/// and one on the kit model, both in the frame's scene. Returns `(root, unit, [body, kit])`.
+fn frame_model_clouds(app: &mut App) -> (Entity, Entity, [Entity; 2]) {
+    use crate::scene_list::FrameSceneMember;
+    use bevy::camera::visibility::RenderLayers;
+    let layer = RenderLayers::layer(5);
+    app.world_mut().spawn((
+        bevy::camera::Camera3d::default(),
+        Camera::default(),
+        GlobalTransform::IDENTITY,
+        layer.clone(),
+    ));
+    let center = benilla_assets::coords::wow_to_bevy([10.0, 0.0, 0.0]);
+    let at = GlobalTransform::from_translation(center);
+    let root = app.world_mut().spawn((at, Visibility::Visible)).id();
+    let unit = app
+        .world_mut()
+        .spawn((at, Visibility::Inherited, ChildOf(root)))
+        .id();
+    let joint = app.world_mut().spawn((at, ChildOf(unit))).id();
+    let kit = app
+        .world_mut()
+        .spawn((at, Visibility::Inherited, ChildOf(joint)))
+        .id();
+    let clouds = [unit, kit].map(|model| {
+        let e = spawn_framed(
+            app,
+            EmitterFrames {
+                owner: Some((model, [0.0; 3])),
+                anchor: Some(model),
+                alpha: Some(model),
+                on_owner_loss: OwnerLoss::Free,
+                ..default()
+            },
+            center,
+            None,
+        );
+        app.world_mut()
+            .entity_mut(e)
+            .insert((layer.clone(), FrameSceneMember));
+        e
+    });
+    (root, unit, clouds)
+}
+
+/// The draws `e` made since the stream was last emptied.
+fn draws_of(app: &App, e: Entity) -> usize {
+    let q = app.world().resource::<buffer::EffectQuads>();
+    q.draws.iter().filter(|d| d.main_entity == e).count()
+}
+
+fn empty_stream(app: &mut App) {
+    *app.world_mut().resource_mut::<buffer::EffectQuads>() = buffer::EffectQuads::default();
+}
+
+/// A frame scene's model out of its frame's walk (a select record another one replaced:
+/// `0x827560` at `0x4e3d1c`/`0x4e3d3e`; the walk `0x828a00`, children at `0x828f30`-`0x828f5e`)
+/// neither ticks nor draws its clouds, its kit model's under a joint included, though its booth
+/// camera draws. Back in the walk, its first animate steps them by the whole time it was away
+/// (scene time less `model+0x8c`, `0x828ccc`-`0x828cfe`), in tenths up to their lifespan
+/// (`0x97acb0`): a one-second cloud away three seconds comes back as if it had run all along.
+#[test]
+fn a_frame_models_clouds_out_of_its_walk_hold_and_catch_up_on_return() {
+    let mut app = sim_app();
+    let (_, unit, clouds) = frame_model_clouds(&mut app);
+    for _ in 0..4 {
+        app.update();
+    }
+    let held = clouds.map(|e| pool(&app, e));
+    for (live, age) in held {
+        assert!(
+            live > 0 && age > 0.0,
+            "in the walk they emit ({live}, {age})"
+        );
+    }
+    assert!(clouds.iter().all(|&e| draws_of(&app, e) > 0), "and draw");
+    assert!(
+        clouds.iter().all(|&e| cloud(&app, e).walked_in_frame()),
+        "the click's frame may withdraw what they drew"
+    );
+    app.world_mut().entity_mut(unit).insert(Visibility::Hidden);
+    empty_stream(&mut app);
+    for _ in 0..30 {
+        app.update();
+    }
+    for (e, was) in clouds.iter().zip(held) {
+        assert_eq!(pool(&app, *e), was, "out of the walk, pool and age hold");
+        assert_eq!(draws_of(&app, *e), 0, "and nothing draws");
+        assert!(!cloud(&app, *e).walked_in_frame(), "nothing to withdraw");
+    }
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(Visibility::Inherited);
+    empty_stream(&mut app);
+    app.update();
+    for (&e, (_, age)) in clouds.iter().zip(held) {
+        let (live, oldest) = pool(&app, e);
+        // 3.1 s at a one-second life: ten tenths, every held particle gone, a full second of
+        // births at ten a second.
+        assert!(
+            live >= 9 && oldest > 0.8,
+            "back, it stepped by the time away ({live} live, oldest {oldest}, was {age})"
+        );
+        assert!(draws_of(&app, e) > 0, "and draws that frame");
+        assert!(cloud(&app, e).walked_in_frame());
+    }
+}
+
+/// A model under a stage whose art is still coming is passed over with all on it (`0x828a0c`-
+/// `0x828a12`): its clouds hold, then catch up once the stage stands.
+#[test]
+fn a_frame_models_clouds_hold_on_a_stage_still_loading() {
+    let mut app = sim_app();
+    let (root, _, clouds) = frame_model_clouds(&mut app);
+    app.world_mut()
+        .entity_mut(root)
+        .insert(crate::scene_list::FrameUnloaded);
+    for _ in 0..6 {
+        app.update();
+    }
+    for e in clouds {
+        assert_eq!(pool(&app, e), (0, 0.0), "on a loading stage nothing emits");
+        assert_eq!(draws_of(&app, e), 0, "or draws");
+    }
+    app.world_mut()
+        .entity_mut(root)
+        .remove::<crate::scene_list::FrameUnloaded>();
+    app.update();
+    for e in clouds {
+        let (live, oldest) = pool(&app, e);
+        assert!(
+            live >= 4 && oldest > 0.3,
+            "the stage up, they step by the wait ({live} live, oldest {oldest})"
         );
     }
 }

@@ -13,12 +13,12 @@ export LC_ALL=C
 field() { grep -m1 "^$2" "$1" 2>/dev/null | sed -E "s/^$2[[:space:]]*=[[:space:]]*\"//; s/\".*$//"; }
 
 # The crates that build Bevy, one per line: a crate whose `[dependencies]` (target-specific ones
-# included, dev- and build-dependencies not) name Bevy or avian3d, or a workspace crate that does.
+# included, dev- and build-dependencies not) name Bevy, or a workspace crate that does.
 bevy_crates() {
   awk '
     FNR == 1 { split(FILENAME, p, "/"); c = p[2]; deps = 0 }
     /^\[/ { deps = ($0 ~ /^\[(target\..*\.)?dependencies\]$/); next }
-    deps && /^(bevy|bevy_[a-z_]+|avian3d)[.[:space:]=]/ { bevy[c] = 1 }
+    deps && /^(bevy|bevy_[a-z_]+)[.[:space:]=]/ { bevy[c] = 1 }
     deps && match($0, /^benilla[-a-z0-9]*[.[:space:]=]/) {
       d = substr($0, 1, RLENGTH - 1); edge[++n] = c SUBSEP d
     }
@@ -32,6 +32,21 @@ bevy_crates() {
       } while (grew)
       for (c in bevy) print c
     }' crates/*/Cargo.toml
+}
+
+# The modules a file declares, on one line. A `#[cfg(…)]` line binds the `mod` it heads; other
+# attributes between them keep it bound.
+modules() {
+  awk '
+    /^[[:space:]]*#\[cfg\(test\)\]/ { test = 1; next }
+    /^[[:space:]]*#\[cfg\(feature = "dev"\)\]/ { dev = 1; next }
+    /^[[:space:]]*(pub(\([a-z]+\))? )?mod [a-z_0-9]+;/ {
+      name = $0; sub(/;.*/, "", name); sub(/.*mod /, "", name)
+      if (!test) print name (dev ? " (dev)" : "")
+      test = dev = 0; next
+    }
+    /^[[:space:]]*#\[/ { next }
+    { test = dev = 0 }' "$1" | sort | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }'
 }
 
 # The plugins a file registers, in order, one `- Name` line each: its `add_plugins(…)` calls, or
@@ -88,6 +103,11 @@ plugins() {
   plugins crates/benilla-world/src/world_plugins.rs WorldPlugins
   echo
 
+  echo "### \`ScenePlugins\`, the scene (\`crates/benilla-scene/src/lib.rs\`)"
+  echo
+  plugins crates/benilla-scene/src/lib.rs ScenePlugins
+  echo
+
   echo "### \`GamePlugins\`, the game (\`crates/benilla-app/src/game_plugins.rs\`)"
   echo
   plugins crates/benilla-app/src/game_plugins.rs GamePlugins
@@ -122,18 +142,15 @@ plugins() {
   for lib in crates/*/src/lib.rs crates/*/src/main.rs; do
     [ -f "$lib" ] || continue
     crate=$(echo "$lib" | sed -E 's@crates/([^/]+)/.*@\1@')
-    # A `#[cfg(…)]` line binds the `mod` it heads; other attributes between them keep it bound.
-    mods=$(awk '
-      /^[[:space:]]*#\[cfg\(test\)\]/ { test = 1; next }
-      /^[[:space:]]*#\[cfg\(feature = "dev"\)\]/ { dev = 1; next }
-      /^[[:space:]]*(pub(\([a-z]+\))? )?mod [a-z_0-9]+;/ {
-        name = $0; sub(/;.*/, "", name); sub(/.*mod /, "", name)
-        if (!test) print name (dev ? " (dev)" : "")
-        test = dev = 0; next
-      }
-      /^[[:space:]]*#\[/ { next }
-      { test = dev = 0 }' "$lib" | sort | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
+    mods=$(modules "$lib")
     [ -n "$mods" ] && echo "- **$crate** ($(basename "$lib")): $mods"
+    # benilla-app sorts its modules into folders, so each folder's are listed under it.
+    [ "$crate" = benilla-app ] || continue
+    for f in crates/benilla-app/src/*/mod.rs crates/benilla-app/src/*.rs; do
+      case "$f" in */lib.rs) continue ;; */mod.rs) name=$(basename "$(dirname "$f")") ;; *) name=$(basename "$f" .rs) ;; esac
+      mods=$(modules "$f")
+      [ -n "$mods" ] && printf '%s\t%s\n' "$name" "$mods"
+    done | sort | awk -F'\t' '{ print "  - `" $1 "/`: " $2 }'
   done
   echo
 
@@ -186,9 +203,9 @@ plugins() {
   echo
   # Match any quoted "WOW_*" literal: reads also go through helpers (`knob("WOW_FX_AGE", …)`), and
   # doc comments write the unquoted form. A literal ending in `_` is a prefix match, not a switch.
-  # The probe registry `capture/probe_env.rs` is a table, not a read site, so it is left out.
+  # The probe registry `dev/capture/probe_env.rs` is a table, not a read site, so it is left out.
   grep -rHoE '"WOW_[A-Z0-9_]*[A-Z0-9]"' crates --include='*.rs' 2>/dev/null \
-    | grep -v '^crates/benilla-app/src/capture/probe_env\.rs:' \
+    | grep -v '^crates/benilla-app/src/dev/capture/probe_env\.rs:' \
     | sed -E 's@^crates/@@; s/:"/\t/; s/"$//' \
     | awk -F'\t' '{print $2 "\t" $1}' | sort -u \
     | awk -F'\t' '$1 != v { if (v) print line; v = $1; line = "- `" $1 "` — " $2; next }

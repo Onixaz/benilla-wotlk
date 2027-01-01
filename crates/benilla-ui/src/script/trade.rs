@@ -5,6 +5,7 @@
 //! enchant slot; an empty or out-of-range slot answers nil. The partner rides the `"npc"` unit,
 //! which the app points at them.
 
+use crate::script::binding_abi::opt_string;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::flag;
@@ -208,13 +209,6 @@ fn miss_tuple(n: usize) -> mlua::Result<MultiValue> {
     let mut out = vec![Value::Nil, Value::Nil, Value::Integer(0), Value::Integer(0)];
     out.resize(n, Value::Nil);
     Ok(MultiValue::from_vec(out))
-}
-
-fn opt_string(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
-    Ok(match s {
-        Some(s) => Value::String(lua.create_string(s)?),
-        None => Value::Nil,
-    })
 }
 
 /// Slot 7's enchant text: the window spell's record name, nil with none (`0x587e05`, `0x588019`).
@@ -616,12 +610,13 @@ pub(super) fn use_container_item(
         CursorItem {
             bag,
             slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.texture,
             link: s.link,
             count: None,
             quality: s.quality,
-            equip_slots: s.equip_slots,
+            equip: s.equip,
             bar_placeable: s.bar_placeable,
         },
     );
@@ -1917,12 +1912,13 @@ mod tests {
         s.model_mut().cursor = Some(CursorPayload::Item(CursorItem {
             bag: cursor::EQUIPMENT_BAG,
             slot: 20,
+            guid: 0,
             item_id: 4500,
             texture: None,
             link: None,
             count: None,
             quality: None,
-            equip_slots: vec![20, 21, 22, 23],
+            equip: crate::script::EquipFacts::inventory(18),
             bar_placeable: true,
         }));
         s.run("ClickTradeButton(1)").unwrap();

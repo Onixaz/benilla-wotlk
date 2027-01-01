@@ -1,15 +1,15 @@
 //! [`WorldPoint`]: what is at a point and where a subject is, asked of the world rather than of one
 //! subsystem: liquid and its surface height, whose room it is, what the eye is submerged in, the
 //! nearest audible water. The subject is an [`Entity`] or a role, never an engine component.
-//! `terrain_height_under` reads the MCNK heightfield, not the physics trimesh that
-//! `WorldCollision` traces, and the two may differ.
+//! `terrain_height_under` reads the MCNK heightfield alone, not what `WorldCollision` traces.
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::liquid::{
-    camera_claim, describe_at, liquid_at, liquid_from, player_claim, unit_claim, LiquidClaim,
-    LiquidHit, LiquidSoundSource, RoomPlacements, Underwater, WaterChunkInfo,
+    camera_claim, claim_in_doubt, describe_at, liquid_at, liquid_from, player_claim, room_claim,
+    unit_claim, LiquidClaim, LiquidHit, LiquidSoundSource, RoomPlacements, Underwater,
+    WaterChunkInfo,
 };
 use crate::surface::SurfaceUnderfoot;
 use crate::terrain_stream::CurrentArea;
@@ -43,7 +43,7 @@ pub struct WorldPoint<'w, 's> {
     placements: RoomPlacements<'w, 's>,
     player_room: Res<'w, PlayerWmoRoom>,
     eye_room: Res<'w, CameraInteriorClaim>,
-    unit_rooms: Query<'w, 's, &'static UnitWmoRoom>,
+    unit_rooms: Query<'w, 's, Ref<'static, UnitWmoRoom>>,
     units: Query<'w, 's, &'static crate::world_unit::WorldUnit>,
     underwater: Res<'w, Underwater>,
     surface: SurfaceUnderfoot<'w, 's>,
@@ -53,6 +53,8 @@ pub struct WorldPoint<'w, 's> {
     interior: Res<'w, CurrentAreaInterior>,
     wmo_group: Res<'w, CurrentWmoGroup>,
     wmo_areas: Option<Res<'w, crate::wmo_portal::WmoAreas>>,
+    /// The player's height, for its link point.
+    viewer: Res<'w, crate::view::Viewer>,
 }
 
 /// Seeds a headless `World` (a `RunSystemOnce` harness runs no startup plugins) with every resource
@@ -70,6 +72,7 @@ pub fn init_world_point_resources(world: &mut bevy::prelude::World) {
     world.init_resource::<CurrentAreaInterior>();
     world.init_resource::<CurrentWmoGroup>();
     world.init_resource::<crate::terrain_stream::FacetMap>();
+    world.init_resource::<crate::view::Viewer>();
 }
 
 /// Lay a still 20 yd square of `kind` round the WoW origin at height `z`, outdoors, in a world seeded
@@ -104,12 +107,31 @@ pub struct NearestLiquid {
 }
 
 impl WorldPoint<'_, '_> {
+    /// Whose liquid answers for `who` standing at `wow`: [`Self::claim`], unless that room's claim
+    /// may be a step old here, when `who` is linked anew first (`0x7a1bc0`).
+    pub fn claim_at(&self, who: Subject, wow: [f32; 3]) -> LiquidClaim {
+        let claim = self.claim(who);
+        let height = match who {
+            Subject::Player => self.viewer.height,
+            Subject::Unit(e) => self.unit_height(e),
+            // The eye's claim is cast after the camera has moved.
+            Subject::Eye => return claim,
+        };
+        if !claim_in_doubt(self.over(wow), wow, claim) {
+            return claim;
+        }
+        let mid = wow_to_bevy(wow) + Vec3::Y * (height * 0.5);
+        room_claim(self.surface.interior_room(mid), &self.placements)
+    }
+
     /// Whose liquid answers for `who`.
     pub fn claim(&self, who: Subject) -> LiquidClaim {
         match who {
             Subject::Player => player_claim(&self.player_room, &self.placements),
             Subject::Eye => camera_claim(&self.eye_room, &self.placements),
-            Subject::Unit(e) => unit_claim(self.unit_rooms.get(e).ok(), &self.placements),
+            Subject::Unit(e) => {
+                unit_claim(self.unit_rooms.get(e).ok().as_deref(), &self.placements)
+            }
         }
     }
 
@@ -124,7 +146,7 @@ impl WorldPoint<'_, '_> {
     /// The liquid `wow` is in for this subject, lava and slime included, as a body's map entity
     /// records it (`0x7a1bc0`); [`liquid_at`] says which one answers where surfaces stack.
     pub fn liquid_at(&self, who: Subject, wow: [f32; 3]) -> Option<LiquidHit> {
-        self.liquid_at_claimed(self.claim(who), wow)
+        self.liquid_at_claimed(self.claim_at(who, wow), wow)
     }
 
     /// [`Self::liquid_at`] for a claim the caller already holds from [`Self::claim`], so a caller
@@ -153,6 +175,17 @@ impl WorldPoint<'_, '_> {
         (!buried).then_some(hit)
     }
 
+    /// Whether a liquid surface came, went or moved since the asking system last ran.
+    pub fn liquids_changed(&self) -> bool {
+        self.index.is_changed()
+    }
+
+    /// Whether `unit`'s room was claimed anew since the asking system last ran, as each is when a
+    /// building comes or goes.
+    pub fn room_changed(&self, unit: Entity) -> bool {
+        self.unit_rooms.get(unit).is_ok_and(|r| r.is_changed())
+    }
+
     /// The liquid at a bare point, no subject's room: the world's own query (`0x77f360` ->
     /// `0x7a0b00`), which asks no ground check.
     pub fn liquid_at_point(&self, wow: [f32; 3]) -> Option<LiquidHit> {
@@ -161,7 +194,7 @@ impl WorldPoint<'_, '_> {
 
     /// Every loaded liquid footprint over this XY, winner or not, for the `/liquid` command.
     pub fn describe_liquid_at(&self, who: Subject, wow: [f32; 3]) -> Vec<String> {
-        describe_at(self.over(wow), wow, self.claim(who))
+        describe_at(self.over(wow), wow, self.claim_at(who, wow))
     }
 
     /// Which liquid the camera eye is in.

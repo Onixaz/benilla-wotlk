@@ -10,9 +10,9 @@
 
 use bevy::prelude::*;
 
-use crate::creature_anim::{SheathSwapMessage, Wielded};
-use crate::net::{ActiveMover, NetEntity};
+use crate::units::creature_anim::{SheathSwapMessage, Wielded};
 use benilla_assets::WorldAssets;
+use benilla_session::net::{ActiveMover, NetEntity};
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{play_kit_ext, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};

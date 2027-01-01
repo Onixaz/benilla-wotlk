@@ -5,10 +5,10 @@
 
 use bevy::prelude::*;
 
-use crate::creature_anim::Engaged;
-use crate::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
-use crate::ui_script::InspectMode;
+use crate::ui_host::script::InspectMode;
+use crate::units::creature_anim::Engaged;
 use benilla_assets::AssetSet;
+use benilla_session::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
 use benilla_world::interact::{WorldClick, WorldRightClick};
 
 mod by_name;
@@ -52,8 +52,8 @@ pub(crate) use script::ScriptSelect;
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ReactionInputs<'w> {
     pub(crate) factions: Option<Res<'w, Factions>>,
-    pub(crate) reputations: Res<'w, crate::net::Reputations>,
-    group: Option<Res<'w, crate::ui_party::GroupState>>,
+    pub(crate) reputations: Res<'w, benilla_session::net::Reputations>,
+    group: Option<Res<'w, crate::windows::party::GroupState>>,
 }
 
 impl ReactionInputs<'_> {
@@ -77,7 +77,7 @@ pub(crate) use price_discount::vendor_price_discount;
 pub(crate) use price_discount::{human_warrior_fields, stormwind_fixture, HUMAN_WARRIOR};
 pub(crate) use relations::{
     can_assist, can_assist_dir, can_attack, can_interact, corpse_friendly, highlight_variant,
-    is_friendly, is_possessed_by, selection_color, selection_color_unheld, Assist,
+    is_friendly, is_possessed_by, pair_can, selection_color, selection_color_unheld, Assist,
     UNIT_FLAG_POSSESSED,
 };
 // The attack validator's target half, run in the call that asks, for the player's Attack and the
@@ -220,8 +220,9 @@ pub(crate) struct PickOcclusion {
     pub(crate) point: Option<Vec3>,
     /// The cursor ray's direction, which a right-click on the sky walks along.
     pub(crate) ray: Option<Dir3>,
-    /// A GameObject hull nearer than `point`, traced only while a location is wanted: the ground
-    /// leg's trace takes GameObject meshes and the world leg's does not (`0x4f9b5c`, `0x7a2a5e`).
+    /// What the ground leg meets on the way to `point`, traced only while a location is wanted: it
+    /// takes the hulls and the faces that only collide, which the world leg does not (`0x4f9b5c`,
+    /// `0x7a2a5e`).
     pub(crate) object_ground: Option<ObjectGround>,
 }
 
@@ -237,7 +238,7 @@ impl Default for PickOcclusion {
 }
 
 impl PickOcclusion {
-    /// The location pick's point: a GameObject hull before the world.
+    /// The location pick's point: the ground leg's before the world's.
     pub(crate) fn ground_point(&self) -> Option<Vec3> {
         self.object_ground.map(|g| g.point).or(self.point)
     }
@@ -259,7 +260,7 @@ impl PickOcclusion {
     }
 }
 
-/// The ground leg's GameObject hit ([`PickOcclusion::object_ground`]).
+/// The ground leg's hit ([`PickOcclusion::object_ground`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ObjectGround {
     pub(crate) point: Vec3,
@@ -418,7 +419,7 @@ impl Default for SelectionCircle {
 
 /// The targeting rows' change callback: five flags.
 pub(crate) fn on_cvar(
-    ev: On<crate::cvars::CvarChanged>,
+    ev: On<crate::host::cvars::CvarChanged>,
     mut click: ResMut<ClickConfig>,
     mut assist: ResMut<AssistAttack>,
     mut stop: ResMut<StopAttackOnTargetChange>,
@@ -439,7 +440,7 @@ pub(crate) fn on_cvar(
 pub(crate) fn attack_probe_systems(app: &mut App) {
     app.add_message::<AttackNearestRequest>().add_systems(
         Update,
-        crate::ui_action::attack_nearest_probe
+        crate::windows::action::attack_nearest_probe
             .after(script::assist_requests)
             .before(flash::drive_flash)
             .in_set(TargetUpdate),
@@ -473,7 +474,7 @@ impl Plugin for TargetPlugin {
             .init_resource::<WorldFrameFocus>()
             .init_resource::<WorldFrameRelative>()
             .add_systems(
-                OnExit(crate::char_select::ClientState::InWorld),
+                OnExit(benilla_session::char_select::ClientState::InWorld),
                 clear_world_frame_relative,
             )
             .init_resource::<ReticleCell>()

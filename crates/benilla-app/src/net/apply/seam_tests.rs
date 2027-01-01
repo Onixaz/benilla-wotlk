@@ -7,7 +7,8 @@ use benilla_protocol::messages::{ObjectType, SpeedKind, SplineMode};
 use benilla_protocol::{EntityKind, MoveSpeeds, ObjectFields, SessionEvent};
 use bevy::prelude::*;
 
-use crate::net::{GuidIndex, NetEvents, ObjectStore, UnitMoveModes, UnitSpeeds};
+use crate::net::UnitMoveModes;
+use benilla_session::net::{GuidIndex, NetEvents, ObjectStore, UnitSpeeds};
 
 const GUID: u64 = 0xF130_0000_1234_0001;
 

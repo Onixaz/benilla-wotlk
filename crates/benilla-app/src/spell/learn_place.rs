@@ -1,15 +1,15 @@
 //! The learn registrar's bar side (`0x542030`, reached from `SMSG_LEARNED_SPELL` through
 //! `0x6e7b00(spell, slot, 1, 1)`): a new rank replaces the rank below it wherever the bar holds
 //! it (`0x5aafd0`), and a low-level character's first rank goes onto the first empty button of
-//! the page the spell belongs to (`0x53b970`), through the `PlaceAction` path, so the server
-//! stores it as `CMSG_SET_ACTION_BUTTON` the same as a player drop.
+//! the page the spell belongs to (`0x53b970`), through the spell cursor and `PlaceAction`, so the
+//! server stores it as `CMSG_SET_ACTION_BUTTON` the same as a player drop.
 
 use std::collections::HashMap;
 
 use benilla_formats::{ShapeshiftForm, SpellCatalog, SpellDisplay};
 use benilla_protocol::messages::ACTION_KIND_SPELL;
 
-use crate::ui_action::ActionSlots;
+use crate::windows::action::ActionSlots;
 
 /// `Attributes & 0x40`, `SPELL_ATTR_PASSIVE` (`0x542d7b`).
 const ATTR_PASSIVE: u32 = 0x40;

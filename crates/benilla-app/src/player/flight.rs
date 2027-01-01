@@ -51,12 +51,17 @@ pub(super) fn status(
 /// The height-above-ground probe (`0x714b60`): a ray from a yard over the feet to a yard under
 /// them, so 0 to 2 yd, and 2 with nothing in reach.
 pub(super) fn height_above_ground(
-    collide: &benilla_world::collision::WorldCollision<'_, '_>,
+    collide: &benilla_world::collision::WorldCollision<'_>,
     feet: Vec3,
 ) -> f32 {
     let reach = 2.0 * PROBE_REACH;
     collide
-        .ray_body(feet + Vec3::Y * PROBE_REACH, Dir3::NEG_Y, reach)
+        .ray(
+            feet + Vec3::Y * PROBE_REACH,
+            Dir3::NEG_Y,
+            reach,
+            benilla_world::collision::GROUND,
+        )
         .map_or(reach, |hit| hit.distance)
 }
 

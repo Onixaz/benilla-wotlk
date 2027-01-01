@@ -374,12 +374,13 @@ pub(super) fn use_container_item(
         CursorItem {
             bag,
             slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.texture,
             link: s.link,
             count: None,
             quality: s.quality,
-            equip_slots: s.equip_slots,
+            equip: s.equip,
             bar_placeable: s.bar_placeable,
         },
     );
@@ -482,17 +483,6 @@ impl super::UiScript {
     /// A successful send's form reset (`0x571856`, `ClearSendMail(true)`).
     pub fn mail_sent(&mut self) {
         clear_send_mail(&mut self.model_mut(), true);
-    }
-
-    /// `SendMail`'s abort when an attachment is gone at send time (`0x570a7c`): the slot clears
-    /// and `MAIL_SEND_INFO_UPDATE` fires.
-    pub fn drop_mail_send_item(&mut self, send_slot: u8) {
-        let mut model = self.model_mut();
-        if let Some(s) = model.mail_send_items.get_mut(usize::from(send_slot)) {
-            if s.take().is_some() {
-                signal_event(&mut model, "MAIL_SEND_INFO_UPDATE", vec![]);
-            }
-        }
     }
 
     #[cfg(any(test, feature = "fixtures"))]

@@ -7,7 +7,7 @@
 //! low bit first, which is the client's record order (vmangos `Objects/Pet.cpp:1503-1504`).
 //!
 //! `GetPetFoodTypes`' gate (the pet is ours and we are a Hunter) is live state, applied at the feed
-//! (`benilla_app::ui_pet_stats`): a charmed boar under a priest has no diet.
+//! (`benilla_app::windows::pet_stats`): a charmed boar under a priest has no diet.
 
 use std::collections::HashMap;
 
@@ -114,6 +114,11 @@ impl CreatureFamily {
 pub struct CreatureFamilies(HashMap<u32, CreatureFamily>);
 
 impl CreatureFamilies {
+    /// The table holding these rows by id, for a caller (a test) with no `CreatureFamily.dbc`.
+    pub fn from_rows(rows: impl IntoIterator<Item = (u32, CreatureFamily)>) -> Self {
+        CreatureFamilies(rows.into_iter().collect())
+    }
+
     /// The row for a family id; the wire's 0 (no family) is `None`, `UnitCreatureFamily`'s nil.
     pub fn get(&self, id: u32) -> Option<&CreatureFamily> {
         self.0.get(&id)

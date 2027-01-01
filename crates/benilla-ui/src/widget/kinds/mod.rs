@@ -65,6 +65,38 @@ impl FrameKind {
                 | FrameKind::TabardModel
         )
     }
+
+    /// The names `IsObjectType` answers, the class first, then each it derives from. Each class's
+    /// chain is a fixed list in the reference, so a table here. `ScrollingMessageFrame` derives
+    /// from `Frame`, not `MessageFrame`; `SimpleHTML` keeps its capitals, unlike the `SimpleHtml`
+    /// variant; `Cooldown` is its own frame class (`0x5ebe70`).
+    pub(crate) fn type_chain(self) -> &'static [&'static str] {
+        match self {
+            FrameKind::Frame => &["Frame", "Region"],
+            FrameKind::WorldFrame => &["Frame", "Region"],
+            FrameKind::Button => &["Button", "Frame", "Region"],
+            FrameKind::CheckButton => &["CheckButton", "Button", "Frame", "Region"],
+            FrameKind::EditBox => &["EditBox", "Frame", "Region"],
+            FrameKind::StatusBar => &["StatusBar", "Frame", "Region"],
+            FrameKind::Slider => &["Slider", "Frame", "Region"],
+            FrameKind::ScrollFrame => &["ScrollFrame", "Frame", "Region"],
+            FrameKind::Model => &["Model", "Frame", "Region"],
+            FrameKind::PlayerModel => &["PlayerModel", "Model", "Frame", "Region"],
+            FrameKind::DressUpModel => &["DressUpModel", "PlayerModel", "Model", "Frame", "Region"],
+            FrameKind::TabardModel => &["TabardModel", "PlayerModel", "Model", "Frame", "Region"],
+            FrameKind::MessageFrame => &["MessageFrame", "Frame", "Region"],
+            FrameKind::ScrollingMessageFrame => &["ScrollingMessageFrame", "Frame", "Region"],
+            FrameKind::ColorSelect => &["ColorSelect", "Frame", "Region"],
+            FrameKind::SimpleHtml => &["SimpleHTML", "Frame", "Region"],
+            FrameKind::MovieFrame => &["MovieFrame", "Frame", "Region"],
+            FrameKind::GameTooltip => &["GameTooltip", "Frame", "Region"],
+            FrameKind::Minimap => &["Minimap", "Frame", "Region"],
+            // `IsObjectType` (`0x5ebe70`) answers its own id, then the frame chain's.
+            FrameKind::Cooldown => &["Cooldown", "Frame", "Region"],
+            // `IsObjectType` (`0x58fb00`) answers its own name, then the frame chain's.
+            FrameKind::QuestPoiFrame => &["QuestPOIFrame", "Frame", "Region"],
+        }
+    }
 }
 
 /// The kind of a [`Region`] leaf, the client's script-region non-frame objects.

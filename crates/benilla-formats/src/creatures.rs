@@ -204,6 +204,27 @@ impl CreatureCatalog {
         catalog
     }
 
+    /// One display per `(display id, CreatureModelData.ModelScale, CreatureDisplayInfo
+    /// CreatureModelScale, CreatureModelAlpha)`.
+    pub fn from_scales_and_alphas(rows: impl IntoIterator<Item = (u32, f32, f32, u32)>) -> Self {
+        let mut catalog = Self::default();
+        for (id, model_scale, scale, model_alpha) in rows {
+            let model = ModelRow {
+                scale: model_scale,
+                ..Default::default()
+            };
+            let display = DisplayRow {
+                model_id: id,
+                scale,
+                model_alpha,
+                ..Default::default()
+            };
+            catalog.models.insert(id, model);
+            catalog.display.insert(id, display);
+        }
+        catalog
+    }
+
     /// One display per `(display id, WorldEffectScale, creatureModelScale)`.
     pub fn from_effect_scales(rows: impl IntoIterator<Item = (u32, f32, f32)>) -> Self {
         let mut catalog = Self::default();
