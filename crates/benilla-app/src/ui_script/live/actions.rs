@@ -458,7 +458,9 @@ impl<'w, 's> LiveView<'w, 's> {
 
     /// The icon a question-mark macro shows for what it is bound to (`0x566ac0`): the item's art,
     /// or the spell's icon, its `ActiveIconID` while its own aura with flag `0x10` is up, by the
-    /// macro's own walk (`0x566c38`, `0x566c48`); `Some(None)` for a macro bound to neither.
+    /// macro's own walk (`0x566c38`, `0x566c48`); `Some(None)`, which leaves the question mark, for
+    /// a macro bound to neither, to a spell with no record, or to an icon id with no row
+    /// (`0x566c66` -> `0x566c93`).
     pub(super) fn bound_icon(&self, index: u32) -> Option<Option<String>> {
         use crate::ui_macro::BoundSpell;
         Some(match self.bound.as_deref()?.0.get(&index) {
@@ -469,10 +471,8 @@ impl<'w, 's> LiveView<'w, 's> {
                 .and_then(|s| s.catalog.get(spell))
                 .and_then(|d| {
                     let auras = self.me().and_then(|(e, _)| self.auras.get(e).ok());
-                    crate::ui_action::toggle::macro_icon_active(spell, d, auras)
-                        .then(|| d.active_icon.clone())
-                        .flatten()
-                        .or_else(|| d.icon.clone())
+                    let active = crate::ui_action::toggle::macro_icon_active(spell, d, auras);
+                    crate::ui_action::toggle::shown_icon(d, active)
                 }),
             _ => None,
         })

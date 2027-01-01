@@ -3611,6 +3611,133 @@ fn a_cancelled_form_reads_not_active_before_the_server_answers() {
     assert_eq!(wire, ["cancel", "cast"]);
 }
 
+/// A macro of `icon` bound to Bear Form, on the first action slot with us in the form: the action's
+/// texture and `GetMacroInfo`'s, with the form's aura up and then gone. `bear` is the form's record,
+/// none for a spell outside the catalog.
+fn bear_macro_icons(
+    rig: &mut Rig,
+    icon: &str,
+    bear: Option<SpellDisplay>,
+) -> [(String, String); 2] {
+    in_bear_form(rig);
+    let world = rig.app.world_mut();
+    world.resource_mut::<crate::ui_action::Spells>().catalog =
+        SpellCatalog::from_displays(bear.into_iter().map(|d| (BEAR, d)).collect());
+    rig.lua(TICK_DO);
+    rig.lua(&format!(
+        r#"TICK_DO = function()
+            MACRO_INDEX = CreateMacro("bear", "Interface\\Icons\\{icon}", "")
+            TICK_DO = nil
+        end"#
+    ));
+    rig.frame();
+    let index: u32 = rig.vm().eval("return MACRO_INDEX").expect("an index");
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_macro::MacroBoundSpells>()
+        .0
+        .insert(index, crate::ui_macro::BoundSpell::Spell(BEAR));
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_action::ActionSlots>()
+        .buttons
+        .insert(
+            0,
+            ActionButton {
+                slot: 0,
+                action: index,
+                kind: ACTION_KIND_MACRO,
+            },
+        );
+    [true, false].map(|up| {
+        if !up {
+            let world = rig.app.world_mut();
+            let me = world.resource::<GuidIndex>().0[&ME];
+            world
+                .entity_mut(me)
+                .insert(crate::unit_auras::UnitAuras::of(ME, &[]));
+        }
+        rig.lua(
+            r#"TICK_DO = function()
+                ACTION = GetActionTexture(1)
+                INFO = select(2, GetMacroInfo(MACRO_INDEX))
+                TICK_DO = nil
+            end"#,
+        );
+        rig.frame();
+        rig.vm().eval("return ACTION, INFO").expect("the chunk ran")
+    })
+}
+
+/// Bear Form with its own icon and `ActiveIconID` 7, the rows' textures as given.
+fn bear_with_icons(icon: Option<&str>, active_icon: Option<&str>) -> SpellDisplay {
+    SpellDisplay {
+        name: "Bear Form".into(),
+        icon: icon.map(str::to_string),
+        active_icon_id: 7,
+        active_icon: active_icon.map(str::to_string),
+        shapeshift_form: Some(5),
+        effects: [6, 0, 0],
+        effect_apply_aura: [36, 0, 0],
+        effect_misc_value: [5, 0, 0],
+        ..Default::default()
+    }
+}
+
+fn both(texture: &str) -> (String, String) {
+    (texture.to_string(), texture.to_string())
+}
+
+const QUESTION_MARK: &str = "Interface\\Icons\\INV_Misc_QuestionMark";
+
+/// A question-mark macro whose active spell's `ActiveIconID` has no row keeps the question mark
+/// (`0x566c66` -> `0x566c93`), not the spell's own icon, which it draws while not active.
+#[test]
+fn a_macros_active_icon_with_no_row_draws_the_question_mark() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    let bear = Some(bear_with_icons(Some("BearIcon"), None));
+    assert_eq!(
+        bear_macro_icons(&mut rig, "INV_Misc_QuestionMark", bear),
+        [both(QUESTION_MARK), both("BearIcon")]
+    );
+}
+
+/// A question-mark macro draws its spell's `ActiveIconID` row while active (`0x566c8b`), else the
+/// spell's own (`0x566c53`), and the question mark where that one has no row.
+#[test]
+fn a_macro_draws_its_spells_icons_by_the_aura() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    let bear = Some(bear_with_icons(Some("BearIcon"), Some("BearActiveIcon")));
+    assert_eq!(
+        bear_macro_icons(&mut rig, "INV_Misc_QuestionMark", bear),
+        [both("BearActiveIcon"), both("BearIcon")]
+    );
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    let bear = Some(bear_with_icons(None, Some("BearActiveIcon")));
+    assert_eq!(
+        bear_macro_icons(&mut rig, "INV_Misc_QuestionMark", bear),
+        [both("BearActiveIcon"), both(QUESTION_MARK)]
+    );
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    assert_eq!(
+        bear_macro_icons(&mut rig, "INV_Misc_QuestionMark", None),
+        [both(QUESTION_MARK), both(QUESTION_MARK)],
+        "no record (`0x566bcf`)"
+    );
+}
+
+/// A macro with an icon of its own never walks its spell's (`0x566b1a` -> `0x566ca4`).
+#[test]
+fn a_macros_own_icon_stands_while_its_spell_is_active() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    let bear = Some(bear_with_icons(Some("BearIcon"), Some("BearActiveIcon")));
+    let own = "Interface\\Icons\\Ability_Ambush";
+    assert_eq!(
+        bear_macro_icons(&mut rig, "Ability_Ambush", bear),
+        [both(own), both(own)]
+    );
+}
+
 /// `CancelUnitBuff` on our form's aura (`0x804306` -> `0x802f80`): the cancel inside the call sends after the drop's listeners (`0x80324d` before `0x803458`).
 #[test]
 fn a_buff_cancels_drop_listener_sends_before_the_cancel() {
