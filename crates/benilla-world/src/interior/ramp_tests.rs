@@ -845,7 +845,9 @@ fn a_still_parked_body_rays_only_when_a_building_streams() {
         frame(&mut app, LONG);
         assert_eq!(standing(&app, body), Standing::Indoors, "moved {moved}");
 
-        app.world_mut().resource_mut::<WmoResidency>().update([id]);
+        app.world_mut()
+            .resource_mut::<WmoResidency>()
+            .update([(1, id)]);
         frame(&mut app, LONG);
         assert_eq!(standing(&app, body), Standing::Outdoors, "moved {moved}");
     }
