@@ -8,7 +8,7 @@ use benilla_protocol::messages::{
 };
 #[cfg(test)]
 use benilla_ui::script::UiScript;
-use benilla_ui::script::{PartyRequest, RaidMemberInfo, UnitState};
+use benilla_ui::script::{PartyRequest, RaidMemberInfo, UnheldMember, UnitState};
 use bevy::prelude::*;
 
 use crate::creature_type::CreatureTypeSources;
@@ -351,6 +351,8 @@ pub(crate) fn unheld_group_state(
     own_group: Option<String>,
     classes: Option<&benilla_formats::ChrClasses>,
     types: CreatureTypeSources<'_>,
+    // `AreaTable.dbc`, for the tooltip's zone line.
+    areas: Option<&benilla_formats::AreaTableCatalog>,
 ) -> Option<UnitState> {
     if let Some(m) = group.members.iter().find(|m| m.guid == guid) {
         let stats = group.stats.get(&guid);
@@ -359,6 +361,13 @@ pub(crate) fn unheld_group_state(
         s.selection_color = crate::target::selection_color_unheld(
             stats.is_some_and(|r| r.has_status(member_status::PVP)),
         );
+        // The zone's bare row name (`0x78ed80` with no parent).
+        s.unheld_member = stats.map(|r| UnheldMember {
+            zone: r
+                .zone
+                .and_then(|z| areas?.name(z.into()))
+                .map(str::to_string),
+        });
         return Some(s);
     }
     let owner = group
@@ -1419,24 +1428,68 @@ mod tests {
             },
         );
         let types = CreatureTypeSources::default();
-        let m = unheld_group_state(&group, MEMBER, Some("Alliance".into()), None, types)
+        let m = unheld_group_state(&group, MEMBER, Some("Alliance".into()), None, types, None)
             .expect("a member");
         assert!(m.exists && m.is_player && m.is_connected);
         assert_eq!((m.guid, m.name.as_deref()), (MEMBER, Some("Brisca")));
         assert_eq!((m.health, m.max_health, m.level), (2400, 3000, 41));
         assert_eq!(m.faction_group.as_deref(), Some("Alliance"));
-        let p = unheld_group_state(&group, PET, None, None, types).expect("a pet");
+        let p = unheld_group_state(&group, PET, None, None, types, None).expect("a pet");
         assert!(p.exists);
         assert_eq!((p.owner, p.name.as_deref()), (MEMBER, Some("Grimjaw")));
         assert_eq!((p.health, p.max_health), (70, 90));
-        assert!(unheld_group_state(&group, 0x5555, None, None, types).is_none());
+        assert!(unheld_group_state(&group, 0x5555, None, None, types, None).is_none());
 
         // `UnitSelectionColor` off the record's PvP bit (`0x521fda`): blue, then green flagged.
         assert_eq!(m.selection_color, 0xFF00_00FF);
         group.stats.get_mut(&MEMBER).unwrap().status =
             Some((member_status::ONLINE | member_status::PVP).into());
-        let flagged = unheld_group_state(&group, MEMBER, None, None, types).expect("a member");
+        let flagged =
+            unheld_group_state(&group, MEMBER, None, None, types, None).expect("a member");
         assert_eq!(flagged.selection_color, 0xFF00_FF00);
+    }
+
+    /// An unheld member's zone for the tooltip comes off their record, in a raid as in a party,
+    /// and a zone id with no `AreaTable.dbc` row names none.
+    #[test]
+    fn an_unheld_members_zone_is_the_records_area_name() {
+        const MEMBER: u64 = 0x1234;
+        let darnassus = benilla_formats::AreaTableRow {
+            map_id: 1,
+            zone_id: 0,
+            explore_flag: 0,
+            flags: 0,
+            faction_group_mask: 0,
+            exploration_level: 0,
+            name: "Darnassus".into(),
+            ambient_multiplier: 0.0,
+        };
+        let areas = benilla_formats::AreaTableCatalog::from_rows(vec![(1657, darnassus)]);
+        // A party, then a raid.
+        for group_type in [0, 1] {
+            let mut group = GroupState::default();
+            let member = GroupMemberEntry {
+                name: "Brisca".into(),
+                guid: MEMBER,
+                status: member_status::ONLINE,
+                flags: 0,
+                roles: 0,
+            };
+            group.apply_list(group_type, 0, vec![member], MEMBER, None, None);
+            for (zone, name) in [(1657, Some("Darnassus")), (0, None)] {
+                group.stats.insert(
+                    MEMBER,
+                    PartyMemberStatsInfo {
+                        zone: Some(zone),
+                        ..PartyMemberStatsInfo::default()
+                    },
+                );
+                let types = CreatureTypeSources::default();
+                let s = unheld_group_state(&group, MEMBER, None, None, types, Some(&areas))
+                    .expect("a member");
+                assert_eq!(s.unheld_member.and_then(|m| m.zone).as_deref(), name);
+            }
+        }
     }
 
     #[test]
