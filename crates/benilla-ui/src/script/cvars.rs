@@ -4,9 +4,11 @@
 //! The host registers the vars it backs, and each write a row takes reaches the host's table inside
 //! the call that made it ([`super::ScriptCall::CvarSet`]); the host's own writes reach this mirror
 //! before Lua runs again. The table dies with the VM, where the reference's outlives every
-//! `ReloadUI`, so the host seeds each new VM with the saved values before anything registers. An unknown name
-//! warns once and is ignored (`GetCVar` answers nil), where the reference's `GetCVar`, `SetCVar`
-//! and `GetCVarDefault` raise `Couldn't find CVar named '%s'`.
+//! `ReloadUI`, so the host seeds each new VM with the saved values before anything registers. An
+//! unknown name warns once and is ignored by the in-game verbs (`GetCVar` answers nil, as the
+//! reference's does at `0x5100a0`), where the reference's in-game `GetCVarDefault` (`0x5101b0`)
+//! and `SetCVar` (`0x514d24`) raise `Couldn't find CVar named '%s'`. The glue's own verbs
+//! ([`super::glue_system`]) raise it as the reference's do.
 
 use mlua::{Lua, Value};
 
@@ -557,7 +559,7 @@ pub fn sstr_to_int(s: &str) -> i32 {
 /// digit other than `0` or one of `tTyY` is true and `0` or one of `fFnN` false; any other first
 /// byte, the empty string included, is false unless the whole value is `on` or `enabled`, in any
 /// case (`off` and `disabled` are tested first, also false).
-fn cvar_truth(value: &str) -> bool {
+pub(super) fn cvar_truth(value: &str) -> bool {
     match value.as_bytes().first() {
         Some(b'0' | b'f' | b'F' | b'n' | b'N') => false,
         Some(b'1'..=b'9' | b't' | b'T' | b'y' | b'Y') => true,
@@ -706,8 +708,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     super::video_pairs::install(lua)
 }
 
-/// The CVar verbs both states register, each a binding of its own (glue table `0xac3e00`, in-game
-/// `0xac80b0`) with the same behaviour: `GetCVar`, `GetCVarDefault`, `GetCVarBool` and `SetCVar`.
+/// The in-game CVar verbs (table `0xac80b0`): `GetCVar`, `GetCVarDefault`, `GetCVarBool` and
+/// `SetCVar`. The glue state registers its own four (table `0xac3e00`, in
+/// [`super::glue_system`]), which behave otherwise.
 pub(super) fn install_cvar_verbs(lua: &Lua) -> mlua::Result<()> {
     lua.globals().set(
         "GetCVar",
