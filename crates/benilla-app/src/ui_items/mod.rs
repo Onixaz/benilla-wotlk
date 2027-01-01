@@ -292,6 +292,12 @@ impl InventoryScope {
         currency: false,
         include_broken: false,
     };
+    /// `0x2C7`, what mask `0x80` becomes: [`Self::DEFAULT`] with broken items and items flagged
+    /// `0x10` too. The action bar's item count passes it (`0x5a8a9a`).
+    pub(crate) const HELD_ANY_STATE: Self = Self {
+        include_broken: true,
+        ..Self::DEFAULT
+    };
     /// `0x24F`: [`Self::DEFAULT`] plus the bank, what mask `8` becomes. The quest surfaces pass it:
     /// `GetQuestLogLeaderBoard`, the ADD_ITEM toast, the turn-in predicate and
     /// `GetAbandonQuestItems`.
@@ -571,17 +577,39 @@ fn charges_left(
     total
 }
 
-/// How many casts the carried reagents make (`0x7ffa30`): the least of each reagent's carried
-/// count over its per-cast count, 0 for a spell with none.
+/// How many casts the carried reagents make (`0x7ffa30`), through [`reagent_casts`].
 fn reagent_uses(
     store: &ObjectFields,
     objects: &(impl ObjectLookup + ?Sized),
     reagents: &[(u32, u32)],
 ) -> u32 {
+    reagent_casts(reagents, |entry| {
+        count_of(store, objects, entry, InventoryScope::DEFAULT)
+    })
+}
+
+/// The reagent entry `-2` that 12340's reagent casts pass over (`0x7ffa75`). Stock Spell.dbc has
+/// it on 29 rows, Create Healthstone's beside its Soul Shard among them.
+pub(crate) const REAGENT_PASSED_OVER: u32 = (-2i32).cast_unsigned();
+
+/// Whether a reagent count is above 0 as 12340 reads it, signed (`0x7ffa81`, `0x5a8b75`,
+/// `0x7fd608`): a count of `-1` takes nothing.
+pub(crate) fn reagent_count_taken(count: u32) -> bool {
+    count.cast_signed() > 0
+}
+
+/// How many casts the reagents make (`0x7ffa30`), `held` giving each entry's count under mask 0:
+/// the least of held over needed for each reagent whose entry is neither 0 nor
+/// [`REAGENT_PASSED_OVER`] and whose count is above 0; 0 when none is taken. Shared by
+/// `GetActionCount`'s spell slots (`0x801770`), the bar's item count (`0x5a8a60`) and
+/// `GetItemCount` (`0x51c41f`).
+pub(crate) fn reagent_casts(reagents: &[(u32, u32)], held: impl Fn(u32) -> u32) -> u32 {
     reagents
         .iter()
-        .filter(|&&(entry, count)| entry != 0 && count > 0)
-        .map(|&(entry, count)| count_of(store, objects, entry, InventoryScope::DEFAULT) / count)
+        .filter(|&&(entry, count)| {
+            entry != REAGENT_PASSED_OVER && entry != 0 && reagent_count_taken(count)
+        })
+        .map(|&(entry, count)| held(entry) / count)
         .min()
         .unwrap_or(0)
 }
@@ -703,14 +731,25 @@ pub(crate) fn carry_refusal_in(
     carry_refusal(store, &objects, items, limits, item_id, record, count)
 }
 
-/// The charges left on the player's copies of `entry` (`0x754d50` with mask 0): each copy's first
-/// spell charges, negative ones counted as their size.
-pub(crate) fn charges_of(store: &ObjectFields, objects: &Objects, entry: u32) -> u32 {
+/// The charges left on the copies of `entry` held under mask 0 (`0x754d50`, walked with
+/// `0x753f60`): each copy with a use spell ([`crate::items::object_use_spell`], `0x707c60`) adds
+/// the magnitude of its charges left ([`crate::items::object_charges_left`], `0x707dc0`), its use
+/// enchant's where it has one. Broken copies and copies flagged `0x10` are passed over.
+pub(crate) fn charges_held(
+    store: &ObjectFields,
+    objects: &Objects,
+    items: &Items,
+    enchants: Option<&crate::items::Enchants>,
+    entry: u32,
+) -> u32 {
+    let template = items.template_cached(entry);
     let mut total = 0u32;
     walk_inventory::<(), _>(store, objects, InventoryScope::DEFAULT, |_, _, guid| {
-        if let Some(fields) = objects.object(guid) {
-            if fields.object_entry() == Some(entry) {
-                total += fields.item_spell_charges(0).unwrap_or(0).unsigned_abs();
+        if let Some(f) = objects.object(guid).filter(|f| walk_takes(f)) {
+            if f.object_entry() == Some(entry)
+                && crate::items::object_use_spell(f, template, enchants) != 0
+            {
+                total += crate::items::object_charges_left(f, template, enchants).unsigned_abs();
             }
         }
         None
@@ -2476,6 +2515,63 @@ mod count_of_tests {
             ),
             4,
             "mask 0x80 includes broken and 0x10"
+        );
+    }
+
+    /// `GetItemCount` with its charges flag counts an unstackable item's casts through its use
+    /// spell's reagents (`0x51c41f` -> `0x801770` -> `0x7ffa30`), which pass over the reagent
+    /// entry `-2` (`0x7ffa75`) and a count below 0 (`0x7ffa81`): Create Healthstone (5699) takes
+    /// a Soul Shard and `-2`, so three shards make three casts.
+    #[test]
+    fn get_item_count_passes_over_reagent_entry_minus_2_and_a_count_below_0() {
+        use benilla_protocol::messages::ItemSpellEntry;
+        const STONE: u32 = 5_512; // the unstackable item whose use spell takes the reagents
+        const SHARD: u32 = 6_265;
+        const SPELL: u32 = 5_699;
+        let store = player(&[(23, 0xA1), (24, 0xA2)]);
+        let mut objs = TestObjects::new();
+        stack(&mut objs, 0xA1, STONE, 1);
+        stack(&mut objs, 0xA2, SHARD, 3);
+        let record = benilla_protocol::messages::ItemInfo {
+            spells: vec![ItemSpellEntry {
+                index: 0,
+                spell_id: SPELL,
+                trigger: 0,
+                charges: 0,
+                cooldown_ms: -1,
+                category: 0,
+                category_cooldown_ms: -1,
+            }],
+            ..crate::items::test_template("Stone")
+        };
+        let mut count = |second: (u32, u32)| {
+            let mut row = [(0, 0); 8];
+            row[0] = (SHARD, 1);
+            row[1] = second;
+            super::item_count(
+                &store,
+                &objs.get(),
+                Some(&record),
+                |s| (s == SPELL).then_some(row),
+                STONE,
+                false,
+                true,
+            )
+        };
+        assert_eq!(
+            count((super::REAGENT_PASSED_OVER, 1)),
+            3,
+            "entry -2 is passed over: the shards' casts"
+        );
+        assert_eq!(
+            count((SHARD + 1, (-1i32).cast_unsigned())),
+            3,
+            "a reagent whose count is -1 takes nothing"
+        );
+        assert_eq!(
+            count((SHARD + 1, 1)),
+            1,
+            "a real reagent not held: no cast, so the count stays the copies' (0x51c429)"
         );
     }
 }

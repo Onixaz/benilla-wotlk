@@ -738,15 +738,15 @@ impl<'a, 'w, 's> Reads<'a, 'w, 's> {
                 if use_spell.is_none() && worn_spell == 0 && !self.control {
                     return Usable::default();
                 }
-                let count = self.carried.get(&id).copied().unwrap_or(0);
-                let worn = (0..19).any(|i| {
-                    store
-                        .0
-                        .player_inv_slot(i)
-                        .and_then(|g| self.objects.object(g))
-                        .and_then(|o| o.object_entry())
-                        == Some(id)
-                });
+                // The slot's count (`0x5a8a60`), which must not be 0 (`0x5a9eb4`).
+                let count = super::slots::item_count(
+                    store,
+                    self.objects,
+                    self.items,
+                    self.enchants,
+                    Some(self.spells),
+                    id,
+                );
                 // The arena leg (`0x5a9f03`-`0x5a9f8d`), as `IsUsableItem`'s. It runs after the
                 // held count and the on-hold test in the reference; each refusal reads the same.
                 if self.instance_type == Some(INSTANCE_TYPE_ARENA)
@@ -766,7 +766,7 @@ impl<'a, 'w, 's> Reads<'a, 'w, 's> {
                     id,
                     use_spell.as_ref(),
                     worn_spell,
-                    count > 0 || worn,
+                    count > 0,
                     &ctx,
                     Some(self.spells),
                     self.objects,

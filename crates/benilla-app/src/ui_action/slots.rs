@@ -239,56 +239,91 @@ fn slot_item(
     }
 }
 
-/// Whether `d` takes `item` as a reagent (`0x8016a0`).
+/// Whether `d` takes `item` as a reagent (`0x7fd5f0`, from the item update at `0x5aa7e9` and
+/// `0x5aa8af`), its count above 0 signed.
 fn uses_reagent(d: &benilla_formats::SpellDisplay, item: u32) -> bool {
-    d.reagents.iter().any(|&(id, n)| id == item && n > 0)
-}
-
-/// Whether `d` takes any reagent.
-fn has_reagents(d: &benilla_formats::SpellDisplay) -> bool {
-    d.reagents.iter().any(|&(id, n)| id != 0 && n > 0)
-}
-
-/// A spell's reagent uses (`0x801770`): the fewest casts any reagent's carried count allows, 0
-/// with no reagent.
-pub(crate) fn reagent_uses(d: &benilla_formats::SpellDisplay, carried: impl Fn(u32) -> u32) -> u32 {
+    use crate::ui_items::reagent_count_taken;
     d.reagents
         .iter()
-        .filter(|&&(id, n)| id != 0 && n > 0)
-        .map(|&(id, n)| carried(id) / n)
-        .min()
-        .unwrap_or(0)
+        .any(|&(id, n)| id == item && reagent_count_taken(n))
 }
 
-/// What an item slot's count reads (`0x5a8a60`): the carried copies; for an unstackable item
-/// with charges that use it up, the charges left; for one whose use spell takes reagents, its
-/// reagent uses. The charges are the template's first block's: a use enchant is not built.
+/// Whether `d` takes any reagent (`0x5a8b61`-`0x5a8b7d`, `0x5aa7c0`-`0x5aa7da`): an entry other
+/// than 0, `-2` included, with a count above 0 signed.
+fn has_reagents(d: &benilla_formats::SpellDisplay) -> bool {
+    use crate::ui_items::reagent_count_taken;
+    d.reagents
+        .iter()
+        .any(|&(id, n)| id != 0 && reagent_count_taken(n))
+}
+
+/// A spell's reagent uses (`0x801770` -> `0x7ffa30`): [`crate::ui_items::reagent_casts`].
+pub(crate) fn reagent_uses(d: &benilla_formats::SpellDisplay, carried: impl Fn(u32) -> u32) -> u32 {
+    crate::ui_items::reagent_casts(&d.reagents, carried)
+}
+
+/// The base charges and use spell the bar reads for an unstackable item `item` (`0x5a8a60`,
+/// `0x5aa73f`-`0x5aa78a`): a worn copy's ([`crate::ui_items::worn_use_copy`], `0x5a86b0`) through
+/// its use enchant (`0x706f40`, `0x707c60`), else the template's first on-use block's (`0x706bf0`,
+/// `0x706b90`).
+fn base_charges_and_spell(
+    store: &ObjectStore,
+    objects: &Objects,
+    items: &Items,
+    enchants: Option<&crate::items::Enchants>,
+    template: &benilla_protocol::ItemInfo,
+    item: u32,
+) -> (i32, u32) {
+    match crate::ui_items::worn_use_copy(&store.0, objects, items, enchants, item) {
+        Some(f) => (
+            crate::items::object_base_charges(f, Some(template), enchants),
+            crate::items::object_use_spell(f, Some(template), enchants),
+        ),
+        None => (
+            crate::items::template_use_charges(template),
+            template.use_spell.map_or(0, |u| u.spell_id),
+        ),
+    }
+}
+
+/// What an item slot's count reads (`0x5a8a60`), the count the bar keeps per slot for
+/// `IsUsableAction` and `GetActionCount` (`0x5aa686`, read at `0x5a9eb4` and `0x5a7d43`):
+///
+/// 1. the copies held under mask `0x80`, which becomes `0x2c7`: worn gear, bags, backpack, keyring
+///    and currency tokens, broken copies too (`0x5a8a9a`); none reads 0;
+/// 2. with no template cached (looked up with no callback, `0x5a8ad0`) or a stack size above 1
+///    (`0x5a8add`), that count;
+/// 3. the base charges: a worn copy's ([`crate::ui_items::worn_use_copy`], `0x5a86b0`) through
+///    its use enchant ([`crate::items::object_base_charges`], `0x706f40`), else the template's
+///    first on-use block's (`0x706bf0`); below 0, the charges left on the copies held
+///    ([`crate::ui_items::charges_held`], `0x754d50`);
+/// 4. else the use spell, the worn copy's ([`crate::items::object_use_spell`], `0x707c60`) or the
+///    template's (`0x706b90`): a row with a reagent reads its reagent uses (`0x7ffa30`, mask 0);
+///    no row, or none, the count.
 pub(crate) fn item_count(
     store: &ObjectStore,
     objects: &Objects,
     items: &Items,
-    commands: &NetCommands,
+    enchants: Option<&crate::items::Enchants>,
     spells: Option<&Spells>,
     item: u32,
 ) -> u32 {
     use crate::ui_items::{count_of, InventoryScope};
-    let count = count_of(&store.0, objects, item, InventoryScope::CARRIED);
+    let count = count_of(&store.0, objects, item, InventoryScope::HELD_ANY_STATE);
     if count == 0 {
         return 0;
     }
-    let Some(template) = items.template(item, 0, commands) else {
+    let Some(template) = items.template_cached(item) else {
         return count;
     };
     if template.stackable > 1 {
         return count;
     }
-    if template.spell_charges_0 < 0 {
-        return crate::ui_items::charges_of(&store.0, objects, item);
+    let (charges, spell) = base_charges_and_spell(store, objects, items, enchants, template, item);
+    if charges < 0 {
+        return crate::ui_items::charges_held(&store.0, objects, items, enchants, item);
     }
-    let Some(d) = template
-        .use_spell
-        .and_then(|u| spells?.catalog.get(u.spell_id))
-    else {
+    let Some(d) = spells.and_then(|s| s.catalog.get(spell)) else {
         return count;
     };
     if !has_reagents(d) {
@@ -315,6 +350,7 @@ fn item_touch(
     spells: Option<Res<Spells>>,
     items: Option<Res<Items>>,
     commands: Option<Res<NetCommands>>,
+    enchants: Option<Res<crate::items::Enchants>>,
     me: Query<&ObjectStore, With<crate::net::SelfPlayer>>,
     objects: Objects,
 ) -> ItemTouch {
@@ -328,7 +364,7 @@ fn item_touch(
     let spells = spells.as_deref();
     let catalog = |id: u32| spells.and_then(|s| s.catalog.get(id));
     let count = me.iter().next().map_or(0, |store| {
-        item_count(store, &objects, items, commands, spells, item)
+        item_count(store, &objects, items, enchants.as_deref(), spells, item)
     });
     let mut slots: Vec<_> = actions.buttons.values().collect();
     slots.sort_by_key(|b| b.slot);
@@ -368,14 +404,18 @@ fn item_touch(
             }
             continue;
         }
-        // Another unstackable item whose use spell takes this item as a reagent (`0x5aa906`).
-        if template.stackable > 1 || template.spell_charges_0 < 0 {
+        // Another unstackable item whose use spell takes this item as a reagent (`0x5aa73f`-
+        // `0x5aa7f3`): its base charges and use spell as its count reads them, a worn copy's use
+        // enchant's first.
+        if template.stackable > 1 {
             continue;
         }
-        if template
-            .use_spell
-            .and_then(|u| catalog(u.spell_id))
-            .is_some_and(|d| has_reagents(d) && uses_reagent(d, item))
+        let Some(store) = me.iter().next() else {
+            continue;
+        };
+        let (charges, spell) =
+            base_charges_and_spell(store, &objects, items, enchants.as_deref(), template, held);
+        if charges >= 0 && catalog(spell).is_some_and(|d| has_reagents(d) && uses_reagent(d, item))
         {
             out.signal.push(button.slot);
         }

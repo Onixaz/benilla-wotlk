@@ -874,10 +874,9 @@ pub(crate) fn arena_refuses(
 
 /// The item arm of the usable compute, gate by gate:
 ///
-/// 1. a held count of 0 answers `(false, false)`. `held` is carried copies
-///    ([`crate::ui_items::InventoryScope::CARRIED`]) or a worn copy. The reference's count (mask
-///    `0x47`) also takes the keyring and sums spell charges for a charged item; ours does neither,
-///    so a key reads count 0 and a spent charged copy stays lit.
+/// 1. a held count of 0 answers `(false, false)` (`0x5a9eb4`). The bar passes its slot's count
+///    ([`crate::ui_action::slots::item_count`], `0x5a8a60`): a spent charged copy or a use spell
+///    short of reagents reads 0 and greys.
 /// 2. The item cooldown test answers `(false, false)`. It asks with the item's first on-use spell
 ///    and the item entry as the key: an on-hold-record test, so a running cooldown or the GCD never
 ///    greys an item.
