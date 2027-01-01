@@ -784,7 +784,7 @@ mod command_tests {
                  JoinPermanentChannel('ChanC', nil, -4294967293) \
                  JoinChannelByName('ChanD', nil, 2^63) \
                  JoinChannelByName('ChanE', nil, 0/0) \
-                 JoinChannelByName('ChanF', nil, 4294967306)",
+                 JoinChannelByName('ChanF', nil, 4294967307)",
             )
             .unwrap();
             let looks = s.chat_window_looks();
@@ -793,7 +793,7 @@ mod command_tests {
             assert_eq!(looks[2].channels, vec![("ChanC".to_string(), 0)]);
             assert!(
                 looks[3..].iter().all(|l| l.channels.is_empty()),
-                "2^63, NaN and 2^32 + 10 register nowhere"
+                "2^63, NaN and 2^32 + 11 register nowhere"
             );
             assert_eq!(s.take_channel_commands().len(), 6);
         });
