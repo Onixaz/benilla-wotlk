@@ -13,7 +13,7 @@ use super::{
     SheathRequest, SwingImpact, SwingMessage,
 };
 use crate::net::NetHandlerApp;
-use crate::spell::swing_refusal::SwingRefusalEdge;
+use crate::spell::swing_refusal::SwingRefusal;
 use benilla_session::net::{AiReactionMessage, EmoteKind, EmoteMessage, GuidIndex, SelfGuid};
 use benilla_ui::frames::action::errors::UiError;
 
@@ -138,12 +138,13 @@ fn on_ai_reaction(
     }
 }
 
-/// The swing errors and `SMSG_CANCEL_COMBAT`: a latching refusal as an edge; the silent arm
+/// The swing errors and `SMSG_CANCEL_COMBAT`: a latching refusal latched here; the silent arm
 /// (`0x756a41` -> `0x756a50`) and the cancel (`0x6e2231`) run the combat-mode teardown (`0x6e1660`)
 /// in the packet's turn, its stop sent and its signals fired before the next packet's handler.
 fn on_swing_refusal(
     In(ev): In<SessionEvent>,
-    mut edges: MessageWriter<SwingRefusalEdge>,
+    mut refusal: ResMut<SwingRefusal>,
+    time: Res<Time>,
     mut seam: super::AttackSeam,
     engaged: Query<(), (With<benilla_session::net::SelfPlayer>, With<Engaged>)>,
     mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
@@ -151,7 +152,7 @@ fn on_swing_refusal(
     let tears_down = match ev {
         SessionEvent::AttackSwingError(AttackSwingError::DeadOrUnattackable) => true,
         SessionEvent::AttackSwingError(e) => {
-            attack_swing_error(e, &mut edges);
+            refusal.refused(e, time.elapsed());
             false
         }
         SessionEvent::CancelCombat => true,
@@ -251,7 +252,7 @@ fn on_attacker_state(
     mut swings: MessageWriter<SwingMessage>,
     mut flush: SwingFlushes,
     mut sheaths: MessageWriter<SheathRequest>,
-    mut edges: MessageWriter<SwingRefusalEdge>,
+    mut refusal: ResMut<SwingRefusal>,
     stores: Query<&mut benilla_session::net::ObjectStore>,
     mut play_seq: ResMut<PlaySeq>,
     mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
@@ -266,7 +267,7 @@ fn on_attacker_state(
             &mut swings,
             &mut flush,
             &mut sheaths,
-            &mut edges,
+            &mut refusal,
             &stores,
             play_seq.next(),
             &mut ui,
@@ -448,12 +449,6 @@ fn attack_stop(
     }
 }
 
-/// The server refused our swing (`SMSG_ATTACKSWING_*`); [`crate::spell::swing_refusal`] owns the
-/// rest.
-fn attack_swing_error(error: AttackSwingError, edges: &mut MessageWriter<SwingRefusalEdge>) {
-    edges.write(SwingRefusalEdge::Refused(error));
-}
-
 /// `SMSG_FEIGN_DEATH_RESISTED`: one red "Resisted" line and nothing else. The reference's handler
 /// is a bare error display of 421, with no latch and no state. vmangos sends it together with
 /// `SMSG_CANCEL_COMBAT` (`Unit.cpp:9469-9470`).
@@ -491,16 +486,16 @@ fn attacker_state(
     swings: &mut MessageWriter<SwingMessage>,
     flush: &mut SwingFlushes,
     sheaths: &mut MessageWriter<SheathRequest>,
-    edges: &mut MessageWriter<SwingRefusalEdge>,
+    refusal: &mut SwingRefusal,
     stores: &Query<&mut benilla_session::net::ObjectStore>,
     seq: u64,
     ui: &mut crate::ui_host::script::live::UiEvents,
 ) {
     let victim = index.0.get(&s.victim).copied();
-    // Our landed swing clears the refusal latch when we are the attacker and the victim resolves;
-    // sent from here to keep packet order.
+    // Our landed swing clears the refusal latch when we are the attacker and the victim resolves as
+    // a unit; presence alone is checked, as the victim is always a unit or player.
     if self_guid.0 == Some(s.attacker) && victim.is_some() {
-        edges.write(SwingRefusalEdge::Landed);
+        refusal.clear();
     }
     if benilla_assets::trace::enabled() {
         benilla_assets::trace::line(
@@ -969,7 +964,7 @@ mod tests {
         world.init_resource::<Messages<SwingMessage>>();
         world.init_resource::<Messages<SwingImpact>>();
         world.init_resource::<Messages<SheathRequest>>();
-        world.init_resource::<Messages<SwingRefusalEdge>>();
+        world.init_resource::<SwingRefusal>();
         let victim = world.spawn(Transform::default()).id();
         world.resource_mut::<GuidIndex>().0.insert(MOB, victim);
         let round = AttackerState {

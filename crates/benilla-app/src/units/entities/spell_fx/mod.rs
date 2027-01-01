@@ -34,7 +34,8 @@ use super::{BoneAttach, DisplayModel, EntityPart, ModelHandle};
 #[cfg(test)]
 pub(super) use lifecycle::tests as lifecycle_tests;
 pub(super) use lifecycle::{advance_fx_anim, burst_decay, FxAnimLife, FxRelive, ANIM_HOLD};
-use lifecycle::{decay_span, handle_fx_completion, update_clock, walk_window_ms, FxDecay};
+use lifecycle::{decay_span, handle_fx_completion, walk_window_ms, FxDecay};
+pub(super) use lifecycle::{key_clock, update_clock};
 
 /// The missile's attach cascade for a model lacking the requested point: `0xf`, then `0x13`, then
 /// the unit root.
@@ -67,6 +68,52 @@ impl SpellFx {
         };
         self.models.insert(path.to_string(), model);
     }
+
+    /// A built one-bone model at `path` of no parts, with these sequences.
+    #[cfg(test)]
+    pub(crate) fn load_clips_for_tests(
+        &mut self,
+        path: &str,
+        clips: Vec<benilla_assets::AnimClip>,
+    ) {
+        let model = DisplayModel {
+            parts: Some(Vec::new()),
+            animations: Some(benilla_assets::ModelAnimations {
+                clips,
+                playable_animation_lookup: Vec::new(),
+                animation_lookup: Vec::new(),
+                global_bones: Vec::new(),
+                first_seq: None,
+                pose: Default::default(),
+            }),
+            skeleton: benilla_assets::ModelSkeleton {
+                joints: vec![benilla_assets::ModelJoint {
+                    parent: -1,
+                    local_translation: Vec3::ZERO,
+                    billboard: None,
+                    parent_arm: None,
+                }],
+                ..Default::default()
+            },
+            ..super::empty_shell()
+        };
+        self.models.insert(path.to_string(), model);
+    }
+}
+
+/// What attaching an effect's model reads, in a test's own app.
+#[cfg(test)]
+pub(crate) fn attach_for_tests(app: &mut App) {
+    app.init_asset::<WowModelMaterial>()
+        .init_asset::<benilla_assets::M2Model>()
+        .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+        .init_resource::<SpellFx>()
+        .init_resource::<FxTintAnims>()
+        .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+        .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+        .init_resource::<benilla_world::rig_palette::RigPalettes>()
+        .init_resource::<crate::units::entities::MapLinks>()
+        .init_resource::<benilla_world::rig_anim::MovedModels>();
 }
 
 /// Get-or-insert this path's cache entry and start its load: the only way to reach
@@ -92,6 +139,18 @@ struct FxTintClone {
 /// share the doodad lane's global clock. An entry drops with its material.
 #[derive(Resource, Default)]
 pub(crate) struct FxTintAnims(HashMap<bevy::asset::AssetId<WowModelMaterial>, FxTintClone>);
+
+impl FxTintAnims {
+    /// Goes on at `now` from where the tints of the effect `host` stood at `since` (secs), the span
+    /// its model frame's scene stood ([`crate::ui_host::portrait::resume_frame_scene`]).
+    pub(crate) fn resume_host(&mut self, host: Entity, since: f32, now: f32) {
+        for clone in self.0.values_mut() {
+            if clone.tint.host() == host {
+                clone.tint.resume_clock(since, now);
+            }
+        }
+    }
+}
 
 /// Re-sample every live clone's tint in the sequence its instance plays, into its table row: a
 /// written material costs a new uniform buffer and bind group that frame. Not capture-gated:
@@ -228,9 +287,9 @@ pub(crate) struct EffectHost {
     pub shadowless: bool,
     /// Its batches take the room's light through the root's node, as a map entity's do.
     pub room_lit: bool,
-    /// Optional scene clock ms (`[scene+0xc]` ahead of `0x81c9c0`) for arming the rig; defaults to
-    /// `now` in ms when unset.
-    pub arm_clock_ms: Option<i64>,
+    /// The scene clock the rig arms on (`[scene+0xc]`), ahead of the time advance (`0x81c9c0`) or
+    /// inside it; defaults to `now` when unset.
+    pub arm_clock: Option<AnimClock>,
 }
 
 /// The interior-light membership of a batch whose [`EffectHost`] asks for it.
@@ -402,17 +461,10 @@ pub(crate) fn attach_effect_visuals_in(
             })
         })
         .collect();
-    let arm_ms = host
-        .arm_clock_ms
-        .unwrap_or_else(|| (f64::from(now) * 1000.0).round() as i64);
-    let (mut pose, armed) = arm_effect_rig(
-        commands,
-        root,
-        dm,
-        preferred_anim,
-        stage,
-        AnimClock::at(arm_ms),
-    );
+    let arm_clock = host
+        .arm_clock
+        .unwrap_or_else(|| AnimClock::at((f64::from(now) * 1000.0).round() as i64));
+    let (mut pose, armed) = arm_effect_rig(commands, root, dm, preferred_anim, stage, arm_clock);
     // The bodies' reserve is not an effect's to take: past it the effect draws its static mesh.
     let rig_slot = match (&dm.inverse_bindposes, pose.as_ref()) {
         (Some(ibp), Some(p)) if palettes.room_beyond_bodies() => {
@@ -723,7 +775,7 @@ pub(super) fn arm_effect_rig(
         if let Some(clip_idx) = anims.preferred_clip_index(preferred_anim) {
             let clip = &anims.clips[clip_idx as usize];
             let mut player = AnimPlayer::default();
-            // Arm outside callback walk -> starts at `clock.now_ms + 1` (`0x826b00`).
+            // Outside the callback walk it starts at `clock.now_ms + 1`, inside at `now_ms` (`0x826b00`).
             let life = FxAnimLife::arm(
                 &mut player,
                 clip_idx,
@@ -838,6 +890,14 @@ impl FxInstance {
             root,
             spell_id: self.spell_id,
         })
+    }
+}
+
+#[cfg(test)]
+impl FxAttached {
+    /// The first instance's attached model.
+    pub(crate) fn first_root_for_tests(&self) -> Option<Entity> {
+        self.instances.first()?.root
     }
 }
 
@@ -1245,55 +1305,77 @@ pub(super) fn tend_world_plants(
     }
 }
 
+/// The number of the next effect model made ([`FxInstance::id`]).
+static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The units' effect lists and what a play or a clear on one reads and writes.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct EffectLists<'w, 's> {
+    commands: Commands<'w, 's>,
+    units: Query<'w, 's, &'static mut FxAttached>,
+    fx: Option<ResMut<'w, SpellFx>>,
+    time: Res<'w, Time>,
+    asset_server: Res<'w, AssetServer>,
+    emitters: Query<'w, 's, &'static mut benilla_world::particles::ParticleEmitter>,
+    bodies: Query<
+        'w,
+        's,
+        (
+            Has<crate::units::entities::VisualAttached>,
+            Option<&'static BoneAttach>,
+        ),
+    >,
+    points: Query<'w, 's, (Entity, &'static mut super::dest_fx::GroundFx)>,
+    spells: Option<Res<'w, crate::windows::action::Spells>>,
+}
+
 /// Apply the router's [`SpellKitFx`] edges per unit in emission order: `Begin` records instances,
 /// `Reap` decays the spell's persistent ones, so a GO's precast dies before its release flash.
 pub(super) fn resolve_spell_fx(
-    mut commands: Commands,
     mut events: MessageReader<SpellKitFx>,
     mut kit_clears: MessageReader<KitEffectClear>,
-    mut units: Query<&mut FxAttached>,
-    fx: Option<ResMut<SpellFx>>,
-    time: Res<Time>,
-    asset_server: Res<AssetServer>,
-    mut emitters: Query<&mut benilla_world::particles::ParticleEmitter>,
-    bodies: Query<(
-        Has<crate::units::entities::VisualAttached>,
-        Option<&BoneAttach>,
-    )>,
-    mut points: Query<(Entity, &mut super::dest_fx::GroundFx)>,
-    mut made: Local<u64>,
-    (mut list_clears, spells): (
-        MessageReader<UnitEffectClear>,
-        Option<Res<crate::windows::action::Spells>>,
-    ),
+    mut list_clears: MessageReader<UnitEffectClear>,
+    mut lists: EffectLists,
 ) {
-    let Some(mut fx) = fx else {
-        kit_clears.clear();
-        list_clears.clear();
-        return;
-    };
-    let now = time.elapsed_secs();
-    let mut new_id = || {
-        *made += 1;
-        *made
-    };
-    let mut ops: EntityHashMap<Vec<&SpellKitFx>> = EntityHashMap::default();
-    for ev in events.read() {
-        let entity = match ev {
-            SpellKitFx::Begin { entity, .. }
-            | SpellKitFx::Reap { entity, .. }
-            | SpellKitFx::Hold { entity, .. } => *entity,
-        };
-        ops.entry(entity).or_default().push(ev);
-    }
     // A kit clear ends the kit's models at once, before the frame's plays (`0x744ca0`-`0x744cd0`),
     // one playing its `Decay` too: a spell clear leaves that on the unit's list (`0x743250`).
     // Those at a point are on the unit's list as well.
     for clear in kit_clears.read() {
-        for (root, _) in points.iter().filter(|(_, point)| point.ended_by(clear)) {
-            end_root(&mut commands, &mut emitters, root);
+        lists.clear_kit(clear);
+    }
+    // A list clear lands after the frame's plays, which reached the wire before it.
+    let cleared: Vec<UnitEffectClear> = list_clears.read().copied().collect();
+    lists.play(events.read(), &cleared);
+}
+
+/// An effect a unit's key handler plays (`0x6f9260`), put on the unit's list and hung from its
+/// model in that same step ([`play_key_fx`], [`attach_key_fx`]).
+#[derive(Message, Clone)]
+pub(crate) struct KeyKitFx(pub(crate) SpellKitFx);
+
+/// The effect models the units' key handlers made this frame, by unit and [`FxInstance::id`].
+#[derive(Resource, Default)]
+pub(crate) struct KeyFx(Vec<(Entity, u64)>);
+
+/// The key handlers' effects on their units' lists, in the keys' order.
+pub(super) fn play_key_fx(
+    mut events: MessageReader<KeyKitFx>,
+    mut lists: EffectLists,
+    mut born: ResMut<KeyFx>,
+) {
+    born.0 = lists.play(events.read().map(|key| &key.0), &[]);
+}
+
+impl EffectLists<'_, '_> {
+    fn clear_kit(&mut self, clear: &KitEffectClear) {
+        let (commands, emitters) = (&mut self.commands, &mut self.emitters);
+        if self.fx.is_none() {
+            return;
         }
-        if let Ok(mut attached) = units.get_mut(clear.entity) {
+        for (root, _) in self.points.iter().filter(|(_, p)| p.ended_by(clear)) {
+            end_root(commands, emitters, root);
+        }
+        if let Ok(mut attached) = self.units.get_mut(clear.entity) {
             attached.instances.retain(|i| {
                 if i.kit_id != clear.kit_id
                     || clear.spell_id.is_some_and(|id| id != i.spell_id)
@@ -1304,174 +1386,201 @@ pub(super) fn resolve_spell_fx(
                     return true;
                 }
                 if let Some(root) = i.root {
-                    end_root(&mut commands, &mut emitters, root);
+                    end_root(commands, emitters, root);
                 }
                 false
             });
         }
     }
-    // A list clear lands after the frame's plays, which reached the wire before it.
-    let cleared: Vec<UnitEffectClear> = list_clears.read().copied().collect();
-    for c in &cleared {
-        ops.entry(c.entity).or_default();
-    }
-    for (entity, edges) in ops {
-        if commands.get_entity(entity).is_err() {
-            continue;
-        }
-        let existing = units.get_mut(entity).ok();
-        let mut instances = match existing {
-            Some(mut att) => std::mem::take(&mut att.instances),
-            None => Vec::new(),
+
+    /// Each unit's `edges` in their order, then its `cleared` lists: the models made, by unit.
+    fn play<'e>(
+        &mut self,
+        edges: impl Iterator<Item = &'e SpellKitFx>,
+        cleared: &[UnitEffectClear],
+    ) -> Vec<(Entity, u64)> {
+        let mut made = Vec::new();
+        let Some(fx) = self.fx.as_mut() else {
+            return made;
         };
-        let had_edges = !edges.is_empty();
-        for edge in edges {
-            match edge {
-                SpellKitFx::Begin {
-                    spell_id,
-                    persistent,
-                    class,
-                    stage,
-                    effects,
-                    ..
-                } => {
-                    for FxSlot {
-                        tag,
-                        effect,
-                        path,
-                        scale,
-                        attach,
-                        own_alpha,
-                        kit_id,
-                        kit_anim,
-                    } in effects
-                    {
-                        // Each add opens with the replace, and no play clears its spell (`0x6f9515`).
-                        replace_same_slot(
-                            &mut instances,
-                            &SlotKey {
+        let now = self.time.elapsed_secs();
+        let (commands, emitters) = (&mut self.commands, &mut self.emitters);
+        let mut new_id = |unit: Entity| {
+            let id = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            made.push((unit, id));
+            id
+        };
+        let mut ops: EntityHashMap<Vec<&SpellKitFx>> = EntityHashMap::default();
+        for ev in edges {
+            let entity = match ev {
+                SpellKitFx::Begin { entity, .. }
+                | SpellKitFx::Reap { entity, .. }
+                | SpellKitFx::Hold { entity, .. } => *entity,
+            };
+            ops.entry(entity).or_default().push(ev);
+        }
+        for c in cleared {
+            ops.entry(c.entity).or_default();
+        }
+        for (entity, edges) in ops {
+            if commands.get_entity(entity).is_err() {
+                continue;
+            }
+            let existing = self.units.get_mut(entity).ok();
+            let mut instances = match existing {
+                Some(mut att) => std::mem::take(&mut att.instances),
+                None => Vec::new(),
+            };
+            let had_edges = !edges.is_empty();
+            for edge in edges {
+                match edge {
+                    SpellKitFx::Begin {
+                        spell_id,
+                        persistent,
+                        class,
+                        stage,
+                        effects,
+                        ..
+                    } => {
+                        for FxSlot {
+                            tag,
+                            effect,
+                            path,
+                            scale,
+                            attach,
+                            own_alpha,
+                            kit_id,
+                            kit_anim,
+                        } in effects
+                        {
+                            // Each add opens with the replace, and no play clears its spell (`0x6f9515`).
+                            replace_same_slot(
+                                &mut instances,
+                                &SlotKey {
+                                    spell_id: *spell_id,
+                                    kit_id: *kit_id,
+                                    effect: *effect,
+                                    tag: *tag,
+                                    attach_row: attach.map(|a| a.id),
+                                },
+                                commands,
+                                emitters,
+                            );
+                            ensure_model(fx, &self.asset_server, path);
+                            instances.push(FxInstance {
+                                id: new_id(entity),
                                 spell_id: *spell_id,
-                                kit_id: *kit_id,
-                                effect: *effect,
+                                persistent: *persistent,
+                                class: *class,
+                                stage: *stage,
                                 tag: *tag,
-                                attach_row: attach.map(|a| a.id),
-                            },
-                            &mut commands,
-                            &mut emitters,
-                        );
-                        ensure_model(&mut fx, &asset_server, path);
-                        instances.push(FxInstance {
-                            id: new_id(),
-                            spell_id: *spell_id,
-                            persistent: *persistent,
-                            class: *class,
-                            stage: *stage,
-                            tag: *tag,
-                            effect: *effect,
-                            path: path.clone(),
-                            scale: *scale,
-                            attach: *attach,
-                            own_alpha: *own_alpha,
-                            kit_id: *kit_id,
-                            kit_anim: *kit_anim,
-                            root: None,
-                            expires: None,
-                            decaying: false,
-                            precast: None,
-                        });
+                                effect: *effect,
+                                path: path.clone(),
+                                scale: *scale,
+                                attach: *attach,
+                                own_alpha: *own_alpha,
+                                kit_id: *kit_id,
+                                kit_anim: *kit_anim,
+                                root: None,
+                                expires: None,
+                                decaying: false,
+                                precast: None,
+                            });
+                        }
                     }
-                }
-                SpellKitFx::Reap {
-                    spell_id, class, ..
-                } => {
-                    reap_matching(
-                        &mut instances,
-                        *spell_id,
-                        *class,
-                        &fx,
-                        now,
-                        &mut commands,
-                        &mut emitters,
-                    );
-                    if *class == FxClass::AuraState {
-                        replay_decays(&mut instances, *spell_id, &fx, now, &mut commands);
-                        // A targeting kit's models at a point are on the list too.
-                        for (root, mut point) in &mut points {
-                            if point.held_by(entity, *spell_id) && !point.clear(now) {
-                                end_root(&mut commands, &mut emitters, root);
+                    SpellKitFx::Reap {
+                        spell_id, class, ..
+                    } => {
+                        reap_matching(
+                            &mut instances,
+                            *spell_id,
+                            *class,
+                            fx,
+                            now,
+                            commands,
+                            emitters,
+                        );
+                        if *class == FxClass::AuraState {
+                            replay_decays(&mut instances, *spell_id, fx, now, commands);
+                            // A targeting kit's models at a point are on the list too.
+                            for (root, mut point) in &mut self.points {
+                                if point.held_by(entity, *spell_id) && !point.clear(now) {
+                                    end_root(commands, emitters, root);
+                                }
                             }
                         }
                     }
-                }
-                SpellKitFx::Hold {
-                    spell_id,
-                    cast_count,
-                    seq,
-                    slot,
-                    ..
-                } => {
-                    // A new hold first drops the unit's last, whatever its spell (`0x722950`).
-                    let mut att = FxAttached {
-                        instances: std::mem::take(&mut instances),
-                    };
-                    if let Some(root) = att.release_precast(PrecastDrop::Any) {
-                        end_root(&mut commands, &mut emitters, root);
+                    SpellKitFx::Hold {
+                        spell_id,
+                        cast_count,
+                        seq,
+                        slot,
+                        ..
+                    } => {
+                        // A new hold first drops the unit's last, whatever its spell (`0x722950`).
+                        let mut att = FxAttached {
+                            instances: std::mem::take(&mut instances),
+                        };
+                        if let Some(root) = att.release_precast(PrecastDrop::Any) {
+                            end_root(commands, emitters, root);
+                        }
+                        instances = att.instances;
+                        // The body must be loaded and have the attachment now, with no cascade
+                        // (`0x7229da`, `0x7229ee`); the held model itself loads after (`0x722a3f`).
+                        let (built, bones) = self.bodies.get(entity).unwrap_or((false, None));
+                        let Some(slot) = slot.as_ref().filter(|sl| {
+                            built && bones.is_some_and(|b| b.points.contains_key(&sl.tag))
+                        }) else {
+                            continue;
+                        };
+                        ensure_model(fx, &self.asset_server, &slot.path);
+                        instances.push(FxInstance {
+                            id: new_id(entity),
+                            spell_id: *spell_id,
+                            persistent: true,
+                            class: FxClass::Precast,
+                            stage: FxStage::Relive,
+                            tag: slot.tag,
+                            effect: slot.effect,
+                            path: slot.path.clone(),
+                            scale: slot.scale,
+                            attach: None,
+                            own_alpha: slot.own_alpha,
+                            kit_id: slot.kit_id,
+                            kit_anim: slot.kit_anim,
+                            root: None,
+                            expires: None,
+                            decaying: false,
+                            precast: Some(PrecastKey {
+                                cast_count: *cast_count,
+                                seq: *seq,
+                                handed: false,
+                            }),
+                        });
                     }
-                    instances = att.instances;
-                    // The body must be loaded and have the attachment now, with no cascade
-                    // (`0x7229da`, `0x7229ee`); the held model itself loads after (`0x722a3f`).
-                    let (built, bones) = bodies.get(entity).unwrap_or((false, None));
-                    let Some(slot) = slot.as_ref().filter(|sl| {
-                        built && bones.is_some_and(|b| b.points.contains_key(&sl.tag))
-                    }) else {
-                        continue;
-                    };
-                    ensure_model(&mut fx, &asset_server, &slot.path);
-                    instances.push(FxInstance {
-                        id: new_id(),
-                        spell_id: *spell_id,
-                        persistent: true,
-                        class: FxClass::Precast,
-                        stage: FxStage::Relive,
-                        tag: slot.tag,
-                        effect: slot.effect,
-                        path: slot.path.clone(),
-                        scale: slot.scale,
-                        attach: None,
-                        own_alpha: slot.own_alpha,
-                        kit_id: slot.kit_id,
-                        kit_anim: slot.kit_anim,
-                        root: None,
-                        expires: None,
-                        decaying: false,
-                        precast: Some(PrecastKey {
-                            cast_count: *cast_count,
-                            seq: *seq,
-                            handed: false,
-                        }),
-                    });
+                }
+            }
+            // The death before the release, which finds only what the death spared (`0x6f87c9`).
+            for mode in [EffectListClear::Death, EffectListClear::Release] {
+                if cleared.iter().any(|c| c.entity == entity && c.mode == mode) {
+                    clear_effect_list(
+                        &mut instances,
+                        mode,
+                        self.spells.as_deref(),
+                        commands,
+                        emitters,
+                    );
+                }
+            }
+            match self.units.get_mut(entity) {
+                Ok(mut att) => att.instances = instances,
+                Err(_) if !had_edges => {}
+                Err(_) => {
+                    commands.entity(entity).insert(FxAttached { instances });
                 }
             }
         }
-        // The death before the release, which finds only what the death spared (`0x6f87c9`).
-        for mode in [EffectListClear::Death, EffectListClear::Release] {
-            if cleared.iter().any(|c| c.entity == entity && c.mode == mode) {
-                clear_effect_list(
-                    &mut instances,
-                    mode,
-                    spells.as_deref(),
-                    &mut commands,
-                    &mut emitters,
-                );
-            }
-        }
-        match units.get_mut(entity) {
-            Ok(mut att) => att.instances = instances,
-            Err(_) if !had_edges => {}
-            Err(_) => {
-                commands.entity(entity).insert(FxAttached { instances });
-            }
-        }
+        made
     }
 }
 
@@ -1640,49 +1749,97 @@ fn replay_decays(
     }
 }
 
+/// What hangs an effect's model on its unit.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct HangFx<'w, 's> {
+    commands: Commands<'w, 's>,
+    #[allow(clippy::type_complexity)] // the unit's row
+    units: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static mut FxAttached,
+            Option<&'static BoneAttach>,
+            Option<&'static mut benilla_world::rig_anim::RigPose>,
+            &'static GlobalTransform,
+            Has<crate::units::entities::VisualAttached>,
+            Option<&'static benilla_session::net::NetEntity>,
+            Option<&'static benilla_session::net::ObjectStore>,
+        ),
+    >,
+    fx: Option<ResMut<'w, SpellFx>>,
+    asset_server: Res<'w, AssetServer>,
+    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    sizes: crate::units::entities::effect_size::EffectSizes<'w>,
+    visuals: Option<Res<'w, crate::units::creature_anim::SpellVisuals>>,
+    time: Res<'w, Time>,
+    anim_clock: Option<Res<'w, AnimClock>>,
+    wow_materials: ResMut<'w, Assets<WowModelMaterial>>,
+    tint_reg: ResMut<'w, FxTintAnims>,
+    uv_reg: ResMut<'w, benilla_world::doodad_anim::UvAnimMaterials>,
+    anim_table: ResMut<'w, benilla_world::mat_anim_table::MatAnimTable>,
+    ibps: Res<'w, Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+    palettes: ResMut<'w, benilla_world::rig_palette::RigPalettes>,
+    emitters: Query<'w, 's, &'static mut benilla_world::particles::ParticleEmitter>,
+    links: ResMut<'w, crate::units::entities::MapLinks>,
+}
+
 /// Spawn pending instances whose model has built, and run the self-termination clock. A root hangs
 /// under its attach joint and rides the bone; a world plant ([`WorldPlantFx`]) stands free.
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
-pub(super) fn attach_spell_fx(
-    mut commands: Commands,
-    mut units: Query<(
-        Entity,
-        &mut FxAttached,
-        Option<&BoneAttach>,
-        Option<&mut benilla_world::rig_anim::RigPose>,
-        &GlobalTransform,
-        Has<crate::units::entities::VisualAttached>,
-        Option<&benilla_session::net::NetEntity>,
-        Option<&benilla_session::net::ObjectStore>,
-    )>,
-    fx: Option<ResMut<SpellFx>>,
-    asset_server: Res<AssetServer>,
-    spells: Option<Res<crate::windows::action::Spells>>,
-    sizes: crate::units::entities::effect_size::EffectSizes,
-    visuals: Option<Res<crate::units::creature_anim::SpellVisuals>>,
-    (time, anim_clock): (Res<Time>, Option<Res<AnimClock>>),
-    mut wow_materials: ResMut<Assets<WowModelMaterial>>,
-    mut tint_reg: ResMut<FxTintAnims>,
-    mut uv_reg: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
-    mut anim_table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
-    ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
-    mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
-    mut emitters: Query<&mut benilla_world::particles::ParticleEmitter>,
-    mut links: ResMut<crate::units::entities::MapLinks>,
-) {
+pub(super) fn attach_spell_fx(hang: HangFx) {
+    hang_fx(hang, None);
+}
+
+/// The models the units' key handlers made, hung in the walk that fired the keys: each starts on
+/// the walk's clock, and the animate that follows (`0x79ac13`) poses it.
+pub(super) fn attach_key_fx(hang: HangFx, born: Res<KeyFx>) {
+    hang_fx(hang, Some(&born));
+}
+
+/// [`attach_spell_fx`] over every list, or over the models `born` in the scene's key walk alone.
+fn hang_fx(hang: HangFx, born: Option<&KeyFx>) {
+    let HangFx {
+        mut commands,
+        mut units,
+        fx,
+        asset_server,
+        spells,
+        sizes,
+        visuals,
+        time,
+        anim_clock,
+        mut wow_materials,
+        mut tint_reg,
+        mut uv_reg,
+        mut anim_table,
+        ibps,
+        mut palettes,
+        mut emitters,
+        mut links,
+    } = hang;
     let Some(mut fx) = fx else {
         return;
     };
     let now = time.elapsed_secs();
-    let spawn_ms = update_clock(&time, anim_clock.as_deref()).now_ms;
-    let spawn_now = spawn_ms as f32 / 1000.0;
+    let spawn_clock = match born {
+        Some(_) => key_clock(&time, anim_clock.as_deref()),
+        None => update_clock(&time, anim_clock.as_deref()),
+    };
+    let spawn_now = spawn_clock.now_ms as f32 / 1000.0;
     for (unit, mut att, bones, mut pose, unit_gt, body_built, net, store) in &mut units {
+        if born.is_some_and(|b| b.0.iter().all(|(u, _)| *u != unit)) {
+            continue;
+        }
         // A model flagged to hide them drops the hand-attachment models (`0x6f8d6e`).
         let hides_hands = net
             .and_then(|n| n.display_id)
             .zip(sizes.creatures.as_deref())
             .is_some_and(|(d, c)| c.hides_hand_effects(d));
         att.instances.retain_mut(|inst| {
+            if born.is_some_and(|b| !b.0.contains(&(unit, inst.id))) {
+                return true;
+            }
             if hides_hands && matches!(inst.tag, 1 | 2) {
                 if let Some(root) = inst.root {
                     commands.entity(root).despawn();
@@ -1880,7 +2037,7 @@ pub(super) fn attach_spell_fx(
                     full_rate: !held && keeps_full_rate(spells.as_deref(), inst.spell_id),
                     shadowless: false,
                     room_lit: false,
-                    arm_clock_ms: Some(spawn_ms),
+                    arm_clock: Some(spawn_clock),
                 },
                 // A kit effect runs the stage's lifecycle.
                 Some(inst.stage),
@@ -1975,31 +2132,63 @@ impl crate::units::creature_anim::events::KeyOut for EffectKeys<'_, '_> {
     }
 }
 
+/// What walks the effects' models for their keys and their sequences' ends.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct FxWalk<'w, 's> {
+    commands: Commands<'w, 's>,
+    time: Res<'w, Time>,
+    anim_clock: Option<Res<'w, AnimClock>>,
+    rng: ResMut<'w, benilla_assets::AnimRng>,
+    units: Query<'w, 's, (Entity, &'static FxAttached)>,
+    #[allow(clippy::type_complexity)] // the model's row
+    players: Query<
+        'w,
+        's,
+        (
+            &'static mut AnimPlayer,
+            Option<&'static mut FxAnimLife>,
+            Has<FxRelive>,
+            Has<FxDecay>,
+        ),
+    >,
+    /// An attached child skipped by the parent's attachment pass (its parent outside the animate
+    /// list or its attachment record byte zero, `0x82e608`) fires no keys (`0x8324b0`).
+    parked: Query<'w, 's, (), With<benilla_world::rig_anim::AnimParked>>,
+    /// The instance root's world frame and rig, the frame its event records are authored in: where
+    /// the last animate put them, or under its parent for one made since (`0x830dc0` at `0x83110b`).
+    placed: benilla_world::rig_anim::KeyPlace<'w, 's>,
+    poses: Query<'w, 's, &'static benilla_world::rig_anim::RigPose>,
+    fx: Option<Res<'w, SpellFx>>,
+    out: FxKeys<'w>,
+}
+
 /// Fire the event keyframes each instance's clip crossed since last frame and run its completion
 /// callback (`0x832260`, `0x82e790`, `0x830fb0`) via [`AnimPlayer::walk_callbacks`].
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
-pub(super) fn fire_fx_anim_events(
-    mut commands: Commands,
-    time: Res<Time>,
-    anim_clock: Option<Res<AnimClock>>,
-    mut rng: ResMut<benilla_assets::AnimRng>,
-    units: Query<(Entity, &FxAttached)>,
-    mut players: Query<(
-        &mut AnimPlayer,
-        Option<&mut FxAnimLife>,
-        Has<FxRelive>,
-        Has<FxDecay>,
-    )>,
-    // An attached child skipped by the parent's attachment pass (its parent outside the animate
-    // list or its attachment record byte zero, `0x82e608`) fires no keys (`0x8324b0`).
-    parked: Query<(), With<benilla_world::rig_anim::AnimParked>>,
-    // The instance root's world frame and rig, the frame its event records are authored in: where
-    // the last animate put them, or under its parent for one made since (`0x830dc0` at `0x83110b`).
-    placed: benilla_world::rig_anim::KeyPlace,
-    poses: Query<&benilla_world::rig_anim::RigPose>,
-    fx: Option<Res<SpellFx>>,
-    mut out: FxKeys,
-) {
+pub(super) fn fire_fx_anim_events(walk: FxWalk) {
+    walk_fx(walk, None);
+}
+
+/// The keys at the start of what the units' key handlers hung: the walk goes on into a model's
+/// attachments behind its own callbacks (`0x832450`), one just attached too.
+pub(super) fn fire_key_fx_starts(walk: FxWalk, born: Res<KeyFx>) {
+    walk_fx(walk, Some(&born));
+}
+
+/// [`fire_fx_anim_events`] over every model, or over those `born` in the scene's key walk alone.
+fn walk_fx(walk: FxWalk, born: Option<&KeyFx>) {
+    let FxWalk {
+        mut commands,
+        time,
+        anim_clock,
+        mut rng,
+        units,
+        mut players,
+        parked,
+        placed,
+        poses,
+        fx,
+        mut out,
+    } = walk;
     let Some(fx) = fx else { return };
     if time.delta().is_zero() {
         return;
@@ -2007,6 +2196,9 @@ pub(super) fn fire_fx_anim_events(
     let (prev_ms, now_ms) = walk_window_ms(&time, anim_clock.as_deref());
     for (unit, att) in &units {
         for inst in &att.instances {
+            if born.is_some_and(|b| !b.0.contains(&(unit, inst.id))) {
+                continue;
+            }
             let Some(root) = inst.root else { continue };
             if parked.get(root).is_ok() {
                 continue;
@@ -2090,7 +2282,6 @@ pub(super) fn fire_fx_anim_events(
 mod tests {
     use super::*;
     use bevy::asset::AssetPlugin;
-    use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 
     /// One spawned instance of Ice Barrier's state model.
     fn instance(root: Entity, persistent: bool) -> FxInstance {
@@ -2145,18 +2336,9 @@ mod tests {
     /// An app running `attach_spell_fx`, and a unit with one spawned instance per `persistent`.
     fn standing(persistent: &[bool]) -> (App, Entity, Vec<Entity>) {
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_asset::<WowModelMaterial>()
-            .init_asset::<benilla_assets::M2Model>()
-            .init_asset::<SkinnedMeshInverseBindposes>()
-            .init_resource::<SpellFx>()
-            .init_resource::<FxTintAnims>()
-            .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
-            .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
-            .init_resource::<benilla_world::rig_palette::RigPalettes>()
-            .init_resource::<crate::units::entities::MapLinks>()
-            .init_resource::<benilla_world::rig_anim::MovedModels>()
-            .add_systems(Update, attach_spell_fx);
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        attach_for_tests(&mut app);
+        app.add_systems(Update, attach_spell_fx);
         let roots: Vec<Entity> = persistent
             .iter()
             .map(|_| app.world_mut().spawn_empty().id())

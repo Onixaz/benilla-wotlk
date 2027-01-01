@@ -714,8 +714,7 @@ mod tests {
             .init_resource::<NameCache>()
             .init_resource::<GroupState>()
             .insert_resource(NetCommands(tx))
-            .insert_resource(benilla_session::net::SelfGuid(Some(ME)))
-            .add_plugins(crate::windows::aura::UiAuraPlugin);
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         app.insert_non_send_resource(UiScript::new().unwrap());
         {
             let mut names = app.world_mut().resource_mut::<NameCache>();
@@ -1329,8 +1328,7 @@ mod tests {
             .init_resource::<Reputations>()
             .init_resource::<NameCache>()
             .init_resource::<GroupState>()
-            .insert_resource(NetCommands(tx))
-            .add_plugins(crate::windows::aura::UiAuraPlugin);
+            .insert_resource(NetCommands(tx));
         app.insert_non_send_resource(UiScript::new().unwrap());
         app
     }

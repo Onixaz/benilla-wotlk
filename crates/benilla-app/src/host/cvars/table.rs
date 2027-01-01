@@ -1217,8 +1217,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
          Ctrl+R framerate label, a number with no file behind it",
     ),
     // `lastCharacterIndex` (category 4), help "Last character selected": a 0-based row (the
-    // selection cell under `"%d"`), so "0" is the first character. It mirrors
-    // [`crate::glue::char_select::Roster::pending_index`].
+    // selection cell under `"%d"`), so "0" is the first character. Enter World writes it.
     same(benilla_session::char_select::CVAR_LAST_CHARACTER, "0"),
     // The four user agreements the login screen walks (category 4): "Status of the TOS", "... the
     // EULA", "... the Scanning notice" and "... the Contest notice". The glue manager reads them

@@ -22,7 +22,6 @@ use super::{PetBar, PetUnit};
 /// the pet book's `CastSpell(id, "pet")`.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct PetPress<'w, 's> {
-    pub(crate) bar: ResMut<'w, PetBar>,
     pub(crate) selection: ResMut<'w, Selection>,
     pub(crate) commands: Res<'w, NetCommands>,
     pub(crate) pet: PetUnit<'w, 's>,
@@ -31,6 +30,7 @@ pub(crate) struct PetPress<'w, 's> {
     /// the spell's family and never on the caster.
     spell_mods: Res<'w, crate::spell::SpellModifiers>,
     pick: crate::target::AttackPick<'w, 's>,
+    /// The attack seams, the bar with them: the pick's clear may call the pet off.
     seam: crate::units::creature_anim::AttackSeam<'w, 's>,
     /// `secureAbilityToggle`, the recently-used guard on an aura cancel.
     cvars: Option<Res<'w, crate::host::cvars::Cvars>>,
@@ -81,6 +81,11 @@ pub(crate) enum PetCast {
 }
 
 impl PetPress<'_, '_> {
+    /// The bar the press runs on.
+    pub(crate) fn bar(&self) -> &PetBar {
+        self.seam.pet.bar()
+    }
+
     /// The press's cooldown start, in turn on `ui`: the spellbook's signals, the usable update
     /// when on hold, then the pet bar's (`0x805ec3`-`0x805eda`).
     pub(crate) fn cooldown_start_in_turn(
@@ -102,7 +107,7 @@ impl PetPress<'_, '_> {
         at: Option<u64>,
         sink: &mut dyn crate::windows::action::signals::SignalSink,
     ) -> PetCast {
-        let entry = slot_entry(self.bar.as_ref(), slot);
+        let entry = slot_entry(self.bar(), slot);
         match entry {
             Some(entry) => self.press(
                 slot,
@@ -162,7 +167,7 @@ impl PetPress<'_, '_> {
         word: PetActionEntry,
         aim: crate::spell::cast_target::Aim,
     ) -> PetCast {
-        let Some(pet_store) = self.pet.usable_pet_with(self.bar.as_ref(), false) else {
+        let Some(pet_store) = self.pet.usable_pet_with(self.seam.pet.bar(), false) else {
             debug!("ui_pet: !cast refused, the pet's actions are not usable — no packet");
             return PetCast::Done;
         };
@@ -178,14 +183,14 @@ impl PetPress<'_, '_> {
         // `AttributesEx4 & 0x20` (`0x54046a`) or a possessed pet (`0x54047a`).
         if spell.allows_client_targeting() || possessing {
             return PetCast::CastAsPet {
-                pet_guid: self.bar.spells.pet_guid,
+                pet_guid: self.seam.pet.bar().spells.pet_guid,
                 spell_id,
                 target_guid,
             };
         }
         // `0x805d70` (`0x54048f`), then the send.
         *self.on_hold_start |= arm_pet_gcd(
-            self.bar.as_mut(),
+            self.seam.pet.bar_mut(),
             spell_id,
             spell,
             possessing,
@@ -215,7 +220,6 @@ impl PetPress<'_, '_> {
         sink: &mut dyn crate::windows::action::signals::SignalSink,
     ) -> PetCast {
         let Self {
-            bar,
             selection,
             commands,
             pet,
@@ -229,11 +233,11 @@ impl PetPress<'_, '_> {
             ..
         } = self;
         // The spell arm asks with `ignoreControl` set (`0x5d4283 push 1`), the others without.
-        let Some(pet_store) = pet.usable_pet_with(bar.as_ref(), entry.is_spell()) else {
+        let Some(pet_store) = pet.usable_pet_with(seam.pet.bar(), entry.is_spell()) else {
             debug!("ui_pet: slot {slot} refused, the pet's actions are not usable — no packet");
             return PetCast::Done;
         };
-        let pet_guid = bar.spells.pet_guid;
+        let pet_guid = seam.pet.bar().spells.pet_guid;
         let possessing = possessing(Some(pet_store), pet.self_guid.0);
         // A press on a running spell cancels its aura (`0x5d4325`), kept if cast under 1.5 s ago.
         let display = entry
@@ -251,8 +255,9 @@ impl PetPress<'_, '_> {
                 .and_then(|c| c.num("secureAbilityToggle"))
                 .is_some_and(|v| v != 0.0);
             if secure
-                && bar
-                    .as_ref()
+                && seam
+                    .pet
+                    .bar()
                     .cooldowns
                     .recently_cast(spell_id, 0, Instant::now())
             {
@@ -335,13 +340,13 @@ impl PetPress<'_, '_> {
         } else {
             false
         };
-        if !commit_press(bar.as_mut(), entry, refused) {
+        if !commit_press(seam.pet.bar_mut(), entry, refused) {
             debug!("ui_pet: slot {slot} refused by the attack validator — no packet");
             return PetCast::Done;
         }
         if let Some(spell) = spell {
             **on_hold_start |= arm_pet_gcd(
-                bar.as_mut(),
+                seam.pet.bar_mut(),
                 entry.action(),
                 spell,
                 possessing,
@@ -462,36 +467,47 @@ pub(crate) fn stop_pet_attack(bar: &mut PetBar, commands: &NetCommands) -> bool 
     true
 }
 
-/// The reference's selection-teardown entry gate: the old-target clear runs only when a selection
-/// existed and is being replaced or dropped.
-pub(super) fn old_target_cleared(previous: Option<u64>, now: Option<u64>) -> bool {
-    previous.is_some() && previous != now
-}
-
-/// The old-target clear's `PetStopAttack`, run only while we possess a unit (`0x5242bb`, skipped at `0x5242c2`, `0x5242c4`); a re-select runs no clear.
-pub(crate) fn pet_stop_on_old_target_clear(
-    selection: Res<Selection>,
-    mut previous: Local<Option<u64>>,
-    mut bar: ResMut<PetBar>,
-    commands: Res<NetCommands>,
-    self_guid: Res<benilla_session::net::SelfGuid>,
+/// What the old-target clear's pet stop reads and writes, for the clear's own params
+/// ([`crate::units::creature_anim::AttackSeam`]).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct ClearedPet<'w, 's> {
+    /// Absent without the pet plugin, where nothing is called off.
+    bar: Option<ResMut<'w, PetBar>>,
+    self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
     movers: Query<
-        &ObjectStore,
+        'w,
+        's,
+        &'static ObjectStore,
         (
             With<benilla_session::net::ActiveMover>,
             Without<benilla_session::net::SelfPlayer>,
         ),
     >,
-) {
-    let now = selection.guid;
-    if *previous == now {
-        return;
+}
+
+impl ClearedPet<'_, '_> {
+    /// The old-target clear's `PetStopAttack`, run only while we possess a unit (`0x5242bb`, skipped at `0x5242c2`, `0x5242c4`).
+    pub(crate) fn stop(&mut self, commands: &NetCommands) {
+        let me = self.self_guid.as_deref().and_then(|g| g.0);
+        if !possessed_unit(self.movers.iter(), me) {
+            return;
+        }
+        if let Some(bar) = self.bar.as_deref_mut() {
+            if stop_pet_attack(bar, commands) {
+                debug!("ui_pet: the old-target clear called the possessed unit off");
+            }
+        }
     }
-    let cleared = old_target_cleared(*previous, now);
-    *previous = now;
-    if cleared && possessed_unit(movers.iter(), self_guid.0) && stop_pet_attack(&mut bar, &commands)
-    {
-        debug!("ui_pet: the old-target clear called the possessed unit off");
+
+    /// The bar a press runs on.
+    fn bar(&self) -> &PetBar {
+        self.bar.as_deref().expect("a press runs with the pet bar")
+    }
+
+    fn bar_mut(&mut self) -> &mut PetBar {
+        self.bar
+            .as_deref_mut()
+            .expect("a press runs with the pet bar")
     }
 }
 

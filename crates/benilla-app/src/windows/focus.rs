@@ -13,7 +13,6 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::net::NetHandlerApp;
-use crate::target::DeselectGuid;
 use crate::units::creature_anim::Engaged;
 use crate::windows::party::GroupState;
 use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
@@ -110,7 +109,7 @@ pub(crate) fn break_target(world: &mut World, guid: u64) {
     if targeted {
         cancel_auto_repeat(world);
     }
-    clear_target(world, guid);
+    crate::target::deselect_guid_now(world, guid);
     forget_last(world, guid);
     crate::windows::tooltip::drop_track(world, guid);
     clear_focus(world, guid);
@@ -118,13 +117,6 @@ pub(crate) fn break_target(world: &mut World, guid: u64) {
         if dir.0 == Some(guid) {
             dir.0 = None;
         }
-    }
-}
-
-/// The UI's targeted clear (`0x5241b0`, argument 1) at the step, with its tail.
-fn clear_target(world: &mut World, guid: u64) {
-    if !crate::target::deselect_guid_now(world, guid) {
-        world.write_message(DeselectGuid(guid));
     }
 }
 
@@ -141,7 +133,7 @@ pub(crate) fn shutdown_clear_target(world: &mut World, held: bool) {
     };
     selection.last = Some(guid);
     if held {
-        clear_target(world, guid);
+        crate::target::deselect_guid_now(world, guid);
     } else {
         selection.target = None;
         selection.guid = None;
@@ -227,7 +219,7 @@ fn death_target(world: &mut World, guid: u64) {
     if let Some(mut selection) = world.get_resource_mut::<crate::target::Selection>() {
         selection.last = Some(guid);
     }
-    clear_target(world, guid);
+    crate::target::deselect_guid_now(world, guid);
 }
 
 /// `SMSG_DESTROY_OBJECT`'s death byte on a unit above 0 health runs its death ahead of the destroy (`0x4d7661`-`0x4d7682`).
@@ -358,7 +350,7 @@ pub(crate) fn pet_watch(
             let old = (u64::from(old_hi) << 32) | u64::from(old_lo);
             // The target clear and the focus clear alone: the last-target memories stay.
             if old != 0 && old != new && gone(world, old) {
-                clear_target(world, old);
+                crate::target::deselect_guid_now(world, old);
                 clear_focus(world, old);
             }
         }
@@ -465,8 +457,7 @@ mod tests {
             .init_resource::<SelfGuid>()
             .init_resource::<GuidIndex>()
             .init_resource::<MouseoverGuid>()
-            .init_resource::<crate::ui_host::script::live::UiEvents>()
-            .init_resource::<Messages<DeselectGuid>>();
+            .init_resource::<crate::ui_host::script::live::UiEvents>();
         for (guid, kept) in [
             (0xF110_0000_0000_0004, true),
             (0xF101_0000_0000_0003, true),

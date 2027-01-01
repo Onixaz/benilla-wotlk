@@ -12,6 +12,7 @@ use benilla_session::net::NetEntity;
 use super::spell_visual::FxSlot;
 use super::spell_visual::SpellVisuals;
 use super::{SpellKitFx, SwingImpact, SwingMessage};
+use crate::units::entities::spell_fx::KeyKitFx;
 
 /// The gore level's ceiling, the reference's per-locale table (`0xaf4e14`): 2 for enUS, 1 for koKR
 /// and zhCN, whose blood turns green. `violenceLevel` (0 none, 1 green, 2 true colors) registers at
@@ -52,8 +53,9 @@ pub(super) fn load_blood_tables(mut commands: Commands, assets: Option<Res<World
     }
 }
 
-/// One spurt per landed swing, at the clip's impact key ([`SwingImpact`]). A missing link in the
-/// blood tables drops it, as the client skips a null record, and logs why at `info`.
+/// One spurt per landed swing, in the clip's impact key ([`SwingImpact`]), behind the flinch of the
+/// same round (`0x755e40`). A missing link in the blood tables drops it, as the client skips a null
+/// record, and logs why at `info`.
 pub(super) fn blood_spurts(
     mut swings: MessageReader<SwingImpact>,
     transforms: Query<&Transform>,
@@ -62,7 +64,7 @@ pub(super) fn blood_spurts(
     blood: Option<Res<BloodTables>>,
     visuals: Option<Res<SpellVisuals>>,
     cvars: Option<Res<crate::host::cvars::Cvars>>,
-    mut fx: MessageWriter<SpellKitFx>,
+    mut fx: MessageWriter<KeyKitFx>,
 ) {
     let (Some(creatures), Some(blood), Some(visuals)) = (creatures, blood, visuals) else {
         for _ in swings.read() {} // tables not loaded: drain, do not backlog
@@ -129,7 +131,7 @@ pub(super) fn blood_spurts(
             continue;
         };
         debug!("blood: spurt {path} (blood {blood_id}, front {front}, large {large})");
-        fx.write(SpellKitFx::Begin {
+        fx.write(KeyKitFx(SpellKitFx::Begin {
             entity: victim,
             spell_id: 0, // no spell: a self-terminating effect is never reaped by id
             persistent: false,
@@ -137,7 +139,7 @@ pub(super) fn blood_spurts(
             // Not a kit stage (an effect added straight off the melee path), but it too plays once.
             stage: super::FxStage::OneShot,
             // One spurt per (record, tag) on a body: a new one replaces the old (a replace
-            // `resolve_spell_fx` runs for every slot), so a busy fight does not stack them.
+            // the unit's effect list runs for every slot), so a busy fight does not stack them.
             effects: vec![FxSlot {
                 tag: if front { ATTACH_FRONT } else { ATTACH_BACK },
                 effect,
@@ -148,7 +150,7 @@ pub(super) fn blood_spurts(
                 kit_id: 0,
                 kit_anim: None,
             }],
-        });
+        }));
     }
 }
 

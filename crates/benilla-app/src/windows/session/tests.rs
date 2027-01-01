@@ -1,5 +1,5 @@
-//! The interact target's set, clear and watchdog, and the cues they hand the sound, the animation
-//! and the GameObject.
+//! The interact target's set, clear and watchdog, and what they do to the unit or GameObject they
+//! name.
 
 use super::*;
 use crate::windows::merchant::MerchantOpen;
@@ -12,63 +12,61 @@ const SIGN: u64 = 0xF110_0000_0000_0044;
 /// A player's guid: a zero high word.
 const PARTNER: u64 = 0x0000_0000_0000_002A;
 
+/// A world with [`VENDOR`] and [`TRAINER`] held.
 fn world() -> World {
     let mut world = World::new();
     world.init_resource::<InteractTarget>();
     world.init_resource::<InteractRange>();
-    world.init_resource::<Messages<InteractCue>>();
+    let mut index = GuidIndex::default();
+    for guid in [VENDOR, TRAINER] {
+        index.0.insert(guid, world.spawn_empty().id());
+    }
+    world.insert_resource(index);
+    crate::sound::ui::played::take();
     world
 }
 
-fn cues(world: &mut World) -> Vec<InteractCue> {
-    let mut msgs = world.resource_mut::<Messages<InteractCue>>();
-    msgs.drain().collect()
+/// The NPC lines played since the last take, then the units re-picked, in order.
+fn legs(world: &mut World) -> Vec<String> {
+    let mut out = crate::sound::ui::played::take();
+    let mut picked: Vec<(u64, u64)> = [VENDOR, TRAINER]
+        .into_iter()
+        .filter_map(|guid| {
+            let e = world.resource::<GuidIndex>().0[&guid];
+            let cue = world
+                .entity_mut(e)
+                .take::<crate::units::creature_anim::RepickCue>()?;
+            Some((cue.interact, guid))
+        })
+        .collect();
+    picked.sort_unstable();
+    out.extend(picked.iter().map(|(_, guid)| format!("re-pick {guid:#x}")));
+    out
 }
 
-/// The set calls the hello and the re-pick for a new unit (`0x51fda4`, `0x51fdaf`); a set to the same unit clears it first with "a new one follows", which re-picks with no goodbye (`0x51fd16` -> `0x518d9b`), and plays no second hello (`0x51fd9e`); a swap to another unit plays no goodbye for the old; the clear plays the goodbye and re-picks (`0x518da5`, `0x518db0`).
+/// The set calls the hello and the re-pick for a new unit (`0x51fda4`, `0x51fdaf`); a set to the same unit clears it first with "a new one follows", which re-picks with no goodbye (`0x51fd16` -> `0x518d9b`), and plays no second hello (`0x51fd9e`); a swap to another unit plays no goodbye for the old; the clear plays the goodbye and re-picks (`0x518da5`, `0x518db0`). Each is done as the set or clear returns.
 #[test]
 fn the_set_and_the_clear_call_the_npc_sound_and_the_re_pick_directly() {
-    use InteractCue::{RePick, Sound};
+    let (hello, goodbye, pick) = (
+        |g: u64| format!("npc hello {g:#x}"),
+        |g: u64| format!("npc goodbye {g:#x}"),
+        |g: u64| format!("re-pick {g:#x}"),
+    );
     let mut world = world();
     set_interact_target(&mut world, VENDOR);
-    assert_eq!(
-        cues(&mut world),
-        [
-            Sound {
-                guid: VENDOR,
-                hello: true
-            },
-            RePick(VENDOR)
-        ]
-    );
+    assert_eq!(legs(&mut world), [hello(VENDOR), pick(VENDOR)]);
     set_interact_target(&mut world, VENDOR);
-    assert_eq!(cues(&mut world), [RePick(VENDOR)], "the same unit again");
+    assert_eq!(legs(&mut world), [pick(VENDOR)], "the same unit again");
     set_interact_target(&mut world, TRAINER);
     assert_eq!(
-        cues(&mut world),
-        [
-            RePick(VENDOR),
-            Sound {
-                guid: TRAINER,
-                hello: true
-            },
-            RePick(TRAINER)
-        ],
+        legs(&mut world),
+        [hello(TRAINER), pick(VENDOR), pick(TRAINER)],
         "a swap: no goodbye for the old"
     );
     clear_interact_target(&mut world, VENDOR);
-    assert!(cues(&mut world).is_empty(), "a clear on another guid");
+    assert!(legs(&mut world).is_empty(), "a clear on another guid");
     clear_interact_target(&mut world, TRAINER);
-    assert_eq!(
-        cues(&mut world),
-        [
-            Sound {
-                guid: TRAINER,
-                hello: false
-            },
-            RePick(TRAINER)
-        ]
-    );
+    assert_eq!(legs(&mut world), [goodbye(TRAINER), pick(TRAINER)]);
     assert_eq!(world.resource::<InteractTarget>().0, None);
 }
 
@@ -78,7 +76,7 @@ fn a_player_is_silent_and_a_gameobject_starts_and_closes_inside_the_call() {
     let mut world = world();
     set_interact_target(&mut world, PARTNER);
     clear_interact_target(&mut world, PARTNER);
-    assert!(cues(&mut world).is_empty());
+    assert!(legs(&mut world).is_empty());
     let store =
         benilla_session::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[
             (
@@ -93,9 +91,7 @@ fn a_player_is_silent_and_a_gameobject_starts_and_closes_inside_the_call() {
             crate::game_world::go_anim::GoAnim::seen_in(crate::game_world::go_anim::GO_STATE_READY),
         ))
         .id();
-    let mut index = GuidIndex::default();
-    index.0.insert(SIGN, sign);
-    world.insert_resource(index);
+    world.resource_mut::<GuidIndex>().0.insert(SIGN, sign);
     let state = |world: &World| {
         let e = world.entity(sign);
         crate::game_world::go_anim::go_state(
@@ -122,36 +118,45 @@ fn a_player_is_silent_and_a_gameobject_starts_and_closes_inside_the_call() {
         "ready as the clear returns"
     );
     assert!(
-        cues(&mut world).is_empty(),
-        "a GameObject plays no unit cue"
+        legs(&mut world).is_empty(),
+        "a GameObject has no unit's legs"
     );
 }
 
-/// A clear inside a Lua call records its cues on the target, which the delivery hands on after the call.
+/// A clear inside a Lua call runs its unit's legs as the write that made it ends, inside the call
+/// and ahead of the window's event (`0x518da5`, `0x518db0` before `0x512f3a`'s `MERCHANT_CLOSED`).
 #[test]
-fn a_clear_inside_a_call_is_delivered_after_it() {
-    let mut app = App::new();
-    app.add_message::<InteractCue>()
-        .insert_resource(InteractTarget::holding(VENDOR))
-        .add_systems(Update, deliver_interact_cues);
-    assert!(app
-        .world_mut()
-        .resource_mut::<InteractTarget>()
-        .clear_in_call(VENDOR));
-    assert_eq!(app.world().resource::<InteractTarget>().0, None);
-    app.update();
-    let mut msgs = app.world_mut().resource_mut::<Messages<InteractCue>>();
+fn a_clear_inside_a_call_speaks_inside_it() {
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let world = app.world_mut();
+    let vendor = world.spawn_empty().id();
+    world.resource_mut::<GuidIndex>().0.insert(VENDOR, vendor);
+    world.resource_mut::<MerchantOpen>().open(VENDOR, vec![]);
+    world.resource_mut::<InteractTarget>().0 = Some(VENDOR);
+    world.insert_non_send_resource(benilla_ui::script::UiScript::new().expect("a VM"));
+    crate::sound::ui::played::take();
+    crate::ui_host::script::live::with_live_world(world, |s| {
+        s.run(
+            "local f = CreateFrame('Frame') f:RegisterEvent('MERCHANT_CLOSED') \
+             f:SetScript('OnEvent', function() PlaySound('closed') end) CloseMerchant()",
+        )
+        .unwrap()
+    });
     assert_eq!(
-        msgs.drain().collect::<Vec<_>>(),
+        world.resource::<InteractTarget>(),
+        &InteractTarget(None, None)
+    );
+    assert_eq!(
+        crate::sound::ui::played::take(),
         [
-            InteractCue::Sound {
-                guid: VENDOR,
-                hello: false
-            },
-            InteractCue::RePick(VENDOR)
+            format!("npc goodbye {VENDOR:#x}"),
+            r#"KitName("closed")"#.into(),
+            r#"KitName("closed")"#.into(),
         ]
     );
-    assert!(app.world().resource::<InteractTarget>().1.is_empty());
+    assert!(world
+        .get::<crate::units::creature_anim::RepickCue>(vendor)
+        .is_some_and(|cue| cue.interact != 0));
 }
 
 /// Another window's open takes the target: the window bound to the old one closes inside the set, ahead of the new store (`0x51fd1c` -> `0x512f3a`), and only the window bound to it.
@@ -176,7 +181,6 @@ fn watch(guid: u64, at: f32, fields: &[(u16, u32)]) -> App {
     app.init_resource::<InteractTarget>()
         .init_resource::<InteractRange>()
         .init_resource::<GuidIndex>()
-        .add_message::<InteractCue>()
         .init_resource::<MerchantOpen>()
         .add_systems(Update, update_interact_target);
     app.world_mut().spawn((

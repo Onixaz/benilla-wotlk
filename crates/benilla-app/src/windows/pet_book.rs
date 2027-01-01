@@ -145,18 +145,18 @@ pub(crate) fn cast_pet_spell(
     via_book: bool,
     sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) -> crate::windows::pet::PetCast {
-    if p.bar.spells.pet_guid == 0 {
+    if p.bar().spells.pet_guid == 0 {
         debug!("ui_pet_book: dropping a queued pet book cast — the bar is gone");
         return crate::windows::pet::PetCast::Done;
     }
-    let listed = p.bar.spells.spells.iter().any(|w| w.action() == spell_id)
+    let listed = p.bar().spells.spells.iter().any(|w| w.action() == spell_id)
         && p.spells
             .as_ref()
             .and_then(|s| s.catalog.get(spell_id))
             .is_some_and(SpellDisplay::in_pet_book);
     let book_word = listed.then(|| PetActionEntry::from(0x0100_0000 | spell_id));
     let bar_word = p
-        .bar
+        .bar()
         .spells
         .bar
         .iter()

@@ -1,8 +1,7 @@
 //! The item tooltip's vocabulary: the builder's key tables (`INVTYPE_*`, `ITEM_MOD_*`,
 //! `SPELL_SCHOOL%d_CAP`), which [`super::render`] resolves against the player's own
 //! `GlobalStrings.lua`, and its colours. Keys, not English: `INVTYPE_SHIELD` and
-//! `INVTYPE_WEAPONOFFHAND` both read "Off Hand" in enUS and differ elsewhere. [`CLASS_NAMES`] and
-//! [`RACE_NAMES`] are the enUS answers; another locale's come from `ChrClasses.dbc` and `ChrRaces.dbc`.
+//! `INVTYPE_WEAPONOFFHAND` both read "Off Hand" in enUS and differ elsewhere.
 
 use super::super::item_link::QUALITY_COLORS;
 
@@ -151,36 +150,6 @@ pub(super) fn socket_color_name(color: u32) -> Option<&'static str> {
         .into_iter()
         .enumerate()
         .find_map(|(i, name)| (color & (1 << i) != 0).then_some(name))
-}
-
-/// The playable class ids and names the `ITEM_CLASSES_ALLOWED` list prints.
-pub(super) const CLASS_NAMES: [(u32, &str); 9] = [
-    (1, "Warrior"),
-    (2, "Paladin"),
-    (3, "Hunter"),
-    (4, "Rogue"),
-    (5, "Priest"),
-    (7, "Shaman"),
-    (8, "Mage"),
-    (9, "Warlock"),
-    (11, "Druid"),
-];
-
-/// The playable race ids and names the `ITEM_RACES_ALLOWED` list prints.
-pub(super) const RACE_NAMES: [(u32, &str); 8] = [
-    (1, "Human"),
-    (2, "Orc"),
-    (3, "Dwarf"),
-    (4, "Night Elf"),
-    (5, "Undead"),
-    (6, "Tauren"),
-    (7, "Gnome"),
-    (8, "Troll"),
-];
-
-/// The mask of every listed id; an item allowing all of them shows no line.
-pub(super) fn full_mask(ids: &[(u32, &str)]) -> i32 {
-    ids.iter().fold(0i32, |m, &(id, _)| m | (1 << (id - 1)))
 }
 
 /// The name line's quality colour, as bytes over 255 like every line colour: the palette for

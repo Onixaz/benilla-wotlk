@@ -30,6 +30,7 @@ mod input;
 mod keyboard;
 mod language;
 mod layout_gate;
+mod lua_library_casts;
 mod measure;
 mod minimap;
 mod model_clock;

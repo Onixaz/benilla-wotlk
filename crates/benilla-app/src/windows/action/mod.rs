@@ -205,8 +205,6 @@ pub(crate) struct Spells {
     pub(crate) power_displays: benilla_formats::PowerDisplayCatalog,
     /// `SpellDifficulty.dbc`; empty on a failed load.
     pub(crate) difficulties: benilla_formats::SpellDifficultyCatalog,
-    /// The current map's difficulty index plus one, 0 outside a dungeon or raid.
-    pub(crate) instance_difficulty: std::sync::Arc<std::sync::atomic::AtomicU32>,
     /// `SpellDuration.dbc`: the `$d`/`$o` tokens' source, through the duration lookup.
     pub(crate) durations: benilla_formats::SpellDurationCatalog,
     /// `SpellRadius.dbc`: the `$a` token's yards.
@@ -214,15 +212,11 @@ pub(crate) struct Spells {
 }
 
 impl Spells {
-    /// `0x802850`: `id`, or its variant for the current map's difficulty.
-    pub(crate) fn for_difficulty(&self, id: u32) -> u32 {
-        use std::sync::atomic::Ordering::Relaxed;
-        let index = self.instance_difficulty.load(Relaxed).checked_sub(1);
-        match self.catalog.get(id) {
-            Some(d) if d.difficulty_id != 0 => {
-                self.difficulties.variant(d.difficulty_id, id, index)
-            }
-            _ => id,
+    /// The tables at a map's `difficulty` ([`crate::windows::party::SpellDifficulty::index`]).
+    pub(crate) fn at(&self, difficulty: Option<u32>) -> SpellsAt<'_> {
+        SpellsAt {
+            spells: self,
+            difficulty,
         }
     }
 
@@ -311,9 +305,38 @@ impl Spells {
             cast_times: Default::default(),
             power_displays: Default::default(),
             difficulties: Default::default(),
-            instance_difficulty: Default::default(),
             durations: Default::default(),
             radii: Default::default(),
+        }
+    }
+}
+
+/// The spell tables at the current map's difficulty, `None` outside a dungeon or raid: the
+/// reference reads the map and the group's difficulty at each variant lookup (`0x802850`), so this
+/// is made where the lookup is.
+#[derive(Clone, Copy)]
+pub(crate) struct SpellsAt<'a> {
+    spells: &'a Spells,
+    difficulty: Option<u32>,
+}
+
+impl std::ops::Deref for SpellsAt<'_> {
+    type Target = Spells;
+
+    fn deref(&self) -> &Spells {
+        self.spells
+    }
+}
+
+impl SpellsAt<'_> {
+    /// `spell`'s variant at the map's difficulty (`0x802850`).
+    pub(crate) fn for_difficulty(self, id: u32) -> u32 {
+        match self.catalog.get(id) {
+            Some(d) if d.difficulty_id != 0 => {
+                self.difficulties
+                    .variant(d.difficulty_id, id, self.difficulty)
+            }
+            _ => id,
         }
     }
 }
@@ -328,7 +351,6 @@ impl Spells {
             cast_times: benilla_formats::load_spell_cast_times(chain)?,
             power_displays: benilla_formats::load_power_displays(chain)?,
             difficulties: benilla_formats::load_spell_difficulties(chain)?,
-            instance_difficulty: Default::default(),
             durations: benilla_formats::load_spell_durations(chain)?,
             radii: benilla_formats::load_spell_radii(chain)?,
         })
@@ -618,7 +640,6 @@ fn load_spells(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
                 cast_times,
                 power_displays,
                 difficulties,
-                instance_difficulty: Default::default(),
                 durations,
                 radii,
             });

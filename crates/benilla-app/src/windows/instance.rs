@@ -605,7 +605,7 @@ pub(crate) mod net {
         fire(world, event, Vec::new());
     }
 
-    /// `SMSG_UPDATE_LAST_INSTANCE` (`0x4fe100`): a map with a `Map.dbc` row goes through the latch against the object manager's map (`0x4fe13e` -> `0x4d37e0`), at the handler (`0x4fe149`); in a port's batch still the map being left (`0x403dcb`, `0x6334f0`).
+    /// `SMSG_UPDATE_LAST_INSTANCE` (`0x4fe100`): a map with a `Map.dbc` row goes through the latch against the object manager's map (`0x4fe13e` -> `0x4d37e0`), at the handler (`0x4fe149`); in a port's batch still the map being left (`0x403dcb`).
     pub(crate) fn update_last_instance(world: &mut World, map: u32) {
         let here = world
             .get_resource::<crate::net::LoadedMap>()
@@ -831,12 +831,9 @@ pub(crate) fn encounter_enter_world(world: &mut World) {
     }
 }
 
-/// Drop the witness at logout, as the next login may be another character. The reference's globals stay (its clear runs only on `SMSG_INSTANCE_RESET`).
-fn clear_witness_on_logout(
-    mut state: ResMut<InstanceState>,
-    mut logged_out: MessageReader<benilla_session::net::LoggedOutMessage>,
-) {
-    if logged_out.read().next().is_some() {
+/// Drop the witness with the game ([`crate::game_destroy`]), as the next login may be another character. The reference's globals stay (its clear runs only on `SMSG_INSTANCE_RESET`).
+pub(crate) fn forget_witness(world: &mut World) {
+    if let Some(mut state) = world.get_resource_mut::<InstanceState>() {
         state.forget_witness();
     }
 }
@@ -847,13 +844,7 @@ impl Plugin for UiInstancePlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
         app.init_resource::<InstanceState>()
-            .init_resource::<EncounterUnits>()
-            .add_systems(
-                Update,
-                // After the drain that writes the logout message.
-                // The logout the poll's packet brings.
-                clear_witness_on_logout.in_set(crate::game_loop::NetStep::Handlers),
-            );
+            .init_resource::<EncounterUnits>();
     }
 }
 

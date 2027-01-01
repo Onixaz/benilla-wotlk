@@ -6,7 +6,7 @@
 
 use benilla_protocol::field::{
     FIELD_PLAYER_FARSIGHT, FIELD_UNIT_CHARM, FIELD_UNIT_CHARMEDBY, FIELD_UNIT_FACTIONTEMPLATE,
-    FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL, FIELD_UNIT_MAXHEALTH,
+    FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL, FIELD_UNIT_MAXHEALTH,
 };
 use benilla_protocol::messages::ObjectType;
 use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
@@ -1965,9 +1965,9 @@ fn a_gated_mouse_move_sets_no_vehicle_pitch() {
     );
 }
 
-/// Our creates around a change of map, as the poll hands them on. The port runs behind its batch
-/// (`0x6334f0`), so our create in that batch is of the map we leave and ends no wait for a body
-/// (`0x403ba7`). The next map's does, though a control update behind it in the poll already drives
+/// Our creates around a change of map, as the poll hands them on. The port's load runs at the next
+/// pass's timers (`0x481100`), so our create in its batch is of the map we leave and ends no wait
+/// for a body (`0x403ba7`). The next map's does, though a control update behind it in the poll already drives
 /// a vehicle: a teleport's fall is held no longer.
 #[test]
 fn the_new_map_s_create_ends_the_wait_for_our_body_under_any_mover() {
@@ -2370,4 +2370,208 @@ fn a_key_starts_nothing_while_the_active_mover_is_out_of_view() {
     };
     assert_eq!(ours, (1, true));
     assert_eq!(unseen, (0, false));
+}
+
+/// A Flying Machine row of type `Fly` (`Vehicle.dbc` 74), tracked.
+const FLYER_ID: u32 = 74;
+const FLYER: u64 = 0xF150_0000_0000_0074;
+
+/// [`vehicle_create`] `east` yards east of our feet, facing `facing`.
+fn listed_create(guid: u64, id: u32, east: f32, facing: f32) -> SessionEvent {
+    let mut ev = vehicle_create(guid, id, 0);
+    if let SessionEvent::ObjectCreate {
+        position,
+        orientation,
+        ..
+    } = &mut ev
+    {
+        position[1] -= east;
+        *orientation = facing;
+    }
+    ev
+}
+
+fn values(guid: u64, pairs: &[(u16, u32)]) -> SessionEvent {
+    SessionEvent::ObjectValues {
+        guid,
+        fields: ObjectFields::from_pairs(pairs),
+    }
+}
+
+/// `GetNumBattlefieldVehicles()` and every value of row `i` with its Lua type, on the map we stand
+/// on; the coordinates as whether they lie on it.
+fn row(rig: &mut Rig, i: usize) -> String {
+    call(
+        rig,
+        &format!(
+            "SetMapToCurrentZone()
+            local n = select('#', GetBattlefieldVehicleInfo({i}))
+            if n == 0 then return GetNumBattlefieldVehicles() .. ' nothing' end
+            local x, y, name, possessed, kind, facing, isPlayer, alive = GetBattlefieldVehicleInfo({i})
+            local on = x > 0 and x < 1 and y > 0 and y < 1
+            return table.concat({{GetNumBattlefieldVehicles(), n, type(x), tostring(on), type(name),
+                tostring(possessed), tostring(kind), string.format('%.3f', facing),
+                tostring(isPlayer), tostring(alive)}}, ' ')"
+        ),
+    )
+}
+
+fn x_of(rig: &mut Rig, i: usize) -> String {
+    call(
+        rig,
+        &format!("return tostring((GetBattlefieldVehicleInfo({i})))"),
+    )
+}
+
+/// The eight values (`0x54c4d0`) for a ground and a flying vehicle, and what changes them: our
+/// control (`0x714ac0`), the possessed flag and death.
+#[test]
+fn the_battlefield_vehicle_verbs_answer_for_the_listed_units() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    assert_eq!(row(&mut rig, 1), "0 nothing");
+    rig.packets(
+        vec![
+            listed_create(DEMOLISHER, DEMOLISHER_ID, 10.0, 1.0),
+            listed_create(FLYER, FLYER_ID, 20.0, -1.0),
+        ],
+        2,
+    );
+    assert_eq!(
+        row(&mut rig, 1),
+        "2 8 number true string false Drive 1.000 false true"
+    );
+    // The facing is the world's, in [0, 2π).
+    assert_eq!(
+        row(&mut rig, 2),
+        "2 8 number true string false Fly 5.283 false true"
+    );
+    assert_ne!(x_of(&mut rig, 1), x_of(&mut rig, 2));
+    for i in ["0", "3", "-1"] {
+        let got = call(
+            &mut rig,
+            &format!("return tostring(select('#', GetBattlefieldVehicleInfo({i})))"),
+        );
+        assert_eq!(got, "0", "index {i}");
+    }
+    assert_eq!(x_of(&mut rig, 2), x_of(&mut rig, 2));
+    rig.packets(
+        vec![
+            control(DEMOLISHER),
+            values(DEMOLISHER, &[(FIELD_UNIT_FLAGS, 0x0100_0000)]),
+            values(FLYER, &[(FIELD_UNIT_HEALTH, 0)]),
+        ],
+        2,
+    );
+    assert_eq!(
+        row(&mut rig, 1),
+        "2 8 number true string true Drive 1.000 true true"
+    );
+    assert_eq!(
+        row(&mut rig, 2),
+        "2 8 number true string false Fly 5.283 false false"
+    );
+    rig.packets(
+        vec![SessionEvent::ClientControl {
+            mover: DEMOLISHER,
+            allow_move: false,
+        }],
+        2,
+    );
+    assert_eq!(
+        row(&mut rig, 1),
+        "2 8 number true string true Drive 1.000 false true"
+    );
+    // Off the displayed map, and on the world sheet, there is no answer.
+    for zoom in ["SetMapZoom(1)", "SetMapZoom(0)"] {
+        let got = call(
+            &mut rig,
+            &format!("{zoom} return tostring(select('#', GetBattlefieldVehicleInfo(1)))"),
+        );
+        assert_eq!(got, "0", "{zoom}");
+    }
+}
+
+/// The list keeps append order, drops a unit at its disable (`0x73501d`) and appends it again at
+/// its next create, holds 40 (`0x54aba0`), and empties at the UI's world leave (`0x528d46`) but not
+/// on a `/reload` (`0x54e333`). A row without the flag is never listed.
+#[test]
+fn the_battlefield_vehicle_list_follows_its_units() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let listed = |rig: &Rig| {
+        rig.app
+            .world()
+            .resource::<crate::units::vehicle::TrackedVehicles>()
+            .guids()
+            .to_vec()
+    };
+    rig.packets(
+        vec![
+            listed_create(DEMOLISHER, DEMOLISHER_ID, 10.0, 0.0),
+            listed_create(FLYER, FLYER_ID, 20.0, 0.0),
+            listed_create(0xF150_0000_0000_0312, MAMMOTH_ID, 5.0, 0.0),
+        ],
+        2,
+    );
+    assert_eq!(listed(&rig), [DEMOLISHER, FLYER]);
+    // A held unit's create runs no post-init.
+    rig.packets(vec![listed_create(DEMOLISHER, DEMOLISHER_ID, 10.0, 0.0)], 2);
+    assert_eq!(listed(&rig), [DEMOLISHER, FLYER]);
+    rig.packets(vec![SessionEvent::ObjectsRemoved(vec![DEMOLISHER])], 2);
+    assert_eq!(listed(&rig), [FLYER]);
+    rig.packets(
+        vec![
+            listed_create(DEMOLISHER, DEMOLISHER_ID, 10.0, 0.0),
+            SessionEvent::ObjectUpdateEnd,
+        ],
+        2,
+    );
+    assert_eq!(listed(&rig), [FLYER, DEMOLISHER]);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("ReloadUI()"))
+        .unwrap()
+        .unwrap();
+    rig.run(4);
+    assert_eq!(listed(&rig), [FLYER, DEMOLISHER], "a reload keeps it");
+    let more = (0..40u64)
+        .map(|i| listed_create(0xF150_0000_0000_1000 + i, DEMOLISHER_ID, 5.0, 0.0))
+        .collect();
+    rig.packets(more, 2);
+    assert_eq!(listed(&rig).len(), 40);
+    assert_eq!(
+        call(&mut rig, "return tostring(GetNumBattlefieldVehicles())"),
+        "40"
+    );
+    assert!(crate::ui_host::script::run_leave_world_sweep(
+        rig.app.world_mut()
+    ));
+    assert_eq!(listed(&rig), [0u64; 0]);
+}
+
+/// A possessed charm held at our own create takes the control bit with the far sight naming it
+/// (`0x6e813a`).
+#[test]
+fn a_possession_held_at_our_create_is_ours_to_control() {
+    let mut possessed = listed_create(DEMOLISHER, DEMOLISHER_ID, 10.0, 0.0);
+    if let SessionEvent::ObjectCreate { fields, .. } = &mut possessed {
+        fields.merge(ObjectFields::from_pairs(&[(FIELD_UNIT_FLAGS, 0x0100_0000)]));
+    }
+    let Some(mut rig) = Rig::login_after(
+        vec![possessed],
+        &[
+            OBJECT_TYPE_PLAYER,
+            (FIELD_UNIT_CHARM, DEMOLISHER as u32),
+            (FIELD_UNIT_CHARM + 1, (DEMOLISHER >> 32) as u32),
+            (FIELD_PLAYER_FARSIGHT, DEMOLISHER as u32),
+            (FIELD_PLAYER_FARSIGHT + 1, (DEMOLISHER >> 32) as u32),
+        ],
+    ) else {
+        return;
+    };
+    assert_eq!(
+        row(&mut rig, 1),
+        "1 8 number true string true Drive 0.000 true true"
+    );
 }

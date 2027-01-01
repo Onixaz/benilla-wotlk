@@ -4,6 +4,7 @@
 //! live components by the time the next packet reads them.
 use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::bevy_to_wow;
+use benilla_movement::matrix::{affine_inverse, transform};
 use benilla_protocol::{
     guid, EntityKind, MonsterMoveFacing, MoveSpeeds, ObjectFields, SpeedKind, SplineMode,
 };
@@ -286,6 +287,9 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 .world(|world| crate::windows::logout::set_in_game(world, true));
             // Then the cinematic trigger that waited on the init starts (`0x6e819e`, `0x6e81aa`).
             sc.ui.world(crate::game_world::cinematic::start_waiting);
+            // With none started, the loading screen stops hiding the UI (`0x6e81c9`, `0x6e81d3`).
+            sc.ui
+                .world(crate::glue::loading_screen::see_through_at_create);
             // The init's PvP cooldown stamp, after the in-game set (`0x6e8378` -> `0x6e81f2`).
             sc.pvp
                 .enter(fields.player_flags(), std::time::Instant::now());
@@ -1462,10 +1466,12 @@ fn take_monster_move(
                 )
             })
             .filter(|_| transport.is_none_or(deck));
-        // The movement layer moves any unit by its path but ours, and a deck path stays the
-        // rider's.
+        // The movement layer moves any unit by its path but ours, in the world or on a deck; a
+        // vehicle seat's path stays the rider's.
         let bodied = entity.filter(|&e| {
-            transport.is_none() && sc.self_guid.0 != Some(guid) && !sc.active_movers.contains(e)
+            !transport.is_some_and(crate::units::vehicle::is_vehicle_transport)
+                && sc.self_guid.0 != Some(guid)
+                && !sc.active_movers.contains(e)
         });
         // Our own body away from the mover we drive keeps its root in its own modes; a seat's
         // path stays the rider's.
@@ -1580,9 +1586,8 @@ fn take_monster_move(
                     .map_or(drawn, yaw),
             )
         });
-        // The move takes the unit off its transport first (`0x73c926` -> `0x98c730`): it stands in the
-        // world where that carried it.
-        let off = bodied.filter(|&e| sc.riders.contains(e)).and_then(|e| {
+        // Where a unit off a vehicle's seat stands, in the world where that carried it.
+        let stood = bodied.and_then(|e| {
             let own = sc.transforms.get(e).ok()?;
             Some(own.translation).zip(faces)
         });
@@ -1600,20 +1605,19 @@ fn take_monster_move(
                     &sc.transforms,
                 )),
             };
-            if let Some((at, yaw)) = off {
-                body.off_transport(at, yaw);
-            }
             let index = &sc.index;
             let transforms = &sc.transforms;
+            let at = |g: u64| transforms.get(*index.0.get(&g)?).ok();
+            let matrix = |g: u64| at(g).map(crate::game_world::facet_objects::world_object_matrix);
+            // The move changes its transport first (`0x73c926` -> `0x6ec400`).
+            let tail = sc.riders.get(e).ok();
+            let from = tail.and_then(|r| matrix(r.transport_guid));
+            body.ride(tail, from, stood, transport.map(|t| (t, matrix(t))));
+            let into = body.deck.as_ref().map(affine_inverse);
             let target = |g: u64| {
-                index
-                    .0
-                    .get(&g)
-                    .and_then(|&te| transforms.get(te).ok())
-                    .map(|t| {
-                        let [x, y, z] = bevy_to_wow(t.translation);
-                        benilla_movement::math::Vec3::new(x, y, z)
-                    })
+                let [x, y, z] = bevy_to_wow(at(g)?.translation);
+                let p = benilla_movement::math::Vec3::new(x, y, z);
+                Some(into.as_ref().map_or(p, |m| transform(p, m)))
             };
             unit_body::monster_move(
                 body,
@@ -1634,11 +1638,17 @@ fn take_monster_move(
                 .path
                 .as_ref()
                 .is_some_and(benilla_movement::spline::Path::live);
-            let faced = body.block.facing;
+            let p = body.block.position;
+            let took = TookPath {
+                live,
+                position: [p.x, p.y, p.z],
+                facing: body.block.facing,
+            };
+            let faced = took.facing + body.deck_yaw();
             if let Some(b) = seeded {
                 sc.commands.entity(e).insert(b);
             }
-            (live, faced)
+            (took, faced)
         });
         monster_move(
             guid,
@@ -1657,7 +1667,7 @@ fn take_monster_move(
             cycle,
             spline_flags,
             rooted,
-            took.map(|(live, _)| live),
+            took.map(|(took, _)| took),
             drawn_at,
             faces,
             cue,
@@ -1667,7 +1677,8 @@ fn take_monster_move(
             &sc.riders,
         );
         // A relayed unit left with no path stands on its body, level at that facing.
-        if let Some((e, (false, faced))) = bodied.filter(|&e| sc.remote.contains(e)).zip(took) {
+        let stands = took.filter(|(took, _)| !took.live);
+        if let Some((e, (_, faced))) = bodied.filter(|&e| sc.remote.contains(e)).zip(stands) {
             sc.commands
                 .entity(e)
                 .remove::<(RemoteMotion, super::motion::RemoteBody)>();
@@ -2365,7 +2376,13 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
         // A vehicle's disable takes its passengers off (`0x7576e0`).
         if ent.contains::<crate::units::vehicle::Vehicle>() {
             let e = ent.id();
+            ent.world_scope(|world| crate::units::vehicle::tracked_disabled(world, guid, e));
             ent.world_scope(|world| crate::units::vehicle::vehicle_disabled(world, guid, e));
+        }
+        // A transport's takes off the units its deck carries (`0x70ffd0`).
+        if ent.contains::<crate::game_world::transport::Transport>() {
+            let e = ent.id();
+            ent.world_scope(|world| super::motion::transport_disabled(world, guid, e));
         }
     }
     ent.remove::<Guid>();
@@ -2401,11 +2418,21 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     });
 }
 
+/// A body as its monster move left it: whether a path moves it, and where it is and faces in the
+/// frame of its transport, or the world's.
+#[derive(Clone, Copy)]
+struct TookPath {
+    live: bool,
+    position: [f32; 3],
+    facing: f32,
+}
+
 /// `SMSG_MONSTER_MOVE` or `SMSG_MONSTER_MOVE_TRANSPORT`: settles transport membership, snaps the
 /// facing, then attaches or clears the spline. With a `transport`, `start`, the path and an
 /// `Angle` or `Spot` facing are deck-local and the unit rides as a [`TransportRider`]; without one,
 /// a riding unit leaves the deck, as vmangos drops it (`MoveSplineInit.cpp:156-159`). `faces` is the
-/// unit's movement facing in the world, and `cue` animates its change of seat (`0x74b840`).
+/// unit's movement facing in the world, and `cue` animates its change of seat (`0x74b840`). A unit
+/// with a `body` is where that has it.
 fn monster_move(
     guid: u64,
     transport: Option<u64>,
@@ -2423,7 +2450,7 @@ fn monster_move(
     cycle: Option<benilla_protocol::SplineCycle>,
     spline_flags: u32,
     rooted: bool,
-    body: Option<bool>,
+    body: Option<TookPath>,
     drawn_at: Option<[f32; 3]>,
     faces: Option<f32>,
     cue: bool,
@@ -2521,8 +2548,8 @@ fn monster_move(
             };
             let ride = crate::game_world::transport::TransportRider {
                 transport_guid: t,
-                local_pos,
-                local_orientation: local_facing.unwrap_or(held),
+                local_pos: body.map_or(local_pos, |b| b.position),
+                local_orientation: body.map_or_else(|| local_facing.unwrap_or(held), |b| b.facing),
                 seat,
             };
             // Its transport change animates a vehicle seat's enter (`0x73c8ee`), but behind a teleport
@@ -2548,8 +2575,9 @@ fn monster_move(
             crate::units::creature_anim::RangedHold,
         )>();
         // A body's path is the movement layer's; the walk beside it only tells the animation.
-        if let Some(live) = body {
-            let walk = live
+        if let Some(body) = body {
+            let walk = body
+                .live
                 .then(|| {
                     monster_move_spline(
                         path,
@@ -4047,8 +4075,10 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             );
             continue;
         }
-        // The coinage watch (`0x6da070`): the trainer's re-evaluation (`0x6da085`), then `PLAYER_MONEY` (`0x6da091`), then an offer past the new purse trimmed to it (`0x6da104`); its coin sound plays from [`crate::sound`].
+        // The coinage watch (`0x6da070`): the coin sound for a change either way (`0x6da07b`), the trainer's re-evaluation (`0x6da085`), then `PLAYER_MONEY` (`0x6da091`), then an offer past the new purse trimmed to it (`0x6da104`).
         if index == benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE {
+            sc.ui
+                .write(|script| script.play_sound_kit("LOOTWINDOWCOINSOUND"));
             sc.ui.world(crate::windows::trainer::refresh);
             sc.ui.fire("PLAYER_MONEY", Vec::new());
             // The givers' status (`0x6da0b7`).
@@ -4926,7 +4956,7 @@ fn owned_item_record_watch(sc: &mut Scene, item: u64, entry: u32) {
     }
 }
 
-/// An item's disable on a destroy or out-of-range (`0x70afc0`): on an item we own (`0x70b0b5`-`0x70b0be`), the stack watch's walk (`0x70b0eb` -> `0x5e1250`), then the character page's refresh (`0x70b0fa`).
+/// An item's disable on a destroy or out-of-range (`0x70afc0`): on an item we own (`0x70b0b5`-`0x70b0be`), the stack watch's walk (`0x70b0eb` -> `0x5e1250`), then the character page's refresh (`0x70b0fa`) and the socketing window's removal (`0x70b109`).
 fn item_disable_watch(sc: &mut Scene, guid: u64) {
     if !guid::is_item(guid) {
         return;
@@ -4944,7 +4974,7 @@ fn item_disable_watch(sc: &mut Scene, guid: u64) {
         .world(move |world| crate::windows::action::slots::update_item(world, entry));
     let me = sc.self_guid.0.is_some_and(|g| sc.index.0.contains_key(&g));
     item_log_walk(sc, entry, me);
-    // The character page's refresh (`0x70b0fa`).
+    // The character page's refresh (`0x70b0fa`), then the socketing window's removal (`0x70b109`).
     sc.ui
         .world(move |world| crate::windows::items::watch::disabled(world, guid, entry));
 }
@@ -5742,6 +5772,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod deck_tests;
 #[cfg(test)]
 mod relay_tests;
 #[cfg(test)]

@@ -494,6 +494,8 @@ pub enum BagRequest {
     /// The held item's auto-equip (`0x6dfc40`): the lock (`0x6dfe81`), then `CMSG_AUTOEQUIP_ITEM`
     /// (`0x6dfe89`); `ask` false for `EquipCursorItem`'s, which skips the bind question (`0x51a51a`).
     AutoEquip { bag: i64, slot: u32, ask: bool },
+    /// The cursor verbs' `CMSG_SET_AMMO` (`0x268`), `entry` 0 to empty the slot (`0x5e87be`).
+    SetAmmo { entry: u32 },
     /// `PutItemInBag`'s and `PutItemInBackpack`'s store (`0x5e8d30`): `CMSG_AUTOSTORE_BAG_ITEM`
     /// (`0x6dbae0`, at `0x6dbb59`), or a split's `CMSG_SPLIT_ITEM`.
     AutoStore(super::BagAutoStore),

@@ -5,8 +5,8 @@ pub mod equip_error;
 
 use crate::script::{ItemLinkFields, EQUIPMENT_BAG};
 use benilla_protocol::messages::{
-    ItemInfo, BAG_PLAYER_INVENTORY, BANK_BAGS, BANK_SLOTS, KEYRING_SLOTS, SLOT_BAG_FIRST,
-    SLOT_BANK_BAG_FIRST, SLOT_BANK_FIRST, SLOT_KEYRING_FIRST, SLOT_PACK_FIRST,
+    ItemInfo, BAG_PLAYER_INVENTORY, BANK_BAGS, BANK_SLOTS, CURRENCY_TOKEN_SLOTS, KEYRING_SLOTS,
+    SLOT_BAG_FIRST, SLOT_BANK_BAG_FIRST, SLOT_BANK_FIRST, SLOT_KEYRING_FIRST, SLOT_PACK_FIRST,
 };
 use benilla_protocol::ObjectFields;
 
@@ -44,6 +44,8 @@ pub const KEYRING_CONTAINER: i64 = -2;
 /// The first keyring slot in the player array.
 pub const KEYRING_SLOT_FIRST: u8 = SLOT_KEYRING_FIRST;
 
+/// The first currency-token slot in the player's slot array: 118-149 follow the keyring.
+const CURRENCY_SLOT_FIRST: u8 = SLOT_KEYRING_FIRST + KEYRING_SLOTS;
 /// The bank-bag buttons' live ids, `BankButtonIDToInvSlotID(5..=11, 1)`: 68..=74.
 const BANK_BAG_LIVE: std::ops::RangeInclusive<u32> =
     BANK_BAG_SLOT_FIRST as u32 + 1..=(BANK_BAG_SLOT_FIRST + BANK_BAGS) as u32;
@@ -133,10 +135,10 @@ pub fn equip_facts(
     }
 }
 
-/// The walker's section mask (the reference walker's `ebx`) over the player's 113-guid slot array.
-/// A container in an enabled section is always recursed into: sections gate only at the player's
-/// root, and no caller sets the recursion bit `0x10`. Buyback (74-85) has no bit and is never
-/// walked.
+/// The walker's section mask (the reference walker's `ebx`) over the player's 150-guid slot array
+/// (`0x753a50`). A container in an enabled section is always recursed into: sections gate only at
+/// the player's root, and no caller sets the recursion bit `0x10`. Buyback (74-85) has no bit and
+/// is never walked.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct InventoryScope {
     /// `0x01`: worn equipment, slots 0-18.
@@ -149,19 +151,23 @@ pub struct InventoryScope {
     bank: bool,
     /// `0x40`: the keyring band.
     keyring: bool,
+    /// `0x200`: the currency tokens, slots 118-149 (`0x753aa1`-`0x753aa9`).
+    currency: bool,
     /// `0x80`: include broken non-wrapped items and items flagged `0x10` (`0x754792`).
     include_broken: bool,
 }
 
 impl InventoryScope {
-    /// `0x47`, what mask 0 becomes: the walker ORs it in at the local player's root (the player
-    /// object's constructor sets that flag). No bank.
+    /// `0x247`, what a mask with none of its bits becomes (mask 0 here): the walker ORs it in at
+    /// the local player's root (`0x7546f7`-`0x754709`; the player object's constructor sets that
+    /// flag). Worn gear, bags, backpack, keyring and currency tokens; no bank.
     pub const DEFAULT: Self = Self {
         equipment: true,
         bags: true,
         backpack: true,
         bank: false,
         keyring: true,
+        currency: true,
         include_broken: false,
     };
     /// `0x01`: the equip-vs-use fork's first stage, "is a copy already worn?".
@@ -171,32 +177,50 @@ impl InventoryScope {
         backpack: false,
         bank: false,
         keyring: false,
+        currency: false,
         include_broken: false,
     };
-    /// `0x4F`: [`Self::DEFAULT`] plus the bank, what mask `8` becomes. The quest surfaces pass it:
+    /// `0x24F`: [`Self::DEFAULT`] plus the bank, what mask `8` becomes. The quest surfaces pass it:
     /// `GetQuestLogLeaderBoard`, the ADD_ITEM toast, the turn-in predicate and
     /// `GetAbandonQuestItems`.
     pub const QUEST_ITEMS: Self = Self {
         bank: true,
         ..Self::DEFAULT
     };
-    /// `0x0F`, the tool walk's mask (`0x7548f0`): worn gear, bags, backpack and bank.
+    /// `0x4F`, passed as it is by the carried-count check (`0x754df6`, `0x754e6c`): it has bits
+    /// of `0x247`, so the currency tokens stay out. Worn gear, bags, backpack, bank and keyring.
+    pub const CARRY_LIMITS: Self = Self {
+        currency: false,
+        ..Self::QUEST_ITEMS
+    };
+    /// `0x0F`, what mask 8 becomes in the tool walk (`0x7548f0` -> `0x7541f0`), a walker of its own
+    /// that ORs in only `0x07` (`0x7541f6`-`0x7541ff`): worn gear, bags, backpack and bank.
     pub const TOOLS: Self = Self {
         equipment: true,
         bags: true,
         backpack: true,
         bank: true,
         keyring: false,
+        currency: false,
         include_broken: false,
     };
+    /// `0x07`, what mask 0 becomes in the tool walk (`0x7541f6`-`0x7541ff`): worn gear, bags and
+    /// backpack; never the keyring or the currency tokens. `GetTradeSkillTools` passes it
+    /// (`0x5de868`).
+    pub const TOOLS_HELD: Self = Self {
+        bank: false,
+        ..Self::TOOLS
+    };
     /// Bags and backpack only, narrower than any reference mask: the action-bar and reagent counts
-    /// use it, where the reference's `0x47` also counts worn gear and the keyring.
+    /// use it, where the reference's `0x247` also counts worn gear, the keyring and the currency
+    /// tokens.
     pub const CARRIED: Self = Self {
         equipment: false,
         bags: true,
         backpack: true,
         bank: false,
         keyring: false,
+        currency: false,
         include_broken: false,
     };
 
@@ -208,7 +232,8 @@ impl InventoryScope {
     }
 }
 
-/// Every item object in the player's slots, bank and keyring included, broken ones too.
+/// Every item object in the player's slots, bank, keyring and currency tokens included, broken ones
+/// too.
 pub fn held_guids<O: ObjectLookup + ?Sized>(store: &ObjectFields, objects: &O) -> Vec<u64> {
     let all = InventoryScope {
         bank: true,
@@ -225,9 +250,9 @@ pub fn held_guids<O: ObjectLookup + ?Sized>(store: &ObjectFields, objects: &O) -
 
 /// The reference's inventory walk: one ascending pass over the player's slot array, recursing into
 /// each container as it is passed, `scope` gating the sections. `visit` gets the wire
-/// `(bag_index, slot)` and the guid, and returns `Some` to stop. The order is the reference's and
-/// load-bearing: equipment 0-18, each bag slot 19-22 then its contents, backpack 23-38, bank 39-66,
-/// each bank bag 67-73 then its contents, keyring.
+/// `(bag_index, slot)` and the guid, and returns `Some` to stop. The order is load-bearing:
+/// equipment 0-18, each bag slot 19-22 then its contents, backpack 23-38, bank 39-66, each bank
+/// bag 67-73 then its contents, keyring 86-117, currency tokens 118-149.
 pub fn walk_inventory<T, O: ObjectLookup + ?Sized>(
     store: &ObjectFields,
     objects: &O,
@@ -313,6 +338,16 @@ pub fn walk_inventory<T, O: ObjectLookup + ?Sized>(
             let guid = store.player_keyring_slot(i).unwrap_or(0);
             if guid != 0 {
                 if let Some(hit) = visit(BAG_PLAYER_INVENTORY, KEYRING_SLOT_FIRST + i, guid) {
+                    return Some(hit);
+                }
+            }
+        }
+    }
+    if scope.currency {
+        for i in 0..CURRENCY_TOKEN_SLOTS {
+            let guid = store.player_currency_token_slot(i).unwrap_or(0);
+            if guid != 0 {
+                if let Some(hit) = visit(BAG_PLAYER_INVENTORY, CURRENCY_SLOT_FIRST + i, guid) {
                     return Some(hit);
                 }
             }

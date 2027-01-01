@@ -2077,8 +2077,7 @@ mod tests {
             .init_resource::<Reputations>()
             .init_resource::<crate::windows::party::GroupState>()
             .insert_resource(NetCommands(tx))
-            .insert_resource(benilla_session::net::SelfGuid(Some(ME)))
-            .add_plugins(crate::windows::aura::UiAuraPlugin);
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         app.insert_non_send_resource(UiScript::new().unwrap());
 
         // We at the origin, party1 (`A`) 5 yards off with a pet 15 yards off, the mob 20 yards

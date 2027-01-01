@@ -35,8 +35,10 @@ impl MirrorRecords {
 }
 
 /// The game shutdown's reset of the three records with no event (`0x529160`: `0x529363`-`0x5293e2`), after the UI shutdown (`0x529163`), so no timer outlives a logout or a disconnect whose leave was spent.
-fn shutdown_game(mut records: ResMut<MirrorRecords>) {
-    *records = MirrorRecords::default();
+pub(crate) fn shutdown_game(world: &mut World) {
+    if let Some(mut records) = world.get_resource_mut::<MirrorRecords>() {
+        *records = MirrorRecords::default();
+    }
 }
 
 /// The timer's arg1 and `MirrorTimerColors` key, the client's word by wire type (`0x513e00`). Type
@@ -201,10 +203,7 @@ pub(crate) struct UiMirrorPlugin;
 impl Plugin for UiMirrorPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
-        app.init_resource::<MirrorRecords>().add_systems(
-            OnExit(benilla_session::char_select::ClientState::InWorld),
-            shutdown_game.after(crate::ui_host::script::end_ui_session),
-        );
+        app.init_resource::<MirrorRecords>();
     }
 }
 

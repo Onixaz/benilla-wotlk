@@ -401,8 +401,12 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     }
     // `Screenshot`'s request stored inside the call (`0x5150e0` -> `0x4a8550`).
     if let ScriptCall::Screenshot = call {
-        return with_world(|world| in_call_step(world, crate::host::screenshot::request_capture))
-            .is_some();
+        return with_world(|world| {
+            in_call_step(world, |w| {
+                crate::host::screenshot::request_capture(w, crate::host::screenshot::Asker::Game)
+            })
+        })
+        .is_some();
     }
     // A calendar send inside the call: the wire command, the mailbox re-query, a name ask or a complaint (`0x5bcb41`).
     if let ScriptCall::Calendar(request) = call {
@@ -1232,8 +1236,7 @@ fn apply_one(
                         // selection signal (`0x5abe32`).
                         let held = appliers
                             .p6()
-                            .bar
-                            .as_ref()
+                            .bar()
                             .spells
                             .bar
                             .get(index as usize)
@@ -1308,7 +1311,7 @@ fn apply_one(
             | ScriptCall::ReportBug { .. }
             | ScriptCall::ChangePlayerDifficulty(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(ui.0, bag, slot),
-            ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
+            ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid, ui.0),
             ScriptCall::UseContainerItem { bag, slot } => {
                 // The vendor the bag click sells to (`0xbfa3e8`).
                 let vendor = merchant.as_ref().and_then(|m| m.vendor);
@@ -1350,7 +1353,7 @@ fn apply_one(
                     // An empty slot queues no action.
                     let (pet, held) = {
                         let press = appliers.p6();
-                        let spells = &press.bar.as_ref().spells;
+                        let spells = &press.bar().spells;
                         let word = (slot as usize)
                             .checked_sub(1)
                             .and_then(|i| spells.bar.get(i));
@@ -1435,6 +1438,10 @@ impl crate::windows::action::signals::SignalSink for StepSink<'_> {
         crate::windows::action::signals::SignalSink::sound(self.0, kit);
     }
 
+    fn item_pickup(&mut self, display_id: u32) {
+        crate::windows::action::signals::SignalSink::item_pickup(self.0, display_id);
+    }
+
     fn line(&mut self, line: benilla_ui::frames::action::errors::UiError) {
         self.0
             .write(move |script| crate::windows::action::signals::SignalSink::line(script, line));
@@ -1457,7 +1464,7 @@ pub(crate) fn pet_press(
     ) -> crate::windows::pet::PetCast,
 ) -> crate::windows::pet::PetCast {
     let at = |press: &crate::windows::pet::PetPress| {
-        let bar = press.bar.as_ref();
+        let bar = press.bar();
         (bar.bar_signals, bar.cooldowns.generation)
     };
     let (signals, generation) = at(press);
@@ -7408,6 +7415,91 @@ mod tests {
         assert_eq!(repeat_state(&f).1, 0, "no record is left");
     }
 
+    /// The ammo slot's clicks on the wire (`0x5e8667`-`0x5e87ce`): arrows from the pack load by
+    /// entry, a click takes them off with entry 0, and dropping them back loads them again.
+    #[test]
+    fn the_ammo_slot_clicks_send_set_ammo() {
+        use benilla_protocol::field as p;
+        use benilla_protocol::SessionEvent;
+        const ARROWS: u64 = 0x4000_0000_0000_0a0a;
+        const ARROW_ENTRY: u32 = 2512;
+        let mut f = frame(false);
+        let world = f.app.world_mut();
+        let mut arrow = crate::items::test_template("Arrow");
+        (arrow.class, arrow.subclass) = (6, 2);
+        world
+            .resource_mut::<crate::items::Items>()
+            .insert_template(ARROW_ENTRY, Some(arrow));
+        crate::items::test_spawn_item(
+            world,
+            ARROWS,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (p::FIELD_OBJECT_TYPE, 0x3),
+                (p::FIELD_OBJECT_ENTRY, ARROW_ENTRY),
+                (p::FIELD_ITEM_OWNER, ME as u32),
+                (p::FIELD_ITEM_CONTAINED, ME as u32),
+                (p::FIELD_ITEM_STACK_COUNT, 200),
+            ])
+            .into_created(benilla_protocol::messages::ObjectType::Item),
+            false,
+        );
+        let me = world.resource::<GuidIndex>().0[&ME];
+        let mut store = world.get_mut::<ObjectStore>(me).expect("our fields");
+        store.0 = std::mem::take(&mut store.0)
+            .into_created(benilla_protocol::messages::ObjectType::Player);
+        store.0.merge(benilla_protocol::ObjectFields::from_pairs(&[
+            (p::FIELD_PLAYER_PACK_SLOT_1, ARROWS as u32),
+            (p::FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROWS >> 32) as u32),
+        ]));
+        f.rx.try_iter().count();
+        // The entries sent by one verb, then the server's answer in the ammo field.
+        let click = |f: &mut Frame, verb: &str| {
+            run(f, verb);
+            let sent: Vec<u32> =
+                f.rx.try_iter()
+                    .filter_map(|c| match c {
+                        ClientCommand::SetAmmo { entry } => Some(entry),
+                        _ => None,
+                    })
+                    .collect();
+            if let [entry] = sent[..] {
+                crate::net::handlers::dispatch(
+                    f.app.world_mut(),
+                    vec![SessionEvent::ObjectValues {
+                        guid: ME,
+                        fields: benilla_protocol::ObjectFields::from_pairs(&[(
+                            p::FIELD_PLAYER_AMMO_ID,
+                            entry,
+                        )]),
+                    }],
+                );
+            }
+            sent
+        };
+        let state = |f: &mut Frame| {
+            run(
+                f,
+                r#"State = format("%s %s %s", tostring((GetInventoryItemID("player", 0))),
+                    tostring((GetCursorInfo())), tostring(GetInventoryItemCount("player", 0)))"#,
+            );
+            f.app
+                .world()
+                .non_send_resource::<UiScript>()
+                .eval::<String>("return State")
+                .unwrap()
+        };
+
+        assert_eq!(
+            click(&mut f, "PickupContainerItem(0, 1) PickupInventoryItem(0)"),
+            [ARROW_ENTRY]
+        );
+        assert_eq!(state(&mut f), "2512 nil 200");
+        assert_eq!(click(&mut f, "PickupInventoryItem(0)"), [0]);
+        assert_eq!(state(&mut f), "nil item 1");
+        assert_eq!(click(&mut f, "PickupInventoryItem(0)"), [ARROW_ENTRY]);
+        assert_eq!(state(&mut f), "2512 nil 200");
+    }
+
     /// A bow and its arrows on the wire: each packet that moves the ammo field (`0x5e84a2`) or
     /// the arrows' slot (`0x5d7074`) repaints the button in its turn, through the equipped-item check
     /// (`0x80b7db`).
@@ -7758,6 +7850,61 @@ mod tests {
                 );
             })
             .expect("one-shot");
+    }
+
+    /// `DeclineQuest` at a questgiver object runs the object's right-click inside the call
+    /// (`0x58ceb2` -> `0x711140`): its use is out ahead of the chunk's next packet.
+    #[test]
+    fn a_decline_uses_its_object_inside_the_call() {
+        const CHEST: u64 = 0xF110_0000_0000_0042;
+        let mut f = frame(true);
+        let world = f.app.world_mut();
+        world.init_resource::<crate::player::Player>();
+        let chest = world
+            .spawn((
+                Guid(CHEST),
+                benilla_session::net::NetEntity {
+                    kind: benilla_protocol::EntityKind::GameObject,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Transform::from_xyz(2.0, 0.0, 0.0),
+                GlobalTransform::from_translation(Vec3::new(2.0, 0.0, 0.0)),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x21),
+                    (benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1, 3 << 8),
+                ])),
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(CHEST, chest);
+        world
+            .non_send_resource_mut::<crate::windows::quest::QuestGiver>()
+            .open(
+                CHEST,
+                crate::windows::quest::QuestView::Detail(
+                    benilla_protocol::messages::QuestDetails {
+                        npc: CHEST,
+                        quest_id: 6,
+                        ..Default::default()
+                    },
+                ),
+            );
+        run(&mut f, "DeclineQuest() ClearTarget()");
+        let sent: Vec<_> =
+            f.rx.try_iter()
+                .filter(|c| !matches!(c, ClientCommand::NameQuery { .. }))
+                .collect();
+        assert!(
+            matches!(
+                sent[..],
+                [
+                    ClientCommand::GameObjUse { guid: CHEST },
+                    ClientCommand::SetSelection { guid: 0 },
+                ]
+            ),
+            "{sent:?}"
+        );
+        assert_eq!(selected(&f), None);
     }
 
     /// `0x80d6e5` -> `0x4d0020`: an item's click is its own use kit, silent without one, and a

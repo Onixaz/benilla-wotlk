@@ -126,8 +126,6 @@ pub(crate) fn dispatch_queued(world: &mut World, rx: &crossbeam_channel::Receive
         handlers.run(world, ev);
     }
     world.insert_resource(handlers);
-    // The poll's batch is handled: a zero timer a handler armed runs now (`0x6334f0`).
-    super::session::run_new_world_load(world);
 }
 
 /// `events` in wire order: the cache replay and the handler tests.
@@ -137,7 +135,6 @@ pub(crate) fn dispatch(world: &mut World, events: Vec<SessionEvent>) {
         handlers.run(world, ev);
     }
     world.insert_resource(handlers);
-    super::session::run_new_world_load(world);
 }
 
 #[cfg(test)]

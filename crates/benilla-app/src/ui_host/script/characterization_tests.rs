@@ -727,6 +727,12 @@ impl Rig {
                 .resource_mut::<benilla_session::char_select::Roster>()
                 .chars = vec![crate::glue::char_select::test_character(ME, "Probesix")];
         }
+        // The glue's call, its raise ahead of the commit.
+        rig.app
+            .world_mut()
+            .resource_mut::<benilla_session::char_select::Roster>()
+            .pending_pick = Some(ME);
+        crate::glue::loading_screen::raise_for_entry(rig.app.world_mut());
         rig.app
             .world_mut()
             .write_message(benilla_session::char_select::WorldEntryCommitted { guid: ME });
@@ -6253,7 +6259,12 @@ fn the_stable_close_fires_inside_the_call_and_the_session_end_closes() {
 
     rig.packets(vec![stable_list()], 3);
     lua(&mut rig, "");
-    let seen = rig.packets(
+    // The handler takes the VM down with the game, so the closes are kept through a `SetCVar`.
+    lua(
+        &mut rig,
+        "RegisterCVar('charzStable', '') local f = CreateFrame('Frame') f:RegisterEvent('PET_STABLE_CLOSED') f:SetScript('OnEvent', function(_, e) SetCVar('charzStable', GetCVar('charzStable') .. e .. ' ' .. tostring(IsAtStableMaster()) .. ' ') end)",
+    );
+    rig.packets(
         vec![SessionEvent::Disconnected {
             reason: "socket".into(),
             end: benilla_protocol::SessionEnd::Lost,
@@ -6261,8 +6272,11 @@ fn the_stable_close_fires_inside_the_call_and_the_session_end_closes() {
         1,
     );
     assert_eq!(
-        pin(&seen, &["PET_STABLE_CLOSED"], &["atstable"]),
-        vec!["PET_STABLE_CLOSED | atstable=false"; 2]
+        rig.app
+            .world()
+            .resource::<crate::host::cvars::Cvars>()
+            .get("charzStable"),
+        Some("PET_STABLE_CLOSED false PET_STABLE_CLOSED false ")
     );
 }
 
@@ -10909,11 +10923,7 @@ fn the_faction_list_answers_at_the_logout_events() {
     })
     .expect("a VM")
     .unwrap();
-    rig.app
-        .world_mut()
-        .resource_mut::<NextState<benilla_session::char_select::ClientState>>()
-        .set(benilla_session::char_select::ClientState::CharSelect);
-    rig.run(2);
+    crate::game_destroy::destroy_game(rig.app.world_mut(), crate::game_destroy::GameEnd::Logout);
     let cvars = rig.app.world().resource::<crate::host::cvars::Cvars>();
     let rows = cvars.get("charzRepLeaving").unwrap_or_default();
     assert!(rows.contains("Stormwind"), "{rows}");
@@ -15127,11 +15137,7 @@ fn the_channels_answer_at_the_logout_events() {
     })
     .expect("a VM")
     .unwrap();
-    rig.app
-        .world_mut()
-        .resource_mut::<NextState<benilla_session::char_select::ClientState>>()
-        .set(benilla_session::char_select::ClientState::CharSelect);
-    rig.run(2);
+    crate::game_destroy::destroy_game(rig.app.world_mut(), crate::game_destroy::GameEnd::Logout);
     let cvars = rig.app.world().resource::<crate::host::cvars::Cvars>();
     assert_eq!(cvars.get("charzChanLeaving"), Some("1:1,Charz"));
     assert_eq!(cvars.get("charzChanLogout"), Some("1:1,Charz"));
@@ -19477,7 +19483,7 @@ fn new_world() -> SessionEvent {
     }
 }
 
-/// `SMSG_NEW_WORLD` only arms the load on a zero timer (`0x403dcb` -> `0x403b70`), which runs once the poll has handled every packet queued with it (`0x6334f0`): a line behind the port fires in its own handler, ahead of the whole leave, whose `PLAYER_LEAVING_WORLD` is the leave's last step (`0x528edc`), right behind its lock stop (`0x528ebb`).
+/// `SMSG_NEW_WORLD` only arms the load on a zero timer (`0x403dcb` -> `0x403b70`), which runs at the next pass's timers (`0x481100`): a line behind the port fires in its own handler, ahead of the whole leave, whose `PLAYER_LEAVING_WORLD` is the leave's last step (`0x528edc`), right behind its lock stop (`0x528ebb`).
 #[test]
 fn a_line_behind_a_port_fires_ahead_of_the_whole_leave() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -20430,11 +20436,12 @@ fn a_death_cancels_our_casts_and_drops_the_target_ahead_of_unit_health() {
         vec![
             "cancel 116 4",
             "cancel 78 5",
-            // `0x71eec4`, then the setter's teardown stops again (`0x5242b4`).
+            // `0x71eec4`, then the setter's teardown stops again (`0x5242b4`) ahead of its
+            // selection (`0x524311`).
             "stop",
             "norepeat",
-            "select 0x0",
             "stop",
+            "select 0x0",
         ]
     );
     assert_eq!(pending_casts(&rig), [(FROSTBOLT, 6)]);
@@ -20633,8 +20640,9 @@ fn a_target_that_stands_dead_is_dropped_once_and_keeps_our_cast() {
     file_cast(&mut rig, FROSTBOLT, 4, DYING);
     rx.try_iter().count();
     rig.packets(vec![stands_dead(DYING, 0)], 2);
-    // `0x71eec4`, then the setter's teardown stops again (`0x5242b4`).
-    assert_eq!(death_wire(&rx), ["stop", "norepeat", "select 0x0", "stop"]);
+    // `0x71eec4`, then the setter's teardown stops again (`0x5242b4`) ahead of its selection
+    // (`0x524311`).
+    assert_eq!(death_wire(&rx), ["stop", "norepeat", "stop", "select 0x0"]);
     assert_eq!(selected_guid(&rig), None);
     assert_eq!(pending_casts(&rig), [(FROSTBOLT, 4)]);
 

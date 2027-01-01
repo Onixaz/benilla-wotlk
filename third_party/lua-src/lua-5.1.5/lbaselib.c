@@ -339,18 +339,38 @@ static int luaB_assert (lua_State *L) {
 }
 
 
+/*
+** 3.3.5a's unpack is 5.1.1's (0x854860): its count e - i + 1 is a 32-bit int
+** that wraps, nothing is returned when that count is 0 or below, and a count
+** the stack cannot hold raises "stack overflow (table too big to unpack)"
+** (0x8548bb), before the test of i > e. Stock 5.1.5 tests i > e first and
+** counts in int, whose overflow test gcc drops (signed overflow is undefined),
+** so a range of 2^31 elements or more ran off the stack. Here the count wraps
+** in unsigned arithmetic, which is defined. Where the wrapped count of a range
+** with i > e fits the stack, 3.3.5a pushes nothing and returns that many of
+** the stack's top slots: its own last arguments, as here, or, past them,
+** slots under its frame, where this returns nothing. The loop stops at
+** e = 2147483647, where 3.3.5a's i <= e runs on. 3.3.5a's lua_checkstack
+** adds the count to the frame's slots in 32 bits (0x84dac5), so a count above
+** 2147483647 less the number of arguments wraps, passes, and 3.3.5a runs off
+** its stack; here 5.1.5's lua_checkstack tests the count first and raises.
+*/
 static int luaB_unpack (lua_State *L) {
   int i, e, n;
+  unsigned int count;
   luaL_checktype(L, 1, LUA_TTABLE);
   i = luaL_optint(L, 2, 1);
   e = luaL_opt(L, luaL_checkint, 3, luaL_getn(L, 1));
-  if (i > e) return 0;  /* empty range */
-  n = e - i + 1;  /* number of elements */
-  if (n <= 0 || !lua_checkstack(L, n))  /* n <= 0 means arith. overflow */
-    return luaL_error(L, "too many results to unpack");
+  count = (unsigned int)e - (unsigned int)i + 1u;  /* e - i + 1, wrapped */
+  if (count == 0 || count > (unsigned int)INT_MAX)
+    return 0;  /* 3.3.5a's count is 0 or below: nothing */
+  n = (int)count;
+  luaL_checkstack(L, n, "table too big to unpack");
+  if (i > e)  /* the wrapped count of an empty range: the top n slots */
+    return (n <= lua_gettop(L)) ? n : 0;
   lua_rawgeti(L, 1, i);  /* push arg[i] (avoiding overflow problems) */
-  while (i++ < e)  /* push arg[i + 1...e] */
-    lua_rawgeti(L, 1, i);
+  while (i < e)  /* push arg[i + 1...e]; i never passes e */
+    lua_rawgeti(L, 1, ++i);
   return n;
 }
 

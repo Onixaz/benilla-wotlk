@@ -218,8 +218,8 @@ fn the_accept_sends_its_gems_where_the_call_applies() {
     );
 }
 
-/// The socketed item's enchants changing re-reads the window: the placed gem's object going empties
-/// its socket, and the new socket enchant shows as the existing gem.
+/// The placed gem's object going empties its socket, and the socketed item's enchantment update
+/// re-reads the window, the new socket enchant showing as the existing gem.
 #[test]
 fn a_socket_result_shows_the_gem_as_existing() {
     benilla_formats::wow_data_or_skip!();
@@ -255,6 +255,9 @@ fn a_socket_result_shows_the_gem_as_existing() {
             ..Default::default()
         }),
     );
+    // The gem's removal (`0x70b109`) and the chest's enchantment update (`0x708007`).
+    s.socket_item_removed(RED_GEM);
+    s.socket_item_updated(ARMOR);
     s.tick(0.0);
     s.run(
         r#"

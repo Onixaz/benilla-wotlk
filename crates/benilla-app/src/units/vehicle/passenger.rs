@@ -1002,6 +1002,7 @@ pub(crate) fn hold_move(
     {
         return false;
     }
+    requeue_on_mount(world);
     // The unit's queued moves run ahead of the wait (`0x74c08a`), with no cue of their own.
     if let Some(guid) = world.get::<Guid>(unit).map(|g| g.0) {
         crate::player::flush_for_move(world, guid);
@@ -1033,6 +1034,9 @@ pub(crate) fn hold_move(
     // An exit's anim on the ride loop's own bone takes it over (`0x7479e0`).
     if !entering {
         let mut commands = world.commands();
+        if let Some(kb) = key_bone {
+            super::ride::unclaim_queued(&mut commands, model, unit, Some(kb));
+        }
         match key_bone {
             None => super::ride::end_ride_loop(&mut commands, vehicle, slot),
             Some(kb) => super::ride::key_bones(&mut commands, vehicle, move |p, _| {
@@ -1054,9 +1058,71 @@ pub(crate) fn hold_move(
     true
 }
 
+/// A unit's model not yet built, which queues the seat anims asked of it.
+pub(super) type Unbuilt = (
+    With<benilla_session::net::NetEntity>,
+    Without<crate::units::creature_anim::AnimDriver>,
+    Without<crate::units::entities::VisualAttached>,
+);
+
+/// [`Unbuilt`], for one read off the world.
+fn is_loading(world: &World, model: Entity) -> bool {
+    world
+        .get::<benilla_session::net::NetEntity>(model)
+        .is_some()
+        && world
+            .get::<crate::units::creature_anim::AnimDriver>(model)
+            .is_none()
+        && world
+            .get::<crate::units::entities::VisualAttached>(model)
+            .is_none()
+}
+
+/// A vehicle first built with a mount gets its mount model only once its body's has loaded, where
+/// 12340 has both to queue on at once: what was asked moves to the mount.
+fn requeue_on_mount(world: &mut World) {
+    for (body, mount) in world.run_system_cached(queued_bodies).unwrap_or_default() {
+        use crate::units::creature_anim::LoadSeat;
+        // A mount already gone takes nothing over.
+        if world.get_entity(mount).is_err() {
+            continue;
+        }
+        let mut queue = world
+            .entity_mut(body)
+            .take::<LoadSeat>()
+            .unwrap_or_default();
+        if let Some(mut later) = world.entity_mut(mount).take::<LoadSeat>() {
+            queue.0.append(&mut later.0);
+        }
+        world.entity_mut(mount).insert(queue);
+        if let Some(rides) = world.entity_mut(body).take::<super::VehicleSeatLoop>() {
+            world.entity_mut(mount).insert(rides);
+        }
+        if let Some(mut facing) = world.get_mut::<ForcedFacing>(body) {
+            if facing.model == body {
+                facing.model = mount;
+            }
+        }
+        for mut wait in world.query::<&mut TransitWait>().iter_mut(world) {
+            if wait.model == body {
+                wait.model = mount;
+            }
+        }
+        for mut ride in world
+            .query::<&mut super::ride::RideQueued>()
+            .iter_mut(world)
+        {
+            if ride.model == body {
+                ride.model = mount;
+            }
+        }
+    }
+}
+
 /// `0x74bcb0`: the seat anim a monster move waits on, on the vehicle boarded, by the seat taken, or
 /// on the one left, by the seat left: the vehicle, the slot, whether it enters, [`vehicle_wait`]'s
-/// answer, and whether the vehicle turns to the entering unit (`0x74bf41`). None on a vehicle with no model to play it (`0x756ca0`); a vehicle that mirrors the one
+/// answer, and whether the vehicle turns to the entering unit (`0x74bf41`). None on a vehicle with no
+/// model to play it (`0x756ca0`); a vehicle that mirrors the one
 /// it rides plays on that one (`0x757000`), which is #1476.
 #[allow(clippy::type_complexity)] // one answer, named above
 fn seat_anim_ahead(
@@ -1078,7 +1144,12 @@ fn seat_anim_ahead(
     let wait = vehicle_wait(row, entering, flags2)?;
     let vehicle = held_unit(world, side.vehicle)?;
     let model = anim_model(vehicle, world.get::<MountChild>(vehicle));
-    world.get::<benilla_assets::ModelAnimations>(model)?;
+    // `0x756ca0` asks for a model, loaded or not.
+    (world
+        .get::<benilla_assets::ModelAnimations>(model)
+        .is_some()
+        || is_loading(world, model))
+    .then_some(())?;
     let faces = entering && row.flags_b & SEAT_FLAG_B_FACES_ENTERING != 0;
     Some((vehicle, side.seat, entering, wait, faces))
 }
@@ -1135,6 +1206,7 @@ pub(super) fn track_passengers(
     units: &mut QueryState<Tracked, (With<ObjectStore>, With<Guid>, OnTransport)>,
 ) {
     let now = now_s(world);
+    requeue_on_mount(world);
     // A seat's stop lasts 2 s at most (`0x74af70`).
     if let Some(mut stop) = world
         .get_resource_mut::<super::SeatStop>()
@@ -1169,27 +1241,67 @@ pub(super) fn track_passengers(
     }
 }
 
+/// The bodies still holding what was asked of them while loading, each with its mount.
+#[allow(clippy::type_complexity)] // one filter, named above
+fn queued_bodies(
+    bodies: Query<
+        (Entity, &MountChild),
+        (
+            With<crate::units::creature_anim::LoadSeat>,
+            Without<crate::units::creature_anim::AnimDriver>,
+            Without<crate::units::entities::VisualAttached>,
+        ),
+    >,
+) -> Vec<(Entity, Entity)> {
+    bodies.iter().map(|(body, mount)| (body, mount.0)).collect()
+}
+
 /// The units whose wait is over.
 fn waits_over(
     held: Query<(Entity, &TransitWait), With<Guid>>,
-    mut waits: VehicleWaits,
+    waits: VehicleWaits,
     time: Option<Res<Time<Real>>>,
 ) -> Vec<Entity> {
     let now = time.map_or(0.0, |t| t.elapsed_secs_f64());
-    let events: Vec<(Entity, [u8; 4])> = waits
-        .anim_events
-        .as_mut()
-        .map(|ev| {
-            ev.read()
-                .filter(|ev| ev.ident[..2] == *b"$V")
-                .map(|ev| (ev.entity, ev.ident))
-                .collect()
-        })
-        .unwrap_or_default();
     held.iter()
-        .filter(|(_, w)| waits.done(w, now, &events))
+        .filter(|(_, w)| waits.done(w, now))
         .map(|(e, _)| e)
         .collect()
+}
+
+/// The vehicles' grab and throw keys (`0x757060` at `0x732875`, `0x7570f0` at `0x73293c`), in their
+/// handler: each passenger whose wait such a key ends ([`is_wait_event`]) runs its held move there
+/// (`0x748230` -> `0x747990`), which re-picks its base for the animate that follows.
+pub(crate) fn answer_vehicle_keys(
+    world: &mut World,
+    keys: &mut bevy::ecs::system::SystemState<
+        MessageReader<'static, 'static, crate::units::creature_anim::AnimSoundEvent>,
+    >,
+    waiting: &mut QueryState<(Entity, &TransitWait), With<Guid>>,
+) {
+    let fired: Vec<(Entity, [u8; 4])> = keys
+        .get_mut(world)
+        .read()
+        .filter(|key| key.ident[..2] == *b"$V")
+        .map(|key| (key.entity, key.ident))
+        .collect();
+    for (model, ident) in fired {
+        let over: Vec<Entity> = waiting
+            .iter(world)
+            .filter(|(_, w)| w.until_s.is_none() && w.model == model)
+            .filter(|(_, w)| is_wait_event(ident, w.entering, w.seat))
+            .map(|(unit, _)| unit)
+            .collect();
+        for unit in over {
+            end_wait(world, unit);
+            world.write_message(crate::units::creature_anim::KeyPlay::Moved(unit));
+        }
+    }
+}
+
+/// Whether a passenger waits on its vehicle's anim, the one thing a key can end.
+pub(super) fn a_passenger_waits(waiting: Query<(), With<TransitWait>>) -> bool {
+    !waiting.is_empty()
 }
 
 /// The vehicles whose forced facing target's enter anim has ended or been cut short (`0x757356`).
@@ -1209,8 +1321,8 @@ fn facings_over(
         .collect()
 }
 
-/// The vehicle-anim wait's reads and its play: who waits, the vehicle's animation state, grab
-/// events, and the one-shot that plays the seat anim on the vehicle's model ([`anim_model`]).
+/// The vehicle-anim wait's reads and its play: who waits, the vehicle's animation state, and the
+/// one-shot that plays the seat anim on the vehicle's model ([`anim_model`]).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct VehicleWaits<'w, 's> {
     anims: Query<
@@ -1224,10 +1336,11 @@ pub(super) struct VehicleWaits<'w, 's> {
     >,
     /// The mounted vehicles' mounts.
     mounts: Query<'w, 's, &'static MountChild>,
-    /// The models that queue the anim until they load.
-    loading: Query<'w, 's, (), With<crate::units::creature_anim::LoadSeat>>,
+    /// The models whose queue has yet to play.
+    queued: Query<'w, 's, (), With<crate::units::creature_anim::LoadSeat>>,
+    /// The models that queue what is asked of them.
+    unbuilt: Query<'w, 's, (), Unbuilt>,
     anim_data: Option<Res<'w, crate::units::creature_anim::AnimData>>,
-    anim_events: Option<MessageReader<'w, 's, crate::units::creature_anim::AnimSoundEvent>>,
     clock: Option<Res<'w, benilla_world::rig_anim::AnimClock>>,
     time: Option<Res<'w, Time>>,
     seq: Option<ResMut<'w, crate::units::creature_anim::PlaySeq>>,
@@ -1243,6 +1356,18 @@ impl VehicleWaits<'_, '_> {
     /// (excluding 26), else on the whole model.
     fn play(&mut self, commands: &mut Commands, vehicle: Entity, anim: u16, key_bone: Option<u8>) {
         let model = self.model(vehicle);
+        if self.unbuilt.contains(model) {
+            let ask = crate::units::creature_anim::QueuedSeat {
+                anim,
+                key_bone,
+                ride: None,
+                at_ms: self.now_ms(0.0),
+            };
+            commands.queue(move |world: &mut World| {
+                crate::units::creature_anim::LoadSeat::push(world, model, ask);
+            });
+            return;
+        }
         if let Some(kb) = key_bone {
             let catalog = self.anim_data.as_deref().map(|d| &d.0);
             if let Ok((_, _, anims)) = self.anims.get(model) {
@@ -1273,21 +1398,16 @@ impl VehicleWaits<'_, '_> {
         }
     }
 
-    /// The wait is over: its fixed time has passed (`0x748070`), the vehicle's anim fired its grab
-    /// or throw event ([`is_wait_event`]) or ended, or 3 s have passed (`0x7490c0`).
-    fn done(&self, w: &TransitWait, now: f64, events: &[(Entity, [u8; 4])]) -> bool {
+    /// The wait is over: its fixed time has passed (`0x748070`), the vehicle's anim has ended, or 3 s
+    /// have passed (`0x7490c0`). The anim's grab or throw key ends it in its own handler
+    /// ([`answer_vehicle_keys`]).
+    fn done(&self, w: &TransitWait, now: f64) -> bool {
         let waited = now - w.start_s;
         if waited >= VEHICLE_WAIT_MAX_S {
             return true;
         }
         if let Some(until) = w.until_s {
             return now >= until;
-        }
-        if events
-            .iter()
-            .any(|&(e, ident)| e == w.model && is_wait_event(ident, w.entering, w.seat))
-        {
-            return true;
         }
         self.anim_over(w.vehicle, w.model, w.key_bone, waited, now)
     }
@@ -1305,6 +1425,10 @@ impl VehicleWaits<'_, '_> {
         // A change of mount model ends every seat anim (`0x717910` -> `0x7578d0`).
         if self.model(vehicle) != model {
             return true;
+        }
+        // Queued on a loading model, it has not played.
+        if self.queued.contains(model) {
+            return false;
         }
         let now_ms = self.now_ms(now);
         if let Some(kb) = key_bone {
@@ -1329,8 +1453,8 @@ impl VehicleWaits<'_, '_> {
         let live = self.anims.get(model).is_ok_and(|(drv, player, anims)| {
             crate::units::creature_anim::oneshot_is_live(drv, player, anims, catalog, now_ms)
         });
-        // The play lands a frame after it is sent, or as the model loads.
-        !live && !self.loading.contains(model) && waited > 0.1
+        // The play lands a frame after it is sent.
+        !live && waited > 0.1
     }
 
     /// Another anim has taken the place of the seat anim `anim`, whose cut is an end to the vehicle
@@ -1361,7 +1485,7 @@ impl VehicleWaits<'_, '_> {
             self.now_ms(now),
         );
         // As in `anim_over`, what ran before the play may still be there.
-        live.is_some_and(|id| id != anim) && !self.loading.contains(model) && waited > 0.1
+        live.is_some_and(|id| id != anim) && !self.queued.contains(model) && waited > 0.1
     }
 
     fn now_ms(&self, now: f64) -> i64 {
@@ -2853,11 +2977,12 @@ mod tests {
     /// `0x73d69a`).
     #[test]
     fn a_mounted_vehicles_wait_follows_its_mounts_model() {
-        use crate::units::creature_anim::{AnimDriver, AnimSoundEvent};
+        use crate::units::creature_anim::{AnimDriver, AnimSoundEvent, KeyPlay};
         use benilla_world::rig_anim::{AnimClock, AnimPlayer};
         let (mut w, me, cart) = boarding_world(0x80_0000);
         seat_row(&mut w, |seat| seat.vehicle_anim_bones = [-1; 3]);
         w.init_resource::<Messages<AnimSoundEvent>>();
+        w.init_resource::<Messages<KeyPlay>>();
         let model = mount(&mut w, cart);
         assert!(board(&mut w, me));
         let data = w
@@ -2880,13 +3005,26 @@ mod tests {
                 effect: None,
             });
         };
+        let mut keys = IntoSystem::into_system(answer_vehicle_keys);
+        keys.initialize(&mut w);
         grab(&mut w, cart);
+        keys.run((), &mut w).unwrap();
         at(&mut w, 500);
         assert!(w.entity(me).contains::<TransitWait>());
         assert_eq!(forced(&w, cart), Some(ME));
         grab(&mut w, model);
-        at(&mut w, 516);
+        keys.run((), &mut w).unwrap();
         assert!(!w.entity(me).contains::<TransitWait>(), "its grab");
+        let moved: Vec<Entity> = w
+            .resource_mut::<Messages<KeyPlay>>()
+            .drain()
+            .map(|play| match play {
+                KeyPlay::Moved(unit) => unit,
+                _ => panic!("a grab runs a move"),
+            })
+            .collect();
+        assert_eq!(moved, [me], "the move's re-pick, in the key's step");
+        at(&mut w, 516);
         at(&mut w, 1100);
         assert_eq!(forced(&w, cart), None, "its end");
     }

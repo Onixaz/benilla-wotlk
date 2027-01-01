@@ -759,6 +759,14 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
             )]),
         }),
     );
+    // Held with no feed, the food would prompt: its template is cached.
+    rig.vm().set_item_template(
+        FOOD,
+        benilla_ui::script::ItemTemplateView {
+            name: "Food".into(),
+            ..Default::default()
+        },
+    );
     rig.fixture_lua(
         r#"CONFIRMS = 0
            local f = CreateFrame("Frame")
@@ -4005,7 +4013,7 @@ fn an_npc_talks_form_drop_listener_sends_before_the_cancel_and_the_service() {
         .id();
     world.resource_mut::<GuidIndex>().0.insert(VENDOR, vendor);
     world.init_resource::<crate::player::Player>();
-    crate::target::click::interact_now(world, vendor);
+    crate::target::click::interact_in_call(world, vendor);
     assert_eq!(form_leave_press_wire(&rig), ["select", "cancel", "list"]);
 }
 

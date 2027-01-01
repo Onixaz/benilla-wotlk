@@ -178,8 +178,10 @@ impl AreaSpiritHealer {
 
 /// Drop the held spirit guide when the world does, so no healer, wave or event reaches the next
 /// session; the reference clears it only through its healer set, its world-leave path untraced.
-fn area_spirit_healer_leave_world(mut spirit: NonSendMut<AreaSpiritHealer>) {
-    *spirit = AreaSpiritHealer::default();
+pub(crate) fn area_spirit_healer_leave_world(world: &mut World) {
+    if let Some(mut spirit) = world.get_non_send_resource_mut::<AreaSpiritHealer>() {
+        *spirit = AreaSpiritHealer::default();
+    }
 }
 
 /// What the healer poll reads: our body and the units the walk visits, and the assist test's tables.
@@ -489,10 +491,6 @@ impl Plugin for UiDialogVerbsPlugin {
                 poll_area_spirit_healer
                     .run_if(crate::ui_host::script::ingame_ui_up)
                     .after(crate::player::death::CorpseDistanceSet),
-            )
-            .add_systems(
-                OnExit(benilla_session::char_select::ClientState::InWorld),
-                area_spirit_healer_leave_world,
             );
     }
 }

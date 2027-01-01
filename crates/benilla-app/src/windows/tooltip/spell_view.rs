@@ -99,6 +99,8 @@ pub(crate) struct ViewCtx<'a, 'w, 's> {
     pub(crate) caster_auras: Option<&'a crate::units::unit_auras::UnitAuras>,
     /// The expression operands off the player's fields, this frame's.
     pub(crate) operands: &'a crate::spell::text_caster::Operands,
+    /// The current map's difficulty, at which a description reads another spell (`0x802850`).
+    pub(crate) difficulty: Option<u32>,
 }
 
 /// Build one spell's tooltip view, every cell resolved here where the catalogs live, and what it
@@ -124,7 +126,8 @@ pub(crate) fn build_view(
         ViewCaster::Inspect(unit) => is_active(unit),
         _ => false,
     };
-    let lookup = |id| spells.catalog.get(spells.for_difficulty(id));
+    let spells_here = spells.at(vctx.difficulty);
+    let lookup = |id| spells.catalog.get(spells_here.for_difficulty(id));
     let home = vctx.home_area;
     let home_area = || home;
     // `$g`/`$G` read the active player's gender byte, a pet view's too.

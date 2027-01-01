@@ -425,7 +425,7 @@ fn every_instance_token_resolves_in_the_real_global_strings() {
     }
 }
 
-/// `SMSG_NEW_WORLD` only arms the new map's load on a zero timer (`0x403dcb` -> `0x403b70`), and the net poll runs every queued packet first (`0x6334f0`), so an `SMSG_UPDATE_LAST_INSTANCE` in the port's batch latches against the map being left (`0x4fe13e`), and the load's own write (`0x4d776a`) follows. Porting into a bound 5-man records it; leaving one with a bind elsewhere leaves the one walked out of. Skips without client data.
+/// `SMSG_NEW_WORLD` only arms the new map's load on a zero timer (`0x403dcb` -> `0x403b70`), which runs at the next pass's timers (`0x481100`), behind every packet of this poll, so an `SMSG_UPDATE_LAST_INSTANCE` in the port's batch latches against the map being left (`0x4fe13e`), and the load's own write (`0x4d776a`) follows. Porting into a bound 5-man records it; leaving one with a bind elsewhere leaves the one walked out of. Skips without client data.
 #[test]
 fn a_last_instance_in_the_ports_batch_latches_against_the_map_before_the_load() {
     let data = benilla_formats::wow_data_or_skip!();
