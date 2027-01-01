@@ -112,7 +112,7 @@ struct MoverUnit<'w, 's> {
 }
 
 impl MoverUnit<'_, '_> {
-    /// The global's unit while it is in view, else the body we are on.
+    /// The global's unit, or the body we are on where no global is kept.
     fn get(&self) -> Option<(&ObjectStore, Option<&crate::vehicle::Vehicle>)> {
         let named = self
             .global
@@ -121,6 +121,15 @@ impl MoverUnit<'_, '_> {
         let unit = named.or_else(|| self.embodied.single().ok())?;
         self.units.get(unit).ok()
     }
+}
+
+/// Whether the active mover names no unit in view, where an input verb returns at once (`0x5fbbed`,
+/// `0x5fbfa6`, `0x5fab14`).
+fn no_mover(
+    global: Option<&crate::vehicle::MoverGlobal>,
+    index: Option<&crate::net::GuidIndex>,
+) -> bool {
+    global.is_some_and(|g| g.0 == 0 || index.is_some_and(|i| !i.0.contains_key(&g.0)))
 }
 
 /// The sync's head (`0x5fbbc0`) over the input `word`, the mover's gates and its flags; with
@@ -137,7 +146,7 @@ fn plan(
     aim: Option<Res<crate::vehicle::VehicleAim>>,
     hold: crate::vehicle::MoverHold,
 ) -> Option<Head> {
-    if mover.global.as_ref().is_some_and(|g| g.0 == 0) {
+    if no_mover(mover.global.as_deref(), mover.index.as_deref()) {
         return None;
     }
     // The active player's far-sight bit, as the far-sight toggle left it (`0x5fa0ad`).
@@ -1144,10 +1153,11 @@ pub(crate) fn jump(world: &mut World) {
         .run_system_cached(
             |player: Res<Player>,
              global: Option<Res<crate::vehicle::MoverGlobal>>,
+             index: Option<Res<crate::net::GuidIndex>>,
              mover: Query<&ObjectStore, With<Embodied>>,
              hold: crate::vehicle::MoverHold| {
                 // The mover the global names, or nothing to jump (`0x5fbfa6`).
-                if global.is_some_and(|g| g.0 == 0) {
+                if no_mover(global.as_deref(), index.as_deref()) {
                     return None;
                 }
                 let Ok(store) = mover.single() else {
@@ -1244,10 +1254,11 @@ pub(crate) fn toggle_run(world: &mut World) {
     let Ok(Some(walking)) = world.run_system_cached(
         |player: Res<Player>,
          global: Option<Res<crate::vehicle::MoverGlobal>>,
+         index: Option<Res<crate::net::GuidIndex>>,
          mover: Query<&ObjectStore, With<Embodied>>,
          hold: crate::vehicle::MoverHold| {
             // The mover the global names, or nothing to toggle (`0x5fab14`).
-            if global.is_some_and(|g| g.0 == 0) {
+            if no_mover(global.as_deref(), index.as_deref()) {
                 return None;
             }
             let dead = mover.single().is_ok_and(|s| s.0.unit_is_dead());

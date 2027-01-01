@@ -2329,3 +2329,31 @@ fn the_force_move_bit_on_the_vehicle_we_drive_starts_and_stops_it() {
     let sent = drove(&mut rig, &rx, 2);
     assert_eq!(input::started(&rig)[0], 0, "{sent:?}");
 }
+
+/// With the active mover out of view the sync, the jump and the run toggle return at once
+/// (`0x5fbbed`, `0x5fbfa6`, `0x5fab14`): a key starts nothing on our own body.
+#[test]
+fn a_key_starts_nothing_while_the_active_mover_is_out_of_view() {
+    const UNSEEN: u64 = 0xF150_0000_0000_0777;
+    let run = |mover| {
+        let (mut rig, rx) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER])?;
+        input::uncovered(&mut rig);
+        rig.run(2);
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::vehicle::MoverGlobal>()
+            .0 = mover;
+        rx.try_iter().count();
+        drive_key(&mut rig, "MOVEFORWARD", true);
+        drive_key(&mut rig, "JUMP", true);
+        drive_key(&mut rig, "TOGGLERUN", true);
+        let p = rig.app.world().resource::<crate::player::Player>();
+        let queued = p.driven.queue.timed().len();
+        Some((input::started(&rig)[0], queued > 0))
+    };
+    let (Some(ours), Some(unseen)) = (run(ME), run(UNSEEN)) else {
+        return;
+    };
+    assert_eq!(ours, (1, true));
+    assert_eq!(unseen, (0, false));
+}
