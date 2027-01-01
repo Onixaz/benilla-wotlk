@@ -278,6 +278,10 @@ pub(crate) struct Model {
     /// The UI scale last written to `UIParent` ([`crate::script::UiScript::set_ui_scale`]), so an
     /// addon's own `UIParent:SetScale` stands until the dial moves.
     pub(crate) ui_scale: Option<f32>,
+    /// The window's size in px and `$WOW_UI_SCALE`, as the host last said
+    /// ([`crate::script::UiScript::set_ui_scale_inputs`]).
+    pub(crate) ui_scale_window: Option<(f32, f32)>,
+    pub(crate) ui_scale_env: Option<f32>,
 
     /// Each unit token's state as pushed this frame, keyed by its ASCII fold as the resolver's compares fold (`0x60abf0`): read it only through `unit`, where the fold lives.
     pub(crate) units_by_lower: HashMap<String, UnitState>,
@@ -373,19 +377,17 @@ pub(crate) struct Model {
     /// The recruitment auto-join latch, the chat's guild-recruitment mode: 0 `STANDARD`, 1 `AUTO`.
     /// Boots at 1, as the reference writes `AUTO` for an untouched option.
     pub(crate) guild_recruitment_mode: i32,
+    /// The value `threatWarning`'s callback hands `0x519df0`, held while its events run.
+    pub(crate) threat_warning_mode: Option<i64>,
     /// The override bindings (`[0xbeadd8]`), filed by frame.
     pub(crate) override_bindings: super::binding_commands::OverrideBindings,
-    /// A macro is running (`[0xbeaf4c]`); `StopMacro` clears it.
-    pub(crate) macro_running: bool,
     /// The 1-based index of the running stored macro (`[0xbeaf4c]->id`, `0x564c10`), `None` for
     /// `RunMacroText` or when no macro is running.
     pub(crate) running_macro: Option<usize>,
     /// The button string passed to the running macro (`[0xbeaf48]`, `0x564c70`).
     pub(crate) running_macro_button: Option<String>,
-    /// The actions the running macro may still take (`[0xbeaf44]`), each a bit, all set as an
-    /// outermost run starts: a nearest-target cycle clears
-    /// [`MACRO_TARGET_NEAREST`](super::binding_commands::MACRO_TARGET_NEAREST).
-    pub(crate) macro_actions: u32,
+    /// Whether a macro runs, `StopMacro` ending it, and the actions it may still take.
+    pub(crate) macro_run: super::binding_commands::MacroRun,
     /// The addons that hold a GC owner tag, a tag being the position here plus one.
     pub(crate) addon_owners: Vec<String>,
     /// The running tag, restored as a nested load ends.
@@ -739,6 +741,8 @@ pub(crate) struct Model {
     /// The quest log, selection (1-based), abandon mark (a quest id) and abandons.
     pub(crate) quest_log: Vec<quest_log::QuestLogRow>,
     pub(crate) quest_log_selection: u32,
+    /// The quest id the selection last set (`0xc23ad8`), which the minimap point follows.
+    pub(crate) quest_log_point_quest: u32,
     /// The reward-faction list, refilled by a quest panel's publish or
     /// `ProcessQuestLogRewardFactions` (`0x58d050`).
     pub(crate) quest_reward_factions: Vec<(u32, i32)>,
@@ -1410,6 +1414,8 @@ impl Model {
             // 1024x768 until the host calls `set_screen_size`; y-up `[bottom, left, top, right]`.
             screen: Rect::new(0.0, 0.0, 768.0, 1024.0),
             ui_scale: None,
+            ui_scale_window: None,
+            ui_scale_env: None,
             units_by_lower: HashMap::new(),
             #[cfg(any(test, feature = "fixtures"))]
             units_by_guid: HashMap::new(),
@@ -1458,11 +1464,11 @@ impl Model {
             language_table: Vec::new(),
             channel_commands: Vec::new(),
             guild_recruitment_mode: 1,
+            threat_warning_mode: None,
             override_bindings: Default::default(),
-            macro_running: false,
+            macro_run: Default::default(),
             running_macro: None,
             running_macro_button: None,
-            macro_actions: u32::MAX,
             addon_owners: Vec::new(),
             addon_owner: 0,
             protected_actions_allowed: true,
@@ -1635,6 +1641,7 @@ impl Model {
             quest: None,
             quest_log: Vec::new(),
             quest_log_selection: 0,
+            quest_log_point_quest: 0,
             quest_reward_factions: Vec::new(),
             quest_log_abandon_mark: 0,
             quest_poi: Default::default(),

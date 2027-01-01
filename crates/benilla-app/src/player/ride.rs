@@ -112,7 +112,7 @@ mod tests {
         let mut world = World::new();
         let boat = world
             .spawn((
-                crate::net::Guid(0x1fc0_0000_0000_0012),
+                benilla_session::net::Guid(0x1fc0_0000_0000_0012),
                 Transform::from_xyz(10.0, 0.0, 0.0),
                 super::super::go_store(0x8),
             ))

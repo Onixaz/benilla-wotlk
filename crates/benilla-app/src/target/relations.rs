@@ -13,8 +13,8 @@
 
 use benilla_protocol::messages::{ObjectType, OwnerFallback};
 
-use crate::net::{ObjectStore, Reputations};
-use crate::ui_party::GroupState;
+use crate::windows::party::GroupState;
+use benilla_session::net::{ObjectStore, Reputations};
 
 use super::{ring_reaction, Factions, GroupMembers};
 
@@ -123,7 +123,7 @@ pub(crate) fn is_friendly(
     reputations: &Reputations,
     party: &dyn GroupMembers,
     self_store: Option<&ObjectStore>,
-    names: Option<&crate::names::NameCache>,
+    names: Option<&crate::units::names::NameCache>,
 ) -> bool {
     let Some(me) = self_store else {
         return false;
@@ -166,7 +166,7 @@ const IMMUNE_TO_UNCONTROLLED: u32 = 0x200;
 /// Creature template type flags: the aids-players test (`0x715f90`) and the raid-unit test
 /// (`0x715df0`).
 const TYPE_FLAG_AIDS_PLAYERS: u32 = 1 << 12;
-const TYPE_FLAG_TREAT_AS_RAID_UNIT: u32 = 1 << 26;
+pub(super) const TYPE_FLAG_TREAT_AS_RAID_UNIT: u32 = 1 << 26;
 /// `UNIT_FIELD_BYTES_2` byte 1's free-for-all bit, beside [`BYTE2_PVP`] and [`BYTE2_SANCTUARY`].
 const BYTE2_FFA_PVP: u8 = 0x4;
 
@@ -187,7 +187,7 @@ pub(crate) fn can_assist(
     reputations: &Reputations,
     party: &dyn GroupMembers,
     self_store: Option<&ObjectStore>,
-    names: Option<&crate::names::NameCache>,
+    names: Option<&crate::units::names::NameCache>,
 ) -> bool {
     can_assist_dir(
         Assist::PlayerToUnit,
@@ -218,7 +218,7 @@ pub(crate) fn can_assist_dir(
     reputations: &Reputations,
     party: &dyn GroupMembers,
     self_store: Option<&ObjectStore>,
-    names: Option<&crate::names::NameCache>,
+    names: Option<&crate::units::names::NameCache>,
 ) -> bool {
     let (Some(unit), Some(me)) = (store, self_store) else {
         return false;
@@ -245,6 +245,17 @@ pub(crate) fn can_assist_dir(
             ring_reaction(factions, reputations, party, Some(unit), Some(me)),
         ),
     };
+    assist_check(actor, target, actor_type_flags, target_type_flags, reaction)
+}
+
+/// [`can_assist_dir`]'s legs for any actor and target, `reaction` the actor's toward the target.
+fn assist_check(
+    actor: &ObjectStore,
+    target: &ObjectStore,
+    actor_type_flags: u32,
+    target_type_flags: u32,
+    reaction: u8,
+) -> bool {
     let (aflags, tflags) = (actor.0.unit_flags(), target.0.unit_flags());
     if tflags & UNIT_FLAG_NOT_SELECTABLE != 0 {
         return false;
@@ -279,6 +290,45 @@ pub(crate) fn can_assist_dir(
     }
     tbyte & BYTE2_PVP != 0
         || target_type_flags & (TYPE_FLAG_AIDS_PLAYERS | TYPE_FLAG_TREAT_AS_RAID_UNIT) != 0
+}
+
+/// `UnitCanAttack(actor, target)` (`0x729740`) and `UnitCanAssist` (`0x7293d0`, with `assist`)
+/// for any two held units, the first asked about the second; `me` is the active player's guid.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pair_can(
+    assist: bool,
+    actor: &ObjectStore,
+    target: &ObjectStore,
+    factions: Option<&Factions>,
+    reputations: &Reputations,
+    party: &dyn GroupMembers,
+    me: Option<u64>,
+    names: Option<&crate::units::names::NameCache>,
+) -> bool {
+    let type_flags = |u: &ObjectStore| {
+        u.0.object_entry()
+            .filter(|_| !is_player_object(Some(u)))
+            .and_then(|e| names?.creature_record(e))
+            .map_or(0, |r| r.type_flags)
+    };
+    let reaction = |a, b| super::ring::reaction_between(factions, reputations, party, a, b, me);
+    if assist {
+        return assist_check(
+            actor,
+            target,
+            type_flags(actor),
+            type_flags(target),
+            reaction(actor, target),
+        );
+    }
+    super::ring::attack_check(
+        actor,
+        target,
+        is_player_object(Some(target)),
+        type_flags(actor),
+        || reaction(actor, target),
+        || reaction(target, actor),
+    )
 }
 
 /// 12340's reaction palette at `0xbd0c94`, ARGB, indexed by `0x7251c0`'s 0-based answer: hated
@@ -358,10 +408,10 @@ fn attack_matrix(
 /// the attack check (`0x729740`) both ways: it can attack us and we it, red; it us only, blue; we
 /// it only, yellow (`0x521e45`-`0x521e9e`). Else a PvP-flagged unit, neither side in a sanctuary,
 /// takes its reaction's entry, and any other blue; inside an arena (`arena`, `0x521ec2`) none is
-/// flagged. `self_store` is the viewer's descriptor ([`crate::far_sight::Viewer::colour_store`]:
-/// the possessed unit, else the player, or the vehicle a flagged seat names, `0x6dd060`,
-/// `0x5140a0`); passing it as `store` reads the viewer's own colour, whose reaction toward itself
-/// is 4 (`0x7251c0`).
+/// flagged. `self_store` is the viewer's descriptor
+/// ([`crate::player::far_sight::Viewer::colour_store`]: the possessed unit, else the player, or the
+/// vehicle a flagged seat names, `0x6dd060`, `0x5140a0`); passing it as `store` reads the viewer's
+/// own colour, whose reaction toward itself is 4 (`0x7251c0`).
 pub(crate) fn selection_color(
     store: &ObjectStore,
     factions: Option<&Factions>,
@@ -1163,11 +1213,11 @@ mod tests {
         let reps = Reputations::default();
         const GUIDE: u32 = 13116;
         const AIDER: u32 = 13117;
-        let mut names = crate::names::NameCache::default();
-        names.insert_creature(GUIDE, Some(crate::names::CreatureRecord::default()));
+        let mut names = crate::units::names::NameCache::default();
+        names.insert_creature(GUIDE, Some(crate::units::names::CreatureRecord::default()));
         names.insert_creature(
             AIDER,
-            Some(crate::names::CreatureRecord {
+            Some(crate::units::names::CreatureRecord {
                 type_flags: TYPE_FLAG_AIDS_PLAYERS,
                 ..Default::default()
             }),

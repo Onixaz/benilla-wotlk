@@ -1,9 +1,9 @@
 //! A panic leaves a crash report. [`install`] chains a hook after Rust's default one, which still
 //! prints to stderr, and writes `Errors\<YYYY-MM-DD HH.MM.SS> Crash.txt` (and `.dmp` on Windows
-//! when `DbgHelp.dll` is present, `0x7711c0`, `0x772323`) through [`crate::local_state::errors_dir`]:
-//! the build id, time and uptime, thread, location and payload, a backtrace captured regardless of
-//! `RUST_BACKTRACE`, and the last [`benilla_world::log_ring::CAPACITY`] log lines. The path is the
-//! last stderr line.
+//! when `DbgHelp.dll` is present, `0x7711c0`, `0x772323`) through
+//! [`crate::host::local_state::errors_dir`]: the build id, time and uptime, thread, location and
+//! payload, a backtrace captured regardless of `RUST_BACKTRACE`, and the last
+//! [`benilla_world::log_ring::CAPACITY`] log lines. The path is the last stderr line.
 //!
 //! A non-unwinding panic (an allocation-failure abort, a panic in `Drop` during unwinding) never
 //! reaches a hook. Saved variables and the CVar diff are not flushed from inside a panic.
@@ -26,7 +26,7 @@ pub(crate) fn install(build: BuildId) {
     std::panic::set_hook(Box::new(move |info| {
         previous(info);
         report(info, build, started.elapsed());
-        crate::startup_box::report_graphics_panic(&payload(info));
+        crate::glue::startup_box::report_graphics_panic(&payload(info));
     }));
 }
 
@@ -51,10 +51,10 @@ fn report(info: &PanicHookInfo<'_>, build: BuildId, uptime: Duration) {
     if REPORTING.swap(true, Ordering::SeqCst) {
         return;
     }
-    let Some(dir) = crate::local_state::errors_dir() else {
+    let Some(dir) = crate::host::local_state::errors_dir() else {
         return;
     };
-    let now = crate::ui_chat::logging::local_now();
+    let now = crate::windows::chat::logging::local_now();
     let location = info
         .location()
         .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
@@ -125,7 +125,7 @@ fn render(r: &Report<'_>) -> String {
 }
 
 /// 12340's error-log filename stem (`0x77128a`): `YYYY-MM-DD HH.MM.SS Crash.<ext>`.
-fn file_name(now: crate::ui_chat::logging::LocalTime, ext: &str) -> String {
+fn file_name(now: crate::windows::chat::logging::LocalTime, ext: &str) -> String {
     format!(
         "{:04}-{:02}-{:02} {:02}.{:02}.{:02} Crash.{ext}",
         now.year, now.month, now.day, now.hour, now.min, now.sec
@@ -135,7 +135,7 @@ fn file_name(now: crate::ui_chat::logging::LocalTime, ext: &str) -> String {
 /// Writes `<YYYY-MM-DD HH.MM.SS> Crash.txt` under `dir` (`0x7711c0`), creating the folder only
 /// now. Plain `fs::write`, not `write_atomic`: the process is dying, and a partial report beats
 /// none.
-fn write(dir: &Path, now: crate::ui_chat::logging::LocalTime, text: &str) -> Option<PathBuf> {
+fn write(dir: &Path, now: crate::windows::chat::logging::LocalTime, text: &str) -> Option<PathBuf> {
     let path = dir.join(file_name(now, "txt"));
     std::fs::create_dir_all(dir).ok()?;
     let crlf = text.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -146,7 +146,7 @@ fn write(dir: &Path, now: crate::ui_chat::logging::LocalTime, text: &str) -> Opt
 /// Writes `<YYYY-MM-DD HH.MM.SS> Crash.dmp` via `DbgHelp.dll` `MiniDumpWriteDump` (`0x7723a1`),
 /// best-effort: missing `DbgHelp.dll` or a failed write leaves the `.txt` standing.
 #[cfg(windows)]
-fn write_minidump(dir: &Path, now: crate::ui_chat::logging::LocalTime) {
+fn write_minidump(dir: &Path, now: crate::windows::chat::logging::LocalTime) {
     use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::Foundation::{FreeLibrary, HANDLE};
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA};
@@ -250,7 +250,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("benilla-crash-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let now = crate::ui_chat::logging::LocalTime {
+        let now = crate::windows::chat::logging::LocalTime {
             year: 2026,
             month: 11,
             day: 27,

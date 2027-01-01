@@ -29,20 +29,23 @@ pub(crate) use facing::{
     turn_into_frame, FacingHold, WalkEndFacing,
 };
 pub(in crate::net) use facing::{face, resolve_facing};
-pub(crate) use modes::ROOT_APPLY_WIPE;
 pub(crate) use modes::{standing_bits, SwimFlyTransition, UnitMoveModes};
 pub(crate) use relay::{PendingMove, RelayMove};
 pub(crate) use remote::jump_seed;
 pub(super) use remote::move_remote_units;
+#[cfg(test)]
+pub(crate) use remote::WatchedBody;
 pub(in crate::net) use remote::{apply_move, trace_relay, RelayOutcome};
-pub(crate) use remote::{flush_relay, leave_transport, store_queued_speeds};
+pub(crate) use remote::{
+    flush_relay, keep_relayed_word, leave_transport, relayed_spline_mode, store_queued_speeds,
+};
 pub(crate) use remote::{RemoteBody, RemoteMotion};
 pub(super) use spline::{
     create_spline, mark_swimming_creatures, monster_move_spline, sample_splines,
     trace_create_spline, trace_move_snap,
 };
 // Named by `NetEntity`'s `require`, which a streamed entity is born with.
-pub(super) use spline::SwimStamp;
+
 pub(crate) use spline::{CreatureSwimming, MonsterMoveCue, MoveEventCue, Spline, SplineStopped};
 
 /// The Bevy rotation of a wire yaw (radians about WoW +Z): a Bevy +Y yaw with no 180° offset,

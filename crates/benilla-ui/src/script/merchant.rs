@@ -8,7 +8,9 @@
 //! stock is `numAvailable` -1; `isUsable` is 1 or nil, the [`super::item_stats::item_usable`] gate
 //! behind the extended cost's arena-rating test, and a template still in flight reads usable.
 
+use crate::script::binding_abi::flag;
 use crate::script::binding_abi::NumArg;
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::{self, chop_arg, ftol_arg, IntCast};
@@ -431,15 +433,6 @@ pub(crate) fn repair_mode(model: &super::Model) -> bool {
     model.repair_mode && super::spellbook::targeting().arms == model.repair_armed_at
 }
 
-/// 1 or nil, as the client pushes a usable flag (`pushnumber(1.0)` / `pushnil`).
-fn usable_value(usable: bool) -> Value {
-    if usable {
-        Value::Integer(1)
-    } else {
-        Value::Nil
-    }
-}
-
 /// `GetBuybackItemInfo`'s invalid-index six-tuple (`0x585070`); `GetMerchantItemInfo` adds a nil
 /// `extendedCost` (`0x584e10`).
 fn invalid_tuple() -> Vec<Value> {
@@ -457,12 +450,6 @@ fn invalid_tuple() -> Vec<Value> {
 fn vendor_row(model: &super::Model, index: i32) -> Option<MerchantItem> {
     let row = usize::try_from(index).ok()?.checked_sub(1)?;
     merchant_row(model, MerchantList::Items, row, false)
-}
-
-/// The model, read for a verb that reaches the lent view too.
-fn model_of(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
-    lua.app_data_ref::<crate::script::ModelCell>()
-        .expect("model app_data")
 }
 
 /// A 1-based row argument: `is-number` or the binding's usage error, then its cast, and the 0-based
@@ -485,9 +472,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `0x5841d0`: the row count as it stands, a close zeroing it (`0x584634`).
     g.set(
         "GetMerchantNumItems",
-        lua.create_function(
-            |lua, ()| Ok(merchant_len(&model_of(lua), MerchantList::Items) as i64),
-        )?,
+        lua.create_function(|lua, ()| {
+            Ok(merchant_len(&model_ref_of(lua), MerchantList::Items) as i64)
+        })?,
     )?;
 
     // `0x584e10`: the record read leaves the merchant's callback on a miss (`0x584680`).
@@ -501,7 +488,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 IntCast::Ftol,
             )?; // `0x584e4d`
             let (item, usable) = {
-                let model = model_of(lua);
+                let model = model_ref_of(lua);
                 let item = index.and_then(|n| merchant_row(&model, MerchantList::Items, n, true));
                 // A failed arena-rating test reads unusable before the item gate (`0x584fa4`).
                 let usable = item.as_ref().is_none_or(|it| {
@@ -532,8 +519,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Value::Integer(i64::from(it.price)),
                 Value::Integer(i64::from(it.quantity)),
                 Value::Integer(i64::from(it.num_available)),
-                usable_value(usable),
-                usable_value(it.extended_cost.is_some()),
+                flag(usable),
+                flag(it.extended_cost.is_some()),
             ]))
         })?,
     )?;
@@ -544,7 +531,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetMerchantItemCostInfo",
         lua.create_function(|lua, index: Value| {
             let index = ftol_arg(lua, index, "Usage: GetMerchantItemCostInfo(index)")?;
-            let (honor, arena, items) = vendor_row(&model_of(lua), index)
+            let (honor, arena, items) = vendor_row(&model_ref_of(lua), index)
                 .and_then(|it| it.extended_cost)
                 .map_or((0, 0, 0), |c| (c.honor, c.arena, c.items.len()));
             Ok((i64::from(honor), i64::from(arena), items as i64))
@@ -564,7 +551,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .ok()
                 .and_then(|i| i.checked_sub(1))
                 .and_then(|i| {
-                    vendor_row(&model_of(lua), index)?
+                    vendor_row(&model_ref_of(lua), index)?
                         .extended_cost?
                         .items
                         .get(i)
@@ -597,7 +584,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 IntCast::Ftol,
             )?; // `0x58423a`
             let link = index
-                .and_then(|n| merchant_row(&model_of(lua), MerchantList::Items, n, false))
+                .and_then(|n| merchant_row(&model_ref_of(lua), MerchantList::Items, n, false))
                 .and_then(|it| it.link);
             match link {
                 Some(link) => Ok(Value::String(lua.create_string(&link)?)),
@@ -615,7 +602,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, index: Value| {
             let index = ftol_arg(lua, index, "Usage: GetMerchantItemMaxStack(index)")?;
             // Signed, as the reference reads both.
-            let max_stack = vendor_row(&model_of(lua), index)
+            let max_stack = vendor_row(&model_ref_of(lua), index)
                 .filter(|it| it.quantity as i32 <= 1)
                 .and_then(|it| it.max_stack)
                 .map_or(1, |n| n as i32);
@@ -737,7 +724,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetNumBuybackItems",
         lua.create_function(|lua, ()| {
-            Ok(merchant_len(&model_of(lua), MerchantList::Buyback) as i64)
+            Ok(merchant_len(&model_ref_of(lua), MerchantList::Buyback) as i64)
         })?,
     )?;
 
@@ -748,7 +735,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, index: NumArg| {
             let index = row_arg(lua, index, "Usage: GetBuybackItemInfo(slot)", IntCast::Chop)?; // `0x5850dd`
             let (item, usable) = {
-                let model = model_of(lua);
+                let model = model_ref_of(lua);
                 let item = index.and_then(|n| merchant_row(&model, MerchantList::Buyback, n, true));
                 let usable = item
                     .as_ref()
@@ -772,7 +759,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Value::Integer(i64::from(it.price)),
                 Value::Integer(i64::from(it.quantity)),
                 Value::Integer(i64::from(it.num_available)),
-                usable_value(usable),
+                flag(usable),
             ]))
         })?,
     )?;
@@ -786,7 +773,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let link = usize::try_from(index)
                 .ok()
                 .and_then(|i| i.checked_sub(1))
-                .and_then(|i| merchant_row(&model_of(lua), MerchantList::Buyback, i, false)?.link);
+                .and_then(|i| {
+                    merchant_row(&model_ref_of(lua), MerchantList::Buyback, i, false)?.link
+                });
             Ok(match link {
                 Some(link) => MultiValue::from_vec(vec![Value::String(lua.create_string(&link)?)]),
                 None => MultiValue::new(),
@@ -814,7 +803,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CanMerchantRepair",
         lua.create_function(|lua, ()| {
-            Ok(if can_repair(&model_of(lua)) {
+            Ok(if can_repair(&model_ref_of(lua)) {
                 Value::Integer(1)
             } else {
                 Value::Nil
@@ -827,12 +816,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetRepairAllCost",
         lua.create_function(|lua, ()| {
-            let Some((cost, damaged)) = repair_all_cost(&model_of(lua)) else {
+            let Some((cost, damaged)) = repair_all_cost(&model_ref_of(lua)) else {
                 return Ok(MultiValue::from_vec(vec![Value::Integer(0)]));
             };
             Ok(MultiValue::from_vec(vec![
                 Value::Integer(i64::from(cost)),
-                usable_value(damaged),
+                flag(damaged),
             ]))
         })?,
     )?;
@@ -885,7 +874,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "InRepairMode",
         lua.create_function(|lua, ()| {
-            let mode = repair_mode(&model_of(lua));
+            let mode = repair_mode(&model_ref_of(lua));
             Ok(if mode { Value::Integer(1) } else { Value::Nil })
         })?,
     )?;
@@ -1837,12 +1826,13 @@ mod tests {
         s.model_mut().cursor = Some(CursorPayload::Item(CursorItem {
             bag: 0,
             slot: 7,
+            guid: 0,
             item_id: 4540,
             texture: None,
             link: None,
             count: None,
             quality: None,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             bar_placeable: false,
         }));
 

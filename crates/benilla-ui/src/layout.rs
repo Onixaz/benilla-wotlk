@@ -50,21 +50,6 @@ impl Point {
     pub const fn id(self) -> u8 {
         self as u8
     }
-
-    pub const fn from_id(id: u8) -> Option<Point> {
-        Some(match id {
-            0 => Point::TopLeft,
-            1 => Point::Top,
-            2 => Point::TopRight,
-            3 => Point::Left,
-            4 => Point::Center,
-            5 => Point::Right,
-            6 => Point::BottomLeft,
-            7 => Point::Bottom,
-            8 => Point::BottomRight,
-            _ => return None,
-        })
-    }
 }
 
 /// An anchor target, which the caller maps to a frame or an external rect (the anchor's `+0xc`).

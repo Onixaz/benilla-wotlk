@@ -256,7 +256,7 @@ mod tests {
             icon: Some("Interface\\Icons\\INV_Misc_Bag_08".into()),
             count: 1,
             link: Some("|cffffffff|Hitem:4500:0:0:0|h[Traveler\'s Backpack]|h|r".into()),
-            equip_slots: vec![20, 21, 22, 23],
+            equip: crate::script::EquipFacts::inventory(18),
             ..Default::default()
         });
         s.set_bank_bag_slots(bags);

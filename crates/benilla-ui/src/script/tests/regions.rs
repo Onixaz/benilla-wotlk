@@ -696,48 +696,141 @@ fn set_texture_ignores_arguments_past_the_path_like_the_client_does() {
         .expect("clear, blank and the plain colour form are unaffected");
 }
 
-/// A gradient fills the texture slot the colour form fills, so a gradient-only region paints;
-/// both stops are stored, and the quad paints their midpoint, not the gradient.
-#[test]
-fn a_gradient_is_stored_whole_and_painted_as_its_midpoint() {
-    let mut s = script();
+/// One 100x20 texture `t` on a shown frame, and what its quad carries: the one tint and the
+/// gradient's TL, TR, BR, BL.
+fn gradient_probe() -> crate::script::UiScript {
+    let s = script();
     s.run(
         r#"
         f = CreateFrame("Frame", "GradProbe")
         f:SetWidth(100) f:SetHeight(20)
         f:SetPoint("TOPLEFT", 0, 0)
-        t = f:CreateTexture(nil, "ARTWORK")
+        t = f:CreateTexture("GradTex", "ARTWORK")
         t:SetAllPoints(f)
-        -- FuBar's own call: white at both stops, ALPHA only, vertical.
-        t:SetGradientAlpha("VERTICAL", 1, 1, 1, 0, 1, 1, 1, 0.5)
     "#,
     )
-    .expect("SetGradientAlpha must exist and accept the client's argument shape");
+    .unwrap();
+    s
+}
 
-    s.resolve();
-    let painted = s.extract().iter().any(|q| {
-        matches!(&q.content, crate::script::QuadContent::Texture { color: Some(c), .. }
-            // midpoint of alpha 0.0 and 0.5
-            if (c[3] - 0.25).abs() < 1e-6 && c[0] == 1.0)
-    });
-    assert!(
-        painted,
-        "a region carrying only a gradient must paint, at the midpoint of its two stops"
-    );
+type Drawn = (Option<[f32; 4]>, Option<[[f32; 4]; 4]>);
 
-    // Any orientation token but "VERTICAL" is horizontal.
-    s.run("t:SetGradient('HORIZONTAL', 1, 0, 0, 0, 0, 1)")
-        .expect("SetGradient takes six colour arguments and no alpha");
+fn drawn(s: &mut crate::script::UiScript) -> Option<Drawn> {
     s.resolve();
-    let mid = s.extract().iter().find_map(|q| match &q.content {
-        crate::script::QuadContent::Texture { color: Some(c), .. } => Some(*c),
+    s.extract().into_iter().find_map(|q| match q.content {
+        crate::script::QuadContent::Texture {
+            path,
+            color,
+            gradient,
+            ..
+        } if path.is_some() || color.is_some() => Some((color, gradient.map(|g| *g))),
         _ => None,
-    });
-    assert_eq!(
-        mid.map(|c| [c[0], c[1], c[2], c[3]]),
-        Some([0.5, 0.0, 0.5, 1.0]),
-        "SetGradient's stops are opaque, so the midpoint alpha is 1"
-    );
+    })
+}
+
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const CLEAR_BLUE: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
+const ACROSS: [[f32; 4]; 4] = [RED, CLEAR_BLUE, CLEAR_BLUE, RED];
+const UPWARD: [[f32; 4]; 4] = [CLEAR_BLUE, CLEAR_BLUE, RED, RED];
+
+/// `0x487b00`: horizontal puts the first stop on the left, vertical at the bottom, over a file and
+/// over a solid colour alike; the solid's own colour multiplies in.
+#[test]
+fn a_gradient_colours_the_four_corners() {
+    for source in ["t:SetTexture(1, 1, 1, 1)", "t:SetTexture('Interface\\\\X')"] {
+        let mut s = gradient_probe();
+        s.run(source).unwrap();
+        s.run("t:SetGradientAlpha('HORIZONTAL', 1,0,0,1, 0,0,1,0)")
+            .unwrap();
+        assert_eq!(drawn(&mut s).unwrap().1, Some(ACROSS), "{source}");
+        s.run("t:SetGradientAlpha('vertical', 1,0,0,1, 0,0,1,0)")
+            .unwrap();
+        assert_eq!(drawn(&mut s).unwrap().1, Some(UPWARD), "{source}");
+        // `SetGradient`'s stops are opaque, and any case reads.
+        s.run("t:SetGradient('Horizontal', 1,0,0, 0,0,1)").unwrap();
+        let opaque_blue = [0.0, 0.0, 1.0, 1.0];
+        assert_eq!(
+            drawn(&mut s).unwrap().1,
+            Some([RED, opaque_blue, opaque_blue, RED]),
+            "{source}"
+        );
+    }
+    let mut s = gradient_probe();
+    // Gradient first: the colour form leaves the vertex colours alone.
+    s.run(
+        "t:SetGradientAlpha('HORIZONTAL', 1,1,1,1, 1,1,1,0.5)
+         t:SetTexture(0.5, 0.25, 1, 0.5)",
+    )
+    .unwrap();
+    let (a, b) = ([0.5, 0.25, 1.0, 0.5], [0.5, 0.25, 1.0, 0.25]);
+    assert_eq!(drawn(&mut s).unwrap().1, Some([a, b, b, a]));
+}
+
+/// `0x485143`: a texture with nothing in its slot is not drawn, gradient or not.
+#[test]
+fn a_gradient_with_no_texture_draws_nothing() {
+    let mut s = gradient_probe();
+    s.run("t:SetGradientAlpha('HORIZONTAL', 1,0,0,1, 0,0,1,1)")
+        .unwrap();
+    assert_eq!(drawn(&mut s), None);
+    s.run("t:SetTexture(1, 1, 1, 1)").unwrap();
+    assert!(drawn(&mut s).unwrap().1.is_some(), "it was kept");
+}
+
+/// One set of slots (`+0xac`): a vertex colour and a gradient replace each other, and the
+/// readers answer white for a gradient (`0x487ae9`).
+#[test]
+fn a_gradient_and_a_vertex_colour_replace_each_other() {
+    let mut s = gradient_probe();
+    s.run("t:SetTexture(1, 1, 1, 1)").unwrap();
+    let gradient = "t:SetGradientAlpha('HORIZONTAL', 1,0,0,1, 0,0,1,0)";
+
+    s.run(&format!("t:SetVertexColor(0, 1, 0, 0.5) {gradient}"))
+        .unwrap();
+    assert_eq!(drawn(&mut s).unwrap().1, Some(ACROSS));
+    s.run("local r,g,b,a = t:GetVertexColor() assert(r == 1 and g == 1 and b == 1 and a == 1)")
+        .expect("GetVertexColor after a gradient");
+    s.run("assert(t:GetAlpha() == 1)").unwrap();
+
+    s.run("t:SetVertexColor(0, 1, 0)").unwrap();
+    assert_eq!(drawn(&mut s).unwrap(), (Some([0.0, 1.0, 0.0, 1.0]), None));
+
+    // White too: four entries are not one (`0x487a10`).
+    s.run(&format!("{gradient} t:SetVertexColor(1, 1, 1, 1)"))
+        .unwrap();
+    assert_eq!(drawn(&mut s).unwrap(), (Some([1.0; 4]), None));
+
+    // `SetAlpha` (`0x48c3e0`) reads white and writes it back at that alpha, 1 included.
+    for alpha in [0.5, 1.0] {
+        s.run(&format!("{gradient} t:SetAlpha({alpha})")).unwrap();
+        assert_eq!(
+            drawn(&mut s).unwrap(),
+            (Some([1.0, 1.0, 1.0, alpha]), None),
+            "SetAlpha({alpha})"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_gradient_orientation_raises_the_usage_error() {
+    let s = gradient_probe();
+    for call in [
+        "t:SetGradient('DIAGONAL', 1,0,0, 0,0,1)",
+        "t:SetGradient(nil, 1,0,0, 0,0,1)",
+    ] {
+        let err = s.run(call).expect_err(call).to_string();
+        assert!(
+            err.contains(
+                "Usage: GradTex:SetGradient(\"orientation\", minR, minG, minB, maxR, maxG, maxB)"
+            ),
+            "{err}"
+        );
+    }
+    let err = s
+        .run("t:SetGradientAlpha('', 1,0,0,1, 0,0,1,0)")
+        .expect_err("empty orientation")
+        .to_string();
+    assert!(err.contains("Usage: GradTex:SetGradientAlpha("), "{err}");
 }
 
 /// Texture's map (22 entries) and FontString's (32) each answer their own verbs, then fall back to

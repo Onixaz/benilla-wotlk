@@ -123,11 +123,6 @@ impl super::UiScript {
         }
     }
 
-    /// Push the bound-but-tradeable items' create stamps: the stamps a call reads with no view lent.
-    pub fn set_bound_trade_stamps(&mut self, stamps: std::collections::HashMap<u64, u32>) {
-        set_field!(self, bound_trade_stamps, stamps);
-    }
-
     /// The `ContainerRefundItemPurchase` sends made with no host lent, item guids.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn take_refund_sends(&mut self) -> Vec<u64> {

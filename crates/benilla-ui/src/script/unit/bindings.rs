@@ -8,7 +8,7 @@ use mlua::{Lua, MultiValue, Value};
 use super::super::binding_abi::{bool_or_default, flag};
 use super::super::calls::ScriptCall;
 use super::{
-    classification_word, grey_band, level_reads_unknown, pair_reaction, parse_unit_token,
+    classification_word, grey_band, level_reads_unknown, pair_can, pair_reaction, parse_unit_token,
     pick_unit_token, unit_is_grey, unit_predicate, unknownobject, with_unit, PlayerRecord,
     SelectionRequest, UnitBase, UnitTokenParse,
 };
@@ -487,9 +487,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitCanAttack delegates to the attack check. The snapshot holds only whether the player can
-    // attack the unit, fed for `target`, `targettarget` and `npc`, and that answers both argument
-    // orders; the reverse direction stock FrameXML also asks (`TargetFrame.lua:147`) is not built.
+    // UnitCanAttack("unit", "otherUnit") (`0x60d730` -> `0x729740`): may the first attack the
+    // second.
     g.set(
         "UnitCanAttack",
         lua.create_function(|lua, (a, b): (Value, Value)| {
@@ -504,8 +503,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 b,
                 r#"Usage: UnitCanAttack("unit", "otherUnit")"#,
             )?);
-            let token = pick_unit_token(&a, &b);
-            unit_predicate(lua, &token, |u| u.can_attack)
+            pair_can(lua, &a, &b, false)
         })?,
     )?;
 
@@ -859,17 +857,15 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitCanAssist("unit", "otherUnit") (`0x60d690` -> `0x7293d0`): the player toward the other
-    // token, as `UnitCanAttack`
-    // pairs them; the stock secure click asks it of the clicked unit (`SecureTemplates.lua:491`).
+    // UnitCanAssist("unit", "otherUnit") (`0x60d690` -> `0x7293d0`): the first toward the second;
+    // the stock secure click asks it of the clicked unit (`SecureTemplates.lua:491`).
     g.set(
         "UnitCanAssist",
         lua.create_function(|lua, (a, b): (Value, Value)| {
             let usage = r#"Usage: UnitCanAssist("unit", "otherUnit")"#;
             let a = Some(crate::script::binding_abi::string_arg(lua, a, usage)?);
             let b = Some(crate::script::binding_abi::string_arg(lua, b, usage)?);
-            let token = pick_unit_token(&a, &b);
-            unit_predicate(lua, &token, |u| u.can_assist)
+            pair_can(lua, &a, &b, true)
         })?,
     )?;
 

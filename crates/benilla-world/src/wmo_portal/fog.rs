@@ -11,8 +11,8 @@ use benilla_formats::WmoFog;
 use bevy::prelude::*;
 
 /// The MFOG fog target for the camera this frame: `None` when no containing group of the camera is
-/// a true interior, or the root has under two records. Written by the PVS pass
-/// ([`super::compute_wmo_pvs`]), read by `crate::lighting`.
+/// a true interior, or the root has under two records. Written by `benilla-scene`'s PVS pass,
+/// read by `crate::lighting`.
 #[derive(Resource, Default, Clone, Copy, PartialEq)]
 pub struct CameraWmoFog(pub Option<WmoFogTarget>);
 
@@ -21,16 +21,16 @@ pub struct CameraWmoFog(pub Option<WmoFogTarget>);
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct WmoFogTarget {
     /// Fog colour, RGB 0..1 as filed (the MFOG dword reads `0xAARRGGBB`).
-    pub(crate) color: [f32; 3],
+    pub color: [f32; 3],
     /// Fog end distance (yd), unclamped.
-    pub(crate) end: f32,
+    pub end: f32,
     /// Fog start as a fraction of end: the 1.12 client multiplies, never subtracts.
-    pub(crate) start_scalar: f32,
+    pub start_scalar: f32,
 }
 
 /// The fog target for a camera at `eye_local` (WMO model space, WoW axes) in a group with
 /// `fog_indices`; `None` on the one-record bail.
-pub(super) fn select_wmo_fog(
+pub fn select_wmo_fog(
     fogs: &[WmoFog],
     fog_indices: [u8; 4],
     eye_local: [f32; 3],

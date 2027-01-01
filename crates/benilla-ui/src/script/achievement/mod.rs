@@ -543,11 +543,6 @@ impl AchievementBook {
             .any(|&next| self.completed(next).is_some())
     }
 
-    /// The number of completed achievements.
-    pub fn completed_len(&self) -> usize {
-        self.completed.len()
-    }
-
     /// The tracked list, in add order.
     pub fn tracked(&self) -> &[u32] {
         &self.tracked
