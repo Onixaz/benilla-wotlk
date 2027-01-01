@@ -127,7 +127,7 @@ fn the_math_library_reads_integers_through_12340s_tointeger() {
     ]);
 }
 
-/// `string.format`'s `%d` and `%i` truncate into 32 bits (`0x853e1d`, `0x853e6a`), and `%o`,
+/// `string.format`'s `%d` and `%i` truncate into 32 bits (`0x853e6a`), and `%o`,
 /// `%u`, `%x` and `%X` print the low 32 bits of the truncation into 64 (`0x853ed4`), through a
 /// 32-bit `long`.
 #[test]
