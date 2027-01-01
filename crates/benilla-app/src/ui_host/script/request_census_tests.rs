@@ -186,6 +186,11 @@ pub(crate) fn production_files(root: &Path) -> Vec<(PathBuf, String)> {
         .collect()
 }
 
+/// The session crate's sources, which declare the packets' messages.
+pub(crate) fn session_src_dir() -> PathBuf {
+    src_dir().join("../../benilla-session/src")
+}
+
 /// Every accessor in benilla-ui's production files, as [`drains_in`] finds them.
 fn accessors() -> BTreeSet<String> {
     let root = src_dir().join("../../benilla-ui/src");
@@ -716,15 +721,17 @@ struct Fixture;
     );
 }
 
-/// Every message this crate declares is listed once, as a request left to run in its call or as
-/// none; a migrated one leaves the list with its type.
+/// Every message this crate and the session's declare is listed once, as a request left to run in
+/// its call or as none; a migrated one leaves the list with its type.
 #[test]
 fn the_message_requests_only_shrink() {
     let mut found = BTreeMap::new();
-    for (file, text) in production_files(&src_dir()) {
-        for name in messages_in(&text) {
-            let old = found.insert(name.clone(), rel_path(&file));
-            assert!(old.is_none(), "two messages named {name}");
+    for root in [src_dir(), session_src_dir()] {
+        for (file, text) in production_files(&root) {
+            for name in messages_in(&text) {
+                let old = found.insert(name.clone(), rel_path(&file));
+                assert!(old.is_none(), "two messages named {name}");
+            }
         }
     }
     let mut listed = BTreeMap::new();

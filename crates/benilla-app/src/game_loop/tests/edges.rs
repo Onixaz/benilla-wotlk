@@ -9,7 +9,7 @@ use bevy::ecs::component::ComponentId;
 
 use super::*;
 use crate::test_support::{rel_path, src_dir};
-use crate::ui_host::script::request_census_tests::production_files;
+use crate::ui_host::script::request_census_tests::{production_files, session_src_dir};
 
 /// The systems that stand outside the loop's pass for work 12340 runs in one of its steps, each
 /// with its schedule and the issue that moves it there: (schedule, system, owner). Sorted; it only
@@ -262,10 +262,11 @@ fn message_kinds(app: &App) -> BTreeMap<ComponentId, String> {
         .collect()
 }
 
-/// The files that read `kind` in a top module none of whose `systems` does: the reader runs inside
-/// another system's step, whose declared access does not show it.
+/// The files that read `kind` in a module none of whose `systems` does, a folder's own modules each
+/// on their own: the reader runs inside another system's step, whose declared access does not show
+/// it. Each file comes with its module's path and its text.
 fn read_inside_a_step(
-    files: &[(String, String)],
+    files: &[(String, String, String)],
     kind: &str,
     systems: &[(String, bevy::ecs::query::Access)],
     id: ComponentId,
@@ -277,15 +278,13 @@ fn read_inside_a_step(
     .expect("a valid pattern");
     files
         .iter()
-        .filter(|(_, text)| reader.is_match(text))
-        .filter(|(file, _)| {
-            let top = file.split('/').next().unwrap_or(file);
-            let module = format!("benilla_app::{}::", top.trim_end_matches(".rs"));
+        .filter(|(.., text)| reader.is_match(text))
+        .filter(|(_, module, _)| {
             !systems
                 .iter()
-                .any(|(name, access)| access.has_resource_read(id) && name.starts_with(&module))
+                .any(|(name, access)| access.has_resource_read(id) && name.starts_with(module))
         })
-        .map(|(file, _)| format!("a step in {file}"))
+        .map(|(file, ..)| format!("a step in {file}"))
         .collect()
 }
 
@@ -331,10 +330,24 @@ fn late_messages(app: &mut App) -> BTreeMap<String, (Vec<String>, Vec<String>)> 
             }
         }
     }
-    let files: Vec<(String, String)> = production_files(&src_dir())
-        .into_iter()
-        .map(|(file, text)| (rel_path(&file), text))
-        .collect();
+    let files: Vec<(String, String, String)> = [
+        ("benilla_app", src_dir()),
+        ("benilla_session", session_src_dir()),
+    ]
+    .iter()
+    .flat_map(|(krate, root)| {
+        production_files(root).into_iter().map(move |(file, text)| {
+            let under = file.strip_prefix(root).unwrap_or(&file).to_string_lossy();
+            let under = under.replace('\\', "/");
+            let path: Vec<&str> = under.trim_end_matches(".rs").split('/').take(2).collect();
+            (
+                rel_path(&file),
+                format!("{krate}::{}::", path.join("::")),
+                text,
+            )
+        })
+    })
+    .collect();
     let systems: Vec<_> = post
         .into_iter()
         .chain(before)
