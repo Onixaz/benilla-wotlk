@@ -459,9 +459,10 @@ pub use item_slot::{
 };
 pub use item_stats::equip_loc_token;
 pub use item_stats::{
-    item_usable, item_use_refusal, EnchantEffectView, EnchantRowView, GemView, ItemLimitView,
-    ItemRecordWait, ItemSetMember, ItemSetView, ItemSpellView, ItemTables, ItemTemplateView,
-    PlayerFields, PlayerReqState, RandPropPointsView, RandomSuffixView, ReqFields,
+    item_usable, item_use_refusal, ChrClassRow, ChrRaceRow, EnchantEffectView, EnchantRowView,
+    GemView, ItemLimitView, ItemRecordWait, ItemSetMember, ItemSetView, ItemSpellView, ItemTables,
+    ItemTemplateView, PlayerFields, PlayerReqState, RandPropPointsView, RandomSuffixView,
+    ReqFields,
 };
 pub use item_text::ItemTextRead;
 pub use layout_cache::PlacedFrame;
