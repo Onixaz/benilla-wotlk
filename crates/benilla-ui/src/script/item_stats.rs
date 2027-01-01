@@ -139,6 +139,13 @@ pub struct ItemTemplateView {
     /// (`EnchantID`) and that enchant's name, the gem tooltip's line and a socket's once filled.
     /// `None` when the template names no row.
     pub gem: Option<GemView>,
+    /// The zone and the map the item is bound to (`ItemRec+0x1b0`, `+0x1b4`); 0 for anywhere.
+    pub area: u32,
+    pub map: u32,
+    /// The template lifetime in seconds (`ItemRec+0x1e8`); 0 for none.
+    pub duration: i32,
+    /// `Holidays.dbc` id (`ItemRec+0x1f0`); 0 for none.
+    pub holiday: u32,
 }
 
 /// One of an item's spell blocks.

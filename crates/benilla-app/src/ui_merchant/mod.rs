@@ -1655,6 +1655,7 @@ mod tests {
                 scaling_stat_distribution: 0,
                 scaling_stat_value: 0,
                 armor_damage_modifier: 0.0,
+                holiday: 0,
             }),
         );
         let resolved = resolve_item(&row(2129, 1, 3), &items, None, None, &commands);

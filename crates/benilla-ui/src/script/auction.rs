@@ -727,8 +727,16 @@ fn sell_refusal(model: &Model, bag: i64, slot: u32, item_id: u32) -> Option<&'st
     if t.flags & 0x2 != 0 {
         return Some("ERR_AUCTION_CONJURED_ITEM");
     }
-    if s.is_some_and(|s| s.duration_ms.is_some()) {
+    // Flag `0x10000` counts only beside a template lifetime (`0x59d19f`-`0x59d1ad`).
+    if (t.flags & 0x1_0000 != 0 && t.duration > 0)
+        || t.holiday != 0
+        || s.is_some_and(|s| s.duration_ms.is_some())
+    {
         return Some("ERR_AUCTION_LIMITED_DURATION_ITEM");
+    }
+    // A zone- or map-bound template reads as conjured (`0x59d1da`, `0x59d1e5`).
+    if t.area != 0 || t.map != 0 {
+        return Some("ERR_AUCTION_CONJURED_ITEM");
     }
     // An equipped bag that still holds items.
     if t.container_slots > 0 && bag == cursor::EQUIPMENT_BAG {
@@ -2370,6 +2378,45 @@ mod tests {
         };
         assert_eq!(refusal(worn), Some("ERR_AUCTION_REPAIR_ITEM"));
         assert_eq!(refusal(wand(false)), None);
+    }
+
+    /// The limited-duration leg (`0x59d19f`-`0x59d1c8`) and then the zone and map leg
+    /// (`0x59d1da`, `0x59d1e5`), after the conjured leg and before the openable one.
+    #[test]
+    fn a_holiday_timed_or_place_bound_item_is_refused_in_order() {
+        const LIMITED: Option<&str> = Some("ERR_AUCTION_LIMITED_DURATION_ITEM");
+        const CONJURED: Option<&str> = Some("ERR_AUCTION_CONJURED_ITEM");
+        let refusal = |set: fn(&mut ItemTemplateView)| {
+            let mut s = wands(&[wand(false)]);
+            let mut t = ItemTemplateView::default();
+            set(&mut t);
+            s.set_item_template(WAND, t);
+            let model = s.model_mut();
+            sell_refusal(&model, 0, 1, WAND)
+        };
+        assert_eq!(refusal(|t| t.holiday = 372), LIMITED);
+        assert_eq!(refusal(|t| t.area = 1519), CONJURED);
+        assert_eq!(refusal(|t| t.map = 533), CONJURED);
+        assert_eq!(refusal(|t| t.flags = 0x1_0000), None);
+        assert_eq!(refusal(|t| t.duration = 60), None);
+        assert_eq!(refusal(|t| (t.flags, t.duration) = (0x1_0000, 60)), LIMITED);
+        assert_eq!(refusal(|t| (t.holiday, t.area) = (372, 1519)), LIMITED);
+        assert_eq!(refusal(|t| (t.flags, t.holiday) = (0x2, 372)), CONJURED);
+        assert_eq!(refusal(|t| (t.flags, t.map) = (0x4, 533)), CONJURED);
+    }
+
+    #[test]
+    fn a_holiday_item_counts_in_no_sellable_stack() {
+        let mut s = wands(&[wand(false), wand(false)]);
+        assert_eq!(sellable_total(&s.model_mut(), WAND), 2);
+        s.set_item_template(
+            WAND,
+            ItemTemplateView {
+                holiday: 372,
+                ..Default::default()
+            },
+        );
+        assert_eq!(sellable_total(&s.model_mut(), WAND), 0);
     }
 
     /// Both ways into the sell slot, the click (`0x59d44a`) and the bag right-click (`0x5d8901`),
