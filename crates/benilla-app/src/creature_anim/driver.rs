@@ -151,6 +151,7 @@ type AnimatedVehicle = (
     Option<&'static CastHold>,
     Option<&'static ObjectStore>,
     Option<&'static AnimDriver>,
+    Option<&'static crate::entities::mount::MountChild>,
 );
 
 /// The vehicles whose own anims keep others off (`0x7571c0`).
@@ -158,19 +159,21 @@ type AnimatedVehicle = (
 pub(super) struct VehicleAnims<'w, 's> {
     vehicles: Query<'w, 's, AnimatedVehicle>,
     tables: Option<Res<'w, crate::vehicle::VehicleTables>>,
+    models: Query<'w, 's, &'static AnimDriver>,
 }
 
 impl VehicleAnims<'_, '_> {
     /// Whether `unit`'s own anims outrank: a seat's (`0x7571c0`), or a cast's under record flag `0x10000` (`0x7571d0`).
     pub(super) fn outrank(&self, unit: Entity) -> bool {
-        let Ok((vehicle, hold, store, drv)) = self.vehicles.get(unit) else {
+        let Ok((vehicle, hold, store, drv, mount)) = self.vehicles.get(unit) else {
             return false;
         };
         let Some(row) = self.tables.as_ref().and_then(|t| t.vehicle(vehicle.id)) else {
             return false;
         };
         let channel = store.map_or(0, |s| s.0.unit_channel_spell());
-        drv.is_some_and(|d| d.arm.seat.is_some())
+        let model = self.models.get(crate::vehicle::anim_model(unit, mount));
+        model.is_ok_and(|d| d.arm.seat.is_some())
             || row.cast_outranks_movement()
                 && (hold.is_some_and(|h| h.spell_id != channel)
                     || drv.is_some_and(|d| d.arm.latch().is_some()))
