@@ -377,6 +377,8 @@ pub(crate) struct Model {
     /// The recruitment auto-join latch, the chat's guild-recruitment mode: 0 `STANDARD`, 1 `AUTO`.
     /// Boots at 1, as the reference writes `AUTO` for an untouched option.
     pub(crate) guild_recruitment_mode: i32,
+    /// The value `threatWarning`'s callback hands `0x519df0`, held while its events run.
+    pub(crate) threat_warning_mode: Option<i64>,
     /// The override bindings (`[0xbeadd8]`), filed by frame.
     pub(crate) override_bindings: super::binding_commands::OverrideBindings,
     /// The 1-based index of the running stored macro (`[0xbeaf4c]->id`, `0x564c10`), `None` for
@@ -1462,6 +1464,7 @@ impl Model {
             language_table: Vec::new(),
             channel_commands: Vec::new(),
             guild_recruitment_mode: 1,
+            threat_warning_mode: None,
             override_bindings: Default::default(),
             macro_run: Default::default(),
             running_macro: None,

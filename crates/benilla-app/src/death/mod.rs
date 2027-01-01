@@ -693,8 +693,8 @@ pub(crate) fn update_corpse_location(ghost: bool, cx: &mut DeathCx) {
 }
 
 /// The world-enter cascade's death part, after `PLAYER_ENTERING_WORLD` (`0x528010`): the corpse
-/// location, the release point, the entry's tutorials and, dead, the automatic release request
-/// (`0x6d2950` with 1);
+/// location, the release point, the entry's tutorials, the threat warning's signals and, dead, the
+/// automatic release request (`0x6d2950` with 1);
 /// then our own create's init refreshes the dead or alive signal (`0x6e818b`).
 pub(crate) fn enter_world_cascade(
     mut init: ResMut<ActivePlayerInit>,
@@ -724,6 +724,8 @@ pub(crate) fn enter_world_cascade(
     cx.death_net.release = None;
     // The entry's four tutorials (`0x52837d`-`0x528393`), ahead of the battleground event and the release request.
     crate::tutorial::queue_world_enter(cx.ui);
+    // The threat warning's signals (`0x5283a2` -> `0x519df0`), behind the tutorials and ahead of the battleground event.
+    crate::ui_threat::fire_warning_events(cx.ui);
     // The UI's map a battleground or an arena (`InstanceType` 3 or 4): `PLAYER_ENTERING_BATTLEGROUND` (`0x5283cf`-`0x528408`), queued behind the corpse step's events (`0x528362`).
     if instance
         .current_map_record()
