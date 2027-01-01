@@ -102,8 +102,6 @@ pub(crate) struct LootState {
     auto_loot: bool,
     /// Wire slots whose take raises `LOOT_BIND_CONFIRM`, judged as their records land.
     binds: Vec<u8>,
-    /// Sweep takes' pickup sounds (`0x58907f`), by display id, for the next system that can play.
-    pickups: Vec<u32>,
     /// Steps at every open and close: a record callback left by another window finds it moved, as
     /// the set cancels each row's callback (`0x58975a`).
     generation: u64,
@@ -498,7 +496,6 @@ impl LootState {
         self.master_candidates.clear();
         self.receives.clear();
         self.auto_loot = false;
-        self.pickups.clear();
     }
 
     /// The auto-loot flag's setter (`0x6cde50`): arming it with a loot target latched sweeps at
@@ -592,13 +589,13 @@ impl LootState {
                 }
                 continue;
             }
-            let _ = net
-                .0
-                .send(ClientCommand::AutostoreLootItem { slot: wire_slot });
             let sound_display = items
                 .and_then(|i| i.template_cached(item_id))
                 .map_or(display_id, |r| r.display_info_id);
-            self.pickups.push(sound_display);
+            sink.item_pickup(sound_display);
+            let _ = net
+                .0
+                .send(ClientCommand::AutostoreLootItem { slot: wire_slot });
         }
         self.auto_loot = false;
     }
@@ -676,7 +673,7 @@ impl LootState {
                     return Took::BindConfirm;
                 }
                 debug!("ui_loot: autostore row {index} (wire slot {wire_slot})");
-                self.pickups.push(record.display_info_id);
+                step.sink.item_pickup(record.display_info_id);
                 let _ = step
                     .net
                     .0
@@ -690,7 +687,7 @@ impl LootState {
     /// `ConfirmLootSlot` (`0x589300`): only the stashed row takes, its pickup sound then its send,
     /// and the stash clears on the send (`0x589383`), so a doubled accept cannot loot twice; a row
     /// gone under the dialog sends nothing and keeps the stash (`0x58934e`).
-    fn confirm(&mut self, index: u32, items: &Items, net: &NetCommands) {
+    fn confirm(&mut self, index: u32, step: &mut LootStep) {
         if self.pending_bind_confirm != Some(index) {
             return;
         }
@@ -701,10 +698,11 @@ impl LootState {
             return;
         };
         debug!("ui_loot: bind-confirmed row {index} (wire slot {wire_slot})");
-        if let Some(record) = items.template_cached(item_id) {
-            self.pickups.push(record.display_info_id);
+        if let Some(record) = step.items.template_cached(item_id) {
+            step.sink.item_pickup(record.display_info_id);
         }
-        let _ = net
+        let _ = step
+            .net
             .0
             .send(ClientCommand::AutostoreLootItem { slot: wire_slot });
         self.pending_bind_confirm = None;
@@ -747,10 +745,6 @@ impl LootState {
             })
             .map(|it| it.slot)
             .collect();
-    }
-
-    fn take_pickups(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.pickups)
     }
 
     /// A test's window set on `source` with no record cached and nothing listening.
@@ -981,16 +975,10 @@ impl Plugin for UiLootPlugin {
             .init_resource::<LootKneel>()
             .add_systems(
                 Update,
-                (
-                    // The pickup sounds of the sweeps made outside a window step.
-                    drain_loot
-                        .in_set(crate::game_loop::LayerDrain::Idle)
-                        .before(crate::target::TargetUpdate),
-                    // After the net drain and the selection writers, which arm and drop the
-                    // latch; the anim driver orders after this.
-                    // The objects' display (`0x4d4b30` at `0x4faa74`): the looter's kneel.
-                    resolve_loot_kneel.in_set(crate::game_loop::WorldStep::Objects),
-                ),
+                // After the net drain and the selection writers, which arm and drop the latch; the
+                // anim driver orders after this.
+                // The objects' display (`0x4d4b30` at `0x4faa74`): the looter's kneel.
+                resolve_loot_kneel.in_set(crate::game_loop::WorldStep::Objects),
             );
     }
 }
@@ -1181,24 +1169,10 @@ pub(super) fn with_window(
         },
     );
     deselect_dead_in_turn(&mut ui, closed);
-    let pickups = loot.take_pickups();
     world.insert_resource(loot);
     world.insert_resource(latch);
     world.insert_resource(ui);
     world.insert_non_send_resource(waits);
-    play_pickups(world, pickups);
-}
-
-/// The takes' pickup sounds (`0x5892df`, `0x58936c`, `0x58907f`), to the sound player.
-fn play_pickups(world: &mut World, display_ids: Vec<u32>) {
-    use bevy::ecs::message::Messages;
-    let Some(mut sounds) = world.get_resource_mut::<Messages<crate::sound::LootPickupSound>>()
-    else {
-        return;
-    };
-    for display_id in display_ids {
-        sounds.write(crate::sound::LootPickupSound { display_id });
-    }
 }
 
 /// Whether the open window's object is held, as the window's loot test reads it (`0x588eb0`).
@@ -1238,7 +1212,7 @@ pub(crate) fn run_verb(world: &mut World, verb: LootVerb) {
             }
         }
         LootVerb::Confirm(index) => with_window(world, |loot, step| {
-            loot.confirm(index, step.items, step.net);
+            loot.confirm(index, step);
             None
         }),
         LootVerb::MasterGive { slot, candidate } => {
@@ -1534,8 +1508,7 @@ pub(crate) fn close_on_move_start(
 
 /// [`close_on_move_start`] inside its caller's call, with the `World` lent: a movement start's
 /// close (`0x72e653`, `0x72e703`, `0x72e7b3`, `0x72e8c5`, `0x72eb53`, `0x72ebd2`, `0x72d236`,
-/// `0x72af4f`), its takes' pickup sounds played there (`0x58907f`); its `LOOT_CLOSED` fires as
-/// the caller's step returns.
+/// `0x72af4f`); its `LOOT_CLOSED` fires as the caller's step returns.
 pub(crate) fn close_on_move_start_now(world: &mut World) {
     if world
         .get_resource::<LootState>()
@@ -1546,21 +1519,6 @@ pub(crate) fn close_on_move_start_now(world: &mut World) {
     with_window(world, |loot, step| {
         close_on_move_start(loot, step.latch, step.net, step.sink)
     });
-    let pickups = world
-        .get_resource_mut::<LootState>()
-        .map(|mut l| l.take_pickups())
-        .unwrap_or_default();
-    play_pickups(world, pickups);
-}
-
-/// The pickup sounds of the sweeps made outside a window step (`0x58907f`).
-pub(crate) fn drain_loot(world: &mut World) {
-    let pickups = world
-        .get_resource_mut::<LootState>()
-        .map(|mut l| l.take_pickups())
-        .unwrap_or_default();
-    play_pickups(world, pickups);
-    crate::ui_script::live::fire_handler_events(world);
 }
 
 #[cfg(test)]
@@ -1782,8 +1740,7 @@ mod tests {
     const MULTI_DROP_BOP: u32 = 90_001;
 
     /// A loot window over `rows` with every template landed, the display rows `clicks` taken
-    /// through `LootSlot` as the stock row click does (`LootFrame.lua:221`), then `lua` run, then
-    /// one drain.
+    /// through `LootSlot` as the stock row click does (`LootFrame.lua:221`), then `lua` run.
     fn drain_with(
         gold: u32,
         rows: Vec<LootItem>,
@@ -1792,8 +1749,7 @@ mod tests {
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.add_message::<crate::sound::LootPickupSound>()
-            .add_message::<crate::target::DeselectGuid>()
+        app.add_message::<crate::target::DeselectGuid>()
             .init_resource::<LootState>()
             .init_resource::<LootLatch>()
             .init_resource::<GroupState>()
@@ -1854,6 +1810,62 @@ mod tests {
             run_lua(app.world_mut(), lua);
         }
         (app, rx)
+    }
+
+    /// A take sounds its pickup inside itself, whoever takes: each `LootSlot` ahead of the code
+    /// behind it (`0x5892df`), a confirmed row at its accept (`0x58936c`), and every row an armed
+    /// auto-loot sweeps as its window is set (`0x58907f`).
+    #[test]
+    fn every_take_sounds_inside_itself() {
+        let rows = || vec![item(0, TOUGH_JERKY, 1), item(1, FELSTRIKER, 1)];
+        let (mut app, _rx) = drain_with(0, rows(), &[], "");
+        let w = app.world_mut();
+        w.insert_resource(crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(
+                [(
+                    5,
+                    benilla_formats::ItemDisplay {
+                        group_sounds: 7,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+            ),
+        ));
+        w.insert_resource(crate::sound::ui::ItemSounds::for_tests(
+            benilla_formats::ItemGroupSoundsCatalog::from_rows([(7, [1185, 0, 0, 0])]),
+        ));
+        for (entry, bonding) in [(TOUGH_JERKY, 0), (FELSTRIKER, 1)] {
+            w.resource_mut::<Items>().insert_template(
+                entry,
+                Some(ItemInfo {
+                    quality: 4,
+                    bonding,
+                    display_info_id: 5,
+                    ..crate::items::test_template("A Row")
+                }),
+            );
+        }
+        let (kit, mark) = ("item Pickup kit 1185", "KitName(\"mark\")");
+        crate::sound::ui::played::take();
+        run_lua(w, "LootSlot(1) PlaySound('mark') LootSlot(2)");
+        assert_eq!(
+            crate::sound::ui::played::take(),
+            [kit, mark],
+            "the dialog's row is not taken"
+        );
+        run_lua(w, "ConfirmLootSlot(2) PlaySound('mark')");
+        assert_eq!(crate::sound::ui::played::take(), [kit, mark]);
+
+        w.resource_mut::<LootState>().auto_loot = true;
+        open_window(
+            w,
+            0x42,
+            loot_type::CORPSE,
+            0,
+            vec![item(0, TOUGH_JERKY, 1), item(1, TOUGH_JERKY, 1)],
+        );
+        assert_eq!(crate::sound::ui::played::take(), [kit, kit], "the sweep");
     }
 
     /// `SetLootPortrait` answers 1 only while the loot source is a unit object we hold: a
@@ -3050,12 +3062,12 @@ mod tests {
     const CORPSE: u64 = 0xF130_0000_0000_0042;
     const LIVE: u64 = 0xF130_0000_0000_0043;
 
-    /// `drain_loot` scheduled, with [`CORPSE`] streamed at health 0 and [`LIVE`] at 100.
+    /// The queue's raises fired once a frame, with [`CORPSE`] streamed at health 0 and [`LIVE`] at
+    /// 100.
     fn close_app() -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.add_message::<crate::sound::LootPickupSound>()
-            .add_message::<crate::target::DeselectGuid>()
+        app.add_message::<crate::target::DeselectGuid>()
             .init_resource::<LootState>()
             .init_resource::<LootLatch>()
             .init_resource::<GroupState>()
@@ -3064,7 +3076,7 @@ mod tests {
             .init_resource::<crate::ui_script::live::UiEvents>()
             .init_resource::<crate::pending_item_ops::PendingItemOps>()
             .insert_resource(NetCommands(tx))
-            .add_systems(Update, drain_loot);
+            .add_systems(Update, crate::ui_script::live::fire_handler_events);
         // The rows' records are in, so a set asks nothing.
         for (entry, name) in [(117, "Tough Jerky"), (118, "Linen Cloth")] {
             app.world_mut()

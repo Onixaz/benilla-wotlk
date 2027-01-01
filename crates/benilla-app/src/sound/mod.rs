@@ -70,7 +70,7 @@ pub(crate) use liquid_loop::liquid_loop_kit;
 pub(crate) use mixer::Mixer;
 #[cfg(test)]
 pub(crate) use spell::LoopRig;
-pub(crate) use ui::{play_item_sound, LootPickupSound};
+pub(crate) use ui::{play_item_pickup, play_item_sound};
 pub(crate) use water::{LineCrossings, SplashLine};
 pub(crate) use zone::clear_for_new_world;
 pub(crate) use zone::AreaSounds;

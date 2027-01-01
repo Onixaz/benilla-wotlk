@@ -1378,6 +1378,10 @@ impl crate::ui_action::signals::SignalSink for StepSink<'_> {
         crate::ui_action::signals::SignalSink::sound(self.0, kit);
     }
 
+    fn item_pickup(&mut self, display_id: u32) {
+        crate::ui_action::signals::SignalSink::item_pickup(self.0, display_id);
+    }
+
     fn line(&mut self, line: crate::ui_action::UiError) {
         self.0
             .write(move |script| crate::ui_action::signals::SignalSink::line(script, line));

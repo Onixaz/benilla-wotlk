@@ -309,14 +309,12 @@ const CENSUS: &[(&str, &str)] = &[
         "benilla_app::screenshot::ask_for_captures",
         "Paint/LayerUpdate",
     ),
-    ("benilla_app::sound::ui::", "Paint/LayerUpdate"),
     ("benilla_app::target::", "Paint/LayerUpdate"),
     (
         "benilla_app::ui_action::drain::attack_nearest_probe",
         "Paint/LayerUpdate",
     ),
     ("benilla_app::ui_barber::", "Paint/LayerUpdate"),
-    ("benilla_app::ui_loot::drain_loot", "Paint/LayerUpdate"),
     ("benilla_app::ui_script::extract::", "Paint/LayerUpdate"),
     ("benilla_app::ui_world_map::", "Paint/LayerUpdate"),
     // The world update (`0x4fa5f0`), by its steps ([`WorldStep`]).
@@ -1622,9 +1620,8 @@ fn the_sound_idles_are_their_own_handlers_in_registration_order() {
 /// and the WMO claims before the locate's readers (`0x795d40` at `0x783381`), the breath ahead of
 /// the keys (`0x71fa90` at `0x73dadc`), the rides on the swapped rig (`0x74b130` at `0x4fa7ae`),
 /// the beams after the missiles (`0x703b00` at `0x4faa88`), the materials' animation after the
-/// alphas (`0x821a20` at `0x79ac13`), the loot sounds after the drain that writes them (`0x58907f`
-/// in `0x588f90`), a freeze's rate (`0x6f80b0`) before the tint (`0x720db0` at `0x73dc1a`) before
-/// the fade (`0x744030` at `0x73dc4e`), the cast's dest bursts (`0x80e1b0`) before the in-transit
+/// alphas (`0x821a20` at `0x79ac13`), a freeze's rate (`0x6f80b0`) before the tint (`0x720db0` at
+/// `0x73dc1a`) before the fade (`0x744030` at `0x73dc4e`), the cast's dest bursts (`0x80e1b0`) before the in-transit
 /// list (`0x804c10` at `0x4faa9b`), the missiles' models before the dest casts' (`0x703b00` at
 /// `0x4faa88`, `0x804d20` at `0x4faa93`), a model's keys before its completion (`0x830fb0` at
 /// `0x8323bf`, `0x82e790` at `0x8323dc`), a ground effect's arming before its first tick (`0x704f60`
@@ -1723,10 +1720,6 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         (
             "::player::controller::seat",
             "::camera_step::set_world_camera",
-        ),
-        (
-            "::ui_loot::drain_loot",
-            "::sound::ui::play_loot_pickup_sounds",
         ),
         (
             "::art_scope::track_art_scope",
@@ -3238,35 +3231,6 @@ fn the_pose_reads_this_frames_seat() {
         &update,
         "::player::controller::seat",
         "::camera_step::set_world_camera"
-    ));
-}
-
-/// The loot drain's takes (`0x588f90`) play their pickup sounds (`0x58907f`) inside it: the
-/// sounds' reader runs after the drain in its frame. Unordered, the reader had sorted ahead and
-/// played a take's sound a frame after the take.
-#[test]
-fn the_takes_sound_in_the_drains_frame() {
-    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
-    let mut app = headless_client();
-    let update = census(&mut app, Update, SyncPoints::Declared);
-    let drain = update
-        .systems
-        .values()
-        .find(|s| s.name.ends_with("::ui_loot::drain_loot"));
-    let Some(drain) = drain else {
-        eprintln!("skipped: this build carries no system names");
-        return;
-    };
-    let sounds = update
-        .systems
-        .values()
-        .find(|s| s.name.ends_with("::sound::ui::play_loot_pickup_sounds"))
-        .expect("the pickup sounds' reader");
-    assert_eq!(drain.slot, sounds.slot, "one slot, one frame");
-    assert!(declared_before(
-        &update,
-        "::ui_loot::drain_loot",
-        "::sound::ui::play_loot_pickup_sounds"
     ));
 }
 

@@ -550,7 +550,6 @@ const MESSAGE_REQUESTS: &[(&str, &str, u32)] = &[
     ("GlueLogin", "login/mod.rs", 1752),
     ("Interact", "target/click.rs", 2327),
     ("InteractCue", "ui_session.rs", 2327),
-    ("LootPickupSound", "sound/ui.rs", 2327),
     ("SaveConfig", "cvars/mod.rs", 2327),
     ("SheathRequest", "creature_anim/sheath.rs", 2437),
     ("StandStateRequest", "player.rs", 1712),

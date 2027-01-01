@@ -1438,13 +1438,12 @@ mod tests {
         assert_eq!(target_frame_name(&app), "Kobold Worker", "the looted body");
     }
 
-    /// What [`super::super::drain_loot`] reads beside [`seat_tabbed`]'s, with our body's movement
-    /// word at `player`'s.
-    fn seat_drain(world: &mut World, player: crate::player::Player) {
+    /// What a response's set reads beside [`seat_tabbed`]'s, with our body's movement word at
+    /// `player`'s.
+    fn seat_mover(world: &mut World, player: crate::player::Player) {
         world.insert_resource(player);
         world.init_resource::<crate::ui_party::GroupState>();
         world.init_resource::<crate::items::Items>();
-        world.init_resource::<bevy::ecs::message::Messages<crate::sound::LootPickupSound>>();
     }
 
     /// The deselects asked for since the last call.
@@ -1456,17 +1455,14 @@ mod tests {
             .collect()
     }
 
-    /// A response on the corpse with `player` seated, then one drain.
+    /// A response on the corpse with `player` seated.
     fn open_while(
         player: crate::player::Player,
     ) -> (World, crossbeam_channel::Receiver<ClientCommand>) {
         let (mut world, rx) = tabbed_world();
-        seat_drain(&mut world, player);
+        seat_mover(&mut world, player);
         world.resource_mut::<LootLatch>().0 = Some(CORPSE);
         respond(&mut world, CORPSE, 1);
-        world
-            .run_system_once(super::super::drain_loot)
-            .expect("the drain runs as a one-shot system");
         (world, rx)
     }
 
@@ -1539,7 +1535,7 @@ mod tests {
         const TOUGH_JERKY: u32 = 117;
         let mut app = App::new();
         let rx = seat_tabbed(app.world_mut());
-        seat_drain(
+        seat_mover(
             app.world_mut(),
             crate::player::Player::with_move_flags(crate::creature_anim::move_flags::FORWARD),
         );
@@ -1555,7 +1551,7 @@ mod tests {
             .init_resource::<crate::names::NameCache>()
             .init_resource::<ButtonInput<KeyCode>>()
             .insert_non_send_resource(benilla_ui::script::UiScript::new().expect("VM"))
-            .add_systems(Update, super::super::drain_loot);
+            .add_systems(Update, crate::ui_script::live::fire_handler_events);
 
         app.world_mut().resource_mut::<LootLatch>().0 = Some(CORPSE);
         app.world_mut()
@@ -1608,7 +1604,7 @@ mod tests {
             let mut app = stock_app();
             let (tx, rx) = crossbeam_channel::unbounded();
             app.insert_resource(crate::net::NetCommands(tx));
-            seat_drain(
+            seat_mover(
                 app.world_mut(),
                 crate::player::Player::with_move_flags(flags),
             );
@@ -1618,7 +1614,7 @@ mod tests {
                 .add_systems(
                     Update,
                     (
-                        super::super::drain_loot,
+                        crate::ui_script::live::fire_handler_events,
                         crate::target::click::clear_target_requests,
                     )
                         .chain(),

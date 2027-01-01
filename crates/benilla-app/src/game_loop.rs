@@ -109,12 +109,9 @@ pub(crate) enum PaintStep {
 
 /// The drains after the layer update's walk, inside [`crate::ui_script::UiDrain`], each standing
 /// in for work 12340 runs in a call, each step with the open issue that moves it there: the
-/// movement idle's, then the frames above it, then the present's.
+/// frames', then the present's.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LayerDrain {
-    /// The pickup sounds of the loot takes made outside a window step (`0x58907f` in
-    /// `0x588f90`).
-    Idle,
     /// The cursor's park on the arrow under the loading cover and with no VM (the glue screens),
     /// where 12340 writes the mode only inside calls: the glue's arrow from the cursor init
     /// (`0x6163c3`, art `0x616499`) (#1929). Every other cursor write and payload change rebuilds
@@ -1239,7 +1236,6 @@ fn map_sets(app: &mut App) {
                 .in_set(PaintStep::LayerUpdate),
             (
                 (
-                    LayerDrain::Idle,
                     LayerDrain::Cursor,
                     LayerDrain::Cvars,
                     LayerDrain::Barber,

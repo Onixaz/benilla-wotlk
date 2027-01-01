@@ -42,6 +42,12 @@ pub(crate) trait SignalSink {
         let _ = kit;
     }
 
+    /// Play the pickup kit of the item display `display_id` here, in turn with the rest
+    /// (`0x4d0090`); a sink no loot is taken on drops it.
+    fn item_pickup(&mut self, display_id: u32) {
+        let _ = display_id;
+    }
+
     /// Show `line` here: its sound, then its event or its chat line.
     fn line(&mut self, line: UiError);
 
@@ -84,6 +90,10 @@ impl SignalSink for UiEvents {
 
     fn sound(&mut self, kit: &'static str) {
         self.write(move |script| script.play_sound_kit(kit));
+    }
+
+    fn item_pickup(&mut self, display_id: u32) {
+        self.world(move |world| crate::sound::play_item_pickup(world, display_id));
     }
 
     fn line(&mut self, line: UiError) {
@@ -139,6 +149,12 @@ impl SignalSink for UiScript {
         self.play_sound_kit(kit);
     }
 
+    fn item_pickup(&mut self, display_id: u32) {
+        crate::ui_script::safe_world::with_world(|world| {
+            crate::sound::play_item_pickup(world, display_id)
+        });
+    }
+
     fn line(&mut self, line: UiError) {
         // The sound goes first whatever the text (`0x52172d`), so an unresolved line still sounds.
         let text = super::ui_error_text(&line, &|key| self.lua().globals().get::<String>(key).ok())
@@ -189,6 +205,12 @@ impl SignalSink for QueuedSignals<'_> {
     fn loot_repicks(&mut self) {
         if let Some(ui) = self.ui.as_mut() {
             SignalSink::loot_repicks(&mut **ui);
+        }
+    }
+
+    fn item_pickup(&mut self, display_id: u32) {
+        if let Some(ui) = self.ui.as_mut() {
+            SignalSink::item_pickup(&mut **ui, display_id);
         }
     }
 
