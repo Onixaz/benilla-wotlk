@@ -1,7 +1,7 @@
 //! The engine unit tooltip, in the reference builder's line order: the name (gold, decorated as
 //! `UnitPVPName`'s is; FrameXML recolours it by reaction), a player's guild, the creature subtitle,
 //! the owner line, the level line,
-//! the faction name, then "PvP", "Skinnable" and "Leader", then the quests it counts
+//! the faction name, then "PvP", Beast Lore's lines, "Skinnable" and "Leader", then the quests it counts
 //! for, with health on the `<name>StatusBar` child. The world mouseover drives it through
 //! [`super::UiScript::world_tooltip_unit`]; unit-frame hovers call `SetUnit` from Lua.
 
@@ -70,6 +70,77 @@ pub fn skill_rung_suffix(rung: u8) -> &'static str {
         .get(usize::from(rung))
         .copied()
         .unwrap_or("")
+}
+
+/// What `0x620950` reads of a held unit for the lines under `UNIT_DYNAMIC_FLAGS` `0x10`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BeastLore {
+    /// `UNIT_FIELD_MINDAMAGE` and `UNIT_FIELD_MAXDAMAGE`, unrounded.
+    pub min_damage: f32,
+    pub max_damage: f32,
+    pub armor: i32,
+    /// `UNIT_FIELD_HEALTH`.
+    pub health: u32,
+    /// `UNIT_FIELD_RESISTANCES` 1 to 6, holy to arcane.
+    pub resistances: [i32; 6],
+    /// The family's `ItemPetFood.dbc` names.
+    pub diet: Vec<String>,
+    /// `None` for not tameable, else whether the creature is exotic.
+    pub tameable: Option<bool>,
+    /// The family's ability names, of a tameable unit.
+    pub abilities: Vec<String>,
+}
+
+/// The lines of `0x620950`, all white (`0xad2d30`): damage, armor, health, resistances, diet,
+/// tameable, abilities.
+fn append_beast_lore(lua: &Lua, this: &Table, lore: &BeastLore) -> mlua::Result<()> {
+    let get = |key: &str| crate::strings::global(lua, key);
+    let line = |key: &str, args: &[Arg<'_>]| -> mlua::Result<()> {
+        match get(key) {
+            Some(t) => append_line(lua, this, (fill(&t, args), WHITE), None, false),
+            None => Ok(()),
+        }
+    };
+    // The minimum truncated; the maximum rounded up first (`0x88cf60`).
+    let min = lore.min_damage as i32;
+    let max = lore.max_damage.ceil() as i32;
+    if min == max {
+        line("SINGLE_DAMAGE_TEMPLATE", &[Arg::D(min.into())])?;
+    } else {
+        line("DAMAGE_TEMPLATE", &[Arg::D(min.into()), Arg::D(max.into())])?;
+    }
+    line("ARMOR_TEMPLATE", &[Arg::D(lore.armor.max(0).into())])?;
+    line("HP_TEMPLATE", &[Arg::D((lore.health as i32).into())])?;
+    for (school, &value) in (1..).zip(&lore.resistances) {
+        if value <= 0 {
+            continue;
+        }
+        let name = get(&format!("RESISTANCE{school}_NAME")).filter(|n| !n.is_empty());
+        if let Some(name) = name {
+            line(
+                "RESISTANCE_TEMPLATE",
+                &[Arg::D(value.into()), Arg::S(&name)],
+            )?;
+        }
+    }
+    if !lore.diet.is_empty() {
+        line("PET_DIET_TEMPLATE", &[Arg::S(&lore.diet.join(", "))])?;
+    }
+    let Some(exotic) = lore.tameable else {
+        return line("NOT_TAMEABLE", &[]);
+    };
+    line(
+        if exotic {
+            "TAMEABLE_EXOTIC"
+        } else {
+            "TAMEABLE"
+        },
+        &[],
+    )?;
+    if !lore.abilities.is_empty() {
+        line("PET_SPELLS_TEMPLATE", &[Arg::S(&lore.abilities.join(", "))])?;
+    }
+    Ok(())
 }
 
 /// The owner line's text (`0x61e830`): `UNITNAME_SUMMON_TITLE<title>` as a format with the owner's
@@ -275,6 +346,12 @@ fn append_status_lines(lua: &Lua, this: &Table, u: &UnitState) -> mlua::Result<(
     if u.has_object && u.is_player && health <= 0 && u.can_assist {
         if let Some(text) = crate::strings::global(lua, "RESURRECTABLE") {
             append_line(lua, this, (text, GREEN), None, false)?;
+        }
+    }
+    // Beast Lore's lines while the dynamic flag is set (`0x621d84`-`0x621da2`).
+    if u.dynamic_flags & 0x10 != 0 {
+        if let Some(lore) = crate::script::read_live(|l| l.tooltip_beast_lore(u.guid)).flatten() {
+            append_beast_lore(lua, this, &lore)?;
         }
     }
     // The skinnable line (`0x620ee0`); not applied: the skill colour when the spell's points are

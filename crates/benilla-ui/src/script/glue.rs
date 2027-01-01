@@ -132,7 +132,6 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     super::glue_core::install(lua)?;
     super::glue_system::install(lua)?;
     super::addon::install_glue(lua)?;
-    super::cvars::install_cvar_verbs(lua)?;
     super::glue_realm::install(lua)?;
     super::glue_select::install(lua)?;
     super::glue_create::install(lua)?;

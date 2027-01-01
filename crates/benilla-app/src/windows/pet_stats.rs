@@ -2,10 +2,12 @@
 
 use bevy::prelude::*;
 
+use benilla_formats::{SkillLineCatalog, SpellCatalog};
+use benilla_protocol::messages::ObjectType;
 use benilla_protocol::ObjectFields;
-use benilla_ui::script::PetStats;
+use benilla_ui::script::{BeastLore, PetStats};
 
-use crate::units::names::NameCache;
+use crate::units::names::{type_flags, NameCache};
 use benilla_session::net::NetCommands;
 
 /// `UNIT_FIELD_BYTES_0` byte 1, Hunter: the class the stat gate tests. The enum is pinned by
@@ -66,6 +68,52 @@ fn family_for(
             .map(str::to_string)
             .collect(),
     )
+}
+
+/// What `0x620950` reads of a unit for the Beast Lore lines, `record` its creature record: the
+/// fields (a missing one 0), the family's diet, the tameable test (`0x620c69`-`0x620c90`) and the
+/// ability names of the family's two skill lines, passives and hidden spells out (`0x620dcd`).
+fn beast_lore(
+    fields: &ObjectFields,
+    record: Option<&crate::units::names::CreatureRecord>,
+    tables: Option<&PetFamilyTables>,
+    lines: Option<&SkillLineCatalog>,
+    spells: Option<&SpellCatalog>,
+) -> BeastLore {
+    // A creature record is a unit's alone (`0x72db11`), never a player's.
+    let record = record.filter(|_| fields.object_type() == Some(ObjectType::Unit));
+    let family = record
+        .zip(tables)
+        .and_then(|(r, t)| Some((t, t.families.get(r.pet_family)?)));
+    let diet = family.map_or_else(Vec::new, |(t, f)| {
+        let names = t.foods.for_mask(f.pet_food_mask);
+        names.into_iter().map(str::to_string).collect()
+    });
+    let tameable = record
+        .filter(|r| r.type_flags & type_flags::TAMEABLE != 0 && r.pet_family != 0)
+        .map(|r| r.type_flags & type_flags::EXOTIC != 0);
+    let abilities = match (tameable, family, lines, spells) {
+        (Some(_), Some((_, f)), Some(lines), Some(spells)) => f
+            .skill_lines
+            .iter()
+            .flat_map(|&line| lines.auto_abilities(line))
+            .filter_map(|&id| spells.get(id))
+            // `SPELL_ATTR_PASSIVE` `0x40` and the hidden bit `0x80`.
+            .filter(|s| s.attributes & 0xc0 == 0)
+            .map(|s| s.name.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
+    BeastLore {
+        min_damage: fields.unit_min_damage().unwrap_or(0.0),
+        max_damage: fields.unit_max_damage().unwrap_or(0.0),
+        armor: fields.unit_resistance(0).unwrap_or(0),
+        health: fields.unit_health().unwrap_or(0),
+        resistances: std::array::from_fn(|i| fields.unit_resistance(i as u8 + 1).unwrap_or(0)),
+        diet,
+        tameable,
+        abilities,
+    }
 }
 
 /// The pet's talent tree name (`0x5d3d80`): its template's family, that family's talent type, and
@@ -181,6 +229,17 @@ impl PetView<'_> {
             fresh.1.talent_tree = tree;
         }
         fresh
+    }
+
+    /// [`beast_lore`] over the loaded family tables.
+    pub(crate) fn beast_lore(
+        &self,
+        fields: &ObjectFields,
+        record: Option<&crate::units::names::CreatureRecord>,
+        lines: Option<&SkillLineCatalog>,
+        spells: Option<&SpellCatalog>,
+    ) -> BeastLore {
+        beast_lore(fields, record, self.families.as_deref(), lines, spells)
     }
 
     /// `(PetCanBeAbandoned, PetCanBeRenamed, PetCanBeDismissed)` for the head's fields: the first two need us as `UNIT_FIELD_SUMMONEDBY` (`0x5d37cb`), the refusal us as `UNIT_FIELD_CREATEDBY` (`0x5d386b`); with no pet it answers `(nil, nil, 1)`.
@@ -306,6 +365,90 @@ mod tests {
     ) {
         let (tx, rx) = crossbeam_channel::unbounded();
         (NetCommands(tx), rx)
+    }
+
+    /// A unit of type mask `0x9`, or a player's `0x19`, with the fields `0x620950` reads.
+    fn beast(type_mask: u32) -> ObjectFields {
+        use benilla_protocol::field as f;
+        ObjectFields::from_pairs(&[
+            (f::FIELD_OBJECT_TYPE, type_mask),
+            (f::FIELD_UNIT_MINDAMAGE, 11.5f32.to_bits()),
+            (f::FIELD_UNIT_MAXDAMAGE, 15.5f32.to_bits()),
+            (f::FIELD_UNIT_RESISTANCES, 20),
+            (f::FIELD_UNIT_RESISTANCES + 2, 5),
+            (f::FIELD_UNIT_RESISTANCES + 6, 7),
+            (f::FIELD_UNIT_HEALTH, 30),
+        ])
+    }
+
+    fn record(pet_family: u32, type_flags: u32) -> crate::units::names::CreatureRecord {
+        crate::units::names::CreatureRecord {
+            pet_family,
+            type_flags,
+            ..Default::default()
+        }
+    }
+
+    /// The tameable test (`0x620c69`-`0x620c90`): a record with the flag `0x1` and a family, exotic
+    /// with `0x10000`; no record, no flag, no family and a player are not tameable.
+    #[test]
+    fn beast_lore_reads_the_fields_and_the_tameable_test() {
+        let tameable = |mask: u32, rec: Option<&crate::units::names::CreatureRecord>| {
+            beast_lore(&beast(mask), rec, None, None, None).tameable
+        };
+        assert_eq!(tameable(0x9, Some(&record(2, 0x1))), Some(false));
+        assert_eq!(tameable(0x9, Some(&record(46, 0x1_0001))), Some(true));
+        assert_eq!(tameable(0x9, Some(&record(2, 0x1_0000))), None);
+        assert_eq!(tameable(0x9, Some(&record(0, 0x1))), None);
+        assert_eq!(tameable(0x9, None), None);
+        assert_eq!(tameable(0x19, Some(&record(2, 0x1))), None);
+
+        let lore = beast_lore(&beast(0x9), None, None, None, None);
+        assert_eq!((lore.min_damage, lore.max_damage), (11.5, 15.5));
+        assert_eq!((lore.armor, lore.health), (20, 30));
+        assert_eq!(lore.resistances, [0, 5, 0, 0, 0, 7]);
+        let unsent = beast_lore(&ObjectFields::from_pairs(&[]), None, None, None, None);
+        assert_eq!(unsent, BeastLore::default());
+    }
+
+    /// The family's diet and its two lines' abilities, the passives (`Avoidance`) and the superseded
+    /// ranks (the Imp's first `Firebolt`) left out.
+    #[test]
+    fn beast_lore_lists_the_familys_diet_and_abilities() {
+        let Some(t) = family_tables() else { return };
+        let Some(mut chain) = chain() else { return };
+        let lines = benilla_formats::load_skill_line_catalog(&mut chain).expect("skill lines");
+        let spells = benilla_formats::load_spell_catalog(&mut chain).expect("spells");
+        let of = |family: u32, type_flags: u32| {
+            let rec = record(family, type_flags);
+            beast_lore(
+                &beast(0x9),
+                Some(&rec),
+                Some(&t),
+                Some(&lines),
+                Some(&spells),
+            )
+        };
+
+        // Cat: `Avoidance` is a row of line 270 with the passive bit.
+        assert!(lines.auto_abilities(270).contains(&65220));
+        let cat = of(2, 0x1);
+        assert_eq!(cat.diet, ["Meat", "Fish"]);
+        assert_eq!(cat.abilities, ["Prowl", "Claw", "Rake", "Growl"]);
+
+        // Imp: line 188 holds every Firebolt rank, each but the last superseded.
+        assert!(!lines.auto_abilities(188).contains(&3110));
+        let imp = of(23, 0x1);
+        assert!(imp.diet.is_empty());
+        assert_eq!(
+            imp.abilities,
+            ["Phase Shift", "Firebolt", "Blood Pact", "Fire Shield"]
+        );
+
+        // A creature that cannot be tamed keeps its diet line and lists no ability.
+        let wild = of(2, 0);
+        assert_eq!(wild.diet, ["Meat", "Fish"]);
+        assert!(wild.abilities.is_empty());
     }
 
     /// On the real DBC data: a maxed pet's bucket with 125% damage and its experience.
