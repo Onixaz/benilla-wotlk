@@ -466,9 +466,9 @@ fn the_entry_readers_answer_as_before_in_every_case() {
                         let (use_spell, worn, worn_spell) =
                             old_bar_arm(me, &objects, &items, enchants, cached);
                         assert_eq!(
-                            use_spell.map(|u| u.spell_id),
-                            cached.and_then(|t| t.use_spell).map(|u| u.spell_id),
-                            "the bar arm's use spell: {name}"
+                            use_spell.map_or(worn_spell, |u| u.spell_id),
+                            new.spell(),
+                            "the bar arm's spell: {name}"
                         );
                         assert!(same_copy(worn, new.worn), "the bar arm's copy: {name}");
                         assert_eq!(
