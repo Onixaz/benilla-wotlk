@@ -421,8 +421,14 @@ pub(crate) fn start_attack_local(
     }
     // Idempotent, matching the reference's unconditional call.
     sheath.write(SheathRequest { entity, state: 1 });
-    // The auto-ranged spell's clear (`0x6e283a`), then the auto-repeat cancel (`0x6e285a`).
+    // The auto-ranged spell's clear (`0x6e283a`), our running cast's interrupt (`0x6e2853`), then
+    // the auto-repeat cancel (`0x6e285a`).
     auto_repeat.set_ranged(None, sink);
+    commands.queue(move |world: &mut World| {
+        if world.get::<Casting>(entity).is_some() {
+            crate::script_calls::in_call_step(world, crate::player::cast_track::interrupted);
+        }
+    });
     cancel_auto_repeat_local(Some(entity), auto_repeat, commands, net, sink);
     // The auto-ranged reason's clear (`0x6e2862` -> `0x7fe190`).
     commands.queue(|world: &mut World| {

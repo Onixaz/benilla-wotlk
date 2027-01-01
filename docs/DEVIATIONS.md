@@ -1009,3 +1009,12 @@ means and records the difference here.
   in-range slot with no row loads null (`0x7f3307`). The colour fill (`0x7ecd80`) then reads the
   record's id through null (`0x7ebf50`). Every `LightID` in the shipped `LiquidType.dbc` has its row.
 - **benilla:** lights the eye as for a liquid without a `LightID`, from the zone's underwater slot.
+
+### Automatic walk: a turn that takes over from it
+
+- **12340:** A Click to Move walk or a follow holds the forward bit `0x200000`, which only the walk's
+  own stop lets go of (`0x71aee0`). Arming another mode clears the old one without that stop
+  (`0x727422`-`0x727466`), and the modes that only turn, a tracking cast's (`0x806a55`) and the turn to
+  an enemy in melee (`0x72b660`), have no walk to stop at their end (`0x72738b`). So a cast that
+  tracks its target, started during a walk or a follow, leaves the character running on past it.
+- **benilla:** lets go of forward as the turn takes over, so the character stops.
