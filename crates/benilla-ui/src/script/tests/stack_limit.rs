@@ -191,3 +191,39 @@ fn list_getters_raise_12340s_stack_overflow() {
         "Caller.lua:1: <unnamed>:GetChildren(): Stack overflow"
     );
 }
+
+/// `strsplit` checks `k + 1` slots over its `k` pieces (`0x816ab9`, `0x816b05`), so 1024 pieces
+/// fit and the 1025th raises; `strjoin` checks 2 x pieces over its arguments (`0x816bc5`), so 682
+/// pieces fit and 683 raise, unless its separator is empty.
+#[test]
+fn strsplit_and_strjoin_stop_at_12340s_checks() {
+    let s = script();
+    s.run("T682, T683 = {}, {} for i = 1, 683 do T683[i] = 'x' end for i = 1, 682 do T682[i] = 'x' end")
+        .unwrap();
+    assert_eq!(
+        s.eval::<i64>("return select('#', strsplit(',', string.rep(',', 1023)))")
+            .unwrap(),
+        1024
+    );
+    assert_eq!(
+        error(&s, "strsplit(',', string.rep(',', 1024))"),
+        "Caller.lua:1: strsplit(): Stack overflow"
+    );
+    assert_eq!(
+        s.eval::<i64>("return select('#', strsplit(',', string.rep(',', 5000), 1024))")
+            .unwrap(),
+        1024
+    );
+    assert_eq!(
+        s.eval::<i64>("return #strjoin(',', unpack(T682))").unwrap(),
+        682 * 2 - 1
+    );
+    assert_eq!(
+        error(&s, "strjoin(',', unpack(T683))"),
+        "Caller.lua:1: strjoin(): Stack overflow"
+    );
+    assert_eq!(
+        s.eval::<i64>("return #strjoin('', unpack(T683))").unwrap(),
+        683
+    );
+}

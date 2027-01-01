@@ -11,6 +11,10 @@
 
 use mlua::{Lua, MultiValue, Table, Value, Variadic};
 
+/// The most pieces `strsplit` returns: its `k + 1`-slot check over `k` pushed pieces passes 2048 at
+/// `k` = 1024 (`0x816ab9`, `0x816b05`).
+const STRSPLIT_PIECES: usize = super::binding_abi::STACK_SLOTS / 2;
+
 /// Install the layer; runs after [`super::stdlib::install`].
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -40,7 +44,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `strsplit(delimiters, str [, pieces])`: split at every byte in `delimiters`, empty pieces
     // kept; with `pieces` > 0 the last piece is the unsplit remainder. `pieces` of 1, or below 0,
     // answers the whole string. `pieces` is `luaL_optinteger`'s (`0x816a8d`): half to even, and
-    // NaN or anything past the 32-bit range is -2147483648, the whole string.
+    // NaN or anything past the 32-bit range is -2147483648, the whole string. The reference
+    // clears its stack and checks `k + 1` slots before each piece with `k` pushed (`0x816ab9`,
+    // `0x816b05`), so the 1025th piece raises `strsplit(): Stack overflow` (`0xa444dc`).
     g.set(
         "strsplit",
         lua.create_function(
@@ -53,6 +59,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if pieces == 0 || pieces > 1 {
                     for (i, b) in bytes.iter().enumerate() {
                         if delims.contains(b) {
+                            if out.len() >= STRSPLIT_PIECES {
+                                return Err(super::formatted_text::raise(
+                                    lua,
+                                    "strsplit(): Stack overflow",
+                                ));
+                            }
                             out.push(Value::String(lua.create_string(&bytes[start..i])?));
                             start = i + 1;
                             if pieces > 0 && out.len() as i64 == pieces - 1 {
@@ -61,6 +73,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                         }
                     }
                 }
+                if out.len() >= STRSPLIT_PIECES {
+                    return Err(super::formatted_text::raise(
+                        lua,
+                        "strsplit(): Stack overflow",
+                    ));
+                }
                 out.push(Value::String(lua.create_string(&bytes[start..])?));
                 Ok(MultiValue::from_vec(out))
             },
@@ -68,10 +86,23 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // `strjoin(separator, ...)`: the pieces with `separator` between them, through `lua_concat`,
-    // so a non-string, non-number piece raises; no pieces is `""`.
+    // so a non-string, non-number piece raises; no pieces is `""`. With a separator the reference
+    // checks room for one between each two pieces, 2 x pieces slots over its arguments
+    // (`0x816bc5`), so 683 pieces or more raise `strjoin(): Stack overflow` (`0xa444f8`); an empty
+    // separator joins the whole stack unchecked.
     g.set(
         "strjoin",
         lua.create_function(|lua, (sep, pieces): (mlua::String, Variadic<Value>)| {
+            let slots = 1 + pieces.len() + 2 * pieces.len();
+            if !sep.as_bytes().is_empty()
+                && !pieces.is_empty()
+                && slots > super::binding_abi::STACK_SLOTS
+            {
+                return Err(super::formatted_text::raise(
+                    lua,
+                    "strjoin(): Stack overflow",
+                ));
+            }
             let mut out = Vec::new();
             for (i, piece) in pieces.iter().enumerate() {
                 if i > 0 {
