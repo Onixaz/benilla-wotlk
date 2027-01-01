@@ -878,7 +878,7 @@ fn inventory_slot(
             quality,
             name,
             link,
-            // No click or drag path reaches the ammo slot: nothing locks it.
+            // Ammo has no item object to lock.
             locked: false,
             equip,
             bar_placeable: false,

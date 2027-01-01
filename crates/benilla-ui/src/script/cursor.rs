@@ -30,7 +30,7 @@ pub const EQUIPMENT_BAG: i64 = -100;
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 /// What the cursor carries, by the client's payload mode: 1 item, 2 money, 3 spell, 4 pet action, 5
-/// vendor row, 8 macro, 10 stabled pet; `Action` is the bar-slot pickup.
+/// vendor row, 8 macro, 9 ammo off its slot, 10 stabled pet; `Action` is the bar-slot pickup.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CursorPayload {
     Item(CursorItem),
@@ -43,6 +43,8 @@ pub enum CursorPayload {
     /// Mode 5, a vendor row. Not an `Item`: `CursorHasItem` is true for modes 1 and 9 only, so all
     /// thirteen stock `CursorHasItem()` gates stay shut while one is held.
     Merchant(CursorMerchantItem),
+    /// Mode 9, the ammo taken off its slot (`0x5e87a1`).
+    Ammo(CursorAmmo),
     /// Mode 10, a pet taken from the stable; its grab is the only writer of mode 10.
     StablePet(CursorStablePet),
     /// Mode 2, coins taken off a money frame.
@@ -85,6 +87,15 @@ pub struct CursorMerchantItem {
     pub row: u32,
     /// The icon at the mouse, resolved from the display id the reference stores.
     pub texture: Option<String>,
+}
+
+/// Ammo taken off the ammo slot, mode 9: an entry with no item object, so it has no source slot
+/// and no lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorAmmo {
+    pub item_id: u32,
+    pub texture: Option<String>,
+    pub link: Option<String>,
 }
 
 /// A pet held on the cursor from the stable window, mode 10, set by the grab.
@@ -187,7 +198,7 @@ pub struct CursorMacro {
 
 impl CursorPayload {
     /// The icon the held payload shows at the cursor: the item, spell, action, macro, set, pet
-    /// action, stabled pet, merchant row or guild bank item's texture, or the coin bitmap for
+    /// action, stabled pet, merchant row, ammo or guild bank item's texture, or the coin bitmap for
     /// money (`0x6162c0` composites it over the `Item` cursor); `None` without one.
     pub fn icon(&self) -> Option<String> {
         match self {
@@ -207,6 +218,7 @@ impl CursorPayload {
             CursorPayload::GuildBankItem(g) => g.texture.clone(),
             // Mode 5: the vendor row's icon, resolved from its `ItemDisplayInfo` id.
             CursorPayload::Merchant(m) => m.texture.clone(),
+            CursorPayload::Ammo(a) => a.texture.clone(),
         }
     }
 }
@@ -217,11 +229,13 @@ pub(crate) fn raise_cursor_update(model: &mut crate::script::ModelGuard<'_>) {
 }
 
 /// Whether `payload` went up through the virtual-item setter, which writes its item (`0x520d62`):
-/// a vendor row (`0x58547e`), a guild bank item (`0x5a6367`, `0x5a6799`) or a bar slot's item, mode
-/// 7 (`0x5ab2f9`, `0x5abf3b`).
+/// a vendor row (`0x58547e`), ammo (`0x5e87a1`), a guild bank item (`0x5a6367`, `0x5a6799`) or a
+/// bar slot's item, mode 7 (`0x5ab2f9`, `0x5abf3b`).
 pub(crate) fn holds_virtual_item(payload: &CursorPayload) -> bool {
     match payload {
-        CursorPayload::Merchant(_) | CursorPayload::GuildBankItem(_) => true,
+        CursorPayload::Merchant(_) | CursorPayload::Ammo(_) | CursorPayload::GuildBankItem(_) => {
+            true
+        }
         CursorPayload::Action(a) => a.kind & 0xf0 == super::action::ACTION_KIND_ITEM,
         _ => false,
     }
@@ -276,8 +290,8 @@ fn set_cursor_full(
         CursorPayload::PetAction(_) => (Some("PET_BAR_SHOWGRID"), None),
         // A stabled pet shows no grid and signals nothing (`0x520d08`).
         CursorPayload::StablePet(_) => (None, None),
-        // Modes 5 and 11 go through the virtual-item setter with no grid (`0x520d81`).
-        CursorPayload::Merchant(_) | CursorPayload::GuildBankItem(_) => {
+        // Modes 5, 9 and 11 go through the virtual-item setter with no grid (`0x520d81`).
+        CursorPayload::Merchant(_) | CursorPayload::Ammo(_) | CursorPayload::GuildBankItem(_) => {
             (None, Some("CURSOR_UPDATE"))
         }
     };
@@ -440,6 +454,7 @@ fn mode_of(payload: &CursorPayload) -> u8 {
         CursorPayload::Spell(_) => 3,
         CursorPayload::PetAction(_) => 4,
         CursorPayload::Merchant(_) => 5,
+        CursorPayload::Ammo(_) => 9,
         CursorPayload::Action(a) => match a.kind & 0xf0 {
             super::action::ACTION_KIND_ITEM => 7,
             super::action::ACTION_KIND_MACRO => 8,
@@ -494,11 +509,12 @@ pub(crate) fn item_object_sound(
 /// The coin kit both money modes play on their set and their clear (`0x5208b3`, `0x519327`).
 const COIN_KIT: &str = "LOOTWINDOWCOINSOUND";
 
-/// The item a payload holds whose sound group its gestures play: modes 1, 5, 7 and 11.
+/// The item a payload holds whose sound group its gestures play: modes 1, 5, 7, 9 and 11.
 fn held_item(payload: &CursorPayload) -> Option<u32> {
     match payload {
         CursorPayload::Item(i) => Some(i.item_id),
         CursorPayload::Merchant(m) => Some(m.item_id),
+        CursorPayload::Ammo(a) => Some(a.item_id),
         CursorPayload::GuildBankItem(g) => Some(g.item_id),
         CursorPayload::Action(a) if mode_of(payload) == 7 => Some(a.action),
         _ => None,
@@ -507,15 +523,15 @@ fn held_item(payload: &CursorPayload) -> Option<u32> {
 
 /// The kits the clear plays for the payload it drops, by mode (`0x5192aa`): an item its put-down
 /// when its object is still there (`0x5192f9`); coins the coin (`0x519332`, `0x519364`); a vendor
-/// row and a bar item their put-down then the generic drop (`0x5193a7`, `0x5193c6`); a guild bank
-/// item its put-down alone (`0x5193e8`); the rest the generic drop (`0x51943f`).
+/// row, ammo and a bar item their put-down then the generic drop (`0x5193a7`, `0x5193c6`); a guild
+/// bank item its put-down alone (`0x5193e8`); the rest the generic drop (`0x51943f`).
 fn drop_sounds(model: &Model, payload: &CursorPayload) -> Vec<super::SoundRequest> {
     use super::SoundRequest;
     let drop = || SoundRequest::KitName("INTERFACESOUND_CURSORDROPOBJECT".to_string());
     match (mode_of(payload), payload) {
         (1, CursorPayload::Item(i)) => item_object_sound(model, i, true).into_iter().collect(),
         (2 | 12, _) => vec![SoundRequest::KitName(COIN_KIT.to_string())],
-        (5 | 7, _) => held_item(payload)
+        (5 | 7 | 9, _) => held_item(payload)
             .map(SoundRequest::ItemPutDown)
             .into_iter()
             .chain([drop()])
@@ -576,7 +592,7 @@ pub(crate) fn clear_cursor_with(
         Some(CursorPayload::GuildBankItem(held)) if unlock => {
             super::guild_bank::unlock_held(model, &held);
         }
-        // A spell, a pet action, a macro, a stabled pet and a set only zero (`0x519388`, `0x519393`, `0x5193d0`, `0x5193d8`, `0x51942d`), a vendor row and a bar item with theirs (`0x5193b4`).
+        // A spell, a pet action, a macro, a stabled pet and a set only zero (`0x519388`, `0x519393`, `0x5193d0`, `0x5193d8`, `0x51942d`), a vendor row, ammo and a bar item with theirs (`0x5193b4`).
         _ => {}
     }
     // The fields are zero and the mode stands (`0x519447`): the grid's listeners read the mode alone.
@@ -866,6 +882,7 @@ pub enum EnchantConfirm {
 ///   then the pet's (`0x53b4e0`), 0 when in neither;
 /// - 5, a vendor row: `"merchant", row`, 1-based;
 /// - 8, a macro: `"macro", index`;
+/// - 9, ammo off its slot: `"item", itemId, link` (`0x515282`);
 /// - 11, a guild bank item: `"item", itemId, link`;
 /// - 12, guild bank money: `"guildbankmoney", copper`;
 /// - 4 (a pet action), 10 (a stabled pet) and an empty cursor: nothing.
@@ -918,6 +935,11 @@ fn cursor_info(lua: &Lua, model: &Model) -> mlua::Result<MultiValue> {
             spell(s.spell_id, pet)?
         }
         Some(CursorPayload::Merchant(m)) => vec![str("merchant")?, int(m.row + 1)],
+        Some(CursorPayload::Ammo(a)) => vec![
+            str("item")?,
+            int(a.item_id),
+            a.link.as_deref().map_or(Ok(Value::Nil), str)?,
+        ],
         Some(CursorPayload::Macro(m)) => vec![str("macro")?, int(m.index)],
         // Mode 13 (`0x515200`): the set's name, nothing once the set is gone.
         Some(CursorPayload::EquipmentSet(e)) => {
@@ -986,10 +1008,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            // The mode alone (`0x515108`), which stands through the clear's grid hide.
-            Ok(super::binding_abi::flag(
-                matches!(model.cursor, Some(CursorPayload::Item(_))) || model.cursor_standing == 1,
-            ))
+            // Modes 1 and 9 (`0x515108`-`0x515110`), which stand through the clear's grid hide.
+            let mode = model.cursor.as_ref().map_or(model.cursor_standing, mode_of);
+            Ok(super::binding_abi::flag(matches!(mode, 1 | 9)))
         })?,
     )?;
     g.set(

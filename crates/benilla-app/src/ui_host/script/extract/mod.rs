@@ -1404,6 +1404,7 @@ fn paint_extract(
             CursorPayload::PetAction(p) => p.texture,
             CursorPayload::StablePet(p) => Some(p.texture),
             CursorPayload::Merchant(m) => m.texture,
+            CursorPayload::Ammo(a) => a.texture,
             CursorPayload::Money(m) | CursorPayload::GuildBankMoney(m) => {
                 Some(benilla_ui::script::coin_icon(i64::from(m.copper)).to_string())
             }
