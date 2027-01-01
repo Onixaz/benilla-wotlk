@@ -386,6 +386,8 @@ type OwnAuraWatch<'w> = (
     Option<Res<'w, crate::ui_spellbook::SpellBook>>,
     Option<ResMut<'w, TrackingSpell>>,
     Option<ResMut<'w, crate::ui_script::live::UiEvents>>,
+    Option<ResMut<'w, crate::entities::seen_as::CreatureVision>>,
+    Option<ResMut<'w, Messages<crate::entities::seen_as::VisionMoved>>>,
 );
 
 /// A packet for a unit not in the object manager is skipped whole (`0x7300f1`); a unit's first
@@ -421,7 +423,7 @@ fn on_aura_update(
     if !store.is_unit() {
         return; // the lookup is unit-typed (`0x4d4db0`, mask 8)
     }
-    let (me, spells, caches, book, mut tracking, mut ui) = own;
+    let (me, spells, caches, book, mut tracking, mut ui, mut vision, mut vision_moved) = own;
     let mine = me.is_some_and(|m| m.0 == Some(update.unit));
     let all_moves = own_aura_moves(auras.as_deref(), &update);
     // The reader's `changed` (`0x72fb6e`): a single update's adds and removals set it (`0x72f82a`,
@@ -436,6 +438,17 @@ fn on_aura_update(
         }
     }
     let moves = mine.then_some(all_moves);
+    // Our own creature-vision effects, removals first (`0x71ea00`, `0x7249fc`).
+    if let (Some(vision), Some(spells)) = (vision.as_mut(), spells.as_deref()) {
+        for &(spell, removed) in moves.iter().flatten() {
+            if let Some(record) = spells.catalog.get(spell) {
+                let moved = vision.aura_moved(spell, record, removed);
+                if let (Some(moved), Some(out)) = (moved, vision_moved.as_mut()) {
+                    out.write(moved);
+                }
+            }
+        }
+    }
     static AURA_DUMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let dump = mine && *AURA_DUMP.get_or_init(|| std::env::var_os("BENILLA_AURA_DUMP").is_some());
     let catalog = spells.as_deref().map(|s| &s.catalog);
@@ -627,6 +640,7 @@ fn own_aura_moves(held: Option<&UnitAuras>, update: &AuraUpdate) -> Vec<(u32, bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entities::seen_as::CreatureVision;
     use benilla_protocol::messages::{
         AURA_UPDATE_FLAG_DURATION, AURA_UPDATE_FLAG_HARMFUL, AURA_UPDATE_FLAG_SELF_CAST,
     };
@@ -1002,5 +1016,39 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// Our own aura edges move the creature humanoids are seen as; another unit's do not.
+    #[test]
+    fn our_own_vision_aura_sets_and_clears_the_creature() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
+        let mut app = app();
+        app.insert_resource(spells)
+            .insert_resource(crate::net::SelfGuid(Some(UNIT)))
+            .init_resource::<CreatureVision>();
+        let e = app.world_mut().spawn(unit_store()).id();
+        let other = app.world_mut().spawn(unit_store()).id();
+        let mut index = app.world_mut().resource_mut::<GuidIndex>();
+        index.0.insert(UNIT, e);
+        index.0.insert(0x99, other);
+        let goggles = |unit, slot| {
+            SessionEvent::AuraUpdate(AuraUpdate {
+                unit,
+                all: false,
+                slots: vec![(0, slot)],
+            })
+        };
+        let on = goggles(UNIT, Some(rec(42_156, 1, None)));
+        let theirs = goggles(0x99, Some(rec(42_156, 1, None)));
+        crate::net::handlers::dispatch(app.world_mut(), vec![theirs]);
+        let seen = |app: &App| *app.world().resource::<CreatureVision>();
+        assert_eq!(seen(&app), CreatureVision::default());
+        crate::net::handlers::dispatch(app.world_mut(), vec![on]);
+        assert_ne!(seen(&app), CreatureVision::default());
+        crate::net::handlers::dispatch(app.world_mut(), vec![goggles(UNIT, None)]);
+        assert_eq!(seen(&app), CreatureVision::default());
     }
 }

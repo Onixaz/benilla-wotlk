@@ -258,6 +258,8 @@ impl MoverInput {
 #[derive(Resource, Default, PartialEq)]
 pub(crate) struct Player {
     pub(crate) active: bool,
+    /// The times our reports' transport blocks carry.
+    pub(crate) transport_clock: crate::transport::TransportClock,
     /// The modes the server has granted our mover.
     pub(super) modes: MoveModes,
     /// Autorun: the reference's input bit `0x1000` at `[MOVE+4]`, flipped by `ToggleAutoRun`. The

@@ -1153,9 +1153,10 @@ fn on_raid_target(
     images: (
         Query<&crate::unit_auras::UnitAuras>,
         Option<Res<crate::ui_action::Spells>>,
+        Option<Res<crate::go_templates::GameObjectTemplates>>,
     ),
 ) {
-    let (auras, spells) = images;
+    let (auras, spells, go_templates) = images;
     let notice = match ev {
         SessionEvent::RaidTargetSet { setter, marks } => {
             group.apply_raid_targets(&marks);
@@ -1178,10 +1179,10 @@ fn on_raid_target(
                             .map(|d| d.effect_apply_aura)
                     },
                     &names,
+                    go_templates.as_deref(),
                     &commands,
-                )
-                .map(str::to_string);
-                Some((setter, icon, target))
+                );
+                Some((setter, icon, MarkTarget::of(target)))
             })
         }
         SessionEvent::RaidTargetList { entries } => {
@@ -1199,7 +1200,7 @@ fn on_raid_target(
 /// The mark line (`0x50b0f0`): `TARGET_ICON_SET` over the setter's name twice, the icon's number
 /// and the target's name, added through the chat add. While the name resolves it is the unit name's
 /// text for a unit it cannot name (`0x50b153` -> `0x4fd0e0` -> `0x72a24d`-`0x72a267`).
-fn target_icon_line(world: &mut World, setter: &str, icon: u8, target: Option<String>) {
+fn target_icon_line(world: &mut World, setter: &str, icon: u8, target: MarkTarget) {
     let Some(script) = world.get_non_send_resource::<benilla_ui::script::UiScript>() else {
         return;
     };
@@ -1210,7 +1211,11 @@ fn target_icon_line(world: &mut World, setter: &str, icon: u8, target: Option<St
     let Some(template) = get("TARGET_ICON_SET") else {
         return;
     };
-    let target = target.unwrap_or_else(|| script.unknown_being());
+    let target = match target {
+        MarkTarget::Named(name) => name,
+        MarkTarget::Unknown => script.unknown_being(),
+        MarkTarget::UnknownObject => script.unknown_object(),
+    };
     let text = benilla_ui::strings::fill(
         &template,
         &[
@@ -1227,6 +1232,28 @@ fn target_icon_line(world: &mut World, setter: &str, icon: u8, target: Option<St
             text,
         )),
     );
+}
+
+/// The mark line's target name (`0x72a000`), held until the line is added with the VM: a name,
+/// or which text stands for none, the unit name's own or, for an out-of-view image caster, the
+/// by-guid name's (`0x72a18a` -> `0x74d750`, `0x74d8ef`-`0x74d90b`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MarkTarget {
+    Named(String),
+    Unknown,
+    UnknownObject,
+}
+
+impl MarkTarget {
+    fn of(name: crate::nameplates::UnitName<'_>) -> Self {
+        match name {
+            crate::nameplates::UnitName::Own(Some(name)) => Self::Named(name.to_owned()),
+            crate::nameplates::UnitName::Own(None) => Self::Unknown,
+            crate::nameplates::UnitName::ByGuid(who) => {
+                who.text_or_none().map_or(Self::UnknownObject, Self::Named)
+            }
+        }
+    }
 }
 
 /// The three ready-check packets, each its handler's port in the engine with the `World` lent: the
@@ -2044,6 +2071,70 @@ mod tests {
                 "[Aldwyn|Aldwyn] 8 on Jaina".to_string()
             )]
         );
+    }
+
+    /// The mark line's unit name (`0x50b153` -> `0x4fd0e0` -> `0x72a000`) names an image whose
+    /// caster is out of view by guid (`0x72a18a` -> `0x74d750`): a player's name joined with its
+    /// realm (`0x4fd220`), and an uncached one the by-guid name's text, "UKNOWNOBJECT" when
+    /// `UNKNOWNOBJECT` is empty (`0x74d90b`).
+    #[test]
+    fn a_mark_line_names_an_out_of_view_image_caster_by_guid() {
+        use bevy::ecs::system::RunSystemOnce;
+        const IMAGE_SPELL: u32 = 58836;
+        for (cached, target) in [(true, "Jaina-Dalaran"), (false, "UKNOWNOBJECT")] {
+            let mut world = handler_world();
+            world.init_resource::<crate::ui_chat::ChatLog>();
+            let script = benilla_ui::script::UiScript::new().unwrap();
+            script
+                .run(r#"TARGET_ICON_SET = "[%s|%s] %d on %s" UNKNOWNOBJECT = """#)
+                .unwrap();
+            world.insert_non_send_resource(script);
+            let (setter, mage, image) = (player_guid(1), player_guid(2), player_guid(3));
+            {
+                let mut names = world.resource_mut::<NameCache>();
+                names.insert_player(setter, "Aldwyn".into(), None);
+                names.insert_player(image, "Brisca".into(), None);
+                if cached {
+                    names.insert_player(mage, "Jaina".into(), None);
+                    names.set_player_realm(mage, "Dalaran".into());
+                }
+            }
+            let held = world
+                .spawn((
+                    ObjectStore::default(),
+                    crate::unit_auras::UnitAuras::of(mage, &[(0, IMAGE_SPELL, 0x1)]),
+                ))
+                .id();
+            world.resource_mut::<GuidIndex>().0.insert(image, held);
+            world.insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [(
+                        IMAGE_SPELL,
+                        benilla_formats::SpellDisplay {
+                            effect_apply_aura: [279, 0, 0],
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..crate::ui_action::Spells::empty_for_tests()
+            });
+            let ev = SessionEvent::RaidTargetSet {
+                setter,
+                marks: vec![(7, image)],
+            };
+            world.run_system_once_with(on_raid_target, ev).unwrap();
+            assert!(UiEvents::walk_to_for_test(&mut world, "RAID_TARGET_UPDATE"));
+            UiEvents::run_steps(&mut world);
+            assert_eq!(
+                world.resource::<crate::ui_chat::ChatLog>().pending_events(),
+                [(
+                    Some(crate::ui_chat::ChatEventKind::TargetIcons),
+                    format!("[Aldwyn|Aldwyn] 8 on {target}")
+                )]
+            );
+        }
     }
 
     /// `0x6cbe80`, `0x5725a0`, `0x5725c0`: one line each; `0x57264c`: the echo names a cached

@@ -1,5 +1,6 @@
 //! The quest log's app side: the template cache, the row table the rebuild writes into the VM ([`rows`]) and the per-row answers the verbs compute at the call. The progress lines and `QUEST_WATCH_UPDATE` come from the packets ([`progress`]). The log's verbs send inside their call ([`run_request`]).
 
+mod point;
 mod progress;
 pub(crate) mod rows;
 pub(crate) mod tooltip;
@@ -41,6 +42,8 @@ pub(crate) struct QuestLog {
 pub(crate) struct QuestLogMarks {
     /// The accepts whose template the slot watch asked for (`0x6df414`).
     accepts: HashSet<u32>,
+    /// The selected quests whose minimap point waits on its template (`0x5de960`).
+    points: HashSet<u32>,
     /// The progress packets not yet announced, in arrival order.
     notices: Vec<progress::QuestNotice>,
 }
@@ -148,6 +151,7 @@ impl QuestLogMarks {
     /// Disconnect: drops every mark.
     pub(crate) fn clear_session(&mut self) {
         self.accepts.clear();
+        self.points.clear();
         self.notices.clear();
     }
 }
@@ -992,7 +996,7 @@ impl OwnPlayer<'_, '_> {
     }
 }
 
-/// One quest verb inside its call: the abandon's slot (`0x5e0d19` -> `0x6d4f80`) and the share (`0x5e4f97` -> `0x6d4f00`), each only with our player held (`0x5e0ce6`, `0x5e4f72`); the escort confirm's answer (`0x58c955`); the completed-quest query (`0x5b1be7`); the tracking load's marker state (`0x57e0e0`).
+/// One quest verb inside its call: the abandon's slot (`0x5e0d19` -> `0x6d4f80`) and the share (`0x5e4f97` -> `0x6d4f00`), each only with our player held (`0x5e0ce6`, `0x5e4f72`); the escort confirm's answer (`0x58c955`); the completed-quest query (`0x5b1be7`); the tracking load's marker state (`0x57e0e0`); the selection's minimap point (`0x5dffa0`).
 pub(crate) fn run_request(world: &mut World, request: QuestRequest) {
     let send = |world: &World, command: ClientCommand| {
         if let Some(net) = world.get_resource::<NetCommands>() {
@@ -1014,6 +1018,7 @@ pub(crate) fn run_request(world: &mut World, request: QuestRequest) {
         }
         QuestRequest::ConfirmAccept => crate::ui_quest_share::confirm_accept(world),
         QuestRequest::QueryCompleted => send(world, ClientCommand::QueryQuestsCompleted),
+        QuestRequest::SelectionPoint { clear, quest } => point::select(world, clear, quest),
         QuestRequest::TrivialTracking(on) => crate::ui_quest::set_trivial_tracking(world, on),
     }
 }
@@ -1612,6 +1617,109 @@ mod tests {
             matches!(sent.as_slice(), [ClientCommand::QuestlogRemove { slot: 1 }]),
             "the abandon removes B's slot (1), never C's (2): {sent:?}"
         );
+    }
+
+    // ── The selected quest's minimap point ────────────────────────────────────────────────────
+
+    use crate::poi_marker::PoiMarker;
+
+    /// Two quests in two zones, so the rows are `[header, 101, header, 201]`; 101's template has a
+    /// point, 201's has none.
+    fn point_app() -> (App, Entity, crossbeam_channel::Receiver<ClientCommand>) {
+        let (mut app, player, rx) = log_app(&[(0, 101, 0), (1, 201, 7)]);
+        app.init_resource::<PoiMarker>();
+        let mut t = quest_template([empty(), empty(), empty(), empty()]);
+        (t.quest_id, t.zone_or_sort, t.title) = (101, 0, "Quest 101".into());
+        (t.point_x, t.point_y, t.point_opt) = (-8900.0, 600.0, 3);
+        app.world_mut()
+            .resource_mut::<QuestLog>()
+            .insert_template(t);
+        app.update();
+        (app, player, rx)
+    }
+
+    /// A script call with the `World` lent, as a click's.
+    fn lent(app: &mut App, chunk: &str) {
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| s.run(chunk))
+            .expect("a VM")
+            .expect("the chunk runs");
+    }
+
+    /// The slot's quest title and position.
+    fn point(app: &App) -> Option<(String, [f32; 3])> {
+        let slots = app.world().resource::<PoiMarker>();
+        slots.quest_on_map(0).map(|p| (p.name.clone(), p.pos))
+    }
+
+    fn point_of_101() -> Option<(String, [f32; 3])> {
+        Some(("Quest 101".into(), [-8900.0, 600.0, 0.0]))
+    }
+
+    /// The setter clears the shown point first (`0x5dffbf`); a header keeps the selection word and
+    /// so leaves no point, and an index out of range zeroes the word.
+    #[test]
+    fn the_selection_shows_the_quests_point_and_every_other_index_takes_it_down() {
+        let (mut app, _, _) = point_app();
+        lent(&mut app, "SelectQuestLogEntry(2)");
+        assert_eq!(point(&app), point_of_101());
+        let slots = app.world().resource::<PoiMarker>();
+        let slot = slots.quest_on_map(0).expect("the slot");
+        assert_eq!((slot.importance, slot.icon, slot.flags), (3, 6, 0));
+
+        let word = |app: &App| {
+            app.world()
+                .non_send_resource::<UiScript>()
+                .quest_log_point_quest()
+        };
+        lent(&mut app, "SelectQuestLogEntry(3)");
+        assert_eq!(point(&app), None, "a header row");
+        assert_eq!(word(&app), 101, "the header keeps the word");
+
+        for index in ["0", "99"] {
+            lent(&mut app, "SelectQuestLogEntry(2)");
+            lent(&mut app, &format!("SelectQuestLogEntry({index})"));
+            assert_eq!(point(&app), None, "index {index}");
+            assert_eq!(word(&app), 0, "index {index}");
+        }
+
+        // A template without a point writes the slot at (0, 0), which nothing draws.
+        lent(&mut app, "SelectQuestLogEntry(2) SelectQuestLogEntry(4)");
+        assert_eq!(point(&app), Some(("Quest 201".into(), [0.0, 0.0, 0.0])));
+    }
+
+    /// The slot watch's removal (`0x6df51c` -> `0x5dec10`) takes only the selected quest's point
+    /// down, and the selection word stays.
+    #[test]
+    fn the_slot_watch_takes_down_the_selected_quests_point_alone() {
+        let (mut app, _, _) = point_app();
+        lent(&mut app, "SelectQuestLogEntry(2)");
+        let edge = |was: u32, now: u32| {
+            vec![rows::SlotEdge {
+                was: (was, 0),
+                now: (now, 0),
+            }]
+        };
+        rows::slot_watch(app.world_mut(), edge(201, 0));
+        assert_eq!(point(&app), point_of_101(), "another quest left");
+        rows::slot_watch(app.world_mut(), edge(101, 101));
+        assert_eq!(point(&app), point_of_101(), "the quest stayed in its slot");
+        rows::slot_watch(app.world_mut(), edge(101, 0));
+        assert_eq!(point(&app), None, "the selected quest left");
+        assert_eq!(
+            app.world()
+                .non_send_resource::<UiScript>()
+                .quest_log_point_quest(),
+            101
+        );
+    }
+
+    /// The UI's world entry zeroes the static slots (`0x5831d5` -> `0x7f6730`).
+    #[test]
+    fn the_world_entry_takes_the_quest_point_down() {
+        let (mut app, _, _) = point_app();
+        lent(&mut app, "SelectQuestLogEntry(2)");
+        crate::poi_marker::enter_world(app.world_mut());
+        assert_eq!(point(&app), None);
     }
 
     // ── The accept line ─────────────────────────────────────────────────────────────────────────

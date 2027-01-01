@@ -301,6 +301,26 @@ pub(crate) fn object_base_charges(
     }
 }
 
+/// An item object's cooldown and category cooldown in ms, signed (`0x707e90`): with a use enchant
+/// ([`use_enchant`]), the `RecoveryTime` and `CategoryRecoveryTime` of the Spell row of its use
+/// spell ([`object_use_spell`], `0x707ed8`); with none, or with no row for that spell, the
+/// template's first on-use block's (`0x706c50`), 0 with none.
+pub(crate) fn object_use_cooldowns(
+    fields: &ObjectFields,
+    template: Option<&ItemInfo>,
+    cat: Option<&Enchants>,
+    spells: Option<&benilla_formats::SpellCatalog>,
+) -> (i32, i32) {
+    let row =
+        use_enchant(fields, cat).and_then(|_| spells?.get(object_use_spell(fields, template, cat)));
+    match row {
+        Some(d) => (d.recovery_ms as i32, d.category_recovery_ms as i32),
+        None => {
+            first_use_block(template).map_or((0, 0), |b| (b.cooldown_ms, b.category_cooldown_ms))
+        }
+    }
+}
+
 /// An item object's charges left (`0x707dc0`). With a use enchant: 0 when the template's flags
 /// carry `0x2000` (`0x707e41`), else the signed low half of the charges of the enchant slot whose
 /// index is the use effect's index, not the slot the enchant sits in (`0x707e4d`). Without one:

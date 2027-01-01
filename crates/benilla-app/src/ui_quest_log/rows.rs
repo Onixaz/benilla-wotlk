@@ -674,7 +674,7 @@ impl SlotEdge {
     }
 }
 
-/// The quest-slot watch (`0x6df370`) per moved slot of ours: every giver's status asked again (`0x6df3b4`), the rebuild (`0x6df3bb`), the accept or its wait on the template (`0x6df429`), then the auto-complete (`0x6df4a4`); the old quest's minimap point removal (`0x6df51c`) waits on the point itself (#1325).
+/// The quest-slot watch (`0x6df370`) per moved slot of ours: every giver's status asked again (`0x6df3b4`), the rebuild (`0x6df3bb`), the accept or its wait on the template (`0x6df429`), then the auto-complete (`0x6df4a4`), then the old quest's minimap point removal (`0x6df51c`).
 pub(crate) fn slot_watch(world: &mut World, edges: Vec<SlotEdge>) {
     for edge in edges {
         if let Some(net) = world.get_resource::<NetCommands>() {
@@ -706,6 +706,10 @@ pub(crate) fn slot_watch(world: &mut World, edges: Vec<SlotEdge>) {
             if let Err(e) = world.run_system_cached_with(auto_complete, id) {
                 warn!("ui_quest_log: the slot watch's auto-complete did not run: {e}");
             }
+        }
+        // A quest that left the slot (`0x6df50a`-`0x6df51c`).
+        if edge.was.0 != id {
+            super::point::drop_quest(world, edge.was.0);
         }
     }
 }
@@ -794,6 +798,10 @@ pub(super) fn template_landed(
     // The rebuild's ask (`0x6df3bb`) was made before the accept's (`0x6df429`), so its callback runs first and `QUEST_ACCEPTED` reads the rebuilt rows.
     if rebuild_marks.landed_last(quest_id) {
         ui.world(rebuild);
+    }
+    // The selection's point asked for this template (`0x5de97b`).
+    if marks.points.remove(&quest_id) {
+        ui.world(super::point::show_selected);
     }
     if marks.accepts.remove(&quest_id) {
         ui.world(move |world| announce_accept(world, quest_id));

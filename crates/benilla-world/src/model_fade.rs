@@ -309,8 +309,9 @@ fn stamp_attach(
 pub struct OwnAlpha;
 
 /// On the root of an attached model with the global flag `0x4`, which draws with its own alpha, tint
-/// and highlight and takes none of its parent's (read at `0x82e1d0` and `0x82f183`). Only the
-/// highlight's walk stops here so far.
+/// and highlight and takes none of its parent's (read at `0x82e1d0` and `0x82f183`). The
+/// highlight's walk and the glue ghost's tint stop here; the alpha's [`ParentModel`] walk does not
+/// yet.
 #[derive(Component, Clone, Copy, Debug, Default)]
 #[component(storage = "SparseSet")]
 pub struct OwnLook;

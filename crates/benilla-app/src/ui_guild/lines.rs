@@ -149,7 +149,8 @@ mod tests {
                 crate::ui_action::FillArg::D(_)
                 | crate::ui_action::FillArg::Global(_)
                 | crate::ui_action::FillArg::Duration(_)
-                | crate::ui_action::FillArg::UnknownBeing => {
+                | crate::ui_action::FillArg::UnknownBeing
+                | crate::ui_action::FillArg::UnknownObject => {
                     unreachable!("guild lines push plain strings only")
                 }
             })

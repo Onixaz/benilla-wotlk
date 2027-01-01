@@ -739,6 +739,8 @@ pub(crate) struct Model {
     /// The quest log, selection (1-based), abandon mark (a quest id) and abandons.
     pub(crate) quest_log: Vec<quest_log::QuestLogRow>,
     pub(crate) quest_log_selection: u32,
+    /// The quest id the selection last set (`0xc23ad8`), which the minimap point follows.
+    pub(crate) quest_log_point_quest: u32,
     /// The reward-faction list, refilled by a quest panel's publish or
     /// `ProcessQuestLogRewardFactions` (`0x58d050`).
     pub(crate) quest_reward_factions: Vec<(u32, i32)>,
@@ -1635,6 +1637,7 @@ impl Model {
             quest: None,
             quest_log: Vec::new(),
             quest_log_selection: 0,
+            quest_log_point_quest: 0,
             quest_reward_factions: Vec::new(),
             quest_log_abandon_mark: 0,
             quest_poi: Default::default(),

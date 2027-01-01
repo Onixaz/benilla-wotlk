@@ -250,6 +250,64 @@ fn vary_rate(def: &benilla_formats::ParticleEmitterDef, rate: f32, rng: &mut u32
     (rate + rand_s11(rng) * def.rate_vary).max(0.0)
 }
 
+/// How the particle step splits one animate's dt (`0x97acb0`, called at `0x97edc6`): `subs` steps
+/// of 0.1 s, then one of `rest`, the emitter's move shared `share` to each.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ParticleSteps {
+    pub(crate) subs: u32,
+    pub(crate) rest: f32,
+    pub(crate) share: f64,
+}
+
+impl ParticleSteps {
+    /// The emitter's move shared to each step: each part times `share`, which stays at 53 bits,
+    /// rounded once to a float (`0x97ad83`-`0x97adb5`).
+    pub(crate) fn share_of(self, v: Vec3) -> Vec3 {
+        let part = |x: f32| (f64::from(x) * self.share) as f32;
+        Vec3::new(part(v.x), part(v.y), part(v.z))
+    }
+
+    /// The steps' dts in order: `subs` of 0.1 s, then `rest`.
+    pub(crate) fn dts(self) -> impl Iterator<Item = f32> {
+        std::iter::repeat_n(SUBSTEP_SECS, self.subs as usize).chain(std::iter::once(self.rest))
+    }
+}
+
+/// The particle step's substep, `[0x9e3004]`.
+const SUBSTEP_SECS: f32 = 0.1;
+
+/// The split of `dt` ([`ParticleSteps`]): up to 0.1 s one step of all of it (`0x97acc9`,
+/// `0x97ad14`). Past it, `n = floor(dt·10)`, capped at `floor(lifespan·10)` (the system's lifespan,
+/// `[ps+0xa4]`, which `0x830b77` writes from the emitter's sampled lifespan track;
+/// `0x97ad16`-`0x97ad5e`); the count is `n − 0.5` stored through `fistp`, which rounds half to even
+/// (`0x97ad5f`-`0x97ad68`), so an odd `n` takes one step fewer; those steps of 0.1 s run
+/// (`0x97adc3`-`0x97add8`), then one of `dt − floor(dt·10)·0.1`, the rest of the uncapped count
+/// (`0x97adda`-`0x97ade5`). The emitter's move is divided by the count plus one
+/// (`0x97ad6e`-`0x97adbb`). A cap or an odd count leaves part of `dt` unstepped, as in 12340.
+pub(crate) fn particle_steps(dt: f32, lifespan: f32) -> ParticleSteps {
+    if dt <= SUBSTEP_SECS || dt.is_nan() {
+        return ParticleSteps {
+            subs: 0,
+            rest: dt,
+            share: 1.0,
+        };
+    }
+    // 12340 runs its FPU at 53-bit precision, round to nearest (`0x40c377(0x9001f)` at
+    // `0x406d86`; the device keeps it, FPU_PRESERVE at `0x68f4cf`-`0x68f4d4`): its products by 10
+    // (`0x97ad16`, `0x97ad3c`) are exact, so a float just under a tenth (a lifespan of 1.4 s)
+    // floors one lower than an f32 product, which rounds up to the whole. The rest is taken at
+    // that precision and stored as a float (`0x97ad27`-`0x97ad33`).
+    let whole = (f64::from(dt) * 10.0).floor();
+    let rest = (f64::from(dt) - whole * f64::from(SUBSTEP_SECS)) as f32;
+    let n = whole.min((f64::from(lifespan) * 10.0).floor());
+    let subs = (n - 0.5).round_ties_even().max(0.0) as u32;
+    ParticleSteps {
+        subs,
+        rest,
+        share: 1.0 / f64::from(subs + 1),
+    }
+}
+
 /// Birth age `U01 · w`, the kernels' third argument: `w` is 0 for a burst and the substep dt for a
 /// pour, so a stream's same-frame births de-synchronise. Deviation: `w` is the frame dt clamped to
 /// 0.1 s, because we do not substep as the reference does at 0.1 s; they differ only on a hitch.
@@ -473,6 +531,7 @@ pub(super) fn simulate_particles(
             Option<&EffectLightOverride>,
             Option<&crate::interior::EmitterLitBy>,
             Has<FullEmissionRate>,
+            Has<crate::scene_list::FrameSceneMember>,
         ),
         crate::view::SceneObject,
     >,
@@ -499,6 +558,8 @@ pub(super) fn simulate_particles(
     if dt <= 0.0 {
         return;
     }
+    // A frame scene's clock runs on whole while one of its models is out of its walk.
+    let raw_dt = time.delta_secs();
     let cam_pos = cam_tf.translation();
     // The emission scalar, unfloored: the reference's emission (`0x97d8c0`) multiplies it straight
     // in.
@@ -534,6 +595,7 @@ pub(super) fn simulate_particles(
                 light_override,
                 lit_by,
                 full_rate,
+                frame_member,
             )| {
                 let ParticleEmitter {
                     def,
@@ -577,9 +639,13 @@ pub(super) fn simulate_particles(
                     link_root,
                     gated,
                     frozen,
+                    away,
+                    walked,
                     clip,
                     gpu_template,
                 } = &mut *emitter;
+                // Set again below once it may draw this frame.
+                *walked = false;
                 // 0. Track a streamed owner's transform; once it is gone, free or drain per
                 //    `on_owner_loss`, whatever the animate list or a freeze says: the reference
                 //    frees a model's emitters in its destructor.
@@ -657,6 +723,30 @@ pub(super) fn simulate_particles(
                     }
                     return;
                 }
+                // A frame scene's model out of its frame's walk (a select record another replaced,
+                // one under a stage still loading; [`crate::scene_list::FrameReach`]): the walk
+                // never reaches it (`0x828a12`, `0x828f30`-`0x828f5e`), so its clouds neither tick
+                // nor draw, children included, while the scene's clock runs on. Its next animate
+                // steps them by the whole time since it last animated (`model+0x8c`,
+                // `0x828ccc`-`0x828cfe`).
+                if frame_member
+                    && !*draining
+                    && (*anchor)
+                        .or(*alpha_src)
+                        .or(*owner)
+                        .is_some_and(|m| !owners.links.frame.reached(m))
+                {
+                    *away += raw_dt;
+                    if !*gated {
+                        *gated = true;
+                        for slot in model_instances.iter() {
+                            for (e, _) in &slot.meshes {
+                                scratch.hides.borrow_local_mut().push(*e);
+                            }
+                        }
+                    }
+                    return;
+                }
                 // Unlinked: the owner model is not in this frame's scene animate list, so the
                 // reference's effect pass (`0x821bfd` -> `0x828a00`) never reaches it; pool and age
                 // freeze (`[obj+0x88]` accumulates nothing) and resume with one frame's dt. A
@@ -675,6 +765,9 @@ pub(super) fn simulate_particles(
                 if is_booth {
                     *gated = false;
                 }
+                // A frame scene's cloud past the walk may draw this frame: the click's frame may
+                // still withdraw it (`retract_unreached_frame_effects` in the app).
+                *walked = frame_member;
                 let (draw_cam, e_cam_pos, e_right, e_up) = match booth {
                     Some((cam_entity, tf, ..)) => {
                         let (_, rot, _) = tf.to_scale_rotation_translation();
@@ -727,6 +820,13 @@ pub(super) fn simulate_particles(
                 let water_model = (*anchor).or(*owner);
                 let water_gt = (*anchor).and_then(|e| owners.transforms.get(e).ok().copied());
                 let water_bound = *water_bound;
+                // The animate's dt: one frame's, or, back in its frame's walk, the whole time since
+                // the model last animated (`0x828ccc`-`0x828cfe`: scene time less `model+0x8c`).
+                let dt = if *away > 0.0 {
+                    std::mem::take(away) + raw_dt
+                } else {
+                    dt
+                };
                 *age += dt;
                 // The tracks sample the emitter's own bone state (array at model+0x94, stride 0xac, indexed at `0x82d377`/`0x82d37d`): primary slot/time, plus the secondary slot/time and blend factor the float tracks mix by (`0x82b3ca`-`0x82b447`).
                 let clock = match *host {
@@ -922,21 +1022,9 @@ pub(super) fn simulate_particles(
                         Vec3::from(def.position)
                     }
                 });
-                let env = StepEnv::new(
-                    dt,
-                    g,
-                    drag,
-                    anchored,
-                    kill_origin,
-                    follow,
-                    now.lifespan,
-                    def.lifespan_vary,
-                );
-                integrate_pool_with_tumble(particles, tumble, &env);
-
-                // 2. Emit: [`accumulate_emission`] owes births from a continuous pour or a burst's
-                //    rising edge, at the rate track step-sampled on the clip clock; the enabled track
-                //    (file +0x1dc) gates new births only. The reference's one particle distance
+                // 2. Emit, in each step below: [`accumulate_emission`] owes births from a continuous
+                //    pour or a burst's rising edge, at the rate track step-sampled on the clip clock;
+                //    the enabled track (file +0x1dc) gates new births only. The reference's one particle distance
                 //    mechanism is this emission LOD: × clamp(1 − (camDist − 50)·0.02, 0.25, 1), then ×
                 //    `particleDensity`. A [`FullEmissionRate`] emitter skips the LOD (`0x97d8cf`).
                 let emitting = !*draining && gate_on;
@@ -944,133 +1032,151 @@ pub(super) fn simulate_particles(
                 let dist_lod = (1.0 - (placement.translation.distance(e_cam_pos) - 50.0) * 0.02)
                     .clamp(0.25, 1.0);
                 let own_lod = if full_rate { 1.0 } else { dist_lod };
-                let burst = accumulate_emission(
-                    def.burst(),
-                    rate,
-                    emitting,
-                    density * own_lod,
-                    dt,
-                    accumulator,
-                    gate_prev,
-                );
-                if burst > 0.0 && benilla_assets::trace::enabled() {
-                    benilla_assets::trace::line(
-                        "fx",
-                        &format!("burst n={burst} t={elapsed_s:.2}s"),
+                // The particle step's split of the animate's dt ([`particle_steps`]), at most one
+                // 0.1 s step on a clamped frame; the emitter's move is shared over the steps.
+                let steps = particle_steps(dt, now.lifespan);
+                let follow = steps.share_of(follow);
+                for dt in steps.dts() {
+                    let env = StepEnv::new(
+                        dt,
+                        g,
+                        drag,
+                        anchored,
+                        kill_origin,
+                        follow,
+                        now.lifespan,
+                        def.lifespan_vary,
                     );
-                }
-                // The pool grows on the steps that can bear (`0x97dd3b`-`0x97dd5b`): a pour's
-                // enabled ones, a burst's own.
-                if emitting && (burst > 0.0 || !def.burst()) {
-                    let slots =
-                        pool_slots(now.lifespan, def.lifespan_vary, base_rate, def.rate_vary);
-                    *pool = (*pool).max(slots);
-                    for child in children.iter_mut() {
-                        child.grow_pool(slots);
+                    integrate_pool_with_tumble(particles, tumble, &env);
+
+                    let burst = accumulate_emission(
+                        def.burst(),
+                        rate,
+                        emitting,
+                        density * own_lod,
+                        dt,
+                        accumulator,
+                        gate_prev,
+                    );
+                    if burst > 0.0 && benilla_assets::trace::enabled() {
+                        benilla_assets::trace::line(
+                            "fx",
+                            &format!("burst n={burst} t={elapsed_s:.2}s"),
+                        );
                     }
-                }
-                let free = pool.saturating_sub(particles.len());
-                for _ in 0..take_births(def.burst(), emitting, accumulator, free) {
-                    let rolls = BirthRolls::roll(def, rng);
-                    let (base, dir) = emit_local(def, &now, rng);
-                    let speed = now.emission_speed
-                        * (1.0 + now.speed_variation * (rand01(rng) * 2.0 - 1.0));
-                    // World mode (`0x10` clear) bakes a birth into world through the live emitter
-                    // matrix; model mode stores it local and the draw re-applies the matrix.
-                    let (mut pos, vel) = if anchored {
-                        (
-                            emit_place.transform_point(wow_to_bevy(base.to_array())),
-                            emit_place.rotation
-                                * (emit_place.scale * wow_to_bevy((dir * speed).to_array())),
-                        )
-                    } else {
-                        (base, dir * speed)
-                    };
-                    // Ground snap (file 0x2000): at birth, in world mode, a 20 yd probe down against
-                    // the walking collision sets a hit particle on the surface, lifted by its birth
-                    // size.
-                    if anchored && def.ground_snap() {
-                        // Probed at the world point and stored back; a yaw-only `A` keeps world down.
-                        let world = ride.to_world(pos);
-                        if let Some(hit) =
-                            collision.ray(world, Dir3::NEG_Y, 20.0, crate::collision::GROUND)
-                        {
-                            let lift = def.over_life.sample(0.0).size[1] * rolls.size_mul[1];
-                            pos = ride.to_stored(world.with_y(world.y - hit.distance + lift));
+                    // The pool grows on the steps that can bear (`0x97dd3b`-`0x97dd5b`): a pour's
+                    // enabled ones, a burst's own.
+                    if emitting && (burst > 0.0 || !def.burst()) {
+                        let slots =
+                            pool_slots(now.lifespan, def.lifespan_vary, base_rate, def.rate_vary);
+                        *pool = (*pool).max(slots);
+                        for child in children.iter_mut() {
+                            child.grow_pool(slots);
                         }
                     }
-                    // Inherit (the kernels' closing block): `vel += (1 + S11·speedVariation) · inherit`.
-                    let vel = if def.inherits_emitter_motion() && *inherit_vel != Vec3::ZERO {
-                        vel + (1.0 + now.speed_variation * rand_s11(rng))
-                            * to_stored(*inherit_vel, &emit_place)
-                    } else {
-                        vel
-                    };
-                    // Model particles: orientation from the birth basis; the tumble's X is
-                    // `min + u·range`, but Y and Z are a [1, 2) mantissa times the range, their min
-                    // unused, as the reference rolls them.
-                    if def.geometry_model.is_some() {
-                        let amin = def.angular_velocity_min;
-                        let amax = def.angular_velocity_max;
-                        let mut w = [
-                            amin[0] + rand01(rng) * (amax[0] - amin[0]),
-                            (1.0 + rand01(rng)) * (amax[1] - amin[1]),
-                            (1.0 + rand01(rng)) * (amax[2] - amin[2]),
-                        ];
-                        if def.random_spin_sign() {
-                            for a in &mut w {
-                                if next_u32(rng) & 1 == 0 {
-                                    *a = -*a;
-                                }
+                    let free = pool.saturating_sub(particles.len());
+                    for _ in 0..take_births(def.burst(), emitting, accumulator, free) {
+                        let rolls = BirthRolls::roll(def, rng);
+                        let (base, dir) = emit_local(def, &now, rng);
+                        let speed = now.emission_speed
+                            * (1.0 + now.speed_variation * (rand01(rng) * 2.0 - 1.0));
+                        // World mode (`0x10` clear) bakes a birth into world through the live emitter
+                        // matrix; model mode stores it local and the draw re-applies the matrix.
+                        let (mut pos, vel) = if anchored {
+                            (
+                                emit_place.transform_point(wow_to_bevy(base.to_array())),
+                                emit_place.rotation
+                                    * (emit_place.scale * wow_to_bevy((dir * speed).to_array())),
+                            )
+                        } else {
+                            (base, dir * speed)
+                        };
+                        // Ground snap (file 0x2000): at birth, in world mode, a 20 yd probe down against
+                        // the walking collision sets a hit particle on the surface, lifted by its birth
+                        // size.
+                        if anchored && def.ground_snap() {
+                            // Probed at the world point and stored back; a yaw-only `A` keeps world down.
+                            let world = ride.to_world(pos);
+                            if let Some(hit) =
+                                collision.ray(world, Dir3::NEG_Y, 20.0, crate::collision::GROUND)
+                            {
+                                let lift = def.over_life.sample(0.0).size[1] * rolls.size_mul[1];
+                                pos = ride.to_stored(world.with_y(world.y - hit.distance + lift));
                             }
                         }
-                        // R(+Z, 90°) is a +90° turn about Bevy +Y, appended to the frame rotation.
-                        let r90 = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
-                        let quat = if anchored {
-                            emit_place.rotation * r90
+                        // Inherit (the kernels' closing block): `vel += (1 + S11·speedVariation) · inherit`.
+                        let vel = if def.inherits_emitter_motion() && *inherit_vel != Vec3::ZERO {
+                            vel + (1.0 + now.speed_variation * rand_s11(rng))
+                                * to_stored(*inherit_vel, &emit_place)
                         } else {
-                            r90
+                            vel
                         };
-                        tumble.push(ModelTumble {
-                            quat,
-                            angvel: wow_to_bevy(w),
-                        });
+                        // Model particles: orientation from the birth basis; the tumble's X is
+                        // `min + u·range`, but Y and Z are a [1, 2) mantissa times the range, their min
+                        // unused, as the reference rolls them.
+                        if def.geometry_model.is_some() {
+                            let amin = def.angular_velocity_min;
+                            let amax = def.angular_velocity_max;
+                            let mut w = [
+                                amin[0] + rand01(rng) * (amax[0] - amin[0]),
+                                (1.0 + rand01(rng)) * (amax[1] - amin[1]),
+                                (1.0 + rand01(rng)) * (amax[2] - amin[2]),
+                            ];
+                            if def.random_spin_sign() {
+                                for a in &mut w {
+                                    if next_u32(rng) & 1 == 0 {
+                                        *a = -*a;
+                                    }
+                                }
+                            }
+                            // R(+Z, 90°) is a +90° turn about Bevy +Y, appended to the frame rotation.
+                            let r90 = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+                            let quat = if anchored {
+                                emit_place.rotation * r90
+                            } else {
+                                r90
+                            };
+                            tumble.push(ModelTumble {
+                                quat,
+                                angvel: wow_to_bevy(w),
+                            });
+                        }
+                        let phase = next_u32(rng);
+                        let age = birth_age(def.burst(), dt, rng);
+                        particles.push(rolls.particle(def, now.lifespan, pos, vel, age, phase));
                     }
-                    let phase = next_u32(rng);
-                    let age = birth_age(def.burst(), dt, rng);
-                    particles.push(rolls.particle(def, now.lifespan, pos, vel, age, phase));
-                }
 
-                // 2b. Children drive off the post-birth pool with the values their emitters were
-                //     built with: their recursion model never animates (`0x97aeb0` creates it
-                //     through the scene, `0x97ae00` takes up to 4 emitters and sets flag 0x1), so
-                //     no track is ever sampled for them. A draining parent stops driving them.
-                for child in children.iter_mut() {
-                    let c_emitting = !*draining;
-                    let (c_now, c_rate_base) = (child.built_params, child.built_rate);
-                    let c_rate = vary_rate(&child.def, c_rate_base, &mut child.rng);
-                    drive_child(
-                        child,
-                        &c_now,
-                        particles,
-                        c_rate,
-                        c_emitting,
-                        density * dist_lod,
-                        dt,
-                        anchored,
-                        &emit_place,
-                    );
-                    let c_env = StepEnv::new(
-                        dt,
-                        c_now.gravity,
-                        child.def.drag,
-                        anchored,
-                        None,
-                        Vec3::ZERO,
-                        c_now.lifespan,
-                        child.def.lifespan_vary,
-                    );
-                    integrate_pool(&mut child.particles, &c_env);
+                    // 2b. Children drive off the post-birth pool with the values their emitters were
+                    //     built with: their recursion model never animates (`0x97aeb0` creates it
+                    //     through the scene, `0x97ae00` takes up to 4 emitters and sets flag 0x1), so
+                    //     no track is ever sampled for them. A draining parent stops driving them.
+                    for child in children.iter_mut() {
+                        let c_emitting = !*draining;
+                        let (c_now, c_rate_base) = (child.built_params, child.built_rate);
+                        let c_rate = vary_rate(&child.def, c_rate_base, &mut child.rng);
+                        drive_child(
+                            child,
+                            &c_now,
+                            particles,
+                            c_rate,
+                            c_emitting,
+                            density * dist_lod,
+                            dt,
+                            anchored,
+                            &emit_place,
+                        );
+                        let c_env = StepEnv::new(
+                            dt,
+                            c_now.gravity,
+                            child.def.drag,
+                            anchored,
+                            None,
+                            Vec3::ZERO,
+                            c_now.lifespan,
+                            child.def.lifespan_vary,
+                        );
+                        integrate_pool(&mut child.particles, &c_env);
+                    }
                 }
 
                 // Linked but outside the draw set: the pool ticked this frame, nothing draws.
@@ -1854,8 +1960,8 @@ fn fold_committed_light(
 mod tests {
     use super::{
         batches_by_len, birth_age, booth_frozen, fold_committed_light, follow_fraction,
-        inherit_trigger, integrate_particle, is_above, scene_frozen, ChildEmitter, EffectLighting,
-        EffectVertex, ModelTumble, Particle, StepEnv, Vec3,
+        inherit_trigger, integrate_particle, is_above, particle_steps, scene_frozen, ChildEmitter,
+        EffectLighting, EffectVertex, ModelTumble, Particle, ParticleSteps, StepEnv, Vec3,
     };
     use bevy::prelude::{Quat, Transform};
 
@@ -2368,5 +2474,64 @@ mod tests {
             &Transform::IDENTITY,
         );
         assert_eq!(child.particles.len(), n, "no parents, no births");
+    }
+    /// The particle step's split of one animate's dt (`0x97acb0`): one step up to 0.1 s; past it
+    /// `n = min(floor(dt·10), floor(lifespan·10))`, `fistp(n − 0.5)` steps of 0.1 s (half to even,
+    /// `0x97ad5f`-`0x97ad68`), then the rest of the uncapped count, the move shared by the steps
+    /// plus one.
+    #[test]
+    fn a_long_animate_steps_its_particles_in_tenths_up_to_their_lifespan() {
+        let near = |got: ParticleSteps, subs: u32, rest: f32| {
+            assert_eq!(got.subs, subs, "{got:?}");
+            assert!((got.rest - rest).abs() < 1e-4, "{got:?} rest {rest}");
+            assert!(got.share == 1.0 / f64::from(subs + 1), "{got:?}");
+        };
+        // A frame's dt, and 0.1 s itself: one step of all of it.
+        assert_eq!(
+            particle_steps(1.0 / 60.0, 1.0),
+            ParticleSteps {
+                subs: 0,
+                rest: 1.0 / 60.0,
+                share: 1.0
+            }
+        );
+        assert_eq!(particle_steps(0.1, 1.0).subs, 0);
+        // 0.25 s: n = 2, two tenths and the 0.05 left.
+        near(particle_steps(0.25, 1.0), 2, 0.05);
+        // 0.45 s: n = 4, four tenths and 0.05.
+        near(particle_steps(0.45, 1.0), 4, 0.05);
+        // 0.35 s: n = 3 stores as 2 (2.5 to even): two tenths and 0.05, 0.1 s never stepped.
+        near(particle_steps(0.35, 1.0), 2, 0.05);
+        // 0.15 s: n = 1 stores as 0, the rest alone.
+        near(particle_steps(0.15, 1.0), 0, 0.05);
+        // Ten seconds away on a one-second cloud: capped at n = 10, its rest the uncapped count's.
+        near(particle_steps(10.03, 1.0), 10, 0.03);
+        // A lifespan under a tenth caps at none.
+        near(particle_steps(2.07, 0.05), 0, 0.07);
+        // At 12340's 53-bit precision (`0x406d86`) the products by 10 are exact: 1.4f is just under
+        // 1.4, so its cap is 13 (not 14) and a long catch-up takes 12 steps (13 - 0.5 to even).
+        near(particle_steps(3.0, 1.4), 12, 0.0);
+        // 0.7f is just under 0.7: n0 = 6, so six tenths (6 - 0.5 to even) and almost 0.1 left.
+        near(particle_steps(0.7, 1.0), 6, 0.1);
+        // 0.9f: n0 = 8, eight tenths and the 0.1 left.
+        near(particle_steps(0.9, 1.0), 8, 0.1);
+    }
+
+    /// The emitter's move over a long step's parts (`0x97ad83`-`0x97adb5`): its share, one over
+    /// the count plus one, stays at 53 bits and each part of the move is rounded once to a float,
+    /// so a third of 5, 7 and 10 lands a float lower than a float's third times them.
+    #[test]
+    fn a_long_steps_move_is_shared_at_53_bits() {
+        let steps = particle_steps(0.25, 1.0);
+        assert_eq!(steps.subs, 2);
+        let got = steps.share_of(Vec3::new(5.0, 7.0, 10.0));
+        assert_eq!(
+            [got.x.to_bits(), got.y.to_bits(), got.z.to_bits()],
+            [0x3fd5_5555, 0x4015_5555, 0x4055_5555],
+            "{got:?}"
+        );
+        // One step only: the move whole.
+        let one = particle_steps(1.0 / 60.0, 1.0).share_of(Vec3::new(5.0, 7.0, 10.0));
+        assert_eq!(one, Vec3::new(5.0, 7.0, 10.0));
     }
 }

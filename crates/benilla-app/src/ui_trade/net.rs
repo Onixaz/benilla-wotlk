@@ -37,6 +37,7 @@ struct StatusReads<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     auras: Query<'w, 's, &'static crate::unit_auras::UnitAuras>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
+    go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
 }
 
 fn on_trade_status(
@@ -163,6 +164,7 @@ fn on_trade_status(
                             &reads.auras,
                             reads.spells.as_deref(),
                             reads.names.as_deref(),
+                            reads.go_templates.as_deref(),
                             &reads.commands,
                         ));
                     }

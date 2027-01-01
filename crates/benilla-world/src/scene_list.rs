@@ -83,6 +83,82 @@ impl DoodadOrder {
 #[derive(Component, Default, Clone, Copy, Debug)]
 pub struct FrameSceneMember;
 
+/// A frame scene's model whose own model is not loaded yet, a stage whose art is still coming:
+/// the frame's walk passes over it and everything hung under it (`test [model+0x10],1` at
+/// `0x828a0c`-`0x828a12`, ahead of the child walk), so none of their effects step or draw
+/// ([`FrameReach`]).
+#[derive(Component, Default, Clone, Copy, Debug)]
+pub struct FrameUnloaded;
+
+/// Whether a model of a frame's scene is reached by its frame's animate walk. A model frame puts
+/// only its own model in its scene's animate list (`0x823f10(1)` at `0x9602b0`); the walk goes
+/// down from it through loaded, attached children (`0x828a12`, `0x828f30`-`0x828f5e`), and only
+/// that walk ticks a model's ribbons and particles (`0x980090` at `0x828e8a`, `0x8309c0` at
+/// `0x828eca`) and lists its draws (`0x828eda`, `0x828f05`). A model detached from the frame's
+/// stage (a select record another one replaced, `0x827560` at `0x4e3d1c`/`0x4e3d3e`) or one
+/// under a stage still loading is reached by none. Here a frame's model stands under its frame's
+/// root, and what the walk cannot reach is hidden on the way down, or under a [`FrameUnloaded`]
+/// model: the model, or any parent up its chain, is `Visibility::Hidden` or unloaded. A detached
+/// model takes every child with it, so an explicit `Visible` under a hidden node is not reached
+/// either; a node with no `Visibility` (a joint) or an `Inherited` one passes the walk on.
+#[derive(SystemParam)]
+pub struct FrameReach<'w, 's, F: bevy::ecs::query::QueryFilter + 'static = ()> {
+    #[allow(clippy::type_complexity)] // one query, a node's place in the walk
+    nodes: Query<
+        'w,
+        's,
+        (
+            Option<&'static Visibility>,
+            Has<FrameUnloaded>,
+            Option<&'static ChildOf>,
+        ),
+        F,
+    >,
+}
+
+impl<F: bevy::ecs::query::QueryFilter + 'static> FrameReach<'_, '_, F> {
+    /// Whether the frame's walk reaches `model` ([`FrameReach`]); a model outside the hierarchy is.
+    pub fn reached(&self, model: Entity) -> bool {
+        frame_reached(model, |e| {
+            self.nodes.get(e).ok().map(|(v, unloaded, p)| FrameNode {
+                vis: v.copied(),
+                unloaded,
+                parent: p.map(ChildOf::parent),
+            })
+        })
+    }
+}
+
+/// One node of a frame scene's hierarchy, as [`frame_reached`] reads it.
+#[derive(Clone, Copy, Debug)]
+pub struct FrameNode {
+    pub vis: Option<Visibility>,
+    /// It carries [`FrameUnloaded`].
+    pub unloaded: bool,
+    pub parent: Option<Entity>,
+}
+
+/// [`FrameReach::reached`] over any store: `node(e)` is `e`'s [`FrameNode`], `None` once `e` is
+/// not in the hierarchy.
+pub fn frame_reached(model: Entity, node: impl Fn(Entity) -> Option<FrameNode>) -> bool {
+    let mut at = model;
+    // Deeper than any model chain (a unit, a joint, a kit model, its joint, its item, ...).
+    for _ in 0..64 {
+        let Some(n) = node(at) else {
+            break;
+        };
+        // Any hidden or unloaded node up the chain leaves the walk short of the model.
+        if n.unloaded || n.vis == Some(Visibility::Hidden) {
+            return false;
+        }
+        match n.parent {
+            Some(p) => at = p,
+            None => break,
+        }
+    }
+    true
+}
+
 /// A unit's or GameObject's place in the scene animate list this frame: the culls set it
 /// (`0x823f10` with 1), stop it (`0x823f10` with 0) or leave it out (`0x821c09`-`0x821c28`
 /// drains the list at the frame's end), and its emitters and ribbons read it.
@@ -185,6 +261,8 @@ pub(crate) struct ModelLinks<'w, 's> {
     detached: Query<'w, 's, &'static DetachedModel>,
     tracks: Query<'w, 's, AttachmentClock>,
     pub(crate) scene: crate::scene_draw::SceneShown<'w, 's, OwnVisFilter>,
+    /// A frame scene's walk ([`FrameReach`]), for the effects of a [`FrameSceneMember`].
+    pub(crate) frame: FrameReach<'w, 's, OwnVisFilter>,
 }
 
 /// The model whose cull verdict an effect follows.
@@ -567,5 +645,57 @@ impl Placed {
             centre,
             radius,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame's walk goes down from its own model and a detached node takes every child with it
+    /// (`0x828a12`, `0x828f30`-`0x828f5e`; `0x827560` at `0x4e3d1c`): any hidden or unloaded node
+    /// up a model's chain leaves it unreached, an explicit `Visible` below included; joints
+    /// (no `Visibility`) and `Inherited` nodes pass the walk on.
+    #[test]
+    fn a_hidden_or_unloaded_node_anywhere_up_the_chain_leaves_the_model_unreached() {
+        let e = |i: u32| Entity::from_raw_u32(i).unwrap();
+        // root 1 -> unit 2 -> joint 3 -> kit 4
+        let walk = |vis: [Option<Visibility>; 4], unloaded: Option<u32>| {
+            frame_reached(e(4), |at| {
+                let i = (1..=4).find(|&i| e(i) == at)?;
+                Some(FrameNode {
+                    vis: vis[(i - 1) as usize],
+                    unloaded: unloaded == Some(i),
+                    parent: (i > 1).then(|| e(i - 1)),
+                })
+            })
+        };
+        let (v, h, inh) = (
+            Some(Visibility::Visible),
+            Some(Visibility::Hidden),
+            Some(Visibility::Inherited),
+        );
+        assert!(walk([v, inh, None, inh], None), "shown all the way down");
+        assert!(
+            !walk([v, h, None, inh], None),
+            "a hidden unit takes its kit"
+        );
+        assert!(
+            !walk([v, h, None, v], None),
+            "an explicit Visible below a hidden unit is not reached: 12340 has no such override"
+        );
+        assert!(
+            !walk([h, v, None, v], None),
+            "a hidden root takes everything under it"
+        );
+        assert!(!walk([v, inh, None, h], None), "the model itself hidden");
+        assert!(
+            !walk([v, inh, None, inh], Some(1)),
+            "an unloaded stage up the chain"
+        );
+        assert!(
+            !walk([v, inh, None, inh], Some(4)),
+            "the model itself unloaded"
+        );
     }
 }

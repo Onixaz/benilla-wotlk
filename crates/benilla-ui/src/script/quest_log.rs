@@ -295,6 +295,8 @@ pub enum QuestRequest {
     ConfirmAccept,
     /// `QueryQuestsCompleted()`: the empty `CMSG_QUERY_QUESTS_COMPLETED` (`0x5b1be7`).
     QueryCompleted,
+    /// `SelectQuestLogEntry()`'s minimap point (`0x5dffa0`): `clear` takes the shown one down, then `quest`'s is shown, 0 for none.
+    SelectionPoint { clear: bool, quest: u32 },
     /// The tracking load's flip of the low-level quest type: every visible object's marker is refreshed inside the load (`0x57e0d4`, `0x57e0e0`).
     TrivialTracking(bool),
 }
@@ -539,6 +541,12 @@ impl super::UiScript {
         quest_row_of(&self.model_ref(), quest_id).map(|r| r.slot)
     }
 
+    /// The selection word (`0xc23ad8`) as the minimap point reads it: the last quest selected,
+    /// kept when that quest leaves the log, 0 after an index out of range.
+    pub fn quest_log_point_quest(&self) -> u32 {
+        self.model_ref().quest_log_point_quest
+    }
+
     /// The selected quest's id, 0 for none: the reference's selection (`0x5dffa0`), which the app
     /// re-finds across a rebuild.
     pub fn quest_log_selected_id(&self) -> u32 {
@@ -740,19 +748,38 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // `SelectQuestLogEntry(index)` (`0x5e02f0` -> `0x5dffa0`): out of range clears the selection,
-    // a header leaves it where it was, as the reference's selection is a quest id.
+    // a header leaves it where it was, as the reference's selection is a quest id. Every index
+    // takes the selected quest's minimap point down first; a quest row then shows its own.
     g.set(
         "SelectQuestLogEntry",
         lua.create_function(|lua, i: Value| {
             let i = ftol_arg(lua, i, "Usage: SelectQuestLogEntry(index)")?;
             let mut model = crate::script::model_mut_of(lua);
+            let clear = model.quest_log_point_quest != 0;
+            let mut shown = 0;
             match (i as usize)
                 .checked_sub(1)
                 .and_then(|n| model.quest_log.get(n))
+                .map(|e| (e.is_header, e.quest_id))
             {
-                None => model.quest_log_selection = 0,
-                Some(e) if e.is_header => {}
-                Some(_) => model.quest_log_selection = i as u32,
+                None => {
+                    model.quest_log_selection = 0;
+                    model.quest_log_point_quest = 0;
+                }
+                Some((true, _)) => {}
+                Some((false, id)) => {
+                    model.quest_log_selection = i as u32;
+                    model.quest_log_point_quest = id;
+                    shown = id;
+                }
+            }
+            drop(model);
+            if clear || shown != 0 {
+                let request = QuestRequest::SelectionPoint {
+                    clear,
+                    quest: shown,
+                };
+                super::calls::make(lua, super::ScriptCall::Quest(request));
             }
             Ok(())
         })?,

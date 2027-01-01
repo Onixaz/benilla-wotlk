@@ -47,16 +47,15 @@ pub(crate) use booth::stand_stage;
 /// Translucency twins, one type for the preview and booth halves of a batch so they agree.
 pub(crate) use booth::BoothTwins;
 use booth::{
-    clear_booth_rig, spawn_booth_effects, spawn_booth_model, spawn_booth_own_emitters,
-    BoothBillboardSpec, BoothEffects, BoothInstance, BoothMotion, BoothPart, BoothRider,
+    clear_booth_rig, spawn_booth_model, spawn_booth_own_emitters, BoothBillboardSpec,
+    BoothInstance, BoothMotion, BoothPart,
 };
 mod dressup;
 pub(crate) use dressup::DressUpPreview;
 mod glue_booth;
 pub(crate) use glue_booth::{
-    CreateLook, GhostKit, GlueLook, GluePetBake, GluePreview, GluePreviewBake, GlueScene,
-    PaneLights, PetLook, PreviewBillboard, PreviewEffects, PreviewLoops, PreviewPart, PreviewRider,
-    SceneFog, SelectLook, GLUE_SLOT,
+    CreateLook, GhostEffect, GhostKit, GlueCharWant, GlueLook, GluePetWant, GluePreview, GlueScene,
+    GlueUnits, PaneLights, PetLook, PreviewLoops, SceneFog, SelectLook, GLUE_SLOT,
 };
 mod frame_units;
 pub(crate) use frame_units::{batch_marks, FrameLoops, FrameRelit};
@@ -160,10 +159,84 @@ pub(crate) fn booth_slot_of_layer(layers: &RenderLayers) -> Option<crate::ui_pas
     }
 }
 
+/// A model frame's syncs take a model out of its frame's walk (a select record another one
+/// replaced, `0x827560` at `0x4e3d1c`/`0x4e3d3e`) inside the click's own handler, ahead of the
+/// frame's update and draw (`0x960280`, `0x95ff39`), so 12340 never draws that model's effects in
+/// the click's frame. Benilla steps every scene's effects in the scene step, before the UI render
+/// where these syncs run, so the draws a model that left its walk made this frame are withdrawn
+/// here; from the next frame its effects neither step nor draw
+/// ([`benilla_world::scene_list::FrameReach`]).
+///
+/// Only a frame scene's effect that passed its walk in this frame's step can have drawn, so only
+/// those are walked again, once per model; the effect draws are read only when one of them has
+/// left its walk since (a click's frame), and the world's effects cost nothing otherwise.
+pub(crate) fn retract_unreached_frame_effects(
+    mut quads: ResMut<benilla_world::particles::buffer::EffectQuads>,
+    clouds: Query<
+        (Entity, &benilla_world::particles::ParticleEmitter),
+        With<benilla_world::scene_list::FrameSceneMember>,
+    >,
+    trails: Query<
+        (Entity, &benilla_world::ribbons::RibbonTrail),
+        With<benilla_world::scene_list::FrameSceneMember>,
+    >,
+    reach: benilla_world::scene_list::FrameReach,
+    mut walks: Local<Vec<(Entity, bool)>>,
+    mut gone: Local<Vec<Entity>>,
+) {
+    walks.clear();
+    gone.clear();
+    let walked = clouds
+        .iter()
+        .filter(|(_, c)| c.walked_in_frame())
+        .map(|(e, c)| (e, c.frame_model()))
+        .chain(
+            trails
+                .iter()
+                .filter(|(_, t)| t.walked_in_frame())
+                .map(|(e, t)| (e, t.frame_model())),
+        );
+    for (effect, model) in walked {
+        let Some(model) = model else {
+            continue;
+        };
+        let reached = match walks.iter().find(|(m, _)| *m == model) {
+            Some(&(_, r)) => r,
+            None => {
+                let r = reach.reached(model);
+                walks.push((model, r));
+                r
+            }
+        };
+        if !reached {
+            gone.push(effect);
+        }
+    }
+    if gone.is_empty() {
+        return;
+    }
+    quads.retract(|e| gone.contains(&e));
+}
+
 /// The systems that write [`GluePreview`], the stock glue VM's feed; the glue booth reads it
 /// after them, the same frame.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GluePreviewFeed;
+
+/// The system that turns [`GluePreview`]'s look into the units the glue booth stands
+/// ([`GlueUnits`]), after the feed and before the booth, in the same pass.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct GlueUnitsPublish;
+
+/// Orders [`GlueUnitsPublish`] between the feed and the booth's stage commit.
+pub(super) fn order_glue_units(app: &mut App) {
+    app.configure_sets(
+        PostUpdate,
+        GlueUnitsPublish
+            .after(GluePreviewFeed)
+            .before(glue_booth::commit_glue_stage),
+    );
+}
 
 /// The model frames' booths, drawn in their panels' strata (`0x495410` -> `0x960240`), which the UI
 /// render walks after the world frame's (`0x494f30` at `0x495456`, looped at `0x495461`): after its
@@ -618,7 +691,13 @@ struct FrameCopies<'w, 's> {
             With<crate::entities::VisualAttached>,
         ),
     >,
-    /// The copies' billboard cards, roots of their own that follow a copy or what hangs on it.
+    cards: CopyCards<'w, 's>,
+}
+
+/// The billboard cards of a frame's models: roots of their own, each following a model or what
+/// hangs on it, so neither a despawn nor a hide of the model reaches them through the hierarchy.
+#[derive(SystemParam)]
+struct CopyCards<'w, 's> {
     cards: Query<
         'w,
         's,
@@ -628,19 +707,31 @@ struct FrameCopies<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
 }
 
-impl FrameCopies<'_, '_> {
-    /// Takes `copy` off the stage with its billboard cards, batches of the one model in 12340: their
-    /// own placement pass would drop them only next frame, so this frame would draw them alone.
-    fn retire(&self, commands: &mut Commands, copy: Entity) {
-        for (card, info) in &self.cards {
-            let of_copy = info
-                .follows()
-                .is_some_and(|o| o == copy || self.parents.iter_ancestors(o).any(|a| a == copy));
-            if of_copy {
-                commands.entity(card).try_despawn();
-            }
+impl CopyCards<'_, '_> {
+    /// The cards that follow `model` or anything under it.
+    fn of(&self, model: Entity) -> impl Iterator<Item = Entity> + '_ {
+        self.cards.iter().filter_map(move |(card, info)| {
+            info.follows()
+                .is_some_and(|o| o == model || self.parents.iter_ancestors(o).any(|a| a == model))
+                .then_some(card)
+        })
+    }
+
+    /// Takes `model` off the stage with its billboard cards, batches of the one model in 12340:
+    /// their own placement pass would drop them only next frame, so this frame would draw them
+    /// alone.
+    fn retire(&self, commands: &mut Commands, model: Entity) {
+        for card in self.of(model) {
+            commands.entity(card).try_despawn();
         }
-        commands.entity(copy).try_despawn();
+        commands.entity(model).try_despawn();
+    }
+}
+
+impl FrameCopies<'_, '_> {
+    /// Takes `copy` off the stage with its billboard cards ([`CopyCards::retire`]).
+    fn retire(&self, commands: &mut Commands, copy: Entity) {
+        self.cards.retire(commands, copy);
     }
 
     /// Takes the booth's copies off its stage.
@@ -1040,6 +1131,7 @@ pub(crate) struct PortraitPlugin;
 
 impl Plugin for PortraitPlugin {
     fn build(&self, app: &mut App) {
+        order_glue_units(app);
         app.init_resource::<PortraitImages>()
             .init_resource::<PortraitBakes>()
             .init_resource::<PaperDollBooth>()
@@ -1048,8 +1140,8 @@ impl Plugin for PortraitPlugin {
             .init_resource::<StableBooth>()
             .init_resource::<CompanionBooth>()
             .init_resource::<glue_booth::GluePreview>()
-            .init_resource::<glue_booth::GluePreviewBake>()
-            .init_resource::<glue_booth::GluePetBake>()
+            .init_resource::<glue_booth::GlueUnits>()
+            .init_resource::<glue_booth::GlueHost>()
             .init_resource::<dressup::DressUpPreview>()
             .init_resource::<Booths>()
             .init_resource::<BoothPanes>()
@@ -1088,16 +1180,17 @@ impl Plugin for PortraitPlugin {
                     sync_creature_panes
                         .after(crate::ui_companion::sync_companion_booth)
                         .after(crate::ui_stable::sync_stable_booth),
-                    // The scene before the character standing in it: they commit as one pair
-                    // (`glue_booth::PendingSwap`), and the booth reads the stage off the scene.
+                    // The stage before the character standing in it: it commits once its art is
+                    // in (`glue_booth::PendingSwap`), and the booth reads the stage off the scene.
+                    glue_booth::commit_glue_stage,
                     glue_booth::sync_glue_scene,
-                    glue_booth::sync_glue_booth,
+                    glue_booth::sync_glue_units,
+                    // A ghost's kit models, at the points its built model has.
+                    glue_booth::hang_glue_ghost_kits,
                     // The glue screens' FFX state, off the same look every screen already writes.
                     glue_booth::sync_glue_ffx,
                     // After the scene's framing: the viewport and clear it decided.
                     glue_booth::pillarbox_glue_scene,
-                    // After the scene: the pet's seat and its light are the scene's to publish.
-                    glue_booth::sync_glue_pet,
                     // After the shown pane's model and facing are read as its model frame renders.
                     dressup::sync_dressup_booth.after(crate::ui_dressup::sync_dressup_booth),
                     // The frames' light and alpha on the copies the dressing path built, before the
@@ -1113,6 +1206,29 @@ impl Plugin for PortraitPlugin {
                     // A model frame draws in the UI render (`0x495410` -> `0x960240`).
                     .in_set(ModelFrames)
                     .in_set(crate::game_loop::RenderStep::UiRender),
+            )
+            // A frame scene's model the syncs above took out of its frame's walk drops the effect
+            // draws it made in this frame's scene step.
+            .add_systems(
+                PostUpdate,
+                retract_unreached_frame_effects
+                    .after(ModelFrames)
+                    .in_set(crate::game_loop::RenderStep::UiRender),
+            )
+            // A ghost record's glue character takes its kit's tint over the units' own tint pass,
+            // which writes identity on each new rig slot; drawn with the model frames (`0x495410`).
+            // The UI render's step follows the scene's, so the tint lands after the units'
+            // pre-animate (`0x494f30` at `0x495456`).
+            .add_systems(
+                PostUpdate,
+                glue_booth::tint_glue_ghosts
+                    .in_set(ModelFrames)
+                    .in_set(crate::game_loop::RenderStep::UiRender)
+                    .run_if(
+                        bevy::ecs::schedule::common_conditions::any_with_component::<
+                            glue_booth::GlueGhostTint,
+                        >,
+                    ),
             )
             // Re-face each booth's eye-glow cards to its own camera, after the UI as the booths.
             .add_systems(

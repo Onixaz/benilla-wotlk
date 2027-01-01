@@ -982,19 +982,32 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
                 _ => return Err(mlua::Error::runtime(USAGE)),
             };
             let t = result_table(lua, into.as_ref())?;
-            // A row number no slot answers to fits nothing.
-            let fits = u8::try_from(slot0 + 1).unwrap_or(u8::MAX);
+            let fits = i32::try_from(slot0).unwrap_or(i32::MAX);
             let model = read(lua);
-            let usable = |item_id: u32| super::item_stats::item_usable_by_id(&model, item_id);
+            let usable = |item_id: u32| {
+                super::item_stats::item_record(&model, item_id).is_some_and(|v| {
+                    super::item_slot::can_equip_in_slot(
+                        &v,
+                        u32::try_from(fits).unwrap_or(u32::MAX),
+                        &super::item_stats::player_req(),
+                    )
+                })
+            };
             for s in 0..EQUIPMENT_SET_SLOTS {
                 if let Some(v) = equipped(&model, s) {
-                    if v.item_id != 0 && v.equip_slots.contains(&fits) && usable(v.item_id) {
+                    if v.item_id != 0
+                        && super::item_slot::item_can_go_in_slot(v.equip, fits)
+                        && usable(v.item_id)
+                    {
                         t.set(ItemPlace::Player(s as i64).location(), v.item_id)?;
                     }
                 }
             }
             for (place, _, c) in held_items(&model) {
-                if c.item_id != 0 && c.equip_slots.contains(&fits) && usable(c.item_id) {
+                if c.item_id != 0
+                    && super::item_slot::item_can_go_in_slot(c.equip, fits)
+                    && usable(c.item_id)
+                {
                     t.set(place.location(), c.item_id)?;
                 }
             }
@@ -1144,7 +1157,7 @@ mod tests {
             guid,
             item_id,
             icon: Some(format!("Interface\\Icons\\Item{item_id}")),
-            equip_slots: vec![fits],
+            equip: fits_facts(fits),
             ..Default::default()
         }
     }
@@ -1153,9 +1166,19 @@ mod tests {
         ContainerSlot {
             guid,
             item_id,
-            equip_slots: vec![fits],
+            equip: fits_facts(fits),
             gems: [40001, 0, 40003],
             ..Default::default()
+        }
+    }
+
+    /// Test fixtures' `fits` live id as equip facts: slot 16 is a one-handed sword, else the
+    /// named inventory type.
+    fn fits_facts(fits: u8) -> crate::script::EquipFacts {
+        if fits == 16 {
+            crate::script::EquipFacts::new(2, 7, 13, 0)
+        } else {
+            crate::script::EquipFacts::inventory(u32::from(fits))
         }
     }
 
@@ -1174,6 +1197,24 @@ mod tests {
                 ..Default::default()
             }),
         );
+        s.set_player_req_state(crate::script::PlayerReqState {
+            level: 60,
+            class_id: 1,
+            race_id: 1,
+            ..Default::default()
+        });
+        let template = |class, subclass, inventory_type| crate::script::ItemTemplateView {
+            class,
+            subclass,
+            inventory_type,
+            allowable_class: -1,
+            allowable_race: -1,
+            ..Default::default()
+        };
+        s.set_item_template(100, template(4, 0, 1));
+        for id in [200, 201, 202] {
+            s.set_item_template(id, template(2, 7, 13));
+        }
         let mut inv: crate::script::InventorySlots = Default::default();
         inv[1] = Some(slot(HELM, 100, 1));
         inv[16] = Some(slot(SWORD, 200, 16));
@@ -1424,6 +1465,281 @@ mod tests {
                 .unwrap(),
             "C"
         );
+    }
+
+    /// `GetInventoryItemsForSlot(17)` asks the slot check at the call (`0x5e95c0` -> `0x7082b0`):
+    /// a two-hander in the backpack lists for the off hand only while a bypass spell is known,
+    /// and the item-usable gate agrees with the item.
+    #[test]
+    fn the_flyout_lists_a_two_hander_in_the_off_hand_only_with_the_spell() {
+        use crate::script::{EquipBypass, EquipFacts, ItemTemplateView, PlayerReqState};
+        let two_hand = EquipFacts::new(2, 8, 17, 0);
+        let mut s = UiScript::new().unwrap();
+        s.set_inventory_slots(Default::default());
+        s.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: [(
+                    1,
+                    ContainerSlot {
+                        guid: SPARE,
+                        item_id: 300,
+                        equip: two_hand,
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }),
+        );
+        s.set_item_template(
+            300,
+            ItemTemplateView {
+                class: 2,
+                subclass: 8,
+                inventory_type: 17,
+                allowable_class: -1,
+                allowable_race: -1,
+                ..Default::default()
+            },
+        );
+        let listed = |s: &UiScript| -> Vec<i64> {
+            s.eval::<String>(
+                r#"local t = GetInventoryItemsForSlot(17)
+                   local out = {}
+                   for _, id in pairs(t) do out[#out + 1] = tostring(id) end
+                   table.sort(out)
+                   return table.concat(out, ",")"#,
+            )
+            .unwrap()
+            .split(',')
+            .filter_map(|v| v.parse().ok())
+            .collect()
+        };
+        let req = |s: &mut UiScript, spells: Vec<EquipBypass>| {
+            s.set_player_req_state(PlayerReqState {
+                level: 60,
+                class_id: 1,
+                race_id: 1,
+                equip_bypasses: spells,
+                ..Default::default()
+            });
+        };
+        req(&mut s, vec![]);
+        assert!(listed(&s).is_empty(), "without the spell: not offered");
+        req(
+            &mut s,
+            vec![EquipBypass {
+                item_class: 2,
+                subclass_mask: 0xa1b3,
+                inventory_type_mask: (1 << 21) | (1 << 22),
+            }],
+        );
+        assert_eq!(listed(&s), vec![300], "with the spell: offered");
+        req(&mut s, vec![]);
+        assert!(listed(&s).is_empty(), "unlearned again: not offered");
+        req(
+            &mut s,
+            vec![EquipBypass {
+                item_class: 2,
+                subclass_mask: 0xa1b3,
+                inventory_type_mask: (1 << 21) | (1 << 22),
+            }],
+        );
+        s.model_mut().item_templates.remove(&300);
+        assert!(
+            listed(&s).is_empty(),
+            "a record not cached refuses at the equip check (`0x5e95a2`)"
+        );
+    }
+
+    /// `0x5e9250`'s off-hand leg: types 13 and 22 need a dual-wield spell in the off-hand slot
+    /// alone (`0x5e92b9`-`0x5e92d5`), and the item is listed for the main hand without it.
+    #[test]
+    fn the_flyout_lists_one_and_off_hand_weapons_for_the_off_hand_only_with_dual_wield() {
+        use crate::script::{EquipFacts, ItemTemplateView, PlayerReqState};
+        let mut s = UiScript::new().unwrap();
+        s.set_inventory_slots(Default::default());
+        s.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: [
+                    (
+                        1,
+                        ContainerSlot {
+                            guid: 0x1001,
+                            item_id: 300,
+                            equip: EquipFacts::new(2, 7, 13, 0),
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        2,
+                        ContainerSlot {
+                            guid: 0x1002,
+                            item_id: 301,
+                            equip: EquipFacts::new(2, 7, 22, 0),
+                            ..Default::default()
+                        },
+                    ),
+                ]
+                .into(),
+                ..Default::default()
+            }),
+        );
+        for (id, inv) in [(300u32, 13u32), (301, 22)] {
+            s.set_item_template(
+                id,
+                ItemTemplateView {
+                    class: 2,
+                    subclass: 7,
+                    inventory_type: inv,
+                    allowable_class: -1,
+                    allowable_race: -1,
+                    ..Default::default()
+                },
+            );
+        }
+        let listed = |s: &UiScript, slot: u32| -> Vec<i64> {
+            s.eval::<String>(&format!(
+                "local t = GetInventoryItemsForSlot({slot}) local out = {{}} \
+                 for _, id in pairs(t) do out[#out + 1] = tostring(id) end \
+                 table.sort(out) return table.concat(out, ',')"
+            ))
+            .unwrap()
+            .split(',')
+            .filter_map(|v| v.parse().ok())
+            .collect()
+        };
+        let req = |s: &mut UiScript, dual: bool| {
+            s.set_player_req_state(PlayerReqState {
+                level: 60,
+                class_id: 1,
+                race_id: 1,
+                can_dual_wield: dual,
+                ..Default::default()
+            });
+        };
+        req(&mut s, false);
+        assert_eq!(
+            listed(&s, 16),
+            vec![300],
+            "the one-hander's main hand needs no spell; the off-hand weapon's needs its bypass"
+        );
+        assert!(
+            listed(&s, 17).is_empty(),
+            "the off hand needs Dual Wield for both types"
+        );
+        req(&mut s, true);
+        assert_eq!(listed(&s, 17), vec![300, 301], "with Dual Wield");
+    }
+
+    /// `0x5e9250` has no required-skill, spell, honor-rank or city-rank leg (`0x5e9250` ends at
+    /// `0x5e956b`); the level, proficiency and reputation legs it does read still refuse.
+    #[test]
+    fn the_flyout_ignores_required_skill_spell_and_rank_legs() {
+        use crate::script::{EquipFacts, ItemTemplateView, PlayerReqState};
+        let mut s = UiScript::new().unwrap();
+        s.set_inventory_slots(Default::default());
+        s.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: [(
+                    1,
+                    ContainerSlot {
+                        guid: 0x1003,
+                        item_id: 300,
+                        equip: EquipFacts::new(2, 7, 13, 0),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }),
+        );
+        let template = ItemTemplateView {
+            class: 2,
+            subclass: 7,
+            inventory_type: 13,
+            allowable_class: -1,
+            allowable_race: -1,
+            required_level: 0,
+            required_skill: 197,
+            required_skill_rank: 300,
+            required_spell: 1234,
+            required_honor_rank: 5,
+            required_city_rank: 3,
+            ..Default::default()
+        };
+        s.set_item_template(300, template.clone());
+        s.set_player_req_state(PlayerReqState {
+            level: 60,
+            class_id: 1,
+            race_id: 1,
+            ..Default::default()
+        });
+        let listed = |s: &UiScript| -> Vec<i64> {
+            s.eval::<String>(
+                "local t = GetInventoryItemsForSlot(16) local out = {} \
+                 for _, id in pairs(t) do out[#out + 1] = tostring(id) end \
+                 table.sort(out) return table.concat(out, ',')",
+            )
+            .unwrap()
+            .split(',')
+            .filter_map(|v| v.parse().ok())
+            .collect()
+        };
+        assert_eq!(
+            listed(&s),
+            vec![300],
+            "the four unused legs do not hide the item"
+        );
+        let mut higher = template.clone();
+        higher.required_level = 61;
+        s.set_item_template(301, higher);
+        s.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: [(
+                    1,
+                    ContainerSlot {
+                        guid: 0x1004,
+                        item_id: 301,
+                        equip: EquipFacts::new(2, 7, 13, 0),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }),
+        );
+        assert!(listed(&s).is_empty(), "the level leg refuses");
+        let mut rep = template;
+        rep.required_rep_faction = 72;
+        rep.required_rep_rank = 5;
+        s.set_item_template(302, rep);
+        s.set_container(
+            0,
+            Some(ContainerState {
+                num_slots: 16,
+                slots: [(
+                    1,
+                    ContainerSlot {
+                        guid: 0x1005,
+                        item_id: 302,
+                        equip: EquipFacts::new(2, 7, 13, 0),
+                        ..Default::default()
+                    },
+                )]
+                .into(),
+                ..Default::default()
+            }),
+        );
+        assert!(listed(&s).is_empty(), "the reputation leg refuses");
     }
 
     /// The flyout's list: every held item fitting the slot, by location; the ids and gems verbs

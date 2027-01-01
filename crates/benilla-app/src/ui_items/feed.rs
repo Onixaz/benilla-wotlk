@@ -10,7 +10,7 @@ use crate::entities::{ItemDisplays, FALLBACK_ITEM_ICON};
 use crate::items::Items;
 use crate::net::{NetCommands, ObjectStore, Objects, SelfPlayer};
 
-use super::{find_equip_slot, BAGS, BAG_SLOT_FIRST, BANK_BAGS, BANK_BAG_SLOT_FIRST};
+use super::{BAGS, BAG_SLOT_FIRST, BANK_BAGS, BANK_BAG_SLOT_FIRST};
 
 /// A spell's `$`-substituted description, for item trigger and set-bonus lines. An empty one yields
 /// `None` and the caller drops the whole line, prefix included: the item builder expands it, tests
@@ -641,6 +641,15 @@ impl benilla_ui::script::ReqFields for ReqsOf<'_, '_, '_> {
     fn can_dual_wield(&self) -> bool {
         can_dual_wield(self.0.actions.as_deref(), self.0.spells.as_deref())
     }
+    fn equip_bypass(&self, class: u32, subclass: u32, slot: u32) -> bool {
+        equip_bypass_allows(
+            self.0.actions.as_deref(),
+            self.0.spells.as_deref(),
+            class,
+            subclass,
+            slot,
+        )
+    }
     fn honor_rank(&self) -> u8 {
         self.1.player_honor_rank().unwrap_or(0)
     }
@@ -731,6 +740,33 @@ pub(crate) fn can_dual_wield(
     })
 }
 
+/// Whether a known spell with first effect 155 opens 0-based `slot` to `class`/`subclass` (`0x7083f7`-`0x708485`).
+pub(crate) fn equip_bypass_allows(
+    actions: Option<&crate::ui_action::PlayerActions>,
+    spells: Option<&crate::ui_action::Spells>,
+    class: u32,
+    subclass: u32,
+    slot: u32,
+) -> bool {
+    spells.zip(actions).is_some_and(|(s, actions)| {
+        actions.spells.iter().any(|&id| {
+            s.catalog.get(id).is_some_and(|sd| {
+                sd.effects[0] == 155
+                    && benilla_ui::script::equip_bypass_matches(
+                        benilla_ui::script::EquipBypass {
+                            item_class: sd.equipped_item_class,
+                            subclass_mask: sd.equipped_item_subclass_mask,
+                            inventory_type_mask: sd.equipped_item_inventory_type_mask,
+                        },
+                        class,
+                        subclass,
+                        slot,
+                    )
+            })
+        })
+    })
+}
+
 /// The player's fields a gate reads without a table walk: level, class, race, honor rank, medals and the class flags (`0x6288f5`).
 pub(crate) fn player_fields(
     me: &benilla_protocol::ObjectFields,
@@ -771,8 +807,6 @@ pub(super) fn resolve_slot(
     petitions: Option<&crate::ui_petition::PetitionState>,
     now: std::time::Instant,
     ui_now: f64,
-    // The class's `ChrClasses.dbc` relic flag, which decides slot 17 for every fit-rule read.
-    has_relic_slot: bool,
 ) -> Option<ContainerSlot> {
     if guid == 0 {
         return None;
@@ -903,14 +937,21 @@ pub(super) fn resolve_slot(
         already_bound,
         enchants: enchant_lines,
         duration_ms,
-        equip_slots: find_equip_slot(t.inventory_type, has_relic_slot),
+        equip: super::equip_facts(Some(t.flags), icons.and_then(|i| i.item_dbc.get(&entry)))
+            .container_with_items(objects.object(guid).is_some_and(super::container_has_items)),
         bar_placeable: t.placeable_on_action_bar(),
-        cooldown: t.use_spell.and_then(|u| {
-            let sd = spells.and_then(|s| s.get(u.spell_id));
-            cooldowns?
-                .info(u.spell_id, entry, sd, now)
-                .ui_triple(now, ui_now)
-        }),
+        // The slot item's own use spell (`0x8090c0` -> `0x707c60`): the template's first on-use
+        // spell, else its use enchant's; with neither the read answers cold.
+        cooldown: objects
+            .object(guid)
+            .map(|f| crate::items::object_use_spell(f, Some(&t), rolls.enchants))
+            .filter(|&spell| spell != 0)
+            .and_then(|spell| {
+                let sd = spells.and_then(|s| s.get(spell));
+                cooldowns?
+                    .info(spell, entry, sd, now)
+                    .ui_triple(now, ui_now)
+            }),
     })
 }
 

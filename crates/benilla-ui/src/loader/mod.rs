@@ -231,7 +231,9 @@ pub fn apply_template(
         own_name.as_deref().unwrap_or("<unnamed>")
     );
 
-    // Diagnostic only: `expand` does not say what kind a template was declared as.
+    // Diagnostic only: `expand` does not say what kind a template was declared as. A tag of a class
+    // the created kind derives from (`IsObjectType`'s chain) applies whole.
+    let chain = crate::script::frame_kind_from_tag(kind).map_or(&[][..], |k| k.type_chain());
     let mut notes = Vec::new();
     let mut any_resolved = false;
     {
@@ -254,7 +256,9 @@ pub fn apply_template(
                     "{dbg}: '{name}' is a <{tag}> REGION template, not a frame template; its \
                      frame-shaped content still applies, its region-only content cannot"
                 ));
-            } else if !tag.eq_ignore_ascii_case(kind) {
+            } else if !tag.eq_ignore_ascii_case(kind)
+                && !chain.iter().any(|t| tag.eq_ignore_ascii_case(t))
+            {
                 notes.push(format!(
                     "{dbg}: '{name}' is a <{tag}>, but a {kind} was created; the frame keeps the \
                      kind CreateFrame was given, so the <{tag}>-only parts of the template do not \

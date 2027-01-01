@@ -154,6 +154,8 @@ pub(crate) struct LiveView<'w, 's> {
     mover: Query<'w, 's, &'static crate::net::Guid, With<crate::net::ActiveMover>>,
     /// `ChrClasses.dbc`, the pet book's token and the requirement state's class flags.
     classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
+    /// `ChrRaces.dbc`, the equip usability mask walk's race rows (`0x5e9250`).
+    races: Option<Res<'w, crate::entities::CharCreate>>,
     /// The rune table, which only the handlers and the regen tick write.
     runes: Option<Res<'w, crate::ui_rune::Runes>>,
     /// The rune costs and cost modifiers the cooldown read's rune leg takes (`0x807c37`).
@@ -3018,6 +3020,19 @@ impl LiveState for LiveView<'_, '_> {
         ))
     }
 
+    fn item_equip_facts(&self, entry: u32) -> Option<Option<benilla_ui::script::EquipFacts>> {
+        let items = self.items.as_deref()?;
+        let icons = self.containers.as_ref()?.icons()?;
+        Some(Some(crate::ui_items::equip_facts(
+            items.template_cached(entry).map(|t| t.flags),
+            icons.item_dbc.get(&entry),
+        )))
+    }
+
+    fn item_object_container_items(&self, guid: u64) -> Option<Option<bool>> {
+        Some(self.containers.as_ref()?.item_container_has_items(guid))
+    }
+
     fn bind_location(&self) -> Option<String> {
         self.item_records
             .as_ref()?
@@ -3174,6 +3189,41 @@ impl LiveState for LiveView<'_, '_> {
         Some(crate::ui_items::can_dual_wield(
             self.actions.as_deref(),
             self.spells.as_deref(),
+        ))
+    }
+
+    fn player_equip_bypass(&self, class: u32, subclass: u32, slot: u32) -> Option<bool> {
+        self.unit(self.active_player()?)?;
+        Some(crate::ui_items::equip_bypass_allows(
+            self.actions.as_deref(),
+            self.spells.as_deref(),
+            class,
+            subclass,
+            slot,
+        ))
+    }
+
+    fn equip_race_admits(&self, mask: u32, race: u32, single: bool) -> Option<bool> {
+        let races = self.races.as_deref()?;
+        Some(benilla_ui::script::race_mask_admits(
+            mask,
+            race,
+            single,
+            races
+                .0
+                .race_rows()
+                .iter()
+                .map(|r| (u32::from(r.id), r.flags)),
+        ))
+    }
+
+    fn equip_class_admits(&self, mask: u32, class: u32, single: bool) -> Option<bool> {
+        let classes = self.classes.as_deref()?;
+        Some(benilla_ui::script::class_mask_admits(
+            mask,
+            class,
+            single,
+            classes.0.names().iter().map(|n| n.id),
         ))
     }
 
@@ -3639,7 +3689,6 @@ impl LiveState for LiveView<'_, '_> {
             self.enchants.as_deref(),
             self.commands.as_deref()?,
             self.pending.as_deref()?,
-            self.classes.as_deref().map(|t| &t.0),
             slot,
         ))
     }
@@ -4042,9 +4091,14 @@ impl LiveState for LiveView<'_, '_> {
         &mut self,
         pane: benilla_ui::widget::FrameHandle,
         intent: benilla_ui::script::DressUpIntent,
+        unit: Option<u64>,
     ) {
+        // The dual-wield read needs the pane's unit to be the active player (`0x5984ee`, `0x5984f8`).
+        let pane_is_player = unit.is_some() && unit == self.self_guid.as_deref().and_then(|g| g.0);
         let waits = self.record_waits.as_deref_mut();
-        self.dressup.dress_up(pane.bits(), intent, waits);
+        let actions = self.actions.as_deref();
+        self.dressup
+            .dress_up(pane.bits(), intent, waits, actions, pane_is_player);
     }
 
     fn barber(&self) -> Option<benilla_ui::script::BarberRead<'_>> {

@@ -187,6 +187,13 @@ pub struct PlayerReqState {
     /// `ChrClasses.dbc` flags of the class (`row + 0x24`): `0x10` lets a scaling mail item read as
     /// leather, `0x20` a scaling plate item as mail or leather (`0x6288f5`).
     pub class_flags: u32,
+    /// The known equip-bypass spells' fields: each first effect 155 (`0x6d49c0`), whose class,
+    /// subclass and inventory-type masks the hand check tests (`0x7083f7`-`0x708485`).
+    pub equip_bypasses: Vec<super::item_slot::EquipBypass>,
+    /// `ChrRaces.dbc` rows `(id, flags)` for `0x5e9250`'s mask walk; empty stands for no table.
+    pub race_rows: Vec<(u32, u32)>,
+    /// `ChrClasses.dbc` row ids for `0x5e9250`'s mask walk; empty stands for no table.
+    pub class_rows: Vec<u32>,
 }
 
 /// The fields of the active player a requirement gate reads in one go: none of them walks a table.
@@ -212,9 +219,26 @@ pub trait ReqFields {
     /// The reputation rank with `faction`, 0 hated … 7 exalted; 0 for an unknown faction.
     fn rep_rank(&self, faction: u32) -> u8;
     fn can_dual_wield(&self) -> bool;
+    /// Whether a known equip-bypass spell's first effect 155 allows `class`/`subclass` in 0-based
+    /// `slot` (`0x7082b0` -> `0x7083f7`-`0x708485`).
+    fn equip_bypass(&self, class: u32, subclass: u32, slot: u32) -> bool;
     fn honor_rank(&self) -> u8;
     fn pvp_medals(&self) -> u32;
     fn class_flags(&self) -> u32;
+    /// `0x5e9250`'s `ChrRaces.dbc` mask walk over the race table; `single` is the joint race/class
+    /// one-bit choice, empty where no table is loaded.
+    fn race_admits(&self, mask: u32, race: u32, single: bool) -> bool {
+        super::item_slot::race_mask_admits(mask, race, single, std::iter::empty())
+    }
+    /// `0x5e9250`'s `ChrClasses.dbc` mask walk over the class table; `single` is the joint race/class
+    /// one-bit choice, empty where none is loaded.
+    fn class_admits(&self, mask: u32, class: u32, single: bool) -> bool {
+        super::item_slot::class_mask_admits(mask, class, single, std::iter::empty())
+    }
+    /// Whether an active player object exists (`0x5e926a`-`0x5e9279`); a fixture player stands in.
+    fn has_player(&self) -> bool {
+        true
+    }
 }
 
 impl ReqFields for PlayerReqState {
@@ -239,6 +263,11 @@ impl ReqFields for PlayerReqState {
     fn can_dual_wield(&self) -> bool {
         self.can_dual_wield
     }
+    fn equip_bypass(&self, class: u32, subclass: u32, slot: u32) -> bool {
+        self.equip_bypasses
+            .iter()
+            .any(|&s| super::item_slot::equip_bypass_matches(s, class, subclass, slot))
+    }
     fn honor_rank(&self) -> u8 {
         self.honor_rank
     }
@@ -247,6 +276,12 @@ impl ReqFields for PlayerReqState {
     }
     fn class_flags(&self) -> u32 {
         self.class_flags
+    }
+    fn race_admits(&self, mask: u32, race: u32, single: bool) -> bool {
+        super::item_slot::race_mask_admits(mask, race, single, self.race_rows.iter().copied())
+    }
+    fn class_admits(&self, mask: u32, class: u32, single: bool) -> bool {
+        super::item_slot::class_mask_admits(mask, class, single, self.class_rows.iter().copied())
     }
 }
 
@@ -330,6 +365,13 @@ impl ReqFields for LiveReq {
     fn can_dual_wield(&self) -> bool {
         Self::read(|l| l.player_can_dual_wield(), |r| r.can_dual_wield).unwrap_or(false)
     }
+    fn equip_bypass(&self, class: u32, subclass: u32, slot: u32) -> bool {
+        Self::read(
+            |l| l.player_equip_bypass(class, subclass, slot),
+            |r| r.equip_bypass(class, subclass, slot),
+        )
+        .unwrap_or(false)
+    }
     fn honor_rank(&self) -> u8 {
         self.fields().honor_rank
     }
@@ -338,6 +380,27 @@ impl ReqFields for LiveReq {
     }
     fn class_flags(&self) -> u32 {
         self.fields().class_flags
+    }
+    fn race_admits(&self, mask: u32, race: u32, single: bool) -> bool {
+        Self::read(
+            |l| l.equip_race_admits(mask, race, single),
+            |r| r.race_admits(mask, race, single),
+        )
+        .unwrap_or_else(|| {
+            super::item_slot::race_mask_admits(mask, race, single, std::iter::empty())
+        })
+    }
+    fn class_admits(&self, mask: u32, class: u32, single: bool) -> bool {
+        Self::read(
+            |l| l.equip_class_admits(mask, class, single),
+            |r| r.class_admits(mask, class, single),
+        )
+        .unwrap_or_else(|| {
+            super::item_slot::class_mask_admits(mask, class, single, std::iter::empty())
+        })
+    }
+    fn has_player(&self) -> bool {
+        Self::read(|l| Some(l.player_fields().is_some()), |_| true).unwrap_or(false)
     }
 }
 

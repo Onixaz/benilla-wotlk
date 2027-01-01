@@ -206,6 +206,14 @@ pub(crate) fn spawn_look_unit(
         .id()
 }
 
+/// The frame arms this unit's Stand on its first variation, rolling none: the create screen's
+/// character (`0x832ab0(-1, 0, 0, 0, 1.0, 1, 1)` at `0x4e1460`, variation 0), where every other
+/// live frame passes -1 and rolls (`0x59768f`, the select build's `0x4e3ee3`, its pet's
+/// `0x4e4329`). The flag that rolls again at each loop's end is set only for -1
+/// (`0x832bc5`-`0x832bcb`), so the first variation loops.
+#[derive(Component)]
+pub(crate) struct FrameFirstVariation;
+
 /// The frame unit's own arm has run ([`arm_frame_units`]).
 #[derive(Component)]
 pub(crate) struct FrameArmed;
@@ -252,11 +260,14 @@ pub(crate) struct FrameSources<'w, 's> {
     hung: Query<'w, 's, Option<&'static benilla_world::scene_list::AttachedSlot>>,
 }
 
-/// The effect models a frame's copy of a unit has still to hang ([`hang_frame_kit_models`]): each
-/// a model of the source's, by path, and the attachment id it hangs from on the copy (`0x831630`
-/// with the source child's `+0x50`, `0x834879`-`0x834884`), `None` on the model's root.
+/// The effect models a frame unit has still to hang ([`hang_frame_kit_models`]): each a model by
+/// path, the attachment id it hangs from on the unit, `None` on the model's root, and its scale. A
+/// copy's are the source's models, hung where they hung on the source (`0x831630` with the source
+/// child's `+0x50`, `0x834879`-`0x834884`), at scale 1: `0x834810` copies no scale. The glue
+/// screens' ghost kit hangs its models at the kit's points, each at its `SpellVisualEffectName`
+/// scale (`0x4e2c30`: `0x4e2c97`, attached at `0x4e2cc7`).
 #[derive(Component, Debug, Default, PartialEq)]
-pub(crate) struct FrameKitModels(pub(crate) Vec<(String, Option<u16>)>);
+pub(crate) struct FrameKitModels(pub(crate) Vec<(String, Option<u16>, f32)>);
 
 impl FrameSources<'_, '_> {
     /// Whether `entity` is a world unit a frame can copy.
@@ -306,12 +317,12 @@ impl FrameSources<'_, '_> {
         }
         // The source's other attached models: its effect models, copied with it and stripped
         // with it.
-        let kits: Vec<(String, Option<u16>)> = fx
+        let kits: Vec<(String, Option<u16>, f32)> = fx
             .into_iter()
             .flat_map(|fx| fx.hung_models())
             .filter_map(|(path, root)| {
                 let slot = self.hung.get(root).ok().flatten().map(|s| s.0);
-                (!slot.is_some_and(stripped_from_copy)).then(|| (path.to_string(), slot))
+                (!slot.is_some_and(stripped_from_copy)).then(|| (path.to_string(), slot, 1.0))
             })
             .collect();
         if !kits.is_empty() {
@@ -357,7 +368,7 @@ pub(crate) fn hang_frame_kit_models(
     for (copy, body, clock, mut kits, bones, mut pose) in &mut copies {
         let scene = SceneOf::of(Some(body), clock);
         let still = clock == Some(&FrameClock::Still);
-        kits.0.retain(|(path, slot)| {
+        kits.0.retain(|(path, slot, scale)| {
             // A model the cache no longer holds (a map change) has nothing to copy.
             let Some(dm) = fx.as_deref().and_then(|fx| fx.models.get(path)) else {
                 return false;
@@ -373,7 +384,10 @@ pub(crate) fn hang_frame_kit_models(
                     });
             let (parent, offset) = point.unwrap_or((copy, Vec3::ZERO));
             let root = commands
-                .spawn((Transform::from_translation(offset), Visibility::default()))
+                .spawn((
+                    Transform::from_translation(offset).with_scale(Vec3::splat(*scale)),
+                    Visibility::default(),
+                ))
                 .vis_chain_only()
                 .id();
             commands.entity(parent).add_child(root);
@@ -502,6 +516,7 @@ pub(crate) fn arm_frame_units(
             &mut AnimPlayer,
             &FrameClock,
             Option<&mut benilla_world::rig_anim::RigPose>,
+            Has<FrameFirstVariation>,
         ),
         (With<FrameBody>, Without<FrameArmed>),
     >,
@@ -542,7 +557,7 @@ pub(crate) fn arm_frame_units(
                 .insert(FrameArmQueued { set_at: now });
         }
     }
-    for (entity, anims, mut player, clock, pose) in &mut units {
+    for (entity, anims, mut player, clock, pose, first) in &mut units {
         // A replayed arm's clock: the set's, put back by the replay (`0x834333`-`0x834339`).
         let set_at = queued.get(entity).ok().map(|q| q.set_at);
         let stand = anim_data.as_deref().map_or(
@@ -581,8 +596,16 @@ pub(crate) fn arm_frame_units(
             // arm blends (flag 1) out of the entry's Stand. Replayed from the load's queue, it is
             // forced to blend off (`0x832b5c`) and drops the entry, armed on the set's clock
             // (`0x834333`-`0x834339`, its start at `0x826bab`-`0x826bf4`), in its direction mode.
+            // Variation 0 (the create screen's, `FrameFirstVariation`) draws no roll and holds
+            // the first variation (`0x832bce`-`0x832bd4`), unmarked, so no loop end rolls it
+            // (`0x832bc5`).
             FrameClock::Live => {
-                if let Some(clip) = anims.pick_variation_index(stand.id, rng.draw()) {
+                let clip = if first {
+                    anims.find_index(stand.id)
+                } else {
+                    anims.pick_variation_index(stand.id, rng.draw())
+                };
+                if let Some(clip) = clip {
                     let sequence = &anims.clips[usize::from(clip)];
                     let replay = rng.replay_count(sequence.replay);
                     player.arm_bone(
@@ -593,7 +616,7 @@ pub(crate) fn arm_frame_units(
                             requested_id: Some(0),
                             dir_flags: stand.dir_flags,
                             blend: set_at.is_none(),
-                            auto_vary: true,
+                            auto_vary: !first,
                             replay,
                             ..ArmParams::default()
                         },
@@ -604,7 +627,7 @@ pub(crate) fn arm_frame_units(
                 // variation does not (`0x8320a2`-`0x8320b9`). The ends a load outlasted are behind
                 // the time advance's window (`0x832288`-`0x832299`) and fire nothing: no roll, no
                 // draw; the variation runs on, wrapped, to its own grid's next end.
-                if variations(anims, stand.id) > 1 {
+                if !first && variations(anims, stand.id) > 1 {
                     commands
                         .entity(entity)
                         .insert(crate::entities::ItemIdleRoll::armed(stand.id));
@@ -964,7 +987,7 @@ mod tests {
         for copy in [live, still] {
             assert_eq!(
                 app.world().get::<FrameKitModels>(copy),
-                Some(&FrameKitModels(vec![(HEAD.to_string(), Some(0xb))])),
+                Some(&FrameKitModels(vec![(HEAD.to_string(), Some(0xb), 1.0)])),
                 "the head's model alone"
             );
         }
@@ -1357,6 +1380,76 @@ mod tests {
             seen.contains(&0) && seen.contains(&1),
             "the stream rolls both variations in eight passes: {seen:?}"
         );
+    }
+
+    /// The create screen arms its character's Stand with variation 0 (`0x832ab0(-1, 0, 0, 0, 1.0,
+    /// 1, 1)` at `0x4e1460`): no roll (the roll is the -1 arm's, `0x832bc5`-`0x832bd4`), the first
+    /// variation looping, and none at its loop's end; the select build's -1 (`0x4e3ee3`) rolls as
+    /// a pane's. Panes and stills arm as before: the marker is the create character's alone.
+    #[test]
+    fn the_create_character_holds_stand_variation_zero_and_the_select_one_rolls() {
+        use bevy::ecs::system::RunSystemOnce;
+        let body = || FrameBody {
+            net: NetEntity {
+                kind: EntityKind::Player,
+                display_id: Some(49),
+                scale: 1.0,
+            },
+            layer: RenderLayers::layer(9),
+            source: None,
+        };
+        let arm = |first: bool| {
+            let mut world = World::new();
+            world.init_resource::<Time>();
+            world.init_resource::<benilla_assets::AnimRng>();
+            let mut e = world.spawn((
+                body(),
+                FrameClock::Live,
+                two_stands(),
+                AnimPlayer::default(),
+            ));
+            if first {
+                e.insert(FrameFirstVariation);
+            }
+            let e = e.id();
+            world.run_system_once(arm_frame_units).unwrap();
+            (world, e)
+        };
+        let (mut world, create) = arm(true);
+        let slot = world
+            .get::<AnimPlayer>(create)
+            .unwrap()
+            .bone(0)
+            .unwrap()
+            .current;
+        assert_eq!(slot.clip, Some(0), "Stand's first variation");
+        assert!(slot.looping, "it loops");
+        assert!(!slot.auto_vary, "unmarked for the loop-end roll");
+        assert!(
+            world.get::<crate::entities::ItemIdleRoll>(create).is_none(),
+            "no roll at its loop's end"
+        );
+        let mut expect = benilla_assets::AnimRng::default();
+        rolled(&mut expect, &two_stands());
+        expect.replay_count(two_stands().clips[0].replay);
+        assert_eq!(
+            world.resource_mut::<benilla_assets::AnimRng>().draw(),
+            expect.draw(),
+            "the create arm rolls no variation: the scene entry's two draws, then its replay count"
+        );
+
+        let (world, select) = arm(false);
+        assert!(
+            world.get::<crate::entities::ItemIdleRoll>(select).is_some(),
+            "the select character rolls at each loop's end"
+        );
+        let slot = world
+            .get::<AnimPlayer>(select)
+            .unwrap()
+            .bone(0)
+            .unwrap()
+            .current;
+        assert!(slot.auto_vary, "marked for the loop-end roll");
     }
 
     /// The copy's load arms a rolled Stand of its own, blend off (`0x8342f0`, through `0x8359c0`

@@ -550,6 +550,7 @@ fn block_status(
         },
         orientation: b.facing.rem_euclid(std::f32::consts::TAU),
         seat: -1,
+        time: Default::default(),
     });
     movement_net::WireStatus {
         flags,
@@ -592,7 +593,7 @@ pub(super) fn send_done(
         pitch: st.pitch,
         fall_time: st.fall_time,
         jump: st.jump,
-        transport: st.transport,
+        transport: p.transport_clock.fill_mover(st.transport),
         spline_id: id,
     });
     // The done syncs the mover after it goes (`0x71f28a`).
@@ -915,7 +916,7 @@ fn seat_done(net: &NetCommands, p: &mut Player, pos: [f32; 3], facing: f32, id: 
         pitch: p.wire_pitch(),
         fall_time: 0,
         jump: None,
-        transport,
+        transport: p.transport_clock.fill_mover(transport),
         spline_id: id,
     });
     // The done syncs the mover after it goes (`0x71f28a`).

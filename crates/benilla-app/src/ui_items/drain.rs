@@ -1849,6 +1849,19 @@ mod bind_confirm_tests {
             );
         }
         app.insert_non_send_resource(UiScript::new().unwrap());
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
+        );
+        displays.item_dbc.insert(
+            FLURRY_AXE,
+            benilla_formats::ItemDbcRow {
+                class: 2,
+                subclass: 8,
+                inventory_type: 17,
+                ..Default::default()
+            },
+        );
+        app.insert_resource(displays);
         (app, rx)
     }
 
@@ -2263,6 +2276,113 @@ mod bind_confirm_tests {
         assert!(app.world().resource::<PendingItemOps>().is_locked(AXE_GUID));
     }
 
+    /// A two-hander dropped on the off hand swaps only with the bypass spell known (`0x6d4a00`), else auto-equips (`0x5e89f3`).
+    #[test]
+    fn dropping_a_two_hander_on_the_off_hand_sends_the_swap_with_the_spell() {
+        for (knows, sent_want) in [
+            (true, "SwapInvItem { src_slot: 23, dst_slot: 16 }"),
+            (false, "AutoEquipItem { bag_index: 255, slot: 23 }"),
+        ] {
+            let (mut app, rx) = axe_world(Some(0), false);
+            app.world_mut().resource_mut::<Items>().insert_template(
+                FLURRY_AXE,
+                Some(ItemInfo {
+                    class: 2,
+                    subclass: 8,
+                    inventory_type: 17,
+                    ..crate::items::test_template("Flurry Axe")
+                }),
+            );
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog =
+                benilla_formats::SpellCatalog::from_displays(std::collections::HashMap::from([(
+                    46917u32,
+                    benilla_formats::SpellDisplay {
+                        effects: [155, 0, 0],
+                        equipped_item_class: 2,
+                        equipped_item_subclass_mask: 0xa1b3,
+                        equipped_item_inventory_type_mask: (1 << 21) | (1 << 22),
+                        ..Default::default()
+                    },
+                )]));
+            app.insert_resource(spells);
+            app.insert_resource(crate::ui_action::PlayerActions {
+                spells: if knows {
+                    [46917].into_iter().collect()
+                } else {
+                    Default::default()
+                },
+                ..Default::default()
+            });
+            let main_two_hand = 0x4000_0000_0000_0aaa_u64;
+            let me = app
+                .world_mut()
+                .query_filtered::<Entity, With<SelfPlayer>>()
+                .single(app.world())
+                .unwrap();
+            {
+                let main_field = benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD + 2 * 15;
+                let mut entity = app.world_mut().entity_mut(me);
+                let mut store = entity.get_mut::<ObjectStore>().unwrap();
+                store.0.merge(ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x8),
+                    (main_field, main_two_hand as u32),
+                    (main_field + 1, (main_two_hand >> 32) as u32),
+                ]));
+            }
+            crate::items::test_spawn_item(
+                app.world_mut(),
+                main_two_hand,
+                ObjectFields::from_pairs(&[(F_OBJECT_ENTRY, FLURRY_AXE)]),
+                false,
+            );
+            let mut slots = std::collections::HashMap::new();
+            slots.insert(
+                1,
+                ContainerSlot {
+                    guid: AXE_GUID,
+                    item_id: FLURRY_AXE,
+                    count: 1,
+                    ..Default::default()
+                },
+            );
+            let bag = ContainerState {
+                bag_family: 0,
+                name: Some("Backpack".into()),
+                num_slots: 16,
+                slots,
+            };
+            let mut inv: benilla_ui::script::InventorySlots = Default::default();
+            inv[16] = Some(benilla_ui::script::InvSlotView {
+                item_id: FLURRY_AXE,
+                guid: main_two_hand,
+                ..Default::default()
+            });
+            let (cursor, fits, locked) =
+                crate::ui_script::live::with_live_world(app.world_mut(), |script| {
+                    script.set_container(0, Some(bag));
+                    script.set_inventory_slots(inv);
+                    script.run("PickupContainerItem(0, 1)").unwrap();
+                    let fits = script.eval::<bool>("return CursorCanGoInSlot(17)").unwrap();
+                    let locked = script
+                        .eval::<bool>("return IsInventoryItemLocked(17)")
+                        .unwrap();
+                    script.run("PickupInventoryItem(17)").unwrap();
+                    (script.cursor_payload(), fits, locked)
+                })
+                .unwrap();
+            assert_eq!(fits, knows, "the off-hand slot, spell known {knows}");
+            assert!(!locked, "the empty off-hand slot is unlocked");
+            assert!(
+                cursor.is_none(),
+                "the drop took the cursor's item: cursor {cursor:?}"
+            );
+            run_container_clicks(app.world_mut());
+            let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
+            assert_eq!(sent, [sent_want], "spell known {knows}");
+        }
+    }
+
     /// A swap no verb gated, its item's record not cached: the drain's gate keeps it on the record's callback and asks for the record, sending no swap (`0x6dfa1d`); the callback runs it again and it goes out (`0x6db6f0`).
     #[test]
     fn a_drained_swap_whose_record_is_not_cached_waits_for_it() {
@@ -2343,7 +2463,7 @@ mod bind_confirm_tests {
                 item_id: FLURRY_AXE,
                 link: Some("|cffa335ee|Hitem:871:0:0:0:0:0:0:0:0|h[Flurry Axe]|h|r".into()),
                 locked: false,
-                equip_slots: vec![16], // MainHandSlot
+                equip: benilla_ui::script::EquipFacts::new(2, 8, 17, 0),
                 cooldown: None,
                 readable: false,
                 creator: None,

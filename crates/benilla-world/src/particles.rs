@@ -276,6 +276,15 @@ pub struct ParticleEmitter {
     /// The owner's freeze, for a scene its camera cannot report (all `<Model>` tile panes share one
     /// camera): it holds pool and age, but never on a [`Self::draining`] emitter.
     frozen: bool,
+    /// The seconds a frame scene's cloud has stood out of its frame's walk
+    /// ([`crate::scene_list::FrameReach`]) while the scene's clock ran on: its model's scene time
+    /// since it last animated (`model+0x8c`), which its next animate steps by
+    /// (`0x828ccc`-`0x828cfe`).
+    away: f32,
+    /// A frame scene's cloud that passed its frame's walk in this frame's step, so it may have
+    /// drawn: only these can have draws for the click's frame to withdraw
+    /// ([`Self::walked_in_frame`]).
+    walked: bool,
     /// The pending recursion model; [`wire_child_emitters`] turns up to 4 of its emitters into
     /// [`Self::children`].
     recursion: Option<Handle<benilla_assets::M2Model>>,
@@ -450,6 +459,26 @@ impl ParticleEmitter {
     /// Whether the owner froze this cloud, so an owner can skip a same-value write.
     pub fn is_frozen(&self) -> bool {
         self.frozen
+    }
+
+    /// The model a frame scene's walk must reach for this cloud to tick and draw
+    /// ([`crate::scene_list::FrameReach`]): its anchor, else its alpha source, else its owner.
+    pub fn frame_model(&self) -> Option<Entity> {
+        self.anchor.or(self.alpha_src).or(self.owner)
+    }
+
+    /// A frame scene's cloud that passed its frame's walk in this frame's step (it may have drawn):
+    /// every draw it made this frame carries it as producer, and no other frame scene's cloud has
+    /// one.
+    pub fn walked_in_frame(&self) -> bool {
+        self.walked
+    }
+
+    /// Marks the cloud as past its frame's walk in this frame's step, for dependent-crate tests
+    /// that draw without the sim.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_walked_for_test(&mut self) {
+        self.walked = true;
     }
 
     /// [`EmitterFrames::sort_group`], for dependent-crate tests.
@@ -784,6 +813,8 @@ pub fn spawn_emitter(
             link_root: frames.link_root,
             gated: false,
             frozen: false,
+            away: 0.0,
+            walked: false,
             recursion: emitter.recursion.clone(),
             children: Vec::new(),
             geometry: emitter.geometry.clone(),

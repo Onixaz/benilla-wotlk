@@ -31,7 +31,7 @@ mod attach;
 pub(crate) mod frame_scene;
 #[cfg(test)]
 pub(crate) use attach::appear_ramps;
-use attach::{build_glue_pet, build_glue_preview};
+use attach::build_glue_units;
 
 /// A static M2 model's loader-idle sequence bounds sphere in Bevy model space, stamped on entities
 /// that carry no `ModelAnimations` (or no clips), so the mouse trace's sphere test (`0x81cff0`)
@@ -71,6 +71,8 @@ pub(crate) use item_glow::{enchant_visual, ItemGlows};
 mod mirror_image;
 /// Mounts: a second creature visual the rider's model is re-parented onto, never rebuilt.
 pub(crate) mod mount;
+/// Humanoids drawn as a creature while we hold an aura that says so.
+pub(crate) mod seen_as;
 use mount::reseat_mounts;
 pub(crate) use mount::{local_dismount, queue_drop_own_mount, MountDropped};
 
@@ -458,18 +460,6 @@ impl Creatures {
         })
     }
 
-    /// A built display's rig, for the booth to pose a fresh instance at Stand as the reference's
-    /// bake does, not the unit's live pose; a WMO display's skeleton is empty.
-    pub(crate) fn display_rig(&self, display_id: u32) -> Option<DisplayRig<'_>> {
-        let dm = self.models.get(&display_id)?;
-        dm.parts.as_ref()?; // not yet built
-        Some(DisplayRig {
-            skeleton: &dm.skeleton,
-            inverse_bindposes: dm.inverse_bindposes.clone(),
-            animations: dm.animations.as_ref(),
-        })
-    }
-
     /// A catalog-less cache of loaded models, each a display id with its own emitters and ribbons.
     #[cfg(test)]
     pub(crate) fn with_effects(
@@ -493,14 +483,6 @@ impl Creatures {
             models: models.collect(),
         }
     }
-}
-
-/// The skeleton/animation surface the portrait booth poses a bake with ([`Creatures::display_rig`]).
-pub(crate) struct DisplayRig<'a> {
-    pub(crate) skeleton: &'a benilla_assets::ModelSkeleton,
-    /// `None` only for a WMO or model-less display, whose skeleton is empty.
-    pub(crate) inverse_bindposes: Option<Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
-    pub(crate) animations: Option<&'a benilla_assets::ModelAnimations>,
 }
 
 /// The `GameObjectDisplayInfo` catalog and per-display [`DisplayModel`] cache.
@@ -987,6 +969,31 @@ pub(crate) fn dev_systems(app: &mut App) {
     );
 }
 
+/// The glue screens' character and pet as frame units ([`build_glue_units`]), published in the
+/// pass that reads the look, after the glue VM's feed and before the booth stands them, so a click's
+/// frame acts on it; their dressing and build run with every frame unit's, in the next update.
+pub(crate) fn add_glue_units(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        build_glue_units.in_set(crate::portrait::GlueUnitsPublish),
+    );
+}
+
+/// The model frames' own build pass as the update runs it: their units' dressing, then the build
+/// and the frame's arm, for tests of what a frame shows frame by frame.
+#[cfg(test)]
+pub(crate) fn frame_build_pass(
+) -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
+    (equipment::dress_frame_looks, frame_scene::build_then_arm()).chain()
+}
+
+/// What [`frame_build_pass`] reads beside the asset server.
+#[cfg(test)]
+pub(crate) fn init_frame_build(world: &mut World) {
+    attach::tests::init_build(world);
+    world.init_resource::<benilla_assets::AnimRng>();
+}
+
 impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MapLinks>()
@@ -1001,8 +1008,10 @@ impl Plugin for EntitiesPlugin {
         app.add_plugins(UnitPreAnimatePlugin);
         mount::register(app);
         mirror_image::register(app);
+        seen_as::register(app);
         live_display::register(app);
         missile::register(app);
+        add_glue_units(app);
         // The bodies the packets changed, restated after the stream, with the handlers' data.
         app.add_systems(
             Update,
@@ -1117,11 +1126,6 @@ impl Plugin for EntitiesPlugin {
                     tick_shard_emitters.after(arm_ground_effects),
                 ),
                 update_display_models.in_set(DisplayBuildSet),
-                // The glue screens' character, assembled from the display built just above.
-                build_glue_preview,
-                // The select screen's pet, on its own latch so a slow pet model never holds the
-                // character back.
-                build_glue_pet,
                 // A model frame's copy arms its own first sequence once its model is built, then
                 // hangs the effect models it copied from its unit.
                 (
@@ -1195,6 +1199,8 @@ impl Plugin for EntitiesPlugin {
                     // A building's state change, before the swap reads its new display.
                     destructible::track_building_states
                         .run_if(any_with_component::<destructible::DestructibleBuilding>),
+                    // The unit's creature under our aura, which the swap then draws (`0x72e270`).
+                    seen_as::update_seen_as,
                     refresh_live_display,
                     tick_scale_ease,
                     live_display::heal_rig_starved,

@@ -1810,6 +1810,89 @@ fn a_combat_line_names_a_creature_image_by_its_caster_and_a_player_by_its_own_na
     );
 }
 
+/// An image whose caster is out of view is named by guid (`0x72a18a` -> `0x74d750`), in the XP
+/// line's unit name (`0x50b20a` -> `0x72a000`) and the combat line's by-guid name (`0x50bce3` ->
+/// `0x74d750` -> `0x74d8b1` -> `0x72a000`) alike: a player's name joined with its realm
+/// (`0x4fd220`), and for an uncached one the by-guid name's text, "UKNOWNOBJECT" when
+/// `UNKNOWNOBJECT` is empty (`0x74d90b`), not the unit name's "Unknown Being".
+#[test]
+fn an_images_out_of_view_caster_is_named_by_guid_in_the_xp_and_combat_lines() {
+    let script = r#"
+            COMBATLOG_XPGAIN_FIRSTPERSON = "%s dies, you gain %d experience."
+            UNKNOWNOBJECT = ""
+            local f = CreateFrame("Frame")
+            f:RegisterEvent("CHAT_MSG_COMBAT_XP_GAIN")
+            f:SetScript("OnEvent", function(_, e, a1) Seen[#Seen + 1] = e .. ":" .. a1 end)
+        "#;
+    let xp = |victim: u64| ChatLine::XpGain {
+        line: super::XpLine::Plain {
+            victim,
+            total: 35,
+            group_rate: 1.0,
+        },
+    };
+    let (mut world, _sent) = world();
+    world.non_send_resource::<UiScript>().run(script).unwrap();
+    hold_image(&mut world, IMAGE, 0x9, true);
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .set_player_realm(MAGE, "Stormrage".into());
+    enter_world(&mut world);
+    add(&mut world, xp(IMAGE));
+    let held = world.resource::<crate::net::GuidIndex>().0[&IMAGE];
+    world
+        .entity_mut(held)
+        .insert(crate::unit_auras::UnitAuras::of(
+            0x66,
+            &[(0, IMAGE_SPELL, 0x1)],
+        ));
+    add(&mut world, xp(IMAGE));
+    assert_eq!(
+        seen(&world),
+        [
+            "CHAT_MSG_COMBAT_XP_GAIN:Jaina-Stormrage dies, you gain 35 experience.",
+            "CHAT_MSG_COMBAT_XP_GAIN:UKNOWNOBJECT dies, you gain 35 experience.",
+        ]
+    );
+
+    let (mut world, _sent) = combat_world();
+    world
+        .non_send_resource::<UiScript>()
+        .run(r#"UNKNOWNOBJECT = "Unknown""#)
+        .unwrap();
+    hold_image(&mut world, IMAGE, 0x9, true);
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .set_player_realm(MAGE, "Stormrage".into());
+    world
+        .resource_mut::<crate::items::Items>()
+        .insert_template(7_005, Some(crate::items::test_template("Elixir")));
+    add_combat(&mut world, |ui| {
+        crate::combat_log::chat::tradeskill_create(ui, Some(ANN), IMAGE, 7_005);
+    });
+    world
+        .non_send_resource::<UiScript>()
+        .run(r#"UNKNOWNOBJECT = """#)
+        .unwrap();
+    let held = world.resource::<crate::net::GuidIndex>().0[&IMAGE];
+    world
+        .entity_mut(held)
+        .insert(crate::unit_auras::UnitAuras::of(
+            0x66,
+            &[(0, IMAGE_SPELL, 0x1)],
+        ));
+    add_combat(&mut world, |ui| {
+        crate::combat_log::chat::tradeskill_create(ui, Some(ANN), IMAGE, 7_005);
+    });
+    assert_eq!(
+        seen(&world),
+        [
+            "CHAT_MSG_TRADESKILLS:Jaina-Stormrage creates Elixir.",
+            "CHAT_MSG_TRADESKILLS:UKNOWNOBJECT creates Elixir.",
+        ]
+    );
+}
+
 /// The add masks a line's channel string (`0x50a4ad`-`0x50a5d5`), arg4, on a spoken line and on a
 /// composed one; arg9 keeps the name the lookups and the channel verbs use.
 #[test]

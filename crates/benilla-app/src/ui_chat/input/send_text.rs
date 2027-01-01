@@ -133,34 +133,42 @@ fn unit_name(world: &World, vm: &UiScript, unit: Entity, guid: u64, follow: bool
                     .map(|d| d.effect_apply_aura)
             })
         });
-    // An out-of-view caster is named by guid (`0x72a18a` -> `0x74d750`), whose text for a name it
-    // lacks is its own (`0x74d8ef`-`0x74d90b`).
-    let (guid, store, unknown): (_, _, fn(&UiScript) -> String) = match caster {
-        Some(caster) => {
-            let in_view = world
-                .get_resource::<crate::net::GuidIndex>()
-                .and_then(|i| i.0.get(&caster).copied())
-                .filter(|&e| {
-                    world
-                        .get::<crate::net::ObjectStore>(e)
-                        .is_some_and(crate::net::ObjectStore::is_unit)
-                });
-            if let Some(e) = in_view {
-                return unit_name(world, vm, e, caster, false);
-            }
-            (caster, None, UiScript::unknown_object)
-        }
-        None => (
-            guid,
-            world.get::<crate::net::ObjectStore>(unit),
-            UiScript::unknown_being,
-        ),
-    };
-    world
+    let names = world
         .get_resource::<crate::names::NameCache>()
-        .zip(world.get_resource::<crate::net::NetCommands>())
-        .and_then(|(names, net)| super::super::combat::object_name(guid, store, names, net))
-        .unwrap_or_else(|| unknown(vm))
+        .zip(world.get_resource::<crate::net::NetCommands>());
+    if let Some(caster) = caster {
+        let in_view = world
+            .get_resource::<crate::net::GuidIndex>()
+            .and_then(|i| i.0.get(&caster).copied())
+            .filter(|&e| {
+                world
+                    .get::<crate::net::ObjectStore>(e)
+                    .is_some_and(crate::net::ObjectStore::is_unit)
+            });
+        if let Some(e) = in_view {
+            return unit_name(world, vm, e, caster, false);
+        }
+        // An out-of-view caster is named by guid (`0x72a18a` -> `0x74d750`): a player's name
+        // joined with its realm (`0x4fd220`), a gameobject's off its cache (`0x74d87e`), an empty
+        // name as none (`0x74d8e6`-`0x74d8ed`), and for none its own text (`0x74d8ef`-`0x74d90b`).
+        return names
+            .and_then(|(names, net)| {
+                crate::nameplates::OwnerName::by_guid(
+                    caster,
+                    names,
+                    world.get_resource::<crate::go_templates::GameObjectTemplates>(),
+                    net,
+                )
+                .text_or_none()
+            })
+            .unwrap_or_else(|| vm.unknown_object());
+    }
+    names
+        .and_then(|(names, net)| {
+            let store = world.get::<crate::net::ObjectStore>(unit);
+            super::super::combat::object_name(guid, store, names, net)
+        })
+        .unwrap_or_else(|| vm.unknown_being())
 }
 
 /// The caster of the first aura in slot order whose applied effect is aura 279; a spell with no
@@ -343,6 +351,71 @@ mod tests {
         );
         vm.run("UNKNOWNOBJECT_P1 = 'Someone'").unwrap();
         assert_eq!(names(&vm), ("Someone".to_string(), "Someone".to_string()));
+    }
+
+    /// An image whose caster is no unit in view is named by guid (`0x72a18a` -> `0x74d750`): a
+    /// player's cached name joined `"%s-%s"` with its realm (`0x4fd220`), a gameobject's off its
+    /// cache (`0x74d87e`), and an empty creature name reads the by-guid name's own text
+    /// (`0x74d8e6`-`0x74d90b`).
+    #[test]
+    fn an_out_of_view_image_caster_is_named_as_the_by_guid_name_names_it() {
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        use benilla_protocol::guid;
+        const IMAGE_SPELL: u32 = 58836;
+        const MAGE: u64 = 0x34;
+        const EMPTY_ENTRY: u32 = 31217;
+        const GO_ENTRY: u32 = 180_001;
+        let creature = (u64::from(guid::HIGH_UNIT) << 48) | (u64::from(EMPTY_ENTRY) << 24) | 1;
+        let go = (u64::from(guid::HIGH_GAMEOBJECT) << 48) | (u64::from(GO_ENTRY) << 24) | 2;
+        let mut world = World::new();
+        world.init_resource::<crate::net::GuidIndex>();
+        let mut names = crate::names::NameCache::default();
+        names.insert_player(MAGE, "Khadgar".into(), None);
+        names.set_player_realm(MAGE, "Dalaran".into());
+        names.insert_creature(
+            EMPTY_ENTRY,
+            Some(crate::names::CreatureRecord {
+                name: String::new(),
+                ..Default::default()
+            }),
+        );
+        world.insert_resource(names);
+        let mut gos = crate::go_templates::GameObjectTemplates::default();
+        gos.insert(GO_ENTRY, 0, 0, "Ritual Brazier".into(), &[0; 24]);
+        world.insert_resource(gos);
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(
+                    IMAGE_SPELL,
+                    benilla_formats::SpellDisplay {
+                        effect_apply_aura: [279, 0, 0],
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        let vm = UiScript::new().expect("VM");
+        vm.run("UNKNOWNOBJECT = ''").unwrap();
+        let mut name_by = |caster: u64| {
+            let image = world
+                .spawn((
+                    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                        FIELD_OBJECT_TYPE,
+                        0x19,
+                    )])),
+                    crate::unit_auras::UnitAuras::of(caster, &[(0, IMAGE_SPELL, 0x1)]),
+                ))
+                .id();
+            unit_name(&world, &vm, image, 0x32, true)
+        };
+        assert_eq!(name_by(MAGE), "Khadgar-Dalaran");
+        assert_eq!(name_by(go), "Ritual Brazier");
+        assert_eq!(name_by(creature), "UKNOWNOBJECT");
     }
 
     fn names(token: Token) -> String {

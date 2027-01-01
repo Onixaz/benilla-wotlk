@@ -115,6 +115,24 @@ pub struct CharCreateCatalog {
 }
 
 impl CharCreateCatalog {
+    /// A catalog holding only each race's (male, female) body displays, for tests and fixtures of
+    /// what builds a body from them.
+    #[doc(hidden)]
+    pub fn with_bodies(bodies: impl IntoIterator<Item = (u8, (u32, u32))>) -> Self {
+        CharCreateCatalog {
+            displays: bodies.into_iter().collect(),
+            files: HashMap::new(),
+            names: HashMap::new(),
+            custom_tokens: HashMap::new(),
+            combos: HashSet::new(),
+            grids: HashMap::new(),
+            start_outfits: HashMap::new(),
+            race_rows: Vec::new(),
+            base_info: Vec::new(),
+            name_gen: Vec::new(),
+        }
+    }
+
     /// The body displayId for a (race, sex), resolved through CreatureDisplayInfo like any unit.
     /// The reference reads the race row's male id for gender 0 and the female for 1 and nothing for
     /// any other gender byte, and a zero id finds no model.
