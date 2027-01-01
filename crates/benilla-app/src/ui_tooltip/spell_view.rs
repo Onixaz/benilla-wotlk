@@ -9,8 +9,8 @@ use crate::items::Items;
 use crate::net::Objects;
 use crate::spell::usable;
 use crate::ui_action::Spells;
-use crate::ui_items::{count_of, InventoryScope};
 use benilla_session::net::{NetCommands, ObjectStore};
+use benilla_ui::frames::items::{count_of, InventoryScope};
 
 /// What a view reads beyond the live view's own state: the bind point `$z` names and the
 /// required-item line's subclass names.

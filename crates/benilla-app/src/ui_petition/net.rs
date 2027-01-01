@@ -6,7 +6,7 @@ use benilla_ui::script::{PetitionButtonItem, PetitionStep, UiScript};
 use bevy::prelude::*;
 
 use super::live::{step, Walk};
-use super::{lines, GuildRegistrarState, PetitionState, PetitionVendorState, Record, Wait};
+use super::{GuildRegistrarState, PetitionState, PetitionVendorState, Record, Wait};
 use crate::net::{NetHandlerApp, Objects};
 use crate::ui_script::live::{in_turn, UiEvents};
 use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
@@ -363,7 +363,9 @@ fn on_sign_results(In(ev): In<SessionEvent>, world: &mut World) {
             let names = w.get_resource::<crate::names::NameCache>();
             let name = names.and_then(|n| n.resolve(results.player, &commands).map(str::to_string));
             match name {
-                Some(name) => steps.push(step(lines::signed_by_other(&name))),
+                Some(name) => steps.push(step(
+                    benilla_ui::frames::petition::lines::signed_by_other(&name),
+                )),
                 None => {
                     p.pending.push(results.player);
                     missed = names.is_some();
@@ -379,7 +381,7 @@ fn on_sign_results(In(ev): In<SessionEvent>, world: &mut World) {
             }
         }
     } else {
-        if let Some(line) = lines::my_sign_line(results.result) {
+        if let Some(line) = benilla_ui::frames::petition::lines::my_sign_line(results.result) {
             steps.push(step(line));
         }
         if results.result == petition_result::OK {
@@ -396,7 +398,7 @@ fn on_turn_in_results(In(ev): In<SessionEvent>, world: &mut World) {
     };
     if result == petition_result::OK {
         fire(world, "GUILD_REGISTRAR_CLOSED");
-    } else if let Some(line) = lines::turn_in_line(result) {
+    } else if let Some(line) = benilla_ui::frames::petition::lines::turn_in_line(result) {
         super::fire_steps(world, vec![step(line)]);
     }
 }
@@ -410,7 +412,12 @@ fn on_declined(In(ev): In<SessionEvent>, world: &mut World) {
         .get_resource::<crate::names::NameCache>()
         .and_then(|n| n.peek(player).map(str::to_string));
     if let Some(name) = name {
-        super::fire_steps(world, vec![step(lines::declined_line(&name))]);
+        super::fire_steps(
+            world,
+            vec![step(benilla_ui::frames::petition::lines::declined_line(
+                &name,
+            ))],
+        );
     }
 }
 

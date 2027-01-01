@@ -252,9 +252,9 @@ pub(crate) mod net {
 
     use crate::net::NetHandlerApp;
     use crate::ui_action::signals::SignalSink;
-    use crate::ui_action::UiError;
     use crate::ui_script::live::UiEvents;
     use benilla_session::net::{ClientCommand, NetCommands};
+    use benilla_ui::frames::action::errors::UiError;
 
     use super::{update_ticket_args, GmTicketState};
 

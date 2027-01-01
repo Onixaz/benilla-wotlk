@@ -10,10 +10,11 @@ use super::{QuestGiver, QuestStatuses};
 use crate::creature_anim::QueueNpcEmotes;
 use crate::net::NetHandlerApp;
 use crate::quest_markers::GO_TYPE_QUESTGIVER;
-use crate::ui_action::{show_in_turn, UiError};
+use crate::ui_action::show_in_turn;
 use crate::ui_quest_log::QuestLog;
 use crate::ui_script::live::UiEvents;
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore};
+use benilla_ui::frames::action::errors::UiError;
 
 /// One handler per kind, plus the session-end listener.
 pub(super) fn register(app: &mut App) {
@@ -394,7 +395,7 @@ fn with_daily_cap(key: &'static str) -> UiError {
     if key == "ERR_QUEST_FAILED_TOO_MANY_DAILY_QUESTS_I" {
         UiError::args(
             key,
-            vec![crate::ui_action::FillArg::D(
+            vec![benilla_ui::frames::action::errors::FillArg::D(
                 crate::ui_quest::DAILY_QUEST_CAP,
             )],
         )

@@ -83,7 +83,7 @@ fn build(world_assets: &WorldAssets, images: &Assets<Image>, dpi: f32) -> Option
     Some(UiFontAtlas {
         engine: Arc::new(Mutex::new(engine)),
         generation: 0,
-        ellipsis: crate::ui_text::EllipsisMemo::default(),
+        ellipsis: benilla_ui::text::EllipsisMemo::default(),
     })
 }
 
@@ -154,7 +154,7 @@ fn publish_sheet(
     };
     // A DPI change does stale the ellipsis memo: its answers fit a box at the old raster size.
     if dpi_moved {
-        atlas.ellipsis = crate::ui_text::EllipsisMemo::default();
+        atlas.ellipsis = benilla_ui::text::EllipsisMemo::default();
     }
     atlas.generation = generation;
     report_cache(&atlas);

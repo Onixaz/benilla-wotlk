@@ -89,7 +89,7 @@ pub(crate) struct PendingBindOnUse(pub(crate) Option<PendingUse>);
 
 /// The deferred use: the [`crate::ui_items::ItemUse`] call about to be made, which carries what
 /// the reference's item and target guids do.
-pub(crate) type PendingUse = crate::ui_items::ItemUse;
+pub(crate) type PendingUse = benilla_ui::frames::items::ItemUse;
 
 /// The deferral's resources in one system parameter. [`Items`] is not in it: every caller already
 /// holds it, and a second `ResMut<Items>` in one system conflicts.
@@ -116,7 +116,7 @@ impl BindGate<'_, '_> {
     /// The client's item-usable predicate (`0x6dc3f0`) on item `entry`: an item the player cannot
     /// use is never asked about. A record not yet cached and an unpushed player read usable.
     pub(crate) fn usable(&self, entry: u32) -> bool {
-        use crate::ui_items::UseRefusal;
+        use benilla_ui::frames::items::UseRefusal;
         self.reqs.refusal(entry).is_none()
     }
 
@@ -224,7 +224,7 @@ pub(crate) fn file_auto_equip(
     objects: Objects,
     self_q: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
 ) -> Option<u32> {
-    let (bag_index, wire_slot) = crate::ui_items::wire_pos(bag, slot)?;
+    let (bag_index, wire_slot) = benilla_ui::frames::items::wire_pos(bag, slot)?;
     let slot0 = u8::try_from(slot.checked_sub(1)?).ok()?;
     let store = self_q.iter().next()?;
     let guid = crate::ui_items::slot_guid(&store.0, bag, slot0, &objects)?;

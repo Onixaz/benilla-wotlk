@@ -737,13 +737,13 @@ mod tests {
         crate::ui_action::show_line_in_world(
             &mut w,
             "test",
-            crate::ui_action::UiError::key("ERR_INV_FULL"),
+            benilla_ui::frames::action::errors::UiError::key("ERR_INV_FULL"),
         );
         assert_eq!(seen(&w), "");
         crate::ui_action::show_line_in_world(
             &mut w,
             "test",
-            crate::ui_action::UiError::key("ERR_BAG_FULL"),
+            benilla_ui::frames::action::errors::UiError::key("ERR_BAG_FULL"),
         );
         assert_eq!(seen(&w), "58:nil:nil");
     }

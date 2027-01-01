@@ -402,7 +402,7 @@ fn chat_click_dismisses_a_stuck_spell_but_not_an_item() {
 #[test]
 fn chat_type_info_matches_the_host_color_table() {
     benilla_formats::wow_data_or_skip!();
-    use crate::ui_chat::{default_color, ChatEventKind as K};
+    use benilla_ui::frames::chat::event::{default_color, ChatEventKind as K};
 
     /// Each modeled kind, its `ChatTypeInfo` key and its registry id.
     const PAIRS: &[(&str, K, i64)] = &[
@@ -547,7 +547,7 @@ fn chat_type_info_has_the_references_shape() {
 #[test]
 fn fired_event_names_are_all_chat_type_info_keys() {
     benilla_formats::wow_data_or_skip!();
-    use crate::ui_chat::{event_name, ChatEventKind as K};
+    use benilla_ui::frames::chat::event::{event_name, ChatEventKind as K};
 
     let s = chat_frame();
     // A type whose event slot has no name fires nothing (`0x32`).

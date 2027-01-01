@@ -432,7 +432,7 @@ mod net {
                 crate::ui_action::show_in_turn(
                     &mut ui,
                     "ui_dialog_verbs",
-                    crate::ui_action::UiError::key(key),
+                    benilla_ui::frames::action::errors::UiError::key(key),
                 );
             }
         }

@@ -19,11 +19,11 @@ use bevy::prelude::*;
 use crate::names::NameCache;
 use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
-use crate::ui_action::{FillArg, UiError};
 use crate::ui_chat::ChatSink as _;
-use crate::ui_chat::{ChatEvent, ChatEventKind};
 use crate::ui_script::live::UiEvents;
 use benilla_session::net::{ClientCommand, NetCommands, NetStatus, SelfGuid};
+use benilla_ui::frames::action::errors::{FillArg, UiError};
+use benilla_ui::frames::chat::event::{ChatEvent, ChatEventKind};
 
 /// How often the UI clock is asked for in world (`0x5488f0`: `now + 20000`).
 const UI_TIME_REQUEST_EVERY: Duration = Duration::from_secs(20);
@@ -365,7 +365,7 @@ fn inebriation_line_now(world: &mut World, player: u64, threshold: u32, item: u3
                 .template_cached(item)
         })
         .flatten()
-        .map(|t| crate::ui_items::item_link(item, &t.name, t.quality));
+        .map(|t| benilla_ui::frames::items::item_link(item, &t.name, t.quality));
     let Some(script) = world.get_non_send_resource::<UiScript>() else {
         return;
     };

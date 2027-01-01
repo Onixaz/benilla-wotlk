@@ -15,10 +15,10 @@ use super::{
 use crate::items::{Items, RecordWait, RecordWaits};
 use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
-use crate::ui_action::UiError;
 use crate::ui_script::live::{UiEvents, UniqueSignals};
 use crate::ui_social::SocialState;
 use benilla_session::net::{ClientCommand, NetCommands};
+use benilla_ui::frames::action::errors::UiError;
 
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
@@ -235,7 +235,7 @@ fn mail_list(
             row.entry.stationery = default_stationery;
         }
         if row.entry.message_type == mail_message_type::AUCTION {
-            ask(super::invoice::parse_subject(&row.entry.subject).entry);
+            ask(benilla_ui::frames::mail::invoice::parse_subject(&row.entry.subject).entry);
         }
         rows.push(row);
     }
@@ -317,9 +317,9 @@ fn send_mail_result(
             _ => {}
         },
         // The result names no bag, so the plain line.
-        mail_error::EQUIP_ERROR => ui.line(UiError::key(crate::ui_items::equip_error_key(
-            equip_error.unwrap_or(0),
-        ))),
+        mail_error::EQUIP_ERROR => ui.line(UiError::key(
+            benilla_ui::frames::items::equip_error::equip_error_key(equip_error.unwrap_or(0)),
+        )),
         mail_error::ITEM_HAS_EXPIRED => {
             ui.line(UiError::key("ERR_MAIL_ATTACHMENT_EXPIRED"));
             ui.world(move |w| remove_item_in_turn(w, mail_id, item_guid));

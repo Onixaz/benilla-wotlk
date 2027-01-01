@@ -90,7 +90,7 @@ fn use_stone_body(
         trace_use(&format!("meeting stone {go_guid:#x} refused: {key}"));
         crate::ui_action::signals::SignalSink::line(
             &mut signals,
-            crate::ui_action::UiError::key(key),
+            benilla_ui::frames::action::errors::UiError::key(key),
         );
         return;
     }

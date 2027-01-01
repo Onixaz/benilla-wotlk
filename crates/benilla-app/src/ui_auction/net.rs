@@ -17,10 +17,10 @@ use super::{
 use crate::items::{RecordWait, RecordWaits};
 use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
-use crate::ui_action::UiError;
 use crate::ui_mail::MailArrival;
 use crate::ui_script::live::UiEvents;
 use benilla_session::net::ClientCommand;
+use benilla_ui::frames::action::errors::UiError;
 
 /// One handler per `SMSG_AUCTION_*` kind, the name answers and the session-end listener.
 pub(super) fn register(app: &mut App) {
@@ -554,7 +554,9 @@ fn command_result(
         },
         auction_error::INVENTORY => {
             if let AuctionCommandTail::Inventory { result } = tail {
-                ui.line(UiError::key(crate::ui_items::equip_error_key(*result)));
+                ui.line(UiError::key(
+                    benilla_ui::frames::items::equip_error::equip_error_key(*result),
+                ));
             }
         }
         auction_error::NOT_ENOUGH_MONEY => ui.line(UiError::key("ERR_NOT_ENOUGH_MONEY")),

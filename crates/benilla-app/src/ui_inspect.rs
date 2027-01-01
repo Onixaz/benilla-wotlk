@@ -284,7 +284,7 @@ impl InspectLive<'_, '_> {
         };
         let link = name
             .as_ref()
-            .map(|n| crate::ui_items::item_link_full(entry, &fields, n, quality));
+            .map(|n| benilla_ui::frames::items::item_link_full(entry, &fields, n, quality));
         let enchants = match worn {
             Some(w) => crate::items::enchant_lines(
                 (0..12u8).map(|j| (j, w.enchants[usize::from(j)] as i32, 0, None)),

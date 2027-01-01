@@ -67,7 +67,7 @@ mod net {
                 crate::ui_action::show_in_turn(
                     &mut ui,
                     "ui_talent_wipe",
-                    crate::ui_action::UiError::key("ERR_TALENT_WIPE_ERROR"),
+                    benilla_ui::frames::action::errors::UiError::key("ERR_TALENT_WIPE_ERROR"),
                 );
             }
             return;

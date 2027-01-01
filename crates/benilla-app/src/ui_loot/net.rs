@@ -11,9 +11,9 @@ use crate::items::RecordWaits;
 use crate::net::NetHandlerApp;
 use crate::pending_item_ops::PendingItemOps;
 use crate::ui_action::signals::SignalSink;
-use crate::ui_action::UiError;
 use crate::ui_script::live::UiEvents;
 use benilla_session::net::{ClientCommand, NetCommands};
+use benilla_ui::frames::action::errors::UiError;
 
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
@@ -417,7 +417,7 @@ fn loot_money_line(
     amount: u32,
     solo: bool,
     get: &dyn Fn(&str) -> Option<String>,
-) -> Option<crate::ui_chat::ChatEvent> {
+) -> Option<benilla_ui::frames::chat::event::ChatEvent> {
     debug!("net: loot money {amount} (solo {solo})");
     if amount == 0 {
         return None;
@@ -429,8 +429,8 @@ fn loot_money_line(
         "LOOT_MONEY_SPLIT"
     };
     let text = benilla_ui::strings::fill(&get(key)?, &[benilla_ui::strings::Arg::S(&coins)]);
-    Some(crate::ui_chat::ChatEvent::text_only(
-        crate::ui_chat::ChatEventKind::Money,
+    Some(benilla_ui::frames::chat::event::ChatEvent::text_only(
+        benilla_ui::frames::chat::event::ChatEventKind::Money,
         text,
     ))
 }
@@ -492,7 +492,10 @@ mod tests {
         };
         assert!(loot_money_line(0, true, &get).is_none());
         let solo = loot_money_line(10_203, true, &get).expect("a line");
-        assert_eq!(solo.kind, Some(crate::ui_chat::ChatEventKind::Money));
+        assert_eq!(
+            solo.kind,
+            Some(benilla_ui::frames::chat::event::ChatEventKind::Money)
+        );
         assert_eq!(solo.text, "You loot 1 Gold, 2 Silver, 3 Copper");
         assert_eq!(
             loot_money_line(5, false, &get).expect("a line").text,

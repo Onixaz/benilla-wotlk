@@ -1123,8 +1123,8 @@ POSITION "
                     (n::YOU_JOINED, "Kicked"),
                     (n::PLAYER_KICKED, "Kicked"),
                 ] {
-                    let mut e = super::super::event::ChatEvent::text_only(
-                        super::super::event::ChatEventKind::ChannelNotice,
+                    let mut e = benilla_ui::frames::chat::event::ChatEvent::text_only(
+                        benilla_ui::frames::chat::event::ChatEventKind::ChannelNotice,
                         String::new(),
                     );
                     e.channel = channel.into();

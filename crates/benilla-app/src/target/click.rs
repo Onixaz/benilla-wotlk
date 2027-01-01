@@ -376,7 +376,7 @@ pub(crate) struct Feedback<'w, 's> {
 
 impl Feedback<'_, '_> {
     /// Show `line` at the display (`0x5216f0`) in the click's turn, once its commands apply.
-    fn line(&mut self, line: crate::ui_action::UiError) {
+    fn line(&mut self, line: benilla_ui::frames::action::errors::UiError) {
         crate::ui_action::show_in_turn(&mut self.ui, "click", line);
         self.fire_raised();
     }
@@ -400,7 +400,9 @@ impl Feedback<'_, '_> {
         match started {
             Ok(()) => true,
             Err(crate::player::Refused::TooFar) => {
-                self.line(crate::ui_action::UiError::key("ERR_AUTOFOLLOW_TOO_FAR"));
+                self.line(benilla_ui::frames::action::errors::UiError::key(
+                    "ERR_AUTOFOLLOW_TOO_FAR",
+                ));
                 false
             }
             Err(crate::player::Refused::Silent) => false,
@@ -718,7 +720,9 @@ impl Dispatch<'_, '_> {
         if reach * reach < d2 {
             if !silent {
                 self.feedback
-                    .line(crate::ui_action::UiError::key("ERR_OUT_OF_RANGE"));
+                    .line(benilla_ui::frames::action::errors::UiError::key(
+                        "ERR_OUT_OF_RANGE",
+                    ));
             }
             return false;
         }
@@ -826,7 +830,9 @@ impl Dispatch<'_, '_> {
         if !self.checks.stand() {
             debug!("right-click loot: refused, not standing");
             self.feedback
-                .line(crate::ui_action::UiError::key("ERR_LOOT_NOTSTANDING"));
+                .line(benilla_ui::frames::action::errors::UiError::key(
+                    "ERR_LOOT_NOTSTANDING",
+                ));
             return false;
         }
         self.auto.stand_up();
@@ -841,9 +847,10 @@ impl Dispatch<'_, '_> {
         }
         if !self.can_auto_unshift() {
             debug!("right-click interact: refused, shapeshifted");
-            self.feedback.line(crate::ui_action::UiError::key(
-                "ERR_CANT_INTERACT_SHAPESHIFTED",
-            ));
+            self.feedback
+                .line(benilla_ui::frames::action::errors::UiError::key(
+                    "ERR_CANT_INTERACT_SHAPESHIFTED",
+                ));
             return None;
         }
         Some(self.form_cancels())
@@ -858,7 +865,9 @@ impl Dispatch<'_, '_> {
         if self.mounted_gate().refuses(own) {
             debug!("loot: refused, mounted");
             self.feedback
-                .line(crate::ui_action::UiError::key("ERR_NOT_WHILE_MOUNTED"));
+                .line(benilla_ui::frames::action::errors::UiError::key(
+                    "ERR_NOT_WHILE_MOUNTED",
+                ));
             return false;
         }
         if crate::creature_anim::dismount_first(own, &self.seam.net) {
@@ -980,7 +989,9 @@ impl Dispatch<'_, '_> {
             );
         if !walked {
             self.feedback
-                .line(crate::ui_action::UiError::key("ERR_USE_TOO_FAR"));
+                .line(benilla_ui::frames::action::errors::UiError::key(
+                    "ERR_USE_TOO_FAR",
+                ));
         }
         walked
     }
@@ -1033,14 +1044,18 @@ impl Dispatch<'_, '_> {
         {
             debug!("right-click gameobject {guid:#x}: refused, mounted (type {go_type})");
             self.feedback
-                .line(crate::ui_action::UiError::key("ERR_NOT_WHILE_MOUNTED"));
+                .line(benilla_ui::frames::action::errors::UiError::key(
+                    "ERR_NOT_WHILE_MOUNTED",
+                ));
             return;
         }
         // The same gate's form leg (`0x711470`).
         if !has_lock_row && leaves_form && !self.can_auto_unshift() {
             debug!("right-click gameobject {guid:#x}: refused, shapeshifted");
             self.feedback
-                .line(crate::ui_action::UiError::key("ERR_NOT_WHILE_SHAPESHIFTED"));
+                .line(benilla_ui::frames::action::errors::UiError::key(
+                    "ERR_NOT_WHILE_SHAPESHIFTED",
+                ));
             return;
         }
         // MAILBOX (type 19) opens locally: its use (`0x70c9d0`) is the mailbox opener, which sends
@@ -1110,7 +1125,9 @@ impl Dispatch<'_, '_> {
             if refused {
                 debug!("right-click barber chair {guid:#x}: refused, shapeshifted");
                 self.feedback
-                    .line(crate::ui_action::UiError::key("ERR_NOT_WHILE_SHAPESHIFTED"));
+                    .line(benilla_ui::frames::action::errors::UiError::key(
+                        "ERR_NOT_WHILE_SHAPESHIFTED",
+                    ));
                 return;
             }
         }
@@ -1265,13 +1282,14 @@ impl Dispatch<'_, '_> {
                 store.and_then(|s| self.skin.skin_skill_refusal(s, spell_id, me))
             };
             if let Some((name, required)) = refusal {
-                self.feedback.line(crate::ui_action::UiError::args(
-                    "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI",
-                    vec![
-                        crate::ui_action::FillArg::S(name),
-                        crate::ui_action::FillArg::D(i64::from(required)),
-                    ],
-                ));
+                self.feedback
+                    .line(benilla_ui::frames::action::errors::UiError::args(
+                        "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI",
+                        vec![
+                            benilla_ui::frames::action::errors::FillArg::S(name),
+                            benilla_ui::frames::action::errors::FillArg::D(i64::from(required)),
+                        ],
+                    ));
                 return;
             }
         }
@@ -1392,7 +1410,9 @@ impl Dispatch<'_, '_> {
                 );
             } else {
                 self.feedback
-                    .line(crate::ui_action::UiError::key("ERR_TOO_FAR_TO_INTERACT"));
+                    .line(benilla_ui::frames::action::errors::UiError::key(
+                        "ERR_TOO_FAR_TO_INTERACT",
+                    ));
             }
             return;
         }
@@ -1820,7 +1840,9 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
             let mut refused = dispatch.attack_gate_refuses();
             if !refused {
                 if let Some(key) = dispatch.actor_refusal() {
-                    dispatch.feedback.line(crate::ui_action::UiError::key(key));
+                    dispatch
+                        .feedback
+                        .line(benilla_ui::frames::action::errors::UiError::key(key));
                     refused = true;
                 }
             }
@@ -2107,9 +2129,9 @@ pub(crate) enum GoAction {
     /// A satisfied key slot: use the key at the object, `CMSG_USE_ITEM` targeting it (the cast
     /// sender takes its item arm), since the server honours a key slot only with the cast item set
     /// (`Spell.cpp:7892`). `on_object` is the lock's guid.
-    OpenByKey(crate::ui_items::ItemUse),
+    OpenByKey(benilla_ui::frames::items::ItemUse),
     /// An unopenable lock: the client-local refusal, `None` where the reference is silent too.
-    Refuse(Option<crate::ui_action::UiError>),
+    Refuse(Option<benilla_ui::frames::action::errors::UiError>),
 }
 
 /// A key-item slot's key, when routing a refusal ([`route_lock_refusal`]).
@@ -2203,7 +2225,7 @@ pub(crate) fn resolve_go_action(
         &store.0,
         &inputs.objects,
         key_entry,
-        crate::ui_items::ItemSearch::default(),
+        benilla_ui::frames::items::ItemSearch::default(),
     ) else {
         // Held when the resolver ran, gone now: nothing to send.
         return GoAction::Refuse(None);
@@ -2216,7 +2238,7 @@ pub(crate) fn resolve_go_action(
     let Some(use_spell) = tmpl.use_spell.as_ref().map(|u| u.spell_id) else {
         return GoAction::Refuse(None);
     };
-    GoAction::OpenByKey(crate::ui_items::ItemUse {
+    GoAction::OpenByKey(benilla_ui::frames::items::ItemUse {
         guid: Some(key_guid),
         start_quest: tmpl.start_quest,
         bag_index,
@@ -2242,8 +2264,8 @@ fn route_lock_refusal(
     go_level: u32,
     slot0_name: Option<&str>,
     key: KeyFact,
-) -> Option<crate::ui_action::UiError> {
-    use crate::ui_action::{FillArg, UiError};
+) -> Option<benilla_ui::frames::action::errors::UiError> {
+    use benilla_ui::frames::action::errors::{FillArg, UiError};
     if flag_locked {
         return Some(UiError::key(match go_type {
             0 => "ERR_DOOR_LOCKED",
@@ -5150,7 +5172,9 @@ mod tests {
         assert!(!world.resource::<crate::player::Approach>().active());
         assert_eq!(
             crate::ui_action::take_lines_in_turn(),
-            vec![crate::ui_action::UiError::key("ERR_AUTOFOLLOW_TOO_FAR")]
+            vec![benilla_ui::frames::action::errors::UiError::key(
+                "ERR_AUTOFOLLOW_TOO_FAR"
+            )]
         );
         assert!(rx
             .try_iter()
@@ -6025,7 +6049,7 @@ mod tests {
         world
             .resource_mut::<crate::ui_action::LearnedAbilities>()
             .skinning[0] = Some(SKIN);
-        let key = crate::ui_action::cast_fail::CAST_FAIL_KEYS[0x39];
+        let key = benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS[0x39];
         let vm = UiScript::new().unwrap();
         vm.run(&format!(
             r#"{key} = 'Cant do that while mounted'

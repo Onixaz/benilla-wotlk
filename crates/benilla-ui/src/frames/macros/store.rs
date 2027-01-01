@@ -15,23 +15,24 @@
 //!   and an optional icon; inside one, a line that is `END`, any case, closes it and every other
 //!   non-empty line is body. 36 per set at most; a malformed line is skipped.
 
-use benilla_ui::script::MacroView;
+use crate::script::MacroView;
 
 /// The path prefix the client prepends to a stored icon basename.
-pub(super) const ICON_PREFIX: &str = "Interface\\Icons\\";
+pub(crate) const ICON_PREFIX: &str = "Interface\\Icons\\";
 
 /// The id base of the character set (`0xa0f834`); the account set's is 0.
-pub(super) const CHARACTER_BASE: u32 = 0x100_0000;
+pub const CHARACTER_BASE: u32 = 0x100_0000;
 
 /// The reader's cap per set (`0x567c10`, `0x24`).
 const READ_MAX: usize = 36;
 
 /// The name's and the icon's buffers (`+0x20`, 64 bytes; `+0x60`, 256 bytes).
 const NAME_MAX: usize = 63;
+
 const ICON_MAX: usize = 255;
 
 /// One scope's file as its macros, in id order.
-pub(super) fn parse(text: &str, base: u32) -> Vec<MacroView> {
+pub fn parse(text: &str, base: u32) -> Vec<MacroView> {
     let mut out: Vec<(u32, MacroView)> = Vec::new();
     let mut open: Option<(u32, String, Option<String>, Vec<&str>)> = None;
     for line in text.split(['\r', '\n']).filter(|l| !l.is_empty()) {
@@ -105,7 +106,7 @@ fn cap(s: &str, max: usize) -> String {
 }
 
 /// One scope's macros as its file, ids from `base + 1` in list order.
-pub(super) fn write(macros: &[MacroView], base: u32) -> String {
+pub fn write(macros: &[MacroView], base: u32) -> String {
     let mut out = String::new();
     for (i, m) in macros.iter().enumerate() {
         let icon = m.texture.as_deref().map(icon_token).unwrap_or_default();

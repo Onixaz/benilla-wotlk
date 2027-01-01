@@ -4,9 +4,10 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
 use super::errors::mount_result_key;
-use super::{show_in_turn, UiError};
+use super::show_in_turn;
 use crate::net::NetHandlerApp;
 use crate::ui_script::live::UiEvents;
+use benilla_ui::frames::action::errors::UiError;
 
 pub(super) fn register(app: &mut App) {
     app.net_handler(SessionEventKind::MountResult, on_mount_result);

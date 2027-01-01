@@ -36,8 +36,8 @@ use benilla_protocol::messages::AttackSwingError;
 use bevy::prelude::*;
 
 use crate::creature_anim::Engaged;
-use crate::ui_action::UiError;
 use benilla_session::net::SelfPlayer;
+use benilla_ui::frames::action::errors::UiError;
 
 /// The reference's re-arm interval.
 const REPEAT: Duration = Duration::from_millis(0xfa0);

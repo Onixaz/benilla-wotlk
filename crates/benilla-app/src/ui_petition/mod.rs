@@ -18,7 +18,6 @@ use crate::ui_script::live::UiEvents;
 use benilla_session::net::{ClientCommand, NetCommands};
 use benilla_session::query_cache::QueryCache;
 
-mod lines;
 mod live;
 mod net;
 
@@ -253,11 +252,12 @@ fn fire_steps(world: &mut World, steps: Vec<benilla_ui::script::PetitionStep>) {
             PetitionStep::Fire(event) => ui.fire(event, vec![]),
             PetitionStep::Line(key, arg) => {
                 let line = match arg {
-                    PetitionArg::None => crate::ui_action::UiError::key(key),
-                    PetitionArg::S(s) => crate::ui_action::UiError::s(key, s),
-                    PetitionArg::D(d) => {
-                        crate::ui_action::UiError::args(key, vec![crate::ui_action::FillArg::D(d)])
-                    }
+                    PetitionArg::None => benilla_ui::frames::action::errors::UiError::key(key),
+                    PetitionArg::S(s) => benilla_ui::frames::action::errors::UiError::s(key, s),
+                    PetitionArg::D(d) => benilla_ui::frames::action::errors::UiError::args(
+                        key,
+                        vec![benilla_ui::frames::action::errors::FillArg::D(d)],
+                    ),
                 };
                 crate::ui_action::show_in_turn(&mut ui, "ui_petition", line);
             }

@@ -14,7 +14,6 @@ use crate::ui_unit::UnitFeed;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 
 pub(crate) mod bonus;
-pub(crate) mod cast_fail;
 mod cast_refusal;
 mod drain;
 pub(crate) use drain::cast_go_opener;
@@ -58,8 +57,7 @@ pub(crate) use errors::take_lines_in_turn;
 pub(crate) use errors::{
     attack_actor_blocked, attack_actor_refusal, reagent_totem_refusal, show_at_step,
     show_custom_fail_in_world, show_in_turn, show_in_turn_then, show_line_in_world,
-    show_line_with_vm, ui_error_text, CastFail, Caster, FillArg, Shown, TextSink, ToolCheck,
-    UiError,
+    show_line_with_vm, ui_error_text, CastFail, Shown, TextSink, ToolCheck,
 };
 pub(crate) use weapon_icon::{auto_attack_icon, melee_auto_attack_icon, ranged_weapon_icon};
 
@@ -188,8 +186,8 @@ pub(crate) enum GoOpener {
     /// A known `OPEN_LOCK` spell, cast with a GameObject target block.
     Spell { spell_id: u32, go_guid: u64 },
     /// A carried key: `CMSG_USE_ITEM` with `TARGET_FLAG_GAMEOBJECT`, the object's guid in
-    /// [`crate::ui_items::ItemUse::on_object`].
-    Key(crate::ui_items::ItemUse),
+    /// [`benilla_ui::frames::items::ItemUse::on_object`].
+    Key(benilla_ui::frames::items::ItemUse),
 }
 
 /// The spell DBC catalogs, absent without client data; the cast-visual router shares the catalog.

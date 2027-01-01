@@ -12,8 +12,8 @@ use bevy::prelude::*;
 use super::{ListKind, NameWait, SocialState};
 use crate::names::NameCache;
 use crate::net::NetHandlerApp;
-use crate::ui_action::UiError;
 use benilla_session::net::{ClientCommand, NetCommands};
+use benilla_ui::frames::action::errors::UiError;
 
 /// Register the handlers, one per kind, and the session-end listener.
 pub(super) fn register(app: &mut App) {
@@ -545,7 +545,7 @@ pub(crate) fn who(world: &mut World, results: WhoResults) {
     }) else {
         return;
     };
-    let prints = super::who::prints(to_ui, count);
+    let prints = benilla_ui::frames::social::who::prints(to_ui, count);
     let unknown = global_text(world, "UNKNOWN");
     for (i, entry) in results.entries.into_iter().enumerate() {
         if i < super::WHO_SLOTS {
@@ -566,8 +566,10 @@ pub(crate) fn who(world: &mut World, results: WhoResults) {
     if added > 0 {
         debug!("who: {added} local rows after the wire's");
         // The pass prints against the server's total, before its own rows count in (`0x6b8317`).
-        let local_prints =
-            with_social(world, |s| super::who::prints(s.who_to_ui, s.who_total)).unwrap_or(false);
+        let local_prints = with_social(world, |s| {
+            benilla_ui::frames::social::who::prints(s.who_to_ui, s.who_total)
+        })
+        .unwrap_or(false);
         for entry in local {
             with_social(world, |s| {
                 let at = s.who_count;
@@ -592,10 +594,10 @@ pub(crate) fn who(world: &mut World, results: WhoResults) {
 /// One row's chat print (`0x6b5030`), a system line.
 fn print_row(world: &mut World, entry: &benilla_protocol::messages::WhoEntry, unknown: &str) {
     let row = super::who::with_names(world, unknown.to_string(), |n| {
-        super::who::who_row(entry, n)
+        benilla_ui::frames::social::who::who_row(entry, n)
     });
     let text = crate::ui_script::live::with_live_world(world, |s| {
-        super::who::who_line(&row, &|key| s.engine_text(key))
+        benilla_ui::frames::social::who::who_line(&row, &|key| s.engine_text(key))
     })
     .unwrap_or_default();
     if !text.is_empty() {
@@ -605,7 +607,7 @@ fn print_row(world: &mut World, entry: &benilla_protocol::messages::WhoEntry, un
 
 fn count_text(world: &mut World, count: u32) -> String {
     crate::ui_script::live::with_live_world(world, |s| {
-        super::who::count_line(count, &|key| s.engine_text(key))
+        benilla_ui::frames::social::who::count_line(count, &|key| s.engine_text(key))
     })
     .unwrap_or_default()
 }
@@ -620,10 +622,10 @@ pub(super) fn sort_who(world: &mut World, unknown: &str) {
     };
     let mut resolved: Vec<_> = super::who::with_names(world, unknown.to_string(), |n| {
         rows.into_iter()
-            .map(|e| (super::who::who_row(&e, n), e))
+            .map(|e| (benilla_ui::frames::social::who::who_row(&e, n), e))
             .collect()
     });
-    super::who::sort_rows(&chain, &mut resolved);
+    benilla_ui::frames::social::who::sort_rows(&chain, &mut resolved);
     with_social(world, |s| {
         for (i, (_, e)) in resolved.into_iter().enumerate() {
             s.who[i] = e;

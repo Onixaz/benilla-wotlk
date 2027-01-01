@@ -296,7 +296,11 @@ mod net {
             );
             return;
         };
-        crate::ui_action::show_in_turn(&mut ui, "ui_tabard", crate::ui_action::UiError::key(key));
+        crate::ui_action::show_in_turn(
+            &mut ui,
+            "ui_tabard",
+            benilla_ui::frames::action::errors::UiError::key(key),
+        );
         // The latch, the cache and the event after the line's listeners (`0x6d9257` before `0x6d9264`).
         ui.world(move |world| {
             let ran = world.run_system_cached_with(

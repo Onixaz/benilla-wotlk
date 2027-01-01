@@ -17,7 +17,7 @@ use benilla_ui::script::{ScriptValue, UiScript};
 use crate::ui_script::live::UiEvents;
 
 use super::usable_cache::{self, Pass, UsableCaches};
-use super::UiError;
+use benilla_ui::frames::action::errors::UiError;
 
 /// The caller's ordered stream: a signal or line fires in turn with the write or refusal that raised it, as the display (`0x5216f0`) runs inside the refusing code; a press's edges fire at their step with the `World` lent.
 pub(crate) trait SignalSink {

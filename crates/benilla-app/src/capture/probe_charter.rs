@@ -33,8 +33,9 @@ use crate::net::Objects;
 use crate::player::Player;
 use crate::target::cursor_mode::npc_flags;
 use crate::ui_gossip::GossipState;
-use crate::ui_items::{find_item, ItemSearch, PACK_SLOTS};
+use crate::ui_items::find_item;
 use benilla_session::net::{ChatKind, ClientCommand, NetCommands, ObjectStore};
+use benilla_ui::frames::items::{ItemSearch, PACK_SLOTS};
 
 /// Aldwin Laughlin's spawn, the `.go xyz` target.
 const REGISTRAR_AT: [f32; 3] = [-8885.25, 614.395, 95.2576];
@@ -269,7 +270,7 @@ fn vm_num_names(script: &UiScript) -> i64 {
         .unwrap_or(-1)
 }
 
-/// The inverse of [`crate::ui_items::wire_pos`] for the backpack (Lua container `0`) and the four
+/// The inverse of [`benilla_ui::frames::items::wire_pos`] for the backpack (Lua container `0`) and the four
 /// equipped bags (`1..=4`); `None` anywhere else.
 fn lua_bag_pos(bag_index: u8, slot: u8) -> Option<(i64, u32)> {
     if bag_index == BAG_PLAYER_INVENTORY {

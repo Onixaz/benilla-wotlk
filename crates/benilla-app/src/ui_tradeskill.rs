@@ -29,11 +29,12 @@ use crate::items::{Items, RecordWait, RecordWaits};
 use crate::net::Objects;
 use crate::spell::{cast_target, CastCommit, CastLadder};
 use crate::ui_action::{PlayerActions, Spells};
-use crate::ui_items::{count_of, item_icon, tool_categories, InventoryScope};
+use crate::ui_items::{item_icon, tool_categories};
 use crate::ui_script::live::UiEvents;
 use crate::ui_spellbook::SkillLines;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
+use benilla_ui::frames::items::{count_of, InventoryScope};
 
 /// `SPELL_EFFECT_CREATE_ITEM`, `_CREATE_RANDOM_ITEM` and `_CREATE_ITEM_2`: the effects a recipe
 /// makes its product with (`0x5dd5a0`).

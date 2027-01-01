@@ -3730,7 +3730,10 @@ fn bear_macro_icons(
         .world_mut()
         .resource_mut::<crate::ui_macro::MacroBoundSpells>()
         .0
-        .insert(index, crate::ui_macro::BoundSpell::Spell(BEAR));
+        .insert(
+            index,
+            benilla_ui::frames::macros::run::BoundSpell::Spell(BEAR),
+        );
     rig.app
         .world_mut()
         .resource_mut::<crate::ui_action::ActionSlots>()
@@ -3845,7 +3848,7 @@ fn a_macro_on_a_pets_spell_draws_its_active_icon_by_the_pets_aura() {
         .0
         .values_mut()
     {
-        *bound = crate::ui_macro::BoundSpell::PetSpell(BEAR);
+        *bound = benilla_ui::frames::macros::run::BoundSpell::PetSpell(BEAR);
     }
     let me = world.resource::<GuidIndex>().0[&ME];
     let pet = world.spawn_empty().id();

@@ -154,7 +154,7 @@ fn own_tutorials(world: &World, p: &ItemPushResult, info: &ItemInfo, pusher: &Pu
     if info.class == CLASS_CONTAINER {
         out.push(id::BAGS);
     }
-    if push_container(p.bag_slot, p.item_slot) == crate::ui_items::KEYRING_CONTAINER {
+    if push_container(p.bag_slot, p.item_slot) == benilla_ui::frames::items::KEYRING_CONTAINER {
         out.push(id::KEYRINGS);
     }
     if p.item_entry == HEARTHSTONE {
@@ -193,7 +193,7 @@ fn push_link(world: &World, p: &ItemPushResult, info: &ItemInfo) -> String {
         props: world.get_resource::<crate::items::RandomProperties>(),
         enchants: world.get_resource::<crate::items::Enchants>(),
     };
-    crate::ui_items::item_link_full(
+    benilla_ui::frames::items::item_link_full(
         p.item_entry,
         &benilla_ui::script::ItemLinkFields::roll(
             p.random_property_id as i32,

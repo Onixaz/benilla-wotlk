@@ -4104,11 +4104,13 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             continue;
         }
         // The glyph watches, one per glyph field and one on the enabled mask (`0x6e58ea`, `0x6e591b`): each its events, the glyph's rows read as the update stands (`0x6daa80`, `0x6dab80`).
-        if crate::ui_glyph::is_glyph_watch(index) {
+        if benilla_ui::frames::glyph::is_glyph_watch(index) {
             // With no rows loaded a glyph edge finds none, but the mask watch reads no row (`0x6dab80`).
             let empty = benilla_formats::GlyphCatalog::default();
             let catalog = sc.glyphs.as_deref().map_or(&empty, |g| &g.catalog);
-            for (event, socket) in crate::ui_glyph::watcher_events(catalog, index, old, new) {
+            for (event, socket) in
+                benilla_ui::frames::glyph::watcher_events(catalog, index, old, new)
+            {
                 sc.ui
                     .fire(event, vec![benilla_ui::script::ScriptValue::Int(socket)]);
             }
@@ -4230,7 +4232,7 @@ fn rest_state_watch(sc: &mut Scene, state: u8) {
     if let Some(key) = key {
         crate::ui_action::signals::SignalSink::line(
             &mut *sc.ui,
-            crate::ui_action::UiError::key(key),
+            benilla_ui::frames::action::errors::UiError::key(key),
         );
     }
     if let Some(id) = crate::tutorial::rest_state_tutorial(state) {
@@ -4513,7 +4515,7 @@ fn merge_into(
                 || e.unit_field(benilla_protocol::field::FIELD_PLAYER_WATCHED_FACTION_INDEX)
                 || crate::ui_title::known_titles_watch(e.index).is_some()
                 || crate::ui_talent::is_character_points_watch(e.index)
-                || crate::ui_glyph::is_glyph_watch(e.index)
+                || benilla_ui::frames::glyph::is_glyph_watch(e.index)
                 || is_currency_watch(e.index)
                 || is_slot_watch(e.index)
                 || e.unit_field(benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE)

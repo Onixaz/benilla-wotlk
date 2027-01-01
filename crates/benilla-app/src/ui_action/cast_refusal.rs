@@ -10,7 +10,8 @@ use crate::items::Items;
 use benilla_session::net::{NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 use super::errors::{first_missing_totem, first_short_reagent};
-use super::{cast_fail, CastFail, Caster, Shown, Spells};
+use super::{CastFail, Shown, Spells};
+use benilla_ui::frames::action::errors::Caster;
 
 /// Where a cast refusal goes: into the caller's ordered stream, shown in turn with the signals
 /// around it.
@@ -105,8 +106,11 @@ impl FailNameTables<'_> {
         lines.catalog.line(line_id).map(|l| l.name.as_str())
     }
 
-    fn args<'a>(&'a self, spells: Option<&'a Spells>) -> cast_fail::FailArgs<'a> {
-        cast_fail::FailArgs {
+    fn args<'a>(
+        &'a self,
+        spells: Option<&'a Spells>,
+    ) -> benilla_ui::frames::action::cast_fail::FailArgs<'a> {
+        benilla_ui::frames::action::cast_fail::FailArgs {
             arg: None,
             focus: self.focus.as_deref().map(|f| &f.catalog),
             areas: self.areas.as_deref().map(|a| &a.0),
@@ -302,12 +306,12 @@ impl CastFailShow<'_, '_> {
         let spells = self.spells.as_deref();
         let d = spells.and_then(|s| s.catalog.get(fail.spell_id));
         let get = |key: &str| script.lua().globals().get::<String>(key).ok();
-        let args = cast_fail::FailArgs {
+        let args = benilla_ui::frames::action::cast_fail::FailArgs {
             arg: fail.arg,
             own_power: self.self_q.iter().next().map(|s| s.0.unit_power_type()),
             ..self.name_tables.args(spells)
         };
-        cast_fail::exits_quietly(fail.reason, d, args, &get)
+        benilla_ui::frames::action::cast_fail::exits_quietly(fail.reason, d, args, &get)
     }
 
     /// The line for `fail` through [`cast_fail`]. The arms that need our bags or the item cache
@@ -318,7 +322,7 @@ impl CastFailShow<'_, '_> {
         script: &UiScript,
         fail: CastFail,
         wait: &mut Option<u32>,
-    ) -> Option<cast_fail::CastFailLine> {
+    ) -> Option<benilla_ui::frames::action::cast_fail::CastFailLine> {
         let CastFail {
             spell_id,
             reason,
@@ -344,7 +348,7 @@ impl CastFailShow<'_, '_> {
             .and_then(|o| o.object_entry())
             .and_then(|entry| items.template(entry, 0, commands))
             .map(|i| i.name.clone());
-        let fail_args = cast_fail::FailArgs {
+        let fail_args = benilla_ui::frames::action::cast_fail::FailArgs {
             own_power: self_store.map(|s| s.0.unit_power_type()),
             item_name: item_name.as_deref(),
             ..name_tables.args(spells)
@@ -359,9 +363,12 @@ impl CastFailShow<'_, '_> {
                     .map(|d| (d.equipped_item_class as u32, d.equipped_item_subclass_mask)),
             };
             if let Some(name) = pair.and_then(|(c, m)| subs.0.requirement_display_name(c, m)) {
-                let key = cast_fail::CAST_FAIL_KEYS[reason as usize];
-                return template(key)
-                    .map(|t| cast_fail::CastFailLine::passthrough(t.replace("%s", &name)));
+                let key = benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS[reason as usize];
+                return template(key).map(|t| {
+                    benilla_ui::frames::action::cast_fail::CastFailLine::passthrough(
+                        t.replace("%s", &name),
+                    )
+                });
             }
             // The pet's arm shows nothing with no name (`0x8057bb` -> `0x80581c`).
             if pet {
@@ -377,18 +384,23 @@ impl CastFailShow<'_, '_> {
                 .0
                 .first_masked_display_name(ITEM_CLASS_PROJECTILE, 1u32 << (arg & 31))
             {
-                let key = cast_fail::CAST_FAIL_KEYS[reason as usize];
-                return template(key)
-                    .map(|t| cast_fail::CastFailLine::passthrough(t.replace("%s", name)));
+                let key = benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS[reason as usize];
+                return template(key).map(|t| {
+                    benilla_ui::frames::action::cast_fail::CastFailLine::passthrough(
+                        t.replace("%s", name),
+                    )
+                });
             }
         }
         // 100's word `-2` (`0x80869a`): message 0, `ERR_INV_FULL`, with an empty argText, so the log reads the shown line (`0x808b23`).
         if !pet && reason == 0x5c && fail.arg == Some(0xFFFF_FFFE) {
-            return template("ERR_INV_FULL").map(|text| cast_fail::CastFailLine {
-                key: "ERR_INV_FULL",
-                text,
-                arg_text: String::new(),
-                logs: true,
+            return template("ERR_INV_FULL").map(|text| {
+                benilla_ui::frames::action::cast_fail::CastFailLine {
+                    key: "ERR_INV_FULL",
+                    text,
+                    arg_text: String::new(),
+                    logs: true,
+                }
             });
         }
         // 129 (`0x808a86`): a positive word names an `ItemLimitCategory.dbc` row, shown on message `0x272` with its quantity and name (`0x8080b1`, `0x808aa5`), the log reading the shown line.
@@ -396,17 +408,19 @@ impl CastFailShow<'_, '_> {
             let row = name_tables.limits.as_deref().and_then(|l| l.0.get(id));
             if let Some(row) = row {
                 const KEY: &str = "ERR_ITEM_MAX_LIMIT_CATEGORY_COUNT_EXCEEDED_IS";
-                return template(KEY).map(|t| cast_fail::CastFailLine {
-                    key: KEY,
-                    text: benilla_ui::strings::fill(
-                        &t,
-                        &[
-                            benilla_ui::strings::Arg::D(i64::from(row.quantity)),
-                            benilla_ui::strings::Arg::S(&row.name),
-                        ],
-                    ),
-                    arg_text: String::new(),
-                    logs: true,
+                return template(KEY).map(|t| {
+                    benilla_ui::frames::action::cast_fail::CastFailLine {
+                        key: KEY,
+                        text: benilla_ui::strings::fill(
+                            &t,
+                            &[
+                                benilla_ui::strings::Arg::D(i64::from(row.quantity)),
+                                benilla_ui::strings::Arg::S(&row.name),
+                            ],
+                        ),
+                        arg_text: String::new(),
+                        logs: true,
+                    }
                 });
             }
         }
@@ -439,15 +453,18 @@ impl CastFailShow<'_, '_> {
             } else {
                 "SPELL_FAILED_REAGENTS"
             };
-            return template(key)
-                .map(|t| cast_fail::CastFailLine::passthrough(t.replace("%s", &name)));
+            return template(key).map(|t| {
+                benilla_ui::frames::action::cast_fail::CastFailLine::passthrough(
+                    t.replace("%s", &name),
+                )
+            });
         }
         // `0x97` NEED_MORE_ITEMS and `0x90` MIN_SKILL (12340's 55 and 150, `0x808200`),
         // the player's arms only: the first word names the item or skill line, the second
         // the count or the value, "Requires %d %s." and "Requires %s (%d).". A pending
         // item waits as `0x5c` does; an unknown one prints 0 "UNKNOWN" (`0x7feb50`).
         if !pet && (reason == 0x97 || reason == 0x90) {
-            let key = cast_fail::CAST_FAIL_KEYS[reason as usize];
+            let key = benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS[reason as usize];
             let second = fail.arg2.map_or(-1, |n| n as i32);
             let (count, name) = if reason == 0x90 {
                 let name = fail.arg.and_then(|id| name_tables.skill_name(id));
@@ -466,18 +483,17 @@ impl CastFailShow<'_, '_> {
                 }
             };
             return get(key).filter(|s| !s.is_empty()).map(|t| {
-                cast_fail::CastFailLine::passthrough(t.replacen("%s", &name, 1).replacen(
-                    "%d",
-                    &count.to_string(),
-                    1,
-                ))
+                benilla_ui::frames::action::cast_fail::CastFailLine::passthrough(
+                    t.replacen("%s", &name, 1)
+                        .replacen("%d", &count.to_string(), 1),
+                )
             });
         }
-        cast_fail::cast_fail_text(
+        benilla_ui::frames::action::cast_fail::cast_fail_text(
             caster,
             reason,
             d,
-            cast_fail::FailArgs {
+            benilla_ui::frames::action::cast_fail::FailArgs {
                 arg: fail.arg,
                 ..fail_args
             },
@@ -488,8 +504,8 @@ impl CastFailShow<'_, '_> {
 
 /// The player's arms that show their line themselves, past the repeat's gate: the custom error
 /// (`0x808528` -> `0x7fef4f`) and 129 on an `ItemLimitCategory.dbc` row (`0x808a86`, `0x808aa5`).
-fn shows_itself(reason: u8, line: &cast_fail::CastFailLine) -> bool {
-    reason == cast_fail::CUSTOM_ERROR
+fn shows_itself(reason: u8, line: &benilla_ui::frames::action::cast_fail::CastFailLine) -> bool {
+    reason == benilla_ui::frames::action::cast_fail::CUSTOM_ERROR
         || (reason == 0x77 && line.key == "ERR_ITEM_MAX_LIMIT_CATEGORY_COUNT_EXCEEDED_IS")
 }
 
@@ -707,7 +723,7 @@ pub(crate) fn cancel_repeat_on_refusal(
         ranged_mode = shared_reason(reason, &RANGED_MODE_WIRE);
     }
     if auto_repeat {
-        let cancel = reason != cast_fail::DONT_REPORT;
+        let cancel = reason != benilla_ui::frames::action::cast_fail::DONT_REPORT;
         let mut check = true;
         if state.ranged == Some(spell_id) && reset_cooldown {
             check = shared_reason(reason, &AUTO_RANGED_FATAL_WIRE);
@@ -732,7 +748,7 @@ pub(crate) fn show_refusal_edge(
     fail: CastFail,
     tail: Option<crate::ui_cast::RefusalTail>,
 ) {
-    const DONT_REPORT: u8 = cast_fail::DONT_REPORT;
+    const DONT_REPORT: u8 = benilla_ui::frames::action::cast_fail::DONT_REPORT;
     let current = tail.map(|t| (fail.spell_id, t.count));
     let cursor_record = tail.is_some_and(|t| {
         let spells = world.get_resource::<Spells>();
@@ -783,7 +799,7 @@ pub(crate) fn show_refusal_edge(
 
 /// `0x808200` for our own failure: the line, then the cast's end on the wire reason, or on `DONT_REPORT` (wire 27) when the display took its silent exit (`0x808705`, `0x808b6c`).
 pub(crate) fn refuse_then_end(world: &mut World, fail: CastFail, caster: u64, cast_count: u8) {
-    const DONT_REPORT: u8 = cast_fail::DONT_REPORT;
+    const DONT_REPORT: u8 = benilla_ui::frames::action::cast_fail::DONT_REPORT;
     let quiet = show_refusal(world, fail);
     let edge = crate::ui_cast::CastBarEdge::Failed {
         caster,

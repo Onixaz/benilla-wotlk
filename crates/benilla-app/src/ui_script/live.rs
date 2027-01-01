@@ -271,7 +271,7 @@ pub(crate) struct LiveView<'w, 's> {
     poi_marker: Option<Res<'w, crate::poi_marker::PoiMarker>>,
 }
 
-impl crate::ui_items::ObjectLookup for LiveView<'_, '_> {
+impl benilla_ui::frames::items::ObjectLookup for LiveView<'_, '_> {
     fn object(&self, guid: u64) -> Option<&benilla_protocol::ObjectFields> {
         let &entity = self.index.as_ref()?.0.get(&guid)?;
         self.stores.get(entity).ok().map(|s| &s.0)
@@ -709,7 +709,7 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn carry_refusal(&self, item_id: u32, count: u32) -> Option<benilla_ui::script::CarryRefusal> {
-        use crate::ui_items::ObjectLookup;
+        use benilla_ui::frames::items::ObjectLookup;
         let items = self.items.as_deref()?;
         let record = items.template_cached(item_id)?;
         let store = self.object(self.active_player()?)?;
@@ -1195,7 +1195,7 @@ impl LiveState for LiveView<'_, '_> {
         pick: &mut dyn FnMut(&benilla_ui::script::AuraFacts<'_>) -> bool,
     ) -> Option<Option<benilla_ui::script::AuraState>> {
         let pet = self.pet_bar.as_deref().map(|b| &b.spells);
-        let book = crate::ui_aura::AuraBook {
+        let book = benilla_ui::frames::aura::AuraBook {
             known: self.actions.as_deref().map(|a| &a.spells),
             dispel_types: self
                 .book
@@ -1305,7 +1305,7 @@ impl LiveState for LiveView<'_, '_> {
     ) -> Option<benilla_ui::script::TrackedQuests> {
         let subject = crate::ui_quest_log::tracked::Subject::of(
             guid,
-            crate::ui_items::ObjectLookup::object(self, guid)?,
+            benilla_ui::frames::items::ObjectLookup::object(self, guid)?,
             self.names.as_deref()?,
             self.go_templates.as_deref(),
         )?;
@@ -2524,7 +2524,7 @@ impl LiveState for LiveView<'_, '_> {
         let (_, me) = self.me()?;
         let (objects, items, _) = self.containers.as_ref()?.item_reads();
         let catalog = self.spells.as_deref().map(|s| &s.catalog);
-        Some(crate::ui_items::item_count(
+        Some(benilla_ui::frames::items::item_count(
             &me.0,
             objects,
             items.template_cached(item_id),
@@ -2671,7 +2671,7 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn equipped_for_macros(&self) -> Option<Vec<benilla_ui::script::EquippedRow>> {
-        use crate::ui_items::ObjectLookup;
+        use benilla_ui::frames::items::ObjectLookup;
         let me = self.player_me()?;
         Some(self.player_state.equipped_for_macros(
             me,
@@ -3063,7 +3063,7 @@ impl LiveState for LiveView<'_, '_> {
     fn item_equip_facts(&self, entry: u32) -> Option<Option<benilla_ui::script::EquipFacts>> {
         let items = self.items.as_deref()?;
         let icons = self.containers.as_ref()?.icons()?;
-        Some(Some(crate::ui_items::equip_facts(
+        Some(Some(benilla_ui::frames::items::equip_facts(
             items.template_cached(entry).map(|t| t.flags),
             icons.item_dbc.get(&entry),
         )))
@@ -3607,16 +3607,16 @@ impl LiveState for LiveView<'_, '_> {
 
     fn glyph(&self, id: u32) -> Option<benilla_ui::script::GlyphView> {
         let spells = self.spells.as_deref().map(|s| &s.catalog);
-        crate::ui_glyph::glyph_view(&self.glyphs.as_deref()?.catalog, spells, id)
+        benilla_ui::frames::glyph::glyph_view(&self.glyphs.as_deref()?.catalog, spells, id)
     }
 
     fn glyph_slot(&self, id: u32) -> Option<benilla_ui::script::GlyphSlotView> {
-        crate::ui_glyph::slot_view(&self.glyphs.as_deref()?.catalog, id)
+        benilla_ui::frames::glyph::slot_view(&self.glyphs.as_deref()?.catalog, id)
     }
 
     fn glyph_sockets(&self) -> Option<benilla_ui::script::GlyphSockets> {
         let entity = self.player_entity(self.active_player()?)?;
-        Some(crate::ui_glyph::sockets_of(
+        Some(benilla_ui::frames::glyph::sockets_of(
             &self.stores.get(entity).ok()?.0,
         ))
     }
@@ -4578,7 +4578,12 @@ impl UiEvents {
 
     /// The kind and text of every chat event line queued, in order.
     #[cfg(test)]
-    pub(crate) fn chat_events(&self) -> Vec<(Option<crate::ui_chat::ChatEventKind>, String)> {
+    pub(crate) fn chat_events(
+        &self,
+    ) -> Vec<(
+        Option<benilla_ui::frames::chat::event::ChatEventKind>,
+        String,
+    )> {
         self.0
             .iter()
             .filter_map(|e| match e {

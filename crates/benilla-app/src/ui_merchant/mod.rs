@@ -15,11 +15,12 @@ use benilla_ui::script::{
 use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::net::Objects;
-use crate::ui_items::{item_link, slot_guid, wire_pos};
+use crate::ui_items::slot_guid;
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
 use benilla_protocol::messages::BAG_PLAYER_INVENTORY;
 use benilla_session::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
+use benilla_ui::frames::items::{item_link, wire_pos};
 
 /// A vendor row's unlimited `current_count`, `-1` to Lua.
 const STOCK_UNLIMITED: u32 = 0xFFFF_FFFF;
@@ -437,8 +438,8 @@ fn resolve_buyback(
         item_id: entry,
         stats,
         link: template.zip(obj).map(|(t, o)| {
-            let fields = crate::ui_items::object_link_fields(o, t.flags);
-            crate::ui_items::item_link_full(entry, &fields, &t.name, t.quality)
+            let fields = benilla_ui::frames::items::object_link_fields(o, t.flags);
+            benilla_ui::frames::items::item_link_full(entry, &fields, &t.name, t.quality)
         }),
         // No max stack: `GetMerchantItemMaxStack` indexes the merchant list, and a buyback row
         // is bought whole.
@@ -575,7 +576,7 @@ impl RepairPurse<'_, '_> {
         crate::ui_action::show_in_turn(
             ui,
             "ui_merchant",
-            crate::ui_action::UiError::key("ERR_NOT_ENOUGH_MONEY"),
+            benilla_ui::frames::action::errors::UiError::key("ERR_NOT_ENOUGH_MONEY"),
         );
         true
     }
@@ -1019,7 +1020,7 @@ pub(crate) mod purse_fixture {
             },
         );
         script.set_container(0, Some(bag.clone()));
-        script.set_container(crate::ui_items::BANK_CONTAINER, Some(bag));
+        script.set_container(benilla_ui::frames::items::BANK_CONTAINER, Some(bag));
         script
             .run(
                 r#"CreateFrame("GameTooltip", "TT"):SetOwner(CreateFrame("Frame"), "ANCHOR_NONE")"#,

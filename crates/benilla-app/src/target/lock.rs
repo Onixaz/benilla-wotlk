@@ -264,7 +264,7 @@ fn holds_item(
         store,
         objects,
         entry,
-        crate::ui_items::ItemSearch::default(),
+        benilla_ui::frames::items::ItemSearch::default(),
     )
     .is_some()
 }

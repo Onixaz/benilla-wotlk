@@ -758,9 +758,9 @@ fn tick_lent(
                             &r.text,
                             // The resolved width carries the frame scale; the font height does not.
                             r.wrap_width * s,
-                            crate::ui_text::FontSpec {
+                            benilla_ui::text::layout::FontSpec {
                                 path: r.font.as_deref(),
-                                height: crate::ui_text::drawn_px(r.height, None, s * r.scale),
+                                height: benilla_ui::text::drawn_px(r.height, None, s * r.scale),
                                 outline: r.outline, // the outline biases the stepped width
                                 alpha_gradient: None,
                                 spacing: 0.0,

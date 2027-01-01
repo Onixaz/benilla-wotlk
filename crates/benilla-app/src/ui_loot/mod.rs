@@ -13,10 +13,10 @@ use crate::entities::ItemDisplays;
 use crate::items::{Items, RecordWait, RecordWaits, RollCatalogs};
 use crate::names::NameCache;
 use crate::ui_action::signals::SignalSink;
-use crate::ui_action::UiError;
-use crate::ui_items::KEYRING_CONTAINER;
 use crate::ui_party::{GroupState, GROUPTYPE_RAID, GROUP_MEMBER_SUBGROUP};
 use benilla_session::net::{ClientCommand, NetCommands};
+use benilla_ui::frames::action::errors::UiError;
+use benilla_ui::frames::items::KEYRING_CONTAINER;
 
 mod looters;
 mod net;
@@ -1007,7 +1007,7 @@ fn resolve_item(
             (
                 Some(name.clone()),
                 Some(t.quality),
-                Some(crate::ui_items::item_link_full(
+                Some(benilla_ui::frames::items::item_link_full(
                     item.item_id,
                     &benilla_ui::script::ItemLinkFields::roll(
                         item.random_property_id as i32,
@@ -1309,8 +1309,10 @@ impl LootSourceObjects<'_, '_> {
 
 /// The carried-count check's message (`0x754e2a`, `0x754ea7`): the category's quantity, then its
 /// name.
-pub(crate) fn carry_line(refusal: benilla_ui::script::CarryRefusal) -> crate::ui_action::UiError {
-    use crate::ui_action::{FillArg, UiError};
+pub(crate) fn carry_line(
+    refusal: benilla_ui::script::CarryRefusal,
+) -> benilla_ui::frames::action::errors::UiError {
+    use benilla_ui::frames::action::errors::{FillArg, UiError};
     let key = refusal.key();
     match refusal {
         benilla_ui::script::CarryRefusal::MaxCount => UiError::key(key),

@@ -102,17 +102,18 @@ impl SpellBook {
             self.live = Arc::new(PlayerBook::new(book, tracking));
             self.tab_lines = tab_lines;
             // Each known spell passed the registrar, which appends a type it lacks (`0x5421a0`).
-            for t in crate::ui_aura::dispel_types(inputs.known, &spells.catalog) {
+            for t in benilla_ui::frames::aura::dispel_types(inputs.known, &spells.catalog) {
                 if !self.dispel_types.contains(&t) {
                     self.dispel_types.push(t);
                 }
             }
-            for entry in crate::ui_aura::summon_entries(inputs.known, &spells.catalog) {
+            for entry in benilla_ui::frames::aura::summon_entries(inputs.known, &spells.catalog) {
                 if !self.summon_entries.contains(&entry) {
                     self.summon_entries.push(entry);
                 }
             }
-            if let Some(mask) = crate::ui_aura::steal_mask(inputs.known, &spells.catalog) {
+            if let Some(mask) = benilla_ui::frames::aura::steal_mask(inputs.known, &spells.catalog)
+            {
                 self.steal_mask = mask;
             }
         }

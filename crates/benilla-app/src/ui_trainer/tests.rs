@@ -1,12 +1,14 @@
 //! The trainer's tests: the laws, service resolution, the list build and the re-evaluator.
 
-use super::law::{description_product, service_item_link};
+use super::law::service_item_link;
 use super::*;
 use benilla_formats::{
     ItemDisplay, ItemDisplayCatalog, SpellDisplay, SPELL_ATTR_IS_TRADESKILL,
     SPELL_EFFECT_CREATE_ITEM, SPELL_EFFECT_LEARN_PET_SPELL, SPELL_EFFECT_LEARN_SPELL,
 };
 use benilla_protocol::messages::trainer_spell_state;
+use benilla_ui::frames::trainer::law::description_product;
+use benilla_ui::frames::trainer::TRAINER_TYPE_TRADESKILL;
 use benilla_ui::script::{TrainerAbilityReq, TrainerServiceCategory, TrainerTooltip};
 use std::collections::HashMap;
 
@@ -30,8 +32,8 @@ fn probe_strings(key: &str) -> Option<String> {
 }
 
 /// A warrior who knows `known`, with no skills.
-fn warrior(known: &[u32]) -> reeval::PlayerView {
-    reeval::PlayerView {
+fn warrior(known: &[u32]) -> benilla_ui::frames::trainer::reeval::PlayerView {
+    benilla_ui::frames::trainer::reeval::PlayerView {
         known: known.iter().copied().collect(),
         race_class: (1, 1),
         level: 10,
@@ -46,7 +48,7 @@ fn resolve_service(
     trainer_type: u32,
     spells: &SpellCatalog,
     skill_lines: Option<&SkillLineCatalog>,
-    player: &reeval::PlayerView,
+    player: &benilla_ui::frames::trainer::reeval::PlayerView,
 ) -> TrainerService {
     super::resolve_service(
         wire,
@@ -479,7 +481,7 @@ fn the_skill_gate_reads_the_players_skill_value() {
     )]);
     let w = wire(2739, trainer_spell_state::RED, 50, 0, 164); // rank 100
     let mut player = warrior(&[]);
-    let req = |p: &reeval::PlayerView| {
+    let req = |p: &benilla_ui::frames::trainer::reeval::PlayerView| {
         resolve_service(
             &w,
             TRAINER_TYPE_TRADESKILL,
@@ -494,11 +496,13 @@ fn the_skill_gate_reads_the_players_skill_value() {
         Some(("Blacksmithing".into(), 100, false)),
         "no slot fails it"
     );
-    player.skills.push(reeval::SkillSlot {
-        skill_id: 164,
-        step: 1,
-        value_plus_perm: 100,
-    });
+    player
+        .skills
+        .push(benilla_ui::frames::trainer::reeval::SkillSlot {
+            skill_id: 164,
+            step: 1,
+            value_plus_perm: 100,
+        });
     assert!(req(&player).is_some_and(|r| r.met));
     player.skills[0].value_plus_perm = 99;
     assert!(req(&player).is_some_and(|r| !r.met));
@@ -697,9 +701,9 @@ fn tooltip_falls_back_to_the_wire_spell() {
 
 mod re_derive {
     //! The re-evaluator, one test per leg of `0x596b00`, on synthetic catalogs.
-    use super::super::reeval::{re_derive, PlayerView, SkillSlot};
     use super::*;
     use benilla_formats::{LearnEffect, SlaInfo};
+    use benilla_ui::frames::trainer::reeval::{re_derive, PlayerView, SkillSlot};
 
     const BLACKSMITHING: u32 = 164;
     /// A profession opener: teaches 2018 and steps Blacksmithing to 1.
@@ -843,7 +847,7 @@ mod re_derive {
             vec![service(RANK1), service(RANK2)],
             String::new(),
         );
-        super::super::reeval::re_derive_all(
+        benilla_ui::frames::trainer::reeval::re_derive_all(
             &mut open.services,
             &catalog(),
             &skill_lines(),

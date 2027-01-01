@@ -20,9 +20,9 @@ use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::names::NameCache;
 use crate::ui_action::Spells;
-use crate::ui_items::{count_of, InventoryScope};
 use crate::ui_script::live::{UiEvents, UniqueSignals};
 use benilla_session::net::{NetCommands, ObjectStore};
+use benilla_ui::frames::items::{count_of, InventoryScope};
 
 /// A cache record a quest verb asked for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

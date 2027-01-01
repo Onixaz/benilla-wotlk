@@ -8960,8 +8960,9 @@ fn a_learns_bar_placement_drops_a_held_item() {
 /// The rank replace re-points a bar macro on the old rank, by supersede (`0x6e7e46`) and live learn (`0x6e7b46`), with no slot signal (`0x5ab0f3`).
 #[test]
 fn the_rank_replace_repoints_a_bar_macro() {
-    use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+    use crate::ui_macro::MacroBoundSpells;
     use benilla_protocol::messages::{ActionButton, ACTION_KIND_MACRO};
+    use benilla_ui::frames::macros::run::BoundSpell;
     const FIREBALL_3: u32 = 145;
     let Some(mut rig) = Rig::login_after(
         vec![book(&[FIREBALL_1])],
@@ -9040,7 +9041,7 @@ fn fire(rig: &mut Rig, event: &str, args: &[&str]) {
 /// an item that arrives after the macro resolves it from the bar's item update (`0x5aa5c0`).
 #[test]
 fn a_use_macro_binds_its_item_by_name_slot_and_bag() {
-    use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+    use crate::ui_macro::MacroBoundSpells;
     use benilla_protocol::field::{
         FIELD_ITEM_CONTAINED, FIELD_ITEM_OWNER, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
         FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_PACK_SLOT_1,
@@ -9049,6 +9050,7 @@ fn a_use_macro_binds_its_item_by_name_slot_and_bag() {
         ActionButton, ItemSpellEntry, ItemUseSpell, SpellCooldown, ACTION_BUTTONS_SET,
         ACTION_KIND_MACRO,
     };
+    use benilla_ui::frames::macros::run::BoundSpell;
     const STONE: u32 = 6948;
     const STONE_SPELL: u32 = 8690;
     const GUID: u64 = 0x4000_0000_0000_0730;
@@ -9211,8 +9213,9 @@ fn a_use_macro_binds_its_item_by_name_slot_and_bag() {
 /// frame's pass (`0x566660`) follows the step as the stock sequence advances and resets.
 #[test]
 fn a_castsequence_macro_follows_its_step() {
-    use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+    use crate::ui_macro::MacroBoundSpells;
     use benilla_protocol::messages::{ActionButton, ACTION_BUTTONS_SET, ACTION_KIND_MACRO};
+    use benilla_ui::frames::macros::run::BoundSpell;
     const FROST_ARMOR: u32 = 168;
     let Some(mut rig) = Rig::login_after(
         vec![book(&[FIREBALL_1, FROST_ARMOR])],
@@ -12982,7 +12985,8 @@ fn a_server_message_adds_its_line_in_its_handler() {
 /// hears nothing.
 #[test]
 fn a_defense_broadcast_adds_its_channel_line_in_its_handler() {
-    use crate::ui_chat::edit::{ChannelSlot, ChannelState, SlotState};
+    use crate::ui_chat::edit::{ChannelSlot, ChannelState};
+    use benilla_ui::frames::chat::edit::SlotState;
     const ELWYNN: u32 = 12;
     let Some(mut rig) = Rig::login(&[]) else {
         return;

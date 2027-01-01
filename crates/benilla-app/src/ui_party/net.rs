@@ -13,9 +13,9 @@ use super::{GroupState, NameWait, RosterStep, GROUPTYPE_RAID};
 use crate::names::NameCache;
 use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
-use crate::ui_action::UiError;
 use crate::ui_script::live::{UiEvents, UniqueSignals};
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
+use benilla_ui::frames::action::errors::UiError;
 
 /// The frame's unique signals (`0x615020`), absent in a bare app.
 type Signals<'w> = Option<NonSendMut<'w, UniqueSignals>>;
@@ -695,10 +695,9 @@ fn loot_threshold_step(world: &mut World, mut tail: ListTail, new: GroupLootInfo
     if moved {
         ui.line(UiError::args(
             "ERR_SET_LOOT_THRESHOLD_S",
-            vec![crate::ui_action::FillArg::Global(format!(
-                "ITEM_QUALITY{}_DESC",
-                new.threshold
-            ))],
+            vec![benilla_ui::frames::action::errors::FillArg::Global(
+                format!("ITEM_QUALITY{}_DESC", new.threshold),
+            )],
         ));
     }
     ui.world(move |world| {
@@ -1231,8 +1230,8 @@ fn target_icon_line(world: &mut World, setter: &str, icon: u8, target: MarkTarge
     );
     crate::ui_chat::add_now(
         world,
-        crate::ui_chat::ChatLine::from(crate::ui_chat::ChatEvent::text_only(
-            crate::ui_chat::ChatEventKind::TargetIcons,
+        crate::ui_chat::ChatLine::from(benilla_ui::frames::chat::event::ChatEvent::text_only(
+            benilla_ui::frames::chat::event::ChatEventKind::TargetIcons,
             text,
         )),
     );
@@ -2002,15 +2001,15 @@ mod tests {
             world.resource::<crate::ui_chat::ChatLog>().pending_events(),
             [
                 (
-                    Some(crate::ui_chat::ChatEventKind::TargetIcons),
+                    Some(benilla_ui::frames::chat::event::ChatEventKind::TargetIcons),
                     "[Aldwyn|Aldwyn] 8 on Brisca".to_string()
                 ),
                 (
-                    Some(crate::ui_chat::ChatEventKind::TargetIcons),
+                    Some(benilla_ui::frames::chat::event::ChatEventKind::TargetIcons),
                     "[Aldwyn|Aldwyn] 1 on Unknown".to_string()
                 ),
                 (
-                    Some(crate::ui_chat::ChatEventKind::TargetIcons),
+                    Some(benilla_ui::frames::chat::event::ChatEventKind::TargetIcons),
                     "[Aldwyn|Aldwyn] 2 on Unknown Being".to_string()
                 ),
             ]
@@ -2071,7 +2070,7 @@ mod tests {
         assert_eq!(
             world.resource::<crate::ui_chat::ChatLog>().pending_events(),
             [(
-                Some(crate::ui_chat::ChatEventKind::TargetIcons),
+                Some(benilla_ui::frames::chat::event::ChatEventKind::TargetIcons),
                 "[Aldwyn|Aldwyn] 8 on Jaina".to_string()
             )]
         );
@@ -2134,7 +2133,7 @@ mod tests {
             assert_eq!(
                 world.resource::<crate::ui_chat::ChatLog>().pending_events(),
                 [(
-                    Some(crate::ui_chat::ChatEventKind::TargetIcons),
+                    Some(benilla_ui::frames::chat::event::ChatEventKind::TargetIcons),
                     format!("[Aldwyn|Aldwyn] 8 on {target}")
                 )]
             );

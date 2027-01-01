@@ -2058,11 +2058,11 @@ fn send_spell_cast(
                     store,
                     items,
                     |id| {
-                        crate::ui_items::count_of(
+                        benilla_ui::frames::items::count_of(
                             &store.0,
                             objects,
                             id,
-                            crate::ui_items::InventoryScope::CARRIED,
+                            benilla_ui::frames::items::InventoryScope::CARRIED,
                         ) > 0
                     },
                     sub_classes,
@@ -3641,7 +3641,7 @@ impl Inhibit<'_> {
 
 /// A leg's refusal: a UI error line (`0x5216f0`), a cast failure (`0x808200`), or both in turn.
 struct LegRefusal {
-    line: Option<crate::ui_action::UiError>,
+    line: Option<benilla_ui::frames::action::errors::UiError>,
     reason: Option<u8>,
 }
 
@@ -3654,7 +3654,7 @@ impl LegRefusal {
     }
 
     /// The line, then the quiet `DONT_REPORT` failure (`0x739a96`, `0x73a4ee`).
-    fn reported(line: crate::ui_action::UiError) -> Self {
+    fn reported(line: benilla_ui::frames::action::errors::UiError) -> Self {
         Self {
             line: Some(line),
             reason: Some(benilla_protocol::messages::wotlk_cast_fail_shared(0x1b)),
@@ -3691,7 +3691,7 @@ fn effect_legs(
     ctx: &cast_target::CastContext,
     spells: Option<&Spells>,
 ) -> Result<(), LegRefusal> {
-    use crate::ui_action::UiError;
+    use benilla_ui::frames::action::errors::UiError;
     let Some(unit) = ctx.rel.self_store.map(|s| &s.0) else {
         return Ok(());
     };
@@ -7645,9 +7645,9 @@ mod tests {
         let refused = crate::ui_action::take_refusals(&mut world);
         assert_eq!(sent.len() + refused.len(), 1, "{sent:?} {refused:?}");
         assert!(!world.resource::<crate::spell::SpellTargeting>().active());
-        refused
-            .first()
-            .map(|fail| crate::ui_action::cast_fail::CAST_FAIL_KEYS[usize::from(fail.reason)])
+        refused.first().map(|fail| {
+            benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS[usize::from(fail.reason)]
+        })
     }
 
     /// An enchant of `effect` for items of level `base` to `max`.
@@ -7780,7 +7780,9 @@ mod tests {
             let refused = crate::ui_action::take_refusals(&mut world);
             let keys: Vec<_> = refused
                 .iter()
-                .map(|f| crate::ui_action::cast_fail::CAST_FAIL_KEYS[usize::from(f.reason)])
+                .map(|f| {
+                    benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS[usize::from(f.reason)]
+                })
                 .collect();
             assert_eq!(
                 keys,
@@ -10313,7 +10315,7 @@ mod tests {
     struct Pressed {
         /// The refusals' reasons, as the wire numbers them on 12340.
         reasons: Vec<u8>,
-        lines: Vec<crate::ui_action::UiError>,
+        lines: Vec<benilla_ui::frames::action::errors::UiError>,
         sent: bool,
     }
 
@@ -10458,7 +10460,7 @@ mod tests {
     #[test]
     fn a_learn_of_a_known_spell_is_refused_with_its_line_alone() {
         let already = Pressed {
-            lines: vec![crate::ui_action::UiError::s(
+            lines: vec![benilla_ui::frames::action::errors::UiError::s(
                 "ERR_SPELL_ALREADY_KNOWN_S",
                 "Taught",
             )],
@@ -10606,7 +10608,7 @@ mod tests {
         assert_eq!(
             run(true, true),
             Pressed {
-                lines: vec![crate::ui_action::UiError::s(
+                lines: vec![benilla_ui::frames::action::errors::UiError::s(
                     "ERR_PET_SPELL_ALREADY_KNOWN_S",
                     "Teach",
                 )],

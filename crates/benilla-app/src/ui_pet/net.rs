@@ -15,8 +15,9 @@ use benilla_assets::coords::wow_to_bevy;
 
 use super::PetBar;
 use crate::net::NetHandlerApp;
-use crate::ui_action::{Spells, UiError};
+use crate::ui_action::Spells;
 use benilla_session::net::{GuidIndex, PetDismissSoundMessage, PetTalkMessage};
+use benilla_ui::frames::action::errors::UiError;
 
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
@@ -635,7 +636,9 @@ pub(crate) fn tame_failure_line(reason: u8) -> UiError {
     debug!("net: pet tame failure {reason} ({key})");
     UiError::args(
         "ERR_TAME_FAILED",
-        vec![crate::ui_action::FillArg::Global(key.to_string())],
+        vec![benilla_ui::frames::action::errors::FillArg::Global(
+            key.to_string(),
+        )],
     )
 }
 

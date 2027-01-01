@@ -224,7 +224,7 @@ impl DressUpRoom {
             }
             return None;
         }
-        let facts = crate::ui_items::equip_facts(
+        let facts = benilla_ui::frames::items::equip_facts(
             Some(t.flags),
             cat.icons.and_then(|i| i.item_dbc.get(&entry)),
         );
@@ -382,7 +382,7 @@ impl DressUpRoom {
             if !is_hand_item(t.inventory_type) || t.display_info_id == 0 {
                 continue;
             }
-            let facts = crate::ui_items::equip_facts(
+            let facts = benilla_ui::frames::items::equip_facts(
                 Some(t.flags),
                 cat.icons.and_then(|i| i.item_dbc.get(&entry)),
             );
@@ -404,7 +404,7 @@ impl DressUpRoom {
                     let t = items.template_cached(entry)?;
                     (t.class != 0).then(|| HandItem {
                         item: own.equipment[slot as usize],
-                        facts: crate::ui_items::equip_facts(
+                        facts: benilla_ui::frames::items::equip_facts(
                             Some(t.flags),
                             cat.icons.and_then(|i| i.item_dbc.get(&entry)),
                         ),

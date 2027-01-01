@@ -62,8 +62,9 @@ fn live_eval<T: mlua::FromLuaMulti>(app: &mut App, lua: &str) -> T {
 
 #[test]
 fn the_full_pass_caches_a_bare_macro_as_usable() {
-    use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+    use crate::ui_macro::MacroBoundSpells;
     use benilla_protocol::messages::{ActionButton, ACTION_KIND_MACRO};
+    use benilla_ui::frames::macros::run::BoundSpell;
 
     let (tx, _rx) = crossbeam_channel::unbounded();
     let mut app = App::new();
@@ -957,9 +958,10 @@ fn a_pet_action_slot_walks_with_the_pet_as_caster() {
 /// `0x5a941a`) all read that caster. `AttributesExB`'s bit `0x40000` decides nothing here.
 #[test]
 fn a_pet_spell_on_our_bar_is_cast_by_whom_its_record_or_macro_says() {
-    use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+    use crate::ui_macro::MacroBoundSpells;
     use benilla_protocol::messages::{ActionButton, PetActionEntry, ACTION_KIND_MACRO};
     use benilla_protocol::ObjectFields;
+    use benilla_ui::frames::macros::run::BoundSpell;
 
     // A cheap spell flagged for the player in `AttributesExF`, one flagged in `AttributesExB`;
     // then the same two with a reagent, for the verb.
@@ -1565,7 +1567,10 @@ fn answers_on_map(
     app.world_mut()
         .resource_mut::<crate::ui_macro::MacroBoundSpells>()
         .0
-        .insert(MACRO, crate::ui_macro::BoundSpell::Item(FOOD_ITEM));
+        .insert(
+            MACRO,
+            benilla_ui::frames::macros::run::BoundSpell::Item(FOOD_ITEM),
+        );
     app.insert_resource(benilla_world::world_map::CurrentMap(ARENA_MAP))
         .insert_resource(benilla_assets::MapCatalogRes(
             benilla_formats::MapCatalog::from_instance_types(rows.iter().copied()),
@@ -1948,7 +1953,10 @@ fn an_item_slot_with_no_template_or_on_use_block_reads_as_12340() {
         app.world_mut()
             .resource_mut::<crate::ui_macro::MacroBoundSpells>()
             .0
-            .insert(MACRO, crate::ui_macro::BoundSpell::Item(RING));
+            .insert(
+                MACRO,
+                benilla_ui::frames::macros::run::BoundSpell::Item(RING),
+            );
         app.world_mut().resource_mut::<Spells>().catalog =
             benilla_formats::SpellCatalog::from_displays(
                 [(BADGE, badge()), (FOOD_SPELL, SpellDisplay::default())]
@@ -2170,7 +2178,10 @@ fn use_enchant_app(
     app.world_mut()
         .resource_mut::<crate::ui_macro::MacroBoundSpells>()
         .0
-        .insert(MACRO, crate::ui_macro::BoundSpell::Item(FOOD_ITEM));
+        .insert(
+            MACRO,
+            benilla_ui::frames::macros::run::BoundSpell::Item(FOOD_ITEM),
+        );
     let food = SpellDisplay {
         attributes: 0x1800_0100,
         ..Default::default()
@@ -2444,13 +2455,14 @@ fn use_enchants() -> crate::items::Enchants {
 /// one, 5 a macro bound to the enchanted item; both items' spells read as `d`. The player has
 /// `power`.
 fn item_spell_app(d: impl Fn() -> SpellDisplay, power: u32) -> App {
-    use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+    use crate::ui_macro::MacroBoundSpells;
     use benilla_protocol::field::{
         FIELD_ITEM_ENCHANTMENT_1_1, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
         FIELD_PLAYER_INV_SLOT_HEAD,
     };
     use benilla_protocol::messages::{ActionButton, ACTION_KIND_MACRO};
     use benilla_protocol::ObjectFields;
+    use benilla_ui::frames::macros::run::BoundSpell;
 
     let mut app = food_app(false);
     let mut actions = crate::ui_action::ActionSlots::default();

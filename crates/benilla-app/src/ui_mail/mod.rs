@@ -28,7 +28,6 @@ use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
-mod invoice;
 mod net;
 mod pending;
 
@@ -529,7 +528,7 @@ impl MailLookups<'_, '_> {
             }
         });
         let link = template.zip(name.as_deref()).map(|(t, n)| {
-            crate::ui_items::item_link_full(
+            benilla_ui::frames::items::item_link_full(
                 a.entry,
                 &benilla_ui::script::ItemLinkFields {
                     enchant: a.enchants[0].id as i32,
@@ -574,10 +573,10 @@ impl MailLookups<'_, '_> {
         }
         match e.message_type {
             mail_message_type::AUCTION => {
-                let a = invoice::parse_subject(&e.subject);
+                let a = benilla_ui::frames::mail::invoice::parse_subject(&e.subject);
                 self.item_name(a.entry, a.random_property)
                     .and_then(|name| {
-                        invoice::subject_key(a.result)
+                        benilla_ui::frames::mail::invoice::subject_key(a.result)
                             .and_then(get_text)
                             .map(|t| t.replacen("%s", &name, 1))
                     })
@@ -616,7 +615,7 @@ impl MailLookups<'_, '_> {
         // An auction notice waiting on its item has no subject yet.
         let e = &row.entry;
         if e.message_type == mail_message_type::AUCTION && self.template(e).is_none() {
-            let a = invoice::parse_subject(&e.subject);
+            let a = benilla_ui::frames::mail::invoice::parse_subject(&e.subject);
             if self.item_name(a.entry, a.random_property).is_none() {
                 return;
             }
@@ -682,7 +681,7 @@ impl MailLookups<'_, '_> {
         // The auction notice's subject and invoice, once the item's template is cached; until
         // then the subject is empty (`0x56f678`).
         let auction = (e.message_type == mail_message_type::AUCTION)
-            .then(|| invoice::parse_subject(&e.subject));
+            .then(|| benilla_ui::frames::mail::invoice::parse_subject(&e.subject));
         let auction_name = auction.and_then(|a| self.item_name(a.entry, a.random_property));
         let template = self.template(e);
         let mut subject = row
@@ -746,8 +745,12 @@ impl MailLookups<'_, '_> {
         let invoice = auction
             .filter(|_| invoice_item.is_some() && !e.body.is_empty())
             .map(|a| {
-                let nums = invoice::parse_body(&e.body, invoice::body_fields(a.result));
-                let (eta_hour, eta_minute) = invoice::decode_hour_minute(nums.eta);
+                let nums = benilla_ui::frames::mail::invoice::parse_body(
+                    &e.body,
+                    benilla_ui::frames::mail::invoice::body_fields(a.result),
+                );
+                let (eta_hour, eta_minute) =
+                    benilla_ui::frames::mail::invoice::decode_hour_minute(nums.eta);
                 MailInvoice {
                     kind: a.invoice_kind(),
                     item_name: auction_name.clone().unwrap_or_default(),
@@ -809,11 +812,11 @@ impl MailLookups<'_, '_> {
         let mut out: Vec<(bool, bool, u32, StationeryView)> = Vec::new();
         for row in catalog.0.rows() {
             let carried = store.is_some_and(|s| {
-                crate::ui_items::count_of(
+                benilla_ui::frames::items::count_of(
                     &s.0,
                     &self.objects,
                     row.item,
-                    crate::ui_items::InventoryScope::CARRIED,
+                    benilla_ui::frames::items::InventoryScope::CARRIED,
                 ) > 0
             });
             let default = row.flags & 1 != 0;
@@ -970,11 +973,17 @@ impl MailLookups<'_, '_> {
     fn invoice_player(&self, row: &MailRow) -> Option<u64> {
         let e = &row.entry;
         let auction = (e.message_type == mail_message_type::AUCTION)
-            .then(|| invoice::parse_subject(&e.subject))?;
+            .then(|| benilla_ui::frames::mail::invoice::parse_subject(&e.subject))?;
         if !auction.is_invoice() || e.body.is_empty() || !self.cached(auction.entry) {
             return None;
         }
-        Some(invoice::parse_body(&e.body, invoice::body_fields(auction.result)).player_guid)
+        Some(
+            benilla_ui::frames::mail::invoice::parse_body(
+                &e.body,
+                benilla_ui::frames::mail::invoice::body_fields(auction.result),
+            )
+            .player_guid,
+        )
     }
 }
 

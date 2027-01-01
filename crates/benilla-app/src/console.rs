@@ -317,8 +317,11 @@ pub(crate) fn console_idle(world: &mut World) {
     for text in execute(world, &line) {
         crate::ui_chat::feed::add(
             world,
-            crate::ui_chat::ChatEvent::text_only(crate::ui_chat::ChatEventKind::System, text)
-                .into(),
+            benilla_ui::frames::chat::event::ChatEvent::text_only(
+                benilla_ui::frames::chat::event::ChatEventKind::System,
+                text,
+            )
+            .into(),
         );
     }
     let mut pending = world.resource_mut::<ConsoleRepeat>();

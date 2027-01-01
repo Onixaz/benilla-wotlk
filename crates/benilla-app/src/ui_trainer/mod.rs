@@ -28,9 +28,6 @@ use crate::ui_session::NpcSession;
 use crate::ui_spellbook::SkillLines;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
-/// `SMSG_TRAINER_LIST`'s `trainer_type` at a tradeskill trainer (`m_trainerType == 2`).
-const TRAINER_TYPE_TRADESKILL: u32 = 2;
-
 /// The trainer the last `CMSG_TRAINER_LIST` asked (written at `0x6d1f2f`); a list lands only for
 /// it or for the gossip NPC.
 #[derive(Resource, Default)]
@@ -81,7 +78,6 @@ impl TrainerOpen {
 }
 
 mod net;
-mod reeval;
 
 pub(crate) struct UiTrainerPlugin;
 
@@ -113,7 +109,7 @@ struct ResolveCtx<'a> {
     /// The player's race and class, which the skill-line lookups key on.
     race_class: (u8, u8),
     /// The player's book, skills and level, which the requirement getters test.
-    player: &'a reeval::PlayerView,
+    player: &'a benilla_ui::frames::trainer::reeval::PlayerView,
     icons: Option<&'a ItemDisplays>,
 }
 
@@ -199,8 +195,8 @@ fn player_view(
     store: Option<&ObjectStore>,
     known: &BTreeSet<u32>,
     unlearned: &[u32],
-) -> reeval::PlayerView {
-    reeval::PlayerView {
+) -> benilla_ui::frames::trainer::reeval::PlayerView {
+    benilla_ui::frames::trainer::reeval::PlayerView {
         known: known.clone(),
         race_class: crate::spell::race_class(store),
         unlearned: unlearned.to_vec(),
@@ -210,7 +206,7 @@ fn player_view(
                 (0..PLAYER_SKILL_SLOTS)
                     .filter_map(|i| store.0.player_skill(i))
                     .filter(|s| s.skill_id != 0)
-                    .map(|s| reeval::SkillSlot {
+                    .map(|s| benilla_ui::frames::trainer::reeval::SkillSlot {
                         skill_id: u32::from(s.skill_id),
                         step: u32::from(s.step),
                         // The permanent bonus counts only on a non-zero value (`0x51a28c`).
@@ -238,7 +234,7 @@ fn type_filter(world: &World) -> u32 {
 }
 
 /// The player as the world holds it now, for the re-evaluator and the list build.
-fn world_player(world: &mut World) -> Option<reeval::PlayerView> {
+fn world_player(world: &mut World) -> Option<benilla_ui::frames::trainer::reeval::PlayerView> {
     let known = world
         .get_resource::<PlayerActions>()
         .map(|a| a.spells.clone())
@@ -374,9 +370,14 @@ pub(crate) fn refresh(world: &mut World) {
             return;
         };
         let open = &mut *open;
-        reeval::re_derive_all(&mut open.services, &spells.catalog, &lines.catalog, &player);
+        benilla_ui::frames::trainer::reeval::re_derive_all(
+            &mut open.services,
+            &spells.catalog,
+            &lines.catalog,
+            &player,
+        );
         for (service, wire) in open.window.state.services.iter_mut().zip(&open.services) {
-            service.category = law::category(wire.state);
+            service.category = benilla_ui::frames::trainer::law::category(wire.state);
         }
         open.window.filter_and_sort(filter);
     });
@@ -466,8 +467,13 @@ impl TrainerLive<'_, '_> {
         let store = self.me.iter().next();
         let player = player_view(store, &BTreeSet::new(), &[]);
         Some(TrainerServiceLive {
-            skill_req: law::skill_req(wire.req_skill, wire.req_skill_value, skill_lines, &player),
-            ability_reqs: law::ability_reqs(
+            skill_req: benilla_ui::frames::trainer::law::skill_req(
+                wire.req_skill,
+                wire.req_skill_value,
+                skill_lines,
+                &player,
+            ),
+            ability_reqs: benilla_ui::frames::trainer::law::ability_reqs(
                 wire.req_spells,
                 &spells.catalog,
                 skill_lines,
@@ -554,7 +560,8 @@ impl TrainerLive<'_, '_> {
             };
             return Some(benilla_formats::substitute(text, d, &ctx));
         }
-        let product = law::description_product(wire.spell, &spells.catalog)?;
+        let product =
+            benilla_ui::frames::trainer::law::description_product(wire.spell, &spells.catalog)?;
         if let Some(t) = self.items.template_cached(product) {
             return Some(t.description.clone()).filter(|t| !t.is_empty());
         }
@@ -614,10 +621,11 @@ impl TrainerLive<'_, '_> {
 }
 
 mod law;
-use law::{
-    ability_reqs, category, service_group, service_icon, service_skill_line, service_step_increase,
+use benilla_ui::frames::trainer::law::{
+    ability_reqs, category, service_group, service_skill_line, service_step_increase,
     service_tooltip, skill_req,
 };
+use law::service_icon;
 
 #[cfg(test)]
 mod tests;

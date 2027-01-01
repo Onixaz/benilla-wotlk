@@ -38,7 +38,7 @@ pub(super) fn sent_line(world: &mut World, vm: &UiScript, text: &[u8]) -> Option
                 rand::random::<f32>,
                 // The word test forces the profanity filter on (`0x578124` -> `0x509a50`).
                 |word| filter.as_mut().is_some_and(|f| f.mask(true, word)),
-                |copy| super::super::away::fill_one_bytes(slurred.as_bytes(), copy),
+                |copy| benilla_ui::frames::chat::away::fill_one_bytes(slurred.as_bytes(), copy),
             )
         }
         None => parsed,

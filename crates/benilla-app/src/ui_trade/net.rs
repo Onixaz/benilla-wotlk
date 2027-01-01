@@ -13,9 +13,9 @@ use crate::items::Items;
 use crate::names::NameCache;
 use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
-use crate::ui_action::{FillArg, UiError};
 use crate::ui_script::live::UiEvents;
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore};
+use benilla_ui::frames::action::errors::{FillArg, UiError};
 
 /// Register the trade's handlers: one per kind, plus the session-end listener.
 pub(super) fn register(app: &mut App) {
@@ -243,7 +243,7 @@ fn trade_error_key(result: u32, target: bool) -> Option<&'static str> {
         (28, true) => return None,
         (84, false) => "ERR_ITEM_MAX_LIMIT_CATEGORY_COUNT_EXCEEDED_IS",
         (84, true) => "ERR_TRADE_TARGET_MAX_LIMIT_CATEGORY_COUNT_EXCEEDED_IS",
-        _ => return crate::ui_items::inventory_error_key(result),
+        _ => return benilla_ui::frames::items::equip_error::inventory_error_key(result),
     })
 }
 
