@@ -422,6 +422,41 @@ fn a_reviving_update_runs_no_script_watch() {
     assert_eq!(run(w, 70), live, "registered again");
 }
 
+/// The coinage's watch sounds the coin (`0x6da07b`), then fires `PLAYER_MONEY` (`0x6da091`), for
+/// each packet that moves the purse, up or down, two in one drain included; a packet that leaves
+/// it sounds nothing.
+#[test]
+fn each_change_of_the_purse_sounds_its_coin_ahead_of_player_money() {
+    let mut app = world();
+    let w = app.world_mut();
+    let script = benilla_ui::script::UiScript::new().unwrap();
+    script
+        .run(
+            "local f = CreateFrame('Frame') f:RegisterEvent('PLAYER_MONEY') \
+             f:SetScript('OnEvent', function() PlaySound('heard') end)",
+        )
+        .unwrap();
+    w.insert_non_send_resource(script);
+    let purse = |money: u32| SessionEvent::ObjectValues {
+        guid: ME,
+        fields: ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE,
+            money,
+        )]),
+    };
+    dispatch(w, vec![purse(500)]);
+    crate::sound::ui::played::take();
+    let (coin, heard) = ("KitName(\"LOOTWINDOWCOINSOUND\")", "KitName(\"heard\")");
+    dispatch(w, vec![purse(700), purse(200)]);
+    assert_eq!(
+        crate::sound::ui::played::take(),
+        [coin, heard, coin, heard],
+        "one coin a packet"
+    );
+    dispatch(w, vec![purse(200)]);
+    assert!(crate::sound::ui::played::take().is_empty(), "unmoved");
+}
+
 /// An item its update revived runs its post-init at the update's end (`0x4d7202` -> `0x70afb0`), by
 /// a create or a values block alike: its record asked with the callback linked (`0x70af17`).
 #[test]

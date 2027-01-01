@@ -258,7 +258,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::quest_markers::query::", "Net"),
     ("benilla_app::screenshot::", "Net"),
     ("benilla_app::sound::engine::", "Net"),
-    ("benilla_app::sound::money::", "Net"),
     // The sound engine's heartbeat on the poll (`0x87c9be` registers `0x87c4b0`): the device, the
     // glue music, the voice budget, the kit cache and the instruments that play through it.
     ("benilla_app::sound::apply_focus_gate", "Net"),

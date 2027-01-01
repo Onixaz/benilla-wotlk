@@ -34,7 +34,6 @@ mod missile;
 mod mix_tap;
 // Crate-visible for the movie player, which streams its sound through it.
 pub(crate) mod mixer;
-mod money;
 mod mount;
 mod net;
 mod object_effect;
@@ -602,7 +601,6 @@ impl Plugin for SoundPlugin {
         ui::plugin(app);
         vocal::plugin(app);
         glue::plugin(app);
-        money::plugin(app);
         reverb::plugin(app);
         sheathe::plugin(app);
     }

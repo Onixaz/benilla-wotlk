@@ -4033,8 +4033,9 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
             );
             continue;
         }
-        // The coinage watch (`0x6da070`): the trainer's re-evaluation (`0x6da085`), then `PLAYER_MONEY` (`0x6da091`), then an offer past the new purse trimmed to it (`0x6da104`); its coin sound plays from [`crate::sound`].
+        // The coinage watch (`0x6da070`): the coin sound for a change either way (`0x6da07b`), the trainer's re-evaluation (`0x6da085`), then `PLAYER_MONEY` (`0x6da091`), then an offer past the new purse trimmed to it (`0x6da104`).
         if index == benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE {
+            sc.ui.write(|script| script.play_sound_kit("LOOTWINDOWCOINSOUND"));
             sc.ui.world(crate::ui_trainer::refresh);
             sc.ui.fire("PLAYER_MONEY", Vec::new());
             // The givers' status (`0x6da0b7`).
