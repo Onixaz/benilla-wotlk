@@ -68,7 +68,7 @@ pub(super) fn put_item_in_bag(model: &mut crate::script::ModelGuard<'_>, live: u
     };
     let own = held
         .as_ref()
-        .is_some_and(|h| h.bag == EQUIPMENT_BAG && h.slot == live);
+        .is_some_and(|h| super::holds_item_at(model, h, EQUIPMENT_BAG, live));
     if own || super::doll::is_inventory_item_locked(model, live) {
         clear_cursor(model);
         return true;

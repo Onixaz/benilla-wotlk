@@ -308,6 +308,14 @@ pub(crate) fn guid_at(model: &Model, bag: i64, slot: u32) -> Option<u64> {
     (held.item_id != 0).then_some(held.guid)
 }
 
+/// Whether the slot holds the held item itself, by guid (`0x5d8240`, `0x5e8950`, `0x51a48e`, `0x5e8e15`); a zero-guid fixture compares its source slot.
+pub(crate) fn holds_item_at(model: &Model, held: &CursorItem, bag: i64, slot: u32) -> bool {
+    if held.guid != 0 {
+        return guid_at(model, bag, slot) == Some(held.guid);
+    }
+    held.bag == bag && held.slot == slot
+}
+
 /// Whether the item at `(bag, slot)` is locked (`item+0x394` bit 0), beside what its slot's own read reports.
 pub(crate) fn item_locked(model: &Model, bag: i64, slot: u32) -> bool {
     model.item_locks.contains(&(bag, slot))

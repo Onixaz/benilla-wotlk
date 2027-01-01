@@ -558,15 +558,6 @@ fn take_slot_item(model: &mut crate::script::ModelGuard<'_>, bag: i64, slot: u32
     cursor::set_item_lock(model, bag, slot, true);
 }
 
-/// Whether the held item is the slot's own item: the slot item's guid equals the held item's
-/// (`0x5d8240`-`0x5d8247`); a zero-guid fixture compares its source slot instead.
-fn same_item(model: &super::Model, held: &CursorItem, bag: i64, slot: u32) -> bool {
-    if held.guid != 0 {
-        return cursor::guid_at(model, bag, slot) == Some(held.guid);
-    }
-    held.bag == bag && held.slot == slot
-}
-
 /// `PickupContainerItem`'s gesture (`0x5d7ff0`):
 /// - a click on the held item's own item cancels (`0x5d8240`);
 /// - a whole stack placed anywhere else locks the slot's item and runs the swap, whose send clears
@@ -581,7 +572,7 @@ pub(super) fn pickup_container_item(
     slot: u32,
 ) {
     match model.cursor.clone() {
-        Some(CursorPayload::Item(held)) if same_item(model, &held, bag, slot) => {
+        Some(CursorPayload::Item(held)) if cursor::holds_item_at(model, &held, bag, slot) => {
             cursor::clear_cursor(model);
         }
         // A split goes out as it is and the cursor clears, its item still locked (`0x5d8278`, `0x5d8281`).

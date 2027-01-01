@@ -295,9 +295,7 @@ impl DressUpRoom {
         hand
     }
 
-    /// Place `item` in explicit `hand` (15 or 16): the other hand the pairing refuses is evicted
-    /// (`0x598600`-`0x59868b`), the hand's own previous item comes off (`0x5986c1`) and the item
-    /// takes its look slot (`0x59871e`, a missing display row leaves the state without a visual).
+    /// Places `item` in `hand` (15 or 16), evicting an other hand the pairing refuses (`0x598600`-`0x59871e`).
     fn place_hand(
         &mut self,
         hand: u32,
@@ -1361,9 +1359,7 @@ mod tests {
         }
     }
 
-    /// A two-hander tries the off hand through the slot check (`0x597c5d`): two two-handers stay
-    /// only while a bypass spell allows one in the off hand, and the second replaces the first
-    /// otherwise.
+    /// Two two-handers stay only while a bypass spell allows one in the off hand (`0x597c5d`).
     #[test]
     fn two_two_handers_stay_in_both_hands_only_with_the_spell() {
         let (cmds, _rx) = commands();

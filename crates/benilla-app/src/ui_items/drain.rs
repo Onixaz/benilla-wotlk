@@ -2276,10 +2276,7 @@ mod bind_confirm_tests {
         assert!(app.world().resource::<PendingItemOps>().is_locked(AXE_GUID));
     }
 
-    /// A two-hander dropped on the off hand (`PickupInventoryItem(17)`, slot 16) goes through the
-    /// slot check and sends `CMSG_SWAP_INV_ITEM` with the off-hand wire slot (`0x5e85d0` ->
-    /// `0x6d4a00` -> `0x7082b0`) only while the bypass spell is known; without it the drop
-    /// auto-equips (`0x5e89f3`), the main hand holding a two-hander or not.
+    /// A two-hander dropped on the off hand swaps only with the bypass spell known (`0x6d4a00`), else auto-equips (`0x5e89f3`).
     #[test]
     fn dropping_a_two_hander_on_the_off_hand_sends_the_swap_with_the_spell() {
         for (knows, sent_want) in [

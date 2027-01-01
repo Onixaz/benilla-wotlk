@@ -67,9 +67,7 @@ pub struct EquipBypass {
     pub inventory_type_mask: u32,
 }
 
-/// Whether an equip-bypass spell's fields allow item `class`/`subclass` in 0-based `slot`
-/// (`0x7083f7`-`0x708485`): its class matches, its subclass bit is set, and one inventory type it
-/// names carries `slot` in the table.
+/// Whether an equip-bypass spell's class, subclass mask and inventory types open 0-based `slot` (`0x7083f7`-`0x708485`).
 pub fn equip_bypass_matches(spell: EquipBypass, class: u32, subclass: u32, slot: u32) -> bool {
     if i64::from(spell.item_class) != i64::from(class) {
         return false;
@@ -83,10 +81,7 @@ pub fn equip_bypass_matches(spell: EquipBypass, class: u32, subclass: u32, slot:
     })
 }
 
-/// `0x5e9250`'s mask walk: `single` is chosen once for both masks (`0x5e92ef`, `0x5e92fd`), a race
-/// row with flags bit 0 is skipped (`0x5e9320`); a one-bit mask refuses a named row of another id
-/// (`0x5e9349`, `0x5e93a1`), else a many-bit mask passes when every considered row is named or the
-/// player's own is (`0x5e945d`, `0x5e94d2`, `0x5e9535`).
+/// One mask's walk (`0x5e9303`-`0x5e9539`); `single`, chosen once over both masks, refuses a named row of another id, else every row or the player's own must be named.
 fn mask_admits(
     mask: u32,
     player: u32,
@@ -141,9 +136,7 @@ pub fn class_mask_admits(
     mask_admits(mask, player, single, classes.map(|id| (id, true)))
 }
 
-/// The equip-slot usability check (`0x5e9250`) for the cached record `v` in 0-based `slot`: the
-/// active player, level, proficiency, the off-hand dual-wield test for types 13 and 22, the race
-/// and class masks and reputation; required skill, spell, honor rank and city rank are not read.
+/// The equip usability check (`0x5e9250`) in 0-based `slot`; it reads no required skill, spell, honor rank or city rank.
 pub fn can_equip_in_slot(v: &ItemTemplateView, slot: u32, req: &impl ReqFields) -> bool {
     if !req.has_player() {
         return false;
@@ -184,9 +177,7 @@ pub fn can_equip_in_slot(v: &ItemTemplateView, slot: u32, req: &impl ReqFields) 
     true
 }
 
-/// The equip slot check (`0x7082b0`): 0-based `slot` (-1 is the ammo slot), `has_relic_slot` the
-/// class's `ChrClasses` flag `0x8`, and `bypass` whether a known equip-bypass spell allows
-/// `class`/`subclass` in that slot.
+/// The equip slot check (`0x7082b0`) in 0-based `slot`, -1 being the ammo slot; `bypass` is whether a known spell opens it.
 pub fn can_go_in_slot(
     facts: EquipFacts,
     slot: i32,
@@ -247,9 +238,7 @@ pub(crate) fn item_fits_slot(facts: EquipFacts, slot: i32) -> bool {
     item_can_go_in_slot(facts, slot)
 }
 
-/// A cursor item's facts for the slot validation: the `Item.dbc` row and cached record read by
-/// entry at the call (`0x7082d3`, `0x7082dc`-`0x7082f6`) and its object's contents counted at the
-/// call (`0x6d4a54`, `0x6d4a25`); with no view lent the item's carried facts stand.
+/// A cursor item's facts, read by entry and object at the call (`0x6d4a25`, `0x6d4a54`, `0x7082d3`); with no view lent the carried facts stand.
 fn cursor_facts(model: &super::Model, item: &super::CursorItem) -> EquipFacts {
     let stored = item.equip;
     let mut facts = match super::read_live(|l| l.item_equip_facts(item.item_id)) {

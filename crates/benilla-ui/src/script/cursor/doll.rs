@@ -9,15 +9,6 @@ use crate::script::Model;
 
 use super::{clear_cursor, set_cursor, set_item_lock, CursorItem, CursorPayload, EQUIPMENT_BAG};
 
-/// Whether the held item is the slot's own item: the slot's guid equals the held item's
-/// (`0x5e8950`, `0x51a48e`); a zero-guid fixture compares its source slot instead.
-fn same_item(model: &Model, held: &CursorItem, id: u32) -> bool {
-    if held.guid != 0 {
-        return super::guid_at(model, EQUIPMENT_BAG, id) == Some(held.guid);
-    }
-    held.bag == EQUIPMENT_BAG && held.slot == id
-}
-
 /// `PickupInventoryItem(id)`, the doll slot's click, on the bag click's model: a fitting item
 /// moves in and the cursor clears, with no hop; a misfit on the doll's 23 slots auto-equips
 /// (`0x5e89f3`), one off a worn slot going back instead (`0x5e89e5`). No split count is read on
@@ -88,7 +79,7 @@ pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, i
                 None => false,
             }
         }
-        Some(CursorPayload::Item(held)) if same_item(model, &held, id) => {
+        Some(CursorPayload::Item(held)) if super::holds_item_at(model, &held, EQUIPMENT_BAG, id) => {
             clear_cursor(model);
             true
         }
@@ -158,7 +149,7 @@ pub(super) fn equip_cursor_item(model: &mut crate::script::ModelGuard<'_>, id: i
     };
     // The 0-based slots -1 and 255 skip to the auto-equip (`0x51a46d`, `0x51a479`).
     if let Some(id) = u32::try_from(id).ok().filter(|&id| id != 0 && id != 0x100) {
-        if same_item(model, &held, id) {
+        if super::holds_item_at(model, &held, EQUIPMENT_BAG, id) {
             clear_cursor(model);
             return;
         }

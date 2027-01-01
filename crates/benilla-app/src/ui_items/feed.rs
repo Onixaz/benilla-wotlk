@@ -732,9 +732,7 @@ pub(crate) fn can_dual_wield(
     })
 }
 
-/// The equip-bypass test (`0x7082b0` -> `0x6d49c0`): a known spell whose Effect[0] is 155 (`0x9b`)
-/// passes its class, subclass and inventory-type masks for item `class`/`subclass` in 0-based `slot`
-/// (`0x7083f7`-`0x708485`).
+/// Whether a known spell with first effect 155 opens 0-based `slot` to `class`/`subclass` (`0x7083f7`-`0x708485`).
 pub(crate) fn equip_bypass_allows(
     actions: Option<&crate::ui_action::PlayerActions>,
     spells: Option<&crate::ui_action::Spells>,

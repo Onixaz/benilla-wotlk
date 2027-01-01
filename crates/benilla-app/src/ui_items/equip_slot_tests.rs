@@ -746,9 +746,7 @@ fn a_record_landing_while_the_item_is_held_opens_its_slots() {
     assert_eq!(h.eval("return tostring(CursorHasItem())"), "1");
 }
 
-/// The slot check reads class, subclass and `InventoryType` from the `Item.dbc` row
-/// (`0x7082dc`-`0x7082f6`), never the cached record's copy, and the flags from the cached record
-/// (`0x708364`, `0x70838e`).
+/// Class, subclass and type come from the `Item.dbc` row (`0x7082dc`), the flags from the cached record (`0x708364`).
 #[test]
 fn the_slot_check_reads_item_dbc_for_type_and_the_record_for_flags() {
     let mut h = Hands::holding(&[(PACK, 300, GREATSWORD)]);
@@ -802,9 +800,7 @@ fn a_missing_item_dbc_row_refuses_every_slot() {
     );
 }
 
-/// The bank vault and keyring slots picked up through `PickupInventoryItem` send the player-array
-/// slot one below their live id both ways: slot 40 is wire 39, slot 87 is wire 86 (`0x5e89c0`,
-/// `0x6dfb68`-`0x6dfc04`), and a misfit off the vault auto-equips from wire 39 (`0x6dfe89`).
+/// A vault or keyring slot goes out as its live id less one, both ways (`0x5e89c0`) and auto-equipped (`0x6dfe89`).
 #[test]
 fn the_vault_and_keyring_send_their_array_slots_both_ways() {
     const RING: Kind = (4, 0, 11, 0);
@@ -935,9 +931,7 @@ fn a_held_bag_that_fills_leaves_the_bank_slots() {
     assert_eq!(h.eval("return CursorCanGoInSlot(69) and 'Y' or 'N'"), "Y");
 }
 
-/// The try-on's dual-wield read answers only while the pane's stored unit is the active player
-/// (`0x5984ee`, `0x5984f8`): the same one-handers take the off hand on the player's pane and the
-/// main hand on a pane whose unit is another (`0x598530`).
+/// The try-on reads dual wield only while the pane's unit is our player (`0x5984ee`, `0x5984f8`).
 #[test]
 fn a_pane_on_another_unit_reads_no_dual_wield() {
     for (unit, want) in [("player", (4u32, 5u32)), ("target", (5, 2))] {
@@ -964,9 +958,7 @@ fn a_pane_on_another_unit_reads_no_dual_wield() {
     }
 }
 
-/// The rebuild resets both hand structs to the unit's visible hands after seeding, whatever the
-/// seeding evicted (`0x598be9`-`0x598c4d`): the evicted two-hander still occupies the main hand,
-/// so the next one-hander takes the turn and the second goes to the off hand.
+/// The rebuild resets both hands to the visible items after seeding, evicted or not (`0x598be9`-`0x598c4d`).
 #[test]
 fn the_rebuild_resets_the_hands_from_the_visible_items() {
     let worn = [(MAIN, 1, GREATSWORD), (OFF, 2, OFF_SWORD)];

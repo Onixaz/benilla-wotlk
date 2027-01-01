@@ -196,9 +196,7 @@ pub(crate) fn slot_guid(
     }
 }
 
-/// The slot check's facts (`0x7082b0`): class, subclass and `InventoryType` off the `Item.dbc`
-/// row (`0x7082dc`-`0x7082f6`) and flags off the cached record (`0x708364`, `0x70838e`); neither
-/// present answers the unknown facts (`0x7082d8`, `0x7082e4`, `0x7082ec`, `0x7082fe`).
+/// The slot check's facts: the `Item.dbc` row (`0x7082dc`) and the cached record's flags (`0x708364`); unknown without both (`0x7082d8`, `0x7082fe`).
 pub(crate) fn equip_facts(
     flags: Option<u32>,
     row: Option<&benilla_formats::ItemDbcRow>,
