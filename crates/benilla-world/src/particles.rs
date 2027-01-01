@@ -59,6 +59,12 @@ impl ParticleTuning {
     }
 }
 
+/// Keeps an emitter's full rate at any distance: its flag `0x400000`, at which `0x97d8cf` jumps
+/// past the distance factor. A recursion model's child emitters never carry it (`0x97ae00` sets
+/// only their `0x1`).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct FullEmissionRate;
+
 /// One live particle, in the frame file flag `0x10` picks. Clear (world mode): `pos`/`vel` are
 /// world coordinates, Bevy axes (a transport's deck while riding one); the birth bakes bone pose,
 /// rotation, scale and position through the live emitter matrix and the draw folds nothing back

@@ -25,9 +25,9 @@ use super::motion::{
 };
 use super::parked::{self, ParkedObjects, ALLOC_EXPIRE, PARK_EXPIRE};
 use super::{
-    merge_store_fields, ActiveMover, FieldChanged, FreshSpawn, Guid, GuidIndex, MoveEventCue,
-    NetCommands, NetEntity, NetHandlerApp, ObjectStore, RemoteMotion, SelfGuid, SpeedChangeMessage,
-    Spline, UnitMoveModes, UnitSpeeds,
+    merge_store_fields, ActiveMover, ChannelChanged, FieldChanged, FreshSpawn, Guid, GuidIndex,
+    MoveEventCue, NetCommands, NetEntity, NetHandlerApp, ObjectStore, RemoteMotion, SelfGuid,
+    SpeedChangeMessage, Spline, UnitMoveModes, UnitSpeeds,
 };
 use crate::creature_anim::move_event::Repicks;
 use benilla_protocol::{CreateSpline, MoverState, TransportPose};
@@ -37,7 +37,10 @@ use benilla_protocol::{CreateSpline, MoverState, TransportPose};
 /// closure [`object_destroyed`] queues, not a message.
 fn gameobject_despawn_anim(guid: u64, commands: &mut Commands, index: &GuidIndex) {
     debug!("net: gameobject {guid:#x} despawn anim");
-    if let Some(&e) = index.0.get(&guid) {
+    // A GameObject's alone, a transport's too (`0x70bf13`, type mask `0x20`): AzerothCore also
+    // sends it for a DynamicObject, ahead of its destroy.
+    let gameobject = guid::is_gameobject(guid) || guid::is_transport(guid);
+    if let Some(&e) = index.0.get(&guid).filter(|_| gameobject) {
         commands
             .entity(e)
             .insert(crate::go_anim::DespawnAnimAnnounced);
@@ -98,6 +101,7 @@ pub(crate) struct Scene<'w, 's> {
     /// The world the bodies' hover query sweeps.
     facets: benilla_world::terrain_stream::WorldFacets<'w>,
     field_changes: MessageWriter<'w, FieldChanged>,
+    channel_changes: MessageWriter<'w, ChannelChanged>,
     speed_changes: MessageWriter<'w, SpeedChangeMessage>,
     self_moves: MessageWriter<'w, super::SelfMoveMessage>,
     /// A monster move on the unit we drive, which the mover builds on its own block.
@@ -1444,6 +1448,18 @@ fn take_monster_move(
         if let Some(e) = entity.filter(|_| bodied.is_some() || !rooted || transport.is_some()) {
             path_keeps_word(e, &sc.remote, &mut sc.modes, &mut sc.commands);
         }
+        // A falling path's install (`0x98c770`) ends the flight the word holds; a stop or a snap
+        // installs none. Queued behind the word the line above may only now insert.
+        let installs = !stop
+            && duration_ms != 0
+            && path.len() >= 2
+            && spline_flags & benilla_movement::spline::SNAPS == 0;
+        if let Some(e) = entity.filter(|_| falling && installs) {
+            sc.commands
+                .entity(e)
+                .entry::<UnitMoveModes>()
+                .and_modify(|mut word| word.stop_flying());
+        }
         // Every move drops an owed tier change (`0x73c8e0` clears the in-transition flag); a path
         // carrying `SPLINEFLAG_ANIMATION` owes its own (`0x6e9780`), which a body's path starts.
         if let Some(e) = entity {
@@ -1665,6 +1681,7 @@ fn driven_move(
         falling.then_some(start[2]),
         facing,
         cycle,
+        spline_flags & benilla_movement::spline::BACKWARD_PATH != 0,
     );
     // The packet's transport on our own unit too, which takes it off a seat (`0x73c926`).
     sc.commands
@@ -2235,8 +2252,10 @@ fn object_destroyed(guid: u64, commands: &mut Commands, index: &mut GuidIndex) {
                 if let Ok(mut ent) = world.get_entity_mut(e) {
                     ent.insert(crate::go_anim::PendingDestroy);
                 }
-            } else if let Ok(ent) = world.get_entity_mut(e) {
-                tear_down(ent);
+            } else if !crate::entities::dest_fx::hold_for_decay(world, e) {
+                if let Ok(ent) = world.get_entity_mut(e) {
+                    tear_down(ent);
+                }
             }
         });
     }
@@ -2320,9 +2339,9 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
 
 /// `SMSG_MONSTER_MOVE` or `SMSG_MONSTER_MOVE_TRANSPORT`: settles transport membership, snaps the
 /// facing, then attaches or clears the spline. With a `transport`, `start`, the path and an
-/// `Angle` facing are deck-local and the unit rides as a [`TransportRider`]; without one, a riding
-/// unit leaves the deck, as vmangos drops it (`MoveSplineInit.cpp:156-159`). `faces` is the unit's
-/// movement facing in the world, and `cue` animates its change of seat (`0x74b840`).
+/// `Angle` or `Spot` facing are deck-local and the unit rides as a [`TransportRider`]; without one,
+/// a riding unit leaves the deck, as vmangos drops it (`MoveSplineInit.cpp:156-159`). `faces` is the
+/// unit's movement facing in the world, and `cue` animates its change of seat (`0x74b840`).
 fn monster_move(
     guid: u64,
     transport: Option<u64>,
@@ -2367,8 +2386,8 @@ fn monster_move(
             falling,
         );
         // Transport membership, settled before any pose is read, and above the root gate, which
-        // refuses only the path. An `Angle` facing is deck-local (`MoveSplineInit.cpp:87`); a
-        // `Spot` or `Target` is not converted server-side, so it is rebased by the deck's yaw.
+        // refuses only the path. An `Angle` or a `Spot` facing is deck-local (`0x4f42a0`,
+        // `0x4f4460`); a `Target` is a unit in the world, rebased by the deck's yaw.
         let deck_yaw = |t: u64| {
             index
                 .0
@@ -2393,9 +2412,21 @@ fn monster_move(
         // forced there (`0x6f11e9`), else only from 3 yd off (`0x6e9470`).
         let forced = spline_flags & benilla_movement::spline::SNAPS != 0;
         if let Some(t) = transport {
+            let stood = || match riders.get(e) {
+                Ok(r) if r.transport_guid == t => Some(r.local_pos),
+                _ => {
+                    let deck = transforms.get(*index.0.get(&t)?).ok()?;
+                    let at = transforms.get(e).ok()?.translation - deck.translation;
+                    Some(bevy_to_wow(deck.rotation.inverse() * at))
+                }
+            };
             let local_facing = match facing {
                 MonsterMoveFacing::None => None,
                 MonsterMoveFacing::Angle(a) => Some(a),
+                // Both in the deck's frame.
+                MonsterMoveFacing::Spot(_) => {
+                    stood().and_then(|p| resolve_facing(facing, p, |_| None))
+                }
                 other => {
                     let target_pos = |g: u64| {
                         index
@@ -2404,7 +2435,7 @@ fn monster_move(
                             .and_then(|&te| transforms.get(te).ok())
                             .map(|tf| bevy_to_wow(tf.translation))
                     };
-                    // The world position anchors the bearing; the wire's `start` is deck-local.
+                    // The world position anchors the bearing to the target.
                     let world_pos = transforms.get(e).ok().map(|tf| bevy_to_wow(tf.translation));
                     world_pos
                         .and_then(|p| resolve_facing(other, p, target_pos))
@@ -2416,14 +2447,6 @@ fn monster_move(
             let held = match riders.get(e) {
                 Ok(r) if r.transport_guid == t => r.local_orientation,
                 _ => faces.zip(deck_yaw(t)).map_or(0.0, |(own, deck)| own - deck),
-            };
-            let stood = || match riders.get(e) {
-                Ok(r) if r.transport_guid == t => Some(r.local_pos),
-                _ => {
-                    let deck = transforms.get(*index.0.get(&t)?).ok()?;
-                    let at = transforms.get(e).ok()?.translation - deck.translation;
-                    Some(bevy_to_wow(deck.rotation.inverse() * at))
-                }
             };
             let end = path.last().copied().unwrap_or(start);
             let near = |p: &[f32; 3]| Vec3::from(*p).distance_squared(Vec3::from(end)) < 9.0;
@@ -2476,6 +2499,7 @@ fn monster_move(
                         falling.then(|| drawn.map_or(start[2], |p| p[2])),
                         facing,
                         cycle,
+                        spline_flags & benilla_movement::spline::BACKWARD_PATH != 0,
                     )
                 })
                 .flatten();
@@ -2523,6 +2547,7 @@ fn monster_move(
             falling.then(|| drawn.map_or(start[2], |p| p[2])),
             facing,
             cycle,
+            spline_flags & benilla_movement::spline::BACKWARD_PATH != 0,
         ) {
             Some(spline) => {
                 commands.entity(e).insert(spline).remove::<SplineStopped>();
@@ -3091,6 +3116,9 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         merged.keep_type_handlers();
     }
     stamp_repicks(sc, guid, merged.repicks);
+    if let Some(channel) = merged.channel {
+        sc.channel_changes.write(channel);
+    }
     // The entry watch (`0x707960`), the count watch (`0x707720`), the charges watch (`0x707880`), then the enchant watch (`0x708bd0`), each its own handler in field order.
     if let Some(old) = merged.item_entry {
         item_entry_watch(sc, guid, old);
@@ -4299,7 +4327,7 @@ fn merge_into(
     let copy = store.unit_mount_copy();
     let mut mount_zeroed = false;
     let mut loot_repicks = false;
-    merge_store_fields(store, delta, entity, guid, |e| {
+    merged.channel = merge_store_fields(store, delta, entity, guid, |e| {
         let repicks = crate::creature_anim::field_repicks(&e, own);
         // The loot flag's waits for the update's health.
         if e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS) {
@@ -4588,6 +4616,8 @@ struct Merged {
     combat_moved: Option<bool>,
     /// The unit's charm and summon halves that moved, `(field, old, new)` (`0x6d1970`).
     pet_edges: Vec<(u16, u32, u32)>,
+    /// A unit's channel object or spell moved.
+    channel: Option<ChannelChanged>,
     /// Our flags' taxi bit cleared: a landing.
     taxi_landed: bool,
     /// Our flags' stun bit moved (`0x728f78`).

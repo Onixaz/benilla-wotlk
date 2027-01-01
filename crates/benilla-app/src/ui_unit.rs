@@ -637,13 +637,11 @@ pub(crate) fn snapshot(
         // `UnitIsPVPFreeForAll`: `UNIT_FIELD_BYTES_2` byte 1 bit `0x4` (`0x60d03c`).
         is_pvp_ffa: store.0.unit_byte2_flags() & 0x4 != 0,
         pvp_sanctuary: store.0.unit_byte2_flags() & 0x8 != 0,
-        // No honor rank streams: 3.3.5a's `PLAYER_BYTES_3` bytes 2 and 3 are the PvP title and the
-        // arena faction.
         // `0x611c40`: 3.3.5a has no current PvP rank (`PLAYER_BYTES_3` byte 3 is arena faction).
         // The team digit of `PVP_RANK_<rank>_<team>`, from the race ([`race_pvp_team`]).
         pvp_team: store.0.unit_race().map_or(-1, race_pvp_team),
-        // No city-protector medal streams: 3.3.5a's `PLAYER_BYTES_3` byte 2 is the PvP title.
-        pvp_medal: 0,
+        // `PLAYER_BYTES_3` byte 2, the medal under a chosen title (`0x72a3ea`).
+        pvp_medal: store.0.player_pvp_medal().unwrap_or(0),
         // `PLAYER_CHOSEN_TITLE`, public, the title `UnitPVPName` shows (`0x72a290`).
         chosen_title: store.0.player_chosen_title(),
         // `is_player` and the creature-record fields come from [`enrich_unit`].

@@ -195,7 +195,7 @@ impl QuestRowLive<'_, '_> {
         };
         let completion = CompletionInputs {
             carried: caches.carried,
-            standing: &|faction| self.rewards.standing(&store.0, faction),
+            standing: &|faction| self.rewards.standing(faction),
             money: u64::from(store.0.player_money().unwrap_or(0)),
         };
         let misses = std::cell::RefCell::new(Vec::new());
@@ -304,7 +304,7 @@ impl QuestRowLive<'_, '_> {
                 count_of(&store.0, o, id, InventoryScope::QUEST_ITEMS)
             })
         };
-        let standing = |faction: u32| self.rewards.standing(&store.0, faction);
+        let standing = |faction: u32| self.rewards.standing(faction);
         let completion = CompletionInputs {
             carried: &carried,
             standing: &standing,
@@ -341,7 +341,7 @@ impl QuestRowLive<'_, '_> {
             get,
             &ObjectiveExtras {
                 gos: self.gos.as_deref(),
-                reputation: self.rewards.rep_objective(&store.0, t),
+                reputation: self.rewards.rep_objective(t),
                 female: store.0.unit_gender() == Some(1),
                 objectives_text: crate::npc_text::substitute(&t.objectives_text, &macros),
             },
@@ -534,7 +534,7 @@ fn plan(p: PlanInputs) -> Option<QuestLogPlan> {
     });
     let now = clock.and_then(|c| c.now_unix());
     let carried = |id: u32| count_of(&store.0, objects, id, InventoryScope::QUEST_ITEMS);
-    let standing = |faction: u32| rewards.standing(&store.0, faction);
+    let standing = |faction: u32| rewards.standing(faction);
     let completion = CompletionInputs {
         carried: &carried,
         standing: &standing,
@@ -738,7 +738,7 @@ fn auto_complete(
         return;
     };
     let carried = |id: u32| count_of(&store.0, &objects, id, InventoryScope::QUEST_ITEMS);
-    let standing = |faction: u32| rewards.standing(&store.0, faction);
+    let standing = |faction: u32| rewards.standing(faction);
     let inputs = CompletionInputs {
         carried: &carried,
         standing: &standing,

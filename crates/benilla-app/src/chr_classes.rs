@@ -36,3 +36,17 @@ fn load_chr_classes(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
         ),
     }
 }
+
+/// `table`'s rows in record order as the VM's `FillLocalizedClassList` reads them.
+pub(crate) fn ui_class_names(table: &ChrClasses) -> Vec<benilla_ui::script::ClassNames> {
+    table
+        .names()
+        .iter()
+        .map(|n| benilla_ui::script::ClassNames {
+            file: n.file.clone(),
+            name: n.name.clone(),
+            female: n.female.clone(),
+            male: n.male.clone(),
+        })
+        .collect()
+}

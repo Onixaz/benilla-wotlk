@@ -32,6 +32,8 @@ use benilla_assets::AssetSet;
 mod drift;
 mod query;
 #[cfg(test)]
+pub(crate) use query::detect_submersion;
+#[cfg(test)]
 mod real_data;
 mod spatial;
 mod surface;
@@ -42,6 +44,7 @@ pub use query::{
     FoamPatch, LiquidClaim, LiquidHit, LiquidSource, RoomPlacements, SubmergedEye, Underwater,
     WaterChunkInfo, WmoPool,
 };
+pub(crate) use query::{claim_in_doubt, liquid_from, room_claim};
 pub(crate) use spatial::{maintain_water_index, WaterIndex};
 pub use surface::LiquidBounds;
 pub(crate) use surface::{

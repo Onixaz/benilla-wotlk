@@ -92,8 +92,10 @@ fn load_entry(s: &UiScript, entry: &str, strict_templates: bool, no_warnings: bo
     // camera CVars at `OnLoad` and raises on a nil. A value a test already set stands.
     s.register_cvars(crate::cvars::registered_pairs());
     // A stock file may read the slot table at load, as `PaperDollItemSlotButton_OnLoad` does.
+    // And `Constants.lua` the class name tables, which `ChatConfigFrame.xml` formats.
     if super::reference_ui::is_chain_entry(entry) {
         super::reference_ui::seat_paperdoll_rows(s);
+        super::reference_ui::seat_class_names(s);
     }
     let path = entry.replace('\\', "/");
     let bytes = read(&path).unwrap_or_else(|| panic!("{entry}: not found"));

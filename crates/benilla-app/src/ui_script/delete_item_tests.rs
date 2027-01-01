@@ -23,6 +23,7 @@ fn one_item_backpack(item_id: u32, name: &str, quality: u32) -> ContainerState {
             gems: [0; 3],
             quest_item: false,
             start_quest: 0,
+            used_charges: false,
             duration_ms: None,
             petition: None,
             already_bound: false,

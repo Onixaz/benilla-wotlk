@@ -18,6 +18,17 @@ pub(super) struct Band<T> {
     values: Vec<T>,
 }
 
+#[cfg(test)]
+impl<T: Copy> Band<T> {
+    /// One value all day.
+    pub(super) fn flat(value: T) -> Self {
+        Self {
+            times: vec![0],
+            values: vec![value],
+        }
+    }
+}
+
 /// The shared band record: `ID, num, time[16], value[16]`, 34 fields, 136 bytes.
 pub(super) fn band_schema(name: &str, value: FieldType) -> Schema {
     let mut s = Schema::new(name);

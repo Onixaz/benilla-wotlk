@@ -33,10 +33,8 @@ use benilla_world::vis_chain::VisChainOnly;
 use super::{BoneAttach, DisplayModel, EntityPart, ModelHandle};
 #[cfg(test)]
 pub(super) use lifecycle::tests as lifecycle_tests;
-pub(super) use lifecycle::{advance_fx_anim, burst_decay, ANIM_HOLD};
-use lifecycle::{
-    decay_span, handle_fx_completion, update_clock, walk_window_ms, FxAnimLife, FxDecay, FxRelive,
-};
+pub(super) use lifecycle::{advance_fx_anim, burst_decay, FxAnimLife, FxRelive, ANIM_HOLD};
+use lifecycle::{decay_span, handle_fx_completion, update_clock, walk_window_ms, FxDecay};
 
 /// The missile's attach cascade for a model lacking the requested point: `0xf`, then `0x13`, then
 /// the unit root.
@@ -52,6 +50,23 @@ const PENDING_TIMEOUT: f32 = 10.0;
 #[derive(Resource, Default)]
 pub(crate) struct SpellFx {
     pub(crate) models: HashMap<String, DisplayModel>,
+}
+
+impl SpellFx {
+    /// One pass of a loaded effect model's first sequence, in seconds; `None` until it loads.
+    pub(crate) fn pass_of(&self, path: &str) -> Option<f32> {
+        self.models.get(path)?.first_seq_span
+    }
+
+    /// A loaded model at `path` whose pass takes `span` seconds.
+    #[cfg(test)]
+    pub(crate) fn load_for_tests(&mut self, path: &str, span: f32) {
+        let model = DisplayModel {
+            first_seq_span: Some(span),
+            ..super::empty_shell()
+        };
+        self.models.insert(path.to_string(), model);
+    }
 }
 
 /// Get-or-insert this path's cache entry and start its load: the only way to reach
@@ -206,6 +221,9 @@ pub(crate) struct EffectHost {
     pub detached: bool,
     /// A missile's own model, whose trails drain at its end.
     pub missile: bool,
+    /// Its emitters keep their full rate at any distance
+    /// ([`benilla_world::particles::FullEmissionRate`]).
+    pub full_rate: bool,
     /// Its parts cast into no shadow map: a shard, which is no map entity's model (`0x7bba55`).
     pub shadowless: bool,
     /// Its batches take the room's light through the root's node, as a map entity's do.
@@ -637,6 +655,9 @@ pub(crate) fn attach_effect_visuals_in(
             },
         );
         if let Some(cloud) = cloud {
+            if host.full_rate {
+                commands.entity(cloud).insert(particles::FullEmissionRate);
+            }
             scene.place(commands, cloud);
         }
     }
@@ -1170,6 +1191,14 @@ fn spell_has_root_aura(spells: Option<&crate::ui_action::Spells>, spell_id: u32)
 
 /// The spell attribute (`AttributesEx5`) that forces an effect's projected batches on.
 const SPELL_ATTR_EX5_FORCE_PROJECTION: u32 = 0x4000_0000;
+
+/// Whether the spell's kit effects keep their particles' full rate at any distance: a `Spell.dbc`
+/// missile id (column 227, record `+0x28c`) above 0 (`0x745312`-`0x74531b`, `0x802374`-`0x80237b`).
+pub(super) fn keeps_full_rate(spells: Option<&crate::ui_action::Spells>, spell_id: u32) -> bool {
+    spells
+        .and_then(|s| s.catalog.get(spell_id))
+        .is_some_and(|d| d.missile != 0)
+}
 
 /// Whether `spell_id`'s effects draw their projected batches whatever `projectedTextures` says
 /// (attribute ExE `0x40000000`, `0x6f9acf`, [`benilla_world::model_render::ForcedProjection`]).
@@ -1838,6 +1867,8 @@ pub(super) fn attach_spell_fx(
                     slot,
                     detached: planted,
                     missile: false,
+                    // Not the held missile model, which is made as a bare model (`0x722a3f`).
+                    full_rate: !held && keeps_full_rate(spells.as_deref(), inst.spell_id),
                     shadowless: false,
                     room_lit: false,
                     arm_clock_ms: Some(spawn_ms),
@@ -2135,6 +2166,66 @@ mod tests {
             ))
             .id();
         (app, unit, roots)
+    }
+
+    /// Whether the one emitter of a kit model of `spell_id` keeps its full rate: a kit's play, or
+    /// the held missile model.
+    fn kit_emitter_keeps_full_rate(spell_id: u32, held: bool) -> bool {
+        const PATH: &str = "Spells\\Emitter.mdx";
+        let (mut app, unit, _) = standing(&[]);
+        let spells = [(47801, 8), (133, 0)].map(|(id, missile)| {
+            let spell = benilla_formats::SpellDisplay {
+                missile,
+                ..Default::default()
+            };
+            (id, spell)
+        });
+        app.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(spells.into()),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        let mut dm = crate::entities::empty_shell();
+        dm.parts = Some(Vec::new());
+        dm.emitters = vec![plain_effects().0];
+        app.world_mut()
+            .resource_mut::<SpellFx>()
+            .models
+            .insert(PATH.into(), dm);
+        let precast = held.then_some(PrecastKey {
+            cast_count: 1,
+            seq: 1,
+            handed: false,
+        });
+        app.world_mut()
+            .get_mut::<FxAttached>(unit)
+            .unwrap()
+            .instances = vec![FxInstance {
+            spell_id,
+            path: PATH.into(),
+            // Planted in the world, which waits for no body.
+            tag: benilla_formats::WORLD_EFFECT_TAG,
+            precast,
+            root: None,
+            ..instance(Entity::PLACEHOLDER, true)
+        }];
+        app.update();
+        let mut q = app.world_mut().query_filtered::<
+            Has<benilla_world::particles::FullEmissionRate>,
+            With<benilla_world::particles::ParticleEmitter>,
+        >();
+        let marks: Vec<bool> = q.iter(app.world()).collect();
+        assert_eq!(marks.len(), 1, "one emitter");
+        marks[0]
+    }
+
+    /// A spell with a missile row plays its kits with effect flag `0x400000` (`0x745312`-
+    /// `0x74531b`); the held missile model is a bare model, made with no effect flags (`0x722a3f`).
+    #[test]
+    fn a_missile_spells_kit_models_keep_their_full_rate() {
+        assert!(kit_emitter_keeps_full_rate(47801, false));
+        assert!(!kit_emitter_keeps_full_rate(133, false), "no missile row");
+        assert!(!kit_emitter_keeps_full_rate(0, false), "no spell");
+        assert!(!kit_emitter_keeps_full_rate(47801, true), "the held model");
     }
 
     fn instances_of(app: &App, unit: Entity) -> Vec<(bool, Option<Entity>)> {

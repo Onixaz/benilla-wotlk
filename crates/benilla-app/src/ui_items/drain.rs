@@ -2331,6 +2331,7 @@ mod bind_confirm_tests {
                 gems: [0; 3],
                 quest_item: false,
                 start_quest: 0,
+                used_charges: false,
                 duration_ms: None,
                 petition: None,
                 already_bound: false,

@@ -50,38 +50,23 @@ pub(crate) struct RewardInputs<'w, 's> {
 
 impl RewardInputs<'_, '_> {
     /// A faction's raw standing, as the reference's reputation lookup (`0x5d05b0`) reads it: the
-    /// wire slot plus the race/class base, 0 without a slot.
-    pub(crate) fn standing(&self, store: &ObjectFields, faction: u32) -> i32 {
+    /// wire slot plus the store's base, 0 without a slot.
+    pub(crate) fn standing(&self, faction: u32) -> i32 {
         let Some(catalog) = self.factions.as_ref().map(|f| f.catalog()) else {
             return 0;
         };
         let Some(row) = catalog.faction_row(faction) else {
             return 0;
         };
-        let Ok(index) = usize::try_from(row.rep_index) else {
-            return 0;
-        };
-        let wire = self
-            .reputations
+        self.reputations
             .as_ref()
-            .and_then(|r| r.0.get(index))
-            .map_or(0, |&(_, s)| s);
-        let (race, class) = (
-            store.unit_race().unwrap_or(0),
-            store.unit_class().unwrap_or(0),
-        );
-        wire + row.base_for(race, class)
+            .map_or(0, |r| r.standing(row.rep_index))
     }
 
-    fn factions(
-        &self,
-        store: &ObjectFields,
-        rep: &QuestReputationRewards,
-        mask: u32,
-    ) -> Vec<(u32, i32)> {
+    fn factions(&self, rep: &QuestReputationRewards, mask: u32) -> Vec<(u32, i32)> {
         match (self.tables.as_ref(), self.factions.as_ref()) {
             (Some(t), Some(f)) => {
-                reward_factions(rep, mask, &t.0, f.catalog(), &|id| self.standing(store, id))
+                reward_factions(rep, mask, &t.0, f.catalog(), &|id| self.standing(id))
             }
             _ => Vec::new(),
         }
@@ -90,11 +75,7 @@ impl RewardInputs<'_, '_> {
     /// A reputation objective's leaderboard inputs (`0x5e1460`'s reputation arm): the faction's
     /// name, the player's rank and the needed rank (0..=7), and whether the standing meets the
     /// amount. `None` with no objective or no `Faction.dbc` row.
-    pub(crate) fn rep_objective(
-        &self,
-        store: &ObjectFields,
-        t: &QuestTemplate,
-    ) -> Option<(String, u8, u8, bool)> {
+    pub(crate) fn rep_objective(&self, t: &QuestTemplate) -> Option<(String, u8, u8, bool)> {
         let faction = t.rep_objective_faction;
         if faction == 0 {
             return None;
@@ -106,7 +87,7 @@ impl RewardInputs<'_, '_> {
             .faction_name_or_empty(faction)?
             .to_string();
         let amount = t.rep_objective_value as i32;
-        let standing = self.standing(store, faction);
+        let standing = self.standing(faction);
         Some((
             name,
             crate::ui_quest_log::standing_rank(standing),
@@ -169,7 +150,7 @@ impl RewardInputs<'_, '_> {
             talents: u32::try_from(t.reward_talents as i32).unwrap_or(0),
             arena_points: u32::try_from(t.reward_arena_points as i32).unwrap_or(0),
             title: self.title(store, t.reward_title, player_name),
-            factions: self.factions(store, &t.reputation, t.rep_no_spillover),
+            factions: self.factions(&t.reputation, t.rep_no_spillover),
         }
     }
 
@@ -191,7 +172,7 @@ impl RewardInputs<'_, '_> {
             talents: e.talents,
             arena_points: e.arena_points,
             title: self.title(store, e.title, player_name),
-            factions: self.factions(store, &e.reputation, e.rep_no_spillover),
+            factions: self.factions(&e.reputation, e.rep_no_spillover),
         }
     }
 }

@@ -228,6 +228,11 @@ impl LiquidAssets {
             .map(|e| e.material.clone())
     }
 
+    /// The row's `LightID`, 0 for a type with no row.
+    fn light_id(&self, liquid_type: u32) -> u32 {
+        self.types.get(liquid_type).map_or(0, |row| row.light_id)
+    }
+
     /// What a liquid of `liquid_type` takes from its row; the default for a type with no row.
     fn type_settings(&self, liquid_type: u32) -> TypeSettings {
         self.types
@@ -390,7 +395,15 @@ pub(crate) fn spawn_liquids<'a>(
     let Some(liquid) = liquid_assets else {
         return;
     };
+    // A chunk's layers arrive together, in its list's order.
+    let (mut last, mut layer) = (None, 0u8);
     for (lq, square, (chunk_x, chunk_y)) in liquids {
+        layer = if last == Some((chunk_x, chunk_y)) {
+            layer.saturating_add(1)
+        } else {
+            0
+        };
+        last = Some((chunk_x, chunk_y));
         // The scene fog: the ADT passes submit none and draw under the scene submit.
         let Some(material) = liquid.material(lq.liquid_type, lq.kind, LiquidPath::Adt) else {
             continue; // this kind's frames failed to load (warned at setup)
@@ -398,7 +411,9 @@ pub(crate) fn spawn_liquids<'a>(
         let Some(height_range) = lq.height_range else {
             continue; // every ADT layer carries its stored range (`0x7c5857`, `0x7c5a0f`)
         };
-        let info = wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk);
+        let mut info =
+            wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk).in_layer(layer);
+        info.light_id = liquid.light_id(lq.liquid_type);
         let foam = !lq.kind.is_fullbright(); // white surf is a water thing
         let water = foam.then(|| liquid.type_settings(lq.liquid_type));
         entities.push(
@@ -577,11 +592,9 @@ pub(crate) fn spawn_wmo_liquids<'a>(
             ))
             .id();
         // Every kind carries the swim grid, so lava and slime swim; their damage is not modelled.
-        commands.entity(surface).insert(wet_footprint(
-            lq,
-            &transform,
-            LiquidSource::WmoGroup(pool),
-        ));
+        let mut info = wet_footprint(lq, &transform, LiquidSource::WmoGroup(pool));
+        info.light_id = liquid.light_id(lq.liquid_type);
+        commands.entity(surface).insert(info);
         if !lq.kind.is_fullbright() {
             commands.entity(surface).insert(FoamPatch);
         }
@@ -830,6 +843,7 @@ mod tests {
                 flags: 0,
                 class: 2,
                 sound_id: 0,
+                light_id: 0,
                 vertex_format: None,
                 depth_ramp: None,
                 sheet: None,
@@ -1522,6 +1536,40 @@ mod tests {
         assert!((bounds.radius - (hi - center).length()).abs() < 1e-5);
     }
 
+    /// A chunk's layers are filed in its list order, so the first one over a body answers though
+    /// it is the higher (`0x7a0820`).
+    #[test]
+    fn an_adt_chunks_first_layer_answers_over_a_later_lower_one() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<LiquidMaterial>();
+        let sheets = [one_sheet([0.0, 0.0, 40.0]), one_sheet([0.0, 0.0, 4.0])];
+        let assets = adt_assets();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>| {
+                    spawn_liquids(
+                        &mut commands,
+                        sheets.iter().map(|lq| (lq, [0.0; 4], (2, 3))),
+                        Some(&assets),
+                        &mut meshes,
+                        &mut Vec::new(),
+                    );
+                },
+            )
+            .expect("the spawn system ran");
+        let world = app.world_mut();
+        let mut spawned = world.query::<&crate::liquid::WaterChunkInfo>();
+        let claim = crate::liquid::LiquidClaim::Outdoors;
+        let hit = crate::liquid::liquid_at(spawned.iter(world), [4.0, 4.0, 0.0], claim);
+        assert_eq!(hit.map(|h| h.surface_z), Some(40.0));
+    }
+
     /// The smallest MCLQ sheet `spawn_liquids` builds: 2×2 vertices at `at`.
     fn one_sheet(at: [f32; 3]) -> LiquidMesh {
         let [x, y, z] = at;
@@ -1615,6 +1663,7 @@ mod tests {
             flags: 0,
             class: 1,
             sound_id: 0,
+            light_id: 0,
             vertex_format: None,
             depth_ramp: None,
             sheet: None,

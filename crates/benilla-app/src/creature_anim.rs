@@ -1514,9 +1514,9 @@ pub(crate) use gesture::{select_gesture, Gesture, GestureQueue};
 mod driver;
 // A monster move's anim tier, applied at its effect start.
 mod spline_tier;
-pub(crate) use driver::oneshot_is_live;
 pub(crate) use driver::wound::KeyWound;
 use driver::{drive_animations, drive_ended_units, drive_hand_grip, wound::play_key_wounds};
+pub(crate) use driver::{live_oneshot_id, oneshot_is_live, refuses_wound_anim};
 pub(crate) use spline_tier::{
     fly_to_ground_ms, landing_start, PendingSplineTier, SplineDrowns, SplineTier,
 };
@@ -1528,7 +1528,7 @@ pub(crate) use events::{
     EffectSound, EventFrame,
 };
 
-/// The `$BTH` breath puffs in a snow zone.
+/// The `$BTH` breath: drunk and underwater bubbles, cold vapour.
 mod breath;
 use breath::{classify_breath, fire_breath};
 
@@ -1633,6 +1633,8 @@ pub(crate) struct AnimDriver {
     /// A masked upper-body one-shot on the SpineLow bone while bone 0 drives the legs; a
     /// full-body one lives in `Mode::Swing` until locomotion transplants it here.
     overlay: Option<Overlay>,
+    /// `[unit+0xa30] & 0x10000`: the last sheath reconcile to decide it let held props show.
+    clip_allows_props: bool,
     /// What a wound a model's key raises later in the frame plays from; `None` while dead.
     flinch: Option<driver::wound::Flinch>,
     /// What started last frame's fall, whose change to a jump is the jump event (`0x73ed7b`).
@@ -1923,6 +1925,8 @@ impl Default for AnimDriver {
             sheath_swap: None,
             sheath_animate_from: None,
             overlay: None,
+            // The first play's reconcile settles it.
+            clip_allows_props: true,
             flinch: None,
             fall: None,
             fall_loud: false,
@@ -1969,6 +1973,15 @@ impl AnimDriver {
     pub(crate) fn playing_gait(id: u16) -> Self {
         Self {
             gait: Some(id),
+            ..Self::default()
+        }
+    }
+
+    /// A driver in the full-body one-shot `id`, for the same.
+    #[cfg(test)]
+    pub(crate) fn in_one_shot(id: u16) -> Self {
+        Self {
+            mode: Mode::Swing { id, under: None },
             ..Self::default()
         }
     }
@@ -2092,7 +2105,7 @@ impl Plugin for CreatureAnimPlugin {
         // breath (`0x71fa90` at `0x73dadc`, from the sorted-models pass `0x793450` at `0x79ab2f`) off
         // the area this frame's world update located, ahead of the time advance that fires its
         // keys (`0x81c9c0` at `0x79ac08`); the keys' handlers run inside that walk, so the ranged
-        // prop's flex, the release key's latch, the nock latch, the breath's puff and the swing
+        // prop's flex, the release key's latch, the nock latch, the breath's effect and the swing
         // impacts follow it.
         app.add_systems(
             PostUpdate,
@@ -2165,6 +2178,8 @@ impl Plugin for CreatureAnimPlugin {
             .init_resource::<MorphLatch>()
             // The kit plays waiting on a beam, held and played by the cast router.
             .init_resource::<BeamKitWaits>()
+            // The held props a drawn weapon or a cast has cleared.
+            .init_resource::<spell_visual::held_prop::HandProps>()
             .add_systems(
                 Startup,
                 (
@@ -2210,6 +2225,8 @@ impl Plugin for CreatureAnimPlugin {
                     // The move's tier and its ToFly/ToGround one-shot, before the driver reads them.
                     (spline_tier::apply_spline_tiers, flourish_to_anim).chain(),
                     drive_animations,
+                    // Behind the driver, whose sheath state and reconcile it reads.
+                    spell_visual::held_prop::gate_held_props,
                     // Behind the driver, whose plays set the sheath state it tests (`0x715ba3`).
                     crate::weapon_trail::fire_weapon_trails,
                     drive_hand_grip,
@@ -2242,7 +2259,11 @@ impl Plugin for CreatureAnimPlugin {
 }
 
 /// The id this model plays for `id` (`0x826350`); identity until `AnimationData.dbc` loads.
-fn resolved_id(anims: &ModelAnimations, id: u16, catalog: Option<&AnimDataCatalog>) -> u16 {
+pub(crate) fn resolved_id(
+    anims: &ModelAnimations,
+    id: u16,
+    catalog: Option<&AnimDataCatalog>,
+) -> u16 {
     resolved(anims, id, catalog).id
 }
 

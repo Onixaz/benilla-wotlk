@@ -18,6 +18,9 @@
 
 use mlua::{Lua, Value};
 
+/// The chunk name of the Lua that stands in for the reference's C autocomplete.
+pub(super) const CHUNK: &str = "=autocomplete";
+
 const AUTOCOMPLETE: &str = r##"
 local matches, interacted = ...
 local band, strlower = bit.band, string.lower
@@ -188,7 +191,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         Ok(out)
     })?;
     lua.load(AUTOCOMPLETE)
-        .set_name("=autocomplete")
+        .set_name(CHUNK)
         .call::<()>((matches, interacted))
 }
 

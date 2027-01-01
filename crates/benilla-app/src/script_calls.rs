@@ -1309,9 +1309,14 @@ fn apply_one(
         if let Some(held) = appliers.p3().ladder.take_held() {
             if let Some(unit) = appliers.p7().pick_for_cast(held, ui) {
                 let mut cast = appliers.p3();
-                let ctx = cast
-                    .targeting
-                    .context_at(crate::spell::cast_target::Aim::Unit(Some(unit)));
+                let ctx = match held.pet {
+                    Some(pet) => cast
+                        .targeting
+                        .pet_context(pet, Some(unit), held.owner_casts),
+                    None => cast
+                        .targeting
+                        .context_at(crate::spell::cast_target::Aim::Unit(Some(unit))),
+                };
                 cast.ladder.resume_after_pick(held, &ctx);
             }
         }
@@ -2809,6 +2814,153 @@ mod tests {
         let mut bar = world.resource_mut::<crate::ui_pet::PetBar>();
         bar.spells.pet_guid = pet_guid;
         bar.spells.bar[0] = PetActionEntry::from(spell | (u32::from(PET_ACT_ENABLED) << 24));
+    }
+
+    const POSSESSED_PET: u64 = 0x52;
+
+    /// A possessed pet beside `MOB`, with `spell` in its bar's slot one and in the catalog.
+    fn with_pet_ability(f: &mut Frame, attributes_ex: u32, attributes_ex6: u32) {
+        const CLAW: u32 = 16827;
+        with_controlled_pet(f, POSSESSED_PET, CLAW);
+        let world = f.app.world_mut();
+        let pet = world.resource::<GuidIndex>().0[&POSSESSED_PET];
+        world
+            .entity_mut(pet)
+            .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                (HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                // Possessed by us, so the press runs the cast attempt (`0x5d4413`).
+                (FLAGS, 0x0100_0008),
+                (TEMPLATE, OURS),
+                (benilla_protocol::field::FIELD_UNIT_CHARMEDBY, ME as u32),
+                (benilla_protocol::field::FIELD_UNIT_CHARMEDBY + 1, 0),
+            ])));
+        let claw = benilla_formats::SpellDisplay {
+            attributes_ex,
+            attributes_ex6,
+            implicit_target_a1: 6,
+            ..Default::default()
+        };
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays([(CLAW, claw)].into()),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+    }
+
+    /// The selections and the pet's casts sent, in wire order.
+    fn pet_wire(f: &Frame) -> Vec<(&'static str, u64)> {
+        f.rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::SetSelection { guid } => Some(("select", guid)),
+                ClientCommand::PetCastSpell {
+                    target: benilla_protocol::messages::UseItemTarget::Unit(guid),
+                    ..
+                } => Some(("pet cast", guid)),
+                ClientCommand::CastSpell { .. } | ClientCommand::AttackSwing { .. } => {
+                    Some(("player", 0))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The cast attempt's attack pick on a casting pet (`0x80d623`-`0x80d67c`): with no target or a
+    /// friendly one it selects the nearest enemy and casts at it; a hostile selection is kept.
+    #[test]
+    fn a_pets_attack_ability_picks_its_target() {
+        for (case, selected_before, old, wire) in [
+            (
+                "no target",
+                false,
+                FRIEND,
+                vec![("select", MOB), ("pet cast", MOB)],
+            ),
+            (
+                "friendly target",
+                true,
+                FRIEND,
+                vec![("select", MOB), ("pet cast", MOB)],
+            ),
+            ("hostile target", true, FOE, vec![("pet cast", OLD)]),
+        ] {
+            let mut f = frame(selected_before);
+            with_factions(&mut f, old, &[]);
+            spawn_mob(&mut f, &[(TEMPLATE, FOE)]);
+            with_pet_ability(&mut f, 0x200, 0);
+            run(&mut f, "CastPetAction(1)");
+            assert_eq!(pet_wire(&f), wire, "{case}");
+        }
+    }
+
+    /// The pick is skipped while the pet attacks (`0x80d648`) and for a spell that is no attack
+    /// ability (`0x7fcc70`): the friendly selection stands.
+    #[test]
+    fn a_pet_attacking_or_with_no_attack_ability_picks_nothing() {
+        for (case, attacking, attributes_ex) in
+            [("attacking", true, 0x200), ("no attack ability", false, 0)]
+        {
+            let mut f = frame(true);
+            with_factions(&mut f, FRIEND, &[]);
+            spawn_mob(&mut f, &[(TEMPLATE, FOE)]);
+            with_pet_ability(&mut f, attributes_ex, 0);
+            if attacking {
+                let world = f.app.world_mut();
+                let pet = world.resource::<GuidIndex>().0[&POSSESSED_PET];
+                world
+                    .entity_mut(pet)
+                    .insert(crate::creature_anim::Engaged(OLD));
+            }
+            run(&mut f, "CastPetAction(1)");
+            assert!(pet_wire(&f).iter().all(|c| c.0 != "select"), "{case}");
+            assert_eq!(selected(&f), Some(OLD), "{case}");
+        }
+    }
+
+    /// A refused pick ends the pet's attempt (`0x80d66a`-`0x80d67c`) with the validator's line and
+    /// no packet: with nothing to attack, and under `AttributesEx6 & 0x10000000`, which leaves the
+    /// nearest enemy unsearched (`0x80d636`-`0x80d645`).
+    #[test]
+    fn a_pets_refused_pick_sends_nothing() {
+        for (case, enemy, attributes_ex6) in [
+            ("nothing to attack", false, 0),
+            ("no search", true, 0x1000_0000),
+        ] {
+            let mut f = frame(false);
+            if enemy {
+                spawn_mob(&mut f, &[]);
+            }
+            with_pet_ability(&mut f, 0x200, attributes_ex6);
+            errors(&mut f);
+            run(&mut f, "CastPetAction(1)");
+            assert_eq!(pet_wire(&f), vec![], "{case}");
+            assert_eq!(selected(&f), None, "{case}");
+            assert_eq!(errors(&mut f), vec!["ERR_NO_ATTACK_TARGET"], "{case}");
+        }
+    }
+
+    /// `AttributesEx6 & 0x10000000` turns the search off for the player's pick too (`0x80d645`).
+    #[test]
+    fn a_no_search_strike_selects_no_enemy() {
+        let mut f = frame(false);
+        spawn_mob(&mut f, &[]);
+        with_strike(&mut f);
+        let strike = benilla_formats::SpellDisplay {
+            attributes_ex: 0x200,
+            attributes_ex6: 0x1000_0000,
+            implicit_target_a1: 6,
+            ..Default::default()
+        };
+        f.app.world_mut().insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(SINISTER_STRIKE, strike)].into(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        run(&mut f, "UseAction(1)");
+        assert_eq!(strike_wire(&f), vec![]);
+        assert_eq!(selected(&f), None);
+        assert_eq!(errors(&mut f), vec!["ERR_NO_ATTACK_TARGET"]);
     }
 
     /// 12340's pet-action send runs the attack validator with its messages off (`0x5d44f4`), so an

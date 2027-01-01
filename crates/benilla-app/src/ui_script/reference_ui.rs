@@ -193,6 +193,32 @@ pub(crate) fn seat_paperdoll_rows(script: &benilla_ui::script::UiScript) {
     }
 }
 
+/// Seat `ChrClasses.dbc`'s names off the process chain on a VM born without them (a test's, the
+/// addon harness's), as the world's VMs get them at birth: stock `Constants.lua:87-88` fills
+/// `LOCALIZED_CLASS_NAMES_MALE` and `_FEMALE` from them at load, and the reference always has the
+/// table (a static client database), so `ChatConfigFrame.xml`'s class colour legend formats a
+/// name for every token of `CLASS_SORT_ORDER`, which raises on a nil (`0x818304`). A VM holding
+/// rows keeps them.
+pub(crate) fn seat_class_names(script: &benilla_ui::script::UiScript) {
+    static ROWS: OnceLock<Option<Vec<benilla_ui::script::ClassNames>>> = OnceLock::new();
+    if script.has_class_names() {
+        return;
+    }
+    let rows = ROWS.get_or_init(|| {
+        let chain = chain()?;
+        match benilla_formats::read_chr_classes(chain) {
+            Ok(table) => Some(crate::chr_classes::ui_class_names(&table)),
+            Err(e) => {
+                warn!("ui_script: ChrClasses.dbc unavailable: {e:#}");
+                None
+            }
+        }
+    });
+    if let Some(rows) = rows {
+        script.set_class_names(rows.clone());
+    }
+}
+
 /// Files a test lays over the chain, per test thread: an entry with bytes reads as a chain file,
 /// one with `None` as a file the chain lacks, and any other path falls through to the chain.
 #[cfg(test)]
@@ -272,6 +298,122 @@ mod tests {
                 row.name
             );
         }
+    }
+
+    /// A bare VM takes `ChrClasses.dbc`'s names off the install, so stock `Constants.lua` fills
+    /// `LOCALIZED_CLASS_NAMES_MALE` with every row's token, as the reference's static table does;
+    /// a VM given rows keeps its own.
+    #[test]
+    fn a_bare_vm_fills_the_class_tables_from_the_installs_rows() {
+        let _data = benilla_formats::wow_data_or_skip!();
+        let table = benilla_formats::read_chr_classes(super::chain().expect("chain"))
+            .expect("ChrClasses.dbc");
+        assert!(!table.names().is_empty());
+        let s = UiScript::new().unwrap();
+        super::seat_class_names(&s);
+        // 12340's pick (0x7159e0): the asked gender's column, else the other's, else the name.
+        let pick = |first: &str, second: &str, name: &str| -> String {
+            [first, second, name]
+                .into_iter()
+                .find(|t| !t.is_empty())
+                .unwrap_or_default()
+                .to_owned()
+        };
+        for row in table.names() {
+            let got: (String, String) = s
+                .eval(&format!(
+                    "local m, f = {{}}, {{}} FillLocalizedClassList(m, false) \
+                     FillLocalizedClassList(f, true) return m[{0:?}], f[{0:?}]",
+                    row.file
+                ))
+                .unwrap();
+            let want = (
+                pick(&row.male, &row.female, &row.name),
+                pick(&row.female, &row.male, &row.name),
+            );
+            assert_eq!(got, want, "{}", row.file);
+        }
+
+        let own = UiScript::new().unwrap();
+        own.set_class_names(vec![
+            benilla_ui::script::ClassNames {
+                file: "WARRIOR".into(),
+                name: "Own".into(),
+                female: "Own female".into(),
+                male: "Own male".into(),
+            },
+            benilla_ui::script::ClassNames {
+                file: "PRIEST".into(),
+                name: "Own priest".into(),
+                female: "Own priestess".into(),
+                male: String::new(),
+            },
+        ]);
+        super::seat_class_names(&own);
+        let got: (String, String, String, String, Option<String>) = own
+            .eval(
+                "local m, f = {}, {} FillLocalizedClassList(m) FillLocalizedClassList(f, true) \
+                 return m.WARRIOR, f.WARRIOR, m.PRIEST, f.PRIEST, m.MAGE",
+            )
+            .unwrap();
+        assert_eq!(
+            got,
+            (
+                "Own male".into(),
+                "Own female".into(),
+                "Own priestess".into(),
+                "Own priestess".into(),
+                None
+            ),
+            "its own rows stand, each gender's column picked as 12340 picks it"
+        );
+    }
+
+    /// Both stock class colour legends (`ChatConfigFrame.xml`'s `ClassColorLegendTemplate`) load
+    /// without a raise and name every class of `CLASS_SORT_ORDER` after its colour: the template
+    /// formats `LOCALIZED_CLASS_NAMES_MALE[token]` with `%s`, which raises on a nil (`0x818304`).
+    #[test]
+    fn the_stock_class_colour_legends_name_every_class() {
+        let _data = benilla_formats::wow_data_or_skip!();
+        let s = crate::ui_script::test_ui::stock_ui(1024.0, 768.0);
+        for legend in [
+            "ChatConfigChatSettingsClassColorLegend",
+            "ChatConfigChannelSettingsClassColorLegend",
+        ] {
+            let bad: Vec<String> = s
+                .eval(&format!(
+                    "local out = {{}} \
+                     for i, token in ipairs(CLASS_SORT_ORDER) do \
+                       local name = LOCALIZED_CLASS_NAMES_MALE[token] \
+                       local got = {legend}.classStrings[i]:GetText() or '' \
+                       if type(name) ~= 'string' or name == '' \
+                         or got:sub(1, 4) ~= '|cff' or not got:find(name, 11, true) then \
+                         out[#out + 1] = token .. ': ' .. got \
+                       end \
+                     end return out"
+                ))
+                .unwrap();
+            assert!(bad.is_empty(), "{legend}: {bad:?}");
+        }
+        assert!(s.errors().is_empty(), "errors: {:?}", s.errors());
+    }
+
+    /// A kit that loads stock `Constants.lua` without the core loader gets the class tables too.
+    #[test]
+    fn a_kit_loading_the_constants_gets_the_class_tables() {
+        let _data = benilla_formats::wow_data_or_skip!();
+        let s = UiScript::new().unwrap();
+        crate::ui_script::test_ui::load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+        crate::ui_script::test_ui::load_ui(&s, "Interface\\FrameXML\\Constants.lua");
+        let n: i64 = s
+            .eval(
+                "local n = 0 for _, token in ipairs(CLASS_SORT_ORDER) do \
+                   if type(LOCALIZED_CLASS_NAMES_MALE[token]) == 'string' \
+                     and type(LOCALIZED_CLASS_NAMES_FEMALE[token]) == 'string' then n = n + 1 end \
+                 end return n",
+            )
+            .unwrap();
+        assert_eq!(n, 10, "every token of CLASS_SORT_ORDER has both names");
     }
 
     /// The UI globals saved per character are exactly the ones the stock files `RegisterForSave`,

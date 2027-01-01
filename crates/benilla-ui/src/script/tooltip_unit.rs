@@ -1,7 +1,7 @@
 //! The engine unit tooltip, in the reference builder's line order: the name (gold, decorated as
 //! `UnitPVPName`'s is; FrameXML recolours it by reaction), a player's guild, the creature subtitle,
 //! the owner line, the level line,
-//! the faction name, then "PvP", "Skinnable", "Civilian" and "Leader", then the quests it counts
+//! the faction name, then "PvP", "Skinnable" and "Leader", then the quests it counts
 //! for, with health on the `<name>StatusBar` child. The world mouseover drives it through
 //! [`super::UiScript::world_tooltip_unit`]; unit-frame hovers call `SetUnit` from Lua.
 
@@ -11,13 +11,12 @@ use super::object::frame_handle_of;
 use super::tooltip::{
     add_texture, append_line, clear_content, fire_cleared, set_owner_core, show_or_hide_empty,
 };
-use super::unit::{is_civilian_kill, level_reads_unknown, unknownobject};
+use super::unit::{level_reads_unknown, unknownobject};
 use super::{KindState, UnitState};
 use crate::strings::{fill, Arg};
 use crate::widget::{FrameHandle, TooltipAnchor};
 
 const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 const RED: [f32; 4] = [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0];
 /// `(1, 0, 0)`, the unknown opener's line (`0x6269a6`).
 const PURE_RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -191,6 +190,11 @@ fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::
         Some(name) => super::pvp::pvp_name(lua, &u, name),
         None => unknownobject(lua)?.to_str()?.to_string(),
     };
+    // A player from another realm reads "title - realm" (`0x6213b2`, `"%s - %s"` at `0x9e6928`).
+    let title = match crate::script::read_live(|l| l.player_realm(u.guid)).flatten() {
+        Some(realm) => format!("{title} - {realm}"),
+        None => title,
+    };
     append_line(lua, this, (title, GOLD), None, false)?;
     // A player's guild under the name, white (`0x621468`): the guild cache's record, asked on a
     // miss with this tooltip's rebuild as the callback (`0x62145b`, `0x61ddd0`).
@@ -236,10 +240,6 @@ fn render_unit_state(lua: &Lua, this: &Table, unit: Option<UnitState>) -> mlua::
     // set.
     if let Some(text) = u.skinnable.and_then(|key| crate::strings::global(lua, key)) {
         append_line(lua, this, (text, RED), None, false)?;
-    }
-    // "Civilian": PvP-flagged, a civilian, hostile, and grey to kill.
-    if is_civilian_kill(&u, player_level) {
-        append_line(lua, this, ("Civilian".into(), GREEN), None, false)?;
     }
     // "Leader": PvP-flagged and a racial leader, no other gate.
     if u.racial_leader && u.pvp {

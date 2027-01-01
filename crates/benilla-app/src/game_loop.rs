@@ -314,7 +314,8 @@ pub(crate) enum IdleHandler {
     Client,
     /// `0x52af40`, the UI idle: a pending `/reload` (`0x52b03e`), then, in a call that did not
     /// reload ([`UiIdleStep`]), the power regen's rune tick (`0x52b21a`; its predicted-power legs
-    /// `0x728a5e`-`0x728a87` are #1693), the quest watch timers (`0x52b229`), the dynamic macros
+    /// `0x728a5e`-`0x728a87` are #1693), the held chat lines (`0x52b224` -> `0x5098b0`), the quest
+    /// watch timers (`0x52b229`), the dynamic macros
     /// (`0x52b22e` -> `0x566660`), the unique signals (`0x52b247` -> `0x614760`) and the idle
     /// logout, sit and AFK legs (`0x52b273`-`0x52b349`).
     Ui,

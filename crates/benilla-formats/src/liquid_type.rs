@@ -22,6 +22,8 @@ const FLAGS: usize = 2;
 /// `SoundBank`: 0 water, 1 ocean, 2 magma, 3 slime.
 const SOUND_BANK: usize = 3;
 const SOUND_ID: usize = 4;
+/// `LightID`, at `+0x28`: the `LightParams` row that lights the eye inside this liquid (`0x7f32ea`).
+const LIGHT_ID: usize = 10;
 const MATERIAL_ID: usize = 14;
 const TEXTURES: std::ops::RangeInclusive<usize> = 15..=20;
 /// `Int[0]`: which depth table the swatch V reads (the reference's depth-coordinate tables).
@@ -144,6 +146,8 @@ pub struct LiquidTypeRow {
     pub class: u32,
     /// The `SoundEntries` kit looped near this liquid.
     pub sound_id: u32,
+    /// The `LightParams` row that alone lights an eye in this liquid; 0 for none (`0x7f32e0`).
+    pub light_id: u32,
     /// The material's vertex format; `None` where the material row is missing.
     pub vertex_format: Option<VertexFormat>,
     /// The depth table index; `None` where the material takes no depth (the reference's caller
@@ -287,6 +291,7 @@ pub fn load_liquid_types(chain: &Chain) -> Result<LiquidTypes> {
                 flags: u32_at(r, FLAGS).unwrap_or(0),
                 class: u32_at(r, SOUND_BANK).unwrap_or(0),
                 sound_id: u32_at(r, SOUND_ID).unwrap_or(0),
+                light_id: u32_at(r, LIGHT_ID).unwrap_or(0),
                 vertex_format,
                 depth_ramp,
                 sheet: str_at(&rs, r, *TEXTURES.start()).filter(|t| t.contains("%d")),

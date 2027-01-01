@@ -75,36 +75,38 @@ pub const MAX_RANKS: u32 = 10;
 const CONTROL_RANKS: u32 = 17;
 
 /// `GetGuildRosterLastOnline`'s four units, decomposed from the roster's one `f32` of days offline
-/// (`0x5cabb0`).
+/// (`0x5cabb0`). Each is an `_ftol2`, so a signed 32-bit integer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LastOnline {
-    pub years: u32,
-    pub months: u32,
-    pub days: u32,
-    pub hours: u32,
+    pub years: i32,
+    pub months: i32,
+    pub days: i32,
+    pub hours: i32,
 }
 
-/// Days offline decomposed as `GetGuildRosterLastOnline` does (`0x5cabb0`): each step truncated,
-/// the remainder after months narrowed to f32. The stock frame shows only the largest non-zero
-/// unit, and all zeroes as under an hour (`FriendsFrame.lua:957-978`).
+/// Days offline decomposed as `GetGuildRosterLastOnline` does (`0x5cabb0`): each step an `_ftol2`
+/// (`0x5cac3c`, `0x5cac57`, `0x5cac6d`, `0x5cacae`: truncation, 0x80000000 for NaN and past the
+/// i32 range), so a negative count of days answers negative units. The days are cast from the
+/// remainder after months as computed; only the hours' subtraction reads it narrowed to f32
+/// (`0x5cac6a` stores it, `0x5caca5` reads it back). The stock frame shows only the largest
+/// non-zero unit, and all zeroes as under an hour (`FriendsFrame.lua:957-978`).
 pub fn last_online(days: f32) -> LastOnline {
-    if days.is_nan() || days <= 0.0 {
-        return LastOnline::default();
-    }
-    // f64 for the reference's x87 extended precision; it multiplies by f32 reciprocals.
+    use super::binding_abi::ftol;
+    // f64 for the reference's x87 arithmetic, each product rounded once at the cast; it multiplies
+    // by f32 reciprocals (`0xa19ce8`, `0xa19ce0`).
     const PER_YEAR: f32 = 1.0 / 365.0;
     const PER_MONTH: f32 = 1.0 / 30.0;
     let days = f64::from(days);
-    let years = (days * f64::from(PER_YEAR)) as u32;
+    let years = ftol(days * f64::from(PER_YEAR));
     let rem = days - f64::from(years) * 365.0;
-    let months = (rem * f64::from(PER_MONTH)) as u32;
-    let rem = (rem - f64::from(months) * 30.0) as f32;
-    let day = rem as u32;
+    let months = ftol(rem * f64::from(PER_MONTH));
+    let rem = rem - f64::from(months) * 30.0;
+    let day = ftol(rem);
     LastOnline {
         years,
         months,
         days: day,
-        hours: ((rem - day as f32) * 24.0) as u32,
+        hours: ftol((f64::from(rem as f32) - f64::from(day)) * 24.0),
     }
 }
 
@@ -2009,6 +2011,25 @@ mod tests {
                 months: 1,
                 days: 5,
                 hours: 12,
+            }
+        );
+        // Each unit is an `_ftol2` (`0x5cac3c`..`0x5cacae`): a negative count truncates toward
+        // zero into negative units, and NaN is 0x80000000 in every one.
+        assert_eq!(
+            last_online(-1.5),
+            LastOnline {
+                days: -1,
+                hours: -12,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            last_online(f32::NAN),
+            LastOnline {
+                years: i32::MIN,
+                months: i32::MIN,
+                days: i32::MIN,
+                hours: i32::MIN,
             }
         );
     }

@@ -543,6 +543,11 @@ pub(super) fn spawn_wmo_gameobject_props(
                         // Parented, so the off-map hide and the despawn reach the flame; the sim
                         // writes its transform after the animate, so the parent never moves it.
                         commands.entity(entity).add_child(e);
+                        // A building's state sets keep their full rate (`0x70e7e2`, `0x7b69c0`),
+                        // and a set carried over had it on the model it came from; set 0 has not.
+                        if prop.role.is_some() {
+                            commands.entity(e).insert(particles::FullEmissionRate);
+                        }
                         emitters += 1;
                     }
                 }
@@ -678,5 +683,137 @@ mod tests {
             props.iter().map(groups).collect::<Vec<_>>(),
             [Some(vec![0]), Some(vec![1])]
         );
+    }
+
+    /// A model of one triangle with one emitter.
+    fn emitting_model() -> M2Model {
+        let geometry = benilla_formats::RenderSubmesh {
+            positions: vec![[0.0; 3]; 3],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0; 2]; 3],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let submesh = benilla_assets::ModelSubmesh {
+            geometry: Arc::new(geometry),
+            texture: None,
+            texture2: None,
+            skin_slot: None,
+            geoset_id: 0,
+            char_slot: None,
+            blend: benilla_formats::ModelBlend::Opaque,
+            two_sided: false,
+            interior: false,
+            emissive: false,
+            icon_slot: false,
+            sidn: None,
+            window: false,
+            additive: false,
+            env_map: false,
+            no_depth_write: false,
+            no_depth_test: false,
+            fog_policy: benilla_formats::FogPolicy::Scene,
+            billboard: None,
+            alpha_anim: None,
+            uv_anim: None,
+            uv_seq: None,
+            uv_rot_seq: None,
+            uv_scale_seq: None,
+            rgb_anim: None,
+            rgb_seq: None,
+            wmo_batch: None,
+            ground_quad: None,
+        };
+        M2Model {
+            submeshes: vec![submesh],
+            bounds: None,
+            collision: None,
+            hull: Default::default(),
+            emitters: vec![crate::entities::spell_fx::plain_effects().0],
+            ribbons: Vec::new(),
+            lights: Vec::new(),
+            skeleton: Default::default(),
+            inverse_bindposes: Handle::default(),
+            animations: None,
+            first_seq_span: None,
+            idle_seq_bounds: None,
+            sequences: Vec::new(),
+            attachments: Vec::new(),
+            attachment_visibility: Default::default(),
+            markers: Vec::new(),
+            portrait_camera: None,
+            portrait_camera_rejected: false,
+            camera0: None,
+            pane_camera: None,
+            cameras: Vec::new(),
+            string_anchors: None,
+            cch_marker: None,
+            global_flags: 0,
+        }
+    }
+
+    /// A building's state sets keep their emitters' full rate (`0x70e7e2`, `0x7b69c0`); set 0's
+    /// props thin out with distance.
+    #[test]
+    fn a_state_sets_emitters_keep_their_full_rate() {
+        use super::super::destructible::SetRole;
+        let marks = |role: Option<SetRole>| {
+            // A noop device backs the light buffer, which nothing here draws.
+            let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+            let light = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<Mesh>()
+                .init_asset::<M2Model>()
+                .init_asset::<benilla_assets::AdtTile>()
+                .init_asset::<benilla_assets::materials::WowModelMaterial>()
+                .init_resource::<benilla_world::model_forms::ModelForms>()
+                .init_resource::<benilla_world::model_render::ModelMaterials>()
+                .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+                .init_resource::<benilla_world::doodad_anim::TintAnimMaterials>()
+                .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+                .init_resource::<PropProbes>()
+                .insert_resource(benilla_world::lighting::SharedLightBuffer(light.into()))
+                .add_systems(Update, spawn_wmo_gameobject_props);
+            let model = emitting_model();
+            let submeshes = model.submeshes.clone();
+            let handle = app.world_mut().resource_mut::<Assets<M2Model>>().add(model);
+            app.world_mut().resource_scope(
+                |world, mut forms: Mut<benilla_world::model_forms::ModelForms>| {
+                    let mut meshes = world.resource_mut::<Assets<Mesh>>();
+                    forms.ensure_now_rigged(&handle, &submeshes, &mut meshes);
+                },
+            );
+            app.world_mut().spawn((
+                GlobalTransform::default(),
+                WmoProps(vec![WmoProp {
+                    handle,
+                    local: Transform::IDENTITY,
+                    interior: None,
+                    role,
+                    rooms: None,
+                }]),
+            ));
+            app.update();
+            let mut q = app.world_mut().query_filtered::<
+                Has<particles::FullEmissionRate>,
+                With<particles::ParticleEmitter>,
+            >();
+            q.iter(app.world()).collect::<Vec<bool>>()
+        };
+        for role in [
+            SetRole::Destruction,
+            SetRole::Impact,
+            SetRole::Ambient,
+            SetRole::Moved,
+        ] {
+            assert_eq!(marks(Some(role)), [true], "{role:?}");
+        }
+        assert_eq!(marks(None), [false]);
     }
 }

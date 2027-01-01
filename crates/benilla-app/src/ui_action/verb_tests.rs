@@ -368,6 +368,7 @@ fn a_melee_button_reaches_the_moving_bonus_while_both_units_run() {
                 facing_fixed: false,
                 fall_from: None,
                 cycle: None,
+                backward: false,
             });
         }
         app.world_mut()
@@ -1740,5 +1741,164 @@ fn the_arena_leg_skips_a_missing_template_or_map_row() {
         answers_on_map(Some(used_up()), &[(ARENA_MAP + 1, 4)]),
         LIT,
         "no Map.dbc row for the current map: no arena"
+    );
+}
+
+/// An item slot's `GetActionCooldown` (`0x5a8e40`) looks the template up with no ask
+/// (`0x5a8e96`), and reads nothing without one cached (`0x5a8e9d`). With no on-use block a worn
+/// copy, in any state (`0x5a86b0`, masks `0xa1` then `0x81`), is read by its own use spell
+/// (`0x8090c0`): it has none, and spell 0 has no `Spell.dbc` row, so the history answers cold
+/// (`0x807997`, `0x8079bf`). A copy only carried reads nothing (`0x809030`). Reading nothing
+/// leaves the verb's enable at its 0 (`0x5a91fa`). A macro bound to the item answers the same,
+/// with a category-0 GCD and the item's own record running throughout.
+#[test]
+fn an_item_slot_with_no_template_or_on_use_block_reads_as_12340() {
+    use benilla_protocol::field::{
+        FIELD_ITEM_DURABILITY, FIELD_ITEM_MAXDURABILITY, FIELD_ITEM_STACK_COUNT,
+        FIELD_OBJECT_ENTRY, FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_PACK_SLOT_1,
+    };
+    use benilla_protocol::messages::{ActionButton, ItemInfo, ItemSpellEntry, ACTION_KIND_MACRO};
+    use benilla_protocol::ObjectFields;
+
+    const RING: u32 = 5_001;
+    const RING_GUID: u64 = 0xF1;
+    const EQUIP_SPELL: u32 = 7_597;
+    const MACRO: u32 = 7;
+    const BADGE: u32 = 9_159;
+    #[derive(Clone, Copy)]
+    enum Held {
+        Carried,
+        Worn,
+        WornBroken,
+    }
+    let badge = || SpellDisplay {
+        start_recovery_ms: 1500,
+        ..Default::default()
+    };
+    let read = |cached: bool, held: Held| {
+        let mut app = food_app(false);
+        if cached {
+            // An equip block only: no on-use spell (`0x706b90`).
+            app.world_mut().resource_mut::<Items>().insert_template(
+                RING,
+                Some(ItemInfo {
+                    spells: vec![ItemSpellEntry {
+                        index: 0,
+                        spell_id: EQUIP_SPELL,
+                        trigger: 1,
+                        charges: 0,
+                        cooldown_ms: -1,
+                        category: 0,
+                        category_cooldown_ms: -1,
+                    }],
+                    use_spell: None,
+                    ..crate::items::test_template("Probe Ring")
+                }),
+            );
+        }
+        let durability = match held {
+            Held::WornBroken => 0,
+            _ => 30,
+        };
+        crate::items::test_spawn_item(
+            app.world_mut(),
+            RING_GUID,
+            ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_ENTRY, RING),
+                (FIELD_ITEM_STACK_COUNT, 1),
+                (FIELD_ITEM_DURABILITY, durability),
+                (FIELD_ITEM_MAXDURABILITY, 30),
+            ]),
+            false,
+        );
+        // Backpack slot 2, or the first finger (doll slot 10).
+        let field = match held {
+            Held::Carried => FIELD_PLAYER_PACK_SLOT_1 + 2,
+            Held::Worn | Held::WornBroken => FIELD_PLAYER_INV_SLOT_HEAD + 2 * 10,
+        };
+        let mut me = app
+            .world_mut()
+            .query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+        me.single_mut(app.world_mut())
+            .expect("our player")
+            .0
+            .merge(ObjectFields::from_pairs(&[(field, RING_GUID as u32)]));
+        let mut slots = app
+            .world_mut()
+            .resource_mut::<crate::ui_action::ActionSlots>();
+        slots.buttons.insert(
+            1,
+            ActionButton {
+                slot: 1,
+                action: RING,
+                kind: ACTION_KIND_ITEM,
+            },
+        );
+        slots.buttons.insert(
+            2,
+            ActionButton {
+                slot: 2,
+                action: MACRO,
+                kind: ACTION_KIND_MACRO,
+            },
+        );
+        app.world_mut()
+            .resource_mut::<crate::ui_macro::MacroBoundSpells>()
+            .0
+            .insert(MACRO, crate::ui_macro::BoundSpell::Item(RING));
+        app.world_mut().resource_mut::<Spells>().catalog =
+            benilla_formats::SpellCatalog::from_displays(
+                [(BADGE, badge()), (FOOD_SPELL, SpellDisplay::default())]
+                    .into_iter()
+                    .collect(),
+            );
+        let now = Instant::now();
+        let mut cooldowns = app.world_mut().resource_mut::<Cooldowns>();
+        assert!(cooldowns.start_gcd(
+            BADGE,
+            &badge(),
+            now,
+            &crate::spell::SpellModifiers::default(),
+            1.0
+        ));
+        cooldowns.apply_wire_item_cooldown(RING, FOOD_SPELL, now);
+        let mut script = UiScript::new().unwrap();
+        script.set_now(100.0);
+        app.insert_non_send_resource(script);
+        live_eval::<Vec<String>>(
+            &mut app,
+            "local out = {} \
+             local function put(s, d, e) out[#out + 1] = (s == 0 and '0' or 'armed') .. ',' \
+               .. d .. ',' .. e end \
+             put(GetActionCooldown(2)) \
+             put(GetActionCooldown(3)) \
+             return out",
+        )
+    };
+
+    assert_eq!(
+        read(false, Held::Carried),
+        ["0,0,0", "0,0,0"],
+        "no template, carried: nothing read"
+    );
+    assert_eq!(
+        read(false, Held::Worn),
+        ["0,0,0", "0,0,0"],
+        "no template, worn: nothing read"
+    );
+    assert_eq!(
+        read(true, Held::Carried),
+        ["0,0,0", "0,0,0"],
+        "no on-use block, carried: nothing read"
+    );
+    assert_eq!(
+        read(true, Held::Worn),
+        ["0,0,1", "0,0,1"],
+        "no on-use block, worn: read by spell 0, cold"
+    );
+    assert_eq!(
+        read(true, Held::WornBroken),
+        ["0,0,1", "0,0,1"],
+        "a broken worn copy is read too"
     );
 }

@@ -366,33 +366,51 @@ fn ready_idle_only_while_standing() {
 #[test]
 fn reconcile_priority_is_stow_over_draw() {
     // `& 4` stows unconditionally, even engaged (swimming mid-combat).
-    assert_eq!(reconcile_sheath(1, 42, 4, true, true, 1, false), Some(0));
+    assert_eq!(
+        reconcile_sheath(1, 42, 4, true, true, 1, false, None),
+        Some(0)
+    );
     // `& 0x10` stows before the engaged draw: fists need empty hands.
-    assert_eq!(reconcile_sheath(1, 25, 0x10, true, true, 1, false), Some(0));
+    assert_eq!(
+        reconcile_sheath(1, 25, 0x10, true, true, 1, false, None),
+        Some(0)
+    );
     // Engaged draws melee even on a flagless clip.
-    assert_eq!(reconcile_sheath(0, 0, 0, true, true, 0, false), Some(1));
+    assert_eq!(
+        reconcile_sheath(0, 0, 0, true, true, 0, false, None),
+        Some(1)
+    );
     // `& 0x20` draws without engagement (readying, fishing).
     assert_eq!(
-        reconcile_sheath(0, 133, 0x20, false, true, 0, false),
+        reconcile_sheath(0, 133, 0x20, false, true, 0, false, None),
         Some(1)
     );
     // No flags, not engaged: the local player is left alone (a manual toggle persists).
-    assert_eq!(reconcile_sheath(1, 0, 0, false, true, 0, false), None);
-    assert_eq!(reconcile_sheath(0, 0, 0, false, true, 1, false), None);
+    assert_eq!(reconcile_sheath(1, 0, 0, false, true, 0, false, None), None);
+    assert_eq!(reconcile_sheath(0, 0, 0, false, true, 1, false, None), None);
 }
 
 #[test]
 fn reconcile_mounted_is_a_persistent_draw_block() {
     // Mounted stows on every recompute, over the engaged draw, the `& 0x20` draw and a remote's
     // server byte.
-    assert_eq!(reconcile_sheath(1, 0, 0, true, true, 1, true), Some(0));
     assert_eq!(
-        reconcile_sheath(1, 133, 0x20, false, true, 1, true),
+        reconcile_sheath(1, 0, 0, true, true, 1, true, None),
         Some(0)
     );
-    assert_eq!(reconcile_sheath(1, 0, 0, false, false, 1, true), Some(0));
+    assert_eq!(
+        reconcile_sheath(1, 133, 0x20, false, true, 1, true, None),
+        Some(0)
+    );
+    assert_eq!(
+        reconcile_sheath(1, 0, 0, false, false, 1, true, None),
+        Some(0)
+    );
     // Already stowed: the caller's `forced != cur` gate skips the write.
-    assert_eq!(reconcile_sheath(0, 0, 0, false, true, 0, true), Some(0));
+    assert_eq!(
+        reconcile_sheath(0, 0, 0, false, true, 0, true, None),
+        Some(0)
+    );
 }
 
 #[test]
@@ -402,7 +420,7 @@ fn reconcile_ranged_exemption_and_remote_pull_through() {
     for anim in [46, 49, 105, 106, 107, 108, 109, 110, 111, 112] {
         for flags in [0x10, 0x20] {
             assert_eq!(
-                reconcile_sheath(2, anim, flags, false, true, 2, false),
+                reconcile_sheath(2, anim, flags, false, true, 2, false, None),
                 None,
                 "{anim} {flags:#x}"
             );
@@ -410,23 +428,32 @@ fn reconcile_ranged_exemption_and_remote_pull_through() {
     }
     // …any other `& 0x20` clip draws melee over the ranged weapon (`0x7382d7`)…
     assert_eq!(
-        reconcile_sheath(2, 133, 0x20, false, true, 2, false),
+        reconcile_sheath(2, 133, 0x20, false, true, 2, false, None),
         Some(1)
     );
     // …any other `& 0x10` clip stows while ranged-drawn (an emote lowers the bow)…
     assert_eq!(
-        reconcile_sheath(2, 60, 0x10, false, true, 2, false),
+        reconcile_sheath(2, 60, 0x10, false, true, 2, false, None),
         Some(0)
     );
     // …and being engaged draws no melee weapon while ranged-drawn.
-    assert_eq!(reconcile_sheath(2, 0, 0, true, true, 2, false), None);
+    assert_eq!(reconcile_sheath(2, 0, 0, true, true, 2, false, None), None);
     // A remote unit keeps its ranged weapon out whatever the server byte says (`0x73825c`).
-    assert_eq!(reconcile_sheath(2, 0, 0, false, false, 0, false), None);
-    assert_eq!(reconcile_sheath(2, 46, 0x20, true, false, 1, false), None);
+    assert_eq!(
+        reconcile_sheath(2, 0, 0, false, false, 0, false, None),
+        None
+    );
+    assert_eq!(
+        reconcile_sheath(2, 46, 0x20, true, false, 1, false, None),
+        None
+    );
     // A remote unit with no force takes the server byte (a swim ends, it redraws)…
-    assert_eq!(reconcile_sheath(0, 0, 0, false, false, 1, false), Some(1));
+    assert_eq!(
+        reconcile_sheath(0, 0, 0, false, false, 1, false, None),
+        Some(1)
+    );
     // …but the local player's committed state is never server-reconciled.
-    assert_eq!(reconcile_sheath(0, 0, 0, false, true, 1, false), None);
+    assert_eq!(reconcile_sheath(0, 0, 0, false, true, 1, false, None), None);
 }
 
 #[test]
@@ -1309,6 +1336,7 @@ fn a_kept_flying_word_idles_and_strokes_as_a_swimmer() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     let travelling = unify(None, None, Some(&path), None, false, Some(&kept));
     assert_eq!(gait_candidates(&travelling, 2.5, None, None), &[42, 41, 0]);
@@ -1335,6 +1363,30 @@ fn a_flying_spline_is_fly_before_backward_and_speed() {
     );
 }
 
+/// A walk no body runs (a deck path) reads BACKWARD on a backward path (`0x98c770`), which picks
+/// WalkBackwards (`0x717050`).
+#[test]
+fn a_backward_walk_picks_walk_backwards() {
+    let walk = crate::net::Spline {
+        deck: None,
+        arc: None,
+        facing_fixed: false,
+        fall_from: None,
+        points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+        start: std::time::Instant::now(),
+        duration: std::time::Duration::from_secs(4),
+        id: 1,
+        grounded: true,
+        catmull_rom: false,
+        end_facing: benilla_protocol::MonsterMoveFacing::None,
+        cycle: None,
+        backward: true,
+    };
+    let v = unify(None, None, Some(&walk), None, false, None);
+    assert_eq!(v.flags & move_flags::DIRECTIONS, move_flags::BACKWARD);
+    assert_eq!(gait_candidates(&v, 2.5, None, None).first(), Some(&13));
+}
+
 #[test]
 fn unify_stamps_flying_from_the_live_spline_on_every_leg() {
     use std::time::{Duration, Instant};
@@ -1351,6 +1403,7 @@ fn unify_stamps_flying_from_the_live_spline_on_every_leg() {
         catmull_rom: !grounded,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     // Self leg: the live spline says flying, not the stored state, as the client reads the
     // spline flags at select time.
@@ -1381,6 +1434,7 @@ fn unify_takes_a_bodys_path_speed_and_backward_bit() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     let capped = crate::net::PathGait {
         speed: 28.0,
@@ -1423,6 +1477,7 @@ fn unify_reads_a_flying_arc_as_falling_and_its_end_as_stopped() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     let arc = |frac, facing_fixed| delayed(frac, facing_fixed, 0);
     let v = unify(None, None, Some(&arc(0.1, true)), None, false, None);
@@ -1471,6 +1526,7 @@ fn a_bodys_path_says_when_its_arc_or_fall_is_over() {
             catmull_rom: false,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
             cycle: None,
+            backward: false,
         };
         for up in [true, false] {
             let path = crate::net::PathGait {
@@ -1508,6 +1564,7 @@ fn unify_reads_a_falling_path_as_falling_until_it_lands() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     let word = crate::net::UnitMoveModes(move_flags::FLYING | move_flags::WALKING);
     let v = unify(None, None, Some(&fall(0.5)), None, false, Some(&word));
@@ -1574,6 +1631,7 @@ fn the_granted_modes_fold_into_the_flags_word_on_every_leg_but_our_own() {
         catmull_rom: false,
         end_facing: benilla_protocol::MonsterMoveFacing::None,
         cycle: None,
+        backward: false,
     };
     let v = unify(None, None, Some(&spline), None, false, Some(&walking));
     assert_eq!(
@@ -1790,16 +1848,82 @@ fn special_idle_anims_are_the_cast_and_ranged_attack_behaviors() {
     assert!(!is_special_idle_anim(0, None));
 }
 
+/// A held cast (`0x7382e5`) stows where its spell does and ends the reconcile either way, so
+/// neither an attack target, a `& 0x20` clip nor the server byte draws past it; the clip's `& 4`
+/// and a drawn ranged weapon are ahead of it.
+#[test]
+fn a_held_cast_is_asked_after_the_clip_stow_and_the_ranged_leg() {
+    let (stows, leaves) = (Some(true), Some(false));
+    // Attacking, on a flagless clip.
+    assert_eq!(
+        reconcile_sheath(1, 55, 0, true, true, 1, false, stows),
+        Some(0)
+    );
+    assert_eq!(
+        reconcile_sheath(1, 55, 0, true, true, 1, false, leaves),
+        None
+    );
+    assert_eq!(
+        reconcile_sheath(0, 55, 0, true, true, 0, false, stows),
+        Some(0)
+    );
+    assert_eq!(
+        reconcile_sheath(0, 55, 0, true, true, 0, false, leaves),
+        None
+    );
+    // The clip's draw flag and a remote unit's byte are never reached.
+    assert_eq!(
+        reconcile_sheath(0, 133, 0x20, false, true, 0, false, leaves),
+        None
+    );
+    assert_eq!(
+        reconcile_sheath(0, 0, 0, false, false, 1, false, leaves),
+        None
+    );
+    // The clip's own stow is ahead of it, the spell's bit or not.
+    assert_eq!(
+        reconcile_sheath(1, 51, 4, true, true, 1, false, leaves),
+        Some(0)
+    );
+    // A drawn ranged weapon never asks the cast.
+    assert_eq!(
+        reconcile_sheath(2, 55, 0, true, true, 2, false, stows),
+        None
+    );
+    assert_eq!(
+        reconcile_sheath(2, 133, 0x20, true, true, 2, false, stows),
+        Some(1)
+    );
+}
+
 /// A play keeping the weapons out (kit flag `0x100`) skips the clip's `& 4` stow, and its `& 0x10`
 /// stow unless ranged-drawn (`0x738180`); without it both stow.
 #[test]
 fn a_keep_weapons_play_skips_the_clip_stow() {
     assert_eq!(
-        reconcile_sheath(1, 42, kept_weapon_flags(4, 1, false), false, true, 1, false),
+        reconcile_sheath(
+            1,
+            42,
+            kept_weapon_flags(4, 1, false),
+            false,
+            true,
+            1,
+            false,
+            None
+        ),
         Some(0)
     );
     assert_eq!(
-        reconcile_sheath(1, 42, kept_weapon_flags(4, 1, true), false, true, 1, false),
+        reconcile_sheath(
+            1,
+            42,
+            kept_weapon_flags(4, 1, true),
+            false,
+            true,
+            1,
+            false,
+            None
+        ),
         None
     );
     assert_eq!(kept_weapon_flags(0x14, 1, true), 0);

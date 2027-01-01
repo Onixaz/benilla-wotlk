@@ -63,6 +63,7 @@ fn caster(more: &[(u16, f32, bool)]) -> Rig {
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<crate::entities::dest_fx::GroundBurst>()
         .add_message::<crate::entities::DisplaySwapped>();
     let kit = |id: u32, start_anim: Option<u16>, anim_id: Option<u16>| {
@@ -198,10 +199,18 @@ impl Rig {
 
     /// The unit channels `spell_id`, 0 for none.
     fn channels(&mut self, spell_id: u32) {
-        self.insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
-            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
-            (benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL, spell_id),
-        ])));
+        let (world, unit) = (self.app.world_mut(), self.unit);
+        // The fixture's store has no create block, and only a created one notifies.
+        if let Some(mut store) = world.get_mut::<crate::net::ObjectStore>(unit) {
+            if store.0.created_as().is_none() {
+                let kind = benilla_protocol::messages::ObjectType::Unit;
+                store.0 = std::mem::take(&mut store.0).into_created(kind);
+            }
+        }
+        let field = benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL;
+        let update = ObjectFields::from_pairs(&[(field, spell_id)]);
+        crate::net::apply_fields_for_test(world, unit, update);
+        self.app.update();
     }
 }
 

@@ -602,8 +602,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // UnitIsCivilian(unit): killing the unit would be dishonorable, the predicate. It shares
-    // `is_civilian_kill` with the tooltip's civilian line and `UnitPVPName`, so all agree.
+    // UnitIsCivilian(unit): killing the unit would be dishonorable, the predicate.
     g.set(
         "UnitIsCivilian",
         lua.create_function(|lua, unit: Value| {
@@ -1270,10 +1269,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 token,
                 r#"Usage: UnitPowerType("unit"[, index])"#,
             )?);
-            // 0-based; a non-number is slot 1.
-            let slot = lua
-                .coerce_number(index)?
-                .map_or(0, |n| (n as i64 as u32).wrapping_sub(1));
+            // 0-based; a non-number is slot 1. `is-number`, then `lua_tointeger` (`0x60f149`:
+            // half to even, 0x80000000 past the i32 range) and 1 off, tested unsigned.
+            let slot = crate::script::binding_abi::number_of(lua, index)?.map_or(0, |n| {
+                crate::script::binding_abi::tointeger(n).wrapping_sub(1) as u32
+            });
             let unit = with_unit(lua, &token, None, |u| Some((u.guid, u.power_type)))?;
             // The unit's vehicle record and its display rows, read at the call (`0x60f1b8`).
             let display = unit.and_then(|(guid, power_type)| {
@@ -1411,22 +1411,20 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetThreatStatusColor(status) (`0x511fe0`): `trunc(tonumber(status) + 1)` indexes the colour
-    // table `0xad2d70`, entry 1 for anything outside `0..5` (`0x61a4f6`); each channel byte times
-    // the single-precision `0.00392156` at `0x9ead78`, not quite `1/255`. A NaN status stores the
-    // integer-indefinite pattern, past the table: entry 1.
+    // GetThreatStatusColor(status) (`0x511fe0`): `tonumber(status) + 1.0` as a double, then the
+    // inline cast under the chop control word (`0x51200b`: truncation, the qword's low dword),
+    // indexes the colour table `0xad2d70`, entry 1 for anything outside `0..5` unsigned
+    // (`0x61a4f6`); each channel byte times the single-precision `0.00392156` at `0x9ead78`, not
+    // quite `1/255`. NaN, an infinity and anything past ±2^63 store the integer-indefinite
+    // pattern, whose low dword is 0: entry 0; 2^32 + 1 is entry 2.
     g.set(
         "GetThreatStatusColor",
         lua.create_function(|lua, status: Option<Value>| {
             const COLORS: [u32; 5] = crate::script::threat::THREAT_STATUS_COLORS;
             const SCALE: f32 = 0.003_921_56;
             let status = crate::script::binding_abi::coerced_number(lua, status) + 1.0;
-            let index = if status.is_finite() {
-                usize::try_from(status as i64).unwrap_or(1)
-            } else {
-                1
-            };
-            let rgb = COLORS.get(index).copied().unwrap_or(COLORS[1]);
+            let index = crate::script::binding_abi::chop(status) as u32;
+            let rgb = COLORS.get(index as usize).copied().unwrap_or(COLORS[1]);
             let channel = |shift: u32| f64::from((rgb >> shift) & 0xff) * f64::from(SCALE);
             Ok((channel(16), channel(8), channel(0)))
         })?,

@@ -188,6 +188,7 @@ fn burst(app: &mut App, at: [f32; 3]) -> Entity {
         scale: 1.0,
         turn: Quat::IDENTITY,
         owner: None,
+        spell_id: 0,
         kit_id: 0,
         looping: false,
         ride: None,

@@ -479,7 +479,7 @@ pub(super) fn run(
         cast_hold,
         cast_start,
         wielded,
-        store: _,
+        store,
         anim_tier,
         emote_sounds: _,
         interacting: _,
@@ -1144,6 +1144,10 @@ pub(super) fn run(
                 }
                 return;
             }
+            // A moving unit's pick is its gait, a base play, which drops a parked clip (`0x738817`).
+            if moving {
+                drv.deferred = None;
+            }
             // A parked swing (`0x71e124`): an event parks it again (`0x7387d1`), the base's end plays it (`0x738c92`).
             let swinging = combat_anim(drv, player, anims, catalog, clock.now_ms);
             let parked_swing = drv
@@ -1176,14 +1180,25 @@ pub(super) fn run(
                 }
                 return;
             }
+            // Another unit whose looting ends on LootHold gets up (`0x7242b1`-`0x7242de`): a kneel still
+            // on its way down, a torso anim over it (`0x717260`), movement (`0x717050`), a mount
+            // (`0x724286`) or a suppressed kneel (`0x7222a0`) gets none. Our own unit never does, as
+            // its kneel test needs the loot target (`0x7222d2`).
+            let gets_up = !is_self
+                && !looting
+                && !mounted
+                && !mv.flags.intersects(move_flags::ANY_MOVE)
+                && torso == Some(select::LOOT_HOLD)
+                && store.is_some_and(|s| s.0.unit_flags() & select::UNIT_FLAG_LOOT_SUPPRESS == 0);
             // The hold's, the Ready idle's and the ranged idle's picks are ahead of a way down
             // (`0x7245e2`, `0x7245f7`, `0x72461b`, then `0x72462b`).
             let outranked = (prev_stand == 0 || drv.gait.is_some())
                 && (engaged
                     || cast_hold.is_some()
                     || select::ranged_idle_gate(auto_repeat, drv.sheath_cur));
-            let special =
-                special.filter(|sp| !(outranked && matches!(sp, select::Special::Pose(_))));
+            // The get-up is a loot pick, ahead of the stand state too (`0x7245cd`, `0x72462b`).
+            let special = special
+                .filter(|sp| !((outranked || gets_up) && matches!(sp, select::Special::Pose(_))));
             // A pose the last pick already stood in is picked at its loop (`0x71e22a`).
             let held_pose = special.filter(|sp| {
                 !claimed
@@ -1235,6 +1250,12 @@ pub(super) fn run(
                         wielded.and_then(|w| w.armed_off()),
                     )
                 });
+                // A load on the base that has played out, whoever asked for it: its end arms the
+                // Hold.
+                let loaded = |load: u16| {
+                    drv.gait == Some(load)
+                        && oneshot_finished(player, anims, load, catalog, clock.now_ms)
+                };
                 // The ranged idle, entered on the drawn ranged sheath and the local auto-repeat bit
                 // `0x200` (`select::ranged_idle_gate`): the Load plays once and its completion arms
                 // the Hold, 105/106/112 → 109/110/111.
@@ -1244,9 +1265,7 @@ pub(super) fn run(
                         let hold = select::ranged_hold_anim(load);
                         // The Load's completion arms the Hold unconditionally (slots 11/12/15); a
                         // candidate, not a latch, it re-selects itself until the volley ends.
-                        let holding = drv.gait == Some(hold)
-                            || (drv.gait == Some(load)
-                                && oneshot_finished(player, anims, load, catalog, clock.now_ms));
+                        let holding = drv.gait == Some(hold) || loaded(load);
                         if holding {
                             hold
                         } else {
@@ -1288,7 +1307,15 @@ pub(super) fn run(
                     {
                         // The hold id takes the play's Special remap unless the kit skips it.
                         let hold = h.play.special(h.anim_id, wielded);
-                        hold_cands = [cast_start.unwrap_or(hold), STAND];
+                        let asked = cast_start.unwrap_or(hold);
+                        // LoadBow's and LoadRifle's ends test nothing (`0x73b7a6`, `0x73b86d`);
+                        // the other loads' arm does (`0x73b885`).
+                        let asked = if matches!(asked, 105 | 106) && loaded(asked) {
+                            select::ranged_hold_anim(asked)
+                        } else {
+                            asked
+                        };
+                        hold_cands = [asked, STAND];
                         &hold_cands
                     }
                     _ => cands,
@@ -1310,9 +1337,21 @@ pub(super) fn run(
                 // over the cast pin, the Ready and ranged idles, the chair loops and the state
                 // emote: the reference's base selector tries locomotion, then loot, then the
                 // cast/channel pin and the Ready idle before the rest.
+                // Loot's end steps to LootHold (`0x73b91c`), which a re-pick leaves (`0x7242f5`).
+                let kneels_down = torso == Some(select::LOOT_HOLD)
+                    || drv.gait == Some(select::LOOT)
+                        && oneshot_finished(player, anims, select::LOOT, catalog, clock.now_ms);
                 let loot_cands;
                 let cands: &[u16] = if looting {
-                    loot_cands = [select::LOOT, STAND];
+                    let id = if kneels_down {
+                        select::LOOT_HOLD
+                    } else {
+                        select::LOOT
+                    };
+                    loot_cands = [id, STAND];
+                    &loot_cands
+                } else if gets_up {
+                    loot_cands = [select::LOOT_UP, STAND];
                     &loot_cands
                 } else {
                     cands
@@ -1526,9 +1565,15 @@ pub(super) fn run(
                         }
                         // The ranged Load and Loot 50 are authored clamp: played once, they hold
                         // their last frame (full draw, the rummage pose), where a loop would wrap.
+                        // The loot's LootHold and LootUp play once too.
                         // The precast start anim plays once, as its end is what clears it.
                         let clamped = select::is_ranged_load(target)
                             || target == select::LOOT
+                            // Only the loot's own picks: a kit's 189 loops.
+                            || kit.is_none()
+                                && seat_pose.is_none()
+                                && (looting && raw == select::LOOT_HOLD
+                                    || gets_up && raw == select::LOOT_UP)
                             || Some(target) == cast_start
                             || Some(target) == seat_once
                             || stand_up == Some(raw) && kit.is_none() && seat_pose.is_none()

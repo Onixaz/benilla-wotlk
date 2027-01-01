@@ -171,8 +171,13 @@ pub(crate) fn schema() -> Schema {
 
 /// Load `ChrClasses.dbc`'s read columns from the patch chain.
 pub fn load_chr_classes(chain: &mut Chain) -> Result<ChrClasses> {
+    read_chr_classes(chain)
+}
+
+/// [`load_chr_classes`] off a shared chain, as the UI loader's process-wide one is.
+pub fn read_chr_classes(chain: &Chain) -> Result<ChrClasses> {
     let bytes = chain
-        .read_file(CHR_CLASSES)
+        .read(CHR_CLASSES)
         .with_context(|| format!("reading {CHR_CLASSES}"))?;
     let rs = parse(&bytes, schema(), "ChrClasses.dbc")?;
     let mut table = ChrClasses::default();

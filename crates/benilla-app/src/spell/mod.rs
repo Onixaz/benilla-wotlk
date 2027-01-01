@@ -21,6 +21,7 @@ mod dest_loc;
 mod dispel_leg;
 pub(crate) mod group_relation;
 mod inflight;
+mod item_level;
 pub(crate) mod learn_place;
 mod mods;
 pub(crate) mod multicast;
@@ -229,6 +230,231 @@ pub(crate) fn skill_snapshot(me: Option<&crate::net::ObjectStore>) -> SkillSnaps
                 )
             })
     })
+}
+
+/// The live caster facts `0x7ff180` reads past the spell row, gathered at the call site: the
+/// `0x7ff070` level and is-pet argument, the haste unit's `UNIT_MOD_CAST_SPEED`, and the active
+/// player's ranged slot facts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CastTimeCaster {
+    /// `0x7ff070`'s level: the caster unit's spell rank over five, capped at `maxLevel`.
+    pub(crate) level: u32,
+    /// `UNIT_MOD_CAST_SPEED` of the unit the haste multiply reads: the active player, or with
+    /// `is_pet` its charm else summon unit (`0x7ff22c`-`0x7ff24f`); 1.0 without one.
+    pub(crate) cast_speed: f32,
+    /// The active player's `UNIT_FIELD_RANGEDATTACKTIME` (`0x7ff336`).
+    pub(crate) ranged_attack_time: u32,
+    /// The active player's ranged slot item delay (`0x7ff323`), 0 without one.
+    pub(crate) ranged_item_delay: u32,
+    /// The is-pet selector: the pet's level and cast speed, and the ranged weapon scale's skip.
+    pub(crate) is_pet: bool,
+}
+
+impl CastTimeCaster {
+    /// Gathers the facts: `player` is the active player, `lookup` the object-pointer lookup
+    /// (`0x4d4db0`) and `items` the item cache (`0x67ca30`).
+    pub(crate) fn gather<'a>(
+        level: u32,
+        is_pet: bool,
+        player: Option<&crate::net::ObjectStore>,
+        lookup: &dyn Fn(u64) -> Option<&'a benilla_protocol::ObjectFields>,
+        items: Option<&crate::items::Items>,
+    ) -> Self {
+        let fields = player.map(|s| &s.0);
+        let (ranged_attack_time, ranged_item_delay) = ranged_cast_facts(fields, lookup, items);
+        CastTimeCaster {
+            level,
+            cast_speed: haste_cast_speed(fields, lookup, is_pet),
+            ranged_attack_time,
+            ranged_item_delay,
+            is_pet,
+        }
+    }
+}
+
+/// The haste unit's cast speed, ours or with `is_pet` our charm's else summon's (`0x7ff22c`-`0x7ff24f`);
+/// 1.0 without a unit (`0x7ff257`) or while the server has not sent the field.
+pub(crate) fn haste_cast_speed<'a>(
+    player: Option<&benilla_protocol::ObjectFields>,
+    lookup: &dyn Fn(u64) -> Option<&'a benilla_protocol::ObjectFields>,
+    is_pet: bool,
+) -> f32 {
+    let Some(player) = player else {
+        return 1.0;
+    };
+    if is_pet {
+        return player
+            .unit_pet_guid()
+            .and_then(lookup)
+            .filter(|unit| unit.type_mask() & 0x8 != 0)
+            .and_then(|unit| unit.unit_mod_cast_speed())
+            .unwrap_or(1.0);
+    }
+    player.unit_mod_cast_speed().unwrap_or(1.0)
+}
+
+/// The active player's ranged facts for `0x7ff180`'s weapon scale: its
+/// `UNIT_FIELD_RANGEDATTACKTIME` (`0x7ff336`) and the ranged slot item's delay (`0x7ff323`), 0
+/// without the slot, the item object (`0x4d4db0`, type 0x2), the template (`0x67ca30`) or a delay.
+pub(crate) fn ranged_cast_facts<'a>(
+    player: Option<&benilla_protocol::ObjectFields>,
+    lookup: &dyn Fn(u64) -> Option<&'a benilla_protocol::ObjectFields>,
+    items: Option<&crate::items::Items>,
+) -> (u32, u32) {
+    let Some(player) = player else {
+        return (0, 0);
+    };
+    let attack = player.unit_ranged_attack_time().unwrap_or(0);
+    let delay = player
+        .player_inv_slot(crate::items::EQUIPMENT_SLOT_RANGED)
+        .filter(|&g| g != 0)
+        .and_then(lookup)
+        .filter(|item| item.type_mask() & 0x2 != 0)
+        .and_then(|item| item.object_entry())
+        .and_then(|entry| items.and_then(|i| i.template_cached(entry)))
+        .map_or(0, |template| template.delay_ms);
+    (attack, delay)
+}
+
+/// The spell whose row and skill line a rank reads (`0x6d4920`): a weapon spell's is the worn matching
+/// weapon's proficiency spell (`0x6e0340`); `None` when that spell has no row (`0x6dc36e`).
+pub(crate) fn rank_spell<'a>(
+    def: &'a benilla_formats::SpellDisplay,
+    spell_id: u32,
+    player: &crate::net::ObjectStore,
+    catalog: &'a benilla_formats::SpellCatalog,
+    items: Option<&crate::items::Items>,
+) -> Option<(u32, &'a benilla_formats::SpellDisplay)> {
+    let swaps = def.targets & 0x10 == 0
+        && def.attributes_ex2 & 0x0800_0000 == 0
+        && def.effects[0] != 0x19
+        && def.equipped_item_class == 2
+        && def.equipped_item_subclass_mask != 0;
+    let Some(items) = items.filter(|_| swaps) else {
+        return Some((spell_id, def));
+    };
+    // The visible item of slot 15 (main hand, `0x6e0537`-`0x6e054c`), 16 (off hand,
+    // `0x6e0516`-`0x6e0535`) and 17 (ranged, `0x6e04ee`-`0x6e050e`), and the disarm hiding each
+    // (`0x718fc0`; ranged by `UNIT_FIELD_FLAGS2 & 0x400`).
+    let slot_item = |slot: u8| {
+        player
+            .0
+            .player_visible_item_entry(slot)
+            .filter(|&e| e != 0 && (e as i32) > 0)
+            .and_then(|e| items.template_cached(e))
+    };
+    let main = slot_item(15);
+    let off = slot_item(16);
+    let disarmed = player.0.unit_flags() & crate::creature_anim::UNIT_FLAG_DISARMED != 0;
+    let disarm_offhand =
+        player.0.unit_flags2() & crate::creature_anim::UNIT_FLAG2_DISARM_OFFHAND != 0;
+    let hand = |h, disarmed| {
+        crate::creature_anim::hand_disarmed(
+            h,
+            disarmed,
+            disarm_offhand,
+            main.map(|t| t.class as u8),
+            off.map(|t| t.class as u8),
+        )
+    };
+    let ranged_disarmed =
+        player.0.unit_flags2() & crate::creature_anim::UNIT_FLAG2_DISARM_RANGED != 0;
+    for (hidden, template) in [
+        (hand(0, disarmed), main),
+        (hand(1, disarmed), off),
+        (ranged_disarmed, slot_item(17)),
+    ] {
+        if hidden {
+            continue;
+        }
+        let Some(t) = template else { continue };
+        let subclass = t.subclass;
+        if t.class as i32 != def.equipped_item_class
+            || subclass >= 32
+            || def.equipped_item_subclass_mask & (1u32 << subclass) == 0
+        {
+            continue;
+        }
+        let weapon = catalog.weapon_skill_spell(subclass);
+        if weapon != 0 {
+            return catalog.get(weapon).map(|d| (weapon, d));
+        }
+    }
+    Some((spell_id, def))
+}
+
+/// `0x7ff070`'s player arm: the active player's spell rank in `spell_id`'s skill line over five,
+/// capped at the spell's `maxLevel`, after the `0x6d4920` weapon-skill swap (`0x6dc330`).
+pub(crate) fn player_spell_level(
+    def: &benilla_formats::SpellDisplay,
+    spell_id: u32,
+    player: Option<&crate::net::ObjectStore>,
+    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    catalog: Option<&benilla_formats::SpellCatalog>,
+    items: Option<&crate::items::Items>,
+) -> u32 {
+    let Some(player) = player else { return 0 };
+    let (rank_id, rank_def) = match catalog {
+        Some(catalog) => match rank_spell(def, spell_id, player, catalog, items) {
+            Some(pair) => pair,
+            None => return 0,
+        },
+        None => (spell_id, def),
+    };
+    rank_def.skill_level(spell_skill_value(Some(player), skill_lines, rank_id))
+}
+
+/// The inspect target's spell rank over five (`0x7ff073`-`0x7ff092`): only our own object has skill
+/// slots to read (`0x6dc1e9`), so any other player's rank is 0.
+pub(crate) fn inspect_spell_level(
+    def: &benilla_formats::SpellDisplay,
+    spell_id: u32,
+    inspect: Option<&benilla_protocol::ObjectFields>,
+    player: Option<&crate::net::ObjectStore>,
+    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    catalog: Option<&benilla_formats::SpellCatalog>,
+    items: Option<&crate::items::Items>,
+) -> u32 {
+    let Some(unit) = inspect else { return 0 };
+    let active = player.and_then(|p| p.0.object_guid());
+    match (unit.object_guid(), active) {
+        (Some(guid), Some(me)) if guid == me => {
+            player_spell_level(def, spell_id, player, skill_lines, catalog, items)
+        }
+        _ => 0,
+    }
+}
+
+/// `0x7ff070`'s pet arm: the pet's level times five, capped at `maxLevel` and divided by five
+/// (`0x71aa70`).
+pub(crate) fn pet_spell_level(def: &benilla_formats::SpellDisplay, pet_level: Option<u32>) -> u32 {
+    pet_level.map_or(0, |level| def.skill_level(level.saturating_mul(5)))
+}
+
+/// `0x7ff180`'s caster facts for a unit cast whose is-pet is the casting unit's
+/// `UNIT_FIELD_PETNUMBER != 0` (`0x73a0b2`, `0x809fcc`, `0x80b072`): `0x7ff070` reads the pet
+/// info's pet (`pet_guid`, `0x7ff09a`) for a pet and the active player's spell skill otherwise.
+pub(crate) fn unit_cast_facts<'a>(
+    def: &benilla_formats::SpellDisplay,
+    spell_id: u32,
+    caster_pet_number: u32,
+    player: Option<&crate::net::ObjectStore>,
+    pet_guid: u64,
+    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    catalog: Option<&benilla_formats::SpellCatalog>,
+    lookup: &dyn Fn(u64) -> Option<&'a benilla_protocol::ObjectFields>,
+    items: Option<&crate::items::Items>,
+) -> CastTimeCaster {
+    let is_pet = caster_pet_number != 0;
+    let level = if is_pet {
+        let pet_level = lookup(pet_guid)
+            .filter(|unit| unit.type_mask() & 0x8 != 0)
+            .and_then(|unit| unit.unit_level());
+        pet_spell_level(def, pet_level)
+    } else {
+        player_spell_level(def, spell_id, player, skill_lines, catalog, items)
+    };
+    CastTimeCaster::gather(level, is_pet, player, lookup, items)
 }
 
 #[cfg(test)]

@@ -523,8 +523,7 @@ fn slider_setvalue_quantises_onto_the_min_anchored_lattice() {
 
 #[test]
 fn a_zero_step_leaves_the_value_continuous() {
-    // `UIPanelScrollBarTemplate` declares no `valueStep`, so `[+0x324]` stays at the constructor's
-    // 0.0 and the reference skips the quantiser: a stepless slider stores what it is handed.
+    // A step of 0.0, the constructor's, skips the quantiser: the slider stores what it is handed.
     let s = script();
     s.run(
         r#"
@@ -540,29 +539,99 @@ fn a_zero_step_leaves_the_value_continuous() {
     assert_eq!(step, 0.0, "the ctor's step is 0.0, and nothing set one");
 }
 
+/// A value less than a step from an end lands on that end exactly (`0x96c0fe`-`0x96c131`), on a
+/// range that is not a whole number of steps too.
 #[test]
-fn the_quantised_value_is_not_re_clamped_and_may_pass_max() {
-    // The clamp runs before the quantiser and nothing clamps after it (stores `min + n·step` as
-    // computed), so a range that is not a whole number of steps rounds past its max. This looks
-    // like a bug but is the reference's arithmetic; no stock slider hits it.
+fn a_value_within_a_step_of_an_end_lands_on_it() {
     let s = script();
     s.run(
         r#"
         o = CreateFrame("Slider", "SlOver")
         o:SetMinMaxValues(0, 2.5)
         o:SetValueStep(1)
-        o:SetValue(2.5)
+        w = CreateFrame("Slider", "SlWide")
+        w:SetMinMaxValues(0, 0.4)
+        w:SetValueStep(1)
+        w:SetValue(0.4)
     "#,
     )
     .unwrap();
-    let v: f32 = s.eval("return SlOver:GetValue()").unwrap();
-    assert_eq!(v, 3.0, "2.5 clamps to 2.5, then rounds half-away to 3·step");
-    let (min, max): (f32, f32) = s.eval("return SlOver:GetMinMaxValues()").unwrap();
+    for (set, want) in [(2.5, 2.5), (2.0, 2.5), (1.4, 1.0), (0.4, 0.0), (9.0, 2.5)] {
+        s.run(&format!("SlOver:SetValue({set})")).unwrap();
+        let v: f32 = s.eval("return SlOver:GetValue()").unwrap();
+        assert_eq!(v, want, "SetValue({set})");
+    }
+    // Within a step of both ends, the low one wins.
+    assert_eq!(s.eval::<f32>("return SlWide:GetValue()").unwrap(), 0.0);
+}
+
+/// The stock scroll bar turns its down button off where `GetValue() - max == 0`, which a step of
+/// 0.001 must still reach on any range.
+#[test]
+fn a_scroll_bars_bottom_is_exactly_its_max_on_the_default_step() {
+    let s = script();
+    s.run(
+        r#"
+        b = CreateFrame("Slider", "SlBottom")
+        b:SetValueStep(0.001)
+    "#,
+    )
+    .unwrap();
+    for max in ["48", "100", "123.4567", "977.1", "0.0005"] {
+        let ends: bool = s
+            .eval(&format!(
+                "b:SetMinMaxValues(0, {max}) b:SetValue(5000) \
+                 local _, max = b:GetMinMaxValues() local down = b:GetValue() - max == 0 \
+                 b:SetValue(0) return b:GetValue() == 0 and (down or max < 0.001)"
+            ))
+            .unwrap();
+        assert!(ends, "range 0 to {max}");
+    }
+}
+
+/// `SetValueStep` stores at least `FLT_EPSILON`, and nothing where the step moves by less than two
+/// of them (`0x96c1b0`-`0x96c1e0`).
+#[test]
+fn a_step_of_zero_stores_the_smallest_step() {
+    let s = script();
+    s.run(
+        r#"
+        z = CreateFrame("Slider", "SlZero")
+        z:SetValueStep(5)
+        z:SetValueStep(0)
+    "#,
+    )
+    .unwrap();
     assert_eq!(
-        (min, max),
-        (0.0, 2.5),
-        "and the range itself is untouched — the overshoot is in the value alone"
+        s.eval::<f32>("return z:GetValueStep()").unwrap(),
+        f32::EPSILON
     );
+}
+
+/// The same value set again on a step of 0.001 fires nothing, and a handler that sets its own value
+/// ends (docs/DEVIATIONS.md, "Slider: a value set again").
+#[test]
+fn the_same_value_set_again_fires_nothing_on_the_default_step() {
+    let s = script();
+    s.run(
+        r#"
+        fires = 0
+        r = CreateFrame("Slider", "SlRepeat")
+        r:SetValueStep(0.001)
+        r:SetMinMaxValues(0, 200)
+        r:SetScript("OnValueChanged", function(self)
+            fires = fires + 1
+            if fires < 20 then self:SetValue(48) end
+        end)
+        for _ = 1, 4 do r:SetValue(48) end
+        r:SetValue(r:GetValue())
+    "#,
+    )
+    .unwrap();
+    assert_eq!(s.eval::<i64>("return fires").unwrap(), 1);
+    // The f32 next to 48.
+    let value: f32 = s.eval("return r:GetValue()").unwrap();
+    assert_eq!(value, 48.0_f32.next_up());
 }
 
 #[test]
@@ -630,8 +699,8 @@ fn a_move_inside_one_step_fires_nothing() {
 
 #[test]
 fn set_value_step_re_quantises_the_held_value_and_can_fire() {
-    // `SetValueStep` stores the step and re-pushes the range, which re-clamps a held value through
-    // `SetValue` onto the new lattice, and that move fires.
+    // `SetValueStep` stores the step and settles a held value on the new lattice through `SetValue`
+    // (`0x96c1fb`), and that move fires.
     let s = script();
     s.run(
         r#"

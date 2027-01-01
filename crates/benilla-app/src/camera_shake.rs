@@ -758,6 +758,7 @@ mod tests {
             catmull_rom: !grounded,
             end_facing: benilla_protocol::MonsterMoveFacing::None,
             cycle: None,
+            backward: false,
         };
 
         assert!(!suspended(None, None), "walking about: the shake plays");
