@@ -234,10 +234,16 @@ pub(crate) fn cancel_records(
                 def.attributes & 0x404 != 0
                     || entity.is_some_and(|e| {
                         let mods = world.get_resource::<crate::spell::SpellModifiers>();
-                        let level = world
-                            .get::<crate::net::ObjectStore>(e)
-                            .and_then(|s| s.0.unit_level())
-                            .unwrap_or(0);
+                        let level = crate::spell::unit_spell_level(
+                            def,
+                            world.get::<crate::net::ObjectStore>(e),
+                            world.get::<crate::net::SelfPlayer>(e).is_some(),
+                            world
+                                .get_resource::<crate::ui_spellbook::SkillLines>()
+                                .map(|s| &*s.catalog),
+                            Some(&spells.catalog),
+                            world.get_resource::<crate::items::Items>(),
+                        );
                         spells.has_cast_time(def, level, !record.pet, mods.filter(|_| !record.pet))
                     })
             });
@@ -839,6 +845,9 @@ pub(crate) struct SelfCancel<'w, 's> {
     pub(crate) press: crate::ui_cast::PressSignals<'w>,
     spells: Option<Res<'w, Spells>>,
     mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    // The cast-time test's spell rank: the skill lines and the worn weapons' templates.
+    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    items: Option<Res<'w, crate::items::Items>>,
     stores: Query<'w, 's, &'static crate::net::ObjectStore>,
     net: Res<'w, NetCommands>,
     self_guid: Res<'w, SelfGuid>,
@@ -885,6 +894,8 @@ impl SelfCancel<'_, '_> {
             press,
             spells,
             mods,
+            skill_lines,
+            items,
             stores,
             net,
             self_guid,
@@ -978,7 +989,14 @@ impl SelfCancel<'_, '_> {
                 let sends = spells.as_ref().is_none_or(|spells| {
                     spells.catalog.get(spell_id).is_none_or(|def| {
                         let store = self_e.and_then(|e| stores.get(e).ok());
-                        let level = store.and_then(|s| s.0.unit_level()).unwrap_or(0);
+                        let level = crate::spell::unit_spell_level(
+                            def,
+                            store,
+                            true,
+                            skill_lines.as_deref().map(|s| &*s.catalog),
+                            Some(&spells.catalog),
+                            items.as_deref(),
+                        );
                         def.attributes & 0x404 != 0
                             || spells.has_cast_time(def, level, true, mods.as_deref())
                     })
@@ -1458,6 +1476,40 @@ mod tests {
             assert_eq!(cancels(&mut world, &rx, pets), 1);
         }
 
+        /// A unit's cast-time test reads its level capped at `maxLevel` (`0x71ad69`, `0x71aa70`):
+        /// 100 ms a level from 10 is no time for a level 80 pet's spell capped at 10.
+        #[test]
+        fn a_pets_cast_time_is_read_at_its_capped_level() {
+            let (mut world, rx, unit) = world(&[PET]);
+            let mut spells = spells();
+            let claw = SpellDisplay {
+                casting_time_index: 5,
+                base_level: 10,
+                max_level: 10,
+                ..Default::default()
+            };
+            spells.catalog = benilla_formats::SpellCatalog::from_displays([(CLAW, claw)].into());
+            spells.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(
+                5,
+                benilla_formats::SpellCastTime {
+                    base_ms: 0,
+                    per_level_ms: 100,
+                    minimum_ms: 0,
+                },
+            )]);
+            world.insert_resource(spells);
+            let pet = benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_LEVEL,
+                80,
+            )]);
+            world.entity_mut(unit).insert(crate::net::ObjectStore(pet));
+            let record = PendingRecord {
+                pet: true,
+                ..PendingRecord::player(CLAW, 4, PET)
+            };
+            assert_eq!(cancels(&mut world, &rx, record), 0);
+        }
+
         /// A ranged-slot spell has a cast time: ours by its 500 ms (`0x6d69d0`), a pet's always
         /// (`0x71adf2`). An on-next-swing spell sends with none (`0x8062ac`), its unit gone too.
         #[test]
@@ -1606,6 +1658,60 @@ mod tests {
                     .any(|c| matches!(c, crate::net::ClientCommand::CancelCast { .. }));
                 assert_eq!(sent, sends, "known {known}");
                 assert!(!app.world().resource::<PendingCast>().in_flight());
+            }
+        }
+
+        /// Our cast-time test reads our rank over five, not our level (`0x6d6926`, `0x6dc330`):
+        /// 100 ms a level from 10 is no time at rank 50 on a level 80, and a time at rank 400 on a
+        /// level 1.
+        #[test]
+        fn our_cast_time_is_read_at_our_rank() {
+            use benilla_protocol::messages::FIELD_PLAYER_SKILL_INFO_1_1;
+            for (level, rank, sends) in [(80, 50, false), (1, 400, true)] {
+                let def = SpellDisplay {
+                    id: FIREBALL,
+                    base_level: 10,
+                    ..Default::default()
+                };
+                let (mut app, rx) = harness(HashMap::from([(FIREBALL, def)]));
+                app.world_mut()
+                    .resource_mut::<crate::ui_action::Spells>()
+                    .cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(
+                    0,
+                    benilla_formats::SpellCastTime {
+                        base_ms: 0,
+                        per_level_ms: 100,
+                        minimum_ms: 0,
+                    },
+                )]);
+                app.world_mut()
+                    .insert_resource(crate::ui_spellbook::SkillLines {
+                        catalog: std::sync::Arc::new(
+                            benilla_formats::SkillLineCatalog::from_spell_lines([(FIREBALL, 8)]),
+                        ),
+                    });
+                let fields = benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_UNIT_LEVEL, level),
+                    (FIELD_PLAYER_SKILL_INFO_1_1, 8),
+                    (FIELD_PLAYER_SKILL_INFO_1_1 + 1, rank | 400 << 16),
+                ]);
+                let me = app.world().resource::<GuidIndex>().0[&10];
+                app.world_mut()
+                    .entity_mut(me)
+                    .insert(crate::net::ObjectStore(fields));
+                app.world_mut()
+                    .resource_mut::<PendingCast>()
+                    .arm(FIREBALL, 1);
+                app.world_mut()
+                    .run_system_once(|mut cancel: SelfCancel| {
+                        cancel.stop_casting();
+                        cancel.press.flush(&mut cancel.ecs);
+                    })
+                    .unwrap();
+                let sent = rx
+                    .try_iter()
+                    .any(|c| matches!(c, crate::net::ClientCommand::CancelCast { .. }));
+                assert_eq!(sent, sends, "level {level}, rank {rank}");
             }
         }
 

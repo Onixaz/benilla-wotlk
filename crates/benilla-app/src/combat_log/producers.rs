@@ -98,6 +98,9 @@ pub(crate) struct LogCtx<'w, 's> {
     names: Res<'w, NameCache>,
     net: Res<'w, NetCommands>,
     mechanics: Option<Res<'w, crate::ui_action::SpellMechanics>>,
+    // The cast-time test's spell rank: the skill lines and the worn weapons' templates.
+    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    items: Option<Res<'w, crate::items::Items>>,
 }
 
 impl LogCtx<'_, '_> {
@@ -164,16 +167,23 @@ impl LogCtx<'_, '_> {
     /// The caster's own cast-time getter gives more than 0 ([`crate::ui_action::Spells::has_cast_time`]).
     fn has_cast_time(&self, caster: u64, d: &SpellDisplay) -> bool {
         let store = self.store(caster);
-        let level = store.and_then(|s| s.0.unit_level()).unwrap_or(0);
         let own = self.me() == Some(caster);
         let player = own
             || store.is_some_and(|s| {
                 s.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player)
             });
         let mods = self.spell_mods.as_deref().filter(|_| own);
-        self.spells
-            .as_deref()
-            .is_some_and(|s| s.has_cast_time(d, level, player, mods))
+        self.spells.as_deref().is_some_and(|s| {
+            let level = crate::spell::unit_spell_level(
+                d,
+                store,
+                own,
+                self.skill_lines.as_deref().map(|s| &*s.catalog),
+                Some(&s.catalog),
+                self.items.as_deref(),
+            );
+            s.has_cast_time(d, level, player, mods)
+        })
     }
 
     /// A periodic heal's duration past 30 s floats nothing over the player (`0x750860`).

@@ -1141,6 +1141,9 @@ pub(super) struct KitEffectLanes<'w, 's> {
     spell_clears: MessageWriter<'w, SpellEffectClear>,
     /// Our own spells' modifiers, which our cast time takes (`0x6d696e`).
     mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    /// The cast-time test's spell rank: the skill lines and the worn weapons' templates.
+    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    items: Option<Res<'w, Items>>,
 }
 
 /// The kit lanes [`route_cast_visuals`] writes but does not own, and the beam waits with their
@@ -2917,6 +2920,7 @@ pub(super) fn route_cast_visuals(
     let procs = &mut effect_lanes.procs;
     let spell_clears = &mut effect_lanes.spell_clears;
     let mods = &effect_lanes.mods;
+    let (skill_lines, items) = (&effect_lanes.skill_lines, &effect_lanes.items);
     let torso_of = |entity: Entity| torso_anims.torso(entity);
     // Nothing watches the waits for changes.
     let reached = waits.as_mut().map_or_else(Vec::new, |w| {
@@ -2942,13 +2946,20 @@ pub(super) fn route_cast_visuals(
     // The caster's own cast time getter (`0x73b275`).
     let timed = |e: Entity, spell_id: u32| {
         let unit = units.get(e).ok();
-        let level = unit.and_then(|u| u.1 .0.unit_level()).unwrap_or(0);
+        let own = unit.is_some_and(|u| u.3);
         let player = unit.is_some_and(|u| u.3 || u.1 .0.object_type() == Some(ObjectType::Player));
-        let mods = mods.as_deref().filter(|_| unit.is_some_and(|u| u.3));
-        spells
-            .catalog
-            .get(spell_id)
-            .is_some_and(|d| spells.has_cast_time(d, level, player, mods))
+        let mods = mods.as_deref().filter(|_| own);
+        spells.catalog.get(spell_id).is_some_and(|d| {
+            let level = crate::spell::unit_spell_level(
+                d,
+                unit.map(|u| u.1),
+                own,
+                skill_lines.as_deref().map(|s| &*s.catalog),
+                Some(&spells.catalog),
+                items.as_deref(),
+            );
+            spells.has_cast_time(d, level, player, mods)
+        })
     };
     // `holds` lags one command flush and an instant cast's START and GO drain together, so
     // `pending` overlays this frame's hold writes (else the cast pose sticks).

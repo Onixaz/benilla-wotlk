@@ -4,7 +4,7 @@ use super::Spells;
 use crate::items::{test_template, Items};
 use crate::spell::{
     haste_cast_speed, pet_spell_level, player_spell_level, ranged_cast_facts, unit_cast_facts,
-    CastTimeCaster, SpellModifiers, OP_CAST_TIME,
+    unit_spell_level, CastTimeCaster, SpellModifiers, OP_CAST_TIME,
 };
 use benilla_formats::{SkillLineCatalog, SpellCastTime, SpellCastTimeCatalog, SpellDisplay};
 use benilla_protocol::field as f;
@@ -686,4 +686,28 @@ fn the_player_rank_swaps_to_the_worn_weapons_skill_spell() {
         level(&ranged_disarmed, &bow_def, &bow_catalog, &bow_items),
         40
     );
+}
+
+/// A unit's own cast-time getter (`0x6d6926`, `0x71ad69`) reads its rank over five: our skill, 0
+/// for another player (`0x6dc1e9`), and a unit's level capped at `maxLevel` (`0x71aa70`).
+#[test]
+fn the_cast_time_test_reads_the_units_own_rank() {
+    let catalog = SkillLineCatalog::from_spell_lines([(SPELL, LINE)]);
+    let def = SpellDisplay {
+        id: SPELL,
+        max_level: 60,
+        ..Default::default()
+    };
+    let unit = |object_type: u32| {
+        let mut pairs = player_skill_fields(100).to_vec();
+        pairs.push((f::FIELD_OBJECT_TYPE, object_type));
+        pairs.push((f::FIELD_UNIT_LEVEL, 70));
+        crate::net::ObjectStore(ObjectFields::from_pairs(&pairs))
+    };
+    let (creature, player) = (unit(0x9), unit(0x19));
+    let level = |store, own| unit_spell_level(&def, store, own, Some(&catalog), None, None);
+    assert_eq!(level(Some(&player), true), 20);
+    assert_eq!(level(Some(&player), false), 0);
+    assert_eq!(level(Some(&creature), false), 60);
+    assert_eq!(level(None, false), 0);
 }
