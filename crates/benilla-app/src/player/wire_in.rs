@@ -3677,17 +3677,24 @@ mod handover_tests {
             ),
             With<Embodied>,
         >,
-        own: Query<(&Transform, &Guid), Without<Embodied>>,
+        own: Query<
+            (
+                &Transform,
+                &Guid,
+                Option<&crate::transport::TransportRider>,
+                Option<&crate::vehicle::Passenger>,
+            ),
+            Without<Embodied>,
+        >,
         mut out: ResMut<Returned>,
         mut cam: ResMut<TestCam>,
     ) {
         let cam = &mut cam.0;
         let driven = body.single().ok();
-        let own_body = own.iter().find(|(_, g)| g.0 == ME).map(|(t, _)| OwnBody {
-            pos: t.translation,
-            yaw: t.rotation.to_euler(EulerRot::YXZ).0,
-            tail: None,
-        });
+        let own_body = own
+            .iter()
+            .find(|(_, g, ..)| g.0 == ME)
+            .map(|(t, _, rider, seat)| OwnBody::of(t, rider, seat));
         // The frame's packets in their handlers' step, then the movement idle's take-over.
         receive_messages(
             &time,
@@ -4927,6 +4934,81 @@ mod handover_tests {
         assert!(player.foreign_mover.is_none());
         assert!(player.modes.rooted, "our body takes back its own root");
         assert!(player.own_modes.is_none());
+    }
+
+    /// The ack's status is our body's own (`0x71eff7`): seated, the transport flag with the
+    /// vehicle's guid, our place on it and the seat (`0x987187`-`0x9871d8`), beside our world pose.
+    #[test]
+    fn a_root_and_a_speed_for_our_seated_body_are_acked_with_its_seat() {
+        let (mut app, me, eye, rx) = harness();
+        control(app.world_mut(), EYE, true);
+        app.world_mut().write_message(MoveModeMessage {
+            guid: ME,
+            counter: 2,
+            ..root(true)
+        });
+        app.world_mut().write_message(SpeedChangeMessage {
+            guid: ME,
+            kind: SpeedKind::Run,
+            counter: 3,
+            speed: 3.5,
+            arrival: 1,
+        });
+        app.world_mut().entity_mut(me).remove::<Embodied>().insert((
+            crate::vehicle::Passenger {
+                vehicle: EYE,
+                seat: 1,
+                state: crate::vehicle::SEATED,
+            },
+            crate::transport::TransportRider {
+                transport_guid: EYE,
+                local_pos: [0.5, 1.5, 2.5],
+                local_orientation: 0.25,
+                seat: 1,
+            },
+        ));
+        app.world_mut().entity_mut(eye).insert(Embodied);
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+
+        let tail = Some(benilla_protocol::TransportPose {
+            guid: EYE,
+            pos: benilla_protocol::wire::Vector3d {
+                x: 0.5,
+                y: 1.5,
+                z: 2.5,
+            },
+            orientation: 0.25,
+            seat: 1,
+        });
+        let status = (
+            move_flags::ROOT | move_flags::ON_TRANSPORT,
+            bevy_to_wow(Vec3::new(1.0, 2.0, 3.0)),
+            tail,
+        );
+        let acks: Vec<_> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::MoveModeAck {
+                    guid,
+                    counter,
+                    flags,
+                    pos,
+                    transport,
+                    ..
+                }
+                | ClientCommand::ForceSpeedAck {
+                    guid,
+                    counter,
+                    flags,
+                    pos,
+                    transport,
+                    ..
+                } => Some((guid, counter, (flags, pos, transport))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acks, [(ME, 2, status), (ME, 3, status)]);
     }
 
     /// A root taken mid-fall off a spline is held off as a pending root (`0x98c4f0`), and its ack
