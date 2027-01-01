@@ -3738,6 +3738,44 @@ fn a_macros_own_icon_stands_while_its_spell_is_active() {
     );
 }
 
+/// A macro bound to a pet's spell asks the pet's auras for its `ActiveIconID`, not ours
+/// (`0x566be5` -> `0x566bf5`).
+#[test]
+fn a_macro_on_a_pets_spell_draws_its_active_icon_by_the_pets_aura() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    let bear = Some(bear_with_icons(Some("BearIcon"), Some("BearActiveIcon")));
+    bear_macro_icons(&mut rig, "INV_Misc_QuestionMark", bear);
+    let world = rig.app.world_mut();
+    for bound in world
+        .resource_mut::<crate::ui_macro::MacroBoundSpells>()
+        .0
+        .values_mut()
+    {
+        *bound = crate::ui_macro::BoundSpell::PetSpell(BEAR);
+    }
+    let me = world.resource::<GuidIndex>().0[&ME];
+    let pet = world.spawn_empty().id();
+    world.resource_mut::<GuidIndex>().0.insert(PET, pet);
+    let flags = benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE | 1;
+    for (on_us, on_pet, texture) in [
+        (true, false, "BearIcon"),
+        (false, true, "BearActiveIcon"),
+        (false, false, "BearIcon"),
+    ] {
+        for (guid, unit, up) in [(ME, me, on_us), (PET, pet, on_pet)] {
+            let auras: &[_] = if up { &[(0, BEAR, flags)] } else { &[] };
+            let world = rig.app.world_mut();
+            world
+                .entity_mut(unit)
+                .insert(crate::unit_auras::UnitAuras::of(guid, auras));
+        }
+        rig.lua("TICK_DO = function() ACTION = GetActionTexture(1) TICK_DO = nil end");
+        rig.frame();
+        let drawn: String = rig.vm().eval("return ACTION").expect("the chunk ran");
+        assert_eq!(drawn, texture, "on us {on_us}, on the pet {on_pet}");
+    }
+}
+
 /// `CancelUnitBuff` on our form's aura (`0x804306` -> `0x802f80`): the cancel inside the call sends after the drop's listeners (`0x80324d` before `0x803458`).
 #[test]
 fn a_buff_cancels_drop_listener_sends_before_the_cancel() {
