@@ -487,7 +487,7 @@ impl ModelFog {
 /// their intensity.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelLight {
-    /// `+0x60`: set by a nonzero `SetLight` first argument; `SetLight(0, …)` is inert.
+    /// `+0x60`: `SetLight`'s first argument; 0 switches the light off and blacks its colours.
     pub enabled: bool,
     /// `+0x08`: point (`1`, both ctors) or directional; picks where `SetLight`'s `(x, y, z)` goes.
     pub omni: bool,
