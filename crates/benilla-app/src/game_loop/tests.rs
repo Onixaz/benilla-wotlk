@@ -8,6 +8,9 @@ use bevy::ecs::schedule::{InternedSystemSet, NodeId, ScheduleLabel, SystemKey};
 
 use super::*;
 
+/// The schedules around the loop's pass, and the messages that cross into its next one.
+mod edges;
+
 /// Every slot a system can sit in, in run order; `Paint`, its world update and its render only
 /// through their steps.
 pub(crate) fn slots() -> Vec<(&'static str, InternedSystemSet)> {

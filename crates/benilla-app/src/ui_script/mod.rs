@@ -42,7 +42,7 @@ mod manifest;
 #[cfg(test)]
 mod raise_step_census_tests;
 #[cfg(test)]
-mod request_census_tests;
+pub(crate) mod request_census_tests;
 /// The server alert's fetch and `LaunchURL`'s browser, for the stock glue screens.
 pub(crate) mod server_alert;
 #[cfg(test)]

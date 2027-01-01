@@ -2,45 +2,37 @@
 //! 12340's verbs read live state and its events fire from the packet handlers, so each feed
 //! migrated deletes itself and its line in [`FEEDS`]; the list only shrinks.
 
-use super::UiScript;
+/// The feeds left: each system in [`super::UiFeed`] (or a set inside it), whatever it holds, by
+/// its system name, with the issue that deletes it. Sorted. `scripts/census-owners.sh` fails while
+/// an owner is closed.
+const FEEDS: &[(&str, u32)] = &[
+    ("benilla_app::ui_action::track_learned_abilities", 1245),
+    (
+        "benilla_app::ui_party::difficulty::feed_instance_difficulty",
+        2327,
+    ),
+];
 
-/// The feeds left: each non-exclusive system in [`super::UiFeed`] (or a set inside it) that holds
-/// the VM, by its system name, with the issue that deletes it. Sorted. `scripts/census-owners.sh`
-/// fails while an owner is closed.
-const FEEDS: &[(&str, u32)] = &[];
+/// Systems in [`super::UiFeed`] that stay, each with why: state 12340 does not read live, or no
+/// state at all. A piece of #1245 moves a feed here only with its reason.
+const KEPT: &[(&str, &str)] = &[(
+    "benilla_app::vehicle::refresh_vehicle_rig",
+    "no UI state: the mover's facing range and fixed facing after the packets, for the movement idle and the gait",
+)];
 
-/// Systems in [`super::UiFeed`] that hold the VM and stay, each with why: state 12340 does not
-/// read live, or no state at all. A piece of #1245 moves a feed here only with its reason.
-const KEPT: &[(&str, &str)] = &[];
-
-/// Every system in [`super::UiFeed`] that holds the VM or is exclusive, off the built `Update`
-/// schedule.
+/// Every system in [`super::UiFeed`], off the built `Update` schedule: one that holds no VM hands
+/// the UI its state through a resource, by frame all the same.
 fn scheduled_feeds() -> Vec<String> {
     use bevy::ecs::schedule::graph::Direction;
     use bevy::ecs::schedule::NodeId;
-    use std::any::TypeId;
     let mut app = crate::game_plugins::schedule_tests::headless_client();
     let mut feeds = Vec::new();
     app.world_mut()
         .schedule_scope(bevy::app::Update, |world, schedule| {
             schedule.graph_mut().systems.initialize(world);
-            let vm = world
-                .components()
-                .get_resource_id(TypeId::of::<UiScript>())
-                .expect("the VM is registered");
             let feed_set = format!("{:?}", super::UiFeed);
             let graph = schedule.graph();
             for (key, system, _) in graph.systems.iter() {
-                // An exclusive system in the set reaches the VM through the `World` it lends.
-                let Some(with_access) = graph.systems.get(key) else {
-                    continue;
-                };
-                let access = with_access.access.combined_access();
-                if !system.is_exclusive()
-                    && !(access.has_resource_read(vm) || access.has_resource_write(vm))
-                {
-                    continue;
-                }
                 // Its sets, walked up the hierarchy to the outermost.
                 let mut in_feed = false;
                 let mut stack = vec![NodeId::System(key)];
