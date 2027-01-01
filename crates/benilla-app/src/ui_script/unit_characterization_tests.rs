@@ -1484,7 +1484,7 @@ fn a_unit_only_npc_names_hears_no_watch_but_its_player_flags() {
     };
     rig.app
         .world_mut()
-        .insert_resource(crate::ui_session::InteractTarget(Some(OTHER), Vec::new()));
+        .insert_resource(crate::ui_session::InteractTarget::holding(OTHER));
     let seen = rig.packets(
         vec![
             values(MOB, &[(FIELD_UNIT_HEALTH, 400)]),
@@ -2184,25 +2184,14 @@ fn a_right_click_fires_player_target_changed_inside_its_step() {
     );
 }
 
-/// A loot close's queued deselect clears through the targeted clear and its tail (`0x5241b0`,
-/// `0x524321`) inside the drain's step, and the targeted clear at a caller's step fires there.
+/// The targeted clear at a caller's step fires its tail there (`0x5241b0`, `0x524321`).
 #[test]
-fn the_targeted_clears_fire_player_target_changed_inside_their_step() {
+fn the_targeted_clear_fires_player_target_changed_inside_its_step() {
     let Some(mut rig) = focused() else {
         return;
     };
     let log = at_the_write(&mut rig, |world| {
-        world.write_message(crate::target::DeselectGuid(MOB));
-        crate::target::click::clear_target_requests(world);
-    });
-    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
-    // One rig at a time holds the process.
-    drop(rig);
-    let Some(mut rig) = focused() else {
-        return;
-    };
-    let log = at_the_write(&mut rig, |world| {
-        assert!(crate::target::deselect_guid_now(world, MOB));
+        crate::target::deselect_guid_now(world, MOB);
     });
     assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
 }

@@ -673,10 +673,15 @@ fn the_casts_aura_spells_are_the_difficultys_variants() {
                 SpellCatalog::from_displays([(ASKED, d), (MARK, row(3)), (VARIANT, row(0))].into());
             spells.difficulties =
                 benilla_formats::SpellDifficultyCatalog::from_rows([(3, [MARK, VARIANT, 0, 0])]);
-            spells
-                .instance_difficulty
-                .store(2, std::sync::atomic::Ordering::Relaxed);
             let mut r = Rig::with_spells(spells, 0);
+            // A heroic dungeon.
+            let w = r.app.world_mut();
+            let maps = benilla_formats::MapCatalog::from_instance_types([(574, 1)]);
+            w.insert_resource(benilla_assets::MapCatalogRes(maps));
+            w.insert_resource(benilla_world::world_map::CurrentMap(574));
+            let mut group = crate::ui_party::GroupState::default();
+            group.player_difficulty.dungeon = 1;
+            w.insert_resource(group);
             select_foe(&mut r, (&[], false));
             r.aura(ME, 0, Some((held, 1)));
             r.aura(FOE, 0, Some((held, 1)));

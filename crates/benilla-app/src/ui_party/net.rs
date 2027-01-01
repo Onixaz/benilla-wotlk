@@ -239,7 +239,7 @@ fn unique_in(world: &mut World, event: &'static str) {
 /// when that is not held (`0x52d7a7`, `0x6d8ef1`, `0x5754c3`).
 fn clear_departed_target(world: &mut World, guid: u64) {
     if let Some(target) = departed_target(world, guid) {
-        let _ = crate::target::deselect_guid_now(world, target);
+        crate::target::deselect_guid_now(world, target);
     }
 }
 
@@ -466,7 +466,7 @@ fn seat_step(world: &mut World, m: GroupMemberEntry) {
         .run_system_cached_with(seat_member, m)
         .unwrap_or(false);
     if offline {
-        let _ = crate::target::deselect_guid_now(world, guid);
+        crate::target::deselect_guid_now(world, guid);
     }
     let _ = world.run_system_cached_with(register_party_name, guid);
 }

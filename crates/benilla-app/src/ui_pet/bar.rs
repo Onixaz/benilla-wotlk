@@ -131,6 +131,11 @@ impl PetSlotWalk<'_, '_> {
                 .as_deref()
                 .zip(self.map.as_deref())
                 .and_then(|(maps, map)| maps.0.instance_type(map.0)),
+            difficulty: crate::ui_party::spell_difficulty(
+                self.group.as_deref(),
+                self.maps.as_deref(),
+                self.map.as_deref(),
+            ),
             has_control: self.control.as_deref().is_none_or(|c| c.0),
             // The pet slot passes ignore-control (`0x5d4122`).
             ignore_control: true,

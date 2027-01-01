@@ -1187,8 +1187,7 @@ fn apply_one(
                         // selection signal (`0x5abe32`).
                         let held = appliers
                             .p6()
-                            .bar
-                            .as_ref()
+                            .bar()
                             .spells
                             .bar
                             .get(index as usize)
@@ -1293,7 +1292,7 @@ fn apply_one(
                     // An empty slot queues no action.
                     let (pet, held) = {
                         let press = appliers.p6();
-                        let spells = &press.bar.as_ref().spells;
+                        let spells = &press.bar().spells;
                         let word = (slot as usize)
                             .checked_sub(1)
                             .and_then(|i| spells.bar.get(i));

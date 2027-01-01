@@ -97,6 +97,7 @@ impl TestCtx {
             auras: None,
             caster_auras: None,
             operands: &crate::spell::text_caster::Operands::ZERO,
+            difficulty: None,
         }
     }
 
@@ -286,7 +287,6 @@ fn battle_shout_description_scales_by_the_skill_level() {
     let spells = Spells {
         power_displays: Default::default(),
         difficulties: Default::default(),
-        instance_difficulty: Default::default(),
         catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
         forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("forms"),
         ranges: benilla_formats::load_spell_ranges(&mut chain).expect("ranges"),
@@ -360,7 +360,6 @@ fn install_spells(chain: &mut benilla_formats::Chain) -> Spells {
     Spells {
         power_displays: Default::default(),
         difficulties: Default::default(),
-        instance_difficulty: Default::default(),
         catalog: benilla_formats::load_spell_catalog(chain).expect("Spell.dbc"),
         forms: benilla_formats::load_shapeshift_forms(chain).expect("forms"),
         ranges: benilla_formats::load_spell_ranges(chain).expect("ranges"),
@@ -487,7 +486,6 @@ fn fireball_view_on_real_data() {
     let spells = Spells {
         power_displays: Default::default(),
         difficulties: Default::default(),
-        instance_difficulty: Default::default(),
         catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
         forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
         ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
@@ -734,7 +732,6 @@ fn cost_and_cast_cells_on_real_data() {
     let spells = Spells {
         power_displays: Default::default(),
         difficulties: Default::default(),
-        instance_difficulty: Default::default(),
         catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
         forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
         ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
@@ -848,7 +845,6 @@ fn range_cell_on_real_data() {
     let spells = Spells {
         power_displays: Default::default(),
         difficulties: Default::default(),
-        instance_difficulty: Default::default(),
         catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
         forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
         ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),
@@ -973,7 +969,6 @@ fn the_required_item_chance_and_reagent_lines_on_real_data() {
     let spells = Spells {
         power_displays: Default::default(),
         difficulties: Default::default(),
-        instance_difficulty: Default::default(),
         catalog: benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc"),
         forms: benilla_formats::load_shapeshift_forms(&mut chain).expect("SpellShapeshiftForm.dbc"),
         ranges: benilla_formats::load_spell_ranges(&mut chain).expect("SpellRange.dbc"),

@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use super::{GroupState, GROUPTYPE_RAID};
 use crate::net::ClientCommand;
-use crate::ui_action::{FillArg, Spells, UiError};
+use crate::ui_action::{FillArg, UiError};
 
 /// `SPELL_EFFECT_SUMMON_RAF_FRIEND`, the `Effect[0]` that makes a spell `[0xbe7d88]` (`0x5420bf`).
 pub(super) const SPELL_EFFECT_SUMMON_RAF_FRIEND: u32 = 152;
@@ -262,24 +262,37 @@ fn dungeon_changed_line(current: u32) -> UiError {
     )
 }
 
-/// Publish the current map's difficulty index to the spell variants.
-pub(super) fn feed_instance_difficulty(
-    spells: Option<Res<Spells>>,
-    group: Res<GroupState>,
-    maps: Option<Res<benilla_assets::MapCatalogRes>>,
-    here: Option<Res<benilla_world::world_map::CurrentMap>>,
-) {
-    let Some(spells) = spells else { return };
-    let map = here.map(|m| m.0);
-    let (kind, dynamic) = map.zip(maps.as_deref()).map_or((None, false), |(m, c)| {
-        (c.0.instance_type(m), c.0.has_dynamic_difficulty(m))
-    });
-    let index = group
-        .spell_difficulty_index(kind, dynamic)
-        .map_or(0, |i| i + 1);
-    spells
-        .instance_difficulty
-        .store(index, std::sync::atomic::Ordering::Relaxed);
+/// What `0x802850` reads at each spell lookup: the current map's `Map.dbc` row and the group's
+/// difficulties.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct SpellDifficulty<'w> {
+    group: Option<Res<'w, GroupState>>,
+    maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
+    here: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
+}
+
+impl SpellDifficulty<'_> {
+    /// The index now, `None` outside a dungeon or raid.
+    pub(crate) fn index(&self) -> Option<u32> {
+        spell_difficulty(
+            self.group.as_deref(),
+            self.maps.as_deref(),
+            self.here.as_deref(),
+        )
+    }
+}
+
+/// [`SpellDifficulty::index`] for a caller that holds its three reads.
+pub(crate) fn spell_difficulty(
+    group: Option<&GroupState>,
+    maps: Option<&benilla_assets::MapCatalogRes>,
+    here: Option<&benilla_world::world_map::CurrentMap>,
+) -> Option<u32> {
+    let (maps, map) = (maps?, here?.0);
+    group?.spell_difficulty_index(
+        maps.0.instance_type(map),
+        maps.0.has_dynamic_difficulty(map),
+    )
 }
 
 #[cfg(test)]
@@ -301,6 +314,51 @@ mod tests {
             "a 25 on a dynamic map, heroic: the size bit plus twice the heroic bit"
         );
         assert_eq!(g.spell_difficulty_index(Some(2), false), Some(1));
+    }
+
+    /// Each lookup reads the map and the group as they stand (`0x802850`): inside one step, a
+    /// difficulty change and a map change are each in the next lookup.
+    #[test]
+    fn a_spell_lookup_reads_the_difficulty_at_the_lookup() {
+        use benilla_world::world_map::CurrentMap;
+        const DUNGEON: u32 = 574;
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                7,
+                benilla_formats::SpellDisplay {
+                    difficulty_id: 3,
+                    ..Default::default()
+                },
+            )]
+            .into(),
+        );
+        spells.difficulties =
+            benilla_formats::SpellDifficultyCatalog::from_rows([(3, [7, 71, 0, 0])]);
+        let mut world = World::new();
+        world.insert_resource(spells);
+        world.init_resource::<GroupState>();
+        world.insert_resource(benilla_assets::MapCatalogRes(
+            benilla_formats::MapCatalog::from_instance_types([(0, 0), (DUNGEON, 1)]),
+        ));
+        world.insert_resource(CurrentMap(DUNGEON));
+        let lookup = |world: &mut World| {
+            world
+                .run_system_cached(
+                    |spells: Res<crate::ui_action::Spells>, at: SpellDifficulty| {
+                        spells.at(at.index()).for_difficulty(7)
+                    },
+                )
+                .unwrap()
+        };
+        assert_eq!(lookup(&mut world), 7);
+        let set = set(1, true, false);
+        let _ = world
+            .resource_mut::<GroupState>()
+            .apply_dungeon_difficulty(set);
+        assert_eq!(lookup(&mut world), 71, "heroic");
+        world.insert_resource(CurrentMap(0));
+        assert_eq!(lookup(&mut world), 7, "outside a dungeon");
     }
 
     use super::*;

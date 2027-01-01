@@ -4894,7 +4894,6 @@ mod tests {
         let spells = crate::ui_action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
-            instance_difficulty: Default::default(),
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [(SPELL, display())].into_iter().collect(),
             ),
@@ -5587,7 +5586,6 @@ mod tests {
         let make_spells = || crate::ui_action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
-            instance_difficulty: Default::default(),
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [
                     // The 1.12 rows: Backstab Ex2 0x100000, Serpent Sting Ex2 0x20000.
@@ -5743,7 +5741,6 @@ mod tests {
         let spells = || crate::ui_action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
-            instance_difficulty: Default::default(),
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [
                     (
@@ -6040,7 +6037,6 @@ mod tests {
         let spells = crate::ui_action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
-            instance_difficulty: Default::default(),
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [
                     (75, ranged(0, 0)),
@@ -6085,7 +6081,6 @@ mod tests {
         let spells = crate::ui_action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
-            instance_difficulty: Default::default(),
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [(
                     STEALTH,
@@ -6187,7 +6182,6 @@ mod tests {
         let spells = crate::ui_action::Spells {
             power_displays: Default::default(),
             difficulties: Default::default(),
-            instance_difficulty: Default::default(),
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [(
                     SHOT,
@@ -6324,7 +6318,6 @@ mod tests {
                 durations: Default::default(),
                 radii: Default::default(),
                 difficulties: Default::default(),
-                instance_difficulty: Default::default(),
                 power_displays: Default::default(),
             });
         let (tx, _rx) = crossbeam_channel::unbounded();

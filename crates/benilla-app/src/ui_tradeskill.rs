@@ -781,6 +781,7 @@ fn raw_rank(store: &ObjectStore, skill_id: u32) -> u32 {
 #[derive(SystemParam)]
 pub(crate) struct TradeSkillLive<'w, 's> {
     spells: Option<Res<'w, Spells>>,
+    difficulty: crate::ui_party::SpellDifficulty<'w>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     skill_lines: Option<Res<'w, SkillLines>>,
     focus: Option<Res<'w, SpellFocus>>,
@@ -1198,13 +1199,14 @@ impl TradeSkillLive<'_, '_> {
             &level,
             &cost,
         );
+        let here = spells.at(self.difficulty.index());
         let ctx = benilla_formats::TokenContext {
             durations: &spells.durations,
             radii: &spells.radii,
             ranges: Some(&spells.ranges),
             variables: Some(spells.catalog.description_variables()),
             level: &level,
-            lookup: &|id| spells.catalog.get(spells.for_difficulty(id)),
+            lookup: &|id| spells.catalog.get(here.for_difficulty(id)),
             mods: Some(mods as &dyn benilla_formats::SpellMods),
             unmodified_points: false,
             gender: &|| store.0.unit_gender().unwrap_or(0),

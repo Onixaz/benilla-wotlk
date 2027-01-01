@@ -176,7 +176,6 @@ fn a_ranged_button_pads_its_range_by_the_selected_target_alone() {
                 cast_times: Default::default(),
                 power_displays: Default::default(),
                 difficulties: Default::default(),
-                instance_difficulty: Default::default(),
                 durations: Default::default(),
                 radii: Default::default(),
             })
@@ -300,7 +299,6 @@ fn a_melee_button_reaches_the_moving_bonus_while_both_units_run() {
                 cast_times: Default::default(),
                 power_displays: Default::default(),
                 difficulties: Default::default(),
-                instance_difficulty: Default::default(),
                 durations: Default::default(),
                 radii: Default::default(),
             })
@@ -445,7 +443,6 @@ fn food_app(in_combat: bool) -> App {
             cast_times: Default::default(),
             power_displays: Default::default(),
             difficulties: Default::default(),
-            instance_difficulty: Default::default(),
             durations: Default::default(),
             radii: Default::default(),
         })
@@ -614,7 +611,6 @@ fn a_mid_frame_gcd_sweeps_its_whole_duration() {
             cast_times: Default::default(),
             power_displays: Default::default(),
             difficulties: Default::default(),
-            instance_difficulty: Default::default(),
             durations: Default::default(),
             radii: Default::default(),
         })
@@ -885,7 +881,6 @@ fn a_pet_action_slot_walks_with_the_pet_as_caster() {
                 cast_times: Default::default(),
                 power_displays: Default::default(),
                 difficulties: Default::default(),
-                instance_difficulty: Default::default(),
                 durations: Default::default(),
                 radii: Default::default(),
             })
@@ -1034,7 +1029,6 @@ fn a_pet_spell_on_our_bar_is_cast_by_whom_its_record_or_macro_says() {
             cast_times: Default::default(),
             power_displays: Default::default(),
             difficulties: Default::default(),
-            instance_difficulty: Default::default(),
             durations: Default::default(),
             radii: Default::default(),
         })

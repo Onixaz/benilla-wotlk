@@ -295,7 +295,7 @@ fn the_dispel_leg_runs_last() {
     let check = |d: &SpellDisplay, target: Option<&ObjectStore>| {
         cast_target_refusal(
             d,
-            &spells,
+            spells.at(None),
             true,
             target.map(|t| (t, None)),
             None,

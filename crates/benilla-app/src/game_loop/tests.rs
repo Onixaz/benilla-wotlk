@@ -281,7 +281,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_instance::", "Net"),
     ("benilla_app::ui_items::", "Net"),
     ("benilla_app::ui_loot::", "Net"),
-    ("benilla_app::ui_party::", "Net"),
     ("benilla_app::ui_script::lifecycle::", "Net"),
     ("benilla_app::vehicle::passenger::", "Net"),
     // The mover's vehicle rig facts after the packet stream: the legal facing range (`0x6eaa50`,
