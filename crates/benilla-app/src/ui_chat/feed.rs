@@ -239,6 +239,8 @@ pub(crate) struct ChatLog {
     whisper_sources: Vec<u64>,
     /// The guids our whispers reached, newest first, 128 deep (`0x4fb820`).
     whisper_dests: Vec<u64>,
+    /// `SendChatMessage`'s send rings and held lines.
+    pub(crate) throttle: crate::ui_chat::input::SendThrottle,
 }
 
 impl Default for ChatLog {
@@ -251,6 +253,7 @@ impl Default for ChatLog {
             invite_waiting: false,
             whisper_sources: Vec::new(),
             whisper_dests: Vec::new(),
+            throttle: Default::default(),
         }
     }
 }
@@ -288,7 +291,6 @@ impl ChatLog {
     }
 
     /// The source history, newest first.
-    #[cfg(test)]
     pub(crate) fn whisper_sources(&self) -> &[u64] {
         &self.whisper_sources
     }

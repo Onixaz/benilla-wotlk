@@ -4077,3 +4077,184 @@ fn a_castvis_start_replaces_the_last_spell_s() {
         "an ended one"
     );
 }
+
+/// [`send_world`] with a clock at `ms`, for the send throttle.
+fn throttle_world(
+    ms: u64,
+) -> (
+    bevy::prelude::World,
+    crossbeam_channel::Receiver<crate::net::ClientCommand>,
+) {
+    let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
+    world.init_resource::<bevy::prelude::Time>();
+    pass_ms(&mut world, ms);
+    (world, rx)
+}
+
+fn pass_ms(world: &mut bevy::prelude::World, ms: u64) {
+    world
+        .resource_mut::<bevy::prelude::Time>()
+        .advance_by(std::time::Duration::from_millis(ms));
+}
+
+/// The text of each chat line sent since the last read.
+fn sent_texts(rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> Vec<String> {
+    rx.try_iter()
+        .map(|c| match c {
+            crate::net::ClientCommand::Chat { text, .. } => String::from_utf8(text).unwrap(),
+            other => panic!("unexpected command {other:?}"),
+        })
+        .collect()
+}
+
+/// `count` whispers to `name`, a millisecond apart, their texts `prefix` and the index.
+fn whisper(world: &mut bevy::prelude::World, name: &str, prefix: &str, count: u32) {
+    for i in 1..=count {
+        run_lent(
+            world,
+            &format!(r#"SendChatMessage("{prefix}{i}", "WHISPER", nil, "{name}")"#),
+        )
+        .expect("lua");
+        pass_ms(world, 1);
+    }
+}
+
+fn hear_from(world: &mut bevy::prelude::World, guid: u64, name: &str) {
+    world
+        .resource_mut::<crate::names::NameCache>()
+        .insert_player(guid, name.into(), None);
+    world
+        .resource_mut::<super::ChatLog>()
+        .record_whisper_source(guid);
+}
+
+/// The eleventh whisper inside ten seconds is held (`0x4fb8f0`) and sent by the per-frame pass as
+/// the oldest send reaches 10000 ms (`0x4fb908`), the rest in order, with what it was queued with.
+/// Other lanes are never held.
+#[test]
+fn an_eleventh_whisper_waits_for_the_oldest_to_age_ten_seconds() {
+    use super::input::drain_queued_lines;
+    use crate::net::{ChatKind, ClientCommand};
+
+    let (mut world, rx) = throttle_world(1000);
+    whisper(&mut world, "Bob", "w", 12);
+    let first_ten: Vec<String> = (1..=10).map(|i| format!("w{i}")).collect();
+    assert_eq!(sent_texts(&rx), first_ten);
+    run_lent(&mut world, r#"SendChatMessage("aloud", "SAY")"#).expect("lua");
+    assert_eq!(sent_texts(&rx), ["aloud"]);
+
+    // The first went at 1000; 12 ms have passed.
+    pass_ms(&mut world, 10_000 - 12 - 1);
+    drain_queued_lines(&mut world);
+    assert_eq!(sent_texts(&rx), Vec::<String>::new());
+    pass_ms(&mut world, 1);
+    drain_queued_lines(&mut world);
+    let held: Vec<ClientCommand> = rx.try_iter().collect();
+    match held.as_slice() {
+        [ClientCommand::Chat {
+            kind,
+            target,
+            text,
+            language,
+        }] => {
+            assert_eq!(*kind, ChatKind::Whisper);
+            assert_eq!(target.as_deref(), Some("Bob"));
+            assert_eq!(text, b"w11");
+            assert_eq!(*language, Some(0));
+        }
+        other => panic!("{other:?}"),
+    }
+    pass_ms(&mut world, 1);
+    drain_queued_lines(&mut world);
+    assert_eq!(sent_texts(&rx), ["w12"]);
+}
+
+/// `SendChatMessage` drains the queue ahead of its own line (`0x50d767`).
+#[test]
+fn a_send_drains_the_queue_ahead_of_its_own_line() {
+    let (mut world, rx) = throttle_world(1000);
+    whisper(&mut world, "Bob", "w", 11);
+    sent_texts(&rx);
+    pass_ms(&mut world, 20_000);
+    whisper(&mut world, "Bob", "new", 1);
+    assert_eq!(sent_texts(&rx), ["w11", "new1"]);
+}
+
+/// A whisper to someone who whispered us lately goes at once, the name compared without case
+/// (`0x50d7db` -> `0x4fb6a0`), and takes no ring slot (`0x50d7e5`).
+#[test]
+fn a_reply_to_a_recent_whisperer_is_never_held() {
+    let (mut world, rx) = throttle_world(1000);
+    hear_from(&mut world, 7, "Alice");
+    whisper(&mut world, "aLICE", "a", 11);
+    assert_eq!(sent_texts(&rx).len(), 11);
+    whisper(&mut world, "Bob", "w", 10);
+    assert_eq!(sent_texts(&rx).len(), 10);
+    whisper(&mut world, "Alice", "late", 1);
+    assert_eq!(sent_texts(&rx), ["late1"]);
+}
+
+/// The pass re-tests the history (`0x509955`): a held line goes once its target has whispered us,
+/// past an older one still held (`0x509a39`).
+#[test]
+fn a_held_line_goes_once_its_target_has_whispered_us() {
+    use super::input::drain_queued_lines;
+
+    let (mut world, rx) = throttle_world(1000);
+    whisper(&mut world, "Bob", "w", 10);
+    whisper(&mut world, "Carol", "c", 1);
+    whisper(&mut world, "Alice", "a", 1);
+    assert_eq!(sent_texts(&rx).len(), 10);
+    hear_from(&mut world, 7, "Alice");
+    drain_queued_lines(&mut world);
+    assert_eq!(sent_texts(&rx), ["a1"]);
+    hear_from(&mut world, 8, "Carol");
+    drain_queued_lines(&mut world);
+    assert_eq!(sent_texts(&rx), ["c1"]);
+}
+
+/// Each channel has its own ten in ten seconds (`0x502f60`, `0x5097d0`): the eleventh line is held,
+/// another channel and a whisper still go, and the pass sends it as the oldest ages out. The chat
+/// session's end drops the held lines (`0x507577`).
+#[test]
+fn an_eleventh_line_on_a_channel_waits_and_the_session_end_drops_it() {
+    use super::edit::{ChannelSlot, ChannelState};
+    use super::input::drain_queued_lines;
+
+    let (mut world, rx) = throttle_world(1000);
+    world.insert_resource(ChannelState {
+        joined: vec![
+            Some(ChannelSlot::zone("General - Elwynn Forest", 1)),
+            Some(ChannelSlot::zone("Trade - City", 2)),
+        ],
+        ..Default::default()
+    });
+    let say = |world: &mut bevy::prelude::World, text: &str, channel: u32| {
+        run_lent(
+            world,
+            &format!(r#"SendChatMessage("{text}", "CHANNEL", nil, {channel})"#),
+        )
+        .expect("lua");
+    };
+    for i in 1..=11 {
+        say(&mut world, &format!("g{i}"), 1);
+    }
+    say(&mut world, "trade", 2);
+    whisper(&mut world, "Bob", "w", 1);
+    let mut want: Vec<String> = (1..=10).map(|i| format!("g{i}")).collect();
+    want.extend(["trade".into(), "w1".into()]);
+    assert_eq!(sent_texts(&rx), want);
+
+    pass_ms(&mut world, 10_000);
+    drain_queued_lines(&mut world);
+    assert_eq!(sent_texts(&rx), ["g11"]);
+
+    for i in 1..=10 {
+        say(&mut world, &format!("h{i}"), 1);
+    }
+    assert_eq!(sent_texts(&rx).len(), 9);
+    super::end_chat_session(None, &mut world.resource_mut::<super::ChatLog>());
+    pass_ms(&mut world, 10_000);
+    drain_queued_lines(&mut world);
+    assert_eq!(sent_texts(&rx), Vec::<String>::new());
+}

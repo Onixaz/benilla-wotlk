@@ -60,6 +60,7 @@ impl Plugin for UiMacroPlugin {
                 update_dynamic
                     .in_set(crate::game_loop::UiIdleStep::Rest)
                     .after(crate::ui_rune::tick_runes)
+                    .after(crate::ui_chat::input::drain_queued_lines)
                     .before(crate::ui_script::live::flush_unique_signals)
                     .run_if(crate::ui_script::ingame_ui_up)
                     .run_if(dynamic_on_bar),
