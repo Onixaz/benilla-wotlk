@@ -45,17 +45,20 @@ pub(super) fn sandbox(lua: &Lua) -> mlua::Result<()> {
     // reads line 1 as a frame. `AceLibrary.lua:139` needs 5.0's ``in function `name'`` quoting,
     // not later Luas' `'name'`. `start` defaults to 1, the caller; `count1`/`count2` are 5.0's
     // `LEVELS1`/`LEVELS2`, which `FuBarPlugin-2.0.lua:752` relies on with `debugstack(6, 1, 0)`.
+    // Each is read only while the first argument left is a number or a numeric string
+    // (`lua_isnumber`, then `lua_remove`), as the low 32 bits of its truncation (`0x817967`,
+    // `0x8179a4`, `0x8179e4`).
     g.set(
         "debugstack",
         lua.create_function(|lua, args: Variadic<Value>| {
-            let num = |v: Option<&Value>, default: usize| match v {
-                Some(Value::Integer(i)) => usize::try_from(*i).unwrap_or(0),
-                Some(Value::Number(n)) if *n >= 0.0 => *n as usize,
-                _ => default,
-            };
-            let start = num(args.first(), 1);
-            let count1 = num(args.get(1), 12);
-            let count2 = num(args.get(2), 10);
+            let mut numbers = args
+                .iter()
+                .map_while(|v| super::binding_abi::number_of(lua, v).ok().flatten())
+                .take(3)
+                .map(super::binding_abi::chop);
+            let start = numbers.next().unwrap_or(1);
+            let count1 = numbers.next().unwrap_or(12);
+            let count2 = numbers.next().unwrap_or(10);
             Ok(traceback_frames(lua, start, count1, count2))
         })?,
     )?;
@@ -1139,27 +1142,33 @@ fn traceback_frame(d: &mlua::Debug) -> String {
 /// rather than preceded by `"\n\t"`, so line 1 is a frame. Frames print while the level is
 /// `<= start + count1` (`jbe`); then a failed `getstack(level + count2)` probe prints that level as
 /// an ordinary frame, else `"...\n"` and the last `count2` follow. So `count1 = 1` gives two frames
-/// on a two-deep stack, not one.
-fn traceback_frames(lua: &Lua, start: usize, count1: usize, count2: usize) -> String {
+/// on a two-deep stack, not one. The levels are 12340's 32-bit ints (`0x817a44`-`0x817a68`): the
+/// sums wrap, the limit is compared unsigned, and a negative level is a lost tail call's frame, as
+/// `lua_getstack` answers one (`0x84fea2`).
+fn traceback_frames(lua: &Lua, start: i32, count1: i32, count2: i32) -> String {
+    // mlua hands `lua_getstack` its level `as c_int`, the low 32 bits: the same int.
+    let at = |level: i32| level as u32 as usize;
+    let exists = |level: i32| lua.inspect_stack(at(level), |_| ()).is_some();
+    let limit = (start as u32).wrapping_add(count1 as u32);
     let plumbing = &PCALL_CHUNK[1..];
     let mut lines: Vec<String> = Vec::new();
     let mut level = start;
     let mut first_part = true;
-    while lua.inspect_stack(level, |_| ()).is_some() {
-        level += 1;
-        if level > start + count1 && first_part {
+    while exists(level) {
+        level = level.wrapping_add(1);
+        if level as u32 > limit && first_part {
             first_part = false;
-            if lua.inspect_stack(level + count2, |_| ()).is_none() {
-                level -= 1; // nothing to elide: print this level after all
+            if !exists(level.wrapping_add(count2)) {
+                level = level.wrapping_sub(1); // nothing to elide: print this level after all
             } else {
                 lines.push("...".to_string());
-                while lua.inspect_stack(level + count2, |_| ()).is_some() {
-                    level += 1;
+                while exists(level.wrapping_add(count2)) {
+                    level = level.wrapping_add(1);
                 }
             }
             continue;
         }
-        if let Some(f) = lua.inspect_stack(level - 1, traceback_frame) {
+        if let Some(f) = lua.inspect_stack(at(level.wrapping_sub(1)), traceback_frame) {
             // Stop before `protected_call`'s internal Lua `xpcall` wrapper so neither host
             // tracebacks nor `debugstack` expose `handler_pcall` / `xpcall` / its thunk tail call.
             if f.starts_with(plumbing) {

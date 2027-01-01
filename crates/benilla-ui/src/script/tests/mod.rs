@@ -14,6 +14,7 @@ mod cooldown;
 mod create_frame_template;
 mod cvar_bindings;
 mod debug_verbs;
+mod debugstack;
 mod dispatch_bench;
 mod end_to_end;
 mod events;
