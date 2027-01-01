@@ -51,34 +51,6 @@ pub fn with_test_locale<R>(locale: usize, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// The classes' and races' names under a locale other than enUS.
-type IdNames = Vec<(u32, String)>;
-
-static UNIT_NAMES: OnceLock<(IdNames, IdNames)> = OnceLock::new();
-
-/// Record the classes' and races' names by id; a later call changes nothing.
-pub fn set_names(classes: &[(u32, String)], races: &[(u32, String)]) {
-    let _ = UNIT_NAMES.set((classes.to_vec(), races.to_vec()));
-}
-
-/// The running locale's name of a class, `None` under enUS.
-pub(crate) fn class_name(id: u32) -> Option<&'static str> {
-    let (classes, _) = UNIT_NAMES.get()?;
-    classes
-        .iter()
-        .find(|(c, _)| *c == id)
-        .map(|(_, n)| n.as_str())
-}
-
-/// The running locale's name of a race, `None` under enUS.
-pub(crate) fn race_name(id: u32) -> Option<&'static str> {
-    let (_, races) = UNIT_NAMES.get()?;
-    races
-        .iter()
-        .find(|(c, _)| *c == id)
-        .map(|(_, n)| n.as_str())
-}
-
 /// `GetLocale()`'s answer (`0x4dbfd0`), enUS for an enGB client.
 pub fn script_name() -> &'static str {
     NAMES[index()]

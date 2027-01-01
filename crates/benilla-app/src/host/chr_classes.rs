@@ -1,7 +1,7 @@
 //! `ChrClasses.dbc`, loaded once for its unrelated readers: the pet book (field 4, pet name token),
-//! `UnitHasRelicSlot` (field 16) and `crate::spell::mods` (field 15, spell family). Absent when the
-//! load fails; each reader then takes the reference's degraded answer: `"PET"`, no relic slot,
-//! family 0.
+//! the item tooltip's class lines (the name), `UnitHasRelicSlot` (field 16) and
+//! `crate::spell::mods` (field 15, spell family). Absent when the load fails; each reader then takes
+//! the reference's degraded answer: `"PET"`, no class line, no relic slot, family 0.
 
 use bevy::prelude::*;
 
@@ -20,7 +20,7 @@ impl Plugin for ChrClassesPlugin {
     }
 }
 
-fn load_chr_classes(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
+pub(crate) fn load_chr_classes(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
     let loaded = {
         let mut chain = assets.chain.lock_recover();

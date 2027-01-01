@@ -432,14 +432,21 @@ pub(crate) struct ItemTablesLive {
     pub(crate) tables: benilla_ui::script::ItemTables,
 }
 
-/// Builds [`ItemTablesLive`] once the catalogs load: the roll tables need the enchant catalog (without it every row would build empty), the two scaling tables stand alone.
+/// Builds [`ItemTablesLive`] once the catalogs load: the roll tables need the enchant catalog (without it every row would build empty), the scaling, race and class tables stand alone.
 pub(super) fn build_item_tables(
     mut commands: Commands,
     props: Option<Res<crate::items::RandomProperties>>,
     enchants: Option<Res<crate::items::Enchants>>,
     scaling: Option<Res<super::ScalingStats>>,
+    create: Option<Res<crate::units::entities::CharCreate>>,
+    classes: Option<Res<crate::host::chr_classes::ChrClassTable>>,
 ) {
     let mut tables = benilla_ui::script::ItemTables::default();
+    build_chr_rows(
+        &mut tables,
+        create.as_ref().map(|c| &c.0),
+        classes.as_ref().map(|c| &c.0),
+    );
     if let (Some(props), Some(enchants)) = (props, enchants) {
         build_random_properties(&mut tables, &props, &enchants);
     }
@@ -447,6 +454,31 @@ pub(super) fn build_item_tables(
         tables.scaling = scaling_tables(&scaling);
     }
     commands.insert_resource(ItemTablesLive { tables });
+}
+
+/// `ChrRaces` and `ChrClasses` in record order, as the tooltip's race and class lines walk them.
+fn build_chr_rows(
+    out: &mut benilla_ui::script::ItemTables,
+    races: Option<&benilla_formats::CharCreateCatalog>,
+    classes: Option<&benilla_formats::ChrClasses>,
+) {
+    out.races = races
+        .map_or(&[][..], |c| c.race_rows())
+        .iter()
+        .map(|r| benilla_ui::script::ChrRaceRow {
+            id: r.id.into(),
+            flags: r.flags,
+            name: r.name.clone(),
+        })
+        .collect();
+    out.classes = classes
+        .map_or(&[][..], |c| c.names())
+        .iter()
+        .map(|c| benilla_ui::script::ChrClassRow {
+            id: c.id,
+            name: c.name.clone(),
+        })
+        .collect();
 }
 
 fn build_random_properties(
@@ -1008,7 +1040,7 @@ pub(super) fn bag_family_name(
 
 #[cfg(test)]
 mod tests {
-    use super::charges_count;
+    use super::{build_chr_rows, charges_count};
     use crate::windows::action::real_spells;
     use benilla_protocol::messages::ItemSpellEntry;
 
@@ -1211,5 +1243,28 @@ mod tests {
         // No first spell: a later block's charges are not read.
         assert!(!used_charges_of(&[], Some(2)));
         assert!(!used_charges_of(&[(1, 433, 0, 3)], Some(2)));
+    }
+
+    /// The install's rows under the race and class lines: the races with flag bit `0x1` clear are
+    /// 1 to 8, Blood Elf and Draenei, and `ChrClasses` holds 1 to 9 and 11.
+    #[test]
+    fn the_installs_chr_rows_reach_the_item_tables() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let races = benilla_formats::CharCreateCatalog::load(&mut chain).expect("ChrRaces.dbc");
+        let classes = benilla_formats::load_chr_classes(&mut chain).expect("ChrClasses.dbc");
+        let mut tables = benilla_ui::script::ItemTables::default();
+        build_chr_rows(&mut tables, Some(&races), Some(&classes));
+        let listed: Vec<u32> = tables
+            .races
+            .iter()
+            .filter(|r| r.flags & 0x1 == 0)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(listed, [1, 2, 3, 4, 5, 6, 7, 8, 10, 11]);
+        assert!(tables.races.iter().any(|r| r.name == "Blood Elf"));
+        let ids: Vec<u32> = tables.classes.iter().map(|c| c.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11]);
+        assert_eq!(tables.classes[5].name, "Death Knight");
     }
 }
