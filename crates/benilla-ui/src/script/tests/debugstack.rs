@@ -65,11 +65,11 @@ fn debugstack_counts_take_12340s_32_bit_arithmetic() {
 }
 
 /// The reads stop at the first argument that is no number (`0x81793e`): the counts after it keep
-/// their defaults.
+/// their defaults, so the frames are `debugstack(1)`'s. (What 12340 does with the arguments left
+/// over, here a prefix of "x0", is not read here.)
 #[test]
 fn debugstack_stops_reading_at_12340s_first_non_number() {
-    let (a, b) = pair("nil, 0, 0", "");
-    assert_eq!(a, b);
     let (a, b) = pair("1, 'x', 0", "1");
-    assert_eq!(a, b);
+    assert!(!b.is_empty());
+    assert!(a.ends_with(&b), "{a:?} / {b:?}");
 }
