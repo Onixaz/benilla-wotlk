@@ -900,20 +900,6 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GetContainerItemID(bag, slot) (`0x5d7d00`): the slot's item entry, nothing if empty.
-    g.set(
-        "GetContainerItemID",
-        lua.create_function(|lua, (bag, slot): (NumArg, NumArg)| {
-            let (bag, slot) = super::container::bag_slot_args(
-                lua,
-                bag,
-                slot,
-                "Usage: GetContainerItemID(index, slot)",
-            )?;
-            Ok(container_slot(lua, bag, slot, |s| f64::from(s.item_id)).filter(|&id| id != 0.0))
-        })?,
-    )?;
-
     // GetContainerItemDurability(bag, slot) (`0x5d7ef0`): current and max, nothing for an item
     // with no durability or a wrapped one (`ITEM_FIELD_FLAGS & 0x8`).
     g.set(
