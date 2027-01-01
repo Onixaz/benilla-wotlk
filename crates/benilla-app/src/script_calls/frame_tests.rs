@@ -4485,6 +4485,22 @@ impl Rig {
             ),
             (PEBBLE_GUID, PEBBLE, 1, false, template("Pebble")),
         ];
+        // The slot check reads each item's `Item.dbc` row beside its record (`0x7082e4`, `0x7082ec`).
+        if !world.contains_resource::<crate::entities::ItemDisplays>() {
+            world.insert_resource(crate::entities::ItemDisplays::icons_for_tests(
+                benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
+            ));
+        }
+        let mut displays = world.resource_mut::<crate::entities::ItemDisplays>();
+        for (_, entry, _, _, t) in &items {
+            let row = benilla_formats::ItemDbcRow {
+                class: t.class as u8,
+                subclass: t.subclass as u8,
+                inventory_type: t.inventory_type as u8,
+                ..Default::default()
+            };
+            displays.item_dbc.insert(*entry, row);
+        }
         for (guid, entry, count, container, t) in items {
             let mut pairs = vec![(FIELD_OBJECT_ENTRY, entry), (FIELD_ITEM_STACK_COUNT, count)];
             if container {
