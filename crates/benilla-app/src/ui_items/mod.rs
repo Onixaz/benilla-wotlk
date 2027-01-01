@@ -721,6 +721,41 @@ pub(crate) fn find_item(
     })
 }
 
+/// The worn copy an item is read through when its template names no on-use spell (`0x5a86b0`):
+/// none when the cached template, looked up with no ask (`0x706b90`), has a block with a spell
+/// and trigger 0; else the first copy in equipment slots 0-18 that has a use spell and charges
+/// left (mode `0xa1`: `0x7547cd`-`0x754800`, [`crate::items::object_use_spell`] and
+/// [`crate::items::object_charges_left`] both nonzero), then the first in any state (mode
+/// `0x81`). An uncached template searches too.
+pub(crate) fn worn_use_copy<'o>(
+    store: &ObjectFields,
+    objects: &'o Objects,
+    items: &Items,
+    enchants: Option<&crate::items::Enchants>,
+    entry: u32,
+) -> Option<&'o ObjectFields> {
+    let template = items.template_cached(entry);
+    if template.is_some_and(|t| t.spells.iter().any(|s| s.trigger == 0 && s.spell_id != 0)) {
+        return None;
+    }
+    let find = |charged: bool| {
+        walk_inventory(
+            store,
+            objects,
+            InventoryScope::EQUIPMENT_ONLY,
+            |_, _, guid| {
+                let f = objects.object(guid)?;
+                let take = f.object_entry() == Some(entry)
+                    && (!charged
+                        || (crate::items::object_use_spell(f, template, enchants) != 0
+                            && crate::items::object_charges_left(f, template, enchants) != 0));
+                take.then_some(f)
+            },
+        )
+    };
+    find(true).or_else(|| find(false))
+}
+
 /// Every occupied slot `scope` reaches, in the walker's order, for a predicate judged afterwards
 /// against the template cache.
 pub(crate) fn collect_inventory(

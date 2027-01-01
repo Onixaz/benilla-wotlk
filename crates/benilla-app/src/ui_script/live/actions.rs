@@ -79,7 +79,8 @@ impl<'w, 's> LiveView<'w, 's> {
     /// `IsUsableItem` (`0x51c450`): a held copy (mask 0, `0x51c4dc`); not on hold under its first
     /// on-use spell (`0x80ac10`); in an arena, the arena leg the bar shares
     /// ([`crate::spell::usable::arena_refuses`], `0x51c538`-`0x51c5ae`); then the use spell's walk
-    /// with no target and its power check, or usable with no spell row.
+    /// with no target and its power check, or usable with no spell row. The use spell is the
+    /// template's, else a worn copy's use enchant's (`0x510ef0`).
     pub(super) fn item_usable_now(&self, item_id: u32) -> (bool, bool) {
         let (Some((_, me)), Some((objects, items, commands))) =
             (self.me(), self.containers.as_ref().map(|c| c.item_reads()))
@@ -111,17 +112,36 @@ impl<'w, 's> LiveView<'w, 's> {
                 return (false, false);
             }
         }
-        if self.usable_world.in_arena() && template.is_some_and(crate::spell::usable::arena_refuses)
+        // A template with no on-use spell reads through a worn copy (`0x5a86b0`): its use enchant
+        // in the arena leg (`0x51c548`-`0x51c573`) and for the spell (`0x510ef0`).
+        let enchants = self.enchants.as_deref();
+        let worn = crate::ui_items::worn_use_copy(&me.0, objects, items, enchants, item_id);
+        if self.usable_world.in_arena()
+            && template.is_some_and(|t| {
+                crate::spell::usable::arena_refuses(
+                    t,
+                    worn,
+                    enchants,
+                    self.spells.as_deref().map(|s| &s.catalog),
+                )
+            })
         {
             return (false, false);
         }
-        let Some(spell) = use_spell.map(|u| u.spell_id).filter(|&id| {
-            self.spells
-                .as_deref()
-                .is_some_and(|s| s.catalog.get(id).is_some())
-        }) else {
-            return (true, false);
+        let spell = match use_spell {
+            Some(u) => u.spell_id,
+            None => worn.map_or(0, |f| {
+                crate::items::object_use_spell(f, items.template_cached(item_id), enchants)
+            }),
         };
+        // No Spell row for it, or no spell at all, reads usable (`0x51c5de` -> `0x51c61d`).
+        if !self
+            .spells
+            .as_deref()
+            .is_some_and(|s| s.catalog.get(spell).is_some())
+        {
+            return (true, false);
+        }
         self.usable_reads(|r| r.spell_usable(spell, false).pair())
             .unwrap_or_default()
     }
@@ -181,16 +201,34 @@ impl<'w, 's> LiveView<'w, 's> {
         Some(out)
     }
 
-    /// An item's use spell (`0x5a89b0`), off its cached template; the use enchant's spell is not
-    /// built.
+    /// An item's use spell (`0x5a89b0`), off its cached template, else the use spell of the worn
+    /// copy's use enchant ([`Self::worn_use_spell`]).
     fn item_use_spell(&self, item_id: u32) -> u32 {
         let Some((_, items, commands)) = self.containers.as_ref().map(|c| c.item_reads()) else {
             return 0;
         };
-        items
+        match items
             .template(item_id, 0, commands)
             .and_then(|t| t.use_spell)
-            .map_or(0, |u| u.spell_id)
+        {
+            Some(u) => u.spell_id,
+            None => self.worn_use_spell(item_id).unwrap_or(0),
+        }
+    }
+
+    /// For a template with no on-use spell, the worn copy's use spell (`0x5a86b0`, then
+    /// `0x707c60`): its use enchant's, 0 with none or with no template cached. `None` with no
+    /// copy worn, or no player.
+    fn worn_use_spell(&self, item_id: u32) -> Option<u32> {
+        let (objects, items, _) = self.containers.as_ref()?.item_reads();
+        let (_, me) = self.me()?;
+        let enchants = self.enchants.as_deref();
+        let worn = crate::ui_items::worn_use_copy(&me.0, objects, items, enchants, item_id)?;
+        Some(crate::items::object_use_spell(
+            worn,
+            items.template_cached(item_id),
+            enchants,
+        ))
     }
 
     /// The spell an item slot's history read takes (`0x5a8e40`), `None` when nothing is read. The
@@ -198,10 +236,10 @@ impl<'w, 's> LiveView<'w, 's> {
     /// (`0x5a8e9d`). One whose blocks name an on-use spell (`0x706b90`: trigger 0, any id but 0;
     /// then no worn copy is searched, `0x5a86c4`) reads its first such block with an id above 0,
     /// read signed (`0x809074`), and nothing when each is `-1` (`0x809086`). Otherwise a worn copy
-    /// (`0x5a86b0`, equipment slots 0-18 in any state) reads by its own use spell (`0x8090c0`),
-    /// here 0 since its use enchant is not built; with none worn nothing is read (`0x809030`).
+    /// (`0x5a86b0`) reads by its own use spell (`0x8090c0`), its use enchant's or 0
+    /// ([`Self::worn_use_spell`]); with none worn nothing is read (`0x809030`).
     fn item_history_spell(&self, item_id: u32) -> Option<u32> {
-        let (objects, items, _) = self.containers.as_ref()?.item_reads();
+        let (_, items, _) = self.containers.as_ref()?.item_reads();
         let t = items.template_cached(item_id)?;
         if t.spells.iter().any(|s| s.trigger == 0 && s.spell_id != 0) {
             return t
@@ -210,17 +248,7 @@ impl<'w, 's> LiveView<'w, 's> {
                 .find(|s| s.trigger == 0 && i32::try_from(s.spell_id).is_ok_and(|id| id > 0))
                 .map(|s| s.spell_id);
         }
-        let (_, me) = self.me()?;
-        crate::ui_items::find_item(
-            &me.0,
-            objects,
-            item_id,
-            crate::ui_items::ItemSearch {
-                equipment_only: true,
-                live_charges_only: false,
-            },
-        )?;
-        Some(0)
+        self.worn_use_spell(item_id)
     }
 
     /// Run `f` over the call's spell answers.
