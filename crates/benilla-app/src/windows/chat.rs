@@ -126,24 +126,17 @@ impl Plugin for UiChatPlugin {
                 idle::stamp_input
                     .in_set(crate::game_loop::GameLoop::Input)
                     .before(crate::ui_host::script::UiPress),
-            )
-            // After the UI shutdown (`0x529163`), whose leave-world raises PLAYER_LEAVING_WORLD
-            // (`0x528edc`) with the channels still held; the chat shutdown follows (`0x529172`).
-            .add_systems(
-                OnExit(benilla_session::char_select::ClientState::InWorld),
-                (channels::end_session_channels, end_session_chat)
-                    .after(crate::ui_host::script::end_ui_session),
             );
         settings::plugin(app);
         logging::plugin(app);
     }
 }
 
-/// The chat session end (`0x529172` -> `0x5072b0`): both logs closed and both logging flags
-/// zeroed, the held lines and both windows' lines dropped. It runs at every exit from the world,
-/// the unattended reconnect's re-entry included (an exit to the same state), as the reference's
-/// disconnect leaves its game UI.
-fn end_session_chat(world: &mut World) {
+/// The chat's game shutdown (`0x529172` -> `0x5072b0`), behind the UI shutdown, whose world leave
+/// raises `PLAYER_LEAVING_WORLD` (`0x528edc`) with the channels still held: the channel records,
+/// both logs closed and both logging flags zeroed, the held lines and both windows' lines dropped.
+pub(crate) fn end_session(world: &mut World) {
+    channels::end_session_channels(world);
     // Each log closed and its flag zeroed (`0x5072cb`-`0x5072d6`).
     if let Some(mut windows) = world.get_resource_mut::<ChatWindows>() {
         windows.logs.0.close();
@@ -154,7 +147,12 @@ fn end_session_chat(world: &mut World) {
     if let Some(mut script) = world.get_non_send_resource_mut::<benilla_ui::script::UiScript>() {
         script.set_logging_flags(false, false);
     }
-    let mut log = std::mem::take(&mut *world.resource_mut::<ChatLog>());
+    let Some(mut log) = world
+        .get_resource_mut::<ChatLog>()
+        .map(|mut log| std::mem::take(&mut *log))
+    else {
+        return;
+    };
     // The windows' `Clear` runs Lua: the `World` is lent for it.
     crate::ui_host::script::safe_world::lend(world, |script| {
         end_chat_session(Some(script), &mut log)
@@ -163,7 +161,7 @@ fn end_session_chat(world: &mut World) {
     *world.resource_mut::<ChatLog>() = log;
 }
 
-/// [`end_session_chat`]'s body, callable without a `World`.
+/// [`end_session`]'s log half, callable without a `World`.
 pub(crate) fn end_chat_session(
     script: Option<&mut benilla_ui::script::UiScript>,
     log: &mut ChatLog,

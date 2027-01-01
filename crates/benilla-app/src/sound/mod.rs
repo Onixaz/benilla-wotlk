@@ -34,7 +34,6 @@ mod missile;
 mod mix_tap;
 // Crate-visible for the movie player, which streams its sound through it.
 pub(crate) mod mixer;
-mod money;
 mod mount;
 mod net;
 mod object_effect;
@@ -64,16 +63,24 @@ pub(crate) use emote::TextEmoteSound;
 pub(crate) use glue::{run_request as glue_music, GlueMusicRequest};
 #[cfg(test)]
 pub(crate) use glue::{test_rig as glue_music_rig, test_taken as glue_music_taken};
-pub(crate) use greeting::NpcGreetingRequest;
+pub(crate) use greeting::{play_window_greeting, NpcGreetingRequest};
 pub(crate) use kit::SoundKits;
 #[cfg(test)]
 pub(crate) use liquid_loop::liquid_loop_kit;
 pub(crate) use mixer::Mixer;
 #[cfg(test)]
 pub(crate) use spell::LoopRig;
-pub(crate) use ui::{play_item_sound, LootPickupSound};
+pub(crate) use ui::{play_item_pickup, play_item_sound};
 pub(crate) use water::{LineCrossings, SplashLine};
 pub(crate) use zone::clear_for_new_world;
+
+/// The sound half of the game's destroy: the zone sounds' shutdown (`0x4c9bf0`), then every sound's
+/// stop (`0x406650`).
+pub(crate) fn end_game(world: &mut World) {
+    zone::leave_world(world);
+    reverb::leave_world(world);
+    kit::stop_all_channels(world);
+}
 pub(crate) use zone::AreaSounds;
 pub(crate) use zone::ExplorationSounds;
 
@@ -602,7 +609,6 @@ impl Plugin for SoundPlugin {
         ui::plugin(app);
         vocal::plugin(app);
         glue::plugin(app);
-        money::plugin(app);
         reverb::plugin(app);
         sheathe::plugin(app);
     }

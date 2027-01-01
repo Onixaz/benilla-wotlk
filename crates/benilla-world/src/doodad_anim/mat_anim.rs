@@ -128,6 +128,18 @@ impl MatAnim {
         self
     }
 
+    /// Goes on at `now` from where this instance stood at `since` (secs), the span its model
+    /// frame's scene stood ([`crate::rig_anim::resume_scene`]): its spawn clock and its gseq
+    /// anchor move on, one set while it stood from the standing time. A hosted instance's sequence
+    /// clock is its host's player, which resumes with it.
+    pub(crate) fn resume_clock(&mut self, since: f64, now: f64) {
+        let spawned = f64::from(self.spawned_at);
+        self.spawned_at = (spawned + now - spawned.max(since)) as f32;
+        if let Some(a) = &mut self.gseq_attach {
+            *a += now - a.max(since);
+        }
+    }
+
     /// Whether the unit lane composes this instance's tag: a hosted or attach-model batch, never an
     /// effect part that drives its own or a placed doodad.
     pub fn composes_unit_tag(&self) -> bool {
@@ -155,14 +167,16 @@ pub fn sample_mat_anim(
     time: Res<Time>,
     hosts: HostClocks,
     links: Query<&crate::scene_list::SceneAnimLinked>,
-    mut q: Query<&mut MatAnim>,
+    mut q: Query<&mut MatAnim, Without<crate::rig_anim::SceneStopped>>,
+    mut stood: Query<(&mut MatAnim, &crate::rig_anim::SceneStopped)>,
 ) {
     let now = time.elapsed_secs();
     // The scene clock in f64: a long-uptime f32 drifts whole milliseconds.
     let shared = time.elapsed_secs_f64();
     // Each instance reads its host and writes only itself; a sample that lands where it stood
     // leaves the row unmarked, since the Visibility authority re-walks every marked batch. Reading
-    // `frozen` through `Mut` marks nothing.
+    // `frozen` through `Mut` marks nothing. The world's instances never stand, and the filter keeps
+    // the stop mark out of their per-instance work.
     q.par_iter_mut()
         .batching_strategy(bevy::ecs::batching::BatchingStrategy::fixed(SAMPLE_CHUNK))
         .for_each(|mut m| {
@@ -175,6 +189,17 @@ pub fn sample_mat_anim(
             }
             sample_one(&mut m, &hosts, now, shared);
         });
+    // A model frame's scene that stands (a hidden pane's, a round portrait's) holds its sample.
+    // Its first is taken at the time the scene stood, so the gseq cursor opens at zero, as a
+    // model's copy stamps its origin from its scene's time (`0x834855`) and a still's scene never
+    // advances.
+    stood.par_iter_mut().for_each(|(mut m, s)| {
+        if m.frozen || m.gseq_attach.is_some() {
+            return;
+        }
+        let since = s.since();
+        sample_one(&mut m, &hosts, since.as_secs_f32(), since.as_secs_f64());
+    });
 }
 
 /// What a hosted instance reads its sequence from: the host's player and its clips.
@@ -367,6 +392,14 @@ impl UvAnimEntry {
     fn instance_lane(&self) -> bool {
         matches!(self.anim, UvLoop::Instance { .. })
     }
+
+    /// An effect lane's attach time, its age's origin.
+    fn attached_at(&self) -> Option<f32> {
+        match &self.anim {
+            UvLoop::Instance { attached_at, .. } => Some(*attached_at),
+            UvLoop::Shared(_) | UvLoop::PerSeq { .. } => None,
+        }
+    }
 }
 
 impl TintAnimEntry {
@@ -378,20 +411,53 @@ impl TintAnimEntry {
     }
 }
 
-/// The anim hosts a per-placement entry reads its sequence from, for [`playing_seq`].
-pub type SeqHosts<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static crate::rig_anim::AnimPlayer,
-        &'static ModelAnimations,
-    ),
->;
+/// The anim hosts a per-placement or per-instance lane reads its sequence from, for
+/// [`playing_seq`], and the scene clock each reads: the world's, or the time its model frame's
+/// scene stood at ([`crate::rig_anim::SceneStopped`]).
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct SeqHosts<'w, 's> {
+    players: Query<
+        'w,
+        's,
+        (
+            &'static crate::rig_anim::AnimPlayer,
+            &'static ModelAnimations,
+        ),
+    >,
+    stops: Query<'w, 's, &'static crate::rig_anim::SceneStopped>,
+}
+
+impl SeqHosts<'_, '_> {
+    /// The world's time when `host`'s model frame scene stood, `None` while it runs (a world
+    /// host never stands). 12340 samples a model's texture and colour tracks at its own scene's
+    /// time (`0x82e32c`), which stands while its frame is hidden and from a round portrait's copy
+    /// on (`0x960313` only on a shown frame's update; `0x6196bb`, never advanced).
+    fn stood(&self, host: Option<Entity>) -> Option<std::time::Duration> {
+        self.stops.get(host?).ok().map(|s| s.since())
+    }
+}
 
 fn host_seq(hosts: &SeqHosts, host: Option<Entity>, now: f32) -> Option<(usize, f32)> {
-    let (player, anims) = hosts.get(host?).ok()?;
+    let (player, anims) = hosts.players.get(host?).ok()?;
     let now_ms = (f64::from(now) * 1000.0).round() as i64;
     playing_seq(player, anims, now_ms)
+}
+
+/// The scene time a lane of `host` samples at the world's `now`: the world's, or while its model
+/// frame's scene stands the time it stood at, one attached later from its attach (`attached`),
+/// age 0, as [`crate::rig_anim::resume_scene`] then moves its attach to now. So a shown pane's
+/// first frame draws these lanes where they stood, as its rigs, and the next goes on from there on
+/// the clocks the resume moved: the host's player and the effect's attach. A per-placement lane's
+/// global-sequence cursor stays on the world's phase, as the shared lanes' does (no per-lane
+/// origin to move), so it neither stands nor jumps.
+fn lane_clock(hosts: &SeqHosts, host: Option<Entity>, attached: Option<f32>, now: f32) -> f32 {
+    match hosts.stood(host) {
+        None => now,
+        Some(since) => {
+            let at = since.as_secs_f32();
+            attached.map_or(at, |a| at.max(a))
+        }
+    }
 }
 
 #[derive(Resource, Default)]
@@ -401,6 +467,33 @@ pub struct UvAnimMaterials(
         UvAnimEntry,
     >,
 );
+
+impl UvAnimMaterials {
+    /// Goes on at `now` from where the per-instance lanes of the effect `host` stood at `since`
+    /// (secs), the span its model frame's scene stood ([`crate::rig_anim::resume_scene`]): their
+    /// attach clocks move on, one attached while it stood from the standing time. The band clock
+    /// of a playing host is its player's, which resumes with it.
+    pub(crate) fn resume_instance_lanes(&mut self, host: Entity, since: f32, now: f32) {
+        let resume = |e: &mut UvAnimEntry| {
+            if let UvLoop::Instance {
+                host: h,
+                attached_at,
+                ..
+            } = &mut e.anim
+            {
+                if *h == host {
+                    *attached_at += now - attached_at.max(since);
+                }
+            }
+        };
+        for entry in self.0.values_mut() {
+            resume(entry);
+            if let Some(s1) = entry.stage1.as_deref_mut() {
+                resume(s1);
+            }
+        }
+    }
+}
 
 /// Register material `id` for the UV scroll: allocate its table slot, record the built seed and
 /// write the slot into `anim_slots.x`, the one material write this lane makes. A full table skips
@@ -812,10 +905,13 @@ pub(super) fn tick_anim_materials(
         // lives about a second, so an undrawn one costs little.
         let fx = entry.instance_lane();
         if (fx || drawn.contains(id)) && (!frozen || fx) {
-            let playing = host_seq(&hosts, entry.host(), now);
+            // A standing frame scene's lanes read the time it stood at, on the host's player.
+            let host = entry.host();
+            let at = lane_clock(&hosts, host, entry.attached_at(), now);
+            let playing = host_seq(&hosts, host, at);
             for e in std::iter::once(&*entry).chain(entry.stage1.as_deref()) {
-                table.set(e.slot, e.delta(now, gseq_now, playing));
-                if let Some((slot, row)) = e.affine(now, gseq_now, playing) {
+                table.set(e.slot, e.delta(at, gseq_now, playing));
+                if let Some((slot, row)) = e.affine(at, gseq_now, playing) {
                     table.set(slot, row);
                 }
             }
@@ -828,9 +924,11 @@ pub(super) fn tick_anim_materials(
             return false;
         }
         if drawn.contains(id) && !frozen {
+            let host = entry.host();
+            let at = lane_clock(&hosts, host, None, now);
             table.set(
                 entry.slot,
-                entry.delta(now, gseq_now, host_seq(&hosts, entry.host(), now)),
+                entry.delta(at, gseq_now, host_seq(&hosts, host, at)),
             );
         }
         true
@@ -931,13 +1029,28 @@ impl FxTint {
         })
     }
 
+    /// The effect root whose player names the sequence it samples.
+    pub fn host(&self) -> Entity {
+        self.host
+    }
+
+    /// Goes on at `now` from where the tint stood at `since` (secs), the span its host's model
+    /// frame scene stood ([`crate::rig_anim::resume_scene`]), as the texture lane of the same
+    /// effect does.
+    pub fn resume_clock(&mut self, since: f32, now: f32) {
+        self.attached_at += now - self.attached_at.max(since);
+    }
+
     /// The colour it opens with.
     pub fn opening(&self) -> [f32; 3] {
         self.at(self.attached_at, None)
     }
 
+    /// The colour at the world's `now`, or where its host's model frame scene stood.
     pub fn sample(&self, now: f32, hosts: &SeqHosts) -> [f32; 3] {
-        self.at(now, host_seq(hosts, Some(self.host), now))
+        let host = Some(self.host);
+        let at = lane_clock(hosts, host, Some(self.attached_at), now);
+        self.at(at, host_seq(hosts, host, at))
     }
 
     fn at(&self, now: f32, playing: Option<(usize, f32)>) -> [f32; 3] {
@@ -1008,6 +1121,342 @@ mod delta_tests {
             affine: None,
             stage1: None,
         }
+    }
+
+    /// An effect's texture lane on a standing frame scene goes on from where it stood: its gseq
+    /// cursor is its age (`sceneNow − attach`), and the frame's scene time stood while it did
+    /// (`0x960313` only on the shown frame's update); another host's lane is left alone.
+    #[test]
+    fn a_standing_effects_texture_lane_goes_on_where_it_stood() {
+        let host = Entity::from_raw_u32(11).expect("a valid test entity");
+        let other = Entity::from_raw_u32(12).expect("a valid test entity");
+        let mut reg = UvAnimMaterials::default();
+        let id = |i: u128| bevy::asset::AssetId::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(i),
+        };
+        reg.0.insert(id(1), fx_entry(10.0));
+        let mut theirs = fx_entry(10.0);
+        if let UvLoop::Instance { host: h, .. } = &mut theirs.anim {
+            *h = other;
+        }
+        reg.0.insert(id(2), theirs);
+        reg.resume_instance_lanes(host, 11.0, 15.0);
+        let attached = |reg: &UvAnimMaterials, i| match &reg.0[&id(i)].anim {
+            UvLoop::Instance { attached_at, .. } => *attached_at,
+            _ => unreachable!("an instance lane"),
+        };
+        assert_eq!(attached(&reg, 1), 14.0, "moved on by the 4 s it stood");
+        assert_eq!(attached(&reg, 2), 10.0, "another host's lane runs");
+        let mut late = fx_entry(12.0);
+        if let UvLoop::Instance { host: h, .. } = &mut late.anim {
+            *h = host;
+        }
+        reg.0.insert(id(3), late);
+        reg.resume_instance_lanes(host, 11.0, 15.0);
+        assert_eq!(
+            attached(&reg, 3),
+            15.0,
+            "attached while it stood: it opens now"
+        );
+        // The effect's tint on the same clock, standing 3 s, off its 2 s loop, so an unmoved
+        // tint reads another colour.
+        let mut tint = FxTint::new(Some(&rgb_loop()), None, host, None, 10.0).unwrap();
+        tint.resume_clock(11.0, 14.0);
+        let moved = FxTint::new(Some(&rgb_loop()), None, host, None, 13.0).unwrap();
+        let unmoved = FxTint::new(Some(&rgb_loop()), None, host, None, 10.0).unwrap();
+        assert_eq!(
+            tint.at(15.5, None),
+            moved.at(15.5, None),
+            "moved on by the 3 s it stood"
+        );
+        assert_ne!(
+            tint.at(15.5, None),
+            unmoved.at(15.5, None),
+            "not where it was"
+        );
+        assert_eq!(tint.host(), host);
+    }
+
+    /// 12340 samples a frame model's texture and colour tracks at its own scene's time
+    /// (`0x82e32c`), which stands while the frame is hidden and goes on from there on the first
+    /// update after the show, stood + dt (`0x960313`), and never advances for a round portrait
+    /// (`0x6196bb`). So a standing host's effect lanes (texture and tint) and per-sequence lanes
+    /// (texture and tint) read the time it stood at, the shown pane's first frame too (its resume
+    /// lands after the material tick, as the rigs' does after their pose), and the next frame the
+    /// stood time plus that frame's dt, on the clocks the resume moved; one attached while it
+    /// stood opens at age 0. A world host reads the world's time.
+    #[test]
+    fn a_standing_hosts_lanes_stand_and_go_on_one_frame_later() {
+        use crate::rig_anim::{resume_scene, stop_scene, AnimClock, AnimPlayer, ArmParams};
+        use benilla_assets::materials::WowModelMaterial;
+        use bevy::ecs::system::RunSystemOnce;
+        use std::time::Duration;
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Time<bevy::time::Real>>()
+            .init_resource::<UvAnimMaterials>()
+            .init_resource::<TintAnimMaterials>()
+            .init_resource::<Assets<WowModelMaterial>>()
+            .init_resource::<crate::mat_anim_table::MatAnimTable>()
+            .init_resource::<crate::model_render::FarSideTwins>()
+            .init_resource::<Messages<AssetEvent<WowModelMaterial>>>()
+            .add_systems(Update, tick_anim_materials);
+        let secs = |ms: u64| Duration::from_millis(ms).as_secs_f32();
+        let frame = |app: &mut App, ms: u64| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_to(Duration::from_millis(ms));
+            app.update();
+        };
+        // A 4 s looping sequence armed at 10 s, on the pane's unit and on a world unit.
+        let clip = crate::rig_anim::scene_stop_test_clip(4.0);
+        let anims = ModelAnimations {
+            clips: vec![clip.clone()],
+            ..Default::default()
+        };
+        let unit = |app: &mut App| {
+            let mut p = AnimPlayer::default();
+            p.arm_bone(0, 0, &clip, ArmParams::default(), &AnimClock::at(10_000));
+            app.world_mut().spawn((p, anims.clone())).id()
+        };
+        let pane = unit(&mut app);
+        let world_unit = unit(&mut app);
+        // A player-less effect in the pane: its lanes run on their age. And one in the world.
+        let fx = app.world_mut().spawn_empty().id();
+        let world_fx = app.world_mut().spawn_empty().id();
+        let band = std::sync::Arc::new(benilla_formats::UvAnim {
+            period: 4.0,
+            step: false,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, [0.0, 0.0]), (4.0, [1.0, 0.5])],
+        });
+        let per_seq = std::sync::Arc::new(
+            benilla_formats::SeqLoops::new(vec![Some((*band).clone())]).expect("one slot"),
+        );
+        let tint_seqs = std::sync::Arc::new(
+            benilla_formats::SeqLoops::new(vec![Some(benilla_formats::RgbAnim {
+                period: 4.0,
+                step: false,
+                wrap: true,
+                gseq: false,
+                keys: vec![(0.0, [0.0; 3]), (4.0, [1.0; 3])],
+            })])
+            .expect("one slot"),
+        );
+        let instance = |host: Entity, attached_at: f32, slot: u16| UvAnimEntry {
+            anim: UvLoop::Instance {
+                seqs: None,
+                single: Some(band.clone()),
+                host,
+                attached_at,
+            },
+            slot,
+            seed: [0.0, 0.0],
+            affine: None,
+            stage1: None,
+        };
+        let placement = |host: Entity| UvAnimEntry {
+            anim: UvLoop::PerSeq {
+                seqs: per_seq.clone(),
+                host,
+            },
+            slot: 2,
+            seed: [0.0, 0.0],
+            affine: None,
+            stage1: None,
+        };
+        let tint = |host: Entity| TintAnimEntry {
+            anim: TintLoop::PerSeq {
+                seqs: tint_seqs.clone(),
+                host,
+            },
+            slot: 3,
+            seed: [0.0; 3],
+        };
+        let id = |i: u128| bevy::asset::AssetId::Uuid {
+            uuid: bevy::asset::uuid::Uuid::from_u128(i),
+        };
+        // The per-placement lanes pass the draw gate through a drawn part of their material.
+        let drawn = app
+            .world_mut()
+            .resource_mut::<Assets<WowModelMaterial>>()
+            .reserve_handle();
+        app.world_mut().spawn((
+            MeshMaterial3d(drawn.clone()),
+            Visibility::Visible,
+            AnimMatPart,
+        ));
+        {
+            let mut uv = app.world_mut().resource_mut::<UvAnimMaterials>();
+            uv.0.insert(id(1), instance(pane, secs(10_000), 1));
+            uv.0.insert(drawn.id(), placement(pane));
+            uv.0.insert(id(4), instance(fx, secs(10_000), 4));
+            uv.0.insert(id(5), instance(world_unit, secs(10_000), 5));
+            uv.0.insert(id(7), instance(world_fx, secs(10_000), 7));
+        }
+        app.world_mut()
+            .resource_mut::<TintAnimMaterials>()
+            .0
+            .insert(drawn.id(), tint(pane));
+        let fx_tint = |host| {
+            FxTint::new(None, Some(&tint_seqs), host, Some(0), secs(10_000)).expect("it moves")
+        };
+        let (mut pane_tint, mut fx_tint) = (fx_tint(pane), fx_tint(fx));
+        let rows = |app: &App| -> Vec<[f32; 4]> {
+            let table = app
+                .world()
+                .resource::<crate::mat_anim_table::MatAnimTable>();
+            [1, 2, 3, 4].map(|s| table.row(s)).to_vec()
+        };
+        // What an unstopped pane draws at scene time `t` (ms). Armed outside the walk at 10,000,
+        // its sequence starts at 10,001 (`0x826bde`), so its clip is at `t` − 10,001 ms.
+        let scene_at = |t: u64| -> Vec<[f32; 4]> {
+            let (now, clip_t) = (secs(t), secs(t - 10_001));
+            let playing = Some((0, clip_t % 4.0));
+            vec![
+                instance(pane, secs(10_000), 1).delta(now, f64::from(now), playing),
+                placement(pane).delta(now, f64::from(now), playing),
+                tint(pane).delta(now, f64::from(now), playing),
+                instance(fx, secs(10_000), 4).delta(now, f64::from(now), None),
+            ]
+        };
+        let near = |got: &[[f32; 4]], want: &[[f32; 4]], what: &str| {
+            for (g, w) in got.iter().zip(want) {
+                assert!(
+                    // Under 1 ms of a 4 s band (2.5e-4), so the start's 1 ms shows.
+                    g.iter().zip(w).all(|(a, b)| (a - b).abs() < 1e-4),
+                    "{what}: {got:?} vs {want:?}"
+                );
+            }
+        };
+        let tints = |app: &mut App, now: f32, a: &FxTint, b: &FxTint| {
+            let (a, b) = (a.clone(), b.clone());
+            app.world_mut()
+                .run_system_once(move |hosts: SeqHosts| {
+                    [a.sample(now, &hosts), b.sample(now, &hosts)]
+                })
+                .expect("the tints sample")
+        };
+        let tints_at = |t: u64| {
+            let (now, clip_t) = (secs(t), secs(t - 10_001));
+            [
+                fx_tint_ref(&tint_seqs, pane, now, Some((0, clip_t % 4.0))),
+                fx_tint_ref(&tint_seqs, fx, now, None),
+            ]
+        };
+        let near3 = |got: [[f32; 3]; 2], want: [[f32; 3]; 2], what: &str| {
+            assert!(
+                got.iter()
+                    .flatten()
+                    .zip(want.iter().flatten())
+                    .all(|(a, b)| (a - b).abs() < 1e-4),
+                "{what}: {got:?} vs {want:?}"
+            );
+        };
+        frame(&mut app, 11_300);
+        near(&rows(&app), &scene_at(11_300), "running");
+        let stood = rows(&app);
+        // The pane hides: its scene stands from this frame on.
+        stop_scene(app.world_mut(), &[pane, fx]);
+        for t in [12_000, 15_000] {
+            frame(&mut app, t);
+            assert_eq!(rows(&app), stood, "{t} ms: where it stood");
+            near3(
+                tints(&mut app, secs(t), &pane_tint, &fx_tint),
+                tints_at(11_300),
+                "the effect tints stand",
+            );
+            // The world's unit runs on the world's time.
+            let world = instance(world_unit, secs(10_000), 5).delta(
+                secs(t),
+                f64::from(secs(t)),
+                Some((0, secs(t - 10_001) % 4.0)),
+            );
+            near(
+                &[app
+                    .world()
+                    .resource::<crate::mat_anim_table::MatAnimTable>()
+                    .row(5)],
+                &[world],
+                "the world's unit",
+            );
+        }
+        // The show frame: sampled before its resume, it draws where it stood, as its rigs.
+        frame(&mut app, 16_300);
+        assert_eq!(rows(&app), stood, "the show frame");
+        resume_scene(app.world_mut(), &[pane, fx]);
+        for t in [&mut pane_tint, &mut fx_tint] {
+            t.resume_clock(secs(11_300), secs(16_300));
+        }
+        // The next frame: 50 ms on from where it stood, not the world's 6.35 s.
+        frame(&mut app, 16_350);
+        near(&rows(&app), &scene_at(11_350), "one frame on");
+        near3(
+            tints(&mut app, secs(16_350), &pane_tint, &fx_tint),
+            tints_at(11_350),
+            "the effect tints go on one frame",
+        );
+        // The pane's resume leaves a world effect's lane, which runs on its age, on the world's
+        // time: only the frame's own scene stood (the world's advances apart, `0x79ac08`).
+        near(
+            &[app
+                .world()
+                .resource::<crate::mat_anim_table::MatAnimTable>()
+                .row(7)],
+            &[instance(world_fx, secs(10_000), 7).delta(
+                secs(16_350),
+                f64::from(secs(16_350)),
+                None,
+            )],
+            "the world's effect after the resume",
+        );
+        // An effect attached while its scene stands (a round portrait's) opens at age 0.
+        let still = app.world_mut().spawn_empty().id();
+        stop_scene(app.world_mut(), &[still]);
+        app.world_mut()
+            .resource_mut::<UvAnimMaterials>()
+            .0
+            .insert(id(6), instance(still, secs(17_000), 6));
+        let late = FxTint::new(None, Some(&tint_seqs), still, Some(0), secs(17_000)).unwrap();
+        let opened = late.at(secs(17_000), None);
+        frame(&mut app, 18_000);
+        let table = app
+            .world()
+            .resource::<crate::mat_anim_table::MatAnimTable>();
+        assert_eq!(
+            table.row(6),
+            instance(still, secs(17_000), 6).delta(secs(17_000), 17.0, None),
+            "age 0"
+        );
+        assert_eq!(
+            tints(&mut app, secs(18_000), &late, &late)[0],
+            opened,
+            "age 0"
+        );
+    }
+
+    /// An unstopped effect tint on `tint_seqs` attached at 10 s, at `now` with `playing`.
+    fn fx_tint_ref(
+        tint_seqs: &std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>,
+        host: Entity,
+        now: f32,
+        playing: Option<(usize, f32)>,
+    ) -> [f32; 3] {
+        let attached = std::time::Duration::from_millis(10_000).as_secs_f32();
+        FxTint::new(None, Some(tint_seqs), host, Some(0), attached)
+            .expect("it moves")
+            .at(now, playing)
+    }
+
+    fn rgb_loop() -> std::sync::Arc<benilla_formats::RgbAnim> {
+        std::sync::Arc::new(benilla_formats::RgbAnim {
+            period: 2.0,
+            step: false,
+            wrap: true,
+            gseq: false,
+            keys: vec![(0.0, [0.0; 3]), (2.0, [1.0; 3])],
+        })
     }
 
     /// A registered material stands while any holder keeps it, and leaves the registry, freeing

@@ -323,6 +323,8 @@ pub(crate) struct Reads<'a, 'w, 's> {
     /// The current map's `Map.dbc` instance type, for the map legs and the item slots' arena leg
     /// (`0x5a9f03`).
     instance_type: Option<u32>,
+    /// The current map's difficulty, for the aura-spell legs (`0x802850`).
+    difficulty: Option<u32>,
     /// `autoSelfCast`, for the target leg's fallback to the player.
     auto_self_cast: bool,
     names: Option<&'a crate::units::names::NameCache>,
@@ -438,6 +440,11 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             pending: self.pending,
             control: self.world.control.as_deref().is_none_or(|c| c.0),
             instance_type: self.world.instance_type(),
+            difficulty: crate::windows::party::spell_difficulty(
+                self.world.group.as_deref(),
+                self.world.maps.as_deref(),
+                self.world.map.as_deref(),
+            ),
             auto_self_cast: self.world.auto.self_cast(),
             names: self.world.names.as_deref(),
             skill_lines: self.skill_lines,
@@ -552,6 +559,7 @@ impl<'a, 'w, 's> Reads<'a, 'w, 's> {
             place: self.place.0,
             swim_status: Some(self.swim_status),
             instance_type: self.instance_type,
+            difficulty: self.difficulty,
             has_control: self.control,
             ignore_control: false,
         }
@@ -817,6 +825,7 @@ impl<'a, 'w, 's> Reads<'a, 'w, 's> {
             runes: None,
             place: self.place.1,
             instance_type: self.instance_type,
+            difficulty: self.difficulty,
             has_control: self.control,
             ignore_control: false,
             // The pet's bit is not kept: its walk passes the water legs.
@@ -1305,7 +1314,6 @@ pub(crate) mod tests {
             cast_times: Default::default(),
             power_displays: Default::default(),
             difficulties: Default::default(),
-            instance_difficulty: Default::default(),
             durations: Default::default(),
             radii: Default::default(),
         });

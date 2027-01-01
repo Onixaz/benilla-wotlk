@@ -23,10 +23,9 @@ mod usable;
 
 pub(crate) use bar::{action_live, bar_live, PetSlotWalk, WalkLent};
 // A pet bar press, applied in call order by `crate::ui_host::script_calls`.
-pub(crate) use drain::pet_stop_on_old_target_clear;
 pub(crate) use drain::{
-    plain_press_word, press_plain, send_pet_action, stop_pet_attack, toggle_slot_autocast, PetCast,
-    PetPress,
+    plain_press_word, press_plain, send_pet_action, stop_pet_attack, toggle_slot_autocast,
+    ClearedPet, PetCast, PetPress,
 };
 #[cfg(test)]
 pub(crate) use menu::PET_FLAG_ABANDON;
@@ -116,14 +115,7 @@ impl Plugin for UiPetPlugin {
         app.init_resource::<PetBar>()
             .init_resource::<PetList>()
             .init_resource::<possess::PossessSpell>()
-            .init_resource::<possess::WorldEntryPetStep>()
-            .add_systems(
-                Update,
-                // The old-target clear after the press pass whose selects move the target, in the input pass.
-                pet_stop_on_old_target_clear
-                    .in_set(crate::game_loop::GameLoop::Input)
-                    .after(crate::ui_host::script::UiPress),
-            );
+            .init_resource::<possess::WorldEntryPetStep>();
     }
 }
 

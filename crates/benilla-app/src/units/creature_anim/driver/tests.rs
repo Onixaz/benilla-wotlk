@@ -9,6 +9,7 @@ use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 
 mod base_refusals;
 mod held_props;
+mod key_rounds;
 mod loot_get_up;
 mod move_events;
 mod posed_pick;
@@ -220,11 +221,16 @@ fn app() -> App {
             .chain()
             .in_set(bevy::app::AnimationSystems),
     );
-    app.add_message::<crate::windows::session::InteractCue>();
+    crate::units::creature_anim::answer_keys(&mut app);
+    app.add_message::<crate::units::entities::spell_fx::KeyKitFx>();
+    app.configure_sets(
+        PostUpdate,
+        crate::units::creature_anim::UnitKeyHandlers
+            .after(benilla_world::rig_anim::advance_anim_clock)
+            .before(step_player_clocks),
+    );
     app.add_message::<SwingMessage>()
-        .add_message::<crate::units::creature_anim::SwingImpact>()
         .add_message::<crate::units::creature_anim::DefenseAnim>()
-        .add_message::<crate::units::creature_anim::SwingSlowdown>()
         .add_message::<EmoteAnim>()
         .add_message::<super::super::BaseAnimRecompute>()
         .add_message::<super::super::PrecastAnim>()
@@ -1113,9 +1119,9 @@ fn whiff_slowdown_spares_a_non_swing_oneshot() {
     });
     app.update();
     app.world_mut()
-        .write_message(crate::units::creature_anim::SwingSlowdown(spinner));
+        .write_message(crate::units::creature_anim::KeyPlay::Slow(spinner));
     app.world_mut()
-        .write_message(crate::units::creature_anim::SwingSlowdown(swinger));
+        .write_message(crate::units::creature_anim::KeyPlay::Slow(swinger));
     app.update();
 
     let speed = |app: &App, unit: Entity, clip_idx: u16| {
@@ -9124,12 +9130,7 @@ fn a_channel_held_state_play_adds_its_effect_once() {
         "the held play's effect, once, at the head"
     );
     assert_eq!(gait_of(&app, unit), Some(14), "re-picked ahead of it");
-    let always = super::super::RepickBy {
-        stand: false,
-        always: true,
-        enter: false,
-    };
-    always.stamp_at(app.world_mut(), unit, u64::MAX);
+    super::super::RepickBy::ALWAYS.stamp_at(app.world_mut(), unit, u64::MAX);
     app.update();
     assert_eq!(gait_of(&app, unit), Some(40), "the next pick reads it");
 }
@@ -12036,7 +12037,9 @@ fn walk_keys(app: &mut App) {
     }
     app.configure_sets(
         PostUpdate,
-        crate::game_world::go_anim::AnimKeyFire.after(benilla_world::rig_anim::advance_anim_clock),
+        crate::game_world::go_anim::AnimKeyFire
+            .after(benilla_world::rig_anim::advance_anim_clock)
+            .before(crate::units::creature_anim::UnitKeyHandlers),
     );
 }
 

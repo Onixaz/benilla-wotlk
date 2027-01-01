@@ -52,6 +52,23 @@ fn lines(seen: &[Seen]) -> Vec<String> {
     pin(seen, EVENTS, &[])
 }
 
+/// Keeps the leave's events through a `SetCVar`: the handler that ends the game takes the VM with
+/// it, and the events the rig reads off the VM go too.
+const LEAVE_SPY: &str = "RegisterCVar('charzLeave', '') local f = CreateFrame('Frame') \
+    for _, e in ipairs({'LOGOUT_CANCEL', 'PLAYER_LEAVING_WORLD', 'PLAYER_LOGOUT'}) do \
+      f:RegisterEvent(e) end \
+    f:SetScript('OnEvent', function(_, e) SetCVar('charzLeave', GetCVar('charzLeave') .. e .. ' ') \
+    end) return ''";
+
+/// What [`LEAVE_SPY`] kept.
+fn leave_log(rig: &Rig) -> &str {
+    rig.app
+        .world()
+        .resource::<crate::host::cvars::Cvars>()
+        .get("charzLeave")
+        .unwrap_or_default()
+}
+
 fn response(reason: u32, instant: bool) -> SessionEvent {
     SessionEvent::LogoutResponse { reason, instant }
 }
@@ -161,12 +178,11 @@ fn the_completion_cancels_a_pending_logout_before_the_destroy() {
     call(&mut rig, "Quit() return ''");
     rig.packets(vec![response(0, false)], 2);
     sent(&rx);
-    let done = rig.packets(vec![SessionEvent::LoggedOut], 2);
-    let order = lines(&done);
+    call(&mut rig, LEAVE_SPY);
+    rig.packets(vec![SessionEvent::LoggedOut], 2);
     assert_eq!(
-        order.first().map(String::as_str),
-        Some("LOGOUT_CANCEL"),
-        "{order:?}"
+        leave_log(&rig),
+        "LOGOUT_CANCEL PLAYER_LEAVING_WORLD PLAYER_LOGOUT "
     );
     assert_eq!(
         rig.app
@@ -190,12 +206,11 @@ fn an_in_game_login_refusal_cancels_a_pending_logout() {
     call(&mut rig, "Logout() return ''");
     rig.packets(vec![response(0, false)], 2);
     sent(&rx);
-    let seen = rig.packets(vec![SessionEvent::CharacterLoginFailed { result: 0x01 }], 2);
-    let order = lines(&seen);
+    call(&mut rig, LEAVE_SPY);
+    rig.packets(vec![SessionEvent::CharacterLoginFailed { result: 0x01 }], 2);
     assert_eq!(
-        order.first().map(String::as_str),
-        Some("LOGOUT_CANCEL"),
-        "{order:?}"
+        leave_log(&rig),
+        "LOGOUT_CANCEL PLAYER_LEAVING_WORLD PLAYER_LOGOUT "
     );
     assert_eq!(
         sent(&rx),
@@ -281,8 +296,9 @@ fn the_session_verbs_read_and_set_at_the_call() {
         "the ring as it stands"
     );
     call(&mut rig, "Screenshot() return ''");
-    assert!(
+    assert_eq!(
         crate::host::screenshot::asked(rig.app.world()),
+        Some(crate::host::screenshot::Asker::Game),
         "stored in the call"
     );
     call(&mut rig, "ReloadUI() return ''");

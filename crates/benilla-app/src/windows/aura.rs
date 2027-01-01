@@ -17,17 +17,7 @@ use benilla_ui::script::{AuraFacts, AuraState, UnitAuraSlots};
 use crate::target::{is_friendly, Factions};
 use crate::units::unit_auras::UnitAuras;
 use crate::windows::action::Spells;
-use benilla_session::char_select::ClientState;
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, Reputations};
-
-/// Adds the session's tracking reset.
-pub(crate) struct UiAuraPlugin;
-
-impl Plugin for UiAuraPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_systems(OnExit(ClientState::InWorld), end_session_tracking);
-    }
-}
 
 /// The aura-effect mask's test for [`AURA_TYPE_HIDES_AURAS`]: a held aura whose `Spell.dbc` row
 /// names it on an effect the aura's flags apply (bit `1 << effect`, `0x727f87`).
@@ -245,8 +235,9 @@ pub(crate) fn aura_vision_moved(world: &mut World, changed: u8) {
 
 /// The session's end zeroes the tracking spell, as the next session's start does (`0x58383f`), so
 /// nothing reaches the next character's minimap.
-fn end_session_tracking(tracking: Option<ResMut<crate::units::unit_auras::TrackingSpell>>) {
-    if let Some(mut tracking) = tracking {
+pub(crate) fn end_session_tracking(world: &mut World) {
+    if let Some(mut tracking) = world.get_resource_mut::<crate::units::unit_auras::TrackingSpell>()
+    {
         tracking.0 = 0;
     }
 }

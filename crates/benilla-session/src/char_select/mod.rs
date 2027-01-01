@@ -1,7 +1,5 @@
-//! The app's lifecycle state ([`ClientState`]), the roster, and the rules by which an entry commits,
-//! is refused or ends.
+//! The app's lifecycle state ([`ClientState`]), the roster, and the rule by which an entry commits.
 
-use crate::net::{CharPick, CharRequest, CharacterLoginFailedMessage, LoggedOutMessage};
 use benilla_protocol::Character;
 use bevy::prelude::*;
 
@@ -115,32 +113,13 @@ impl Roster {
             *c = row;
         }
     }
-
-    /// The roster position of the pick in flight, by guid rather than the live selection: what
-    /// the reference persists as `lastCharacterIndex` at Enter World.
-    pub fn pending_index(&self) -> Option<usize> {
-        let guid = self.pending_pick?;
-        self.chars.iter().position(|c| c.guid == guid)
-    }
 }
 
-/// The 1.12 CVar the select screen remembers by: registered with default `"0"`, written
-/// engine-side, named by no GlueXML.
+/// The CVar the select screen remembers by: registered with default `"0"`, written by the engine's
+/// Enter World (`0x4d9d82`), named by no GlueXML. Its index is 0-based, `"0"` the first character:
+/// the engine's selection cell printed with `"%d"` (the Lua's 1-based row less one). The config save
+/// skips a value equal to the default, so row 0 writes no line.
 pub const CVAR_LAST_CHARACTER: &str = "lastCharacterIndex";
-
-/// The stored index is 0-based, `"0"` the first character: the engine's selection cell printed with
-/// `"%d"` (the Lua's 1-based row less one). The config save skips a value equal to the default, so
-/// row 0 writes no line.
-pub fn last_character_value(row: usize) -> String {
-    row.to_string()
-}
-
-/// Ask the parked IO thread to log in as `guid` and remember it as pending; the probe rig picks
-/// through here too, so a reconnect re-answers with its character.
-pub fn send_pick(roster: &mut Roster, pick: &CharPick, guid: u64) {
-    roster.pending_pick = Some(guid);
-    let _ = pick.0.send(CharRequest::Enter(guid));
-}
 
 /// Enter World's commit ([`WorldEntryCommitted`]): the world owns the session, its UI loading
 /// before the login. The game init selects the first matching `Cfg_Configs` row (`0x405540`).
@@ -156,35 +135,6 @@ pub fn enter_on_commit(
             .realm_type()
             .is_some_and(|realm_type| realms.pvp_rp(realm_type).0);
         next.set(ClientState::InWorld);
-    }
-}
-
-/// `SMSG_CHARACTER_LOGIN_FAILED`: back to select, where the stock screen shows the refusal. The IO
-/// thread announces the entry with the pick, so this undoes a half-built one. The pick must be
-/// cleared, or the roster behind the refusal is auto-answered and the refused login loops.
-pub fn back_on_login_refused(
-    mut msgs: MessageReader<CharacterLoginFailedMessage>,
-    mut roster: ResMut<Roster>,
-    mut next: ResMut<NextState<ClientState>>,
-) {
-    if msgs.read().last().is_none() {
-        return;
-    }
-    roster.pending_pick = None;
-    roster.pvp_realm = false;
-    next.set(ClientState::CharSelect);
-}
-
-/// A confirmed `/logout`: back to select, the pick cleared so the next roster is shown.
-pub fn back_on_logout(
-    mut msgs: MessageReader<LoggedOutMessage>,
-    mut roster: ResMut<Roster>,
-    mut next: ResMut<NextState<ClientState>>,
-) {
-    if msgs.read().next().is_some() {
-        roster.pending_pick = None;
-        roster.pvp_realm = false;
-        next.set(ClientState::CharSelect);
     }
 }
 
@@ -211,6 +161,9 @@ mod tests {
                 characters: 1,
                 realm_type,
                 flags: 0,
+                lock: 0,
+                version: [0; 3],
+                build: 0,
                 category: 1,
                 id: 1,
             });

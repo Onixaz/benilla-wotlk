@@ -8,6 +8,9 @@ use bevy::ecs::schedule::{InternedSystemSet, NodeId, ScheduleLabel, SystemKey};
 
 use super::*;
 
+/// The schedules around the loop's pass, and the messages that cross into its next one.
+mod edges;
+
 /// Every slot a system can sit in, in run order; `Paint`, its world update and its render only
 /// through their steps.
 pub(crate) fn slots() -> Vec<(&'static str, InternedSystemSet)> {
@@ -231,8 +234,9 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::toggle_mute", "Input"),
     ("benilla_app::dev::debug_panel::", "Input"),
     ("benilla_app::windows::chat::", "Input"),
-    ("benilla_app::windows::pet::", "Input"),
     ("benilla_app::windows::tradeskill::", "Input"),
+    // The window's minimize and restore, its own message there (`0x690319`).
+    ("benilla_app::host::video::watch_minimized", "Input"),
     // The dev instruments that drive the client as a player does ([`Probe::Act`]).
     ("benilla_app::dev::capture::", "Input"),
     ("benilla_app::dev::train::", "Input"),
@@ -258,7 +262,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::units::quest_markers::query::", "Net"),
     ("benilla_app::host::screenshot::", "Net"),
     ("benilla_app::sound::engine::", "Net"),
-    ("benilla_app::sound::money::", "Net"),
     // The sound engine's heartbeat on the poll (`0x87c9be` registers `0x87c4b0`): the device, the
     // glue music, the voice budget, the kit cache and the instruments that play through it.
     ("benilla_app::sound::apply_focus_gate", "Net"),
@@ -269,24 +272,16 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::kit::evict_kit_cache", "Net"),
     ("benilla_app::sound::probe::", "Net"),
     ("benilla_app::sound::zone::report_stream_voices", "Net"),
-    // The game's destroy drops the movement's state (`0x4065e6`), here off the session's end.
-    (
-        "benilla_app::player::wire_in::release_on_session_end",
-        "Net",
-    ),
     ("benilla_app::spell::group_relation::", "Net"),
     ("benilla_app::spell::mods::", "Net"),
-    ("benilla_app::spell::swing_refusal::", "Net"),
     ("benilla_app::windows::tutorial::", "Net"),
     ("benilla_app::windows::action::ranks::", "Net"),
     (
         "benilla_app::windows::action::track_learned_abilities",
         "Net",
     ),
-    ("benilla_app::windows::instance::", "Net"),
     ("benilla_app::windows::items::", "Net"),
     ("benilla_app::windows::loot::", "Net"),
-    ("benilla_app::windows::party::", "Net"),
     ("benilla_app::ui_host::script::lifecycle::", "Net"),
     ("benilla_app::units::vehicle::passenger::", "Net"),
     // The mover's vehicle rig facts after the packet stream: the legal facing range (`0x6eaa50`,
@@ -294,9 +289,7 @@ const CENSUS: &[(&str, &str)] = &[
     // and the fixed rendered facing (`0x73dab0`), for the movement idle and the gait.
     ("benilla_app::units::vehicle::refresh_vehicle_rig", "Net"),
     ("benilla_session::", "Net"),
-    ("benilla_world::terrain_stream::release_world", "Net"),
     ("benilla_world::view::", "Net"),
-    ("benilla_world::wdl::", "Net"),
     ("benilla_world::world_map::", "Net"),
     // The idle's handler list (`0x47dbc0` -> `0x480ad0`), then the binding and world-mouse edges'
     // end, once every handler that reads them ran.
@@ -317,17 +310,12 @@ const CENSUS: &[(&str, &str)] = &[
         "benilla_app::host::screenshot::ask_for_captures",
         "Paint/LayerUpdate",
     ),
-    ("benilla_app::sound::ui::", "Paint/LayerUpdate"),
     ("benilla_app::target::", "Paint/LayerUpdate"),
     (
         "benilla_app::windows::action::drain::attack_nearest_probe",
         "Paint/LayerUpdate",
     ),
     ("benilla_app::windows::barber::", "Paint/LayerUpdate"),
-    (
-        "benilla_app::windows::loot::drain_loot",
-        "Paint/LayerUpdate",
-    ),
     (
         "benilla_app::ui_host::script::extract::",
         "Paint/LayerUpdate",
@@ -545,6 +533,12 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ),
     ("benilla_app::spell::aura_visual::", "Post/Scene"),
     ("benilla_app::units::creature_anim::", "Post/Scene"),
+    ("benilla_app::spell::swing_refusal::", "Post/Scene"),
+    (
+        "benilla_app::units::vehicle::passenger::answer_vehicle_keys",
+        "Post/Scene",
+    ),
+    ("benilla_app::units::footstep_spray::", "Post/Scene"),
     ("benilla_app::units::quest_markers::", "Post/Scene"),
     ("benilla_scene::liquid_cull::", "Post/Scene"),
     ("benilla_scene::wdl_cull::cull_horizon_areas", "Post/Scene"),
@@ -648,7 +642,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // (`0x4f8ea0`), the sounds and shakes its scene's keys play, and its target.
     ("benilla_app::player::camera_shake::", "Render/World"),
     ("benilla_app::units::footprints::", "Render/World"),
-    ("benilla_app::units::footstep_spray::", "Render/World"),
     ("benilla_app::units::unit_liquid::", "Render/World"),
     ("benilla_app::host::pipe_warm::", "Render/World"),
     // The scene render (`0x79a870`): the kit play's shakes from the world update ahead of the
@@ -669,7 +662,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::game_world::go_anim::", "Post/Scene"),
     ("benilla_app::units::ranged_flex::", "Post/Scene"),
     ("benilla_app::sound::", "Render/World"),
-    ("benilla_app::windows::session::", "Render/World"),
     ("benilla_app::windows::title::", "Render/World"),
     (
         "benilla_app::ui_host::world_backdrop::claim_backdrop",
@@ -1715,9 +1707,8 @@ fn the_sound_idles_are_their_own_handlers_in_registration_order() {
 /// and the WMO claims before the locate's readers (`0x795d40` at `0x783381`), the breath ahead of
 /// the keys (`0x71fa90` at `0x73dadc`), the rides on the swapped rig (`0x74b130` at `0x4fa7ae`),
 /// the beams after the missiles (`0x703b00` at `0x4faa88`), the materials' animation after the
-/// alphas (`0x821a20` at `0x79ac13`), the loot sounds after the drain that writes them (`0x58907f`
-/// in `0x588f90`), a freeze's rate (`0x6f80b0`) before the tint (`0x720db0` at `0x73dc1a`) before
-/// the fade (`0x744030` at `0x73dc4e`), the cast's dest bursts (`0x80e1b0`) before the in-transit
+/// alphas (`0x821a20` at `0x79ac13`), a freeze's rate (`0x6f80b0`) before the tint (`0x720db0` at
+/// `0x73dc1a`) before the fade (`0x744030` at `0x73dc4e`), the cast's dest bursts (`0x80e1b0`) before the in-transit
 /// list (`0x804c10` at `0x4faa9b`), the missiles' models before the dest casts' (`0x703b00` at
 /// `0x4faa88`, `0x804d20` at `0x4faa93`), a model's keys before its completion (`0x830fb0` at
 /// `0x8323bf`, `0x82e790` at `0x8323dc`), a ground effect's arming before its first tick (`0x704f60`
@@ -1751,6 +1742,11 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         ),
         (
             "::units::scene_keys::fire_scene_anim_keys",
+            "::units::creature_anim::impact::route_swing_impacts",
+        ),
+        // The refusal's line (`0x6d5eb0`) shows ahead of what the units' keys raise.
+        (
+            "::spell::swing_refusal::show_swing_refusal",
             "::units::creature_anim::impact::route_swing_impacts",
         ),
         // The pre-animate's breath (`0x71fa90` at `0x73dadc`) reads the area this frame's world
@@ -1816,10 +1812,6 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         (
             "::player::controller::seat",
             "::camera_step::set_world_camera",
-        ),
-        (
-            "::windows::loot::drain_loot",
-            "::sound::ui::play_loot_pickup_sounds",
         ),
         (
             "::art_scope::track_art_scope",
@@ -2229,8 +2221,54 @@ fn the_key_walk_runs_before_the_animate_and_the_draws() {
             "::units::ranged_flex::reset_ranged_props_on_unnock",
             "::rig_anim::pose::evaluate_rig_poses",
         ),
+        // The units' key handlers run their effects whole (`0x732650`): what each starts is posed by
+        // the animate behind the walk (`0x821a20` at `0x79ac13`).
+        (
+            "::units::vehicle::passenger::answer_vehicle_keys",
+            "::units::creature_anim::driver::play_keys",
+        ),
         (
             "::units::creature_anim::impact::route_swing_impacts",
+            "::units::creature_anim::driver::play_keys",
+        ),
+        (
+            "::units::creature_anim::driver::play_keys",
+            "::units::creature_anim::blood::blood_spurts",
+        ),
+        (
+            "::units::creature_anim::blood::blood_spurts",
+            "::units::entities::spell_fx::play_key_fx",
+        ),
+        (
+            "::units::creature_anim::breath::fire_breath",
+            "::units::entities::spell_fx::play_key_fx",
+        ),
+        (
+            "::units::entities::spell_fx::play_key_fx",
+            "::units::entities::spell_fx::attach_key_fx",
+        ),
+        (
+            "::units::entities::spell_fx::attach_key_fx",
+            "::units::entities::spell_fx::fire_key_fx_starts",
+        ),
+        (
+            "::units::footstep_spray::spray_footsteps",
+            "::units::entities::dest_fx::spawn_key_bursts",
+        ),
+        (
+            "::units::entities::dest_fx::spawn_key_bursts",
+            "::units::entities::dest_fx::attach_key_bursts",
+        ),
+        (
+            "::units::entities::spell_fx::fire_key_fx_starts",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::units::entities::dest_fx::attach_key_bursts",
+            "::rig_anim::pose::evaluate_rig_poses",
+        ),
+        (
+            "::units::creature_anim::driver::play_keys",
             "::rig_anim::pose::evaluate_rig_poses",
         ),
         (
@@ -2317,6 +2355,10 @@ fn the_render_runs_in_its_sub_order() {
             "::units::footstep_spray::spray_footsteps",
         ),
         (
+            "::units::footstep_spray::spray_footsteps",
+            "::rig_anim::pose::step_anim_players",
+        ),
+        (
             "::sound::emitter_pool::follow_and_release_emitters",
             "::sound::anim_events::route_anim_events",
         ),
@@ -2331,6 +2373,17 @@ fn the_render_runs_in_its_sub_order() {
         (
             "::units::chat_bubble::draw_bubbles",
             "::ui_host::models::compose_tiles",
+        ),
+        // The world frame's render callback, its update's last event and its scene's time advance
+        // (`0x4faf90`), ahead of the model panes' (`0x95fc30`) and the minimap's (`0x581e80`),
+        // which the frames above it queue (`0x495410`).
+        (
+            "::windows::notices::world_state_ui_timers",
+            "::ui_host::script::extract::paint_script",
+        ),
+        (
+            "::rig_anim::pose::step_anim_players",
+            "::ui_host::script::extract::paint_script",
         ),
         // The movie's timing in its frame's render callback, as the batches render (`0x95f340`
         // queues `0x95f2e0` at `0x95f362`), after the walk and the batches' build.
@@ -2575,6 +2628,107 @@ fn slotted_access(
                 })
                 .collect()
         })
+}
+
+/// The world update's steps a minimized window stops (`0x4a875f`).
+const STOPPED_WHILE_MINIMIZED: &[&str] = &[
+    "World/Listener",
+    "World/DayNight",
+    "World/Tail",
+    "World/Facing",
+    "World/StateTimers",
+];
+
+/// The stopped steps' exclusive systems, whose reads no access declares: each polls state that
+/// waits for it, and takes no message.
+const STOPPED_EXCLUSIVES: &[&str] = &[
+    "benilla_app::windows::notices::world_state_ui_timers",
+    "benilla_app::units::vehicle::shot::send_trajectory_casts",
+];
+
+/// A step a minimized window stops reads no message: one written while it stands would be dropped
+/// two frames on, and the restored window would never see it.
+#[test]
+fn a_step_the_minimize_stops_takes_no_message() {
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let systems = slotted_access(&mut app, Update);
+    let messages: Vec<_> = app
+        .world()
+        .components()
+        .iter_registered()
+        .filter(|c| c.name().to_string().contains("messages::Messages<"))
+        .map(|c| c.id())
+        .collect();
+    assert!(!messages.is_empty());
+    let (mut readers, mut exclusives, mut seen) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
+    for (name, slot, access, exclusive) in systems {
+        let Some(slot) = slot.filter(|s| STOPPED_WHILE_MINIMIZED.contains(s)) else {
+            continue;
+        };
+        seen.insert(slot);
+        if exclusive {
+            exclusives.insert(name);
+        } else if messages
+            .iter()
+            .any(|id| access.has_resource_read(*id) && !access.has_resource_write(*id))
+        {
+            readers.push(format!("{slot}: {name}"));
+        }
+    }
+    assert_eq!(seen.len(), STOPPED_WHILE_MINIMIZED.len(), "{seen:?}");
+    assert!(readers.is_empty(), "{readers:#?}");
+    assert_eq!(
+        exclusives,
+        STOPPED_EXCLUSIVES.iter().map(|s| s.to_string()).collect()
+    );
+}
+
+/// Minimized, the world update's own steps stand, and the timers, input, packets, idle and the
+/// steps the handlers feed go on; the restored window runs them all.
+#[test]
+fn a_minimized_window_stops_the_world_update_and_nothing_ahead_of_it() {
+    #[derive(Resource, Default)]
+    struct Ran(Vec<&'static str>);
+    fn ran(step: &'static str) -> impl FnMut(ResMut<Ran>) {
+        move |mut ran| ran.0.push(step)
+    }
+    let mut app = fixture_app(|app| {
+        app.init_resource::<Ran>()
+            .init_resource::<crate::host::video::WindowMinimized>()
+            .add_systems(
+                Update,
+                (
+                    ran("timers").in_set(GameLoop::Timers),
+                    ran("input").in_set(GameLoop::Input),
+                    ran("net").in_set(GameLoop::Net),
+                    ran("objects").in_set(WorldStep::Objects),
+                    ran("day and night").in_set(WorldStep::DayNight),
+                    ran("facing").in_set(WorldStep::Facing),
+                    ran("state timers").in_set(WorldStep::StateTimers),
+                ),
+            )
+            .add_systems(IdleWork(IdleHandler::Glue), ran("idle"));
+    });
+    let mut pass = |minimized: bool| {
+        app.world_mut()
+            .resource_mut::<crate::host::video::WindowMinimized>()
+            .0 = minimized;
+        app.update();
+        std::mem::take(&mut app.world_mut().resource_mut::<Ran>().0)
+    };
+    let all = [
+        "timers",
+        "input",
+        "net",
+        "idle",
+        "objects",
+        "day and night",
+        "facing",
+        "state timers",
+    ];
+    assert_eq!(pass(false), all);
+    assert_eq!(pass(true), all[..5]);
+    assert_eq!(pass(false), all);
 }
 
 /// `PostUpdate`'s systems in the order the built schedule runs them, each with its slot, its
@@ -3182,35 +3336,6 @@ fn the_pose_reads_this_frames_seat() {
     ));
 }
 
-/// The loot drain's takes (`0x588f90`) play their pickup sounds (`0x58907f`) inside it: the
-/// sounds' reader runs after the drain in its frame. Unordered, the reader had sorted ahead and
-/// played a take's sound a frame after the take.
-#[test]
-fn the_takes_sound_in_the_drains_frame() {
-    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
-    let mut app = headless_client();
-    let update = census(&mut app, Update, SyncPoints::Declared);
-    let drain = update
-        .systems
-        .values()
-        .find(|s| s.name.ends_with("::windows::loot::drain_loot"));
-    let Some(drain) = drain else {
-        eprintln!("skipped: this build carries no system names");
-        return;
-    };
-    let sounds = update
-        .systems
-        .values()
-        .find(|s| s.name.ends_with("::sound::ui::play_loot_pickup_sounds"))
-        .expect("the pickup sounds' reader");
-    assert_eq!(drain.slot, sounds.slot, "one slot, one frame");
-    assert!(declared_before(
-        &update,
-        "::windows::loot::drain_loot",
-        "::sound::ui::play_loot_pickup_sounds"
-    ));
-}
-
 /// Every system in the world update sits in one of its steps ([`WorldStep`]), never in the update
 /// alone, where it would float against `0x4fa5f0`'s call order; the census names the step.
 #[test]
@@ -3486,16 +3611,19 @@ fn a_new_entry_runs_ahead_of_equal_priorities() {
             WorldFrame
         ]
     );
-    // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`), and the
-    // sound idles' shutdown unregisters the zone sounds then the water sounds (`0x4c9bf6`,
-    // `0x4d276f`).
+    // The game's destroy: the client idle, then the movement's (`0x40652f`, `0x4065f7`), with the
+    // UI still up; its rest takes the UI's (`0x529112`), the world frame's (`0x4fa3b3`), then the
+    // zone sounds' and the water sounds' (`0x4c9bf6`, `0x4d276f`).
     let mut world = bevy::prelude::World::new();
     world.insert_resource(list);
-    crate::ui_host::script::destroy_game_head(&mut world);
+    crate::game_destroy::destroy_game_head(&mut world);
     assert_eq!(
         world.resource::<IdleList>().order(),
-        [Console, Ui, Glue, WorldFrame]
+        [Console, Ui, WaterSounds, ZoneSounds, Glue, WorldFrame]
     );
+    world.init_resource::<crate::ui_host::script::PendingEntryUiLoad>();
+    crate::game_destroy::destroy_game(&mut world, crate::game_destroy::GameEnd::Logout);
+    assert_eq!(world.resource::<IdleList>().order(), [Console, Glue]);
 }
 
 #[derive(Resource, Default)]

@@ -283,6 +283,8 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) loot_latch: Option<ResMut<'w, crate::windows::loot::LootLatch>>,
     /// The reaction inputs of the send's dispel leg on a cursor click (`0x803500`).
     reactions: ClickReactions<'w>,
+    /// The map's difficulty, at which that click's target legs read their spells (`0x802850`).
+    difficulty: crate::windows::party::SpellDifficulty<'w>,
     /// The auto-ranged spell the spell click hands to the attack icon (`0x80db30`).
     pub(crate) modal: crate::spell::auto_combat::ModalNextSpell<'w>,
     /// Combat-mode bits (`[player+0x1858]`), read by the attempt tail (`0x80d921`, `0x80d96a`).
@@ -549,7 +551,7 @@ impl CastLadder<'_, '_> {
         };
         validator::cast_target_refusal(
             d,
-            spells,
+            spells.at(self.difficulty.index()),
             target.is_some(),
             target_unit,
             Some((caster_store, caster_auras)),
@@ -3480,7 +3482,7 @@ fn send_target_refusal(
     };
     validator::cast_target_refusal(
         d,
-        spells,
+        spells.at(ctx.difficulty),
         target.is_some(),
         target_unit,
         caster,
@@ -3899,9 +3901,13 @@ fn inhibit_legs(
     if let (Some(d), Some(sp), Some(store)) = (def, spells, ctx.rel.self_store) {
         let mut waived =
             || super::aura_waiver::aura_state_waived(ctx.self_owner_auras, &sp.catalog, d);
-        if let Some(reason) =
-            validator::cast_aura_refusal(d, sp, &store.0, ctx.self_auras, &mut waived)
-        {
+        if let Some(reason) = validator::cast_aura_refusal(
+            d,
+            sp.at(ctx.difficulty),
+            &store.0,
+            ctx.self_auras,
+            &mut waived,
+        ) {
             debug!("ui_action: cast {spell_id} refused locally — a caster aura leg ({reason:#x})");
             return Err((reason, None));
         }
@@ -4230,6 +4236,7 @@ mod tests {
             self_auras: None,
             self_owner_auras: None,
             target_auras: None,
+            difficulty: None,
             self_move_flags: crate::units::creature_anim::move_flags::MoveFlags::empty(),
             self_swimming: false,
             auto_dismount: true,
@@ -6005,6 +6012,7 @@ mod tests {
             let ctx = cast_target::CastContext {
                 selection_guid: Some(mob),
                 target_auras: None,
+                difficulty: None,
                 self_auras: None,
                 self_owner_auras: caster_auras,
                 rel,

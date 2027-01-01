@@ -34,6 +34,7 @@ mod ride;
 mod seats;
 pub(crate) mod shot;
 mod targeting;
+mod tracked;
 mod transit;
 
 #[cfg(test)]
@@ -46,6 +47,27 @@ pub(crate) use control::{
 };
 #[cfg(test)]
 pub(crate) use passenger::Transit;
+/// One frame of the seat systems, for the tests of a loading model.
+#[cfg(test)]
+pub(crate) fn seat_frame(world: &mut World) {
+    use bevy::ecs::system::RunSystemOnce;
+    world.init_resource::<SeatStop>();
+    world
+        .run_system_once(passenger::track_passengers)
+        .expect("the tracking runs");
+    world
+        .run_system_once(passenger::walk_passengers)
+        .expect("the walk runs");
+    seat_placing(world);
+}
+/// The placing alone, as in the frame that spawns a mount, behind its tracking.
+#[cfg(test)]
+pub(crate) fn seat_placing(world: &mut World) {
+    use bevy::ecs::system::RunSystemOnce;
+    world
+        .run_system_once(ride::ride_seats)
+        .expect("the seating runs");
+}
 pub(crate) use passenger::{
     begin_removals, end_removals, flush_transit_wait, hold_move, is_vehicle_transport, leave_seat,
     party_seat_events, reload_done, set_exit_voluntary, set_ride, vehicle_disabled, ForcedFacing,
@@ -54,6 +76,10 @@ pub(crate) use passenger::{
 pub(crate) use place::UnitPlaces;
 pub(crate) use ride::{
     anim_model, seat_of, seat_tail, world_frame, SeatPose, SeatRide, SeatTurns, VehicleSeatLoop,
+};
+pub(crate) use tracked::{
+    clear_list, list_leave_world, unit_dead, unit_disabled as tracked_disabled, unlist,
+    TrackedLive, TrackedVehicles, VEHICLE_FLAG_TRACKED,
 };
 
 use bevy::prelude::*;
@@ -178,6 +204,7 @@ impl Plugin for VehiclePlugin {
             .init_resource::<SeatStop>()
             .init_resource::<passenger::Rescues>()
             .init_resource::<MoverGlobal>()
+            .init_resource::<TrackedVehicles>()
             .init_resource::<shot::TrajectoryCasts>()
             .init_resource::<shot::LocalTrajectoryGos>()
             .init_resource::<targeting::TrajectoryTargeting>()
@@ -190,6 +217,16 @@ impl Plugin for VehiclePlugin {
                 on_cancel_expected_ride,
             )
             .add_systems(Startup, load_vehicle_tables.after(AssetSet::Open))
+            // A vehicle's grab and throw keys end its passengers' waits in the key's handler
+            // (`0x732875`, `0x73293c`), inside the scene's time advance (`0x81c9c0` at `0x79ac08`).
+            .add_systems(
+                PostUpdate,
+                passenger::answer_vehicle_keys
+                    .run_if(passenger::a_passenger_waits)
+                    .in_set(crate::units::creature_anim::KeyRounds)
+                    .after(crate::spell::swing_refusal::show_swing_refusal)
+                    .before(crate::units::creature_anim::route_swing_impacts),
+            )
             .add_systems(
                 Update,
                 (
@@ -322,7 +359,14 @@ fn load_vehicle_tables(mut commands: Commands, assets: Option<Res<WorldAssets>>)
 
 /// The create block's vehicle (`0x73c260`), built before post-init, so it fires nothing, and the
 /// unit's extra movement flags.
-fn on_object_create(In(ev): In<SessionEvent>, index: Res<GuidIndex>, mut commands: Commands) {
+fn on_object_create(
+    In(ev): In<SessionEvent>,
+    index: Res<GuidIndex>,
+    holders: Query<(), With<Vehicle>>,
+    tables: Res<VehicleTables>,
+    mut listed: ResMut<TrackedVehicles>,
+    mut commands: Commands,
+) {
     let SessionEvent::ObjectCreate {
         guid,
         vehicle,
@@ -336,6 +380,14 @@ fn on_object_create(In(ev): In<SessionEvent>, index: Res<GuidIndex>, mut command
         return;
     };
     if let Some((id, raw_facing)) = vehicle {
+        // A new or re-enabled unit is listed by its row (`0x7401b0`, `0x723a2d`); a held one's create is neither.
+        if !holders.contains(e)
+            && tables
+                .vehicle(id)
+                .is_some_and(|r| r.flags & VEHICLE_FLAG_TRACKED != 0)
+        {
+            listed.add(guid);
+        }
         commands.entity(e).insert(Vehicle { id, raw_facing });
     }
     // The extra flags a vehicle's aim reads and reports (`CMovement+0x44`).

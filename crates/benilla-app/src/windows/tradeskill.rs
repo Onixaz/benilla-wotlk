@@ -311,12 +311,6 @@ impl Plugin for UiTradeSkillPlugin {
         app.init_resource::<TradeSkillOpen>()
             .init_resource::<TradeSkillRecipes>()
             .add_systems(Startup, load_spell_focus.after(AssetSet::Open))
-            // After the UI shutdown's close and `PLAYER_LOGOUT` (`0x529160`: `0x528f00` at
-            // `0x529163`, then `0x5dcaf0` at `0x5291a4`).
-            .add_systems(
-                OnExit(benilla_session::char_select::ClientState::InWorld),
-                shutdown_game.after(crate::ui_host::script::end_ui_session),
-            )
             .add_systems(
                 Update,
                 // The last pass's cast edges, whose handlers ran in its poll (`0x47f149`), ahead of
@@ -329,10 +323,13 @@ impl Plugin for UiTradeSkillPlugin {
     }
 }
 
-/// The game shutdown's trade-skill reset (`0x5dcaf0`), which keeps the filters it does not write.
-fn shutdown_game(mut open: ResMut<TradeSkillOpen>) {
-    open.list.shutdown();
-    open.pending_links.clear();
+/// The game shutdown's trade-skill reset (`0x5dcaf0` at `0x5291a4`), after the UI shutdown's close,
+/// which keeps the filters it does not write.
+pub(crate) fn shutdown_game(world: &mut World) {
+    if let Some(mut open) = world.get_resource_mut::<TradeSkillOpen>() {
+        open.list.shutdown();
+        open.pending_links.clear();
+    }
 }
 
 /// Our player's recipe arrays, one per line, the hash the rebuild finds the open line's in
@@ -789,6 +786,7 @@ fn raw_rank(store: &ObjectStore, skill_id: u32) -> u32 {
 #[derive(SystemParam)]
 pub(crate) struct TradeSkillLive<'w, 's> {
     spells: Option<Res<'w, Spells>>,
+    difficulty: crate::windows::party::SpellDifficulty<'w>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     skill_lines: Option<Res<'w, SkillLines>>,
     focus: Option<Res<'w, SpellFocus>>,
@@ -1231,13 +1229,14 @@ impl TradeSkillLive<'_, '_> {
             &cost,
             &cost_second,
         );
+        let here = spells.at(self.difficulty.index());
         let ctx = benilla_formats::TokenContext {
             durations: &spells.durations,
             radii: &spells.radii,
             ranges: Some(&spells.ranges),
             variables: Some(spells.catalog.description_variables()),
             level: &level,
-            lookup: &|id| spells.catalog.get(spells.for_difficulty(id)),
+            lookup: &|id| spells.catalog.get(here.for_difficulty(id)),
             mods: Some(mods as &dyn benilla_formats::SpellMods),
             unmodified_points: false,
             gender: &|| store.0.unit_gender().unwrap_or(0),

@@ -38,6 +38,7 @@ mod crash;
 /// The dev/player seam: the instrument groups and the boundary rule. Always compiled; what it holds
 /// is not.
 mod dev;
+mod game_destroy;
 mod game_loop;
 mod game_plugins;
 mod items;

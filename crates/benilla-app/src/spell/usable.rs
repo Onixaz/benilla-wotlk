@@ -30,7 +30,7 @@ use crate::target::{can_assist, can_attack, Factions};
 use crate::windows::battlefield::INSTANCE_TYPE_ARENA;
 use benilla_session::net::{NetCommands, ObjectStore, Reputations};
 
-use crate::windows::action::Spells;
+use crate::windows::action::{Spells, SpellsAt};
 
 /// Leg 8's caster unit flag.
 use crate::player::UNIT_FLAG_IN_COMBAT;
@@ -238,6 +238,8 @@ pub(crate) struct UsableCtx<'a> {
     pub(crate) place: UsablePlace,
     /// The current map's `Map.dbc` `InstanceType`; `None` without a row, which passes the map legs.
     pub(crate) instance_type: Option<u32>,
+    /// The current map's difficulty, at which the aura-spell legs read their spells (`0x802850`).
+    pub(crate) difficulty: Option<u32>,
     /// The client-control flag (`0xbcfb8c`, [`crate::net::ControlFlag`]).
     pub(crate) has_control: bool,
     /// The walk's ignore-control argument, which the pet bar's slot alone passes (`0x5d4122`).
@@ -261,7 +263,7 @@ pub(crate) struct UsableCtx<'a> {
 /// current target; under `autoSelfCast` it becomes the active player when there is none, or when a
 /// friendly implicit target (21, 35, 57, 61) cannot be assisted. On a unit, the four aura tests,
 /// then the relation checks; with none, only a required state or aura fails.
-fn target_legs_met(d: &SpellDisplay, spells: &Spells, ctx: &UsableCtx) -> bool {
+fn target_legs_met(d: &SpellDisplay, spells: SpellsAt, ctx: &UsableCtx) -> bool {
     let wants_aura = spells.for_difficulty(d.target_aura_spell);
     let bars_aura = spells.for_difficulty(d.exclude_target_aura_spell);
     if d.target_aura_state == 0
@@ -301,17 +303,17 @@ fn target_legs_met(d: &SpellDisplay, spells: &Spells, ctx: &UsableCtx) -> bool {
     let state = unit.0.unit_aura_state();
     if d.target_aura_state != 0
         && !holds_aura_state(state, d.target_aura_state)
-        && !aura_262_waived(ctx, spells, d)
+        && !aura_262_waived(ctx, &spells, d)
     {
         return false;
     }
     if d.exclude_target_aura_state != 0
         && holds_aura_state(state, d.exclude_target_aura_state)
-        && !aura_262_waived(ctx, spells, d)
+        && !aura_262_waived(ctx, &spells, d)
     {
         return false;
     }
-    if !target_aura_spells_met(d, spells, auras, || aura_262_waived(ctx, spells, d)) {
+    if !target_aura_spells_met(d, spells, auras, || aura_262_waived(ctx, &spells, d)) {
         return false;
     }
     match d.implicit_target_a1 {
@@ -442,7 +444,7 @@ fn aura_262_waived(ctx: &UsableCtx, spells: &Spells, d: &SpellDisplay) -> bool {
 /// The caster's aura-spell legs (`0x80b934`, `0x80b960`; `0x73a233`, `0x73a27b`), lifted by the aura-262 waiver.
 pub(crate) fn caster_aura_spells_met(
     d: &SpellDisplay,
-    spells: &Spells,
+    spells: SpellsAt,
     auras: Option<&crate::units::unit_auras::UnitAuras>,
     mut waived: impl FnMut() -> bool,
 ) -> bool {
@@ -460,7 +462,7 @@ pub(crate) fn caster_aura_spells_met(
 /// The target's aura-spell legs, the same two tests with the caller's waiver.
 pub(crate) fn target_aura_spells_met(
     d: &SpellDisplay,
-    spells: &Spells,
+    spells: SpellsAt,
     auras: Option<&crate::units::unit_auras::UnitAuras>,
     mut waived: impl FnMut() -> bool,
 ) -> bool {
@@ -1131,12 +1133,11 @@ pub(crate) fn spell_usable(
         return (false, false);
     }
     // The caster's aura-spell legs, each through the difficulty's variant.
-    if !caster_aura_spells_met(d, spells, ctx.self_auras, || {
-        aura_262_waived(ctx, spells, d)
-    }) {
+    let here = spells.at(ctx.difficulty);
+    if !caster_aura_spells_met(d, here, ctx.self_auras, || aura_262_waived(ctx, spells, d)) {
         return (false, false);
     }
-    if !target_legs_met(d, spells, ctx) {
+    if !target_legs_met(d, here, ctx) {
         return (false, false);
     }
     // Leg 11: only a cooldown-on-event spell greys, while its record is on hold; a running cooldown
@@ -1834,7 +1835,6 @@ mod tests {
 
     #[test]
     fn the_aura_spell_legs_read_the_variant_for_the_difficulty() {
-        use std::sync::atomic::Ordering::Relaxed;
         let (_, table) = crate::units::unit_auras::aura_unit_for_test(&[7, 70]);
         let mut spells = Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
@@ -1862,28 +1862,58 @@ mod tests {
             ..Default::default()
         };
         let t = Some(&table);
-        assert!(caster_aura_spells_met(&need(7), &spells, t, || false));
-        assert!(!caster_aura_spells_met(&need(8), &spells, t, || false));
-        assert!(!caster_aura_spells_met(&bar(7), &spells, t, || false));
-        assert!(caster_aura_spells_met(&bar(8), &spells, t, || false));
+        assert!(caster_aura_spells_met(&need(7), spells.at(None), t, || {
+            false
+        }));
+        assert!(!caster_aura_spells_met(
+            &need(8),
+            spells.at(None),
+            t,
+            || false
+        ));
+        assert!(!caster_aura_spells_met(&bar(7), spells.at(None), t, || {
+            false
+        }));
+        assert!(caster_aura_spells_met(&bar(8), spells.at(None), t, || {
+            false
+        }));
         assert!(
-            !caster_aura_spells_met(&need(8), &spells, None, || false),
+            !caster_aura_spells_met(&need(8), spells.at(None), None, || false),
             "no table holds no aura"
         );
         assert!(
-            caster_aura_spells_met(&need(8), &spells, None, || true),
+            caster_aura_spells_met(&need(8), spells.at(None), None, || true),
             "the aura-262 waiver lifts it"
         );
         // Heroic turns the required 7 into 71, which the unit does not have.
-        spells.instance_difficulty.store(2, Relaxed);
-        assert!(!caster_aura_spells_met(&need(7), &spells, t, || false));
-        assert!(caster_aura_spells_met(&need(7), &spells, t, || true));
+        assert!(!caster_aura_spells_met(
+            &need(7),
+            spells.at(Some(1)),
+            t,
+            || false
+        ));
+        assert!(caster_aura_spells_met(
+            &need(7),
+            spells.at(Some(1)),
+            t,
+            || true
+        ));
         let target = SpellDisplay {
             exclude_target_aura_spell: 70,
             ..Default::default()
         };
-        assert!(!target_aura_spells_met(&target, &spells, t, || false));
-        assert!(target_aura_spells_met(&target, &spells, t, || true));
+        assert!(!target_aura_spells_met(
+            &target,
+            spells.at(Some(1)),
+            t,
+            || false
+        ));
+        assert!(target_aura_spells_met(
+            &target,
+            spells.at(Some(1)),
+            t,
+            || true
+        ));
     }
 
     fn ctx<'a>(
@@ -1899,6 +1929,7 @@ mod tests {
             place: OPEN_SKY,
             swim_status: Some(false),
             instance_type: None,
+            difficulty: None,
             has_control: true,
             ignore_control: false,
             store,
@@ -3624,6 +3655,7 @@ mod tests {
                 place: OPEN_SKY,
                 swim_status: Some(false),
                 instance_type: None,
+                difficulty: None,
                 has_control: true,
                 ignore_control: false,
                 store: &me,
