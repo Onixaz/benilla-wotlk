@@ -248,7 +248,8 @@ fn on_disconnected(In(ev): In<SessionEvent>, world: &mut World) {
     if character_ends(*end) {
         crate::ui_script::destroy_game_head(world);
     }
-    // The streamed objects go with the session, their capture points unlisted unwritten.
+    // The streamed objects go with the session, their vehicles and capture points unlisted unwritten.
+    crate::vehicle::clear_list(world);
     crate::outdoor_pvp::leave_world(world);
     if let Err(e) = world.run_system_cached_with(disconnected_edge, ev) {
         error!("net: the disconnect's teardown did not run: {e}");
@@ -917,6 +918,7 @@ fn worldport(
             crate::ui_threat::unit_disabled(world, guid);
             crate::ui_totem::unit_disabled(world, guid);
             crate::vehicle::mover_disabled(world, guid);
+            crate::vehicle::unlist(world, guid);
             crate::outdoor_pvp::object_disabled(world, guid);
         }
         crate::player::movement_destroyed(world);

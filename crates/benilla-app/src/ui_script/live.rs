@@ -246,6 +246,8 @@ pub(crate) struct LiveView<'w, 's> {
     pub(crate) tutorials: crate::tutorial::TutorialLive<'w>,
     /// The units' seats and vehicles, the active mover, the aim and the launch power.
     vehicles: crate::vehicle::VehicleLive<'w, 's>,
+    /// The battlefield vehicle list.
+    tracked: crate::vehicle::TrackedLive<'w, 's>,
     /// The world connection's counters and round trips, `GetNetStats`' (`0x6320d0`).
     ping: Option<Res<'w, crate::net::PingShared>>,
     /// The world update's frame-time ring, `GetFramerate`'s (`0x77f440`).
@@ -1628,6 +1630,17 @@ impl LiveState for LiveView<'_, '_> {
 
     fn request_battlefield_positions(&self) {
         self.positions.request();
+    }
+
+    fn battlefield_vehicle_count(&self) -> usize {
+        self.tracked.count()
+    }
+
+    fn battlefield_vehicle(
+        &self,
+        index: usize,
+    ) -> Option<benilla_ui::script::BattlefieldVehicleLive> {
+        self.tracked.vehicle(index)
     }
 
     fn notify_inspect(&mut self, guid: u64) -> bool {

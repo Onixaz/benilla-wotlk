@@ -2315,6 +2315,7 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
         // A vehicle's disable takes its passengers off (`0x7576e0`).
         if ent.contains::<crate::vehicle::Vehicle>() {
             let e = ent.id();
+            ent.world_scope(|world| crate::vehicle::tracked_disabled(world, guid, e));
             ent.world_scope(|world| crate::vehicle::vehicle_disabled(world, guid, e));
         }
     }

@@ -34,6 +34,7 @@ mod ride;
 mod seats;
 pub(crate) mod shot;
 mod targeting;
+mod tracked;
 mod transit;
 
 #[cfg(test)]
@@ -54,6 +55,10 @@ pub(crate) use passenger::{
 pub(crate) use place::UnitPlaces;
 pub(crate) use ride::{
     anim_model, seat_of, seat_tail, world_frame, SeatPose, SeatRide, SeatTurns, VehicleSeatLoop,
+};
+pub(crate) use tracked::{
+    clear_list, list_leave_world, unit_dead, unit_disabled as tracked_disabled, unlist,
+    TrackedLive, TrackedVehicles, VEHICLE_FLAG_TRACKED,
 };
 
 use bevy::prelude::*;
@@ -177,6 +182,7 @@ impl Plugin for VehiclePlugin {
             .init_resource::<SeatStop>()
             .init_resource::<passenger::Rescues>()
             .init_resource::<MoverGlobal>()
+            .init_resource::<TrackedVehicles>()
             .init_resource::<shot::TrajectoryCasts>()
             .init_resource::<shot::LocalTrajectoryGos>()
             .init_resource::<targeting::TrajectoryTargeting>()
@@ -321,7 +327,14 @@ fn load_vehicle_tables(mut commands: Commands, assets: Option<Res<WorldAssets>>)
 
 /// The create block's vehicle (`0x73c260`), built before post-init, so it fires nothing, and the
 /// unit's extra movement flags.
-fn on_object_create(In(ev): In<SessionEvent>, index: Res<GuidIndex>, mut commands: Commands) {
+fn on_object_create(
+    In(ev): In<SessionEvent>,
+    index: Res<GuidIndex>,
+    holders: Query<(), With<Vehicle>>,
+    tables: Res<VehicleTables>,
+    mut listed: ResMut<TrackedVehicles>,
+    mut commands: Commands,
+) {
     let SessionEvent::ObjectCreate {
         guid,
         vehicle,
@@ -335,6 +348,14 @@ fn on_object_create(In(ev): In<SessionEvent>, index: Res<GuidIndex>, mut command
         return;
     };
     if let Some((id, raw_facing)) = vehicle {
+        // A new or re-enabled unit is listed by its row (`0x7401b0`, `0x723a2d`); a held one's create is neither.
+        if !holders.contains(e)
+            && tables
+                .vehicle(id)
+                .is_some_and(|r| r.flags & VEHICLE_FLAG_TRACKED != 0)
+        {
+            listed.add(guid);
+        }
         commands.entity(e).insert(Vehicle { id, raw_facing });
     }
     // The extra flags a vehicle's aim reads and reports (`CMovement+0x44`).

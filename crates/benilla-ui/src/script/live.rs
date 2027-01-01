@@ -935,6 +935,16 @@ pub trait LiveState {
         1.0
     }
 
+    /// The battlefield vehicle list's length (`0x54a140`).
+    fn battlefield_vehicle_count(&self) -> usize {
+        0
+    }
+
+    /// The `index`th listed vehicle (`0x54c4d0`), `None` past the end or not held.
+    fn battlefield_vehicle(&self, _index: usize) -> Option<super::BattlefieldVehicleLive> {
+        None
+    }
+
     /// `RequestBattlefieldPositions` (`0x54cf60`): cleared without an active slot, else sent at most every 5000 ms.
     fn request_battlefield_positions(&self) {}
 

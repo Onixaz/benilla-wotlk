@@ -154,8 +154,9 @@ pub(crate) fn at_construct(world: &mut World) {
 }
 
 /// The active player's init (`0x6e80ef`-`0x6e8181`): a held charm carrying `UNIT_FLAG_POSSESSED` and
-/// named by our `PLAYER_FARSIGHT` is the control guid, and a control guid that is not ours takes
-/// the toggle with the charm, ahead of the world entry (`0x6e8186`).
+/// named by our `PLAYER_FARSIGHT` is the control guid, its control bit set (`0x6e813a`), and a
+/// control guid that is not ours takes the toggle with the charm, ahead of the world entry
+/// (`0x6e8186`).
 pub(crate) fn at_active_player_init(world: &mut World) {
     let Some(store) = self_store(world) else {
         return;
@@ -171,6 +172,10 @@ pub(crate) fn at_active_player_init(world: &mut World) {
             })
     });
     if possessed && charm == field {
+        let e = charm.and_then(|g| world.get_resource::<GuidIndex>()?.0.get(&g).copied());
+        if let Some(e) = e {
+            world.entity_mut(e).insert(crate::player::LocalControl);
+        }
         switch_view(world, true);
     }
 }
