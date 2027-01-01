@@ -27,6 +27,7 @@ use benilla_protocol::messages::{
 use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
+use super::probe_binder::{is_type_icon, vm_gossip_values, vm_icon_type, vm_row_icon};
 use crate::items::Items;
 use crate::net::Objects;
 use crate::player::Player;
@@ -191,25 +192,6 @@ fn probe_lines(script: &UiScript) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// How many values the live `GetGossipOptions()` returns, flat `(label, type)` pairs: on a first
-/// visit the menu reaches the VM only once `SMSG_NPC_TEXT_UPDATE` lands.
-fn vm_gossip_values(script: &UiScript) -> i64 {
-    script
-        .eval::<i64>("local t = { GetGossipOptions() } return table.getn(t)")
-        .unwrap_or(0)
-}
-
-/// The icon type string for the 1-based menu row `pos`, read through `GetGossipOptions()` as the
-/// stock frame reads it.
-fn vm_icon_type(script: &UiScript, pos: usize) -> String {
-    script
-        .eval::<String>(&format!(
-            "local t = {{ GetGossipOptions() }} return t[{}] or \"\"",
-            pos * 2
-        ))
-        .unwrap_or_default()
-}
-
 /// The charter's bag tooltip, line by line, from `SetBagItem` in the live VM; step 8 checks only
 /// that the renamed title reaches it, the wording is a unit test's.
 fn charter_tooltip_lines(script: &UiScript, pos: Option<(i64, u32)>) -> Vec<String> {
@@ -237,28 +219,6 @@ fn charter_tooltip_lines(script: &UiScript, pos: Option<(i64, u32)>) -> Vec<Stri
         .eval::<String>(&chunk)
         .map(|s| s.split(" | ").map(str::to_string).collect())
         .unwrap_or_default()
-}
-
-/// The icon texture the stock gossip frame drew beside the shown title button reading `label`,
-/// `""` when no button reads it: `GossipFrame.lua` sets it from the row's type string.
-fn vm_row_icon(script: &UiScript, label: &str) -> String {
-    let chunk = format!(
-        "for i = 1, NUMGOSSIPBUTTONS or 32 do \
-           local b = _G['GossipTitleButton' .. i] \
-           if b and b:IsShown() and b:GetText() == {label:?} then \
-             local t = _G[b:GetName() .. 'GossipIcon'] \
-             return (t and t:GetTexture()) or '' \
-           end \
-         end \
-         return ''"
-    );
-    script.eval::<String>(&chunk).unwrap_or_default()
-}
-
-/// Whether `texture` is the stock icon for gossip type `ty`, `Interface\GossipFrame\<Type>GossipIcon`.
-fn is_type_icon(texture: &str, ty: &str) -> bool {
-    let want = format!("interface\\gossipframe\\{ty}gossipicon");
-    texture.to_ascii_lowercase().replace('/', "\\") == want
 }
 
 /// Is a named frame visible in the live UI; a missing global reads `false`.

@@ -135,20 +135,13 @@ fn list_parts(d: &AllAchievementData) -> (Vec<(u32, u32)>, Vec<CriteriaWire>) {
     )
 }
 
-/// Seconds since the epoch, the `time(NULL)` the handlers stamp timers with.
-fn unix_now() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as u32)
-}
-
 /// The six achievement handlers (`0x5b32f0`, `0x5b3020`, `0x5b3160`, `0x5b36f0`, `0x5b3610`,
 /// `0x5b34a0`): exclusive, so each event fires at its step with the `World` lent, the book written
 /// up to it and the rest of the handler after it. `own` tests the active player at the call
 /// (`0x5b3125`).
 fn on_achievement_packet(In(ev): In<SessionEvent>, world: &mut World) {
     let active_player = world.get_resource::<SelfGuid>().and_then(|g| g.0);
-    let now = unix_now();
+    let now = benilla_ui::civil::unix_seconds() as u32;
     let update = match ev {
         SessionEvent::AllAchievementData(d) => {
             debug!(

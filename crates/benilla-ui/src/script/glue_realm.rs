@@ -8,6 +8,7 @@
 //! holding a realm, mapped to the stored index, which has no sentinel: an ordinal past the last
 //! one, or below 1, reads stored category 0.
 
+use crate::script::model_mut_of;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::{bool_or_default, chop, flag, ftol, string_arg};
@@ -464,10 +465,6 @@ fn realm_name(model: &Model) -> String {
         .unwrap_or_default()
 }
 
-fn model(lua: &Lua) -> crate::script::ModelGuard<'_> {
-    crate::script::model_mut_of(lua)
-}
-
 /// `is-number` on an argument, then `tonumber`; each binding casts it itself. The category
 /// ordinals go through `_ftol2` (`0x4deb5e`, `0x4df29d`, and the pair form's category, `0x4dec85`,
 /// `0x4df068`); a pair's index, a flat index and `SetPreferredInfo`'s are cast inline (`0x4decac`,
@@ -539,7 +536,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "RealmListDialogCancelled",
         lua.create_function(|lua, _: MultiValue| {
-            let on_login = cmp_folded(&model(lua).glue.screen, "login").is_eq();
+            let on_login = cmp_folded(&model_mut_of(lua).glue.screen, "login").is_eq();
             if on_login {
                 queue(lua, GlueRequest::CancelLogon);
             }
@@ -553,7 +550,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetNumRealms",
         lua.create_function(|lua, args: MultiValue| {
             let at = number_at(lua, &args, 0).map(ftol);
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let list = &m.glue.realms;
             let n = match at {
                 Some(ordinal) => list.count(list.stored_index(ordinal.wrapping_sub(1))),
@@ -572,7 +569,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Err(mlua::Error::RuntimeError(USAGE.into()));
             };
             let second = number_at(lua, &args, 1);
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let list = &m.glue.realms;
             let current = realm_name(&m);
             let realm = match second {
@@ -594,7 +591,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let second = number_at(lua, &args, 1);
             let name = {
-                let mut m = model(lua);
+                let mut m = model_mut_of(lua);
                 let list = &mut m.glue.realms;
                 let name = match second {
                     Some(index) => {
@@ -625,7 +622,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetRealmCategories",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let list = &m.glue.realms;
             let cats = list.categories();
             let name = |c: &Category| c.name.clone().unwrap_or_else(|| "UNKNOWN".into());
@@ -658,7 +655,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let pvp = bool_or_default(args.get(1), false);
             let rp = bool_or_default(args.get(2), false);
             let suggested = {
-                let mut m = model(lua);
+                let mut m = model_mut_of(lua);
                 let list = &mut m.glue.realms;
                 let at = list.stored_index(chop(first).wrapping_sub(1));
                 list.select(at, pvp, rp)
@@ -698,7 +695,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             .into_iter()
             .find(|(k, _)| cmp_folded(&s, k).is_eq())
             .map_or(RealmSortKey::Name, |(_, key)| key);
-            model(lua).glue.realms.set_primary(key);
+            model_mut_of(lua).glue.realms.set_primary(key);
             // Both exits of the reference tail-jump the event.
             super::tick::fire_event_into(lua, "OPEN_REALM_LIST", Vec::new());
             Ok(())
@@ -710,7 +707,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSelectedCategory",
         lua.create_function(|lua, _: MultiValue| {
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let list = &m.glue.realms;
             let from = list.cells.category;
             let n = list.categories().len();
@@ -750,7 +747,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 let Some(ordinal) = number_at(lua, &args, 0) else {
                     return Err(mlua::Error::RuntimeError(usage.clone()));
                 };
-                let m = model(lua);
+                let m = model_mut_of(lua);
                 let list = &m.glue.realms;
                 let at = list.stored_index(ftol(ordinal).wrapping_sub(1));
                 let Some(cat) = list.categories().into_iter().nth(at) else {

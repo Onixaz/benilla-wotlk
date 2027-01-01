@@ -104,9 +104,7 @@ fn complain_chat(world: &mut World, c: benilla_ui::script::ChatComplaint) {
         return super::net::complaint_added_line(world, true);
     }
     social.add_complained(c.sender);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as u32);
+    let now = benilla_ui::civil::unix_seconds() as u32;
     if let Some(commands) = world.get_resource::<NetCommands>() {
         let _ = commands.0.send(ClientCommand::ComplainChat {
             sender: c.sender,

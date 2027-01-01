@@ -47,7 +47,7 @@ pub(crate) struct WhoTables<'a> {
 /// Parse a `/who` filter into the wire request, as `SendWho` builds it.
 pub(crate) fn parse(filter: &str, tags: &WhoTags, tables: WhoTables) -> WhoRequest {
     let mut request = WhoRequest::default();
-    let text = clip(filter, FILTER_MAX_BYTES);
+    let text = benilla_ui::script::truncate_bytes(filter, FILTER_MAX_BYTES);
     // The copy gets a trailing space, so the last word ends like any other.
     let mut chars = text.chars().chain(std::iter::once(' ')).peekable();
     while chars.next_if(|c| c.is_whitespace()).is_some() {}
@@ -72,9 +72,10 @@ pub(crate) fn parse(filter: &str, tags: &WhoTags, tables: WhoTables) -> WhoReque
 /// One finished word into its field.
 fn take_word(word: &str, tags: &WhoTags, tables: WhoTables, request: &mut WhoRequest) {
     if let Some(value) = strip_tag(word, &tags.name) {
-        request.player_name = clip(value, VALUE_MAX_BYTES).to_string();
+        request.player_name =
+            benilla_ui::script::truncate_bytes(value, VALUE_MAX_BYTES).to_string();
     } else if let Some(value) = strip_tag(word, &tags.guild) {
-        request.guild_name = clip(value, VALUE_MAX_BYTES).to_string();
+        request.guild_name = benilla_ui::script::truncate_bytes(value, VALUE_MAX_BYTES).to_string();
     } else if let Some(value) = strip_tag(word, &tags.zone) {
         if request.zones.len() < MAX_ZONES {
             let zones = tables.areas.into_iter().flat_map(|a| a.rows_in_order());
@@ -162,18 +163,6 @@ fn str_to_int(digits: &str) -> u32 {
         .fold(0u32, |n, d| {
             n.wrapping_mul(10).wrapping_add(u32::from(d - b'0'))
         })
-}
-
-/// `s` cut to at most `max` bytes, at a letter boundary.
-fn clip(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let mut end = max;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
 }
 
 #[cfg(test)]

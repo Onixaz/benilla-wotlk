@@ -559,11 +559,7 @@ impl BattlefieldView<'_, '_> {
     pub(crate) fn world_pvp(&self) -> WorldPvpQueueView {
         let world_pvp = self.world_pvp.as_deref().map(|w| w.0).unwrap_or_default();
         let ui_now = self.ui_clock.as_deref().map_or_else(
-            || {
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs() as i32)
-            },
+            || benilla_ui::civil::unix_seconds() as i32,
             crate::ui_notices::UiClock::now,
         );
         WorldPvpQueueView {
