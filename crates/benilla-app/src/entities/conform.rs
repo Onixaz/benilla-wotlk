@@ -534,6 +534,8 @@ mod tests {
     /// tile not loaded yet nothing.
     #[test]
     fn a_corpse_averages_the_up_facing_faces_under_its_box() {
+        // A face's normal is as long as the processor's `rsqrtss` makes it, to 1.5 · 2⁻¹².
+        const LENGTH_ERROR: f32 = 4e-4;
         // A ridge along Z at x = 0, rising 1 yd over 2 each side, and a ceiling wound downward.
         let quad = |[a, b, c, d]: [Vec3; 4]| [[a, c, b], [a, d, c]];
         let at = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
@@ -566,14 +568,14 @@ mod tests {
         // Astride the ridge: both slopes' faces, an unnormalized mean straight up.
         let ridge = gather(Vec3::new(0.0, 1.0, 0.0), body).expect("ground in the box");
         assert!(
-            (ridge - Vec3::new(0.0, 2.0 / 5f32.sqrt(), 0.0)).length() < 1e-4,
+            (ridge - Vec3::new(0.0, 2.0 / 5f32.sqrt(), 0.0)).length() < LENGTH_ERROR,
             "{ridge}"
         );
         // On the left slope alone: its face's normal.
         let thin = [Vec3::new(-0.2, 0.0, -0.2), Vec3::new(0.2, 0.6, 0.2)];
         let left = gather(Vec3::new(-1.0, 0.5, 0.0), thin).expect("ground in the box");
         assert!(
-            (left - Vec3::new(-1.0, 2.0, 0.0).normalize()).length() < 1e-4,
+            (left - Vec3::new(-1.0, 2.0, 0.0).normalize()).length() < LENGTH_ERROR,
             "{left}"
         );
         assert_eq!(gather(Vec3::new(50.0, 0.0, 50.0), body), Some(Vec3::Y));
