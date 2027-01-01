@@ -1144,6 +1144,10 @@ pub(super) fn run(
                 }
                 return;
             }
+            // A moving unit's pick is its gait, a base play, which drops a parked clip (`0x738817`).
+            if moving {
+                drv.deferred = None;
+            }
             // A parked swing (`0x71e124`): an event parks it again (`0x7387d1`), the base's end plays it (`0x738c92`).
             let swinging = combat_anim(drv, player, anims, catalog, clock.now_ms);
             let parked_swing = drv
