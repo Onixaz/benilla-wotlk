@@ -1966,7 +1966,10 @@ fn apply_request(
                     .push(crate::net::CharRequest::RealmSplit(state).into());
             }
         }
-        GlueRequest::Screenshot => {}
+        // `0x4dc520`: the capture's request, with the glue's callback (`0x4d8540`).
+        GlueRequest::Screenshot => {
+            crate::screenshot::request_capture(world, crate::screenshot::Asker::Glue);
+        }
     }
 }
 
