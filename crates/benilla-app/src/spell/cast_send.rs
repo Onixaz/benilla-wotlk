@@ -3019,7 +3019,7 @@ pub(crate) fn run_ladder_rest(
             ladder.send_pet_from(rest.spell_id, &ctx, caster, from);
         }
         commit => {
-            let ctx = targeting.context_at(cast_target::Aim::Unit(rest.candidate));
+            let ctx = targeting.context_at(cast_target::Aim::Unit(rest.candidate.unwrap_or(0)));
             ladder.send_bound(
                 rest.spell_id,
                 &ctx,

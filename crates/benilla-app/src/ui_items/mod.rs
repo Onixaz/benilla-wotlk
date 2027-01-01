@@ -1225,7 +1225,7 @@ pub(crate) fn run_item_use_rest(
     mut gate: crate::ui_bind_confirm::BindGate,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
-    let ctx = targeting.context_at(crate::spell::cast_target::Aim::Unit(rest.unit));
+    let ctx = targeting.context_at(crate::spell::cast_target::Aim::Unit(rest.unit.unwrap_or(0)));
     use_past_the_form(
         rest.it,
         rest.spell,

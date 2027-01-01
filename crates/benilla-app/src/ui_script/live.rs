@@ -2702,7 +2702,7 @@ impl LiveState for LiveView<'_, '_> {
     fn macro_find(
         &mut self,
         index: u32,
-        pick: Option<&benilla_ui::script::MacroPick>,
+        pick: &benilla_ui::script::MacroPick,
         answer: Option<&str>,
     ) -> Option<benilla_ui::script::MacroResolve> {
         self.find_macro(index, pick, answer)

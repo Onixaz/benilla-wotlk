@@ -425,7 +425,7 @@ fn skin_cast_step(
     mut ladder: crate::spell::CastLadder,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
-    let aim = crate::spell::cast_target::Aim::Unit(Some(guid));
+    let aim = crate::spell::cast_target::Aim::Unit(guid);
     ladder.send_spell(spell_id, &targeting.context_at(aim), aim.passed());
     ladder.press.defer(&mut ui);
 }

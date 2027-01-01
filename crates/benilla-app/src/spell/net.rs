@@ -955,7 +955,7 @@ fn send_chained(
         ladder.send_pet(next, &ctx, unit);
     } else {
         let ctx = if target != 0 {
-            targeting.context_at(super::cast_target::Aim::Unit(Some(target)))
+            targeting.context_at(super::cast_target::Aim::Unit(target))
         } else {
             targeting.context()
         };

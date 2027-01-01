@@ -229,16 +229,12 @@ fn store_binding(
 }
 
 /// The line for the VM's scan `pick`: its index among the leading `[...]` lines; no pick reads the first line without `[`.
-fn picked_from<'a>(program: &'a Program, pick: Option<&'a MacroPick>) -> Option<PickedLine<'a>> {
-    match pick {
-        Some(pick) => program
-            .commands
-            .get(pick.line as usize)
-            .map(|c| PickedLine {
-                kind: c.kind,
-                text: pick.text.as_str(),
-                target: pick.target,
-            }),
+fn picked_from<'a>(program: &'a Program, pick: &'a MacroPick) -> Option<PickedLine<'a>> {
+    match pick.line {
+        Some(line) => program.commands.get(line as usize).map(|c| PickedLine {
+            kind: c.kind,
+            text: pick.text.as_str(),
+        }),
         None => program
             .commands
             .iter()
@@ -246,7 +242,6 @@ fn picked_from<'a>(program: &'a Program, pick: Option<&'a MacroPick>) -> Option<
             .map(|c| PickedLine {
                 kind: c.kind,
                 text: c.text.as_str(),
-                target: 0,
             }),
     }
 }
@@ -255,7 +250,7 @@ fn picked_from<'a>(program: &'a Program, pick: Option<&'a MacroPick>) -> Option<
 pub(crate) fn resolve_lua(
     bound: &mut MacroBoundSpells,
     index: u32,
-    pick: Option<&MacroPick>,
+    pick: &MacroPick,
     answer: Option<&str>,
     book: &SpellBookState,
     pet: Option<&PetBookState>,
@@ -278,7 +273,6 @@ pub(crate) fn resolve_lua(
             return MacroResolve::Sequence(line.text.to_string());
         }
     }
-    let target = picked.map_or(0, |line| line.target);
     let mut lookups = Lookups {
         names: item_names,
         book,
@@ -286,32 +280,80 @@ pub(crate) fn resolve_lua(
         held,
     };
     let next = run::resolve_line(picked, answer, &mut lookups);
-    if store_binding(bindings, targets, index, next, target) {
+    if store_binding(bindings, targets, index, next, pick.target) {
         MacroResolve::Moved(super::vm_bindings(bindings))
     } else {
         MacroResolve::Unchanged
     }
 }
 
+thread_local! {
+    /// The lines copied out of a record so the record stays in the `World` while Lua scans (`0x5f0df0`); reused so a settled pass allocates nothing.
+    static SCAN_LINES: std::cell::RefCell<Vec<(MacroCommandKind, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Fill `scratch` with `program`'s lines, keeping each string's buffer.
+fn copy_lines(scratch: &mut Vec<(MacroCommandKind, String)>, program: &Program) {
+    for (at, command) in program.commands.iter().enumerate() {
+        match scratch.get_mut(at) {
+            Some((kind, text)) => {
+                *kind = command.kind;
+                text.clear();
+                text.push_str(&command.text);
+            }
+            None => scratch.push((command.kind, command.text.clone())),
+        }
+    }
+    scratch.truncate(program.commands.len());
+}
+
+/// Run a Lua call with the records in the `World`, as 12340 keeps them on the macro nodes through `0x5f0df0` and `0x564900`; hooks read and write them, so take them back after.
+fn with_records_live<R>(bound: &mut MacroBoundSpells, call: impl FnOnce() -> R) -> R {
+    let lent = crate::ui_script::safe_world::with_world(|world| {
+        world.insert_resource(std::mem::take(bound));
+    });
+    if lent.is_none() {
+        return call();
+    }
+    let out = call();
+    crate::ui_script::safe_world::with_world(|world| {
+        if let Some(records) = world.remove_resource::<MacroBoundSpells>() {
+            *bound = records;
+        }
+    });
+    out
+}
+
 /// Resolve `index` with the World lent: options and sequence through `script` (`0x565100`-`0x56522c`), then lookups and record (`0x56519e`-`0x5653c6`).
 fn resolve_staged(script: &mut UiScript, bound: &mut MacroBoundSpells, index: u32) -> bool {
-    let MacroBoundSpells(
-        bindings,
-        MacroParses {
-            programs,
-            targets,
-            item_names,
-        },
-    ) = bound;
-    let Some(program) = programs.get(&index) else {
+    let mut scratch = SCAN_LINES.with(|lines| std::mem::take(&mut *lines.borrow_mut()));
+    let moved = resolve_staged_with(script, bound, index, &mut scratch);
+    SCAN_LINES.with(|lines| *lines.borrow_mut() = scratch);
+    moved
+}
+
+/// `resolve_staged` over `scratch`, which holds the record's lines copied out so the record can stay in the `World` during Lua.
+fn resolve_staged_with(
+    script: &mut UiScript,
+    bound: &mut MacroBoundSpells,
+    index: u32,
+    scratch: &mut Vec<(MacroCommandKind, String)>,
+) -> bool {
+    let Some(program) = bound.1.programs.get(&index) else {
         return false;
     };
-    let picked = run::pick_line(program, |options| script.evaluate_macro_options(options));
-    let answer = run::sequence_text(picked).map(|text| script.query_cast_sequence(text));
+    copy_lines(scratch, program);
+    let pick = run::pick_line(
+        scratch.iter().map(|(kind, text)| (*kind, text.as_str())),
+        |options| with_records_live(bound, || script.evaluate_macro_options(options)),
+    );
+    let answer = run::sequence_text(pick.line)
+        .map(|text| with_records_live(bound, || script.query_cast_sequence(text)));
     // A failed query leaves the sequence text as it stands (`0x5649d5`).
     let answer_text = match answer {
         Some(Some(step)) => Some(step),
-        Some(None) => picked.map(|line| line.text.to_string()),
+        Some(None) => pick.line.map(|line| line.text.to_string()),
         None => None,
     };
     let resolved = crate::ui_script::safe_world::with_world(|world| {
@@ -340,18 +382,21 @@ fn resolve_staged(script: &mut UiScript, bound: &mut MacroBoundSpells, index: u3
             _ => None,
         };
         let mut lookups = Lookups {
-            names: item_names,
+            names: &bound.1.item_names,
             book: &book.live.book,
             pet: pet.as_ref(),
             held: held.as_ref(),
         };
-        let next = run::resolve_line(picked, answer_text.as_deref(), &mut lookups);
-        Some((next, picked.map_or(0, |line| line.target)))
+        Some(run::resolve_line(
+            pick.line,
+            answer_text.as_deref(),
+            &mut lookups,
+        ))
     });
-    let Some((next, target)) = resolved.flatten() else {
+    let Some(next) = resolved.flatten() else {
         return false;
     };
-    store_binding(bindings, targets, index, next, target)
+    store_binding(&mut bound.0, &mut bound.1.targets, index, next, pick.target)
 }
 
 impl MacroBoundSpells {

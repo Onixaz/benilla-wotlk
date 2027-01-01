@@ -598,8 +598,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // IsActionInRange(slot [, unit]) (`0x5a9d50`): a token naming nobody, or none, asks at the
-    // locked target (`0x809610`).
+    // IsActionInRange(slot [, unit]) (`0x5a9d50`): the token resolves with no default (`0x60abf0`), a known nobody is nonzero (`0x60b00c`) and finds no object (`0x809646`), and an absent or unknown one asks the macro's or locked target (`0x5a9521`, `0x809620`).
     g.set(
         "IsActionInRange",
         lua.create_function(|lua, (action, unit): (NumArg, Value)| {

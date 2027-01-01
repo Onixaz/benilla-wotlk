@@ -1334,7 +1334,7 @@ fn apply_one(
                         .pet_context(pet, Some(unit), held.owner_casts),
                     None => cast
                         .targeting
-                        .context_at(crate::spell::cast_target::Aim::Unit(Some(unit))),
+                        .context_at(crate::spell::cast_target::Aim::Unit(unit)),
                 };
                 cast.ladder.resume_after_pick(held, &ctx);
             }

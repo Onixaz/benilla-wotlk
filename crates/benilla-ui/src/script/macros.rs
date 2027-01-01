@@ -78,13 +78,13 @@ pub enum MacroChange {
 }
 
 /// One line the VM's option scan picked (`0x565100`-`0x56514d`): its index, chosen text and target guid (`0x60abf0`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MacroPick {
-    /// The 0-based index among the leading `[...]` lines.
-    pub line: u32,
+    /// The 0-based index among the leading `[...]` lines, `None` when no line passes with text.
+    pub line: Option<u32>,
     /// The option scan's chosen text, what the line reads as.
     pub text: String,
-    /// The target guid the passing group named, 0 for none.
+    /// The target guid the passing group wrote to the cell (`0x5ef676`), kept across lines (`0x565381`).
     pub target: u64,
 }
 
@@ -238,25 +238,40 @@ impl super::UiScript {
         query_cast_sequence(&self.lua, sequence)
     }
 
-    /// `0x5f0df0`: the chosen option's text and the guid its target token names (`0x60abf0`), conditions read live.
-    pub fn evaluate_macro_options<'a>(&self, options: &'a str) -> Option<(&'a str, u64)> {
-        let (text, target) = super::macro_options::parse(&self.lua, options)?;
-        let guid = target
-            .and_then(|token| self.model_ref().token_guid(token))
-            .unwrap_or(0);
-        Some((text, guid))
+    /// `0x5f0df0`: the chosen option's text and the guid its target token names (`0x60abf0`), `None` when its option named no group (the cell keeps its value, `0x5f0fb5`).
+    pub fn evaluate_macro_options<'a>(&self, options: &'a str) -> Option<(&'a str, Option<u64>)> {
+        let (text, cell) = super::macro_options::parse(&self.lua, options)?;
+        let written = match cell {
+            super::macro_options::ChosenTarget::Written(target) => {
+                Some(target.map_or(0, |token| self.model_ref().macro_token_guid(token)))
+            }
+            super::macro_options::ChosenTarget::Unchanged => None,
+        };
+        Some((text, written))
     }
 
-    /// The first leading `[...]` line whose group passes with a non-empty text (`0x565100`-`0x565139`).
-    pub fn pick_macro_line(&self, lines: &[String]) -> Option<MacroPick> {
-        lines.iter().enumerate().find_map(|(i, options)| {
-            let (text, target) = self.evaluate_macro_options(options)?;
-            (!text.is_empty()).then(|| MacroPick {
-                line: i as u32,
-                text: text.to_string(),
-                target,
-            })
-        })
+    /// The first leading `[...]` line whose group passes with a non-empty text (`0x565100`-`0x565139`); a passing group's target stays in the cell for a later line or the no-line exit (`0x565381`).
+    pub fn pick_macro_line(&self, lines: &[String]) -> MacroPick {
+        let mut target = 0;
+        for (i, options) in lines.iter().enumerate() {
+            if let Some((text, written)) = self.evaluate_macro_options(options) {
+                if let Some(guid) = written {
+                    target = guid;
+                }
+                if !text.is_empty() {
+                    return MacroPick {
+                        line: Some(i as u32),
+                        text: text.to_string(),
+                        target,
+                    };
+                }
+            }
+        }
+        MacroPick {
+            line: None,
+            text: String::new(),
+            target,
+        }
     }
 
     /// Whether a script changed the table since the last call, which owes the UI shutdown a save
@@ -316,9 +331,8 @@ fn resolve(lua: &Lua, index: u32) {
         return;
     };
     let pick = super::UiScript::in_call(lua).pick_macro_line(&lines);
-    let find = |answer: Option<&str>| {
-        super::write_live(|l| l.macro_find(index, pick.as_ref(), answer)).flatten()
-    };
+    let find =
+        |answer: Option<&str>| super::write_live(|l| l.macro_find(index, &pick, answer)).flatten();
     let outcome = match find(None) {
         Some(MacroResolve::Sequence(text)) => {
             // A failed query leaves the text as it stands (`0x5649d5`).
@@ -776,8 +790,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     return Ok(MultiValue::new());
                 }
                 super::binding_abi::optional_string(lua, a.get(2).unwrap_or(&Value::Nil))
-                    .and_then(|tok| model.token_guid(&tok))
-                    .unwrap_or(0)
+                    .map_or(0, |tok| model.macro_token_guid(&tok))
             };
             let result =
                 super::write_live(|l| l.set_macro_item(index as u32, &item, target)).flatten();
@@ -815,8 +828,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     return Ok(MultiValue::new());
                 }
                 super::binding_abi::optional_string(lua, a.get(2).unwrap_or(&Value::Nil))
-                    .and_then(|tok| model.token_guid(&tok))
-                    .unwrap_or(0)
+                    .map_or(0, |tok| model.macro_token_guid(&tok))
             };
             let result =
                 super::write_live(|l| l.set_macro_spell(index as u32, &spell, target)).flatten();

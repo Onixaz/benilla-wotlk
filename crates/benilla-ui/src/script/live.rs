@@ -1562,7 +1562,7 @@ pub trait LiveState {
     fn macro_find(
         &mut self,
         _index: u32,
-        _pick: Option<&super::MacroPick>,
+        _pick: &super::MacroPick,
         _answer: Option<&str>,
     ) -> Option<super::MacroResolve> {
         None

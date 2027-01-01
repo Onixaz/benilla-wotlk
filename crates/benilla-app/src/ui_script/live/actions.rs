@@ -656,7 +656,7 @@ impl<'w, 's> LiveView<'w, 's> {
     pub(super) fn find_macro(
         &mut self,
         index: u32,
-        pick: Option<&benilla_ui::script::MacroPick>,
+        pick: &benilla_ui::script::MacroPick,
         answer: Option<&str>,
     ) -> Option<benilla_ui::script::MacroResolve> {
         self.with_macros(|_table, book, pet, held, bound| {

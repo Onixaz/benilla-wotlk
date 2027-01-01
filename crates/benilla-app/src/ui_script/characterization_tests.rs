@@ -9653,9 +9653,9 @@ fn a_macros_unit_alone_changing_binds_the_same_spell_again() {
     let index = create_macro(&mut rig, "#showtooltip\n/cast [target=focus] Fireball");
     set_macro_slots(&mut rig, &[(0, index)]);
     rig.take();
-    // No focus: the target is 0, which reads the locked enemy nearby.
+    // No focus: the stored guid is `0xffffffff_fffffffe` (`0x60b00c`), which no object answers, so the range is nil (`0x809648`).
     assert!(macro_usable(&mut rig, 1));
-    assert_eq!(macro_range(&mut rig, 1, None), "1");
+    assert_eq!(macro_range(&mut rig, 1, None), "nil");
     let set_focus = |rig: &mut Rig, guid: u64| {
         rig.app
             .world_mut()
@@ -9694,7 +9694,7 @@ fn a_macros_unit_alone_changing_binds_the_same_spell_again() {
     );
 }
 
-/// `@focus` with no focus names nobody: guid 0, which the usable and range tests read as the locked target.
+/// `@focus` with no focus names nobody: guid `0xffffffff_fffffffe` (`0x60b00c`), which no object answers, so the range is nil (`0x809648`) and the locked target is never read.
 #[test]
 fn an_absent_focus_reads_the_locked_target() {
     let Some(mut rig) = macro_rig(vec![book(&[FIREBALL_1])]) else {
@@ -9706,7 +9706,7 @@ fn an_absent_focus_reads_the_locked_target() {
     let index = create_macro(&mut rig, "#showtooltip\n/cast [@focus] Fireball");
     set_macro_slots(&mut rig, &[(0, index)]);
     assert!(macro_usable(&mut rig, 1));
-    assert_eq!(macro_range(&mut rig, 1, None), "1");
+    assert_eq!(macro_range(&mut rig, 1, None), "nil");
     assert_eq!(macro_spell(&mut rig, 1), "Fireball");
 }
 
@@ -10380,6 +10380,155 @@ fn an_unknown_macro_condition_posts_once_for_each_group_text() {
     set_macro_slots(&mut rig, &[(0, first), (1, second), (2, third)]);
     rig.run(4);
     assert_eq!(posted(&mut rig), "probeword probeword");
+}
+
+/// A passed group's unit stays in the target cell for a later plain line (`0x5ef676`, `0x565381`).
+#[test]
+fn bug_a_passed_groups_unit_stays_for_the_next_line() {
+    let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            macro_unit(MACRO_ENEMY, MACRO_NEAR),
+            macro_unit(MACRO_FAR, MACRO_FAR_AWAY),
+        ],
+        2,
+    );
+    lock_target(&mut rig, MACRO_ENEMY);
+    set_focus(&mut rig, MACRO_FAR);
+    let index = create_macro(&mut rig, "/cast [target=focus]\n/cast Fireball");
+    let cleared = create_macro(&mut rig, "/cast [target=focus]\n/cast [nomod] Fireball");
+    set_macro_slots(&mut rig, &[(0, index), (1, cleared)]);
+    assert_eq!(macro_spell(&mut rig, index), "Fireball");
+    assert_eq!(macro_range(&mut rig, 2, None), "1");
+    assert_eq!(macro_range(&mut rig, 1, None), "0");
+}
+
+/// A cast at a known token naming nobody refuses with 0xb (`0x80d73a`-`0x80d74b`), whatever is locked.
+#[test]
+fn bug_a_cast_at_an_absent_focus_has_no_target() {
+    let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
+        return;
+    };
+    lua(
+        &mut rig,
+        "SetCVar('autoSelfCast', '0') CAST_ERR = {} local f = CreateFrame('Frame') \
+         f:RegisterEvent('UI_ERROR_MESSAGE') \
+         f:SetScript('OnEvent', function(_, _, m) CAST_ERR[#CAST_ERR + 1] = m end)",
+    );
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    lua(&mut rig, "CastSpellByName('Fireball', 'focus')");
+    rig.run(2);
+    assert_eq!(
+        answer(
+            &mut rig,
+            "return table.concat(CAST_ERR, '|') == ERR_GENERIC_NO_TARGET and 'ok' or table.concat(CAST_ERR, '|')"
+        ),
+        "ok"
+    );
+}
+
+/// A handler in the dynamic pass reads and writes the records (`0x5f0df0`, `0x564900`).
+#[test]
+fn bug_a_handler_in_the_dynamic_pass_reads_and_writes_the_records() {
+    let Some(mut rig) = option_rig(&[FIREBALL_1, FROSTBOLT_1]) else {
+        return;
+    };
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    let seq = create_macro(&mut rig, "/castsequence Fireball, Frostbolt");
+    set_macro_slots(&mut rig, &[(0, seq)]);
+    lua(
+        &mut rig,
+        "STEP = {} hooksecurefunc('QueryCastSequence', function() if STEP then \
+           STEP = nil IN_STEP = tostring(IsActionInRange(1)) \
+           CreateMacro('inner', 1, '/cast Frostbolt') end end)",
+    );
+    rig.run(1);
+    let got = (
+        answer(&mut rig, "return tostring(IN_STEP)"),
+        macro_spell(&mut rig, 2),
+    );
+    assert_eq!(got, ("1".to_string(), "Frostbolt".to_string()));
+}
+
+/// `@focus` with no focus stores `0xffffffff_fffffffe` (`0x60b00c`): no object answers it, so the range is nil (`0x809648`).
+#[test]
+fn bug_an_absent_focus_is_a_guid_of_its_own() {
+    let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
+        return;
+    };
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    let index = create_macro(&mut rig, "/cast [@focus] Fireball");
+    set_macro_slots(&mut rig, &[(0, index)]);
+    assert_eq!(macro_spell(&mut rig, index), "Fireball");
+    assert_eq!(macro_range(&mut rig, 1, None), "nil");
+}
+
+/// A finisher macro aimed at nobody has no combo points on it (`0x513920`, `0x513951`), though the locked target holds them.
+#[test]
+fn bug_an_absent_focus_has_no_combo_points() {
+    let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
+        return;
+    };
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    only_fireball(&mut rig, |row| row.attributes_ex = 0x10_0000);
+    let index = create_macro(&mut rig, "/cast [@focus] Fireball");
+    set_macro_slots(&mut rig, &[(0, index)]);
+    rig.packets(
+        vec![SessionEvent::ComboPoints {
+            target: MACRO_ENEMY,
+            points: 2,
+        }],
+        2,
+    );
+    assert!(!macro_usable(&mut rig, 1));
+}
+
+/// `IsActionInRange`'s explicit unit naming nobody is nonzero (`0x60b00c`): no object answers it, so the answer is nil (`0x809646`).
+#[test]
+fn bug_a_named_unit_that_is_nobody_answers_nil() {
+    let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
+        return;
+    };
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    let index = create_macro(&mut rig, "/cast [@target] Fireball");
+    set_macro_slots(&mut rig, &[(0, index)]);
+    assert_eq!(macro_range(&mut rig, 1, None), "1");
+    assert_eq!(macro_range(&mut rig, 1, Some("focus")), "nil");
+}
+
+/// A `[@focus]` macro with no focus moves when the focus appears, its target cell alone counting as moved (`0x5653c6`-`0x5653ea`).
+#[test]
+fn a_macro_target_change_with_no_line_signal_its_slots() {
+    let Some(mut rig) = option_rig(&[FIREBALL_1]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            macro_unit(MACRO_ENEMY, MACRO_NEAR),
+            macro_unit(MACRO_FAR, MACRO_FAR_AWAY),
+        ],
+        2,
+    );
+    lock_target(&mut rig, MACRO_ENEMY);
+    let index = create_macro(&mut rig, "/cast [@focus]");
+    set_macro_slots(&mut rig, &[(0, index)]);
+    assert_eq!(macro_spell(&mut rig, index), "nil");
+    rig.take();
+    set_focus(&mut rig, MACRO_FAR);
+    rig.run(2);
+    let seen = rig.take();
+    assert_eq!(slot_signals(&seen), vec!["ACTIONBAR_SLOT_CHANGED 1"]);
+    assert_eq!(macro_spell(&mut rig, index), "nil");
+    set_focus(&mut rig, 0);
+    rig.run(2);
+    assert_eq!(slot_signals(&rig.take()), vec!["ACTIONBAR_SLOT_CHANGED 1"]);
 }
 
 // ── The cast bar (#1281) ─────────────────────────────────────────────────────────────────────────

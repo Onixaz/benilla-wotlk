@@ -430,9 +430,17 @@ fn group_passes<'a>(lua: &Lua, content: &'a str) -> Option<Option<&'a str>> {
     Some(target)
 }
 
-/// Parse `options` as `0x5f0df0` does: the chosen option's text and its group's target, or
+/// What the chosen option leaves in the target cell (`0x5ef676`, `0x5f0fb5`).
+pub(crate) enum ChosenTarget<'a> {
+    /// The chosen option named no group: the cell keeps what it held (`0x5f0fb5` writes the text cell alone).
+    Unchanged,
+    /// A group passed and wrote its target token (`0x5ef676`), `None` for a group that named none.
+    Written(Option<&'a str>),
+}
+
+/// Parse `options` as `0x5f0df0` does: the chosen option's text and what it leaves in the target cell, or
 /// `None` when no option passes.
-pub(crate) fn parse<'a>(lua: &Lua, options: &'a str) -> Option<(&'a str, Option<&'a str>)> {
+pub(crate) fn parse<'a>(lua: &Lua, options: &'a str) -> Option<(&'a str, ChosenTarget<'a>)> {
     let bytes = options.as_bytes();
     let mut i = 0;
     loop {
@@ -459,8 +467,12 @@ pub(crate) fn parse<'a>(lua: &Lua, options: &'a str) -> Option<(&'a str, Option<
         }
         if !seen_group || passed.is_some() {
             let text = trim(&options[text_start..i]);
-            let target = passed.flatten().filter(|t| !t.is_empty());
-            return Some((text, target));
+            let cell = match passed {
+                Some(Some(target)) if !target.is_empty() => ChosenTarget::Written(Some(target)),
+                Some(_) => ChosenTarget::Written(None),
+                None => ChosenTarget::Unchanged,
+            };
+            return Some((text, cell));
         }
         if i >= bytes.len() {
             return None;
@@ -504,8 +516,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 r#"Usage: SecureCmdOptionParse("options")"#,
             )?;
             let parsed = parse(lua, &options);
-            let Some((text, target)) = parsed else {
+            let Some((text, cell)) = parsed else {
                 return Ok(MultiValue::new());
+            };
+            let target = match cell {
+                ChosenTarget::Written(target) => target,
+                ChosenTarget::Unchanged => None,
             };
             Ok(MultiValue::from_vec(vec![
                 Value::String(lua.create_string(text)?),

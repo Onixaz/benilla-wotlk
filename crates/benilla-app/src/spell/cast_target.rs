@@ -81,6 +81,14 @@ const TF_GAMEOBJECT: u32 = 0x0800;
 pub(crate) const TF_GLYPH_SLOT: u32 = 0x2_0000;
 /// The bits the target bind's item arm admits and clears.
 const ITEM_ARM_BITS: u32 = TF_ITEM | TF_LOCKED;
+/// A token naming nobody (`0x60b00c`): no object answers it, so the cast refuses 0xb (`0x80d73a`).
+const GUID_NOBODY: u64 = benilla_ui::script::focus::NOBODY;
+/// `none` (`0x60afc9`): no object answers it, and the cast goes to the cursor (`0x80d7af`).
+const GUID_NONE: u64 = u64::MAX;
+/// `AttributesEx5 & 0x800`: an implied-target spell (`0x80d7b7`).
+const ATTR_EX5_IMPLIED_TARGET: u32 = 0x800;
+/// The unit bits `0x80d7b7` pairs with the implied-target attribute.
+const IMPLIED_UNIT_BITS: u32 = TF_UNIT_ASSIST | TF_UNIT_PARTY | TF_UNIT_RAID;
 
 /// What the wire's target block should carry for this cast.
 #[derive(Debug, PartialEq, Eq)]
@@ -395,21 +403,21 @@ impl CastTargeting<'_, '_> {
     /// This frame's [`CastContext`] aimed where a cast verb's target argument points: the guid
     /// pair `UseAction`, `CastSpell`, `CastSpellByName` and `CastSpellByID` hand the cast entry
     /// `0x80da40` replaces the selection as the bind candidate, with its store, position and reach.
-    /// A token naming nobody leaves no candidate, as the sentinel guid `0x60b00c` writes finds no
-    /// object; the `autoSelfCast` fallback still applies after it.
+    /// A token naming nobody carries its sentinel guid (`0x60b00c`), which no object answers; 0 is no aimed unit.
     pub(crate) fn context_at(&self, aim: Aim) -> CastContext<'_> {
         let mut ctx = self.context();
         let Aim::Unit(guid) = aim else {
             return ctx;
         };
-        let entity = guid.and_then(|g| self.index.as_deref()?.0.get(&g).copied());
+        let aimed = (guid != 0).then_some(guid);
+        let entity = aimed.and_then(|g| self.index.as_deref()?.0.get(&g).copied());
         let store = entity.and_then(|e| self.stores.get(e).ok());
-        ctx.selection_guid = guid;
+        ctx.selection_guid = aimed;
         ctx.rel.target_store = store;
         ctx.rel.target_owner_store = owner_store(store, self.index.as_deref(), &self.stores);
-        ctx.rel.group.target_guid = guid;
+        ctx.rel.group.target_guid = aimed;
         // A token naming nobody hands the cast a guid no unit banks points on.
-        ctx.combo_points = guid.map_or(0, |g| self.combo_on(false, g));
+        ctx.combo_points = aimed.map_or(0, |g| self.combo_on(false, g));
         ctx.range.target_pos = entity
             .and_then(|e| self.transforms.get(e).ok())
             .map(|t| t.translation);
@@ -430,7 +438,7 @@ impl CastTargeting<'_, '_> {
         owner_casts: bool,
     ) -> CastContext<'_> {
         let mut ctx = match target {
-            Some(guid) => self.context_at(Aim::Unit(Some(guid))),
+            Some(guid) => self.context_at(Aim::Unit(guid)),
             None => self.context(),
         };
         if owner_casts {
@@ -480,11 +488,21 @@ impl CastTargeting<'_, '_> {
     ) -> Aim {
         match at {
             CastAt::Selection => Aim::Selection,
-            CastAt::Player => Aim::Unit(self.self_guid.0),
+            CastAt::Player => Aim::Unit(self.self_guid.0.unwrap_or(0)),
             CastAt::Unit(token) => {
-                Aim::Unit(tokens.resolve(token, &self.selection(), vm).map(|u| u.1))
+                let guid = if token.is_empty() {
+                    0
+                } else {
+                    match tokens.token_guid_or_unknown(token, &self.selection(), vm) {
+                        Ok(Some(guid)) => guid,
+                        Ok(None) if token.eq_ignore_ascii_case("none") => GUID_NONE,
+                        Ok(None) => GUID_NOBODY,
+                        Err(()) => 0,
+                    }
+                };
+                Aim::Unit(guid)
             }
-            CastAt::Guid(guid) => Aim::Unit(Some(*guid)),
+            CastAt::Guid(guid) => Aim::Unit(*guid),
         }
     }
 }
@@ -494,8 +512,8 @@ impl CastTargeting<'_, '_> {
 pub(crate) enum Aim {
     /// The selection as it stands.
     Selection,
-    /// An explicit guid, `None` for a token naming nobody.
-    Unit(Option<u64>),
+    /// An explicit guid, 0 for none; a token naming nobody is `GUID_NOBODY` (`0x60b00c`) and `none` is `GUID_NONE`.
+    Unit(u64),
 }
 
 impl Aim {
@@ -503,7 +521,7 @@ impl Aim {
     pub(crate) fn passed(self) -> Option<u64> {
         match self {
             Aim::Selection => None,
-            Aim::Unit(guid) => guid,
+            Aim::Unit(guid) => (guid != 0).then_some(guid),
         }
     }
 }
@@ -744,13 +762,22 @@ pub(crate) fn resolve_cast_target(
 ) -> CastWireTarget {
     let Some(def) = def else {
         return match cand.selection {
-            Some(guid) => CastWireTarget::Unit(guid),
-            None => CastWireTarget::SelfImplicit,
+            Some(GUID_NOBODY) => CastWireTarget::Refused(ERR_NO_TARGET),
+            Some(guid) if guid != GUID_NONE => CastWireTarget::Unit(guid),
+            _ => CastWireTarget::SelfImplicit,
         };
     };
     let word = cast_target_mask(def);
     if word == 0 {
         return CastWireTarget::SelfImplicit;
+    }
+    // `0x80d73a`-`0x80d743`: guid `0xffffffff_fffffffe` (a token naming nobody) refuses 0xb before any other leg, whatever is locked.
+    if cand.selection == Some(GUID_NOBODY) {
+        return CastWireTarget::Refused(ERR_NO_TARGET);
+    }
+    // `0x80c93c`-`0x80c943`, `0x80d7af`-`0x80d7b5`: `none` (`0xffffffff_ffffffff`) binds no unit and raises the cursor.
+    if cand.selection == Some(GUID_NONE) {
+        return CastWireTarget::Targeting(word);
     }
     // Implicit target 16 enters the cursor before any candidate bind, but after the word-0 commit
     // above.
@@ -827,6 +854,10 @@ pub(crate) fn resolve_cast_target(
     }
     // The enemy word's refusal (`0x80d7ca`-`0x80d7e3`) reads the locked target: 0xc with one, 0xb without.
     if word & TF_UNIT_ENEMY != 0 {
+        // `0x80d7b7`-`0x80d7c8`: an implied-target spell whose word also carries a unit bit goes to the cursor.
+        if def.attributes_ex5 & ATTR_EX5_IMPLIED_TARGET != 0 && word & IMPLIED_UNIT_BITS != 0 {
+            return CastWireTarget::Targeting(word);
+        }
         CastWireTarget::Refused(if cand.locked_target.is_some_and(|guid| guid != 0) {
             ERR_INVALID_TARGET
         } else {
@@ -1016,10 +1047,38 @@ mod tests {
             CastWireTarget::Refused(ERR_NO_TARGET),
             "no locked target: 0xb"
         );
-        // Nobody aimed, a locked target: still the locked target's error.
+        // Aimed at no unit (guid 0), a locked target: still the locked target's error.
         assert_eq!(
             resolve_cast_target(Some(&fireball), &aimed(None, Some(7)), false, &rel),
             CastWireTarget::Refused(ERR_INVALID_TARGET),
+        );
+        // A token naming nobody (`0x60b00c`, `0xffffffff_fffffffe`): 0xb whatever is locked (`0x80d73a`-`0x80d74b`).
+        assert_eq!(
+            resolve_cast_target(
+                Some(&fireball),
+                &aimed(Some(GUID_NOBODY), Some(7)),
+                false,
+                &rel
+            ),
+            CastWireTarget::Refused(ERR_NO_TARGET),
+        );
+        // `none` (`0x60afc9`, `0xffffffff_ffffffff`): the cursor, not the refusal (`0x80d7af`-`0x80d7b5`).
+        assert_eq!(
+            resolve_cast_target(
+                Some(&fireball),
+                &aimed(Some(GUID_NONE), Some(7)),
+                false,
+                &rel
+            ),
+            CastWireTarget::Targeting(TF_UNIT_ENEMY),
+        );
+        // The implied-target attribute with a unit bit beside the enemy bit goes to the cursor (`0x80d7b7`).
+        let mut implied = spell(TF_UNIT_ASSIST, 6);
+        implied.attributes_ex5 = ATTR_EX5_IMPLIED_TARGET;
+        assert_eq!(
+            resolve_cast_target(Some(&implied), &aimed(Some(42), Some(7)), false, &rel),
+            CastWireTarget::Targeting(TF_UNIT_ASSIST | TF_UNIT_ENEMY),
+            "the implied-target attribute with a unit bit raises the cursor"
         );
         // The shared codes the messages key on: 0xb is 0x09, 0xc is 0x0a.
         assert_eq!(

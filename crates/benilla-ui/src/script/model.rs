@@ -1237,6 +1237,18 @@ impl Model {
         self.resolve_token(token).unwrap_or(None)
     }
 
+    /// The guid a macro token stores as `0x60abf0` answers it: a known token naming nobody is
+    /// `0xffffffff_fffffffe` (`0x60b00c`), `none` is `0xffffffff_ffffffff` (`0x60afc9`), and an
+    /// unknown or empty token leaves 0.
+    pub(crate) fn macro_token_guid(&self, token: &str) -> u64 {
+        match self.resolve_token(token) {
+            Ok(Some(guid)) => guid,
+            Ok(None) if token.eq_ignore_ascii_case("none") => u64::MAX,
+            Ok(None) => super::focus::NOBODY,
+            Err(()) => 0,
+        }
+    }
+
     /// The name a base token's unit goes by (`0x60a360`): ours from the local name buffer, any
     /// other unit's from its snapshot, else, for a unit out of view, the name cache's record or the
     /// roster's; with the realm asked for, a player of another realm's as `Name-Realm`.
