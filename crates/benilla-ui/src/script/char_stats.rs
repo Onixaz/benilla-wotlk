@@ -13,6 +13,7 @@
 //! vmangos narrows the four buff-split arrays with `uint32(float)` (`Object.cpp:759-763`), so a
 //! negative delta arrives as 0 from an arm64 server and intact from x86.
 
+use crate::frames::items::{BANK_CONTAINER, KEYRING_CONTAINER};
 use crate::script::binding_abi::NumArg;
 use mlua::{IntoLuaMulti, Lua, Value};
 
@@ -658,16 +659,9 @@ pub(super) fn player_inv_slot(lua: &Lua, token: &Option<String>, slot: i64) -> O
 const BANK_INV_SLOTS: std::ops::RangeInclusive<usize> = 40..=67;
 const BANK_BAG_INV_SLOTS: std::ops::RangeInclusive<usize> = 68..=74;
 
-/// The vault's container id; must match `ui_items::BANK_CONTAINER` in the app.
-const BANK_CONTAINER: i64 = -1;
-
 /// The keyring's inventory ids: `KeyRingButtonIDToInvSlotID` adds 86 to a 1-based button id
 /// (`0x5e7739`), and the slot reader takes 0-based 86..=117 (`0x5e7cd0`).
 pub(super) const KEYRING_INV_SLOTS: std::ops::RangeInclusive<usize> = 87..=118;
-
-/// The keyring's container id (`KEYRING_CONTAINER`, `MainMenuBarBagButtons.lua:1`); must match
-/// `ui_items::KEYRING_CONTAINER` in the app, which feeds the keys as that container.
-const KEYRING_CONTAINER: i64 = -2;
 
 impl Model {
     /// The item `token` exposes at live-API id `slot`, the one routing the `GetInventoryItem*`

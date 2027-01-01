@@ -225,7 +225,7 @@ fn the_hover_re_enter_loop_neither_re_measures_nor_re_solves() {
         ("Restores 243 health over 21 sec.", 118.0, 24.0),
         ("Durability 45 / 45", 96.0, 12.0),
     ];
-    // One frame in the app's order (`ui_script::extract::tick_script`): tick, resolve, measure
+    // One frame in the app's order (`ui::script::extract::tick_script`): tick, resolve, measure
     // round-trip, resolve. Returns how many strings were shaped.
     let frame = |s: &mut UiScript| -> usize {
         s.run("reenter()").expect("re-enter");

@@ -1,6 +1,8 @@
 //! The tradeskill Lua globals, the 36 of the client's registrar (`0xad0e80`), over the app's
 //! [`TradeSkillList`] and the game, both read through the lent view at the call.
 
+use crate::script::binding_abi::is_string;
+use crate::script::binding_abi::opt_string;
 use std::collections::HashSet;
 
 use mlua::{Lua, MultiValue, Value};
@@ -42,13 +44,6 @@ const INV_SLOT_TOKENS: [&str; 27] = [
     "SHIELDSLOT",
     "NONEQUIPSLOT",
 ];
-
-fn opt_str(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
-    Ok(match s {
-        Some(s) => Value::String(lua.create_string(s)?),
-        None => Value::Nil,
-    })
-}
 
 fn nils(n: usize) -> MultiValue {
     MultiValue::from_vec(vec![Value::Nil; n])
@@ -140,11 +135,6 @@ fn index_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<i64> {
 /// so (`0x5dd125`, `0x5dd1ab`, `0x5dd1ec`; `0x5dd267`, `0x5dd357`, `0x5dd389`).
 fn opt_ftol(lua: &Lua, v: &Value) -> mlua::Result<Option<i32>> {
     Ok(binding_abi::number_of(lua, v)?.map(binding_abi::ftol))
-}
-
-/// `lua_isstring`: a number or a string.
-fn is_string(v: &Value) -> bool {
-    matches!(v, Value::String(_) | Value::Integer(_) | Value::Number(_))
 }
 
 fn error(msg: &str) -> mlua::Error {
@@ -268,10 +258,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::String(lua.create_string(kind)?),
                     Value::Integer(i64::from(available)),
                     Value::Nil,
-                    opt_str(lua, verb.as_deref())?,
+                    opt_string(lua, verb.as_deref())?,
                 ]),
                 Some(Info::Header(name, expanded)) => MultiValue::from_vec(vec![
-                    opt_str(lua, name.as_deref())?,
+                    opt_string(lua, name.as_deref())?,
                     Value::String(lua.create_string("header")?),
                     Value::Integer(0),
                     flag(expanded),
@@ -351,7 +341,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, index: Value| {
             let index = index_arg(lua, index, "Usage: GetTradeSkillIcon(index)")?;
             let icon = recipe_at(lua, index).and_then(|(_, r)| r.icon);
-            opt_str(lua, icon.as_deref())
+            opt_string(lua, icon.as_deref())
         })?,
     )?;
 
@@ -436,7 +426,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetTradeSkillItemNameFilter",
         lua.create_function(|lua, ()| {
             let name = with_list(lua, |t| t.name_filter.clone()).flatten();
-            opt_str(lua, name.as_deref())
+            opt_string(lua, name.as_deref())
         })?,
     )?;
 
@@ -501,8 +491,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(nils(4));
             };
             Ok(MultiValue::from_vec(vec![
-                opt_str(lua, re.name.as_deref())?,
-                opt_str(lua, re.icon.as_deref())?,
+                opt_string(lua, re.name.as_deref())?,
+                opt_string(lua, re.icon.as_deref())?,
                 Value::Integer(i64::from(need)),
                 Value::Integer(i64::from(re.have)),
             ]))
@@ -534,7 +524,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     )
                 })
             });
-            opt_str(lua, link.as_deref())
+            opt_string(lua, link.as_deref())
         })?,
     )?;
 
@@ -572,7 +562,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             })
             .flatten()
             .filter(|d| !d.is_empty());
-            opt_str(lua, text.as_deref())
+            opt_string(lua, text.as_deref())
         })?,
     )?;
 
@@ -600,7 +590,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             .unwrap_or_default();
             let mut out = Vec::with_capacity(names.len());
             for name in &names {
-                out.push(opt_str(lua, name.as_deref())?);
+                out.push(opt_string(lua, name.as_deref())?);
             }
             Ok(MultiValue::from_vec(out))
         })?,
@@ -917,7 +907,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetTradeSkillListLink",
         lua.create_function(|lua, ()| {
             let link = with_live(lua, |l| l.trade_skill_list_link()).flatten();
-            opt_str(lua, link.as_deref())
+            opt_string(lua, link.as_deref())
         })?,
     )?;
 
@@ -930,7 +920,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             match linked {
                 Some(name) => Ok(MultiValue::from_vec(vec![
                     Value::Integer(1),
-                    opt_str(lua, name.as_deref())?,
+                    opt_string(lua, name.as_deref())?,
                 ])),
                 None => Ok(nils(2)),
             }

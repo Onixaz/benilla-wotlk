@@ -5,6 +5,7 @@
 //! the first `Create`, never freed, their rect the arrow file's bounding box and their facing the
 //! player's. Each binding moves, shows or turns both of a pair.
 
+use crate::script::binding_abi::is_string;
 use mlua::{Lua, MultiValue, ObjectLike, Table, Value};
 
 use super::binding_abi::bool_or_default;
@@ -99,11 +100,6 @@ fn g48(model: &Model) -> f32 {
 /// The arrow's model scale for this screen.
 fn arrow_scale(model: &Model, which: Arrow) -> f32 {
     g48(model) * which.scale_over_g48()
-}
-
-/// `lua_isstring`: a string, or a number (which `lua_tostring` would print).
-fn is_string(v: &Value) -> bool {
-    matches!(v, Value::String(_) | Value::Integer(_) | Value::Number(_))
 }
 
 fn as_string(v: &Value) -> mlua::Result<String> {

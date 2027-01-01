@@ -1,0 +1,538 @@
+//! The stock `Minimap.xml` driven engine-only. Indoor and outdoor zoom are independent levels, so
+//! the +/- buttons must re-sync when a WMO transition switches between them.
+
+use benilla_ui::script::UiScript;
+
+use super::test_live::{lending, MinimapAnswersExt, View};
+use super::test_ui::load_ui as load_xml;
+
+fn enabled(s: &UiScript, button: &str) -> bool {
+    s.eval::<bool>(&format!("return {button}:IsEnabled() ~= 0"))
+        .unwrap()
+}
+
+#[test]
+#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
+fn minimap_zoom_buttons_resync_when_switching_inside_and_outside() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = UiScript::new().unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    // Host globals the cluster calls that a bare engine does not install.
+    s.run("function GetMinimapZoneText() return '' end")
+        .unwrap();
+    s.run("function PlaySound() end").unwrap();
+    load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
+    // `GameTooltip` before the cluster, as shipped: `Minimap_Update` touches it from `OnLoad` on.
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\GameTooltip.xml");
+    load_xml(&s, "Interface\\FrameXML\\UIDropDownMenu.xml");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\BattlefieldFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\Minimap.xml");
+    lending(&mut View, || {
+        // The zoom CVar defaults to 3, a middle level, so both buttons start enabled.
+        assert_eq!(s.eval::<u8>("return Minimap:GetZoom()").unwrap(), 3);
+        assert!(enabled(&s, "MinimapZoomIn"));
+        assert!(enabled(&s, "MinimapZoomOut"));
+
+        // Outdoors at 5, the top level: `MINIMAP_UPDATE_ZOOM` greys ZoomIn (`Minimap.lua:56-64`).
+        s.run("Minimap:SetZoom(5)").unwrap();
+        s.fire_event("MINIMAP_UPDATE_ZOOM", vec![]);
+        assert!(!enabled(&s, "MinimapZoomIn"), "at max zoom ZoomIn disables");
+        assert!(enabled(&s, "MinimapZoomOut"));
+
+        // Indoors reads the indoor level, still 3; the draw fires `MINIMAP_UPDATE_ZOOM` on the switch.
+        s.set_minimap_inside(true);
+        s.fire_event("MINIMAP_UPDATE_ZOOM", vec![]);
+        assert_eq!(
+            s.eval::<u8>("return Minimap:GetZoom()").unwrap(),
+            3,
+            "indoors reads the separate indoor index"
+        );
+        assert!(
+            enabled(&s, "MinimapZoomIn"),
+            "the stale outdoor max-zoom greying must clear — this is the reported bug"
+        );
+        assert!(enabled(&s, "MinimapZoomOut"));
+
+        s.run("Minimap:SetZoom(0)").unwrap();
+        s.fire_event("MINIMAP_UPDATE_ZOOM", vec![]);
+        assert!(
+            !enabled(&s, "MinimapZoomOut"),
+            "at min zoom ZoomOut disables"
+        );
+        assert!(enabled(&s, "MinimapZoomIn"));
+
+        s.set_minimap_inside(false);
+        s.fire_event("MINIMAP_UPDATE_ZOOM", vec![]);
+        assert_eq!(s.eval::<u8>("return Minimap:GetZoom()").unwrap(), 5);
+        assert!(!enabled(&s, "MinimapZoomIn"), "outdoor max-zoom survived");
+        assert!(enabled(&s, "MinimapZoomOut"));
+    });
+}
+
+/// The cluster and the stock `GameTime.xml`, the clock at `hour:minute` as the lent view reads
+/// it; the caller lends [`View`] around it.
+fn game_time_session(hour: i32, minute: i32) -> UiScript {
+    let mut s = UiScript::new().unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    s.run("function GetMinimapZoneText() return '' end")
+        .unwrap();
+    s.run("function PlaySound() end").unwrap();
+    s.set_game_time(hour, minute);
+    // `GameTime.lua` reads `TwentyFourHourTime`, which `LocalizeFrames` sets; the reference calls
+    // that on `VARIABLES_LOADED` (`UIParent.lua:231-232`), and this session has no UIParent.
+    load_xml(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+    load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
+    load_xml(&s, "Interface\\FrameXML\\Localization.xml");
+    s.run("LocalizeFrames()").unwrap();
+    // `TEXT()`, which the tooltip formatting goes through.
+    load_xml(&s, "Interface\\FrameXML\\BasicControls.xml");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\GameTooltip.xml");
+    load_xml(&s, "Interface\\FrameXML\\UIDropDownMenu.xml");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\BattlefieldFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\Minimap.xml");
+    load_xml(&s, "Interface\\FrameXML\\GameTime.xml");
+    s
+}
+
+/// `GameTimeTexture`'s texcoords as `(left, right, top, bottom)`: `GetTexCoord` answers eight
+/// values, `ULx, ULy, LLx, LLy, URx, URy, LRx, LRy`.
+fn tod_window(s: &UiScript) -> (f64, f64, f64, f64) {
+    let (ulx, uly, _, lly, urx, ..): (f64, f64, f64, f64, f64, f64, f64, f64) =
+        s.eval("return GameTimeTexture:GetTexCoord()").unwrap();
+    (ulx, urx, uly, lly)
+}
+
+/// Stock `GameTimeFrame_Update` slides the 50px window +0.5 onto the moon when
+/// `time < DAWN or time >= DUSK`, 5:30 and 21:00 (`GameTime.lua:2-18`).
+#[test]
+#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
+fn game_time_frame_slides_the_sun_moon_window_on_the_game_clock() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    lending(&mut View, || {
+        let mut s = game_time_session(10, 30);
+        // `OnLoad` seeds `timeOfDay = 0`, so its own update already seats the window.
+        let day = (0.0, 50.0 / 128.0, 0.0, 50.0 / 64.0);
+        assert_eq!(tod_window(&s), day, "mid-morning shows the sun half");
+
+        s.set_game_time(21, 0);
+        s.tick(0.016);
+        assert_eq!(
+            tod_window(&s),
+            (0.5, 0.5 + 50.0 / 128.0, 0.0, 50.0 / 64.0),
+            "9:00 PM sharp is the moon half"
+        );
+
+        s.set_game_time(5, 29);
+        s.tick(0.016);
+        assert_eq!(tod_window(&s).0, 0.5, "5:29 AM is still the moon");
+        s.set_game_time(5, 30);
+        s.tick(0.016);
+        assert_eq!(tod_window(&s), day, "5:30 AM sharp flips to the sun");
+    });
+}
+
+/// `GameTimeFrame` declares no `enableMouse`: its `<Scripts>` enable the mouse, and its
+/// `<HitRectInsets>` trim the hit rect (`GameTime.xml:15-17`).
+#[test]
+#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
+fn hovering_the_indicator_shows_and_live_updates_the_game_time_tooltip() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    lending(&mut View, || {
+        let mut s = game_time_session(21, 7);
+        s.resolve();
+
+        // The middle of the hit rect, inset by l=6, r=0, t=5, b=10.
+        let (l, r, t, b) = (
+            s.eval::<f32>("return GameTimeFrame:GetLeft()").unwrap(),
+            s.eval::<f32>("return GameTimeFrame:GetRight()").unwrap(),
+            s.eval::<f32>("return GameTimeFrame:GetTop()").unwrap(),
+            s.eval::<f32>("return GameTimeFrame:GetBottom()").unwrap(),
+        );
+        let (x, y) = ((l + 6.0 + r) * 0.5, (b + 10.0 + t - 5.0) * 0.5);
+        s.mouse_move(x, y);
+        assert!(
+            s.eval::<bool>("return GameTooltip:IsVisible()").unwrap(),
+            "OnEnter owns the tooltip (the Scripts-walker auto-enable capturing at {x},{y})"
+        );
+        // The enGB `LocalizeFrames` sets `TwentyFourHourTime = 1` (`Localization.lua:20`): 21:07.
+        let text = |s: &UiScript| {
+            s.eval::<String>("return GameTooltipTextLeft1:GetText()")
+                .unwrap()
+        };
+        assert_eq!(text(&s), "21:07");
+
+        // While owned, `GameTimeFrame_Update` refreshes the tooltip (`GameTime.lua:20-22`).
+        s.set_game_time(21, 8);
+        s.tick(0.016);
+        assert_eq!(text(&s), "21:08", "the owned tooltip follows the clock");
+
+        // Inside the raw 50x50 rect but in the left inset: not hoverable.
+        s.mouse_move(l + 2.0, y);
+        assert!(
+            !s.eval::<bool>("return GameTooltip:IsVisible()").unwrap(),
+            "the 6-px left inset band is not hoverable"
+        );
+    });
+}
+
+/// A real click reaches `Minimap_OnClick` via `OnMouseUp`, whose `PingLocation` seats the ping and
+/// fires `MINIMAP_PING` inside the call (`0x57ed70`), at the clicked fraction of the map.
+#[test]
+#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
+fn a_click_on_the_minimap_pings_at_the_centre_relative_fraction() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = UiScript::new().unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    s.run("function GetMinimapZoneText() return '' end")
+        .unwrap();
+    s.run("function PlaySound() end").unwrap();
+    load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\GameTooltip.xml");
+    load_xml(&s, "Interface\\FrameXML\\UIDropDownMenu.xml");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\BattlefieldFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\Minimap.xml");
+    s.resolve();
+    s.run(
+        r#"Pings = 0
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("MINIMAP_PING")
+        f:SetScript("OnEvent", function() Pings = Pings + 1 end)"#,
+    )
+    .unwrap();
+
+    let cx = s
+        .eval::<f32>("local x = Minimap:GetCenter(); return x")
+        .unwrap();
+    let cy = s
+        .eval::<f32>("local _, y = Minimap:GetCenter(); return y")
+        .unwrap();
+    assert!(cx > 0.0 && cy > 0.0, "the widget resolved: ({cx}, {cy})");
+    let width = s.eval::<f32>("return Minimap:GetWidth()").unwrap();
+
+    lending(&mut View, || {
+        s.set_player_world_xy((0.0, 0.0));
+        // 20 right and 12 up, inside the 70-unit disc; stock `Minimap_OnClick` first adds
+        // `CURSOR_OFFSET_X/Y`, -7 and -9 (`Minimap.lua:3-4`, `:133-134`).
+        s.mouse_button(cx + 20.0, cy + 12.0, "LeftButton", true);
+        s.mouse_button(cx + 20.0, cy + 12.0, "LeftButton", false);
+        assert_eq!(
+            s.eval::<i64>("return Pings").unwrap(),
+            1,
+            "pinged in the click"
+        );
+        let (dx, dy): (f32, f32) = s.eval("return Minimap:GetPingPosition()").unwrap();
+        assert!(
+            (dx - 13.0 / width).abs() < 1e-4,
+            "x right of centre, less 7: {dx}"
+        );
+        assert!(
+            (dy - 3.0 / width).abs() < 1e-4,
+            "y UP from centre, less 9: {dy}"
+        );
+
+        s.mouse_button(10.0, 10.0, "LeftButton", true);
+        s.mouse_button(10.0, 10.0, "LeftButton", false);
+        assert_eq!(
+            s.eval::<i64>("return Pings").unwrap(),
+            1,
+            "off-widget is no ping"
+        );
+    });
+}
+
+/// The reference answers from statics nothing clears, and stock `Minimap_OnUpdate` uses the pair
+/// with no nil test: `(0, 0)` without the player object (`0x57efe0`).
+#[test]
+#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
+fn get_ping_position_answers_two_numbers_always() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = UiScript::new().unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    s.run("function GetMinimapZoneText() return '' end")
+        .unwrap();
+    s.run("function PlaySound() end").unwrap();
+    load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\GameTooltip.xml");
+    load_xml(&s, "Interface\\FrameXML\\UIDropDownMenu.xml");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\BattlefieldFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\Minimap.xml");
+
+    lending(&mut View, || {
+        assert_eq!(s.arity("Minimap:GetPingPosition()").unwrap(), 2);
+        assert_eq!(
+            s.eval::<f32>("return (Minimap:GetPingPosition())").unwrap(),
+            0.0,
+            "before any ping: a number, not nil"
+        );
+        // A point 0.25 of the view diameter east and 0.125 south of the player.
+        let diameter = 2.0 * benilla_ui::widget::minimap_view_radius(3, 3, false);
+        s.set_player_world_xy((0.0, 0.0));
+        s.set_minimap_ping_point((-0.125 * diameter, -0.25 * diameter));
+        let x = s
+            .eval::<f32>("local x = Minimap:GetPingPosition(); return x")
+            .unwrap();
+        let y = s
+            .eval::<f32>("local _, y = Minimap:GetPingPosition(); return y")
+            .unwrap();
+        assert!(
+            (x - 0.25).abs() < 1e-6 && (y + 0.125).abs() < 1e-6,
+            "{x} {y}"
+        );
+
+        // `MINIMAP_PING` shows the frame for 5 s, re-seated from `GetPingPosition` each frame, then
+        // fades over 0.5 s (`Minimap.lua:1-2`, `:68-82`).
+        assert!(
+            !s.eval::<bool>("return MiniMapPing:IsVisible()").unwrap(),
+            "hidden until a ping"
+        );
+        s.fire_event(
+            "MINIMAP_PING",
+            vec![
+                benilla_ui::script::ScriptValue::Str("player".into()),
+                benilla_ui::script::ScriptValue::Number(0.25),
+                benilla_ui::script::ScriptValue::Number(-0.125),
+            ],
+        );
+        assert!(s.eval::<bool>("return MiniMapPing:IsVisible()").unwrap());
+        s.tick(1.0);
+        assert!(
+            s.eval::<bool>("return MiniMapPing:IsVisible()").unwrap(),
+            "held at 1 s"
+        );
+        let cx = s
+            .eval::<f32>(
+                "local x = MiniMapPing:GetCenter(); local mx = Minimap:GetCenter(); return x - mx",
+            )
+            .unwrap();
+        assert!(
+            (cx - 0.25 * 140.0).abs() < 0.5,
+            "re-seated at the normalized offset times the width: {cx}"
+        );
+        s.tick(4.2);
+        s.tick(0.6);
+        assert!(
+            !s.eval::<bool>("return MiniMapPing:IsVisible()").unwrap(),
+            "5 s hold + 0.5 s fade, then hidden"
+        );
+    });
+}
+
+/// A shown ping pane publishes one tile request and no quad; once the renderer hands back a cell,
+/// the cell draws every frame in the overlay lane, even when nothing in the interface moves.
+#[test]
+#[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
+fn a_shown_ping_pane_asks_for_a_tile_and_places_its_frame() {
+    use bevy::prelude::*;
+    use bevy::window::PrimaryWindow;
+
+    use benilla_ui::widget::{ModelFileFacts, SequenceFacts};
+
+    use crate::ui_host::models::{Cell, UiModelTiles};
+    use crate::ui_host::pass::UiQuads;
+
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut s = UiScript::new().unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    s.run("function GetMinimapZoneText() return '' end")
+        .unwrap();
+    s.run("function PlaySound() end").unwrap();
+    load_xml(&s, "Interface\\FrameXML\\Fonts.xml");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.lua");
+    load_xml(&s, r"Interface\FrameXML\MoneyFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\GameTooltip.xml");
+    load_xml(&s, "Interface\\FrameXML\\UIDropDownMenu.xml");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.lua");
+    load_xml(&s, r"Interface\FrameXML\UIPanelTemplates.xml");
+    load_xml(&s, "Interface\\FrameXML\\BattlefieldFrame.xml");
+    load_xml(&s, "Interface\\FrameXML\\Minimap.xml");
+
+    // The file's facts, as `benilla-extract m2seq` reads them; the `OnLoad`'s `SetSequence(0)`
+    // waited for them and replays now.
+    const PING: &str = r"Interface\MiniMap\Ping\MinimapPing.mdx";
+    let seq = |anim_id, duration_ms, looping| SequenceFacts {
+        anim_id,
+        duration_ms,
+        looping,
+    };
+    s.set_model_facts(
+        PING,
+        ModelFileFacts {
+            sequences: vec![seq(127, 1333, false), seq(0, 833, true), seq(1, 333, false)],
+            bbox: ([0.0; 3], [0.0; 3]),
+            cameras: 0,
+        },
+    );
+    assert!(
+        s.visible_model_panes().is_empty(),
+        "hidden until a ping: nothing to paint"
+    );
+    let ping_at = |s: &mut UiScript, nx: f64, ny: f64| {
+        s.fire_event(
+            "MINIMAP_PING",
+            vec![
+                benilla_ui::script::ScriptValue::Str("player".into()),
+                benilla_ui::script::ScriptValue::Number(nx),
+                benilla_ui::script::ScriptValue::Number(ny),
+            ],
+        );
+    };
+    ping_at(&mut s, 0.25, -0.125);
+    let panes = s.visible_model_panes();
+    assert_eq!(panes.len(), 1, "the ping pane is on the paint list");
+    let pane = panes[0];
+    assert_eq!(
+        pane.play.map(|p| (p.anim_id, p.cursor_ms)),
+        Some((0, 0)),
+        "the OnLoad's SetSequence(0) replayed over the seed: Stand, at 0"
+    );
+
+    let mut app = App::new();
+    app.insert_non_send_resource(s);
+    app.init_resource::<UiQuads>();
+    // The pass's handover: the tick half writes it, the paint half reads it.
+    app.init_resource::<crate::ui_host::script::UiPassState>();
+    app.init_resource::<Assets<Image>>();
+    app.init_resource::<crate::ui_host::portrait::PortraitImages>();
+    app.init_resource::<crate::ui_host::portrait::BoothPanes>();
+    app.init_resource::<crate::ui_host::model_frame::ModelFrameRects>();
+    app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
+    app.init_resource::<UiModelTiles>();
+    app.init_resource::<crate::windows::minimap::MinimapWidget>();
+    app.init_resource::<crate::ui_host::script::UiFrameCost>();
+    app.init_resource::<crate::ui_host::script::UiCostWanted>();
+    app.init_resource::<Time>();
+    app.init_resource::<Time<Real>>();
+    app.init_resource::<crate::ui_host::script::UiClock>();
+    app.init_resource::<crate::ui_host::script::UiScaleCvar>();
+    app.world_mut().spawn((
+        Window {
+            resolution: UVec2::new(1024, 768).into(),
+            ..default()
+        },
+        PrimaryWindow,
+    ));
+    // The app's order: extract, then compose after `sync_tiles`, whose frames this harness hands
+    // over by hand; the lane is cleared between frames, as `clear_ui_overlays` does.
+    app.add_systems(
+        Update,
+        (
+            (super::extract::tick_script, super::extract::paint_script).chain(),
+            crate::ui_host::models::compose_tiles,
+        )
+            .chain(),
+    );
+    app.update();
+
+    let placed = |app: &App| {
+        let quads = app.world().resource::<UiQuads>();
+        assert!(
+            quads.quads.iter().all(|q| q.model.is_none()),
+            "the base lane never carries a tile: the composite is not the extract's"
+        );
+        quads
+            .overlays
+            .iter()
+            .filter(|q| q.model.is_some())
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let next_frame = |app: &mut App| {
+        app.world_mut().resource_mut::<UiQuads>().overlays.clear();
+        app.update();
+    };
+    {
+        let tiles = app.world().resource::<UiModelTiles>();
+        let req = tiles
+            .requests
+            .get(&pane.handle)
+            .expect("one request for the ping pane");
+        assert_eq!(req.path, PING);
+        // `<Size>50×50</Size>` at s = 1 (768-tall window), DPI 1: 50 device px a side.
+        assert_eq!(req.size_px, UVec2::new(50, 50));
+        // `scale="0.4"`: 1280 * 0.4 = 512 px per model unit.
+        assert!(
+            (req.px_per_unit - 512.0).abs() < 1e-3,
+            "{}",
+            req.px_per_unit
+        );
+        // A layout unit, and a particle's unit: 768 · √((4/3)² + 1) = 1280 at 4:3.
+        assert!(
+            (req.pos_px_per_unit - 1280.0).abs() < 0.1,
+            "{}",
+            req.pos_px_per_unit
+        );
+        assert!(
+            (req.star_px_per_unit - 1280.0).abs() < 0.1,
+            "{}",
+            req.star_px_per_unit
+        );
+        assert_eq!(req.icon, None);
+        // The pane's rect in the quad pass's space (y-down window px), and its own alpha.
+        assert!(
+            (req.rect.width() - 50.0).abs() < 1e-3 && (req.rect.height() - 50.0).abs() < 1e-3,
+            "{:?}",
+            req.rect
+        );
+        assert!((req.alpha - 1.0).abs() < 1e-6);
+        assert!(placed(&app).is_empty(), "no frame yet: nothing placed");
+    }
+
+    // The renderer hands a frame back and nothing else changes; the next frame still places it.
+    {
+        let mut tiles = app.world_mut().resource_mut::<UiModelTiles>();
+        tiles.cells.insert(
+            pane.handle,
+            Cell {
+                origin: UVec2::new(2, 2),
+                size: UVec2::new(50, 50),
+            },
+        );
+    }
+    next_frame(&mut app);
+    let drawn = placed(&app);
+    assert_eq!(drawn.len(), 1, "the frame, once, on a quiet frame");
+    let q = &drawn[0];
+    assert!((q.rect.width() - 50.0).abs() < 1e-3 && (q.rect.height() - 50.0).abs() < 1e-3);
+    assert_eq!(
+        q.model,
+        Some(crate::ui_host::pass::ModelSlot::Tile(pane.handle))
+    );
+    // The lane is re-emitted every frame, not on change.
+    next_frame(&mut app);
+    assert_eq!(placed(&app).len(), 1, "still placed on the frame after");
+
+    {
+        // `Minimap_OnUpdate` re-seats the frame from `GetPingPosition()` (`Minimap.lua:74`), read
+        // through the lent `World`: a point 0.25 of the diameter north and 0.125 west of us.
+        let diameter = 2.0 * benilla_ui::widget::minimap_view_radius(3, 3, false);
+        let mut player = crate::player::Player::default();
+        player.active = true;
+        app.world_mut().insert_resource(player);
+        app.world_mut()
+            .insert_resource(crate::windows::minimap::MinimapPing {
+                point: (0.25 * diameter, 0.125 * diameter),
+            });
+        let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
+        ping_at(&mut script, -0.125, 0.25);
+    }
+    next_frame(&mut app);
+    let moved = placed(&app);
+    assert_eq!(moved.len(), 1, "one frame after the pane moved");
+    assert_ne!(moved[0].rect, q.rect, "the frame followed the pane");
+}

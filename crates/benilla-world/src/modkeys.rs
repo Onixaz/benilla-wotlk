@@ -17,7 +17,7 @@ pub const DEV_CHORD: &str = "Ctrl+Shift";
 /// side: Alt and Super block it, since AltGr is Ctrl+Alt and AltGr+Shift+key typed into chat must
 /// not fire. Of the reference's 152 default bindings only `CTRL-SHIFT-TAB` and
 /// `CTRL-SHIFT-PAGEDOWN` use this plane, and no letter does. Not gated on
-/// `ui_script::UiKeyboardCapture`: a chord is never typed text.
+/// `ui::script::UiKeyboardCapture`: a chord is never typed text.
 ///
 /// Deviation: the reference retries a binding miss once without the leftmost modifier, so
 /// `CTRL-SHIFT-P` would reach `SHIFT-P` (`TOGGLECHARACTER3`, the pet paper doll); in a run with dev

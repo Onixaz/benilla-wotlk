@@ -3,6 +3,7 @@
 //! and the backpack's watched tokens. The unused and watched marks are the per-character
 //! `currencyTokens*` CVars, one bit per currency's `BitIndex` (`0x5b0440`, `0x5b0590`).
 
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Table, Value};
 
 use super::who_sort::sort_utf8i;
@@ -106,11 +107,6 @@ impl super::UiScript {
         model.currency_list = folds.list;
         model.currency_waiting = folds.waiting;
     }
-}
-
-fn read(lua: &Lua) -> mlua::AppDataRef<'_, super::ModelCell> {
-    lua.app_data_ref::<super::ModelCell>()
-        .expect("model app_data")
 }
 
 /// The live currency tables through the lent view, `None` with none lent or before they load.
@@ -343,7 +339,12 @@ fn index_flag_args(
 fn tooltip_usage(lua: &Lua, this: &Table, call: &str) -> mlua::Error {
     let name = super::object::frame_handle_of(lua, this)
         .ok()
-        .and_then(|h| read(lua).arena.frame(h).and_then(|f| f.name.clone()));
+        .and_then(|h| {
+            model_ref_of(lua)
+                .arena
+                .frame(h)
+                .and_then(|f| f.name.clone())
+        });
     mlua::Error::runtime(format!(
         "Usage: {}:{call}",
         name.as_deref()
@@ -365,7 +366,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetCurrencyListSize() (`0x5afd10`).
     g.set(
         "GetCurrencyListSize",
-        lua.create_function(|lua, _: MultiValue| Ok(read(lua).currency_list.len() as f64))?,
+        lua.create_function(|lua, _: MultiValue| Ok(model_ref_of(lua).currency_list.len() as f64))?,
     )?;
 
     // GetCurrencyListInfo(index) (`0x5b0680`): name, isHeader, isExpanded, isUnused, isWatched,
@@ -374,7 +375,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetCurrencyListInfo",
         lua.create_function(|lua, index: Value| {
             let i = index_arg(lua, index, "Usage: GetCurrencyListInfo(index)")?;
-            let model = read(lua);
+            let model = model_ref_of(lua);
             let Some(e) = usize::try_from(i)
                 .ok()
                 .and_then(|i| model.currency_list.get(i))
@@ -474,7 +475,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetBackpackCurrencyInfo",
         lua.create_function(|lua, index: Value| {
             let i = index_arg(lua, index, "Usage: GetBackpackCurrencyInfo(index)")?;
-            let model = read(lua);
+            let model = model_ref_of(lua);
             let h = holdings();
             let Some(t) = usize::try_from(i)
                 .ok()
@@ -515,7 +516,7 @@ pub(crate) fn install_tooltip_methods(lua: &Lua, m: &Table) -> mlua::Result<()> 
             };
             let i = i64::from(super::binding_abi::chop(n)) - 1;
             let item = {
-                let model = read(lua);
+                let model = model_ref_of(lua);
                 usize::try_from(i)
                     .ok()
                     .and_then(|i| model.currency_list.get(i))
@@ -536,7 +537,7 @@ pub(crate) fn install_tooltip_methods(lua: &Lua, m: &Table) -> mlua::Result<()> 
             };
             let i = i64::from(super::binding_abi::chop(n)) - 1;
             let item = {
-                let model = read(lua);
+                let model = model_ref_of(lua);
                 usize::try_from(i)
                     .ok()
                     .and_then(|i| backpack_currency(&model, holdings().as_ref(), i))

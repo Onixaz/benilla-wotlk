@@ -4,6 +4,7 @@
 //! `CanEjectPassengerFromSeat` (`0x613d20`) and `EjectPassengerFromSeat` (`0x613e10`); and the seat
 //! indicator's `GetVehicleUIIndicator` (`0x614e60`) and `GetVehicleUIIndicatorSeat` (`0x614ef0`).
 
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Value};
 
 use super::super::binding_abi::{ftol, ftol_arg, optional_string};
@@ -97,7 +98,7 @@ impl super::super::UiScript {
 /// The root vehicle of the unit `token` names (`0x74c650` with no stop) and its seats.
 fn tree_of(lua: &Lua, token: &Value) -> Option<(u64, VehicleTree)> {
     let token = optional_string(lua, token)?;
-    let model = model_of(lua);
+    let model = model_ref_of(lua);
     let guid = model.unit(&token)?.guid;
     super::read(&model, |v| {
         let root = v.root(guid)?;
@@ -117,11 +118,6 @@ fn mover_seat(v: &dyn super::VehicleRead, index: i32) -> Option<VirtualSeat> {
 /// `0x5fb560`: the player's seat flags hold any of `flags`.
 fn seat_flag_set(v: &dyn super::VehicleRead, flags: u32) -> bool {
     v.input_seat_flags().is_some_and(|f| f & flags != 0)
-}
-
-fn model_of(lua: &Lua) -> mlua::AppDataRef<'_, super::super::ModelCell> {
-    lua.app_data_ref::<super::super::ModelCell>()
-        .expect("model app_data")
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -180,7 +176,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             };
             let target = {
-                let model = model_of(lua);
+                let model = model_ref_of(lua);
                 let guid = model.unit(&token).map(|u| u.guid);
                 let player = model.player_guid();
                 super::read(&model, |v| {

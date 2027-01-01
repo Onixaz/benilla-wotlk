@@ -8,6 +8,7 @@
 //! 8..15 and the 1-based slot below.
 
 use crate::script::binding_abi::NumArg;
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Table, Value};
 
 use super::container::ContainerSlot;
@@ -477,13 +478,8 @@ fn set_by_name_arg(
     usage: &'static str,
 ) -> mlua::Result<Option<EquipmentSetView>> {
     let name = super::binding_abi::string_arg(lua, v, usage)?;
-    let model = read(lua);
+    let model = model_ref_of(lua);
     Ok(model.equipment_manager.by_name(&name).cloned())
-}
-
-fn read(lua: &Lua) -> mlua::AppDataRef<'_, super::ModelCell> {
-    lua.app_data_ref::<super::ModelCell>()
-        .expect("model app_data")
 }
 
 /// The result table: the caller's second argument when it is a table, else a new one.
@@ -497,7 +493,7 @@ fn result_table(lua: &Lua, v: Option<&Value>) -> mlua::Result<Table> {
 /// The set equip (`0x5ae660`), an action button's use of a set slot: the stock
 /// `EquipmentManager.lua` hears `WEAR_EQUIPMENT_SET` and swaps.
 pub(crate) fn wear_set(lua: &Lua, id: u32) {
-    let name = read(lua)
+    let name = model_ref_of(lua)
         .equipment_manager
         .by_id(id)
         .map(|s| s.name.clone());
@@ -520,7 +516,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SaveEquipmentSet",
         lua.create_function(|lua, (name, icon): (Value, Value)| {
             const USAGE: &str = "Usage: SaveEquipmentSet(\"setName\", iconIndex)";
-            if !read(lua).equipment_manager.loaded {
+            if !model_ref_of(lua).equipment_manager.loaded {
                 return Ok(());
             }
             let name = super::binding_abi::string_arg(lua, name, USAGE)?;
@@ -607,7 +603,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let new = scrub_name(&new)
                 .ok_or_else(|| mlua::Error::runtime("Invalid string for setName"))?;
             let found = {
-                let model = read(lua);
+                let model = model_ref_of(lua);
                 let mgr = &model.equipment_manager;
                 if mgr.by_name(&new).is_some() {
                     None
@@ -654,7 +650,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 slot,
                 "Usage: EquipmentManagerIsSlotIgnoredForSave(slot)",
             )?;
-            Ok(read(lua).equipment_manager.ignored[slot])
+            Ok(model_ref_of(lua).equipment_manager.ignored[slot])
         })?,
     )?;
     g.set(
@@ -668,9 +664,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // GetNumEquipmentSets() (`0x5af0d0`).
     g.set(
         "GetNumEquipmentSets",
-        lua.create_function(
-            |lua, _: MultiValue| Ok(read(lua).equipment_manager.sets.len() as f64),
-        )?,
+        lua.create_function(|lua, _: MultiValue| {
+            Ok(model_ref_of(lua).equipment_manager.sets.len() as f64)
+        })?,
     )?;
 
     // GetEquipmentSetInfo(index) (`0x5af120`): name, the icon's full path and the id; an index
@@ -683,7 +679,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if i >= MAX_EQUIPMENT_SETS {
                 return Err(mlua::Error::runtime("Usage: GetEquipmentSetInfo(setIndex)"));
             }
-            let set = read(lua).equipment_manager.sets.get(i).cloned();
+            let set = model_ref_of(lua).equipment_manager.sets.get(i).cloned();
             let Some(set) = set else {
                 return Ok(MultiValue::new());
             };
@@ -730,7 +726,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             };
             let t = result_table(lua, into.as_ref())?;
-            let model = read(lua);
+            let model = model_ref_of(lua);
             for (slot, &guid) in set.items.iter().enumerate() {
                 let v = match guid {
                     0 => 0,
@@ -759,7 +755,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             };
             let t = result_table(lua, into.as_ref())?;
-            let model = read(lua);
+            let model = model_ref_of(lua);
             for (slot, &guid) in set.items.iter().enumerate() {
                 let v = match guid {
                     0 => 0,
@@ -781,7 +777,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 name,
                 "Usage: EquipmentSetContainsLockedItems(\"setName\")",
             )?;
-            let locked = set.is_some_and(|s| contains_locked(&read(lua), &s));
+            let locked = set.is_some_and(|s| contains_locked(&model_ref_of(lua), &s));
             Ok(if locked {
                 Value::Boolean(true)
             } else {
@@ -809,7 +805,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 super::binding_abi::ftol_arg(lua, index, "Usage: PickupEquipmentSet(setIndex)")?;
             let set = usize::try_from(i.wrapping_sub(1))
                 .ok()
-                .and_then(|i| read(lua).equipment_manager.sets.get(i).cloned());
+                .and_then(|i| model_ref_of(lua).equipment_manager.sets.get(i).cloned());
             if let Some(set) = set {
                 pickup(lua, &set);
             }
@@ -977,7 +973,7 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
                 }
                 (None, Value::String(s)) => {
                     let name = s.to_string_lossy();
-                    match super::char_stats::last_slot_id_by_name(&read(lua), &name) {
+                    match super::char_stats::last_slot_id_by_name(&model_ref_of(lua), &name) {
                         Some(id) if id != 0 => id - 1,
                         _ => return Err(mlua::Error::runtime(USAGE)),
                     }
@@ -986,7 +982,7 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
             };
             let t = result_table(lua, into.as_ref())?;
             let fits = i32::try_from(slot0).unwrap_or(i32::MAX);
-            let model = read(lua);
+            let model = model_ref_of(lua);
             let usable = |item_id: u32| {
                 super::item_stats::item_record(&model, item_id).is_some_and(|v| {
                     super::item_slot::can_equip_in_slot(
@@ -1022,7 +1018,7 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
 
 /// A container slot's field, `None` for an empty slot or unknown bag.
 fn container_slot<T>(lua: &Lua, bag: i64, slot: u32, f: impl Fn(&ContainerSlot) -> T) -> Option<T> {
-    let model = read(lua);
+    let model = model_ref_of(lua);
     super::container::index_slot(&model, bag, slot)
         .filter(|s| s.item_id != 0 || s.guid != 0)
         .map(|s| f(&s))
@@ -1056,14 +1052,14 @@ pub(crate) fn install_tooltip_method(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     super::tooltip::display_name(lua, h)
                 )));
             };
-            let set = read(lua).equipment_manager.by_name(&name).cloned();
+            let set = model_ref_of(lua).equipment_manager.by_name(&name).cloned();
             let Some(set) = set else {
                 return Ok(());
             };
             super::tooltip::clear_content(&mut super::model_mut_of(lua), h);
             super::tooltip::fire_cleared(lua, h);
             let (equipped_n, bagged, ignored, missing) = {
-                let model = read(lua);
+                let model = model_ref_of(lua);
                 let held = held_items(&model);
                 let (mut e, mut b, mut i, mut missing) = (0, 0, 0, Vec::new());
                 for (slot, &guid) in set.items.iter().enumerate() {

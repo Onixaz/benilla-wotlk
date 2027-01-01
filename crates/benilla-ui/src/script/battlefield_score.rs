@@ -5,6 +5,7 @@
 //! faction filter sorts its team first rather than compacting, so an index past the filtered count
 //! answers a real row.
 
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::chop_arg;
@@ -305,11 +306,6 @@ impl super::UiScript {
         self.rebuild_battlefield_scores();
     }
 
-    /// The status handler's queue-0 arm on the active slot zeroes the column count (`0x54b174`).
-    pub fn clear_battlefield_score_columns(&mut self) {
-        self.model_mut().battlefield_board.clear_columns();
-    }
-
     /// The world entry's board clear (`0x54ca50`).
     pub fn reset_battlefield_scores_on_world_enter(&mut self) {
         self.model_mut().battlefield_board.reset_on_world_enter();
@@ -321,11 +317,6 @@ fn opt(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
         Some(t) => Value::String(lua.create_string(t)?),
         None => Value::Nil,
     })
-}
-
-fn read(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
-    lua.app_data_ref::<crate::script::ModelCell>()
-        .expect("model app_data")
 }
 
 /// `SortBattlefieldScoreData`'s column names (`0x54de00`), case-insensitive; `stat<n>` is column
@@ -358,7 +349,7 @@ fn with_board<R>(lua: &Lua, f: impl FnOnce(&ScoreBoard) -> R) -> R {
     {
         return out;
     }
-    let model = read(lua);
+    let model = model_ref_of(lua);
     (f.take().unwrap())(&model.battlefield_board)
 }
 
