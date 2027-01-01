@@ -2498,8 +2498,8 @@ mod server_moved_players {
 
     /// A player created still is decided twice, both on the create's depth: in the constructor on
     /// its height (`0x73fb44` -> `0x6eb9a6`, `0x6ebd75`), with no splash sound yet (`0x73f718`
-    /// before `0x73fef2`), then by its init on its own height, which sounds (`0x6e8397`). One
-    /// created moving has only the init's.
+    /// before `0x73fef2`), then by its init on its own height (`0x6e8397`), which at that same
+    /// depth cannot cross. One created moving has only the init's, which may cross and sound.
     #[test]
     fn a_still_player_s_constructor_decision_is_silent() {
         use crate::player::DEFAULT_COLLISION_HEIGHT;
