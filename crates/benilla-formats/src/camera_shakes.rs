@@ -6,7 +6,7 @@
 //! [`CreatureCatalog::footstep_shake`](crate::CreatureCatalog::footstep_shake)) name a preset
 //! directly, while `SpellVisualKit` field 14 and the `$SHK` animation event name a group, never a
 //! preset. Column names follow vmangos `DBCStructure.h`; what `ShakeType` and `Direction` select is
-//! the evaluator's, `benilla-app`'s `camera_shake`.
+//! the evaluator's, `benilla-app`'s `player::camera_shake`.
 
 use std::collections::HashMap;
 

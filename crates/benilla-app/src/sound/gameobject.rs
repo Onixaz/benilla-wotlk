@@ -2,7 +2,7 @@
 //! chest or goober plays as its animation runs.
 //!
 //! The reference's only reader of the columns, is called only from the GameObject M2
-//! animation-event dispatcher (registered at create, on the types [`crate::go_anim::GoAnim`]
+//! animation-event dispatcher (registered at create, on the types [`crate::world::go_anim::GoAnim`]
 //! animates). So a slot sounds only when the model authors the event keyframe and its clip plays;
 //! there is no state-transition sound path.
 //!
@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use benilla_formats::GameObjectSounds;
 use benilla_protocol::EntityKind;
 
-use crate::go_anim::GoStateDispatch;
+use crate::world::go_anim::GoStateDispatch;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_session::net::NetEntity;
 
@@ -70,7 +70,7 @@ pub(super) struct GoDisplayLane<'w, 's> {
             Has<benilla_world::world_unit::ObjectHidden>,
         ),
     >,
-    animated: Query<'w, 's, (), With<crate::go_anim::GoAnim>>,
+    animated: Query<'w, 's, (), With<crate::world::go_anim::GoAnim>>,
     go_sounds: Option<Res<'w, GoSounds>>,
     // Kit ids already warned about: a `$GOn` on a looping rest clip re-fires every band pass
     // (0.334 s on the centaur teleporter), so an unresolvable id would warn several times a second.
@@ -100,7 +100,7 @@ impl GoDisplayLane<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn play(
         &mut self,
-        ev: &crate::creature_anim::AnimSoundEvent,
+        ev: &crate::units::creature_anim::AnimSoundEvent,
         kits: &mut SoundKits,
         assets: &WorldAssets,
         out: &mut SoundOutput,

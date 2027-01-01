@@ -1,7 +1,7 @@
 //! `ChatProfanity.dbc` and `SpamMessages.dbc`, the lists behind `profanityFilter` and `spamFilter`:
 //! an id and a plain-string pattern, and for the profanity table the locale its row is for. The
 //! reference compiles its rows once at startup and skips one that fails, which no shipped row does;
-//! `benilla_app::text_filter` compiles and applies them.
+//! `benilla_app::ui::text_filter` compiles and applies them.
 
 use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};

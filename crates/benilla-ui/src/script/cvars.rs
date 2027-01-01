@@ -1102,7 +1102,7 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
     // FSUBR over the f64 1.0, so `GetGamma()` answers `1.0 - gamma` and `SetGamma(v)` writes
     // `gamma = 1.0 - v`; the registered `"1.0"` reads as 0.0, the slider's centre. The reference
     // clamps nowhere (`SetGamma(5)` writes `"-4.000000"`); the clamp is the consumer's
-    // (`ui_gamma::GAMMA_RANGE`).
+    // (`ui::gamma::GAMMA_RANGE`).
     lua.globals().set(
         "GetGamma",
         // Any argument is ignored (the getter never calls `lua_gettop`); one number comes back.

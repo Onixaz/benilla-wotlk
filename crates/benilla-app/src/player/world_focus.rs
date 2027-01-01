@@ -16,7 +16,7 @@ pub(super) fn publish_viewer(
     mut viewer: ResMut<Viewer>,
     player: Option<Res<Player>>,
     rig: Option<Res<super::CameraControl>>,
-    screen: Option<Res<crate::loading_screen::LoadingScreen>>,
+    screen: Option<Res<crate::glue::loading_screen::LoadingScreen>>,
     store: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
 ) {
     // Drunk and ghost are whole-screen effects of our own character, so they read `SelfPlayer`,
@@ -30,7 +30,7 @@ pub(super) fn publish_viewer(
         Err(_) => (0.0, false),
     };
     // `WOW_GHOST_PROBE` overrides the flag the death light and the DeathClouds sky both read.
-    let ghost = crate::death::ghost_probe().unwrap_or(ghost);
+    let ghost = crate::player::death::ghost_probe().unwrap_or(ghost);
     let body = match player.as_deref() {
         Some(p) if p.active && !p.detached => Viewer {
             at: Some(p.pos),
@@ -58,7 +58,7 @@ pub(super) fn publish_view_focus(
     mut focus: ResMut<ViewFocus>,
     mut player: Option<ResMut<Player>>,
     roster: Option<Res<benilla_session::char_select::Roster>>,
-    cinematic: Option<Res<crate::cinematic::Cinematic>>,
+    cinematic: Option<Res<crate::world::cinematic::Cinematic>>,
     mut was_flying: Local<bool>,
 ) {
     let entry = roster
@@ -108,7 +108,7 @@ pub(super) fn release_post_snap_hold(
     mut player: ResMut<Player>,
     progress: Option<Res<WorldLoadProgress>>,
     time: Res<Time>,
-    clock: crate::async_clock::AsyncClock,
+    clock: crate::host::async_clock::AsyncClock,
     mut last_counters: Local<Option<[usize; 6]>>,
     net_cmds: Option<Res<benilla_session::net::NetCommands>>,
 ) {
@@ -230,7 +230,7 @@ mod tests {
                 world_stale: false,
                 ..Player::default()
             })
-            .insert_resource(crate::cinematic::Cinematic::playing_for_test())
+            .insert_resource(crate::world::cinematic::Cinematic::playing_for_test())
             .add_systems(Update, publish_view_focus);
         app.update();
 
@@ -255,7 +255,7 @@ mod tests {
                 active: true,
                 ..Player::default()
             })
-            .insert_resource(crate::cinematic::Cinematic::playing_for_test())
+            .insert_resource(crate::world::cinematic::Cinematic::playing_for_test())
             .add_systems(Update, publish_view_focus);
         app.update();
         assert!(app.world().resource::<Player>().settling);
@@ -283,7 +283,7 @@ mod tests {
                 active: true,
                 ..Player::default()
             })
-            .insert_resource(crate::cinematic::Cinematic::default())
+            .insert_resource(crate::world::cinematic::Cinematic::default())
             .add_systems(Update, publish_view_focus);
         app.update();
         let p = app.world().resource::<Player>();
@@ -386,7 +386,7 @@ mod tests {
                 active: true,
                 ..Player::default()
             })
-            .insert_resource(crate::cinematic::Cinematic::playing_for_test())
+            .insert_resource(crate::world::cinematic::Cinematic::playing_for_test())
             .add_systems(Update, publish_view_focus.before(release_post_snap_hold));
         step(&mut app, 1.0, |_| {});
         assert!(settling(&mut app), "the cinematic holds the body");

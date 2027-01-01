@@ -5,7 +5,7 @@
 
 use super::dispel_leg::Stance;
 use super::SpellModifiers;
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_formats::{RangeUnit, SpellDisplay, SpellRange};
 
 /// The range refusals the unit-target check emits: "Out of range." and "Target too close".
@@ -151,9 +151,9 @@ pub(crate) fn cast_cc_refusal(
 /// `0x739650`'s caster aura legs (`0x73a169`-`0x73a2a1`) from `0x73a185`: the combat, aura-state and aura-spell legs, each waived by the caster's aura 262 (`0x72aaf0`).
 pub(super) fn cast_aura_refusal(
     spell: &SpellDisplay,
-    spells: &crate::ui_action::Spells,
+    spells: &crate::windows::action::Spells,
     caster: &benilla_protocol::ObjectFields,
-    caster_auras: Option<&crate::unit_auras::UnitAuras>,
+    caster_auras: Option<&crate::units::unit_auras::UnitAuras>,
     mut waived: impl FnMut() -> bool,
 ) -> Option<u8> {
     if spell.attributes & benilla_formats::ATTR_NOT_IN_COMBAT != 0
@@ -185,15 +185,15 @@ pub(super) fn cast_aura_refusal(
 /// `0x803500`: the send's bound-target check over the object target and, with implicit target 1 (`0x80adc0`-`0x80ade9`), the caster (`0x80357a`), dropping for target aura states (`0x8035ab`, `0x8035d7`, waived) and spells (`0x8035e7`, `0x8035fa`) with 0x6f, AttributesEx 0x100 (`0x80362a`) with 0x6e, and nothing to dispel or steal (`0x80368d`, [`super::dispel_leg`]) with 0x56 or 0x57.
 pub(super) fn cast_target_refusal(
     spell: &SpellDisplay,
-    spells: &crate::ui_action::Spells,
+    spells: &crate::windows::action::Spells,
     target_bound: bool,
     target: Option<(
         &benilla_session::net::ObjectStore,
-        Option<&crate::unit_auras::UnitAuras>,
+        Option<&crate::units::unit_auras::UnitAuras>,
     )>,
     caster: Option<(
         &benilla_session::net::ObjectStore,
-        Option<&crate::unit_auras::UnitAuras>,
+        Option<&crate::units::unit_auras::UnitAuras>,
     )>,
     mut waived: impl FnMut() -> bool,
     stance: impl FnMut(&benilla_session::net::ObjectStore, bool) -> Stance,
@@ -253,7 +253,7 @@ pub(super) fn cast_target_refusal(
     if spell.attributes_ex & 0x100 != 0 {
         let out_of_combat = |unit: Option<(
             &benilla_session::net::ObjectStore,
-            Option<&crate::unit_auras::UnitAuras>,
+            Option<&crate::units::unit_auras::UnitAuras>,
         )>| {
             unit.is_some_and(|(store, _)| {
                 store.0.is_unit() && store.0.unit_flags() & crate::player::UNIT_FLAG_IN_COMBAT == 0
@@ -373,7 +373,7 @@ pub(crate) fn can_auto_dismount(
 ) -> bool {
     unit_flags & crate::player::UNIT_FLAG_TAXI_FLIGHT == 0
         && auto_dismount
-        && (!move_flags.intersects(crate::creature_anim::move_flags::FLYING)
+        && (!move_flags.intersects(crate::units::creature_anim::move_flags::FLYING)
             || auto_dismount_flying)
 }
 
@@ -389,7 +389,7 @@ pub(crate) fn can_auto_unshift(
 ) -> bool {
     unit_flags & crate::player::UNIT_FLAG_TAXI_FLIGHT == 0
         && auto_unshift
-        && (!move_flags.intersects(crate::creature_anim::move_flags::FLYING)
+        && (!move_flags.intersects(crate::units::creature_anim::move_flags::FLYING)
             || auto_dismount_flying)
         && form_flags & 0x100 == 0
 }
@@ -432,7 +432,7 @@ impl MountedGate {
     /// A non-player actor, its type flags read from the creature record (`0x715f70`).
     pub(crate) fn creature(
         store: &benilla_session::net::ObjectStore,
-        names: Option<&crate::names::NameCache>,
+        names: Option<&crate::units::names::NameCache>,
     ) -> Self {
         Self::Creature {
             type_flags: store
@@ -457,7 +457,7 @@ impl MountedGate {
                     auto_dismount.flying,
                 ),
                 Self::Creature { type_flags } => {
-                    type_flags & crate::names::type_flags::MOUNTED_COMBAT == 0
+                    type_flags & crate::units::names::type_flags::MOUNTED_COMBAT == 0
                 }
             }
     }
@@ -538,7 +538,7 @@ pub(super) fn cast_moving_refusal(
     cast_time_ms: u32,
     spell: Option<&SpellDisplay>,
 ) -> bool {
-    use crate::creature_anim::move_flags;
+    use crate::units::creature_anim::move_flags;
     // `0xc0100f`: DIRECTIONS (0xf) | FALLING (0x1000) | ASCENDING (0x400000) | DESCENDING (0x800000).
     const MOVING_MASK: MoveFlags = move_flags::DIRECTIONS
         .union(move_flags::FALLING)
@@ -647,7 +647,7 @@ mod tests {
 
     #[test]
     fn auto_unshift_follows_its_cvar_the_taxi_flight_and_the_form() {
-        use crate::creature_anim::move_flags::FLYING;
+        use crate::units::creature_anim::move_flags::FLYING;
         let taxi = crate::player::UNIT_FLAG_TAXI_FLIGHT;
         assert!(can_auto_unshift(0, MoveFlags::empty(), true, false, 0));
         assert!(
@@ -691,7 +691,7 @@ mod tests {
             !MountedGate::player(MoveFlags::empty(), None).refuses(&own),
             "grounded"
         );
-        let airborne = crate::creature_anim::move_flags::FLYING;
+        let airborne = crate::units::creature_anim::move_flags::FLYING;
         assert!(MountedGate::player(airborne, None).refuses(&own));
     }
 
@@ -825,8 +825,8 @@ mod tests {
     /// `autoDismountFlying` only while flying.
     #[test]
     fn auto_dismount_needs_the_flying_cvar_only_in_flight() {
-        use crate::creature_anim::move_flags::FLYING;
         use crate::player::UNIT_FLAG_TAXI_FLIGHT;
+        use crate::units::creature_anim::move_flags::FLYING;
         assert!(
             can_auto_dismount(0, MoveFlags::empty(), true, false),
             "the ground default"
@@ -1007,7 +1007,7 @@ mod tests {
     /// Every condition of the moving block: both arms, the location skip, the mask `0xc0100f`.
     #[test]
     fn cast_moving_refusal_follows_the_two_arms_and_the_mask() {
-        use crate::creature_anim::move_flags as mf;
+        use crate::units::creature_anim::move_flags as mf;
         // A timed cast with InterruptFlags & 0x1 (Fireball's shape).
         let timed = SpellDisplay {
             interrupt_flags: 0x1,
@@ -1204,7 +1204,7 @@ mod tests {
     /// and carry a cast time or a channel: the moving block skips them on every moving flag.
     #[test]
     fn ground_spells_pass_the_moving_gate_on_the_real_rows() {
-        use crate::creature_anim::move_flags as mf;
+        use crate::units::creature_anim::move_flags as mf;
         let data = benilla_formats::wow_data_or_skip!();
         let (catalog, cast_times) = real_rows(&data);
         for (id, name) in [
@@ -1258,7 +1258,7 @@ mod tests {
     /// and never on a turn.
     #[test]
     fn fireball_and_arcane_missiles_are_still_refused_while_moving() {
-        use crate::creature_anim::move_flags as mf;
+        use crate::units::creature_anim::move_flags as mf;
         let data = benilla_formats::wow_data_or_skip!();
         let (catalog, cast_times) = real_rows(&data);
         let fireball = catalog.get(133).expect("Fireball");
@@ -1322,12 +1322,12 @@ mod tests {
     /// (`0x7ff1ba`) and passes.
     #[test]
     fn ranged_spells_with_a_zero_cast_time_row_refuse_while_moving_on_the_real_rows() {
-        use crate::creature_anim::move_flags as mf;
+        use crate::units::creature_anim::move_flags as mf;
 
         let data = benilla_formats::wow_data_or_skip!();
         let (catalog, cast_times) = real_rows(&data);
         let mods = crate::spell::SpellModifiers::default();
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = catalog.clone();
         spells.cast_times = cast_times.clone();
         let facts = crate::spell::CastTimeCaster {
@@ -1432,12 +1432,12 @@ mod tests {
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
         world.init_resource::<crate::spell::SpellModifiers>();
-        world.init_resource::<crate::ui_action::RefusalsSeen>();
-        world.init_resource::<crate::ui_cast::PressEdges>();
+        world.init_resource::<crate::windows::action::RefusalsSeen>();
+        world.init_resource::<crate::windows::cast::PressEdges>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
         world.init_resource::<crate::spell::SpellTargeting>();
         world.init_resource::<crate::spell::HeldForPick>();
-        world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
+        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
         (world, rx)
     }
@@ -1462,7 +1462,7 @@ mod tests {
             (16914, "Hurricane"),
         ] {
             let (mut world, rx) = bare_cast_world();
-            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            let mut spells = crate::windows::action::Spells::empty_for_tests();
             spells.catalog = catalog.clone();
             spells.cast_times = cast_times.clone();
             world.insert_resource(spells);
@@ -1486,7 +1486,7 @@ mod tests {
                 .0
                 .insert(me, body);
             world.insert_resource(crate::player::Player::with_move_flags(
-                crate::creature_anim::move_flags::FORWARD,
+                crate::units::creature_anim::move_flags::FORWARD,
             ));
             world
                 .entity_mut(body)
@@ -1501,13 +1501,13 @@ mod tests {
                             self_store: Some(at_press),
                             ..base.rel
                         },
-                        self_move_flags: crate::creature_anim::move_flags::FORWARD,
+                        self_move_flags: crate::units::creature_anim::move_flags::FORWARD,
                         ..base
                     };
                     ladder.send(id, &ctx, CastCommit::Spell);
                 })
                 .expect("one-shot");
-            crate::ui_cast::PressEdges::run_tails(&mut world);
+            crate::windows::cast::PressEdges::run_tails(&mut world);
             assert!(
                 world.resource::<crate::spell::SpellTargeting>().active(),
                 "{name}: the press while running raises the cursor"
@@ -1517,7 +1517,7 @@ mod tests {
                 "{name}: the cursor going up sends nothing"
             );
             assert!(
-                crate::ui_action::take_refusals(&mut world).is_empty(),
+                crate::windows::action::take_refusals(&mut world).is_empty(),
                 "{name}: a ground spell is not refused for moving"
             );
             // Still moving, the click commits the cast.
@@ -1533,7 +1533,7 @@ mod tests {
                     );
                 })
                 .expect("one-shot");
-            crate::ui_cast::PressEdges::run_tails(&mut world);
+            crate::windows::cast::PressEdges::run_tails(&mut world);
             assert!(
                 !world.resource::<crate::spell::SpellTargeting>().active(),
                 "{name}: the click ends the cursor"
@@ -1547,7 +1547,7 @@ mod tests {
                 "{name}: the click sends the cast, got {sent:?}"
             );
             assert!(
-                crate::ui_action::take_refusals(&mut world).is_empty(),
+                crate::windows::action::take_refusals(&mut world).is_empty(),
                 "{name}: the click while moving is not refused"
             );
         }
@@ -1874,7 +1874,7 @@ mod cc_refusal_tests {
     fn cast_aura_refusal_asks_the_262_waiver_on_each_caster_leg() {
         use benilla_protocol::field::{FIELD_UNIT_AURASTATE, FIELD_UNIT_FLAGS};
         use benilla_protocol::messages::wotlk_cast_fail_shared as shared;
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [(
                 6788u32,
@@ -1955,7 +1955,7 @@ mod cc_refusal_tests {
             None
         );
         // Required and excluded caster aura spells, each waived and each through the difficulty.
-        let held = crate::unit_auras::UnitAuras::of(1, &[(0, 6788, 1)]);
+        let held = crate::units::unit_auras::UnitAuras::of(1, &[(0, 6788, 1)]);
         let need_spell = SpellDisplay {
             caster_aura_spell: 6788,
             ..base()
@@ -1988,7 +1988,7 @@ mod cc_refusal_tests {
         spells
             .instance_difficulty
             .store(2, std::sync::atomic::Ordering::Relaxed);
-        let variant = crate::unit_auras::UnitAuras::of(1, &[(0, 6790, 1)]);
+        let variant = crate::units::unit_auras::UnitAuras::of(1, &[(0, 6790, 1)]);
         assert_eq!(
             cast_aura_refusal(&need_spell, &spells, &fields(&[]), Some(&variant), no),
             None
@@ -2008,7 +2008,7 @@ mod cc_refusal_tests {
     fn cast_target_refusal_waives_states_but_not_aura_spells_and_reads_the_flag() {
         use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_AURASTATE, FIELD_UNIT_FLAGS};
         use benilla_protocol::messages::wotlk_cast_fail_shared as shared;
-        let spells = crate::ui_action::Spells::empty_for_tests();
+        let spells = crate::windows::action::Spells::empty_for_tests();
         let base = || SpellDisplay {
             spell_family: 7,
             spell_family_flags: 1 << 5,
@@ -2025,17 +2025,17 @@ mod cc_refusal_tests {
         let fighting = unit(&[(FIELD_UNIT_FLAGS, crate::player::UNIT_FLAG_IN_COMBAT)]);
         let caster: Option<(
             &benilla_session::net::ObjectStore,
-            Option<&crate::unit_auras::UnitAuras>,
+            Option<&crate::units::unit_auras::UnitAuras>,
         )> = Some((&plain, None));
         let check = |d: &SpellDisplay,
                      bound: bool,
                      target: Option<(
             &benilla_session::net::ObjectStore,
-            Option<&crate::unit_auras::UnitAuras>,
+            Option<&crate::units::unit_auras::UnitAuras>,
         )>,
                      caster: Option<(
             &benilla_session::net::ObjectStore,
-            Option<&crate::unit_auras::UnitAuras>,
+            Option<&crate::units::unit_auras::UnitAuras>,
         )>,
                      waived: bool| {
             cast_target_refusal(
@@ -2073,7 +2073,7 @@ mod cc_refusal_tests {
             None
         );
         // Target aura spells carry no waiver at the send, unlike the usable walk.
-        let table = crate::unit_auras::UnitAuras::of(1, &[(0, 6788, 1)]);
+        let table = crate::units::unit_auras::UnitAuras::of(1, &[(0, 6788, 1)]);
         let need_spell = SpellDisplay {
             target_aura_spell: 6788,
             ..base()

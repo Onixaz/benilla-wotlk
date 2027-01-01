@@ -14,15 +14,15 @@ use bevy::prelude::*;
 
 use super::camera::{clamp_pivot, pivot_ceiling, CAM_PIVOT_CEIL};
 use super::{head_height, CameraPivot};
-use crate::creature_anim::move_flags::{self, MoveFlags};
-use crate::creature_anim::MovementState;
-use crate::entities::dest_fx::AreaModel;
-use crate::entities::mount::MountChild;
 use crate::net::{CreatureSwimming, RemoteMotion, UnitMoveModes};
-use crate::transport::TransportRider;
-use crate::vehicle::{
+use crate::units::creature_anim::move_flags::{self, MoveFlags};
+use crate::units::creature_anim::MovementState;
+use crate::units::entities::dest_fx::AreaModel;
+use crate::units::entities::mount::MountChild;
+use crate::units::vehicle::{
     is_vehicle_transport, Passenger, SeatChange, SeatChanges, Vehicle, VehicleTables, SEATED,
 };
+use crate::world::transport::TransportRider;
 use benilla_formats::VehicleSeatRec;
 use benilla_protocol::EntityKind;
 use benilla_session::net::{Embodied, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
@@ -100,7 +100,7 @@ type UnitCarriage = (
 /// mount.
 type UnitBody = (
     &'static NetEntity,
-    Option<&'static crate::entities::CollisionHeight>,
+    Option<&'static crate::units::entities::CollisionHeight>,
     Option<&'static CameraPivot>,
     Option<&'static MovementState>,
     Option<&'static ObjectStore>,
@@ -130,11 +130,11 @@ pub(super) struct FollowedUnit<'w, 's> {
     places: Query<'w, 's, &'static Transform, Without<Camera>>,
     /// Absent before a world streams, which reads as dry.
     world: Option<WorldPoint<'w, 's>>,
-    liquids: crate::unit_liquid::UnitLiquids<'w, 's>,
-    cinematic: Option<Res<'w, crate::cinematic::Cinematic>>,
+    liquids: crate::units::unit_liquid::UnitLiquids<'w, 's>,
+    cinematic: Option<Res<'w, crate::world::cinematic::Cinematic>>,
     /// Objects created since the last frame.
     fresh: Query<'w, 's, (), Added<NetEntity>>,
-    releases: Option<Res<'w, crate::far_sight::Releases>>,
+    releases: Option<Res<'w, crate::player::far_sight::Releases>>,
 }
 
 impl FollowedUnit<'_, '_> {
@@ -906,7 +906,7 @@ pub(super) struct HeldTransport {
     seen: Option<Seen>,
     /// The units whose camera's anchor is being changed (`[vcam+0x8] & 0x80`).
     changing: Vec<Entity>,
-    /// How often far sight was released, as last seen ([`crate::far_sight::Releases`]).
+    /// How often far sight was released, as last seen ([`crate::player::far_sight::Releases`]).
     releases: u64,
     /// The far-sight subject last seen.
     far_sight: Option<Entity>,
@@ -1008,9 +1008,9 @@ fn cam_life(row: Option<&VehicleSeatRec>, state: u8, allowed: bool) -> CamLife {
 }
 
 /// `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE` (`0x6e2b00`): far sight ends at once through the toggle's
-/// release ([`crate::far_sight::release_if_engaged`]), though the field still names the subject. The field's value at
-/// the clear stays ignored until the field moves, whose watcher then finds far sight already off.
-/// Only handlers write it, so every reader sees it in wire order.
+/// release ([`crate::player::far_sight::release_if_engaged`]), though the field still names the
+/// subject. The field's value at the clear stays ignored until the field moves, whose watcher then
+/// finds far sight already off. Only handlers write it, so every reader sees it in wire order.
 #[derive(Resource, Default)]
 pub(crate) struct FarSightClear {
     /// The field value the clear ended, until the field moves.
@@ -1037,7 +1037,7 @@ pub(crate) fn on_clear_far_sight(
     In(ev): In<benilla_protocol::SessionEvent>,
     mut clear: ResMut<FarSightClear>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
-    ui: Option<ResMut<crate::ui_script::live::UiEvents>>,
+    ui: Option<ResMut<crate::ui::script::live::UiEvents>>,
 ) {
     if let benilla_protocol::SessionEvent::ClearFarSight = ev {
         clear.held = self_store
@@ -1046,7 +1046,7 @@ pub(crate) fn on_clear_far_sight(
             .and_then(|store| store.0.player_farsight());
         // The handler's leg: our player held, the immediate clear (`0x6e38d4`-`0x6e38e3`).
         if let Some(mut ui) = ui {
-            ui.world(crate::far_sight::release_if_engaged);
+            ui.world(crate::player::far_sight::release_if_engaged);
         }
     }
 }
@@ -1409,7 +1409,9 @@ mod tests {
 
     /// Far sight ends by the field or `SMSG_CLEAR_FAR_SIGHT_IMMEDIATE` (`0x6e2b00`).
     fn release(world: &mut World) {
-        world.get_resource_or_init::<crate::far_sight::Releases>().0 += 1;
+        world
+            .get_resource_or_init::<crate::player::far_sight::Releases>()
+            .0 += 1;
     }
 
     /// The camera keeps the vehicle camera it took (`[cam+0x31c]`) while it follows another unit:
@@ -1980,7 +1982,7 @@ mod tests {
         assert_eq!(ask(&mut world, Some(me), true), on(me, None, false));
         assert_eq!(ask(&mut world, None, true), on(other, None, true));
         // A cinematic, whoever is followed.
-        world.insert_resource(crate::cinematic::Cinematic::playing_for_test());
+        world.insert_resource(crate::world::cinematic::Cinematic::playing_for_test());
         for remote in [None, Some(me)] {
             assert!(ask(&mut world, remote, false).moved);
         }
@@ -1991,7 +1993,7 @@ mod tests {
     /// at its scale (`0x604a2c`), and no collision height.
     #[test]
     fn a_followed_unit_brings_its_own_height_and_water() {
-        use crate::entities::CollisionHeight;
+        use crate::units::entities::CollisionHeight;
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         benilla_world::world_point::init_world_point_resources(&mut world);
@@ -2695,14 +2697,15 @@ mod tests {
             (HUMAN, 1.864, 2.786, 2.1745),
         ] {
             // On foot, under the body's own ceiling.
-            let height = crate::entities::CollisionHeight(if stood < 1.0 { 1.2144 } else { 2.031 });
+            let height =
+                crate::units::entities::CollisionHeight(if stood < 1.0 { 1.2144 } else { 2.031 });
             let rider = (net(EntityKind::Player, 1.0), own, height, store(0));
             let me = world.spawn((rider, Embodied)).id();
             near(pivot(&mut world, None, false, false), stood);
 
             // Mounted, but not until the mount's model is there; the ceiling rides the mount.
             world.entity_mut(child).remove::<CameraPivot>();
-            let tall = crate::entities::CollisionHeight(4.0);
+            let tall = crate::units::entities::CollisionHeight(4.0);
             world.entity_mut(me).insert((MountChild(child), tall));
             assert_eq!(pivot(&mut world, None, false, false), None);
             world.entity_mut(child).insert(mount(Some(1.8657), 2.0));
@@ -2753,7 +2756,7 @@ mod tests {
         let mut world = World::new();
         let body = (
             net(EntityKind::Player, 1.0),
-            crate::entities::CollisionHeight(2.031),
+            crate::units::entities::CollisionHeight(2.031),
         );
         let me = world
             .spawn((body, HUMAN, Embodied, MovementState::default()))
@@ -2777,7 +2780,7 @@ mod tests {
             near(pivot(&mut world, Some(other), false, true), want);
         }
         // A chair raises a gnome.
-        let small = crate::entities::CollisionHeight(1.2144);
+        let small = crate::units::entities::CollisionHeight(1.2144);
         world.entity_mut(me).insert((GNOME, small));
         world.get_mut::<MovementState>(me).unwrap().stand_state = 4;
         near(pivot(&mut world, None, false, true), 0.9489);
@@ -2791,7 +2794,7 @@ mod tests {
         let body = (
             net(EntityKind::Unit, 1.0),
             HUMAN,
-            crate::entities::CollisionHeight(2.0),
+            crate::units::entities::CollisionHeight(2.0),
         );
         let other = world.spawn(body).id();
         // Our own body's bit is not the followed unit's.
@@ -2817,7 +2820,7 @@ mod tests {
             height_local: 12.86,
             ..default()
         };
-        let high = crate::entities::CollisionHeight(6.0);
+        let high = crate::units::entities::CollisionHeight(6.0);
         let me = world.spawn((net(EntityKind::Player, 1.0), tall, high)).id();
         let vehicle = world.spawn((net(EntityKind::Unit, 1.0), tall, high)).id();
         let bare = world.spawn(tall).id();

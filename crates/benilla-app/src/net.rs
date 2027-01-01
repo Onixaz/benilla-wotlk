@@ -32,6 +32,7 @@ pub(crate) mod io;
 mod motion;
 mod objects;
 mod parked;
+pub(crate) mod warden;
 pub(crate) use motion::{flush_relay, leave_transport, store_queued_speeds};
 #[cfg(test)]
 pub(crate) use motion::{PendingMove, RelayMove, WatchedBody};
@@ -64,17 +65,17 @@ pub(crate) use motion::{
 
 /// The net subsystem: spawns the background IO threads and drives the per-frame event drain.
 pub(crate) struct NetPlugin {
-    /// `false` in capture mode ([`crate::capture`]): the channels exist, sends are no-ops, and no
-    /// IO thread runs.
+    /// `false` in capture mode ([`crate::dev::capture`]): the channels exist, sends are no-ops, and
+    /// no IO thread runs.
     pub(crate) connect: bool,
 }
 
 impl Plugin for NetPlugin {
     fn build(&self, app: &mut App) {
         // The release-on-enter for the ask-once caches this plugin owns.
-        crate::query_cache::register::<crate::names::NameCache>(app);
-        crate::query_cache::register::<crate::go_templates::GameObjectTemplates>(app);
-        crate::query_cache::register::<crate::items::Items>(app);
+        crate::host::query_cache::register::<crate::units::names::NameCache>(app);
+        crate::host::query_cache::register::<crate::world::go_templates::GameObjectTemplates>(app);
+        crate::host::query_cache::register::<crate::items::Items>(app);
         let handles = io::spawn_net(self.connect);
         if !self.connect {
             app.insert_resource(NetOffline);
@@ -88,7 +89,7 @@ impl Plugin for NetPlugin {
         world::register(app);
         session::register(app);
         objects::register(app);
-        crate::names::net::register(app);
+        crate::units::names::net::register(app);
         app.insert_resource(NetEvents(handles.events))
             .insert_resource(NetCommands(handles.commands))
             .insert_resource(CharPick(handles.pick))
@@ -115,12 +116,12 @@ impl Plugin for NetPlugin {
             .init_resource::<PlayedClock>()
             .init_resource::<Proficiencies>()
             .init_resource::<ControlFlag>()
-            .init_resource::<crate::names::NameCache>()
-            .init_resource::<crate::names::NameWaits>()
-            .init_resource::<crate::go_templates::GameObjectTemplates>()
+            .init_resource::<crate::units::names::NameCache>()
+            .init_resource::<crate::units::names::NameWaits>()
+            .init_resource::<crate::world::go_templates::GameObjectTemplates>()
             .init_resource::<crate::items::Items>()
             .init_non_send_resource::<crate::items::RecordWaits>()
-            .init_resource::<crate::world_state::WorldStates>()
+            .init_resource::<crate::world::world_state::WorldStates>()
             .add_message::<TeleportMessage>()
             .add_message::<FieldChanged>()
             .add_message::<ChannelChanged>()
@@ -181,7 +182,7 @@ impl Plugin for NetPlugin {
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
                 (move_remote_units, move_spline_units)
                     .chain()
-                    .after(crate::transport::ground_deck_riders)
+                    .after(crate::world::transport::ground_deck_riders)
                     .before(WorldStage::Input),
             )
             .add_systems(
@@ -220,7 +221,7 @@ pub(crate) fn enter_world_at_create(world: &mut World, guid: u64) {
         world.entity_mut(me).insert(SelfPlayer);
     }
     // A create's world entry runs outside any UI reload (`0xbd0790` clear).
-    if let Some(mut reload) = world.get_resource_mut::<crate::ui_script::ReloadEntry>() {
+    if let Some(mut reload) = world.get_resource_mut::<crate::ui::script::ReloadEntry>() {
         reload.0 = false;
     }
     if benilla_assets::trace::enabled() {
@@ -238,13 +239,13 @@ pub(crate) fn enter_world_at_create(world: &mut World, guid: u64) {
         let _ = net.0.send(ClientCommand::PlayedTime { show: false });
         let _ = net.0.send(ClientCommand::SetActiveMover { guid });
     }
-    if crate::ui_script::ingame_ui_up_in(world) {
-        crate::ui_unit::world_entry(world);
+    if crate::ui::script::ingame_ui_up_in(world) {
+        crate::windows::unit::world_entry(world);
         return;
     }
-    let stepped = world.contains_resource::<crate::ui_pet::possess::WorldEntryPetStep>();
+    let stepped = world.contains_resource::<crate::windows::pet::possess::WorldEntryPetStep>();
     if let Some(me) = me.filter(|_| stepped) {
-        crate::ui_pet::possess::world_entry_at_create(world, me);
+        crate::windows::pet::possess::world_entry_at_create(world, me);
     }
 }
 
@@ -353,7 +354,7 @@ mod tests {
     /// Login env vars alone do not make a run unattended: a person's launch line sets them too.
     #[test]
     fn a_kick_ends_the_session_unless_the_run_declared_itself_driverless() {
-        use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
+        use crate::host::local_state::test_env::{EnvGuard, ENV_LOCK};
         let _lock = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -19,10 +19,10 @@
 
 use bevy::prelude::*;
 
-use crate::entities::PlacementPreview;
 use crate::spell::{ground_cast_radius, SpellTargeting, TargetingWants};
 use crate::target::PickOcclusion;
-use crate::ui_action::Spells;
+use crate::units::entities::PlacementPreview;
+use crate::windows::action::Spells;
 use benilla_session::net::{ObjectStore, SelfPlayer};
 use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
@@ -546,7 +546,7 @@ mod tests {
         world.init_resource::<crate::spell::SpellModifiers>();
         world.init_resource::<crate::target::Hovered>();
         world.init_resource::<crate::target::HoveredObject>();
-        world.init_resource::<crate::go_templates::GameObjectTemplates>();
+        world.init_resource::<crate::world::go_templates::GameObjectTemplates>();
         world.init_resource::<crate::items::Items>();
         world.init_resource::<benilla_session::net::GuidIndex>();
         world.insert_resource(benilla_session::net::Reputations::default());

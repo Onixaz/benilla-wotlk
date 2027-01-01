@@ -1,5 +1,5 @@
 //! Where a colour lane's final pass lands, for the FFXGlow combine ([`crate::ffx_glow`]) and the UI
-//! gamma decode (`benilla_app::ui_gamma`). A [`CameraOutputMode::Write`] camera keeps bevy's
+//! gamma decode (`benilla_app::ui::gamma`). A [`CameraOutputMode::Write`] camera keeps bevy's
 //! ping-pong and `upscaling` blit, which honours a bake's clear colour and viewport; a
 //! [`CameraOutputMode::Skip`] camera's final pass renders straight into the target, in its format,
 //! clearing it rather than loading it, since the fullscreen triangle covers the viewport either
