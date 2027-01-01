@@ -2491,7 +2491,7 @@ mod tests {
             root.join("benilla-ui/src/script/keybind.rs"),
             root.join("benilla-ui/src/bindings_xml.rs"),
         ];
-        for e in std::fs::read_dir(root.join("benilla-app/src/bindings")).unwrap() {
+        for e in std::fs::read_dir(root.join("benilla-app/src/host/bindings")).unwrap() {
             files.push(e.unwrap().path());
         }
         assert!(
