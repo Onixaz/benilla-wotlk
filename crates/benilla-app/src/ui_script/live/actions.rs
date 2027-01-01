@@ -1,7 +1,8 @@
 //! The bar's per-slot verbs read at the call: the slot resolves to its item (`0x5a8070`), else its
 //! spell and whether the pet casts it (`0x5a8c30`), then each verb asks what 12340's asks. A macro
 //! resolves through the item or the spell it is bound to, a pet-book spell cast by the pet
-//! (`0x5a8a3d`); its own target is not built, so a spell macro's slot reads at the locked target.
+//! (`0x5a8a3d`), and carries the target guid its option groups named (`[rec+0x578]`): the usable
+//! walk and the range test read the macro's unit when it has one, else the locked target.
 
 use benilla_protocol::messages::{
     PetActionEntry, ACTION_KIND_ITEM, ACTION_KIND_MACRO, ACTION_KIND_SPELL,
@@ -26,6 +27,8 @@ pub(super) struct Resolved {
     spell: u32,
     /// The pet casts the spell.
     pet: bool,
+    /// A macro slot's stored target guid (`[rec+0x578]`), 0 for none or another slot.
+    macro_target: u64,
     /// A pet action slot's word, for the current test's mode and command arms.
     pet_word: Option<PetActionEntry>,
 }
@@ -164,6 +167,7 @@ impl<'w, 's> LiveView<'w, 's> {
             }
             ACTION_KIND_MACRO => {
                 use crate::ui_macro::BoundSpell;
+                out.macro_target = self.bound.as_deref().map_or(0, |b| b.target(button.action));
                 match self.bound.as_deref().and_then(|b| b.0.get(&button.action)) {
                     Some(BoundSpell::Spell(s)) => out.spell = *s,
                     // The macro's own pet flag, with no record test (`0x5a8a3d`).
@@ -320,9 +324,9 @@ impl<'w, 's> LiveView<'w, 's> {
         r.spell != 0 && !r.pet && self.answers(|a| a.is_auto_repeat_spell(r.spell)) == Some(true)
     }
 
-    /// `IsActionInRange` (`0x5a94c0`): a spell with a record, tested from its caster at `target`,
-    /// the locked target for 0 (`0x809610`).
+    /// `IsActionInRange` (`0x5a94c0`): at `target`, a macro's stored target when none named (`0x5a9521`-`0x5a954d`), 0 the locked target (`0x809620`).
     pub(super) fn slot_in_range(&self, r: Resolved, target: u64) -> Option<bool> {
+        let target = if target != 0 { target } else { r.macro_target };
         let target = if target == 0 {
             self.selection.as_deref().and_then(|s| s.guid)?
         } else {

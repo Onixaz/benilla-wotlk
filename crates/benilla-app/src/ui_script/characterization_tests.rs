@@ -9195,6 +9195,724 @@ fn a_castsequence_macro_follows_its_step() {
     assert_eq!(bound(&rig), Some(BoundSpell::Spell(FIREBALL_1)));
 }
 
+// ── A macro's option groups (#1596) ─────────────────────────────────────────────────────────────
+
+/// A streamed level-80 unit at `pos` for the macro option tests.
+fn macro_unit(guid: u64, pos: [f32; 3]) -> SessionEvent {
+    SessionEvent::ObjectCreate {
+        guid,
+        kind: EntityKind::Unit,
+        display_id: None,
+        position: pos,
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: false,
+        fields: ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_OBJECT_GUID, guid as u32),
+            (
+                benilla_protocol::field::FIELD_OBJECT_GUID + 1,
+                (guid >> 32) as u32,
+            ),
+            (2, 0x9),
+            (FIELD_UNIT_HEALTH, 1000),
+            (FIELD_UNIT_MAXHEALTH, 1000),
+            (FIELD_UNIT_LEVEL, 80),
+        ])
+        .into_created(ObjectType::Unit),
+    }
+}
+
+/// The player's create fields: level 80, full power, player-controlled, so an uncontrolled neutral unit is attackable.
+fn macro_self_fields() -> Vec<(u16, u32)> {
+    let mut fields = vec![
+        (benilla_protocol::field::FIELD_OBJECT_GUID, ME as u32),
+        (
+            benilla_protocol::field::FIELD_OBJECT_GUID + 1,
+            (ME >> 32) as u32,
+        ),
+        (FIELD_UNIT_FLAGS, 0x8),
+    ];
+    for p in 0..7u16 {
+        fields.push((benilla_protocol::field::FIELD_UNIT_POWER1 + p, 5000));
+    }
+    fields
+}
+
+/// A client in the world with `before` ahead of our create, for the macro option tests.
+fn macro_rig(before: Vec<SessionEvent>) -> Option<Rig> {
+    let mut rig = Rig::login_after(before, &macro_self_fields())?;
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app.init_resource::<TestModifiers>();
+    rig.app.add_systems(
+        Update,
+        apply_test_modifiers
+            .after(crate::game_loop::GameLoop::Input)
+            .before(crate::game_loop::GameLoop::Idle),
+    );
+    Some(rig)
+}
+
+/// The modifier keys a macro test holds, applied each frame after the input pass and before the idle.
+#[derive(Resource, Default)]
+struct TestModifiers(u8);
+
+fn apply_test_modifiers(world: &mut World) {
+    let keys = world.resource::<TestModifiers>().0;
+    if let Some(mut script) = world.get_non_send_resource_mut::<benilla_ui::script::UiScript>() {
+        script.set_modifier_keys(keys);
+    }
+}
+
+/// The enemy locked as the selection near us, and a far unit.
+const MACRO_ENEMY: u64 = 0xF130_0000_0000_7201;
+const MACRO_OTHER: u64 = 0xF130_0000_0000_7202;
+const MACRO_FAR: u64 = 0xF130_0000_0001_7203;
+const MACRO_NEAR: [f32; 3] = [-8944.0, -132.493, 83.5312];
+const MACRO_FAR_AWAY: [f32; 3] = [-8830.0, -132.493, 83.5312];
+const MACRO_ICON: &str = "Interface\\Icons\\INV_Misc_QuestionMark";
+
+/// Lock `guid` as the target, as the selection setter's tail does (`0x524bf0`).
+fn lock_target(rig: &mut Rig, guid: u64) {
+    let world = rig.app.world_mut();
+    let entity = world
+        .resource::<crate::net::GuidIndex>()
+        .0
+        .get(&guid)
+        .copied();
+    {
+        let mut selection = world.resource_mut::<crate::target::Selection>();
+        selection.guid = Some(guid);
+        selection.target = entity;
+    }
+    crate::ui_unit::target_set_tail(world);
+}
+
+/// Create a question-mark macro with `body`; its 1-based index.
+fn create_macro(rig: &mut Rig, body: &str) -> u32 {
+    lua(
+        rig,
+        &format!("MACRO_INDEX = CreateMacro('probe', {MACRO_ICON:?}, {body:?})"),
+    );
+    rig.app
+        .world()
+        .non_send_resource::<benilla_ui::script::UiScript>()
+        .eval("return MACRO_INDEX")
+        .expect("an index")
+}
+
+/// Put macros on 0-based bar `slots` as the server's table would.
+fn set_macro_slots(rig: &mut Rig, slots: &[(u8, u32)]) {
+    use benilla_protocol::messages::{ActionButton, ACTION_BUTTONS_SET, ACTION_KIND_MACRO};
+    rig.packets(
+        vec![SessionEvent::ActionButtons {
+            state: ACTION_BUTTONS_SET,
+            buttons: slots
+                .iter()
+                .map(|&(slot, action)| ActionButton {
+                    slot,
+                    action,
+                    kind: ACTION_KIND_MACRO,
+                })
+                .collect(),
+        }],
+        2,
+    );
+}
+
+/// `shift` held down or released for the frames that follow.
+fn hold_shift(rig: &mut Rig, down: bool) {
+    rig.app.world_mut().resource_mut::<TestModifiers>().0 = if down { 1 } else { 0 };
+}
+
+/// Whether `IsUsableAction(slot)` is lit.
+fn macro_usable(rig: &mut Rig, slot: u32) -> bool {
+    answer(
+        rig,
+        &format!("return IsUsableAction({slot}) and '1' or '0'"),
+    ) == "1"
+}
+
+/// `tostring(IsActionInRange(slot[, unit]))`.
+fn macro_range(rig: &mut Rig, slot: u32, unit: Option<&str>) -> String {
+    let arg = unit.map_or(String::new(), |u| format!(", '{u}'"));
+    answer(
+        rig,
+        &format!("return tostring(IsActionInRange({slot}{arg}))"),
+    )
+}
+
+/// `GetMacroSpell(slot)`'s first answer, `nil` for none.
+fn macro_spell(rig: &mut Rig, index: u32) -> String {
+    answer(
+        rig,
+        &format!("local n = GetMacroSpell({index}) return tostring(n)"),
+    )
+}
+
+/// `GetMacroItem(slot)`'s first answer, `nil` for none.
+fn macro_item(rig: &mut Rig, index: u32) -> String {
+    answer(
+        rig,
+        &format!("local n = GetMacroItem({index}) return tostring(n)"),
+    )
+}
+
+/// The action's icon, `nil` for none.
+fn macro_texture(rig: &mut Rig, slot: u32) -> String {
+    answer(rig, &format!("return tostring(GetActionTexture({slot}))"))
+}
+
+/// The lines `GameTooltip:SetAction(slot)` fills, joined by `|`.
+fn macro_tooltip(rig: &mut Rig, slot: u32) -> String {
+    answer(
+        rig,
+        &format!(
+            "GameTooltip:SetOwner(UIParent, 'ANCHOR_NONE') GameTooltip:SetAction({slot}) \
+             local t = {{}} for i = 1, GameTooltip:NumLines() do \
+             t[#t + 1] = _G['GameTooltipTextLeft' .. i]:GetText() or '' end \
+             GameTooltip:Hide() return table.concat(t, '|')"
+        ),
+    )
+}
+
+/// The slot signals of `seen`, in order.
+fn slot_signals(seen: &[Seen]) -> Vec<String> {
+    pin(seen, &["ACTIONBAR_SLOT_CHANGED"], &[])
+}
+
+/// `[mod:shift] A; B` through the real verbs: the modifier picks spell, icon, tooltip and cooldown; only a moved binding signals (`0x566660`).
+#[test]
+fn a_macro_option_group_switches_on_the_modifier_and_signals_its_slots() {
+    let cooling = SessionEvent::SpellBook {
+        spell_ids: vec![FIREBALL_1, FROSTBOLT_1],
+        cooldowns: vec![benilla_protocol::messages::SpellCooldown {
+            spell_id: FIREBALL_1,
+            item_id: 0,
+            category: 0,
+            spell_cd_ms: 30_000,
+            category_cd_ms: 0,
+        }],
+    };
+    let Some(mut rig) = macro_rig(vec![cooling]) else {
+        return;
+    };
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    rig.run(1);
+    let index = create_macro(
+        &mut rig,
+        "#showtooltip\n/cast [mod:shift] Fireball; Frostbolt",
+    );
+    set_macro_slots(&mut rig, &[(0, index)]);
+    rig.take();
+    assert_eq!(
+        answer(
+            &mut rig,
+            "local t, i = GetActionInfo(1) return tostring(t) .. ':' .. tostring(i)"
+        ),
+        "macro:1"
+    );
+    assert!(macro_usable(&mut rig, 1));
+    assert_eq!(macro_spell(&mut rig, 1), "Frostbolt");
+    let frost_icon = macro_texture(&mut rig, 1);
+    assert_ne!(frost_icon, MACRO_ICON);
+    assert!(macro_tooltip(&mut rig, 1).contains("Frostbolt"));
+    let cd_of = |rig: &mut Rig| {
+        answer(
+            rig,
+            "local _, dur, en = GetActionCooldown(1) \
+             return string.format('%.0f:%s', dur, tostring(en))",
+        )
+    };
+    assert_eq!(cd_of(&mut rig), "0:1", "Frostbolt has no cooldown");
+    // Shift: the first option binds and its spell's cooldown follows.
+    hold_shift(&mut rig, true);
+    rig.run(2);
+    let seen = rig.take();
+    assert_eq!(slot_signals(&seen), vec!["ACTIONBAR_SLOT_CHANGED 1"]);
+    assert_eq!(macro_spell(&mut rig, 1), "Fireball");
+    let fire_icon = macro_texture(&mut rig, 1);
+    assert_ne!(fire_icon, frost_icon);
+    assert!(
+        macro_tooltip(&mut rig, 1).contains("Fireball"),
+        "{}",
+        macro_tooltip(&mut rig, 1)
+    );
+    assert_eq!(cd_of(&mut rig), "30:1", "the bound spell's cooldown");
+    // A frame where nothing moved signals nothing.
+    rig.take();
+    rig.run(1);
+    assert!(
+        slot_signals(&rig.take()).is_empty(),
+        "no signal on a settled frame"
+    );
+    // Release: back to the second option.
+    hold_shift(&mut rig, false);
+    rig.run(2);
+    let seen = rig.take();
+    assert_eq!(slot_signals(&seen), vec!["ACTIONBAR_SLOT_CHANGED 1"]);
+    assert_eq!(macro_spell(&mut rig, 1), "Frostbolt");
+    assert_eq!(macro_texture(&mut rig, 1), frost_icon);
+    assert_eq!(cd_of(&mut rig), "0:1");
+}
+
+/// The option scan (`0x565100`-`0x56514d`): a failed group or an empty option text falls to the next line.
+#[test]
+fn a_macro_option_that_fails_or_is_empty_falls_to_the_next_line() {
+    let Some(mut rig) = macro_rig(vec![book(&[FIREBALL_1, FROSTBOLT_1])]) else {
+        return;
+    };
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    rig.run(1);
+    let first = create_macro(
+        &mut rig,
+        "#showtooltip\n/cast [mod:shift] Fireball\n/cast Frostbolt",
+    );
+    let empty = create_macro(&mut rig, "#showtooltip\n/cast [mod:shift] \n/cast Fireball");
+    set_macro_slots(&mut rig, &[(0, first), (1, empty)]);
+    assert_eq!(
+        macro_spell(&mut rig, first),
+        "Frostbolt",
+        "the first line's group fails"
+    );
+    assert_eq!(macro_spell(&mut rig, empty), "Fireball");
+    hold_shift(&mut rig, true);
+    rig.run(2);
+    assert_eq!(
+        macro_spell(&mut rig, first),
+        "Fireball",
+        "the first line's group passes"
+    );
+    assert_eq!(
+        macro_spell(&mut rig, empty),
+        "Fireball",
+        "an empty option text falls through to the next line"
+    );
+    hold_shift(&mut rig, false);
+    rig.run(2);
+    assert_eq!(macro_spell(&mut rig, first), "Frostbolt");
+}
+
+/// A macro with no line that binds is usable with nothing bound: no spell icon, tooltip names the macro.
+#[test]
+fn a_macro_whose_options_all_fail_binds_nothing_and_is_not_grey() {
+    let Some(mut rig) = macro_rig(vec![book(&[FIREBALL_1])]) else {
+        return;
+    };
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    rig.run(1);
+    let index = create_macro(&mut rig, "#showtooltip\n/cast [mod:shift] Fireball");
+    set_macro_slots(&mut rig, &[(0, index)]);
+    assert!(
+        macro_usable(&mut rig, 1),
+        "a macro that binds nothing is usable"
+    );
+    assert_eq!(macro_spell(&mut rig, 1), "nil");
+    assert_eq!(macro_texture(&mut rig, 1), MACRO_ICON);
+    assert_eq!(macro_tooltip(&mut rig, 1), "probe");
+    hold_shift(&mut rig, true);
+    rig.run(2);
+    assert_eq!(macro_spell(&mut rig, 1), "Fireball");
+    assert_ne!(macro_texture(&mut rig, 1), MACRO_ICON);
+    assert!(macro_tooltip(&mut rig, 1).contains("Fireball"));
+    hold_shift(&mut rig, false);
+    rig.run(2);
+    assert_eq!(macro_spell(&mut rig, 1), "nil");
+}
+
+/// `[target=player]` with an enemy locked far and `autoSelfCast` off: usable, and in range by the player.
+#[test]
+fn a_macro_target_names_the_player_over_the_locked_enemy() {
+    const SHIELD: u32 = 17;
+    let Some(mut rig) = macro_rig(vec![book(&[SHIELD])]) else {
+        return;
+    };
+    lua(&mut rig, "SetCVar('autoSelfCast', '0')");
+    rig.run(1);
+    rig.packets(vec![macro_unit(MACRO_FAR, MACRO_FAR_AWAY)], 2);
+    lock_target(&mut rig, MACRO_FAR);
+    rig.run(1);
+    let targeted = create_macro(
+        &mut rig,
+        "#showtooltip\n/cast [target=player] Power Word: Shield",
+    );
+    set_macro_slots(&mut rig, &[(0, targeted)]);
+    assert!(
+        macro_usable(&mut rig, 1),
+        "a macro aimed at us is usable with an enemy locked"
+    );
+    assert_eq!(
+        macro_range(&mut rig, 1, None),
+        "1",
+        "in range by the player, out of the locked enemy's"
+    );
+    assert!(macro_tooltip(&mut rig, 1).contains("Power Word: Shield"));
+    lua(&mut rig, "SetCVar('autoSelfCast', '1')");
+    rig.run(1);
+}
+
+/// The usable walk reads the macro's target for its target legs (`0x80b5d0`): a target-aura-state spell tests the macro's unit.
+#[test]
+fn a_macros_target_takes_the_usable_checks_target_legs() {
+    use benilla_protocol::field::FIELD_UNIT_AURASTATE;
+    let Some(mut rig) = macro_rig(vec![book(&[FIREBALL_1])]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            macro_unit(MACRO_ENEMY, MACRO_NEAR),
+            macro_unit(MACRO_OTHER, MACRO_NEAR),
+        ],
+        2,
+    );
+    lock_target(&mut rig, MACRO_ENEMY);
+    rig.run(1);
+    // Fireball's row stands for a spell whose usable check reads the target's aura state (bit 1).
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_action::Spells>()
+        .catalog = benilla_formats::SpellCatalog::from_displays(
+        [(
+            FIREBALL_1,
+            benilla_formats::SpellDisplay {
+                name: "Fireball".into(),
+                implicit_target_a1: 6,
+                target_aura_state: 2,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<benilla_ui::script::UiScript>()
+        .set_focus_guid(MACRO_OTHER);
+    rig.packets(
+        vec![SessionEvent::ObjectValues {
+            guid: MACRO_OTHER,
+            fields: ObjectFields::from_pairs(&[(FIELD_UNIT_AURASTATE, 0x2)]),
+        }],
+        2,
+    );
+    let aimed = create_macro(&mut rig, "#showtooltip\n/cast [target=focus] Fireball");
+    let plain = create_macro(&mut rig, "#showtooltip\n/cast Fireball");
+    set_macro_slots(&mut rig, &[(0, aimed), (1, plain)]);
+    assert!(
+        macro_usable(&mut rig, 1),
+        "the macro's own unit holds the aura state"
+    );
+    assert!(!macro_usable(&mut rig, 2), "the locked target does not");
+    // Swap the states; the locked target's aura state moving runs the full usable update.
+    rig.packets(
+        vec![
+            SessionEvent::ObjectValues {
+                guid: MACRO_OTHER,
+                fields: ObjectFields::from_pairs(&[(FIELD_UNIT_AURASTATE, 0)]),
+            },
+            SessionEvent::ObjectValues {
+                guid: MACRO_ENEMY,
+                fields: ObjectFields::from_pairs(&[(FIELD_UNIT_AURASTATE, 0x2)]),
+            },
+        ],
+        2,
+    );
+    assert!(
+        !macro_usable(&mut rig, 1),
+        "the macro's unit lost the aura state"
+    );
+    assert!(macro_usable(&mut rig, 2), "the locked target has it now");
+}
+
+/// The unit alone changing under the same spell moves the binding: its slot signals and the range follows the macro's unit.
+#[test]
+fn a_macros_unit_alone_changing_binds_the_same_spell_again() {
+    let Some(mut rig) = macro_rig(vec![book(&[FIREBALL_1])]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            macro_unit(MACRO_ENEMY, MACRO_NEAR),
+            macro_unit(MACRO_OTHER, MACRO_NEAR),
+            macro_unit(MACRO_FAR, MACRO_FAR_AWAY),
+        ],
+        2,
+    );
+    lock_target(&mut rig, MACRO_ENEMY);
+    rig.run(1);
+    let index = create_macro(&mut rig, "#showtooltip\n/cast [target=focus] Fireball");
+    set_macro_slots(&mut rig, &[(0, index)]);
+    rig.take();
+    // No focus: the target is 0, which reads the locked enemy nearby.
+    assert!(macro_usable(&mut rig, 1));
+    assert_eq!(macro_range(&mut rig, 1, None), "1");
+    let set_focus = |rig: &mut Rig, guid: u64| {
+        rig.app
+            .world_mut()
+            .non_send_resource_mut::<benilla_ui::script::UiScript>()
+            .set_focus_guid(guid);
+    };
+    set_focus(&mut rig, MACRO_OTHER);
+    rig.run(2);
+    let seen = rig.take();
+    assert_eq!(
+        slot_signals(&seen),
+        vec!["ACTIONBAR_SLOT_CHANGED 1"],
+        "the target guid alone moved the binding"
+    );
+    assert_eq!(macro_spell(&mut rig, 1), "Fireball", "the spell stayed");
+    assert_eq!(macro_range(&mut rig, 1, None), "1");
+    set_focus(&mut rig, MACRO_FAR);
+    rig.run(2);
+    let seen = rig.take();
+    assert_eq!(slot_signals(&seen), vec!["ACTIONBAR_SLOT_CHANGED 1"]);
+    assert_eq!(macro_spell(&mut rig, 1), "Fireball");
+    assert_eq!(
+        macro_range(&mut rig, 1, None),
+        "0",
+        "out of range by the far focus though the locked target is near"
+    );
+    assert_eq!(
+        macro_range(&mut rig, 1, Some("target")),
+        "1",
+        "an explicit unit stands over the macro's own"
+    );
+    assert_eq!(
+        macro_range(&mut rig, 1, Some("player")),
+        "nil",
+        "Fireball cannot take the player"
+    );
+}
+
+/// `@focus` with no focus names nobody: guid 0, which the usable and range tests read as the locked target.
+#[test]
+fn an_absent_focus_reads_the_locked_target() {
+    let Some(mut rig) = macro_rig(vec![book(&[FIREBALL_1])]) else {
+        return;
+    };
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    rig.run(1);
+    let index = create_macro(&mut rig, "#showtooltip\n/cast [@focus] Fireball");
+    set_macro_slots(&mut rig, &[(0, index)]);
+    assert!(macro_usable(&mut rig, 1));
+    assert_eq!(macro_range(&mut rig, 1, None), "1");
+    assert_eq!(macro_spell(&mut rig, 1), "Fireball");
+}
+
+/// Option groups on `/castsequence`, `/castrandom`, `/use` and `/equipslot`.
+#[test]
+fn a_group_picks_the_castsequence_castrandom_use_and_equipslot_line() {
+    use benilla_protocol::field::{
+        FIELD_ITEM_CONTAINED, FIELD_ITEM_OWNER, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
+        FIELD_PLAYER_PACK_SLOT_1,
+    };
+    const STONE: u32 = 6948;
+    const STONE_GUID: u64 = 0x4000_0000_0000_0730;
+    let Some(mut rig) = macro_rig(vec![book(&[FIREBALL_1, FROSTBOLT_1])]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    rig.run(1);
+    let mut stone = crate::items::test_template("Probe Stone");
+    stone.stackable = 20;
+    rig.packets(
+        vec![SessionEvent::ItemTemplate {
+            entry: STONE,
+            info: Some(Box::new(stone)),
+        }],
+        2,
+    );
+    let owned = [
+        (FIELD_OBJECT_ENTRY, STONE),
+        (FIELD_ITEM_OWNER, ME as u32),
+        (FIELD_ITEM_OWNER + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_CONTAINED, ME as u32),
+        (FIELD_ITEM_CONTAINED + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_STACK_COUNT, 3),
+    ];
+    rig.packets(
+        vec![
+            SessionEvent::ItemCreate {
+                guid: STONE_GUID,
+                container: false,
+                fields: ObjectFields::from_pairs(&owned).into_created(ObjectType::Item),
+            },
+            self_values(&[
+                (FIELD_PLAYER_PACK_SLOT_1, STONE_GUID as u32),
+                (FIELD_PLAYER_PACK_SLOT_1 + 1, (STONE_GUID >> 32) as u32),
+            ]),
+        ],
+        3,
+    );
+    let seq = create_macro(
+        &mut rig,
+        "#showtooltip\n/castsequence [mod:shift] Fireball, Frostbolt",
+    );
+    let rnd = create_macro(
+        &mut rig,
+        "#showtooltip\n/castrandom [mod:shift] Fireball, Frostbolt",
+    );
+    let used = create_macro(&mut rig, "#showtooltip\n/use [mod:shift] Probe Stone");
+    let equip = create_macro(
+        &mut rig,
+        "#showtooltip\n/equipslot [mod:shift] 16 Probe Stone",
+    );
+    set_macro_slots(&mut rig, &[(0, seq), (1, rnd), (2, used), (3, equip)]);
+    for index in [seq, rnd, used, equip] {
+        assert_eq!(
+            macro_spell(&mut rig, index),
+            "nil",
+            "group fails: macro {index}"
+        );
+        assert_eq!(
+            macro_item(&mut rig, index),
+            "nil",
+            "group fails: macro {index}"
+        );
+    }
+    hold_shift(&mut rig, true);
+    rig.run(2);
+    assert_eq!(macro_spell(&mut rig, seq), "Fireball");
+    assert_eq!(macro_spell(&mut rig, rnd), "Fireball");
+    assert_eq!(macro_item(&mut rig, used), "Probe Stone");
+    assert_eq!(
+        answer(&mut rig, "return tostring(GetActionCount(3))"),
+        "3",
+        "the item's stack count through the macro slot"
+    );
+    assert_eq!(macro_item(&mut rig, equip), "Probe Stone");
+    hold_shift(&mut rig, false);
+    rig.run(2);
+    assert_eq!(macro_spell(&mut rig, seq), "nil");
+    assert_eq!(macro_spell(&mut rig, rnd), "nil");
+    assert_eq!(macro_item(&mut rig, used), "nil");
+    assert_eq!(macro_item(&mut rig, equip), "nil");
+}
+
+/// The combo-point leg asks the macro's own unit (`0x80b7ff`), not the locked target.
+#[test]
+fn a_macros_unit_takes_the_combo_point_leg() {
+    const EVISCERATE: u32 = 2098;
+    let Some(mut rig) = macro_rig(vec![book(&[EVISCERATE])]) else {
+        return;
+    };
+    rig.packets(
+        vec![
+            macro_unit(MACRO_ENEMY, MACRO_NEAR),
+            macro_unit(MACRO_OTHER, MACRO_NEAR),
+        ],
+        2,
+    );
+    lock_target(&mut rig, MACRO_ENEMY);
+    rig.run(1);
+    // A main-hand weapon: Eviscerate's equipped-item gate needs a weapon in hand.
+    const WEAPON_ENTRY: u32 = 25;
+    const WEAPON_GUID: u64 = 0x4000_0000_0000_0aaa;
+    rig.packets(
+        vec![
+            SessionEvent::ItemCreate {
+                guid: WEAPON_GUID,
+                container: false,
+                fields: ObjectFields::from_pairs(&[(
+                    benilla_protocol::field::FIELD_OBJECT_ENTRY,
+                    WEAPON_ENTRY,
+                )])
+                .into_created(ObjectType::Item),
+            },
+            self_values(&[
+                (
+                    benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD + 30,
+                    WEAPON_GUID as u32,
+                ),
+                (
+                    benilla_protocol::field::FIELD_PLAYER_INV_SLOT_HEAD + 31,
+                    (WEAPON_GUID >> 32) as u32,
+                ),
+            ]),
+        ],
+        2,
+    );
+    let index = create_macro(&mut rig, "#showtooltip\n/cast [target=focus] Eviscerate");
+    set_macro_slots(&mut rig, &[(0, index)]);
+    rig.app
+        .world_mut()
+        .non_send_resource_mut::<benilla_ui::script::UiScript>()
+        .set_focus_guid(MACRO_OTHER);
+    rig.run(2);
+    // Points banked on the locked target alone: none on the macro's unit.
+    rig.packets(
+        vec![SessionEvent::ComboPoints {
+            target: MACRO_ENEMY,
+            points: 3,
+        }],
+        2,
+    );
+    assert!(
+        !macro_usable(&mut rig, 1),
+        "no combo points on the macro's unit yet"
+    );
+    rig.packets(
+        vec![SessionEvent::ComboPoints {
+            target: MACRO_OTHER,
+            points: 3,
+        }],
+        2,
+    );
+    assert!(
+        macro_usable(&mut rig, 1),
+        "the combo-point leg asks the macro's own unit"
+    );
+}
+
+/// An unknown condition posts its message on the group's first parse only (`0x5f0ed2`, `0x5f0f91`).
+#[test]
+fn an_unknown_condition_posts_its_message_once_not_each_frame() {
+    let Some(mut rig) = macro_rig(vec![book(&[FIREBALL_1])]) else {
+        return;
+    };
+    rig.packets(vec![macro_unit(MACRO_ENEMY, MACRO_NEAR)], 2);
+    lock_target(&mut rig, MACRO_ENEMY);
+    rig.run(1);
+    lua(
+        &mut rig,
+        r#"OPT_ERR = 0
+           local f = CreateFrame('Frame')
+           f:RegisterEvent('CHAT_MSG_SYSTEM')
+           f:SetScript('OnEvent', function(_, _, msg)
+               if msg == 'Unknown macro option: bogus' then OPT_ERR = OPT_ERR + 1 end
+           end)"#,
+    );
+    let index = create_macro(&mut rig, "#showtooltip\n/cast [bogus] Fireball");
+    set_macro_slots(&mut rig, &[(0, index)]);
+    rig.run(3);
+    assert_eq!(
+        answer(&mut rig, "return tostring(OPT_ERR)"),
+        "1",
+        "the first parse posted it"
+    );
+    rig.run(5);
+    assert_eq!(
+        answer(&mut rig, "return tostring(OPT_ERR)"),
+        "1",
+        "no message on later frames"
+    );
+    assert_eq!(macro_spell(&mut rig, 1), "Fireball");
+}
+
 // ── The cast bar (#1281) ─────────────────────────────────────────────────────────────────────────
 
 /// `SMSG_SPELL_START` for our own cast of `spell_id` lasting `ms`.
