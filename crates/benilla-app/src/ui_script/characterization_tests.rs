@@ -2352,6 +2352,7 @@ fn quest_progress_in_both_packet_orders() {
                 kill_credits: [0; 2],
                 quest_items: [0; 6],
                 movement_id: 0,
+                other_display_ids: [0; 3],
             },
             kill_quest_template(),
             self_values(&[(FIELD_PLAYER_QUEST_LOG_1_1, QUEST)]),
@@ -2588,6 +2589,7 @@ fn progress_completed_and_confirm_fire_in_their_packets_turn() {
                 kill_credits: [0; 2],
                 quest_items: [0; 6],
                 movement_id: 0,
+                other_display_ids: [0; 3],
             },
             kill_quest_template(),
             self_values(&[(FIELD_PLAYER_QUEST_LOG_1_1, QUEST)]),
@@ -4899,6 +4901,7 @@ fn creature_answer(entry: u32, name: &str) -> SessionEvent {
         kill_credits: [0; 2],
         quest_items: [0; 6],
         movement_id: 0,
+        other_display_ids: [0; 3],
     }
 }
 
@@ -6058,6 +6061,7 @@ fn family_answer(entry: u32, pet_family: u32) -> SessionEvent {
         kill_credits: [0; 2],
         quest_items: [0; 6],
         movement_id,
+        other_display_ids: [0; 3],
     }
 }
 
@@ -15567,6 +15571,7 @@ fn creature_name(entry: u32, name: &str) -> SessionEvent {
         kill_credits: [0; 2],
         quest_items: [0; 6],
         movement_id: 0,
+        other_display_ids: [0; 3],
     }
 }
 

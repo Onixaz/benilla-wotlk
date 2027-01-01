@@ -95,6 +95,7 @@ pub(super) fn refresh_live_display(
             &Transform,
             Option<Ref<super::model_scale::ModelScale>>,
             Has<super::destructible::DestructibleBuilding>,
+            Option<&super::seen_as::SeenAsCreature>,
         ),
         // A torn-down unit is freed, not rebuilt.
         (
@@ -110,7 +111,7 @@ pub(super) fn refresh_live_display(
     let catalog_new = creatures.as_ref().is_some_and(|c| c.is_added());
     // A building's state model waits on its template.
     let templates_new = buildings.templates.as_ref().is_some_and(|t| t.is_changed());
-    for (entity, guid, mut net, store, applied, height, last_box, tf, model, building) in
+    for (entity, guid, mut net, store, applied, height, last_box, tf, model, building, seen_as) in
         &mut entities
     {
         // Every answer below is a function of these rows and the catalog: with none changed since
@@ -129,7 +130,9 @@ pub(super) fn refresh_live_display(
         let (store, applied, height, model) =
             (&*store, &*applied, height.as_deref(), model.as_deref());
         // ── The display-id swap ──────────────────────────────────────────────────────────────
-        let live = live_display_id(net.kind, store, || buildings.state_display(guid.0, store));
+        let live = seen_as.and_then(|s| s.display_over(store)).or_else(|| {
+            live_display_id(net.kind, store, || buildings.state_display(guid.0, store))
+        });
         if let Some(live) = live {
             if applied.0 != Some(live) {
                 info!(

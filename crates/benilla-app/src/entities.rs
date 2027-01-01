@@ -71,6 +71,8 @@ pub(crate) use item_glow::{enchant_visual, ItemGlows};
 mod mirror_image;
 /// Mounts: a second creature visual the rider's model is re-parented onto, never rebuilt.
 pub(crate) mod mount;
+/// Humanoids drawn as a creature while we hold an aura that says so.
+pub(crate) mod seen_as;
 use mount::reseat_mounts;
 pub(crate) use mount::{local_dismount, queue_drop_own_mount, MountDropped};
 
@@ -989,6 +991,7 @@ impl Plugin for EntitiesPlugin {
         app.add_plugins(UnitPreAnimatePlugin);
         mount::register(app);
         mirror_image::register(app);
+        seen_as::register(app);
         live_display::register(app);
         missile::register(app);
         // The bodies the packets changed, restated after the stream, with the handlers' data.
@@ -1183,6 +1186,8 @@ impl Plugin for EntitiesPlugin {
                     // A building's state change, before the swap reads its new display.
                     destructible::track_building_states
                         .run_if(any_with_component::<destructible::DestructibleBuilding>),
+                    // The unit's creature under our aura, which the swap then draws (`0x72e270`).
+                    seen_as::update_seen_as,
                     refresh_live_display,
                     tick_scale_ease,
                     live_display::heal_rig_starved,

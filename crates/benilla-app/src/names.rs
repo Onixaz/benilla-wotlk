@@ -254,6 +254,8 @@ pub(crate) struct CreatureRecord {
     /// The only model for a unit with no world object, such as a stabled pet; an on-screen unit's
     /// own `UNIT_FIELD_DISPLAYID` wins.
     pub(crate) display_id: u32,
+    /// The template's second to fourth display ids, 0 where unset (record `+0x28`-`+0x30`).
+    pub(crate) other_display_ids: [u32; 3],
     /// The template's health and power multipliers (`0x71b8d0`, `0x71b960`).
     pub(crate) health_modifier: f32,
     pub(crate) power_modifier: f32,
@@ -991,6 +993,7 @@ pub(crate) mod net {
             rank,
             type_flags,
             display_id,
+            other_display_ids,
             civilian,
             racial_leader,
             modifiers,
@@ -1011,7 +1014,7 @@ pub(crate) mod net {
                 type_flags,
                 civilian,
                 racial_leader,
-                (display_id, modifiers, movement_id),
+                ((display_id, other_display_ids), modifiers, movement_id),
                 (kill_credits, quest_items),
                 &mut names,
             );
@@ -1077,7 +1080,11 @@ pub(crate) mod net {
         type_flags: u32,
         civilian: bool,
         racial_leader: bool,
-        (display_id, (health_modifier, power_modifier), movement_id): (u32, (f32, f32), u32),
+        ((display_id, other_display_ids), (health_modifier, power_modifier), movement_id): (
+            (u32, [u32; 3]),
+            (f32, f32),
+            u32,
+        ),
         (kill_credits, quest_items): ([u32; 2], [u32; 6]),
         names: &mut NameCache,
     ) {
@@ -1094,6 +1101,7 @@ pub(crate) mod net {
                 civilian,
                 racial_leader,
                 display_id,
+                other_display_ids,
                 health_modifier,
                 power_modifier,
                 kill_credits,
