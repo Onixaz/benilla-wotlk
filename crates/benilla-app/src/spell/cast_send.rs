@@ -252,6 +252,8 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) summons: Option<Res<'w, super::SummonSlots>>,
     /// The area leg of the player's cast.
     pub(crate) area_gate: crate::area::CastAreaGate<'w>,
+    /// What the inhibit check's other legs read.
+    inhibit: InhibitReads<'w, 's>,
     /// The player's book, which the send's rank pick walks (`0x53d9d0`).
     pub(crate) actions: Option<Res<'w, crate::ui_action::PlayerActions>>,
     /// The pet list, whose head alone re-ranks a pet's cast.
@@ -1106,6 +1108,20 @@ impl CastLadder<'_, '_> {
                 return;
             }
         }
+        let inhibit = Inhibit {
+            reads: &self.inhibit,
+            objects: &self.objects,
+            items: &self.items,
+            actions: self.actions.as_deref(),
+            skill_lines: self.skill_lines.as_deref().map(|s| &*s.catalog),
+            pet_book: self.pet_bar.as_deref().map_or(&[], |b| &b.spells.spells),
+            // `owner_casts` hands the ladder our own context.
+            is_self: ctx.self_guid != Some(pet),
+        };
+        if let Err(leg) = effect_legs(&inhibit, d, 0, ctx, self.spells.as_deref()) {
+            leg.refuse(&attempt, &mut self.press, self.pending.as_mut(), spell_id);
+            return;
+        }
         let fields = ctx.rel.self_store.map(|s| &s.0);
         let catalog = self.spells.as_ref().map(|s| &s.catalog);
         if let Some((reason, mechanic)) = validator::cast_cc_refusal(
@@ -1165,6 +1181,7 @@ impl CastLadder<'_, '_> {
                 .self_store
                 .is_some_and(|store| self.range_units.fights_mounted(store)),
             Some(&cast_caster),
+            &inhibit,
         ) {
             let fail = match arg {
                 Some(arg) => CastFail {
@@ -1174,6 +1191,10 @@ impl CastLadder<'_, '_> {
                 None => CastFail::local(spell_id, reason),
             };
             attempt.refuse(&mut self.press, self.pending.as_mut(), fail, 0);
+            return;
+        }
+        if let Err(leg) = map_legs(&inhibit, d, ctx) {
+            leg.refuse(&attempt, &mut self.press, self.pending.as_mut(), spell_id);
             return;
         }
         // A pet's cast clicks at the same step (`0x80d6de`-`0x80d70f`).
@@ -1594,6 +1615,15 @@ impl CastLadder<'_, '_> {
             skill_lines: self.skill_lines.as_deref().map(|s| &*s.catalog),
             items: Some(&self.items),
         };
+        let inhibit = Inhibit {
+            reads: &self.inhibit,
+            objects: &self.objects,
+            items: &self.items,
+            actions: self.actions.as_deref(),
+            skill_lines: self.skill_lines.as_deref().map(|s| &*s.catalog),
+            pet_book: self.pet_bar.as_deref().map_or(&[], |b| &b.spells.spells),
+            is_self: true,
+        };
         send_spell_cast(
             spell_id,
             ctx,
@@ -1633,6 +1663,7 @@ impl CastLadder<'_, '_> {
             &mut self.press,
             refusal_selects,
             chained,
+            &inhibit,
         );
     }
 }
@@ -1803,6 +1834,7 @@ fn send_spell_cast(
     refusal_selects: bool,
     // A chained cast (`0x805587`), which skips the action button's auto-repeat re-press toggle.
     chained: bool,
+    inhibit: &Inhibit,
 ) {
     let now = Instant::now();
     let def = spells.and_then(|s| s.catalog.get(spell_id));
@@ -2252,6 +2284,17 @@ fn send_spell_cast(
             }
         }
     }
+    // The effect loop and the spell-in-progress leg, between power and crowd control.
+    if let Some(d) = def {
+        let item = match commit {
+            CastCommit::Item { entry, .. } => entry,
+            CastCommit::Spell | CastCommit::Pet { .. } => 0,
+        };
+        if let Err(leg) = effect_legs(inhibit, d, item, ctx, spells) {
+            leg.refuse(&attempt, press, pending, spell_id);
+            return;
+        }
+    }
     // The validator's six crowd-control arms sit above its mounted block: a stunned mounted
     // caster reads the stun.
     let self_fields = ctx.rel.self_store.map(|s| &s.0);
@@ -2326,6 +2369,7 @@ fn send_spell_cast(
         area_gate,
         false,
         cast_caster.as_ref(),
+        inhibit,
     ) {
         Ok(prelude) => prelude,
         Err((reason, arg)) => {
@@ -2349,6 +2393,11 @@ fn send_spell_cast(
             CastFail::local(spell_id, reason),
             0,
         );
+        return;
+    }
+    // The battleground, raid and tame legs, the inhibit check's last.
+    if let Some(Err(leg)) = def.map(|d| map_legs(inhibit, d, ctx)) {
+        leg.refuse(&attempt, press, pending, spell_id);
         return;
     }
     // The attempt's click, past the range and crowd-control rungs and above the target resolve, the cursor and the send (`0x80d6de`-`0x80d70f`).
@@ -3468,9 +3517,284 @@ fn flying_refusal(
     has_time || d.aura_interrupt_flags & 0x18 != 0
 }
 
+/// What the inhibit check (`0x739650`) reads besides the cast context and the book.
+#[derive(SystemParam)]
+struct InhibitReads<'w, 's> {
+    clock: Option<Res<'w, crate::minimap::ClientGameTime>>,
+    factions: Option<Res<'w, crate::target::Factions>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
+    map: crate::ui_items::ArenaMap<'w>,
+    names: Option<Res<'w, crate::names::NameCache>>,
+    families: Option<Res<'w, crate::ui_pet_stats::PetFamilyTables>>,
+    /// Each unit's client-side sheath state (`[unit+0xb5c]`).
+    drivers: Query<'w, 's, &'static crate::creature_anim::AnimDriver>,
+}
+
+/// One cast's view of [`InhibitReads`], its casting unit and what that unit and its pet know.
+struct Inhibit<'a> {
+    reads: &'a InhibitReads<'a, 'a>,
+    objects: &'a Objects<'a, 'a>,
+    items: &'a Items,
+    actions: Option<&'a crate::ui_action::PlayerActions>,
+    skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
+    pet_book: &'a [benilla_protocol::messages::PetActionEntry],
+    /// Whether the casting unit (`0x80d6d1`, `ctx.self_guid`) is our player rather than the pet.
+    is_self: bool,
+}
+
+impl Inhibit<'_> {
+    /// Whether the pet `pet` knows `spell_id` or a higher rank of it (`0x7260e0`, `0x726160`).
+    fn pet_knows(
+        &self,
+        pet: &benilla_protocol::ObjectFields,
+        spell_id: u32,
+        spells: &Spells,
+    ) -> bool {
+        let known = |s: u32| {
+            self.pet_book.iter().any(|w| w.action() == s)
+                && spells.catalog.get(s).is_some_and(|d| d.in_pet_book())
+        };
+        if known(spell_id) {
+            return true;
+        }
+        let Some(lines) = self.skill_lines else {
+            return false;
+        };
+        match self.family_lines(pet) {
+            Some(family) => lines.pet_higher_rank_known(spell_id, family, known),
+            None => lines.higher_rank_known_by(
+                spell_id,
+                pet.unit_race().unwrap_or(0),
+                pet.unit_class().unwrap_or(0),
+                known,
+            ),
+        }
+    }
+
+    /// The two skill lines of the pet's creature family, `None` without a cached creature record.
+    fn family_lines(&self, pet: &benilla_protocol::ObjectFields) -> Option<[u32; 2]> {
+        let entry = pet.object_entry().filter(|&e| e != 0)?;
+        let record = self.reads.names.as_deref()?.creature_record(entry)?;
+        let families = &self.reads.families.as_deref()?.families;
+        families.get(record.pet_family).map(|f| f.skill_lines)
+    }
+
+    /// The pet-learn test (`0x720b30`): whether the pet has an ability row for `spell_id`, `None`
+    /// while a table it reads is not here.
+    fn pet_can_learn(
+        &self,
+        pet: &benilla_protocol::ObjectFields,
+        spell_id: u32,
+        spells: &Spells,
+    ) -> Option<bool> {
+        if spells.catalog.get(spell_id).is_none() {
+            return Some(false);
+        }
+        let lines = self.skill_lines?;
+        let entry = pet.object_entry().filter(|&e| e != 0);
+        Some(match entry {
+            // A creature's family lines; an unanswered record is not judged.
+            Some(entry) => {
+                let record = self.reads.names.as_deref()?.creature_record(entry)?;
+                let families = &self.reads.families.as_deref()?.families;
+                families
+                    .get(record.pet_family)
+                    .is_some_and(|f| lines.pet_ability(spell_id, f.skill_lines).is_some())
+            }
+            None => lines
+                .ability(
+                    spell_id,
+                    pet.unit_race().unwrap_or(0),
+                    pet.unit_class().unwrap_or(0),
+                )
+                .is_some(),
+        })
+    }
+
+    /// Whether the casting unit knows `spell_id` or a higher rank of it: our book for us, the pet
+    /// book for our pet, nothing for another unit (`0x7260e0`).
+    fn caster_knows(
+        &self,
+        unit: &benilla_protocol::ObjectFields,
+        spell_id: u32,
+        spells: &Spells,
+    ) -> bool {
+        if !self.is_self {
+            return self.pet_knows(unit, spell_id, spells);
+        }
+        let Some(actions) = self.actions else {
+            return false;
+        };
+        actions.spells.contains(&spell_id)
+            || self.skill_lines.is_some_and(|lines| {
+                lines.higher_rank_known(
+                    spell_id,
+                    unit.unit_race().unwrap_or(0),
+                    unit.unit_class().unwrap_or(0),
+                    &actions.spells,
+                )
+            })
+    }
+}
+
+/// A leg's refusal: a UI error line (`0x5216f0`), a cast failure (`0x808200`), or both in turn.
+struct LegRefusal {
+    line: Option<crate::ui_action::UiError>,
+    reason: Option<u8>,
+}
+
+impl LegRefusal {
+    fn fail(reason: u8) -> Self {
+        Self {
+            line: None,
+            reason: Some(reason),
+        }
+    }
+
+    /// The line, then the quiet `DONT_REPORT` failure (`0x739a96`, `0x73a4ee`).
+    fn reported(line: crate::ui_action::UiError) -> Self {
+        Self {
+            line: Some(line),
+            reason: Some(benilla_protocol::messages::wotlk_cast_fail_shared(0x1b)),
+        }
+    }
+
+    fn refuse(
+        self,
+        attempt: &Attempt,
+        press: &mut crate::ui_cast::PressSignals,
+        pending: &mut crate::spell::PendingCast,
+        spell_id: u32,
+    ) {
+        debug!(
+            "ui_action: cast {spell_id} refused locally — an inhibit leg ({:?}, {:?})",
+            self.reason,
+            self.line.as_ref().map(|l| l.key),
+        );
+        if let Some(line) = self.line {
+            crate::ui_action::signals::SignalSink::line(press, line);
+        }
+        if let Some(reason) = self.reason {
+            attempt.refuse(press, pending, CastFail::local(spell_id, reason), 0);
+        }
+    }
+}
+
+/// The legs between power and crowd control (`0x7397d0`-`0x7399dd`): the loop over the three
+/// effects, then our spell-in-progress bit.
+fn effect_legs(
+    inhibit: &Inhibit,
+    d: &benilla_formats::SpellDisplay,
+    item_entry: u32,
+    ctx: &cast_target::CastContext,
+    spells: Option<&Spells>,
+) -> Result<(), LegRefusal> {
+    use crate::ui_action::UiError;
+    let Some(unit) = ctx.rel.self_store.map(|s| &s.0) else {
+        return Ok(());
+    };
+    let held = unit.unit_charm().or_else(|| unit.unit_summon());
+    for effect in 0..3 {
+        // A learn of what the caster knows (`0x7397e5`-`0x739880`); one with no trigger spell
+        // teaches the item's learn-trigger (6) spell.
+        if d.effects[effect] == benilla_formats::SPELL_EFFECT_LEARN_SPELL {
+            let taught = match d.effect_trigger_spell[effect] {
+                0 => inhibit
+                    .items
+                    .template_cached(item_entry)
+                    .and_then(|t| t.spells.iter().find(|s| s.trigger == 6))
+                    .map_or(0, |s| s.spell_id),
+                id => id,
+            };
+            if let Some(spells) =
+                spells.filter(|s| taught != 0 && inhibit.caster_knows(unit, taught, s))
+            {
+                let name = spells
+                    .catalog
+                    .get(taught)
+                    .map_or("UNKNOWN", |s| s.name.as_str());
+                return Err(LegRefusal {
+                    line: Some(UiError::s("ERR_SPELL_ALREADY_KNOWN_S", name)),
+                    reason: None,
+                });
+            }
+        }
+        if let Some(reason) =
+            validator::cast_control_refusal(d, effect, unit.unit_charm(), unit.unit_summon())
+        {
+            return Err(LegRefusal::fail(reason));
+        }
+        // A pet-targeted effect with no pet (`0x7398e2`, `0x739a4d`), and a pet learn the pet
+        // cannot take or knows (`0x7398fd`-`0x739a96`).
+        if !validator::targets_pet(d, effect) {
+            continue;
+        }
+        let Some(pet) = held else {
+            return Err(LegRefusal::fail(
+                benilla_protocol::messages::wotlk_cast_fail_shared(0x54),
+            ));
+        };
+        if d.effects[effect] != benilla_formats::SPELL_EFFECT_LEARN_SPELL {
+            continue;
+        }
+        let (Some(pet), Some(spells)) =
+            (inhibit.objects.object(pet).filter(|p| p.is_unit()), spells)
+        else {
+            continue;
+        };
+        let taught = d.effect_trigger_spell[effect];
+        match inhibit.pet_can_learn(pet, taught, spells) {
+            Some(false) => {
+                return Err(LegRefusal::fail(
+                    benilla_protocol::messages::wotlk_cast_fail_shared(0x6b),
+                ))
+            }
+            Some(true) if inhibit.pet_knows(pet, taught, spells) => {
+                return Err(LegRefusal::reported(UiError::s(
+                    "ERR_PET_SPELL_ALREADY_KNOWN_S",
+                    d.name.as_str(),
+                )));
+            }
+            _ => {}
+        }
+    }
+    // A living player's `PLAYER_FIELD_BYTES & 0x4` (`0x739992`-`0x7399b4`).
+    if inhibit.is_self
+        && unit.unit_health().is_some_and(|h| h > 0)
+        && unit.player_field_flags() & 0x4 != 0
+    {
+        return Err(LegRefusal::fail(
+            benilla_protocol::messages::wotlk_cast_fail_shared(0x69),
+        ));
+    }
+    Ok(())
+}
+
+/// The inhibit check's last legs (`0x73a443`-`0x73a500`): battlegrounds, raid instances, and our
+/// own failing tame.
+fn map_legs(
+    inhibit: &Inhibit,
+    d: &benilla_formats::SpellDisplay,
+    ctx: &cast_target::CastContext,
+) -> Result<(), LegRefusal> {
+    if let Some(reason) = validator::cast_map_refusal(d, inhibit.reads.map.instance_type()) {
+        return Err(LegRefusal::fail(reason));
+    }
+    if inhibit.is_self
+        && d.attributes_ex2 & 0x1_0000 != 0
+        && ctx
+            .rel
+            .self_store
+            .is_some_and(|s| s.0.player_field_flags() & 0x1 != 0)
+    {
+        return Err(LegRefusal::reported(crate::ui_pet::tame_failure_line(2)));
+    }
+    Ok(())
+}
+
 /// The cast attempt's legs after crowd control (`0x739650`), on `ctx`'s caster, ours or the pet's:
-/// mounted, seated, water, moving, form, stealth, the caster aura legs and the area, the first
-/// refusal ending it, else what the send does first.
+/// sheath, mount-required, mounted, seated, time of day, water, moving, form, stealth, the caster
+/// aura legs, reputation and the area, the first refusal ending it, else what the send does first.
 #[allow(clippy::too_many_arguments)] // the caster's facts and the tables the legs read
 fn inhibit_legs(
     spell_id: u32,
@@ -3481,7 +3805,23 @@ fn inhibit_legs(
     area_gate: &crate::area::CastAreaGate,
     fights_mounted: bool,
     cast_caster: Option<&crate::spell::CastTimeCaster>,
+    inhibit: &Inhibit,
 ) -> Result<CastPrelude, Refusal> {
+    if let Some(d) = def {
+        // No driver yet is not judged.
+        let sheathed = ctx
+            .self_guid
+            .and_then(|g| inhibit.objects.entity(g))
+            .and_then(|e| inhibit.reads.drivers.get(e).ok())
+            .is_some_and(|drv| drv.sheath_state() == Some(0));
+        let mounted = ctx.rel.self_store.is_none_or(|s| s.0.unit_is_mounted());
+        if let Some(reason) = validator::cast_sheath_refusal(d, sheathed)
+            .or_else(|| validator::cast_unmounted_refusal(d, mounted))
+        {
+            debug!("ui_action: cast {spell_id} refused locally — sheath or mount ({reason:#x})");
+            return Err((reason, None));
+        }
+    }
     let dismount = mounted_leg(
         spell_id,
         def,
@@ -3492,6 +3832,15 @@ fn inhibit_legs(
     .map_err(|reason| (reason, None))?;
     let stand = seated_leg(spell_id, def, ctx.stand_state, ctx.auto_stand)
         .map_err(|reason| (reason, None))?;
+    // The time-of-day legs (`0x739efc`); an unset clock is not judged.
+    let now = inhibit.reads.clock.as_deref().and_then(|c| c.now());
+    if let Some(reason) = def
+        .zip(now)
+        .and_then(|(d, t)| validator::cast_daytime_refusal(d, t.hour, t.minute))
+    {
+        debug!("ui_action: cast {spell_id} refused locally — time of day ({reason:#x})");
+        return Err((reason, None));
+    }
     // The water leg (`0x739f6a`): 0x50 "Cannot use while swimming" for mounts, Travel Form and food,
     // 0x58 "Can only use while swimming" for Aquatic Form.
     if let Some(reason) = validator::cast_water_refusal(ctx.self_swimming, def) {
@@ -3544,6 +3893,22 @@ fn inhibit_legs(
             validator::cast_aura_refusal(d, sp, &store.0, ctx.self_auras, &mut waived)
         {
             debug!("ui_action: cast {spell_id} refused locally — a caster aura leg ({reason:#x})");
+            return Err((reason, None));
+        }
+    }
+    // The reputation leg (`0x73a2a4`), on our standing whoever casts; no tables, no verdict.
+    let factions = inhibit.reads.factions.as_deref();
+    if let (Some(d), Some(factions), Some(reputations)) =
+        (def, factions, inhibit.reads.reputations.as_deref())
+    {
+        let standing = |faction: u32| {
+            factions
+                .catalog()
+                .faction_row(faction)
+                .map_or(0, |row| reputations.standing(row.rep_index))
+        };
+        if let Some(reason) = validator::cast_reputation_refusal(d, standing) {
+            debug!("ui_action: cast {spell_id} refused locally — reputation ({reason:#x})");
             return Err((reason, None));
         }
     }
@@ -9931,5 +10296,546 @@ mod tests {
             ),
             "the form's cancel alone: {sent:?}"
         );
+    }
+
+    // ── The inhibit check's legs (`0x739650`) through the press ──
+
+    /// What one press of a leg's spell did.
+    #[derive(Debug, Default, PartialEq)]
+    struct Pressed {
+        /// The refusals' reasons, as the wire numbers them on 12340.
+        reasons: Vec<u8>,
+        lines: Vec<crate::ui_action::UiError>,
+        sent: bool,
+    }
+
+    const LEG: u32 = 9300;
+    const TAUGHT: u32 = 9301;
+    const ME: u64 = 0x0000_0000_0000_0007;
+    const MY_PET: u64 = 0xF140_0000_0000_0030;
+
+    fn wire(reason: u8) -> u8 {
+        benilla_protocol::messages::wotlk_cast_fail_shared(reason)
+    }
+
+    fn unit_guid(field: u16, guid: u64) -> [(u16, u32); 2] {
+        [(field, guid as u32), (field + 1, (guid >> 32) as u32)]
+    }
+
+    /// Press `LEG`, whose row is `def`, as us or as our pet. `mine` adds to our descriptor and
+    /// `pet` to the pet's; `seat` adds the tables the leg reads.
+    fn press_leg(
+        as_pet: bool,
+        def: impl Fn() -> benilla_formats::SpellDisplay,
+        mine: &[(u16, u32)],
+        pet: &[(u16, u32)],
+        seat: impl FnOnce(&mut World, Entity),
+    ) -> Pressed {
+        press_leg_as(as_pet, CastCommit::Spell, def, mine, pet, seat)
+    }
+
+    fn press_leg_as(
+        as_pet: bool,
+        commit: CastCommit,
+        def: impl Fn() -> benilla_formats::SpellDisplay,
+        mine: &[(u16, u32)],
+        pet: &[(u16, u32)],
+        seat: impl FnOnce(&mut World, Entity),
+    ) -> Pressed {
+        use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH};
+        use benilla_protocol::ObjectFields;
+        let store = |object_type: u32, extra: &[(u16, u32)]| {
+            let mut pairs = std::collections::BTreeMap::from([
+                (FIELD_OBJECT_TYPE, object_type),
+                (FIELD_UNIT_HEALTH, 100),
+            ]);
+            pairs.extend(extra.iter().copied());
+            let pairs: Vec<_> = pairs.into_iter().collect();
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&pairs))
+        };
+        let (mut world, rx) = world();
+        let me = world.spawn((SelfPlayer, store(0x19, mine))).id();
+        let pet_entity = world.spawn(store(0x9, pet)).id();
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
+        let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
+        index.0.insert(ME, me);
+        index.0.insert(MY_PET, pet_entity);
+        let mut spells = Spells::empty_for_tests();
+        let taught = benilla_formats::SpellDisplay {
+            name: "Taught".into(),
+            ..Default::default()
+        };
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(LEG, def()), (TAUGHT, taught)].into_iter().collect(),
+        );
+        world.insert_resource(spells);
+        seat(&mut world, if as_pet { pet_entity } else { me });
+        let caster = if as_pet { pet_entity } else { me };
+        world
+            .run_system_once(
+                move |mut ladder: CastLadder, stores: Query<&benilla_session::net::ObjectStore>| {
+                    let guid = if as_pet { MY_PET } else { ME };
+                    let ctx = cast_target::CastContext {
+                        self_guid: Some(guid),
+                        rel: cast_target::TargetRelations {
+                            self_store: stores.get(caster).ok(),
+                            ..ctx().rel
+                        },
+                        ..ctx()
+                    };
+                    if as_pet {
+                        ladder.send_pet(LEG, &ctx, MY_PET);
+                    } else {
+                        ladder.send(LEG, &ctx, commit);
+                    }
+                },
+            )
+            .expect("the ladder runs as a one-shot system");
+        let lines = world
+            .resource::<crate::ui_cast::PressEdges>()
+            .waiting()
+            .iter()
+            .filter_map(|e| match e {
+                crate::ui_cast::CastBarEdge::Line(line) => Some(line.clone()),
+                _ => None,
+            })
+            .collect();
+        let reasons = crate::ui_action::take_refusals(&mut world)
+            .into_iter()
+            .map(|f| f.reason)
+            .collect();
+        let sent = rx.try_iter().any(|c| {
+            matches!(c, ClientCommand::CastSpell { spell_id, .. }
+                | ClientCommand::PetCastSpell { spell_id, .. }
+                | ClientCommand::UseItem { spell_id, .. } if spell_id == LEG)
+        });
+        Pressed {
+            reasons,
+            lines,
+            sent,
+        }
+    }
+
+    fn sends() -> Pressed {
+        Pressed {
+            sent: true,
+            ..Default::default()
+        }
+    }
+
+    fn refuses(reason: u8) -> Pressed {
+        Pressed {
+            reasons: vec![wire(reason)],
+            ..Default::default()
+        }
+    }
+
+    fn row() -> benilla_formats::SpellDisplay {
+        Default::default()
+    }
+
+    fn no_seat(_: &mut World, _: Entity) {}
+
+    fn knows(ids: &'static [u32]) -> impl FnOnce(&mut World, Entity) {
+        move |world, _| {
+            world.insert_resource(crate::ui_action::PlayerActions {
+                spells: ids.iter().copied().collect(),
+                ..Default::default()
+            });
+        }
+    }
+
+    /// `0x7397e5`-`0x739880`: a learn of a known spell shows `ERR_SPELL_ALREADY_KNOWN_S` and no
+    /// cast failure; without a trigger spell it reads the item's learn-trigger block.
+    #[test]
+    fn a_learn_of_a_known_spell_is_refused_with_its_line_alone() {
+        let already = Pressed {
+            lines: vec![crate::ui_action::UiError::s(
+                "ERR_SPELL_ALREADY_KNOWN_S",
+                "Taught",
+            )],
+            ..Default::default()
+        };
+        let learn = |trigger| {
+            move || benilla_formats::SpellDisplay {
+                effects: [36, 0, 0],
+                effect_trigger_spell: [trigger, 0, 0],
+                ..row()
+            }
+        };
+        let run = |known| press_leg(false, learn(TAUGHT), &[], &[], knows(known));
+        assert_eq!(run(&[TAUGHT]), already);
+        assert_eq!(run(&[]), sends());
+
+        const ENTRY: u32 = 7000;
+        let recipe = CastCommit::Item {
+            bag_index: 255,
+            slot: 24,
+            entry: ENTRY,
+            item_guid: 0x4000_0000_0000_0043,
+            on_object: None,
+        };
+        let from_item = |known: &'static [u32]| {
+            press_leg_as(false, recipe, learn(0), &[], &[], |world, me| {
+                knows(known)(world, me);
+                let block = |index, spell_id, trigger| benilla_protocol::messages::ItemSpellEntry {
+                    index,
+                    spell_id,
+                    trigger,
+                    charges: 0,
+                    cooldown_ms: -1,
+                    category: 0,
+                    category_cooldown_ms: -1,
+                };
+                let mut info = crate::items::test_template("Recipe");
+                info.spells = vec![block(0, LEG, 0), block(1, TAUGHT, 6)];
+                world
+                    .resource_mut::<Items>()
+                    .insert_template(ENTRY, Some(info));
+            })
+        };
+        assert_eq!(from_item(&[TAUGHT]), already);
+        assert_eq!(from_item(&[]), sends());
+    }
+
+    /// `0x739892`-`0x7398c6`: a summon, tame, charm or possess with a charm or summon held, on the
+    /// casting unit, unless `AttributesEx & 0x1`.
+    #[test]
+    fn a_control_effect_is_refused_while_a_unit_is_held() {
+        use benilla_protocol::field::{FIELD_UNIT_CHARM, FIELD_UNIT_SUMMON};
+        let summon = || benilla_formats::SpellDisplay {
+            effects: [56, 0, 0],
+            ..row()
+        };
+        let tame = || benilla_formats::SpellDisplay {
+            effects: [0, 55, 0],
+            ..row()
+        };
+        let charm = || benilla_formats::SpellDisplay {
+            effect_apply_aura: [0, 0, 6],
+            ..row()
+        };
+        let possess = || benilla_formats::SpellDisplay {
+            effect_apply_aura: [2, 0, 0],
+            ..row()
+        };
+        let summoned = unit_guid(FIELD_UNIT_SUMMON, MY_PET);
+        let charmed = unit_guid(FIELD_UNIT_CHARM, 0x99);
+        for as_pet in [false, true] {
+            let run = |def: &dyn Fn() -> benilla_formats::SpellDisplay, held: &[(u16, u32)]| {
+                let (mine, pet): (&[_], &[_]) = if as_pet { (&[], held) } else { (held, &[]) };
+                press_leg(as_pet, def, mine, pet, no_seat)
+            };
+            let defs: [&dyn Fn() -> benilla_formats::SpellDisplay; 4] =
+                [&summon, &tame, &charm, &possess];
+            for def in defs {
+                assert_eq!(run(def, &[]), sends(), "nothing held, pet {as_pet}");
+                assert_eq!(run(def, &summoned), refuses(0x07), "pet {as_pet}");
+                assert_eq!(run(def, &charmed), refuses(0x06), "pet {as_pet}");
+            }
+            let dismisses = || benilla_formats::SpellDisplay {
+                attributes_ex: 0x1,
+                ..summon()
+            };
+            assert_eq!(run(&dismisses, &summoned), sends());
+        }
+        // The casting unit's own fields: our summon says nothing of the pet's.
+        assert_eq!(press_leg(true, summon, &summoned, &[], no_seat), sends());
+    }
+
+    /// `0x7398cc`-`0x739a4d`: an implicit pet target with no pet.
+    #[test]
+    fn a_pet_target_without_a_pet_is_refused() {
+        use benilla_protocol::field::FIELD_UNIT_SUMMON;
+        let def = || benilla_formats::SpellDisplay {
+            effect_implicit_target_b: [0, 5, 0],
+            ..row()
+        };
+        let summoned = unit_guid(FIELD_UNIT_SUMMON, MY_PET);
+        assert_eq!(press_leg(false, def, &[], &[], no_seat), refuses(0x54));
+        assert_eq!(press_leg(false, def, &summoned, &[], no_seat), sends());
+        assert_eq!(press_leg(true, def, &summoned, &[], no_seat), refuses(0x54));
+        assert_eq!(press_leg(true, def, &[], &summoned, no_seat), sends());
+    }
+
+    /// `0x7398fd`-`0x739a96`: a pet learn the pet has no ability row for, or knows.
+    #[test]
+    fn a_pet_learn_is_refused_when_the_pet_cannot_or_need_not_learn() {
+        use benilla_protocol::field::FIELD_UNIT_SUMMON;
+        let def = || benilla_formats::SpellDisplay {
+            name: "Teach".into(),
+            effects: [36, 0, 0],
+            effect_implicit_target_a: [5, 0, 0],
+            effect_trigger_spell: [TAUGHT, 0, 0],
+            ..row()
+        };
+        let summoned = unit_guid(FIELD_UNIT_SUMMON, MY_PET);
+        let run = |has_row: bool, known: bool| {
+            press_leg(false, def, &summoned, &[], |world, _| {
+                let ability = benilla_formats::SlaInfo {
+                    skill_id: 1,
+                    req_skill_value: 0,
+                    forward_spell_id: 0,
+                    trivial_low: 0,
+                    trivial_high: 0,
+                };
+                let rows = has_row.then_some((TAUGHT, ability));
+                world.insert_resource(crate::ui_spellbook::SkillLines {
+                    catalog: std::sync::Arc::new(
+                        benilla_formats::SkillLineCatalog::from_abilities(rows),
+                    ),
+                });
+                let mut bar = crate::ui_pet::PetBar::default();
+                if known {
+                    bar.spells.spells =
+                        vec![benilla_protocol::messages::PetActionEntry { packed: TAUGHT }];
+                }
+                world.insert_resource(bar);
+            })
+        };
+        assert_eq!(run(true, false), sends());
+        assert_eq!(run(false, false), refuses(0x6b));
+        assert_eq!(
+            run(true, true),
+            Pressed {
+                lines: vec![crate::ui_action::UiError::s(
+                    "ERR_PET_SPELL_ALREADY_KNOWN_S",
+                    "Teach",
+                )],
+                ..refuses(0x1b)
+            }
+        );
+    }
+
+    /// `0x739992`-`0x7399b4`: a living player's `PLAYER_FIELD_BYTES & 0x4`; a pet has no such bit.
+    #[test]
+    fn a_player_with_a_spell_in_progress_is_refused() {
+        use benilla_protocol::field::{FIELD_PLAYER_FIELD_BYTES, FIELD_UNIT_HEALTH};
+        let busy = [(FIELD_PLAYER_FIELD_BYTES, 0x4)];
+        assert_eq!(press_leg(false, row, &busy, &[], no_seat), refuses(0x69));
+        assert_eq!(press_leg(false, row, &[], &[], no_seat), sends());
+        let dead = [(FIELD_PLAYER_FIELD_BYTES, 0x4), (FIELD_UNIT_HEALTH, 0)];
+        assert!(!press_leg(false, row, &dead, &[], no_seat)
+            .reasons
+            .contains(&wire(0x69)));
+        assert_eq!(press_leg(true, row, &busy, &busy, no_seat), sends());
+    }
+
+    /// `0x739d86`-`0x739df6`: weapons put away, by the casting unit's own driver.
+    #[test]
+    fn a_sheathed_caster_is_refused_a_spell_that_sheathing_interrupts() {
+        let aura = || benilla_formats::SpellDisplay {
+            aura_interrupt_flags: 0x200,
+            ..row()
+        };
+        let channel = || benilla_formats::SpellDisplay {
+            attributes_ex: 0x4,
+            channel_interrupt_flags: 0x200,
+            ..row()
+        };
+        let sheath = |state: u8| {
+            move |world: &mut World, caster: Entity| {
+                world
+                    .entity_mut(caster)
+                    .insert(crate::creature_anim::AnimDriver::sheathed_as(state));
+            }
+        };
+        for as_pet in [false, true] {
+            let defs: [&dyn Fn() -> benilla_formats::SpellDisplay; 2] = [&aura, &channel];
+            for def in defs {
+                let run = |state| press_leg(as_pet, def, &[], &[], sheath(state));
+                assert_eq!(run(0), refuses(0x48), "pet {as_pet}");
+                assert_eq!(run(1), sends(), "pet {as_pet}");
+            }
+        }
+    }
+
+    /// `0x739df9`-`0x739e67`: a spell that dismounting interrupts, cast on foot.
+    #[test]
+    fn an_unmounted_caster_is_refused_a_mounted_only_spell() {
+        use benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
+        // `0x01000000` keeps the mounted block from dismounting the mounted press.
+        let aura = || benilla_formats::SpellDisplay {
+            attributes: 0x0100_0000,
+            aura_interrupt_flags: 0x40,
+            ..row()
+        };
+        let channel = || benilla_formats::SpellDisplay {
+            attributes: 0x0100_0000,
+            attributes_ex: 0x4,
+            channel_interrupt_flags: 0x40,
+            ..row()
+        };
+        let mounted = [(FIELD_UNIT_MOUNTDISPLAYID, 2404)];
+        for as_pet in [false, true] {
+            let defs: [&dyn Fn() -> benilla_formats::SpellDisplay; 2] = [&aura, &channel];
+            for def in defs {
+                let run = |held: &[(u16, u32)]| press_leg(as_pet, def, held, held, no_seat);
+                assert_eq!(run(&[]), refuses(0x5b), "pet {as_pet}");
+                assert_eq!(run(&mounted), sends(), "pet {as_pet}");
+            }
+        }
+    }
+
+    /// `0x739efc`-`0x739f67` with day from 05:30 to 21:00 (`0x4c9850`), on the game clock.
+    #[test]
+    fn the_time_of_day_legs_read_the_game_clock_at_their_boundary_minutes() {
+        let day_only = || benilla_formats::SpellDisplay {
+            attributes: 0x1000,
+            ..row()
+        };
+        let night_only = || benilla_formats::SpellDisplay {
+            attributes: 0x2000,
+            ..row()
+        };
+        let at = |hour, minute| {
+            move |world: &mut World, _: Entity| {
+                world.insert_resource(crate::minimap::ClientGameTime::at(
+                    benilla_ui::script::WowTime {
+                        minute,
+                        hour,
+                        ..benilla_ui::script::WowTime::decode(0)
+                    },
+                ));
+            }
+        };
+        for as_pet in [false, true] {
+            for (hour, minute, day) in [
+                (5, 29, false),
+                (5, 30, true),
+                (20, 59, true),
+                (21, 0, false),
+            ] {
+                let run = |def: &dyn Fn() -> benilla_formats::SpellDisplay| {
+                    press_leg(as_pet, def, &[], &[], at(hour, minute))
+                };
+                let (day_spell, night_spell) = if day {
+                    (sends(), refuses(0x5c))
+                } else {
+                    (refuses(0x59), sends())
+                };
+                assert_eq!(run(&day_only), day_spell, "{hour}:{minute} pet {as_pet}");
+                assert_eq!(
+                    run(&night_only),
+                    night_spell,
+                    "{hour}:{minute} pet {as_pet}"
+                );
+            }
+        }
+        // An unset clock is not judged.
+        assert_eq!(press_leg(false, day_only, &[], &[], no_seat), sends());
+    }
+
+    /// `0x73a2a4`-`0x73a2e6`: our standing under `MinReputation`'s floor, whoever casts.
+    #[test]
+    fn a_standing_below_the_required_rank_is_refused() {
+        const FACTION: u32 = 570;
+        let seat = |world: &mut World, _: Entity| {
+            let catalog =
+                benilla_formats::FactionCatalog::from_rows(Default::default(), Default::default())
+                    .with_faction(FACTION, None);
+            world.insert_resource(crate::target::Factions::from_catalog(catalog));
+            world.insert_resource(Reputations(
+                Vec::new(),
+                Vec::new(),
+                benilla_session::net::FactionSlots::ZERO,
+            ));
+        };
+        // Standing 0 is Neutral, rank 3.
+        let needs = |rank| {
+            move || benilla_formats::SpellDisplay {
+                min_faction_id: FACTION,
+                min_reputation: rank,
+                ..row()
+            }
+        };
+        for as_pet in [false, true] {
+            assert_eq!(press_leg(as_pet, needs(4), &[], &[], seat), refuses(0x95));
+            assert_eq!(press_leg(as_pet, needs(3), &[], &[], seat), sends());
+        }
+        assert_eq!(press_leg(false, needs(4), &[], &[], no_seat), sends());
+    }
+
+    /// A current map of `instance_type`.
+    fn on_map(instance_type: u32) -> impl FnOnce(&mut World, Entity) {
+        move |world, _| {
+            world.insert_resource(benilla_world::world_map::CurrentMap(1));
+            world.insert_resource(benilla_assets::MapCatalogRes(
+                benilla_formats::MapCatalog::from_instance_types([(1, instance_type)]),
+            ));
+        }
+    }
+
+    /// `0x73a443`-`0x73a4c8`: battleground-only spells elsewhere, and spells barred in a raid.
+    #[test]
+    fn the_map_legs_read_the_instance_type() {
+        let battleground = || benilla_formats::SpellDisplay {
+            attributes_ex3: 0x800,
+            ..row()
+        };
+        let no_raid = || benilla_formats::SpellDisplay {
+            attributes_ex6: 0x800,
+            ..row()
+        };
+        for as_pet in [false, true] {
+            let run = |def: &dyn Fn() -> benilla_formats::SpellDisplay, kind| {
+                press_leg(as_pet, def, &[], &[], on_map(kind))
+            };
+            assert_eq!(run(&battleground, 0), refuses(0x8e), "pet {as_pet}");
+            assert_eq!(run(&battleground, 3), sends(), "pet {as_pet}");
+            assert_eq!(run(&no_raid, 2), refuses(0xa7), "pet {as_pet}");
+            assert_eq!(run(&no_raid, 1), sends(), "pet {as_pet}");
+        }
+    }
+
+    /// `0x73a4cb`-`0x73a500`: our tame with `PLAYER_FIELD_BYTES & 0x1` shows `PETTAME_` reason 2.
+    #[test]
+    fn a_failing_tame_is_refused_with_its_line() {
+        use benilla_protocol::field::FIELD_PLAYER_FIELD_BYTES;
+        let def = || benilla_formats::SpellDisplay {
+            attributes_ex2: 0x1_0000,
+            ..row()
+        };
+        let flagged = [(FIELD_PLAYER_FIELD_BYTES, 0x1)];
+        assert_eq!(
+            press_leg(false, def, &flagged, &[], no_seat),
+            Pressed {
+                lines: vec![crate::ui_pet::tame_failure_line(2)],
+                ..refuses(0x1b)
+            }
+        );
+        assert_eq!(press_leg(false, def, &[], &[], no_seat), sends());
+        assert_eq!(press_leg(true, def, &flagged, &flagged, no_seat), sends());
+    }
+
+    /// Where two legs refuse at once the earlier one answers: the effect loop ahead of crowd
+    /// control, crowd control ahead of the mount-required leg, and that ahead of time of day and
+    /// the map legs.
+    #[test]
+    fn the_legs_refuse_in_the_references_order() {
+        use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_SUMMON};
+        let def = || benilla_formats::SpellDisplay {
+            effects: [56, 0, 0],
+            aura_interrupt_flags: 0x40,
+            attributes: 0x1000,
+            attributes_ex3: 0x800,
+            ..row()
+        };
+        let night = |world: &mut World, caster: Entity| {
+            on_map(0)(world, caster);
+            world.insert_resource(crate::minimap::ClientGameTime::at(
+                benilla_ui::script::WowTime::decode(0),
+            ));
+        };
+        let stunned = (FIELD_UNIT_FLAGS, 0x4_0000);
+        let mut both = unit_guid(FIELD_UNIT_SUMMON, MY_PET).to_vec();
+        both.push(stunned);
+        for as_pet in [false, true] {
+            let run = |held: &[(u16, u32)]| press_leg(as_pet, def, held, held, night);
+            // A pet's own summon field names a unit too: the leg reads only that it is set.
+            assert_eq!(run(&both), refuses(0x07), "pet {as_pet}");
+            assert_eq!(run(&[stunned]), refuses(0x6c), "pet {as_pet}");
+            assert_eq!(run(&[]), refuses(0x5b), "pet {as_pet}");
+        }
     }
 }

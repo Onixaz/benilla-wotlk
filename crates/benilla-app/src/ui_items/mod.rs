@@ -1008,13 +1008,16 @@ pub(crate) struct ArenaMap<'w> {
 }
 
 impl ArenaMap<'_> {
+    /// The current map row's `InstanceType`, `None` without a row.
+    pub(crate) fn instance_type(&self) -> Option<u32> {
+        let (map, maps) = (self.map.as_deref()?, self.maps.as_deref()?);
+        maps.0.instance_type(map.0)
+    }
+
     /// Whether the current map's row exists with `InstanceType` 4, an arena.
     pub(crate) fn in_arena(&self) -> bool {
         const INSTANCE_TYPE_ARENA: u32 = 4;
-        let (Some(map), Some(maps)) = (self.map.as_deref(), self.maps.as_deref()) else {
-            return false;
-        };
-        maps.0.instance_type(map.0) == Some(INSTANCE_TYPE_ARENA)
+        self.instance_type() == Some(INSTANCE_TYPE_ARENA)
     }
 }
 

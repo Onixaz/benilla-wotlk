@@ -993,7 +993,7 @@ fn outland_fog_takes_the_rate_law_and_the_old_world_stays_linear() {
     let cat = benilla_formats::LightCatalog::load(&mut chain).expect("load Light DBCs");
     let dry = benilla_formats::Submersion::Dry;
     let portal = [-248.0_f32, 922.0, 84.0];
-    let hellfire = cat.sample_blended(530, portal, 1440, false, dry, false, 1277.0);
+    let hellfire = cat.sample_blended(530, portal, 1440, false, dry, None, 1277.0);
     assert_eq!(
         hellfire.fog_end, 1277.0,
         "the zone end moves to the far clip"
@@ -1004,13 +1004,13 @@ fn outland_fog_takes_the_rate_law_and_the_old_world_stays_linear() {
         hellfire.fog_rate
     );
     assert!(hellfire.fog_start_frac >= 0.0);
-    let elwynn = cat.sample_blended(0, [-9449.0, 64.0, 56.0], 1440, false, dry, false, 1277.0);
+    let elwynn = cat.sample_blended(0, [-9449.0, 64.0, 56.0], 1440, false, dry, None, 1277.0);
     assert_eq!(elwynn.fog_rate, 1.0, "mode 0 keeps the linear curve");
     assert!(elwynn.fog_end < 1277.0, "and the zone's own end");
 }
 
 /// Magma and slime rows name `LightParams` 7 and 6 by `LightID`, the green lava (15) the slime one,
-/// and that row lights the eye alone, at any place, weather and ghost state.
+/// and that row lights the eye alone, at any place, weather and slot override.
 #[test]
 fn a_liquid_light_id_lights_the_eye_alone() {
     let data = benilla_formats::wow_data_or_skip!();
@@ -1020,9 +1020,9 @@ fn a_liquid_light_id_lights_the_eye_alone() {
     let light = |id| types.get(id).expect("a shipped liquid").light_id;
     assert_eq!([3, 4, 15, 1, 2].map(light), [7, 6, 6, 0, 0]);
 
-    let sample = |map, pos, stormy, ghost, id| {
+    let sample = |map, pos, stormy, slot, id| {
         let kind = benilla_formats::Submersion::Magma;
-        cat.sample_blended_with(map, pos, 1440, stormy, kind, ghost, 777.0, &[], light(id))
+        cat.sample_blended_with(map, pos, 1440, stormy, kind, slot, 777.0, &[], light(id))
     };
     let elsewhere = [-5075.53, -2063.09, -50.10]; // Thousand Needles
     let blackrock = [-7531.21, -1123.64, 172.58];
@@ -1031,19 +1031,53 @@ fn a_liquid_light_id_lights_the_eye_alone() {
         (3, [200, 52, 0], [255, 55, 0], 27.0),
         (15, [0, 255, 0], [0, 60, 0], 50.0),
     ] {
-        let a = sample(0, blackrock, false, false, id);
+        let a = sample(0, blackrock, false, None, id);
         assert_eq!(to255(a.fog_color), fog, "LiquidType {id}");
         assert_eq!(to255(a.ambient), ambient, "LiquidType {id}");
         assert!((a.fog_end - end).abs() < 0.01, "{}", a.fog_end);
         for (map, pos) in [(0, blackrock), (1, elsewhere)] {
-            for (stormy, ghost) in [(false, false), (true, false), (false, true)] {
-                let b = sample(map, pos, stormy, ghost, id);
-                assert_eq!(a.ambient, b.ambient, "{id} {map} {stormy} {ghost}");
-                assert_eq!(a.fog_color, b.fog_color, "{id} {map} {stormy} {ghost}");
-                assert_eq!(a.fog_end, b.fog_end, "{id} {map} {stormy} {ghost}");
+            for (stormy, slot) in [(false, None), (true, None), (false, Some(4))] {
+                let b = sample(map, pos, stormy, slot, id);
+                assert_eq!(a.ambient, b.ambient, "{id} {map} {stormy} {slot:?}");
+                assert_eq!(a.fog_color, b.fog_color, "{id} {map} {stormy} {slot:?}");
+                assert_eq!(a.fog_end, b.fog_end, "{id} {map} {stormy} {slot:?}");
             }
         }
     }
+}
+
+/// A slot override reads the map's global light alone (`0x7f346c`): over Ebon Hold slot 5 lights the
+/// world by `LightParams` 775 under `DeathKnightFireSkyBox.mdx`, with the blend's own glow; in
+/// Northrend the global leaves it unset, so the blend stands even inside a light that sets it.
+#[test]
+fn slot_five_lights_ebon_hold_and_not_northrend() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = open_chain(&data).expect("open vanilla patch chain");
+    let cat = benilla_formats::LightCatalog::load(&mut chain).expect("load Light DBCs");
+    let dry = benilla_formats::Submersion::Dry;
+    let at = |map, pos, slot| cat.sample_blended(map, pos, 1440, false, dry, slot, 777.0);
+
+    let acherus = [2348.0, -5669.0, 426.0];
+    let (plain, over) = (at(609, acherus, None), at(609, acherus, Some(5)));
+    let mut row = cat.sample_params_id(775, 1440).expect("LightParams 775");
+    benilla_formats::FogLaw::for_map(609, 777.0).apply(&mut row);
+    assert_eq!(over.ambient, row.ambient);
+    assert_eq!(over.fog_color, row.fog_color);
+    assert_eq!(over.sky, row.sky);
+    assert_eq!(over.cloud_density, row.cloud_density);
+    assert_ne!(over.ambient, plain.ambient);
+    assert_eq!(over.glow, plain.glow, "the blend's glow");
+    let sky = cat.slot_skybox(609, 5, 0).expect("the slot's sky").path;
+    assert_eq!(sky, "environments\\stars\\deathknightfireskybox.m2");
+    // Magma's own light: no override.
+    assert_eq!(cat.slot_skybox(609, 5, 7), None);
+
+    // The centre of Light 1818, whose own slot 5 is 810.
+    let storm_peaks = [7708.7, -475.6, 848.5];
+    let (plain, over) = (at(571, storm_peaks, None), at(571, storm_peaks, Some(5)));
+    assert_eq!(over.ambient, plain.ambient);
+    assert_eq!(over.fog_color, plain.fog_color);
+    assert_eq!(cat.slot_skybox(571, 5, 0), None);
 }
 
 /// The far band's tile window contains the camera's own tile: below the default view distance that
@@ -1258,10 +1292,9 @@ fn wmo_ground_type_is_a_terrain_type_id() {
     assert_eq!(multi, 121, "roots authoring more than one surface");
 }
 
-/// The ghost sky: `LightParams.lightSkyboxID` -> `LightSkybox.dbc` -> a readable model. 5875 reads
-/// it only through the ghost override. In 12340 the death slot of 713 of the 715 `Light` rows names
-/// params 2 to 5, each `DeathSkybox.mdx`, so it resolves the same at both capitals and at Deeprun
-/// Tram's fallback row.
+/// The death slot's sky: `LightParams.lightSkyboxID` -> `LightSkybox.dbc` -> a readable model. In
+/// 12340 every map's global light names `DeathSkybox.mdx` there, and so does Deeprun Tram's fallback
+/// row.
 #[test]
 fn resolves_the_ghost_skybox_everywhere() {
     let data = benilla_formats::wow_data_or_skip!();
@@ -1269,17 +1302,15 @@ fn resolves_the_ghost_skybox_everywhere() {
     let cat = benilla_formats::LightCatalog::load(&mut chain).expect("load Light DBCs");
 
     const DEATH_SKYBOX: &str = "environments\\stars\\deathskybox.m2";
-    for (map, pos, what) in [
-        (0u32, [-8949.95f32, -132.49, 83.5], "Northshire, Azeroth"),
-        (1, [1629.0, -4373.0, 31.0], "Orgrimmar, Kalimdor"),
-        (
-            369,
-            [0.0, 0.0, 0.0],
-            "Deeprun Tram — no Light row of its own",
-        ),
+    for (map, what) in [
+        (0u32, "the Eastern Kingdoms"),
+        (1, "Kalimdor"),
+        (571, "Northrend"),
+        (369, "Deeprun Tram, no Light row of its own"),
     ] {
+        let sky = cat.slot_skybox(map, 4, 0);
         assert_eq!(
-            cat.ghost_skybox(map, pos),
+            sky.as_ref().map(|s| s.path.as_str()),
             Some(DEATH_SKYBOX),
             "the ghost sky must resolve at {what}"
         );
