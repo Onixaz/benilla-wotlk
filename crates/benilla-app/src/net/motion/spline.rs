@@ -2568,7 +2568,8 @@ mod server_moved_players {
         use crate::player::DEFAULT_COLLISION_HEIGHT as CTOR;
         use benilla_movement::flags::{FALLING, SWIMMING};
         // (sent swimming, owed, own height, depth) -> (depth, height, silent) handed on, swims after.
-        let cases: [(u32, SwimOwed, f32, f32, &[(f32, f32, bool)], bool); 8] = [
+        type Case = (u32, SwimOwed, f32, f32, &'static [(f32, f32, bool)], bool);
+        let cases: [Case; 8] = [
             // Dry and still: the constructor's at depth 0, then the create's, both silent.
             (
                 0,
