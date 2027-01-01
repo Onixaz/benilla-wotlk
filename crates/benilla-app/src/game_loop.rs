@@ -118,9 +118,6 @@ pub(crate) enum LayerDrain {
     /// the device cursor inside its call (`0x616818`, `0x616937`, `0x616506`, `0x6167f3` ->
     /// `0x6162c0`).
     Cursor,
-    /// The engine's own CVar writes' callbacks, which 12340 runs inside the set (`0x7668ec`,
-    /// #1707).
-    Cvars,
     /// The barber close's owed stand request, which 12340 runs inside the close (`0x52e9f0` ->
     /// `0x52ea5f`, #1712); the posture queue reads it.
     Barber,
@@ -1227,23 +1224,10 @@ fn map_sets(app: &mut App) {
             // A map change is validated once the stream into entities named the map.
             WorldWork::Net.after(WorldStage::Net),
             // The layer update: the `OnUpdate` tick, the drains of what its calls asked, the target
-            // clicks and selection writers. `CvarSync` is no 12340 step: it fires
-            // the engine's own writes' callbacks, which 12340 runs inside the set (`0x7668ec`), until
-            // each writer fires its own (#1707).
+            // clicks and selection writers.
+            (UiInput, UiDrain, crate::target::TargetUpdate).in_set(PaintStep::LayerUpdate),
             (
-                UiInput,
-                UiDrain,
-                crate::target::TargetUpdate,
-                crate::host::cvars::CvarSync,
-            )
-                .in_set(PaintStep::LayerUpdate),
-            (
-                (
-                    LayerDrain::Cursor,
-                    LayerDrain::Cvars,
-                    LayerDrain::Barber,
-                    LayerDrain::Present,
-                )
+                (LayerDrain::Cursor, LayerDrain::Barber, LayerDrain::Present)
                     .chain()
                     .in_set(UiDrain),
                 crate::windows::barber::BarberDrain.in_set(LayerDrain::Barber),

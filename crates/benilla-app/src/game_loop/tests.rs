@@ -301,7 +301,6 @@ const CENSUS: &[(&str, &str)] = &[
     ),
     // The UI's layer update (`0x495810`): the frames' updates and the Lua they run.
     ("benilla_app::ui_host::cursor::", "Paint/LayerUpdate"),
-    ("benilla_app::host::cvars::", "Paint/LayerUpdate"),
     (
         "benilla_app::dev::debug_panel::inspect::",
         "Paint/LayerUpdate",

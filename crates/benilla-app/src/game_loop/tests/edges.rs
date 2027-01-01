@@ -11,20 +11,9 @@ use super::*;
 use crate::test_support::{rel_path, src_dir};
 use crate::ui_host::script::request_census_tests::{production_files, session_src_dir};
 
-/// The systems that stand outside the loop's pass for work 12340 runs in one of its steps, each
-/// with its schedule and the issue that moves it there: (schedule, system, owner). Sorted; it only
-/// shrinks. `scripts/census-owners.sh` fails while an owner is closed.
-const EDGES_LEFT: &[(&str, &str, u32)] = &[
-    // A CVar's callback runs inside its set (`0x7668ec`).
-    (
-        "PreUpdate",
-        "benilla_app::ui_host::script::resolve_ui_scale",
-        1707,
-    ),
-];
-
-/// The systems that stay outside the pass, each with its schedule and its 12340 site or the reason
-/// it has none: (schedule, system, why). Sorted.
+/// The systems that stand outside the loop's pass, each with its schedule and its 12340 site or the
+/// reason it has none: (schedule, system, why). Sorted. Work 12340 runs in one of its steps has no
+/// row here: it runs in that step.
 const EDGES_KEPT: &[(&str, &str, &str)] = &[
     ("CheckCameras", "benilla_app::dev::drawn_frame::camera_check::check_cameras", "a check of the drawn frame, dev builds only"),
     ("EguiPrimaryContextPass", "benilla_app::dev::debug_panel::debug_panel_ui", "an instrument: the dev panel"),
@@ -141,8 +130,8 @@ fn edge_systems(app: &mut App) -> Vec<(String, String)> {
     out
 }
 
-/// Every benilla system outside the loop's pass has a row: the issue that moves it into the step
-/// whose work it does, or its 12340 site, or why it has none. A moved one leaves the list.
+/// Every benilla system outside the loop's pass has a row: its 12340 site, or why it has none. One
+/// that does a step's work runs in that step instead.
 #[test]
 fn every_system_outside_the_loop_has_its_row() {
     let mut app = census_client();
@@ -151,11 +140,7 @@ fn every_system_outside_the_loop_has_its_row() {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let listed: BTreeSet<(&str, &str)> = EDGES_LEFT
-        .iter()
-        .map(|(l, s, _)| (*l, *s))
-        .chain(EDGES_KEPT.iter().map(|(l, s, _)| (*l, *s)))
-        .collect();
+    let listed: BTreeSet<(&str, &str)> = EDGES_KEPT.iter().map(|(l, s, _)| (*l, *s)).collect();
     let new: Vec<String> = found
         .iter()
         .filter(|(l, s)| !listed.contains(&(l.as_str(), s.as_str())))
@@ -176,15 +161,9 @@ fn every_system_outside_the_loop_has_its_row() {
 }
 
 #[test]
-fn the_edge_lists_are_sorted_and_apart() {
-    let left: Vec<_> = EDGES_LEFT.iter().map(|(l, s, _)| (*l, *s)).collect();
+fn the_edge_list_is_sorted_and_says_why() {
     let kept: Vec<_> = EDGES_KEPT.iter().map(|(l, s, _)| (*l, *s)).collect();
-    assert!(left.windows(2).all(|w| w[0] < w[1]), "EDGES_LEFT is sorted");
     assert!(kept.windows(2).all(|w| w[0] < w[1]), "EDGES_KEPT is sorted");
-    assert!(
-        left.iter().all(|r| !kept.contains(r)),
-        "a system is either left to move or kept, not both"
-    );
     assert!(
         EDGES_KEPT.iter().all(|(.., why)| !why.is_empty()),
         "a kept row says why"

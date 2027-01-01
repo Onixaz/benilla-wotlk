@@ -707,7 +707,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // registered at `0x5238a0`. With the switch on, the game UI's parent takes `uiScale`, floored
     // at 0.64 and capped at `aspect × 0.75` under 4:3 (`0x513240`); off, it takes
     // `clamp(768 / height, 0.9, 1.0)` with the same cap (`0x51fb80`). The knob is
-    // [`crate::ui_host::script::UiScaleCvar`].
+    // [`crate::ui_host::script::UiScaleSetting`].
     same("uiScale", "1.0"),
     same("useUiScale", "0"),
     // `farclip` (`0x78e400`, "350", callback `0x78d780`), validated per map (`0x780770`,

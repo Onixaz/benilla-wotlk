@@ -1580,9 +1580,8 @@ impl FlyCam {
         self.yaw
     }
 
-    /// The rig's pitch, for a test reading a restored view.
-    #[cfg(test)]
-    pub(crate) fn pitch_for_test(&self) -> f32 {
+    /// The rig's pitch.
+    pub(crate) fn pitch(&self) -> f32 {
         self.pitch
     }
 

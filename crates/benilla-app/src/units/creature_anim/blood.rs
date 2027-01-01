@@ -174,7 +174,7 @@ mod tests {
         let mut cvars = Cvars::default();
         assert_eq!(violence_level(Some(&cvars)), MAX_VIOLENCE_LEVEL);
         for (value, level) in [("0", 0), ("1", 1), ("2", 2), ("3", 2), ("-1", 2)] {
-            cvars.set("violenceLevel", value);
+            cvars.set_for_test("violenceLevel", value);
             assert_eq!(violence_level(Some(&cvars)), level, "violenceLevel {value}");
         }
     }

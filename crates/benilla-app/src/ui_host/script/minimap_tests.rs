@@ -419,7 +419,6 @@ fn a_shown_ping_pane_asks_for_a_tile_and_places_its_frame() {
     app.init_resource::<Time>();
     app.init_resource::<Time<Real>>();
     app.init_resource::<crate::ui_host::script::UiClock>();
-    app.init_resource::<crate::ui_host::script::UiScaleCvar>();
     app.world_mut().spawn((
         Window {
             resolution: UVec2::new(1024, 768).into(),
