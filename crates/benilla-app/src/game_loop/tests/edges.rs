@@ -343,6 +343,7 @@ const EXCLUSIVE_MESSAGE_WRITERS: &[(&str, &[&str])] = &[
     ),
     // None of their own; what a handler they run asks for is a verb's request
     // (`request_census_tests`).
+    ("::swing_refusal::show_swing_refusal", &[]),
     ("::vplates::drive_vplates", &[]),
     ("::ui_script::extract::paint_script", &[]),
     ("::minimap::draw_minimap", &[]),

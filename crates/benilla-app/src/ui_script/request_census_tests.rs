@@ -586,7 +586,6 @@ const MESSAGES_OF_NO_REQUEST: &[(&str, &[&str])] = &[
             "ServerStandState",
             "SpeedChangeMessage",
             "SwingMessage",
-            "SwingRefusalEdge",
             "TeleportMessage",
             "WorldAuthMessage",
             "WorldportMessage",

@@ -275,7 +275,6 @@ const CENSUS: &[(&str, &str)] = &[
     ),
     ("benilla_app::spell::group_relation::", "Net"),
     ("benilla_app::spell::mods::", "Net"),
-    ("benilla_app::swing_refusal::", "Net"),
     ("benilla_app::tutorial::", "Net"),
     ("benilla_app::ui_action::ranks::", "Net"),
     ("benilla_app::ui_action::track_learned_abilities", "Net"),
@@ -510,6 +509,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ),
     ("benilla_app::aura_visual::", "Post/Scene"),
     ("benilla_app::creature_anim::", "Post/Scene"),
+    ("benilla_app::swing_refusal::", "Post/Scene"),
     (
         "benilla_app::vehicle::passenger::answer_vehicle_keys",
         "Post/Scene",
@@ -1654,6 +1654,11 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         ),
         (
             "::scene_keys::fire_scene_anim_keys",
+            "::creature_anim::impact::route_swing_impacts",
+        ),
+        // The refusal's line (`0x6d5eb0`) shows ahead of what the units' keys raise.
+        (
+            "::swing_refusal::show_swing_refusal",
             "::creature_anim::impact::route_swing_impacts",
         ),
         // The pre-animate's breath (`0x71fa90` at `0x73dadc`) reads the area this frame's world

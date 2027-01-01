@@ -1065,6 +1065,7 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
                 let name = system.name().to_string();
                 name.ends_with("::creature_anim::impact::route_swing_impacts")
                     || name.ends_with("::vehicle::passenger::answer_vehicle_keys")
+                    || name.ends_with("::swing_refusal::show_swing_refusal")
             })
             .map(|(key, _, _)| key)
             .collect();

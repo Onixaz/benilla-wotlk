@@ -196,6 +196,7 @@ impl Plugin for VehiclePlugin {
                 passenger::answer_vehicle_keys
                     .run_if(passenger::a_passenger_waits)
                     .in_set(crate::creature_anim::KeyRounds)
+                    .after(crate::swing_refusal::show_swing_refusal)
                     .before(crate::creature_anim::route_swing_impacts),
             )
             .add_systems(
