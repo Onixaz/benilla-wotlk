@@ -1566,6 +1566,8 @@ mod tests {
                 needs_ack: true,
             },
         );
+        // The load the port armed, at the next pass's timers (`0x403dcb`).
+        crate::game_loop::run_timers(app.world_mut());
         let passes = sent(&rx)
             .into_iter()
             .filter(|c| matches!(c, ClientCommand::LootRoll { roll_type: 0, .. }))

@@ -375,7 +375,7 @@ fn on_control_update(In(ev): In<SessionEvent>, world: &mut World) {
     }
 }
 
-/// `SMSG_NEW_WORLD` arms the new world's load on a zero timer (`0x403dbe`, `0x403dcb`), which runs once the net poll has handled every packet queued with it (`0x6334f0`): the rest of the batch still sees the world being left. `SMSG_LOGIN_VERIFY_WORLD` loads in its handler (`0x403ea3`), only for a map other than the object manager's (`0x403e2c`, `0x403e37`). Either drops a map with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`).
+/// `SMSG_NEW_WORLD` arms the new world's load on a zero timer (`0x403dbe`, `0x403dcb`), which the event timers run at the head of the next pass (`0x481100` at `0x47f113`), ahead of its input and its poll: the rest of the batch, the idle and the paint of this pass still see the world being left. `SMSG_LOGIN_VERIFY_WORLD` loads in its handler (`0x403ea3`), only for a map other than the object manager's (`0x403e2c`, `0x403e37`). Either drops a map with no `Map.dbc` row unloaded (`0x403da5`, `0x403e81`).
 fn on_worldport(In(ev): In<SessionEvent>, world: &mut World) {
     let SessionEvent::Worldport {
         map_id, needs_ack, ..
@@ -391,7 +391,8 @@ fn on_worldport(In(ev): In<SessionEvent>, world: &mut World) {
         return;
     }
     if needs_ack {
-        world.get_resource_or_init::<NewWorldLoad>().0 = Some(ev);
+        let due = crate::game_loop::timer_clock_now(world);
+        world.get_resource_or_init::<NewWorldLoad>().0 = Some((due, ev));
     } else if world
         .get_resource::<LoadedMap>()
         .is_some_and(|m| m.0 == Some(map_id))
@@ -411,13 +412,19 @@ fn forget_loaded_map(mut commands: Commands) {
     commands.remove_resource::<LoadedMap>();
 }
 
-/// The load `SMSG_NEW_WORLD` armed and the net poll has not yet run; the last one armed wins, as the map global its parse writes does (`0xb2f048`, `0x403d17`), the directory's beside it (`0xb2f040`, `0x403dc5`).
+/// The load `SMSG_NEW_WORLD` armed, with when it comes due; the last one armed wins, as the map global its parse writes does (`0xb2f048`, `0x403d17`), the directory's beside it (`0xb2f040`, `0x403dc5`).
 #[derive(Resource, Default)]
-pub(crate) struct NewWorldLoad(Option<SessionEvent>);
+pub(crate) struct NewWorldLoad(Option<(f64, SessionEvent)>);
 
-/// Run the armed load, after the poll's batch.
+/// When the armed load comes due on the client timers' clock: 0 ms past its arm, so at the next dispatch.
+pub(crate) fn new_world_load_due(world: &World) -> Option<f64> {
+    let (due, _) = world.get_resource::<NewWorldLoad>()?.0.as_ref()?;
+    Some(*due)
+}
+
+/// The timer's callback (`0x403b70`), from the client timers' dispatch.
 pub(crate) fn run_new_world_load(world: &mut World) {
-    if let Some(ev) = world
+    if let Some((_, ev)) = world
         .get_resource_mut::<NewWorldLoad>()
         .and_then(|mut l| l.0.take())
     {
@@ -1372,6 +1379,9 @@ mod teardown_tests {
         assert!(avatar);
     }
 }
+
+#[cfg(test)]
+mod new_world_load_tests;
 
 #[cfg(test)]
 mod worldport_gate_tests {

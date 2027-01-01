@@ -605,7 +605,7 @@ pub(crate) mod net {
         fire(world, event, Vec::new());
     }
 
-    /// `SMSG_UPDATE_LAST_INSTANCE` (`0x4fe100`): a map with a `Map.dbc` row goes through the latch against the object manager's map (`0x4fe13e` -> `0x4d37e0`), at the handler (`0x4fe149`); in a port's batch still the map being left (`0x403dcb`, `0x6334f0`).
+    /// `SMSG_UPDATE_LAST_INSTANCE` (`0x4fe100`): a map with a `Map.dbc` row goes through the latch against the object manager's map (`0x4fe13e` -> `0x4d37e0`), at the handler (`0x4fe149`); in a port's batch still the map being left (`0x403dcb`).
     pub(crate) fn update_last_instance(world: &mut World, map: u32) {
         let here = world
             .get_resource::<crate::net::LoadedMap>()

@@ -1002,7 +1002,7 @@ fn a_stand_state_update_closes_the_barber_in_its_turn() {
     assert_eq!(stands, [0], "the close stood us up from the sit");
 }
 
-/// A new map's load closes the barber shop (`0x403ba2`), then its object manager's teardown leaves the UI's world, whose reader part closes the reader (`0x403ba7` -> `0x528ce2` -> `0x58a430`), twice as the reader still holds the interact target (`0x58a207` -> `0x512e60`), all in the load the worldport arms (`0x403dcb`), behind the line of the packet queued with it (`0x6334f0`); a login verify naming another map than the object manager's runs the same load inside its handler (`0x403ea3`), so both close ahead of the line behind it, and one naming the same map does nothing (`0x403e34`, `0x403e37`).
+/// A new map's load closes the barber shop (`0x403ba2`), then its object manager's teardown leaves the UI's world, whose reader part closes the reader (`0x403ba7` -> `0x528ce2` -> `0x58a430`), twice as the reader still holds the interact target (`0x58a207` -> `0x512e60`), all in the load the worldport arms (`0x403dcb`) for the next pass's timers (`0x481100`), behind the line of the packet queued with it; a login verify naming another map than the object manager's runs the same load inside its handler (`0x403ea3`), so both close ahead of the line behind it, and one naming the same map does nothing (`0x403e34`, `0x403e37`).
 #[test]
 fn a_new_map_closes_the_barber_then_the_reader_in_its_turn() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
@@ -1065,7 +1065,7 @@ fn a_new_map_closes_the_barber_then_the_reader_in_its_turn() {
         !seen.iter().any(|s| s.event == "PLAYER_LEAVING_WORLD"),
         "the same-map verify leaves nothing"
     );
-    // The port only arms its load (`0x403dcb`), the same map or not: the result behind it runs first, the shop and the reader still open, then the load closes both (`0x6334f0`, then `0x403b70`).
+    // The port only arms its load (`0x403dcb`), the same map or not: the result behind it runs first, the shop and the reader still open, then the next pass's timers run the load, which closes both (`0x481100`, `0x403b70`).
     let seen = rig.packets(vec![port(true), SessionEvent::BarberShopResult(2)], 2);
     assert_eq!(
         pin(&seen, events, verbs),

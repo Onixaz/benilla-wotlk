@@ -35,7 +35,7 @@ pub(crate) use parked::ParkedObjects;
 pub(crate) use world::clear_world_state;
 mod session;
 mod world;
-pub(crate) use session::{control_flag_half, LoadedMap};
+pub(crate) use session::{control_flag_half, new_world_load_due, run_new_world_load, LoadedMap};
 
 pub(crate) use apply::{apply_net_updates, tag_self_player};
 pub(crate) use handlers::NetHandlerApp;

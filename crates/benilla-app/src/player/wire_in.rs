@@ -1099,7 +1099,7 @@ pub(super) fn apply_server_moves(
     driven: Option<(u64, MoveFlags, u16)>,
     own_body: Option<OwnBody>,
 ) -> Vec<movement_net::OwedAck> {
-    let mut creates: Vec<SelfCreateMover> = self_creates.read().copied().collect();
+    let creates: Vec<SelfCreateMover> = self_creates.read().copied().collect();
     // A teleport that waited on its transport lands once the transport is in view, ahead of the
     // executor that runs its event (`0x6ef8c2`-`0x6ef8d3`).
     if let Some(t) = player
@@ -1112,11 +1112,8 @@ pub(super) fn apply_server_moves(
     // Cross-map worldport: snap, bump `CurrentMap` for the terrain streamer, ack if required.
     for w in worldports.read() {
         player.teleported = true;
+        // The port's load ran at this pass's timers, so a create read beside it is the new map's.
         player.awaits_create = w.needs_ack;
-        if w.needs_ack {
-            // One beside the port is the old world's, whose bodies the port destroyed (`0x403ba7`).
-            creates.clear();
-        }
         let riding = w.transport_entry.is_some() && player.ride.is_some();
         if riding {
             // Riding through: the pose is deck-local (`Player.cpp:2114`) and the boat survived the
@@ -4433,11 +4430,12 @@ mod handover_tests {
         assert!(!p.swimming, "the unit we drive takes none of its state");
     }
 
-    /// The poll runs a map change behind its batch (`0x6334f0`), so our create in the same frame is
-    /// the old world's, destroyed by the change (`0x403ba7`): it ends no wait. A login's worldport
-    /// destroys no body of ours, and its create in the same frame is the one to take.
+    /// A port's load runs at a pass's timers (`0x481100`), ahead of its poll: our create in the
+    /// port's own batch, a pass earlier, is the old world's, destroyed by the load (`0x403ba7`),
+    /// and ends no wait, while one the load's own pass polls is the new map's. A login's worldport
+    /// loads in its handler, and its create behind it is the one to take.
     #[test]
-    fn a_create_beside_a_map_change_is_the_old_world_s() {
+    fn a_create_ends_the_wait_of_the_map_change_ahead_of_it() {
         let port = |needs_ack| WorldportMessage {
             map_id: 571,
             position: [10.0, 20.0, 30.0],
@@ -4451,14 +4449,18 @@ mod handover_tests {
             flags2: 0,
             pitch: 0.0,
         };
+        let (mut app, ..) = harness();
+        app.world_mut().write_message(create);
+        app.update();
+        app.world_mut().write_message(port(true));
+        app.update();
+        assert!(
+            app.world().resource::<Player>().awaits_create,
+            "the create of the port's batch was the old world's"
+        );
         for needs_ack in [true, false] {
             let (mut app, ..) = harness();
-            app.world_mut().write_message(create);
             app.world_mut().write_message(port(needs_ack));
-            app.update();
-            let p = app.world().resource::<Player>();
-            assert_eq!(p.awaits_create, needs_ack, "needs_ack {needs_ack}");
-            assert_eq!(p.swimming, !needs_ack, "needs_ack {needs_ack}");
             app.world_mut().write_message(create);
             app.update();
             let p = app.world().resource::<Player>();

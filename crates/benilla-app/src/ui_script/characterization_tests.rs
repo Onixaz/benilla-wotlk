@@ -19160,7 +19160,7 @@ fn new_world() -> SessionEvent {
     }
 }
 
-/// `SMSG_NEW_WORLD` only arms the load on a zero timer (`0x403dcb` -> `0x403b70`), which runs once the poll has handled every packet queued with it (`0x6334f0`): a line behind the port fires in its own handler, ahead of the whole leave, whose `PLAYER_LEAVING_WORLD` is the leave's last step (`0x528edc`), right behind its lock stop (`0x528ebb`).
+/// `SMSG_NEW_WORLD` only arms the load on a zero timer (`0x403dcb` -> `0x403b70`), which runs at the next pass's timers (`0x481100`): a line behind the port fires in its own handler, ahead of the whole leave, whose `PLAYER_LEAVING_WORLD` is the leave's last step (`0x528edc`), right behind its lock stop (`0x528ebb`).
 #[test]
 fn a_line_behind_a_port_fires_ahead_of_the_whole_leave() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {

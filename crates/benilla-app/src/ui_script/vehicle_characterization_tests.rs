@@ -1957,9 +1957,9 @@ fn a_gated_mouse_move_sets_no_vehicle_pitch() {
     );
 }
 
-/// Our creates around a change of map, as the poll hands them on. The port runs behind its batch
-/// (`0x6334f0`), so our create in that batch is of the map we leave and ends no wait for a body
-/// (`0x403ba7`). The next map's does, though a control update behind it in the poll already drives
+/// Our creates around a change of map, as the poll hands them on. The port's load runs at the next
+/// pass's timers (`0x481100`), so our create in its batch is of the map we leave and ends no wait
+/// for a body (`0x403ba7`). The next map's does, though a control update behind it in the poll already drives
 /// a vehicle: a teleport's fall is held no longer.
 #[test]
 fn the_new_map_s_create_ends_the_wait_for_our_body_under_any_mover() {

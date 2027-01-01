@@ -538,14 +538,18 @@ pub(crate) enum ClientTimer {
     /// `0x6b9340`, a slot's account-data save, armed 30 s out by each save (`0x6b94a1`); the
     /// earliest slot's stands for the slot timers.
     AccountData,
+    /// `0x403b70`, the load of the map `SMSG_NEW_WORLD` named, armed on 0 ms by its handler
+    /// (`0x403dcb`).
+    NewWorldLoad,
 }
 
 impl ClientTimer {
-    const ALL: [ClientTimer; 4] = [
+    const ALL: [ClientTimer; 5] = [
         ClientTimer::ReadyCheck,
         ClientTimer::DuelCountdown,
         ClientTimer::AreaTrigger,
         ClientTimer::AccountData,
+        ClientTimer::NewWorldLoad,
     ];
 
     /// When it comes due on the timer clock, `None` while it is not armed.
@@ -557,6 +561,7 @@ impl ClientTimer {
             ClientTimer::DuelCountdown => crate::ui_duel::countdown_due(world),
             ClientTimer::AreaTrigger => crate::area_trigger::area_trigger_timer_due(world),
             ClientTimer::AccountData => crate::account_data::save_timer_due(world),
+            ClientTimer::NewWorldLoad => crate::net::new_world_load_due(world),
         }
     }
 
@@ -567,6 +572,7 @@ impl ClientTimer {
             ClientTimer::DuelCountdown => crate::ui_duel::tick_countdown(world),
             ClientTimer::AreaTrigger => crate::area_trigger::check_area_triggers(world),
             ClientTimer::AccountData => crate::account_data::run_save_timer(world),
+            ClientTimer::NewWorldLoad => crate::net::run_new_world_load(world),
         }
     }
 }
@@ -585,7 +591,7 @@ pub(crate) fn timer_clock_now(world: &World) -> f64 {
 
 /// The queue's head (`0x481163`): the armed timer due first, the earlier in [`ClientTimer::ALL`]
 /// on a tie.
-fn earliest(timers: [(ClientTimer, Option<f64>); 4]) -> Option<(f64, ClientTimer)> {
+fn earliest(timers: [(ClientTimer, Option<f64>); 5]) -> Option<(f64, ClientTimer)> {
     timers
         .into_iter()
         .filter_map(|(t, due)| due.map(|due| (due, t)))
