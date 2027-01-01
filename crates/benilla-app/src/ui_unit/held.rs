@@ -354,6 +354,28 @@ impl UnitLive<'_, '_> {
         }))
     }
 
+    /// `UnitCanAttack` or, with `assist`, `UnitCanAssist` of the units two guids name, false when
+    /// either is no held unit (`0x60c1f0`); `None` where the app holds no object manager.
+    pub(crate) fn pair_can(&self, actor: u64, target: u64, assist: bool) -> Option<bool> {
+        self.index.as_ref()?;
+        let unit = |g: u64| self.store(g).filter(|s| g != 0 && s.0.is_unit());
+        let (Some(actor), Some(target)) = (unit(actor), unit(target)) else {
+            return Some(false);
+        };
+        let no_reps = Reputations::default();
+        let no_group = crate::ui_party::GroupState::default();
+        Some(crate::target::pair_can(
+            assist,
+            actor,
+            target,
+            self.factions.as_deref(),
+            self.reputations.as_deref().unwrap_or(&no_reps),
+            self.group.as_deref().unwrap_or(&no_group),
+            self.active.as_deref().and_then(|a| a.0),
+            self.names.as_deref(),
+        ))
+    }
+
     /// The state of the unit `guid` names, read at the call; `None` where the app holds no object
     /// manager (a UI-only harness), whose fixtures push their units instead.
     pub(crate) fn state(&self, guid: u64) -> Option<Option<UnitState>> {
@@ -1821,5 +1843,207 @@ mod tests {
         // Online without RAF bit → not linked.
         set_stats(&mut app, 0x001, 55);
         assert!(holds(&mut app, r#"IsReferAFriendLinked("party1") == nil"#));
+    }
+
+    const GUID: u16 = benilla_protocol::field::FIELD_OBJECT_GUID;
+    const TEMPLATE: u16 = benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE;
+    const FLAGS: u16 = benilla_protocol::field::FIELD_UNIT_FLAGS;
+    const BYTES_2: u16 = benilla_protocol::field::FIELD_UNIT_BYTES_2;
+    const PVP: u32 = 0x1 << 8;
+    const FFA: u32 = 0x4 << 8;
+    const SANCTUARY: u32 = 0x8 << 8;
+    const HUMAN: u32 = 1;
+    const ORC: u32 = 2;
+    const MONSTER: u32 = 14;
+    /// Friendly toward players, who are only neutral toward it.
+    const GREETER: u32 = 35;
+    /// Hostile toward players, who are friendly toward it.
+    const TURNCOAT: u32 = 36;
+
+    /// Make the held unit `guid` a player (`UNIT_FIELD_FLAGS` bit 3) or a creature of `template`,
+    /// with `byte2` in `UNIT_FIELD_BYTES_2`.
+    fn side(app: &mut App, guid: u64, template: u32, byte2: u32) {
+        let (kind, flags) = match template {
+            HUMAN | ORC => (0x19, 0x8),
+            _ => (0x09, 0),
+        };
+        let store = ObjectStore(ObjectFields::from_pairs(&[
+            (GUID, guid as u32),
+            (GUID + 1, (guid >> 32) as u32),
+            (OBJECT_TYPE, kind),
+            (TEMPLATE, template),
+            (FLAGS, flags),
+            (BYTES_2, byte2),
+            (HEALTH, 100),
+        ]));
+        let e = app.world().resource::<GuidIndex>().0[&guid];
+        app.world_mut().entity_mut(e).insert(store);
+    }
+
+    /// [`app`] with us a human, party1 (`A`) a human and the target (`B`) an orc.
+    fn sides() -> App {
+        use benilla_formats::{FactionCatalog, FactionTemplate};
+        let template = |faction, group_mask, friend_group_mask, enemy_group_mask| FactionTemplate {
+            faction,
+            group_mask,
+            friend_group_mask,
+            enemy_group_mask,
+            enemies: [0; 4],
+            friends: [0; 4],
+        };
+        let mut app = app();
+        app.insert_resource(Factions::from_catalog(FactionCatalog::from_rows(
+            [
+                (HUMAN, template(1, 3, 2, 12)),
+                (ORC, template(2, 5, 4, 10)),
+                (MONSTER, template(14, 8, 0, 1)),
+                (GREETER, template(35, 0, 1, 0)),
+                (TURNCOAT, template(36, 2, 0, 1)),
+            ]
+            .into(),
+            Default::default(),
+        )));
+        let b = app.world().resource::<GuidIndex>().0[&B];
+        app.insert_resource(Selection {
+            target: Some(b),
+            guid: Some(B),
+            ..Default::default()
+        });
+        side(&mut app, ME, HUMAN, 0);
+        side(&mut app, A, HUMAN, 0);
+        side(&mut app, B, ORC, PVP);
+        app.update();
+        app
+    }
+
+    /// `verb(a, b)` then `verb(b, a)`.
+    fn both_ways(app: &mut App, verb: &str, a: &str, b: &str) -> (bool, bool) {
+        (
+            holds(app, &format!("{verb}({a:?}, {b:?}) == 1")),
+            holds(app, &format!("{verb}({b:?}, {a:?}) == 1")),
+        )
+    }
+
+    /// `0x729740` asks the first unit about the second: the target's PvP bit (`0x7299b5`), the
+    /// sanctuary bit of either side, both sides' free-for-all bit (`0x7299d9`).
+    #[test]
+    fn can_attack_asks_the_first_unit_about_the_second() {
+        let mut app = sides();
+        let mut check = |mine: u32, theirs: u32| {
+            side(&mut app, ME, HUMAN, mine);
+            side(&mut app, B, ORC, theirs);
+            both_ways(&mut app, "UnitCanAttack", "player", "target")
+        };
+        assert_eq!(check(0, PVP), (true, false), "only they are flagged");
+        assert_eq!(check(PVP, 0), (false, true), "only we are flagged");
+        assert_eq!(check(PVP, PVP), (true, true));
+        assert_eq!(check(0, 0), (false, false));
+        assert_eq!(check(PVP, PVP | SANCTUARY), (false, false));
+        assert_eq!(check(PVP | SANCTUARY, PVP), (false, false));
+        assert_eq!(check(FFA, FFA), (true, true));
+        assert_eq!(check(FFA, 0), (false, false));
+    }
+
+    /// A creature against us both ways, then pairs without us: each runs the check as that pair.
+    #[test]
+    fn can_attack_takes_any_two_held_units() {
+        let mut app = sides();
+        side(&mut app, B, TURNCOAT, 0);
+        assert_eq!(
+            both_ways(&mut app, "UnitCanAttack", "player", "target"),
+            (false, true),
+            "only it is hostile"
+        );
+        side(&mut app, B, MONSTER, 0);
+        assert_eq!(
+            both_ways(&mut app, "UnitCanAttack", "player", "target"),
+            (true, true)
+        );
+        side(&mut app, B, ORC, PVP);
+        assert_eq!(
+            both_ways(&mut app, "UnitCanAttack", "party1", "target"),
+            (true, false)
+        );
+        side(&mut app, A, MONSTER, 0);
+        side(&mut app, B, MONSTER, 0);
+        assert_eq!(
+            both_ways(&mut app, "UnitCanAttack", "party1", "target"),
+            (false, false),
+            "two creatures of one faction, each of which we could attack"
+        );
+        // A token naming nobody answers nil (`0x60d77b`).
+        assert!(holds(
+            &mut app,
+            r#"UnitCanAttack("player", "focus") == nil"#
+        ));
+        assert!(holds(
+            &mut app,
+            r#"UnitCanAttack("focus", "target") == nil"#
+        ));
+        assert!(holds(
+            &mut app,
+            r#"UnitCanAssist("focus", "player") == nil"#
+        ));
+    }
+
+    /// `0x7293d0` takes its direction from the arguments too: an unflagged friendly creature may
+    /// assist us, and we may not assist it.
+    #[test]
+    fn can_assist_asks_the_first_unit_about_the_second() {
+        let mut app = sides();
+        side(&mut app, B, GREETER, 0);
+        side(&mut app, ME, HUMAN, 0);
+        // We are only neutral toward it; it is friendly toward us, and an uncontrolled actor
+        // passes.
+        assert_eq!(
+            both_ways(&mut app, "UnitCanAssist", "player", "target"),
+            (false, true)
+        );
+        assert_eq!(
+            both_ways(&mut app, "UnitCanAssist", "player", "party1"),
+            (true, true)
+        );
+    }
+
+    /// A reputation faction: we ask the at-war bit, it asks our standing (`0x7251c0`).
+    #[test]
+    fn a_reputation_faction_attacks_by_standing_and_we_by_war() {
+        let dir = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::Chain::open(&dir).expect("open chain");
+        let (factions, stormwind, reputations) =
+            crate::target::stormwind_fixture(&mut chain, -6000);
+        let mut app = sides();
+        app.insert_resource(factions).insert_resource(reputations);
+        side(&mut app, ME, HUMAN, 0);
+        side(&mut app, B, stormwind, 0);
+        assert_eq!(
+            both_ways(&mut app, "UnitCanAttack", "player", "target"),
+            (false, true)
+        );
+    }
+
+    /// The stock tooltip colour (`GameTooltip.lua:7`): yellow for a flagged enemy while we are
+    /// unflagged, red once both are.
+    #[test]
+    fn the_stock_tooltip_colours_a_flagged_enemy_yellow_until_we_are_flagged() {
+        let dir = benilla_formats::wow_data_or_skip!();
+        let lua = benilla_formats::Chain::open(&dir)
+            .expect("open chain")
+            .read_file("Interface\\FrameXML\\GameTooltip.lua")
+            .expect("GameTooltip.lua");
+        let lua = String::from_utf8_lossy(&lua).into_owned();
+        let mut app = sides();
+        // The colour table is `ReputationFrame.lua`'s; each row here answers its own index in `r`:
+        // 2 is the stock red, 4 the stock yellow.
+        let rows = "FACTION_BAR_COLORS = {} for i = 1, 8 do FACTION_BAR_COLORS[i] = { r = i } end";
+        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+            s.run(&lua).expect("GameTooltip.lua");
+            s.run(rows).expect("the colour rows");
+        });
+        let colour =
+            |app: &mut App| -> i64 { eval(app, r#"return (GameTooltip_UnitColor("target"))"#) };
+        assert_eq!(colour(&mut app), 4);
+        side(&mut app, ME, HUMAN, PVP);
+        assert_eq!(colour(&mut app), 2);
     }
 }
