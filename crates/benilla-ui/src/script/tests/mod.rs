@@ -44,6 +44,7 @@ mod player_state;
 mod reference_surface;
 mod region_map;
 mod regions;
+mod removemulti;
 mod resize_bounds;
 mod script_names;
 mod scrollframe;

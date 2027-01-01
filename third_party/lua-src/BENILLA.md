@@ -3,7 +3,7 @@
 Upstream: [`mlua-rs/lua-src-rs`](https://github.com/mlua-rs/lua-src-rs), MIT, version `550.0.0`,
 the version mlua 0.11 resolves to. Wired in through `[patch.crates-io]` in the workspace root.
 
-## The Lua sources are upstream's, but for the owner tag, the integer conversions and 5.1.1's library code
+## The Lua sources are upstream's, but for the owner tag, the integer conversions and the reference's library code
 
 `lua-5.1.5/` is upstream's tree but for the hunks below. The reference client, 3.3.5a, embeds stock Lua 5.1
 (`$Lua: Lua 5.1.1` at `0xa470a0` in `Wow.exe`), and its own strings show the grammar and messages
@@ -70,13 +70,20 @@ may drop a test that relies on a wrap. Three hunks give the reference's answers 
   (`0x84dac5`), so a count above 2147483647 less the number of arguments wraps and runs off its
   stack, where 5.1.5's check raises.
 
-## The reference's 5.1.1 library code
+## The reference's library code
 
-Where 5.1.5 changed a library function's answer, the reference keeps 5.1.1's:
+Where 5.1.5 changed a library function's answer, the reference keeps 5.1.1's, and it adds its own:
 
 - `ltablib.c`: `table.remove` has no bounds test (`0x851a90`). Only an empty table returns nothing;
   a position outside `1..#t` still returns `t[pos]`, moves the slots from there up to `#t` down by
   one and clears `t[#t]`, where 5.1.5 returns nothing and leaves the table alone.
+- `ltablib.c`: `table.removemulti(t [, pos [, count]])`, which stock Lua lacks, is the reference's
+  (`0x851b20`): it takes `count` elements out from `pos` and returns them, and raises `parameters
+  out of bounds` for a range outside `1..#t`. Two answers stay Benilla's: the reference adds
+  `pos + count - 1` in 32 bits, so a count near 2^31 wraps past its test, and it ignores its
+  stack check's answer (`0x851b89`), whose limit is 2048 slots (`0x84dac7`) where Benilla's is
+  8000. So a count of about 2048 to 8000 returns its values here where the reference writes past
+  its stack, and a larger one raises here (the limit is part G of the Lua library leftovers).
 
 ## The command that proves it
 
@@ -87,5 +94,6 @@ diff -r --strip-trailing-cr third_party/lua-src/lua-5.1.5 \
 ```
 
 That must print the owner tag's hunks, the integer conversions' hunks (`lapi.c`, `lstrlib.c`,
-`lbaselib.c`'s `unpack`) and the 5.1.1 library code's (`ltablib.c`'s `table.remove`), and nothing
+`lbaselib.c`'s `unpack`) and the reference's library code's (`ltablib.c`'s `table.remove` and
+`table.removemulti`), and nothing
 else.
