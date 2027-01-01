@@ -704,6 +704,19 @@ impl LiveState for LiveView<'_, '_> {
         Some((line.title, who.text_or_none()))
     }
 
+    fn tooltip_beast_lore(&self, guid: u64) -> Option<benilla_ui::script::BeastLore> {
+        let fields = self.unit(guid)?;
+        let record = fields
+            .object_entry()
+            .and_then(|e| self.names.as_deref()?.creature_record(e));
+        Some(self.pets.beast_lore(
+            fields,
+            record,
+            self.skill_lines.as_deref().map(|l| &*l.catalog),
+            self.spells.as_deref().map(|s| &s.catalog),
+        ))
+    }
+
     fn unit_reach(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitReach>> {
         self.unit_live.reach(guid)
     }

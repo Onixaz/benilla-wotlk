@@ -3,9 +3,9 @@
 Upstream: [`mlua-rs/lua-src-rs`](https://github.com/mlua-rs/lua-src-rs), MIT, version `550.0.0`,
 the version mlua 0.11 resolves to. Wired in through `[patch.crates-io]` in the workspace root.
 
-## The Lua sources are upstream's, but for the owner tag
+## The Lua sources are upstream's, but for the owner tag and the integer conversions
 
-`lua-5.1.5/` is upstream's tree but for the hunk below. The reference client, 3.3.5a, embeds stock Lua 5.1
+`lua-5.1.5/` is upstream's tree but for the hunks below. The reference client, 3.3.5a, embeds stock Lua 5.1
 (`$Lua: Lua 5.1.1` at `0xa470a0` in `Wow.exe`), and its own strings show the grammar and messages
 are 5.1's:
 
@@ -46,6 +46,30 @@ not carried:
 - `ldo.c`: a call from outside Lua starts from the owner the host set, and returning there, or
   unwinding there on an error, puts it back.
 
+## The integer conversions
+
+The reference's Lua is built for 32-bit x86 with MSVC, where a conversion to an integer is a 32-bit
+one and int arithmetic wraps; a 64-bit build of stock 5.1 truncates into 64 bits instead, and gcc
+may drop a test that relies on a wrap. Three hunks give the reference's answers on every build:
+
+- `lapi.c`: `lua_tointeger`, behind `luaL_checkinteger`, `luaL_optinteger`, `luaL_checkint` and
+  `luaL_optint`, rounds half to even into 32 bits and answers -2147483648 for NaN and anything past
+  that range (`0x84e070`: a `fistp` into a dword under the default control word). It is the integer
+  argument of `string.sub`, `rep`, `byte`, `char`, `find`, `match` and `gsub`, `table.insert`,
+  `remove` and `concat`, `math.random` and `ldexp`, `select`, `unpack`, `tonumber`'s base, `error`'s
+  level, `getfenv` and `setfenv`'s level, `collectgarbage`'s argument and the `ipairs` iterator's.
+- `lstrlib.c`: `string.format`'s `%d` and `%i` truncate into 32 bits (`0x88b9c0`, -2147483648 past
+  the range), and `%o`, `%u`, `%x` and `%X` print the low 32 bits of the truncation into 64 (0 past
+  +-2^63), as the reference's 32-bit `long` does (`0x853c50`).
+- `lbaselib.c`: `unpack` is 5.1.1's (`0x854860`): it counts `e - i + 1` in 32 bits that wrap, in
+  unsigned arithmetic, returns nothing for a count of 0 or below, raises `stack overflow (table too
+  big to unpack)` for a count the stack cannot hold, and tests `i > e` only after that, returning
+  the top slots of its frame for a wrapped count that fits. Stock 5.1.5's overflow test is a
+  signed one that gcc drops, so a start of -2147483648 ran off the stack. One answer stays
+  Benilla's: the reference's stack check adds the count to the frame's slots in 32 bits
+  (`0x84dac5`), so a count above 2147483647 less the number of arguments wraps and runs off its
+  stack, where 5.1.5's check raises.
+
 ## The command that proves it
 
 ```sh
@@ -54,4 +78,5 @@ diff -r --strip-trailing-cr third_party/lua-src/lua-5.1.5 \
   ~/.cargo/registry/src/*/lua-src-550.0.0/lua-5.1.5
 ```
 
-That must print the owner tag's hunks and nothing else.
+That must print the owner tag's hunks and the integer conversions' hunks (`lapi.c`, `lstrlib.c`,
+`lbaselib.c`'s `unpack`), and nothing else.

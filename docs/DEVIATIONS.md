@@ -483,6 +483,16 @@ means and records the difference here.
 - **benilla:** shows it on every tooltip built with a zero requester; a held token, whose requester
   is the player (`0x630789`), still shows none.
 
+### Item tooltip: the charges of an item seen before you own it
+
+- **12340:** A tooltip source that holds no item object passes the builder a cleared block, whose
+  charges start at -1 (`0x50f5ef`, `0x50f611`), and the charges line prints the block's number without
+  its sign (`0x62c2f6`, `0x62c333`). The loot window and a recipe's product put the template's number
+  there first (`0x62e61d`, `0x62ec12`). A quest's items (`0x62e72f`), a loot roll (`0x630141`), an
+  inspected unit's gear (`0x62e41f`), a dungeon reward (`0x630b35`, `0x630c22`) and a recipe's reagent
+  (`0x62ed01`) do not, so an item with 5 charges reads "1 Charge" there and "5 Charges" in the bag.
+- **benilla:** prints the template's number for all of them.
+
 ### GameObject tooltip: a drop item's late name
 
 - **12340:** A GameObject's tooltip lists the quest drop items the object can hold. When such an
