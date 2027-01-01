@@ -1009,3 +1009,11 @@ means and records the difference here.
   in-range slot with no row loads null (`0x7f3307`). The colour fill (`0x7ecd80`) then reads the
   record's id through null (`0x7ebf50`). Every `LightID` in the shipped `LiquidType.dbc` has its row.
 - **benilla:** lights the eye as for a liquid without a `LightID`, from the zone's underwater slot.
+
+### Edit box: a negative letter cap
+
+- **12340:** `SetMaxLetters` stores a negative number as it is (`0x976640`), and only 0 means no cap
+  (`0x965b1a`). The trim compares the letter count with the cap signed (`0x965b4e`), so even an empty
+  text is too long, and deletes from the end until it is not (`0x965ba3`-`0x965c0b`). An empty text
+  still has 0 letters, so the loop never ends and the client hangs.
+- **benilla:** keeps the number for `GetMaxLetters` and trims nothing, as with no cap.
