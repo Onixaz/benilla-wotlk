@@ -40,4 +40,15 @@ fn getfenv_takes_12340s_environment_metafield() {
     // A C function answers the globals, through the same read: a globals metatable without the
     // field changes nothing.
     assert!(s.eval::<bool>("return getfenv(print) == _G").unwrap());
+    // With the field on the globals' metatable, a C function's answer is the field too.
+    assert_eq!(
+        s.eval::<String>(
+            "local G = getfenv(0) local old = getmetatable(G) \
+             local mt = {__environment = 'globals'} \
+             if old then for k, v in pairs(old) do mt[k] = v end mt.__environment = 'globals' end \
+             setmetatable(G, mt) local r = getfenv(print) setmetatable(G, old) return r"
+        )
+        .unwrap(),
+        "globals"
+    );
 }
