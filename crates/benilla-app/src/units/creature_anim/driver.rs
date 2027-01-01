@@ -72,6 +72,8 @@ enum OneShotReq {
 /// One step of a unit's frame of one-shot calls, in call order.
 #[derive(Clone, Copy)]
 enum Arm {
+    /// A seat's anim from the loading model's queue.
+    Queued(super::QueuedSeat),
     /// The id to play, the raw id asked for, whether the armed test compares it, and whether the
     /// play keeps the weapons out.
     Play(u16, u16, bool, bool),
@@ -758,14 +760,7 @@ pub(super) fn drive_animations(
     // The units' sheath-swap messages, written after the parallel pass.
     mut swaps: Local<bevy::utils::Parallel<Vec<SheathSwapMessage>>>,
     // The units whose model still loads.
-    loading: Query<
-        (
-            &benilla_session::net::NetEntity,
-            Option<&Wielded>,
-            Option<&crate::units::vehicle::VehicleSeatLoop>,
-        ),
-        Without<AnimDriver>,
-    >,
+    loading: Query<(&benilla_session::net::NetEntity, Option<&Wielded>), Without<AnimDriver>>,
 ) {
     let clock = world.clock();
     let catalog = world.catalog();
@@ -843,24 +838,11 @@ pub(super) fn drive_animations(
     }
     // A play on a unit whose model still loads is kept, the last one, for its first pick (`0x738637`).
     for (&unit, reqs) in &*pending {
-        let Ok((net, wielded, rides)) = loading.get(unit) else {
+        let Ok((net, wielded)) = loading.get(unit) else {
             continue;
         };
         if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
             continue;
-        }
-        // A seat's anim goes past the base play, so the model queues it (`0x756fd7`, `0x832ae4`).
-        let seat = reqs.iter().rev().find_map(|&(req, _)| match req {
-            OneShotReq::Emote(anim, _, play) if play.seat() => Some(super::LoadSeat {
-                anim,
-                rides: rides.cloned().unwrap_or_default(),
-            }),
-            _ => None,
-        });
-        if let Some(seat) = seat {
-            par_commands.command_scope(|mut c| {
-                c.entity(unit).try_insert(seat);
-            });
         }
         let kept = reqs.iter().filter_map(|&(req, seq)| match req {
             OneShotReq::Swing(hit) => {
@@ -2249,11 +2231,18 @@ fn drive_unit(
         })
         .unwrap_or_default();
     requests.extend(defense.map(|id| (Arm::Play(id, id, false, false), u64::MAX)));
-    // The seat anim the model queued while it loaded plays ahead of them, over the rides then seated.
-    if let Some(l) = load_seat {
+    // The seat anims the model queued while it loaded play ahead of them, in the order asked
+    // (`0x834330`). Their rides are asked already.
+    if let Some(queue) = load_seat {
         commands.entity(entity).try_remove::<super::LoadSeat>();
-        drv.rides = l.rides.clone();
-        requests.insert(0, (Arm::Seat(l.anim), 0));
+        drv.rides = seat_loop.cloned().unwrap_or_default();
+        debug!(
+            "anim: {entity} loaded, plays its {} queued at {} ms",
+            queue.0.len(),
+            clock.now_ms
+        );
+        let asks = queue.0.iter().map(|&ask| (Arm::Queued(ask), 0));
+        requests.splice(0..0, asks);
     }
     // The deferred cache (`+0xb88`): the combat stage hands the parked clip back (`0x71e124`) behind
     // the movement stage (`0x7245b9`, `0x7245f7`), so never to a moving unit, and after a stop at the
@@ -2346,6 +2335,20 @@ fn drive_unit(
                 if let Some(ov) = drv.overlay.as_mut().filter(|ov| ov.id == id) {
                     (ov.looping, ov.passes) = (true, 0);
                 }
+                continue;
+            }
+            Arm::Queued(ask) => {
+                base_played |= play::play_queued_seat(
+                    &mut drv,
+                    &mut player,
+                    anims,
+                    ask,
+                    seat_loop,
+                    relaxed,
+                    catalog,
+                    rng,
+                    &clock,
+                );
                 continue;
             }
             Arm::Seat(id) => {

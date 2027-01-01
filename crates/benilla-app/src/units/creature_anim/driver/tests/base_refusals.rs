@@ -8,6 +8,7 @@ use crate::units::vehicle::SeatPose;
 
 mod cast_and_stand;
 mod kit_loops;
+mod loading_seat;
 mod pass_ends;
 
 const STAND: u16 = 0;
@@ -1422,7 +1423,13 @@ fn a_seats_anim_asked_for_while_the_vehicle_loads_plays_past_the_first_pick() {
             rig.insert(VehicleSeatLoop(vec![(0, HOLD)]));
         }
         rig.queue(CHEER, false);
-        rig.queue_seat(LIFT_OFF);
+        let lift_off = super::super::super::QueuedSeat {
+            anim: LIFT_OFF,
+            key_bone: None,
+            ride: None,
+            at_ms: rig.app.world().resource::<AnimClock>().now_ms,
+        };
+        super::super::super::LoadSeat::push(rig.app.world_mut(), rig.unit, lift_off);
         rig.queue(WAVE, false);
         rig.app.update();
         rig.app.update();
