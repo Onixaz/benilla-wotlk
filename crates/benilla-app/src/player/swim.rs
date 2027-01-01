@@ -110,6 +110,7 @@ fn update_swimming_as(
     unit_flags: u32,
     verbs: Verbs,
 ) -> bool {
+    let created = std::mem::take(&mut player.created_still);
     // The second word's `0x4` skips the whole decision (`0x730d1f`).
     if player.modes.flags2 & SKIPS_SWIM_DECISION != 0 {
         return player.swimming;
@@ -120,12 +121,7 @@ fn update_swimming_as(
     let depth = surface_y.map(|level| depth_over_feet(level, player.pos.y));
     let h = player.collision_height.0;
     if !was {
-        player.dry_decisions.push(DryDecision {
-            unit: Decided::Mover,
-            depth: depth.unwrap_or(0.0),
-            h,
-            create: false,
-        });
+        hand_on_dry(player, created, depth.unwrap_or(0.0), h);
     }
     let swims = if was {
         player.flying || (deep_enough_to_stay(depth, h) && can_swim)
@@ -189,8 +185,10 @@ pub(crate) enum Decided {
 
 /// A swim decision (`0x730d10`) that found its unit not swimming (`0x730db9`), whose splash line
 /// the splash runs ([`splash_line`], in `sound::water`): the depth it read, 0 over no liquid
-/// (`0x730d42`), and the height it read (`[unit+0x854]`). `create` marks a unit's create
-/// decision (`0x73fd0b`), which runs before the unit has its splash sound (`0x73fef2`).
+/// (`0x730d42`), and the height it read (`[unit+0x854]`). `create` marks a decision on the
+/// constructor's height, which runs before the unit has its splash sound (`0x73f718` zeroes it,
+/// `0x73fef2` sets it): a creature's create (`0x73fd0b`), and the one the constructor makes on a
+/// body created still (`0x73fb44` -> `0x6eb9a6`), players and our own body included.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct DryDecision {
     pub(crate) unit: Decided,
@@ -209,13 +207,34 @@ pub(crate) struct DryDecisions(pub(crate) Vec<DryDecision>);
 /// Benilla leaves that body's swim to the server's word, so only the splash line is handed on, in
 /// each frame that moves the body, from the word's SWIMMING (`swims`) and the depth at `feet_z`.
 pub(super) fn splash_only(player: &mut Player, surface_y: Option<f32>, feet_z: f32, swims: bool) {
+    let created = std::mem::take(&mut player.created_still);
     if player.modes.flags2 & SKIPS_SWIM_DECISION != 0 || swims {
         return;
     }
+    let depth = surface_y.map_or(0.0, |level| depth_over_feet(level, feet_z));
+    let h = player.collision_height.0;
+    hand_on_dry(player, created, depth, h);
+}
+
+/// Hands on a dry decision of the unit we drive, at `depth` on its height `h`. The first after our
+/// body's create runs behind the one its constructor made on a body created still (`0x73fb44` ->
+/// `0x73c260` -> `0x6f1520` -> `0x6eb9a6`), on the constructor's height (`0x6ebd75`) and with no
+/// splash sound yet (`0x73f718`); our init's (`0x6e8397`) follows on our own height, as a
+/// player's in view does. Benilla decides our body first once its ground is here, so both go
+/// there, at the one depth: the body has not moved between them.
+fn hand_on_dry(player: &mut Player, created_still: bool, depth: f32, h: f32) {
+    if created_still {
+        player.dry_decisions.push(DryDecision {
+            unit: Decided::Mover,
+            depth,
+            h: crate::player::DEFAULT_COLLISION_HEIGHT,
+            create: true,
+        });
+    }
     player.dry_decisions.push(DryDecision {
         unit: Decided::Mover,
-        depth: surface_y.map_or(0.0, |level| depth_over_feet(level, feet_z)),
-        h: player.collision_height.0,
+        depth,
+        h,
         create: false,
     });
 }
@@ -875,6 +894,48 @@ mod tests {
         p.modes.flags2 = SKIPS_SWIM_DECISION;
         update_swimming(&mut p, Some(0.5), PLAYER);
         assert!(handed(&mut p).is_empty(), "skipped");
+    }
+
+    /// Our body created still has had a silent decision in its constructor (`0x73fb44` ->
+    /// `0x6eb9a6`, before `0x73fef2`): the first decision after the create hands it on first, on
+    /// the constructor's height (`0x6ebd75`) and the same depth, and only once. One created
+    /// swimming, or whose decision is skipped, has nothing from it.
+    #[test]
+    fn our_body_s_constructor_decision_goes_first_and_silent() {
+        let all = |p: &mut Player| -> Vec<(f32, f32, bool)> {
+            std::mem::take(&mut p.dry_decisions)
+                .into_iter()
+                .map(|d| (d.depth, d.h, d.create))
+                .collect()
+        };
+        let ctor = crate::player::DEFAULT_COLLISION_HEIGHT;
+        let mut p = player_at(0.0);
+        p.created_still = true;
+        update_swimming(&mut p, Some(0.5), PLAYER);
+        assert_eq!(
+            all(&mut p),
+            [(0.5, ctor, true), (0.5, HUMAN_MALE, false)],
+            "the constructor's, then ours"
+        );
+        update_swimming(&mut p, Some(0.5), PLAYER);
+        assert_eq!(all(&mut p), [(0.5, HUMAN_MALE, false)], "once");
+        p.created_still = true;
+        splash_only(&mut p, Some(1.0), 0.0, false);
+        assert_eq!(
+            all(&mut p),
+            [(1.0, ctor, true), (1.0, HUMAN_MALE, false)],
+            "out of control too"
+        );
+        let mut p = player_at(0.0);
+        p.swimming = true;
+        p.created_still = true;
+        update_swimming(&mut p, Some(3.0), PLAYER);
+        assert!(all(&mut p).is_empty() && !p.created_still, "swimming");
+        let mut p = player_at(0.0);
+        p.modes.flags2 = SKIPS_SWIM_DECISION;
+        p.created_still = true;
+        update_swimming(&mut p, Some(0.5), PLAYER);
+        assert!(all(&mut p).is_empty() && !p.created_still, "skipped");
     }
 
     /// While the server moves our body out of our control, only the splash line of the decision

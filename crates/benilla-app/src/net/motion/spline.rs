@@ -1020,9 +1020,14 @@ pub(in crate::net) fn mark_swimming_creatures(
                         let depth = world
                             .liquid_at_claimed(claim, wow)
                             .map(|hit| hit.surface_z - wow[2]);
-                        // A unit's own create decision runs before it has its splash sound
-                        // (`0x73fd0b` before `0x73fef2`).
-                        let create = b.swim_owed == SwimOwed::Create;
+                        // The decisions on the constructor's height run before the unit has its
+                        // splash sound (`0x73f718` zeroes it, `0x73fef2` sets it): a creature's
+                        // create (`0x73fd0b`) and a still player's movement (`0x73fb44`). A
+                        // player's init (`0x6e8397`) runs after, on its own height.
+                        let silent = match b.swim_owed {
+                            SwimOwed::Create | SwimOwed::CreatePlayer { still: true } => 1,
+                            _ => 0,
+                        };
                         // The walk's verdict is queued (`0x6f0bba`); one as its movement arrives
                         // runs at once (`0x6eb9a6`), with no event.
                         let queued = match b.swim_owed {
@@ -1035,14 +1040,14 @@ pub(in crate::net) fn mark_swimming_creatures(
                         if b.swim_owed != SwimOwed::None {
                             b.swim_owed = SwimOwed::None;
                         }
-                        for height in heights.into_iter().flatten() {
+                        for (i, height) in heights.into_iter().flatten().enumerate() {
                             let was = b.block.flags & benilla_movement::flags::SWIMMING != 0;
                             if let Some(dry) = dry.as_mut().filter(|_| !was) {
                                 dry.0.push(crate::player::DryDecision {
                                     unit: crate::player::Decided::Unit(e),
                                     depth: depth.unwrap_or(0.0),
                                     h: height.0,
-                                    create,
+                                    create: i < silent,
                                 });
                             }
                             let swims =
@@ -2489,6 +2494,37 @@ mod server_moved_players {
             body.swim_owed = SwimOwed::Status;
         }
         near(&dried(&mut app, mark), &[], "swimming");
+    }
+
+    /// A player created still is decided twice, both on the create's depth: in the constructor on
+    /// its height (`0x73fb44` -> `0x6eb9a6`, `0x6ebd75`), with no splash sound yet (`0x73f718`
+    /// before `0x73fef2`), then by its init on its own height, which sounds (`0x6e8397`). One
+    /// created moving has only the init's.
+    #[test]
+    fn a_still_player_s_constructor_decision_is_silent() {
+        use crate::player::DEFAULT_COLLISION_HEIGHT;
+        for (still, want) in [
+            (true, vec![(DEFAULT_COLLISION_HEIGHT, true), (0.5, false)]),
+            (false, vec![(0.5, false)]),
+        ] {
+            let (mut app, unit, mark) = submerged(0, 0);
+            app.init_resource::<crate::player::DryDecisions>();
+            app.world_mut()
+                .entity_mut(unit)
+                .insert(CollisionHeight(0.5));
+            app.world_mut()
+                .get_mut::<crate::net::UnitBody>(unit)
+                .unwrap()
+                .swim_owed = SwimOwed::CreatePlayer { still };
+            at_depth(&mut app, unit, 0.5);
+            let got = dried(&mut app, mark);
+            let seen: Vec<_> = got.iter().map(|d| (d.h, d.create)).collect();
+            assert_eq!(seen, want, "still {still}: {got:?}");
+            assert!(
+                got.iter().all(|d| (d.depth - 0.5).abs() < 1e-4),
+                "one depth: {got:?}"
+            );
+        }
     }
 
     /// A rider may not swim (`0x730d75`), but the walk still decides one it moves, and its dry

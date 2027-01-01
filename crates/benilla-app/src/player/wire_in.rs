@@ -1804,6 +1804,10 @@ fn apply_self_create(player: &mut Player, c: &SelfCreateMover, now_ms: u32) {
     // The block's word zeroed (`0x6f1584`), then the create's forced in (`0x6eb730` at `0x6f161c`):
     // a key held into a far worldport leaves no move behind it.
     player.driven.block.flags = c.flags.bits() & CREATE_FLAG_MASK;
+    // A block left still by the apply is decided there (`0x6eb9a6`), in the constructor: dry, it
+    // runs the splash line with no sound yet ([`super::swim::DryDecision`]).
+    let still = player.driven.block.flags & benilla_movement::flags::KEEPS_LISTED == 0;
+    player.created_still = still && !player.swimming;
     // The pitch goes into the block as it is, a write from outside the move.
     player.mover_pitch = c.pitch;
     player.driven.block.pitch = c.pitch;
@@ -2223,6 +2227,32 @@ mod self_move_tests {
             0,
         );
         assert!(!p.modes.can_fly && !p.flying && !p.modes.hover && !p.modes.rooted);
+    }
+
+    /// A create block left still and dry is swim-decided in the constructor (`0x6eb98f` ->
+    /// `0x6eb9a6`), silently; a moving one (`0xc010ff`) or a swimmer is not handed on as such.
+    #[test]
+    fn our_still_create_owes_its_constructor_decision() {
+        for (flags, want) in [
+            (MoveFlags::empty(), true),
+            (f::ROOT, true),
+            (f::FORWARD, false),
+            (f::FALLING, false),
+            (f::SWIMMING, false),
+        ] {
+            let mut p = super::Player::default();
+            super::apply_self_create(
+                &mut p,
+                &crate::net::SelfCreateMover {
+                    transport: None,
+                    flags,
+                    flags2: 0,
+                    pitch: 0.0,
+                },
+                0,
+            );
+            assert_eq!(p.created_still, want, "{flags:?}");
+        }
     }
 
     /// The create zeroes the block's word (`0x6f1584`) and forces its own in (`0x6eb8f3`): a move

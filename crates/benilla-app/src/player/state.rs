@@ -439,6 +439,9 @@ pub(crate) struct Player {
     /// The swim decisions on the unit we drive that found it not swimming, since the splash last
     /// took them ([`super::swim::DryDecision`]).
     pub(crate) dry_decisions: Vec<super::swim::DryDecision>,
+    /// Our body was created still and not swimming, so its constructor made a silent swim decision
+    /// (`0x73fb44` -> `0x6eb9a6`, before `0x73fef2`) that the next decision on it hands on first.
+    pub(crate) created_still: bool,
     /// Flying (3.3.5a `MOVEFLAG_FLYING`): taken off under [`MoveModes::can_fly`], ended by the
     /// landing check, a revoke or the water ([`super::flight`]).
     pub(crate) flying: bool,

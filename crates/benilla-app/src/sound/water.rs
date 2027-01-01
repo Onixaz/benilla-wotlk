@@ -133,9 +133,10 @@ fn water_splashes(
         }
         // Everything below is the sound's alone.
         crossings.0.insert(entity);
-        // A unit's create decision has no sound: it runs (`0x73fd0b`) before the create sets the
-        // splash kit (`0x73fef2`). A player's runs after both (`0x6e8397`), so one that comes into
-        // view waist-deep splashes.
+        // A decision on the constructor's height has no sound: it runs (`0x73fd0b`, or in the
+        // constructor for a body created still, `0x73fb44`) before the create sets the splash kit
+        // (`0x73fef2`). A player's init runs after both (`0x6e8397`), on its own height, so one
+        // that comes into view waist-deep splashes only if that height moves the line past it.
         if create {
             continue;
         }
@@ -374,13 +375,15 @@ mod tests {
         assert_eq!(got, [other]);
     }
 
-    /// A unit's create decision crosses for the ring but has no sound yet (`0x73fd0b` before
-    /// `0x73fef2`); a player's create, and any later decision, splashes.
+    /// A decision on the constructor's height crosses for the ring but has no sound yet
+    /// (`0x73fd0b`, `0x73fb44`, before `0x73fef2`); a player's init, and any later decision,
+    /// splashes.
     #[test]
     fn a_create_s_crossing_is_silent() {
         for (kind, create, want) in [
             (EntityKind::Unit, true, None),
             (EntityKind::Unit, false, Some(MEDIUM)),
+            (EntityKind::Player, true, None),
             (EntityKind::Player, false, Some(MEDIUM)),
         ] {
             let Some((mut world, unit, splashes)) = sounding(kind, HUMAN) else {
@@ -393,6 +396,36 @@ mod tests {
             let got = sounds(&mut world, splashes, &[first]);
             assert_eq!(got, Vec::from_iter(want), "{kind:?} create {create}");
             assert_eq!(world.resource::<LineCrossings>().0.len(), 1, "the ring");
+        }
+    }
+
+    /// A player created still, waist-deep: the constructor's decision crosses silently and stores
+    /// the depth, so the init's on a height whose line is on the same side does not cross
+    /// (`0x73fb44` -> `0x6eb9a6`, then `0x6e8397`). One whose own line is past the depth does.
+    #[test]
+    fn a_still_player_waist_deep_comes_in_silent() {
+        use crate::player::DEFAULT_COLLISION_HEIGHT as CTOR;
+        // Lines at 0.4·h: the constructor's 0.811, 2.0's 0.8, 3.0's 1.2.
+        for (own, want) in [(2.0, None), (3.0, Some(MEDIUM))] {
+            let Some((mut world, unit, splashes)) = sounding(EntityKind::Player, HUMAN) else {
+                return;
+            };
+            let got = sounds(
+                &mut world,
+                splashes,
+                &[
+                    DryDecision {
+                        h: CTOR,
+                        create: true,
+                        ..dry(unit, 1.0)
+                    },
+                    DryDecision {
+                        h: own,
+                        ..dry(unit, 1.0)
+                    },
+                ],
+            );
+            assert_eq!(got, Vec::from_iter(want), "own height {own}");
         }
     }
 
