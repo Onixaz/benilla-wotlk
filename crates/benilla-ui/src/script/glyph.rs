@@ -17,6 +17,7 @@ use mlua::{Lua, MultiValue, Table, Value};
 use super::binding_abi::{chop_arg, flag};
 use super::live::{read_live, write_live};
 use super::object::frame_handle_of;
+use super::palette::{GLYPH_BLUE, GOLD, GRAY_2, PURE_RED, WHITE};
 use super::tooltip::{append_line, clear_content, fire_cleared};
 
 /// The glyph sockets, `GetNumGlyphSockets` (`0x5b71e0`).
@@ -339,16 +340,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// The tooltip's white name, `0xffffffff` (`0xad2d30`).
-const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-/// The empty socket's and the remove hint's gray, `0xff808080` (`0xad2d54`).
-const GRAY: [f32; 4] = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0];
-/// The locked socket's red, `0xffff0000` (`0xad2d48`).
-const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
-/// The glyph type's blue, `0xff66bbff` (`0xad2da4`).
-const GLYPH_BLUE: [f32; 4] = [102.0 / 255.0, 187.0 / 255.0, 1.0, 1.0];
-/// The description gold, `0xffffd200` (`0xad2d2c`).
-const GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
+/// The empty socket's and the remove hint's gray: the second gray (`0xad2d54`).
+const GRAY: [f32; 4] = GRAY_2;
+/// The locked socket's red: the pure red (`0xad2d48`).
+const RED: [f32; 4] = PURE_RED;
 
 /// The tooltip's glyph fill (`0x622ba0`): the glyph's spell name white, else "Empty" gray for an
 /// unlocked socket or "Locked" red; the type line blue; then, with no glyph spell, the empty

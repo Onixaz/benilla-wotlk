@@ -1083,10 +1083,7 @@ pub(crate) fn install_tooltip_method(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     .map(|t| t.replacen("%d", &n.to_string(), 1))
                     .unwrap_or_default()
             };
-            const GOLD: [f32; 4] = super::tooltip::DEFAULT_TEXT_GOLD;
-            const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-            const RED: [f32; 4] = [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0];
-            const GRAY: [f32; 4] = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0];
+            use super::palette::{GOLD, GRAY, RED, WHITE};
             let count = text(
                 "ITEMS_VARIABLE_QUANTITY",
                 equipped_n + bagged + missing.len(),

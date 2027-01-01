@@ -239,6 +239,7 @@ mod modified_click;
 mod movieframe;
 mod net_stats;
 pub(crate) mod object;
+mod palette;
 mod unit_cast;
 pub use object::frame_kind_from_tag;
 mod achievement;

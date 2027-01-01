@@ -366,7 +366,7 @@ pub(super) fn socket_lines(
             let color = match (s_ok && l_ok, e.negative) {
                 (false, _) => RED,
                 (true, false) => GREEN,
-                (true, true) => ENCHANT_RED,
+                (true, true) => PURE_RED,
             };
             append_line(lua, this, (text, color), None, false)?;
             continue;

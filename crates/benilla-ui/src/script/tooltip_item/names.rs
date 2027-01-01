@@ -4,30 +4,11 @@
 //! `INVTYPE_WEAPONOFFHAND` both read "Off Hand" in enUS and differ elsewhere. [`CLASS_NAMES`] and
 //! [`RACE_NAMES`] are the enUS answers; another locale's come from `ChrClasses.dbc` and `ChrRaces.dbc`.
 
-use super::super::item_link::QUALITY_COLORS;
-
-/// The colours the name line reads past the eight-entry quality palette. The line indexes the
-/// palette (`0xad2d84`) with no bound (`0x627b04`-`0x627b0a`), so a quality of 8 to 16 wears the
-/// colour that follows it in memory (`0xad2da4`-`0xad2dc4`), other tables' entries; the ninth past
-/// the palette is the last colour there before plain numbers.
-const PAST_THE_PALETTE: [u32; 9] = [
-    0xff66bbff, 0xff00ccff, 0xff00ccff, 0xffff9966, 0xffdddd88, 0xff6699ff, 0xff88dddd, 0xff666666,
-    0xff999999,
-];
-
-// The tooltip colours: white ffffffff, red ffff2020, green ff00ff00, gold ffffd200, gray ff808080.
-pub(super) const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-pub(super) const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
-pub(super) const RED: [f32; 4] = [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0];
-/// The pure red (ffff0000), used by two enchant lines: a negative enchant id in slot 0 or 1, and
-/// ITEM_ENCHANT_DISCLAIMER.
-pub(super) const ENCHANT_RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
-pub(super) const GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
-pub(super) const GRAY: [f32; 4] = [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0];
-/// An equipped set member's cream, (ffffff97).
-/// The refund and bind-trade countdowns' light blue (`0xad2da8`, `0xad2dac`).
-pub(super) const REFUND_BLUE: [f32; 4] = [0.0, 204.0 / 255.0, 1.0, 1.0];
-pub(super) const CREAM: [f32; 4] = [1.0, 1.0, 151.0 / 255.0, 1.0];
+use super::super::palette::{line_colour, PAST_THE_QUALITY_PALETTE, QUALITY_COLORS};
+// The tooltip colours, shared with every other tooltip.
+pub(super) use super::super::palette::{
+    CREAM, GOLD, GRAY, GREEN, PURE_RED, RED, REFUND_BLUE, WHITE,
+};
 
 /// InventoryType to the slot line's key: the builder's 30-entry table, indexed by `[record+0x2c]`;
 /// entries 0 and 29 are the empty string, here `None`. A bag (18) takes CONTAINER_SLOTS instead,
@@ -183,19 +164,20 @@ pub(super) fn full_mask(ids: &[(u32, &str)]) -> i32 {
     ids.iter().fold(0i32, |m, &(id, _)| m | (1 << (id - 1)))
 }
 
-/// The name line's quality colour, as bytes over 255 like every line colour: the palette for
-/// 0 to 7, heirloom (7) included, then the colours that follow it. A quality past those reads data
-/// that is not a colour in the reference; it is drawn Common white here.
+/// The name line's quality colour, as bytes over 255 like every line colour. The line indexes the
+/// quality palette (`0xad2d84`) with no bound (`0x627b04`-`0x627b0a`): 0 to 7, heirloom (7)
+/// included, then for 8 to 16 the colours that follow it in memory (`0xad2da4`-`0xad2dc4`). A
+/// quality past those reads data that is not a colour in the reference; it is drawn Common white
+/// here.
 pub(super) fn quality_color(q: u32) -> [f32; 4] {
     let argb = match QUALITY_COLORS.get(q as usize) {
         Some(&(r, g, b, _)) => u32::from_be_bytes([0xff, r, g, b]),
-        None => PAST_THE_PALETTE
+        None => PAST_THE_QUALITY_PALETTE
             .get(q as usize - QUALITY_COLORS.len())
             .copied()
             .unwrap_or(0xffffffff),
     };
-    let [a, r, g, b] = argb.to_be_bytes().map(|c| f32::from(c) / 255.0);
-    [r, g, b, a]
+    line_colour(argb)
 }
 
 pub(super) fn req_color(ok: bool) -> [f32; 4] {

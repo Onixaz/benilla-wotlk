@@ -4,12 +4,9 @@
 use mlua::{Lua, Table};
 
 use super::object::{frame_handle_of, frame_wrapper};
+use super::palette::{GOLD, GREEN, WHITE};
 use super::tooltip::{append_line, clear_content, fire_cleared, set_shown, tip_mut};
 use crate::widget::FrameHandle;
-
-const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-const GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
-const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
 
 /// One quest as its tooltip reads it, app-resolved.
 #[derive(Clone, Debug, Default, PartialEq)]

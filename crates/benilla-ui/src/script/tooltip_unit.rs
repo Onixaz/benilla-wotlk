@@ -8,6 +8,7 @@
 use mlua::{Lua, Table};
 
 use super::object::frame_handle_of;
+use super::palette::{GOLD, PURE_RED, RED, SKILL_COLOURS, WHITE};
 use super::tooltip::{
     add_texture, append_line, clear_content, fire_cleared, set_owner_core, show_or_hide_empty,
 };
@@ -16,20 +17,6 @@ use super::{KindState, UnitState};
 use crate::strings::{fill, Arg};
 use crate::widget::{FrameHandle, TooltipAnchor};
 
-const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
-const RED: [f32; 4] = [1.0, 32.0 / 255.0, 32.0 / 255.0, 1.0];
-/// `(1, 0, 0)`, the unknown opener's line (`0x6269a6`).
-const PURE_RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
-/// The skill colour table (`0xad2d54`): grey, green, yellow, orange, red.
-const SKILL_RAMP: [[f32; 4]; 5] = [
-    [128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0],
-    [64.0 / 255.0, 192.0 / 255.0, 64.0 / 255.0, 1.0],
-    [1.0, 1.0, 0.0, 1.0],
-    [1.0, 128.0 / 255.0, 64.0 / 255.0, 1.0],
-    RED,
-];
-/// `0xffffd200`, the unit name's colour until FrameXML recolours it by reaction.
-const GOLD: [f32; 4] = [1.0, 210.0 / 255.0, 0.0, 1.0];
 /// The threat line's mark, tinted by status.
 const THREAT_MARK: &str = "Interface\\RaidFrame\\UI-RaidFrame-Threat";
 
@@ -500,14 +487,18 @@ impl super::UiScript {
                 clear_content(&mut model, h);
             }
             fire_cleared(&self.lua, h);
+            // Gold, the unit name's colour until FrameXML recolours it by reaction.
             append_line(&self.lua, &wrapper, (name.to_string(), GOLD), None, false)?;
             for (text, tint) in lines {
                 let colour = match tint {
                     TooltipTint::Title => GOLD,
                     TooltipTint::White => WHITE,
                     TooltipTint::Red => RED,
+                    // The unknown opener's line: `(1, 0, 0)` from floats (`0x6269a6`), the pure
+                    // red's word.
                     TooltipTint::PureRed => PURE_RED,
-                    TooltipTint::Skill(rung) => SKILL_RAMP[usize::from((*rung).min(4))],
+                    // The skill colour table (`0xad2d54`).
+                    TooltipTint::Skill(rung) => SKILL_COLOURS[usize::from((*rung).min(4))],
                 };
                 append_line(&self.lua, &wrapper, (text.clone(), colour), None, false)?;
             }
