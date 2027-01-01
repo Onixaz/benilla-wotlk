@@ -2190,6 +2190,70 @@ mod tests {
         assert!(cached_casters(&mut cache, unit, &auras, false, |_| None).is_empty());
     }
 
+    /// The plate build's caster read (`0x72a087`-`0x72a0a9`) takes each spell row's three
+    /// applied-aura types off the spell table: a row whose applied effect is aura 279 names its
+    /// caster, an unapplied one or another aura does not, a spell with no row walks on, and with
+    /// no spell table no plate follows.
+    #[test]
+    fn the_plates_caster_read_takes_the_spell_tables_applied_auras() {
+        use crate::units::unit_auras::UnitAuras;
+        const IMAGES: u32 = 58836;
+        const IMAGES_IN_1: u32 = 58837;
+        const OTHER: u32 = 100;
+        const NO_ROW: u32 = 7;
+        fn walk(
+            auras: &UnitAuras,
+            loaded: bool,
+            effects: impl Fn(u32) -> Option<[u32; 3]>,
+        ) -> Vec<u64> {
+            let mut cache = ImageCasters::default();
+            let unit = Entity::from_raw_u32(7).unwrap();
+            cached_casters(&mut cache, unit, auras, loaded, effects).to_vec()
+        }
+        let display = |effect_apply_aura| benilla_formats::SpellDisplay {
+            effect_apply_aura,
+            ..Default::default()
+        };
+        let spells = crate::windows::action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [
+                    (IMAGES, display([AURA_INITIALIZE_IMAGES, 0, 0])),
+                    (IMAGES_IN_1, display([0, AURA_INITIALIZE_IMAGES, 0])),
+                    (OTHER, display([AURA_INITIALIZE_IMAGES - 1, 0, 0])),
+                ]
+                .into_iter()
+                .collect(),
+            ),
+            ..crate::windows::action::Spells::empty_for_tests()
+        };
+        let effects = effect_auras(Some(&spells));
+        assert_eq!(effects(IMAGES_IN_1), Some([0, AURA_INITIALIZE_IMAGES, 0]));
+        assert_eq!(effects(OTHER), Some([AURA_INITIALIZE_IMAGES - 1, 0, 0]));
+        assert_eq!(effects(NO_ROW), None);
+        assert_eq!(effect_auras(None)(IMAGES), None);
+        // Effect 0 applied (flags 1) on each: a spell with no row and another aura walk on.
+        let applied =
+            UnitAuras::of_casters(&[(0, NO_ROW, 0x10), (1, OTHER, 0x11), (2, IMAGES, 0x20)]);
+        assert_eq!(walk(&applied, true, effects), [0x20]);
+        // The 279 in effect 1 counts only with effect 1 applied (flag 0x2).
+        assert!(walk(
+            &UnitAuras::of(0x21, &[(0, IMAGES_IN_1, 0x1)]),
+            true,
+            effects
+        )
+        .is_empty());
+        assert_eq!(
+            walk(
+                &UnitAuras::of(0x21, &[(0, IMAGES_IN_1, 0x2)]),
+                true,
+                effects
+            ),
+            [0x21]
+        );
+        // No spell table: no plate follows.
+        assert!(walk(&applied, false, effect_auras(None)).is_empty());
+    }
+
     /// The held side under VM `session`, with one row.
     fn strings_of(session: u64) -> PvpNameStrings {
         let mut strings = PvpNameStrings::default();
