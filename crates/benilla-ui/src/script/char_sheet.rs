@@ -610,11 +610,8 @@ mod tests {
                 "Usage: GetUnitPowerModifier(\"unit\")",
             ),
         ] {
-            let err = s
-                .eval::<f64>(&format!("return {call}"))
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains(text), "{call}: {err}");
+            let err = s.eval::<f64>(&format!("return {call}")).unwrap_err();
+            assert_eq!(crate::script::lua_message(&err), text, "{call}");
         }
     }
 
