@@ -266,3 +266,126 @@ fn the_stock_cooldown_template_loads_and_cooldown_frame_set_timer_drives_it() {
     )
     .unwrap();
 }
+
+/// `GetItemCooldown` (`0x510fc0`) of a template with no on-use spell, or of one not cached, reads a
+/// worn copy (`0x5a86b0`) by its own use spell (`0x8090c0`, `0x707c60`): its first use enchant's,
+/// else 0, and 0 too with no template cached (`0x707ca0`); the history answers 0 cold, 0, 0, 1
+/// (`0x807980` sets enable first). With no worn copy the template's read (`0x809030`) finds no
+/// on-use spell, 0, 0, 0, and asks for a template it misses. An on-use spell searches no worn copy
+/// (`0x5a86c4`).
+#[test]
+fn get_item_cooldown_reads_a_worn_copy_by_its_own_use_spell() {
+    use crate::script::live::{lending, TestView};
+
+    const RING: u32 = 45_000;
+    const ENCHANT_SPELL: u32 = 55_016;
+    const USE_SPELL: u32 = 29_601;
+    const RUNNING: (i64, u32, bool) = (245_100, 1_800_000, true);
+    let template = |spells: Vec<ItemSpellView>| ItemTemplateView {
+        name: "Ring".into(),
+        inventory_type: 11,
+        item_spells: spells,
+        ..Default::default()
+    };
+    let worn = |enchant: u32| {
+        let mut inv: InventorySlots = Default::default();
+        inv[11] = Some(InvSlotView {
+            item_id: RING,
+            enchants: (enchant != 0)
+                .then(|| EnchantView {
+                    id: 3_000,
+                    use_spell: enchant,
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        });
+        inv
+    };
+    let read = |t: Option<ItemTemplateView>, inv: InventorySlots| {
+        let mut s = script();
+        if let Some(t) = t {
+            s.set_item_template(RING, t);
+        }
+        s.set_inventory_slots(inv);
+        let mut view = TestView::default();
+        view.cooldowns.insert(ENCHANT_SPELL, RUNNING);
+        let got = lending(&mut view, || {
+            s.eval::<(f64, f64, i64)>(&format!("return GetItemCooldown({RING})"))
+                .unwrap()
+        });
+        let asks = view.item_asks.borrow().clone();
+        (got, asks)
+    };
+    let none = || template(Vec::new());
+    let on_use = || {
+        template(vec![ItemSpellView {
+            spell: USE_SPELL,
+            ..Default::default()
+        }])
+    };
+
+    assert_eq!(
+        read(Some(none()), worn(0)),
+        ((0.0, 0.0, 1), vec![]),
+        "worn, no use enchant: spell 0 reads cold"
+    );
+    assert_eq!(
+        read(Some(none()), worn(ENCHANT_SPELL)),
+        ((245.1, 1800.0, 1), vec![]),
+        "worn, the use enchant's cooldown"
+    );
+    assert_eq!(
+        read(Some(none()), Default::default()),
+        ((0.0, 0.0, 0), vec![]),
+        "not worn: nothing to read"
+    );
+    assert_eq!(
+        read(None, worn(ENCHANT_SPELL)),
+        ((0.0, 0.0, 1), vec![]),
+        "worn, no template cached: spell 0, no ask"
+    );
+    assert_eq!(
+        read(None, Default::default()),
+        ((0.0, 0.0, 0), vec![RING]),
+        "not worn, no template cached: asks"
+    );
+    assert_eq!(
+        read(Some(on_use()), worn(ENCHANT_SPELL)),
+        ((0.0, 0.0, 1), vec![]),
+        "an on-use spell is read, not the worn copy's enchant"
+    );
+    // A block of `-1` with trigger 0 is an on-use spell to `0x706b90` (spell nonzero), so a worn
+    // copy is not searched (`0x5a86c4`) and the read finds no positive one: 0, 0, 0.
+    let minus_one = || {
+        template(vec![ItemSpellView {
+            spell: u32::MAX,
+            ..Default::default()
+        }])
+    };
+    assert_eq!(
+        read(Some(minus_one()), worn(ENCHANT_SPELL)),
+        ((0.0, 0.0, 0), vec![]),
+        "worn, only a -1 on-use spell: no worn search, nothing read"
+    );
+    // The worn search's mask holds `0x80` (`0x5a86b0`), so the state test (`0x754792`) is
+    // skipped: a broken copy, by durability 0 or by flag `0x10`, is still read.
+    let broken = |durability: Option<(u32, u32)>, flags: u32| {
+        let mut inv = worn(ENCHANT_SPELL);
+        let slot = inv[11].as_mut().unwrap();
+        slot.durability = durability;
+        slot.flags = flags;
+        inv
+    };
+    assert_eq!(
+        read(Some(none()), broken(Some((0, 55)), 0)),
+        ((245.1, 1800.0, 1), vec![]),
+        "worn and broken by durability: still read"
+    );
+    assert_eq!(
+        read(Some(none()), broken(None, 0x10)),
+        ((245.1, 1800.0, 1), vec![]),
+        "worn and flagged broken: still read"
+    );
+}

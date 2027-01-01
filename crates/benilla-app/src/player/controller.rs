@@ -1458,6 +1458,7 @@ pub(super) fn seat(
     view: Res<view_subject::ViewSubject>,
     // The settings, live: a `SetCVar` this frame's press or `OnUpdate` made shows now.
     follow_cfg: Res<camera::FollowConfig>,
+    views: Res<camera_view::CameraViews>,
     options: Res<camera_dynamics::CameraOptions>,
     rect: Res<benilla_world::camera_step::WorldViewRect>,
     mut rig: ResMut<CameraControl>,
@@ -1482,6 +1483,8 @@ pub(super) fn seat(
     // Held whatever the setting, which only decides whether it is asked (`0x6075d7`).
     let held = followed.keeps_view(&view, &player, &mut rig.held_transport, target, s.dt);
     let pivot = followed.pivot_height(&view, s.swimming, options.stoops(rig.wants_first_person()));
+    // Asked of the views as they stand, so a `SaveView` or `ResetView` of this frame shows.
+    rig.follow.holds_view = !follow_cfg.custom_view_smoothing && !views.current_is_default();
     camera::seat_on_subject(
         s.dt,
         s.turn_delta,
@@ -1620,6 +1623,7 @@ mod tests {
         .init_resource::<scoped_view::ScopedView>()
         .init_resource::<view_subject::ViewSubject>()
         .init_resource::<CameraSeat>()
+        .init_resource::<camera_view::CameraViews>()
         .init_resource::<Player>()
         .add_message::<crate::net::TeleportMessage>()
         .add_message::<crate::net::SpeedChangeMessage>()
@@ -1732,6 +1736,96 @@ mod tests {
         let (first, _) = frames(&mut app, 1);
         let held = 2.3 - 5.0 / 6.0 + 1.0 / 9.0;
         assert!((first - held).abs() < 2e-3, "held down: {first}");
+    }
+
+    /// A camera beside the character stays there on a W press while the current view is saved off
+    /// its default (`0x5fff40`), unless `cameraCustomViewSmoothing` is on or a reset took it back.
+    #[test]
+    fn a_view_saved_off_its_default_arms_no_return() {
+        use benilla_ui::script::CameraViewRequest::{Reset, Save, Set};
+        use bevy::ecs::system::RunSystemOnce;
+
+        const SIDE: f32 = std::f32::consts::FRAC_PI_2;
+        let (mut app, _rx) = world_with_a_lake(LAND, 2.0, 0.0);
+        let world = app.world_mut();
+        world.init_resource::<crate::cvars::Cvars>();
+        world.insert_resource(camera::FollowConfig {
+            style: camera::FollowStyle::Always,
+            tracking_style: camera::FollowStyle::Always,
+            ..default()
+        });
+        let camera = world
+            .query_filtered::<Entity, With<FlyCam>>()
+            .single(world)
+            .expect("one camera");
+        world
+            .entity_mut(camera)
+            .insert(benilla_world::view::WorldCamera);
+
+        // `secs` of camera updates with `command` as the input word: the yaw it ends on.
+        let seat_for = |world: &mut World, command: u32, secs: f32| {
+            for _ in 0..(secs * 100.0).round() as u32 {
+                world.resource_mut::<CameraSeat>().0 = Some(SeatInput {
+                    dt: 0.01,
+                    turn_delta: 0.0,
+                    swimming: false,
+                    face_yaw: 0.0,
+                    follow_command: command,
+                    subject: default(),
+                    moved: false,
+                });
+                world.run_system_once(seat).unwrap();
+            }
+            world.get::<FlyCam>(camera).expect("the camera").yaw
+        };
+        let turn_to_side = |world: &mut World| {
+            seat_for(world, 0, 3.0);
+            let mut cam = world.get_mut::<FlyCam>(camera).expect("the camera");
+            cam.yaw = SIDE;
+        };
+        let run_forward = |world: &mut World| seat_for(world, camera::follow_cmd::FORWARD, 3.0);
+        let call = |world: &mut World, request| camera_view::run_request(world, request);
+
+        call(world, Set(3));
+        turn_to_side(world);
+        assert!(
+            run_forward(world).abs() < 1e-4,
+            "a default view, the camera moved by hand"
+        );
+
+        turn_to_side(world);
+        call(world, Save(3));
+        call(world, Set(3));
+        assert_eq!(run_forward(world), SIDE, "a saved view");
+
+        world
+            .resource_mut::<camera::FollowConfig>()
+            .custom_view_smoothing = true;
+        turn_to_side(world);
+        assert!(run_forward(world).abs() < 1e-4, "the CVar at 1");
+        world
+            .resource_mut::<camera::FollowConfig>()
+            .custom_view_smoothing = false;
+
+        call(world, Reset(3));
+        turn_to_side(world);
+        assert!(run_forward(world).abs() < 1e-4, "the view reset");
+
+        // A refusal arms nothing and stops nothing: the return under way lands.
+        turn_to_side(world);
+        let midway = seat_for(world, camera::follow_cmd::FORWARD, 0.2);
+        assert!(midway > 0.1 && midway < SIDE, "under way: {midway}");
+        call(world, Save(3));
+        assert!(run_forward(world).abs() < 1e-4, "saved midway");
+
+        call(world, Reset(3));
+        turn_to_side(world);
+        world.resource_mut::<CameraControl>().follow.sticky = true;
+        assert_eq!(
+            run_forward(world),
+            SIDE,
+            "the sticky bit, on a default view"
+        );
     }
 
     /// A map with no terrain tiles, so the mover's gather (`0x75ff90`) finds the world empty and

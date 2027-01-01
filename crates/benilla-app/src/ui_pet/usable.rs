@@ -8,6 +8,10 @@ use benilla_formats::SpellDisplay;
 use benilla_protocol::messages::{OwnerFallback, PetActionEntry, PET_UNUSABLE_UNIT_FLAGS};
 
 use crate::net::ObjectStore;
+use crate::spell::usable::{
+    ATTR_EX5_USABLE_WHILE_CONFUSED, ATTR_EX5_USABLE_WHILE_FEARED, UNIT_FLAG_CONFUSED,
+    UNIT_FLAG_FLEEING,
+};
 
 use super::{PetBar, PetUnit};
 
@@ -71,12 +75,8 @@ pub(super) fn actions_usable_with(
 /// `AttributesEx5` exemptions from the pet's state (`0x5d40bb`-`0x5d4110`): usable while stunned,
 /// feared and confused.
 const ATTR_EX5_USABLE_WHILE_STUNNED: u32 = 0x8;
-const ATTR_EX5_USABLE_WHILE_FEARED: u32 = 0x2_0000;
-const ATTR_EX5_USABLE_WHILE_CONFUSED: u32 = 0x4_0000;
 /// The pet's `UNIT_FIELD_FLAGS` the exemptions answer: stunned, fleeing, confused.
 const UNIT_FLAG_STUNNED: u32 = 0x4_0000;
-const UNIT_FLAG_FLEEING: u32 = 0x80_0000;
-const UNIT_FLAG_CONFUSED: u32 = 0x40_0000;
 
 /// The pet-slot usability test (`0x5d3fd0`) for one slot word. An order, a mode or an empty word
 /// asks the bar's predicate; a spell asks it without the control test (`usable_uncontrolled` holds

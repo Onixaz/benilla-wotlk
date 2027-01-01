@@ -4,6 +4,7 @@
 
 use bevy::prelude::*;
 
+use benilla_formats::SpellDisplay;
 use benilla_protocol::messages::{
     PetActionEntry, PET_ACT_COMMAND, PET_ACT_ENABLED, PET_ACT_REACTION, PET_COMMAND_ATTACK,
     PET_COMMAND_FOLLOW, PET_COMMAND_STAY, PET_REACT_AGGRESSIVE, PET_STATE_VEHICLE,
@@ -1325,4 +1326,37 @@ fn a_pet_slot_reads_the_aura_spells_of_the_pet_and_its_target() {
     assert_eq!(usable(Some(PET)), [true, false, false, true], "the pet");
     assert_eq!(usable(Some(FOE)), [false, true, true, false], "its target");
     assert_eq!(usable(Some(ME)), [false, true, false, true], "the player");
+}
+
+/// The pet slot's walk (`0x5d413b`) reads the map for its map legs and passes ignore-control
+/// (`0x5d4122`), so the slot stays lit without control.
+#[test]
+fn a_pet_slot_walk_ignores_control_and_reads_the_map() {
+    const ARENA_BARRED: u32 = 0x1_0000;
+    let d = SpellDisplay {
+        attributes_ex4: ARENA_BARRED,
+        ..claw()
+    };
+    let mut rig = rig(vec![(CLAW, d)], &[CLAW], Some(owned_pet()));
+    set_pet(
+        &mut rig,
+        &[(benilla_protocol::field::FIELD_OBJECT_GUID, PET as u32)],
+    );
+    let lit = |rig: &mut Rig| {
+        ui(rig, |s| {
+            s.eval::<bool>("return GetPetActionSlotUsable(1) == 1")
+                .unwrap()
+        })
+    };
+    let world = rig.app.world_mut();
+    world.insert_resource(crate::net::ControlFlag(false));
+    world.insert_resource(benilla_assets::MapCatalogRes(
+        benilla_formats::MapCatalog::from_instance_types([(0, 0), (559, 4)]),
+    ));
+    world.insert_resource(benilla_world::world_map::CurrentMap(0));
+    assert!(lit(&mut rig), "no control");
+    rig.app
+        .world_mut()
+        .insert_resource(benilla_world::world_map::CurrentMap(559));
+    assert!(!lit(&mut rig), "in the arena");
 }
