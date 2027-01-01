@@ -30,7 +30,7 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{SeededCvar, UiScript};
 
-mod camera_tuning;
+pub(crate) mod camera_tuning;
 #[cfg(test)]
 mod stock_census_tests;
 mod table;
@@ -1332,7 +1332,11 @@ mod tests {
             follow.tracking_style.cvar().parse::<f32>().unwrap()
         );
         assert_eq!(d["cameraYawSmoothSpeed"], follow.yaw_speed);
-        assert_eq!(FollowStyle::default(), FollowStyle::Smart);
+        assert_eq!(FollowStyle::default(), FollowStyle::Smarter);
+        assert_eq!(d["cameraSmoothPitch"] != 0.0, follow.smooth_pitch);
+        assert_eq!(d["cameraSmoothYaw"] != 0.0, follow.smooth_yaw);
+        assert_eq!(d["cameraPitchSmoothMin"], follow.pitch_min);
+        assert_eq!(d["cameraPitchSmoothMax"], follow.pitch_max);
         assert_eq!(d["autoLootDefault"] != 0.0, LootConfig::default().auto_loot);
         assert_eq!(
             d["showLootSpam"] != 0.0,
@@ -1614,13 +1618,17 @@ mod tests {
         assert_eq!(res::<LookConfig>(&app).sensitivity, 1.4);
         apply(&mut app, "mousespeed", "9");
         assert_eq!(res::<LookConfig>(&app).sensitivity, 1.5);
-        // The engine's enum (0 Never, 1 Smart, 2 Always); 3, the validator's upper bound, is Never.
+        // The styles are the tables' row indices; 5, the validator's upper bound, is past them.
         apply(&mut app, "cameraSmoothStyle", "0");
         assert_eq!(res::<FollowConfig>(&app).style, FollowStyle::Never);
         apply(&mut app, "camerasmoothstyle", "2");
         assert_eq!(res::<FollowConfig>(&app).style, FollowStyle::Always);
         apply(&mut app, "cameraSmoothStyle", "3");
+        assert_eq!(res::<FollowConfig>(&app).style, FollowStyle::Spline);
+        apply(&mut app, "cameraSmoothStyle", "5");
         assert_eq!(res::<FollowConfig>(&app).style, FollowStyle::Never);
+        apply(&mut app, "cameraSmoothStyle", "4");
+        assert_eq!(res::<FollowConfig>(&app).style, FollowStyle::Smarter);
         apply(&mut app, "cameraSmoothStyle", "1");
         assert_eq!(res::<FollowConfig>(&app).style, FollowStyle::Smart);
         apply(&mut app, "cameraSmoothTrackingStyle", "2");
@@ -1633,6 +1641,19 @@ mod tests {
             FollowStyle::Smart,
             "and only that one"
         );
+        apply(&mut app, "cameraSmoothPitch", "0");
+        apply(&mut app, "cameraSmoothYaw", "0");
+        apply(&mut app, "cameraPitchSmoothMin", "-5");
+        apply(&mut app, "cameraPitchSmoothMax", "45");
+        // A row of either family, by its name in any case; `Smart` is a prefix of `Smarter`.
+        apply(&mut app, "cameraSmoothSmarterIdleFactor", "2");
+        apply(&mut app, "camerasmoothviewdatasmartpitchdelay", "0.5");
+        let follow = *res::<FollowConfig>(&app);
+        assert!(!follow.smooth_pitch && !follow.smooth_yaw);
+        assert_eq!((follow.pitch_min, follow.pitch_max), (-5.0, 45.0));
+        assert_eq!(follow.rows.state[4][0], [0.0, 2.0]);
+        assert_eq!(follow.rows.view[1][1], [0.5, 0.0]);
+        assert_eq!(follow.rows.state[1][0], [0.0, 0.0], "not Smart's");
         apply(&mut app, "cameraCustomViewSmoothing", "1");
         assert!(res::<FollowConfig>(&app).custom_view_smoothing);
         apply(&mut app, "cameraCustomViewSmoothing", "0");
