@@ -109,18 +109,39 @@ pub(crate) trait NumberArg {
 }
 
 impl NumberArg for Value {
+    /// `lua_tonumber` converts only two kinds: a number is itself, and a string is what
+    /// `luaO_str2d` reads from it (12340's `0x856e50`: tag 3, else tag 4 through `0x84d480`, else
+    /// no number). Only the string needs Lua, so only it goes to `coerce_number`, which pushes the
+    /// value back onto the stack under the state's lock; every other kind is no number.
+    ///
     /// A whole number arrives as `Value::Integer`: the 5.1 build reads a number off the stack as
     /// an `i64` only when the double converts to one and back bit for bit (so `-0.0`, NaN and
-    /// anything past ±2^63 stay `Value::Number`). It is answered here, as `i as f64`, because
-    /// `coerce_number` handles only `Value::Number` without pushing the value back onto the stack.
-    /// The answer is the same: the slow path pushes it with `lua_pushinteger`, whose `(double)`
-    /// cast rounds as `as f64` does, and reads that double back.
+    /// anything past ±2^63 stay `Value::Number`). `i as f64` is the slow path's answer: it pushes
+    /// the integer with `lua_pushinteger`, whose `(double)` cast rounds as `as f64` does, and
+    /// reads that double back.
     #[inline]
     fn lua_number(self, lua: &Lua) -> mlua::Result<Option<f64>> {
-        if let Value::Integer(i) = self {
-            return Ok(Some(i as f64));
+        match self {
+            Value::Integer(i) => Ok(Some(i as f64)),
+            Value::Number(n) => Ok(Some(n)),
+            Value::String(_) => lua.coerce_number(self),
+            _ => Ok(None),
         }
-        lua.coerce_number(self)
+    }
+}
+
+/// The same read without taking the value, for a binding that holds its arguments: only a string is
+/// cloned, for `coerce_number`. Cloning and dropping every argument to read it by value cost
+/// `AddMessage` about 20 ns a call.
+impl NumberArg for &Value {
+    #[inline]
+    fn lua_number(self, lua: &Lua) -> mlua::Result<Option<f64>> {
+        match self {
+            Value::Integer(i) => Ok(Some(*i as f64)),
+            Value::Number(n) => Ok(Some(*n)),
+            Value::String(_) => lua.coerce_number(self.clone()),
+            _ => Ok(None),
+        }
     }
 }
 
@@ -724,6 +745,84 @@ mod tests {
         }
     }
 
+    /// The `Value` read, by value and by reference, answers numbers and non-strings without Lua and
+    /// gives only a string to `coerce_number`. For every kind of value it answers as
+    /// `coerce_number` (one push and `lua_tonumber`) and as Lua's own `tonumber` do: numbers as
+    /// themselves, strings as `luaO_str2d` reads them, and nil, booleans, tables, functions,
+    /// threads and userdata as no number.
+    #[test]
+    fn the_value_read_answers_as_lua_tonumber_for_every_kind() {
+        let lua = lua();
+        let f: mlua::Function = lua
+            .load("return function(...) return ... end")
+            .eval()
+            .unwrap();
+        let tonumber: mlua::Function = lua
+            .load("return function(v) return tonumber(v) end")
+            .eval()
+            .unwrap();
+        let mut values: Vec<Value> = [
+            0.0,
+            -0.0,
+            1.0,
+            -1.0,
+            0.5,
+            -2.5,
+            2_147_483_648.0,
+            4_294_967_297.0,
+            9_007_199_254_740_993.0,
+            9_223_372_036_854_775_808.0,
+            -9_223_372_036_854_775_808.0,
+            1e300,
+            f64::MIN_POSITIVE / 2.0,
+            f64::NAN,
+            -f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ]
+        .into_iter()
+        .map(|d| -> Value { f.call(d).unwrap() })
+        .collect();
+        values.extend([i64::MAX, i64::MIN, (1 << 53) + 1, -7].map(Value::Integer));
+        values.extend([f64::NAN, -0.0, 3.0].map(Value::Number));
+        for t in [
+            "1", "1.5", "-2.5", " 2 ", "\t5\n", "+3", ".5", "5.", "-0", "1e3", "1E-2", "1e400",
+            "0x10", "0X1f", "-0x10", " 0x10 ", "0x", "0x1p4", "0xg", "1 x", "x", "", "   ", "inf",
+            "nan", "1\u{0}9",
+        ] {
+            values.push(Value::String(lua.create_string(t).unwrap()));
+        }
+        values.extend([Value::Nil, Value::Boolean(true), Value::Boolean(false)]);
+        let null = std::ptr::null_mut();
+        values.push(Value::LightUserData(mlua::LightUserData(null)));
+        values.push(Value::Table(lua.create_table().unwrap()));
+        values.push(Value::Error(Box::new(mlua::Error::runtime("1"))));
+        let made: mlua::MultiValue = lua
+            .load("return print, function() end, coroutine.create(function() end), newproxy()")
+            .eval()
+            .unwrap();
+        let kinds: Vec<&str> = made.iter().map(Value::type_name).collect();
+        assert_eq!(kinds, ["function", "function", "thread", "userdata"]);
+        values.extend(made);
+        values.push(Value::UserData(lua.create_any_userdata(1_u8).unwrap()));
+
+        for v in values {
+            let slow = lua.coerce_number(v.clone()).unwrap().map(f64::to_bits);
+            let lua_own = tonumber
+                .call::<Option<f64>>(v.clone())
+                .unwrap()
+                .map(f64::to_bits);
+            let fast = v.clone().lua_number(&lua).unwrap().map(f64::to_bits);
+            let by_ref = (&v).lua_number(&lua).unwrap().map(f64::to_bits);
+            assert_eq!(by_ref, fast, "by reference {v:?}");
+            assert_eq!(fast, slow, "coerce_number {v:?}");
+            assert_eq!(fast, lua_own, "tonumber {v:?}");
+            if !matches!(v, Value::Integer(_) | Value::Number(_) | Value::String(_)) {
+                assert_eq!(fast, None, "{v:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_arg_helpers_accept_a_numeric_string_and_raise_on_everything_else() {
         let lua = lua();
@@ -1098,6 +1197,124 @@ mod tests {
         );
         assert!(err(&s, "SelectActiveQuest('x')").contains("Usage: SelectActiveQuest(index)"));
         assert!(err(&s, "SelectAvailableQuest()").contains("Usage: SelectAvailableQuest(index)"));
+    }
+
+    /// The bindings that rounded, saturated or tested in another order than 12340's read, called
+    /// as [`every_cast_binding_takes_numbers_past_every_range`] calls its own.
+    #[test]
+    fn every_rounding_binding_takes_numbers_past_every_range() {
+        const NAMES: &str = "
+        AddMessage CallCompanion ClickLandmark GetAuctionSort GetCombatRating GetCombatRatingBonus
+        GetCompanionCooldown GetCompanionInfo GetGuildRosterLastOnline GetMapLandmarkInfo
+        GetMapOverlayInfo GetMapZones GetMaxCombatRatingBonus GetPossessInfo GetText
+        GetThreatStatusColor PickupCompanion SetInboxItem SetMerchantCostItem SetMultiCastSpell
+        SetMultisampleFormat SetPossession SetScreenResolution SetSpellByID SetTotem StartMovie
+        UnitPowerType UpdateColorByID
+        ";
+        sweep(NAMES, 28);
+    }
+
+    /// The rounding, unsigned and order reads, each class with 1.7, 2.5, -1, -0.5, 2^32 + 1 and NaN
+    /// where the answer tells them apart: `lua_tointeger` rounds half to even and is 0x80000000
+    /// past the i32 range; the inline chop truncates and keeps the qword's low dword; each index is
+    /// 1 off and tested unsigned where 12340 tests it so.
+    #[test]
+    fn the_rounding_bindings_read_their_numbers_as_12340_does() {
+        let mut s = crate::script::UiScript::new().unwrap();
+        let ok = |s: &crate::script::UiScript, chunk: &str| {
+            s.run(chunk).unwrap_or_else(|e| panic!("{chunk}: {e}"));
+        };
+        let err =
+            |s: &crate::script::UiScript, chunk: &str| format!("{}", s.run(chunk).unwrap_err());
+
+        // The rating index chops, 1 off, below 25 unsigned (`0x60ddfc`, `0x60debc`, `0x60830b`).
+        for i in ["1", "1.7", "2.5", "25.7", "2 ^ 32 + 1", "'3'"] {
+            ok(
+                &s,
+                &format!("GetCombatRating({i}) GetCombatRatingBonus({i})"),
+            );
+        }
+        for i in ["0.5", "-1", "-0.5", "0 / 0", "26", "2 ^ 31", "'x'"] {
+            assert!(
+                err(&s, &format!("GetCombatRating({i})")).contains("rating index"),
+                "GetCombatRating({i})"
+            );
+            assert!(
+                err(&s, &format!("GetCombatRatingBonus({i})")).contains("rating index"),
+                "GetCombatRatingBonus({i})"
+            );
+        }
+        // 0-based 14..=16 answer the constant, every other -1: 14.6 is index 13, 17.5 index 16.
+        let cap = |s: &crate::script::UiScript, i: &str| {
+            s.eval::<f64>(&format!("return GetMaxCombatRatingBonus({i})"))
+                .unwrap()
+        };
+        assert_eq!(cap(&s, "14.6"), -1.0);
+        assert_eq!(cap(&s, "17.5"), cap(&s, "15"));
+        assert_eq!(cap(&s, "2 ^ 32 + 15"), cap(&s, "15"));
+        assert_ne!(cap(&s, "15"), -1.0);
+
+        // The auction criterion is `lua_tointeger` (`0x59ad7e`): 1.5 and 2.5 are criterion 2,
+        // 1.4 criterion 1, 2^32 + 1 is 0x80000000 and none.
+        let sort = |s: &crate::script::UiScript, i: &str| {
+            s.eval::<Option<String>>(&format!("return (GetAuctionSort('list', {i}))"))
+                .unwrap()
+        };
+        let (first, second) = (sort(&s, "1"), sort(&s, "2"));
+        assert_ne!(first, second);
+        for (i, want) in [
+            ("1.5", &second),
+            ("2.5", &second),
+            ("1.4", &first),
+            ("'2'", &second),
+            ("2 ^ 32 + 1", &None),
+            ("0.5", &None),
+            ("-0.5", &None),
+            ("0 / 0", &None),
+        ] {
+            assert_eq!(&sort(&s, i), want, "GetAuctionSort('list', {i})");
+        }
+        assert!(err(&s, "GetAuctionSort('list', 'x')").contains("Usage: GetAuctionSort"));
+
+        // The totem slot is `lua_tointeger` 1 off (`0x5ab8f6`) and spell 0 clears it; usage only
+        // when neither argument passes `is-number`, a numeric string included (`0x5ab8b0`).
+        let cleared = |s: &mut crate::script::UiScript, args: &str| {
+            s.run(&format!("SetMultiCastSpell({args})"))
+                .unwrap_or_else(|e| panic!("SetMultiCastSpell({args}): {e}"));
+            s.take_script_calls()
+                .into_iter()
+                .filter_map(|c| match c {
+                    crate::script::ScriptCall::ActionWord { slot, word: 0 } => Some(slot),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let slot_134 = cleared(&mut s, "134, 0");
+        assert_eq!(slot_134.len(), 1);
+        assert_eq!(cleared(&mut s, "133.5, 0"), slot_134, "half to even");
+        assert_eq!(cleared(&mut s, "134.5, 0"), slot_134, "half to even");
+        assert_eq!(cleared(&mut s, "'134', '0'"), slot_134, "numeric strings");
+        assert_ne!(cleared(&mut s, "133.4, 0"), slot_134);
+        assert!(cleared(&mut s, "2 ^ 32 + 134, 0").is_empty(), "0x80000000");
+        assert!(cleared(&mut s, "0 / 0, 0").is_empty());
+        assert!(err(&s, "SetMultiCastSpell('x', {})").contains("Usage: SetMultiCastSpell"));
+
+        // The tooltip spell id is `lua_tointeger` and a negative raises (`0x625bd5`): 2^32 + 5 and
+        // NaN are 0x80000000; -0.5 rounds to 0.
+        ok(&s, "BX_T = CreateFrame('GameTooltip', 'BX_RoundTip')");
+        for id in ["2 ^ 32 + 5", "0 / 0", "-1.5", "2 ^ 31"] {
+            assert!(
+                err(&s, &format!("BX_T:SetSpellByID({id})"))
+                    .contains("Invalid spell ID in BX_RoundTip:SetSpellByID"),
+                "SetSpellByID({id})"
+            );
+        }
+        for id in ["-0.5", "0", "1.5", "'7'"] {
+            ok(&s, &format!("BX_T:SetSpellByID({id})"));
+        }
+        // The inbox tooltip's usage names its frame (`0x62fa38`).
+        assert!(err(&s, "BX_T:SetInboxItem('x', 1)")
+            .contains("Usage: BX_RoundTip:SetInboxItem(messageIndex, attachmentIndex)"));
     }
 
     /// Calls each named global, and each frame method of that name, with numbers past every cast's

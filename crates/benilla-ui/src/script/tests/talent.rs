@@ -464,7 +464,7 @@ fn set_talent_asks_the_pet_for_a_pet_talents_required_spell() {
     let mut s = script();
     seed_talent_strings(&mut s);
     s.run(r#"ITEM_REQ_SKILL = "Requires %s""#).unwrap();
-    s.set_spell_tooltip(
+    s.set_pet_spell_tooltip(
         200,
         SpellTooltipView {
             name: "Cobra Reflexes".into(),

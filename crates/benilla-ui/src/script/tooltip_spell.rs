@@ -1,5 +1,5 @@
 //! The spell and aura tooltip content, in the line order of the spell builder and the aura builder:
-//! name and rank; cost and range; cast time and cooldown (omitted for a passive spell, with no
+//! name and rank; cost and range; cast time and cooldown (omitted for a passive or craft spell, with no
 //! "Passive" line); the required item class, then form, white when met and red when not; reagents,
 //! a missing one inline red; the description, gold (white on an aura). `SetPlayerBuff`, and
 //! `SetUnitAura` and its siblings on a timed aura, add the gold time-remaining line.
@@ -43,8 +43,8 @@ pub struct SpellTooltipView {
     /// "Uses all Pyrite" and its kin, for a spell with `AttributesEx` bit 2.
     pub use_all_power: Option<String>,
     pub range: Option<String>,
-    /// The cast cell ("1.5 sec cast", "Instant", "Next melee", "Channeled"); `None` is a passive
-    /// spell, whose cast and cooldown line is omitted.
+    /// The cast cell ("1.5 sec cast", "Instant", "Next melee", "Channeled"); `None` omits the cast and
+    /// cooldown line, as for a passive or craft spell (`0x624432`-`0x624457`).
     pub cast_time: Option<String>,
     /// The cooldown cell (`SPELL_RECAST_TIME_SEC`): `max(RecoveryTime, CategoryRecoveryTime)`, as
     /// Charge's 15 s is in the category column.
@@ -84,6 +84,13 @@ impl super::UiScript {
     /// renders (`SetPetAction`, `SetSpell` on the pet book, a pet-learn trainer service).
     pub fn set_pet_spell_tooltip(&mut self, spell_id: u32, view: SpellTooltipView) {
         self.model_mut().pet_spell_tooltips.insert(spell_id, view);
+    }
+
+    /// Stand in a spell's view built against the inspect target (`SetTalent`'s isInspect).
+    pub fn set_inspect_spell_tooltip(&mut self, spell_id: u32, view: SpellTooltipView) {
+        self.model_mut()
+            .inspect_spell_tooltips
+            .insert(spell_id, view);
     }
 }
 
@@ -134,20 +141,24 @@ pub(super) fn drawn_lines(model: &mut Model, h: FrameHandle) -> mlua::Result<Dra
         .collect())
 }
 
-/// The spell tooltip builder's view of `spell_id` at the call (`0x6238a0`), against the player
-/// or with `alt_caster` its pet: the live view builds it from the state as it is now, as the
-/// reference builds it whole at the call and keeps nothing.
+/// The spell tooltip builder's view of `spell_id` at the call (`0x6238a0`), against the player,
+/// with `alt_caster` its pet or with `inspect` the inspect target (`0x623951`, ahead of the pet):
+/// the live view builds it from the state as it is now, as the reference builds it whole at the
+/// call and keeps nothing.
 pub(super) fn spell_view_of(
     lua: &Lua,
     spell_id: u32,
     alt_caster: bool,
+    inspect: bool,
 ) -> Option<SpellTooltipView> {
     let get = |key: &str| crate::strings::global(lua, key);
-    let live = super::read_live(|l| l.spell_tooltip(spell_id, alt_caster, &get)).flatten();
+    let live = super::read_live(|l| l.spell_tooltip(spell_id, alt_caster, inspect, &get)).flatten();
     #[cfg(any(test, feature = "fixtures"))]
     let live = live.or_else(|| {
         let model = crate::script::model_mut_of(lua);
-        let views = if alt_caster {
+        let views = if inspect {
+            &model.inspect_spell_tooltips
+        } else if alt_caster {
             &model.pet_spell_tooltips
         } else {
             &model.spell_tooltips
@@ -201,10 +212,14 @@ pub(super) struct SpellRenderOpts {
     pub(super) aura: bool,
     /// `param6` showRank, the gray "Rank N" column: `SetSpell` passes 0, `SetAction` 1.
     pub(super) show_rank: bool,
-    /// `param5` altCaster, the unit selector: the view is the one built against the player's charm,
-    /// else its summon, and the totem and reagent lines drop. `SetPetAction` sets it, `SetSpell` on
-    /// the pet book and `SetTrainerService` for a `LEARN_PET_SPELL` service.
+    /// `param5` altCaster, the unit selector: the view is the one built against the pet bar's pet
+    /// (`0x5d3390(0)`, `0x623984`-`0x6239a1`), and the totem and reagent lines drop. `SetPetAction`
+    /// sets it, `SetSpell` on the pet book and `SetTrainerService` for a `LEARN_PET_SPELL` service.
     pub(super) alt_caster: bool,
+    /// `SetSpell`'s isInspect (`0x623951`-`0x623979`): the unit selector takes the inspect target
+    /// ahead of the pet, and the level, cost, form and range cells read that unit; the haste and
+    /// the ranged weapon scale stay the active player's (`0x7ff257`, `0x7ff2ab`).
+    pub(super) inspect: bool,
     /// `SetSpell`'s `brief` (`0x6238a0`), which `SetAction`, `SetShapeshift` and `SetPossession`
     /// pass while `UberTooltips` is off: the name and rank, the cooldown and only the unmet
     /// requirements, with no cost, range, cast time, chance or description.
@@ -296,6 +311,7 @@ fn render_spell_lines(
         aura,
         show_rank,
         alt_caster,
+        inspect: _,
         brief,
         cooldown_ms,
     } = opts;
@@ -436,6 +452,7 @@ pub(super) fn set_spell_with_talent(
     this: &Table,
     spell_id: u32,
     talent: TalentLines,
+    opts: SpellRenderOpts,
 ) -> mlua::Result<()> {
     let h = frame_handle_of(lua, this)?;
     {
@@ -450,15 +467,8 @@ pub(super) fn set_spell_with_talent(
             t.next_rank_spell = talent.next_spell;
         }
     }
-    match spell_view_of(lua, spell_id, false) {
-        Some(v) => render_spell(
-            lua,
-            this,
-            &v,
-            SpellRenderOpts::default(),
-            None,
-            Some(&talent),
-        )?,
+    match spell_view_of(lua, spell_id, opts.alt_caster, opts.inspect) {
+        Some(v) => render_spell(lua, this, &v, opts, None, Some(&talent))?,
         None => {
             // No view yet: the rank line alone until the next hover.
             if let Some(rank) = &talent.rank_line {
@@ -523,7 +533,7 @@ fn fill_spell(
             t.spell_id = spell_id;
         }
     }
-    match spell_view_of(lua, spell_id, opts.alt_caster) {
+    match spell_view_of(lua, spell_id, opts.alt_caster, opts.inspect) {
         Some(v) => render_spell(lua, this, &v, opts, remaining, None)?,
         None => {
             if let Some(name) = fallback_name.clone() {
@@ -648,8 +658,11 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             let Some(Value::Table(this)) = args.front().cloned() else {
                 return Err(mlua::Error::runtime("Usage: SetSpellByID(id)"));
             };
+            // `is-number`, then `lua_tointeger` (`0x625bd5`: half to even, 0x80000000 past the
+            // i32 range), and a negative raises (`0x625be1`).
             let id = match args.get(1) {
-                Some(v) => lua.coerce_number(v.clone())?.map(|n| n as i64 as i32),
+                Some(v) => super::binding_abi::number_of(lua, v.clone())?
+                    .map(super::binding_abi::tointeger),
                 None => None,
             };
             let Some(spell_id) = id.and_then(|i| u32::try_from(i).ok()) else {
@@ -740,11 +753,13 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
     // GameTooltip:SetPossession(slot) (`0x6257c0`): the possess bar's spell slot, the held possess
-    // spell's tooltip. A non-number raises; any slot but a rounded 1, or no spell, is a no-op.
+    // spell's tooltip. A non-number raises; any slot but 1, or no spell, is a no-op. The slot
+    // takes the inline cast under the chop control word (`0x625821`: truncation, the qword's low
+    // dword), so 1.9 and 2^32 + 1 are slot 1.
     m.set(
         "SetPossession",
         lua.create_function(|lua, (this, slot): (Table, Value)| {
-            let Some(slot) = lua.coerce_number(slot)? else {
+            let Some(slot) = super::binding_abi::number_of(lua, slot)? else {
                 let who = {
                     let h = frame_handle_of(lua, &this)?;
                     let model = lua
@@ -762,7 +777,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             };
             let held = super::pet::held_possess().map(|p| (p.spell_id, p.name));
             match held {
-                Some((spell_id, name)) if slot.round() == 1.0 => {
+                Some((spell_id, name)) if super::binding_abi::chop(slot) == 1 => {
                     let opts = SpellRenderOpts {
                         brief: brief_tooltips(lua),
                         ..Default::default()
@@ -865,21 +880,23 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
             }
             fire_cleared(lua, h);
             match (town, spell) {
-                (None, Some((spell_id, name))) => match spell_view_of(lua, spell_id, false) {
-                    Some(v) => {
-                        append_line(lua, &this, (v.name.clone(), GOLD), None, false)?;
-                        let desc = if !v.aura_description.is_empty() {
-                            &v.aura_description
-                        } else {
-                            &v.description
-                        };
-                        if !desc.is_empty() {
-                            append_line(lua, &this, (desc.clone(), WHITE), None, true)?;
+                (None, Some((spell_id, name))) => {
+                    match spell_view_of(lua, spell_id, false, false) {
+                        Some(v) => {
+                            append_line(lua, &this, (v.name.clone(), GOLD), None, false)?;
+                            let desc = if !v.aura_description.is_empty() {
+                                &v.aura_description
+                            } else {
+                                &v.description
+                            };
+                            if !desc.is_empty() {
+                                append_line(lua, &this, (desc.clone(), WHITE), None, true)?;
+                            }
                         }
+                        // No view yet: the name alone, gold.
+                        None => append_line(lua, &this, (name, GOLD), None, false)?,
                     }
-                    // No view yet: the name alone, gold.
-                    None => append_line(lua, &this, (name, GOLD), None, false)?,
-                },
+                }
                 (town, _) => {
                     let token = town.unwrap_or("MINIMAP_TRACKING_TOOLTIP_NONE");
                     let text = super::get_text::global_text(lua, token);

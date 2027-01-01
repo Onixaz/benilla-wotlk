@@ -57,19 +57,21 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // Usage only when neither argument is a number; spell 0 clears, a wrong element refuses.
+    // Usage only when neither argument passes `is-number` (`0x5ab8b0`, `0x5ab8bf`); spell 0
+    // clears, a wrong element refuses. Each is `lua_tointeger` (`0x5ab8f6`, `0x5ab91e`: half to
+    // even, 0x80000000 past the i32 range, 0 for a non-number).
     g.set(
         "SetMultiCastSpell",
         lua.create_function(|lua, (action, spell): (Value, Value)| {
-            if !matches!(action, Value::Integer(_) | Value::Number(_))
-                && !matches!(spell, Value::Integer(_) | Value::Number(_))
-            {
+            use super::binding_abi::{number_of, tointeger};
+            let (action, spell) = (number_of(lua, action)?, number_of(lua, spell)?);
+            if action.is_none() && spell.is_none() {
                 return Err(mlua::Error::runtime(
                     "Usage: SetMultiCastSpell(slot, spellID)",
                 ));
             }
-            let action = super::binding_abi::coerced_number(lua, Some(action)) as i64;
-            let spell = super::binding_abi::coerced_number(lua, Some(spell)) as i64;
+            let action = action.map_or(0, tointeger);
+            let spell = spell.map_or(0, tointeger);
             let (Ok(action), Ok(spell)) = (u32::try_from(action), u32::try_from(spell)) else {
                 return Ok(());
             };

@@ -2233,14 +2233,20 @@ fn drive_unit(
         drv.rides = l.rides.clone();
         requests.insert(0, (Arm::Seat(l.anim), 0));
     }
-    // The deferred cache (`+0xb88`): once no one-shot is live, the parked combat clip plays. Fresh
-    // requests supersede it. Never mid-air: the read is past the fall's gate, so the landing
-    // play clears it.
+    // The deferred cache (`+0xb88`): the combat stage hands the parked clip back (`0x71e124`) behind
+    // the movement stage (`0x7245b9`, `0x7245f7`), so never to a moving unit, and after a stop at the
+    // running gait's own end. Fresh requests supersede it. Never mid-air: the fall stage is ahead.
+    let gait_runs = drv.mode == Mode::Gait
+        && drv
+            .gait
+            .is_some_and(|g| select::is_locomotion(select::behavior_of(g, catalog)));
     if requests
         .iter()
         .all(|(req, _)| matches!(req, Arm::KitDone | Arm::TorsoEnd(_)))
         && drv.deferred.is_some()
         && !falls
+        && !moving
+        && !gait_runs
         && live_oneshot(&drv, &player, anims, catalog, clock.now_ms).is_none()
         // Behind an anim-kit effect's melee anim it would only park again.
         && combat_anim(&drv, &player, anims, catalog, clock.now_ms).is_none()

@@ -4,7 +4,6 @@
 
 use std::time::{Duration, Instant};
 
-use benilla_formats::SpellDisplay;
 use bevy::prelude::*;
 
 use crate::creature_anim::{CastEvent, CastEventKind, Casting, PlaySeq};
@@ -207,31 +206,7 @@ pub(crate) fn clear_on_world_leave(mut pending: ResMut<PendingCast>) {
     pending.clear();
 }
 
-/// Whether the caster's cast time of `def` is above zero (slot `+0x148`): for us after spell-mod op 10, a ranged-slot spell 500 ms longer (`0x6d696e`, `0x6d69d0`); a pet's ranged-slot spell always (`0x71adf2`).
-fn has_cast_time(
-    spells: &Spells,
-    def: &SpellDisplay,
-    store: Option<&crate::net::ObjectStore>,
-    mods: Option<&crate::spell::SpellModifiers>,
-    pet: bool,
-) -> bool {
-    // A missing row reads 0 ahead of the ranged-slot leg (`0x71ad5e`, `0x6d6912`).
-    if spells.cast_times.get(def.casting_time_index).is_none() {
-        return false;
-    }
-    let ranged = def.attributes & 0x2 != 0;
-    if pet && ranged {
-        return true;
-    }
-    let level = store.and_then(|s| s.0.unit_level()).unwrap_or(0);
-    let ms = match mods.filter(|_| !pet) {
-        Some(mods) => spells.cast_time_unclamped_ms(def, level, mods),
-        None => spells.cast_time_unclamped_ms(def, level, &Default::default()),
-    };
-    ms.saturating_add(if ranged { 500 } else { 0 }) > 0
-}
-
-/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit has a cast time for it, started or not, or it is on-next-swing (`0x8062a6`-`0x8062fe`), the enchanting item's release (`0x806258`), the cast end (`0x806358`), the whole finish (`0x806366` -> `0x8054f0`: chain, release, gated selection), then the repeat stop where `stops_repeat` asks it (`0x8063c5`, `0x80646b` -> `0x806375`). A missing spell row ends nothing (`0x80622d`), and a caster that does not resolve to a unit skips the end and the finish (`0x806345`).
+/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit has a cast time for it (`0x6d68d0` for the player, `0x71ad20` for a pet), started or not, or it is on-next-swing (`0x8062a6`-`0x8062fe`), the enchanting item's release (`0x806258`), the cast end (`0x806358`), the whole finish (`0x806366` -> `0x8054f0`: chain, release, gated selection), then the repeat stop where `stops_repeat` asks it (`0x8063c5`, `0x80646b` -> `0x806375`). A missing spell row ends nothing (`0x80622d`), and a caster that does not resolve to a unit skips the end and the finish (`0x806345`).
 pub(crate) fn cancel_records(
     world: &mut World,
     records: &[(PendingRecord, u64)],
@@ -259,7 +234,11 @@ pub(crate) fn cancel_records(
                 def.attributes & 0x404 != 0
                     || entity.is_some_and(|e| {
                         let mods = world.get_resource::<crate::spell::SpellModifiers>();
-                        has_cast_time(spells, def, world.get(e), mods, record.pet)
+                        let level = world
+                            .get::<crate::net::ObjectStore>(e)
+                            .and_then(|s| s.0.unit_level())
+                            .unwrap_or(0);
+                        spells.has_cast_time(def, level, !record.pet, mods.filter(|_| !record.pet))
                     })
             });
         if sends {
@@ -999,8 +978,9 @@ impl SelfCancel<'_, '_> {
                 let sends = spells.as_ref().is_none_or(|spells| {
                     spells.catalog.get(spell_id).is_none_or(|def| {
                         let store = self_e.and_then(|e| stores.get(e).ok());
+                        let level = store.and_then(|s| s.0.unit_level()).unwrap_or(0);
                         def.attributes & 0x404 != 0
-                            || has_cast_time(spells, def, store, mods.as_deref(), false)
+                            || spells.has_cast_time(def, level, true, mods.as_deref())
                     })
                 });
                 if sends {
@@ -1103,6 +1083,7 @@ impl SelfCancel<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_formats::SpellDisplay;
 
     const FIREBALL: u32 = 133;
     const ME: u64 = 0x10;

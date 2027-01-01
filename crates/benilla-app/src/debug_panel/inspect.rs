@@ -343,8 +343,19 @@ pub(super) fn inspect_ui(
             // The interact gate: the strategy vtable's `+0x14` highlightable slot is the one
             // predicate behind the cursor, the +64 brighten, right-click USE and pick priority.
             // SPELL_FOCUS's slot is a constant `xor al,al`, so an anvil reads `✗`.
-            let reaction =
-                crate::target::cursor_mode::go_reaction(factions, s.0.gameobject_faction(), self_store);
+            let creator = s
+                .0
+                .gameobject_created_by()
+                .and_then(|g| guid_index.0.get(&g))
+                .and_then(|&e| stores.get(e).ok());
+            let reaction = Some(crate::target::ring::gameobject_reaction(
+                factions,
+                reputations,
+                party,
+                creator,
+                s.0.gameobject_faction(),
+                self_store,
+            ));
             let go_guid = net_entity.and_then(|p| guids.get(p).ok()).map(|g| g.0);
             let traps = crate::target::trap::TrapViewer {
                 locks: locks.map(|l| &l.0),

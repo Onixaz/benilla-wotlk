@@ -2941,6 +2941,81 @@ fn a_stop_under_a_parked_swing_leaves_the_run_to_its_end() {
     assert_eq!(rig.drv().deferred, None);
 }
 
+/// A runner's parked swing is never shown: the movement stage is ahead of the combat one
+/// (`0x7245b9`, `0x7245f7`), and the run's next play drops it (`0x738817`).
+#[test]
+fn a_runners_parked_swing_is_dropped() {
+    for swing_ends_first in [true, false] {
+        let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+        for c in &mut rig
+            .app
+            .world_mut()
+            .get_mut::<ModelAnimations>(rig.unit)
+            .unwrap()
+            .clips
+        {
+            if c.anim_id == MELEE && !swing_ends_first {
+                c.duration = 6.0;
+            }
+        }
+        rig.moves(move_flags::FORWARD);
+        rig.insert(Engaged(0));
+        rig.play(MELEE);
+        rig.play(16);
+        assert_eq!(rig.drv().deferred, Some(16));
+        if swing_ends_first {
+            rig.end_torso();
+        }
+        for _ in 0..80 {
+            advance(&mut rig.app, 50);
+            assert_eq!(rig.base(), Some(RUN), "{swing_ends_first}");
+            assert_ne!(rig.torso(), Some(16), "{swing_ends_first}");
+        }
+        assert_eq!(rig.drv().deferred, None, "{swing_ends_first}");
+    }
+}
+
+/// A fighter that stopped gets its parked swing at the running gait's own end (`0x71e124`), not as
+/// soon as the torso is free.
+#[test]
+fn a_stopped_fighters_parked_swing_waits_for_the_runs_end() {
+    let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+    rig.moves(move_flags::FORWARD);
+    rig.insert(Engaged(0));
+    rig.play(MELEE);
+    rig.play(16);
+    rig.moves(MoveFlags::empty());
+    rig.end_torso();
+    rig.app.update();
+    assert_eq!((rig.base(), rig.drv().deferred), (Some(RUN), Some(16)));
+    for _ in 0..80 {
+        if rig.base() == Some(16) {
+            break;
+        }
+        advance(&mut rig.app, 50);
+        assert_ne!(rig.torso(), Some(16));
+    }
+    assert_eq!((rig.base(), rig.drv().deferred), (Some(16), None));
+}
+
+/// A standing fighter's parked swing plays as soon as the swing ahead of it ends, with nothing
+/// between them.
+#[test]
+fn a_standing_fighters_parked_swing_follows_the_live_one() {
+    let mut rig = Rig::with_clips(&[(READY, 1.0, true)]);
+    rig.engages();
+    rig.play(MELEE);
+    rig.play(16);
+    assert_eq!((rig.base(), rig.drv().deferred), (Some(MELEE), Some(16)));
+    for _ in 0..80 {
+        if rig.base() != Some(MELEE) {
+            break;
+        }
+        advance(&mut rig.app, 50);
+    }
+    assert_eq!((rig.base(), rig.drv().deferred), (Some(16), None));
+}
+
 /// A gait over a cast or swing on the base takes it up over a live torso's anim (`0x738ff7`-`0x739017`,
 /// `0x738c77`), where a precast's split leaves the torso alone (`0x738c71`).
 #[test]
