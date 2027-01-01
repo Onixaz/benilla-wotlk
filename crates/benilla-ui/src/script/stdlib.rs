@@ -454,8 +454,14 @@ fn frame_variables(lua: &Lua, level: i32) -> mlua::Result<Vec<Value>> {
     let pairs: mlua::MultiValue = unsafe {
         lua.exec_raw((), |state| {
             // Level 0 is `exec_raw`'s own C frame and 1 this function's, so the caller is 2.
+            // 12340 asks for `level` itself (`0x819abe`), so 2147483647 is no frame there, and
+            // here the one more has no 32-bit level: no frame either. (A wrap to -2147483648 would
+            // be taken as a lost tail call's frame.)
             let mut ar: ffi::lua_Debug = std::mem::zeroed();
-            if ffi::lua_getstack(state, level + 1, &mut ar) == 0 {
+            let Some(level) = level.checked_add(1) else {
+                return;
+            };
+            if ffi::lua_getstack(state, level, &mut ar) == 0 {
                 return;
             }
             let mut n = 1;

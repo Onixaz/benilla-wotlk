@@ -315,3 +315,21 @@ fn debuglocals_takes_12340s_ftol_level_and_keys() {
     assert!(seen.contains("\n -2147483648 = 1\n"), "{seen:?}");
     assert!(seen.contains("\n 16 = 2\n"), "{seen:?}");
 }
+
+/// `debuglocals(2^31 - 1)` asks for frame 2147483647 (`0x819abe`), which no stack has, so it
+/// answers the empty string (`0x819b8b`).
+#[test]
+fn debuglocals_at_12340s_last_level_finds_no_frame() {
+    let mut s = crate::script::UiScript::new().unwrap();
+    s.set_screen_size(1024.0, 768.0);
+    s.run(
+        r#"seterrorhandler(function(msg) SEEN = debuglocals(2^31 - 1) end)
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("LOCALS_LAST_PROBE")
+        f:SetScript("OnEvent", function() error("last boom") end)"#,
+    )
+    .unwrap();
+    s.fire_event("LOCALS_LAST_PROBE", vec![]);
+    s.dispatch_script_errors_to_handler();
+    assert_eq!(s.eval::<String>("return SEEN").unwrap(), "");
+}
