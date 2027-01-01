@@ -321,16 +321,19 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
             _ => 0,
         };
         let cost_ctx = self.reads.cost_ctx();
-        let cost = caster.as_ref().map_or(d.mana_cost, |c| {
+        // No caster unit is `0x8012f0`'s -1 (`0x8012fd`-`0x801301`); both columns divide unsigned
+        // (`0x540be7`, `0x540bfe`) and are tested as signed (`0x540c08`, `0x540c1f`).
+        let cost = caster.as_ref().map_or(u32::MAX, |c| {
             usable::power_cost_at(d, &c.store.0, skill_level, mods, &cost_ctx)
         });
         let per_second = caster.as_ref().map_or(0, |_| {
             usable::power_cost_per_second_at(d, skill_level, mods)
         });
         let div = benilla_protocol::messages::power_display_scale(d.power_type);
-        let per_second = per_second / div as i32;
+        let cost = (cost / div) as i32;
+        let per_second = (per_second as u32 / div) as i32;
         let (cost, funnel) = if per_second <= 0 {
-            (i64::from(cost / div), false)
+            (i64::from(cost), false)
         } else {
             (i64::from(per_second), true)
         };
@@ -805,8 +808,9 @@ mod tests {
         // Rank 100 over five is 20, capped by maxLevel 15: 10 + 3 * (15 - 10) = 25; op 14's 50%
         // (flat ignored) gives 12, truncating toward zero.
         assert_eq!(in_world(true), (12.0, true));
-        // Without a caster the per-second cost is 0 (`0x7ff107`): the flat cost stands alone.
-        assert_eq!(in_world(false), (10.0, false));
+        // Without a caster the cost is `0x8012f0`'s -1 (`0x8012fd`) and the per-second cost 0
+        // (`0x7ff107`), so the funnel flag is off and the signed cost stands alone.
+        assert_eq!(in_world(false), (-1.0, false));
     }
 
     /// The `GetSpellInfo` verb reads `0x7ff180` unclamped with the player's cast speed

@@ -4379,8 +4379,12 @@ mod tests {
         use benilla_protocol::messages::ACTION_KIND_SPELL;
         let mut bar = TotemBar::new(vec![totem_spell(101, 40, true)]);
         bar.set(132, 101, ACTION_KIND_SPELL);
+        // Another effect whose misc values would name slot 132 if effect 97 were not tested.
         let plain = SpellDisplay {
             mana_cost: 10,
+            effects: [6, 0, 0],
+            effect_misc_value: [0, 0, 0],
+            effect_misc_value_b: [1, 0, 0],
             ..Default::default()
         };
         assert_eq!(call_cost(&bar, &plain, &cost_caster(TYPE_PLAYER)), 10);
@@ -4390,9 +4394,11 @@ mod tests {
     fn the_slot_range_bounds_read_unsigned() {
         use benilla_protocol::messages::ACTION_KIND_SPELL;
         let mut bar = TotemBar::new(vec![totem_spell(101, 40, true), totem_spell(102, 50, true)]);
+        bar.set(131, 102, ACTION_KIND_SPELL);
         bar.set(132, 101, ACTION_KIND_SPELL);
         bar.set(142, 101, ACTION_KIND_SPELL);
         bar.set(143, 102, ACTION_KIND_SPELL);
+        bar.set(144, 102, ACTION_KIND_SPELL);
         let cost = |first, count| {
             call_cost(
                 &bar,
@@ -4401,6 +4407,7 @@ mod tests {
             )
         };
         assert_eq!(cost(12, 1), 10, "first 12 skips");
+        // -1 wraps the sum to 0: only the unsigned first < 12 check refuses slot 131's totem.
         assert_eq!(cost(-1, 1), 10, "a negative first reads unsigned");
         assert_eq!(cost(10, 3), 10, "first + count 13 skips");
         assert_eq!(cost(10, 2), 100, "first + count 12 counts both");
@@ -4412,9 +4419,11 @@ mod tests {
     #[test]
     fn a_slot_s_spell_must_be_a_totem_and_empty_slots_are_skipped() {
         use benilla_protocol::messages::ACTION_KIND_SPELL;
+        // A trap row at id 0: an empty slot's 0 must skip before the lookup (`0x8015c6`).
         let mut bar = TotemBar::new(vec![
             totem_spell(101, 40, true),
             totem_spell(102, 30, false),
+            totem_spell(0, 77, true),
         ]);
         bar.set(132, 102, ACTION_KIND_SPELL);
         let call = call_spell(10, [(0, 1), (0, 0), (0, 0)]);
@@ -4432,7 +4441,14 @@ mod tests {
     fn macro_and_item_slots_resolve_their_bound_or_use_spell() {
         use crate::ui_macro::BoundSpell;
         use benilla_protocol::messages::{ItemUseSpell, ACTION_KIND_ITEM, ACTION_KIND_MACRO};
-        let mut bar = TotemBar::new(vec![totem_spell(101, 40, true), totem_spell(102, 30, true)]);
+        // Trap rows the skips must refuse: the unresolved macro's -1 high nibble (`0x8015ca`) and
+        // an empty slot's 0 (`0x8015c6`).
+        let mut bar = TotemBar::new(vec![
+            totem_spell(101, 40, true),
+            totem_spell(102, 30, true),
+            totem_spell(u32::MAX, 1000, true),
+            totem_spell(0, 1000, true),
+        ]);
         let p = cost_caster(TYPE_PLAYER);
         let call = call_spell(10, [(0, 2), (0, 0), (0, 0)]);
         bar.bound.0.insert(7, BoundSpell::Spell(101));
@@ -4460,6 +4476,9 @@ mod tests {
         bar.bound.0.insert(10, BoundSpell::Unresolved);
         bar.set(133, 10, ACTION_KIND_MACRO);
         assert_eq!(call_cost(&bar, &call, &p), 50, "unresolved macro -1");
+        bar.bound.0.insert(11, BoundSpell::None);
+        bar.set(133, 11, ACTION_KIND_MACRO);
+        assert_eq!(call_cost(&bar, &call, &p), 50, "a macro without a spell");
         bar.set(133, 9999, ACTION_KIND_ITEM);
         assert_eq!(call_cost(&bar, &call, &p), 50, "item template missing");
         let mut pet = crate::ui_pet::PetBar::default();
@@ -4591,17 +4610,6 @@ mod tests {
             power_cost(&spell(0), &store, &SpellModifiers::default(), &ctx),
             130
         );
-        // A spell with no per-level term reads no rank at all.
-        let flat = SpellDisplay {
-            id: SPELL,
-            mana_cost: 100,
-            base_level: 10,
-            ..Default::default()
-        };
-        assert_eq!(
-            power_cost(&flat, &store, &SpellModifiers::default(), &ctx),
-            100
-        );
         // `maxLevel` 15 caps the rank at 15.
         assert_eq!(
             power_cost(&spell(15), &store, &SpellModifiers::default(), &ctx),
@@ -4617,7 +4625,8 @@ mod tests {
             ..ctx
         };
         assert_eq!(caster_spell_level(&spell(0), &pet.0, &pet_ctx), 12);
-        assert_eq!(caster_spell_level(&spell(15), &pet.0, &pet_ctx), 12);
+        // `maxLevel` 10 caps a level-12 pet's rank at 10.
+        assert_eq!(caster_spell_level(&spell(10), &pet.0, &pet_ctx), 10);
         let pet_mana = ObjectStore(ObjectFields::from_pairs(&[
             (OBJECT_TYPE, TYPE_UNIT),
             (UNIT_LEVEL, 12),

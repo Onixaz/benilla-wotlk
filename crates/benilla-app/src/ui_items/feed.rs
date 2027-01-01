@@ -346,9 +346,9 @@ impl ItemSetLive<'_, '_> {
         let skill = |id| crate::spell::spell_skill_value(me, skill_catalog, id);
         let mods = &*self.spell_mods;
         let cost = |d: &benilla_formats::SpellDisplay| {
-            me.map_or(d.mana_cost, |s| {
-                crate::spell::usable::power_cost(d, s, mods, cost_ctx)
-            }) as i32
+            me.map_or(-1, |s| {
+                crate::spell::usable::power_cost(d, s, mods, cost_ctx) as i32
+            })
         };
         let cost_second = |d: &benilla_formats::SpellDisplay| {
             me.map_or(0, |s| {

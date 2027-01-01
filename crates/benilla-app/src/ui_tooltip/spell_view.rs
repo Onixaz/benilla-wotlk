@@ -186,11 +186,12 @@ pub(crate) fn build_view(
         skill_lines: vctx.skill_lines,
         items: Some(vctx.items),
     };
-    // `$c` reads the view's caster's cost, as the cost cell does (`0x623bb9`).
+    // `$c` reads the view's caster's cost, as the cost cell does (`0x623bb9`); no caster unit is
+    // `0x8012f0`'s -1 (`0x8012fd`).
     let text_cost = |t: &benilla_formats::SpellDisplay| match caster {
-        ViewCaster::Player => vctx.store.map_or(t.mana_cost, |s| {
-            usable::power_cost(t, s, vctx.spell_mods, &cost_ctx)
-        }) as i32,
+        ViewCaster::Player => vctx.store.map_or(-1, |s| {
+            usable::power_cost(t, s, vctx.spell_mods, &cost_ctx) as i32
+        }),
         ViewCaster::Pet(pet) => pet.map_or(-1, |p| {
             usable::power_cost_at(t, p, caster_level(t, t.id), vctx.spell_mods, &cost_ctx) as i32
         }),
@@ -245,15 +246,15 @@ pub(crate) fn build_view(
     };
     // The cost cell: the resolved `power_cost`, named by power type and Health for a type outside
     // 0..=4, never a percentage. Rage shows wire ÷ 10, a per-second column adds `_PER_TIME`, and no
-    // cost at all leaves the cell empty. A pet with no unit costs -1, which shows as none.
+    // cost at all leaves the cell empty. No caster unit is `0x8012f0`'s -1 (`0x8012fd`).
     let resolved_cost = match caster {
-        ViewCaster::Player => vctx.store.map_or(d.mana_cost, |s| {
+        ViewCaster::Player => vctx.store.map_or(u32::MAX, |s| {
             usable::power_cost(d, s, vctx.spell_mods, &cost_ctx)
         }),
-        ViewCaster::Pet(pet) => pet.map_or(0, |p| {
+        ViewCaster::Pet(pet) => pet.map_or(u32::MAX, |p| {
             usable::power_cost_at(d, p, caster_level(d, spell_id), vctx.spell_mods, &cost_ctx)
         }),
-        ViewCaster::Inspect(unit) => unit.map_or(0, |u| {
+        ViewCaster::Inspect(unit) => unit.map_or(u32::MAX, |u| {
             usable::power_cost_at(d, u, caster_level(d, spell_id), vctx.spell_mods, &cost_ctx)
         }),
     };
@@ -284,7 +285,10 @@ pub(crate) fn build_view(
             4 => "Happiness",
             _ => "Health",
         };
-        if resolved_cost == 0 && per_second <= 0 {
+        // Both columns divide unsigned before the signed tests (`0x623bfe`, `0x623c15`, `0x623d8a`).
+        let cost = (resolved_cost / div) as i32;
+        let per_second = (per_second as u32 / div) as i32;
+        if cost <= 0 && per_second <= 0 {
             None
         } else if let Some(noun) = &display_noun {
             if per_second > 0 {
@@ -292,26 +296,22 @@ pub(crate) fn build_view(
                     vctx.get,
                     "POWER_DISPLAY_COST_PER_TIME",
                     &[
-                        Arg::D(i64::from(resolved_cost / div)),
+                        Arg::D(i64::from(cost)),
                         Arg::S(noun),
-                        Arg::D(i64::from(per_second as u32 / div)),
+                        Arg::D(i64::from(per_second)),
                     ],
                 )
             } else {
                 keyed(
                     vctx.get,
                     "POWER_DISPLAY_COST",
-                    &[Arg::D(i64::from(resolved_cost / div)), Arg::S(noun)],
+                    &[Arg::D(i64::from(cost)), Arg::S(noun)],
                 )
             }
         } else if per_second > 0 {
-            Some(format!(
-                "{} {unit}, plus {} per sec",
-                resolved_cost / div,
-                per_second as u32 / div
-            ))
+            Some(format!("{cost} {unit}, plus {per_second} per sec"))
         } else {
-            Some(format!("{} {unit}", resolved_cost / div))
+            Some(format!("{cost} {unit}"))
         }
     };
     // The range cell: two attribute gates, the range getter, then `max <= 0`. There is no melee

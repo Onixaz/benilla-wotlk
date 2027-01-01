@@ -2787,13 +2787,64 @@ fn the_per_second_cost_follows_the_rank_and_op_14() {
         "{}",
         v.description
     );
-    // Without a caster unit the per-second cost is 0 (`0x7ff107`).
+    // Without a caster unit the cost is `0x8012f0`'s -1 (`0x8012fd`) and the per-second cost 0
+    // (`0x7ff107`), so the cost cell stays empty while `$p` reads 0.
     let v =
         spell_tooltip_view(SPELL, &spells, &mut t.ctx_for(&objects, 0, None, None)).expect("view");
-    assert_eq!(v.cost.as_deref(), Some("10 Mana"));
+    assert_eq!(v.cost, None);
     assert!(
         v.description.contains("Drains 0 per sec."),
         "{}",
         v.description
     );
+}
+
+/// The cost cell divides both columns by the power type's display scale before its signed tests
+/// (`0x623bfe`, `0x623c15`, `0x623d8a`-`0x623d9a`): a rage spell's 5 wire is 0 and leaves the cell
+/// empty, and 5 a second is 0 so the 100 wire reads a plain "10 Rage".
+#[test]
+fn the_cost_cell_divides_before_it_tests_its_columns() {
+    use benilla_formats::{SpellCatalog, SpellDisplay};
+    let _data = benilla_formats::wow_data_or_skip!();
+    let spell = |id: u32, mana_cost: u32, per_second: u32| {
+        (
+            id,
+            SpellDisplay {
+                id,
+                name: "Rage".into(),
+                power_type: 1,
+                mana_cost,
+                mana_per_second: per_second,
+                ..Default::default()
+            },
+        )
+    };
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [spell(900_601, 5, 0), spell(900_602, 100, 5)]
+            .into_iter()
+            .collect(),
+    );
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+        (benilla_protocol::field::FIELD_UNIT_LEVEL, 60),
+    ]));
+    let v = spell_tooltip_view(
+        900_601,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&store)),
+    )
+    .expect("view");
+    assert_eq!(v.cost, None, "5 / 10 is 0");
+    let v = spell_tooltip_view(
+        900_602,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&store)),
+    )
+    .expect("view");
+    assert_eq!(v.cost.as_deref(), Some("10 Rage"), "5 / 10 per second is 0");
 }
