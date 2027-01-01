@@ -178,7 +178,7 @@ pub(super) const FELWOOD_LOOK: [f32; 3] = [4014.0, -954.4, 242.9];
 //
 // The golden spots hold no creature or GameObject, so these cells cover the object light path.
 // The three positions are the three lanes an object's light can take, found with
-// `WOW_LIGHT_AT`/`WOW_LIGHT_GRID` (`wmo_portal::audit::light_probe`):
+// `WOW_LIGHT_AT`/`WOW_LIGHT_GRID` (`portal_walk::audit::light_probe`):
 //
 //   SUN    (-9500, 56)      terrain z 56.48  MCSH false  exterior-on-terrain, sun term at full
 //   SHADE  (-9500, 44)      terrain z 55.95  MCSH true   exterior-on-terrain, sun term dimmed

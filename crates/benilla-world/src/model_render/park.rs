@@ -39,7 +39,7 @@ pub struct ParkedMesh(pub Handle<Mesh>);
 /// owed to the walk, which passed over what changed on it while its body was away. A part despawned
 /// before these commands apply has nothing to park, so they skip it.
 #[allow(clippy::type_complexity)]
-pub(super) fn park_hidden_parts(
+pub fn park_hidden_parts(
     mut commands: Commands,
     mut run: Local<u32>,
     mut due: Local<std::collections::VecDeque<(Entity, u32)>>,
