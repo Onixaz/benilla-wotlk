@@ -388,6 +388,8 @@ impl AutoMove<'_, '_> {
     }
 
     /// The canceller, then the leash on the world point `at`, then the goal.
+    /// Deviation: the reference leaves a walk's forward held under a turn that replaces it
+    /// (`0x727422`-`0x727466`); here the new goal holds none.
     fn arm(&mut self, toward: Toward, at: Vec3, stop: f32) -> Result<(), Refused> {
         let standing = self
             .me
