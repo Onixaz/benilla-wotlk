@@ -833,28 +833,43 @@ pub(crate) struct WornItem {
 /// The arena leg both item usable tests run, `IsUsableItem`'s (`0x51c51f`-`0x51c5b1`) and the
 /// bar's (`0x5a9f03`-`0x5a9f8d`), once the caller knows it stands in an arena (`Map.dbc` instance
 /// type 4) and holds the item's cached template: unless the template's flags carry `0x200000`, an
-/// item whose first on-use block (a spell, trigger 0: `0x706bf0`, `0x706c50`) has negative charges,
-/// or a cooldown or category cooldown past 15 minutes (signed, `> 0xdbba0` ms), is refused. An item
-/// with no on-use block reads charges and cooldowns 0 and passes. A worn copy's use enchant, which
-/// the reference reads in their place for an item with no on-use block (`0x706f40`, `0x707e90`),
-/// is not built.
-pub(crate) fn arena_refuses(template: &ItemInfo) -> bool {
+/// item whose charges are negative, or whose cooldown or category cooldown is past 15 minutes
+/// (signed, `> 0xdbba0` ms), is refused. `worn` is the worn copy a template with no on-use spell is
+/// read through ([`crate::ui_items::worn_use_copy`], `0x5a86b0`): its base charges and cooldowns
+/// are the instance's, a use enchant's first (`0x706f40`, `0x707e90`). Without one they are the
+/// template's first on-use block's (a spell, trigger 0: `0x706bf0`, `0x706c50`), 0 with none.
+pub(crate) fn arena_refuses(
+    template: &ItemInfo,
+    worn: Option<&benilla_protocol::ObjectFields>,
+    enchants: Option<&crate::items::Enchants>,
+    spells: Option<&benilla_formats::SpellCatalog>,
+) -> bool {
     const ARENA_USABLE: u32 = 0x0020_0000;
     if template.flags & ARENA_USABLE != 0 {
         return false;
     }
-    // `spells` holds the blocks with a spell, in block order: the first with trigger 0 is the
-    // reference's pick, and a block 0 without a spell, or an equip block before the use block,
-    // is never read.
-    template
-        .spells
-        .iter()
-        .find(|s| s.trigger == 0)
-        .is_some_and(|s| {
-            s.charges < 0
-                || s.cooldown_ms > ARENA_COOLDOWN_CAP_MS
-                || s.category_cooldown_ms > ARENA_COOLDOWN_CAP_MS
-        })
+    let (charges, cooldown, category_cooldown) = match worn {
+        Some(f) => {
+            let (cd, cat_cd) =
+                crate::items::object_use_cooldowns(f, Some(template), enchants, spells);
+            (
+                crate::items::object_base_charges(f, Some(template), enchants),
+                cd,
+                cat_cd,
+            )
+        }
+        // `spells` holds the blocks with a spell, in block order: the first with trigger 0 is the
+        // reference's pick, and a block 0 without a spell, or an equip block before the use block,
+        // is never read.
+        None => template
+            .spells
+            .iter()
+            .find(|s| s.trigger == 0)
+            .map_or((0, 0, 0), |s| {
+                (s.charges, s.cooldown_ms, s.category_cooldown_ms)
+            }),
+    };
+    charges < 0 || cooldown > ARENA_COOLDOWN_CAP_MS || category_cooldown > ARENA_COOLDOWN_CAP_MS
 }
 
 /// The item arm of the usable compute, gate by gate:
@@ -867,14 +882,17 @@ pub(crate) fn arena_refuses(template: &ItemInfo) -> bool {
 ///    and the item entry as the key: an on-hold-record test, so a running cooldown or the GCD never
 ///    greys an item.
 /// 3. the item's first on-use spell runs the whole plain-spell walk, [`spell_usable`]. This is
-///    where food greys in combat: its rows carry [`ATTR_NOT_IN_COMBAT`], leg 8.
-/// 4. an item with no on-use spell, or no template yet, is usable.
+///    where food greys in combat: its rows carry [`ATTR_NOT_IN_COMBAT`], leg 8. With none,
+///    `worn_spell`, the use spell of the worn copy's use enchant (`0x5a89b0`, `0x707c60`), runs
+///    it; the item cooldown test reads the template only (`0x80ac10`), so it is skipped.
+/// 4. an item with neither, or no template yet, is usable.
 ///
-/// An on-use spell with no catalog row reads grey with `notEnoughMana = 0`. The bar runs
+/// A use spell with no catalog row reads grey with `notEnoughMana = 0`. The bar runs
 /// [`arena_refuses`] before it.
 pub(crate) fn item_usable(
     entry: u32,
     use_spell: Option<&ItemUseSpell>,
+    worn_spell: u32,
     held: bool,
     ctx: &UsableCtx,
     spells: Option<&Spells>,
@@ -885,21 +903,27 @@ pub(crate) fn item_usable(
     if !held {
         return (false, false);
     }
-    // Gate 4: no on-use spell, or no template yet.
-    let Some(use_spell) = use_spell else {
-        return (true, false);
+    let spell_id = match use_spell {
+        Some(use_spell) => {
+            let spell_id = use_spell.spell_id;
+            // Gate 2: the item entry as the reference's `itemId`, and the item's own category
+            // where it has one (the `spellcategory[5]` override).
+            let category = match use_spell.category {
+                0 => spells
+                    .and_then(|s| s.catalog.get(spell_id))
+                    .map_or(0, |d| d.category),
+                c => c,
+            };
+            if ctx.cooldowns.has_on_hold_record(spell_id, entry, category) {
+                return (false, false);
+            }
+            spell_id
+        }
+        // Gate 4: no use spell, or no template yet.
+        None if worn_spell == 0 => return (true, false),
+        None => worn_spell,
     };
-    let spell_id = use_spell.spell_id;
     let d = spells.and_then(|s| s.catalog.get(spell_id));
-    // Gate 2: the item entry as the reference's `itemId`, and the item's own category where it has
-    // one (the `spellcategory[5]` override).
-    let category = match use_spell.category {
-        0 => d.map_or(0, |d| d.category),
-        c => c,
-    };
-    if ctx.cooldowns.has_on_hold_record(spell_id, entry, category) {
-        return (false, false);
-    }
     let (Some(d), Some(spells)) = (d, spells) else {
         return (false, false);
     };
@@ -3964,6 +3988,7 @@ mod tests {
             item_usable(
                 4000,
                 Some(&use_spell),
+                0,
                 true,
                 &c,
                 Some(&spells),
@@ -3978,6 +4003,7 @@ mod tests {
             item_usable(
                 4001,
                 Some(&use_spell),
+                0,
                 true,
                 &c,
                 Some(&spells),

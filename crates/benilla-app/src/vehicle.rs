@@ -53,7 +53,7 @@ pub(crate) use passenger::{
 };
 pub(crate) use place::UnitPlaces;
 pub(crate) use ride::{
-    seat_of, seat_tail, world_frame, SeatPose, SeatRide, SeatTurns, VehicleSeatLoop,
+    anim_model, seat_of, seat_tail, world_frame, SeatPose, SeatRide, SeatTurns, VehicleSeatLoop,
 };
 
 use bevy::prelude::*;
