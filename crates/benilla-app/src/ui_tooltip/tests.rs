@@ -2681,6 +2681,72 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
     );
 }
 
+/// The unit tooltip's owner line (`0x61e97f` -> `0x74d750`) names a creature owner under an image
+/// aura by its caster (`0x74d8b1` -> `0x72a000`), and a caster out of view by guid (`0x72a18a` ->
+/// `0x74d750`): a player's name joined with its realm (`0x4fd220`).
+#[test]
+fn the_owner_line_names_an_owners_out_of_view_image_caster_with_its_realm() {
+    use benilla_protocol::field::FIELD_UNIT_CREATEDBY;
+    const MAGE: u64 = 0x0000_0000_0000_0B4E;
+    const IMAGE_SPELL: u32 = 58836;
+    let (mut app, wolf, boar) = mouseover_app();
+    merge_fields(
+        &mut app,
+        WOLF,
+        &[
+            (FIELD_UNIT_CREATEDBY, BOAR as u32),
+            (FIELD_UNIT_CREATEDBY + 1, (BOAR >> 32) as u32),
+        ],
+    );
+    {
+        let world = app.world_mut();
+        {
+            let mut names = world.resource_mut::<NameCache>();
+            names.insert_player(MAGE, "Jaina".into(), None);
+            names.set_player_realm(MAGE, "Dalaran".into());
+        }
+        world
+            .entity_mut(boar)
+            .insert(crate::unit_auras::UnitAuras::of(
+                MAGE,
+                &[(0, IMAGE_SPELL, 0x1)],
+            ));
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(
+                    IMAGE_SPELL,
+                    benilla_formats::SpellDisplay {
+                        effect_apply_aura: [279, 0, 0],
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+    }
+    crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        s.run(
+            "CreateFrame('Frame', 'UIParent') \
+             CreateFrame('GameTooltip', 'GameTooltip', UIParent) \
+             GameTooltip:SetScript('OnTooltipSetDefaultAnchor', function(self) \
+             self:SetOwner(UIParent, 'ANCHOR_NONE') end) \
+             UNITNAME_SUMMON_TITLE3 = \"%s's Minion\" UNKNOWNOBJECT = 'Unknown'",
+        )
+        .unwrap()
+    })
+    .expect("a VM");
+    hover_unit(&mut app, wolf, WOLF);
+    assert!(
+        quest_lines(&app)
+            .iter()
+            .any(|l| l == "Jaina-Dalaran's Minion"),
+        "{:?}",
+        quest_lines(&app)
+    );
+}
+
 /// The unit tooltip's owner line names the owner by guid (`0x61e97f` -> `0x74d750`): an owner it
 /// cannot name reads the string lookup of `UNKNOWNOBJECT`, its plural twin first, else
 /// "UKNOWNOBJECT" when that is empty (`0x74d8ef`-`0x74d90b`).

@@ -90,15 +90,10 @@ fn on_title_earned(In(ev): In<SessionEvent>, world: &mut World) {
         return;
     };
     // Then our name with `follow` on (`0x50c5cc`, `0x50c5e7`, `0x50c60d`, `0x50c61b` ->
-    // `0x72a000`): under an image aura it is the aura's caster's; while it is not cached, the unit
-    // name's text for a unit it cannot name (`0x72a24d`-`0x72a267`).
-    let name = match crate::nameplates::world_unit_name(world, me, true) {
-        Some(name) => name,
-        None => world
-            .get_non_send_resource::<benilla_ui::script::UiScript>()
-            .map(benilla_ui::script::UiScript::unknown_being)
-            .unwrap_or_default(),
-    };
+    // `0x72a000`): under an image aura it is the aura's caster's (out of view by guid, `0x72a18a`
+    // -> `0x74d750`); while it is not cached, the unit name's text for a unit it cannot name
+    // (`0x72a24d`-`0x72a267`).
+    let name = crate::nameplates::world_unit_text(world, me, true);
     let Some(title) = benilla_ui::script::chosen_title_name(
         |_| Some(row),
         mask_id as i32,
@@ -298,6 +293,46 @@ mod tests {
             ["Earned: Probesix the Patient", "Earned: Jaina the Patient"],
             "the title carries the caster's name"
         );
+    }
+
+    /// Our image aura's caster out of view is named by guid (`0x72a18a` -> `0x74d750`): the
+    /// title carries its name joined with its realm (`0x4fd220`).
+    #[test]
+    fn the_title_line_names_an_out_of_view_caster_with_its_realm() {
+        let (me, mage) = (player_guid(1), player_guid(2));
+        let (mut world, _rx) = title_world(me);
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(me, "Probesix".into(), None);
+        world
+            .resource_mut::<NameCache>()
+            .insert_player(mage, "Jaina".into(), None);
+        world
+            .resource_mut::<NameCache>()
+            .set_player_realm(mage, "Dalaran".into());
+        let held = world.resource::<GuidIndex>().0[&me];
+        world
+            .entity_mut(held)
+            .insert(crate::unit_auras::UnitAuras::of(
+                mage,
+                &[(0, IMAGE_SPELL, 0x1)],
+            ));
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(
+                    IMAGE_SPELL,
+                    benilla_formats::SpellDisplay {
+                        effect_apply_aura: [279, 0, 0],
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        earned(&mut world, 1);
+        assert_eq!(lines(&world), ["Earned: Jaina-Dalaran the Patient"]);
     }
 
     #[test]

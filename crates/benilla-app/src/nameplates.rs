@@ -148,18 +148,54 @@ pub(crate) fn image_casters(
 ) -> Vec<u64> {
     auras
         .iter()
-        .filter(|a| {
-            effect_auras(a.spell_id).is_some_and(|effects| {
-                (0..3).any(|i| effects[i] == AURA_INITIALIZE_IMAGES && a.flags & (1 << i) != 0)
-            })
-        })
+        .filter(|a| applies_images(a, &effect_auras))
         .map(|a| a.caster)
         .collect()
 }
 
+/// Whether aura `a` has an applied effect that applies aura 279 (`0x72d590`-`0x72d5a9`).
+fn applies_images(
+    a: &crate::unit_auras::UnitAura,
+    effect_auras: &impl Fn(u32) -> Option<[u32; 3]>,
+) -> bool {
+    effect_auras(a.spell_id).is_some_and(|effects| {
+        (0..3).any(|i| effects[i] == AURA_INITIALIZE_IMAGES && a.flags & (1 << i) != 0)
+    })
+}
+
+/// What the unit name (`0x72a000`) reads for a unit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum UnitName<'a> {
+    /// The unit's own name, or its image caster's when that is a unit in view (`0x72a16c`);
+    /// `None` while it is not cached (asked), which reads the unit name's own text for a unit it
+    /// cannot name (`0x72a24d`-`0x72a267`).
+    Own(Option<&'a str>),
+    /// An image caster that is not a unit in view, named by guid (`0x72a18a` -> `0x74d750`): a
+    /// player's name joined with its realm, a creature's, pet's or gameobject's off its cache, and
+    /// for none the by-guid name's own text (`0x74d8ef`-`0x74d90b`).
+    ByGuid(OwnerName<'a>),
+}
+
+impl UnitName<'_> {
+    /// The text `0x72a000` returns: `unknown_being` for a unit it cannot name, `unknown_object`
+    /// for an out-of-view caster the by-guid name cannot name.
+    pub(crate) fn text(
+        self,
+        unknown_being: impl FnOnce() -> String,
+        unknown_object: impl FnOnce() -> String,
+    ) -> String {
+        match self {
+            Self::Own(name) => name.map_or_else(unknown_being, str::to_owned),
+            Self::ByGuid(who) => who.text(unknown_object),
+        }
+    }
+}
+
 /// Unit name (`0x72a000`): with `follow` on and an applied aura-279 effect, names the unit by the
-/// first aura's caster (as a unit in view with `follow` off, else by guid); otherwise resolves
+/// first aura's caster: as a unit in view with `follow` off (`0x72a16c`), else by guid
+/// (`0x72a18a` -> `0x74d750`, so `go_templates` names a gameobject caster); otherwise resolves
 /// `guid` off the name cache.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_unit_name<'s, 'a>(
     guid: u64,
     follow: bool,
@@ -167,19 +203,42 @@ pub(crate) fn resolve_unit_name<'s, 'a>(
     unit_auras: impl Fn(u64) -> Option<&'s crate::unit_auras::UnitAuras>,
     effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
     names: &'a crate::names::NameCache,
+    go_templates: Option<&'a crate::go_templates::GameObjectTemplates>,
     net: &crate::net::NetCommands,
-) -> Option<&'a str> {
+) -> UnitName<'a> {
     if follow {
-        if let Some(caster) =
-            unit_auras(guid).and_then(|a| image_casters(a, effect_auras).into_iter().next())
-        {
-            if let Some(store) = unit_store(caster).filter(|s| s.is_unit()) {
-                return names.resolve_unit(caster, Some(store), net);
-            }
-            return names.resolve(caster, net);
+        if let Some(caster) = unit_auras(guid).and_then(|a| first_image_caster(a, effect_auras)) {
+            return follow_caster(caster, unit_store, names, go_templates, net);
         }
     }
-    names.resolve_unit(guid, unit_store(guid), net)
+    UnitName::Own(names.resolve_unit(guid, unit_store(guid), net))
+}
+
+/// The first of [`image_casters`], walked without collecting: the caster `0x72a000`'s follow
+/// reads (`0x72a043`-`0x72a0cc`).
+fn first_image_caster(
+    auras: &crate::unit_auras::UnitAuras,
+    effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
+) -> Option<u64> {
+    auras
+        .iter()
+        .find(|a| applies_images(a, &effect_auras))
+        .map(|a| a.caster)
+}
+
+/// The unit name's follow leg for an image's first applied `caster` (`0x72a145`-`0x72a18a`): a
+/// unit in view is named again with `follow` off (`0x72a16c`), any other by guid (`0x74d750`).
+fn follow_caster<'s, 'a>(
+    caster: u64,
+    unit_store: impl Fn(u64) -> Option<&'s crate::net::ObjectStore>,
+    names: &'a crate::names::NameCache,
+    go_templates: Option<&'a crate::go_templates::GameObjectTemplates>,
+    net: &crate::net::NetCommands,
+) -> UnitName<'a> {
+    match unit_store(caster).filter(|s| s.is_unit()) {
+        Some(store) => UnitName::Own(names.resolve_unit(caster, Some(store), net)),
+        None => UnitName::ByGuid(OwnerName::by_guid(caster, names, go_templates, net)),
+    }
 }
 
 /// Whether the by-guid name (`0x74d750`) names `guid` through the unit name with `follow` on
@@ -189,14 +248,18 @@ pub(crate) fn named_by_unit_walk(guid: u64) -> bool {
     matches!(benilla_protocol::guid::high(guid) & 0xF0F0, 0xF030 | 0xF050)
 }
 
-/// [`resolve_unit_name`] off the `World`: the units in view, their auras and the spell rows.
-/// `None` while the name is not cached (asked) or without the name cache.
-pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> Option<String> {
+/// [`resolve_unit_name`] off the `World`: the units in view, their auras, the spell rows and the
+/// gameobject cache. [`UnitName::Own`]`(None)` while the name is not cached (asked) or without
+/// the name cache.
+pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> UnitName<'_> {
     let index = world.get_resource::<crate::net::GuidIndex>();
     let spells = world.get_resource::<crate::ui_action::Spells>();
-    let (names, net) = world
+    let Some((names, net)) = world
         .get_resource::<crate::names::NameCache>()
-        .zip(world.get_resource::<crate::net::NetCommands>())?;
+        .zip(world.get_resource::<crate::net::NetCommands>())
+    else {
+        return UnitName::Own(None);
+    };
     resolve_unit_name(
         guid,
         follow,
@@ -216,15 +279,55 @@ pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> Option<
                 .map(|d| d.effect_apply_aura)
         },
         names,
+        world.get_resource::<crate::go_templates::GameObjectTemplates>(),
         net,
     )
-    .map(str::to_string)
+}
+
+/// [`world_unit_name`]'s text, with the texts for a name it lacks off the world's VM; "" for
+/// those with no VM.
+pub(crate) fn world_unit_text(world: &World, guid: u64, follow: bool) -> String {
+    let script = world.get_non_send_resource::<benilla_ui::script::UiScript>();
+    world_unit_name(world, guid, follow).text(
+        || {
+            script
+                .map(benilla_ui::script::UiScript::unknown_being)
+                .unwrap_or_default()
+        },
+        || {
+            script
+                .map(benilla_ui::script::UiScript::unknown_object)
+                .unwrap_or_default()
+        },
+    )
 }
 
 /// Each named unit's [`image_casters`], re-walked only when its aura packets or the spell table
-/// move, so a steady frame reads no spell rows.
+/// move, so a steady frame reads no spell rows; and this frame's caster line units whose walks
+/// it holds without a plate of their own, emptied each frame with its table kept, so a steady
+/// frame allocates neither.
 #[derive(Default)]
-pub(crate) struct ImageCasters(bevy::ecs::entity::EntityHashMap<((u64, bool), Vec<u64>)>);
+pub(crate) struct ImageCasters(
+    bevy::ecs::entity::EntityHashMap<((u64, bool), Vec<u64>)>,
+    bevy::ecs::entity::EntityHashSet,
+);
+
+/// `unit`'s [`image_casters`] off `cache`, walked again only when its aura packets or the spell
+/// table moved, so a steady frame allocates nothing.
+fn cached_casters<'c>(
+    cache: &'c mut ImageCasters,
+    unit: Entity,
+    auras: &crate::unit_auras::UnitAuras,
+    spells_loaded: bool,
+    effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
+) -> &'c [u64] {
+    let stamp = (auras.packets(), spells_loaded);
+    let slot = cache.0.entry(unit).or_default();
+    if slot.0 != stamp {
+        *slot = (stamp, image_casters(auras, effect_auras));
+    }
+    &slot.1
+}
 
 /// Titles 1 and 3 (`UNITNAME_SUMMON_TITLE1` `"%s's Pet"`, `TITLE3` `"%s's Minion"`), the owner
 /// line's picks by creature type (`0x61e94a`) for a `-1` title, a missing row or a spell with no
@@ -369,20 +472,46 @@ impl<'a> OwnerName<'a> {
         let name = if player {
             names.resolve_unit(owner, held(owner).filter(|s| s.0.is_unit()), net)
         } else {
-            resolve_unit_name(
+            match resolve_unit_name(
                 owner,
                 !benilla_protocol::guid::is_pet(owner),
                 |g| held(g).filter(|s| s.0.is_unit()),
                 held_auras,
                 effect_auras,
                 names,
+                go_templates,
                 net,
-            )
+            ) {
+                UnitName::Own(name) => name,
+                // The unit name hands back the by-guid name of an out-of-view caster whole, its
+                // own text included, which the test at `0x74d8e6` passes.
+                UnitName::ByGuid(who) => return who,
+            }
         };
         Self {
             name: name.filter(|s| !s.is_empty()),
             realm: player.then(|| names.player_realm(owner)).flatten(),
         }
+    }
+
+    /// `0x74d750` for an object that is not a unit in view, so nothing is followed: a player's
+    /// name cache record with its realm, a creature's or vehicle's creature record by the guid's
+    /// entry, a pet's record by the guid's pet number, a gameobject's cache record.
+    pub(crate) fn by_guid(
+        guid: u64,
+        names: &'a NameCache,
+        go_templates: Option<&'a crate::go_templates::GameObjectTemplates>,
+        net: &NetCommands,
+    ) -> Self {
+        Self::resolve(
+            guid,
+            |_| None::<&ObjectStore>,
+            |_| None::<&crate::unit_auras::UnitAuras>,
+            |_| None,
+            names,
+            go_templates,
+            net,
+        )
     }
 
     /// The text, with `unknown` (`UNKNOWNOBJECT`) for no name.
@@ -402,6 +531,85 @@ impl<'a> OwnerName<'a> {
 
 /// Whether a player's block takes the realm tag: its name record holds a realm (`0x72d7c4`) and it
 /// is not the active player (`0x72d7e5`).
+/// The overhead block's name (`0x72a290` -> `0x72a000(0, 1)` at `0x72a3c7` and `0x72a44e`) and,
+/// for a player, whether it takes the realm tag (`0x72d7c4`-`0x72d7f0`). Both read the unit name
+/// with follow on, so a line unit under an image aura is named by its first applied caster
+/// (`follow`): a unit in view by its own name, whose realm the tag reads (`0x72a16c`), any other by
+/// guid (`0x72a18a`), its realm in its text and the tag's realm left unset. `None` while a unit's
+/// own name is not cached (asked).
+#[allow(clippy::too_many_arguments)]
+fn plate_name<'s, 'a>(
+    line_guid: u64,
+    line_store: Option<&'s ObjectStore>,
+    line_self: bool,
+    is_player: bool,
+    follow: Option<u64>,
+    held: impl Fn(u64) -> Option<&'s ObjectStore>,
+    names: &'a NameCache,
+    go_templates: Option<&'a crate::go_templates::GameObjectTemplates>,
+    net: &NetCommands,
+) -> Option<(UnitName<'a>, bool)> {
+    let (name, realm_of) = match follow {
+        None => (
+            UnitName::Own(names.resolve_unit(line_guid, line_store, net)),
+            Some(line_guid),
+        ),
+        Some(caster) => match follow_caster(caster, held, names, go_templates, net) {
+            own @ UnitName::Own(_) => (own, Some(caster)),
+            by_guid @ UnitName::ByGuid(_) => (by_guid, None),
+        },
+    };
+    if name == UnitName::Own(None) {
+        return None;
+    }
+    let foreign = is_player && realm_of.is_some_and(|g| foreign_player(names, g, line_self));
+    Some((name, foreign))
+}
+
+/// The first image caster the line unit's name follows (`0x72a000` with follow on): the unit's
+/// own first (`own_first`) while it is its own line unit (no caster in view, so that one is out
+/// of view), else the caster line unit's own first (`line_first`), as `0x72d4f0` names the caster
+/// it passes to (`0x72d827`) with follow on again.
+fn name_follow(
+    own_first: Option<u64>,
+    line: Option<Entity>,
+    line_first: impl FnOnce(Entity) -> Option<u64>,
+) -> Option<u64> {
+    match line {
+        None => own_first,
+        Some(unit) => line_first(unit),
+    }
+}
+
+/// What a live plate's name line was built from: a unit's own name, or a by-guid caster's name
+/// and realm, compared in place on a steady frame.
+#[derive(PartialEq, Eq, Debug)]
+enum LineName {
+    Own(String),
+    ByGuid(Option<String>, Option<String>),
+}
+
+impl LineName {
+    fn matches(&self, now: UnitName<'_>) -> bool {
+        match (self, now) {
+            (Self::Own(was), UnitName::Own(Some(name))) => was == name,
+            (Self::ByGuid(name, realm), UnitName::ByGuid(who)) => {
+                name.as_deref() == who.name && realm.as_deref() == who.realm
+            }
+            _ => false,
+        }
+    }
+
+    fn of(now: UnitName<'_>) -> Self {
+        match now {
+            UnitName::Own(name) => Self::Own(name.unwrap_or_default().to_owned()),
+            UnitName::ByGuid(who) => {
+                Self::ByGuid(who.name.map(str::to_owned), who.realm.map(str::to_owned))
+            }
+        }
+    }
+}
+
 fn foreign_player(names: &NameCache, guid: u64, is_self: bool) -> bool {
     !is_self && names.player_realm(guid).is_some()
 }
@@ -677,7 +885,7 @@ struct LiveName {
     paint: NamePaint,
     /// The reference's line inputs at build time.
     flags: u32,
-    name: String,
+    name: LineName,
     bracketed: Option<String>,
     key: Option<TitleKey>,
     tail: TailKey,
@@ -985,6 +1193,9 @@ pub(crate) fn drive_nameplates(
     // The billboard facing: screen-aligned (the camera's own rotation), this frame's camera.
     let facing = cam_tf.rotation;
     let mut seen = bevy::ecs::entity::EntityHashSet::default();
+    // Caster line units whose own casters the cache holds without a plate of their own: this
+    // frame's only, in a table kept across frames.
+    image_cache.1.clear();
     for (entity, net, guid, tf, store, (is_self, moved)) in &units {
         // A name needs a drawn body; this precedes the name-show ladder.
         if !anchor_q.6.drawn(entity) {
@@ -1083,45 +1294,53 @@ pub(crate) fn drive_nameplates(
             continue;
         }
         // Whose lines these are: the unit's own, or its aura-279 caster's when that is in view.
+        let effect_auras = |id: u32| {
+            spells
+                .as_deref()
+                .and_then(|s| s.catalog.get(id))
+                .map(|d| d.effect_apply_aura)
+        };
         let casters: &[u64] = match auras.get(entity) {
-            Ok(a) => {
-                let stamp = (a.packets(), spells.is_some());
-                let slot = image_cache.0.entry(entity).or_default();
-                if slot.0 != stamp {
-                    *slot = (
-                        stamp,
-                        image_casters(a, |id| {
-                            spells
-                                .as_deref()
-                                .and_then(|s| s.catalog.get(id))
-                                .map(|d| d.effect_apply_aura)
-                        }),
-                    );
-                }
-                &slot.1
-            }
+            Ok(a) => cached_casters(&mut image_cache, entity, a, spells.is_some(), effect_auras),
             Err(_) => &[],
         };
-        let (line_guid, line_net, line_store, line_self) = casters
-            .iter()
-            .find_map(|caster| {
-                index
-                    .0
-                    .get(caster)
-                    .and_then(|&e| units.get(e).ok())
-                    .filter(|u| matches!(u.1.kind, EntityKind::Player | EntityKind::Unit))
-            })
+        let own_first = casters.first().copied();
+        let line = casters.iter().find_map(|caster| {
+            index
+                .0
+                .get(caster)
+                .and_then(|&e| units.get(e).ok())
+                .filter(|u| matches!(u.1.kind, EntityKind::Player | EntityKind::Unit))
+        });
+        let follow = name_follow(own_first, line.map(|u| u.0), |unit| {
+            let a = auras.get(unit).ok()?;
+            image_cache.1.insert(unit);
+            cached_casters(&mut image_cache, unit, a, spells.is_some(), effect_auras)
+                .first()
+                .copied()
+        });
+        let (line_guid, line_net, line_store, line_self) = line
             .map_or((guid.0, net, store, is_self), |u| {
                 (u.2 .0, u.1, u.4, u.5 .0)
             });
-        // Re-read by `peek`: resolve's `&mut`-tied return cannot outlive the subname read.
-        if names
-            .resolve_unit(line_guid, line_store, &net_commands)
-            .is_none()
-        {
-            continue;
-        }
-        let Some(name) = names.peek_unit(line_guid, line_store) else {
+        let held = |g: u64| {
+            index
+                .0
+                .get(&g)
+                .and_then(|&e| units.get(e).ok())
+                .and_then(|u| u.4)
+        };
+        let Some((name, foreign)) = plate_name(
+            line_guid,
+            line_store,
+            line_self,
+            line_net.kind == EntityKind::Player,
+            follow,
+            held,
+            &names,
+            anchor_q.7.as_deref(),
+            &net_commands,
+        ) else {
             continue;
         };
         // The player flag prefixes (a1-a3 and Dev), glued onto the name with no space.
@@ -1144,15 +1363,7 @@ pub(crate) fn drive_nameplates(
                 .and_then(|s| crate::ui_guild::unit_guild_name(&s.0, &guilds, &net_commands)),
             _ => None,
         };
-        // A unit's owner line under the subname (`0x72d8af`), and another realm's player's tag at
-        // the block's end (`0x72d7f6`).
-        let held = |g: u64| {
-            index
-                .0
-                .get(&g)
-                .and_then(|&e| units.get(e).ok())
-                .and_then(|u| u.4)
-        };
+        // A unit's owner line under the subname (`0x72d8af`).
         let held_auras = |g: u64| index.0.get(&g).and_then(|&e| auras.get(e).ok());
         let owner = match (line_net.kind, line_store) {
             (EntityKind::Unit, Some(line_fields)) => unit_owner_line(
@@ -1167,8 +1378,6 @@ pub(crate) fn drive_nameplates(
             ),
             _ => None,
         };
-        let foreign =
-            line_net.kind == EntityKind::Player && foreign_player(&names, line_guid, line_self);
         // The highlight colour (`0x718ac0`), the ring's own: the combat flash first, while we
         // melee this unit, then the resolver. A unit whose fields have not streamed reads neutral.
         let color = if flash.unit == Some(entity) {
@@ -1198,7 +1407,7 @@ pub(crate) fn drive_nameplates(
                 if live.paint == color
                     && live.flags == flags
                     && live.key == key
-                    && live.name == name
+                    && live.name.matches(name)
                     && live.bracketed.as_deref() == bracketed
                     && live.tail.matches(owner, foreign) => {}
             stale => {
@@ -1208,7 +1417,9 @@ pub(crate) fn drive_nameplates(
                     }
                 }
                 let global = |key: &str| name_strings.global(key);
-                let mut lines = vec![name_line(flags, key, &name_strings.held, &global, name)];
+                // Never `Own(None)`: [`plate_name`] gives no block for it.
+                let text = name.text(String::new, || name_strings.unknown_object());
+                let mut lines = vec![name_line(flags, key, &name_strings.held, &global, &text)];
                 if let Some(bracketed) = bracketed {
                     lines.push(format!("<{bracketed}>"));
                 }
@@ -1256,7 +1467,7 @@ pub(crate) fn drive_nameplates(
                         lines,
                         paint: color,
                         flags,
-                        name: name.to_owned(),
+                        name: LineName::of(name),
                         bracketed: bracketed.map(str::to_owned),
                         key,
                         tail: TailKey::of(owner, foreign),
@@ -1265,7 +1476,8 @@ pub(crate) fn drive_nameplates(
             }
         }
     }
-    image_cache.0.retain(|unit, _| seen.contains(unit));
+    let ImageCasters(walks, kept) = &mut *image_cache;
+    walks.retain(|unit, _| seen.contains(unit) || kept.contains(unit));
     // Plates whose unit despawned or gated off this frame.
     plates.live.retain(|unit, live| {
         if seen.contains(unit) {
@@ -1627,9 +1839,10 @@ mod tests {
                 aura_in_view,
                 effects,
                 &names,
+                None,
                 &net
             ),
-            Some("Jaina"),
+            UnitName::Own(Some("Jaina")),
             "follow on with caster in view"
         );
         assert_eq!(
@@ -1640,17 +1853,301 @@ mod tests {
                 aura_in_view,
                 effects,
                 &names,
+                None,
                 &net
             ),
-            Some("Mirror Image"),
+            UnitName::Own(Some("Mirror Image")),
             "follow off keeps own name"
         );
         let aura_away = |g: u64| (g == IMAGE).then_some(&auras_away);
         assert_eq!(
-            resolve_unit_name(IMAGE, true, store_in_view, aura_away, effects, &names, &net),
-            Some("Khadgar"),
+            resolve_unit_name(
+                IMAGE,
+                true,
+                store_in_view,
+                aura_away,
+                effects,
+                &names,
+                None,
+                &net
+            ),
+            UnitName::ByGuid(OwnerName {
+                name: Some("Khadgar"),
+                realm: None,
+            }),
             "follow on with caster out of view resolves by guid"
         );
+    }
+
+    /// `0x72a000` names an image whose caster is no unit in view by guid (`0x72a189`-`0x72a18a` ->
+    /// `0x74d750`): a player's cached name joined `"%s-%s"` with its realm (`0x74d7b1` ->
+    /// `0x4fd220`), a creature's record by the guid's entry (`0x74d8d6`), a pet's by its pet
+    /// number (`0x74d844`), a gameobject's off its cache (`0x74d87e`); an empty or missing name
+    /// reads the by-guid name's own text (`0x74d8e6`-`0x74d90b`), never the unit name's
+    /// (`0x72a24d`-`0x72a267`). A caster in view keeps its bare name (`0x72a16c`, realm unasked).
+    #[test]
+    fn an_out_of_view_image_caster_is_named_by_guid() {
+        use crate::names::{CreatureRecord, NameCache};
+        use crate::net::{NetCommands, ObjectStore};
+        use crate::unit_auras::UnitAuras;
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        use benilla_protocol::{guid, ObjectFields};
+
+        const IMAGE: u64 = 0x10;
+        const MAGE: u64 = 0x20;
+        const UNASKED: u64 = 0x21;
+        const SPELL: u32 = 58836;
+        const NAMED_ENTRY: u32 = 31216;
+        const EMPTY_ENTRY: u32 = 31217;
+        const GO_ENTRY: u32 = 180_001;
+        const PET_NUMBER: u32 = 7;
+        let creature =
+            |entry: u32| (u64::from(guid::HIGH_UNIT) << 48) | (u64::from(entry) << 24) | 1;
+        let pet = (u64::from(guid::HIGH_PET) << 48) | (u64::from(PET_NUMBER) << 24) | 2;
+        let go = (u64::from(guid::HIGH_GAMEOBJECT) << 48) | (u64::from(GO_ENTRY) << 24) | 3;
+
+        let mut names = NameCache::default();
+        names.insert_player(IMAGE, "Mirror Image".into(), None);
+        names.insert_player(MAGE, "Khadgar".into(), None);
+        names.set_player_realm(MAGE, "Dalaran".into());
+        let record = |name: &str| CreatureRecord {
+            name: name.into(),
+            ..Default::default()
+        };
+        names.insert_creature(NAMED_ENTRY, Some(record("Archmage")));
+        names.insert_creature(EMPTY_ENTRY, Some(record("")));
+        names.insert_pet(PET_NUMBER, "Rex".into());
+        let mut gos = crate::go_templates::GameObjectTemplates::default();
+        gos.insert(GO_ENTRY, 0, 0, "Ritual Brazier".into(), &[0; 24]);
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
+
+        let unit_fields = ObjectStore(ObjectFields::from_pairs(&[(FIELD_OBJECT_TYPE, 0x19)]));
+        let effects = |id: u32| (id == SPELL).then_some([AURA_INITIALIZE_IMAGES, 0, 0]);
+        let text_of = |caster: u64, mage_in_view: bool| {
+            let auras = UnitAuras::of(caster, &[(0, SPELL, 0x1)]);
+            resolve_unit_name(
+                IMAGE,
+                true,
+                |g| (g == IMAGE || (mage_in_view && g == MAGE)).then_some(&unit_fields),
+                |g| (g == IMAGE).then_some(&auras),
+                effects,
+                &names,
+                Some(&gos),
+                &net,
+            )
+            .text(|| "BEING".to_owned(), || "OBJECT".to_owned())
+        };
+        assert_eq!(
+            text_of(MAGE, false),
+            "Khadgar-Dalaran",
+            "a player with its realm"
+        );
+        assert_eq!(
+            text_of(MAGE, true),
+            "Khadgar",
+            "in view: the unit name, no realm"
+        );
+        assert_eq!(text_of(UNASKED, false), "OBJECT", "an uncached player");
+        assert_eq!(text_of(creature(NAMED_ENTRY), false), "Archmage");
+        assert_eq!(
+            text_of(creature(EMPTY_ENTRY), false),
+            "OBJECT",
+            "an empty name is none"
+        );
+        assert_eq!(text_of(pet, false), "Rex");
+        assert_eq!(text_of(go, false), "Ritual Brazier");
+        assert_eq!(
+            resolve_unit_name(
+                UNASKED,
+                true,
+                |_| None,
+                |_| None,
+                effects,
+                &names,
+                None,
+                &net
+            )
+            .text(|| "BEING".to_owned(), || "OBJECT".to_owned()),
+            "BEING",
+            "a unit's own missing name keeps the unit name's text"
+        );
+    }
+
+    /// The owner line (`0x74d750`) of a creature owner under an image aura (`0x74d8b1` ->
+    /// `0x72a000`) whose caster is out of view takes the caster's by-guid name whole: a player's
+    /// joined with its realm (`0x72a18a` -> `0x74d750`).
+    #[test]
+    fn an_owner_lines_out_of_view_image_caster_keeps_its_realm() {
+        use crate::unit_auras::UnitAuras;
+        use benilla_protocol::field::{FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE};
+        const CASTER: u64 = 0x42;
+        const OWNER: u64 = 0xF130_0001_0000_0007;
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
+        let mut names = NameCache::default();
+        names.insert_player(CASTER, "Jaina".into(), None);
+        names.set_player_realm(CASTER, "Stormrage".into());
+        let owner_store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_TYPE, 0x09),
+            (FIELD_OBJECT_ENTRY, 1),
+        ]));
+        let auras = UnitAuras::of(CASTER, &[(0, 55342, 0x1)]);
+        let who = OwnerName::resolve(
+            OWNER,
+            |g| (g == OWNER).then_some(&owner_store),
+            |g| (g == OWNER).then_some(&auras),
+            |id| (id == 55342).then_some([AURA_INITIALIZE_IMAGES, 0, 0]),
+            &names,
+            None,
+            &net,
+        );
+        assert_eq!(who.text(|| "OBJECT".to_owned()), "Jaina-Stormrage");
+    }
+
+    /// The overhead block names its line unit with follow on (`0x72a290` -> `0x72a000(0, 1)`,
+    /// `0x72a44e`): an image whose casters are all out of view keeps its own lines but reads its
+    /// first caster's by-guid name, realm joined (`0x72a18a` -> `0x74d750`), the by-guid name's
+    /// own text for none (`0x74d8ef`). A player's realm tag follows too (`0x72d7c4`): a caster in
+    /// view hands back its realm (`0x72a16c`), one named by guid none.
+    #[test]
+    fn the_overhead_name_follows_an_out_of_view_image_caster() {
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        const IMAGE: u64 = 0xF130_0079_F000_0010;
+        const MAGE: u64 = 0x20;
+        const PLAYER: u64 = 0x30;
+        const UNASKED: u64 = 0x21;
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let net = NetCommands(tx);
+        let mut names = NameCache::default();
+        names.insert_creature(
+            0x79F0,
+            Some(crate::names::CreatureRecord {
+                name: "Mirror Image".into(),
+                ..Default::default()
+            }),
+        );
+        names.insert_player(MAGE, "Khadgar".into(), None);
+        names.set_player_realm(MAGE, "Dalaran".into());
+        names.insert_player(PLAYER, "Jaina".into(), None);
+        names.set_player_realm(PLAYER, "Far".into());
+        let unit_store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_TYPE, 0x09),
+            (benilla_protocol::field::FIELD_OBJECT_ENTRY, 0x79F0),
+        ]));
+        let player_store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            FIELD_OBJECT_TYPE,
+            0x19,
+        )]));
+        let text = |(name, foreign): (UnitName, bool)| {
+            (name.text(|| "BEING".into(), || "OBJECT".into()), foreign)
+        };
+        let name_of = |guid: u64,
+                       store: Option<&ObjectStore>,
+                       is_player: bool,
+                       follow: Option<u64>,
+                       mage_in_view: bool| {
+            plate_name(
+                guid,
+                store,
+                false,
+                is_player,
+                follow,
+                |g| (mage_in_view && g == MAGE).then_some(&player_store),
+                &names,
+                None,
+                &net,
+            )
+            .map(text)
+        };
+        assert_eq!(
+            name_of(IMAGE, Some(&unit_store), false, None, false),
+            Some(("Mirror Image".into(), false)),
+            "no image aura: its own name"
+        );
+        assert_eq!(
+            name_of(IMAGE, Some(&unit_store), false, Some(MAGE), false),
+            Some(("Khadgar-Dalaran".into(), false)),
+            "caster out of view: by guid, realm joined"
+        );
+        assert_eq!(
+            name_of(IMAGE, Some(&unit_store), false, Some(UNASKED), false),
+            Some(("OBJECT".into(), false)),
+            "an uncached caster: the by-guid name's text"
+        );
+        assert_eq!(
+            name_of(PLAYER, Some(&player_store), true, Some(MAGE), true),
+            Some(("Khadgar".into(), true)),
+            "a player's caster in view: its name and its realm's tag"
+        );
+        assert_eq!(
+            name_of(PLAYER, Some(&player_store), true, Some(MAGE), false),
+            Some(("Khadgar-Dalaran".into(), false)),
+            "a player's caster by guid: no tag, not even its own realm's"
+        );
+        assert_eq!(
+            name_of(PLAYER, Some(&player_store), true, None, false),
+            Some(("Jaina".into(), true)),
+            "no image aura: the player's own realm tags"
+        );
+        assert_eq!(
+            name_of(UNASKED, Some(&player_store), true, None, false),
+            None,
+            "an own name not cached: no block yet"
+        );
+    }
+
+    /// The name follows the unit's own first caster while it is its own line unit (no caster in
+    /// view), else the caster line unit's own first (`0x72d827` -> `0x72a290` with follow on).
+    #[test]
+    fn the_name_follows_the_line_units_own_first_caster() {
+        let caster_line = Entity::from_raw_u32(9).unwrap();
+        assert_eq!(name_follow(Some(0x20), None, |_| Some(0x30)), Some(0x20));
+        assert_eq!(name_follow(None, None, |_| Some(0x30)), None);
+        assert_eq!(
+            name_follow(Some(0x20), Some(caster_line), |u| (u == caster_line)
+                .then_some(0x30)),
+            Some(0x30)
+        );
+        assert_eq!(name_follow(Some(0x20), Some(caster_line), |_| None), None);
+    }
+
+    /// A live plate's name compares in place against this frame's: a by-guid name by its name and
+    /// realm, so a realm that lands rebuilds the line.
+    #[test]
+    fn a_live_plate_name_compares_by_guid_names_by_name_and_realm() {
+        let by_guid = |name, realm| UnitName::ByGuid(OwnerName { name, realm });
+        let live = LineName::of(by_guid(Some("Khadgar"), None));
+        assert!(live.matches(by_guid(Some("Khadgar"), None)));
+        assert!(!live.matches(by_guid(Some("Khadgar"), Some("Dalaran"))));
+        assert!(!live.matches(UnitName::Own(Some("Khadgar"))));
+        let own = LineName::of(UnitName::Own(Some("Mirror Image")));
+        assert!(own.matches(UnitName::Own(Some("Mirror Image"))));
+        assert!(!own.matches(by_guid(Some("Mirror Image"), None)));
+    }
+
+    /// The plate's caster cache walks a unit's auras again only when its aura packets or the
+    /// spell table move, and [`first_image_caster`] reads the walk's first without collecting.
+    #[test]
+    fn the_caster_cache_rewalks_only_on_a_new_stamp() {
+        use crate::unit_auras::UnitAuras;
+        const IMAGES: u32 = 58836;
+        let effects = |id: u32| (id == IMAGES).then_some([AURA_INITIALIZE_IMAGES, 0, 0]);
+        let auras = UnitAuras::of(0x20, &[(0, IMAGES, 0x1)]);
+        assert_eq!(first_image_caster(&auras, effects), Some(0x20));
+        let mut cache = ImageCasters::default();
+        let unit = Entity::from_raw_u32(7).unwrap();
+        assert_eq!(
+            cached_casters(&mut cache, unit, &auras, true, effects),
+            [0x20]
+        );
+        // Same stamp: the held walk stands, whatever the rows say now.
+        assert_eq!(
+            cached_casters(&mut cache, unit, &auras, true, |_| None),
+            [0x20]
+        );
+        // The spell table moved: walked again.
+        assert!(cached_casters(&mut cache, unit, &auras, false, |_| None).is_empty());
     }
 
     /// The held side under VM `session`, with one row.
@@ -1831,7 +2328,7 @@ mod tests {
                 lines: vec!["Bob".to_string()],
                 paint: NamePaint::Flash,
                 flags: 0,
-                name: "Bob".into(),
+                name: LineName::Own("Bob".into()),
                 bracketed: None,
                 key: None,
                 tail: TailKey::default(),
@@ -1888,7 +2385,7 @@ mod tests {
                 lines,
                 paint: NamePaint::Flash,
                 flags: 0,
-                name: "Young Wolf".into(),
+                name: LineName::Own("Young Wolf".into()),
                 bracketed: None,
                 key: None,
                 tail: TailKey::default(),

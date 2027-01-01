@@ -179,15 +179,11 @@ fn pusher(world: &World, guid: u64) -> Option<Pusher> {
 }
 
 /// A unit's name as its live object reads it (`0x72a000`, follow on): walks aura 279 to
-/// the creator, else reads the name cache (asking on a miss) and meanwhile gives its text for a
-/// unit it cannot name (`0x72a24d`-`0x72a267`); "" with no VM.
+/// the creator (out of view by guid, `0x72a18a` -> `0x74d750`), else reads the name cache (asking
+/// on a miss) and meanwhile gives its text for a unit it cannot name (`0x72a24d`-`0x72a267`); ""
+/// with no VM.
 pub(crate) fn live_unit_name(world: &World, guid: u64) -> String {
-    crate::nameplates::world_unit_name(world, guid, true).unwrap_or_else(|| {
-        world
-            .get_non_send_resource::<UiScript>()
-            .map(UiScript::unknown_being)
-            .unwrap_or_default()
-    })
+    crate::nameplates::world_unit_text(world, guid, true)
 }
 
 /// The push's item link (`0x61e360`): the record's rolled name and quality, the wire's random
@@ -639,6 +635,56 @@ mod tests {
                 lines(&mut world),
                 [format!("{name} receives loot: {}.", linen_link("ffffffff"))],
                 "{globals}"
+            );
+        }
+    }
+
+    /// The pusher's unit name follows its image aura (`0x72a000`): a caster out of view is named
+    /// by guid (`0x72a18a` -> `0x74d750`), a player's name joined with its realm (`0x4fd220`), and
+    /// an uncached one the by-guid name's text, "UKNOWNOBJECT" when `UNKNOWNOBJECT` is empty
+    /// (`0x74d90b`).
+    #[test]
+    fn a_pushers_out_of_view_image_caster_is_named_by_guid() {
+        const MAGE: u64 = 0x0000_0000_0000_0B2E;
+        const IMAGE_SPELL: u32 = 58836;
+        for (realm, name) in [("Dalaran", "Jaina-Dalaran"), ("", "UKNOWNOBJECT")] {
+            let (mut world, _rx) = bench();
+            world
+                .non_send_resource::<UiScript>()
+                .run("UNKNOWNOBJECT = ''")
+                .unwrap();
+            if !realm.is_empty() {
+                let mut names = world.resource_mut::<NameCache>();
+                names.insert_player(MAGE, "Jaina".into(), None);
+                names.set_player_realm(MAGE, realm.into());
+            }
+            let held = world.resource::<GuidIndex>().0[&THEM];
+            world
+                .entity_mut(held)
+                .insert(crate::unit_auras::UnitAuras::of(
+                    MAGE,
+                    &[(0, IMAGE_SPELL, 0x1)],
+                ));
+            world.insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [(
+                        IMAGE_SPELL,
+                        benilla_formats::SpellDisplay {
+                            effect_apply_aura: [279, 0, 0],
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..crate::ui_action::Spells::empty_for_tests()
+            });
+            template(&mut world, LINEN, "Linen Cloth", |_| {});
+            item_push(&mut world, push(THEM));
+            assert_eq!(
+                lines(&mut world),
+                [format!("{name} receives loot: {}.", linen_link("ffffffff"))],
+                "{realm:?}"
             );
         }
     }

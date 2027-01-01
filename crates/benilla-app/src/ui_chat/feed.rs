@@ -1069,10 +1069,12 @@ pub(super) struct AddParams<'w, 's> {
     /// The honor title's side, off the victim's faction template (`0x50b755`).
     factions: Option<Res<'w, crate::target::ring::Factions>>,
     /// The units' auras and the spell rows, which a unit name with `follow` on walks for an
-    /// image aura (`0x72a000`).
+    /// image aura (`0x72a000`), and the gameobject cache, which names an out-of-view caster that
+    /// is a gameobject (`0x72a18a` -> `0x74d750`).
     images: (
         Query<'w, 's, &'static crate::unit_auras::UnitAuras>,
         Option<Res<'w, crate::ui_action::Spells>>,
+        Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
     ),
 }
 
@@ -1143,45 +1145,48 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
         mut record_waits,
         mut text_filter,
         factions,
-        images: (auras, spells),
+        images: (auras, spells, go_templates),
     } = p;
     let mut steps = Vec::new();
     // A unit's name as the combat, XP, honor and emote lines read it in the call (`0x72a000`, with
-    // `follow` naming an image-aura holder by its caster): the cached name, asked on a miss, and
-    // meanwhile the unit name's text for a unit it cannot name (`0x72a24d`-`0x72a267`); none for
-    // guid 0.
-    let unit_name = |guid: u64, follow: bool| -> Option<String> {
+    // `follow` naming an image-aura holder by its caster, one out of view by guid, `0x72a18a` ->
+    // `0x74d750`): the cached name, asked on a miss, and meanwhile the unit name's text for a unit
+    // it cannot name (`0x72a24d`-`0x72a267`); none for guid 0.
+    let unit_name = |guid: u64, follow: bool| -> crate::nameplates::UnitName<'_> {
+        if guid == 0 {
+            return crate::nameplates::UnitName::Own(None);
+        }
         let in_view = |g: u64| guids.0.get(&g).copied();
-        (guid != 0)
-            .then(|| {
-                crate::nameplates::resolve_unit_name(
-                    guid,
-                    follow,
-                    |g| in_view(g).and_then(|e| stores.get(e).ok()),
-                    |g| in_view(g).and_then(|e| auras.get(e).ok()),
-                    |id| {
-                        spells
-                            .as_deref()
-                            .and_then(|s| s.catalog.get(id))
-                            .map(|d| d.effect_apply_aura)
-                    },
-                    &names,
-                    &commands,
-                )
-            })
-            .flatten()
-            .map(str::to_string)
+        crate::nameplates::resolve_unit_name(
+            guid,
+            follow,
+            |g| in_view(g).and_then(|e| stores.get(e).ok()),
+            |g| in_view(g).and_then(|e| auras.get(e).ok()),
+            |id| {
+                spells
+                    .as_deref()
+                    .and_then(|s| s.catalog.get(id))
+                    .map(|d| d.effect_apply_aura)
+            },
+            &names,
+            go_templates.as_deref(),
+            &commands,
+        )
     };
     // The unit name's lines: XP, honor and the emote's "at you" (`0x72a000`).
     let unit_name_line = |guid: u64, follow: bool| -> String {
-        unit_name(guid, follow).unwrap_or_else(|| script.unknown_being())
+        unit_name(guid, follow).text(|| script.unknown_being(), || script.unknown_object())
     };
     // The combat lines name by guid (`0x74d750`), which reads an empty name as none and gives its
-    // own text for it (`0x74d8e6`-`0x74d90b`).
+    // own text for it (`0x74d8e6`-`0x74d90b`); an out-of-view caster's by-guid name comes back
+    // whole.
     let object_name = |guid: u64, follow: bool| -> String {
-        unit_name(guid, follow)
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| script.unknown_object())
+        match unit_name(guid, follow) {
+            crate::nameplates::UnitName::Own(name) => name
+                .filter(|n| !n.is_empty())
+                .map_or_else(|| script.unknown_object(), str::to_owned),
+            crate::nameplates::UnitName::ByGuid(who) => who.text(|| script.unknown_object()),
+        }
     };
     // The active player's level, which each quest link's colour reads (`0x50a342`-`0x50a356`).
     let player_level = self_guid

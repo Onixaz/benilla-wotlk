@@ -16546,6 +16546,80 @@ fn a_party_members_death_line_names_an_uncached_member_unknown_being() {
     assert_eq!(seen, ["CHAT_MSG_SYSTEM Unknown Being has died."]);
 }
 
+/// A party member's death line follows its image aura (`0x6dc14c` -> `0x72a000`): a caster out
+/// of view is named by guid (`0x72a18a` -> `0x74d750`), a player's name joined with its realm
+/// (`0x4fd220`). Its `UNIT_DIED` log after it names the member by guid, a player read off the
+/// name cache with no follow (`0x7504c0` -> `0x74fd40` -> `0x74f720`, name cache `0x74f764`). Its
+/// `?` is the log's missing amount field, not a name.
+#[test]
+fn a_party_members_death_line_names_an_out_of_view_image_caster_with_its_realm() {
+    const MATE: u64 = 0x45;
+    const MAGE: u64 = 0x46;
+    const IMAGE_SPELL: u32 = 58836;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let list = group_list(1, &[("Othar", MATE)], MATE, 2);
+    let mage = SessionEvent::PlayerName {
+        guid: MAGE,
+        name: "Jaina".into(),
+        realm: "Dalaran".into(),
+        race: 1,
+        class: 8,
+        gender: 1,
+        declensions: None,
+    };
+    rig.packets(
+        vec![player_create(MATE), name_answer(MATE, "Othar"), mage, list],
+        3,
+    );
+    {
+        let world = rig.app.world_mut();
+        let mate = world.resource::<crate::net::GuidIndex>().0[&MATE];
+        world
+            .entity_mut(mate)
+            .insert(crate::unit_auras::UnitAuras::of(
+                MAGE,
+                &[(0, IMAGE_SPELL, 0x1)],
+            ));
+        let mut spells = world
+            .get_resource::<crate::ui_action::Spells>()
+            .cloned()
+            .unwrap_or_else(crate::ui_action::Spells::empty_for_tests);
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                IMAGE_SPELL,
+                benilla_formats::SpellDisplay {
+                    effect_apply_aura: [279, 0, 0],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+    }
+    let seen = rig.packets(
+        vec![SessionEvent::ObjectValues {
+            guid: MATE,
+            fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 0)]),
+        }],
+        2,
+    );
+    let text = |l: String| l.split("   ").next().unwrap_or_default().to_string();
+    let seen: Vec<String> = log_pin(&seen, &["CHAT_MSG_SYSTEM"], &[])
+        .into_iter()
+        .map(text)
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "CHAT_MSG_SYSTEM Jaina-Dalaran has died.",
+            "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Othar ?",
+        ]
+    );
+}
+
 /// Another player's death shows `ERR_PLAYER_DIED_S` ahead of its `UNIT_DIED` (`0x72923a` ->
 /// `0x6dc154`, then `0x72929d`) when it holds a party slot (`0x6dc13a`) and its dead bit is clear
 /// (`0x6dc0f9`-`0x6dc10b`): by the health watch or the destroy's death byte (`0x4d7682`), never by
@@ -18564,6 +18638,86 @@ fn the_inebriation_line_names_an_image_holder_by_its_caster() {
             "CHAT_MSG_SYSTEM after".to_string(),
         ],
         "the holder reads as its aura's caster"
+    );
+}
+
+/// The inebriation line's unit name (`0x6d00d2` -> `0x72a000`) names an image holder whose caster
+/// is out of view by guid (`0x72a18a` -> `0x74d750`): a player's name joined with its realm
+/// (`0x4fd220`).
+#[test]
+fn the_inebriation_line_names_an_out_of_view_caster_with_its_realm() {
+    use benilla_protocol::messages::InebriationThreshold;
+    const HOLDER: u64 = 0x0000_0000_0000_0B1D;
+    const MAGE: u64 = 0x0000_0000_0000_0B1E;
+    const IMAGE_SPELL: u32 = 58836;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.packets(
+        vec![
+            player_create(HOLDER),
+            name_answer(HOLDER, "Charzother"),
+            SessionEvent::PlayerName {
+                guid: MAGE,
+                name: "Jaina".into(),
+                realm: "Dalaran".into(),
+                race: 1,
+                class: 8,
+                gender: 1,
+                declensions: None,
+            },
+        ],
+        2,
+    );
+    {
+        let world = rig.app.world_mut();
+        let holder = world.resource::<crate::net::GuidIndex>().0[&HOLDER];
+        world
+            .entity_mut(holder)
+            .insert(crate::unit_auras::UnitAuras::of(
+                MAGE,
+                &[(0, IMAGE_SPELL, 0x1)],
+            ));
+        let mut spells = world
+            .get_resource::<crate::ui_action::Spells>()
+            .cloned()
+            .unwrap_or_else(crate::ui_action::Spells::empty_for_tests);
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                IMAGE_SPELL,
+                benilla_formats::SpellDisplay {
+                    effect_apply_aura: [279, 0, 0],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+    }
+    let other1 = global(&mut rig, "DRUNK_MESSAGE_OTHER1");
+    let added = rig.packets(
+        vec![
+            SessionEvent::InebriationThreshold(InebriationThreshold {
+                player: HOLDER,
+                threshold: 0,
+                item: 0,
+            }),
+            motd_marker("after"),
+        ],
+        2,
+    );
+    assert_eq!(
+        system_lines(&added),
+        vec![
+            format!(
+                "CHAT_MSG_SYSTEM {}",
+                benilla_ui::strings::fill(&other1, &[benilla_ui::strings::Arg::S("Jaina-Dalaran")])
+            ),
+            "CHAT_MSG_SYSTEM after".to_string(),
+        ]
     );
 }
 

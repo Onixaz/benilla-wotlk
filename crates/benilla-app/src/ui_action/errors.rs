@@ -83,6 +83,9 @@ pub(crate) enum FillArg {
     /// The unit name's text for a unit it cannot name, filling a `%s` (`0x72a24d`-`0x72a267`): the
     /// engine's lookup of `UNKNOWNOBJECT`, else "Unknown Being" when that reads empty.
     UnknownBeing,
+    /// The by-guid name's text for an object it cannot name, filling a `%s` (`0x74d8ef`-`0x74d90b`):
+    /// the same lookup, else "UKNOWNOBJECT" when that reads empty.
+    UnknownObject,
 }
 
 /// One error-display message, whatever its surface: a GlobalStrings key and the argText the
@@ -129,9 +132,11 @@ impl UiError {
     pub(crate) fn arg_s(&self) -> Option<&str> {
         self.args.iter().find_map(|a| match a {
             FillArg::S(s) => Some(s.as_str()),
-            FillArg::D(_) | FillArg::Global(_) | FillArg::Duration(_) | FillArg::UnknownBeing => {
-                None
-            }
+            FillArg::D(_)
+            | FillArg::Global(_)
+            | FillArg::Duration(_)
+            | FillArg::UnknownBeing
+            | FillArg::UnknownObject => None,
         })
     }
 
@@ -140,9 +145,11 @@ impl UiError {
     pub(crate) fn arg_d(&self) -> Option<i64> {
         self.args.iter().find_map(|a| match a {
             FillArg::D(d) => Some(*d),
-            FillArg::S(_) | FillArg::Global(_) | FillArg::Duration(_) | FillArg::UnknownBeing => {
-                None
-            }
+            FillArg::S(_)
+            | FillArg::Global(_)
+            | FillArg::Duration(_)
+            | FillArg::UnknownBeing
+            | FillArg::UnknownObject => None,
         })
     }
 }
@@ -197,6 +204,11 @@ pub(crate) fn ui_error_text(e: &UiError, get: &dyn Fn(&str) -> Option<String>) -
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| benilla_ui::script::UNKNOWN_BEING.to_owned()),
             ),
+            FillArg::UnknownObject => Some(
+                benilla_ui::strings::engine_lookup("UNKNOWNOBJECT", get)
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| benilla_ui::script::UKNOWNOBJECT.to_owned()),
+            ),
             FillArg::S(_) | FillArg::D(_) => None,
         })
         .collect();
@@ -207,7 +219,10 @@ pub(crate) fn ui_error_text(e: &UiError, get: &dyn Fn(&str) -> Option<String>) -
         .map(|(a, text)| match a {
             FillArg::S(s) => benilla_ui::strings::Arg::S(s),
             FillArg::D(d) => benilla_ui::strings::Arg::D(*d),
-            FillArg::Global(_) | FillArg::Duration(_) | FillArg::UnknownBeing => {
+            FillArg::Global(_)
+            | FillArg::Duration(_)
+            | FillArg::UnknownBeing
+            | FillArg::UnknownObject => {
                 benilla_ui::strings::Arg::S(text.as_deref().unwrap_or_default())
             }
         })
