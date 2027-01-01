@@ -81,7 +81,7 @@ fn drive_reveal_audit(
         _ => f32::NAN,
     };
     info!(
-        "REVEAL n={n} t={:.0}ms cover={} res={}/{} focus={} scene={} place={} coll={} merge={} \
+        "REVEAL n={n} t={:.0}ms cover={} res={}/{} focus={} scene={} place={} facets={} merge={} \
          gx={} wmo={collected}/{published}/{selected} settling={} | drawn={}/{} hid={}/{} \
          sel={cells_drawn}/{wmo_drawn}/{groups_drawn} room={} win={} pvslag={pvs_lag:.0}",
         (now - audit.since) * 1000.0,
@@ -91,7 +91,7 @@ fn drive_reveal_audit(
         u8::from(progress.focus_resident),
         u8::from(progress.scene_ready),
         progress.placements_pending,
-        progress.colliders_pending,
+        progress.facets_pending,
         progress.merge_pending,
         progress.gx_pending,
         u8::from(player.is_some_and(|p| p.settling)),

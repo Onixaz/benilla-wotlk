@@ -323,6 +323,161 @@ fn battle_shout_description_scales_by_the_skill_level() {
     }
 }
 
+/// A one-handed sword in the visible main hand (`0x6e0537`).
+const SWORD: u32 = 3001;
+
+/// Our fields at level 80: `skills` as (line, value) and, `held`, the sword in the main hand.
+fn swordsman(skills: &[(u32, u32)], held: bool, unit_flags: u32) -> ObjectStore {
+    use benilla_protocol::messages::FIELD_PLAYER_SKILL_INFO_1_1;
+    let mut pairs = vec![
+        (benilla_protocol::field::FIELD_UNIT_LEVEL, 80),
+        (benilla_protocol::field::FIELD_UNIT_FLAGS, unit_flags),
+    ];
+    for (slot, &(line, value)) in (0u16..).zip(skills) {
+        pairs.push((FIELD_PLAYER_SKILL_INFO_1_1 + 3 * slot, line));
+        pairs.push((
+            FIELD_PLAYER_SKILL_INFO_1_1 + 3 * slot + 1,
+            value | 400 << 16,
+        ));
+    }
+    if held {
+        let field = benilla_protocol::field::player_visible_item_entry_field(15);
+        pairs.push((field, SWORD));
+    }
+    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs))
+}
+
+fn sword_items() -> Items {
+    let mut sword = crate::items::test_template("Sword");
+    sword.class = 2;
+    sword.subclass = 7;
+    let mut items = Items::default();
+    items.insert_template(SWORD, Some(sword));
+    items
+}
+
+fn install_spells(chain: &mut benilla_formats::Chain) -> Spells {
+    Spells {
+        power_displays: Default::default(),
+        difficulties: Default::default(),
+        instance_difficulty: Default::default(),
+        catalog: benilla_formats::load_spell_catalog(chain).expect("Spell.dbc"),
+        forms: benilla_formats::load_shapeshift_forms(chain).expect("forms"),
+        ranges: benilla_formats::load_spell_ranges(chain).expect("ranges"),
+        cast_times: benilla_formats::load_spell_cast_times(chain).expect("cast times"),
+        durations: benilla_formats::load_spell_durations(chain).expect("durations"),
+        radii: benilla_formats::load_spell_radii(chain).expect("radii"),
+    }
+}
+
+/// `0x57abdf`, `0x7ff7c3`, `0x6dc34f`: Strike 12057 (weapon damage plus `$s1`: base points 7 + 1
+/// side, 2.25 a level from 1) is in no skill line of ours, so its level is the worn sword's skill.
+/// At Swords 205 that is 205 / 5 = 41, 40 levels over base: 8 + 40 x 2.25 = 98. With no sword to
+/// read, or a disarmed one, its own line gives level 0 and the flat 8.
+#[test]
+fn a_weapon_spells_text_scales_by_the_worn_weapons_skill() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let spells = install_spells(&mut chain);
+    let skill_lines = benilla_formats::load_skill_line_catalog(&mut chain).expect("skill lines");
+    let swords = skill_lines
+        .spell_to_line(201, 0, 0)
+        .expect("One-Handed Swords' line");
+    let mut t = TestCtx::new();
+    t.skill_lines = Some(skill_lines);
+    t.items = sword_items();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let disarmed = crate::creature_anim::UNIT_FLAG_DISARMED;
+    for (held, flags, points) in [(true, 0, 98), (false, 0, 8), (true, disarmed, 8)] {
+        let store = swordsman(&[(swords, 205)], held, flags);
+        let mut ctx = t.ctx_for(&objects, 0, None, Some(&store));
+        let view = spell_tooltip_view(12057, &spells, &mut ctx).expect("Strike view");
+        assert!(
+            view.description.ends_with(&format!("plus {points}.")),
+            "held {held}, flags {flags:#x}: {}",
+            view.description
+        );
+    }
+}
+
+/// `0x800abc` and `0x7ff7c3` read one level (`0x7ff070`): the worn sword's skill for a sword
+/// spell, capped by the proficiency row's `maxLevel` (`0x6dc3b6`), the spell's own line for one
+/// that needs no weapon, and the pet's level with no swap. Duration row 427 is -10 min and 1 min
+/// a level up to 10 min.
+#[test]
+fn a_text_reads_points_and_duration_at_one_swapped_level() {
+    const STRIKE: u32 = 900_001;
+    const PLAIN: u32 = 900_002;
+    const SWORDS: u32 = 201;
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let mut spells = install_spells(&mut chain);
+    let spell = |id: u32, mask: u32| benilla_formats::SpellDisplay {
+        id,
+        description: Some("$s1 for $d.".into()),
+        equipped_item_class: 2,
+        equipped_item_subclass_mask: mask,
+        duration_index: 427,
+        base_level: 1,
+        effects: [2, 0, 0],
+        effect_die_sides: [1, 0, 0],
+        effect_real_points_per_level: [1.0, 0.0, 0.0],
+        ..Default::default()
+    };
+    let catalog = |weapon_max_level: u32| {
+        let swords = benilla_formats::SpellDisplay {
+            id: SWORDS,
+            attributes: 0x40,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 7,
+            max_level: weapon_max_level,
+            ..Default::default()
+        };
+        benilla_formats::SpellCatalog::from_displays(
+            [
+                (SWORDS, swords),
+                (STRIKE, spell(STRIKE, 1 << 7)),
+                (PLAIN, spell(PLAIN, 0)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let mut t = TestCtx::new();
+    t.skill_lines = Some(benilla_formats::SkillLineCatalog::from_spell_lines([
+        (SWORDS, 43),
+        (STRIKE, 26),
+        (PLAIN, 26),
+    ]));
+    t.items = sword_items();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    // Own line 75 is level 15, Swords 105 level 21.
+    let skills = [(26, 75), (43, 105)];
+    for (id, held, weapon_max_level, want) in [
+        (STRIKE, true, 0, "21 for 10 min."),
+        (STRIKE, false, 0, "15 for 4 min."),
+        (STRIKE, true, 18, "18 for 7 min."),
+        (PLAIN, true, 0, "15 for 4 min."),
+    ] {
+        spells.catalog = catalog(weapon_max_level);
+        let store = swordsman(&skills, held, 0);
+        let mut ctx = t.ctx_for(&objects, 0, None, Some(&store));
+        let view = spell_tooltip_view(id, &spells, &mut ctx).expect("view");
+        assert_eq!(
+            view.description, want,
+            "{id}, held {held}, cap {weapon_max_level}"
+        );
+    }
+    spells.catalog = catalog(0);
+    let store = swordsman(&skills, true, 0);
+    let pet = unit(13, 0);
+    let mut ctx = t.pet_ctx(&objects, Some(&store), Some(&pet));
+    let view = spell_tooltip_view(STRIKE, &spells, &mut ctx).expect("pet view");
+    assert_eq!(view.description, "13 for 2 min.");
+}
+
 /// Fireball rank 1 (133) end to end: description 138, cast index 18 (1500 ms), duration 30.
 #[test]
 #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]

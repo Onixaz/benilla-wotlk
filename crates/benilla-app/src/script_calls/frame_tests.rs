@@ -3538,6 +3538,39 @@ fn form_leave_wire(rig: &Rig) -> Vec<&'static str> {
         .collect()
 }
 
+/// The form watch's sound (`0x6da377`) comes ahead of its usable update (`0x6da384`).
+#[test]
+fn a_left_druid_forms_sound_comes_ahead_of_the_usable_update() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    in_bear_form(&mut rig);
+    // The kind a create gives our store, which the field watches ask.
+    let world = rig.app.world_mut();
+    let me = world.resource::<GuidIndex>().0[&ME];
+    let mut store = world.get_mut::<ObjectStore>(me).expect("our store");
+    store.0 =
+        std::mem::take(&mut store.0).into_created(benilla_protocol::messages::ObjectType::Player);
+    rig.lua(
+        r#"local f = CreateFrame("Frame")
+        f:RegisterEvent("ACTIONBAR_UPDATE_USABLE")
+        f:SetScript("OnEvent", function() PlaySound("USABLE") end)"#,
+    );
+    crate::sound::ui::played::take();
+    let fields = benilla_protocol::ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_UNIT_BYTES_2,
+        0,
+    )]);
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![benilla_protocol::SessionEvent::ObjectValues { guid: ME, fields }],
+    );
+    let played = crate::sound::ui::played::take();
+    assert_eq!(
+        played[..2],
+        ["FormLeft(5)", "KitName(\"USABLE\")"],
+        "{played:?}"
+    );
+}
+
 /// `CancelShapeshiftForm` (`0x726ce0` -> `0x802f80`): the drop's listeners run before `CMSG_CANCEL_AURA` (`0x80324d` before `0x803458`), so a select a listener makes goes out first.
 #[test]
 fn a_form_cancels_drop_listener_sends_before_the_cancel() {
@@ -3609,6 +3642,171 @@ fn a_cancelled_form_reads_not_active_before_the_server_answers() {
         })
         .collect();
     assert_eq!(wire, ["cancel", "cast"]);
+}
+
+/// A macro of `icon` bound to Bear Form, on the first action slot with us in the form: the action's
+/// texture and `GetMacroInfo`'s, with the form's aura up and then gone. `bear` is the form's record,
+/// none for a spell outside the catalog.
+fn bear_macro_icons(
+    rig: &mut Rig,
+    icon: &str,
+    bear: Option<SpellDisplay>,
+) -> [(String, String); 2] {
+    in_bear_form(rig);
+    let world = rig.app.world_mut();
+    world.resource_mut::<crate::ui_action::Spells>().catalog =
+        SpellCatalog::from_displays(bear.into_iter().map(|d| (BEAR, d)).collect());
+    rig.lua(TICK_DO);
+    rig.lua(&format!(
+        r#"TICK_DO = function()
+            MACRO_INDEX = CreateMacro("bear", "Interface\\Icons\\{icon}", "")
+            TICK_DO = nil
+        end"#
+    ));
+    rig.frame();
+    let index: u32 = rig.vm().eval("return MACRO_INDEX").expect("an index");
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_macro::MacroBoundSpells>()
+        .0
+        .insert(index, crate::ui_macro::BoundSpell::Spell(BEAR));
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_action::ActionSlots>()
+        .buttons
+        .insert(
+            0,
+            ActionButton {
+                slot: 0,
+                action: index,
+                kind: ACTION_KIND_MACRO,
+            },
+        );
+    [true, false].map(|up| {
+        if !up {
+            let world = rig.app.world_mut();
+            let me = world.resource::<GuidIndex>().0[&ME];
+            world
+                .entity_mut(me)
+                .insert(crate::unit_auras::UnitAuras::of(ME, &[]));
+        }
+        rig.lua(
+            r#"TICK_DO = function()
+                ACTION = GetActionTexture(1)
+                INFO = select(2, GetMacroInfo(MACRO_INDEX))
+                TICK_DO = nil
+            end"#,
+        );
+        rig.frame();
+        rig.vm().eval("return ACTION, INFO").expect("the chunk ran")
+    })
+}
+
+/// Bear Form with its own icon and `ActiveIconID` 7, the rows' textures as given.
+fn bear_with_icons(icon: Option<&str>, active_icon: Option<&str>) -> SpellDisplay {
+    SpellDisplay {
+        name: "Bear Form".into(),
+        icon: icon.map(str::to_string),
+        active_icon_id: 7,
+        active_icon: active_icon.map(str::to_string),
+        shapeshift_form: Some(5),
+        effects: [6, 0, 0],
+        effect_apply_aura: [36, 0, 0],
+        effect_misc_value: [5, 0, 0],
+        ..Default::default()
+    }
+}
+
+fn both(texture: &str) -> (String, String) {
+    (texture.to_string(), texture.to_string())
+}
+
+const QUESTION_MARK: &str = "Interface\\Icons\\INV_Misc_QuestionMark";
+
+/// A question-mark macro whose active spell's `ActiveIconID` has no row keeps the question mark
+/// (`0x566c66` -> `0x566c93`), not the spell's own icon, which it draws while not active.
+#[test]
+fn a_macros_active_icon_with_no_row_draws_the_question_mark() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    let bear = Some(bear_with_icons(Some("BearIcon"), None));
+    assert_eq!(
+        bear_macro_icons(&mut rig, "INV_Misc_QuestionMark", bear),
+        [both(QUESTION_MARK), both("BearIcon")]
+    );
+}
+
+/// A question-mark macro draws its spell's `ActiveIconID` row while active (`0x566c8b`), else the
+/// spell's own (`0x566c53`), and the question mark where that one has no row.
+#[test]
+fn a_macro_draws_its_spells_icons_by_the_aura() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    let bear = Some(bear_with_icons(Some("BearIcon"), Some("BearActiveIcon")));
+    assert_eq!(
+        bear_macro_icons(&mut rig, "INV_Misc_QuestionMark", bear),
+        [both("BearActiveIcon"), both("BearIcon")]
+    );
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    let bear = Some(bear_with_icons(None, Some("BearActiveIcon")));
+    assert_eq!(
+        bear_macro_icons(&mut rig, "INV_Misc_QuestionMark", bear),
+        [both("BearActiveIcon"), both(QUESTION_MARK)]
+    );
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    assert_eq!(
+        bear_macro_icons(&mut rig, "INV_Misc_QuestionMark", None),
+        [both(QUESTION_MARK), both(QUESTION_MARK)],
+        "no record (`0x566bcf`)"
+    );
+}
+
+/// A macro with an icon of its own never walks its spell's (`0x566b1a` -> `0x566ca4`).
+#[test]
+fn a_macros_own_icon_stands_while_its_spell_is_active() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    let bear = Some(bear_with_icons(Some("BearIcon"), Some("BearActiveIcon")));
+    let own = "Interface\\Icons\\Ability_Ambush";
+    assert_eq!(
+        bear_macro_icons(&mut rig, "Ability_Ambush", bear),
+        [both(own), both(own)]
+    );
+}
+
+/// A macro bound to a pet's spell asks the pet's auras for its `ActiveIconID`, not ours
+/// (`0x566be5` -> `0x566bf5`).
+#[test]
+fn a_macro_on_a_pets_spell_draws_its_active_icon_by_the_pets_aura() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    let bear = Some(bear_with_icons(Some("BearIcon"), Some("BearActiveIcon")));
+    bear_macro_icons(&mut rig, "INV_Misc_QuestionMark", bear);
+    let world = rig.app.world_mut();
+    for bound in world
+        .resource_mut::<crate::ui_macro::MacroBoundSpells>()
+        .0
+        .values_mut()
+    {
+        *bound = crate::ui_macro::BoundSpell::PetSpell(BEAR);
+    }
+    let me = world.resource::<GuidIndex>().0[&ME];
+    let pet = world.spawn_empty().id();
+    world.resource_mut::<GuidIndex>().0.insert(PET, pet);
+    let flags = benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE | 1;
+    for (on_us, on_pet, texture) in [
+        (true, false, "BearIcon"),
+        (false, true, "BearActiveIcon"),
+        (false, false, "BearIcon"),
+    ] {
+        for (guid, unit, up) in [(ME, me, on_us), (PET, pet, on_pet)] {
+            let auras: &[_] = if up { &[(0, BEAR, flags)] } else { &[] };
+            let world = rig.app.world_mut();
+            world
+                .entity_mut(unit)
+                .insert(crate::unit_auras::UnitAuras::of(guid, auras));
+        }
+        rig.lua("TICK_DO = function() ACTION = GetActionTexture(1) TICK_DO = nil end");
+        rig.frame();
+        let drawn: String = rig.vm().eval("return ACTION").expect("the chunk ran");
+        assert_eq!(drawn, texture, "on us {on_us}, on the pet {on_pet}");
+    }
 }
 
 /// `CancelUnitBuff` on our form's aura (`0x804306` -> `0x802f80`): the cancel inside the call sends after the drop's listeners (`0x80324d` before `0x803458`).
@@ -4789,9 +4987,15 @@ fn an_end_refund_yes_against_its_next_line() {
 
 /// A weapon imbue on a main hand still in its trade window releases the cast (`0x80cb0f`) and
 /// signals `END_BOUND_TRADEABLE("spellenchant")` inside the cast (`0x80cb23`): the caller's next
-/// line reads the signal, the cast stays unsent and parked for the confirm's Yes.
+/// line reads the signal, the cast stays unsent and parked for the confirm's Yes. A stunned press is
+/// refused above it (`0x80d6d1`) and asks nothing.
 #[test]
 fn an_imbue_on_a_tradeable_weapon_against_its_next_line() {
+    imbue_asks(0x8, true);
+    imbue_asks(0x4_0008, false);
+}
+
+fn imbue_asks(unit_flags: u32, asks: bool) {
     const WEAPON_GUID: u64 = 0x4000_0000_0000_0099;
     let mut rig = rig_or_skip!(&[Step::Tick]);
     let world = rig.app.world_mut();
@@ -4819,7 +5023,7 @@ fn an_imbue_on_a_tradeable_weapon_against_its_next_line() {
             (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
-            (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+            (benilla_protocol::field::FIELD_UNIT_FLAGS, unit_flags),
             (main_hand, WEAPON_GUID as u32),
             (main_hand + 1, (WEAPON_GUID >> 32) as u32),
         ])));
@@ -4863,8 +5067,8 @@ fn an_imbue_on_a_tradeable_weapon_against_its_next_line() {
     assert_eq!(
         (read, parked, sent),
         (
-            Some("spellenchant".into()),
-            Some((BOLT, WEAPON_GUID)),
+            asks.then(|| "spellenchant".into()),
+            asks.then_some((BOLT, WEAPON_GUID)),
             false
         )
     );

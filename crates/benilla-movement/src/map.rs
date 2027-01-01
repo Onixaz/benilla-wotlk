@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use crate::doodad::{self, box_faces, overlaps, plane_through, DOODADS, ID_DOODADS};
+use crate::floor::DEF_UNDRAWN;
 use crate::liquid::{self, KEPT_TYPE, LIQUID};
 use crate::math::{Bounds, Facet, Plane, Vec3};
 use crate::object::{self, ObjectLayer, OBJECTS};
@@ -72,7 +73,7 @@ pub trait MapData {
 }
 
 /// The query's scale from map units to cells, `0.24` (`0xa3fdac`).
-const CELLS_PER_UNIT: f32 = f32::from_bits(0x3e75_c28f);
+pub(crate) const CELLS_PER_UNIT: f32 = f32::from_bits(0x3e75_c28f);
 /// The map's full width, `34133.332` (`0x9e2ac8`).
 const MAP_WIDTH: f32 = f32::from_bits(0x4705_5555);
 
@@ -170,6 +171,31 @@ pub fn query_facets(
 /// the map's own doodads and the buildings' faces alone: no doodad or game object inside a building,
 /// no game object on a chunk and no fence (`0x7a5330`, `0x7a4ee0`). What is not loaded adds nothing.
 pub fn camera_facets(map: &dyn MapData, query: &Bounds, flags: u32, facets: &mut Vec<Facet>) {
+    open_facets_in(map, query, flags, wmo::DEF_NOT_SOLID, facets);
+}
+
+/// The kinds a decal lands on (`0x200122`, less the two bits its query reads nothing by): the
+/// terrain and the faces a building draws.
+const DECAL: u32 = TERRAIN | 0x20;
+/// The kind the blob shadow adds (`0x220122`): every liquid.
+const DECAL_LIQUID: u32 = 0x2_0000;
+
+/// A decal's box query (`0x7a6af0`): every triangle it may land on that reaches into `query`, the
+/// ground's or with `liquid` the liquids'. A building hidden takes none (`0x7a6a11`); one that is
+/// not solid does.
+pub fn decal_facets(map: &dyn MapData, query: &Bounds, liquid: bool, facets: &mut Vec<Facet>) {
+    let flags = if liquid { DECAL_LIQUID } else { DECAL };
+    open_facets_in(map, query, flags, DEF_UNDRAWN, facets);
+}
+
+/// The two queries above, past the buildings whose def has the flag `skipped`.
+fn open_facets_in(
+    map: &dyn MapData,
+    query: &Bounds,
+    flags: u32,
+    skipped: u32,
+    facets: &mut Vec<Facet>,
+) {
     facets.clear();
     if !map.wmo_only() {
         let from = |v: f32| f64::from(store(f64::from(MAP_ORIGIN) - f64::from(v)));
@@ -202,7 +228,7 @@ pub fn camera_facets(map: &dyn MapData, query: &Bounds, flags: u32, facets: &mut
         }
     }
     let types = |id| map.liquid_type_flags(id);
-    wmo::camera_facets(map.map_objects(), query, flags, &types, facets);
+    wmo::open_facets(map.map_objects(), query, flags, skipped, &types, facets);
 }
 
 /// One chunk's cells in `cells` (`[row0, col0, row1, col1]` in map cells) when [`TERRAIN`] is asked,
@@ -572,6 +598,72 @@ mod tests {
                 _ => Tile::Absent,
             }
         }
+    }
+
+    /// One flat chunk, dished in the middle, alone on the map.
+    struct Fenced(Chunk);
+
+    impl TileData for Fenced {
+        fn chunk(&self, row: u32, col: u32) -> Option<&Chunk> {
+            (row == 1 && col == 1).then_some(&self.0)
+        }
+    }
+
+    impl MapData for Fenced {
+        fn wmo_only(&self) -> bool {
+            false
+        }
+        fn tile(&self, row: u32, col: u32) -> Tile<'_> {
+            match (row, col) {
+                (32, 32) => Tile::Loaded(self),
+                _ => Tile::Absent,
+            }
+        }
+    }
+
+    /// An impassable chunk's fence (`0x7a43d0`) stands on each side the query reaches past, faces
+    /// out of the chunk, and rises from the chunk's lowest height, never below it.
+    #[test]
+    fn an_impassable_chunk_is_fenced_outwards_from_its_floor_up() {
+        let mut heights = [0.0; 145];
+        heights[4 * 17 + 4] = -12.0;
+        let mut map = Fenced(Chunk {
+            row: 513,
+            col: 513,
+            z: 0.0,
+            heights,
+            holes: 0,
+            impassable: true,
+            doodads: Vec::new(),
+            objects: Vec::new(),
+            liquids: Vec::new(),
+        });
+        let b = terrain::chunk_bounds(&map.0);
+        let centre = [(b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5];
+        // Inside the chunk's neighbourhood alone, past all four sides.
+        let query = Bounds::new(
+            Vec3::new(b.min.x - 1.0, b.min.y - 1.0, 1.0),
+            Vec3::new(b.max.x + 1.0, b.max.y + 1.0, 3.0),
+        );
+        let (mut facets, mut ids) = (Vec::new(), Vec::new());
+        query_facets(&map, &query, &query, 0, &mut facets, &mut ids);
+        assert_eq!(facets.len(), 8, "four sides, two triangles each");
+        for f in &facets {
+            let n = f.plane.n;
+            assert_eq!(n.z, 0.0);
+            let mid = [
+                f.v.iter().map(|v| v.x).sum::<f32>() / 3.0,
+                f.v.iter().map(|v| v.y).sum::<f32>() / 3.0,
+            ];
+            assert!(n.x * (mid[0] - centre[0]) + n.y * (mid[1] - centre[1]) > 0.0);
+            assert!(f
+                .v
+                .iter()
+                .all(|v| v.z == -12.0 || v.z == -12.0 + FENCE_HEIGHT));
+        }
+        map.0.impassable = false;
+        query_facets(&map, &query, &query, 0, &mut facets, &mut ids);
+        assert!(facets.is_empty());
     }
 
     /// The ceiling is its triangle's plane (`0x7ad700`): each grid height at its corner, the mean along an edge.

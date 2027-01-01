@@ -466,22 +466,31 @@ impl<'w, 's> LiveView<'w, 's> {
     }
 
     /// The icon a question-mark macro shows for what it is bound to (`0x566ac0`): the item's art,
-    /// or the spell's icon, its `ActiveIconID` while its own aura with flag `0x10` is up, by the
-    /// macro's own walk (`0x566c38`, `0x566c48`); `Some(None)` for a macro bound to neither.
+    /// or the spell's icon, its `ActiveIconID` while its own aura with flag `0x10` is up on us, or on
+    /// our pet for a pet's spell (`0x566be5` -> `0x566bf5`), by the macro's own walk (`0x566c38`,
+    /// `0x566c48`); `Some(None)`, which leaves the question mark, for
+    /// a macro bound to neither, to a spell with no record, or to an icon id with no row
+    /// (`0x566c66` -> `0x566c93`).
     pub(super) fn bound_icon(&self, index: u32) -> Option<Option<String>> {
         use crate::ui_macro::BoundSpell;
-        Some(match self.bound.as_deref()?.0.get(&index) {
+        let bound = self.bound.as_deref()?.0.get(&index);
+        Some(match bound {
             Some(&BoundSpell::Item(item)) => self.item_art(item),
             Some(&BoundSpell::Spell(spell) | &BoundSpell::PetSpell(spell)) => self
                 .spells
                 .as_deref()
                 .and_then(|s| s.catalog.get(spell))
                 .and_then(|d| {
-                    let auras = self.me().and_then(|(e, _)| self.auras.get(e).ok());
-                    crate::ui_action::toggle::macro_icon_active(spell, d, auras)
-                        .then(|| d.active_icon.clone())
-                        .flatten()
-                        .or_else(|| d.icon.clone())
+                    let unit = match bound {
+                        Some(BoundSpell::PetSpell(_)) => self.pet_bar.as_deref().and_then(|b| {
+                            let index = self.index.as_deref()?;
+                            index.0.get(&b.spells.pet_guid).copied()
+                        }),
+                        _ => self.me().map(|(e, _)| e),
+                    };
+                    let auras = unit.and_then(|e| self.auras.get(e).ok());
+                    let active = crate::ui_action::toggle::macro_icon_active(spell, d, auras);
+                    crate::ui_action::toggle::shown_icon(d, active)
                 }),
             _ => None,
         })

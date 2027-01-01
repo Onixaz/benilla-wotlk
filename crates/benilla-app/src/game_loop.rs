@@ -181,8 +181,7 @@ pub(crate) enum StreamStep {
     /// The frame time it stores first (`0x7831bc`).
     FrameTime,
     /// The area of interest (`0x780860` at `0x783209`) and the map's prepare (`0x7b6b00` at
-    /// `0x783352`): the focus published, the terrain and art streamed around it, the colliders the
-    /// IO pool built taken onto the main thread at the stream's head.
+    /// `0x783352`): the focus published, the terrain and art streamed around it.
     Interest,
     /// The viewer's locate (`0x795d40` at `0x783381`), on what the stream left resident: the
     /// interior claims and the portal flood, then the area under the viewer.
@@ -801,11 +800,11 @@ pub(crate) fn flush_after_render<A: bevy::asset::Asset>(app: &mut App) {
 pub(crate) struct PresentFlush;
 
 /// Bevy's and its plugins' own `Update` systems (the window close, the terminal's exit, the
-/// screenshots' trigger, the collider constructors, the render's checks) are no 12340 work and sit
-/// in no slot; they run after the loop, with `PostUpdate` as the paint's tail, so each takes what
-/// the frame's loop wrote and none can land between two of its slots. Most are private to their
-/// crates, so the order is added at build, from every loop system to each of them; a system
-/// declared against a loop node keeps that order instead.
+/// screenshots' trigger, the render's checks) are no 12340 work and sit in no slot; they run after
+/// the loop, with `PostUpdate` as the paint's tail, so each takes what the frame's loop wrote and
+/// none can land between two of its slots. Most are private to their crates, so the order is added
+/// at build, from every loop system to each of them; a system declared against a loop node keeps
+/// that order instead.
 #[derive(Debug)]
 struct EngineAfterLoop;
 
@@ -892,28 +891,14 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAfterLoop {
                     .any(in_loop)
             });
             if !placed {
-                engine.push((key, system.name().to_string()));
+                engine.push(key);
             }
         }
-        // avian's unordered collider constructors share only the mesh cache: its tuple's order.
-        // Matched by system name, which needs Bevy's `debug` feature (workspace `Cargo.toml`);
-        // `avians_collider_constructors_run_in_their_tuples_order` fails if the edge is lost.
-        let named = |suffix: &str| {
-            engine
-                .iter()
-                .find(|(_, name)| name.ends_with(suffix))
-                .map(|(k, _)| *k)
-        };
-        let colliders = named("::init_collider_constructors")
-            .zip(named("::init_collider_constructor_hierarchies"));
         let edges = flat.graph_mut();
-        for &(e, _) in &engine {
+        for &e in &engine {
             for &l in &inside {
                 edges.add_edge(l, e);
             }
-        }
-        if let Some((single, hierarchy)) = colliders {
-            edges.add_edge(single, hierarchy);
         }
         Ok(())
     }

@@ -161,6 +161,8 @@ pub(crate) enum CastBarEdge {
     AttackPick(crate::spell::LadderRest),
     /// The pending send from its form drop on: the drop's aura cancels, the packet and what follows it, after the drop's listeners (`0x80324d`, `0x803458`, `0x80b4ee`).
     SendCommit(crate::spell::SendCommit),
+    /// The attempt's click at its step (`0x80d6de`-`0x80d70f`).
+    CastSound(crate::spell::CastSound),
     /// The attempt's pending bail: the refusal kit, with `Sound_EnableErrorSpeech` on (`0x80d385`-`0x80d3c1`).
     PendingBail,
     /// Our aura cancel's early form drop for this spell (`0x80324d` -> `0x721cf0`).
@@ -503,6 +505,13 @@ impl PressSignals<'_> {
     pub(crate) fn item_use_rest(&mut self, rest: crate::ui_items::ItemUseRest) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::ItemUseRest(rest));
+        }
+    }
+
+    /// The attempt's click, if it has one.
+    pub(crate) fn cast_sound(&mut self, sound: Option<crate::spell::CastSound>) {
+        if let (Some(edges), Some(sound)) = (self.edges.as_mut(), sound) {
+            edges.0.push(CastBarEdge::CastSound(sound));
         }
     }
 
@@ -1132,6 +1141,10 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         step_ran(ran, "an item use's rest");
         return;
     }
+    if let CastBarEdge::CastSound(sound) = edge {
+        sound.play(world);
+        return;
+    }
     if let CastBarEdge::PendingBail = edge {
         let speech = world
             .get_resource::<crate::sound::SoundConfig>()
@@ -1353,6 +1366,7 @@ fn edge_system(
         | CastBarEdge::AutoRepeatFinish
         | CastBarEdge::AutoRepeatMeleeLeave
         | CastBarEdge::CancelAuras(_)
+        | CastBarEdge::CastSound(_)
         | CastBarEdge::PendingBail => {}
         CastBarEdge::TargetingRepick => ui.write(|s| s.request_hover_repick()),
         CastBarEdge::Selection => crate::ui_action::signals::selection(&mut ui),

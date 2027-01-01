@@ -1035,8 +1035,8 @@ fn census(
             || "no-progress".to_string(),
             |l| {
                 format!(
-                    "{}/{} focus={} scene={} colliders={}",
-                    l.ready, l.total, l.focus_resident, l.scene_ready, l.colliders_pending
+                    "{}/{} focus={} scene={} facets={}",
+                    l.ready, l.total, l.focus_resident, l.scene_ready, l.facets_pending
                 )
             },
         )

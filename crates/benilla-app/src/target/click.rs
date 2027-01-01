@@ -498,6 +498,8 @@ pub(crate) struct SkinInputs<'w, 's> {
     names: Option<Res<'w, crate::names::NameCache>>,
     /// `SkillLineAbility`/`SkillLine`, for the skinning spell's skill value.
     skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    /// The worn weapons' templates, for the rank's weapon-skill swap (`0x6d4920`).
+    items: Option<Res<'w, crate::items::Items>>,
 }
 
 impl SkinInputs<'_, '_> {
@@ -525,11 +527,6 @@ impl SkinInputs<'_, '_> {
     ) -> Option<(String, i32)> {
         let spells = self.spells.as_deref()?;
         let d = spells.catalog.get(spell_id);
-        let skill = crate::spell::spell_skill_value(
-            me,
-            self.skill_lines.as_ref().map(|s| &*s.catalog),
-            spell_id,
-        );
         let min = d.map_or(0, |d| {
             d.effects
                 .iter()
@@ -539,7 +536,15 @@ impl SkinInputs<'_, '_> {
                         .spell_mods
                         .as_deref()
                         .map(|m| m as &dyn benilla_formats::SpellMods);
-                    benilla_formats::effect_points_int(d, slot, skill, mods).0
+                    let level = crate::spell::player_spell_level(
+                        d,
+                        spell_id,
+                        me,
+                        self.skill_lines.as_ref().map(|s| &*s.catalog),
+                        Some(&spells.catalog),
+                        self.items.as_deref(),
+                    );
+                    benilla_formats::effect_points_int(d, slot, level, mods).0
                 })
         });
         let level = store.0.unit_level().unwrap_or(0) as i32;

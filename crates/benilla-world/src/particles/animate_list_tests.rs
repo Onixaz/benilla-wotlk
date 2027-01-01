@@ -21,7 +21,6 @@ fn sim_app() -> App {
         .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
         .init_resource::<crate::liquid::Underwater>()
         .init_resource::<crate::liquid::WaterIndex>()
-        .init_resource::<avian3d::collider_tree::ColliderTrees>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(100),
         ))

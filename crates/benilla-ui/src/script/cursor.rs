@@ -18,7 +18,7 @@ mod pet;
 
 pub(crate) use bar::use_action_places;
 pub(crate) use drag::{abandon_drags, arm_drag, end_drag, start_next_drag, DragRecord};
-pub(crate) use pet::toggle_cursor_fork;
+pub(crate) use pet::drop_held_on;
 
 /// Sentinel bag id for the player's equipped slots, whose `slot` is a 1-based inventory slot id
 /// (`GetInventorySlotInfo`'s, HeadSlot = 1). Never a Lua value, and disjoint from every real bag

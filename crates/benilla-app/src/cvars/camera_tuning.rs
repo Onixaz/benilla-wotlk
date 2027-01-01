@@ -2,8 +2,8 @@
 //! follow style: `cameraSmooth<style><state><param>` (`0x5fde21`),
 //! `cameraSmoothViewData<style><field><param>` (`0x5fdec1`) and
 //! `cameraTerrainTilt<style><state><param>` (`0x5fdf61`), all flags 0x10 (per account, category 5).
-//! The names and the default strings are the binary's own tables. No host reader: benilla's follow
-//! rig keeps its own model, so these hold what a player's `config-cache.wtf` sets.
+//! The names and the default strings are the binary's own tables. The follow rig reads the two
+//! smoothing families ([`SmoothRows`]); the terrain-tilt rows have no host reader.
 
 use std::sync::LazyLock;
 
@@ -143,6 +143,65 @@ const TILT_DEFAULTS: [[[&str; 3]; 10]; 5] = [
         ["1.0", "0.0", "1.0"],
     ],
 ];
+
+/// A smoothing row's `[delay, factor]`.
+type Smooth = [f32; 2];
+
+/// The two smoothing families as the follow reads them (`0x602760`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct SmoothRows {
+    /// `cameraSmooth<style><state>`, in [`SMOOTH_STATES`] order.
+    pub(crate) state: [[Smooth; 7]; 5],
+    /// `cameraSmoothViewData<style><field>`, in [`VIEW_DATA`] order.
+    pub(crate) view: [[Smooth; 3]; 5],
+}
+
+impl Default for SmoothRows {
+    fn default() -> Self {
+        let parse = |row: [&str; 2]| {
+            row.map(|v| {
+                v.parse::<f32>()
+                    .expect("the reference's default strings are floats")
+            })
+        };
+        Self {
+            state: SMOOTH_STATE_DEFAULTS.map(|style| style.map(parse)),
+            view: SMOOTH_VIEW_DATA_DEFAULTS.map(|style| style.map(parse)),
+        }
+    }
+}
+
+impl SmoothRows {
+    /// Take a `SetCVar` of a smoothing row, by its name in any case; any other name is left alone.
+    pub(crate) fn set(&mut self, name: &str, value: f32) {
+        let Some(rest) = name
+            .to_ascii_lowercase()
+            .strip_prefix("camerasmooth")
+            .map(String::from)
+        else {
+            return;
+        };
+        let (view, rest) = match rest.strip_prefix("viewdata") {
+            Some(rest) => (true, rest),
+            None => (false, rest.as_str()),
+        };
+        let fields: &[&str] = if view { &VIEW_DATA } else { &SMOOTH_STATES };
+        for (s, style) in STYLES.iter().enumerate() {
+            for (f, field) in fields.iter().enumerate() {
+                for (p, param) in SMOOTH_PARAMS.iter().enumerate() {
+                    if rest.eq_ignore_ascii_case(&format!("{style}{field}{param}")) {
+                        let row = if view {
+                            &mut self.view[s][f]
+                        } else {
+                            &mut self.state[s][f]
+                        };
+                        row[p] = value;
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// The 250 rows in the reference's own registration order.
 pub(super) static ROWS: LazyLock<Vec<Registered>> = LazyLock::new(|| {
