@@ -21,7 +21,7 @@ use super::kit::{
     SoundCategory, SoundKits, NEAR_SQ,
 };
 use super::{math, AudioListener, SoundConfig, SoundOutput};
-use crate::transport::Transport;
+use crate::game_world::transport::Transport;
 
 /// Which arm starts a loop, for its fades in and out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,9 +218,9 @@ pub(super) fn pump_emitters(
 /// End the loops of despawned owners, a GameObject's at its disable (`0x70c362`), and take the others along (`0x4c5b90`).
 fn follow_and_release_emitters(
     mut doodads: RemovedComponents<benilla_world::doodad_anim::DoodadAnimHost>,
-    mut gos: RemovedComponents<crate::go_anim::GoAnim>,
-    mut disabled: RemovedComponents<crate::net::Guid>,
-    // A transport's model fires the doodad keys too ([`crate::scene_keys`]).
+    mut gos: RemovedComponents<crate::game_world::go_anim::GoAnim>,
+    mut disabled: RemovedComponents<benilla_session::net::Guid>,
+    // A transport's model fires the doodad keys too ([`crate::units::scene_keys`]).
     mut transports: RemovedComponents<Transport>,
     owners: Owners,
     mut pool: ResMut<AmbientEmitterPool>,

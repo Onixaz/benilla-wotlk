@@ -1,14 +1,14 @@
 //! Tests for the motion kernels: the spline sampler, dead-reckoning, jump ballistics, the relay
 //! chain, facing and gameobject placement.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use std::time::{Duration, Instant};
 
 use benilla_protocol::{JumpInfo, MonsterMoveFacing};
 use bevy::prelude::Quat;
 
-use crate::creature_anim::move_flags;
 use crate::player::{GRAVITY, TERMINAL_VELOCITY};
+use crate::units::creature_anim::move_flags;
 
 use super::facing::resolve_facing;
 use super::relay::RelayChain;
@@ -57,7 +57,7 @@ fn motion(flags: MoveFlags, orientation: f32) -> RemoteMotion {
 fn a_relayed_swimmer_renders_pitched_and_the_gates_render_level() {
     use bevy::math::EulerRot;
 
-    use crate::creature_anim::swim_body_rotation;
+    use crate::units::creature_anim::swim_body_rotation;
 
     // (yaw, pitch, roll).
     let decompose = |flags: MoveFlags, pitch: f32, yaw: f32| {
@@ -367,7 +367,7 @@ fn a_torn_down_unit_stops_where_it_stands() {
             lap(10, false, Instant::now()),
             WalkEndFacing(MonsterMoveFacing::Angle(1.0)),
             motion(move_flags::FORWARD, 0.0),
-            crate::net::Guid(7),
+            benilla_session::net::Guid(7),
         ))
         .id();
     crate::net::tear_down(world.entity_mut(unit));
@@ -375,7 +375,7 @@ fn a_torn_down_unit_stops_where_it_stands() {
     assert!(unit.get::<Spline>().is_none());
     assert!(unit.get::<WalkEndFacing>().is_none());
     assert!(unit.get::<RemoteMotion>().is_none());
-    assert!(unit.get::<crate::net::Guid>().is_none());
+    assert!(unit.get::<benilla_session::net::Guid>().is_none());
     assert!(unit.get::<DespawnFade>().is_some());
 }
 

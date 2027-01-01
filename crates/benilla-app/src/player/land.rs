@@ -7,7 +7,9 @@
 use benilla_assets::coords::bevy_to_wow;
 use bevy::prelude::*;
 
-use crate::net::{ChatKind, ClientCommand, NetCommands, TeleportMessage, WorldportMessage};
+use benilla_session::net::{
+    ChatKind, ClientCommand, NetCommands, TeleportMessage, WorldportMessage,
+};
 use benilla_world::world_map::CurrentMap;
 
 use super::state::Player;

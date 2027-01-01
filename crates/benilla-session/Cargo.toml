@@ -1,0 +1,25 @@
+[package]
+name = "benilla-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The client's session: the wire thread, its commands and messages, the login and realm state and the query caches"
+
+[lints]
+workspace = true
+
+[features]
+default = ["dev"]
+dev = ["benilla-assets/dev", "benilla-formats/dev", "benilla-world/dev"]
+# The helpers the app's tests share with this crate's.
+test-support = []
+
+[dependencies]
+anyhow.workspace = true
+benilla-assets = { path = "../benilla-assets", default-features = false }
+benilla-formats = { path = "../benilla-formats", default-features = false }
+benilla-protocol = { path = "../benilla-protocol" }
+benilla-ui = { path = "../benilla-ui" }
+benilla-world = { path = "../benilla-world", default-features = false }
+bevy.workspace = true
+crossbeam-channel = "0.5"

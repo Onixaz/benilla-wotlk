@@ -1022,6 +1022,11 @@ impl Drop for ModelGuard<'_> {
     }
 }
 
+/// The model, read-only, for a verb that reaches the lent view too.
+pub(crate) fn model_ref_of(lua: &mlua::Lua) -> mlua::AppDataRef<'_, ModelCell> {
+    lua.app_data_ref::<ModelCell>().expect("model app_data")
+}
+
 /// [`ModelGuard`] for a caller holding `&Lua` (a binding): the model's mutable borrow.
 #[track_caller]
 pub(crate) fn model_mut_of(lua: &mlua::Lua) -> ModelGuard<'_> {

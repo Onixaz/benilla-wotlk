@@ -101,9 +101,9 @@ pub(super) fn wobble_sets(i: WobbleInput) -> WobbleSets {
         let mut facing = i.facing + offset;
         if let Some(limit) = i
             .facing_range
-            .and_then(|r| crate::vehicle::facing::clamp(facing, r))
+            .and_then(|r| crate::units::vehicle::facing::clamp(facing, r))
         {
-            facing -= crate::creature_anim::wrap_pi(facing - limit);
+            facing -= crate::units::creature_anim::wrap_pi(facing - limit);
         }
         sets.facing = Some(facing);
     }
@@ -124,12 +124,12 @@ const ALWAYS_ALLOW_PITCHING: u16 = 0x20;
 pub(crate) fn wobble_mover(world: &mut World) {
     // The world frame's update reads the clock and hands it to the display update (`0x86ae20` at
     // `0x4f8752`, `0x6deb30` at `0x4f875a`).
-    let now_ms = crate::async_clock::now(world);
+    let now_ms = crate::host::async_clock::now(world);
     let Ok(pitched) = world.run_system_cached_with(queue_wobble, now_ms) else {
         return;
     };
     if pitched {
-        crate::ui_loot::close_on_move_start_now(world);
+        crate::windows::loot::close_on_move_start_now(world);
     }
 }
 
@@ -140,10 +140,10 @@ fn queue_wobble(
     follow: Res<super::FollowState>,
     approach: Res<super::Approach>,
     rig: Res<super::CameraControl>,
-    binds: Option<Res<crate::bindings::BindingsState>>,
-    mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
-    body: Query<&crate::net::ObjectStore, With<crate::net::Embodied>>,
-    hold: crate::vehicle::MoverHold,
+    binds: Option<Res<crate::host::bindings::BindingsState>>,
+    mode: Option<Res<crate::spell::auto_combat::CombatModeFlags>>,
+    body: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::Embodied>>,
+    hold: crate::units::vehicle::MoverHold,
 ) -> bool {
     // The display update takes the active player (`0x4f8731`-`0x4f874e`): our own body.
     if !player.active || player.foreign_mover.is_some() {
@@ -158,7 +158,7 @@ fn queue_wobble(
         // The active player's far-sight bit (`0x5fa0ad`).
         view_is_out: super::state::view_is_out(
             true,
-            mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
+            mode.is_some_and(|m| m.0 & crate::spell::auto_combat::MODE_FAR_SIGHT != 0),
         ),
         vehicle: hold.gates(&player),
     };
