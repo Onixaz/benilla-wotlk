@@ -1781,8 +1781,14 @@ mod loader_tests {
                 <Frame name="IdNegative" id="-7"/>
                 <Frame name="IdEmpty" id=""/>
                 <Frame name="LevelTail" frameLevel="4x"/>
-                <Frame name="LevelZero" frameLevel="0"/>
-                <Frame name="LevelSpace" frameLevel=" 4"/>
+                <Frame name="LevelHost" frameLevel="5">
+                    <Frames>
+                        <Frame name="LevelPlain"/>
+                        <Frame name="LevelZero" frameLevel="0"/>
+                        <Frame name="LevelNegative" frameLevel="-3"/>
+                        <Frame name="LevelSpace" frameLevel=" 4"/>
+                    </Frames>
+                </Frame>
                 <Frame name="LevelEmpty" frameLevel=""/>
                 <Frame name="AnimHost">
                     <Animations>
@@ -1816,9 +1822,16 @@ mod loader_tests {
         );
         assert_eq!(get("IdNegative:GetID()"), 0, "a negative id is skipped");
         assert_eq!(get("IdEmpty:GetID()"), 0);
-        let level = get("CreateFrame('Frame'):GetFrameLevel()");
+        // Under a parent at level 5 a child keeps the level it was given (6), not 0.
+        let level = get("LevelPlain:GetFrameLevel()");
+        assert!(level > 0, "{level}");
         assert_eq!(get("LevelTail:GetFrameLevel()"), 4);
         assert_eq!(get("LevelZero:GetFrameLevel()"), level, "0 sets nothing");
+        assert_eq!(
+            get("LevelNegative:GetFrameLevel()"),
+            level,
+            "-3 sets nothing"
+        );
         assert_eq!(
             get("LevelSpace:GetFrameLevel()"),
             level,
@@ -1832,7 +1845,11 @@ mod loader_tests {
             "an empty attribute is skipped: {:?}",
             report.warnings
         );
-        for text in ["Unknown frame level: 0", "Unknown frame level:  4"] {
+        for text in [
+            "Unknown frame level: 0",
+            "Unknown frame level: -3",
+            "Unknown frame level:  4",
+        ] {
             assert!(
                 report.warnings.iter().any(|w| w.ends_with(text)),
                 "{text}: {:?}",
