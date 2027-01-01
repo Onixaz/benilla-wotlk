@@ -8972,7 +8972,8 @@ fn a_use_macro_binds_its_item_by_name_slot_and_bag() {
         FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_PACK_SLOT_1,
     };
     use benilla_protocol::messages::{
-        ActionButton, ItemUseSpell, SpellCooldown, ACTION_BUTTONS_SET, ACTION_KIND_MACRO,
+        ActionButton, ItemSpellEntry, ItemUseSpell, SpellCooldown, ACTION_BUTTONS_SET,
+        ACTION_KIND_MACRO,
     };
     const STONE: u32 = 6948;
     const STONE_SPELL: u32 = 8690;
@@ -9029,6 +9030,17 @@ fn a_use_macro_binds_its_item_by_name_slot_and_bag() {
     let mut stone = crate::items::test_template("Probe Stone");
     stone.display_info_id = 6418;
     stone.stackable = 20;
+    // The on-use block (trigger 0) that the wire's template takes its use spell from: the bar
+    // reads an item's cooldown by it (`0x706b90`).
+    stone.spells = vec![ItemSpellEntry {
+        index: 0,
+        spell_id: STONE_SPELL,
+        trigger: 0,
+        charges: 0,
+        cooldown_ms: -1,
+        category: 0,
+        category_cooldown_ms: -1,
+    }];
     stone.use_spell = Some(ItemUseSpell {
         spell_id: STONE_SPELL,
         cooldown_ms: -1,
