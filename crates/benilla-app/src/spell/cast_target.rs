@@ -107,8 +107,10 @@ pub(crate) enum CastWireTarget {
 /// selection, never before it; `caster` is the separate `autoSelfCast` fallback.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CastCandidates {
-    /// The current selection; benilla never passes an explicit guid.
+    /// The aimed unit (`CastAt` or the selection); benilla never passes an explicit guid.
     pub(crate) selection: Option<u64>,
+    /// The locked target (`[0xbd07b0]`), the enemy word's refusal error source (`0x80d7ca`-`0x80d7e3`).
+    pub(crate) locked_target: Option<u64>,
     pub(crate) caster: Option<u64>,
     /// The equipped main hand's item guid (`[player+0x1d3c][15]`), only when it resolves to a
     /// streamed item object.
@@ -173,6 +175,8 @@ impl TargetRelations<'_> {
 /// The targeting inputs [`super::send_spell_cast`] resolves with, built by both cast callers.
 pub(crate) struct CastContext<'a> {
     pub(crate) selection_guid: Option<u64>,
+    /// The locked target as the selection stood before an aim replaced it (`[0xbd07b0]`).
+    pub(crate) locked_guid: Option<u64>,
     pub(crate) self_guid: Option<u64>,
     pub(crate) auto_self_cast: bool,
     pub(crate) rel: TargetRelations<'a>,
@@ -305,6 +309,7 @@ impl CastTargeting<'_, '_> {
         let self_store = self.self_store.iter().next();
         CastContext {
             selection_guid,
+            locked_guid: selection_guid,
             self_guid: self.self_guid.0,
             auto_self_cast: self.auto_self_cast.0,
             rel: TargetRelations {
@@ -820,10 +825,9 @@ pub(crate) fn resolve_cast_target(
             }
         }
     }
-    // A standing enemy word refuses locally. Every other residual unit word proceeds to the target
-    // bind's hand cursor.
+    // The enemy word's refusal (`0x80d7ca`-`0x80d7e3`) reads the locked target: 0xc with one, 0xb without.
     if word & TF_UNIT_ENEMY != 0 {
-        CastWireTarget::Refused(if cand.selection.is_some() {
+        CastWireTarget::Refused(if cand.locked_target.is_some_and(|guid| guid != 0) {
             ERR_INVALID_TARGET
         } else {
             ERR_NO_TARGET
@@ -841,6 +845,7 @@ mod tests {
     fn cands(selection: Option<u64>, caster: Option<u64>) -> CastCandidates {
         CastCandidates {
             selection,
+            locked_target: selection,
             caster,
             main_hand_item: None,
         }
@@ -968,6 +973,62 @@ mod tests {
         assert_eq!(
             resolve_cast_target(None, &cands(Some(42), Some(1)), true, &rel),
             CastWireTarget::Unit(42)
+        );
+    }
+
+    /// The enemy word's refusal (`0x80d7ca`-`0x80d7e3`) reads the locked target: 0xc with one, 0xb without.
+    #[test]
+    fn the_enemy_word_refusal_reads_the_locked_target() {
+        use benilla_protocol::ObjectFields;
+        let me = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+            (benilla_protocol::field::FIELD_UNIT_FLAGS, 1 << 3),
+        ]));
+        // A dead unit the enemy word cannot bind.
+        let dead = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
+            (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 0),
+        ]));
+        let rel = TargetRelations {
+            target_store: Some(&dead),
+            target_owner_store: None,
+            self_store: Some(&me),
+            factions: None,
+            reputations: &Reputations::default(),
+            types: Default::default(),
+            group: Default::default(),
+        };
+        let fireball = spell(0, 6);
+        let aimed = |selection, locked_target| CastCandidates {
+            selection,
+            locked_target,
+            caster: Some(1),
+            main_hand_item: None,
+        };
+        // Aimed at a dead unit: no bind, and the locked target decides the error.
+        assert_eq!(
+            resolve_cast_target(Some(&fireball), &aimed(Some(42), Some(7)), false, &rel),
+            CastWireTarget::Refused(ERR_INVALID_TARGET),
+            "a locked target present: 0xc"
+        );
+        assert_eq!(
+            resolve_cast_target(Some(&fireball), &aimed(Some(42), None), false, &rel),
+            CastWireTarget::Refused(ERR_NO_TARGET),
+            "no locked target: 0xb"
+        );
+        // Nobody aimed, a locked target: still the locked target's error.
+        assert_eq!(
+            resolve_cast_target(Some(&fireball), &aimed(None, Some(7)), false, &rel),
+            CastWireTarget::Refused(ERR_INVALID_TARGET),
+        );
+        // The shared codes the messages key on: 0xb is 0x09, 0xc is 0x0a.
+        assert_eq!(
+            (ERR_NO_TARGET, ERR_INVALID_TARGET),
+            (
+                benilla_protocol::messages::wotlk_cast_fail_shared(0x0b),
+                benilla_protocol::messages::wotlk_cast_fail_shared(0x0c)
+            ),
+            "12340's wire reasons 0xb and 0xc map to the shared no-target and invalid-target codes"
         );
     }
 
@@ -1133,6 +1194,7 @@ mod tests {
         const WEAPON: u64 = 0xdead_beef;
         let armed = CastCandidates {
             selection: Some(42),
+            locked_target: Some(42),
             caster: Some(1),
             main_hand_item: Some(WEAPON),
         };

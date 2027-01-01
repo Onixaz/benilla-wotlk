@@ -992,6 +992,7 @@ impl CastLadder<'_, '_> {
         }
         let candidates = cast_target::CastCandidates {
             selection: ctx.selection_guid,
+            locked_target: ctx.locked_guid,
             caster: ctx.self_guid,
             main_hand_item: None,
         };
@@ -2107,6 +2108,7 @@ fn send_spell_cast(
     };
     let candidates = cast_target::CastCandidates {
         selection: ctx.selection_guid,
+        locked_target: ctx.locked_guid,
         caster: ctx.self_guid,
         // The reference resolves the candidate through `(typemask 1)`: a guid naming no live object
         // binds nothing and falls to the cursor.
@@ -3783,6 +3785,7 @@ mod tests {
     fn ctx() -> cast_target::CastContext<'static> {
         cast_target::CastContext {
             selection_guid: None,
+            locked_guid: None,
             self_guid: Some(0x0000_0000_0000_0007),
             auto_self_cast: false,
             rel: cast_target::TargetRelations {

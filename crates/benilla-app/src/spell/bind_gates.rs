@@ -377,8 +377,10 @@ mod tests {
                 },
                 group: Default::default(),
             };
+            let selection = Some(if selection_is_self { ME } else { THEM });
             let candidates = CastCandidates {
-                selection: Some(if selection_is_self { ME } else { THEM }),
+                selection,
+                locked_target: selection,
                 caster: Some(ME),
                 main_hand_item: None,
             };

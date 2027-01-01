@@ -1387,6 +1387,7 @@ mod tests {
     fn bare_cast_ctx() -> crate::spell::cast_target::CastContext<'static> {
         crate::spell::cast_target::CastContext {
             selection_guid: None,
+            locked_guid: None,
             self_guid: Some(0x7),
             auto_self_cast: false,
             rel: crate::spell::cast_target::TargetRelations {

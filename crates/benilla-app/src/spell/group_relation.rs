@@ -606,6 +606,7 @@ mod tests {
             };
             let candidates = CastCandidates {
                 selection: Some(target.0),
+                locked_target: Some(target.0),
                 caster: Some(ME),
                 main_hand_item: None,
             };
@@ -680,6 +681,7 @@ mod tests {
                 };
                 let candidates = CastCandidates {
                     selection: Some(target.0),
+                    locked_target: Some(target.0),
                     caster: Some(ME),
                     main_hand_item: None,
                 };
