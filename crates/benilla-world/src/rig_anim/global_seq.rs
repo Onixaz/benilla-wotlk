@@ -44,6 +44,15 @@ impl GlobalSeqDrive {
         self.paused = paused;
     }
 
+    /// Goes on at `now` from where the cursor stood at `since` (secs), the span its model frame's
+    /// scene stood ([`super::resume_scene`]); an anchor stamped while it stood was stamped at
+    /// `since`.
+    pub fn resume_clock(&mut self, since: f64, now: f64) {
+        if let Some(a) = &mut self.anchor {
+            *a += now - a.max(since);
+        }
+    }
+
     /// Set this instance's scene clock (secs), each frame, for a scene that is not the world's.
     pub fn set_clock(&mut self, secs: f64) {
         self.clock = Some(secs);
@@ -52,28 +61,35 @@ impl GlobalSeqDrive {
 
 /// Sample each drive at `sceneNow − anchor`, wrapped in f64 for a long uptime, and write only the
 /// driven components, so the eyelid blinks over any gait.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn apply_global_sequences(
     time: Res<Time>,
     mut drives: Query<(
         &mut GlobalSeqDrive,
         Option<&mut super::RigPose>,
         Has<super::AnimParked>,
+        Option<&super::SceneStopped>,
     )>,
 ) {
     let now = time.elapsed_secs_f64();
-    drives.par_iter_mut().for_each(|(mut drive, rig, parked)| {
-        let held = parked || rig.as_ref().is_some_and(|r| r.unlinked);
-        let Some(t) = drive_cursor(&mut drive, now, held) else {
-            return;
-        };
-        let Some(mut rig) = rig else { return };
-        for bone in &drive.bones {
-            rig.pose_dirty = true;
-            if let Some(tf) = rig.locals.get_mut(usize::from(bone.bone)) {
-                sample_into(tf, bone, t);
+    drives
+        .par_iter_mut()
+        .for_each(|(mut drive, rig, parked, stopped)| {
+            // A model frame's scene that stands holds its global sequences where they stood, its
+            // clock reading the time it stopped.
+            let held = parked || stopped.is_some() || rig.as_ref().is_some_and(|r| r.unlinked);
+            let now = stopped.map_or(now, |s| s.since().as_secs_f64());
+            let Some(t) = drive_cursor(&mut drive, now, held) else {
+                return;
+            };
+            let Some(mut rig) = rig else { return };
+            for bone in &drive.bones {
+                rig.pose_dirty = true;
+                if let Some(tf) = rig.locals.get_mut(usize::from(bone.bone)) {
+                    sample_into(tf, bone, t);
+                }
             }
-        }
-    });
+        });
 }
 
 /// Stamp the drive's anchor and return its cursor, or `None` while it is held. Stamped even while
@@ -186,6 +202,42 @@ mod tests {
             "the late drive did tick from its own anchor (got {})",
             s(late)
         );
+    }
+
+    /// A standing scene's global sequences hold and go on from where they stood: the cursor is
+    /// the model's scene time less its origin (`0x82e32c`-`0x82e33a`), and a frame's scene time
+    /// stands while the frame is hidden (`0x960313` only on its shown update).
+    #[test]
+    fn a_standing_scenes_global_sequences_hold_and_go_on_where_they_stood() {
+        use std::time::Duration;
+        let mut app = App::new();
+        app.add_plugins(bevy::app::TaskPoolPlugin::default());
+        app.init_resource::<Time>()
+            .add_systems(Update, apply_global_sequences);
+        let at = |app: &mut App, ms: u64| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_to(Duration::from_millis(ms));
+            app.update();
+        };
+        let host = app.world_mut().spawn_empty().id();
+        let pose = crate::testing::test_rig_pose(host, &[Vec3::ZERO]);
+        let drive = GlobalSeqDrive::new_rig(&[ramp()], 1).expect("a keyed channel maps");
+        app.world_mut().entity_mut(host).insert((pose, drive));
+        let s = |app: &App| app.world().get::<RigPose>(host).unwrap().locals[0].scale.x;
+        at(&mut app, 10_000);
+        at(&mut app, 12_000);
+        assert!((s(&app) - 2.0).abs() < 1e-3, "{}", s(&app));
+        crate::rig_anim::stop_scene(app.world_mut(), &[host]);
+        at(&mut app, 20_000);
+        assert!(
+            (s(&app) - 2.0).abs() < 1e-3,
+            "held while it stands: {}",
+            s(&app)
+        );
+        crate::rig_anim::resume_scene(app.world_mut(), &[host]);
+        at(&mut app, 21_000);
+        assert!((s(&app) - 3.0).abs() < 1e-3, "on from 2 s: {}", s(&app));
     }
 
     #[test]

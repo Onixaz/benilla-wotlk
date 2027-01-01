@@ -591,6 +591,9 @@ struct Booth {
     /// The pane's own unit, when it builds one rather than copying a world unit
     /// ([`stand_pane_unit`]).
     own: Option<PaneUnitKey>,
+    /// The scene's clock stands ([`hold_frame_scenes`]): a round portrait's always, a model
+    /// frame's while its pane is hidden.
+    held: bool,
 }
 
 /// Where a booth's camera draws.
@@ -631,6 +634,7 @@ impl Booth {
             last_copy: None,
             next_aim: None,
             own: None,
+            held: false,
         }
     }
 
@@ -1170,6 +1174,8 @@ impl Plugin for PortraitPlugin {
                     booth::drive_booth_turn,
                     // Last: it reads the wake/pending state every sync above may have armed.
                     gate_booth_cameras,
+                    // The scenes' clocks, on the park the gate decided.
+                    hold_frame_scenes,
                 )
                     .chain()
                     .after(GluePreviewFeed)
@@ -2752,6 +2758,17 @@ fn gate_booth_cameras(
                         .entity(item)
                         .try_remove::<benilla_world::rig_anim::AnimParked>();
                 }
+                // A pane shown again goes on from where its scene stood before the pose below:
+                // 12340's first update after the show advances the scene from there
+                // (`0x960313`) and draws it in the same paint.
+                if booth.held && booth.in_place() {
+                    let root = booth.root;
+                    commands.queue(move |world: &mut World| {
+                        let scene = booth_scene(world, root);
+                        resume_frame_scene(world, &scene);
+                    });
+                    booth.held = false;
+                }
                 commands
                     .entity(booth.root)
                     .remove::<benilla_world::rig_anim::AnimParked>()
@@ -2770,6 +2787,89 @@ fn gate_booth_cameras(
         }
         if active {
             booth.wake = booth.wake.saturating_sub(1);
+        }
+    }
+}
+
+/// Each model frame's scene clock. 12340 advances a frame's scene only on the frame's own update
+/// (`0x960280`: `0x81c9c0` at `0x960313`), which runs only while the frame is shown (hidden at
+/// `0x491871`, the frame leaves the update walk `0x494a10` through `0x493e90`), and a round
+/// portrait's scene is walked at its time zero and never advanced (`0x6196bb`-`0x619d42`). So a
+/// portrait's scene stands from its copy on, and a pane's stands while its scene is parked, the
+/// pane not drawn ([`gate_booth_cameras`]), and goes on from there when it draws again: every
+/// entity under the booth's root, and the cards that follow one, takes
+/// [`benilla_world::rig_anim::SceneStopped`] and, on the pane's return,
+/// [`resume_frame_scene`]. A model that joins a standing scene stands from the frame it joins.
+/// The glue screens' scene is left on the world's clock: its frame shows while the screen does,
+/// and it is torn down with it.
+fn hold_frame_scenes(
+    mut commands: Commands,
+    mut booths: ResMut<Booths>,
+    joined: Query<(), Added<benilla_world::scene_list::FrameSceneMember>>,
+) {
+    let joined = !joined.is_empty();
+    for booth in booths.0.values_mut() {
+        let still = matches!(booth.target, BoothTarget::Image(_));
+        let hold = still || (booth.in_place() && booth.parked);
+        if hold == booth.held && !(hold && joined) {
+            continue;
+        }
+        let root = booth.root;
+        if hold {
+            commands.queue(move |world: &mut World| {
+                let scene = booth_scene(world, root);
+                benilla_world::rig_anim::stop_scene(world, &scene);
+            });
+        } else {
+            commands.queue(move |world: &mut World| {
+                let scene = booth_scene(world, root);
+                resume_frame_scene(world, &scene);
+            });
+        }
+        booth.held = hold;
+    }
+}
+
+/// A booth's scene: every entity under its root, and the frame cards that follow one.
+fn booth_scene(world: &mut World, root: Entity) -> Vec<Entity> {
+    let mut scene = Vec::new();
+    let mut stack = vec![root];
+    while let Some(e) = stack.pop() {
+        scene.push(e);
+        if let Some(c) = world.get::<Children>(e) {
+            stack.extend(c.iter());
+        }
+    }
+    let members: std::collections::HashSet<Entity> = scene.iter().copied().collect();
+    let mut cards = world.query_filtered::<
+        (Entity, &benilla_world::billboard::BillboardCard),
+        With<benilla_world::scene_list::FrameSceneMember>,
+    >();
+    scene.extend(
+        cards
+            .iter(world)
+            .filter(|(_, c)| c.follows().is_some_and(|o| members.contains(&o)))
+            .map(|(e, _)| e),
+    );
+    scene
+}
+
+/// Starts a model frame's standing scene again ([`benilla_world::rig_anim::resume_scene`]), with
+/// the clocks the game keeps on it: a posed item's or a pane's due Stand arm, and its effects'
+/// tint clones.
+pub(crate) fn resume_frame_scene(world: &mut World, scene: &[Entity]) {
+    let resumed = benilla_world::rig_anim::resume_scene(world, scene);
+    let now = world
+        .get_resource::<Time>()
+        .map_or(std::time::Duration::ZERO, Time::elapsed);
+    for r in &resumed {
+        if let Some(mut roll) = world.get_mut::<crate::entities::ItemIdleRoll>(r.entity) {
+            roll.resume_clock(r.since_ms(), now.as_millis() as i64);
+        }
+    }
+    if let Some(mut tints) = world.get_resource_mut::<crate::entities::spell_fx::FxTintAnims>() {
+        for r in &resumed {
+            tints.resume_host(r.entity, r.since.as_secs_f32(), now.as_secs_f32());
         }
     }
 }
@@ -2953,6 +3053,152 @@ pub(super) type BoothCams<'w, 's> = Query<
 mod tests {
     use super::*;
     use crate::entities::ItemModelKind;
+
+    /// A model frame's scene stands while its pane is hidden and goes on from where it stood when
+    /// it shows, and a round portrait's stands from its copy on: 12340 advances a frame's scene on
+    /// its shown frame's update alone (`0x960313`; hidden, `0x491871` takes it off the update walk
+    /// `0x494a10`), and walks a portrait's at its time zero (`0x6196bb`-`0x619d42`). Every entity
+    /// under the booth's root stands, and the cards that follow one; a model joining a standing
+    /// scene stands from then on. The glue screens' scene keeps the world's clock.
+    #[test]
+    fn a_hidden_panes_scene_stands_and_goes_on_where_it_stood() {
+        use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams, SceneStopped};
+        use benilla_world::scene_list::FrameSceneMember;
+        let clip = benilla_assets::AnimClip {
+            anim_id: 0,
+            seq_index: 0,
+            looping: true,
+            duration: 2.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: Vec::new().into(),
+            frequency: 0x7fff,
+            replay: (0, 0),
+            poses_bones: true,
+            outgoing_clamps: false,
+        };
+        let mut app = App::new();
+        let at = |app: &mut App, ms: u64| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_to(std::time::Duration::from_millis(ms));
+        };
+        app.init_resource::<Time>()
+            .init_resource::<Booths>()
+            .add_systems(Update, hold_frame_scenes);
+        at(&mut app, 10_000);
+        let booth_of = |app: &mut App| {
+            let root = app.world_mut().spawn(Transform::IDENTITY).id();
+            let mut player = AnimPlayer::default();
+            player.arm_bone(
+                0,
+                0,
+                &clip,
+                ArmParams::default(),
+                &AnimClock::in_walk(10_000, 10_000),
+            );
+            let copy = app
+                .world_mut()
+                .spawn((FrameSceneMember, player, ChildOf(root)))
+                .id();
+            let item = app
+                .world_mut()
+                .spawn((FrameSceneMember, ChildOf(copy)))
+                .id();
+            let info = benilla_assets::BillboardInfo {
+                pivot: Vec3::ZERO,
+                bone: 0,
+                kind: benilla_formats::BillboardKind::Spherical,
+                scale_anim: None,
+                seq_translations: Vec::new(),
+            };
+            let card = app
+                .world_mut()
+                .spawn((
+                    FrameSceneMember,
+                    benilla_world::billboard::BillboardCard::following(&info, item),
+                ))
+                .id();
+            (root, [copy, item, card])
+        };
+        let (pane_root, pane) = booth_of(&mut app);
+        let (still_root, still) = booth_of(&mut app);
+        let (glue_root, glue) = booth_of(&mut app);
+        for (token, root, target) in [
+            ("pane", pane_root, BoothTarget::Frame),
+            ("still", still_root, BoothTarget::Image(Handle::default())),
+            ("glue", glue_root, BoothTarget::Ground),
+        ] {
+            app.world_mut().resource_mut::<Booths>().0.insert(
+                token.into(),
+                Booth::new(RenderLayers::layer(9), root, target),
+            );
+        }
+        let stopped = |app: &App, e: Entity| app.world().get::<SceneStopped>(e).copied();
+        let park = |app: &mut App, token: &str, parked: bool| {
+            app.world_mut()
+                .resource_mut::<Booths>()
+                .0
+                .get_mut(token)
+                .expect("inserted above")
+                .parked = parked;
+        };
+        app.update();
+        for e in pane.iter().chain(&glue) {
+            assert_eq!(stopped(&app, *e), None, "a drawn pane's scene runs");
+        }
+        for e in &still {
+            assert!(stopped(&app, *e).is_some(), "a portrait's scene stands");
+        }
+        // Hidden at 11.3 s, 1.3 s into its Stand.
+        at(&mut app, 11_300);
+        park(&mut app, "pane", true);
+        park(&mut app, "glue", true);
+        app.update();
+        for e in &pane {
+            assert_eq!(
+                stopped(&app, *e).map(|s| s.since_ms()),
+                Some(11_300),
+                "the hidden pane's scene stands, its card with it"
+            );
+        }
+        for e in &glue {
+            assert_eq!(
+                stopped(&app, *e),
+                None,
+                "the glue scene keeps the world's clock"
+            );
+        }
+        // A model joining the hidden pane's scene stands from the frame it joins.
+        at(&mut app, 12_000);
+        let joined = app
+            .world_mut()
+            .spawn((FrameSceneMember, ChildOf(pane[1])))
+            .id();
+        app.update();
+        assert_eq!(stopped(&app, joined).map(|s| s.since_ms()), Some(12_000));
+        // Shown again 5 s later: its Stand goes on from 1.3 s.
+        at(&mut app, 16_300);
+        park(&mut app, "pane", false);
+        app.update();
+        for e in pane.iter().chain([&joined]) {
+            assert_eq!(stopped(&app, *e), None, "the shown pane's scene runs again");
+        }
+        let b = *app
+            .world()
+            .get::<AnimPlayer>(pane[0])
+            .and_then(|p| p.bone(0))
+            .expect("armed above");
+        assert_eq!(b.current.sample_time_ms(16_300), 1_300);
+        // The still's scene still stands, at its copy's time.
+        for e in &still {
+            assert_eq!(stopped(&app, *e).map(|s| s.since_ms()), Some(10_000));
+        }
+    }
 
     /// The camera gate parks a booth's stage rig when the booth stops drawing, and wakes it with
     /// the camera, so a view that is not drawn evaluates no pose.

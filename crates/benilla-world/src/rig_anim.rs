@@ -14,6 +14,7 @@ mod global_seq;
 mod place;
 mod player;
 mod pose;
+mod scene_stop;
 
 pub use animate::PaneAnimate;
 pub(crate) use compose::seed_rig_rows;
@@ -29,6 +30,29 @@ pub use player::{
     BoneAnimState, EvaluatedBone, WalkedCompletion, WalkedKey,
 };
 pub use pose::{evaluate_rig_poses, step_anim_players, RigAnchor, RigFrame, RigPose};
+/// A looping test clip of `duration` seconds on bone 0, for the clock tests.
+#[cfg(test)]
+pub(crate) fn scene_stop_test_clip(duration: f32) -> benilla_assets::AnimClip {
+    benilla_assets::AnimClip {
+        anim_id: 0,
+        seq_index: 0,
+        looping: true,
+        duration,
+        move_speed: 0.0,
+        blend_time: 0.0,
+        bounds_center: Vec3::ZERO,
+        bounds_radius: 0.0,
+        bounds_min: Vec3::ZERO,
+        bounds_max: Vec3::ZERO,
+        events: Vec::new().into(),
+        frequency: 0x7fff,
+        replay: (0, 0),
+        poses_bones: true,
+        outgoing_clamps: false,
+    }
+}
+
+pub use scene_stop::{resume_scene, stop_scene, Resumed, SceneStopped};
 
 /// Parks this rig's per-bone pose evaluation: the evaluator and the pose post-passes skip it,
 /// while the sequence clocks, the driver state machine and the event scanner keep running.
