@@ -265,6 +265,19 @@ mod tests {
         let joined = app.world_mut().spawn(MatAnim::new(alpha, 12.0, false)).id();
         stop_scene(app.world_mut(), &[joined]);
         at(&mut app, 13_000);
+        // Off the 2 s period, so a sample at the world's time shows: at 14.5 s the pane's cursor
+        // would read 0.25 (4.5 s from its 10 s origin) and the joined model's 0.75 (3.5 s from 11 s).
+        at(&mut app, 14_500);
+        assert!(
+            near(current(&app, pane), 0.5),
+            "held off the period: {}",
+            current(&app, pane)
+        );
+        assert!(
+            near(current(&app, joined), 0.0),
+            "held off the period: {}",
+            current(&app, joined)
+        );
         at(&mut app, 15_000);
         assert!(near(current(&app, pane), 0.5), "held while it stands");
         assert!(
