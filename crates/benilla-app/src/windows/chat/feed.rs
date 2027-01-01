@@ -1172,18 +1172,12 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
         if guid == 0 {
             return crate::units::nameplates::UnitName::Own(None);
         }
-        let in_view = |g: u64| guids.0.get(&g).copied();
         crate::units::nameplates::resolve_unit_name(
             guid,
             follow,
-            |g| in_view(g).and_then(|e| stores.get(e).ok()),
-            |g| in_view(g).and_then(|e| auras.get(e).ok()),
-            |id| {
-                spells
-                    .as_deref()
-                    .and_then(|s| s.catalog.get(id))
-                    .map(|d| d.effect_apply_aura)
-            },
+            crate::units::nameplates::held_by_guid(Some(&*guids), &stores),
+            crate::units::nameplates::held_by_guid(Some(&*guids), &auras),
+            crate::units::nameplates::effect_auras(spells.as_deref()),
             &names,
             go_templates.as_deref(),
             &commands,

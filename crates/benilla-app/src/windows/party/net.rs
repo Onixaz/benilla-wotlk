@@ -1173,18 +1173,12 @@ fn on_raid_target(
                 }
                 index.0.get(&target).and_then(|e| stores.get(*e).ok())?;
                 let setter = names.peek(setter)?.to_string();
-                let in_view = |g: u64| index.0.get(&g).copied();
                 let target = crate::units::nameplates::resolve_unit_name(
                     target,
                     true,
-                    |g| in_view(g).and_then(|e| stores.get(e).ok()),
-                    |g| in_view(g).and_then(|e| auras.get(e).ok()),
-                    |id| {
-                        spells
-                            .as_deref()
-                            .and_then(|s| s.catalog.get(id))
-                            .map(|d| d.effect_apply_aura)
-                    },
+                    crate::units::nameplates::held_by_guid(Some(&*index), &stores),
+                    crate::units::nameplates::held_by_guid(Some(&*index), &auras),
+                    crate::units::nameplates::effect_auras(spells.as_deref()),
                     &names,
                     go_templates.as_deref(),
                     &commands,

@@ -439,21 +439,9 @@ pub(crate) fn unit_name_line(
         crate::units::nameplates::resolve_unit_name(
             who,
             true,
-            |g| {
-                index
-                    .and_then(|i| i.0.get(&g))
-                    .and_then(|&e| stores.get(e).ok())
-            },
-            |g| {
-                index
-                    .and_then(|i| i.0.get(&g))
-                    .and_then(|&e| auras.get(e).ok())
-            },
-            |id| {
-                spells
-                    .and_then(|s| s.catalog.get(id))
-                    .map(|d| d.effect_apply_aura)
-            },
+            crate::units::nameplates::held_by_guid(index, stores),
+            crate::units::nameplates::held_by_guid(index, auras),
+            crate::units::nameplates::effect_auras(spells),
             n,
             go_templates,
             commands,

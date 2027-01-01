@@ -1012,19 +1012,11 @@ pub(crate) struct SentTarget<'w, 's> {
 impl SentTarget<'_, '_> {
     /// `0x74d750`'s object name: GameObject template (`0x74d856`), unit name cache with aura-279 follow (`0x74d891` -> `0x72a000`), `None` for a corpse or uncached name (`0x74d8ef`).
     fn object_name(&self, guid: u64, index: &GuidIndex) -> Option<String> {
-        let held = |g: u64| index.0.get(&g).and_then(|&e| self.stores.get(e).ok());
-        let held_auras = |g: u64| index.0.get(&g).and_then(|&e| self.auras.get(e).ok());
-        let effect_auras = |id: u32| {
-            self.spells
-                .as_deref()
-                .and_then(|s| s.catalog.get(id))
-                .map(|d| d.effect_apply_aura)
-        };
         crate::units::nameplates::OwnerName::resolve(
             guid,
-            held,
-            held_auras,
-            effect_auras,
+            crate::units::nameplates::held_by_guid(Some(index), &self.stores),
+            crate::units::nameplates::held_by_guid(Some(index), &self.auras),
+            crate::units::nameplates::effect_auras(self.spells.as_deref()),
             &self.names,
             self.go_templates.as_deref(),
             &self.commands,

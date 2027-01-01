@@ -2,8 +2,6 @@
 //! opened locks, the death's durability loss and reputation changes. Each picks a GlobalString key
 //! by whether its subject is the player and fills it as the reference's formatter does.
 
-use crate::units::names::NameCache;
-use benilla_session::net::{NetCommands, ObjectStore};
 use benilla_ui::frames::chat::event::ChatEventKind;
 
 /// How a family builds its GlobalString key: two keys off whether the subject is the player, or one
@@ -164,19 +162,6 @@ pub(crate) fn global_string(script: &benilla_ui::script::UiScript, key: &str) ->
         .ok()
         .flatten()
         .filter(|s| !s.is_empty())
-}
-
-/// A unit's display name, by GUID; `None` until the name cache answers.
-pub(crate) fn object_name(
-    guid: u64,
-    unit: Option<&ObjectStore>,
-    names: &NameCache,
-    commands: &NetCommands,
-) -> Option<String> {
-    if guid == 0 {
-        return None;
-    }
-    names.resolve_unit(guid, unit, commands).map(str::to_owned)
 }
 
 macro_rules! duo {

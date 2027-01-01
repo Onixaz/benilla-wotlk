@@ -383,8 +383,7 @@ fn inebriation_line_now(world: &mut World, player: u64, threshold: u32, item: u3
 /// asked on a miss (`0x72a115`); else the string lookup of `UNKNOWNOBJECT` (`0x72a256`), the
 /// static text when that is empty (`0x72a267`).
 fn unit_name(world: &World, guid: u64, script: &UiScript) -> String {
-    crate::units::nameplates::world_unit_name(world, guid, true)
-        .text(|| script.unknown_being(), || script.unknown_object())
+    crate::units::nameplates::world_unit_text_in(world, script, guid, true)
 }
 
 /// `SMSG_LEARNED_DANCE_MOVES` (`0x5758a0`) stores the mask only the unbuilt dance studio reads.
