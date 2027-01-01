@@ -110,7 +110,7 @@ pub(crate) use ring::{
 pub(crate) use highlight::UnitHighlights;
 
 pub use click::Interact;
-pub(crate) use click::{deselect_guid_now, right_click_entity_in_call, DeselectGuid};
+pub(crate) use click::{deselect_guid_now, right_click_entity_in_call};
 pub(crate) use script::clear_target_in_world;
 
 /// Our target, set the instant we click, as the 1.12 client does without waiting for the server,
@@ -492,8 +492,6 @@ impl Plugin for TargetPlugin {
             .add_message::<WorldDropClick>()
             .add_message::<TargetByNameRequest>()
             .add_message::<AssistRequest>()
-            .add_message::<click::DeselectGuid>()
-            .add_message::<click::ArrivalAttack>()
             .add_message::<Interact>()
             .add_systems(
                 Startup,
@@ -531,8 +529,6 @@ impl Plugin for TargetPlugin {
                 (
                     // The verb a walk owes runs at its stop, then a crate's interaction.
                     (click::act_on_arrival, click::act_on_interact).chain(),
-                    // The loot close's guid-scoped deselect.
-                    click::clear_target_requests,
                     // The chat layer's by-name asks: `/target` and `/assist` commit through
                     // `scan::commit`.
                     (script::target_by_name_requests, script::assist_requests).chain(),

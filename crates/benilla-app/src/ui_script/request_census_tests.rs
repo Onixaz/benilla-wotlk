@@ -546,11 +546,7 @@ fn no_borrow_end_hands_on_a_new_field() {
 /// issue that runs it there). Sorted; it only shrinks. `scripts/census-owners.sh` fails while an
 /// owner is closed.
 const MESSAGE_REQUESTS: &[(&str, &str, u32)] = &[
-    ("DeselectGuid", "target/click.rs", 2327),
     ("GlueLogin", "login/mod.rs", 1752),
-    ("Interact", "target/click.rs", 2327),
-    ("InteractCue", "ui_session.rs", 2327),
-    ("SaveConfig", "cvars/mod.rs", 2327),
     ("SheathRequest", "creature_anim/sheath.rs", 2437),
     ("StandStateRequest", "player.rs", 1712),
 ];
@@ -650,9 +646,8 @@ const MESSAGES_OF_NO_REQUEST: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "the engine's own step to the engine: a walk's arrival, a click on the world, the barber's camera at SMSG_ENABLE_BARBER_SHOP, the world leave",
+        "the engine's own step to the engine: a click on the world, the barber's camera at SMSG_ENABLE_BARBER_SHOP, the world leave",
         &[
-            "ArrivalAttack",
             "BarberView",
             "WorldDropClick",
             "WorldLeaveSweepMessage",
@@ -661,6 +656,10 @@ const MESSAGES_OF_NO_REQUEST: &[(&str, &[&str])] = &[
     (
         "the glue world entry's own deferral: the verb leaves the glue in state 10 (0x4d9bd0) and the glue idle's arm enters the world",
         &["WorldEntryCommitted"],
+    ),
+    (
+        "a crate on top's, or a probe's, from a system of its own; the client runs an object's dispatcher in the call that asks (0x58ceb2)",
+        &["Interact"],
     ),
     (
         "an instrument's: a probe, the debug panel, or benilla's own chat line, none of them a 12340 verb",

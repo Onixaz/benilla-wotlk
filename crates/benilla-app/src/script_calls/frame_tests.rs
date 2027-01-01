@@ -3930,7 +3930,7 @@ fn an_npc_talks_form_drop_listener_sends_before_the_cancel_and_the_service() {
         .id();
     world.resource_mut::<GuidIndex>().0.insert(VENDOR, vendor);
     world.init_resource::<crate::player::Player>();
-    crate::target::click::interact_now(world, vendor);
+    crate::target::click::interact_in_call(world, vendor);
     assert_eq!(form_leave_press_wire(&rig), ["select", "cancel", "list"]);
 }
 

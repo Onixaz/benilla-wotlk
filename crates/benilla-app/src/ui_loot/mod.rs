@@ -1427,8 +1427,8 @@ pub(crate) fn deselect_dead_in_turn(
             .unwrap_or(false);
         // Inside the close, after its `LOOT_CLOSED` (`0x5237ae`): the code after the close reads
         // the selection dropped.
-        if dead && !crate::target::deselect_guid_now(world, source) {
-            world.write_message(crate::target::DeselectGuid(source));
+        if dead {
+            crate::target::deselect_guid_now(world, source);
         }
     });
 }
@@ -1749,8 +1749,7 @@ mod tests {
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.add_message::<crate::target::DeselectGuid>()
-            .init_resource::<LootState>()
+        app.init_resource::<LootState>()
             .init_resource::<LootLatch>()
             .init_resource::<GroupState>()
             .init_resource::<Items>()
@@ -3067,14 +3066,19 @@ mod tests {
     fn close_app() -> (App, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.add_message::<crate::target::DeselectGuid>()
-            .init_resource::<LootState>()
+        app.init_resource::<LootState>()
             .init_resource::<LootLatch>()
             .init_resource::<GroupState>()
             .init_resource::<Items>()
             .init_resource::<crate::net::GuidIndex>()
             .init_resource::<crate::ui_script::live::UiEvents>()
             .init_resource::<crate::pending_item_ops::PendingItemOps>()
+            .init_resource::<crate::target::Selection>()
+            .init_resource::<crate::target::AssistAttack>()
+            .init_resource::<crate::net::Reputations>()
+            .init_resource::<crate::spell::QueuedMeleeSpell>()
+            .init_resource::<crate::spell::AutoRepeatActive>()
+            .add_message::<crate::creature_anim::SheathRequest>()
             .insert_resource(NetCommands(tx))
             .add_systems(Update, crate::ui_script::live::fire_handler_events);
         // The rows' records are in, so a set asks nothing.
@@ -3103,16 +3107,13 @@ mod tests {
         (app, rx)
     }
 
-    /// The deselects asked for since the last call.
-    fn deselects(app: &mut App) -> Vec<u64> {
-        app.world_mut()
-            .resource_mut::<bevy::ecs::message::Messages<crate::target::DeselectGuid>>()
-            .drain()
-            .map(|d| d.0)
-            .collect()
+    /// The selection as the last close left it.
+    fn selected(app: &App) -> Option<u64> {
+        app.world().resource::<crate::target::Selection>().guid
     }
 
-    /// Opens a window as an admitted response does: the rows, held object, and the latch.
+    /// Opens a window as an admitted response does: the rows, held object, and the latch, the
+    /// object selected.
     fn open_loot(app: &mut App, guid: u64, kind: u8, gold: u32, rows: Vec<LootItem>) {
         if !app
             .world()
@@ -3128,6 +3129,9 @@ mod tests {
         }
         open_window(app.world_mut(), guid, kind, gold, rows);
         app.world_mut().resource_mut::<LootLatch>().0 = Some(guid);
+        app.world_mut()
+            .resource_mut::<crate::target::Selection>()
+            .guid = Some(guid);
     }
 
     /// The server's removal of wire slot `slot`, as its handler runs it: the clear, then the
@@ -3173,11 +3177,7 @@ mod tests {
         close_loot(&mut app);
         assert_eq!(released(&rx), [CORPSE]);
         assert_eq!(app.world().resource::<LootLatch>().0, None);
-        assert_eq!(
-            deselects(&mut app),
-            [CORPSE],
-            "CloseLoot deselects the corpse"
-        );
+        assert_eq!(selected(&app), None, "CloseLoot deselects the corpse");
 
         // The last row taken.
         open_loot(
@@ -3190,11 +3190,7 @@ mod tests {
         remove(&mut app, 0);
         app.update();
         assert_eq!(released(&rx), [CORPSE]);
-        assert_eq!(
-            deselects(&mut app),
-            [CORPSE],
-            "the last row's close deselects"
-        );
+        assert_eq!(selected(&app), None, "the last row's close deselects");
 
         // The coin taken from a coin-only window.
         open_loot(&mut app, CORPSE, loot_type::CORPSE, 250, vec![]);
@@ -3207,7 +3203,7 @@ mod tests {
         });
         app.update();
         assert_eq!(released(&rx), [CORPSE]);
-        assert_eq!(deselects(&mut app), [CORPSE], "the coin's close deselects");
+        assert_eq!(selected(&app), None, "the coin's close deselects");
 
         // A live pickpocket target keeps the selection.
         open_loot(
@@ -3219,15 +3215,12 @@ mod tests {
         );
         close_loot(&mut app);
         assert_eq!(released(&rx), [LIVE]);
-        assert!(
-            deselects(&mut app).is_empty(),
-            "a live unit is not deselected"
-        );
+        assert_eq!(selected(&app), Some(LIVE), "a live unit is not deselected");
 
-        // With nothing open, a second `CloseLoot` sends and asks nothing.
+        // With nothing open, a second `CloseLoot` sends and clears nothing.
         close_loot(&mut app);
-        assert!(released(&rx).is_empty());
-        assert!(deselects(&mut app).is_empty());
+        assert!(rx.try_recv().is_err());
+        assert_eq!(selected(&app), Some(LIVE));
     }
 
     /// `CloseLoot(1, 1, 0)` on a move start, with no server help and no VM.
@@ -3261,18 +3254,19 @@ mod tests {
             matches!(rx.try_recv(), Ok(ClientCommand::LootRelease { guid }) if guid == CORPSE),
             "the move-start close owes the wire the release"
         );
-        assert!(rx.try_recv().is_err(), "and sends it once");
-        assert_eq!(deselects(&mut app), vec![CORPSE]);
+        let deselected = |rx: &crossbeam_channel::Receiver<ClientCommand>| {
+            matches!(rx.try_recv(), Ok(ClientCommand::SetSelection { guid: 0 }))
+        };
+        assert!(deselected(&rx), "the dead body's deselect behind it");
+        assert!(rx.try_recv().is_err(), "and sends each once");
+        assert_eq!(selected(&app), None);
 
         // The deselect reads the health (`0x5237a4`), so a skinned corpse is deselected ...
         open(&mut app, CORPSE, loot_type::SKINNING, vec![item(0, 117, 1)]);
         step(&mut app);
         assert!(matches!(rx.try_recv(), Ok(ClientCommand::LootRelease { guid }) if guid == CORPSE));
-        assert_eq!(
-            deselects(&mut app),
-            vec![CORPSE],
-            "a skinned corpse loses it"
-        );
+        assert!(deselected(&rx), "a skinned corpse loses it");
+        assert_eq!(selected(&app), None);
         // ... and a live pickpocket target is not.
         open(
             &mut app,
@@ -3282,14 +3276,14 @@ mod tests {
         );
         step(&mut app);
         assert!(matches!(rx.try_recv(), Ok(ClientCommand::LootRelease { guid }) if guid == LIVE));
-        assert!(deselects(&mut app).is_empty(), "a live target keeps it");
+        assert_eq!(selected(&app), Some(LIVE), "a live target keeps it");
 
         // A fishing bobber is a GameObject: the same path, minus the unit deselect.
         open(&mut app, BOBBER, loot_type::FISHING, vec![]);
         step(&mut app);
         assert_eq!(app.world().resource::<LootState>().source(), None);
         assert!(matches!(rx.try_recv(), Ok(ClientCommand::LootRelease { guid }) if guid == BOBBER));
-        assert!(deselects(&mut app).is_empty());
+        assert_eq!(selected(&app), Some(BOBBER));
 
         // A lockbox survives movement, unreleased.
         open(&mut app, LOCKBOX, loot_type::CORPSE, vec![item(0, 117, 1)]);
@@ -3326,7 +3320,13 @@ mod tests {
         assert_eq!(app.world().resource::<LootState>().source(), None);
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
-            matches!(sent[..], [ClientCommand::LootRelease { guid }] if guid == CORPSE),
+            matches!(
+                sent[..],
+                [
+                    ClientCommand::LootRelease { guid: CORPSE },
+                    ClientCommand::SetSelection { guid: 0 },
+                ]
+            ),
             "{sent:?}"
         );
     }

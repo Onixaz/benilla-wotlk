@@ -1262,7 +1262,7 @@ fn apply_one(
             | ScriptCall::ReportBug { .. }
             | ScriptCall::ChangePlayerDifficulty(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(ui.0, bag, slot),
-            ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
+            ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid, ui.0),
             ScriptCall::UseContainerItem { bag, slot } => {
                 // The vendor the bag click sells to (`0xbfa3e8`).
                 let vendor = merchant.as_ref().and_then(|m| m.vendor);
@@ -7264,6 +7264,59 @@ mod tests {
                 );
             })
             .expect("one-shot");
+    }
+
+    /// `DeclineQuest` at a questgiver object runs the object's right-click inside the call
+    /// (`0x58ceb2` -> `0x711140`): its use is out ahead of the chunk's next packet.
+    #[test]
+    fn a_decline_uses_its_object_inside_the_call() {
+        const CHEST: u64 = 0xF110_0000_0000_0042;
+        let mut f = frame(true);
+        let world = f.app.world_mut();
+        world.init_resource::<crate::player::Player>();
+        let chest = world
+            .spawn((
+                Guid(CHEST),
+                crate::net::NetEntity {
+                    kind: benilla_protocol::EntityKind::GameObject,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Transform::from_xyz(2.0, 0.0, 0.0),
+                GlobalTransform::from_translation(Vec3::new(2.0, 0.0, 0.0)),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x21),
+                    (benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1, 3 << 8),
+                ])),
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(CHEST, chest);
+        world
+            .non_send_resource_mut::<crate::ui_quest::QuestGiver>()
+            .open(
+                CHEST,
+                crate::ui_quest::QuestView::Detail(benilla_protocol::messages::QuestDetails {
+                    npc: CHEST,
+                    quest_id: 6,
+                    ..Default::default()
+                }),
+            );
+        run(&mut f, "DeclineQuest() ClearTarget()");
+        let sent: Vec<_> =
+            f.rx.try_iter()
+                .filter(|c| !matches!(c, ClientCommand::NameQuery { .. }))
+                .collect();
+        assert!(
+            matches!(
+                sent[..],
+                [
+                    ClientCommand::GameObjUse { guid: CHEST },
+                    ClientCommand::SetSelection { guid: 0 },
+                ]
+            ),
+            "{sent:?}"
+        );
+        assert_eq!(selected(&f), None);
     }
 
     /// `0x80d6e5` -> `0x4d0020`: an item's click is its own use kit, silent without one, and a

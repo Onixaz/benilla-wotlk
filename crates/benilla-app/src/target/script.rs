@@ -29,8 +29,6 @@ pub(crate) struct ScriptSelect<'w, 's> {
     scan: scan::TargetScan<'w, 's>,
     history: ResMut<'w, scan::TabHistory>,
     time: Res<'w, Time>,
-    /// A questgiver GameObject's use from `DeclineQuest`, its right-click (`0x711140`).
-    interacts: Option<MessageWriter<'w, super::Interact>>,
     index: Res<'w, crate::net::GuidIndex>,
 }
 
@@ -45,10 +43,11 @@ pub(super) fn unit_miss_key(token: &str) -> &'static str {
 }
 
 impl ScriptSelect<'_, '_> {
-    /// A questgiver GameObject's right-click from `DeclineQuest` (`0x58ceb2` -> `0x711140`), classified as a press over it.
-    pub(crate) fn interact_object(&mut self, guid: u64) {
-        if let (Some(&entity), Some(out)) = (self.index.0.get(&guid), self.interacts.as_mut()) {
-            out.write(super::Interact(entity));
+    /// A questgiver GameObject's use from `DeclineQuest`, its right-click (`0x58ceb2` ->
+    /// `0x711140`), in the call's turn on `ui`.
+    pub(crate) fn interact_object(&self, guid: u64, ui: &mut UiEvents) {
+        if let Some(&entity) = self.index.0.get(&guid) {
+            ui.world(move |world| super::click::interact_in_call(world, entity));
         }
     }
 

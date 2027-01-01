@@ -276,7 +276,6 @@ pub(crate) struct ScriptItemUse<'w, 's> {
     targeting: crate::spell::cast_target::CastTargeting<'w, 's>,
     // The open arm's `CloseLoot(1, 0, 0)` (`0x6dcd9c`).
     loot: ResMut<'w, crate::ui_loot::LootState>,
-    deselect: MessageWriter<'w, crate::target::DeselectGuid>,
     ladder: crate::spell::CastLadder<'w, 's>,
     gate: crate::ui_bind_confirm::BindGate<'w, 's>,
     /// The banker, the bank flag's (`0xbeb9a0`).
@@ -472,7 +471,6 @@ impl ScriptItemUse<'_, '_> {
             queue,
             targeting,
             loot,
-            deselect,
             ladder,
             gate,
             bank,
@@ -663,11 +661,8 @@ impl ScriptItemUse<'_, '_> {
                 .unwrap_or(&mut fallback_latch);
             let closed =
                 crate::ui_loot::close_interaction(loot, latch, &ladder.commands, true, &mut *ui);
-            if let Some(g) =
-                closed.filter(|&g| crate::ui_loot::dead_unit_source(&ladder.objects, g))
-            {
-                deselect.write(crate::target::DeselectGuid(g));
-            }
+            // Inside the close (`0x5237ae`), ahead of the lock and the send below.
+            crate::ui_loot::deselect_dead_in_turn(ui, closed);
             let (guid, _) = self_q
                 .iter()
                 .next()
@@ -1163,7 +1158,6 @@ mod tests {
             .init_resource::<crate::ui_loot::LootLatch>()
             .init_resource::<crate::ui_loot::LootState>()
             .init_resource::<crate::ui_loot::LootConfig>()
-            .add_message::<crate::target::DeselectGuid>()
             .init_resource::<crate::target::Selection>()
             .init_resource::<crate::net::SelfGuid>()
             .init_resource::<crate::spell::cast_target::AutoSelfCast>()
@@ -2810,7 +2804,6 @@ mod bind_confirm_tests {
             .init_resource::<crate::ui_loot::LootLatch>()
             .init_resource::<crate::ui_loot::LootState>()
             .init_resource::<crate::ui_loot::LootConfig>()
-            .add_message::<crate::target::DeselectGuid>()
             .init_resource::<crate::target::Selection>()
             .init_resource::<crate::net::SelfGuid>()
             .init_resource::<crate::spell::cast_target::AutoSelfCast>()
