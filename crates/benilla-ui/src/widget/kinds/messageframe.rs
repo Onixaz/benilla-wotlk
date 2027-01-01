@@ -315,13 +315,23 @@ impl ScrollingMessageState {
         self.reset_all_fade_times(viewport_rows);
     }
 
-    /// `SetScrollOffset(offset)` (`0x973470` → `0x96a970`): `offset` lines back from the newest,
-    /// clamped to the ring, then re-arm; an empty frame ignores it.
-    pub fn set_scroll_offset(&mut self, offset: i64, viewport_rows: usize) {
-        if self.lines.is_empty() {
+    /// `SetScrollOffset(offset)` (`0x973470` → `0x96a970`), then re-arm; a frame with no lines or
+    /// no newest slot ignores it. The reference moves its cursor to the slot
+    /// `(count - offset + head) % count`, in 32-bit sums with the remainder taking the dividend's
+    /// sign, and to slot 0 for a remainder not above 0; its scroll is then
+    /// `(count - cursor + head) % count` (`0x9690c0`). So the offset wraps modulo the line count
+    /// rather than stopping at the oldest line, and a negative one counts from the oldest.
+    pub fn set_scroll_offset(&mut self, offset: i32, viewport_rows: usize) {
+        let Ok(count) = i32::try_from(self.lines.len()) else {
+            return;
+        };
+        if count == 0 || self.head == -1 {
             return;
         }
-        self.scroll_offset = usize::try_from(offset).unwrap_or(0).min(self.max_scroll());
+        // `head` is below `max_lines`, itself a 32-bit count in the reference.
+        let head = self.head as i32;
+        let cursor = (count.wrapping_sub(offset).wrapping_add(head) % count).max(0);
+        self.scroll_offset = ((count - cursor + head) % count) as usize;
         self.reset_all_fade_times(viewport_rows);
     }
 
