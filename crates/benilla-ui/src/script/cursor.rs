@@ -104,6 +104,8 @@ pub struct CursorItem {
     pub bag: i64,
     /// The 1-based source slot.
     pub slot: u32,
+    /// The item object's guid, which the slot check reads its container count by (`0x513680`, `0x6d4a54`); 0 in a fixture.
+    pub guid: u64,
     pub item_id: u32,
     pub texture: Option<String>,
     pub link: Option<String>,
@@ -111,9 +113,8 @@ pub struct CursorItem {
     pub count: Option<u32>,
     /// Quality (0..6) at pickup, for a world drop's `DELETE_ITEM_CONFIRM`.
     pub quality: Option<u32>,
-    /// The 1-based inventory slot ids the item can be equipped into, empty if none: the paper
-    /// doll's place and `CursorCanGoInSlot` read it.
-    pub equip_slots: Vec<u8>,
+    /// The source view's equip-check facts, the stand-in when no live view is lent (`0x7082b0`).
+    pub equip: super::EquipFacts,
     /// Whether `PlaceAction` accepts it, its only item filter.
     pub bar_placeable: bool,
 }
@@ -305,6 +306,14 @@ pub(crate) fn guid_at(model: &Model, bag: i64, slot: u32) -> Option<u64> {
     }
     let held = super::container::live_slot(model, bag, slot)?;
     (held.item_id != 0).then_some(held.guid)
+}
+
+/// Whether the slot holds the held item itself, by guid (`0x5d8240`, `0x5e8950`, `0x51a48e`, `0x5e8e15`); a zero-guid fixture compares its source slot.
+pub(crate) fn holds_item_at(model: &Model, held: &CursorItem, bag: i64, slot: u32) -> bool {
+    if held.guid != 0 {
+        return guid_at(model, bag, slot) == Some(held.guid);
+    }
+    held.bag == bag && held.slot == slot
 }
 
 /// Whether the item at `(bag, slot)` is locked (`item+0x394` bit 0), beside what its slot's own read reports.
@@ -667,13 +676,14 @@ pub(crate) fn split_container_item(
     let item = CursorItem {
         bag,
         slot,
+        guid: s.guid,
         item_id: s.item_id,
         texture: s.texture.clone(),
         link: s.link.clone(),
         quality: s.quality,
         count: (n < s.count).then_some(n),
         bar_placeable: s.bar_placeable,
-        equip_slots: s.equip_slots.clone(),
+        equip: s.equip,
     };
     clear_cursor(model);
     // A targeting cursor stops after the clear (`0x5d85f4`).
@@ -1099,7 +1109,7 @@ mod tests {
                 item_id: 117,
                 link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
                 locked: false,
-                equip_slots: Vec::new(),
+                equip: Default::default(),
                 cooldown: None,
                 readable: false,
                 creator: None,
@@ -1173,12 +1183,13 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: Some("|Hitem:117|h[Tough Jerky]|h".into()),
             count: None,
             quality: Some(3),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         }));
         assert!(s.eval::<bool>("return CursorHasItem()").unwrap());
         assert!(!s.eval::<bool>("return CursorHasSpell()").unwrap());
@@ -1266,12 +1277,13 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: None,
             count: None,
             quality: None,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         });
         for (pick, prompts) in [
             (WorldPick::Terrain, true),
@@ -1369,12 +1381,13 @@ mod tests {
         s.set_cursor_for_test(CursorPayload::Item(CursorItem {
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
             count: None,
             quality: Some(1),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             bar_placeable: true,
         }));
         assert_eq!(
@@ -1708,12 +1721,13 @@ mod tests {
         let item = CursorPayload::Item(CursorItem {
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 159,
             texture: None,
             link: None,
             count: None,
             quality: None,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             bar_placeable: true,
         });
         for (payload, clears) in [

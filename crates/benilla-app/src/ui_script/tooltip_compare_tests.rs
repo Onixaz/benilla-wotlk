@@ -78,7 +78,7 @@ fn seed_items(s: &mut UiScript) {
         name: Some("Test Helm".into()),
         link: Some("|cff1eff00|Hitem:1234:0:0:0:0:0:0:0:0|h[Test Helm]|h|r".into()),
         locked: false,
-        equip_slots: vec![1],
+        equip: benilla_ui::script::EquipFacts::inventory(1),
         creator: None,
         enchants: Vec::new(),
     });
@@ -128,7 +128,7 @@ fn seed_items(s: &mut UiScript) {
             item_id: 2000,
             link: Some("|cff0070dd|Hitem:2000:0:0:0:0:0:0:0:0|h[Another Helm]|h|r".into()),
             locked: false,
-            equip_slots: vec![1],
+            equip: benilla_ui::script::EquipFacts::inventory(1),
             cooldown: None,
             readable: false,
             creator: None,
@@ -204,7 +204,7 @@ fn doll_hover_renders_the_live_instance() {
         name: Some("Test Helm".into()),
         link: Some("|cff1eff00|Hitem:1234:0:0:0:0:0:0:0:0|h[Test Helm]|h|r".into()),
         locked: false,
-        equip_slots: vec![1],
+        equip: benilla_ui::script::EquipFacts::inventory(1),
         creator: None,
         enchants: Vec::new(),
     });
@@ -266,7 +266,7 @@ fn repair_mode_hover_shows_the_items_repair_cost() {
         name: Some("Worn Sword".into()),
         link: Some("|cff1eff00|Hitem:1300:0:0:0:0:0:0:0:0|h[Worn Sword]|h|r".into()),
         durability: Some((35, 75)),
-        equip_slots: vec![16],
+        equip: benilla_ui::script::EquipFacts::inventory(13),
         ..Default::default()
     });
     s.set_inventory_slots(inv);
@@ -279,7 +279,7 @@ fn repair_mode_hover_shows_the_items_repair_cost() {
             quality: Some(2),
             link: Some("|cff1eff00|Hitem:1301:0:0:0:0:0:0:0:0|h[Worn Helm]|h|r".into()),
             durability: Some((10, 40)),
-            equip_slots: vec![1],
+            equip: benilla_ui::script::EquipFacts::inventory(1),
             ..Default::default()
         },
     );

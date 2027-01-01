@@ -1039,7 +1039,7 @@ fn shipped_bag_frame_drives_end_to_end() {
             item_id: 117,
             link: None,
             locked: false,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             cooldown: None,
             readable: false,
             creator: None,
