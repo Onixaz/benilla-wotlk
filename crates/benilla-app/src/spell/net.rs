@@ -683,6 +683,16 @@ fn on_cast_result(In(ev): In<SessionEvent>, mut ladder: CastLadder, mut r: Reply
         if start_cleared {
             spellbook(&mut r.ui);
         }
+        if let (false, Some(me)) = (success, r.self_guid.0) {
+            end_our_tracking(
+                &mut r.ui,
+                (me, spell_id, cast_count),
+                &r.self_guid,
+                &r.index,
+                &r.casting,
+                false,
+            );
+        }
         // The red line, independent of the bar: a pre-start failure still shows it, after the
         // routine's cancel and before the cast's end (`0x808aa5`, `0x808b00`, then `0x808b75`).
         // `0x17` DONT_REPORT shows nothing. `SMSG_CAST_FAILED` is addressed to the caster, and this
@@ -1229,6 +1239,14 @@ fn on_spell_failed(
             &mut sc.cast_events,
             &l.self_guid,
             l.play_seq.next(),
+        );
+        end_our_tracking(
+            &mut l.ui,
+            (caster, spell_id, cast_count),
+            &l.self_guid,
+            &l.index,
+            &sc.casting,
+            !other,
         );
         l.ui.cast_edge(CastBarEdge::Failed {
             caster,
@@ -2180,6 +2198,10 @@ fn spell_start(
                 cast_count,
                 seq,
             });
+            if self_guid.0 == Some(caster) {
+                let held = casting.get(e).map_or(0, |c| c.spell_id);
+                ui.world(move |world| crate::player::cast_track::cast_ended(world, held));
+            }
         }
         if benilla_assets::trace::enabled_for("use") {
             benilla_assets::trace::line(
@@ -2198,10 +2220,18 @@ fn spell_start(
             seq,
         });
     }
+    const TARGET_FLAG_UNIT: u32 = 0x2;
+    // Our start of a tracking spell, hidden or not, arms the tracking (`0x806a10`-`0x806a55`).
+    let tracks = spells
+        .and_then(|s| s.catalog.get(spell_id))
+        .is_some_and(|d| d.attributes & crate::player::cast_track::ATTR_TRACK_TARGET != 0);
+    if tracks && self_guid.0 == Some(caster) {
+        let unit = target.filter(|&g| target_mask & TARGET_FLAG_UNIT != 0 && g != 0);
+        ui.world(move |world| crate::player::cast_track::start(world, unit));
+    }
     // `0x806a6c`-`0x806abb`: another unit starting a cast targeting us with `TARGET_FLAG_UNIT`
     // (`0x2`), hidden or not, selects the caster via `0x755020` when it cannot assist us
     // (`0x7293d0`, caster toward player) and we hold no target.
-    const TARGET_FLAG_UNIT: u32 = 0x2;
     let has_spell_row = spells.is_none_or(|s| s.catalog.get(spell_id).is_some());
     if has_spell_row
         && target_mask & TARGET_FLAG_UNIT != 0
@@ -2428,6 +2458,17 @@ fn spell_go(
             }
         }
         return;
+    }
+    // Our running cast's end, ahead of its event; a hidden go passes it by (`0x80e747`).
+    if cast_flags & 1 == 0 {
+        end_our_tracking(
+            ui,
+            (caster, spell_id, cast_count),
+            self_guid,
+            index,
+            casting,
+            false,
+        );
     }
     // Every caster's launch reaches the unit-cast feed (`0x80e763`).
     ui.cast_edge(CastBarEdge::Go {
@@ -2712,6 +2753,28 @@ fn spell_go(
             });
         }
     }
+}
+
+/// The end of our running cast, named by its spell and count (`0x7fed81`), for the cast's tracking:
+/// `SMSG_SPELL_FAILURE` interrupts it first (`0x809d7c`).
+fn end_our_tracking(
+    ui: &mut crate::ui_script::live::UiEvents,
+    (caster, spell_id, cast_count): (u64, u32, u8),
+    self_guid: &SelfGuid,
+    index: &GuidIndex,
+    casting: &Query<&Casting>,
+    interrupt: bool,
+) {
+    let held = index.0.get(&caster).and_then(|&e| casting.get(e).ok());
+    if self_guid.0 != Some(caster) || !held.is_some_and(|c| c.ended_by(spell_id, cast_count)) {
+        return;
+    }
+    ui.world(move |world| {
+        if interrupt {
+            crate::player::cast_track::interrupted(world);
+        }
+        crate::player::cast_track::cast_ended(world, spell_id);
+    });
 }
 
 /// `SMSG_SPELL_FAILED_OTHER`: a cast was interrupted; ends the caster's `Casting` as [`spell_go`]

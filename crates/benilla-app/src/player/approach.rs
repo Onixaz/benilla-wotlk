@@ -5,6 +5,7 @@
 //! out of melee walks to where it stood (mode 10). It is [`super::follow`]'s auto-move: one cell
 //! holds either, so arming one ends the other, the same input cancels both, and nothing goes on the
 //! wire but the movement; an attack on an enemy already in melee only turns to face it (mode 2).
+//! A cast that tracks its target (mode 0, [`super::cast_track`]) is the same cell with no walk.
 
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_8, PI};
 
@@ -98,6 +99,8 @@ enum Toward {
     Sky(f32),
     /// Mode 2: a facing, turned to and done.
     Face(f32),
+    /// Mode 0: the unit our cast tracks, turned and pitched toward with no walk.
+    Cast { guid: u64 },
 }
 
 /// A point fixed at the arm, held in the frame of the transport the player stands on and carried
@@ -124,9 +127,20 @@ impl Toward {
         matches!(self, Toward::Ground(_))
     }
 
-    /// Every mode but face, follow, talk and sky counts a frame that loses ground (`0x731f34`).
+    /// Every walk but follow, talk and sky counts a frame that loses ground (`0x731f34`).
     fn counts_lost_ground(self) -> bool {
-        !self.is_talk() && !matches!(self, Toward::Sky(_) | Toward::Face(_))
+        !self.is_talk() && !matches!(self, Toward::Sky(_) | Toward::Face(_) | Toward::Cast { .. })
+    }
+
+    /// The loot and the skin want a body; any other unit that died ends its mode (`0x731863`).
+    fn wants_body(self) -> bool {
+        matches!(
+            self,
+            Toward::Object {
+                verb: ApproachVerb::Loot | ApproachVerb::Skin,
+                ..
+            }
+        )
     }
 
     fn leashed(self) -> bool {
@@ -171,10 +185,21 @@ impl Approach {
         self.goal = None;
     }
 
-    /// The object or enemy the walk heads for: the tracked guid the clear reads (`0x72731a`).
+    /// The object, enemy or cast's unit the mode names: the tracked guid the clear reads
+    /// (`0x72731a`).
     pub(crate) fn tracked(&self) -> Option<u64> {
         match self.goal.as_ref()?.toward {
-            Toward::Object { guid, .. } | Toward::Melee { guid, .. } => Some(guid),
+            Toward::Object { guid, .. } | Toward::Melee { guid, .. } | Toward::Cast { guid } => {
+                Some(guid)
+            }
+            _ => None,
+        }
+    }
+
+    /// The unit our cast tracks (mode 0).
+    pub(crate) fn cast_target(&self) -> Option<u64> {
+        match self.goal.as_ref()?.toward {
+            Toward::Cast { guid } => Some(guid),
             _ => None,
         }
     }
@@ -323,12 +348,30 @@ impl AutoMove<'_, '_> {
 
     /// For an attack on an enemy in melee: turn to face `at` (`0x72b660`).
     pub(crate) fn face(&mut self, at: Vec3) -> bool {
-        if !self.can_auto_interact() {
-            return false;
-        }
+        self.can_auto_interact() && self.turn_to(at)
+    }
+
+    /// The facing turn's arm past its caller's gates.
+    pub(super) fn turn_to(&mut self, at: Vec3) -> bool {
         let delta = at - self.player.pos;
         let facing = follow::bearing_to(Vec3::new(delta.x, 0.0, delta.z));
         self.arm(Toward::Face(facing), at, 0.0).is_ok()
+    }
+
+    /// The cast's tracking of the unit `guid` at `at` (`0x72b4a0`, type 0): refused for ourselves,
+    /// with another mover active and for a dead player. Click to Move does not gate it.
+    pub(super) fn track_cast(&mut self, guid: u64, at: Vec3) -> bool {
+        let Ok((me, store)) = self.me.single() else {
+            return false;
+        };
+        if guid == me.0
+            || self.player.foreign_mover.is_some()
+            || self.player.control_lost
+            || store.0.unit_health().unwrap_or(0) == 0
+        {
+            return false;
+        }
+        self.arm(Toward::Cast { guid }, at, 0.0).is_ok()
     }
 
     /// Deviation: the reference converts back through the transport the player stands on each
@@ -345,6 +388,8 @@ impl AutoMove<'_, '_> {
     }
 
     /// The canceller, then the leash on the world point `at`, then the goal.
+    /// Deviation: the reference leaves a walk's forward held under a turn that replaces it
+    /// (`0x727422`-`0x727466`); here the new goal holds none.
     fn arm(&mut self, toward: Toward, at: Vec3, stop: f32) -> Result<(), Refused> {
         let standing = self
             .me
@@ -588,7 +633,7 @@ fn steer_approach_body(
     };
     let toward = goal.toward;
     let target = match toward {
-        Toward::Object { verb, guid } => {
+        Toward::Object { guid, .. } | Toward::Cast { guid } => {
             let Some((tf, store, kind)) = index.0.get(&guid).and_then(|e| targets.get(*e).ok())
             else {
                 info!("approach: the target is gone");
@@ -601,7 +646,7 @@ fn steer_approach_body(
                 let taxi =
                     store.is_some_and(|s| s.unit_flags() & super::UNIT_FLAG_TAXI_FLIGHT != 0);
                 let dead = store.is_none_or(|s| s.unit_health().unwrap_or(0) == 0);
-                if taxi || (dead && !matches!(verb, ApproachVerb::Loot | ApproachVerb::Skin)) {
+                if taxi || (dead && !toward.wants_body()) {
                     info!("approach: the target left reach (taxi {taxi}, dead {dead})");
                     approach.stop();
                     return;
@@ -682,6 +727,10 @@ fn steer_approach_body(
         });
     }
     player.auto_turning = turning || pitch.pitching;
+    // A cast's row is off: nothing of the walk follows its turn and pitch (`0x731c0b`).
+    if let Toward::Cast { .. } = toward {
+        return;
+    }
     // Holding forward on a row with the stuck flag, a frame that covers nothing counts.
     if goal.held
         && !turning

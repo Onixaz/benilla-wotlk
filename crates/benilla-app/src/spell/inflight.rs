@@ -271,6 +271,9 @@ pub(crate) fn cancel_records(
                 .is_some_and(|c| c.ended_by(record.spell_id, record.count));
             if ended {
                 world.entity_mut(e).remove::<Casting>();
+                if Some(unit) == active {
+                    crate::player::cast_track::cast_ended(world, record.spell_id);
+                }
             }
             let seq = world.get_resource_or_init::<PlaySeq>().next();
             world.write_message(CastEvent {
