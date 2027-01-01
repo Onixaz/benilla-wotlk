@@ -993,7 +993,7 @@ impl CastLadder<'_, '_> {
         let candidates = cast_target::CastCandidates {
             selection: ctx.selection_guid,
             caster: ctx.self_guid,
-            main_hand_item: None,
+            hands: None,
         };
         let mut pending_word = None;
         let mut deferred_refusal = None;
@@ -1004,9 +1004,8 @@ impl CastLadder<'_, '_> {
             ctx.auto_self_cast,
             &ctx.rel,
         ) {
-            cast_target::CastWireTarget::SelfImplicit | cast_target::CastWireTarget::Item(_) => {
-                None
-            }
+            cast_target::CastWireTarget::SelfImplicit
+            | cast_target::CastWireTarget::Item { .. } => None,
             cast_target::CastWireTarget::Unit(guid) => Some(guid),
             cast_target::CastWireTarget::Corpse(guid, bit) => {
                 corpse_target = Some(bit);
@@ -1549,7 +1548,7 @@ impl CastLadder<'_, '_> {
         let bound_trade = |item: u64| {
             objects
                 .object(item)
-                .is_some_and(|f| crate::ui_socket::bound_tradeable(f, me, enchants, played))
+                .is_some_and(|f| crate::ui_socket::bound_for_spell_enchant(f, me, enchants, played))
         };
         // The pressed spell's ranks in the book, taken here: a read of the lent book inside the
         // send would sit beside its owner writes (the cooldown store's), which refuse it.
@@ -2099,6 +2098,7 @@ fn send_spell_cast(
     // a passed guid pair.
     let mut pending_word = None;
     let mut item_target = None;
+    let mut item_picked = false;
     let mut corpse_target = None;
     let mut deferred_refusal = None;
     let explicit_object = match commit {
@@ -2108,11 +2108,8 @@ fn send_spell_cast(
     let candidates = cast_target::CastCandidates {
         selection: ctx.selection_guid,
         caster: ctx.self_guid,
-        // The reference resolves the candidate through `(typemask 1)`: a guid naming no live object
-        // binds nothing and falls to the cursor.
-        main_hand_item: ctx
-            .main_hand_item
-            .filter(|guid| objects.object(*guid).is_some()),
+        // Read live at the press: the two hand slots' streamed items plus slot 15's raw guid.
+        hands: cast_target::equipped_hands(ctx.rel.self_store, objects, items, item_dbc),
     };
     let target = match explicit_object {
         Some(_) => None,
@@ -2124,10 +2121,11 @@ fn send_spell_cast(
                     corpse_target = Some(bit);
                     Some(guid)
                 }
-                // The main-hand auto-pick: already bound, it commits in the item shape. Not a unit,
-                // so the range gate skips it (the reference tests `SPELLCAST+0x14 & 0x8202`).
-                cast_target::CastWireTarget::Item(guid) => {
+                // The equipped-item auto-pick: already bound, it commits in the item shape. Not a
+                // unit, so the range gate skips it (the reference tests `SPELLCAST+0x14 & 0x8202`).
+                cast_target::CastWireTarget::Item { guid, picked } => {
                     item_target = Some(guid);
+                    item_picked = picked;
                     None
                 }
                 cast_target::CastWireTarget::Targeting(word) => {
@@ -2315,9 +2313,11 @@ fn send_spell_cast(
     }
     // The attempt's click, past the range and crowd-control rungs and above the target resolve, the cursor and the send (`0x80d6de`-`0x80d70f`).
     press.cast_sound(CastSound::of_attempt(def, commit, objects, items));
-    // A weapon imbue whose item is bound but still in its trade window asks first and the cast is
-    // released (`0x80cb23`); the Yes casts it at that item (`EndBoundTradeable("spellenchant")`).
-    if let (Some(item), (Some(confirm), bound_trade)) = (item_target, trade_confirm) {
+    // A picked hand whose item is bound but still in its trade window asks first and the cast is
+    // released (`0x80ca9f`-`0x80cb23`); the slot-15 fallback never asks (`0x80cae2`).
+    if let (Some(item), true, (Some(confirm), bound_trade)) =
+        (item_target, item_picked, trade_confirm)
+    {
         if bound_trade(item) {
             debug!("ui_action: cast {spell_id} on {item:#x} ends its trade window — confirm first");
             confirm.parked = Some((spell_id, item));
@@ -3795,7 +3795,6 @@ mod tests {
                 group: Default::default(),
             },
             range: cast_target::RangeInputs::default(),
-            main_hand_item: None,
             self_auras: None,
             self_owner_auras: None,
             target_auras: None,
@@ -7203,9 +7202,9 @@ mod tests {
         );
     }
 
-    /// The press's own bind, the main-hand imbue, runs the same tests (`0x80ae84`).
+    /// The press's own bind, the equipped-item imbue, runs the same tests (`0x80ae84`).
     #[test]
-    fn a_main_hand_imbue_is_refused_on_a_low_weapon() {
+    fn an_equipped_item_imbue_is_refused_on_a_low_weapon() {
         const IMBUE: u32 = 8017;
         for (item_level, refusal) in [(1, LOW), (10, None)] {
             let (mut world, rx) = world();
@@ -7232,11 +7231,24 @@ mod tests {
             world
                 .resource_mut::<Items>()
                 .insert_template(ENCHANTED_ENTRY, Some(t));
+            let slot = benilla_protocol::field::player_inv_slot_field(15);
+            let me: &'static crate::net::ObjectStore = Box::leak(Box::new(
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    (slot, ENCHANTED_ITEM as u32),
+                    (slot + 1, (ENCHANTED_ITEM >> 32) as u32),
+                ])),
+            ));
             world
                 .run_system_once(move |mut ladder: CastLadder| {
+                    let base = ctx();
                     let ctx = cast_target::CastContext {
-                        main_hand_item: Some(ENCHANTED_ITEM),
-                        ..ctx()
+                        rel: cast_target::TargetRelations {
+                            self_store: Some(me),
+                            ..base.rel
+                        },
+                        ..base
                     };
                     ladder.send(IMBUE, &ctx, CastCommit::Spell);
                 })
@@ -9766,6 +9778,523 @@ mod tests {
                 }]
             ),
             "the form's cancel alone: {sent:?}"
+        );
+    }
+
+    /// One equipped item for the `Attributes & 0x200` press tests.
+    #[derive(Clone, Copy)]
+    struct PressHand {
+        guid: u64,
+        entry: u32,
+        class: u8,
+        subclass: u8,
+        enchant: u32,
+        duration: u32,
+        template_flags: u32,
+        flags: u32,
+        streamed: bool,
+    }
+
+    impl PressHand {
+        fn weapon(guid: u64, entry: u32) -> Self {
+            Self {
+                guid,
+                entry,
+                class: 2,
+                subclass: 0,
+                enchant: 0,
+                duration: 0,
+                template_flags: 0,
+                flags: 0,
+                streamed: true,
+            }
+        }
+        fn with_enchant(mut self, id: u32, duration: u32) -> Self {
+            self.enchant = id;
+            self.duration = duration;
+            self
+        }
+        fn with_class(mut self, class: u8, subclass: u8) -> Self {
+            self.class = class;
+            self.subclass = subclass;
+            self
+        }
+        fn tradeable(mut self) -> Self {
+            self.flags = 0x101;
+            self
+        }
+        fn with_flags(mut self, flags: u32) -> Self {
+            self.flags = flags;
+            self
+        }
+        fn unstreamed(mut self) -> Self {
+            self.streamed = false;
+            self
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum PressKind {
+        Spell,
+        ItemUse,
+    }
+
+    struct PressOutcome {
+        sent: Vec<ClientCommand>,
+        refusals: Vec<CastFail>,
+        parked: Option<(u32, u64)>,
+    }
+
+    const PRESS_SPELL: u32 = 8017;
+    const PRESS_ME: u64 = 7;
+    const TEMP_ENCHANT: u32 = benilla_formats::SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY;
+
+    /// Run one press of `def` (id `PRESS_SPELL`) through the ladder with the player wearing `main`
+    /// and `off`; return what went out, the refusals and the parked trade confirm.
+    fn press_imbue(
+        def: benilla_formats::SpellDisplay,
+        main: Option<PressHand>,
+        off: Option<PressHand>,
+        kind: PressKind,
+    ) -> PressOutcome {
+        use benilla_protocol::field as f;
+        let (mut world, rx) = world();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(PRESS_SPELL, def)].into_iter().collect(),
+        );
+        world.insert_resource(spells);
+        world.init_resource::<crate::ui_socket::SpellEnchantConfirm>();
+        // Enchant 99 binds the item; the other ids the tests use name no row.
+        world.insert_resource(crate::items::Enchants(
+            benilla_formats::EnchantCatalog::from_rows(
+                std::collections::HashMap::new(),
+                std::collections::HashMap::new(),
+                std::collections::HashMap::from([(99u32, 1u32)]),
+            ),
+            Default::default(),
+        ));
+        let mut item_dbc = std::collections::HashMap::new();
+        let mut pairs = vec![
+            (f::FIELD_OBJECT_TYPE, 0x19),
+            (f::FIELD_UNIT_HEALTH, 100),
+            (f::FIELD_UNIT_MAXHEALTH, 100),
+        ];
+        let mut put = |world: &mut World, slot: u8, hand: Option<PressHand>| {
+            let Some(hand) = hand else { return };
+            let slot_field = f::player_inv_slot_field(slot);
+            pairs.push((slot_field, hand.guid as u32));
+            pairs.push((slot_field + 1, (hand.guid >> 32) as u32));
+            item_dbc.insert(
+                hand.entry,
+                benilla_formats::ItemDbcRow {
+                    class: hand.class,
+                    subclass: hand.subclass,
+                    ..Default::default()
+                },
+            );
+            let mut template = crate::items::test_template("Press weapon");
+            template.flags = hand.template_flags;
+            world
+                .resource_mut::<Items>()
+                .insert_template(hand.entry, Some(template));
+            if !hand.streamed {
+                return;
+            }
+            let enchant_id = f::item_enchant_field(1).expect("enchant slot 1");
+            let mut fields = vec![
+                (f::FIELD_OBJECT_TYPE, 0x3),
+                (f::FIELD_OBJECT_ENTRY, hand.entry),
+                (f::FIELD_ITEM_FLAGS, hand.flags),
+            ];
+            if hand.enchant != 0 {
+                fields.push((enchant_id, hand.enchant));
+            }
+            if hand.duration != 0 {
+                fields.push((enchant_id + 1, hand.duration));
+            }
+            if hand.flags & 0x101 != 0 {
+                fields.push((f::FIELD_ITEM_OWNER, PRESS_ME as u32));
+                fields.push((f::FIELD_ITEM_OWNER + 1, (PRESS_ME >> 32) as u32));
+            }
+            crate::items::test_spawn_item(
+                world,
+                hand.guid,
+                benilla_protocol::ObjectFields::from_pairs(&fields),
+                false,
+            );
+        };
+        put(&mut world, 15, main);
+        put(&mut world, 16, off);
+        let me: &'static crate::net::ObjectStore = Box::leak(Box::new(crate::net::ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&pairs),
+        )));
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
+        );
+        displays.item_dbc = item_dbc;
+        world.insert_resource(displays);
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let base = ctx();
+                let ctx = cast_target::CastContext {
+                    self_guid: Some(PRESS_ME),
+                    rel: cast_target::TargetRelations {
+                        self_store: Some(me),
+                        ..base.rel
+                    },
+                    ..base
+                };
+                match kind {
+                    PressKind::Spell => ladder.send_spell(PRESS_SPELL, &ctx, None),
+                    PressKind::ItemUse => ladder.send(
+                        PRESS_SPELL,
+                        &ctx,
+                        CastCommit::Item {
+                            bag_index: 0,
+                            slot: 0,
+                            entry: 0x9000,
+                            item_guid: 0x9001,
+                            on_object: None,
+                        },
+                    ),
+                }
+            })
+            .expect("the ladder runs as a one-shot system");
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        let refusals = crate::ui_action::take_refusals(&mut world);
+        let parked = world
+            .resource::<crate::ui_socket::SpellEnchantConfirm>()
+            .parked;
+        PressOutcome {
+            sent,
+            refusals,
+            parked,
+        }
+    }
+
+    /// The item guid a press sent: `CastSpellItem` or `UseItem`'s `Item` target.
+    fn sent_item_guid(outcome: &PressOutcome) -> Option<u64> {
+        outcome.sent.iter().find_map(|c| match c {
+            ClientCommand::CastSpellItem { item_guid, .. } => Some(*item_guid),
+            ClientCommand::UseItem {
+                target: benilla_protocol::messages::UseItemTarget::Item(guid),
+                ..
+            } => Some(*guid),
+            _ => None,
+        })
+    }
+
+    fn imbue_def(
+        targets: u32,
+        effects: [u32; 3],
+        misc: [i32; 3],
+        class: i32,
+        mask: u32,
+    ) -> benilla_formats::SpellDisplay {
+        benilla_formats::SpellDisplay {
+            targets,
+            attributes: 0x0005_0200,
+            effects,
+            effect_misc_value: misc,
+            equipped_item_class: class,
+            equipped_item_subclass_mask: mask,
+            ..Default::default()
+        }
+    }
+
+    /// One `Targets 0x10` imbue row with effect 54 in slot 0 and misc 5.
+    fn imbue_5() -> benilla_formats::SpellDisplay {
+        imbue_def(0x10, [TEMP_ENCHANT, 0, 0], [5, 0, 0], 2, 0)
+    }
+
+    /// The pick on the real press path (`0x80c990`-`0x80cadc`): bare hands, one enchanted, the
+    /// matching enchant and its duration compare, and the slot-15 fallback.
+    #[test]
+    fn an_imbue_picks_the_hand_12340_picks_on_the_press() {
+        let main = PressHand::weapon(0x4000_0000_0000_0a01, 0x1000);
+        let off = PressHand::weapon(0x4000_0000_0000_0a02, 0x1001);
+        let run = |main, off| press_imbue(imbue_5(), main, off, PressKind::Spell);
+        let guid_of = |outcome: &PressOutcome| {
+            assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+            sent_item_guid(outcome)
+        };
+        assert_eq!(
+            guid_of(&run(Some(main), Some(off))),
+            Some(main.guid),
+            "both enchant slots bare: main"
+        );
+        assert_eq!(
+            guid_of(&run(Some(main.with_enchant(7, 10)), Some(off))),
+            Some(off.guid),
+            "main enchanted, off bare: off"
+        );
+        for (main_dur, off_dur, want) in [
+            (20u32, 10u32, off.guid),
+            (10, 10, main.guid),
+            (10, 20, main.guid),
+            (u32::MAX, 0, main.guid),
+        ] {
+            assert_eq!(
+                guid_of(&run(
+                    Some(main.with_enchant(5, main_dur)),
+                    Some(off.with_enchant(5, off_dur))
+                )),
+                Some(want),
+                "this enchant on both, durations main {main_dur}, off {off_dur}"
+            );
+        }
+        assert_eq!(
+            guid_of(&run(
+                Some(main.with_enchant(5, 10)),
+                Some(off.with_enchant(7, 10))
+            )),
+            Some(main.guid),
+            "this enchant on main alone: main"
+        );
+        assert_eq!(
+            guid_of(&run(
+                Some(main.with_enchant(7, 10)),
+                Some(off.with_enchant(5, 10))
+            )),
+            Some(off.guid),
+            "this enchant on off alone: off"
+        );
+        let both_other = run(
+            Some(main.with_enchant(7, 10)),
+            Some(off.with_enchant(8, 10)),
+        );
+        assert!(both_other.parked.is_none());
+        assert_eq!(
+            guid_of(&both_other),
+            Some(main.guid),
+            "both with another enchant: slot 15 by the fallback"
+        );
+    }
+
+    /// The pick's class and subclass mask, an empty main hand, both empty, the effect order and
+    /// the mask-0 exemption (`0x80c9c3`-`0x80ca13`, `0x80ca97`).
+    #[test]
+    fn an_imbue_filters_hands_and_walks_each_effect_54() {
+        let main = PressHand::weapon(0x4000_0000_0000_0b01, 0x1100);
+        let off = PressHand::weapon(0x4000_0000_0000_0b02, 0x1101);
+        let weapon_mask = 1u32 << 0;
+        let def = || imbue_def(0x10, [TEMP_ENCHANT, 0, 0], [5, 0, 0], 2, weapon_mask);
+        let shield = PressHand::weapon(0x4000_0000_0000_0b03, 0x1102)
+            .with_class(4, 6)
+            .with_enchant(7, 10);
+        let outcome = press_imbue(
+            def(),
+            Some(main.with_enchant(7, 10)),
+            Some(shield),
+            PressKind::Spell,
+        );
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(main.guid),
+            "a shield off the weapon mask drops, so the enchanted main is the only hand"
+        );
+        let outcome = press_imbue(def(), None, Some(off), PressKind::Spell);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(off.guid),
+            "a fitting off hand with an empty main is picked"
+        );
+        let outcome = press_imbue(def(), None, None, PressKind::Spell);
+        assert!(sent_item_guid(&outcome).is_none(), "{:?}", outcome.sent);
+        assert_eq!(
+            outcome.refusals,
+            vec![CastFail::local(
+                PRESS_SPELL,
+                cast_target::ERR_MAINHAND_EMPTY
+            )],
+            "both hands empty: the weapon-hand-empty refusal"
+        );
+        // Mask 0 drops neither hand, whatever the class: a class-4 main stays the main.
+        let mask_zero = imbue_def(0x10, [TEMP_ENCHANT, 0, 0], [5, 0, 0], 2, 0);
+        let armour = PressHand::weapon(0x4000_0000_0000_0b04, 0x1103).with_class(4, 6);
+        let outcome = press_imbue(mask_zero, Some(armour), Some(off), PressKind::Spell);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(armour.guid),
+            "mask 0 keeps a class-mismatched hand"
+        );
+        // Effect 54 in slot 1 reads slot 1's misc value.
+        let second = imbue_def(0x10, [1, TEMP_ENCHANT, 0], [99, 5, 0], 2, 0);
+        let outcome = press_imbue(
+            second,
+            Some(main.with_enchant(7, 10)),
+            Some(off.with_enchant(5, 10)),
+            PressKind::Spell,
+        );
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(off.guid),
+            "effect 54 in the second slot uses that slot's misc value"
+        );
+        // Two 54 slots: the first matches neither hand; the second matches off.
+        let two = imbue_def(0x10, [TEMP_ENCHANT, TEMP_ENCHANT, 0], [99, 5, 0], 2, 0);
+        let outcome = press_imbue(
+            two,
+            Some(main.with_enchant(7, 10)),
+            Some(off.with_enchant(5, 10)),
+            PressKind::Spell,
+        );
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(off.guid),
+            "two effect-54 slots: only the second matches"
+        );
+    }
+
+    /// A lure used from a bag picks the fishing pole, and with a sword its mask drops the sword
+    /// so the slot-15 fallback sends it (`0x80c9d3`-`0x80ca10`, `0x80cae2`-`0x80cb40`).
+    #[test]
+    fn a_lure_from_the_bag_picks_the_pole_and_falls_back_to_the_sword() {
+        let lure = || imbue_def(0x10, [TEMP_ENCHANT, 0, 0], [5, 0, 0], 2, 1 << 20);
+        let pole = PressHand::weapon(0x4000_0000_0000_0c01, 0x1200).with_class(2, 20);
+        let sword = PressHand::weapon(0x4000_0000_0000_0c02, 0x1201).with_class(2, 0);
+        let outcome = press_imbue(lure(), Some(pole), None, PressKind::ItemUse);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(pole.guid),
+            "a lure with a fishing pole lands on the pole"
+        );
+        assert!(matches!(
+            outcome.sent.as_slice(),
+            [ClientCommand::UseItem { .. }]
+        ));
+        let outcome = press_imbue(lure(), Some(sword), None, PressKind::ItemUse);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(sword.guid),
+            "a lure with a sword sends the sword by the slot-15 fallback"
+        );
+        assert!(matches!(
+            outcome.sent.as_slice(),
+            [ClientCommand::UseItem { .. }]
+        ));
+        // A spell with the attribute and no effect 54 always takes the fallback path.
+        let no_54 = imbue_def(0x10, [6, 0, 0], [0, 0, 0], 2, 0);
+        let outcome = press_imbue(no_54, Some(sword), None, PressKind::Spell);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(sent_item_guid(&outcome), Some(sword.guid));
+    }
+
+    /// The `0x80ca9f` trade popup is asked of a picked hand only, never of the slot-15 fallback.
+    #[test]
+    fn the_trade_popup_is_asked_of_a_picked_hand_only() {
+        let main = PressHand::weapon(0x4000_0000_0000_0d01, 0x1300).tradeable();
+        let off = PressHand::weapon(0x4000_0000_0000_0d02, 0x1301);
+        let outcome = press_imbue(imbue_5(), Some(main), None, PressKind::Spell);
+        assert!(outcome.sent.is_empty(), "{:?}", outcome.sent);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            outcome.parked,
+            Some((PRESS_SPELL, main.guid)),
+            "a picked bound-tradeable item parks the cast and asks"
+        );
+        // Both hands enchanted with another id: the fallback is slot 15, and it asks nothing.
+        let outcome = press_imbue(
+            imbue_5(),
+            Some(main.with_enchant(7, 10)),
+            Some(off.with_enchant(8, 10)),
+            PressKind::Spell,
+        );
+        assert_eq!(outcome.parked, None, "the fallback never asks the popup");
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(main.guid),
+            "the fallback sends slot 15's raw guid"
+        );
+    }
+
+    /// The `0x80ca9f` gate reads bound as `0x708520` does (flag 1 or a binding enchant) and
+    /// permanently bound as `0x708b40` does (flag 0x100, ours, window open).
+    #[test]
+    fn the_trade_popup_reads_bound_from_a_binding_enchant_too() {
+        let binding = PressHand::weapon(0x4000_0000_0000_0d11, 0x1310).with_enchant(99, 10);
+        let outcome = press_imbue(
+            imbue_5(),
+            Some(binding.with_flags(0x100)),
+            None,
+            PressKind::Spell,
+        );
+        assert!(outcome.sent.is_empty(), "{:?}", outcome.sent);
+        assert_eq!(
+            outcome.parked,
+            Some((PRESS_SPELL, binding.guid)),
+            "a binding enchant with flag 0x100 and no bound bit still asks the popup"
+        );
+        let outcome = press_imbue(imbue_5(), Some(binding.tradeable()), None, PressKind::Spell);
+        assert!(outcome.sent.is_empty(), "{:?}", outcome.sent);
+        assert_eq!(
+            outcome.parked,
+            Some((PRESS_SPELL, binding.guid)),
+            "and the bound bit with a binding enchant still asks it"
+        );
+        let plain = PressHand::weapon(0x4000_0000_0000_0d12, 0x1311).with_enchant(7, 10);
+        let outcome = press_imbue(
+            imbue_5(),
+            Some(plain.with_flags(0x100)),
+            None,
+            PressKind::Spell,
+        );
+        assert_eq!(
+            outcome.parked, None,
+            "neither bound bit nor binding enchant"
+        );
+        assert_eq!(sent_item_guid(&outcome), Some(plain.guid));
+    }
+
+    /// The pick sees streamed item objects only (`0x80c9a9`, `0x80c9b4`): an off-hand guid
+    /// without its object is no candidate.
+    #[test]
+    fn an_unstreamed_off_hand_item_is_no_candidate() {
+        let main = PressHand::weapon(0x4000_0000_0000_0e01, 0x1400);
+        let off = PressHand::weapon(0x4000_0000_0000_0e02, 0x1401)
+            .with_enchant(5, 10)
+            .unstreamed();
+        let outcome = press_imbue(imbue_5(), Some(main), Some(off), PressKind::Spell);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(main.guid),
+            "the unstreamed off hand is ignored, leaving main"
+        );
+        let outcome = press_imbue(imbue_5(), None, Some(off), PressKind::Spell);
+        assert!(sent_item_guid(&outcome).is_none(), "{:?}", outcome.sent);
+        assert_eq!(
+            outcome.refusals,
+            vec![CastFail::local(
+                PRESS_SPELL,
+                cast_target::ERR_MAINHAND_EMPTY
+            )],
+            "no streamed hand and an empty slot 15 refuses"
+        );
+    }
+
+    /// A petition item's readers answer no enchant (`0x518b36`, `0x5e82a6`).
+    #[test]
+    fn a_petition_weapons_enchants_read_zero() {
+        let main = PressHand::weapon(0x4000_0000_0000_0f01, 0x1500).with_enchant(5, 10);
+        let mut petition = PressHand::weapon(0x4000_0000_0000_0f02, 0x1501).with_enchant(5, 10);
+        petition.template_flags = benilla_protocol::messages::ITEM_FLAG_PETITION;
+        let outcome = press_imbue(imbue_5(), Some(main), Some(petition), PressKind::Spell);
+        assert!(outcome.refusals.is_empty(), "{:?}", outcome.refusals);
+        assert_eq!(
+            sent_item_guid(&outcome),
+            Some(petition.guid),
+            "a petition off hand reads no enchant, so the enchanted main's equal-duration off is bare and picked"
         );
     }
 }

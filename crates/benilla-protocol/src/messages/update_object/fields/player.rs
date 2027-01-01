@@ -62,6 +62,12 @@ impl ObjectFields {
             .map(|id| id as i32)
             .filter(|&id| id != 0)
     }
+    /// `ITEM_FIELD_ENCHANTMENT + 3*slot + 1` (`0x5e82b0`): the enchant slot's duration field as the server last sent it.
+    pub fn item_enchant_duration(&self, slot: u8) -> u32 {
+        item_enchant_index(slot)
+            .and_then(|i| self.get_u32(i + 1))
+            .unwrap_or(0)
+    }
     /// `ITEM_FIELD_ENCHANTMENT + 3*slot + 2` (`0x5e82c0`): charges left, shown as `" (N Charges)"`
     /// if nonzero. The tooltip skips the duration; a countdown comes from
     /// `SMSG_ITEM_ENCHANT_TIME_UPDATE`.

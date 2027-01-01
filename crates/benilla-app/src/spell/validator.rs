@@ -1399,7 +1399,6 @@ mod tests {
                 group: Default::default(),
             },
             range: crate::spell::cast_target::RangeInputs::default(),
-            main_hand_item: None,
             self_auras: None,
             self_owner_auras: None,
             target_auras: None,

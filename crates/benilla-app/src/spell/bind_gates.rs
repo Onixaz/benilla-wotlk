@@ -380,7 +380,7 @@ mod tests {
             let candidates = CastCandidates {
                 selection: Some(if selection_is_self { ME } else { THEM }),
                 caster: Some(ME),
-                main_hand_item: None,
+                hands: None,
             };
             resolve_cast_target(Some(def), &candidates, auto_self_cast, &rel)
         }
