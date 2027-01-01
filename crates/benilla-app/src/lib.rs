@@ -100,7 +100,6 @@ mod nameplates;
 mod names;
 mod net;
 mod npc_text;
-mod occlusion;
 mod outdoor_pvp;
 mod pending_item_ops;
 /// Ships in part (the FPS journal and the clocks it reads); the rest is `dev`.
@@ -483,6 +482,7 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>) -> AppExit {
     // The engine as one group; `world_plugins.rs` has its load-bearing ordering edges and what it
     // leaves out (`pipe_warm`).
     .add_plugins(benilla_world::world_plugins::WorldPlugins)
+    .add_plugins(benilla_scene::ScenePlugins)
     // The instruments, which the engine group does not carry; `--no-default-features` compiles them
     // all out (see `dev.rs`).
     .add_plugins(dev::DevToolsPlugin)

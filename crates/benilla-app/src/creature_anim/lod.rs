@@ -257,12 +257,7 @@ mod tests {
     /// [`bare_app`] with the scene's culls and key walk (`crate::scene_keys`).
     fn scene_app() -> App {
         let mut app = bare_app();
-        app.init_resource::<crate::scene_keys::AnimateList>();
-        app.init_resource::<benilla_world::scene_list::GroupCulls>();
-        app.init_resource::<benilla_world::scene_doodads::SceneDoodads>();
-        app.init_resource::<benilla_world::ext_shadow::EntityCasts>();
-        app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
-        app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
+        crate::scene_keys::init_cull(app.world_mut());
         app.add_systems(
             PostUpdate,
             crate::scene_keys::cull_scene_anim_list
@@ -823,7 +818,7 @@ mod tests {
         fn scene_with_wall(with_wall: bool) -> (App, Entity) {
             let mut app = scene_app();
             spawn_placed_camera(&mut app);
-            app.init_resource::<benilla_world::occlusion::WorldCulling>();
+            app.init_resource::<benilla_scene::occlusion::WorldCulling>();
             app.init_resource::<benilla_world::schedule::WorldLive>();
             app.insert_resource(benilla_world::world_map::CurrentMap(0));
             app.world_mut()
@@ -835,7 +830,7 @@ mod tests {
                 horizon_scale: 3.0,
             });
             app.world_mut()
-                .resource_mut::<benilla_world::occlusion::OcclusionQueries>()
+                .resource_mut::<benilla_scene::occlusion::OcclusionQueries>()
                 .set_tables(&[], &[]);
             if with_wall {
                 let verts: &'static [[f32; 3]] = Box::leak(
@@ -848,8 +843,8 @@ mod tests {
                     .to_vec()
                     .into_boxed_slice(),
                 );
-                let vols: &'static [benilla_world::occlusion::VolumeDef] = Box::leak(
-                    vec![benilla_world::occlusion::VolumeDef {
+                let vols: &'static [benilla_scene::occlusion::VolumeDef] = Box::leak(
+                    vec![benilla_scene::occlusion::VolumeDef {
                         map_id: 0,
                         flags: 0,
                         verts,
@@ -857,12 +852,12 @@ mod tests {
                     .into_boxed_slice(),
                 );
                 app.world_mut()
-                    .resource_mut::<benilla_world::occlusion::OcclusionQueries>()
+                    .resource_mut::<benilla_scene::occlusion::OcclusionQueries>()
                     .set_tables(vols, &[]);
             }
             app.add_systems(
                 PostUpdate,
-                crate::occlusion::build_occlusion_queries
+                benilla_scene::occlusion::build_occlusion_queries
                     .after(benilla_world::schedule::SceneModels)
                     .before(crate::scene_keys::cull_scene_anim_list),
             );

@@ -10,28 +10,7 @@ use bevy::ecs::system::RunSystemOnce;
 /// An app running the scene gate, the clip clock advance and the pose evaluator over a manual
 /// 100 ms clock.
 fn attached_pose_app() -> App {
-    use bevy::time::TimeUpdateStrategy;
-
-    let mut app = App::new();
-    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
-    app.init_asset::<benilla_assets::WmoModel>()
-        .init_resource::<ViewDistance>()
-        .init_resource::<AnimClock>();
-    app.add_message::<AnimSoundEvent>();
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(
-        std::time::Duration::from_millis(100),
-    ));
-    crate::scene_keys::plugin(&mut app);
-    app.add_systems(
-        PostUpdate,
-        (
-            benilla_world::rig_anim::advance_anim_clock,
-            benilla_world::rig_anim::evaluate_rig_poses,
-        )
-            .chain()
-            .in_set(AnimationSystems),
-    );
-    app
+    super::attached_tests::chain_app()
 }
 
 /// A constant attachment visibility track for attachment id 0.
@@ -263,13 +242,7 @@ fn effects_app() -> App {
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
     app.init_asset::<benilla_assets::WmoModel>();
     app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
-    app.init_resource::<ViewDistance>();
-    app.init_resource::<AnimateList>();
-    app.init_resource::<benilla_world::scene_list::GroupCulls>();
-    app.init_resource::<benilla_world::scene_doodads::SceneDoodads>();
-    app.init_resource::<benilla_world::ext_shadow::EntityCasts>();
-    app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
-    app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
+    crate::scene_keys::init_cull(app.world_mut());
     app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
     app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
     app.init_resource::<benilla_world::rig_palette::RigPalettes>();
