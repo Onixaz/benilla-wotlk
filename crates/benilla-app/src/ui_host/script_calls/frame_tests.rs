@@ -759,6 +759,14 @@ fn a_fed_items_clear_lands_before_the_world_clicks_payload_leg() {
             )]),
         }),
     );
+    // Held with no feed, the food would prompt: its template is cached.
+    rig.vm().set_item_template(
+        FOOD,
+        benilla_ui::script::ItemTemplateView {
+            name: "Food".into(),
+            ..Default::default()
+        },
+    );
     rig.fixture_lua(
         r#"CONFIRMS = 0
            local f = CreateFrame("Frame")
