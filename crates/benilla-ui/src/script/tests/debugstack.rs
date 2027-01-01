@@ -73,3 +73,41 @@ fn debugstack_stops_reading_at_12340s_first_non_number() {
     assert!(!b.is_empty());
     assert!(a.ends_with(&b), "{a:?} / {b:?}");
 }
+
+/// The frame's description names a call only for a `namewhat` starting with `f`, `g`, `l` or `m`
+/// (`0x817b11`, table `0x817be4`): a call through an upvalue takes the `what` arm, `in function
+/// <source:line>`, where a global, local or field call is named.
+#[test]
+fn debugstack_leaves_12340s_upvalue_calls_unnamed() {
+    let s = script();
+    let first = |chunk: &str| -> String {
+        let trace = s
+            .eval::<String>(chunk)
+            .unwrap_or_else(|e| panic!("{chunk}: {e}"));
+        trace.lines().next().unwrap_or_default().to_string()
+    };
+    let upvalue = first(
+        "local function inner() return debugstack() end \
+         local function outer() local r = inner() return r end \
+         local r = outer() return r",
+    );
+    assert!(
+        upvalue.contains(" in function <") && !upvalue.contains("inner"),
+        "{upvalue:?}"
+    );
+    let local = first("local function inner() return debugstack() end local r = inner() return r");
+    assert!(local.ends_with(" in function `inner'"), "{local:?}");
+    let global = first(
+        "function BenillaProbeGlobal() return debugstack() end \
+         local function outer() local r = BenillaProbeGlobal() return r end \
+         local r = outer() return r",
+    );
+    assert!(
+        global.ends_with(" in function `BenillaProbeGlobal'"),
+        "{global:?}"
+    );
+    let field = first(
+        "local t = {} function t.probe() return debugstack() end local r = t.probe() return r",
+    );
+    assert!(field.ends_with(" in function `probe'"), "{field:?}");
+}

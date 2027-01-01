@@ -59,7 +59,13 @@ pub(super) fn sandbox(lua: &Lua) -> mlua::Result<()> {
             let start = numbers.next().unwrap_or(1);
             let count1 = numbers.next().unwrap_or(12);
             let count2 = numbers.next().unwrap_or(10);
-            Ok(traceback_frames(lua, start, count1, count2))
+            Ok(traceback_frames(
+                lua,
+                start,
+                count1,
+                count2,
+                FrameNames::Debugstack,
+            ))
         })?,
     )?;
 
@@ -254,7 +260,7 @@ pub(super) fn pcall_outcome((ok, err): (bool, Value)) -> mlua::Result<()> {
 /// the registered `seterrorhandler` callback synchronously while the raising stack is still live
 /// (`0x819730`), so `debugstack` and `debuglocals` inside it see the failing frame.
 fn error_with_traceback(lua: &Lua, e: Value) -> mlua::Result<Value> {
-    let frames = traceback_frames(lua, 1, 12, 10);
+    let frames = traceback_frames(lua, 1, 12, 10, FrameNames::Stock);
     let frames: Vec<&str> = frames.lines().collect();
     let traceback = format!("stack traceback:\n\t{}", frames.join("\n\t"));
     let bare = match &e {
@@ -1097,10 +1103,20 @@ const CHUNKID_KEEP: usize = 52;
 /// What `[string "…"]` costs the budget in the third `luaO_chunkid` arm.
 const STRING_CHUNK_OVERHEAD: usize = 17;
 
+/// How a frame with a name is described. `Debugstack` is 12340's: its description switch names a
+/// frame only for a `namewhat` starting with `f`, `g`, `l` or `m` (`0x817b11`, table `0x817be4`:
+/// field, for iterator, global, local, method), so an upvalue's call takes the arms below.
+/// `Stock` is stock 5.1's traceback, which names every frame with a `namewhat`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameNames {
+    Debugstack,
+    Stock,
+}
+
 /// One `debugstack` frame, `short_src ":" [currentline ":"] DESC`, the caller pushing its `\n`.
 /// DESC is `` in function `%s' `` for a named frame (``), else by `what`: `" in main
 /// chunk"` (``), `" ?"` for C or a tail call (``), or `" in function <%s:%d>"` (``).
-fn traceback_frame(d: &mlua::Debug) -> String {
+fn traceback_frame(d: &mlua::Debug, names_by: FrameNames) -> String {
     let src = d.source();
     let names = d.names();
     let short = src
@@ -1119,8 +1135,14 @@ fn traceback_frame(d: &mlua::Debug) -> String {
     // A tail call has nothing to name it from and takes the `" ?"` arm, known by its `what` or as
     // the `(tail call)` pseudo-frame.
     let tail_call = src.what == "t" || short == "(tail call)";
+    let named = match names_by {
+        FrameNames::Stock => true,
+        FrameNames::Debugstack => names
+            .name_what
+            .is_some_and(|w| matches!(w.as_bytes().first(), Some(b'f' | b'g' | b'l' | b'm'))),
+    };
     match names.name.as_deref() {
-        Some(name) if !name.is_empty() && !tail_call => {
+        Some(name) if !name.is_empty() && !tail_call && named => {
             line.push_str(" in function `");
             line.push_str(name);
             line.push('\'');
@@ -1145,7 +1167,13 @@ fn traceback_frame(d: &mlua::Debug) -> String {
 /// on a two-deep stack, not one. The levels are 12340's 32-bit ints (`0x817a44`-`0x817a68`): the
 /// sums wrap, the limit is compared unsigned, and a negative level is a lost tail call's frame, as
 /// `lua_getstack` answers one (`0x84fea2`).
-fn traceback_frames(lua: &Lua, start: i32, count1: i32, count2: i32) -> String {
+fn traceback_frames(
+    lua: &Lua,
+    start: i32,
+    count1: i32,
+    count2: i32,
+    names_by: FrameNames,
+) -> String {
     // mlua hands `lua_getstack` its level `as c_int`, the low 32 bits: the same int.
     let at = |level: i32| level as u32 as usize;
     let exists = |level: i32| lua.inspect_stack(at(level), |_| ()).is_some();
@@ -1168,7 +1196,9 @@ fn traceback_frames(lua: &Lua, start: i32, count1: i32, count2: i32) -> String {
             }
             continue;
         }
-        if let Some(f) = lua.inspect_stack(at(level.wrapping_sub(1)), traceback_frame) {
+        if let Some(f) =
+            lua.inspect_stack(at(level.wrapping_sub(1)), |d| traceback_frame(d, names_by))
+        {
             // Stop before `protected_call`'s internal Lua `xpcall` wrapper so neither host
             // tracebacks nor `debugstack` expose `handler_pcall` / `xpcall` / its thunk tail call.
             if f.starts_with(plumbing) {
