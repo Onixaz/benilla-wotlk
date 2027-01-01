@@ -103,6 +103,8 @@ impl PetSlotWalk<'_, '_> {
             party: crate::target::party_of(self.group.as_deref()),
             cooldowns,
             spell_mods,
+            // The pet is not the active player: no totem branch runs for its costs.
+            cost: crate::spell::usable::PowerCostCtx::NONE,
             predicted: crate::spell::usable::Predicted::read(self.cvars.as_deref()),
             carried: &std::collections::HashMap::new(),
             tool_categories: None,

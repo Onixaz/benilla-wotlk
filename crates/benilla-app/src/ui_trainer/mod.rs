@@ -492,6 +492,7 @@ impl TrainerLive<'_, '_> {
         known: &BTreeSet<u32>,
         waits: Option<&mut crate::items::RecordWaits>,
         global: &dyn Fn(&str) -> Option<String>,
+        cost_ctx: &crate::spell::usable::PowerCostCtx,
     ) -> Option<String> {
         let wire = self.open.services.get(position)?;
         let spells = self.spells.as_deref()?;
@@ -504,7 +505,7 @@ impl TrainerLive<'_, '_> {
             let fallback = crate::spell::SpellModifiers::default();
             let mods = self.spell_mods.as_deref().unwrap_or(&fallback);
             let cost = |d: &benilla_formats::SpellDisplay| {
-                crate::spell::usable::power_cost(d, store, mods) as i32
+                crate::spell::usable::power_cost(d, store, mods, cost_ctx) as i32
             };
             let caster = crate::spell::text_caster::untracked(
                 store,

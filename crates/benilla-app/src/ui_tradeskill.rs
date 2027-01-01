@@ -697,6 +697,9 @@ fn refresh_system(
     recipes: Res<TradeSkillRecipes>,
     live: TradeSkillLive,
     actions: Option<Res<PlayerActions>>,
+    slots: Option<Res<crate::ui_action::ActionSlots>>,
+    bound: Option<Res<crate::ui_macro::MacroBoundSpells>>,
+    pet_bar: Option<Res<crate::ui_pet::PetBar>>,
     mut waits: Option<NonSendMut<RecordWaits>>,
     mut ui: Option<ResMut<UiEvents>>,
 ) {
@@ -729,7 +732,9 @@ fn refresh_system(
         lua.as_ref()
             .and_then(|lua| benilla_ui::strings::global(lua, key))
     };
-    let passes = |spell: u32| live.filter_spell(spell, min, max, name.as_deref(), known, &global);
+    let cost = live.cost_ctx(slots.as_deref(), bound.as_deref(), pet_bar.as_deref());
+    let passes =
+        |spell: u32| live.filter_spell(spell, min, max, name.as_deref(), known, &global, &cost);
     let fired = open.list.refresh(full, rows, &passes);
     debug!(
         "ui_tradeskill: rebuild (full {full}) of line {line}: {} entr(ies), {} record(s) in flight",
@@ -835,6 +840,23 @@ impl TradeSkillLive<'_, '_> {
     fn asked(&self, entry: u32) -> Option<&ItemInfo> {
         let (items, commands) = (self.items.as_deref()?, self.commands.as_deref()?);
         items.template(entry, 0, commands)
+    }
+
+    /// The power cost's live inputs at the call: the bar's slots and bindings, the spell catalog
+    /// and the worn items, borrowed together.
+    pub(crate) fn cost_ctx<'a>(
+        &'a self,
+        slots: Option<&'a crate::ui_action::ActionSlots>,
+        bound: Option<&'a crate::ui_macro::MacroBoundSpells>,
+        pet_bar: Option<&'a crate::ui_pet::PetBar>,
+    ) -> crate::spell::usable::PowerCostCtx<'a> {
+        crate::spell::usable::PowerCostCtx {
+            slots,
+            bound,
+            pet_bar,
+            catalog: self.spells.as_deref().map(|s| &s.catalog),
+            items: self.items.as_deref(),
+        }
     }
 
     /// The open line's recipes as the rebuild files them (`0x5dd5a0`), entry i of the line's
@@ -1167,6 +1189,7 @@ impl TradeSkillLive<'_, '_> {
         spell_id: u32,
         known: &std::collections::BTreeSet<u32>,
         global: &dyn Fn(&str) -> Option<String>,
+        cost_ctx: &crate::spell::usable::PowerCostCtx,
     ) -> Option<String> {
         let spells = self.spells.as_deref()?;
         let d = spells.catalog.get(spell_id)?;
@@ -1178,7 +1201,8 @@ impl TradeSkillLive<'_, '_> {
         let operands = crate::spell::text_caster::Operands::of(Some(store), items);
         let fallback = crate::spell::SpellModifiers::default();
         let mods = self.spell_mods.as_deref().unwrap_or(&fallback);
-        let cost = |d: &SpellDisplay| crate::spell::usable::power_cost(d, store, mods) as i32;
+        let cost =
+            |d: &SpellDisplay| crate::spell::usable::power_cost(d, store, mods, cost_ctx) as i32;
         let caster = crate::spell::text_caster::untracked(
             store,
             (known, self.me().and_then(|(_, auras)| auras)),
@@ -1217,6 +1241,7 @@ impl TradeSkillLive<'_, '_> {
         name: Option<&str>,
         known: &std::collections::BTreeSet<u32>,
         global: &dyn Fn(&str) -> Option<String>,
+        cost_ctx: &crate::spell::usable::PowerCostCtx,
     ) -> bool {
         let Some(d) = self.spells.as_deref().and_then(|s| s.catalog.get(spell_id)) else {
             return false;
@@ -1233,7 +1258,7 @@ impl TradeSkillLive<'_, '_> {
         };
         // The text filter (`0x5dc110`) folds each text for case and accents before its search (`0x5dc24f` -> `0x7e11d0`).
         let hit = |text: &str| benilla_ui::locale::fold_case_accent(text).contains(name);
-        let spell_text = |id: u32| self.description(id, known, global);
+        let spell_text = |id: u32| self.description(id, known, global, cost_ctx);
         if let Some(t) = product {
             let mut texts = Vec::new();
             product_texts(t, global, &spell_text, &mut texts);
@@ -1976,7 +2001,15 @@ mod tests {
                     .run_system_cached_with(
                         |In((spell, needle)): In<(u32, String)>, live: TradeSkillLive| {
                             let empty = std::collections::BTreeSet::new();
-                            live.filter_spell(spell, 0, 0, Some(&needle), &empty, &|_| None)
+                            live.filter_spell(
+                                spell,
+                                0,
+                                0,
+                                Some(&needle),
+                                &empty,
+                                &|_| None,
+                                &crate::spell::usable::PowerCostCtx::NONE,
+                            )
                         },
                         (spell, needle),
                     )

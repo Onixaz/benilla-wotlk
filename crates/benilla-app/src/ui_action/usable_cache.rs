@@ -315,6 +315,8 @@ pub(crate) struct Reads<'a, 'w, 's> {
     /// `autoSelfCast`, for the target leg's fallback to the player.
     auto_self_cast: bool,
     names: Option<&'a crate::names::NameCache>,
+    /// The power cost's live inputs, borrowed once for the walk.
+    cost: usable::PowerCostCtx<'a>,
 }
 
 impl UsableWorld<'_> {
@@ -419,6 +421,13 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             in_arena: self.world.in_arena(),
             auto_self_cast: self.world.auto.self_cast(),
             names: self.world.names.as_deref(),
+            cost: usable::PowerCostCtx {
+                slots: Some(slots),
+                bound: self.bound,
+                pet_bar: self.pet_bar,
+                catalog: Some(&spells.catalog),
+                items: Some(items),
+            },
         })
     }
 }
@@ -479,7 +488,7 @@ impl usable::UnitStoreLookup for Reads<'_, '_, '_> {
     }
 }
 
-impl Reads<'_, '_, '_> {
+impl<'a, 'w, 's> Reads<'a, 'w, 's> {
     /// The active player and its auras, the target leg's `autoSelfCast` unit.
     fn active_player(&self) -> usable::ActivePlayer<'_> {
         usable::ActivePlayer {
@@ -511,6 +520,7 @@ impl Reads<'_, '_, '_> {
             item_dbc: self.item_dbc,
             carried_tools: &self.carried_tools,
             spell_mods: self.mods,
+            cost: self.cost,
             predicted: self.predicted,
             runes: self.rune_check,
             combo_points: self.combo.0,
@@ -549,12 +559,23 @@ impl Reads<'_, '_, '_> {
         ))
     }
 
+    /// The power cost's live inputs, borrowed for one call.
+    fn cost(&self) -> usable::PowerCostCtx<'a> {
+        usable::PowerCostCtx {
+            slots: Some(self.slots),
+            bound: self.bound,
+            pet_bar: self.pet_bar,
+            catalog: Some(&self.spells.catalog),
+            items: Some(self.items),
+        }
+    }
+
     /// The power check alone (`0x8017e0`) for the player's spell.
     fn has_power(&self, store: &ObjectStore, d: &benilla_formats::SpellDisplay) -> bool {
         if d.power_type == usable::POWER_RUNE {
             self.rune_check.is_some_and(|r| r.has_runes(d, self.mods))
         } else {
-            usable::can_afford(d, store, self.mods, self.predicted)
+            usable::can_afford(d, store, self.mods, self.predicted, &self.cost())
         }
     }
 
@@ -740,6 +761,7 @@ impl Reads<'_, '_, '_> {
             item_dbc: None,
             carried_tools: &[],
             spell_mods: self.mods,
+            cost: self.cost(),
             predicted: self.predicted,
             runes: None,
             place: self.place.1,
@@ -776,7 +798,13 @@ impl Reads<'_, '_, '_> {
                         .objects
                         .entity(bar.spells.pet_guid)
                         .and_then(|e| self.stores.get(e).ok())?;
-                    return Some(usable::can_afford(d, pet, self.mods, self.predicted));
+                    return Some(usable::can_afford(
+                        d,
+                        pet,
+                        self.mods,
+                        self.predicted,
+                        &self.cost(),
+                    ));
                 }
                 _ => return None,
             },
@@ -792,7 +820,13 @@ impl Reads<'_, '_, '_> {
                         .objects
                         .entity(bar.spells.pet_guid)
                         .and_then(|e| self.stores.get(e).ok())?;
-                    return Some(usable::can_afford(d, pet, self.mods, self.predicted));
+                    return Some(usable::can_afford(
+                        d,
+                        pet,
+                        self.mods,
+                        self.predicted,
+                        &self.cost(),
+                    ));
                 }
                 entry.action()
             }

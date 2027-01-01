@@ -338,6 +338,7 @@ impl ItemSetLive<'_, '_> {
         spells: Option<&crate::ui_action::Spells>,
         known: &std::collections::BTreeSet<u32>,
         global: &dyn Fn(&str) -> Option<String>,
+        cost_ctx: &crate::spell::usable::PowerCostCtx,
     ) -> Option<benilla_ui::script::ItemSetView> {
         let row = self.sets.0.set(set_id)?;
         let (_, gender, operands) = token_reads(me, &self.items);
@@ -346,7 +347,7 @@ impl ItemSetLive<'_, '_> {
         let mods = &*self.spell_mods;
         let cost = |d: &benilla_formats::SpellDisplay| {
             me.map_or(d.mana_cost, |s| {
-                crate::spell::usable::power_cost(d, s, mods)
+                crate::spell::usable::power_cost(d, s, mods, cost_ctx)
             }) as i32
         };
         let auras = self.auras.single().ok();
@@ -535,6 +536,7 @@ impl ItemRecordLive<'_, '_> {
     }
 
     /// Item `id`'s record from the cache, `None` for a miss; `tooltip`, the VM's strings, adds the trigger spells' `$`-text and the reputation line, which only the tooltip prints.
+    #[allow(clippy::too_many_arguments)] // the `$`-token cost's context adds to the read's inputs
     pub(crate) fn view(
         &self,
         id: u32,
@@ -542,6 +544,7 @@ impl ItemRecordLive<'_, '_> {
         spells: Option<&crate::ui_action::Spells>,
         known: &std::collections::BTreeSet<u32>,
         tooltip: Option<benilla_ui::script::GlobalStrings<'_>>,
+        cost_ctx: &crate::spell::usable::PowerCostCtx,
     ) -> Option<benilla_ui::script::ItemTemplateView> {
         let t = self.items.template_cached(id)?;
         let skill_catalog = self.skill_lines.as_deref().map(|s| &*s.catalog);
@@ -573,7 +576,7 @@ impl ItemRecordLive<'_, '_> {
         // The tooltip's `$`-tokens read our fields, known spells and auras now.
         let operands = crate::spell::text_caster::Operands::of(me, &self.items);
         let cost = |d: &benilla_formats::SpellDisplay| {
-            crate::spell::usable::power_cost(d, store, mods) as i32
+            crate::spell::usable::power_cost(d, store, mods, cost_ctx) as i32
         };
         let auras = self.auras.single().ok();
         let caster = crate::spell::text_caster::untracked(
@@ -672,10 +675,14 @@ impl super::UseRefusal for UseReqs<'_, '_> {
         let store = self.me.iter().next()?;
         static NONE: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         let known = self.actions.as_deref().map_or(&NONE, |a| &a.spells);
-        let v =
-            self.records
-                .as_ref()?
-                .view(entry, Some(store), self.spells.as_deref(), known, None)?;
+        let v = self.records.as_ref()?.view(
+            entry,
+            Some(store),
+            self.spells.as_deref(),
+            known,
+            None,
+            &crate::spell::usable::PowerCostCtx::NONE,
+        )?;
         let me = &store.0;
         benilla_ui::script::item_use_refusal(&v, &ReqsOf(self, me), |id| {
             self.known_or_higher(me, id)

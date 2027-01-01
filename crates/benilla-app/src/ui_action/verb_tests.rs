@@ -1743,3 +1743,110 @@ fn the_arena_leg_skips_a_missing_template_or_map_row() {
         "no Map.dbc row for the current map: no arena"
     );
 }
+
+/// A totem call on the bar reads the summed cost in the usable walk (`0x5aa470`, `0x5a9e20`):
+/// with 65 mana the 60-mana call is usable, and after a totem slot is swapped for a costlier
+/// totem the full walk reports not enough power; the slot write fires `ACTIONBAR_SLOT_CHANGED`.
+#[test]
+fn a_totem_call_s_usable_bytes_follow_the_summed_bar_cost() {
+    use crate::ui_script::live::UiEvents;
+    use benilla_formats::{SpellCatalog, SpellDisplay};
+    use benilla_protocol::messages::{ActionButton, ACTION_KIND_SPELL};
+    const CALL: u32 = 900_401;
+    const A: u32 = 900_402;
+    const B: u32 = 900_403;
+    const C: u32 = 900_404;
+    let totem = |id: u32, mana_cost: u32| {
+        (
+            id,
+            SpellDisplay {
+                id,
+                mana_cost,
+                attributes_ex7: 0x20,
+                ..Default::default()
+            },
+        )
+    };
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [
+            (
+                CALL,
+                SpellDisplay {
+                    id: CALL,
+                    mana_cost: 10,
+                    effects: [97, 0, 0],
+                    effect_misc_value: [0, 0, 0],
+                    effect_misc_value_b: [2, 0, 0],
+                    ..Default::default()
+                },
+            ),
+            totem(A, 30),
+            totem(B, 20),
+            totem(C, 60),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let mut actions = crate::ui_action::ActionSlots::default();
+    for (slot, id) in [(0u8, CALL), (132, A), (133, B)] {
+        actions.buttons.insert(
+            slot,
+            ActionButton {
+                slot,
+                action: id,
+                kind: ACTION_KIND_SPELL,
+            },
+        );
+    }
+    let mut app = App::new();
+    app.insert_resource(actions)
+        .init_resource::<PlayerActions>()
+        .init_resource::<crate::ui_macro::MacroBoundSpells>()
+        .insert_resource(spells)
+        .insert_resource(crate::spell::SpellModifiers::default())
+        .init_resource::<Cooldowns>()
+        .init_resource::<crate::ui_script::UiClock>()
+        .init_resource::<AutoRepeatActive>()
+        .init_resource::<crate::spell::PendingCast>()
+        .init_resource::<crate::spell::QueuedMeleeSpell>()
+        .init_resource::<crate::spell::ActiveChannel>()
+        .init_resource::<crate::spell::SpellTargeting>()
+        .init_resource::<crate::spell::HeldForPick>()
+        .init_resource::<Selection>()
+        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<crate::net::Reputations>()
+        .init_resource::<Items>()
+        .init_resource::<UiEvents>()
+        .insert_resource(NetCommands(tx));
+    let fields = benilla_protocol::ObjectFields::from_pairs(&[
+        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+        (benilla_protocol::field::FIELD_OBJECT_GUID, ME as u32),
+        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+        (benilla_protocol::field::FIELD_UNIT_LEVEL, 80),
+        (benilla_protocol::field::FIELD_UNIT_POWER1, 65),
+    ]);
+    let entity = app
+        .world_mut()
+        .spawn((SelfPlayer, ObjectStore(fields)))
+        .id();
+    register_self(&mut app, entity);
+    full_pass(&mut app);
+    let pair = |app: &mut App| -> (bool, bool) {
+        live_eval(
+            app,
+            "local u, oom = IsUsableAction(1) \
+             return u and true or false, oom and true or false",
+        )
+    };
+    assert_eq!(pair(&mut app), (true, false), "60 cost against 65 mana");
+    // The slot write (`0x5aae80`) fires `ACTIONBAR_SLOT_CHANGED` for the 1-based slot.
+    let packed = u32::from(ACTION_KIND_SPELL) << 24 | C;
+    crate::ui_action::slots::write(app.world_mut(), 133, packed);
+    let names = app.world().resource::<UiEvents>().names();
+    assert_eq!(names, ["ACTIONBAR_SLOT_CHANGED"]);
+    // The full walk recomputes every slot: 100 now exceeds the 65 mana.
+    full_pass(&mut app);
+    assert_eq!(pair(&mut app), (false, true), "100 cost against 65 mana");
+}

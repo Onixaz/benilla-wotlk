@@ -121,6 +121,10 @@ pub(crate) trait CallReads {
     fn items(&self) -> Option<&crate::items::Items> {
         None
     }
+    /// The power cost's live inputs (its totem branch's bar and catalog), `NONE` with no bar.
+    fn cost_ctx(&self) -> usable::PowerCostCtx<'_> {
+        usable::PowerCostCtx::NONE
+    }
 }
 
 /// The spell tables an answer reads.
@@ -303,8 +307,9 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
         };
         // The power-cost and per-second-cost reads (`0x7ff100`) over the shared display divisor; a
         // positive per-second cost is the funnel's.
+        let cost_ctx = self.reads.cost_ctx();
         let cost = caster.as_ref().map_or(d.mana_cost, |c| {
-            usable::power_cost_at(d, &c.store.0, c.level, mods)
+            usable::power_cost_at(d, &c.store.0, c.level, mods, &cost_ctx)
         });
         let skill_level = match (pet, caster.as_ref()) {
             (false, Some(c)) => crate::spell::player_spell_level(
@@ -507,6 +512,148 @@ mod tests {
             );
             assert_eq!(got, want);
         }
+    }
+
+    /// `GetSpellInfo` and `GameTooltip:SetSpellByID` through the VM with the live view lent: both
+    /// read the power cost's totem branch (`0x80154a`) off the bar, and again after a slot swap.
+    #[test]
+    fn the_cost_verbs_sum_the_totem_call_off_the_bar() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_protocol::field as f;
+        use benilla_protocol::messages::{ActionButton, ACTION_KIND_SPELL};
+        use bevy::prelude::{Transform, World};
+        let _data = benilla_formats::wow_data_or_skip!();
+        const CALL: u32 = 900_201;
+        const TOTEM_A: u32 = 900_202;
+        const TOTEM_B: u32 = 900_203;
+        const TOTEM_C: u32 = 900_204;
+        const ME: u64 = 0x10;
+        let totem = |id: u32, mana_cost: u32| {
+            (
+                id,
+                SpellDisplay {
+                    id,
+                    name: format!("Totem {id}"),
+                    mana_cost,
+                    attributes_ex7: 0x20,
+                    ..Default::default()
+                },
+            )
+        };
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = SpellCatalog::from_displays(
+            [
+                (
+                    CALL,
+                    SpellDisplay {
+                        id: CALL,
+                        name: "Call".into(),
+                        mana_cost: 10,
+                        effects: [97, 0, 0],
+                        effect_misc_value: [0, 0, 0],
+                        effect_misc_value_b: [2, 0, 0],
+                        ..Default::default()
+                    },
+                ),
+                totem(TOTEM_A, 30),
+                totem(TOTEM_B, 20),
+                totem(TOTEM_C, 60),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let mut actions = crate::ui_action::ActionSlots::default();
+        for (slot, id) in [(132u8, TOTEM_A), (133, TOTEM_B)] {
+            actions.buttons.insert(
+                slot,
+                ActionButton {
+                    slot,
+                    action: id,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        }
+        let mut world = World::new();
+        world.insert_resource(spells);
+        world.insert_resource(SpellModifiers::default());
+        world.insert_resource(crate::items::Items::default());
+        world.insert_resource(actions);
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        world.insert_resource(crate::net::NetCommands(tx));
+        world.init_resource::<crate::names::NameCache>();
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.init_resource::<crate::net::GuidIndex>();
+        let fields = benilla_protocol::ObjectFields::from_pairs(&[
+            (f::FIELD_OBJECT_TYPE, 0x19),
+            (f::FIELD_OBJECT_GUID, ME as u32),
+            (f::FIELD_OBJECT_GUID + 1, (ME >> 32) as u32),
+            (f::FIELD_UNIT_HEALTH, 100),
+            (f::FIELD_UNIT_MAXHEALTH, 100),
+            (f::FIELD_UNIT_LEVEL, 80),
+            (f::FIELD_UNIT_POWER1, 100),
+        ]);
+        let entity = world
+            .spawn((
+                crate::net::SelfPlayer,
+                crate::net::ObjectStore(fields),
+                Transform::default(),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, entity);
+        let mut script = UiScript::new().expect("VM");
+        crate::ui_script::load_ui_for_test(&script, "Interface\\FrameXML\\GlobalStrings.lua");
+        script.set_spellbook(benilla_ui::script::SpellBookState {
+            tabs: Vec::new(),
+            slots: vec![benilla_ui::script::SpellSlotView {
+                spell_id: CALL,
+                name: "Call".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        world.insert_non_send_resource(script);
+        let read = |world: &mut World, n: u32| -> (f64, String) {
+            let lua = format!(
+                r#"
+                local _, _, _, cost = GetSpellInfo(900201)
+                local a = CreateFrame("Button", "SB{n}")
+                a:SetPoint("CENTER", 0, 0)
+                local tt = CreateFrame("GameTooltip", "TT{n}")
+                tt:SetOwner(a, "ANCHOR_RIGHT")
+                tt:SetSpellByID(900201)
+                local out = {{}}
+                for i = 1, tt:NumLines() do
+                    out[#out + 1] = (_G["TT{n}TextLeft" .. i]:GetText() or "")
+                end
+                return cost, table.concat(out, "|")
+                "#
+            );
+            crate::ui_script::live::with_live_world(world, |s| {
+                s.eval::<(f64, String)>(&lua).expect("the cost verbs")
+            })
+            .expect("a VM")
+        };
+        let (cost, tip) = read(&mut world, 1);
+        assert_eq!(cost, 60.0, "10 + 30 + 20");
+        assert!(tip.contains("60 Mana"), "{tip}");
+        // Swap the second totem slot: both verbs read the new sum at once.
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                133,
+                ActionButton {
+                    slot: 133,
+                    action: TOTEM_C,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        let (cost, tip) = read(&mut world, 2);
+        assert_eq!(cost, 100.0, "10 + 30 + 60");
+        assert!(tip.contains("100 Mana"), "{tip}");
     }
 
     /// The `GetSpellInfo` verb reads `0x7ff180` unclamped with the player's cast speed

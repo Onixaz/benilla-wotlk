@@ -94,6 +94,10 @@ pub(crate) struct ViewCtx<'a, 'w, 's> {
     pub(crate) skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     /// The talent spell-modifier tables: the cost cell shows the modified cost (`power_cost`).
     pub(crate) spell_mods: &'a crate::spell::SpellModifiers,
+    /// The action bar's slots, macro bindings and pet bar, which the cost's totem branch reads.
+    pub(crate) slots: Option<&'a crate::ui_action::ActionSlots>,
+    pub(crate) bound: Option<&'a crate::ui_macro::MacroBoundSpells>,
+    pub(crate) pet_bar: Option<&'a crate::ui_pet::PetBar>,
     /// The VM's `GlobalStrings.lua`, where the keyed cells and the `$` tokens' templates resolve.
     pub(crate) get: &'a dyn Fn(&str) -> Option<String>,
     /// The player's known spells, which a description's `$?s` reads.
@@ -172,17 +176,24 @@ pub(crate) fn build_view(
             Some(vctx.items),
         ),
     };
+    // The cost's live inputs, borrowed once for every cell and `$`-token cost this view reads.
+    let cost_ctx = usable::PowerCostCtx {
+        slots: vctx.slots,
+        bound: vctx.bound,
+        pet_bar: vctx.pet_bar,
+        catalog: Some(&spells.catalog),
+        items: Some(vctx.items),
+    };
     // `$c` reads the view's caster's cost, as the cost cell does (`0x623bb9`).
     let text_cost = |t: &benilla_formats::SpellDisplay| match caster {
-        ViewCaster::Player => vctx
-            .store
-            .map_or(t.mana_cost, |s| usable::power_cost(t, s, vctx.spell_mods))
-            as i32,
+        ViewCaster::Player => vctx.store.map_or(t.mana_cost, |s| {
+            usable::power_cost(t, s, vctx.spell_mods, &cost_ctx)
+        }) as i32,
         ViewCaster::Pet(pet) => pet.map_or(-1, |p| {
-            usable::power_cost_at(t, p, caster_level(t, t.id), vctx.spell_mods) as i32
+            usable::power_cost_at(t, p, caster_level(t, t.id), vctx.spell_mods, &cost_ctx) as i32
         }),
         ViewCaster::Inspect(unit) => unit.map_or(-1, |u| {
-            usable::power_cost_at(t, u, caster_level(t, t.id), vctx.spell_mods) as i32
+            usable::power_cost_at(t, u, caster_level(t, t.id), vctx.spell_mods, &cost_ctx) as i32
         }),
     };
     let text_caster = vctx
@@ -223,14 +234,14 @@ pub(crate) fn build_view(
     // 0..=4, never a percentage. Rage shows wire ÷ 10, a per-second column adds `_PER_TIME`, and no
     // cost at all leaves the cell empty. A pet with no unit costs -1, which shows as none.
     let resolved_cost = match caster {
-        ViewCaster::Player => vctx
-            .store
-            .map_or(d.mana_cost, |s| usable::power_cost(d, s, vctx.spell_mods)),
+        ViewCaster::Player => vctx.store.map_or(d.mana_cost, |s| {
+            usable::power_cost(d, s, vctx.spell_mods, &cost_ctx)
+        }),
         ViewCaster::Pet(pet) => pet.map_or(0, |p| {
-            usable::power_cost_at(d, p, caster_level(d, spell_id), vctx.spell_mods)
+            usable::power_cost_at(d, p, caster_level(d, spell_id), vctx.spell_mods, &cost_ctx)
         }),
         ViewCaster::Inspect(unit) => unit.map_or(0, |u| {
-            usable::power_cost_at(d, u, caster_level(d, spell_id), vctx.spell_mods)
+            usable::power_cost_at(d, u, caster_level(d, spell_id), vctx.spell_mods, &cost_ctx)
         }),
     };
     // The spell's `PowerDisplay.dbc` row and the power's name from its tag (`0x6238a0`).
