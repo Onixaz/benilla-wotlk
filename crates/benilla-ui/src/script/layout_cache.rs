@@ -1,6 +1,6 @@
 //! The placed frames: 12340's `layout-local.txt` (account-data slot 6, local only), written at the
 //! UI shutdown (`0x5234a0`) and read back after the UI loads (`0x5183a0`). This is the engine half,
-//! a snapshot out and a restore in; the app owns the file (`benilla_app::ui_layout`).
+//! a snapshot out and a restore in; the app owns the file (`benilla_app::ui_host::layout`).
 
 use crate::layout::Anchor;
 

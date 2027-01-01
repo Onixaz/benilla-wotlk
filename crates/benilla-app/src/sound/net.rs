@@ -4,7 +4,8 @@
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
-use crate::net::{GuidIndex, NetHandlerApp, ServerSoundKind, ServerSoundMessage};
+use crate::net::NetHandlerApp;
+use benilla_session::net::{GuidIndex, ServerSoundKind, ServerSoundMessage};
 
 /// Register the handlers, from [`super::SoundPlugin`].
 pub(super) fn register(app: &mut App) {

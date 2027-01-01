@@ -85,13 +85,6 @@ impl super::UiScript {
     pub fn set_pet_spell_tooltip(&mut self, spell_id: u32, view: SpellTooltipView) {
         self.model_mut().pet_spell_tooltips.insert(spell_id, view);
     }
-
-    /// Stand in a spell's view built against the inspect target (`SetTalent`'s isInspect).
-    pub fn set_inspect_spell_tooltip(&mut self, spell_id: u32, view: SpellTooltipView) {
-        self.model_mut()
-            .inspect_spell_tooltips
-            .insert(spell_id, view);
-    }
 }
 
 /// A tooltip method's slot: `is-number`, else `Usage: <name>:<method>(slot)`, then the method's cast,

@@ -114,6 +114,8 @@ const COL_EQUIPPED_ITEM_SUBCLASS_MASK: usize = 69;
 const COL_EQUIPPED_ITEM_INVENTORY_TYPE_MASK: usize = 70;
 const COL_REQUIRES_SPELL_FOCUS: usize = 18;
 const COL_REQUIRED_AREAS_ID: usize = 224;
+const COL_MIN_FACTION_ID: usize = 219;
+const COL_MIN_REPUTATION: usize = 220;
 const COL_DISPEL: usize = 2;
 /// `SchoolMask`: 3.3.5a carries the school as a mask, Fireball 4, not 1.12.1's enum.
 const COL_SCHOOL_MASK: usize = 225;
@@ -822,6 +824,8 @@ pub fn load_spell_catalog(chain: &mut Chain) -> Result<SpellCatalog> {
                     .unwrap_or(0),
                 requires_spell_focus: u32_at(r, COL_REQUIRES_SPELL_FOCUS).unwrap_or(0),
                 required_areas_id: u32_at(r, COL_REQUIRED_AREAS_ID).unwrap_or(0) as i32,
+                min_faction_id: u32_at(r, COL_MIN_FACTION_ID).unwrap_or(0),
+                min_reputation: u32_at(r, COL_MIN_REPUTATION).unwrap_or(0),
                 // The first MOD_SHAPESHIFT effect's `EffectMiscValue` is the form.
                 shapeshift_form: (0..3).find_map(|i| {
                     (effect_apply_aura[i] == SPELL_AURA_MOD_SHAPESHIFT)

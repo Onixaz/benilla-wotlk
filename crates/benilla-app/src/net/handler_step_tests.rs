@@ -5,8 +5,8 @@ use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
 use super::{dispatch, step, NetHandlerApp};
-use crate::net::{ControlFlag, GuidIndex, ObjectStore, SelfGuid};
-use crate::ui_script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
+use benilla_session::net::{ControlFlag, GuidIndex, ObjectStore, SelfGuid};
 
 const ME: u64 = 0x7;
 
@@ -20,7 +20,7 @@ fn client(chunk: &str) -> App {
     app.add_plugins(MinimalPlugins)
         .init_resource::<ControlFlag>()
         .init_resource::<Read>()
-        .insert_non_send_resource(crate::ui_bank::BankOpen { banker: Some(0x99) })
+        .insert_non_send_resource(crate::windows::bank::BankOpen { banker: Some(0x99) })
         .insert_resource(SelfGuid(Some(ME)));
     let body = benilla_protocol::ObjectFields::from_pairs(&[
         (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
@@ -47,7 +47,7 @@ fn regain(mut flag: ResMut<ControlFlag>) {
 }
 
 /// The handler's last step: it reads the bank window a listener may have closed.
-fn read_bank(bank: NonSend<crate::ui_bank::BankOpen>, mut read: ResMut<Read>) {
+fn read_bank(bank: NonSend<crate::windows::bank::BankOpen>, mut read: ResMut<Read>) {
     read.0.push(format!("banker={:?}", bank.banker));
 }
 
@@ -64,7 +64,7 @@ fn on_whole(
     In(ev): In<SessionEvent>,
     mut flag: ResMut<ControlFlag>,
     mut ui: ResMut<UiEvents>,
-    bank: NonSend<crate::ui_bank::BankOpen>,
+    bank: NonSend<crate::windows::bank::BankOpen>,
     mut read: ResMut<Read>,
 ) {
     assert!(matches!(ev, SessionEvent::LoggedOut));
@@ -122,7 +122,7 @@ fn a_listeners_write_reaches_the_rest_of_the_handler() {
     assert_eq!(app.world().resource::<Read>().0, ["banker=None"]);
     assert_eq!(
         app.world()
-            .non_send_resource::<crate::ui_bank::BankOpen>()
+            .non_send_resource::<crate::windows::bank::BankOpen>()
             .banker,
         None
     );
@@ -169,12 +169,12 @@ fn a_nested_steps_lines_follow_the_handlers_earlier_lines() {
         });
     }
     let mut app = client(r#"LINE_A = "first" LINE_B = "second""#);
-    app.init_resource::<crate::ui_chat::ChatLog>();
+    app.init_resource::<crate::windows::chat::ChatLog>();
     app.net_handler(SessionEventKind::LoggedOut, on_lines);
     dispatch(app.world_mut(), vec![SessionEvent::LoggedOut]);
     assert_eq!(
         app.world()
-            .resource::<crate::ui_chat::ChatLog>()
+            .resource::<crate::windows::chat::ChatLog>()
             .pending_lines(),
         ["first", "second"]
     );

@@ -13,12 +13,12 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_protocol::{EntityKind, MonsterMoveFacing};
 use bevy::prelude::*;
 
-use crate::transport::TransportRider;
+use crate::game_world::transport::TransportRider;
 
-use super::super::{ActiveMover, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use super::{yaw_of, RemoteMotion, Spline};
-use crate::creature_anim::Casting;
 use crate::target::UNIT_FLAG_POSSESSED;
+use crate::units::creature_anim::Casting;
+use benilla_session::net::{ActiveMover, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 
 /// The turn-shuffle latch's sign band, +1e-5 and -1e-5, tested on the yaw the pump applied: above
 /// it latches bit `0x800` (ShuffleLeft 11), below it `0x1000` (ShuffleRight 12). Shared with the
@@ -238,7 +238,8 @@ enum GoalSource {
     Raw,
     /// Row 5, an attack stop's [`FacingHold`].
     Held,
-    /// Row 6c, the bearing to a vehicle's [`ForcedFacing`](crate::vehicle::ForcedFacing) target.
+    /// Row 6c, the bearing to a vehicle's [`ForcedFacing`](crate::units::vehicle::ForcedFacing)
+    /// target.
     Boarding,
     /// Row 6d, the bearing to `UNIT_FIELD_CHANNEL_OBJECT`.
     Channel,
@@ -377,7 +378,7 @@ fn filter_step(cur: f32, goal: f32, hist: &mut [f32; 4]) -> f32 {
         *hist = [0.0; 4];
         return goal.rem_euclid(TAU);
     }
-    let delta = crate::creature_anim::wrap_pi(raw_delta);
+    let delta = crate::units::creature_anim::wrap_pi(raw_delta);
     // A reversal empties the ring.
     if delta * hist[0] < 0.0 {
         hist[0] = 0.0;
@@ -488,10 +489,10 @@ pub(crate) fn drive_display_facing(
     mut commands: Commands,
     index: Res<GuidIndex>,
     time: Option<Res<Time>>,
-    names: Option<Res<crate::names::NameCache>>,
+    names: Option<Res<crate::units::names::NameCache>>,
     rates: Option<Res<ChaseRates>>,
     // `Option<Res<_>>` throughout: a headless test mounts this system without the UI plugins.
-    interact: Option<Res<crate::ui_session::InteractTarget>>,
+    interact: Option<Res<crate::windows::session::InteractTarget>>,
     emotes: Option<Res<crate::sound::EmoteSounds>>,
     // A parked rig is drawn nowhere: its display facing resumes from its state when it wakes, as
     // the reference ticks no pass-2 unit.
@@ -500,11 +501,11 @@ pub(crate) fn drive_display_facing(
             Entity,
             &NetEntity,
             &ObjectStore,
-            Option<&crate::transport::TransportRider>,
-            Option<&crate::creature_anim::Engaged>,
-            Has<crate::vehicle::Passenger>,
+            Option<&crate::game_world::transport::TransportRider>,
+            Option<&crate::units::creature_anim::Engaged>,
+            Has<crate::units::vehicle::Passenger>,
             Option<&Casting>,
-            Option<&crate::vehicle::ForcedFacing>,
+            Option<&crate::units::vehicle::ForcedFacing>,
         ),
         (
             Without<Spline>,
@@ -517,10 +518,10 @@ pub(crate) fn drive_display_facing(
     >,
     self_q: Query<Entity, With<SelfPlayer>>,
     (decks, seats, kinds, spells): (
-        Query<(), With<crate::transport::Transport>>,
-        crate::vehicle::SeatTurns,
+        Query<(), With<crate::game_world::transport::Transport>>,
+        crate::units::vehicle::SeatTurns,
         Query<&NetEntity>,
-        Option<Res<crate::ui_action::Spells>>,
+        Option<Res<crate::windows::action::Spells>>,
     ),
     mut transforms: Query<&mut Transform>,
     mut facings: Query<&mut DisplayFacing>,
@@ -528,7 +529,11 @@ pub(crate) fn drive_display_facing(
     latched: Query<Entity, (With<FacingStep>, Without<RemoteMotion>)>,
     // A moving unit: its facing is the move's, and the turn toward it runs unshown (row 1).
     moving: Query<
-        (Entity, &ObjectStore, Option<&crate::creature_anim::Engaged>),
+        (
+            Entity,
+            &ObjectStore,
+            Option<&crate::units::creature_anim::Engaged>,
+        ),
         (
             Or<(With<Spline>, With<RemoteMotion>)>,
             Without<ActiveMover>,
@@ -569,7 +574,7 @@ pub(crate) fn drive_display_facing(
         .next()
         .and_then(|e| transforms.get(e).ok())
         .map(|t| bevy_to_wow(t.translation));
-    let interact_npc = interact.and_then(|t| crate::ui_session::interact_entity(&t, &index));
+    let interact_npc = interact.and_then(|t| crate::windows::session::interact_entity(&t, &index));
     let spell = |id: u32| spells.as_ref().and_then(|s| s.catalog.get(id));
 
     let smoothing_of = |fields: &benilla_protocol::ObjectFields, engaged: bool| {
@@ -745,7 +750,7 @@ pub(crate) fn drive_display_facing(
         }
         // The latch tests the yaw this pump applied (the shuffle latch's input, the increment
         // written to `+0xaa0`), not the gap left; folded because a pump may cross the wrap.
-        let step = crate::creature_anim::wrap_pi(new - cur);
+        let step = crate::units::creature_anim::wrap_pi(new - cur);
         if step.abs() > TURN_LATCH_BAND {
             commands.entity(e).insert(FacingStep(step));
             stepping.insert(e);
@@ -850,10 +855,10 @@ mod tests {
         let mut hist = [0.0; 4];
         let (goal, mut cur) = (PI, 0.0);
         let mut pumps = 0;
-        while crate::creature_anim::wrap_pi(goal - cur).abs() > DEAD_BAND && pumps < 64 {
-            let prev = crate::creature_anim::wrap_pi(goal - cur).abs();
+        while crate::units::creature_anim::wrap_pi(goal - cur).abs() > DEAD_BAND && pumps < 64 {
+            let prev = crate::units::creature_anim::wrap_pi(goal - cur).abs();
             cur = filter_step(cur, goal, &mut hist);
-            let now = crate::creature_anim::wrap_pi(goal - cur).abs();
+            let now = crate::units::creature_anim::wrap_pi(goal - cur).abs();
             assert!(now < prev, "each pump closes the gap: {prev} -> {now}");
             pumps += 1;
         }
@@ -919,14 +924,14 @@ mod tests {
         for _ in 0..120 {
             cur = damped_step(cur, 0.1, 10.0, 1.0 / 60.0, &mut v);
         }
-        let left = crate::creature_anim::wrap_pi(0.1 - cur);
+        let left = crate::units::creature_anim::wrap_pi(0.1 - cur);
         assert!(
             left.abs() < 0.01,
             "settled near the goal: {cur} ({left} left)"
         );
         let mut v = 0.0;
         let first = damped_step(TAU - 0.1, 0.1, 10.0, 1.0 / 60.0, &mut v);
-        let moved = crate::creature_anim::wrap_pi(first - (TAU - 0.1));
+        let moved = crate::units::creature_anim::wrap_pi(first - (TAU - 0.1));
         assert!(moved > 0.0 && moved < 0.2, "short way, part way: {moved}");
         let mut v = 0.0;
         assert_eq!(damped_step(1.0, 2.0, 10.0, 0.0, &mut v), 1.0);
@@ -951,7 +956,7 @@ mod tests {
         let mut hist = [0.0; 4];
         // The goal is 0.2 rad counterclockwise of `cur`, across the wrap.
         let out = filter_step(TAU - 0.1, 0.1, &mut hist);
-        let moved = crate::creature_anim::wrap_pi(out - (TAU - 0.1));
+        let moved = crate::units::creature_anim::wrap_pi(out - (TAU - 0.1));
         assert!(moved > 0.0 && moved < 0.2, "short way, part way: {moved}");
     }
 
@@ -1025,7 +1030,7 @@ mod tests {
             app.world_mut().resource_mut::<GuidIndex>().0.insert(g, e);
         }
         app.world_mut()
-            .resource_mut::<crate::ui_session::InteractTarget>()
+            .resource_mut::<crate::windows::session::InteractTarget>()
             .0 = guid;
     }
 
@@ -1033,7 +1038,7 @@ mod tests {
     fn the_interaction_npc_turns_to_face_us_and_swings_back_on_close() {
         let mut app = App::new();
         app.init_resource::<GuidIndex>()
-            .init_resource::<crate::ui_session::InteractTarget>()
+            .init_resource::<crate::windows::session::InteractTarget>()
             .add_systems(Update, drive_display_facing);
         // Us at the origin; the vendor 5 yd along +x, facing +x, away from us.
         let me = app
@@ -1085,7 +1090,7 @@ mod tests {
         }
         let facing_us = yaw(&app);
         assert!(
-            crate::creature_anim::wrap_pi(facing_us - PI).abs() <= DEAD_BAND,
+            crate::units::creature_anim::wrap_pi(facing_us - PI).abs() <= DEAD_BAND,
             "the vendor faces us within the dead-band, got {facing_us}"
         );
 
@@ -1095,7 +1100,7 @@ mod tests {
         }
         let back = yaw(&app);
         assert!(
-            crate::creature_anim::wrap_pi(back - 0.0).abs() <= DEAD_BAND,
+            crate::units::creature_anim::wrap_pi(back - 0.0).abs() <= DEAD_BAND,
             "the vendor swings back to its authored heading, got {back}"
         );
     }
@@ -1106,7 +1111,7 @@ mod tests {
     fn the_latch_carries_the_step_applied_not_the_gap_remaining() {
         let mut app = App::new();
         app.init_resource::<GuidIndex>()
-            .init_resource::<crate::ui_session::InteractTarget>()
+            .init_resource::<crate::windows::session::InteractTarget>()
             .add_systems(Update, drive_display_facing);
         // A bearing of +2.601 rad, reached counterclockwise: every step is a left turn.
         app.world_mut().spawn((
@@ -1142,7 +1147,7 @@ mod tests {
             let before = yaw(&app);
             app.update();
             let after = yaw(&app);
-            let applied = crate::creature_anim::wrap_pi(after - before);
+            let applied = crate::units::creature_anim::wrap_pi(after - before);
             match step(&app) {
                 Some(s) => {
                     pumps += 1;
@@ -1151,7 +1156,7 @@ mod tests {
                         "the latch carries the applied step: {s} vs {applied}"
                     );
                     assert!(s > 0.0, "a counterclockwise turn latches LEFT: {s}");
-                    if crate::creature_anim::wrap_pi(goal - after).abs() < 0.05 {
+                    if crate::units::creature_anim::wrap_pi(goal - after).abs() < 0.05 {
                         latched_inside_the_old_band = true;
                     }
                 }
@@ -1217,7 +1222,7 @@ mod tests {
         use benilla_protocol::ObjectFields;
         let mut app = App::new();
         app.init_resource::<GuidIndex>()
-            .init_resource::<crate::ui_session::InteractTarget>()
+            .init_resource::<crate::windows::session::InteractTarget>()
             .add_systems(Update, drive_display_facing);
         app.world_mut()
             .spawn((SelfPlayer, ActiveMover, Transform::default()));
@@ -1260,7 +1265,7 @@ mod tests {
         }
         let yaw = yaw_of(app.world().entity(npc).get::<Transform>().unwrap().rotation);
         assert!(
-            crate::creature_anim::wrap_pi(yaw - FRAC_PI_2).abs() <= DEAD_BAND,
+            crate::units::creature_anim::wrap_pi(yaw - FRAC_PI_2).abs() <= DEAD_BAND,
             "the vendor squares up on its victim (+pi/2), not on us (pi): {yaw}"
         );
         // A victim that is not here leaves the vendor on its own facing, not on us (`0x736240`).
@@ -1270,7 +1275,7 @@ mod tests {
         }
         let yaw = yaw_of(app.world().entity(npc).get::<Transform>().unwrap().rotation);
         assert!(
-            crate::creature_anim::wrap_pi(yaw).abs() <= DEAD_BAND,
+            crate::units::creature_anim::wrap_pi(yaw).abs() <= DEAD_BAND,
             "{yaw}"
         );
     }
@@ -1284,7 +1289,7 @@ mod tests {
         }
         let mut app = App::new();
         app.init_resource::<GuidIndex>()
-            .init_resource::<crate::ui_session::InteractTarget>()
+            .init_resource::<crate::windows::session::InteractTarget>()
             .init_resource::<Dirty>()
             .add_systems(Update, (drive_display_facing, spy).chain());
         // Off the vendor's axis: a goal at exactly pi sits on the wrap, where the unfolded-delta
@@ -1402,7 +1407,10 @@ mod tests {
             .add_systems(Update, drive_display_facing);
         let deck = app
             .world_mut()
-            .spawn((crate::transport::Transport::parked(), Transform::default()))
+            .spawn((
+                crate::game_world::transport::Transport::parked(),
+                Transform::default(),
+            ))
             .id();
         app.world_mut()
             .resource_mut::<GuidIndex>()
@@ -1418,7 +1426,7 @@ mod tests {
                 },
                 ObjectStore::default(),
                 Transform::default(),
-                crate::transport::TransportRider {
+                crate::game_world::transport::TransportRider {
                     transport_guid: DECK,
                     local_pos: [0.0; 3],
                     local_orientation: 0.0,
@@ -1444,7 +1452,7 @@ mod tests {
                     .rotation,
             );
             assert!(
-                crate::creature_anim::wrap_pi(yaw - deck_yaw).abs() < 1.0e-5,
+                crate::units::creature_anim::wrap_pi(yaw - deck_yaw).abs() < 1.0e-5,
                 "the pump turned the rider off its deck: {yaw} vs {deck_yaw}"
             );
             assert!(
@@ -1504,15 +1512,15 @@ mod tests {
                 },
             );
             app.init_resource::<GuidIndex>()
-                .init_resource::<crate::vehicle::VehicleTables>()
+                .init_resource::<crate::units::vehicle::VehicleTables>()
                 .add_systems(Update, drive_display_facing);
             app.world_mut()
-                .resource_mut::<crate::vehicle::VehicleTables>()
+                .resource_mut::<crate::units::vehicle::VehicleTables>()
                 .catalog = std::sync::Arc::new(catalog);
             let cart = app
                 .world_mut()
                 .spawn((
-                    crate::vehicle::Vehicle {
+                    crate::units::vehicle::Vehicle {
                         id: 36,
                         raw_facing: 0.0,
                     },
@@ -1549,12 +1557,12 @@ mod tests {
                         ),
                     ])),
                     Transform::default(),
-                    crate::vehicle::Passenger {
+                    crate::units::vehicle::Passenger {
                         vehicle: CART,
                         seat: 0,
-                        state: crate::vehicle::SEATED,
+                        state: crate::units::vehicle::SEATED,
                     },
-                    crate::transport::TransportRider {
+                    crate::game_world::transport::TransportRider {
                         transport_guid: CART,
                         local_pos: [0.0; 3],
                         local_orientation: 0.25,
@@ -1667,17 +1675,18 @@ mod tests {
             attributes_ex5,
             ..Default::default()
         };
-        app.world_mut().insert_resource(crate::ui_action::Spells {
-            catalog: benilla_formats::SpellCatalog::from_displays(
-                [
-                    (HOLDS, display(0, ATTR_EX5_CAST_KEEPS_FACING)),
-                    (FACES_OBJECT, display(ATTR_EX_FACES_CHANNEL_OBJECT, 0)),
-                    (PLAIN, display(0, 0)),
-                ]
-                .into(),
-            ),
-            ..crate::ui_action::Spells::empty_for_tests()
-        });
+        app.world_mut()
+            .insert_resource(crate::windows::action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [
+                        (HOLDS, display(0, ATTR_EX5_CAST_KEEPS_FACING)),
+                        (FACES_OBJECT, display(ATTR_EX_FACES_CHANNEL_OBJECT, 0)),
+                        (PLAIN, display(0, 0)),
+                    ]
+                    .into(),
+                ),
+                ..crate::windows::action::Spells::empty_for_tests()
+            });
         for (guid, pos) in [(VICTIM, [0.0, 5.0, 0.0]), (OBJECT, [0.0, -5.0, 0.0])] {
             let e = app
                 .world_mut()
@@ -1727,7 +1736,7 @@ mod tests {
     fn assert_faces(app: &mut App, unit: Entity, yaw: f32) {
         let shown = settled_yaw(app, unit);
         assert!(
-            crate::creature_anim::wrap_pi(shown - yaw).abs() <= DEAD_BAND,
+            crate::units::creature_anim::wrap_pi(shown - yaw).abs() <= DEAD_BAND,
             "faces {shown}, wanted {yaw}"
         );
     }
@@ -1861,7 +1870,7 @@ mod tests {
     /// Row 6c (`0x736184`-`0x7361a7`), ahead of the channel object and the target.
     #[test]
     fn a_forced_facing_target_outranks_the_channel_object_and_the_target() {
-        use crate::vehicle::ForcedFacing;
+        use crate::units::vehicle::ForcedFacing;
         use benilla_protocol::field::{FIELD_UNIT_CHANNEL_OBJECT, FIELD_UNIT_CHANNEL_SPELL};
         let mut app = chain_app();
         let vehicle = chain_unit(
