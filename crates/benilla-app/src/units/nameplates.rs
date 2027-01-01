@@ -228,6 +228,31 @@ pub(crate) fn resolve_unit_name<'s, 'a>(
     go_templates: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
     net: &benilla_session::net::NetCommands,
 ) -> UnitName<'a> {
+    resolve_unit_name_with(
+        guid,
+        follow,
+        unit_store,
+        unit_auras,
+        effect_auras,
+        names,
+        || go_templates,
+        net,
+    )
+}
+
+/// [`resolve_unit_name`] with the gameobject cache read only by the leg that names an
+/// out-of-view caster by guid (`0x72a18a` -> `0x74d750`).
+#[allow(clippy::too_many_arguments)]
+fn resolve_unit_name_with<'s, 'a>(
+    guid: u64,
+    follow: bool,
+    unit_store: impl Fn(u64) -> Option<&'s benilla_session::net::ObjectStore>,
+    unit_auras: impl Fn(u64) -> Option<&'s crate::units::unit_auras::UnitAuras>,
+    effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
+    names: &'a crate::units::names::NameCache,
+    go_templates: impl FnOnce() -> Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
+    net: &benilla_session::net::NetCommands,
+) -> UnitName<'a> {
     if follow {
         if let Some(caster) = unit_auras(guid).and_then(|a| first_image_caster(a, effect_auras)) {
             return follow_caster(caster, unit_store, names, go_templates, net);
@@ -256,12 +281,12 @@ fn follow_caster<'s, 'a>(
     caster: u64,
     unit_store: impl Fn(u64) -> Option<&'s benilla_session::net::ObjectStore>,
     names: &'a crate::units::names::NameCache,
-    go_templates: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
+    go_templates: impl FnOnce() -> Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
     net: &benilla_session::net::NetCommands,
 ) -> UnitName<'a> {
     match unit_store(caster).filter(|s| s.is_unit()) {
         Some(store) => UnitName::Own(names.resolve_unit(caster, Some(store), net)),
-        None => UnitName::ByGuid(OwnerName::by_guid(caster, names, go_templates, net)),
+        None => UnitName::ByGuid(OwnerName::by_guid(caster, names, go_templates(), net)),
     }
 }
 
@@ -317,14 +342,14 @@ fn world_unit_name_by(
     else {
         return UnitName::Own(None);
     };
-    resolve_unit_name(
+    resolve_unit_name_with(
         guid,
         follow,
         |g| entity(g).and_then(|e| world.get::<benilla_session::net::ObjectStore>(e)),
         |g| entity(g).and_then(|e| world.get::<crate::units::unit_auras::UnitAuras>(e)),
         effect_auras(spells),
         names,
-        world.get_resource::<crate::game_world::go_templates::GameObjectTemplates>(),
+        || world.get_resource::<crate::game_world::go_templates::GameObjectTemplates>(),
         net,
     )
 }
@@ -608,7 +633,7 @@ fn plate_name<'s, 'a>(
             UnitName::Own(names.resolve_unit(line_guid, line_store, net)),
             Some(line_guid),
         ),
-        Some(caster) => match follow_caster(caster, held, names, go_templates, net) {
+        Some(caster) => match follow_caster(caster, held, names, || go_templates, net) {
             own @ UnitName::Own(_) => (own, Some(caster)),
             by_guid @ UnitName::ByGuid(_) => (by_guid, None),
         },
