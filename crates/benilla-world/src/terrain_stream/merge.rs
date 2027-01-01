@@ -565,7 +565,7 @@ fn spawn_blob(
         ),
     ));
     if exterior {
-        blob.insert(crate::exterior_cull::ExteriorScene);
+        blob.insert(crate::wmo_portal::ExteriorScene);
     }
     if let Some(vis) = vis {
         blob.insert(vis);
@@ -788,7 +788,7 @@ mod tests {
         assert!(app.world().get::<WmoGroupVis>(blob).is_none());
         assert!(app
             .world()
-            .get::<crate::exterior_cull::ExteriorScene>(blob)
+            .get::<crate::wmo_portal::ExteriorScene>(blob)
             .is_none());
         let mesh3d = app.world().get::<Mesh3d>(blob).unwrap().0.clone();
         let meshes = app.world().resource::<Assets<Mesh>>();

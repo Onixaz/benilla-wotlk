@@ -13,6 +13,7 @@
 //! vmangos narrows the four buff-split arrays with `uint32(float)` (`Object.cpp:759-763`), so a
 //! negative delta arrives as 0 from an arm64 server and intact from x86.
 
+use crate::frames::items::{BANK_CONTAINER, KEYRING_CONTAINER};
 use crate::script::binding_abi::NumArg;
 use mlua::{IntoLuaMulti, Lua, Value};
 
@@ -281,8 +282,8 @@ pub struct InvSlotView {
     pub link: Option<String>,
     /// Whether a pending item operation covers this slot (`IsInventoryItemLocked`).
     pub locked: bool,
-    /// The 1-based live-API slots this item could be equipped into; empty if none.
-    pub equip_slots: Vec<u8>,
+    /// The item's equip-check facts: class, subclass, `InventoryType` and template flags.
+    pub equip: super::EquipFacts,
     /// The resolved `ITEM_FIELD_CREATOR` name, the tooltip's "<Made by %s>" line.
     pub creator: Option<String>,
     /// The resolved enchant slots in slot order. An inspected player's record has all 7 too, but
@@ -657,16 +658,9 @@ pub(super) fn player_inv_slot(lua: &Lua, token: &Option<String>, slot: i64) -> O
 const BANK_INV_SLOTS: std::ops::RangeInclusive<usize> = 40..=67;
 const BANK_BAG_INV_SLOTS: std::ops::RangeInclusive<usize> = 68..=74;
 
-/// The vault's container id; must match `ui_items::BANK_CONTAINER` in the app.
-const BANK_CONTAINER: i64 = -1;
-
 /// The keyring's inventory ids: `KeyRingButtonIDToInvSlotID` adds 86 to a 1-based button id
 /// (`0x5e7739`), and the slot reader takes 0-based 86..=117 (`0x5e7cd0`).
 pub(super) const KEYRING_INV_SLOTS: std::ops::RangeInclusive<usize> = 87..=118;
-
-/// The keyring's container id (`KEYRING_CONTAINER`, `MainMenuBarBagButtons.lua:1`); must match
-/// `ui_items::KEYRING_CONTAINER` in the app, which feeds the keys as that container.
-const KEYRING_CONTAINER: i64 = -2;
 
 impl Model {
     /// The item `token` exposes at live-API id `slot`, the one routing the `GetInventoryItem*`
@@ -793,9 +787,10 @@ impl InvSlotView {
             locked: slot.locked,
             creator: slot.creator.clone(),
             enchants: slot.enchants.clone(),
-            // Slot 20 (`Bag0Slot`) among `equip_slots` marks a container (`INVTYPE_BAG`). The bank
-            // vault is past the `0x16` short-circuit, so only `Some` versus `None` matters.
-            contents_count: slot.equip_slots.contains(&20).then_some(0),
+            // `INVTYPE_BAG` marks a container. The bank vault is past the `0x16` short-circuit, so
+            // only `Some` versus `None` matters.
+            contents_count: (slot.equip.inventory_type == 18).then_some(0),
+            equip: slot.equip,
             ..Default::default()
         }
     }

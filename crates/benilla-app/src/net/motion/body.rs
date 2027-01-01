@@ -22,11 +22,11 @@ use benilla_protocol::{CreateSpline, MonsterMoveFacing, MoveSpeeds, SplineMode};
 use bevy::prelude::*;
 use bevy::time::Real;
 
-use crate::creature_anim::move_event::Repicks;
-use crate::creature_anim::move_flags::MoveFlags;
-use crate::facet_objects::world_object_matrix;
+use crate::game_world::facet_objects::world_object_matrix;
+use crate::game_world::transport::TransportRider;
 use crate::player::{change_transport, matrix_yaw};
-use crate::transport::TransportRider;
+use crate::units::creature_anim::move_event::Repicks;
+use crate::units::creature_anim::move_flags::MoveFlags;
 
 use super::remote::take_speeds;
 use super::Spline;
@@ -208,7 +208,8 @@ impl UnitBody {
         drawn: Option<(Vec3, f32)>,
         to: Option<(u64, Option<Matrix>)>,
     ) {
-        let aboard = tail.filter(|t| !crate::vehicle::is_vehicle_transport(t.transport_guid));
+        let aboard =
+            tail.filter(|t| !crate::units::vehicle::is_vehicle_transport(t.transport_guid));
         if let Some(t) = aboard {
             self.stand_as(t);
             self.deck = from;
@@ -271,7 +272,7 @@ pub(in crate::net) fn transport_disabled(world: &mut World, guid: u64, held: Ent
         left.push(e);
     }
     for e in left {
-        crate::vehicle::set_ride(world, e, None, false);
+        crate::units::vehicle::set_ride(world, e, None, false);
     }
 }
 
@@ -695,9 +696,9 @@ fn snap(body: &mut UnitBody, id: u32, end: MVec3, flags: u32, world: &mut dyn Fa
     p.snap(&mut body.block, end, id, flags);
 }
 
-/// `SMSG_SPLINE_MOVE_*` on a body (`0x740ba0`): the move queue flushes, clearing the blend bits
-/// (`0x6ed7f3`) and halting a body with no live path (`0x740bb4`), then the mode's verb runs on
-/// the block and the movers list.
+/// `SMSG_SPLINE_MOVE_*` on a server-moved body (`0x740ba0`): the move queue flushes, clearing the
+/// blend bits (`0x6ed7f3`) and halting a body with no live path (`0x740bb4`), then
+/// [`spline_verb`].
 pub(crate) fn spline_mode(
     body: &mut UnitBody,
     mode: SplineMode,
@@ -708,6 +709,16 @@ pub(crate) fn spline_mode(
     if body.path.as_ref().is_none_or(|p| !p.live()) {
         body.block.halt();
     }
+    spline_verb(body, mode, apply, world);
+}
+
+/// The mode's verb on the block and the movers list, behind the flush (`0x740bdd`).
+pub(super) fn spline_verb(
+    body: &mut UnitBody,
+    mode: SplineMode,
+    apply: bool,
+    world: &mut dyn FacetSource,
+) {
     let b = &mut body.block;
     match mode {
         SplineMode::Root if apply => {
@@ -918,20 +929,20 @@ fn drowns_at(surface_z: f32, stand_height: f32, end_z: f32) -> bool {
     line >= f64::from(end_z)
 }
 
-/// Keeps [`SplineDrowns`](crate::creature_anim::SplineDrowns) on each body whose death plays Drown
-/// by `0x73af80`'s flyer leg: it has a path (`0x73afba`), passes the flyer test, and liquid at the
-/// path's end (`0x716110`, `0x77f360`) lies deep over it for its stand height (`0x717ad0`).
+/// Keeps [`SplineDrowns`](crate::units::creature_anim::SplineDrowns) on each body whose death plays
+/// Drown by `0x73af80`'s flyer leg: it has a path (`0x73afba`), passes the flyer test, and liquid
+/// at the path's end (`0x716110`, `0x77f360`) lies deep over it for its stand height (`0x717ad0`).
 #[allow(clippy::type_complexity)]
 pub(in crate::net) fn mark_spline_drowns(
     mut commands: Commands,
-    creatures: Option<Res<crate::entities::Creatures>>,
+    creatures: Option<Res<crate::units::entities::Creatures>>,
     world: benilla_world::world_point::WorldPoint,
     bodies: Query<(
         Entity,
         &UnitBody,
-        &crate::net::NetEntity,
-        Option<&crate::entities::model_scale::ModelScale>,
-        Has<crate::creature_anim::SplineDrowns>,
+        &benilla_session::net::NetEntity,
+        Option<&crate::units::entities::model_scale::ModelScale>,
+        Has<crate::units::creature_anim::SplineDrowns>,
     )>,
 ) {
     for (e, body, net, model, marked) in &bodies {
@@ -950,17 +961,17 @@ pub(in crate::net) fn mark_spline_drowns(
                 .zip(net.display_id)
                 .and_then(|(c, id)| c.stand_height(id))
                 .unwrap_or(0.0);
-            let h = raw * crate::entities::model_scale::true_scale(net, model);
+            let h = raw * crate::units::entities::model_scale::true_scale(net, model);
             drowns_at(hit.surface_z, h, d.z)
         });
         if drowns && !marked {
             commands
                 .entity(e)
-                .try_insert(crate::creature_anim::SplineDrowns);
+                .try_insert(crate::units::creature_anim::SplineDrowns);
         } else if !drowns && marked {
             commands
                 .entity(e)
-                .try_remove::<crate::creature_anim::SplineDrowns>();
+                .try_remove::<crate::units::creature_anim::SplineDrowns>();
         }
     }
 }
@@ -1016,14 +1027,14 @@ pub(in crate::net) fn move_spline_units(
     time: Res<Time<Real>>,
     mut commands: Commands,
     facets: benilla_world::terrain_stream::WorldFacets,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     targets: Query<&GlobalTransform>,
     children: Query<&Children>,
     parts: Query<&ViewVisibility, With<benilla_world::model_render::ModelPart>>,
     scene: benilla_world::scene_draw::SceneShown,
     mut last_frame: Local<Option<u32>>,
     tiers: Query<(
-        Option<&crate::creature_anim::SplineTier>,
+        Option<&crate::units::creature_anim::SplineTier>,
         Option<&benilla_assets::ModelAnimations>,
     )>,
     mut q: Query<
@@ -1031,21 +1042,21 @@ pub(in crate::net) fn move_spline_units(
             Entity,
             &mut Transform,
             &mut UnitBody,
-            Option<&super::super::UnitSpeeds>,
-            Option<&crate::net::ObjectStore>,
-            Option<&crate::entities::CollisionHeight>,
-            Option<&crate::entities::CollisionRadius>,
-            Option<&crate::net::Guid>,
+            Option<&benilla_session::net::UnitSpeeds>,
+            Option<&benilla_session::net::ObjectStore>,
+            Option<&crate::units::entities::CollisionHeight>,
+            Option<&crate::units::entities::CollisionRadius>,
+            Option<&benilla_session::net::Guid>,
             Option<&Spline>,
             Option<&mut TransportRider>,
             &mut super::MoveEventCue,
         ),
         (
-            Without<super::super::ActiveMover>,
-            Without<crate::transport::Transport>,
+            Without<benilla_session::net::ActiveMover>,
+            Without<crate::game_world::transport::Transport>,
         ),
     >,
-    decks: Query<(&Transform, &GlobalTransform), With<crate::transport::Transport>>,
+    decks: Query<(&Transform, &GlobalTransform), With<crate::game_world::transport::Transport>>,
 ) {
     let now = clock_ms(&time);
     let Some(last) = last_frame.replace(now) else {
@@ -1187,7 +1198,7 @@ pub(in crate::net) fn move_spline_units(
                 let duration_ms = body.path.as_ref().map_or(0, |p| p.duration_ms);
                 commands
                     .entity(e)
-                    .try_insert(crate::creature_anim::PendingSplineTier {
+                    .try_insert(crate::units::creature_anim::PendingSplineTier {
                         tier,
                         start_ms: 0,
                         duration_ms,
@@ -1268,9 +1279,9 @@ fn settle_landing(
     e: Entity,
     tier: u8,
     effect: u32,
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
     tiers: &Query<(
-        Option<&crate::creature_anim::SplineTier>,
+        Option<&crate::units::creature_anim::SplineTier>,
         Option<&benilla_assets::ModelAnimations>,
     )>,
 ) -> bool {
@@ -1279,9 +1290,10 @@ fn settle_landing(
     };
     let (held, anims) = tiers.get(e).unwrap_or((None, None));
     let field = store.map_or(0, |s| s.0.unit_anim_tier());
-    let cur = crate::creature_anim::SplineTier::effective(held, field);
-    let clip_ms = crate::creature_anim::fly_to_ground_ms(anims);
-    let effect = crate::creature_anim::landing_start(cur, tier, effect, p.duration_ms, clip_ms);
+    let cur = crate::units::creature_anim::SplineTier::effective(held, field);
+    let clip_ms = crate::units::creature_anim::fly_to_ground_ms(anims);
+    let effect =
+        crate::units::creature_anim::landing_start(cur, tier, effect, p.duration_ms, clip_ms);
     p.set_animation(&mut body.block, tier, effect)
 }
 

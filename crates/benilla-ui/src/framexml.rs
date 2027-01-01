@@ -317,7 +317,7 @@ fn root_attr_insertion_point(text: &str) -> Option<usize> {
     None
 }
 
-fn attr_ci(node: roxmltree::Node, name: &str) -> Option<String> {
+pub(crate) fn attr_ci(node: roxmltree::Node, name: &str) -> Option<String> {
     node.attributes()
         .find(|a| a.name().eq_ignore_ascii_case(name))
         .map(|a| a.value().to_string())
@@ -335,7 +335,7 @@ fn inline_start_line(doc: &roxmltree::Document, node: roxmltree::Node) -> u32 {
     doc.text_pos_at(at).row
 }
 
-fn direct_text(node: roxmltree::Node) -> String {
+pub(crate) fn direct_text(node: roxmltree::Node) -> String {
     node.children()
         .filter(|n| n.is_text())
         .filter_map(|n| n.text())

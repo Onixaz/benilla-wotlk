@@ -14,10 +14,10 @@ use bevy::prelude::*;
 use benilla_formats::{ItemGesture, ItemGroupSoundsCatalog};
 use benilla_ui::script::SoundRequest;
 
-use crate::entities::ItemDisplays;
 use crate::items::Items;
-use crate::net::NetCommands;
+use crate::units::entities::ItemDisplays;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::NetCommands;
 
 use super::kit::{self, KitRef, SoundKits};
 use super::{SoundConfig, SoundOutput};
@@ -234,8 +234,8 @@ pub(crate) fn play_item_sound(world: &mut World, display_id: u32, gesture: ItemG
     );
 }
 
-/// A looted row's pickup sound, written by [`crate::ui_loot::drain_loot`]: the client plays it at
-/// the loot-slot click.
+/// A looted row's pickup sound, written by [`crate::windows::loot::drain_loot`]: the client plays
+/// it at the loot-slot click.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct LootPickupSound {
     pub(crate) display_id: u32,
@@ -283,7 +283,7 @@ pub(super) fn plugin(app: &mut App) {
             // After the drain that writes them, the takes' sounds the same frame (`0x58907f`).
             play_loot_pickup_sounds
                 .in_set(crate::game_loop::LayerDrain::Idle)
-                .after(crate::ui_loot::drain_loot),
+                .after(crate::windows::loot::drain_loot),
         );
 }
 
@@ -296,7 +296,7 @@ pub(crate) mod played {
         static WIRE: std::cell::RefCell<Option<Wire>> = const { std::cell::RefCell::new(None) };
     }
 
-    type Wire = crossbeam_channel::Receiver<crate::net::ClientCommand>;
+    type Wire = crossbeam_channel::Receiver<benilla_session::net::ClientCommand>;
 
     /// From now on each take also notes how many packets wait on `wire`.
     pub(crate) fn watch(wire: &Wire) {

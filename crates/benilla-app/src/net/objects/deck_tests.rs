@@ -11,8 +11,8 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::Duration;
 
 use super::vehicle_tests::{create, entity, exit_seat, send, world, BOAT, CART, MOB};
+use crate::game_world::transport::TransportRider;
 use crate::net::{GuidIndex, Spline};
-use crate::transport::TransportRider;
 
 /// The boat's place as the tests start, far from the world's origin and turned.
 const DOCK: ([f32; 3], f32) = ([500.0, 300.0, 40.0], 0.6);
@@ -27,8 +27,8 @@ fn harbour() -> App {
         .spawn((
             Transform::default(),
             GlobalTransform::default(),
-            crate::transport::Transport::parked(),
-            crate::net::Guid(BOAT),
+            crate::game_world::transport::Transport::parked(),
+            benilla_session::net::Guid(BOAT),
         ))
         .id();
     w.resource_mut::<GuidIndex>().0.insert(BOAT, boat);
@@ -64,7 +64,7 @@ fn sail_turned(w: &mut World, at: [f32; 3], turned: Quat) {
         guid: BOAT,
         part: 0,
         model: "deck.wmo".into(),
-        matrix: crate::facet_objects::world_object_matrix(&t),
+        matrix: crate::game_world::facet_objects::world_object_matrix(&t),
         id: BOAT,
         hidden: false,
         solid: true,
@@ -90,7 +90,7 @@ fn frame(w: &mut World, ms: u64) {
     }
     w.run_system_cached(crate::net::motion::sample_splines)
         .expect("runs");
-    w.run_system_cached(crate::transport::compose_riders)
+    w.run_system_cached(crate::game_world::transport::compose_riders)
         .expect("runs");
     w.run_system_cached(crate::net::motion::move_spline_units)
         .expect("runs");

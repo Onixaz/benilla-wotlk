@@ -648,21 +648,21 @@ pub struct EmitterFade {
     pub center: Vec3,
     /// The WMO placement whose doodad set holds the owner (`None` for an ADT doodad), whose group
     /// culls and room walk judge it.
-    pub(crate) instance: Option<Entity>,
+    pub instance: Option<Entity>,
     /// The rooms of [`Self::instance`] naming the owner, built with it in `terrain_stream::spawn`:
     /// the reference admits a WMO prop to the frame's scene only for the groups its portal walk
     /// reaches, so a prop in a culled room has no emitters to tick. By value, since a `WmoGroupVis`
     /// component would enlist the emitter in `apply_model_visibility`.
-    pub(crate) room: Option<crate::wmo_portal::WmoGroupVis>,
+    pub room: Option<crate::wmo_portal::WmoGroupVis>,
     /// The map doodad flag `0x800` (`0x7beda0`/`0x7beda6` sets it from MDDF flag `0x1`), which
     /// skips the scene add's feather (`0x791d65`/`0x791d6a`): its chunk's class alone cuts it.
-    pub(crate) no_fade: bool,
+    pub no_fade: bool,
 }
 
 impl EmitterFade {
     /// The gate of a placement that is nobody's furniture, `center` in world space; a building's
     /// prop goes through [`crate::terrain_stream::emitter_fade`].
-    pub(crate) fn sphere(radius: f32, center: Vec3) -> Self {
+    pub fn sphere(radius: f32, center: Vec3) -> Self {
         Self {
             radius,
             // The sphere's own box, until the caller knows the placed one.
