@@ -333,7 +333,9 @@ pub use aura::{AuraFacts, AuraState, UnitAuraSlots};
 pub(crate) use backdrop::set_edge_blend as backdrop_set_edge_blend;
 pub use backdrop::{inset_atlas_bleed, pieces, Backdrop, BackdropPiece, Insets};
 pub use barber::{BarberRead, BarberStyle};
-pub use battlefield_positions::{BattlefieldFlagLive, BattlefieldPositionLive};
+pub use battlefield_positions::{
+    BattlefieldFlagLive, BattlefieldPositionLive, BattlefieldVehicleLive,
+};
 pub use battlefield_queue::{
     BattlefieldInstance, BattlefieldJoin, BattlefieldListPush, BattlefieldMgrRequest,
     BattlefieldQueueSlot, BattlefieldRequest, BattlefieldRewardView, BattlegroundType,

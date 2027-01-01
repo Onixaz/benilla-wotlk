@@ -1,5 +1,5 @@
-//! The vehicle blips (`0x581e80`, `0x580720`): every unit whose vehicle's `Vehicle.dbc` row sets
-//! the battlefield-list flag, alive and within 0.8 of the view radius, draws one of seven
+//! The vehicle blips (`0x581e80`, `0x580720`): every listed battlefield vehicle whose
+//! `Vehicle.dbc` row sets the battlefield-list flag, alive and within 0.8 of the view radius, draws one of seven
 //! `Interface\Minimap\Vehicle-*` icons turned to its facing. A vehicle its possessor rides as a
 //! group member replaces that member's blip; our own draws no blip, our arrow standing for it.
 
@@ -12,16 +12,11 @@ use benilla_protocol::messages::OwnerFallback;
 
 use crate::target::UNIT_FLAG_POSSESSED;
 use crate::ui_host::pass::{UiQuad, UiQuads};
-use crate::units::vehicle::{Vehicle, VehicleTables};
-use benilla_session::net::ObjectStore;
+use crate::units::vehicle::{TrackedVehicles, Vehicle, VehicleTables, VEHICLE_FLAG_TRACKED};
+use benilla_session::net::{GuidIndex, ObjectStore};
 
 use super::{BlipCtx, BLIP_BASIS_PX, BLIP_EDGE_RATIO};
 
-/// `Vehicle.dbc` `Flags` bit 28: the unit joins the battlefield vehicle list at post-init
-/// (`0x7401a9`), the only list the minimap's vehicle pass reads.
-const VEHICLE_FLAG_TRACKED: u32 = 0x1000_0000;
-/// The battlefield vehicle list's capacity (`0x54aba0`).
-const TRACKED_VEHICLES_MAX: usize = 40;
 /// The vehicle blip's quad, `0.0375` of the screen height × 1.6667 (`0x57de36`): 48 px on the
 /// 140.8-px basis.
 const VEHICLE_QUAD_PX: f32 = 48.0;
@@ -91,7 +86,7 @@ pub(in crate::windows::minimap) fn select_vehicles(
 ) -> VehicleSelection {
     let mut sel = VehicleSelection::default();
     let cut = radius_yd * BLIP_EDGE_RATIO;
-    for v in vehicles.iter().take(TRACKED_VEHICLES_MAX) {
+    for v in vehicles {
         if let Some(p) = v.possessor {
             sel.possessors.push(p);
         }
@@ -116,14 +111,17 @@ pub(in crate::windows::minimap) fn select_vehicles(
 /// is in range.
 pub(in crate::windows::minimap) const RIDING_ARROW_ALPHA: f32 = 170.0 / 255.0;
 
-/// The tracked vehicles among the streamed units.
+/// The listed vehicles that are held and tracked, in list order (`0x582b85`-`0x582cae`).
 pub(in crate::windows::minimap) fn tracked_vehicles(
+    list: &TrackedVehicles,
+    index: &GuidIndex,
     units: &Query<(&Vehicle, &GlobalTransform, &ObjectStore)>,
     tables: &VehicleTables,
     out: &mut Vec<TrackedVehicle>,
 ) {
     out.clear();
-    for (vehicle, tf, store) in units {
+    let held = list.guids().iter().filter_map(|g| index.0.get(g));
+    for (vehicle, tf, store) in held.filter_map(|&e| units.get(e).ok()) {
         let Some(rec) = tables
             .vehicle(vehicle.id)
             .filter(|r| r.flags & VEHICLE_FLAG_TRACKED != 0)
@@ -139,8 +137,7 @@ pub(in crate::windows::minimap) fn tracked_vehicles(
             pos: bevy_to_wow(tf.translation()),
             facing: tf.compute_transform().rotation.to_euler(EulerRot::YXZ).0,
             ui_locomotion_type: rec.ui_locomotion_type,
-            // `0x716490`: health at or below 0.
-            dead: fields.unit_health().is_some_and(|h| h == 0),
+            dead: crate::units::vehicle::unit_dead(fields),
             possessed,
             possessor,
         });
@@ -232,10 +229,51 @@ mod tests {
         assert_eq!(sel.possessors, [1]);
     }
 
+    /// The pass walks the battlefield vehicle list in its order (`0x582b85`): an unlisted unit of
+    /// a tracked row draws nothing, and a listed guid not held or of an untracked row is skipped.
     #[test]
-    fn the_list_holds_forty() {
-        let units = vec![v(1.0, 0, None); 41];
-        let sel = select_vehicles(&units, [0.0; 3], None, 100.0);
-        assert_eq!(sel.blips.len(), TRACKED_VEHICLES_MAX);
+    fn the_pass_reads_the_listed_units_in_list_order() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut catalog = benilla_formats::VehicleCatalog::default();
+        for (id, flags) in [(1, VEHICLE_FLAG_TRACKED), (2, 0)] {
+            let rec = benilla_formats::VehicleRec {
+                id,
+                flags,
+                ..Default::default()
+            };
+            catalog.vehicles.insert(id, rec);
+        }
+        let mut world = World::new();
+        world.insert_resource(VehicleTables::of_catalog(catalog));
+        let mut index = GuidIndex::default();
+        for (guid, id) in [(1, 1), (2, 1), (3, 1), (4, 2)] {
+            let e = world.spawn((
+                Vehicle {
+                    id,
+                    raw_facing: 0.0,
+                },
+                GlobalTransform::from(Transform::from_xyz(guid as f32, 0.0, 0.0)),
+                ObjectStore::default(),
+            ));
+            index.0.insert(guid, e.id());
+        }
+        world.insert_resource(index);
+        let mut list = TrackedVehicles::default();
+        [3, 9, 4, 1].into_iter().for_each(|g| list.add(g));
+        world.insert_resource(list);
+        let seen = world
+            .run_system_once(
+                |list: Res<TrackedVehicles>,
+                 index: Res<GuidIndex>,
+                 units: Query<(&Vehicle, &GlobalTransform, &ObjectStore)>,
+                 tables: Res<VehicleTables>| {
+                    let mut out = Vec::new();
+                    tracked_vehicles(&list, &index, &units, &tables, &mut out);
+                    out.iter().map(|v| v.pos[1]).collect::<Vec<_>>()
+                },
+            )
+            .unwrap();
+        let x = |guid: f32| bevy_to_wow(Vec3::new(guid, 0.0, 0.0))[1];
+        assert_eq!(seen, [x(3.0), x(1.0)]);
     }
 }

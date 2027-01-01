@@ -561,7 +561,7 @@ fn emit_minimap(
         mut poi_marker,
         (pois, world_states),
         script,
-        (vehicle_units, vehicle_tables, self_seat, mut vehicle_scratch),
+        (vehicle_units, vehicle_tables, self_seat, mut vehicle_scratch, vehicle_list, guid_index),
     ) = blip_inputs;
     // The town tracking type the blips filter by.
     let town = script.as_ref().and_then(|s| s.minimap_town_tracking());
@@ -930,7 +930,13 @@ fn emit_minimap(
     // The tracked vehicles: their blips, the members they stand for, and our arrow's alpha.
     let vehicles = match &blip_ctx {
         Some(ctx) => {
-            blips::tracked_vehicles(&vehicle_units, &vehicle_tables, &mut vehicle_scratch);
+            blips::tracked_vehicles(
+                &vehicle_list,
+                &guid_index,
+                &vehicle_units,
+                &vehicle_tables,
+                &mut vehicle_scratch,
+            );
             blips::select_vehicles(&vehicle_scratch, wow, self_guid, ctx.radius_yd)
         }
         None => blips::VehicleSelection::default(),

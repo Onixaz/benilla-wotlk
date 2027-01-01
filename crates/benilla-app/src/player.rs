@@ -100,7 +100,6 @@ pub(crate) use posture::{set_stand, sit_or_stand, stand_for_cast, toggle_sheath}
 pub(crate) use server_ride::{
     build_ride_at_receipt, our_body_move_at_receipt, seat_ride_at_receipt,
 };
-#[cfg(test)]
 pub(crate) use wire_in::LocalControl;
 pub(crate) use wire_in::{body_acks_before_the_return, movement_destroyed, receive_server_moves};
 pub(crate) use wire_in::{
