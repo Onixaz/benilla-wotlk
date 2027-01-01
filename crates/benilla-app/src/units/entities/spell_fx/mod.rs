@@ -140,6 +140,18 @@ struct FxTintClone {
 #[derive(Resource, Default)]
 pub(crate) struct FxTintAnims(HashMap<bevy::asset::AssetId<WowModelMaterial>, FxTintClone>);
 
+impl FxTintAnims {
+    /// Goes on at `now` from where the tints of the effect `host` stood at `since` (secs), the span
+    /// its model frame's scene stood ([`crate::ui_host::portrait::resume_frame_scene`]).
+    pub(crate) fn resume_host(&mut self, host: Entity, since: f32, now: f32) {
+        for clone in self.0.values_mut() {
+            if clone.tint.host() == host {
+                clone.tint.resume_clock(since, now);
+            }
+        }
+    }
+}
+
 /// Re-sample every live clone's tint in the sequence its instance plays, into its table row: a
 /// written material costs a new uniform buffer and bind group that frame. Not capture-gated:
 /// `fxview` ages an effect inside a capture, and no golden scenario spawns one.

@@ -136,12 +136,19 @@ pub(crate) fn run_bag_request(world: &mut World, request: BagRequest) {
         BagRequest::Destroy { bag, slot, count } => step(world, destroy_step, (bag, slot, count)),
         BagRequest::AutoEquip { bag, slot, ask } => step(world, auto_equip_step, (bag, slot, ask)),
         BagRequest::AutoStore(store) => step(world, auto_store_step, store),
+        BagRequest::SetAmmo { entry } => step(world, set_ammo_step, entry),
         BagRequest::Repair { bag, slot } => step(world, repair_step, (bag, slot)),
         BagRequest::RepairWorn(id) => step(world, repair_step, (EQUIPMENT_BAG, id)),
         BagRequest::Wrap { gift, item } => step(world, wrap_step, (gift, item)),
         BagRequest::EquipAnswer(answer) => run_equip_answer(world, answer),
         BagRequest::ConfirmBindOnUse => step(world, bind_on_use_step, ()),
     }
+}
+
+/// The ammo slot's send: the server answers by moving `PLAYER_AMMO_ID`.
+fn set_ammo_step(In(entry): In<u32>, commands: Res<NetCommands>) {
+    debug!("ui_items: set ammo entry {entry}");
+    let _ = commands.0.send(ClientCommand::SetAmmo { entry });
 }
 
 /// The held item's auto-equip (`0x6dfc40`) through [`send_auto_equip`], which locks the item before

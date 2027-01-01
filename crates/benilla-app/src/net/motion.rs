@@ -21,7 +21,7 @@ pub(crate) use body::{
     created_path, gravity_state_changed, monster_move as body_monster_move, path_gait, PathGait,
     UnitBody,
 };
-pub(super) use body::{mark_spline_drowns, move_spline_units};
+pub(super) use body::{mark_spline_drowns, move_spline_units, transport_disabled};
 pub(crate) use facing::DisplayFacing;
 pub(crate) use facing::FacingStep;
 pub(crate) use facing::{

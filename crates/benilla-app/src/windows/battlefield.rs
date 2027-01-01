@@ -866,6 +866,8 @@ pub(crate) fn leave_world(world: &mut World) {
     if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
         ui.write(UiScript::leave_battlefield_world);
     }
+    // The vehicle list empties (`0x528d46`).
+    crate::units::vehicle::list_leave_world(world);
     // The talent part (`0x528d4b`, `0x528d50`), ahead of the auction house's.
     crate::windows::talent::leave_world(world);
     // The auction house's close (`0x528d55`), ahead of the stable's.

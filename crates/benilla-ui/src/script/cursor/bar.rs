@@ -128,6 +128,8 @@ pub(crate) fn place_action(
             | CursorPayload::StablePet(_)
             | CursorPayload::Money(_)
             | CursorPayload::Merchant(_)
+            // Mode 9, ammo, is refused: it has no item guid (`0x5ab18d`).
+            | CursorPayload::Ammo(_)
             // Modes 11 and 12, guild bank items and money, are refused too.
             | CursorPayload::GuildBankItem(_)
             | CursorPayload::GuildBankMoney(_),
