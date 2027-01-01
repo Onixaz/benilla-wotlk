@@ -153,10 +153,8 @@ fn turn_in_lines(world: &mut World, c: QuestComplete) -> Option<bool> {
     }
     // Signed tests from here on (`0x6d0ea3`, `0x6d0ed5`, `0x6d0f60`, `0x6d0fb1`).
     if c.money as i32 > 0 {
-        let coins = {
-            let get = |k: &str| benilla_ui::strings::global(vm.lua(), k).unwrap_or_default();
-            coin_text(c.money, &get)
-        };
+        // The coin text into the handler's 1024 bytes, ", "-joined (`0x6d0ea5`-`0x6d0eb7`).
+        let coins = vm.coin_text(c.money as i32, ", ", 0x400);
         say(
             world,
             &mut vm,
@@ -286,23 +284,6 @@ fn quest_log_due(quest_log_flagged: bool, accepts: &mut u32) -> bool {
     *accepts >= 4
 }
 
-/// The turn-in's coin string, 12340's `0x7e7d80`: each paid denomination through its
-/// `GOLD_AMOUNT`, `SILVER_AMOUNT` or `COPPER_AMOUNT` format (`0xaf4914`), gold first, joined by
-/// `", "` (`0x9fc494`).
-pub(crate) fn coin_text(copper: u32, get: &dyn Fn(&str) -> String) -> String {
-    let (g, s, c) = (copper / 10000, copper / 100 % 100, copper % 100);
-    [
-        (g, "GOLD_AMOUNT"),
-        (s, "SILVER_AMOUNT"),
-        (c, "COPPER_AMOUNT"),
-    ]
-    .into_iter()
-    .filter(|&(n, _)| n != 0)
-    .map(|(n, key)| get(key).replacen("%d", &n.to_string(), 1))
-    .collect::<Vec<_>>()
-    .join(", ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,6 +397,39 @@ mod tests {
             .non_send_resource::<crate::items::RecordWaits>()
             .waiting()
             .to_vec()
+    }
+
+    /// `0x6d0eb7` -> `0x7e7d80`: the money line's coin text reads each template through the
+    /// engine's string lookup (the plural twin first where the locale has one, enUS `_P1`) and
+    /// prints it as a format.
+    #[test]
+    fn a_turn_ins_coin_text_reads_the_string_lookup_and_prints_formats() {
+        let (mut app, _rx) = app();
+        app.world()
+            .non_send_resource::<UiScript>()
+            .run(r#"SILVER_AMOUNT_P1 = "%d Silvers"; COPPER_AMOUNT = "%1$d Copper (%%)""#)
+            .unwrap();
+        {
+            let world = app.world_mut();
+            world
+                .resource_mut::<QuestLog>()
+                .insert_template(template(7, "Kobold Camp Cleanup", 0));
+            turn_in(
+                world,
+                QuestComplete {
+                    quest_id: 7,
+                    money: 1_025,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(
+            chat(&app),
+            [
+                "Kobold Camp Cleanup completed.",
+                "Received 10 Silvers, 25 Copper (%).",
+            ]
+        );
     }
 
     /// `0x6d0e10`'s order: the completion, the fanfare, the XP, the money, the talents, the template's rewards (a count past one says so, `0x6cd90d`), then the chosen reward, which the turn-in spends; an uncached item's line waits for its answer.
@@ -806,26 +820,5 @@ mod tests {
         assert_eq!(n, 3);
         assert!(quest_log_due(false, &mut n));
         assert!(quest_log_due(false, &mut n));
-    }
-
-    fn words(key: &str) -> String {
-        match key {
-            "GOLD_AMOUNT" => "%d Gold",
-            "SILVER_AMOUNT" => "%d Silver",
-            "COPPER_AMOUNT" => "%d Copper",
-            _ => "",
-        }
-        .into()
-    }
-
-    #[test]
-    fn the_coin_string_joins_only_the_paid_denominations() {
-        assert_eq!(coin_text(5, &words), "5 Copper");
-        assert_eq!(coin_text(250, &words), "2 Silver, 50 Copper");
-        assert_eq!(coin_text(10_200, &words), "1 Gold, 2 Silver");
-        assert_eq!(coin_text(12_345, &words), "1 Gold, 23 Silver, 45 Copper");
-        assert_eq!(coin_text(30_000, &words), "3 Gold");
-        // A zero middle coin leaves no empty place between its neighbours.
-        assert_eq!(coin_text(10_005, &words), "1 Gold, 5 Copper");
     }
 }

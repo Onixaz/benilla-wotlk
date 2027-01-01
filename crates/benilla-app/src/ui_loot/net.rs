@@ -179,7 +179,13 @@ fn on_money_notify(
                 .as_deref()
                 .and_then(|s| crate::ui_chat::combat::global_string(s, key))
         };
-        if let Some(line) = loot_money_line(amount, solo, &get) {
+        let text = |key: &str| {
+            script
+                .as_deref()
+                .map(|s| s.engine_text(key))
+                .unwrap_or_default()
+        };
+        if let Some(line) = loot_money_line(amount, solo, &get, &text) {
             chat.push_event(line);
         }
     }
@@ -410,18 +416,20 @@ fn loot_error(guid: u64, error: u8, latch: &mut LootLatch) -> Refused {
 }
 
 /// `SMSG_LOOT_MONEY_NOTIFY` (`0x6ceca0`): no coin, no line (`0x6cecc9`); else the coin text
-/// (`0x6cece1`) fills `YOU_LOOT_MONEY` looted alone or `LOOT_MONEY_SPLIT` shared, a
+/// (`0x6cece1`; the amount read signed, into 1024 bytes, ", "-joined, each template through
+/// `text`, the engine's string lookup) fills `YOU_LOOT_MONEY` looted alone or `LOOT_MONEY_SPLIT` shared, a
 /// `CHAT_MSG_MONEY` line (`0x6ced63`). The coin row itself drops on `SMSG_LOOT_CLEAR_MONEY`.
 fn loot_money_line(
     amount: u32,
     solo: bool,
     get: &dyn Fn(&str) -> Option<String>,
+    text: &dyn Fn(&str) -> String,
 ) -> Option<crate::ui_chat::ChatEvent> {
     debug!("net: loot money {amount} (solo {solo})");
     if amount == 0 {
         return None;
     }
-    let coins = crate::ui_quest::coin_text(amount, &|k| get(k).unwrap_or_default());
+    let coins = benilla_ui::strings::coin_text(amount as i32, ", ", 0x400, text);
     let key = if solo {
         "YOU_LOOT_MONEY"
     } else {
@@ -489,13 +497,45 @@ mod tests {
                 .to_string(),
             )
         };
-        assert!(loot_money_line(0, true, &get).is_none());
-        let solo = loot_money_line(10_203, true, &get).expect("a line");
+        let text = |key: &str| get(key).unwrap_or_default();
+        assert!(loot_money_line(0, true, &get, &text).is_none());
+        let solo = loot_money_line(10_203, true, &get, &text).expect("a line");
         assert_eq!(solo.kind, Some(crate::ui_chat::ChatEventKind::Money));
         assert_eq!(solo.text, "You loot 1 Gold, 2 Silver, 3 Copper");
         assert_eq!(
-            loot_money_line(5, false, &get).expect("a line").text,
+            loot_money_line(5, false, &get, &text).expect("a line").text,
             "Your share of the loot is 5 Copper."
+        );
+    }
+
+    /// `0x6cecc6`-`0x6cece1`: the guard only tests for zero, and the coin text splits the amount
+    /// signed, so an amount of 2^31 or more is a negative amount, all in copper.
+    #[test]
+    fn a_money_notify_reads_its_amount_signed() {
+        let get = |key: &str| {
+            Some(
+                match key {
+                    "YOU_LOOT_MONEY" => "You loot %s",
+                    "GOLD_AMOUNT" => "%d Gold",
+                    "SILVER_AMOUNT" => "%d Silver",
+                    "COPPER_AMOUNT" => "%d Copper",
+                    _ => return None,
+                }
+                .to_string(),
+            )
+        };
+        let text = |key: &str| get(key).unwrap_or_default();
+        assert_eq!(
+            loot_money_line(0x8000_0000, true, &get, &text)
+                .expect("a line")
+                .text,
+            "You loot -2147483648 Copper"
+        );
+        assert_eq!(
+            loot_money_line(u32::MAX, true, &get, &text)
+                .expect("a line")
+                .text,
+            "You loot -1 Copper"
         );
     }
 

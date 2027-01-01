@@ -759,6 +759,13 @@ fn reward(r: LfgCompletionReward) -> LfgCompletionRewardView {
     }
 }
 
+/// A reward line's coin text: into the handler's 1024 bytes, ", "-joined (`0x55c017`-`0x55c029`,
+/// `0x55c046`-`0x55c058`), each template through the engine's string lookup; the engine gives
+/// only an amount above 0 (`0x55c015`, `0x55c044`).
+fn reward_coin_text(script: &UiScript, copper: i64) -> String {
+    script.coin_text(copper as i32, ", ", 0x400)
+}
+
 /// The engine's lines through the error display's queue, its kits through the UI sound path.
 fn show(world: &mut World, lines: Vec<LfgLine>) {
     for line in lines {
@@ -769,12 +776,7 @@ fn show(world: &mut World, lines: Vec<LfgLine>) {
             LfgLine::Money(key, copper) => {
                 let text = world
                     .get_non_send_resource::<UiScript>()
-                    .map(|script| {
-                        let get = |k: &str| {
-                            benilla_ui::strings::global(script.lua(), k).unwrap_or_default()
-                        };
-                        crate::ui_quest::coin_text(copper.max(0) as u32, &get)
-                    })
+                    .map(|script| reward_coin_text(script, copper))
                     .unwrap_or_default();
                 UiError::s(key, text)
             }
@@ -877,6 +879,23 @@ mod tests {
         };
         assert_eq!(read(Some(36)), Some(36), "the UI's map");
         assert_eq!(read(None), Some(-1), "no UI map before its first load");
+    }
+
+    /// `0x55c029` -> `0x7e7d80`: a reward's coin text reads each template through the engine's
+    /// string lookup, the plural twin first where the locale has one (enUS `_P1`).
+    #[test]
+    fn a_rewards_coin_text_reads_the_string_lookup() {
+        let script = UiScript::new().unwrap();
+        script
+            .run(
+                r#"GOLD_AMOUNT = "%d Gold"; SILVER_AMOUNT = "%d Silver"; COPPER_AMOUNT = "%d Copper"
+                   COPPER_AMOUNT_P1 = "%d Coppers""#,
+            )
+            .unwrap();
+        assert_eq!(
+            reward_coin_text(&script, 20_304),
+            "2 Gold, 3 Silver, 4 Coppers"
+        );
     }
 
     /// The game init initializes the engine (`0x55d440`) for the authentication's expansion.
