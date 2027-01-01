@@ -375,17 +375,13 @@ pub(crate) struct Model {
     pub(crate) guild_recruitment_mode: i32,
     /// The override bindings (`[0xbeadd8]`), filed by frame.
     pub(crate) override_bindings: super::binding_commands::OverrideBindings,
-    /// A macro is running (`[0xbeaf4c]`); `StopMacro` clears it.
-    pub(crate) macro_running: bool,
     /// The 1-based index of the running stored macro (`[0xbeaf4c]->id`, `0x564c10`), `None` for
     /// `RunMacroText` or when no macro is running.
     pub(crate) running_macro: Option<usize>,
     /// The button string passed to the running macro (`[0xbeaf48]`, `0x564c70`).
     pub(crate) running_macro_button: Option<String>,
-    /// The actions the running macro may still take (`[0xbeaf44]`), each a bit, all set as an
-    /// outermost run starts: a nearest-target cycle clears
-    /// [`MACRO_TARGET_NEAREST`](super::binding_commands::MACRO_TARGET_NEAREST).
-    pub(crate) macro_actions: u32,
+    /// Whether a macro runs, `StopMacro` ending it, and the actions it may still take.
+    pub(crate) macro_run: super::binding_commands::MacroRun,
     /// The addons that hold a GC owner tag, a tag being the position here plus one.
     pub(crate) addon_owners: Vec<String>,
     /// The running tag, restored as a nested load ends.
@@ -1459,10 +1455,9 @@ impl Model {
             channel_commands: Vec::new(),
             guild_recruitment_mode: 1,
             override_bindings: Default::default(),
-            macro_running: false,
+            macro_run: Default::default(),
             running_macro: None,
             running_macro_button: None,
-            macro_actions: u32::MAX,
             addon_owners: Vec::new(),
             addon_owner: 0,
             protected_actions_allowed: true,
