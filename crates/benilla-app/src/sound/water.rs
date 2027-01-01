@@ -403,33 +403,31 @@ mod tests {
     /// A player created still, waist-deep: the constructor's decision crosses silently and stores
     /// the depth (`0x73fb44` -> `0x6eb9a6`, `0x730e4a`), so the init's at the same depth never
     /// crosses, whatever its own height (`0x6e8397`; both sides of `0x730df9`/`0x730e0c` compare
-    /// one line with equal depths). The ring is the constructor's alone.
+    /// one line with equal depths). The ring is the constructor's alone. Each decision runs on its
+    /// own, so each crossing is counted.
     #[test]
     fn a_still_player_waist_deep_comes_in_silent() {
         use crate::player::DEFAULT_COLLISION_HEIGHT as CTOR;
         // Lines at 0.4·h: the constructor's 0.811, 0.5's 0.2, 2.0's 0.8, 3.0's 1.2.
-        for (own, want) in [(0.5, None), (2.0, None), (3.0, None)] {
+        for own in [0.5, 2.0, 3.0] {
             let Some((mut world, unit, splashes)) = sounding(EntityKind::Player, HUMAN) else {
                 return;
             };
-            let got = sounds(
-                &mut world,
-                splashes,
-                &[
-                    DryDecision {
-                        h: CTOR,
-                        create: true,
-                        ..dry(unit, 1.0)
-                    },
-                    DryDecision {
-                        h: own,
-                        ..dry(unit, 1.0)
-                    },
-                ],
-            );
-            assert_eq!(got, Vec::from_iter(want), "own height {own}");
-            let rings = world.resource::<LineCrossings>().0.len();
-            assert_eq!(rings, 1, "one ring, own height {own}");
+            let ctor = DryDecision {
+                h: CTOR,
+                create: true,
+                ..dry(unit, 1.0)
+            };
+            let init = DryDecision {
+                h: own,
+                ..dry(unit, 1.0)
+            };
+            let first = crossings(&mut world, splashes, &[ctor]);
+            assert_eq!(first, [unit], "the constructor's ring, own height {own}");
+            let second = crossings(&mut world, splashes, &[init]);
+            assert!(second.is_empty(), "no second crossing, own height {own}");
+            let got = sounds(&mut world, splashes, &[]);
+            assert!(got.is_empty(), "no sound, own height {own}");
         }
     }
 
