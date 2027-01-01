@@ -548,7 +548,8 @@ pub(super) fn install_in_game(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: mlua::MultiValue| {
             let first = args.into_iter().next().unwrap_or(Value::Nil);
             if let Some(n) = lua.coerce_number(first.clone())? {
-                let name = match n as i64 as i32 {
+                // Through `_ftol2` (`0x514bbe`): 2^32 + 1 is past the i32 range, not button 1.
+                let name = match super::binding_abi::ftol(n) {
                     1 => "LeftButton".to_string(),
                     2 => "RightButton".to_string(),
                     3 => "MiddleButton".to_string(),

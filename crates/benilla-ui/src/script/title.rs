@@ -2,6 +2,7 @@
 //! picker (`PlayerTitleFrame_UpdateTitles`) and `SetCurrentTitle`'s `CMSG_SET_TITLE`, and the
 //! chosen-title name `UnitPVPName`, the unit tooltip and the overhead name share (`0x72a290`).
 
+use super::binding_abi::{chop_arg, ftol_arg};
 use mlua::{Lua, MultiValue, Value};
 
 /// One `CharTitles.dbc` row as the verbs read it, in file order.
@@ -134,14 +135,6 @@ fn live_player_titles() -> Option<PlayerTitles> {
     super::live::read_live(|l| l.player_titles()).flatten()
 }
 
-/// `lua_isnumber`, then `fistp` under a chop control word: a truncating integer.
-fn mask_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<i64> {
-    match lua.coerce_number(v)? {
-        Some(n) => Ok(n.trunc() as i64),
-        None => Err(mlua::Error::runtime(usage)),
-    }
-}
-
 /// Register the title globals.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
@@ -168,7 +161,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsTitleKnown",
         lua.create_function(|lua, mask: Value| {
-            let mask = mask_arg(lua, mask, "Usage: IsTitleKnown(titleMaskID)")? as u32;
+            // Chopped to a qword, its low dword the bit (`0x51b477`).
+            let mask = chop_arg(lua, mask, "Usage: IsTitleKnown(titleMaskID)")? as u32;
             let known = live_player_titles().is_some_and(|t| {
                 mask != 0
                     && t.known
@@ -184,7 +178,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetTitleName",
         lua.create_function(|lua, mask: Value| {
-            let mask = mask_arg(lua, mask, "Usage: GetTitleName(titleMaskID)")?;
+            // Through `_ftol2` (`0x51b51a`), compared as a dword with each row's mask id
+            // (`0x51b573`): past the i32 range it is 0x8000_0000.
+            let mask = i64::from(ftol_arg(lua, mask, "Usage: GetTitleName(titleMaskID)")? as u32);
             let female = live_player_titles().is_some_and(|t| t.female);
             let text = live_title_row(mask).map(|r| strip_name_slot(gendered(&r, female)));
             let mut out = MultiValue::new();
@@ -201,7 +197,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetCurrentTitle",
         lua.create_function(|lua, mask: Value| {
-            let mask = mask_arg(lua, mask, "Usage: SetCurrentTitle(titleMaskID)")? as i32;
+            // Through `_ftol2` (`0x522e85`): past the i32 range the wire carries 0x8000_0000.
+            let mask = ftol_arg(lua, mask, "Usage: SetCurrentTitle(titleMaskID)")?;
             if live_player_titles().is_none() {
                 return Ok(());
             }
@@ -331,6 +328,58 @@ mod tests {
         assert_eq!(v.title_sends.len(), 11);
         assert_eq!(s.take_shown(), vec!["ERR_CLIENT_LOCKED_OUT"]);
         assert!(s.run("SetCurrentTitle()").is_err());
+    }
+
+    /// 12340's casts: `IsTitleKnown` chops to a qword and keeps the low dword (`0x51b477`), so
+    /// 2^32 + 46 is bit 46; `GetTitleName` and `SetCurrentTitle` go through `_ftol2` (`0x51b51a`,
+    /// `0x522e85`), so 2^32 + 46 and NaN are 0x8000_0000, the mask a row would need to carry.
+    #[test]
+    fn the_masks_take_12340s_casts() {
+        let mut s = script();
+        let mut rows = rows();
+        rows.push(TitleRow {
+            mask_id: 0x8000_0000,
+            name: "%s the Indefinite".into(),
+            name1: String::new(),
+        });
+        let mut known = [0u32; 6];
+        known[46 / 32] |= 1 << (46 % 32);
+        let mut v = TestView {
+            char_titles: rows,
+            player_titles: Some(PlayerTitles {
+                chosen: 46,
+                known,
+                female: false,
+            }),
+            ..Default::default()
+        };
+        s.with_live(&mut v, |s| {
+            assert_eq!(s.eval::<i64>("return IsTitleKnown(4294967342)").unwrap(), 1);
+            assert_eq!(
+                s.eval::<i64>("return IsTitleKnown(-4294967250)").unwrap(),
+                1
+            );
+            assert_eq!(s.eval::<i64>("return IsTitleKnown(2^63)").unwrap(), 0);
+            assert_eq!(s.eval::<i64>("return IsTitleKnown(0/0)").unwrap(), 0);
+            for mask in ["4294967342", "0/0", "2^31", "-2^31", "2^63"] {
+                assert_eq!(
+                    s.eval::<String>(&format!("return GetTitleName({mask})"))
+                        .unwrap(),
+                    " the Indefinite",
+                    "GetTitleName({mask})"
+                );
+            }
+            assert_eq!(
+                s.eval::<String>("return GetTitleName(46.5)").unwrap(),
+                " the Explorer"
+            );
+            s.run("SetCurrentTitle(4294967342) SetCurrentTitle(0/0) SetCurrentTitle(46.5)")
+                .unwrap();
+            assert_eq!(
+                crate::script::live::test_view(|v| v.title_sends.clone()),
+                vec![i32::MIN, i32::MIN, 46]
+            );
+        });
     }
 
     /// The chosen-title name: the format filled, the female form, a medal line, and none at 0.

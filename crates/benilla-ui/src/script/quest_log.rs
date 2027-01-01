@@ -799,7 +799,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
             let row = match n {
-                Some(n) => quest_row(lua, &model, n as i64),
+                // Chopped to a qword, its low dword the row (`0x5e41fc`): 2^32 + 1 is row 1.
+                Some(n) => quest_row(lua, &model, i64::from(super::binding_abi::chop(n))),
                 None => quest_row(lua, &model, i64::from(model.quest_log_selection)),
             };
             Ok(row.as_ref().map_or(0, leader_board_count))
@@ -1320,8 +1321,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // ── The party share ──────────────────────────────────────────────────────
     /// The row the share verbs read: the 1-based `index` given, else the selection (`0x5df520`,
     /// `0x5e4ed0`); the tracker passes its own quest's row (`WatchFrame.lua:1010`, `:1089`).
+    /// A bare `lua_tonumber` chopped to a qword, its low dword the row (`0x5df547`, `0x5e4ef8`):
+    /// 2^32 is 0, the selection, and 2^32 + 1 row 1.
     fn share_row(lua: &Lua, model: &Model, index: Option<Value>) -> Option<QuestLogEntryView> {
-        let index = super::binding_abi::coerced_number(lua, index) as i64;
+        let index = i64::from(super::binding_abi::chop(
+            super::binding_abi::coerced_number(lua, index),
+        ));
         let row = if index != 0 {
             index
         } else {

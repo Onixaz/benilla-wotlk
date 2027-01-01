@@ -259,7 +259,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(());
             };
             let mut model = crate::script::model_mut_of(lua);
-            match kind as i64 as i32 {
+            // Through `_ftol2` (`0x523391`): past the i32 range it is 0x8000_0000, neither kind.
+            match super::binding_abi::ftol(kind) {
                 1 => model.call(super::ScriptCall::ItemPick(super::ItemPick::Confirm(
                     super::cursor::EnchantConfirm::Bind,
                 ))),
@@ -445,5 +446,19 @@ mod tests {
         s.set_merchant(Some(MerchantState::default()));
         s.run("ContainerRefundItemPurchase(0, 1)").unwrap();
         assert_eq!(s.take_refund_sends(), [ITEM]);
+    }
+
+    /// 12340 reads the kind through `_ftol2` (`0x523391`): 2^32 + 1 is past the i32 range, neither
+    /// kind, where the old read kept its low dword 1.
+    #[test]
+    fn end_refund_takes_12340s_ftol() {
+        let mut s = UiScript::new().unwrap();
+        assert_eq!(s.run_recording("EndRefund(1)").len(), 1);
+        for kind in ["4294967297", "-4294967295", "0/0", "2^63"] {
+            assert!(
+                s.run_recording(&format!("EndRefund({kind})")).is_empty(),
+                "EndRefund({kind})"
+            );
+        }
     }
 }
