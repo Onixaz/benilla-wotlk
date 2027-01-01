@@ -627,29 +627,41 @@ impl<'w, 's> LiveView<'w, 's> {
         Some((changed, resolved, vm))
     }
 
-    /// A macro verb's table change, parsed and resolved at the call.
+    /// A macro verb's table change: a body set parses, a delete shifts the VM's copy; the resolve follows (`0x5660c7`).
     pub(super) fn change_macros(
         &mut self,
         macros: &benilla_ui::script::MacroState,
         change: benilla_ui::script::MacroChange,
     ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
-        self.with_macros(|table, book, pet, held, bound| {
-            crate::ui_macro::apply_change(table, macros, book, pet, held, bound, change);
-            true
-        })
+        let shifted = matches!(change, benilla_ui::script::MacroChange::Deleted(_));
+        self.with_macros(|table, _book, _pet, _held, bound| {
+            crate::ui_macro::apply_change(table, macros, bound, change);
+        })?;
+        if !shifted {
+            return None;
+        }
+        Some(crate::ui_macro::vm_bindings(&self.bound.as_deref()?.0))
     }
 
-    /// Macro `index` resolved with `answer`, the VM's copy back when its binding moved.
+    /// The leading `[...]` lines of macro `index`'s parse (`0x565114`).
+    pub(super) fn option_lines(&self, index: u32) -> Option<Vec<String>> {
+        self.bound.as_deref()?.option_lines(index)
+    }
+
+    /// Macro `index` resolved with the VM's option `pick` and `answer` (`0x5650c0`).
     pub(super) fn find_macro(
         &mut self,
         index: u32,
+        pick: Option<&benilla_ui::script::MacroPick>,
         answer: Option<&str>,
-    ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
-        self.with_macros(|_, book, pet, held, bound| bound.find(index, answer, book, pet, held))
+    ) -> Option<benilla_ui::script::MacroResolve> {
+        self.with_macros(|_table, book, pet, held, bound| {
+            crate::ui_macro::resolve_lua(bound, index, pick, answer, book, pet, held)
+        })
     }
 
-    /// `f` over the macro records and what their resolve reads, the VM's copy back if `f` says.
-    fn with_macros(
+    /// `f` over the macro records and what their resolve reads.
+    fn with_macros<R>(
         &mut self,
         f: impl FnOnce(
             &crate::ui_chat::commands::SlashCommands,
@@ -657,8 +669,8 @@ impl<'w, 's> LiveView<'w, 's> {
             Option<&benilla_ui::script::PetBookState>,
             Option<&crate::ui_macro::Held>,
             &mut crate::ui_macro::MacroBoundSpells,
-        ) -> bool,
-    ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
+        ) -> R,
+    ) -> Option<R> {
         let pet = self
             .pet_bar
             .as_deref()
@@ -676,8 +688,13 @@ impl<'w, 's> LiveView<'w, 's> {
                 props: c.props(),
             })
         });
-        f(table, &book.live.book, pet.as_ref(), held.as_ref(), bound)
-            .then(|| crate::ui_macro::vm_bindings(&bound.0))
+        Some(f(
+            table,
+            &book.live.book,
+            pet.as_ref(),
+            held.as_ref(),
+            bound,
+        ))
     }
 
     /// Whether macro `index` is dynamic and on no bar slot, so no frame resolves it.

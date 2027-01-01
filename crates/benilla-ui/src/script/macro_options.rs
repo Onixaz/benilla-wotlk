@@ -385,14 +385,28 @@ fn flyable_area() -> bool {
     })
 }
 
+/// `0x5ef5e4`: the group's unit token, at most 31 bytes.
+fn token_prefix(s: &str) -> &str {
+    if s.len() <= 31 {
+        return s;
+    }
+    let mut n = 31;
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    &s[..n]
+}
+
 /// One group: the first parse of its text posts each unknown condition's line in its order
 /// (`0x5f0f91` -> `0x5f011a`), then every condition holds, each negated by `no`, against the
 /// group's unit (`0x5ef5c0`). `Some(target)` when it passes; an unknown name holds.
 fn group_passes<'a>(lua: &Lua, content: &'a str) -> Option<Option<&'a str>> {
     let (target, conditions) = parse_group(content);
-    let first = crate::script::model_mut_of(lua)
-        .macro_condition_groups
-        .insert(content.to_string());
+    let first = {
+        let mut model = crate::script::model_mut_of(lua);
+        !model.macro_condition_groups.contains(content)
+            && model.macro_condition_groups.insert(content.to_string())
+    };
     if first {
         for c in conditions
             .iter()
@@ -403,12 +417,12 @@ fn group_passes<'a>(lua: &Lua, content: &'a str) -> Option<Option<&'a str>> {
     }
     // An empty or absent target is the selection (`0x60b029`).
     let token = target.filter(|t| !t.is_empty()).unwrap_or("target");
-    let token: String = token.chars().take(31).collect();
+    let token = token_prefix(token);
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");
     for c in &conditions {
-        let truth = holds(lua, &model, &token, c).unwrap_or(true);
+        let truth = holds(lua, &model, token, c).unwrap_or(true);
         if truth == c.negated {
             return None;
         }
@@ -418,13 +432,13 @@ fn group_passes<'a>(lua: &Lua, content: &'a str) -> Option<Option<&'a str>> {
 
 /// Parse `options` as `0x5f0df0` does: the chosen option's text and its group's target, or
 /// `None` when no option passes.
-pub(crate) fn parse(lua: &Lua, options: &str) -> Option<(String, Option<String>)> {
+pub(crate) fn parse<'a>(lua: &Lua, options: &'a str) -> Option<(&'a str, Option<&'a str>)> {
     let bytes = options.as_bytes();
     let mut i = 0;
     loop {
         let mut text_start = i;
         let mut seen_group = false;
-        let mut passed: Option<Option<&str>> = None;
+        let mut passed: Option<Option<&'a str>> = None;
         // Scan one option: groups, then text, up to `;` or the end.
         while i < bytes.len() && bytes[i] != b';' {
             if bytes[i] == b'[' {
@@ -444,11 +458,8 @@ pub(crate) fn parse(lua: &Lua, options: &str) -> Option<(String, Option<String>)
             }
         }
         if !seen_group || passed.is_some() {
-            let text = trim(&options[text_start..i]).to_string();
-            let target = passed
-                .flatten()
-                .filter(|t| !t.is_empty())
-                .map(str::to_string);
+            let text = trim(&options[text_start..i]);
+            let target = passed.flatten().filter(|t| !t.is_empty());
             return Some((text, target));
         }
         if i >= bytes.len() {
@@ -497,9 +508,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(MultiValue::new());
             };
             Ok(MultiValue::from_vec(vec![
-                Value::String(lua.create_string(&text)?),
+                Value::String(lua.create_string(text)?),
                 match target {
-                    Some(t) => Value::String(lua.create_string(&t)?),
+                    Some(t) => Value::String(lua.create_string(t)?),
                     None => Value::Nil,
                 },
             ]))

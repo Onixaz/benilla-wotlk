@@ -77,6 +77,28 @@ pub enum MacroChange {
     Deleted(u32),
 }
 
+/// One line the VM's option scan picked (`0x565100`-`0x56514d`): its index, chosen text and target guid (`0x60abf0`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MacroPick {
+    /// The 0-based index among the leading `[...]` lines.
+    pub line: u32,
+    /// The option scan's chosen text, what the line reads as.
+    pub text: String,
+    /// The target guid the passing group named, 0 for none.
+    pub target: u64,
+}
+
+/// What a Lua-side resolve (`0x5650c0`) leaves: whether its binding moved, or the sequence text to query first (`0x56522c`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MacroResolve {
+    /// The binding stayed as it was.
+    Unchanged,
+    /// The binding moved; the bar's bindings, written from the record.
+    Moved(std::collections::HashMap<u32, MacroBinding>),
+    /// The picked line is a sequence; query this text and resolve again with its answer.
+    Sequence(String),
+}
+
 /// The macro table: the account and character lists.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MacroState {
@@ -216,6 +238,27 @@ impl super::UiScript {
         query_cast_sequence(&self.lua, sequence)
     }
 
+    /// `0x5f0df0`: the chosen option's text and the guid its target token names (`0x60abf0`), conditions read live.
+    pub fn evaluate_macro_options<'a>(&self, options: &'a str) -> Option<(&'a str, u64)> {
+        let (text, target) = super::macro_options::parse(&self.lua, options)?;
+        let guid = target
+            .and_then(|token| self.model_ref().token_guid(token))
+            .unwrap_or(0);
+        Some((text, guid))
+    }
+
+    /// The first leading `[...]` line whose group passes with a non-empty text (`0x565100`-`0x565139`).
+    pub fn pick_macro_line(&self, lines: &[String]) -> Option<MacroPick> {
+        lines.iter().enumerate().find_map(|(i, options)| {
+            let (text, target) = self.evaluate_macro_options(options)?;
+            (!text.is_empty()).then(|| MacroPick {
+                line: i as u32,
+                text: text.to_string(),
+                target,
+            })
+        })
+    }
+
     /// Whether a script changed the table since the last call, which owes the UI shutdown a save
     /// (`0x566a30`).
     pub fn take_macros_dirty(&mut self) -> bool {
@@ -242,20 +285,14 @@ impl super::UiScript {
     }
 }
 
-/// A verb's binding change at the call, before the slot signals (`0x565c40` -> `0x5650c0`).
+/// A verb's binding change (`0x565c40` -> `0x5650c0`) before the slot signals; a body set resolves right after the parse (`0x5660c7`).
 fn rebind(lua: &mlua::Lua, change: MacroChange) {
     let macros = crate::script::model_mut_of(lua).macros.clone();
     if let Some(bindings) = super::write_live(|l| l.macros_changed(&macros, change)).flatten() {
         crate::script::model_mut_of(lua).macro_bindings = bindings;
     }
-    // A sequence's resolve waits for the interface's step.
     if let MacroChange::Parsed(index) = change {
-        if matches!(
-            super::live::read_live(|l| l.macro_sequence(index)),
-            Some(Some(Some(_)))
-        ) {
-            resolve(lua, index);
-        }
+        resolve(lua, index);
     }
 }
 
@@ -273,15 +310,24 @@ fn query_cast_sequence(lua: &Lua, sequence: &str) -> Option<String> {
     Some(step.to_string_lossy())
 }
 
-/// The resolve of macro `index` (`0x5650c0`) inside a call: the sequence's step asked of the
-/// interface, then the binding stored.
+/// The resolve (`0x5650c0`) inside a call: options scanned (`0x5f0df0`), the record stored, a sequence's step asked (`0x56522c`), each read unborrowed.
 fn resolve(lua: &Lua, index: u32) {
-    let Some(sequence) = super::live::read_live(|l| l.macro_sequence(index)).flatten() else {
+    let Some(lines) = super::live::read_live(|l| l.macro_option_lines(index)).flatten() else {
         return;
     };
-    let answer = sequence.and_then(|text| query_cast_sequence(lua, &text));
-    if let Some(bindings) = super::write_live(|l| l.macro_find(index, answer.as_deref())).flatten()
-    {
+    let pick = super::UiScript::in_call(lua).pick_macro_line(&lines);
+    let find = |answer: Option<&str>| {
+        super::write_live(|l| l.macro_find(index, pick.as_ref(), answer)).flatten()
+    };
+    let outcome = match find(None) {
+        Some(MacroResolve::Sequence(text)) => {
+            // A failed query leaves the text as it stands (`0x5649d5`).
+            let answer = query_cast_sequence(lua, &text).unwrap_or(text);
+            find(Some(&answer))
+        }
+        other => other,
+    };
+    if let Some(MacroResolve::Moved(bindings)) = outcome {
         crate::script::model_mut_of(lua).macro_bindings = bindings;
     }
 }

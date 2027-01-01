@@ -1,18 +1,16 @@
 //! A macro body's command lines, and what it binds for the action bar.
 //!
 //! A macro slot reads its cooldown, usability, range, count and checked state off the item or the
-//! spell its record is bound to (`[rec+0x568]`, `[rec+0x564]`), which the slot resolvers
-//! (`0x5a8070`, `0x5a8c30`) return for a macro. The parse (`0x565c40`) keeps the lines that name
-//! one: the `/cast`, `/castrandom`, `/castsequence`, `/use`, `/userandom`, `/equip` and
-//! `/equipslot` commands, and `#show` and `#showtooltip`. The resolve (`0x5650c0`) reads one of
-//! them again whenever the book or the items move, and every frame for a dynamic macro on the bar
+//! spell its record is bound to (`[rec+0x568]`, `[rec+0x564]`) and its target guid (`[rec+0x578]`),
+//! which the slot resolvers (`0x5a8070`, `0x5a8c30`) return for a macro. The parse (`0x565c40`)
+//! keeps the lines that name one: the `/cast`, `/castrandom`, `/castsequence`, `/use`,
+//! `/userandom`, `/equip` and `/equipslot` commands, and `#show` and `#showtooltip`. The resolve
+//! (`0x5650c0`) picks the first line whose `[...]` groups pass (`0x565100`-`0x56514d`) and reads
+//! it again whenever the book or the items move, and every frame for a dynamic macro on the bar
 //! (`0x566660`).
 //!
 //! `[rec+0x56c]` is the book the spell resolved from, 0 the player's and 1 the pet's (`0x540200` ->
 //! `0x53f5e0`).
-//!
-//! Not built: the `[...]` option groups. A line that opens with one is kept whole, names nothing
-//! and so greys the slot.
 
 use crate::ui_chat::commands::{MacroCommandKind, SlashCommands};
 
@@ -30,7 +28,7 @@ const BAGS: i64 = 4;
 /// What a macro record is bound to, the reference's `[rec+0x564]`, `[rec+0x568]` and `[rec+0x56c]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum BoundSpell {
-    /// No command line: a usable macro with no spell state.
+    /// No command line binds: a usable macro with no spell state.
     #[default]
     None,
     /// Spell `-1`: a command that names nothing; the bar greys the slot.
@@ -62,24 +60,58 @@ pub(crate) struct Program {
 }
 
 impl Program {
-    /// The command the resolve reads: the first. The reference passes over a leading option group
-    /// that fails, which is not built.
-    fn selected(&self) -> Option<&MacroCommand> {
-        self.commands.first()
-    }
-
-    /// Whether the command the resolve reads opens with an option group.
-    pub(crate) fn opens_with_group(&self) -> bool {
-        self.selected().is_some_and(|c| c.text.starts_with('['))
-    }
-
-    /// The `/castsequence` argument the resolve hands `QueryCastSequence`, `None` when the command
-    /// it reads is another.
-    pub(crate) fn sequence(&self) -> Option<&str> {
-        self.selected()
-            .filter(|c| c.kind == MacroCommandKind::Sequence)
+    /// The lines that open with `[...]` up to the first line read as it stands (`0x565114`).
+    pub(crate) fn leading_option_lines(&self) -> impl Iterator<Item = &str> {
+        self.commands
+            .iter()
             .map(|c| c.text.as_str())
+            .take_while(|t| t.starts_with('['))
     }
+
+    /// Whether the first kept line opens with an option group (`0x565114`).
+    pub(crate) fn opens_with_group(&self) -> bool {
+        self.commands
+            .first()
+            .is_some_and(|c| c.text.starts_with('['))
+    }
+}
+
+/// A line the resolve reads (`0x565100`-`0x56514d`): its kind and text (the scan's chosen text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PickedLine<'a> {
+    pub(crate) kind: MacroCommandKind,
+    pub(crate) text: &'a str,
+}
+
+/// Pick the line the resolve reads (`0x565100`-`0x56514d`): a `[` line through `evaluate` (`0x5f0df0`), first pass with non-empty text, else the first line as it stands.
+pub(crate) fn pick_line<'a>(
+    program: &'a Program,
+    mut evaluate: impl FnMut(&'a str) -> Option<(&'a str, u64)>,
+) -> Option<PickedLine<'a>> {
+    for command in &program.commands {
+        if command.text.starts_with('[') {
+            if let Some((text, _)) = evaluate(command.text.as_str()) {
+                if !text.is_empty() {
+                    return Some(PickedLine {
+                        kind: command.kind,
+                        text,
+                    });
+                }
+            }
+        } else {
+            return Some(PickedLine {
+                kind: command.kind,
+                text: command.text.as_str(),
+            });
+        }
+    }
+    None
+}
+
+/// The picked line's `/castsequence` text (`0x56522c`), `None` for another kind or no line.
+pub(crate) fn sequence_text(picked: Option<PickedLine<'_>>) -> Option<&str> {
+    let line = picked?;
+    (line.kind == MacroCommandKind::Sequence).then_some(line.text)
 }
 
 /// A macro body's non-empty lines, each trimmed.
@@ -206,24 +238,20 @@ pub(crate) trait MacroLookups {
     fn item_at(&mut self, at: ItemAt) -> Option<u32>;
 }
 
-/// The resolve (`0x5650c0`): the selected command's argument, a random list cut at its first comma,
-/// a sequence replaced by `answer`, what `QueryCastSequence` said of it (its text stays when it
-/// said nothing), an `/equipslot` past its slot number. A name is an item's before it is a
-/// spell's, and `/equip` and `/equipslot` take items alone; a number names a slot.
-pub(crate) fn resolve(
-    program: &Program,
+/// The binding half (`0x56519e`-`0x56537f`): random cut at its first comma, sequence replaced by `answer`, equipslot past its number, item before spell, a number a slot.
+pub(crate) fn resolve_line(
+    picked: Option<PickedLine<'_>>,
     answer: Option<&str>,
     lookups: &mut impl MacroLookups,
 ) -> BoundSpell {
-    let Some(command) = program.selected() else {
+    let Some(line) = picked else {
         return BoundSpell::None;
     };
-    let text = command.text.as_str();
-    let text = match command.kind {
-        MacroCommandKind::Random => spaces_off(text.split(',').next().unwrap_or(text)),
-        MacroCommandKind::Sequence => spaces_off(answer.unwrap_or(text)),
-        MacroCommandKind::EquipToSlot => past_slot_number(text),
-        _ => text,
+    let text = match line.kind {
+        MacroCommandKind::Random => spaces_off(line.text.split(',').next().unwrap_or(line.text)),
+        MacroCommandKind::Sequence => spaces_off(answer.unwrap_or(line.text)),
+        MacroCommandKind::EquipToSlot => past_slot_number(line.text),
+        _ => line.text,
     };
     if starts_with_digit(text) {
         return item_at(text)
@@ -235,7 +263,7 @@ pub(crate) fn resolve(
         item => return BoundSpell::Item(item),
     }
     if matches!(
-        command.kind,
+        line.kind,
         MacroCommandKind::Equip | MacroCommandKind::EquipToSlot
     ) {
         return BoundSpell::Unresolved;
@@ -306,7 +334,16 @@ mod tests {
     }
 
     fn bound(body: &str) -> BoundSpell {
-        resolve(&parse(&table(), body), None, &mut Game)
+        resolve_line(pick_line(&parse(&table(), body), |_| None), None, &mut Game)
+    }
+
+    /// The picked line's text for `body`, `evaluate` answering its option groups.
+    #[allow(clippy::needless_lifetimes, clippy::redundant_closure)] // the closure coerces the answer to the program's lifetime
+    fn picked<'a>(
+        program: &'a Program,
+        mut evaluate: impl FnMut(&str) -> Option<(&'static str, u64)>,
+    ) -> Option<&'a str> {
+        pick_line(program, |options| evaluate(options)).map(|line| line.text)
     }
 
     #[test]
@@ -410,19 +447,24 @@ mod tests {
     #[test]
     fn a_sequence_binds_what_the_query_answers() {
         let p = parse(&table(), "/castsequence reset=5 Fireball, Frostbolt");
-        assert_eq!(p.sequence(), Some("reset=5 Fireball, Frostbolt"));
+        let line = pick_line(&p, |_| None);
+        assert_eq!(sequence_text(line), Some("reset=5 Fireball, Frostbolt"));
         assert_eq!(
-            resolve(&p, Some("frostbolt"), &mut Game),
+            resolve_line(line, Some("frostbolt"), &mut Game),
             BoundSpell::Spell(116)
         );
         assert_eq!(
-            resolve(&p, Some("hearthstone"), &mut Game),
+            resolve_line(line, Some("hearthstone"), &mut Game),
             BoundSpell::Item(6948)
         );
-        assert_eq!(resolve(&p, Some("13"), &mut Game), BoundSpell::Item(1000));
+        assert_eq!(
+            resolve_line(line, Some("13"), &mut Game),
+            BoundSpell::Item(1000)
+        );
         // With no answer the whole argument is the name, which names nothing.
-        assert_eq!(resolve(&p, None, &mut Game), BoundSpell::Unresolved);
-        assert_eq!(parse(&table(), "/cast Fireball").sequence(), None);
+        assert_eq!(resolve_line(line, None, &mut Game), BoundSpell::Unresolved);
+        let cast = parse(&table(), "/cast Fireball");
+        assert_eq!(sequence_text(pick_line(&cast, |_| None)), None);
     }
 
     #[test]
@@ -448,10 +490,52 @@ mod tests {
         assert_eq!(bound("/equipslot 16 13"), BoundSpell::Item(1000));
     }
 
-    /// Option groups are not evaluated: the line stays whole and names nothing.
+    /// The option scan (`0x565100`-`0x56514d`): first pass with non-empty text, fall-through, plain lines as they stand.
     #[test]
-    fn an_option_group_line_binds_nothing() {
-        assert_eq!(bound("/cast [mod] Fireball"), BoundSpell::Unresolved);
+    fn the_option_scan_picks_the_first_line_that_passes_with_text() {
+        // Both groups fail: nothing binds, not spell -1.
+        let p = parse(&table(), "/cast [mod:shift] Fireball");
+        assert!(picked(&p, |_| None).is_none());
+        assert_eq!(bound("/cast [mod:shift] Fireball"), BoundSpell::None);
+        // Shift: the group passes, its text is the spell name.
+        assert_eq!(picked(&p, |_| Some(("Fireball", 0))), Some("Fireball"));
+        let line = pick_line(&p, |_| Some(("Fireball", 0)));
+        assert_eq!(line.map(|l| l.kind), Some(MacroCommandKind::Cast));
+        assert_eq!(resolve_line(line, None, &mut Game), BoundSpell::Spell(133));
+        // First line fails, second binds.
+        let p = parse(
+            &table(),
+            "/cast [mod:shift] Fireball\n/cast [mod:ctrl] Frostbolt",
+        );
+        assert_eq!(
+            picked(&p, |o| {
+                (o == "[mod:ctrl] Frostbolt").then_some(("Frostbolt", 0))
+            }),
+            Some("Frostbolt")
+        );
+        // An empty chosen text falls through to the next line.
+        let p = parse(&table(), "/cast [mod] Fireball\n/cast Frostbolt");
+        assert_eq!(
+            picked(&p, |o| (o == "[mod] Fireball").then_some(("", 0))),
+            Some("Frostbolt")
+        );
+        // A line with no leading `[` is read as it stands, its `;` kept, and stops the walk.
+        let p = parse(&table(), "/cast Fireball\n/cast [mod] Frostbolt");
+        assert_eq!(picked(&p, |_| Some(("Frostbolt", 0))), Some("Fireball"));
+        let p = parse(&table(), "/cast Fireball; Frostbolt");
+        assert_eq!(
+            picked(&p, |_| Some(("x", 0))),
+            Some("Fireball; Frostbolt"),
+            "no option scan runs, so the `;` stays"
+        );
+        let p = parse(&table(), "/cast [mod] Fireball\n/cast Frostbolt");
+        assert_eq!(
+            picked(&p, |o| (o == "[mod] Fireball").then_some(("Fireball", 0))),
+            Some("Fireball")
+        );
+        assert!(parse(&table(), "/cast [mod] Fireball\n/cast Frostbolt")
+            .leading_option_lines()
+            .eq(["[mod] Fireball"]));
     }
 
     /// A macro that names a pet spell binds `BoundSpell::PetSpell` (`[rec+0x56c] == 1`) and

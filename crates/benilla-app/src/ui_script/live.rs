@@ -2695,16 +2695,17 @@ impl LiveState for LiveView<'_, '_> {
         self.change_macros(macros, change)
     }
 
-    fn macro_sequence(&self, index: u32) -> Option<Option<String>> {
-        Some(self.bound.as_deref()?.sequence(index).map(str::to_string))
+    fn macro_option_lines(&self, index: u32) -> Option<Vec<String>> {
+        self.option_lines(index)
     }
 
     fn macro_find(
         &mut self,
         index: u32,
+        pick: Option<&benilla_ui::script::MacroPick>,
         answer: Option<&str>,
-    ) -> Option<std::collections::HashMap<u32, benilla_ui::script::MacroBinding>> {
-        self.find_macro(index, answer)
+    ) -> Option<benilla_ui::script::MacroResolve> {
+        self.find_macro(index, pick, answer)
     }
 
     fn macro_stale(&self, index: u32) -> Option<bool> {
