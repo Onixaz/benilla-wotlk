@@ -2271,6 +2271,63 @@ fn quiet_count(order: &[String]) -> usize {
         .count()
 }
 
+/// A worn item whose template names no on-use spell is used through its use enchant's
+/// (`0x708ca4`, `0x709104`); with no enchant nothing is sent (`0x70910b`).
+#[test]
+fn a_worn_items_use_casts_its_use_enchants_spell() {
+    use benilla_formats::{EnchantCatalog, EnchantEffect, GemPropertiesCatalog};
+    use benilla_protocol::field::{FIELD_ITEM_ENCHANTMENT_1_1, FIELD_OBJECT_ENTRY};
+    const GLOVES: u32 = 2119;
+    const ENCHANT: u32 = 3603;
+    let worn = |enchant: u32| {
+        move |world: &mut World| {
+            worn_head(world);
+            world
+                .resource_mut::<crate::items::Items>()
+                .insert_template(GLOVES, Some(crate::items::test_template("Gloves")));
+            let mut effects = [EnchantEffect::default(); 3];
+            effects[0] = EnchantEffect {
+                kind: 7,
+                arg: DRINK,
+                ..Default::default()
+            };
+            let rows = EnchantCatalog::from_rows(HashMap::new(), HashMap::new(), HashMap::new());
+            world.insert_resource(crate::items::Enchants(
+                rows.with_row(ENCHANT, 0, effects),
+                GemPropertiesCatalog::default(),
+            ));
+            let fields = benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_ENTRY, GLOVES),
+                (FIELD_ITEM_ENCHANTMENT_1_1, enchant),
+            ]);
+            crate::items::test_spawn_item(world, WATER_GUID, fields, false);
+        }
+    };
+    for (enchant, want) in [(ENCHANT, vec![DRINK]), (0, Vec::new())] {
+        let press = |rig: &mut Rig| {
+            rig.lua("TICK_DO = function() UseInventoryItem(1) TICK_DO = nil end");
+            rig.frame();
+        };
+        let spell = crate::spell::CastCommit::Spell;
+        let Some((order, _, sent)) = cursor_run(NOVA, spell, worn(enchant), press) else {
+            eprintln!("skipped: this build carries no system names");
+            return;
+        };
+        let used: Vec<u32> = sent
+            .iter()
+            .filter_map(|c| match c {
+                ClientCommand::UseItem {
+                    spell_id,
+                    item_guid: WATER_GUID,
+                    ..
+                } => Some(*spell_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(used, want, "enchant {enchant}: {sent:?} {order:?}");
+    }
+}
+
 /// The guard on a stop inside a stopped cursor's end: 12340's stop finds the same record still
 /// set (`0x809e41`) and cancels it again (`0x809e5b` -> `0x806200`), whose end signals again
 /// (`0x7fee2c`) and recurses without bound; benilla runs that nested stop unsignalled
