@@ -1298,9 +1298,10 @@ mod delta_tests {
                 .resource::<crate::mat_anim_table::MatAnimTable>();
             [1, 2, 3, 4].map(|s| table.row(s)).to_vec()
         };
-        // What an unstopped pane draws at scene time `t` (ms), its clip at `t` − 10 s.
+        // What an unstopped pane draws at scene time `t` (ms). Armed outside the walk at 10,000,
+        // its sequence starts at 10,001 (`0x826bde`), so its clip is at `t` − 10,001 ms.
         let scene_at = |t: u64| -> Vec<[f32; 4]> {
-            let (now, clip_t) = (secs(t), secs(t - 10_000));
+            let (now, clip_t) = (secs(t), secs(t - 10_001));
             let playing = Some((0, clip_t % 4.0));
             vec![
                 instance(pane, secs(10_000), 1).delta(now, f64::from(now), playing),
@@ -1312,7 +1313,8 @@ mod delta_tests {
         let near = |got: &[[f32; 4]], want: &[[f32; 4]], what: &str| {
             for (g, w) in got.iter().zip(want) {
                 assert!(
-                    g.iter().zip(w).all(|(a, b)| (a - b).abs() < 2.5e-3),
+                    // Under 1 ms of a 4 s band (2.5e-4), so the start's 1 ms shows.
+                    g.iter().zip(w).all(|(a, b)| (a - b).abs() < 1e-4),
                     "{what}: {got:?} vs {want:?}"
                 );
             }
@@ -1326,7 +1328,7 @@ mod delta_tests {
                 .expect("the tints sample")
         };
         let tints_at = |t: u64| {
-            let (now, clip_t) = (secs(t), secs(t - 10_000));
+            let (now, clip_t) = (secs(t), secs(t - 10_001));
             [
                 fx_tint_ref(&tint_seqs, pane, now, Some((0, clip_t % 4.0))),
                 fx_tint_ref(&tint_seqs, fx, now, None),
@@ -1337,7 +1339,7 @@ mod delta_tests {
                 got.iter()
                     .flatten()
                     .zip(want.iter().flatten())
-                    .all(|(a, b)| (a - b).abs() < 1e-3),
+                    .all(|(a, b)| (a - b).abs() < 1e-4),
                 "{what}: {got:?} vs {want:?}"
             );
         };
@@ -1358,7 +1360,7 @@ mod delta_tests {
             let world = instance(world_unit, secs(10_000), 5).delta(
                 secs(t),
                 f64::from(secs(t)),
-                Some((0, secs(t - 10_000) % 4.0)),
+                Some((0, secs(t - 10_001) % 4.0)),
             );
             near(
                 &[app
