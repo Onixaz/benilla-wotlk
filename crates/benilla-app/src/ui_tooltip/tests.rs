@@ -2723,3 +2723,77 @@ fn the_owner_line_names_an_uncached_owner_as_the_by_guid_name_does() {
         );
     }
 }
+
+/// The cost cell's per-second part and `$p` read `0x7ff100`: the two columns at the caster's
+/// skill rank over five less `baseLevel`, then op 14's percentage when positive; 0 with no
+/// caster unit.
+#[test]
+fn the_per_second_cost_follows_the_rank_and_op_14() {
+    use benilla_formats::{SkillLineCatalog, SpellCatalog, SpellDisplay};
+    use benilla_protocol::field as f;
+    const SPELL: u32 = 900_501;
+    const LINE: u32 = 65;
+    const ME: u64 = 0x10;
+    let _data = benilla_formats::wow_data_or_skip!();
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [(
+            SPELL,
+            SpellDisplay {
+                id: SPELL,
+                name: "Funnel".into(),
+                description: Some("Drains $p per sec.".into()),
+                mana_cost: 10,
+                mana_per_second: 10,
+                mana_per_second_per_level: 3,
+                base_level: 10,
+                spell_family: 3,
+                spell_family_flags: 1 << 5,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+    let mut t = TestCtx::new();
+    t.skill_lines = Some(SkillLineCatalog::from_spell_lines([(SPELL, LINE)]));
+    t.spell_mods.set_class_family(3);
+    t.spell_mods.set(true, 5, crate::spell::OP_COST, 100);
+    t.spell_mods.set(false, 5, crate::spell::OP_COST, -50);
+    let base = f::FIELD_PLAYER_SKILL_INFO_1_1;
+    let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+        (f::FIELD_OBJECT_TYPE, 0x19),
+        (f::FIELD_OBJECT_GUID, ME as u32),
+        (f::FIELD_OBJECT_GUID + 1, (ME >> 32) as u32),
+        (f::FIELD_UNIT_HEALTH, 100),
+        (f::FIELD_UNIT_LEVEL, 60),
+        (f::FIELD_UNIT_BASE_MANA, 1000),
+        (base, LINE),
+        (base + 1, 100u32 | 375 << 16),
+    ]));
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let v = spell_tooltip_view(
+        SPELL,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&store)),
+    )
+    .expect("view");
+    // Rank 100 over five is 20: the per-second sum is 10 + 3 * (20 - 10) = 40, halved by op 14's
+    // 50% (its flat +100 ignored) to 20; the cost cell pays the flat: (10 + 100) * 50% = 55.
+    assert_eq!(v.cost.as_deref(), Some("55 Mana, plus 20 per sec"));
+    assert!(
+        v.description.contains("Drains 20 per sec."),
+        "{}",
+        v.description
+    );
+    // Without a caster unit the per-second cost is 0 (`0x7ff107`).
+    let v =
+        spell_tooltip_view(SPELL, &spells, &mut t.ctx_for(&objects, 0, None, None)).expect("view");
+    assert_eq!(v.cost.as_deref(), Some("10 Mana"));
+    assert!(
+        v.description.contains("Drains 0 per sec."),
+        "{}",
+        v.description
+    );
+}

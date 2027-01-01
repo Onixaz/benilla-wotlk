@@ -507,14 +507,24 @@ impl TrainerLive<'_, '_> {
             let cost = |d: &benilla_formats::SpellDisplay| {
                 crate::spell::usable::power_cost(d, store, mods, cost_ctx) as i32
             };
+            let cost_second = |d: &benilla_formats::SpellDisplay| {
+                let level = crate::spell::player_spell_level(
+                    d,
+                    d.id,
+                    Some(store),
+                    cost_ctx.skill_lines,
+                    cost_ctx.catalog,
+                    cost_ctx.items,
+                );
+                crate::spell::usable::power_cost_per_second_at(d, level, mods)
+            };
             let caster = crate::spell::text_caster::untracked(
                 store,
                 (known, self.auras.single().ok()),
                 Some(&spells.catalog),
                 &operands,
-                mods,
-                &skill,
                 &cost,
+                &cost_second,
             );
             let home_area: Option<String> = self
                 .home_bind

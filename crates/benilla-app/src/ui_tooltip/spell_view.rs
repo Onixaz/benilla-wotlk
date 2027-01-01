@@ -198,6 +198,18 @@ pub(crate) fn build_view(
             usable::power_cost_at(t, u, caster_level(t, t.id), vctx.spell_mods, &cost_ctx) as i32
         }),
     };
+    // `$p` reads the view's caster's per-second cost (`0x7ff100`), 0 without a caster unit.
+    let text_cost_second = |t: &benilla_formats::SpellDisplay| match caster {
+        ViewCaster::Player => vctx.store.map_or(0, |_| {
+            usable::power_cost_per_second_at(t, caster_level(t, t.id), vctx.spell_mods)
+        }),
+        ViewCaster::Pet(pet) => pet.map_or(0, |_| {
+            usable::power_cost_per_second_at(t, caster_level(t, t.id), vctx.spell_mods)
+        }),
+        ViewCaster::Inspect(unit) => unit.map_or(0, |_| {
+            usable::power_cost_per_second_at(t, caster_level(t, t.id), vctx.spell_mods)
+        }),
+    };
     let text_caster = vctx
         .store
         .map(|store| crate::spell::text_caster::TextCaster {
@@ -206,9 +218,8 @@ pub(crate) fn build_view(
             auras: vctx.auras,
             catalog: Some(&spells.catalog),
             operands: vctx.operands,
-            mods: vctx.spell_mods,
-            skill: &skill,
             power_cost: &text_cost,
+            power_cost_per_second: &text_cost_second,
         });
     let ctx = benilla_formats::TokenContext {
         durations: &spells.durations,
@@ -246,6 +257,17 @@ pub(crate) fn build_view(
             usable::power_cost_at(d, u, caster_level(d, spell_id), vctx.spell_mods, &cost_ctx)
         }),
     };
+    // The per-second cost (`0x7ff100`), 0 without a caster unit (`0x7ff107`).
+    let has_caster = match caster {
+        ViewCaster::Player => vctx.store.is_some(),
+        ViewCaster::Pet(pet) => pet.is_some(),
+        ViewCaster::Inspect(unit) => unit.is_some(),
+    };
+    let per_second = if has_caster {
+        usable::power_cost_per_second_at(d, caster_level(d, spell_id), vctx.spell_mods)
+    } else {
+        0
+    };
     // The spell's `PowerDisplay.dbc` row and the power's name from its tag (`0x6238a0`).
     let display_noun = spells
         .power_displays
@@ -262,17 +284,17 @@ pub(crate) fn build_view(
             4 => "Happiness",
             _ => "Health",
         };
-        if resolved_cost == 0 && d.mana_per_second == 0 {
+        if resolved_cost == 0 && per_second <= 0 {
             None
         } else if let Some(noun) = &display_noun {
-            if d.mana_per_second > 0 {
+            if per_second > 0 {
                 keyed(
                     vctx.get,
                     "POWER_DISPLAY_COST_PER_TIME",
                     &[
                         Arg::D(i64::from(resolved_cost / div)),
                         Arg::S(noun),
-                        Arg::D(i64::from(d.mana_per_second / div)),
+                        Arg::D(i64::from(per_second as u32 / div)),
                     ],
                 )
             } else {
@@ -282,11 +304,11 @@ pub(crate) fn build_view(
                     &[Arg::D(i64::from(resolved_cost / div)), Arg::S(noun)],
                 )
             }
-        } else if d.mana_per_second > 0 {
+        } else if per_second > 0 {
             Some(format!(
                 "{} {unit}, plus {} per sec",
                 resolved_cost / div,
-                d.mana_per_second / div
+                per_second as u32 / div
             ))
         } else {
             Some(format!("{} {unit}", resolved_cost / div))

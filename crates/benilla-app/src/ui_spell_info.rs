@@ -324,15 +324,9 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
         let cost = caster.as_ref().map_or(d.mana_cost, |c| {
             usable::power_cost_at(d, &c.store.0, skill_level, mods, &cost_ctx)
         });
-        let level = skill_level as i32;
-        let per_second = (d.mana_per_second as i32).wrapping_add(
-            (d.mana_per_second_per_level as i32)
-                .wrapping_mul(level.wrapping_sub(d.base_level as i32)),
-        );
-        let per_second = match mods.pct_of(d, crate::spell::OP_COST) {
-            Some(pct) if per_second > 0 => per_second.wrapping_mul(pct) / 100,
-            _ => per_second,
-        };
+        let per_second = caster.as_ref().map_or(0, |_| {
+            usable::power_cost_per_second_at(d, skill_level, mods)
+        });
         let div = benilla_protocol::messages::power_display_scale(d.power_type);
         let per_second = per_second / div as i32;
         let (cost, funnel) = if per_second <= 0 {
@@ -726,6 +720,93 @@ mod tests {
         .expect("a VM");
         // Skill 100 over five is 20, capped by `maxLevel` 15: 100 + 3 * (15 - 10).
         assert_eq!(cost, 115.0);
+    }
+
+    /// `GetSpellInfo`'s per-second read is `0x7ff100`: the per-level part at the skill rank over
+    /// five, op 14's percentage when positive, and a zero funnel part with no caster.
+    #[test]
+    fn the_get_spell_info_per_second_reads_the_rank_and_op_14() {
+        use crate::ui_spellbook::SkillLines;
+        use benilla_formats::{SkillLineCatalog, SpellCatalog, SpellDisplay};
+        use benilla_protocol::field as f;
+        use bevy::prelude::{Transform, World};
+        use std::sync::Arc;
+        const SPELL: u32 = 900_211;
+        const LINE: u32 = 65;
+        const ME: u64 = 0x10;
+        let in_world = |with_caster: bool| -> (f64, bool) {
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = SpellCatalog::from_displays(
+                [(
+                    SPELL,
+                    SpellDisplay {
+                        id: SPELL,
+                        name: "Funnel".into(),
+                        mana_cost: 10,
+                        mana_per_second: 10,
+                        mana_per_second_per_level: 3,
+                        base_level: 10,
+                        max_level: 15,
+                        spell_family: 3,
+                        spell_family_flags: 1 << 5,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
+            let mut mods = SpellModifiers::default();
+            mods.set_class_family(3);
+            mods.set(true, 5, crate::spell::OP_COST, 100);
+            mods.set(false, 5, crate::spell::OP_COST, -50);
+            let mut world = World::new();
+            world.insert_resource(spells);
+            world.insert_resource(mods);
+            world.insert_resource(crate::items::Items::default());
+            world.insert_resource(SkillLines {
+                catalog: Arc::new(SkillLineCatalog::from_spell_lines([(SPELL, LINE)])),
+            });
+            world.insert_resource(crate::net::SelfGuid(with_caster.then_some(ME)));
+            world.init_resource::<crate::net::GuidIndex>();
+            if with_caster {
+                let base = f::FIELD_PLAYER_SKILL_INFO_1_1;
+                let fields = benilla_protocol::ObjectFields::from_pairs(&[
+                    (f::FIELD_OBJECT_TYPE, 0x19),
+                    (f::FIELD_OBJECT_GUID, ME as u32),
+                    (f::FIELD_OBJECT_GUID + 1, (ME >> 32) as u32),
+                    (f::FIELD_UNIT_HEALTH, 100),
+                    (f::FIELD_UNIT_LEVEL, 80),
+                    (f::FIELD_UNIT_POWER1, 1000),
+                    (base, LINE),
+                    (base + 1, 100u32 | 375 << 16),
+                ]);
+                let entity = world
+                    .spawn((
+                        crate::net::SelfPlayer,
+                        crate::net::ObjectStore(fields),
+                        Transform::default(),
+                    ))
+                    .id();
+                world
+                    .resource_mut::<crate::net::GuidIndex>()
+                    .0
+                    .insert(ME, entity);
+            }
+            let script = UiScript::new().expect("VM");
+            world.insert_non_send_resource(script);
+            crate::ui_script::live::with_live_world(&mut world, |s| {
+                s.eval::<(f64, bool)>(
+                    "local _, _, _, c, f = GetSpellInfo(900211) return c, f and true or false",
+                )
+                .expect("GetSpellInfo")
+            })
+            .expect("a VM")
+        };
+        // Rank 100 over five is 20, capped by maxLevel 15: 10 + 3 * (15 - 10) = 25; op 14's 50%
+        // (flat ignored) gives 12, truncating toward zero.
+        assert_eq!(in_world(true), (12.0, true));
+        // Without a caster the per-second cost is 0 (`0x7ff107`): the flat cost stands alone.
+        assert_eq!(in_world(false), (10.0, false));
     }
 
     /// The `GetSpellInfo` verb reads `0x7ff180` unclamped with the player's cast speed

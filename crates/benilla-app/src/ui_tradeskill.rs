@@ -1205,14 +1205,24 @@ impl TradeSkillLive<'_, '_> {
         let mods = self.spell_mods.as_deref().unwrap_or(&fallback);
         let cost =
             |d: &SpellDisplay| crate::spell::usable::power_cost(d, store, mods, cost_ctx) as i32;
+        let cost_second = |d: &SpellDisplay| {
+            let level = crate::spell::player_spell_level(
+                d,
+                d.id,
+                Some(store),
+                cost_ctx.skill_lines,
+                cost_ctx.catalog,
+                cost_ctx.items,
+            );
+            crate::spell::usable::power_cost_per_second_at(d, level, mods)
+        };
         let caster = crate::spell::text_caster::untracked(
             store,
             (known, self.me().and_then(|(_, auras)| auras)),
             Some(&spells.catalog),
             &operands,
-            mods,
-            &skill,
             &cost,
+            &cost_second,
         );
         let ctx = benilla_formats::TokenContext {
             durations: &spells.durations,

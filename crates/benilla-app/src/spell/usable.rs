@@ -1295,6 +1295,20 @@ pub(crate) fn power_cost_at(
     u32::try_from(cost).unwrap_or(0)
 }
 
+/// The per-second power cost (`0x7ff100`) at the caster's spell level (`[vtbl+0x13c]` over five):
+/// `manaPerSecond + manaPerSecondPerLevel * (level - baseLevel)`, then op 14's percentage alone
+/// when the sum is positive, the division truncating toward zero (`0x7ff163`-`0x7ff174`).
+pub(crate) fn power_cost_per_second_at(d: &SpellDisplay, level: u32, mods: &SpellModifiers) -> i32 {
+    let cost = (d.mana_per_second as i32).wrapping_add(
+        (d.mana_per_second_per_level as i32)
+            .wrapping_mul((level as i32).wrapping_sub(d.base_level as i32)),
+    );
+    match mods.pct_of(d, OP_COST) {
+        Some(pct) if cost > 0 => cost.wrapping_mul(pct) / 100,
+        _ => cost,
+    }
+}
+
 /// The speed the weapon term reads (`0x801396`-`0x801445`): the form's round time, else the hand's.
 pub(crate) fn weapon_cost_speed(
     store: &ObjectStore,
@@ -4672,6 +4686,37 @@ mod tests {
         assert_eq!(
             power_cost(&strike(), &store, &SpellModifiers::default(), &bare),
             120
+        );
+    }
+
+    #[test]
+    fn the_per_second_cost_reads_the_rank_and_op_14_only_when_positive() {
+        let spell = |mana_per_second, per_level, base_level| SpellDisplay {
+            mana_per_second,
+            mana_per_second_per_level: per_level,
+            base_level,
+            spell_family: 3,
+            spell_family_flags: 1 << 5,
+            ..Default::default()
+        };
+        let mut mods = SpellModifiers::default();
+        mods.set_class_family(3);
+        // Flat 100 is ignored; the percentage 50 applies.
+        mods.set(true, 5, OP_COST, 100);
+        mods.set(false, 5, OP_COST, -50);
+        // Rank 30 less base 10 is 20: 10 + 3 * 20 = 70, halved is 35.
+        assert_eq!(power_cost_per_second_at(&spell(10, 3, 10), 30, &mods), 35);
+        // The division truncates toward zero: 7 * 50 / 100 = 3.
+        assert_eq!(power_cost_per_second_at(&spell(7, 0, 0), 10, &mods), 3);
+        // A positive sum the modifier brings to a fraction truncates too: 25 * 50 / 100 = 12.
+        assert_eq!(power_cost_per_second_at(&spell(10, 3, 10), 15, &mods), 12);
+        // A nonpositive sum skips op 14 and is returned as it stands.
+        assert_eq!(power_cost_per_second_at(&spell(0, 3, 10), 0, &mods), -30);
+        assert_eq!(power_cost_per_second_at(&spell(0, 0, 0), 0, &mods), 0);
+        // Without the class match the raw sum stands.
+        assert_eq!(
+            power_cost_per_second_at(&spell(10, 3, 10), 30, &SpellModifiers::default()),
+            70
         );
     }
 }

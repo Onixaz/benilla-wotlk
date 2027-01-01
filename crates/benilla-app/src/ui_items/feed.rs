@@ -350,6 +350,19 @@ impl ItemSetLive<'_, '_> {
                 crate::spell::usable::power_cost(d, s, mods, cost_ctx)
             }) as i32
         };
+        let cost_second = |d: &benilla_formats::SpellDisplay| {
+            me.map_or(0, |s| {
+                let level = crate::spell::player_spell_level(
+                    d,
+                    d.id,
+                    Some(s),
+                    cost_ctx.skill_lines,
+                    cost_ctx.catalog,
+                    cost_ctx.items,
+                );
+                crate::spell::usable::power_cost_per_second_at(d, level, mods)
+            })
+        };
         let auras = self.auras.single().ok();
         let catalog = spells.map(|s| &s.catalog);
         let text_caster = me.map(|store| {
@@ -358,9 +371,8 @@ impl ItemSetLive<'_, '_> {
                 (known, auras),
                 catalog,
                 &operands,
-                mods,
-                &skill,
                 &cost,
+                &cost_second,
             )
         });
         let caster = text_caster
@@ -578,15 +590,25 @@ impl ItemRecordLive<'_, '_> {
         let cost = |d: &benilla_formats::SpellDisplay| {
             crate::spell::usable::power_cost(d, store, mods, cost_ctx) as i32
         };
+        let cost_second = |d: &benilla_formats::SpellDisplay| {
+            let level = crate::spell::player_spell_level(
+                d,
+                d.id,
+                Some(store),
+                cost_ctx.skill_lines,
+                cost_ctx.catalog,
+                cost_ctx.items,
+            );
+            crate::spell::usable::power_cost_per_second_at(d, level, mods)
+        };
         let auras = self.auras.single().ok();
         let caster = crate::spell::text_caster::untracked(
             store,
             (known, auras),
             spells.map(|s| &s.catalog),
             &operands,
-            mods,
-            &skill,
             &cost,
+            &cost_second,
         );
         Some(build(Some(&caster)))
     }
