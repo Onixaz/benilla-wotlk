@@ -788,6 +788,33 @@ pub(crate) fn board_stops_swim(b: &mut MoveBlock, target: u64) {
     }
 }
 
+/// Puts a block on the transport `target`, or off any for zero (`0x6ec400`): out of the old one's
+/// frame by its matrix `off` (`0x98c730`), into the new one's by the inverse of `onto`
+/// (`0x98ba20`), each carrying the position, the facing and the move's state, and a swim stopped
+/// on boarding ([`board_stops_swim`]).
+pub(crate) fn change_transport(
+    b: &mut MoveBlock,
+    off: Option<&Matrix>,
+    target: u64,
+    onto: Option<&Matrix>,
+) {
+    if let Some(m) = off {
+        b.change_frame(m, matrix_yaw(m));
+    }
+    if let Some(m) = onto {
+        b.change_frame(&affine_inverse(m), -matrix_yaw(m));
+    }
+    board_stops_swim(b, target);
+    b.transport = target;
+    b.boarded = target != 0;
+    b.update_anchors(false);
+}
+
+/// The facing a transport's matrix turns by.
+pub(crate) fn matrix_yaw(m: &Matrix) -> f32 {
+    m.rows[0][1].atan2(m.rows[0][0])
+}
+
 impl Unit for PlayerUnit<'_> {
     /// `0x6ec7b0`: leaving is refused while the body stands inside its transport's hull
     /// (`0x74b5e0`), which one not read has not; a facet of a transport boards it, any other leaves
@@ -807,19 +834,12 @@ impl Unit for PlayerUnit<'_> {
                 }
             }
         }
-        // Off the old deck (`0x98c730`), then onto the new one (`0x98ba20`), each carrying the
-        // position, the facing and the move's state between the frames.
-        let yaw = |d: &Deck| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]);
-        if let Some(d) = self.deck(b.transport) {
-            b.change_frame(&d.matrix, yaw(d));
-        }
-        if let Some(d) = self.deck(target) {
-            b.change_frame(&affine_inverse(&d.matrix), -yaw(d));
-        }
-        board_stops_swim(b, target);
-        b.transport = target;
-        b.boarded = target != 0;
-        b.update_anchors(false);
+        change_transport(
+            b,
+            self.deck(b.transport).map(|d| &d.matrix),
+            target,
+            self.deck(target).map(|d| &d.matrix),
+        );
         self.asked.transport = Some(target);
         true
     }
@@ -1079,17 +1099,8 @@ impl Driven {
         if target == b.transport {
             return;
         }
-        let yaw = |d: &Deck| d.matrix.rows[0][1].atan2(d.matrix.rows[0][0]);
-        if let Some(d) = decks.iter().find(|d| d.guid == b.transport) {
-            b.change_frame(&d.matrix, yaw(d));
-        }
-        if let Some(d) = decks.iter().find(|d| d.guid == target) {
-            b.change_frame(&affine_inverse(&d.matrix), -yaw(d));
-        }
-        board_stops_swim(b, target);
-        b.transport = target;
-        b.boarded = target != 0;
-        b.update_anchors(false);
+        let matrix = |guid| decks.iter().find(|d| d.guid == guid).map(|d| &d.matrix);
+        change_transport(b, matrix(b.transport), target, matrix(target));
         self.lists = FacetLists::default();
     }
 

@@ -30,8 +30,9 @@ pub(crate) struct Spline {
     pub(crate) id: u32,
     /// The `FLYING` bit was clear: a walk, drawn level; a flying path takes its attitude.
     pub(crate) grounded: bool,
-    /// The transport of a deck path (`SMSG_MONSTER_MOVE_TRANSPORT`), whose points are deck-local:
-    /// sampled into the rider's [`crate::transport::TransportRider`] pose.
+    /// The transport of a path no movement body runs, a vehicle seat's or a create's on a deck,
+    /// whose points are deck-local: sampled into the rider's [`crate::transport::TransportRider`]
+    /// pose.
     pub(crate) deck: Option<u64>,
     /// `SPLINEFLAG_PARABOLIC`: the jump arc over the path, airborne from its effect start
     /// (`0x98ca00`), off the terrain and in the Fall or Jump special.

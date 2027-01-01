@@ -85,7 +85,7 @@ pub(crate) use camera::{
 use camera::{run_look_session, CollisionArm, LookButton};
 use camera_zoom::{apply_zoom_scroll, CAM_DIST_DEFAULT};
 // The area-trigger check's heartbeat ahead of `CMSG_AREATRIGGER`.
-pub(crate) use driven::deck_matrix;
+pub(crate) use driven::{change_transport, deck_matrix, matrix_yaw};
 #[cfg(test)]
 pub(crate) use driven::{idle_update, stand_at};
 pub(crate) use movement_net::{heartbeat_now, transport_changed};
