@@ -210,6 +210,11 @@ const CALLS_NO_LUA: &[(&str, &str, &str)] = &[
         "strips the recruitment Shortcut from the model's window lists ahead of the record lookup; its events fire in the caller's turn with the `World` lent",
     ),
     (
+        "units/combat_text/mod.rs",
+        "melee_impact_text",
+        "reads the miss word's global raw, which runs no Lua",
+    ),
+    (
         "target/click.rs",
         "act_on_right_click",
         "reads and takes the cursor's sale off the model; its talks run as steps with the `World`",

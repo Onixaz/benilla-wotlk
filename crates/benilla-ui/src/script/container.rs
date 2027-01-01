@@ -148,7 +148,7 @@ pub struct RandomPropertyView {
 /// One bag's snapshot: its name, capacity, and occupied slots (1-based).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContainerState {
-    /// `GetBagName` (the bag item's own name; the backpack is the client-local "Backpack").
+    /// `GetBagName` for bags 1..11, the bag item's own name; no other container carries one.
     pub name: Option<String>,
     pub num_slots: u32,
     pub slots: std::collections::HashMap<u32, ContainerSlot>,
@@ -906,11 +906,20 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // `is-number` or the usage error (`0x5d8c89`), then `_ftol2` (`0x5d8ccc`).
             let bag = super::binding_abi::ftol_arg(lua, bag, "Usage: GetBagName(index)")?;
             let bag = i64::from(bag);
-            let name = {
+            // The backpack is named by a global (`0x5d8cd1`-`0x5d8cf9`), bags 1..11 by their item,
+            // and any other id is nil (`0x5d8cfa`).
+            let found = {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
-                index_bag(&model, bag).and_then(|c| c.name.clone())
+                (0..=11)
+                    .contains(&bag)
+                    .then(|| index_bag(&model, bag))
+                    .flatten()
+            };
+            let name = match found {
+                Some(_) if bag == 0 => Some(super::get_text::global_text(lua, "BACKPACK_TOOLTIP")),
+                found => found.and_then(|c| c.name),
             };
             match name {
                 Some(n) => Ok(Value::String(lua.create_string(&n)?)),
@@ -1363,6 +1372,30 @@ mod tests {
         assert!(s.cursor_payload().is_some(), "a plain pickup, as before");
     }
 
+    /// `GetBagName(0)` reads `BACKPACK_TOOLTIP` at the call (`0x5d8cd9`-`0x5d8ce8`); the bank and
+    /// the keyring push one nil (`0x5d8cfa` -> `0x5d8d6c`).
+    #[test]
+    fn the_backpack_is_named_by_its_global_and_the_bank_and_keyring_by_nil() {
+        let mut s = UiScript::new().unwrap();
+        for bag in [0, -1, -2] {
+            s.set_container(bag, Some(backpack()));
+        }
+        s.run("BACKPACK_TOOLTIP = 'Sac à dos'").unwrap();
+        assert_eq!(
+            s.eval::<String>("return GetBagName(0)").unwrap(),
+            "Sac à dos"
+        );
+        for bag in [-1, -2] {
+            assert!(s
+                .eval::<bool>(&format!(
+                    "return select('#', GetBagName({bag})) == 1 and GetBagName({bag}) == nil"
+                ))
+                .unwrap());
+        }
+        s.run("BACKPACK_TOOLTIP = nil").unwrap();
+        assert_eq!(s.eval::<String>("return GetBagName(0)").unwrap(), "");
+    }
+
     #[test]
     fn container_snapshot_reads() {
         let mut s = UiScript::new().unwrap();
@@ -1372,6 +1405,7 @@ mod tests {
             .unwrap());
 
         s.set_container(0, Some(backpack()));
+        s.run("BACKPACK_TOOLTIP = 'Backpack'").unwrap();
         assert_eq!(s.eval::<i64>("return GetContainerNumSlots(0)").unwrap(), 16);
         assert_eq!(
             s.eval::<String>("return GetBagName(0)").unwrap(),

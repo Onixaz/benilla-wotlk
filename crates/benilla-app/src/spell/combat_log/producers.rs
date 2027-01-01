@@ -362,10 +362,10 @@ impl Log<'_, '_> {
         let Some((anchor, color)) = self.world_color(target, source, melee, periodic) else {
             return;
         };
-        if let Some((word, category)) = miss_word(code) {
+        if let Some((word, category)) = miss_word(code, self.ctx.script.as_deref()) {
             self.out.text.write(CombatTextSpawn {
                 anchor,
-                text: word.to_string(),
+                text: word,
                 category,
                 color,
             });

@@ -4057,13 +4057,13 @@ mod tests {
     /// These flights have no model, so none times a clip before it lands.
     #[test]
     fn a_missed_arrival_words_the_target_and_only_resists_and_reflects_dodge() {
-        for (code, word_code, dodges, expect_word) in [
-            (3u8, 3u8, false, "Dodge"),
-            (5, 5, false, "Block"),
-            (1, 1, false, "Miss"),
-            (4, 9, false, "Deflect"),
-            (7, 7, true, "Immune"),
-            (11, 11, true, "Reflect"),
+        for (code, word_code, dodges) in [
+            (3u8, 3u8, false),
+            (5, 5, false),
+            (1, 1, false),
+            (4, 9, false),
+            (7, 7, true),
+            (11, 11, true),
         ] {
             let mut app = flying_app();
             let caster = caster(&mut app, Vec3::ZERO);
@@ -4095,11 +4095,6 @@ mod tests {
                 "code {code}"
             );
             assert_eq!(words, vec![(target, word_code)], "code {code}");
-            assert_eq!(
-                crate::units::combat_text::miss_word(word_code).map(|(w, _)| w),
-                Some(expect_word),
-                "code {code}"
-            );
         }
     }
 

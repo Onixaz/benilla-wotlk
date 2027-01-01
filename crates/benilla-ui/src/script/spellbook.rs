@@ -694,7 +694,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 None => Value::Nil,
             };
             Ok(MultiValue::from_vec(vec![
-                Value::String(lua.create_string(&tab.name)?),
+                // The tab with no skill line has no name of its own (`0x53bee9`-`0x53bf02`).
+                Value::String(lua.create_string(&if tab.name.is_empty() {
+                    super::get_text::global_text(lua, "GENERAL_SPELLS")
+                } else {
+                    tab.name.clone()
+                })?),
                 texture,
                 Value::Integer(i64::from(tab.offset)),
                 Value::Integer(i64::from(tab.num_spells)),
