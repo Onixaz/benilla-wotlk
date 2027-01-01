@@ -178,6 +178,11 @@ fn time_raises_12340s_missing_fields() {
             format!("Caller.lua:1: bad argument #1 to 'time' (table expected, got {got})")
         );
     }
+    // Called as a method, its object is `bad self` (`0x84f90f`-`0x84f925`, `0xa473d4`).
+    assert_eq!(
+        error("string.time = time; ('x'):time()"),
+        "Caller.lua:1: calling 'time' on bad self (table expected, got string)"
+    );
     assert!(s
         .eval::<bool>("return time() > 1700000000 and time(nil) >= time() - 1")
         .unwrap());

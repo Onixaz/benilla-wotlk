@@ -197,9 +197,17 @@ pub(super) fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> ml
         })
         .unwrap_or((None, false))
     };
-    // The formatter reads slot 2 or later, so a method's count never reaches the object.
-    let narg = if method { slot - 1 } else { slot };
+    // `luaL_argerror` (`0x84f8b0`, `0x84f90f`-`0x84f925`): a method counts from its object, and a
+    // bad object is `bad self` (`0xa473d4`). The formatter reads slot 2 or later, so only
+    // `time`'s slot 1 can reach it.
     let name = name.as_deref().unwrap_or("?");
+    if method && slot == 1 {
+        return raise(
+            lua,
+            &format!("calling '{name}' on bad self ({expected} expected, got {got})"),
+        );
+    }
+    let narg = if method { slot - 1 } else { slot };
     raise(
         lua,
         &format!("bad argument #{narg} to '{name}' ({expected} expected, got {got})"),
