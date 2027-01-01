@@ -238,7 +238,9 @@ enum GoalSource {
     Raw,
     /// Row 5, an attack stop's [`FacingHold`].
     Held,
-    /// Row 6c, the bearing to `UNIT_FIELD_CHANNEL_OBJECT`.
+    /// Row 6c, the bearing to a vehicle's [`ForcedFacing`](crate::vehicle::ForcedFacing) target.
+    Boarding,
+    /// Row 6d, the bearing to `UNIT_FIELD_CHANNEL_OBJECT`.
     Channel,
     /// Row 7, the bearing to `UNIT_FIELD_TARGET`.
     Target,
@@ -251,6 +253,7 @@ impl GoalSource {
         match self {
             Self::Raw => "raw",
             Self::Held => "held",
+            Self::Boarding => "boarding",
             Self::Channel => "channel",
             Self::Target => "target",
             Self::Interact => "interact",
@@ -464,13 +467,11 @@ const SETTLE_BAND: f32 = 1.0e-6;
 /// | 6 | a player (`0x736114`) | raw, excluded by the kind test |
 /// | 6a | a held cast ([`Casting`]) of an [`ATTR_EX5_CAST_KEEPS_FACING`] spell | raw |
 /// | 6b | a seat without `0x400` (`0x736175`) | raw |
-/// | 6c | a channel of an [`ATTR_EX_FACES_CHANNEL_OBJECT`] spell, with an object | bearing to that unit, raw if it is not here |
+/// | 6c | a vehicle's forced facing target (`0x736184`) | bearing to that unit, raw if it is not here |
+/// | 6d | a channel of an [`ATTR_EX_FACES_CHANNEL_OBJECT`] spell, with an object | bearing to that unit, raw if it is not here |
 /// | 7 | `UNIT_FIELD_TARGET` is set, no such channel | bearing to that unit, raw if it is not here |
 /// | 9 | this unit is the interaction NPC | bearing to the local player |
 /// | - | none of the above | raw |
-///
-/// A vehicle's forced facing target (`0x736184`, ahead of 6c) is not built: a passenger's enter
-/// anim sets it on a seat with `FlagsB & 0x800000` (`0x74bf41`).
 ///
 /// No range, line-of-sight, faction or alive test is on this path; the window's own range close
 /// is the only leash. Deviation: a remote player's facing is the remote interp's, so row 5 never
@@ -503,6 +504,7 @@ pub(crate) fn drive_display_facing(
             Option<&crate::creature_anim::Engaged>,
             Has<crate::vehicle::Passenger>,
             Option<&Casting>,
+            Option<&crate::vehicle::ForcedFacing>,
         ),
         (
             Without<Spline>,
@@ -580,7 +582,7 @@ pub(crate) fn drive_display_facing(
 
     // Collect goals first, then apply, so no transform is borrowed mutably while another is read.
     let mut goals: Vec<(Entity, Option<f32>, GoalSource, Option<Deck>, Smoothing)> = Vec::new();
-    for (e, net, store, rider, engaged, seated, casting) in &candidates {
+    for (e, net, store, rider, engaged, seated, casting, forced) in &candidates {
         // A GameObject sits at its authored facing; a player is no `Unit`, which keeps
         // `smoothing`'s player-controlled arm to non-players, as the reference's type test does.
         if net.kind != EntityKind::Unit {
@@ -642,8 +644,11 @@ pub(crate) fn drive_display_facing(
             continue;
         };
         let unit_pos = bevy_to_wow(unit_t.translation);
-        // Row 6c: such a channel never turns to the target, even with no object (`0x7361d8`). Row 7.
-        let (subject, source) = if spell(fields.unit_channel_spell())
+        // Row 6c. Row 6d: such a channel never turns to the target, even with no object
+        // (`0x7361d8`). Row 7.
+        let (subject, source) = if let Some(f) = forced {
+            (Some(f.passenger), GoalSource::Boarding)
+        } else if spell(fields.unit_channel_spell())
             .is_some_and(|d| d.attributes_ex & ATTR_EX_FACES_CHANNEL_OBJECT != 0)
         {
             (fields.unit_channel_object(), GoalSource::Channel)
@@ -1814,7 +1819,7 @@ mod tests {
         assert_faces(&mut app, unit, NORTH);
     }
 
-    /// Row 6c (`0x7361a9`-`0x7361d8`), ahead of the target.
+    /// Row 6d (`0x7361a9`-`0x7361d8`), ahead of the target.
     #[test]
     fn a_marked_channel_faces_its_object_instead_of_the_target() {
         use benilla_protocol::field::{FIELD_UNIT_CHANNEL_OBJECT, FIELD_UNIT_CHANNEL_SPELL};
@@ -1849,5 +1854,31 @@ mod tests {
             .insert(9, chest);
         let at_chest = chain_unit(&mut app, &channel(FACES_OBJECT, 9));
         assert_faces(&mut app, at_chest, 0.0);
+    }
+
+    /// Row 6c (`0x736184`-`0x7361a7`), ahead of the channel object and the target.
+    #[test]
+    fn a_forced_facing_target_outranks_the_channel_object_and_the_target() {
+        use crate::vehicle::ForcedFacing;
+        use benilla_protocol::field::{FIELD_UNIT_CHANNEL_OBJECT, FIELD_UNIT_CHANNEL_SPELL};
+        let mut app = chain_app();
+        let vehicle = chain_unit(
+            &mut app,
+            &[
+                (FIELD_UNIT_CHANNEL_SPELL, FACES_OBJECT),
+                (FIELD_UNIT_CHANNEL_OBJECT, OBJECT),
+            ],
+        );
+        app.world_mut()
+            .entity_mut(vehicle)
+            .insert(ForcedFacing::for_test(VICTIM.into()));
+        assert_faces(&mut app, vehicle, NORTH);
+        app.world_mut().entity_mut(vehicle).remove::<ForcedFacing>();
+        assert_faces(&mut app, vehicle, SOUTH);
+        // One that is not here leaves the vehicle on its own facing (`0x736236`).
+        app.world_mut()
+            .entity_mut(vehicle)
+            .insert(ForcedFacing::for_test(99));
+        assert_faces(&mut app, vehicle, 0.0);
     }
 }

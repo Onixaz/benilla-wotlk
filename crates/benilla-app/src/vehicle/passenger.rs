@@ -311,6 +311,32 @@ impl TransitWait {
     }
 }
 
+/// `VehicleSeat.dbc` `FlagsB`: the vehicle turns to the passenger whose enter anim it plays
+/// (`0x74bf41`).
+const SEAT_FLAG_B_FACES_ENTERING: u32 = 0x80_0000;
+
+/// A vehicle's forced facing target (`0x756db0`): the entering passenger, and the bone its enter
+/// anim plays on, whose anim end clears it (`0x75734e`).
+#[derive(Component, Clone, Copy, Debug)]
+pub(crate) struct ForcedFacing {
+    pub(crate) passenger: u64,
+    /// As [`TransitWait`]'s: a key-bone slot, or `None` for the whole model.
+    key_bone: Option<u8>,
+    start_s: f64,
+}
+
+#[cfg(test)]
+impl ForcedFacing {
+    /// One toward `passenger`, for a test of the facing.
+    pub(crate) fn for_test(passenger: u64) -> Self {
+        Self {
+            passenger,
+            key_bone: None,
+            start_s: 0.0,
+        }
+    }
+}
+
 /// The longest a transport change waits for the vehicle (`0x748070`).
 const VEHICLE_WAIT_MAX_S: f64 = 3.0;
 
@@ -471,6 +497,10 @@ pub(crate) fn end_removals(world: &mut World) {
 /// each rider's transport clears under the server move's cue, which begins its exit. The unit we
 /// drive queues a fall first (`0x75778d`); any other's try fails on its transport (`0x757796`).
 pub(crate) fn vehicle_disabled(world: &mut World, vehicle: u64, held: Entity) {
+    // No vehicle record, no forced facing target (`0x736184`).
+    if let Ok(mut e) = world.get_entity_mut(held) {
+        e.remove::<ForcedFacing>();
+    }
     let mut riders = world.query_filtered::<(Entity, &TransportRider), With<Guid>>();
     let aboard: Vec<Entity> = riders
         .iter(world)
@@ -968,7 +998,7 @@ pub(crate) fn hold_move(
     }
     crate::net::flush_relay(world, unit, false);
     // Asked again of the seat that leaves it on (`0x74c0be`): with no anim it runs now (`0x74c0cd`).
-    let Some((vehicle, slot, entering, (anim, key_bone, fixed))) =
+    let Some((vehicle, slot, entering, (anim, key_bone, fixed), faces)) =
         seat_anim_ahead(world, unit, transport, seat)
     else {
         crate::net::run_monster_move(world, ev.clone(), true);
@@ -980,6 +1010,13 @@ pub(crate) fn hold_move(
          {fixed:?}) at {now:.3} s"
     );
     let _ = world.run_system_cached_with(play_vehicle_anim, (vehicle, anim, key_bone));
+    if let Some(passenger) = world.get::<Guid>(unit).map(|g| g.0).filter(|_| faces) {
+        world.entity_mut(vehicle).insert(ForcedFacing {
+            passenger,
+            key_bone,
+            start_s: now,
+        });
+    }
     // An exit's anim on the ride loop's own bone takes it over (`0x7479e0`).
     if !entering {
         let mut commands = world.commands();
@@ -1004,8 +1041,8 @@ pub(crate) fn hold_move(
 }
 
 /// `0x74bcb0`: the seat anim a monster move waits on, on the vehicle boarded, by the seat taken, or
-/// on the one left, by the seat left: the vehicle, the slot, whether it enters, and [`vehicle_wait`]'s
-/// answer. None on a vehicle with no model to play it (`0x756ca0`); a vehicle that mirrors the one
+/// on the one left, by the seat left: the vehicle, the slot, whether it enters, [`vehicle_wait`]'s
+/// answer, and whether the vehicle turns to the entering unit (`0x74bf41`). None on a vehicle with no model to play it (`0x756ca0`); a vehicle that mirrors the one
 /// it rides plays on that one (`0x757000`), which is #1476.
 #[allow(clippy::type_complexity)] // one answer, named above
 fn seat_anim_ahead(
@@ -1013,7 +1050,7 @@ fn seat_anim_ahead(
     unit: Entity,
     transport: Option<u64>,
     seat: i8,
-) -> Option<(Entity, u8, bool, (u16, Option<u8>, Option<f32>))> {
+) -> Option<(Entity, u8, bool, (u16, Option<u8>, Option<f32>), bool)> {
     let ride = world
         .get::<TransportRider>(unit)
         .map(|r| (r.transport_guid, r.seat));
@@ -1027,7 +1064,8 @@ fn seat_anim_ahead(
     let wait = vehicle_wait(row, entering, flags2)?;
     let vehicle = held_unit(world, side.vehicle)?;
     world.get::<benilla_assets::ModelAnimations>(vehicle)?;
-    Some((vehicle, side.seat, entering, wait))
+    let faces = entering && row.flags_b & SEAT_FLAG_B_FACES_ENTERING != 0;
+    Some((vehicle, side.seat, entering, wait, faces))
 }
 
 fn play_vehicle_anim(
@@ -1092,6 +1130,9 @@ pub(super) fn track_passengers(
     for unit in world.run_system_cached(waits_over).unwrap_or_default() {
         end_wait(world, unit);
     }
+    for vehicle in world.run_system_cached(facings_over).unwrap_or_default() {
+        world.entity_mut(vehicle).remove::<ForcedFacing>();
+    }
     let astray: Vec<(Entity, Option<(u64, i8)>)> = units
         .iter(world)
         .filter_map(|(e, rider, held)| {
@@ -1132,6 +1173,19 @@ fn waits_over(
         .unwrap_or_default();
     held.iter()
         .filter(|(_, w)| waits.done(w, now, &events))
+        .map(|(e, _)| e)
+        .collect()
+}
+
+/// The vehicles whose forced facing target's enter anim has ended (`0x757356`).
+fn facings_over(
+    held: Query<(Entity, &ForcedFacing)>,
+    waits: VehicleWaits,
+    time: Option<Res<Time<Real>>>,
+) -> Vec<Entity> {
+    let now = time.map_or(0.0, |t| t.elapsed_secs_f64());
+    held.iter()
+        .filter(|&(e, f)| waits.anim_over(e, f.key_bone, now - f.start_s, now))
         .map(|(e, _)| e)
         .collect()
 }
@@ -1209,14 +1263,20 @@ impl VehicleWaits<'_, '_> {
         {
             return true;
         }
+        self.anim_over(w.vehicle, w.key_bone, waited, now)
+    }
+
+    /// The seat anim `vehicle` was told to play `waited` seconds ago, on `key_bone`'s subtree or
+    /// the whole model, has ended.
+    fn anim_over(&self, vehicle: Entity, key_bone: Option<u8>, waited: f64, now: f64) -> bool {
         let now_ms = self
             .clock
             .as_deref()
             .map(|c| c.now_ms)
             .or_else(|| self.time.as_deref().map(|t| t.elapsed().as_millis() as i64))
             .unwrap_or((now * 1000.0) as i64);
-        if let Some(kb) = w.key_bone {
-            let Ok((_, player, anims)) = self.anims.get(w.vehicle) else {
+        if let Some(kb) = key_bone {
+            let Ok((_, player, anims)) = self.anims.get(vehicle) else {
                 return waited > 0.1;
             };
             let Some(bone) = anims.pose.key_bone(kb) else {
@@ -1234,11 +1294,11 @@ impl VehicleWaits<'_, '_> {
             return window_ended;
         }
         let catalog = self.anim_data.as_deref().map(|d| &d.0);
-        let live = self.anims.get(w.vehicle).is_ok_and(|(drv, player, anims)| {
+        let live = self.anims.get(vehicle).is_ok_and(|(drv, player, anims)| {
             crate::creature_anim::oneshot_is_live(drv, player, anims, catalog, now_ms)
         });
         // The play lands a frame after it is sent, or as the model loads.
-        !live && !self.loading.contains(w.vehicle) && waited > 0.1
+        !live && !self.loading.contains(vehicle) && waited > 0.1
     }
 }
 
@@ -2415,6 +2475,177 @@ mod tests {
             advance(&mut w, 2100);
             assert!(!w.entity(me).contains::<TransitWait>());
         }
+    }
+
+    /// A cart whose second seat column plays anim 112 on key bone 4 as `me` enters, for a seat
+    /// with `flags_b`; its model has key bones 4 and 5.
+    fn boarding_world(flags_b: u32) -> (World, Entity, Entity) {
+        let (mut w, me, cart) = world();
+        seat_row(&mut w, |seat| {
+            seat.flags |= 0x40_0000;
+            seat.flags_b = flags_b;
+            seat.vehicle_anims = [112, -1, -1];
+            seat.vehicle_anim_bones = [4, -1, -1];
+        });
+        let clip = |anim_id| benilla_assets::AnimClip {
+            anim_id,
+            seq_index: 0,
+            looping: false,
+            duration: 1.0,
+            move_speed: 0.0,
+            blend_time: 0.0,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: Vec::new().into(),
+            frequency: 0,
+            replay: (0, 0),
+            poses_bones: true,
+            outgoing_clamps: false,
+        };
+        w.entity_mut(cart).insert((
+            crate::creature_anim::AnimDriver::default(),
+            benilla_world::rig_anim::AnimPlayer::default(),
+            benilla_assets::ModelAnimations {
+                clips: vec![clip(112), clip(113)],
+                playable_animation_lookup: Vec::new(),
+                animation_lookup: Vec::new(),
+                global_bones: Vec::new(),
+                first_seq: None,
+                pose: benilla_assets::PoseSource {
+                    bone_parents: vec![-1, 0, 0],
+                    bone_key_ids: vec![-1, 4, 5],
+                    key_bones: vec![(4, 1), (5, 2)],
+                    ..Default::default()
+                }
+                .into(),
+            },
+        ));
+        w.insert_resource(benilla_world::rig_anim::AnimClock::default());
+        (w, me, cart)
+    }
+
+    fn board(w: &mut World, me: Entity) -> bool {
+        hold_move(w, me, Some(CART), 0, &SessionEvent::ObjectUpdateEnd)
+    }
+
+    /// The animation clock and the frame clock at `ms`.
+    fn at(w: &mut World, ms: u64) {
+        w.resource_mut::<benilla_world::rig_anim::AnimClock>()
+            .now_ms = ms as i64;
+        let now = std::time::Duration::from_millis(ms);
+        let elapsed = w.resource::<Time<Real>>().elapsed();
+        w.resource_mut::<Time<Real>>().advance_by(now - elapsed);
+        frame(w);
+    }
+
+    fn forced(w: &World, cart: Entity) -> Option<u64> {
+        w.get::<ForcedFacing>(cart).map(|f| f.passenger)
+    }
+
+    /// A vehicle turns to the passenger entering a `FlagsB & 0x800000` seat until that anim ends,
+    /// then to its target again (`0x74bf41`, `0x757356`).
+    #[test]
+    fn a_vehicle_faces_its_entering_passenger_until_the_enter_anim_ends() {
+        use benilla_assets::coords::wow_to_bevy;
+        use std::f32::consts::FRAC_PI_2;
+        let (mut w, me, cart) = boarding_world(0x80_0000);
+        let target = w.resource::<GuidIndex>().0[&STRANGER];
+        w.entity_mut(cart).insert((
+            crate::net::NetEntity {
+                kind: benilla_protocol::EntityKind::Unit,
+                display_id: None,
+                scale: 1.0,
+            },
+            ObjectStore(ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_TARGET,
+                STRANGER as u32,
+            )])),
+        ));
+        for (e, y) in [(me, 5.0), (target, -5.0)] {
+            w.entity_mut(e).insert((
+                crate::net::NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Transform::from_translation(wow_to_bevy([0.0, y, 0.0])),
+            ));
+        }
+        // The passenger alone is left standing north of the cart.
+        w.entity_mut(target).remove::<TransportRider>();
+        let faces = |w: &mut World, yaw: f32| {
+            for _ in 0..40 {
+                w.run_system_once(crate::net::drive_display_facing).unwrap();
+            }
+            let shown = super::super::camera::yaw_of(w.get::<Transform>(cart).unwrap());
+            assert!(
+                crate::creature_anim::wrap_pi(shown - yaw).abs() < 0.02,
+                "faces {shown}, wanted {yaw}"
+            );
+        };
+        faces(&mut w, -FRAC_PI_2);
+        assert!(board(&mut w, me));
+        assert_eq!(forced(&w, cart), Some(ME));
+        faces(&mut w, FRAC_PI_2);
+        at(&mut w, 500);
+        assert_eq!(forced(&w, cart), Some(ME));
+        at(&mut w, 1100);
+        assert_eq!(forced(&w, cart), None);
+        faces(&mut w, -FRAC_PI_2);
+    }
+
+    /// Only the enter anim's own bone clears the forced facing (`0x75734e`).
+    #[test]
+    fn an_anim_end_on_another_bone_keeps_the_forced_facing() {
+        use benilla_world::rig_anim::{AnimClock, AnimPlayer};
+        let (mut w, me, cart) = boarding_world(0x80_0000);
+        assert!(board(&mut w, me));
+        let mut other = w
+            .get::<benilla_assets::ModelAnimations>(cart)
+            .unwrap()
+            .clips[1]
+            .clone();
+        other.duration = 0.3;
+        w.get_mut::<AnimPlayer>(cart)
+            .unwrap()
+            .play_vehicle_key_bone(2, 1, &other, &AnimClock::default());
+        at(&mut w, 500);
+        assert_eq!(forced(&w, cart), Some(ME));
+        at(&mut w, 1100);
+        assert_eq!(forced(&w, cart), None);
+    }
+
+    /// No forced facing without the seat's `FlagsB` bit, without a model to play the anim
+    /// (`0x74bf1e`), or once the vehicle record is gone (`0x736184`). A model without the anim
+    /// holds it only until the next frames find nothing playing.
+    #[test]
+    fn the_forced_facing_needs_the_flag_a_model_and_the_vehicle_record() {
+        let (mut w, me, cart) = boarding_world(0);
+        assert!(board(&mut w, me));
+        assert_eq!(forced(&w, cart), None);
+
+        let (mut w, me, cart) = boarding_world(0x80_0000);
+        w.entity_mut(cart)
+            .remove::<benilla_assets::ModelAnimations>();
+        assert!(!board(&mut w, me));
+        assert_eq!(forced(&w, cart), None);
+
+        let (mut w, me, cart) = boarding_world(0x80_0000);
+        assert!(board(&mut w, me));
+        vehicle_disabled(&mut w, CART, cart);
+        assert_eq!(forced(&w, cart), None);
+
+        let (mut w, me, cart) = boarding_world(0x80_0000);
+        w.get_mut::<benilla_assets::ModelAnimations>(cart)
+            .unwrap()
+            .clips
+            .clear();
+        assert!(board(&mut w, me));
+        assert_eq!(forced(&w, cart), Some(ME));
+        at(&mut w, 200);
+        assert_eq!(forced(&w, cart), None);
     }
 
     /// A transport without a vehicle record seats nobody (`0x74b810`).
