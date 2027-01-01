@@ -315,11 +315,12 @@ impl TransitWait {
 /// (`0x74bf41`).
 const SEAT_FLAG_B_FACES_ENTERING: u32 = 0x80_0000;
 
-/// A vehicle's forced facing target (`0x756db0`): the entering passenger, and the bone its enter
-/// anim plays on, whose anim end clears it (`0x75734e`).
+/// A vehicle's forced facing target (`0x756db0`): the entering passenger, and the enter anim with
+/// the bone it plays on, whose end clears it (`0x75734e`).
 #[derive(Component, Clone, Copy, Debug)]
 pub(crate) struct ForcedFacing {
     pub(crate) passenger: u64,
+    anim: u16,
     /// As [`TransitWait`]'s: a key-bone slot, or `None` for the whole model.
     key_bone: Option<u8>,
     start_s: f64,
@@ -331,6 +332,7 @@ impl ForcedFacing {
     pub(crate) fn for_test(passenger: u64) -> Self {
         Self {
             passenger,
+            anim: 0,
             key_bone: None,
             start_s: 0.0,
         }
@@ -1013,6 +1015,7 @@ pub(crate) fn hold_move(
     if let Some(passenger) = world.get::<Guid>(unit).map(|g| g.0).filter(|_| faces) {
         world.entity_mut(vehicle).insert(ForcedFacing {
             passenger,
+            anim,
             key_bone,
             start_s: now,
         });
@@ -1177,7 +1180,7 @@ fn waits_over(
         .collect()
 }
 
-/// The vehicles whose forced facing target's enter anim has ended (`0x757356`).
+/// The vehicles whose forced facing target's enter anim has ended or been cut short (`0x757356`).
 fn facings_over(
     held: Query<(Entity, &ForcedFacing)>,
     waits: VehicleWaits,
@@ -1185,7 +1188,11 @@ fn facings_over(
 ) -> Vec<Entity> {
     let now = time.map_or(0.0, |t| t.elapsed_secs_f64());
     held.iter()
-        .filter(|&(e, f)| waits.anim_over(e, f.key_bone, now - f.start_s, now))
+        .filter(|&(e, f)| {
+            let waited = now - f.start_s;
+            waits.anim_over(e, f.key_bone, waited, now)
+                || waits.anim_replaced(e, f.anim, f.key_bone, waited, now)
+        })
         .map(|(e, _)| e)
         .collect()
 }
@@ -1269,12 +1276,7 @@ impl VehicleWaits<'_, '_> {
     /// The seat anim `vehicle` was told to play `waited` seconds ago, on `key_bone`'s subtree or
     /// the whole model, has ended.
     fn anim_over(&self, vehicle: Entity, key_bone: Option<u8>, waited: f64, now: f64) -> bool {
-        let now_ms = self
-            .clock
-            .as_deref()
-            .map(|c| c.now_ms)
-            .or_else(|| self.time.as_deref().map(|t| t.elapsed().as_millis() as i64))
-            .unwrap_or((now * 1000.0) as i64);
+        let now_ms = self.now_ms(now);
         if let Some(kb) = key_bone {
             let Ok((_, player, anims)) = self.anims.get(vehicle) else {
                 return waited > 0.1;
@@ -1299,6 +1301,40 @@ impl VehicleWaits<'_, '_> {
         });
         // The play lands a frame after it is sent, or as the model loads.
         !live && !self.loading.contains(vehicle) && waited > 0.1
+    }
+
+    /// Another anim has taken the place of the seat anim `anim`, whose cut is an end to the vehicle
+    /// too (`0x73c090`).
+    fn anim_replaced(
+        &self,
+        vehicle: Entity,
+        anim: u16,
+        key_bone: Option<u8>,
+        waited: f64,
+        now: f64,
+    ) -> bool {
+        let Ok((drv, player, anims)) = self.anims.get(vehicle) else {
+            return false;
+        };
+        let catalog = self.anim_data.as_deref().map(|d| &d.0);
+        if let Some(kb) = key_bone {
+            let playing = anims.pose.key_bone(kb).and_then(|b| player.bone(b));
+            return playing
+                .and_then(|s| s.requested_id)
+                .is_some_and(|id| id != crate::creature_anim::resolved_id(anims, anim, catalog));
+        }
+        let live =
+            crate::creature_anim::live_oneshot_id(drv, player, anims, catalog, self.now_ms(now));
+        // As in `anim_over`, what ran before the play may still be there.
+        live.is_some_and(|id| id != anim) && !self.loading.contains(vehicle) && waited > 0.1
+    }
+
+    fn now_ms(&self, now: f64) -> i64 {
+        self.clock
+            .as_deref()
+            .map(|c| c.now_ms)
+            .or_else(|| self.time.as_deref().map(|t| t.elapsed().as_millis() as i64))
+            .unwrap_or((now * 1000.0) as i64)
     }
 }
 
@@ -2614,6 +2650,54 @@ mod tests {
         at(&mut w, 500);
         assert_eq!(forced(&w, cart), Some(ME));
         at(&mut w, 1100);
+        assert_eq!(forced(&w, cart), None);
+    }
+
+    /// An anim that cuts the enter anim short on its bone clears the forced facing at once
+    /// (`0x73c090`, `0x757356`).
+    #[test]
+    fn an_anim_over_the_enter_anim_clears_the_forced_facing() {
+        use benilla_world::rig_anim::{AnimClock, AnimPlayer};
+        let (mut w, me, cart) = boarding_world(0x80_0000);
+        assert!(board(&mut w, me));
+        at(&mut w, 200);
+        assert_eq!(forced(&w, cart), Some(ME));
+        let other = w
+            .get::<benilla_assets::ModelAnimations>(cart)
+            .unwrap()
+            .clips[1]
+            .clone();
+        w.get_mut::<AnimPlayer>(cart)
+            .unwrap()
+            .play_vehicle_key_bone(1, 1, &other, &AnimClock::at(200));
+        at(&mut w, 216);
+        assert_eq!(forced(&w, cart), None);
+    }
+
+    /// The same of an enter anim on the whole model, as both seats with the flag have it.
+    #[test]
+    fn a_one_shot_over_a_whole_model_enter_anim_clears_the_forced_facing() {
+        use benilla_world::rig_anim::{AnimClock, AnimPlayer};
+        let (mut w, me, cart) = boarding_world(0x80_0000);
+        seat_row(&mut w, |seat| seat.vehicle_anim_bones = [-1; 3]);
+        assert!(board(&mut w, me));
+        let plays = |w: &mut World, clip: u16, now: i64| {
+            let data = w
+                .get::<benilla_assets::ModelAnimations>(cart)
+                .unwrap()
+                .clips[usize::from(clip)]
+            .clone();
+            w.get_mut::<AnimPlayer>(cart)
+                .unwrap()
+                .play_vehicle_key_bone(0, clip, &data, &AnimClock::at(now));
+            w.entity_mut(cart)
+                .insert(crate::creature_anim::AnimDriver::in_one_shot(data.anim_id));
+        };
+        plays(&mut w, 0, 0);
+        at(&mut w, 200);
+        assert_eq!(forced(&w, cart), Some(ME));
+        plays(&mut w, 1, 200);
+        at(&mut w, 216);
         assert_eq!(forced(&w, cart), None);
     }
 
