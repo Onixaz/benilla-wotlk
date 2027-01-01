@@ -5318,3 +5318,5 @@ fn stuck_and_summon_friend_cast_through_the_cast_entry_inside_their_calls() {
         .collect();
     assert!(casts.is_empty(), "refused casts send nothing: {casts:?}");
 }
+
+mod imbue_hand;
