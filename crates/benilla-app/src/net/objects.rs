@@ -21,7 +21,7 @@ use super::motion::body::{self as unit_body, SwimOwed};
 use super::motion::UnitBody;
 use super::motion::{
     create_spline, gameobject_rotation, monster_move_spline, pose_transform, resolve_facing,
-    trace_create_spline, trace_move_snap, wire_yaw, write_pose, SplineStopped, ROOT_APPLY_WIPE,
+    trace_create_spline, trace_move_snap, wire_yaw, write_pose, SplineStopped,
 };
 use super::parked::{self, ParkedObjects, ALLOC_EXPIRE, PARK_EXPIRE};
 use super::{
@@ -1454,7 +1454,15 @@ fn take_monster_move(
             .map(|p| p.body_rooted());
         // A rooted unit takes no path; one with no body keeps its relay state.
         let rooted = root_refuses_path(
-            own_root.unwrap_or_else(|| modes_of(guid, &sc.index, &sc.modes).rooted()),
+            // A relayed unit's word is its relay state's.
+            own_root.unwrap_or_else(|| {
+                modes_of(guid, &sc.index, &sc.modes).rooted()
+                    || entity
+                        .and_then(|e| sc.remote.get(e).ok())
+                        .is_some_and(|rm| {
+                            rm.flags.intersects(crate::creature_anim::move_flags::ROOT)
+                        })
+            }),
             falling,
             arc.is_some(),
         );
@@ -1847,31 +1855,42 @@ fn on_flight_spline_sync(
 }
 
 /// The observer movement-mode family: no ack.
-fn on_spline_move_mode(In(ev): In<SessionEvent>, mut sc: Scene) {
-    if let SessionEvent::SplineMoveMode { guid, mode, apply } = ev {
-        spline_move_mode(
-            guid,
-            mode,
-            apply,
-            &mut sc.commands,
-            &sc.index,
-            &mut sc.modes,
-            &mut sc.remote,
-        );
-        let Some(&e) = sc.index.0.get(&guid) else {
-            return;
-        };
-        // The same verb on a server-moved unit's movement block (`0x740ba0`).
-        let mut told = Repicks::default();
-        if let Ok(mut body) = sc.bodies.get_mut(e) {
-            unit_body::spline_mode(&mut body, mode, apply, &mut sc.facets.source());
-            told = std::mem::take(&mut body.repick);
-        }
-        // `0x740ba0` ends in `0x73ac30` at `0x740cc5` for every valid effect on a known unit, past
-        // the landing its verb ran.
-        told.event(true);
-        tell(&mut sc.commands, e, told);
+fn on_spline_move_mode(In(ev): In<SessionEvent>, world: &mut World) {
+    let SessionEvent::SplineMoveMode { guid, mode, apply } = ev else {
+        return;
+    };
+    let Some(&e) = world.resource::<GuidIndex>().0.get(&guid) else {
+        return; // the reference drops it too
+    };
+    // A relayed unit's flush writes its queue, which needs the world to itself.
+    let relayed = super::motion::relayed_spline_mode(world, e, mode, apply);
+    if let Err(err) = world.run_system_cached_with(take_spline_move_mode, (e, mode, apply, relayed))
+    {
+        error!("net: a spline mode did not run: {err}");
     }
+}
+
+fn take_spline_move_mode(
+    In((e, mode, apply, relayed)): In<(Entity, SplineMode, bool, Option<Repicks>)>,
+    mut sc: Scene,
+) {
+    let mut told = match relayed {
+        Some(told) => told,
+        None => {
+            spline_move_mode(e, mode, apply, &mut sc.commands, &mut sc.modes);
+            // The same verb on a server-moved unit's movement block (`0x740ba0`).
+            let mut told = Repicks::default();
+            if let Ok(mut body) = sc.bodies.get_mut(e) {
+                unit_body::spline_mode(&mut body, mode, apply, &mut sc.facets.source());
+                told = std::mem::take(&mut body.repick);
+            }
+            told
+        }
+    };
+    // `0x740ba0` ends in `0x73ac30` at `0x740cc5` for every valid effect on a known unit, past
+    // the landing its verb ran.
+    told.event(true);
+    tell(&mut sc.commands, e, told);
 }
 
 fn on_speed(
@@ -2588,43 +2607,19 @@ fn modes_of(guid: u64, index: &GuidIndex, modes: &Query<&mut UnitMoveModes>) -> 
         .unwrap_or_default()
 }
 
-/// `SMSG_SPLINE_MOVE_*`: a mode on a unit we do not control, with no ack. An unknown guid is
-/// dropped, as the reference's handler does; our own guid is not special-cased, as vmangos never
-/// sends it for a player's mover.
+/// `SMSG_SPLINE_MOVE_*` on the kept word of a unit with no relay state, which is then its whole
+/// word; our own guid is not special-cased, as vmangos never sends it for a player's mover.
 fn spline_move_mode(
-    guid: u64,
+    e: Entity,
     mode: SplineMode,
     apply: bool,
     commands: &mut Commands,
-    index: &GuidIndex,
     modes: &mut Query<&mut UnitMoveModes>,
-    remote: &mut Query<&mut RemoteMotion>,
 ) {
-    let Some(&e) = index.0.get(&guid) else {
-        return; // the reference drops it too
-    };
-    // Flight and gravity write the one flags word (`0x740ba0`), which for a unit we do not
-    // control is the pose's: the flight start takes only on a unit that may fly (`0x989890`).
-    // The toggle starts or stops flight (`0x6ebe50`).
+    let mut word = modes.get(e).ok().copied().unwrap_or_default();
     if mode == SplineMode::Flying {
-        if let Ok(mut rm) = remote.get_mut(e) {
-            use crate::creature_anim::move_flags as f;
-            let granted = modes_of(guid, index, modes).0;
-            if apply && (rm.flags | granted).intersects(f::CAN_FLY) {
-                rm.flags &= !(f::FALLING | f::FALLING_FAR | f::SWIMMING | f::SPLINE_ELEVATION);
-                rm.flags |= f::FLYING;
-                rm.vertical_velocity = 0.0;
-                rm.fall_start_z = None;
-            } else if !apply {
-                // The flight stop (`0x98c240`): the pitch and the flight bits go.
-                rm.flags &= !(f::PITCHES | f::ASCENDING | f::DESCENDING | f::FLYING);
-            }
-            return;
-        }
-    }
-    let mut word = modes_of(guid, index, modes);
-    if mode == SplineMode::Flying {
-        // With no relay state the kept word is the unit's whole word.
+        // The flight start takes only on a unit that may fly (`0x989890`); the toggle starts or
+        // stops it (`0x6ebe50`).
         use crate::creature_anim::move_flags as f;
         if apply && word.0.intersects(f::CAN_FLY) {
             word.0 &= !(f::FALLING | f::FALLING_FAR | f::SWIMMING | f::SPLINE_ELEVATION);
@@ -2639,31 +2634,6 @@ fn spline_move_mode(
         *live = word;
     } else {
         commands.entity(e).insert(word);
-    }
-
-    // Gravity off stops a fall where it is (`0x6ebc20`, `0x6eba60`).
-    if mode == SplineMode::DisableGravity && apply {
-        if let Ok(mut rm) = remote.get_mut(e) {
-            use crate::creature_anim::move_flags;
-            rm.flags &= !(move_flags::FALLING | move_flags::FALLING_FAR);
-            rm.vertical_velocity = 0.0;
-            rm.fall_start_z = None;
-        }
-    }
-
-    // The root apply's one-shot wipe: it clears `0xff303f00`'s complement and stops the fall, so
-    // the unit fails the integration gate and a relayed player stops dead. A creature has no
-    // direction bits; `monster_move` refuses its path instead.
-    if mode == SplineMode::Root && apply {
-        if let Ok(mut rm) = remote.get_mut(e) {
-            use crate::creature_anim::move_flags;
-            rm.flags &= ROOT_APPLY_WIPE & !(move_flags::FALLING | move_flags::FALLING_FAR);
-            rm.speed = 0.0;
-            rm.base_speed = None;
-            rm.vertical_velocity = 0.0;
-            rm.jump_xy_vel = [0.0; 2];
-            rm.fall_start_z = None;
-        }
     }
 }
 
@@ -5313,69 +5283,11 @@ mod tests {
             w.run_system_once(
                 move |mut commands: Commands,
                       index: Res<GuidIndex>,
-                      mut modes: Query<&mut UnitMoveModes>,
-                      mut remote: Query<&mut RemoteMotion>| {
-                    spline_move_mode(
-                        MOB,
-                        mode,
-                        apply,
-                        &mut commands,
-                        &index,
-                        &mut modes,
-                        &mut remote,
-                    );
+                      mut modes: Query<&mut UnitMoveModes>| {
+                    spline_move_mode(index.0[&MOB], mode, apply, &mut commands, &mut modes);
                 },
             )
             .unwrap();
-        }
-
-        /// `SET_FLYING` takes only on a unit that may fly (`0x989890`), ending its fall;
-        /// `UNSET_FLYING` drops flight and pitch whatever it held; gravity off stops a fall.
-        #[test]
-        fn flight_needs_can_fly_and_gravity_off_stops_the_fall() {
-            use crate::creature_anim::move_flags as f;
-            let falling = RemoteMotion {
-                flags: f::FALLING | f::FORWARD,
-                vertical_velocity: -5.0,
-                air: None,
-                ..remote_walking_forward()
-            };
-            let (mut w, e) = world_with_unit(Some(falling.clone()));
-            grant(&mut w, SplineMode::Flying, true);
-            let rm = w.entity(e).get::<RemoteMotion>().unwrap();
-            assert!(!rm.flags.intersects(f::FLYING), "no CAN_FLY, no flight");
-
-            let (mut w, e) = world_with_unit(Some(RemoteMotion {
-                flags: falling.flags | f::CAN_FLY,
-                ..falling.clone()
-            }));
-            grant(&mut w, SplineMode::Flying, true);
-            let rm = w.entity(e).get::<RemoteMotion>().unwrap();
-            assert_eq!(
-                rm.flags & (f::FLYING | f::FALLING),
-                f::FLYING,
-                "flying, not falling"
-            );
-            assert_eq!(rm.vertical_velocity, 0.0);
-            w.entity_mut(e).get_mut::<RemoteMotion>().unwrap().flags |= f::PITCH_UP | f::ASCENDING;
-            grant(&mut w, SplineMode::Flying, false);
-            let rm = w.entity(e).get::<RemoteMotion>().unwrap();
-            assert!(!rm.flags.intersects(f::FLYING | f::ASCENDING | f::PITCH_UP));
-            assert!(rm.flags.intersects(f::CAN_FLY), "it may still fly");
-
-            let (mut w, e) = world_with_unit(Some(falling));
-            grant(&mut w, SplineMode::DisableGravity, true);
-            let rm = w.entity(e).get::<RemoteMotion>().unwrap();
-            assert!(!rm.flags.intersects(f::FALLING), "the fall stops");
-            assert_eq!(rm.vertical_velocity, 0.0);
-            assert!(
-                w.entity(e)
-                    .get::<UnitMoveModes>()
-                    .unwrap()
-                    .0
-                    .intersects(f::DISABLE_GRAVITY),
-                "and the unit keeps gravity off"
-            );
         }
 
         /// With no relay state flight writes the kept word, under the `CAN_FLY` gate (`0x989890`).
@@ -5571,63 +5483,6 @@ mod tests {
             );
             grant(&mut w, SplineMode::WalkMode, false); // SMSG_SPLINE_MOVE_SET_RUN_MODE
             assert!(w.entity(e).get::<UnitMoveModes>().unwrap().0.is_empty());
-        }
-
-        /// The root apply wipes the direction bits, so the unit fails the integration gate
-        /// (`0xc010ff`) and is not stepped.
-        #[test]
-        fn a_root_wipes_the_direction_bits_the_dead_reckon_runs_on() {
-            use crate::creature_anim::move_flags;
-            let (mut w, e) = world_with_unit(Some(remote_walking_forward()));
-
-            grant(&mut w, SplineMode::Root, true);
-
-            let rm = w.entity(e).get::<RemoteMotion>().unwrap();
-            assert_eq!(
-                rm.flags & move_flags::INTEGRATED,
-                MoveFlags::empty(),
-                "nothing the integration gate tests may survive the root — this is what stops it"
-            );
-            assert_eq!(rm.speed, 0.0, "and it is not still travelling at run speed");
-            assert!(w.entity(e).get::<UnitMoveModes>().unwrap().rooted());
-        }
-
-        /// The unroot only clears the bit.
-        #[test]
-        fn an_unroot_clears_the_bit_and_invents_no_movement() {
-            let (mut w, e) = world_with_unit(Some(remote_walking_forward()));
-            grant(&mut w, SplineMode::Root, true);
-            grant(&mut w, SplineMode::Root, false);
-            assert!(!w.entity(e).get::<UnitMoveModes>().unwrap().rooted());
-            assert_eq!(
-                w.entity(e).get::<RemoteMotion>().unwrap().flags,
-                MoveFlags::empty(),
-                "still no direction bits — the wipe is one-shot and the unroot does not undo it"
-            );
-        }
-
-        /// As in the reference's handler; the create carries the modes itself.
-        #[test]
-        fn a_grant_for_a_unit_we_do_not_have_is_dropped() {
-            let (mut w, e) = world_with_unit(None);
-            w.run_system_once(
-                |mut commands: Commands,
-                 index: Res<GuidIndex>,
-                 mut modes: Query<&mut UnitMoveModes>,
-                 mut remote: Query<&mut RemoteMotion>| {
-                    spline_move_mode(
-                        0xDEAD_BEEF,
-                        SplineMode::Root,
-                        true,
-                        &mut commands,
-                        &index,
-                        &mut modes,
-                        &mut remote,
-                    );
-                },
-            )
-            .unwrap();
-            assert!(w.entity(e).get::<UnitMoveModes>().is_none());
         }
 
         /// The reference's server-position apply returns on ROOT, so a queued path does not move a

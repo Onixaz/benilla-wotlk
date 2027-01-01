@@ -130,6 +130,8 @@ pub(crate) enum SetOutcome {
     Unknown,
     /// A numeric row and a value that does not parse: refused, the applied value stands (warned).
     Refused,
+    /// The row's callback refused the value: the applied one stands, the line is queued.
+    OutOfRange,
     /// Already the applied value (or already the staged one).
     Unchanged,
     /// A latched row: staged, not applied; nothing fires until the commit.
@@ -162,6 +164,8 @@ pub(crate) struct Cvars {
     outbox: Vec<(String, String)>,
     /// The VMs ([`UiScript::session`]) whose mirror was seeded from this table.
     seeded: HashSet<u64>,
+    /// The lines of refused writes, not yet printed ([`echo_refusals`]).
+    refusals: Vec<String>,
     /// A value moved since the last `Config.wtf` save (the reference's needs-save flag,
     /// `0xca19f8`).
     dirty: bool,
@@ -178,6 +182,7 @@ impl Default for Cvars {
             events: Vec::new(),
             outbox: Vec::new(),
             seeded: HashSet::new(),
+            refusals: Vec::new(),
             dirty: false,
         };
         for r in registered_rows() {
@@ -270,6 +275,16 @@ impl Cvars {
         Some(value)
     }
 
+    /// Whether the row's callback refuses `value` (`0x7668ec`), queueing the line it prints.
+    fn refused(&mut self, name: &str, value: &str) -> bool {
+        let Some(line) = benilla_ui::script::cvar_refusal(name, value) else {
+            return false;
+        };
+        warn!("cvar {name}: '{value}' refused ({line})");
+        self.refusals.push(line);
+        true
+    }
+
     /// A write from either side of the VM boundary. A `from_vm` write is not echoed back, but a
     /// refusal is, because the mirror already stored the refused value.
     fn write(&mut self, name: &str, value: &str, from_vm: bool) -> SetOutcome {
@@ -277,6 +292,10 @@ impl Cvars {
             warn!("cvar {name}: not registered — write ignored");
             return SetOutcome::Unknown;
         };
+        // The VM's mirror never stored a value refused here.
+        if self.refused(name, value) {
+            return SetOutcome::OutOfRange;
+        }
         let row = &mut self.rows[i];
         if row.numeric() && value.trim().parse::<f32>().is_err() {
             warn!(
@@ -453,6 +472,10 @@ impl Cvars {
                 info!("config: {name} is owned by this session, not the file (file value kept)");
                 continue;
             }
+            // A saved value the callback refuses leaves the row as it was (`0x768031`).
+            if self.refused(name, value) {
+                continue;
+            }
             let row = &mut self.rows[i];
             if row.scope != Scope::Config {
                 warn!("config: {name} is kept in a config-cache.wtf, not read from Config.wtf");
@@ -520,6 +543,7 @@ impl Cvars {
     pub(crate) fn load_scope(&mut self, scope: Scope, text: &str) {
         for (name, value) in wtf::parse(text) {
             match self.slot(&name) {
+                Some(_) if self.refused(&name, &value) => {}
                 Some(i) if self.rows[i].numeric() && value.trim().parse::<f32>().is_err() => {
                     warn!("config-cache: {name}: unparseable value '{value}' ignored");
                 }
@@ -974,6 +998,7 @@ pub(crate) fn reach_vm(world: &mut World, script: &UiScript) {
 /// the mirror takes the moved rows, as 12340's set runs its callback in the call (`0x7668c0`): the
 /// view verbs' `cameraView` write (`0x603330` -> `0x6033f6`), an observer's own write.
 pub(crate) fn after_host_step(world: &mut World, lua: &mlua::Lua) {
+    echo_refusals(world);
     let Some(cvars) = world.get_resource::<Cvars>() else {
         return;
     };
@@ -986,6 +1011,19 @@ pub(crate) fn after_host_step(world: &mut World, lua: &mlua::Lua) {
         });
     }
     reach_vm(world, &UiScript::in_call(lua));
+}
+
+/// Print the refused writes' lines to the console, as the callback does inside the set.
+pub(crate) fn echo_refusals(world: &mut World) {
+    let Some(mut cvars) = world.get_resource_mut::<Cvars>() else {
+        return;
+    };
+    let lines = std::mem::take(&mut cvars.refusals);
+    if let Some(mut console) = world.get_resource_mut::<crate::console::ConsoleEcho>() {
+        for line in lines {
+            console.print(line);
+        }
+    }
 }
 
 /// A row the VM's `SetCVar` (or a verb over a CVar) moved, set in the table inside the call
@@ -1014,8 +1052,18 @@ pub(crate) fn register_in_call(world: &mut World, name: &str, default: &str) {
 pub(crate) fn fire_cvar_changes(
     mut cvars: ResMut<Cvars>,
     adapter: Option<Res<bevy::render::renderer::RenderAdapterInfo>>,
+    console: Option<ResMut<crate::console::ConsoleEcho>>,
     mut commands: Commands,
 ) {
+    // The refusals of writes outside a call, the boot load's among them.
+    if !cvars.refusals.is_empty() {
+        let lines = std::mem::take(&mut cvars.refusals);
+        if let Some(mut console) = console {
+            for line in lines {
+                console.print(line);
+            }
+        }
+    }
     // The live render backend; absent headless, where the registered `""` stands.
     if let Some(adapter) = adapter.as_deref() {
         let backend = adapter.backend.to_str();
@@ -1149,7 +1197,7 @@ mod tests {
     use crate::chat_bubble::BubbleConfig;
     use crate::minimap::MinimapZoom;
     use crate::nameplates::NameConfig;
-    use crate::player::camera::{FollowConfig, FollowStyle, LookConfig, FOLLOW_SPEED_RANGE};
+    use crate::player::camera::{FollowConfig, FollowStyle, LookConfig};
     use crate::player::camera_zoom::ZoomLimit;
     use crate::sound::SoundConfig;
     use crate::target::ClickConfig;
@@ -1648,11 +1696,16 @@ mod tests {
         assert!(!res::<FollowConfig>(&app).custom_view_smoothing);
         apply(&mut app, "cameraYawSmoothSpeed", "270");
         assert_eq!(res::<FollowConfig>(&app).yaw_speed, 270.0);
-        apply(&mut app, "cameraYawSmoothSpeed", "9000");
+        // The whole of `0x5fd800`'s range reaches the knob, and past it the old speed stands.
+        for (text, speed) in [("0.10001", 0.10001), ("45", 45.0), ("360", 360.0)] {
+            apply(&mut app, "cameraYawSmoothSpeed", text);
+            assert_eq!(res::<FollowConfig>(&app).yaw_speed, speed, "{text}");
+        }
         assert_eq!(
-            res::<FollowConfig>(&app).yaw_speed,
-            *FOLLOW_SPEED_RANGE.end()
+            apply(&mut app, "cameraYawSmoothSpeed", "9000"),
+            SetOutcome::OutOfRange
         );
+        assert_eq!(res::<FollowConfig>(&app).yaw_speed, 360.0);
         // The max orbit lands as yards on the knob: `cameraDistanceMax` x the factor, held to
         // [0, 50]; the factor is not held to its slider's 1 to 2.
         apply(&mut app, "cameraDistanceMaxFactor", "1");
@@ -1681,7 +1734,8 @@ mod tests {
                 o.pitch_smooth_speed,
             ]
         };
-        for (value, taken) in [("89", 89.0), ("90", 89.0), ("-90", 89.0), ("nan", 89.0)] {
+        // "nan" holds no digit, so it reads as 0 (`0x76fb80`) and is taken.
+        for (value, taken) in [("89", 89.0), ("90", 89.0), ("-90", 89.0), ("nan", 0.0)] {
             apply(&mut app, "cameraSubmergeFinalPitch", value);
             apply(&mut app, "cameraSurfaceFinalPitch", value);
             assert_eq!(dive(&app)[..2], [taken; 2], "{value}");
@@ -1790,8 +1844,9 @@ mod tests {
             ("2", 2),
             ("3", 3),
             ("2.9", 2),
-            ("9", 3),
-            ("-4", 0),
+            // Refused (`0x78404f`, unsigned): the last taken stands.
+            ("9", 2),
+            ("-4", 2),
         ] {
             apply(&mut app, "weatherDensity", wrote);
             assert_eq!(
@@ -1886,6 +1941,134 @@ mod tests {
             Vec::<String>::new(),
             "a callback that prints nothing adds nothing"
         );
+    }
+
+    /// Every row a range callback guards keeps its value and its file on a refused write, from
+    /// `SetCVar`, the console command or a saved file, and the callback's line is printed.
+    #[test]
+    fn a_value_out_of_range_is_neither_kept_nor_saved() {
+        use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
+        let _l = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = std::env::temp_dir().join(format!("benilla-cvar-range-{}", std::process::id()));
+        std::fs::remove_dir_all(&tmp).ok();
+        let _c = EnvGuard::unset("WOW_CAPTURE");
+        let _h = EnvGuard::set("BENILLA_HOME", tmp.to_str().unwrap());
+        let mut app = cvar_app();
+        app.init_resource::<crate::console::ConsoleEcho>();
+        app.update();
+
+        let rows = [
+            ("50.000000", "0.000000", &["cameraDistanceMax"][..]),
+            (
+                "360.000014",
+                "0.100000",
+                &[
+                    "cameraPitchMoveSpeed",
+                    "cameraYawMoveSpeed",
+                    "cameraFoVSmoothSpeed",
+                    "cameraGroundSmoothSpeed",
+                    "cameraPitchSmoothSpeed",
+                    "cameraTargetSmoothSpeed",
+                    "cameraYawSmoothSpeed",
+                ],
+            ),
+            (
+                "50.000000",
+                "0.002778",
+                &[
+                    "cameraDistanceMoveSpeed",
+                    "cameraBobbingSmoothSpeed",
+                    "cameraDistanceSmoothSpeed",
+                    "cameraHeightSmoothSpeed",
+                    "cameraFlyingMountHeightSmoothSpeed",
+                ],
+            ),
+            (
+                "89.000000",
+                "-89.000000",
+                &[
+                    "cameraSurfacePitch",
+                    "cameraSubmergePitch",
+                    "cameraSurfaceFinalPitch",
+                    "cameraSubmergeFinalPitch",
+                    "cameraPitchSmoothMin",
+                    "cameraPitchSmoothMax",
+                ],
+            ),
+            (
+                "300.000000",
+                "0.001000",
+                &[
+                    "cameraSmoothTimeMin",
+                    "cameraSmoothTimeMax",
+                    "cameraTerrainTiltTimeMin",
+                    "cameraTerrainTiltTimeMax",
+                ],
+            ),
+            (
+                "360.000014",
+                "0.000000",
+                &["cameraYawSmoothMin", "cameraYawSmoothMax"],
+            ),
+            (
+                "5.000000",
+                "0.000000",
+                &["cameraSmoothStyle", "cameraSmoothTrackingStyle"],
+            ),
+            ("3", "0", &["weatherDensity"]),
+        ];
+        for (max, min, names) in rows {
+            for name in names {
+                let line = format!("Value out of range ({min} - {max})");
+                let row = res::<Cvars>(&app).row(name).cloned().expect(name);
+                let old = row.value.clone();
+                let saved = |app: &App| {
+                    let cvars = res::<Cvars>(app);
+                    // As a map: a load replaces the file's entries, and so their order.
+                    (composed(cvars), cvars.compose_scope(row.scope))
+                };
+                let before = saved(&app);
+
+                app.world_mut()
+                    .non_send_resource_mut::<UiScript>()
+                    .run(&format!("SetCVar('{name}', 1000)"))
+                    .unwrap();
+                app.update();
+                assert_eq!(res::<Cvars>(&app).get(name), Some(old.as_str()), "{name}");
+                assert_eq!(
+                    app.world()
+                        .non_send_resource::<UiScript>()
+                        .cvar(name)
+                        .as_deref(),
+                    Some(old.as_str()),
+                    "{name}: GetCVar"
+                );
+                assert_eq!(saved(&app), before, "{name}: SetCVar");
+
+                assert_eq!(
+                    crate::console::execute(app.world_mut(), &format!("{name} 1000")),
+                    [line.as_str()],
+                    "{name}"
+                );
+                assert_eq!(res::<Cvars>(&app).get(name), Some(old.as_str()), "{name}");
+                assert_eq!(saved(&app), before, "{name}: console");
+
+                let mut cvars = app.world_mut().resource_mut::<Cvars>();
+                let text = format!("SET {name} \"1000\"\n");
+                if row.scope == Scope::Config {
+                    cvars.load_file(wtf::parse(&text));
+                } else {
+                    cvars.load_scope(row.scope, &text);
+                }
+                assert_eq!(cvars.refusals, [line], "{name}: load");
+                cvars.refusals.clear();
+                assert_eq!(cvars.get(name), Some(old.as_str()), "{name}: load");
+                assert_eq!(saved(&app), before, "{name}: load");
+            }
+        }
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]

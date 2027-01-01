@@ -395,6 +395,12 @@ pub(crate) fn mover_stored(world: &mut World, guid: u64) {
     let self_guid = world
         .get_resource::<crate::net::SelfGuid>()
         .and_then(|g| g.0);
+    if let Some(unit) = world
+        .get_resource::<crate::net::GuidIndex>()
+        .and_then(|i| i.0.get(&guid).copied())
+    {
+        crate::net::keep_relayed_word(world, unit);
+    }
     let modes = (guid != 0).then(|| unit_modes(world, guid));
     let seat = crate::vehicle::seat_of(world, guid);
     if guid != 0 {
@@ -4163,6 +4169,40 @@ mod handover_tests {
             assert!(!cue(eye), "{flags:#x}: the unit taken");
             assert!(!world.resource::<Player>().driven.repick.due(), "spent");
         }
+    }
+
+    /// A unit we watched is taken with the word its relays left (`0x729010` leaves it): what it may
+    /// do and its flight stay, its direction does not.
+    #[test]
+    fn a_watched_unit_taken_over_keeps_the_modes_its_relays_left() {
+        let (mut app, me, eye, _rx) = harness();
+        let world = app.world_mut();
+        world.resource_mut::<GuidIndex>().0.insert(EYE, eye);
+        let mut m = crate::net::RemoteMotion::for_test(0.0, 0.0);
+        m.flags = move_flags::WATERWALKING
+            | move_flags::HOVER
+            | move_flags::CAN_FLY
+            | move_flags::FLYING
+            | move_flags::FORWARD;
+        world
+            .entity_mut(eye)
+            .insert((m, UnitMoveModes(MoveFlags::empty())));
+        control(world, EYE, true);
+        app.update();
+        // The hand-over drops the relay state, and the re-seat reads the modes again.
+        app.world_mut().entity_mut(me).remove::<Embodied>();
+        app.world_mut()
+            .entity_mut(eye)
+            .insert(Embodied)
+            .remove::<crate::net::RemoteMotion>();
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+        let player = app.world().resource::<Player>();
+        assert!(player.foreign_mover.is_some());
+        let m = player.modes;
+        assert!(m.water_walking && m.hover && m.can_fly && player.flying);
+        assert!(!m.rooted && !m.levitating && !m.feather_fall);
+        assert!(!player.move_flags.intersects(move_flags::FORWARD));
     }
 
     /// The unit taken is halted too (`0x6ed871`): its relayed turn's stop re-picks it.
