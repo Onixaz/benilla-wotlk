@@ -265,6 +265,35 @@ fn an_instant_mana_spell_without_a_caster_reads_instant() {
     );
 }
 
+/// A channeled spell's negative cast time still reads "Channeled": the channel arm (`0x6244ee`) precedes the negative-time arm (`0x62450d`).
+#[test]
+fn a_channeled_spell_with_a_negative_time_reads_channeled() {
+    const VOLLEY: u32 = 58434;
+    let Some(spells) = real_spells() else { return };
+    let d = spells.catalog.get(VOLLEY).expect("Volley 58434");
+    assert!(d.tooltip_channeled(), "AttributesEx {:#x}", d.attributes_ex);
+    assert!(d.tooltip_on_next_ranged(), "Attributes {:#x}", d.attributes);
+    let row = spells
+        .cast_times
+        .get(d.casting_time_index)
+        .expect("Volley's cast-time row");
+    assert!(
+        row.resolved_ms(80, d.base_level) < 0,
+        "the negative time the channel arm precedes"
+    );
+    let mut t = TestCtx::new();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let player = ObjectStore(unit(80, 1000));
+    let v = spell_tooltip_view(
+        VOLLEY,
+        &spells,
+        &mut t.ctx_for(&objects, 0, None, Some(&player)),
+    )
+    .expect("the Volley view");
+    assert_eq!(v.cast_time.as_deref(), Some("Channeled"));
+}
+
 /// The `$g`/`$G` branch reads the active player's `UNIT_FIELD_BYTES_0` byte 2: the first form on 0,
 /// the second on anything else. A female player's Conjure Food and Water (587, 5504) tooltips read
 /// "her allies" and Hellfire (1949) "to herself".

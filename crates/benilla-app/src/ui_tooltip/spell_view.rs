@@ -349,8 +349,7 @@ pub(crate) fn build_view(
             keyed(vctx.get, "SPELL_RANGE", &[Arg::S(&yards)])
         })
         .flatten();
-    // No cast line for a TRADE_SKILL or ATTACK `Effect[0]`, a passive or a craft spell (`0x624432`-`0x624457`).
-    // Else the unclamped time: negative is "Instant cast", zero only for a mana spell with a positive signed cost (`0x624564`).
+    // No cast line for a TRADE_SKILL or ATTACK `Effect[0]`, a passive or a craft spell (`0x624432`-`0x624457`); else channeled (`0x6244ee`) wins over a negative time (`0x62450d`), then the attack attributes and the signed mana test (`0x624564`).
     let cast_time = if d.tooltip_omits_cast_line() {
         None
     } else {
@@ -376,14 +375,14 @@ pub(crate) fn build_view(
             };
             keyed(vctx.get, key, &[Arg::F(v)])
         } else {
-            let key = if base < 0 {
+            let key = if d.tooltip_channeled() {
+                "SPELL_CAST_CHANNELED"
+            } else if base < 0 {
                 "SPELL_CAST_TIME_INSTANT"
             } else if d.on_next_swing() {
                 "SPELL_ON_NEXT_SWING"
             } else if d.tooltip_on_next_ranged() {
                 "SPELL_ON_NEXT_RANGED"
-            } else if d.tooltip_channeled() {
-                "SPELL_CAST_CHANNELED"
             } else if d.power_type == 0 && resolved_cost as i32 > 0 {
                 "SPELL_CAST_TIME_INSTANT"
             } else {
