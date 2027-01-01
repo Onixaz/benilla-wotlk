@@ -252,11 +252,10 @@ impl Plugin for GameTipPlugin {
                 Startup,
                 load_game_tips.after(benilla_assets::AssetSet::Open),
             )
-            // After the loading screen's drive, which sets the edge this reads, and before its
-            // paint: the loading screen's layer (z 9.0, `0x40aa83`).
+            // After the loading screen's drive, which dismisses, and before its paint: the loading screen's layer (z 9.0, `0x40aa83`).
             .add_systems(
                 PostUpdate,
-                drive_game_tip
+                drop_dismissed_tip
                     .in_set(crate::loading_screen::LoadingCoverLayer)
                     .after(crate::loading_screen::drive_loading_screen)
                     .before(crate::loading_screen::paint_loading_screen),
@@ -264,42 +263,44 @@ impl Plugin for GameTipPlugin {
     }
 }
 
-/// Takes the raise's tip edge: the reference picks the row in the world entry and lays it out once
-/// per raise; the loading screen's paint draws it every frame ([`GameTips::quads`]).
-fn drive_game_tip(
-    mut screen: ResMut<crate::loading_screen::LoadingScreen>,
-    mut tips: ResMut<GameTips>,
-    mut setting: ResMut<GameTipSetting>,
-    roster: Option<Res<crate::char_select::Roster>>,
-    // The cursor persists through the registry, which composes the file and feeds the VM's mirror.
-    mut cvars: ResMut<crate::cvars::Cvars>,
-) {
-    let Some(edge) = screen.take_tip_edge() else {
+/// The world entry's tip, picked inside its call ahead of the raise and of `Config.wtf`'s save
+/// (`0x4d9bd0`): the row at the `gameTip` cursor, which moves past it, once per entry; the loading
+/// screen's paint draws it every frame ([`GameTips::quads`]).
+pub(crate) fn pick_for_entry(world: &mut World) {
+    let fresh = world
+        .get_resource::<crate::char_select::Roster>()
+        .is_some_and(|r| r.pending_level() == Some(0));
+    let Some(setting) = world.get_resource::<GameTipSetting>().copied() else {
         return;
     };
-    let next = match edge {
-        crate::loading_screen::TipEdge::Pick => raise(
-            &mut tips,
-            setting.show,
-            roster
-                .as_ref()
-                .is_some_and(|r| r.pending_level() == Some(0)),
-            setting.next,
-        ),
-        crate::loading_screen::TipEdge::Clear => {
-            clear(&mut tips);
-            None
-        }
+    let Some(mut tips) = world.get_resource_mut::<GameTips>() else {
+        return;
     };
-    if let Some(next) = next {
-        // Only a shown tip moves the cursor, at the pick.
+    let Some(next) = raise(&mut tips, setting.show, fresh, setting.next) else {
+        return;
+    };
+    info!(
+        "loading screen: tip {} of {} on screen",
+        next - 1,
+        tips.catalog.len()
+    );
+    // Only a shown tip moves the cursor, which persists through the registry.
+    if let Some(mut setting) = world.get_resource_mut::<GameTipSetting>() {
         setting.next = i64::from(next);
+    }
+    if let Some(mut cvars) = world.get_resource_mut::<crate::cvars::Cvars>() {
         cvars.set("gameTip", &next.to_string());
-        info!(
-            "loading screen: tip {} of {} on screen",
-            next - 1,
-            tips.catalog.len()
-        );
+    }
+}
+
+/// The dismiss takes its screen's tip with it.
+pub(crate) fn drop_dismissed_tip(
+    mut screen: ResMut<crate::loading_screen::LoadingScreen>,
+    mut tips: ResMut<GameTips>,
+) {
+    if screen.tip_dropped {
+        screen.tip_dropped = false;
+        clear(&mut tips);
     }
 }
 
@@ -494,35 +495,45 @@ mod tests {
         }
     }
 
-    /// The real system: a pick reaches the shown row and the cursor in its own frame.
+    /// The world entry picks its tip inside the call and moves the cursor with it, ahead of the
+    /// save its caller makes; a later raise keeps the line and only the dismiss takes it down.
     #[test]
-    fn a_pick_shows_the_row_and_moves_the_cursor() {
+    fn the_entry_picks_its_tip_and_moves_the_cursor_inside_the_call() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         app.init_resource::<crate::cvars::Cvars>();
         app.init_resource::<GameTipSetting>();
         app.insert_resource(tips(&["|cffffd100Tip:|r Talk to the innkeeper.\r\n"]));
         app.init_resource::<crate::loading_screen::LoadingScreen>();
-        app.add_systems(Update, drive_game_tip);
-        let edge = |app: &mut App, edge| {
-            app.world_mut()
-                .resource_mut::<crate::loading_screen::LoadingScreen>()
-                .tip_edge = Some(edge);
+        app.add_systems(Update, drop_dismissed_tip);
+        // A dismiss just ahead of the entry, whose mark the entry's own tip outlives.
+        app.world_mut()
+            .resource_mut::<crate::loading_screen::LoadingScreen>()
+            .tip_dropped = true;
+        crate::loading_screen::raise_for_entry(app.world_mut());
+        let shown = |app: &App| {
+            app.world()
+                .resource::<GameTips>()
+                .shown()
+                .map(str::to_string)
         };
-        edge(&mut app, crate::loading_screen::TipEdge::Pick);
-        app.update();
         assert_eq!(
-            app.world().resource::<GameTips>().shown(),
+            shown(&app).as_deref(),
             Some("|cffffd100Tip:|r Talk to the innkeeper.\r\n")
         );
         assert_eq!(app.world().resource::<GameTipSetting>().next, 1);
-        // A raise with no edge keeps the line and the cursor; only the dismiss takes it down.
+        assert_eq!(
+            app.world().resource::<crate::cvars::Cvars>().get("gameTip"),
+            Some("1")
+        );
         app.update();
-        assert!(app.world().resource::<GameTips>().shown().is_some());
+        assert!(shown(&app).is_some());
+        app.world_mut()
+            .resource_mut::<crate::loading_screen::LoadingScreen>()
+            .tip_dropped = true;
+        app.update();
+        assert_eq!(shown(&app), None);
         assert_eq!(app.world().resource::<GameTipSetting>().next, 1);
-        edge(&mut app, crate::loading_screen::TipEdge::Clear);
-        app.update();
-        assert_eq!(app.world().resource::<GameTips>().shown(), None);
     }
 
     /// A tip set in the frame's paint has its size in that call, one line and wrapped, at 4:3 and

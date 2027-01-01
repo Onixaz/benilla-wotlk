@@ -1985,28 +1985,11 @@ fn atoi(text: &str) -> i64 {
 
 /// The glue world entry inside its caller (`0x4d9bd0`), for the VM's selection: a rename's flag
 /// answers `FORCE_RENAME_CHARACTER` (`0x4d9cb0`); a pick sets `lastCharacterIndex` (`0x4d9d82`),
-/// saves `Config.wtf` (`0x4d9ed8`) and commits the entry the idle's state-10 arm runs.
+/// raises the loading screen (`0x4d9ecd`), saves `Config.wtf` (`0x4d9ed8`) and commits the entry the
+/// idle's state-10 arm runs.
 fn enter_world_step(world: &mut World, mgr: &mut GlueMgr, s: &mut UiScript) {
     let index = s.glue_select_cells().selected;
-    match mgr.enter_world(index) {
-        EnterWorld::Nothing => {}
-        EnterWorld::Rename(text) => mgr.outbox.push(Outgoing::ForceRename(Text::Key(text))),
-        EnterWorld::Picked(guid) => {
-            if let Some(mut m) = world.get_resource_mut::<Messages<crate::cvars::SaveConfig>>() {
-                m.write(crate::cvars::SaveConfig);
-            }
-            if let Some(mut roster) = world.get_resource_mut::<crate::char_select::Roster>() {
-                roster.pending_pick = Some(guid);
-            }
-            // The raise (`0x4d9ecd`), ahead of this pass's paint, which leaves the glue out under it.
-            crate::loading_screen::raise_for_entry(world);
-            if let Some(mut m) =
-                world.get_resource_mut::<Messages<crate::char_select::WorldEntryCommitted>>()
-            {
-                m.write(crate::char_select::WorldEntryCommitted { guid });
-            }
-        }
-    }
+    let entry = mgr.enter_world(index);
     if let Some(index) = mgr.last_character.take() {
         set_cvar(
             world,
@@ -2015,6 +1998,40 @@ fn enter_world_step(world: &mut World, mgr: &mut GlueMgr, s: &mut UiScript) {
             &index.to_string(),
         );
     }
+    match entry {
+        EnterWorld::Nothing => {}
+        EnterWorld::Rename(text) => mgr.outbox.push(Outgoing::ForceRename(Text::Key(text))),
+        EnterWorld::Picked(guid) => {
+            if let Some(mut roster) = world.get_resource_mut::<crate::char_select::Roster>() {
+                roster.pending_pick = Some(guid);
+            }
+            // The raise (`0x4d9ecd`), ahead of this pass's paint, which leaves the glue out under it.
+            crate::loading_screen::raise_for_entry(world);
+            crate::cvars::save_config_now(world);
+            if let Some(mut m) =
+                world.get_resource_mut::<Messages<crate::char_select::WorldEntryCommitted>>()
+            {
+                m.write(crate::char_select::WorldEntryCommitted { guid });
+            }
+        }
+    }
+}
+
+/// Enter World pressed on row `row` of `roster`, over a connected realm.
+#[cfg(test)]
+pub(crate) fn enter_world_at(world: &mut World, roster: Vec<Character>, row: i32) {
+    let mut script = UiScript::new_glue().expect("a glue VM");
+    script.set_glue_select_cells(benilla_ui::script::GlueSelectCells {
+        selected: row,
+        ..script.glue_select_cells()
+    });
+    let mut mgr = GlueMgr {
+        connected: true,
+        selected: Some(tests::realm("Alpha")),
+        roster,
+        ..tests::accepted()
+    };
+    enter_world_step(world, &mut mgr, &mut script);
 }
 
 /// A glue verb's CVar write, in the host's table inside the call (`0x7668c0`): the one store the

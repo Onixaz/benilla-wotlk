@@ -695,13 +695,6 @@ impl Plugin for CvarPlugin {
                 (fire_cvar_changes.in_set(CvarSync), follow_filter_policy)
                     .chain()
                     .in_set(crate::game_loop::LayerDrain::Cvars),
-            )
-            // Enter World's save (`0x4d9ed8`), in `Last`, after every `Update` writer of the
-            // registry.
-            .add_message::<SaveConfig>()
-            .add_systems(
-                Last,
-                save_config_on_request.before(crate::shutdown::OnAppExit),
             );
         // The exit flush runs on the exit edge: the close button's `AppExit` is written in
         // `PostUpdate`, so an `Update` save never sees it.
@@ -1085,16 +1078,6 @@ pub(crate) fn drop_character_cvars(world: &mut World) {
     }
 }
 
-/// Ask for `Config.wtf`'s save this frame: Enter World's (`0x4d9ed8`).
-#[derive(Message)]
-pub(crate) struct SaveConfig;
-
-fn save_config_on_request(mut asks: MessageReader<SaveConfig>, mut cvars: ResMut<Cvars>) {
-    if asks.read().count() > 0 && cvars.dirty {
-        write_config(&mut cvars);
-    }
-}
-
 /// The exit frame (`0x7673f7`): the `RunOnce*.wtf` files go first (`0x406b70`), then whatever is
 /// dirty is saved.
 fn save_config_on_exit(mut cvars: ResMut<Cvars>) {
@@ -1109,7 +1092,7 @@ fn save_config_on_exit(mut cvars: ResMut<Cvars>) {
 }
 
 /// The reference's save of every row (`0x767100`), from a world handle: the UI shutdown's, after
-/// the scoped files.
+/// the scoped files, and Enter World's (`0x4d9ed8`).
 pub(crate) fn save_config_now(world: &mut World) {
     if let Some(mut cvars) = world.get_resource_mut::<Cvars>() {
         if cvars.dirty {
@@ -2052,8 +2035,7 @@ mod tests {
             !tmp.join("WTF/Config.wtf").exists(),
             "nothing between save points"
         );
-        app.world_mut().write_message(SaveConfig);
-        app.update();
+        save_config_now(app.world_mut());
         let text = std::fs::read_to_string(tmp.join("WTF/Config.wtf")).unwrap();
         assert!(text.contains("SET Sound_MusicVolume \"0.75\""), "{text}");
         assert!(!app.world().resource::<Cvars>().dirty);
@@ -2300,9 +2282,8 @@ mod tests {
         app.world().resource::<T>()
     }
 
-    /// The last character entered survives a quit: two launches over one `benilla-config/` with the
-    /// real [`CvarPlugin`] and [`crate::char_select`] systems, so the screen's host write must
-    /// reach the file through the registry's dirty/compose path.
+    /// The last character entered survives a kill: two launches over one `benilla-config/` with the
+    /// real [`CvarPlugin`], the glue's Enter World and the [`crate::char_select`] systems.
     #[test]
     fn entering_the_world_survives_the_quit_and_comes_back_selected() {
         use crate::char_select::{ClientState, Roster};
@@ -2337,10 +2318,15 @@ mod tests {
             epoch: 0,
         });
         app.update();
-        app.world_mut().resource_mut::<Roster>().pending_pick = Some(3); // guid 3 = row 2
-        app.update();
-        app.world_mut().write_message(AppExit::Success);
-        app.update();
+        // Enter World writes the row (`0x4d9d82`) and saves (`0x4d9ed8`) inside its call, ahead of
+        // the next frame.
+        crate::ui_script::glue_mgr::enter_world_at(app.world_mut(), roster(), 2);
+        assert_eq!(
+            res::<Roster>(&app).pending_pick,
+            Some(3),
+            "guid 3 sits at row 2"
+        );
+        assert!(!app.world().resource::<Cvars>().dirty);
 
         let text = std::fs::read_to_string(tmp.join("WTF/Config.wtf")).unwrap();
         assert!(

@@ -104,8 +104,6 @@ fn session_edges() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::Sc
         apply_roster_policy,
         enter_on_commit,
         back_on_disconnect,
-        // Last: it mirrors the pick the frame ended with.
-        persist_last_character,
     )
         .chain()
         .into_configs()
@@ -178,46 +176,15 @@ impl Roster {
             *c = row;
         }
     }
-
-    /// The roster position of the pick in flight, by guid rather than the live selection: what
-    /// the reference persists as `lastCharacterIndex` at Enter World.
-    pub(super) fn pending_index(&self) -> Option<usize> {
-        let guid = self.pending_pick?;
-        self.chars.iter().position(|c| c.guid == guid)
-    }
 }
 
 // ── The remembered character (`lastCharacterIndex`) ───────────────────────────────
 
-/// The 1.12 CVar the select screen remembers by: registered with default `"0"`, written
-/// engine-side, named by no GlueXML.
+/// The CVar the select screen remembers by: registered with default `"0"`, written by the engine's
+/// Enter World (`0x4d9d82`), named by no GlueXML. Its index is 0-based, `"0"` the first character:
+/// the engine's selection cell printed with `"%d"` (the Lua's 1-based row less one). The config save
+/// skips a value equal to the default, so row 0 writes no line.
 pub(crate) const CVAR_LAST_CHARACTER: &str = "lastCharacterIndex";
-
-/// The stored index is 0-based, `"0"` the first character: the engine's selection cell printed with
-/// `"%d"` (the Lua's 1-based row less one). The config save skips a value equal to the default, so
-/// row 0 writes no line.
-fn last_character_value(row: usize) -> String {
-    row.to_string()
-}
-
-/// Mirror the character entering the world into [`CVAR_LAST_CHARACTER`], at Enter World, not on a
-/// click: the glue screen's Enter World writes the CVar. The reference flushes `Config.wtf` in the
-/// same call; this reaches disk on exit with every CVar.
-fn persist_last_character(
-    roster: Res<Roster>,
-    mut cvars: ResMut<crate::cvars::Cvars>,
-    // The registry outlives every VM, so a row written once stays written.
-    mut mirrored: Local<Option<usize>>,
-) {
-    let Some(row) = roster.pending_index() else {
-        return;
-    };
-    if *mirrored == Some(row) {
-        return;
-    }
-    cvars.set(CVAR_LAST_CHARACTER, &last_character_value(row));
-    *mirrored = Some(row);
-}
 
 /// Ask the parked IO thread to log in as `guid` and remember it as pending; the probe rig picks
 /// through here too, so a reconnect re-answers with its character.
@@ -455,7 +422,7 @@ pub(crate) fn test_character(guid: u64, name: &str) -> Character {
     }
 }
 
-/// The roster policy and its CVar mirror without the screen, for tests over a real CVar host.
+/// The roster policy without the screen, for tests over a real CVar host.
 #[cfg(test)]
 pub(crate) fn add_test_systems(app: &mut App, pick: crossbeam_channel::Sender<CharRequest>) {
     app.insert_state(ClientState::CharSelect)
@@ -463,10 +430,7 @@ pub(crate) fn add_test_systems(app: &mut App, pick: crossbeam_channel::Sender<Ch
         .insert_resource(CharPick(pick.into()))
         .add_message::<CharListMessage>()
         .add_message::<WorldEntryCommitted>()
-        .add_systems(
-            Update,
-            (apply_roster_policy, persist_last_character).chain(),
-        );
+        .add_systems(Update, apply_roster_policy);
 }
 
 #[cfg(test)]
@@ -697,53 +661,5 @@ mod tests {
             app.update();
             assert_eq!(app.world().resource::<Roster>().realm_is_pvp(), expected);
         }
-    }
-
-    /// The write is at Enter World, not at selection.
-    #[test]
-    fn only_entering_the_world_writes_the_cvar() {
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
-            .init_resource::<Roster>()
-            .init_resource::<crate::cvars::Cvars>()
-            .insert_resource(CharPick(tx.into()))
-            .add_systems(Update, persist_last_character);
-        {
-            let mut roster = app.world_mut().resource_mut::<Roster>();
-            roster.chars = vec![
-                character(1, "Kerwind"),
-                character(2, "Xero"),
-                character(3, "Zz"),
-            ];
-        }
-        app.update();
-        assert!(
-            !app.world().resource::<crate::cvars::Cvars>().has_events(),
-            "a roster alone must NOT be remembered — the reference writes nothing here",
-        );
-
-        app.world_mut().resource_mut::<Roster>().pending_pick = Some(2);
-        app.update();
-        let moved: Vec<(String, String)> = app
-            .world_mut()
-            .resource_mut::<crate::cvars::Cvars>()
-            .take_events()
-            .into_iter()
-            .map(|e| (e.name, e.new))
-            .collect();
-        assert_eq!(
-            moved,
-            vec![(CVAR_LAST_CHARACTER.to_string(), "1".to_string())],
-            "guid 2 sits at row 1, and the row is what the registry took",
-        );
-        // Steady frames stay quiet; the next VM is seeded from the registry.
-        app.update();
-        let cvars = app.world().resource::<crate::cvars::Cvars>();
-        assert!(!cvars.has_events());
-        assert!(cvars
-            .vm_seed()
-            .iter()
-            .any(|r| r.name == CVAR_LAST_CHARACTER && r.value == "1"));
     }
 }

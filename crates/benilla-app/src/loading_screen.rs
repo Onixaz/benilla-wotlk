@@ -192,15 +192,6 @@ enum ShipPick {
     NotAboard,
 }
 
-/// What a raise means for the tip of the day.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum TipEdge {
-    /// The glue→world entry: pick the next row and advance the cursor.
-    Pick,
-    /// Every other raise: this screen carries no tip.
-    Clear,
-}
-
 /// Loading-screen state machine (event-raised, readiness-cleared).
 #[derive(Resource, Default)]
 pub(crate) struct LoadingScreen {
@@ -237,8 +228,8 @@ pub(crate) struct LoadingScreen {
     entry_ui: Option<EntryUiBar>,
     /// Decoded backdrop art by BLP path.
     art_cache: HashMap<String, Handle<Image>>,
-    /// Which tip the next raise carries, taken by [`crate::game_tip::drive_game_tip`].
-    pub(crate) tip_edge: Option<TipEdge>,
+    /// The dismiss took the tip down, for [`crate::game_tip::drop_dismissed_tip`].
+    pub(crate) tip_dropped: bool,
 
     /// `Time::elapsed_secs` at the last raise and at the last wait log line.
     active_since: f32,
@@ -316,11 +307,6 @@ impl LoadingScreen {
             opaque: true,
             ..Self::default()
         }
-    }
-
-    /// Take the pending raise's tip edge; read once, by [`crate::game_tip::drive_game_tip`].
-    pub(crate) fn take_tip_edge(&mut self) -> Option<TipEdge> {
-        self.tip_edge.take()
     }
 
     /// Raise the screen for a fresh load, its art latched to `map` for its life (a caller with no
@@ -404,7 +390,7 @@ impl LoadingScreen {
         self.active = false;
         self.opaque = false;
         self.blackout = false;
-        self.tip_edge = Some(TipEdge::Clear);
+        self.tip_dropped = true;
         // The reference clears the texture handle here: the next screen resolves its own art.
         self.art = None;
         // And the route (`0x409550` → `0x4094e0`).
@@ -674,9 +660,10 @@ impl TransferRaise<'_, '_> {
 }
 
 /// The glue world entry's raise over the roster's map, in its call (`0x4d9ecd`): up before the UI
-/// loads behind it and the login goes, held across the server's character load. The tip rides this
-/// raise alone: the reference's setter has one caller, in the same call.
+/// loads behind it and the login goes, held across the server's character load. The tip is picked
+/// ahead of this raise alone: the reference's setter has one caller, in the same call.
 pub(crate) fn raise_for_entry(world: &mut World) {
+    crate::game_tip::pick_for_entry(world);
     let map = world
         .get_resource::<crate::char_select::Roster>()
         .and_then(|r| r.pending_map());
@@ -686,7 +673,8 @@ pub(crate) fn raise_for_entry(world: &mut World) {
     if let Some(mut screen) = world.get_resource_mut::<LoadingScreen>() {
         screen.raise("world entry", true, map, now);
         screen.entry_ui = Some(EntryUiBar::new(ENTRY_UI_SHARE));
-        screen.tip_edge = Some(TipEdge::Pick);
+        // A dismiss earlier in the frame takes its own screen's tip, not this one's.
+        screen.tip_dropped = false;
     }
 }
 
@@ -1330,7 +1318,6 @@ mod tests {
         let mut screen = LoadingScreen::default();
         // The pick edge: art from the roster row, Shadowfang Keep, snap still to come.
         screen.raise("world entry", true, Some(33), 0.0);
-        screen.tip_edge = Some(TipEdge::Pick);
         screen.displayed = 0.4;
 
         // `SMSG_LOGIN_VERIFY_WORLD`: the server seats us on map 0, at the instance's exit.
@@ -1347,12 +1334,7 @@ mod tests {
             !screen.awaiting_snap,
             "the snap the raise was waiting for has landed"
         );
-        assert_eq!(
-            screen.tip_edge,
-            Some(TipEdge::Pick),
-            "and the tip just picked survives it — a raise is the only thing that could \
-             have cleared it, and no raise happened"
-        );
+        assert!(!screen.tip_dropped, "and the tip just picked survives it");
         assert!(
             (screen.displayed - 0.4).abs() < f32::EPSILON,
             "nor does the bar restart mid-load"
@@ -1376,17 +1358,12 @@ mod tests {
     fn only_the_dismiss_clears_the_tip() {
         let mut screen = LoadingScreen::default();
         screen.raise("world entry", true, Some(0), 0.0);
-        screen.tip_edge = Some(TipEdge::Pick);
 
         screen.raise("transfer pending", true, Some(389), 0.0);
-        assert_eq!(
-            screen.tip_edge,
-            Some(TipEdge::Pick),
-            "no raise clears a tip"
-        );
+        assert!(!screen.tip_dropped, "no raise clears a tip");
 
         screen.dismiss();
-        assert_eq!(screen.tip_edge, Some(TipEdge::Clear), "the dismiss does");
+        assert!(screen.tip_dropped, "the dismiss does");
         assert!(!screen.active);
     }
 

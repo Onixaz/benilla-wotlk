@@ -17,7 +17,6 @@ use crate::ui_script::request_census_tests::production_files;
 const EDGES_LEFT: &[(&str, &str, u32)] = &[
     // Enter World's save runs inside its call (`0x4d9ed8`), a CVar's callback inside its set
     // (`0x7668ec`), and the game's destroy (`0x406510`) inside the handler that ends the session.
-    ("Last", "benilla_app::cvars::save_config_on_request", 2327),
     ("Last", "benilla_app::net::session::leave_link", 2322),
     (
         "OnExit(InWorld)",
