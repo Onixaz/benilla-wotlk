@@ -257,10 +257,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // GetItemCooldown(item) (`0x510fc0`) → start, duration, enable: the history read of the
-    // template's first positive on-use spell (`0x809030`), or with no on-use spell the worn copy's
-    // use enchant (`0x5a86b0`), keyed with the item, held or not; 0, 0, 0 with no record, with
-    // no spell, and for a template whose only on-use spell is `-1` (`0x809074`). The record's
-    // read leaves a callback, so a miss asks. Without a live view, a carried stack's.
+    // template's first positive on-use spell (`0x809030`), keyed with the item, held or not; 0,
+    // 0, 0 for a template whose only on-use spell is `-1` (`0x809074`). With no on-use spell, or
+    // no template cached, a worn copy (`0x5a86b0`) is read by its own use spell (`0x8090c0`):
+    // its use enchant's, or 0 with none or with no template (`0x707ca0`), which has no Spell row
+    // and reads 0, 0, 1 (`0x8079bf`). Neither: 0, 0, 0, and the record's read (`0x809030`)
+    // leaves a callback, so a miss asks. Without a live view, a carried stack's.
     g.set(
         "GetItemCooldown",
         lua.create_function(|lua, item: Value| {
@@ -271,25 +273,37 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 if id == 0 {
                     return Ok((0.0, 0.0, 0));
                 }
-                let Some(view) = item_record(&model, id) else {
-                    super::item_stats::ask_item_record(&mut model, id);
-                    return Ok((0.0, 0.0, 0));
-                };
-                // A template that names an on-use spell (`0x706b90`: a block with trigger 0)
-                // searches no worn copy (`0x5a86c4`); its read takes the first positive one, and
-                // none reads nothing. Both picks come off the one view.
-                let spell = if view.item_spells.iter().any(|s| s.trigger == 0) {
-                    super::item_search::history_spell(&view.item_spells)
-                } else {
-                    super::item_search::enchant_use_spell(&model, id)
-                };
-                let Some(spell) = spell else {
-                    return Ok((0.0, 0.0, 0));
-                };
-                return Ok(match item_cooldown(&model, spell, id) {
+                let read = |spell| match item_cooldown(&model, spell, id) {
                     Some((start, duration, enabled)) => (start, duration, i32::from(enabled)),
                     None => (0.0, 0.0, 1),
-                });
+                };
+                // The template, read with no callback (`0x706b90`): one that names an on-use
+                // spell (a block with trigger 0) searches no worn copy (`0x5a86c4`); its read
+                // takes the first positive one, and none reads nothing. Both picks come off the
+                // one view.
+                let view = item_record(&model, id);
+                if let Some(view) = view
+                    .as_ref()
+                    .filter(|v| v.item_spells.iter().any(|s| s.trigger == 0))
+                {
+                    return Ok(match super::item_search::history_spell(&view.item_spells) {
+                        Some(spell) => read(spell),
+                        None => (0.0, 0.0, 0),
+                    });
+                }
+                // Else a worn copy is read by its own use spell (`0x8090c0`, `0x707c60`): the
+                // first use enchant's, or 0, which the read answers cold for (`0x8079bf`).
+                if let Some(worn) = super::item_search::worn_copy(&model, id) {
+                    let spell = view
+                        .as_ref()
+                        .and_then(|_| super::item_search::first_use_enchant(&worn.enchants))
+                        .unwrap_or(0);
+                    return Ok(read(spell));
+                }
+                if view.is_none() {
+                    super::item_stats::ask_item_record(&mut model, id);
+                }
+                return Ok((0.0, 0.0, 0));
             }
             let held = (id != 0)
                 .then(|| find_item(&model, &ItemQuery::Id(id), CARRIED))
