@@ -93,6 +93,7 @@ pub mod focus;
 mod secure_call;
 pub(crate) mod taint;
 mod tutorial;
+mod ui_scale;
 mod unit_menu;
 pub use chat_record::{ChatComplaint, ChatRecord};
 pub use name_records::NameRecord;
@@ -563,6 +564,7 @@ pub use types::{
     MeasureRequest, Outline, QuadContent, ScriptValue, TexCoords, TextWrap,
 };
 pub(crate) use types::{FontExplicit, MeasuredText, RegionData};
+pub use ui_scale::resolve_ui_scale;
 pub use unit::{
     grey_band, level_reads_unknown, parse_unit_token, power_token, split_name, unit_is_grey,
     unknownobject, ComboBank, ComboBanks, Hop, Hops, HostBases, PlayerRecord, SelectionRequest,
@@ -1491,27 +1493,6 @@ impl UiScript {
         drop(model);
         // The implicit rects are in layout units, which follow the aspect.
         self.reapply_implicit_rects();
-        true
-    }
-
-    /// Make the resolved UI scale `UIParent`'s own (`0x513240`, `0x51fb80`), then fire
-    /// `UPDATE_FLOATING_CHAT_WINDOWS` for the chat frames that place themselves by the screen size.
-    /// `true` when the dial moved; `false` too with no `UIParent` yet, as the reference skips the
-    /// write until the FrameXML load has found one.
-    pub fn set_ui_scale(&mut self, scale: f32) -> bool {
-        if self.model_ref().ui_scale == Some(scale) {
-            return false;
-        }
-        let Some(h) = self.model_ref().arena.lookup("UIParent") else {
-            return false;
-        };
-        let mut model = self.model_mut();
-        model.ui_scale = Some(scale);
-        model.set_frame_scale(h, scale);
-        drop(model);
-        // Every drawn size moved, so every text metric on the new raster is owed again.
-        self.invalidate_text_measures();
-        self.fire_event("UPDATE_FLOATING_CHAT_WINDOWS", vec![]);
         true
     }
 
