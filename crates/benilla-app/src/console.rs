@@ -169,6 +169,7 @@ fn set_cvar(world: &mut World, name: &str, value: &str) -> Vec<String> {
     if let Some(mut echo) = world.get_resource_mut::<ConsoleEcho>() {
         echo.capture = Some(Vec::new());
     }
+    crate::cvars::echo_refusals(world);
     for event in events {
         world.trigger(event);
     }
@@ -181,7 +182,7 @@ fn set_cvar(world: &mut World, name: &str, value: &str) -> Vec<String> {
         SetOutcome::Refused => vec![format!(
             "console: '{value}' is not a number, and {name} takes one"
         )],
-        SetOutcome::Unchanged | SetOutcome::Changed => Vec::new(),
+        SetOutcome::OutOfRange | SetOutcome::Unchanged | SetOutcome::Changed => Vec::new(),
         SetOutcome::Staged => vec![format!(
             "{name} staged as \"{value}\" — applies at the next RestartGx"
         )],

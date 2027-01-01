@@ -238,6 +238,8 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::train::", "Input"),
     // The network poll (`0x47dc20`): each packet's handler, and what the world drops on a leave.
     ("benilla_app::char_select::", "Net"),
+    // The ghost bit's and the auras' handlers pick the screen effect's row (`0x6df769`, `0x71ea17`).
+    ("benilla_app::death::screen_effect::", "Net"),
     ("benilla_app::entities::model_scale::", "Net"),
     ("benilla_app::entities::collision_height::", "Net"),
     ("benilla_app::entities::stamp_arrivals", "Net"),
@@ -609,7 +611,6 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // The world frame's render (`0x4faf90`): the name text (`0x7e6480`), the world render
     // (`0x4f8ea0`), the sounds and shakes its scene's keys play, and its target.
     ("benilla_app::camera_shake::", "Render/World"),
-    ("benilla_app::death::", "Render/World"),
     ("benilla_app::footprints::", "Render/World"),
     ("benilla_app::footstep_spray::", "Render/World"),
     ("benilla_app::unit_liquid::", "Render/World"),

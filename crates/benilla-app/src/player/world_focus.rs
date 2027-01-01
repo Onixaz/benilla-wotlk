@@ -18,6 +18,7 @@ pub(super) fn publish_viewer(
     rig: Option<Res<super::CameraControl>>,
     screen: Option<Res<crate::loading_screen::LoadingScreen>>,
     store: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
+    effect: Option<Res<crate::death::screen_effect::ActiveScreenEffect>>,
 ) {
     // Drunk and ghost are whole-screen effects of our own character, so they read `SelfPlayer`,
     // not the body we drive: possessing a boar does not sober you up.
@@ -29,8 +30,7 @@ pub(super) fn publish_viewer(
         ),
         Err(_) => (0.0, false),
     };
-    // `WOW_GHOST_PROBE` overrides the flag the death light and the DeathClouds sky both read.
-    let ghost = crate::death::ghost_probe().unwrap_or(ghost);
+    let ghost = crate::death::screen_effect::ghost_probe().unwrap_or(ghost);
     let body = match player.as_deref() {
         Some(p) if p.active && !p.detached => Viewer {
             at: Some(p.pos),
@@ -44,6 +44,7 @@ pub(super) fn publish_viewer(
     let next = Viewer {
         drunk,
         ghost,
+        light_slot: effect.and_then(|e| e.light_slot),
         // The zoom feather alone: the mesh side folds in the aura factor, so it must not be here.
         self_fade: rig.as_deref().map_or(1.0, super::CameraControl::self_fade),
         world_covered: screen.as_deref().is_some_and(|s| s.covering()),

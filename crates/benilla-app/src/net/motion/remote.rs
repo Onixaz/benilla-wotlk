@@ -14,7 +14,7 @@ use benilla_movement::math::{Matrix, Vec2 as MVec2, Vec3 as MVec3};
 use benilla_movement::query::Mover;
 use benilla_movement::resolve::{Executed, Resolve, StepEvents, Unit};
 use benilla_movement::world::FacetSource;
-use benilla_protocol::{JumpInfo, RelayVerb};
+use benilla_protocol::{JumpInfo, RelayVerb, SplineMode};
 use bevy::prelude::*;
 use bevy::time::Real;
 use std::collections::VecDeque;
@@ -22,7 +22,7 @@ use std::collections::VecDeque;
 use crate::creature_anim::{move_flags, FallStart};
 use crate::player::{GRAVITY, TERMINAL_VELOCITY};
 
-use super::body::hover_keeps_listed;
+use super::body::{hover_keeps_listed, spline_verb, UnitBody};
 use super::relay::{PendingMove, RelayChain, RelayMove};
 use super::{yaw_of, MoveEventCue, Spline};
 use benilla_session::net::{ActiveMover, UnitSpeeds};
@@ -889,6 +889,74 @@ pub(crate) fn flush_relay(world: &mut World, e: Entity, mut cue: bool) -> bool {
         stand(world, e);
     }
     cue
+}
+
+/// `SMSG_SPLINE_MOVE_*` on a relayed unit (`0x740ba0`): its queue flushes (`0x740bb4`), then the
+/// mode's verb runs on the block its relays move. What it re-picks, or `None` with no relay state.
+pub(crate) fn relayed_spline_mode(
+    world: &mut World,
+    e: Entity,
+    mode: SplineMode,
+    apply: bool,
+) -> Option<Repicks> {
+    world.get::<RemoteMotion>(e)?;
+    world.get::<RemoteBody>(e)?;
+    // `0x740ba8`: no seat cue.
+    flush_relay(world, e, false);
+    let told = world
+        .run_system_cached_with(relayed_mode_verb, (e, mode, apply))
+        .ok()??;
+    // One on a path is where that has it.
+    if world.get::<Spline>(e).is_none() {
+        stand(world, e);
+    }
+    Some(told)
+}
+
+/// A relayed unit's standing word goes to its kept one as we take it over: the mover setter leaves
+/// the unit's one word as its relays and `SMSG_SPLINE_MOVE_*` left it (`0x729010`).
+pub(crate) fn keep_relayed_word(world: &mut World, e: Entity) {
+    let Some(rm) = world.get::<RemoteMotion>(e) else {
+        return;
+    };
+    let standing = super::standing_bits(rm.flags);
+    let mut word = world
+        .get::<super::UnitMoveModes>(e)
+        .copied()
+        .unwrap_or_default();
+    word.0 |= standing;
+    world.entity_mut(e).insert(word);
+}
+
+/// [`spline_verb`] on a relayed body, whose block is the unit's one word.
+fn relayed_mode_verb(
+    In((e, mode, apply)): In<(Entity, SplineMode, bool)>,
+    facets: benilla_world::terrain_stream::WorldFacets,
+    mut units: Query<(
+        &mut RemoteMotion,
+        &mut RemoteBody,
+        Option<&mut super::UnitMoveModes>,
+    )>,
+) -> Option<Repicks> {
+    let (mut rm, mut body, modes) = units.get_mut(e).ok()?;
+    let mut unit = UnitBody {
+        block: body.block,
+        lists: std::mem::take(&mut body.lists),
+        listed: body.listed,
+        ..Default::default()
+    };
+    let before = unit.block.flags;
+    spline_verb(&mut unit, mode, apply, &mut facets.source());
+    // A unit on a path is not stood from its block, so the bits the verb changed go over here.
+    let changed = before ^ unit.block.flags;
+    rm.flags = rm.flags.difference(MoveFlags::from_bits(changed))
+        | MoveFlags::from_bits(unit.block.flags & changed);
+    (body.block, body.lists, body.listed) = (unit.block, unit.lists, unit.listed);
+    // A copy in the kept word would outlive the block's.
+    if let Some(mut word) = modes {
+        word.set(mode, false);
+    }
+    Some(unit.repick)
 }
 
 /// The head of `e`'s queue written (`0x6ed0f0`): whether it teleports, or `None` with none queued.

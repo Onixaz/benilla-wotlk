@@ -403,6 +403,11 @@ pub(super) fn set_from_engine(model: &mut Model, name: &str, value: String) {
 /// stores `latchedValue` and skips the internal set; writing back the applied value unstages it.
 fn store(model: &mut Model, key: &str, value: String) -> Option<String> {
     let slot = model.cvars.get_mut(key)?;
+    // A refused value is not stored; the host's table is told, and prints the callback's line.
+    if super::cvar_range::cvar_refusal(key, &value).is_some() {
+        model.cvar_writes.push((slot.name.clone(), value));
+        return None;
+    }
     if slot.latched {
         let staged = (value != slot.value).then_some(value.clone());
         if slot.pending == staged && staged.is_some() {
