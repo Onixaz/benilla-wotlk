@@ -584,7 +584,7 @@ fn name_and_creature_query_roundtrip() {
         "02000000",                 // rank = 2 (rare elite)
         "7b000000c8010000",         // kill credits 123 and 456
         "15020000",                 // display_id = 533, the model a stabled pet is drawn from
-        "000000000000000000000000", // display ids 2..4
+        "160200001702000018020000", // display ids 534, 535 and 536
         "0000803f0000803f",         // health and power modifiers
         "01",                       // racial_leader
         "050a00000000000000000000000000000000000000000000", // quest item 2565, five empty
@@ -610,6 +610,7 @@ fn name_and_creature_query_roundtrip() {
                     civilian: false,
                     racial_leader: true,
                     display_id: 533,
+                    other_display_ids: [534, 535, 536],
                     health_modifier: 1.0,
                     power_modifier: 1.0,
                     kill_credits: [123, 456],

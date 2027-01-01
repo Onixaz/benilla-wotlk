@@ -127,6 +127,7 @@ fn creature_answer(entry: u32, name: &str, display_id: u32) -> SessionEvent {
         kill_credits: [0; 2],
         quest_items: [0; 6],
         movement_id: 0,
+        other_display_ids: [0; 3],
     }
 }
 
