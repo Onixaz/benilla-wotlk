@@ -398,12 +398,16 @@ const FOOD_SPELL: u32 = 433;
 
 /// A player with ten muffins in backpack slot 1 and the muffins on bar slot 1, in combat or not.
 fn food_app(in_combat: bool) -> App {
+    food_app_at(in_combat, benilla_protocol::field::FIELD_PLAYER_PACK_SLOT_1)
+}
+
+/// [`food_app`] with the muffins in the player's slot whose guid field is `slot_field`.
+fn food_app_at(in_combat: bool, slot_field: u16) -> App {
     use benilla_protocol::messages::{ActionButton, ItemUseSpell};
     use benilla_protocol::ObjectFields;
 
-    // Raw indices: `ITEM_FIELD_STACK_COUNT`, and `PLAYER_FIELD_PACK_SLOT_1`, backpack slot 1.
+    // Raw index: `ITEM_FIELD_STACK_COUNT`.
     const STACK: u16 = benilla_protocol::field::FIELD_ITEM_STACK_COUNT;
-    const PACK_SLOT_1: u16 = benilla_protocol::field::FIELD_PLAYER_PACK_SLOT_1;
 
     let (tx, _rx) = crossbeam_channel::unbounded();
     let mut app = App::new();
@@ -473,7 +477,7 @@ fn food_app(in_combat: bool) -> App {
         ]),
         false,
     );
-    // The player: alive, with the ten muffins in backpack slot 1.
+    // The player: alive, with the ten muffins in `slot_field`'s slot.
     let flags = (1u32 << 3)
         | if in_combat {
             crate::player::UNIT_FLAG_IN_COMBAT
@@ -491,7 +495,7 @@ fn food_app(in_combat: bool) -> App {
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_POWER1, 500),
                 (benilla_protocol::field::FIELD_UNIT_FLAGS, flags),
-                (PACK_SLOT_1, 0xF0),
+                (slot_field, 0xF0),
             ])),
         ))
         .id();
@@ -565,6 +569,31 @@ fn is_usable_item_and_spell_walk_at_the_call() {
         ["nil,nil", "nil,nil", "nil,nil", "nil,nil", "nil,nil", "nil,nil", "0"],
         "in combat leg 8 refuses the Food spell, alone or through the muffins"
     );
+}
+
+/// `IsUsableItem` (`0x51c4d3`) and `GetItemCount` (`0x51c385`) count through the inventory
+/// walk, whose mask (0, 8, `0x80` or `0x88` here) has none of `0x247`'s bits and so takes them all
+/// (`0x7546f7`-`0x754709`): the currency tokens' `0x200`, slots 118-149, among them. Ten muffins
+/// in the first token slot are held.
+#[test]
+fn an_item_in_a_currency_token_slot_is_held() {
+    let mut app = food_app_at(
+        false,
+        benilla_protocol::field::FIELD_PLAYER_CURRENCY_TOKEN_SLOT_1,
+    );
+    app.insert_non_send_resource(UiScript::new().unwrap());
+    let answers = live_eval::<Vec<String>>(
+        &mut app,
+        "local out = {} \
+         local u, oom = IsUsableItem(1487) \
+         out[#out + 1] = tostring(u) .. ',' .. tostring(oom) \
+         out[#out + 1] = tostring(GetItemCount(1487)) \
+         out[#out + 1] = tostring(GetItemCount(1487, true)) \
+         out[#out + 1] = tostring(GetItemCount(1487, false, true)) \
+         out[#out + 1] = tostring(GetItemCount(1487, true, true)) \
+         return out",
+    );
+    assert_eq!(answers, ["1,nil", "10", "10", "10", "10"]);
 }
 
 /// A GCD armed mid-frame, after the clock pair's anchor, reaches `GetActionCooldown` at or
