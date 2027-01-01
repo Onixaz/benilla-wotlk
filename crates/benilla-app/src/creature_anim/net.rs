@@ -194,7 +194,7 @@ fn on_mount_special(
     }
 }
 
-fn on_text_emote(
+pub(crate) fn on_text_emote(
     In(ev): In<SessionEvent>,
     index: Res<GuidIndex>,
     mut out: MessageWriter<EmoteMessage>,
@@ -570,16 +570,14 @@ fn text_emote(
         );
     }
     out.write(EmoteMessage {
-        guid,
         source: index.0.get(&guid).copied(),
         kind: EmoteKind::Text {
             text_id: text_emote,
-            file_index,
         },
         seq,
     });
     if let Some(chat_log) = chat_log {
-        chat_log.push_text_emote(guid, text_emote, target_name);
+        chat_log.push_text_emote(guid, text_emote, target_name, file_index);
     }
 }
 
@@ -593,7 +591,6 @@ fn emote(
     out: &mut MessageWriter<EmoteMessage>,
 ) {
     out.write(EmoteMessage {
-        guid,
         source: index.0.get(&guid).copied(),
         kind: EmoteKind::Anim(emote_id),
         seq,

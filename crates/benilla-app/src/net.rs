@@ -3221,12 +3221,10 @@ pub(crate) enum ServerSoundKind {
     },
 }
 
-/// `SMSG_TEXT_EMOTE` or `SMSG_EMOTE`; an unstreamed performer is dropped (voice needs its race
-/// and sex).
+/// `SMSG_TEXT_EMOTE` or `SMSG_EMOTE`, for the unit's animation; a text emote's voice follows its
+/// chat line instead ([`crate::sound::TextEmoteSound`]).
 #[derive(Message, Clone, Copy)]
 pub(crate) struct EmoteMessage {
-    /// The performer's wire guid, known even while its entity has not streamed.
-    pub(crate) guid: u64,
     pub(crate) source: Option<Entity>,
     pub(crate) kind: EmoteKind,
     /// Its `PlaySeq` stamp, in packet order.
@@ -3235,8 +3233,8 @@ pub(crate) struct EmoteMessage {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EmoteKind {
-    /// An `EmotesText.dbc` id and the voice file the sender picked, `-1` the normal pick.
-    Text { text_id: u32, file_index: i32 },
+    /// An `EmotesText.dbc` id.
+    Text { text_id: u32 },
     /// An `Emotes.dbc` id (its `EventSoundID`).
     Anim(u32),
 }
