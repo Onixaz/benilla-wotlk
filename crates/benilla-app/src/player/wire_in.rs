@@ -5030,6 +5030,7 @@ mod handover_tests {
             },
             orientation: 0.25,
             seat: 1,
+            time: Default::default(),
         });
         let status = (
             move_flags::ROOT | move_flags::ON_TRANSPORT,
