@@ -25,6 +25,7 @@ use benilla_formats::{
     TransportPhysicsTable, TransportSample, TransportTimetable,
 };
 use benilla_movement::math::Bounds;
+use benilla_protocol::{TransportPose, TransportTime};
 use bevy::prelude::*;
 
 use crate::go_templates::GameObjectTemplates;
@@ -122,6 +123,76 @@ pub(crate) struct Transport {
     drive: Drive,
     /// Last frame's `moving`, for the dock and depart log lines.
     was_moving: bool,
+}
+
+/// 12340's movement global for the transport block's times (`0x74b330`, `+0x130`..`+0x138`), one
+/// kept across worlds. Every movement report is filled from it (`0x987140`).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct TransportClock {
+    now: u32,
+    previous: u32,
+    /// The next report also carries `previous` (`+0x134`).
+    second: bool,
+    /// The transport of our mover's last report, `0` for none.
+    rides: u64,
+    /// Each transport's path clock as its last update computed it (`[transport+0x3c]`).
+    decks: HashMap<u64, u32>,
+}
+
+impl TransportClock {
+    /// `0x6e8f70`.
+    fn set(&mut self, now: u32) {
+        self.previous = std::mem::replace(&mut self.now, now);
+    }
+
+    /// The transport `guid` updated to `ms`: the global follows the one our mover rides
+    /// (`0x71355a`, `0x71348b`).
+    pub(crate) fn transport_updated(&mut self, guid: u64, ms: u32) {
+        self.decks.insert(guid, ms);
+        if guid == self.rides {
+            self.set(ms);
+        }
+    }
+
+    /// Our mover is on `guid`, `0` for none. Boarding takes that transport's clock (`0x711b3b`),
+    /// and only a change from one transport to another asks for the second time, when the two
+    /// differ (`0x6ec727`-`0x6ec754`: the test is of the old guid). A vehicle has no path clock,
+    /// so the last value stays.
+    pub(crate) fn ride(&mut self, guid: u64) {
+        if guid == self.rides {
+            return;
+        }
+        if let Some(&ms) = self.decks.get(&guid) {
+            self.set(ms);
+        }
+        if self.rides != 0 && guid != 0 {
+            self.second = self.now != self.previous;
+        }
+        self.rides = guid;
+    }
+
+    /// The next mover's transport is taken as it stands, with no second time (`0x6ee870`).
+    pub(crate) fn hand_over(&mut self) {
+        self.rides = 0;
+    }
+
+    /// A report's transport block filled: the first one filled takes the second time.
+    pub(crate) fn fill(&mut self, pose: Option<TransportPose>) -> Option<TransportPose> {
+        pose.map(|mut pose| {
+            let second = std::mem::take(&mut self.second);
+            pose.time = TransportTime {
+                now: self.now,
+                previous: second.then_some(self.previous),
+            };
+            pose
+        })
+    }
+
+    /// [`Self::fill`] for a report of our mover, which is on `pose`'s transport.
+    pub(crate) fn fill_mover(&mut self, pose: Option<TransportPose>) -> Option<TransportPose> {
+        self.ride(pose.map_or(0, |p| p.guid));
+        self.fill(pose)
+    }
 }
 
 /// A transport's hull, stamped once its visual lands: while a passenger's deck-local position is
@@ -634,6 +705,7 @@ fn follow_lift_states(
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn tick_transports(
     current_map: Option<Res<CurrentMap>>,
+    mut player: Option<ResMut<crate::player::Player>>,
     mut transports: Query<(
         &Guid,
         &mut Transport,
@@ -647,6 +719,9 @@ fn tick_transports(
     };
     for (guid, mut transport, anchor, mut transform, mut visibility) in &mut transports {
         let cycle = transport.step_cycle_ms(anchor);
+        if let Some(player) = player.as_mut() {
+            player.transport_clock.transport_updated(guid.0, cycle);
+        }
         let sample = transport.sample(cycle, current_map.0);
         if sample.moving != transport.was_moving {
             transport.was_moving = sample.moving;
@@ -1990,5 +2065,98 @@ mod tests {
             app.world().get::<Transform>(lift).map(|t| t.translation),
             Some(benilla_assets::coords::wow_to_bevy([10.0, 20.0, 30.0])),
         );
+    }
+
+    fn deck_pose(guid: u64) -> Option<TransportPose> {
+        Some(TransportPose {
+            guid,
+            pos: benilla_protocol::wire::Vector3d {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            orientation: 0.0,
+            seat: -1,
+            time: TransportTime::default(),
+        })
+    }
+
+    fn filled(clock: &mut TransportClock, on: u64) -> (u32, Option<u32>) {
+        let t = clock.fill_mover(deck_pose(on)).expect("a block").time;
+        (t.now, t.previous)
+    }
+
+    /// Only a change from one transport to another carries the previous value, once
+    /// (`0x6ec727`-`0x6ec754`, `0x9871a2`-`0x9871c3`).
+    #[test]
+    fn the_second_time_follows_a_change_of_transport_once() {
+        let (a, b, vehicle) = (0x10, 0x20, 0x30);
+        let mut clock = TransportClock::default();
+        clock.transport_updated(a, 1_000);
+        clock.transport_updated(b, 7_000);
+        assert_eq!(
+            filled(&mut clock, a),
+            (1_000, None),
+            "boarded from the ground"
+        );
+        clock.transport_updated(a, 1_016);
+        clock.transport_updated(b, 7_016);
+        assert_eq!(filled(&mut clock, a), (1_016, None), "the ridden one's");
+        assert_eq!(filled(&mut clock, b), (7_016, Some(1_016)), "deck to deck");
+        assert_eq!(filled(&mut clock, b), (7_016, None));
+        // A seat has no path clock: the last value, and the value before it after a deck.
+        clock.transport_updated(b, 7_032);
+        assert_eq!(filled(&mut clock, vehicle), (7_032, Some(7_016)));
+        assert_eq!(filled(&mut clock, vehicle), (7_032, None));
+        // Off it all and back aboard: no second time.
+        assert_eq!(clock.fill_mover(None), None);
+        assert_eq!(filled(&mut clock, a), (1_016, None));
+    }
+
+    #[test]
+    fn a_report_off_a_transport_leaves_the_second_time_owed() {
+        let mut clock = TransportClock::default();
+        clock.transport_updated(0x10, 1_000);
+        clock.transport_updated(0x20, 7_000);
+        clock.ride(0x10);
+        clock.ride(0x20);
+        clock.ride(0);
+        assert_eq!(clock.fill(None), None);
+        let t = clock.fill(deck_pose(0x20)).expect("a block").time;
+        assert_eq!((t.now, t.previous), (7_000, Some(1_000)));
+    }
+
+    #[test]
+    fn the_tick_gives_the_clock_the_ridden_decks_cycle_time() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(CurrentMap(0));
+        world.insert_resource(crate::player::Player::default());
+        let deck = world
+            .spawn((
+                Guid(0x1F),
+                Transport::rising(),
+                TransportAnchor {
+                    progress_ms: 400,
+                    at: Instant::now(),
+                },
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        let cycle = |world: &World| {
+            let anchor = world.get::<TransportAnchor>(deck).unwrap();
+            world.get::<Transport>(deck).unwrap().cycle_ms(anchor)
+        };
+        let before = cycle(&world);
+        world.run_system_once(tick_transports).expect("ticks");
+        let after = cycle(&world);
+        let mut player = world.resource_mut::<crate::player::Player>();
+        let (now, previous) = filled(&mut player.transport_clock, 0x1F);
+        assert!(
+            (before..=after).contains(&now),
+            "{before} <= {now} <= {after}"
+        );
+        assert_eq!(previous, None);
     }
 }
