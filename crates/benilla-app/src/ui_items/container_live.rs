@@ -303,9 +303,12 @@ impl ContainerLive<'_, '_> {
         // The charge readers take the template with no callback (`0x706bf0`).
         let template = self.items.template_cached(item.object_entry().unwrap_or(0));
         let enchants = self.enchants.as_deref();
-        if crate::items::object_base_charges(item, template, enchants) > 0
-            && crate::items::object_charges_left(item, template, enchants) == 0
-        {
+        if crate::items::charges_spent(
+            item,
+            template,
+            enchants,
+            crate::items::ChargeGate::PositiveBase,
+        ) {
             return Some(Answer::Off);
         }
         Some(Answer::History(

@@ -1260,16 +1260,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             })
             .flatten();
             match answer {
-                Some(super::InventoryItemCooldown::History(Some((
-                    start_ms,
-                    duration_ms,
-                    enabled,
-                )))) => (
-                    start_ms as f64 / 1000.0,
-                    f64::from(duration_ms) / 1000.0,
-                    i64::from(enabled),
-                )
-                    .into_lua_multi(lua),
+                Some(super::InventoryItemCooldown::History(Some(read))) => {
+                    let (start, duration, enabled) = super::clock::ms_triple(read);
+                    (start, duration, i64::from(enabled)).into_lua_multi(lua)
+                }
                 Some(super::InventoryItemCooldown::History(None)) => {
                     (0.0f64, 0.0f64, 1i64).into_lua_multi(lua)
                 }

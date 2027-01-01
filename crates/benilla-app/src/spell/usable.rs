@@ -872,6 +872,25 @@ pub(crate) fn arena_refuses(
     charges < 0 || cooldown > ARENA_COOLDOWN_CAP_MS || category_cooldown > ARENA_COOLDOWN_CAP_MS
 }
 
+/// The item cooldown test both item usable tests run (`0x80ac10`), `IsUsableItem`'s and the
+/// bar's: an on-hold record of the template's first on-use spell keyed with the item `entry` as
+/// the reference's `itemId`, or of the item's own category where it has one (the
+/// `spellcategory[5]` override), else the spell's. A running cooldown or the GCD never refuses.
+pub(crate) fn item_on_hold(
+    cooldowns: &crate::spell::Cooldowns,
+    catalog: Option<&benilla_formats::SpellCatalog>,
+    entry: u32,
+    use_spell: &ItemUseSpell,
+) -> bool {
+    let category = match use_spell.category {
+        0 => catalog
+            .and_then(|c| c.get(use_spell.spell_id))
+            .map_or(0, |d| d.category),
+        c => c,
+    };
+    cooldowns.has_on_hold_record(use_spell.spell_id, entry, category)
+}
+
 /// The item arm of the usable compute, gate by gate:
 ///
 /// 1. a held count of 0 answers `(false, false)` (`0x5a9eb4`). The bar passes its slot's count
@@ -904,19 +923,10 @@ pub(crate) fn item_usable(
     }
     let spell_id = match use_spell {
         Some(use_spell) => {
-            let spell_id = use_spell.spell_id;
-            // Gate 2: the item entry as the reference's `itemId`, and the item's own category
-            // where it has one (the `spellcategory[5]` override).
-            let category = match use_spell.category {
-                0 => spells
-                    .and_then(|s| s.catalog.get(spell_id))
-                    .map_or(0, |d| d.category),
-                c => c,
-            };
-            if ctx.cooldowns.has_on_hold_record(spell_id, entry, category) {
+            if item_on_hold(ctx.cooldowns, spells.map(|s| &s.catalog), entry, use_spell) {
                 return (false, false);
             }
-            spell_id
+            use_spell.spell_id
         }
         // Gate 4: no use spell, or no template yet.
         None if worn_spell == 0 => return (true, false),
