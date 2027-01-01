@@ -94,6 +94,35 @@ const FULL_SPEED_PITCHING: u16 = 0x10;
 /// (`0x5fbd53`).
 const ALWAYS_PITCHES: u16 = 0x20;
 
+/// The active mover's fields and vehicle, found by its guid as the sync finds it (`0x5fbbc4`-
+/// `0x5fbbe1`): the setter's sync (`0x729205`) runs ahead of [`Embodied`] moving to the new mover.
+#[derive(bevy::ecs::system::SystemParam)]
+struct MoverUnit<'w, 's> {
+    global: Option<Res<'w, crate::vehicle::MoverGlobal>>,
+    index: Option<Res<'w, crate::net::GuidIndex>>,
+    embodied: Query<'w, 's, Entity, With<Embodied>>,
+    units: Query<
+        'w,
+        's,
+        (
+            &'static ObjectStore,
+            Option<&'static crate::vehicle::Vehicle>,
+        ),
+    >,
+}
+
+impl MoverUnit<'_, '_> {
+    /// The global's unit while it is in view, else the body we are on.
+    fn get(&self) -> Option<(&ObjectStore, Option<&crate::vehicle::Vehicle>)> {
+        let named = self
+            .global
+            .as_ref()
+            .and_then(|g| self.index.as_ref()?.0.get(&g.0).copied());
+        let unit = named.or_else(|| self.embodied.single().ok())?;
+        self.units.get(unit).ok()
+    }
+}
+
 /// The sync's head (`0x5fbbc0`) over the input `word`, the mover's gates and its flags; with
 /// `allowed` false (`0x73c611`) the mover may neither move nor turn. `None` with no mover to
 /// steer, where the sync returns at once (`0x5fbbed`).
@@ -102,19 +131,18 @@ fn plan(
     binds: Res<BindingsState>,
     mut player: ResMut<Player>,
     rig: Option<Res<CameraControl>>,
-    mover: Query<(&ObjectStore, Option<&crate::vehicle::Vehicle>), With<Embodied>>,
+    mover: MoverUnit,
     mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
-    global: Option<Res<crate::vehicle::MoverGlobal>>,
     tables: Option<Res<crate::vehicle::VehicleTables>>,
     aim: Option<Res<crate::vehicle::VehicleAim>>,
     hold: crate::vehicle::MoverHold,
 ) -> Option<Head> {
-    if global.is_some_and(|g| g.0 == 0) {
+    if mover.global.as_ref().is_some_and(|g| g.0 == 0) {
         return None;
     }
     // The active player's far-sight bit, as the far-sight toggle left it (`0x5fa0ad`).
     let remote_view = mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0);
-    let unit = mover.single().ok();
+    let unit = mover.get();
     let (may_move, may_turn) = gates_of(&player, unit.map(|u| u.0), remote_view, &hold)?;
     // The move emitter forces forward on the mover's `UNIT_FIELD_FLAGS_2` `0x40` (`0x5fae81`-
     // `0x5fae8f`) or its vehicle that cannot stop (`0x74bb90` at `0x5fae93`), reading no key.
@@ -187,10 +215,10 @@ fn forced_of(
 /// [`forced_of`] on the world as it stands.
 fn forced_now(
     player: Res<Player>,
-    mover: Query<(&ObjectStore, Option<&crate::vehicle::Vehicle>), With<Embodied>>,
+    mover: MoverUnit,
     tables: Option<Res<crate::vehicle::VehicleTables>>,
 ) -> bool {
-    forced_of(&player, mover.single().ok(), tables.as_deref())
+    forced_of(&player, mover.get(), tables.as_deref())
 }
 
 /// What one emitter does with its direction.

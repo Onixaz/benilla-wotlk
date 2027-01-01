@@ -1179,6 +1179,16 @@ fn on_object_values(In(ev): In<SessionEvent>, mut sc: Scene) {
                     own,
                     Some(&sc.seated),
                 );
+                // Our own unit's watch syncs the force-move bit in its field order; a mover that
+                // is another unit syncs on it too (`0x73c7eb`-`0x73c817`).
+                if !own && merged.force_moved {
+                    sc.ui.world(move |world| {
+                        let mover = world.get_resource::<crate::vehicle::MoverGlobal>();
+                        if mover.is_some_and(|m| m.0 == guid) {
+                            crate::player::mover_sync::sync_at_site(world, true);
+                        }
+                    });
+                }
                 own_flags_watch(&mut sc, guid, merged);
             }
             // A parked object revives with the delta (`0x4d6e80`); an unknown guid drops.
@@ -4342,6 +4352,8 @@ fn merge_into(
         if own && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2) {
             merged.flags2 = Some((e.old, e.new));
         }
+        merged.force_moved |= e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS_2)
+            && (e.old ^ e.new) & UNIT_FLAG2_FORCE_MOVEMENT != 0;
         // The active player's flags handler: the taxi bit moved and now clear (`0x728fcd`, `0x728fe6`).
         merged.taxi_landed |= own
             && e.unit_field(benilla_protocol::field::FIELD_UNIT_FLAGS)
@@ -4614,6 +4626,8 @@ struct Merged {
     stun_moved: bool,
     /// Our own `UNIT_FIELD_FLAGS_2` `(old, new)` when it moved (`0x73c5d0`).
     flags2: Option<(u32, u32)>,
+    /// `UNIT_FIELD_FLAGS_2`'s force-move bit moved, on any unit.
+    force_moved: bool,
     /// Our own `UNIT_FIELD_DISPLAYID` moved (`0x716860`).
     display_moved: bool,
     /// Our own `UNIT_FIELD_LEVEL` moved (`0x72e40c` -> `0x6d66e0`).
