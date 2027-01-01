@@ -159,14 +159,8 @@ impl Plugin for NetPlugin {
                 (
                     apply_net_updates,
                     tag_self_player,
-                    sample_splines,
-                    // Swim state from the water at the feet (the wire never carries it for
-                    // creatures).
-                    mark_swimming_creatures,
                     // A flyer bound under liquid drowns when it dies (`0x73af80`).
                     mark_spline_drowns,
-                    // A finished walk's final facing becomes the pump's raw goal.
-                    apply_walk_end_facing,
                 )
                     .chain()
                     .in_set(WorldStage::Net),
@@ -178,11 +172,22 @@ impl Plugin for NetPlugin {
                 drive_display_facing.in_set(crate::game_loop::WorldStep::Facing),
             )
             // The movement idle moves the units (`0x6f13e0` at `0x6f14cc`) after the transports
-            // (`0x6f14ae`): other players through the frame's update, on their relayed statuses,
-            // and the server-moved units along their paths.
+            // (`0x6f14ae`), so the poll's handlers read them where the last frame left them. First
+            // the swim verbs the last update's decisions queued (`0x6f0bba`, `0x6efed2`), from the
+            // water at the feet, and the deck paths, whose places the riders compose from.
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
-                (move_remote_units, move_spline_units)
+                (mark_swimming_creatures, sample_splines)
+                    .chain()
+                    .after(crate::game_world::transport::tick_transports)
+                    .before(crate::game_world::transport::compose_riders),
+            )
+            // Then other players through the frame's update, on their relayed statuses, the
+            // server-moved units along their paths, and the final facing of each walk that ended
+            // (`0x6eb0b0`).
+            .add_systems(
+                crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
+                (move_remote_units, move_spline_units, apply_walk_end_facing)
                     .chain()
                     .after(crate::game_world::transport::ground_deck_riders)
                     .before(WorldStage::Input),
