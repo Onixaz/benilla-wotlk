@@ -555,6 +555,59 @@ fn set_trade_skill_item_indexes_display_entries_not_raw_recipes() {
     );
 }
 
+/// `SetTradeSkillItem`'s reagent is `_ftol2` (`0x62ecaf`), walked 1-based (`0x62ecc0`): a
+/// fraction is the reagent below it, and NaN and every number past the i32 range, -2^63 and below
+/// among them, are no reagent and raise the reference's error, where a 64-bit truncation less one
+/// overflowed.
+#[test]
+fn the_trade_skill_reagent_takes_12340s_ftol() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.run(r#"local tt = CreateFrame("GameTooltip", "TT") tt:SetOwner(CreateFrame("Frame"), "ANCHOR_NONE")"#)
+        .unwrap();
+    // Display order: [1] "Bolts" header, [2] Alpha Bolt.
+    s.set_trade_skill(Some(TradeSkillState {
+        line: 197,
+        line_name: "Tailoring".into(),
+        alt_verb: "Embroider".into(),
+        rank: 57,
+        max_rank: 75,
+        list_link: None,
+        recipes: vec![ts_recipe(2, "Alpha Bolt", (1, 2, "Bolts"))],
+    }));
+    for (item, name) in [(10_002, "Alpha Bolt"), (20_002, "Alpha Bolt Reagent")] {
+        s.set_item_template(
+            item,
+            ItemTemplateView {
+                name: name.into(),
+                ..Default::default()
+            },
+        );
+    }
+    s.run("TT:SetTradeSkillItem(2, 1.9)").unwrap();
+    assert_eq!(
+        s.eval::<String>("return TTTextLeft1:GetText()").unwrap(),
+        "Alpha Bolt Reagent"
+    );
+    for arg in [
+        "-1 / 0",
+        "-2 ^ 63",
+        "-1e19",
+        "1 / 0",
+        "0 / 0",
+        "2 ^ 32 + 1",
+        "-2 ^ 32 + 1",
+    ] {
+        let err = s.eval::<String>(&format!(
+            "local ok, e = pcall(TT.SetTradeSkillItem, TT, 2, {arg}) return tostring(e)"
+        ));
+        assert!(
+            err.unwrap().contains("Invalid trade skill item"),
+            "reagent {arg} raises"
+        );
+    }
+}
+
 /// `SetMerchantCompareItem(index [, offset])` returns the number 1 or nil, one value, and the stock
 /// vendor row shows each plate on it (`MerchantFrame.xml:67`).
 #[test]

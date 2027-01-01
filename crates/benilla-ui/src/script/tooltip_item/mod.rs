@@ -1865,7 +1865,8 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
 
     // GameTooltip:SetTradeSkillItem(skillIndex [, reagentIndex]) (`0x62eae0`): the reagent's
     // item, else the product with its made counts, else the recipe's own spell; a header or a bad
-    // reagent raises.
+    // reagent raises. The reagent is `_ftol2` (`0x62ecaf`), walked 1-based (`0x62ecc0`), so NaN
+    // and every number past the i32 range are no reagent and raise.
     m.set(
         "SetTradeSkillItem",
         lua.create_function(
@@ -1876,7 +1877,9 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     )
                 };
                 let index = lua.coerce_number(skill_index)?.ok_or_else(invalid)? as i64;
-                let reagent = lua.coerce_number(reagent_index)?.map(|n| n as i64);
+                let reagent = lua
+                    .coerce_number(reagent_index)?
+                    .map(|n| i64::from(crate::script::binding_abi::ftol(n)));
                 enum Hover {
                     Item(u32, Sell),
                     Spell(u32),

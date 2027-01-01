@@ -231,7 +231,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             }
             let n = crate::script::binding_abi::coerced_number(lua, args.first().cloned());
             // `_ftol2` (`0x97663b`) stored as it is (`0x976640`): a negative, NaN or a number past
-            // the i32 range stays negative, which `GetMaxLetters` answers and the trim skips.
+            // the i32 range stays negative, which `GetMaxLetters` answers. The reference's trim
+            // (`0x965b1a`) acts on any cap but 0 and compares signed (`0x965b4e`), so toward a
+            // negative cap it deletes what it can and never leaves its loop (`0x965c09`); Benilla
+            // reads a negative cap as no cap instead.
             let n = crate::script::binding_abi::ftol(n);
             with_editbox(lua, &this, |eb| eb.max_letters = n)
         })?,

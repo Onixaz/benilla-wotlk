@@ -62,11 +62,12 @@ fn rating_index(lua: &Lua, v: Value) -> mlua::Result<usize> {
     Ok(i as usize)
 }
 
-/// A 1-based school as `GetSpellCritChance` takes it: `lua_tonumber` then `_ftol2` (`0x88b9c0`),
-/// so a non-number is school 0 and raises.
+/// A 1-based school as `GetSpellCritChance` takes it: `lua_tonumber` then `_ftol2` (`0x88b9c0`,
+/// called at `0x60e2a3` and `0x60e324`) less one, checked unsigned against 6, so a non-number is
+/// school 0 and raises, and so do NaN and anything past the i32 range.
 fn school_index(lua: &Lua, v: Value) -> mlua::Result<usize> {
     let n = lua.coerce_number(v)?.unwrap_or(0.0);
-    let i = n as i64 - 1;
+    let i = i64::from(super::binding_abi::ftol(n)) - 1;
     if !(0..7).contains(&i) {
         return Err(mlua::Error::runtime(SCHOOL_ERROR));
     }
@@ -540,6 +541,47 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(attack_power_for_stat(&cat, 1, i32::MIN), i32::MIN);
+        // An agility class in the form: the points past 10 plus the whole value, a 32-bit sum
+        // (`add esi,ebx` `0x6d710e`) that wraps: 2^31 - 11 + 2^31 - 1 is -12.
+        let agility_form = UnitCombatStats {
+            damage_bonus_stat: Some(1),
+            form_agility_attack_power: true,
+            ..Default::default()
+        };
+        assert_eq!(attack_power_for_stat(&agility_form, 1, i32::MAX), -12);
+    }
+
+    /// The school is `_ftol2` less one (`0x60e2a3`, `0x60e324`), checked unsigned against 6: NaN
+    /// and every number past the i32 range raise, -2^63 and below as well, where a 64-bit
+    /// truncation less one overflowed.
+    #[test]
+    fn the_spell_school_takes_12340s_ftol() {
+        let mut s = UiScript::new().unwrap();
+        s.set_player_combat_stats(Some(sheet()));
+        assert_eq!(
+            s.eval::<f64>("return GetSpellCritChance(2.9)").unwrap(),
+            6.75
+        );
+        assert_eq!(
+            s.eval::<i64>("return GetSpellBonusDamage('3')").unwrap(),
+            120
+        );
+        for arg in [
+            "-1 / 0",
+            "-2 ^ 63",
+            "-1e19",
+            "1 / 0",
+            "0 / 0",
+            "2 ^ 32 + 2",
+            "-2 ^ 32 + 2",
+        ] {
+            for f in ["GetSpellCritChance", "GetSpellBonusDamage"] {
+                assert!(
+                    s.eval::<f64>(&format!("return {f}({arg})")).is_err(),
+                    "{f}({arg})"
+                );
+            }
+        }
     }
 
     #[test]
