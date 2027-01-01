@@ -35,7 +35,7 @@
 //!    moves; the fog bit is whether that room is on the camera's chain, re-read every frame. It
 //!    runs through a fade, carrying the alpha; only the material defers to 1, which picks the
 //!    law's blend twin (`FadeMaterials::material_for`).
-//! 3. `model_render::visibility::apply_model_visibility` drives the `DoodadFade` distance fade and
+//! 3. `benilla-scene`'s `apply_model_visibility` drives the `DoodadFade` distance fade and
 //!    glow-card dimming, never on a lit interior prop, and owns the fog bit of room-bound WMO
 //!    content (`WmoGroupVis`), the reference's per-group gate; a WMO part holds no `InteriorLit`,
 //!    so it never meets 2.
@@ -156,7 +156,7 @@ pub fn alpha_bits(alpha: f32) -> u32 {
 
 /// Sets or clears [`INTERIOR_FOG_BIT`] alone: the probe slot says how a prop is lit, the
 /// reference's only which fog triple its batch gets.
-pub(crate) fn with_interior_fog(tag: u32, on: bool) -> u32 {
+pub fn with_interior_fog(tag: u32, on: bool) -> u32 {
     match on {
         true => tag | INTERIOR_FOG_BIT,
         false => tag & !INTERIOR_FOG_BIT,

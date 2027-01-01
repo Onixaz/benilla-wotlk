@@ -150,6 +150,8 @@ pub struct CreatureQueryInfo {
     /// The template's first display id, `0` if none, for drawing an unseen creature; a spawned
     /// unit may use any of its four ids, so its own display id wins.
     pub display_id: u32,
+    /// The template's second to fourth display ids, `0` where unset (record `+0x28`-`+0x30`).
+    pub other_display_ids: [u32; 3],
     /// The health and power multipliers, which `GetUnitHealthModifier`/`GetUnitPowerModifier`
     /// answer for a non-hunter's pet (`0x71b8d0`, `0x71b960`).
     pub health_modifier: f32,

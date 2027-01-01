@@ -37,7 +37,8 @@ const PARKED_RESAMPLE_DIST_SQ: f32 = 0.25;
 /// must re-light it. Rebuilt each frame by [`crate::terrain_stream`].
 #[derive(Resource, Default)]
 pub struct WmoResidency {
-    resident: HashSet<AssetId<WmoModel>>,
+    /// By MODF unique id: a map places one model many times.
+    resident: HashSet<(u32, AssetId<WmoModel>)>,
     generation: u32,
 }
 
@@ -53,8 +54,8 @@ impl WmoResidency {
     }
 
     /// Bumps the generation only on a real change, so the per-frame rebuild keeps anchors settled.
-    pub fn update(&mut self, next: impl IntoIterator<Item = AssetId<WmoModel>>) {
-        let next_ids: HashSet<AssetId<WmoModel>> = next.into_iter().collect();
+    pub fn update(&mut self, next: impl IntoIterator<Item = (u32, AssetId<WmoModel>)>) {
+        let next_ids: HashSet<(u32, AssetId<WmoModel>)> = next.into_iter().collect();
         if next_ids != self.resident {
             self.resident = next_ids;
             self.generation = self.generation.wrapping_add(1);
@@ -219,7 +220,7 @@ fn on_doorway(verdict: &IndoorVerdict, before: bool) -> bool {
 /// Where a body stands to the shadow maps (`0x7bbae0`), from its lighting class (`[node+0xc]`) and
 /// the footprint ray.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Standing {
+pub enum Standing {
     Outdoors,
     /// Indoors on a floor lit from outdoors (MOPY `0x1`, `[node+0x7c]` bit 12).
     Doorway,
@@ -252,8 +253,8 @@ impl InteriorAnchor {
     }
 
     /// Test-only: a settled anchor of that standing.
-    #[cfg(test)]
-    pub(crate) fn for_test(standing: Standing) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(standing: Standing) -> Self {
         Self {
             law: match standing {
                 Standing::Outdoors => AppliedLaw::Exterior,

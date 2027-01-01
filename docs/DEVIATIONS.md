@@ -53,7 +53,7 @@ addon calls (#399).
   friend, invite, conversation or block row, and with every count at 0 no such row exists.
 - **The console screen.** benilla has no drop-down console: a console line comes in through
   `/console` and its output is a system line in chat. Of the console's own fourteen commands
-  (`0x766240`-`0x766265`) only `repeat` is built (`crates/benilla-app/src/console.rs`); the
+  (`0x766240`-`0x766265`) only `repeat` is built (`crates/benilla-app/src/host/console.rs`); the
   thirteen that set the screen's look, size, font and history act on a screen benilla does not
   draw and are not registered.
 - **Knowledge base.** The help frame downloads its articles over HTTP from a Blizzard web
@@ -209,7 +209,7 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 | `SoundSamplePreferences` | 12340 loads it and never reads it |
 | `SoundWaterType` | 12340 loads it and never reads it |
 | `UISoundLookups` | 12340 loads it and never reads it |
-| `VideoHardware` | the graphics defaults by video card (`0x76ba30`). Its newest cards are from about 2006 and cannot run benilla, so every card that can takes the fallback row, 693, whose values the CVar table already holds (`crates/benilla-app/src/cvars/table.rs`). 12340 also keeps the last run's row in the Windows registry and asks "Hardware changed. Reload default settings?" when it differs (`0x76b620`); here it never would, so benilla keeps no such record and never asks |
+| `VideoHardware` | the graphics defaults by video card (`0x76ba30`). Its newest cards are from about 2006 and cannot run benilla, so every card that can takes the fallback row, 693, whose values the CVar table already holds (`crates/benilla-app/src/host/cvars/table.rs`). 12340 also keeps the last run's row in the Windows registry and asks "Hardware changed. Reload default settings?" when it differs (`0x76b620`); here it never would, so benilla keeps no such record and never asks |
 | `WorldChunkSounds` | the per-chunk zone sound override (`0x4cd870` builds it, `0x4c68e0` reads it on each location update) looks up a table that has no rows in 3.3.5a, so it never overrides anything |
 | `WorldSafeLocs` | read only by the admin `worldport` console command (`0x407210`), not planned (#1119); the graveyard branch of `GetMapLandmarkInfo` (`0x545a30`) never runs, since the landmark builder (`0x546310`) never sets its flag |
 
@@ -218,7 +218,7 @@ issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.
 On macOS benilla answers as the Mac build of 12340: `IsMacClient()` is 1, the `platform="mac"` rows
 of a binding file register, and the Mac build's own 23 verbs and 12 CVars exist
 (`crates/benilla-ui/src/script/mac_client.rs`, `REGISTERED_MAC` in
-`crates/benilla-app/src/cvars/table.rs`). What those verbs drive is left out, and the UI layer
+`crates/benilla-app/src/host/cvars/table.rs`). What those verbs drive is left out, and the UI layer
 (`crates/benilla-app/assets/ui/FrameXMLFixes.xml`) hides `GameMenuButtonMacOptions` and restores
 `GameMenuFrame`'s height and `GameMenuButtonUIOptions`'s anchor so the game menu is the same on
 every platform. The addresses in this table are the Mac build's.
@@ -241,7 +241,7 @@ macOS's IOKit power manager table instead, as `sysinfo` reports none there.
 - **12340:** A `<Model>` widget draws its model in the UI pass at its pane's rect, with no cap on
   how many panes draw at once (`0x960240` queues `0x95fc30` for each).
 - **benilla:** at most 32 panes draw at once (`UI_MODEL_FRAMES` in
-  `crates/benilla-app/src/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
+  `crates/benilla-app/src/ui_host/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
   frame camera is spawned up front on a render layer of its own, so the pool is fixed.
 
 ## Mouse look
@@ -289,12 +289,12 @@ set animating.
 
 | Where | 12340 | benilla |
 |---|---|---|
-| Static doodads (`crates/benilla-world/src/static_gx/cull.rs`) | tests each placement's sphere (`0x799980`) | bakes a 133 yd cell into one draw and tests the cell's box, so a kept cell draws the placements 12340 would have culled |
-| Terrain (`crates/benilla-world/src/scene_draw/terrain.rs`) | draws each chunk of the render-chunk list by itself (`0x799e80`-`0x799ee2`) | draws a cell of 4 by 4 chunks as one mesh when the list names any of them |
-| A kept model's batches (`crates/benilla-world/src/scene_draw/views.rs`) | draws them all (`0x821c7f`) | drops the ones whose own box is off screen |
-| A culled rig (`crates/benilla-app/src/creature_anim/lod.rs`) | unlinks the model at once (`0x823f10`) | stops posing it after half a second out of the list, so a camera swing costs no table moves |
+| Static doodads (`crates/benilla-scene/src/static_gx/cull.rs`) | tests each placement's sphere (`0x799980`) | bakes a 133 yd cell into one draw and tests the cell's box, so a kept cell draws the placements 12340 would have culled |
+| Terrain (`crates/benilla-scene/src/scene_draw/terrain.rs`) | draws each chunk of the render-chunk list by itself (`0x799e80`-`0x799ee2`) | draws a cell of 4 by 4 chunks as one mesh when the list names any of them |
+| A kept model's batches (`crates/benilla-scene/src/scene_draw/views.rs`) | draws them all (`0x821c7f`) | drops the ones whose own box is off screen |
+| A culled rig (`crates/benilla-app/src/units/creature_anim/lod.rs`) | unlinks the model at once (`0x823f10`) | stops posing it after half a second out of the list, so a camera swing costs no table moves |
 | A hidden batch, or one of a unit or GameObject the culls left out (`crates/benilla-world/src/model_render/park.rs`) | leaves it in place (`0x793205` moves the model alone) | puts its mesh down after 30 frames undrawn, which takes it out of every per-mesh pass, and takes it up on the frame it is drawn again |
-| A left-out doodad's batches (`crates/benilla-world/src/model_render/visibility.rs`) | not reached at all (`0x821a20` walks the linked models) | one walk in 32 tests each for range, fade and window, so the hidden ones put their meshes down |
+| A left-out doodad's batches (`crates/benilla-scene/src/model_visibility/mod.rs`) | not reached at all (`0x821a20` walks the linked models) | one walk in 32 tests each for range, fade and window, so the hidden ones put their meshes down |
 | A culled body's shade (`crates/benilla-world/src/entity_shade.rs`) | samples it in every world object update (`0x7a06a0` at `0x7a1e44`) | keeps the sample running and writes the parts on the frame a cull keeps the body |
 | A hidden body's room (`crates/benilla-world/src/interior.rs`) | links the body again on its every move, in view or not (`0x7804e9`, `0x7a1bde`) | tests one out of view only while a shadow map takes it, and then each half yard, so its shadow can change maps up to half a yard past a door, or a frame after it comes into a map's reach |
 
@@ -875,6 +875,22 @@ means and records the difference here.
   Neither rect draws a world (`0x4f8f0d`, `0x4f8f1e`).
 - **benilla:** casts no ray through a rect that draws no world.
 
+### World ray: a doodad that was never drawn
+
+- **12340:** The ray's test of a list of models (`0x81d040`) skips one whose last posed frame is
+  still unset (`0x81d043`-`0x81d046`). So a doodad stops neither the camera, the pick nor the rain
+  until the camera has looked at it once, and stops them from then on, on screen or not.
+- **benilla:** a doodad stops a ray as soon as it is loaded.
+
+### Water in a building: a slanted ray over its tiles
+
+- **12340:** The ray's walk over a group's liquid tiles (`0x7c9230`, `0x7c9370`) lists, for each
+  column, the tile in the row the ray enters it by. Where the row changed inside the column before,
+  that column's tile in the new row is due too, but the walk lists the new column's in the old row
+  (`0x7c92e8`, `0x7c9428`); only the last column is put right, after the loop (`0x7c933a`,
+  `0x7c947b`). A slanted ray that meets the water in a tile left out passes through it.
+- **benilla:** tests every tile the ray passes over.
+
 ### Chat bubble: a speaker behind the camera
 
 - **12340:** The bubble's render (`0x56c340`) zeroes its point (`0x56c383`-`0x56c389`), has the
@@ -993,3 +1009,12 @@ means and records the difference here.
   in-range slot with no row loads null (`0x7f3307`). The colour fill (`0x7ecd80`) then reads the
   record's id through null (`0x7ebf50`). Every `LightID` in the shipped `LiquidType.dbc` has its row.
 - **benilla:** lights the eye as for a liquid without a `LightID`, from the zone's underwater slot.
+
+### Automatic walk: a turn that takes over from it
+
+- **12340:** A Click to Move walk or a follow holds the forward bit `0x200000`, which only the walk's
+  own stop lets go of (`0x71aee0`). Arming another mode clears the old one without that stop
+  (`0x727422`-`0x727466`), and the modes that only turn, a tracking cast's (`0x806a55`) and the turn to
+  an enemy in melee (`0x72b660`), have no walk to stop at their end (`0x72738b`). So a cast that
+  tracks its target, started during a walk or a follow, leaves the character running on past it.
+- **benilla:** lets go of forward as the turn takes over, so the character stops.

@@ -15,11 +15,11 @@ use kira::sound::PlaybackState;
 
 use benilla_formats::{sound_kit_flags, SoundAdvancedCatalog, SoundAdvancedRow, SoundKitCatalog};
 
-use crate::creature_anim::LoopHold;
+use crate::units::creature_anim::LoopHold;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::dev_state::DebugState;
 
-use crate::net::ServerTime;
+use benilla_session::net::ServerTime;
 
 use super::advanced::{self, AdvancedSounds, Mix, Take};
 use super::math;
@@ -348,17 +348,16 @@ impl Bus {
     /// over the first.
     pub(super) const ERROR_SPEECH: Bus = Bus(7);
 
-    /// Bus 9, cap 1: the attacker's exertion vocal (classes 0 and 1), one in the world at a time.
-    /// The reference routes a creature with template flag `0x20` to bus 15, also cap 1
-    /// (`0x746b30`).
+    /// Bus 9, cap 1: the attacker's exertion vocal (classes 0 and 1), one in the world at a time
+    /// ([`Self::exertion`]).
     pub(super) const EXERTION: Bus = Bus(9);
 
     /// Bus 10, cap 2 (`0x4d0768`): a connecting swing's whoosh (`WeaponSwingSounds2`); the
     /// reference plays it or the miss whoosh on bus 0, never both.
     pub(super) const WEAPON_SWING: Bus = Bus(10);
 
-    /// Bus 11, cap 2: the victim's wound vocal (classes 2, 3 and 9; no shipped row populates 9).
-    /// Bus 16 is its twin for a creature with template flag `0x20`, also cap 2.
+    /// Bus 11, cap 2: the victim's wound vocal (classes 2, 3 and 9; no shipped row populates 9;
+    /// [`Self::injury`]).
     pub(super) const INJURY: Bus = Bus(11);
 
     /// Bus 12, cap 1 (`0x763234`): the local player's own wound vocal, which the player twin
@@ -377,6 +376,30 @@ impl Bus {
     /// `CustomAttack[n]` column that replaces it and the parry or block clang. The deflect clang is
     /// a fixed kit on bus 0.
     pub(super) const MELEE_IMPACT: Bus = Bus(14);
+
+    /// Bus 15, cap 1: [`Self::EXERTION`] for a creature whose template carries `MORE_AUDIBLE`.
+    pub(super) const LOUD_EXERTION: Bus = Bus(15);
+
+    /// Bus 16, cap 2: [`Self::INJURY`] for a creature whose template carries `MORE_AUDIBLE`.
+    pub(super) const LOUD_INJURY: Bus = Bus(16);
+
+    /// The bus of an exertion vocal, by the unit's template (`0x746b53`).
+    pub(super) const fn exertion(more_audible: bool) -> Bus {
+        if more_audible {
+            Self::LOUD_EXERTION
+        } else {
+            Self::EXERTION
+        }
+    }
+
+    /// The bus of a wound vocal, by the unit's template (`0x746b86`).
+    pub(super) const fn injury(more_audible: bool) -> Bus {
+        if more_audible {
+            Self::LOUD_INJURY
+        } else {
+            Self::INJURY
+        }
+    }
 
     /// The advanced sounds' ducking on this bus, none on 3 to 6 (`0x4cb287`, `0x4cb2a3`).
     fn duck(self, advanced: &AdvancedSounds, category: SoundCategory, own: Option<Take>) -> f32 {
@@ -754,7 +777,7 @@ const OWN_VOLUME: f32 = 0.65;
 /// `0x7631a0`), the emote voice (`0x746f66`), a pushed object sound (`0x746a0e`), the dismount
 /// (`0x7470d0`), a spell kit's sound (`0x6f9b7c`) and its model's `$SND` key (`0x6f7b69`) among
 /// them. Which unit is our own differs: the active mover, our character or either, and for a kit's
-/// sound [`crate::far_sight::Viewer::our_unit`].
+/// sound [`crate::player::far_sight::Viewer::our_unit`].
 pub(super) fn placement(
     own: bool,
     listener_at_character: bool,
@@ -772,7 +795,7 @@ pub(super) fn placement(
 /// init).
 pub(super) fn voice_filter(
     out: &SoundOutput,
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
 ) -> Option<super::dsp::VoiceFilter> {
     if !out.engine.dsp {
         return None;
@@ -2036,7 +2059,7 @@ pub(super) fn plugin(app: &mut App) {
                 .in_set(crate::game_loop::NetStep::Startup),
         )
         .add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
+            OnExit(benilla_session::char_select::ClientState::InWorld),
             stop_all_channels,
         );
 }
@@ -2185,6 +2208,8 @@ mod tests {
         assert_eq!(cap(Bus::FOOTSTEP), 6);
         assert_eq!(cap(Bus::MELEE_IMPACT), 4);
         assert_eq!(cap(Bus::OWN_FOOTSTEP), 4);
+        assert_eq!(cap(Bus::LOUD_EXERTION), 1);
+        assert_eq!(cap(Bus::LOUD_INJURY), 2);
     }
 
     /// Six steps of a crowd refuse a seventh, and never your own.

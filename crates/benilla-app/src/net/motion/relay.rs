@@ -6,7 +6,7 @@
 //! offset from arrival stays in `[-500, +1000]` ms. The state is five cells on the unit's movement
 //! object (`0x6eb730`): `+0xc0`, `+0xc4`, `+0xe8[32]`, `+0x128`, `+0x12c`.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::{JumpInfo, RelayVerb, TransportPose};
 
 /// One relayed move as it came off the wire, before [`RelayChain`] schedules it.
@@ -24,6 +24,9 @@ pub(crate) struct RelayMove {
     pub(crate) transport: Option<TransportPose>,
     /// What the opcode means on top of the pose.
     pub(crate) verb: RelayVerb,
+    /// A speed relay's speed, which its queued move writes as it runs (`0x6f00b8`); `None` once
+    /// written at receipt.
+    pub(crate) speed: Option<f32>,
     /// The second flags word, raw.
     pub(crate) flags2: u16,
     /// The spline elevation, the status's climb start (`+0x88`).
@@ -50,7 +53,7 @@ const LATENESS_WINDOW: usize = 32;
 
 /// The mid-motion mask that blocks a re-base (`test [esi+0x44],0xc010ff` at `0x6eb7f5`): direction,
 /// turn and pitch bits, `FALLING`, and the ascend and descend bits.
-const BUSY_MASK: MoveFlags = crate::creature_anim::move_flags::INTEGRATED;
+const BUSY_MASK: MoveFlags = crate::units::creature_anim::move_flags::INTEGRATED;
 
 /// A remote unit's replay chain, one per mover: two movers on different paths carry different
 /// buffers.

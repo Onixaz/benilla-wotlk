@@ -1,6 +1,6 @@
 //! The walk/run toggle: the `TOGGLERUN` binding, the reference's `ToggleRun`, latching
 //! [`Player::walking`]. The flag word carries it as `MOVEFLAG_WALKING` `0x100`, the speed cascade
-//! ([`crate::net::current_speed`]) makes it `min(MOVE_WALK, MOVE_RUN)`, and the animation picks
+//! ([`benilla_session::net::current_speed`]) makes it `min(MOVE_WALK, MOVE_RUN)`, and the animation picks
 //! Walk(4) over Run(5) on speed alone, `speed > 2 × walkSpeed`.
 //!
 //! `ToggleRun` queues its own move event (`0x6ecf10`), whose send is `SET_RUN_MODE` or

@@ -6,8 +6,8 @@
 
 use bevy::prelude::*;
 
-use crate::char_select::ClientState;
 use benilla_assets::{LockRecover, WorldAssets};
+use benilla_session::char_select::ClientState;
 
 use super::kit::{SoundCategory, SoundKits};
 use super::{mixer, SoundConfig, SoundOutput};
@@ -319,8 +319,8 @@ fn play_request(
 /// waits for the loading screen, and on the pass after the glue suspends it calls
 /// `StopGlueMusic(3.0f)` and `StopGlueAmbience(−1.0f)` (`0x4db91f`, `0x4db92d`), then sends
 /// `CMSG_PLAYER_LOGIN`. benilla's analogue is `world_hold`'s falling edge
-/// ([`crate::loading_screen`]), acted on only in the world so the logout blackout's drop does not
-/// fade the theme the glue just restarted.
+/// ([`crate::glue::loading_screen`]), acted on only in the world so the logout blackout's drop does
+/// not fade the theme the glue just restarted.
 fn hand_off_glue_music(
     config: Res<SoundConfig>,
     state: Res<State<ClientState>>,

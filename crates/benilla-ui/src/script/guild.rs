@@ -10,6 +10,9 @@
 //! Two index bases: a roster `rankIndex` is 0-based with 0 the guild master, while the
 //! `GuildControl*` family is 1-based, driven by the dropdown IDs (`FriendsFrame.lua:1760-1780`).
 
+use crate::script::binding_abi::opt_string;
+use crate::script::binding_abi::zero_based;
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi;
@@ -408,25 +411,20 @@ pub(super) fn roster_has_name_in(model: &Model, name: &str) -> bool {
     })
 }
 
-fn model_ref(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
-    lua.app_data_ref::<crate::script::ModelCell>()
-        .expect("model app_data")
-}
-
 fn player(lua: &Lua) -> Option<GuildPlayer> {
-    player_in(&model_ref(lua))
+    player_in(&model_ref_of(lua))
 }
 
 fn rank(lua: &Lua, rank: u32) -> GuildRank {
-    rank_in(&model_ref(lua), rank)
+    rank_in(&model_ref_of(lua), rank)
 }
 
 fn rank_count(lua: &Lua) -> u32 {
-    rank_count_in(&model_ref(lua))
+    rank_count_in(&model_ref_of(lua))
 }
 
 fn has_right(lua: &Lua, index: usize) -> bool {
-    has_right_in(&model_ref(lua), RANK_RIGHT_BITS[index - 1])
+    has_right_in(&model_ref_of(lua), RANK_RIGHT_BITS[index - 1])
 }
 
 fn counts(lua: &Lua) -> GuildCounts {
@@ -486,7 +484,7 @@ fn rank_name(lua: &Lua, rank: u32) -> String {
 /// The control rank's record, 12340's `[0xad07a8]` index. Deviation: zeros with none loaded, where
 /// 12340 reads the record before the table (`-1`).
 fn control_rank(lua: &Lua) -> Option<(u32, GuildRank)> {
-    let control = model_ref(lua).guild_control.rank;
+    let control = model_ref_of(lua).guild_control.rank;
     let index = control.checked_sub(1)?;
     Some((index, rank(lua, index)))
 }
@@ -508,17 +506,6 @@ fn edit_control_rank(lua: &Lua, edit: impl FnOnce(&mut GuildRank)) {
             f.ranks[i] = record;
         },
     );
-}
-
-/// `(uint32)lua_tonumber(L, 1) - 1`: the 0-based row of a 1-based Lua index; 0 and a negative wrap
-/// past every list.
-fn row(n: i32) -> u32 {
-    (n as u32).wrapping_sub(1)
-}
-
-/// A string return, nil when absent: the bindings push nil for a missing DBC row.
-fn opt_string(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
-    s.map_or(Ok(Value::Nil), |s| lua.create_string(s).map(Value::String))
 }
 
 /// The string scrub (`0x7e1830`): pipes stripped, the buffer's bytes and `max_chars - 1`
@@ -631,7 +618,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetGuildInfo",
         lua.create_function(|lua, unit: Option<String>| {
-            let model = model_ref(lua);
+            let model = model_ref_of(lua);
             let Some(state) = unit.as_deref().and_then(|u| model.unit(u)) else {
                 return Ok((Value::Nil, Value::Nil, Value::Integer(0)));
             };
@@ -677,7 +664,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if player(lua).is_none() || !record_wait(lua) {
                 return empty_row(lua);
             }
-            let Some(m) = member(lua, row(index)) else {
+            let Some(m) = member(lua, zero_based(index)) else {
                 return empty_row(lua);
             };
             let status = if m.status & 0x4 != 0 {
@@ -710,7 +697,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, index: Value| {
             let index =
                 binding_abi::chop_arg(lua, index, "Usage: GetGuildRosterLastOnline(index)")?;
-            let Some(m) = member(lua, row(index)).filter(|m| !m.online) else {
+            let Some(m) = member(lua, zero_based(index)).filter(|m| !m.online) else {
                 return Ok((Value::Nil, Value::Nil, Value::Nil, Value::Nil));
             };
             let last = last_online(m.last_online);
@@ -762,7 +749,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SetGuildRosterSelection",
         lua.create_function(|lua, index: Value| {
             let index = binding_abi::chop_arg(lua, index, "Usage: SetGuildRosterSelection(index)")?;
-            let index = row(index);
+            let index = zero_based(index);
             write(
                 lua,
                 |l| l.select_guild_member(index).then_some(()),
@@ -777,7 +764,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetGuildRosterShowOffline",
         lua.create_function(|lua, ()| {
-            let on = model_ref(lua)
+            let on = model_ref_of(lua)
                 .cvars
                 .get("guildshowoffline")
                 .is_some_and(|s| super::cvars::sstr_to_int(&s.value) != 0);
@@ -933,7 +920,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 request(
                     lua,
                     GuildRequest::SetNote {
-                        index: row(index),
+                        index: zero_based(index),
                         raw: note,
                         scrubbed,
                         officer,
@@ -978,7 +965,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GuildControlGetRankName",
         lua.create_function(|lua, index: Value| {
             let index = binding_abi::chop_arg(lua, index, "Usage: GuildControlGetRankName(index)")?;
-            let index = row(index);
+            let index = zero_based(index);
             let name = if player(lua).is_some() && index < rank_count(lua) && record_wait(lua) {
                 truncate_new_lines(&rank_name(lua, index)).to_string()
             } else {
@@ -1038,7 +1025,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 "Usage: GuildControlSetRankFlag(index, enabled)",
             )?;
             let enabled = binding_abi::bool_or_default(args.next().as_ref(), false);
-            let slot = row(index) as usize;
+            let slot = zero_based(index) as usize;
             if slot < RANK_RIGHT_BITS.len() {
                 crate::script::model_mut_of(lua).guild_control.staged[slot] = enabled;
             }
@@ -1063,7 +1050,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if rank_index >= rank_count(lua) {
                 return Ok(());
             }
-            let staged = model_ref(lua).guild_control.staged;
+            let staged = model_ref_of(lua).guild_control.staged;
             let mut rights = record.rights;
             for (on, bit) in staged.iter().zip(RANK_RIGHT_BITS) {
                 if *on {
@@ -1146,7 +1133,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             let index = binding_abi::ftol_arg(lua, args.next().unwrap_or(Value::Nil), USAGE)?;
             let enabled = binding_abi::bool_or_default(args.next().as_ref(), false);
             let tab = tab.wrapping_sub(1) as u8 as usize;
-            let Some(&bit) = BANK_TAB_RIGHT_BITS.get(row(index) as usize) else {
+            let Some(&bit) = BANK_TAB_RIGHT_BITS.get(zero_based(index) as usize) else {
                 return Ok(());
             };
             if tab < BANK_TABS {
@@ -1197,7 +1184,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             const USAGE: &str = "Usage: SetGuildBankTabWithdraw(tab, amount)";
             let tab = binding_abi::ftol_arg(lua, tab, USAGE)?;
             let amount = binding_abi::ftol_arg(lua, amount, USAGE)?;
-            let tab = row(tab) as usize;
+            let tab = zero_based(tab) as usize;
             if tab < BANK_TABS {
                 edit_control_rank(lua, |r| r.tabs[tab].1 = (amount as u32).min(100_000));
             }
@@ -1233,7 +1220,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetGuildEventInfo",
         lua.create_function(|lua, index: Value| {
             let index = binding_abi::chop_arg(lua, index, "Usage: GetGuildEventInfo(index)")?;
-            let index = row(index);
+            let index = zero_based(index);
             let entry = read(
                 lua,
                 |l| l.guild_event(index),

@@ -230,7 +230,7 @@ impl Plugin for ArtScopePlugin {
                 // publishes, ahead of every cache it sweeps and of the stream's own chain.
                 track_art_scope
                     .in_set(crate::schedule::WorldStage::Stream)
-                    .before(crate::terrain_stream::finish_colliders),
+                    .before(crate::terrain_stream::stream_terrain),
             );
     }
 }

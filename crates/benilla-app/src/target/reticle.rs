@@ -19,11 +19,11 @@
 
 use bevy::prelude::*;
 
-use crate::entities::PlacementPreview;
-use crate::net::{ObjectStore, SelfPlayer};
 use crate::spell::{ground_cast_radius, SpellTargeting, TargetingWants};
 use crate::target::PickOcclusion;
-use crate::ui_action::Spells;
+use crate::units::entities::PlacementPreview;
+use crate::windows::action::Spells;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::view::WorldCamera;
@@ -256,9 +256,7 @@ fn reticle_frame(point: Vec3, radius: f32) -> DecalFrame {
 mod tests {
     use super::*;
     use crate::spell::CastCommit;
-    use avian3d::prelude::Collider;
-    use benilla_world::collision::GroundDecalSurface;
-    use benilla_world::decal::PosedDecalSurface;
+    use benilla_world::terrain_stream::FacetMap;
     use bevy::ecs::system::RunSystemOnce;
 
     /// The reticle's mode is 5 (`0x4f8cd3`), bit 0 with it: it lands on the lifts in a building
@@ -270,7 +268,7 @@ mod tests {
         assert!(frame.down_faces);
     }
 
-    /// The reference's second guard, the wants-location test. The ground is a real trimesh, so a
+    /// The reference's second guard, the wants-location test. The ground is there, so a
     /// DEST word draws and "nothing drawn" is a verdict, not an empty scene.
     #[test]
     fn only_a_location_word_draws_a_decal() {
@@ -428,22 +426,14 @@ mod tests {
     fn a_gameobjects_world_model_takes_the_reticle() {
         let mut world = scene(0x0040);
         // The deck, 40 square and 10 above the terrain; the pointer on it, 5 from its edge.
-        let q = 20.0;
+        const DECK: u64 = 1;
+        const SHIP: u64 = 2;
+        let put = |world: &mut World, guid: u64, x: f32, y: f32, shown: bool| {
+            let mut map = world.resource_mut::<FacetMap>();
+            map.put_deck(guid, 20.0, Transform::from_xyz(x, y, 0.0), shown);
+        };
         let at = Vec3::new(15.0, 10.0, 0.0);
-        let deck = world
-            .spawn((
-                PosedDecalSurface(Collider::trimesh(
-                    vec![
-                        Vec3::new(-q, 0.0, -q),
-                        Vec3::new(q, 0.0, -q),
-                        Vec3::new(q, 0.0, q),
-                        Vec3::new(-q, 0.0, q),
-                    ],
-                    vec![[0, 2, 1], [0, 3, 2]],
-                )),
-                Transform::from_xyz(0.0, 10.0, 0.0),
-            ))
-            .id();
+        put(&mut world, DECK, 0.0, 10.0, true);
         world.resource_mut::<PickOcclusion>().object_ground = Some(crate::target::ObjectGround {
             point: at,
             deck: None,
@@ -465,43 +455,41 @@ mod tests {
         assert_eq!(state, (ReticleCell::InRange, true));
         assert!((right - (at.x + RETICLE_DEFAULT_RADIUS)).abs() < 1e-3);
         // Its edge now runs under the pointer.
-        world.get_mut::<Transform>(deck).unwrap().translation.x = -5.0;
+        put(&mut world, DECK, -5.0, 10.0, true);
         let (state, right) = layer_update(&mut world);
         assert_eq!(state, (ReticleCell::InRange, true));
         assert!((right - at.x).abs() < 1e-3, "{right}");
         // A pose written again with the same value draws the same reticle, once.
         let verts = world.resource::<ReticleState>().verts.len();
-        world.get_mut::<Transform>(deck).unwrap().set_changed();
+        put(&mut world, DECK, -5.0, 10.0, true);
         assert_eq!(layer_update(&mut world), (state, right));
         assert_eq!(world.resource::<ReticleState>().verts.len(), verts);
         // A ship that sails elsewhere leaves the projection as it is: a mark in the cached
         // triangles stays until a new one takes it away.
-        let ship = PosedDecalSurface(world.get::<PosedDecalSurface>(deck).unwrap().0.clone());
-        let ship = world
-            .spawn((ship, Transform::from_xyz(300.0, 0.0, 0.0)))
-            .id();
+        put(&mut world, SHIP, 300.0, 0.0, true);
         world.resource_mut::<ReticleState>().verts[0].uv = [9.0; 2];
         let marked = |world: &mut World| {
             layer_update(world);
             world.resource::<ReticleState>().verts[0].uv == [9.0; 2]
         };
         for x in [280.0, 100.0] {
-            world.get_mut::<Transform>(ship).unwrap().translation.x = x;
+            put(&mut world, SHIP, x, 0.0, true);
             assert!(marked(&mut world), "a ship {x} yards off");
         }
-        *world.get_mut::<Transform>(ship).unwrap() = Transform::from_xyz(0.0, 10.0, 0.0);
+        put(&mut world, SHIP, 0.0, 10.0, true);
         assert!(!marked(&mut world), "the ship under the pointer");
-        world.despawn(ship);
-        // The deck gone from under the pointer, then back, then hidden, shown and despawned.
-        world.get_mut::<Transform>(deck).unwrap().translation.x = 200.0;
-        assert!(!layer_update(&mut world).0 .1);
-        world.get_mut::<Transform>(deck).unwrap().translation.x = 0.0;
-        assert!(layer_update(&mut world).0 .1);
-        world.entity_mut(deck).insert(Visibility::Hidden);
-        assert!(!layer_update(&mut world).0 .1);
-        world.entity_mut(deck).insert(Visibility::Inherited);
-        assert!(layer_update(&mut world).0 .1);
-        world.despawn(deck);
+        world.resource_mut::<FacetMap>().take_object(SHIP);
+        // The deck gone from under the pointer, then back, then hidden, shown and gone for good.
+        for (x, shown, takes) in [
+            (200.0, true, false),
+            (0.0, true, true),
+            (0.0, false, false),
+            (0.0, true, true),
+        ] {
+            put(&mut world, DECK, x, 10.0, shown);
+            assert_eq!(layer_update(&mut world).0 .1, takes, "{x} {shown}");
+        }
+        world.resource_mut::<FacetMap>().take_object(DECK);
         assert!(!layer_update(&mut world).0 .1);
 
         world
@@ -516,17 +504,12 @@ mod tests {
     #[test]
     fn the_reticle_lands_on_a_face_that_points_down() {
         let mut world = scene(0x0040);
-        world.spawn((
-            GroundDecalSurface,
-            Collider::trimesh(
-                vec![
-                    Vec3::new(-9.0, 1.0, -9.0),
-                    Vec3::new(9.0, 1.0, -9.0),
-                    Vec3::new(0.0, 1.0, 9.0),
-                ],
-                vec![[0, 1, 2]],
-            ),
-        ));
+        let ceiling = [
+            Vec3::new(-9.0, 1.0, -9.0),
+            Vec3::new(9.0, 1.0, -9.0),
+            Vec3::new(0.0, 1.0, 9.0),
+        ];
+        world.resource_mut::<FacetMap>().add_faces(&[ceiling], 0x20);
         assert!(pass(&mut world, true));
         let verts = &world.resource::<ReticleState>().verts;
         for height in [0.0, 1.0] {
@@ -563,10 +546,10 @@ mod tests {
         world.init_resource::<crate::spell::SpellModifiers>();
         world.init_resource::<crate::target::Hovered>();
         world.init_resource::<crate::target::HoveredObject>();
-        world.init_resource::<crate::go_templates::GameObjectTemplates>();
+        world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
         world.init_resource::<crate::items::Items>();
-        world.init_resource::<crate::net::GuidIndex>();
-        world.insert_resource(crate::net::Reputations::default());
+        world.init_resource::<benilla_session::net::GuidIndex>();
+        world.insert_resource(benilla_session::net::Reputations::default());
         world.spawn((SelfPlayer, Transform::default()));
         world.insert_resource(PickOcclusion {
             distance: 10.0,
@@ -576,21 +559,10 @@ mod tests {
         world
             .resource_mut::<SpellTargeting>()
             .enter(2120, CastCommit::Spell, word);
-        // A flat 100×100 yd quad at y = 0 in world space (the marked colliders' identity-pose
-        // contract), inside the ±2.0 slab and wider than any radius.
-        let q = 50.0;
-        world.spawn((
-            GroundDecalSurface,
-            Collider::trimesh(
-                vec![
-                    Vec3::new(-q, 0.0, -q),
-                    Vec3::new(q, 0.0, -q),
-                    Vec3::new(q, 0.0, q),
-                    Vec3::new(-q, 0.0, q),
-                ],
-                vec![[0, 2, 1], [0, 3, 2]],
-            ),
-        ));
+        // Level ground 100 yards square at y 0, inside the ±2.0 slab and wider than any radius.
+        let mut map = FacetMap::default();
+        map.add_floor(Vec3::ZERO, 50.0);
+        world.insert_resource(map);
         world
     }
 }

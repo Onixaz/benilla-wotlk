@@ -28,9 +28,15 @@ pub enum DressUpIntent {
     TryOn(u32, [i32; 4]),
 }
 
-/// The pane's model edited now through the lent view; with none lent, as a VM outside the app has, there is no model to edit.
-fn dress(pane: FrameHandle, intent: DressUpIntent) {
-    super::write_live(|l| l.dress_up(pane, intent));
+/// The pane's model edited now through the lent view; with none lent, as a VM outside the app has, there is no model to edit. The pane's stored unit guid rides along so the try-on's dual-wield read can gate on it (`0x5984ee`).
+fn dress(lua: &Lua, pane: FrameHandle, intent: DressUpIntent) {
+    let unit = lua
+        .app_data_ref::<crate::script::ModelCell>()
+        .and_then(|m| match &m.arena.frame(pane)?.kind_state {
+            crate::widget::KindState::Model(m) => m.unit_guid,
+            _ => None,
+        });
+    super::write_live(|l| l.dress_up(pane, intent, unit));
 }
 
 /// The copy of a stored, held unit landing on a `DressUpModel` (the setter's `0x5975e0` from
@@ -46,7 +52,7 @@ pub(super) fn redress(lua: &Lua, h: FrameHandle) {
         .frame(h)
         .is_some_and(|f| f.kind == FrameKind::DressUpModel);
     if is_dressup {
-        dress(h, DressUpIntent::Dress);
+        dress(lua, h, DressUpIntent::Dress);
     }
 }
 
@@ -81,7 +87,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     m.set(
         "Undress",
         lua.create_function(|lua, this: Table| {
-            dress(frame_handle_of(lua, &this)?, DressUpIntent::Undress);
+            dress(lua, frame_handle_of(lua, &this)?, DressUpIntent::Undress);
             Ok(())
         })?,
     )?;
@@ -104,7 +110,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if let Some(n) = lua.coerce_number(item.clone())? {
                 if let Ok(id) = u32::try_from(n.trunc() as i64) {
                     if id != 0 {
-                        dress(h, DressUpIntent::TryOn(id, [0; 4]));
+                        dress(lua, h, DressUpIntent::TryOn(id, [0; 4]));
                     }
                 }
                 return Ok(());
@@ -114,7 +120,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 _ => None,
             };
             match intent {
-                Some(intent) => dress(h, intent),
+                Some(intent) => dress(lua, h, intent),
                 None => crate::script::ui_errors::show_now(lua, "ERR_NOT_EQUIPPABLE"),
             }
             Ok(())
@@ -257,6 +263,30 @@ mod tests {
             // Its yaw is its own facing, read by name like every other pane's.
             s.run("DM:SetRotation(0.61)").unwrap();
             assert!((s.model_pane_facing("DM") - 0.61).abs() < 1e-6);
+        });
+    }
+
+    /// Each edit carries the pane's stored unit guid (`+0x368`): none before `SetUnit`, and the
+    /// unit's guid after, which the try-on's dual-wield read gates on (`0x5984ee`).
+    #[test]
+    fn each_edit_carries_the_panes_stored_unit_guid() {
+        let mut s = room();
+        s.set_unit_guids(&crate::script::UnitGuids {
+            player: 10,
+            party: [11, 0, 0, 0],
+            ..Default::default()
+        });
+        let mut loan_v = crate::script::live::TestView::default();
+        loan_v.unit_model_alphas.insert(10, 1.0);
+        loan_v.unit_model_alphas.insert(11, 1.0);
+        crate::script::live::lending(&mut loan_v, || {
+            let units = || crate::script::live::test_view(|v| std::mem::take(&mut v.dressup_units));
+            s.run("DM:TryOn(117)").unwrap();
+            assert_eq!(units(), vec![None]);
+            s.run("DM:SetUnit('party1')").unwrap();
+            let _ = units();
+            s.run("DM:TryOn(117)").unwrap();
+            assert_eq!(units(), vec![Some(11)]);
         });
     }
 

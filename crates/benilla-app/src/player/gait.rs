@@ -2,8 +2,8 @@
 //! [`super::control`] calls [`drive_body_heading`] once per controlled frame, after the move flags
 //! are final.
 
-use crate::creature_anim::move_flags::MoveFlags;
-use crate::creature_anim::{ease_strafe_yaw, move_flags, strafe_body_offset, wrap_pi};
+use crate::units::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::{ease_strafe_yaw, move_flags, strafe_body_offset, wrap_pi};
 
 use super::{Player, STATIONARY_CHASE_GAP_SECS, STATIONARY_CHASE_RATE};
 

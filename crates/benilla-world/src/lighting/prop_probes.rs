@@ -351,7 +351,8 @@ mod tests {
     /// Whether the shipped shader's `lamp_in_cells` gathers `lamp` for a model at `at`, both in WoW
     /// space: naga evaluates the function's own statements as constants.
     fn gathers(at: [f32; 3], lamp: [f32; 3]) -> bool {
-        let src = include_str!("../shaders/static_gx.wgsl").replace('\r', "");
+        let src =
+            include_str!("../../../benilla-scene/src/shaders/static_gx.wgsl").replace('\r', "");
         let head = "fn lamp_in_cells(lamp: vec3<f32>, anchor: vec3<f32>) -> bool {\n";
         let start = src.find(head).expect("the function") + head.len();
         let body = &src[start..start + src[start..].find("\n}").expect("closed")];

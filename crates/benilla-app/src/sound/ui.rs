@@ -14,10 +14,10 @@ use bevy::prelude::*;
 use benilla_formats::{ItemGesture, ItemGroupSoundsCatalog};
 use benilla_ui::script::SoundRequest;
 
-use crate::entities::ItemDisplays;
 use crate::items::Items;
-use crate::net::NetCommands;
+use crate::units::entities::ItemDisplays;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::NetCommands;
 
 use super::kit::{self, KitRef, SoundKits};
 use super::{SoundConfig, SoundOutput};
@@ -135,7 +135,14 @@ fn ui_bus(kits: &benilla_formats::SoundKitCatalog, kit: &KitRef) -> kit::Bus {
 
 /// The `ItemGroupSounds.dbc` catalog: the pickup, put-down and use kits per item sound group.
 #[derive(Resource)]
-struct ItemSounds(ItemGroupSoundsCatalog);
+pub(crate) struct ItemSounds(ItemGroupSoundsCatalog);
+
+#[cfg(test)]
+impl ItemSounds {
+    pub(crate) fn for_tests(catalog: ItemGroupSoundsCatalog) -> Self {
+        Self(catalog)
+    }
+}
 
 fn load_item_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
@@ -152,6 +159,20 @@ fn load_item_sounds(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     }
 }
 
+/// The kit of a display's sound group for `gesture`, none for a missing link.
+fn item_gesture_kit(
+    display_id: u32,
+    gesture: ItemGesture,
+    displays: &ItemDisplays,
+    sounds: &ItemSounds,
+) -> Option<u32> {
+    let group = displays
+        .catalog
+        .get(display_id)
+        .map_or(0, |d| d.group_sounds);
+    sounds.0.kit(group, gesture)
+}
+
 /// Resolve an item's gesture kit through `ItemDisplayInfo` and `ItemGroupSounds` and play it 2D;
 /// a missing link is silent, as in the client.
 fn play_item_gesture(
@@ -164,11 +185,7 @@ fn play_item_gesture(
     out: &mut SoundOutput,
     config: &SoundConfig,
 ) {
-    let group = displays
-        .catalog
-        .get(display_id)
-        .map_or(0, |d| d.group_sounds);
-    let Some(kit) = sounds.0.kit(group, gesture) else {
+    let Some(kit) = item_gesture_kit(display_id, gesture, displays, sounds) else {
         return;
     };
     if let Err(e) = kit::play_kit(
@@ -185,7 +202,7 @@ fn play_item_gesture(
     }
 }
 
-/// The item sound play at its caller's step (`0x4d0090`): `gesture`'s kit of the display's sound
+/// The item sound play at its caller's step (`0x4d0090`, `0x4d0020`): `gesture`'s kit of the display's sound
 /// group, 2D on SFX; a missing link is silent.
 pub(crate) fn play_item_sound(world: &mut World, display_id: u32, gesture: ItemGesture) {
     debug!("sound(ui): item {gesture:?} sound for display {display_id}");
@@ -197,14 +214,15 @@ pub(crate) fn play_item_sound(world: &mut World, display_id: u32, gesture: ItemG
          assets: Option<Res<WorldAssets>>,
          out: Option<NonSendMut<SoundOutput>>,
          config: Option<Res<SoundConfig>>| {
-            let (
-                Some(displays),
-                Some(sounds),
-                Some(mut kits),
-                Some(assets),
-                Some(mut out),
-                Some(config),
-            ) = (displays, sounds, kits, assets, out, config)
+            let (Some(displays), Some(sounds)) = (displays, sounds) else {
+                return;
+            };
+            #[cfg(test)]
+            if let Some(kit) = item_gesture_kit(display_id, gesture, &displays, &sounds) {
+                played::note(format!("item {gesture:?} kit {kit}"));
+            }
+            let (Some(mut kits), Some(assets), Some(mut out), Some(config)) =
+                (kits, assets, out, config)
             else {
                 return;
             };
@@ -216,8 +234,8 @@ pub(crate) fn play_item_sound(world: &mut World, display_id: u32, gesture: ItemG
     );
 }
 
-/// A looted row's pickup sound, written by [`crate::ui_loot::drain_loot`]: the client plays it at
-/// the loot-slot click.
+/// A looted row's pickup sound, written by [`crate::windows::loot::drain_loot`]: the client plays
+/// it at the loot-slot click.
 #[derive(Message, Clone, Copy)]
 pub(crate) struct LootPickupSound {
     pub(crate) display_id: u32,
@@ -265,7 +283,7 @@ pub(super) fn plugin(app: &mut App) {
             // After the drain that writes them, the takes' sounds the same frame (`0x58907f`).
             play_loot_pickup_sounds
                 .in_set(crate::game_loop::LayerDrain::Idle)
-                .after(crate::ui_loot::drain_loot),
+                .after(crate::windows::loot::drain_loot),
         );
 }
 
@@ -275,10 +293,22 @@ pub(super) fn plugin(app: &mut App) {
 pub(crate) mod played {
     thread_local! {
         static LOG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        static WIRE: std::cell::RefCell<Option<Wire>> = const { std::cell::RefCell::new(None) };
+    }
+
+    type Wire = crossbeam_channel::Receiver<benilla_session::net::ClientCommand>;
+
+    /// From now on each take also notes how many packets wait on `wire`.
+    pub(crate) fn watch(wire: &Wire) {
+        WIRE.with(|w| *w.borrow_mut() = Some(wire.clone()));
     }
 
     /// Note one take.
     pub(crate) fn note(what: String) {
+        let what = WIRE.with(|w| match w.borrow().as_ref() {
+            Some(wire) => format!("{what} after {}", wire.len()),
+            None => what,
+        });
         LOG.with(|l| l.borrow_mut().push(what));
     }
 

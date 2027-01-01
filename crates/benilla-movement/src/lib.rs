@@ -32,6 +32,7 @@ pub mod plot;
 pub mod portal;
 pub mod push;
 pub mod query;
+pub mod ray;
 pub mod resolve;
 pub mod spline;
 pub mod sse;

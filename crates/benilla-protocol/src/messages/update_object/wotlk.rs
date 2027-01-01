@@ -144,6 +144,7 @@ fn read_movement_block(r: &mut impl Read) -> io::Result<WotlkMovement> {
             pos: local,
             orientation: transport_orientation,
             seat: -1,
+            time: Default::default(),
         });
     } else if update_flag & UPDATE_FLAG_STATIONARY_POSITION != 0 {
         let pos = Vector3d::read(r)?;
