@@ -4,6 +4,7 @@
 pub mod bindings_xml;
 pub mod civil;
 pub mod declension;
+pub mod frames;
 pub mod framexml;
 pub mod justify;
 pub mod language;
@@ -18,5 +19,6 @@ pub mod script;
 pub mod source;
 pub mod status;
 pub mod strings;
+pub mod text;
 pub mod toc;
 pub mod widget;
