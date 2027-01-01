@@ -193,22 +193,34 @@ impl<'w, 's> LiveView<'w, 's> {
             .map_or(0, |u| u.spell_id)
     }
 
-    /// The spell an item slot's history read takes (`0x809030`), for a cached template whose
-    /// blocks name an on-use spell (`0x706b90`: trigger 0, any id but 0; then no worn copy is
-    /// searched, `0x5a86c4`): the first such block with an id above 0, read signed (`0x809074`),
-    /// or `Some(None)` when each is `-1`. `None` for a template not cached or with no on-use block.
-    fn item_history_spell(&self, item_id: u32) -> Option<Option<u32>> {
-        let (_, items, _) = self.containers.as_ref()?.item_reads();
+    /// The spell an item slot's history read takes (`0x5a8e40`), `None` when nothing is read. The
+    /// template is looked up with no ask (`0x5a8e96`), and one not cached reads nothing
+    /// (`0x5a8e9d`). One whose blocks name an on-use spell (`0x706b90`: trigger 0, any id but 0;
+    /// then no worn copy is searched, `0x5a86c4`) reads its first such block with an id above 0,
+    /// read signed (`0x809074`), and nothing when each is `-1` (`0x809086`). Otherwise a worn copy
+    /// (`0x5a86b0`, equipment slots 0-18 in any state) reads by its own use spell (`0x8090c0`),
+    /// here 0 since its use enchant is not built; with none worn nothing is read (`0x809030`).
+    fn item_history_spell(&self, item_id: u32) -> Option<u32> {
+        let (objects, items, _) = self.containers.as_ref()?.item_reads();
         let t = items.template_cached(item_id)?;
-        if !t.spells.iter().any(|s| s.trigger == 0 && s.spell_id != 0) {
-            return None;
-        }
-        Some(
-            t.spells
+        if t.spells.iter().any(|s| s.trigger == 0 && s.spell_id != 0) {
+            return t
+                .spells
                 .iter()
                 .find(|s| s.trigger == 0 && i32::try_from(s.spell_id).is_ok_and(|id| id > 0))
-                .map(|s| s.spell_id),
-        )
+                .map(|s| s.spell_id);
+        }
+        let (_, me) = self.me()?;
+        crate::ui_items::find_item(
+            &me.0,
+            objects,
+            item_id,
+            crate::ui_items::ItemSearch {
+                equipment_only: true,
+                live_charges_only: false,
+            },
+        )?;
+        Some(0)
     }
 
     /// Run `f` over the call's spell answers.
@@ -340,15 +352,12 @@ impl<'w, 's> LiveView<'w, 's> {
         let now = std::time::Instant::now();
         let d = |spell| self.spells.as_deref().and_then(|s| s.catalog.get(spell));
         if r.item != 0 {
+            // With nothing read the verb's enable stays at its 0 (`0x5a91fa`).
+            let Some(spell) = self.item_history_spell(r.item) else {
+                return (0, 0, false);
+            };
             let Some(cooldowns) = self.cooldowns.as_deref() else {
                 return IDLE;
-            };
-            // A template whose on-use spells are all `-1` reads nothing (`0x809086`), and the
-            // verb's enable stays at its 0 (`0x5a91fa`).
-            let spell = match self.item_history_spell(r.item) {
-                Some(Some(spell)) => spell,
-                Some(None) => return (0, 0, false),
-                None => r.spell,
             };
             return cooldowns
                 .info(spell, r.item, d(spell), now)
