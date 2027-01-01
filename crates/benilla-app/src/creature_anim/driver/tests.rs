@@ -11,6 +11,7 @@ mod base_refusals;
 mod held_props;
 mod loot_get_up;
 mod move_events;
+mod posed_pick;
 
 use super::super::{
     move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, FallStart, MovementState,
