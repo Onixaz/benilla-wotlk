@@ -944,6 +944,19 @@ means and records the difference here.
   new one's; a refused start or stop does not move it. A unit whose first move is such a status, with
   no transport to leave, stands at the packet's own world place.
 
+### A unit that changes transport on its path: the path's end and its final facing
+
+- **12340:** A unit that boards, changes or leaves a transport with a path under way takes the path
+  into the new frame (`0x98b96b` -> `0x98b770`). That carries the path's points, but not the end
+  point kept beside them (`+0x1f8`), where the unit is put when the path runs out (`0x6eb10d`). It
+  also puts the field of the final facing (`+0x10`) through the matrix as a point and then adds the
+  turn to its first number as if it were an angle (`0x98b78d`, `0x98b7a4`), whatever the field
+  holds: an angle, a point to look at or an object's guid. So the unit walks the right way and then
+  jumps to the end's numbers read in the wrong frame, on a ship's deck far from the deck, and faces
+  a wrong way.
+- **benilla:** carries the end point with the path, turns an angle by the turn, carries a point
+  through the matrix and leaves a guid alone.
+
 ### Scene cull: the invisible stalker in a building
 
 - **12340:** The object prepare resets each model's draw byte every frame (`0x792ecc`), but the
