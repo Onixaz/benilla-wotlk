@@ -297,6 +297,7 @@ fn a_channeled_spell_with_a_negative_time_reads_channeled() {
 /// `AttributesEx6` `0x1` empties the cooldown cell (`0x62459f`-`0x6245a6`).
 #[test]
 fn a_hidden_cooldown_leaves_its_cell_empty() {
+    let _data = benilla_formats::wow_data_or_skip!();
     let mut t = TestCtx::new();
     let mut objs = no_objects();
     let objects = objs.get();
