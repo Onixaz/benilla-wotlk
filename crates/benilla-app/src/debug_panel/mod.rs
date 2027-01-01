@@ -295,9 +295,9 @@ fn debug_panel_ui(
     uv_mats: Res<benilla_world::doodad_anim::UvAnimMaterials>,
     mut sound_cfg: ResMut<crate::sound::SoundConfig>,
     mut cull_probe: ResMut<benilla_world::wmo_portal::WmoCullProbe>,
-    net_status: Res<crate::net::NetStatus>,
-    ping: Res<crate::net::PingShared>,
-    dropped: Res<crate::net::DroppedOpcodes>,
+    net_status: Res<benilla_session::net::NetStatus>,
+    ping: Res<benilla_session::net::PingShared>,
+    dropped: Res<benilla_session::net::DroppedOpcodes>,
     mut weather_state: Option<ResMut<benilla_world::weather::WeatherState>>,
     mut world: WorldReadout,
 ) -> Result {

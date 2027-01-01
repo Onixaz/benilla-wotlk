@@ -15,13 +15,13 @@ use benilla_world::terrain_stream::{FacetModels, FacetObject, FacetWmoObjects, W
 
 use super::super::Destructibles;
 use super::*;
-use crate::char_select::{ClientState, InWorldGated};
 use crate::entities::GameObjects;
 use crate::game_loop::{IdleHandler, IdleWork};
 use crate::go_templates::GameObjectTemplates;
-use crate::net::MoveKind;
 use crate::player::{idle_update, stand_at};
 use crate::sound::footsteps::tests::{hull_at, Hull};
+use benilla_session::char_select::{ClientState, InWorldGated};
+use benilla_session::net::MoveKind;
 
 const ENTRY: u32 = 190_219;
 const GUID: u64 = 0xf110_0000_0000_0001 | (ENTRY as u64) << 24;

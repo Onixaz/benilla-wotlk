@@ -8,7 +8,8 @@ use benilla_ui::script::ContainerSlot;
 
 use crate::entities::{ItemDisplays, FALLBACK_ITEM_ICON};
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
+use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 use super::{BAGS, BAG_SLOT_FIRST, BANK_BAGS, BANK_BAG_SLOT_FIRST};
 
@@ -523,7 +524,7 @@ pub(crate) struct ItemRecordLive<'w, 's> {
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
     // The `$z` token and `GetBindLocation`: the bind point's area as `0x6cef10` reads it, named through `AreaTable`.
-    home_bind: Option<Res<'w, crate::net::HomeBind>>,
+    home_bind: Option<Res<'w, benilla_session::net::HomeBind>>,
     area_names: Option<Res<'w, crate::ui_quest_log::QuestHeaderNamesRes>>,
     factions: Option<Res<'w, crate::target::Factions>>,
     sub_classes: Option<Res<'w, super::ItemSubClasses>>,
@@ -613,8 +614,8 @@ pub(crate) struct UseReqs<'w, 's> {
     records: Option<ItemRecordLive<'w, 's>>,
     me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
-    proficiencies: Option<Res<'w, crate::net::Proficiencies>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    proficiencies: Option<Res<'w, benilla_session::net::Proficiencies>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     factions: Option<Res<'w, crate::target::Factions>>,
     actions: Option<Res<'w, crate::ui_action::PlayerActions>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
@@ -729,7 +730,7 @@ pub(crate) fn player_skill(me: &benilla_protocol::ObjectFields, skill: u32) -> O
 
 /// The player's reputation rank with `faction`: the store's base plus the standing; 0 for a faction with no reputation row.
 pub(crate) fn player_rep_rank(
-    reputations: Option<&crate::net::Reputations>,
+    reputations: Option<&benilla_session::net::Reputations>,
     factions: Option<&crate::target::Factions>,
     faction: u32,
 ) -> u8 {
@@ -1110,7 +1111,7 @@ mod tests {
     #[test]
     fn the_token_reads_move_with_the_gender_byte_alone() {
         let store = |bytes: u32| {
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_BYTES_0,
                 bytes,
             )]))
@@ -1130,11 +1131,11 @@ mod tests {
     /// A player holding one item in the backpack's first slot, its template's block `index`
     /// casting with `charges`, read through the live view a sale reads.
     fn used_charges_of(spells: &[(u8, u32, u32, i32)], item: Option<i32>) -> bool {
-        use crate::net::{Guid, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
         use benilla_protocol::field::{
             FIELD_ITEM_SPELL_CHARGES, FIELD_OBJECT_ENTRY, FIELD_PLAYER_PACK_SLOT_1,
         };
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::{Guid, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
         use bevy::prelude::*;
 
         const ME: u64 = 0x10;

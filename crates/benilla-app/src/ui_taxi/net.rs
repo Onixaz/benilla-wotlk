@@ -7,9 +7,10 @@ use bevy::prelude::*;
 
 use super::routing::{taxi_error_key, TaxiCatalogs};
 use super::TaxiState;
-use crate::net::{GuidIndex, NetHandlerApp};
+use crate::net::NetHandlerApp;
 use crate::ui_action::{show_in_turn, UiError};
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::GuidIndex;
 
 /// Register the taxi handlers and the session-end listener.
 pub(super) fn register(app: &mut App) {

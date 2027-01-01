@@ -23,9 +23,9 @@ use bevy::prelude::*;
 
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::nameplates::{height_scale, Nameplates};
-use crate::net::GuidIndex;
 use crate::ui_party::GroupState;
 use crate::vplates::VPlates;
+use benilla_session::net::GuidIndex;
 use benilla_world::view::WorldCamera;
 
 /// The mark atlas: 4x2 icons in a 4-column grid, cell 0.25.
@@ -126,7 +126,7 @@ pub(crate) fn drive_raid_marks(
     world_ui: Res<crate::ui_script::WorldUiShown>,
     plates: Res<Nameplates>,
     units: Query<&Transform, crate::portrait::NotBooth>,
-    stores: Query<&crate::net::ObjectStore>,
+    stores: Query<&benilla_session::net::ObjectStore>,
     camera: Query<&Transform, (With<WorldCamera>, crate::portrait::NotBooth)>,
     anchor_q: (
         Query<&BoneAttach>,
@@ -364,7 +364,7 @@ mod tests {
         if let Some(pairs) = fields {
             app.world_mut()
                 .entity_mut(unit)
-                .insert(crate::net::ObjectStore(
+                .insert(benilla_session::net::ObjectStore(
                     benilla_protocol::ObjectFields::from_pairs(pairs),
                 ));
         }

@@ -25,7 +25,7 @@ use benilla_protocol::guid;
 use benilla_ui::script::{cmp_utf8i, starts_with_utf8i};
 
 use crate::names::NameCache;
-use crate::net::{Guid, GuidIndex, ObjectStore, SelfPlayer};
+use benilla_session::net::{Guid, GuidIndex, ObjectStore, SelfPlayer};
 
 use super::{scan, Selection};
 
@@ -162,7 +162,7 @@ pub(crate) struct ByNameScan<'w, 's> {
     /// The reaction inputs behind the assist check, for [`Filter::AssistableAlive`] and the follow
     /// gate.
     factions: Option<Res<'w, super::Factions>>,
-    reputations: Res<'w, crate::net::Reputations>,
+    reputations: Res<'w, benilla_session::net::Reputations>,
     /// The group, for the reaction's party rung; none without the party plugin.
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     /// The form table behind a unit's creature type, for `StartAttack`'s totem skip.
@@ -828,7 +828,7 @@ pub(crate) struct SelectCommit<'w, 's> {
     /// The guid to entity map, the reference's lookup.
     index: Res<'w, GuidIndex>,
     factions: Option<Res<'w, super::Factions>>,
-    reputations: Res<'w, crate::net::Reputations>,
+    reputations: Res<'w, benilla_session::net::Reputations>,
     /// The group, for the reaction's party rung; none without the party plugin.
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     /// `assistAttack`, the assist tail's second leg.
@@ -1043,7 +1043,7 @@ fn resolve_interact_unit_step(
         &Guid,
         Option<&Transform>,
         Option<&ObjectStore>,
-        Option<&crate::net::NetEntity>,
+        Option<&benilla_session::net::NetEntity>,
     )>,
     tokens: crate::ui_unit::UnitTokens,
     selection: Res<Selection>,
@@ -1287,7 +1287,7 @@ mod tests {
         const MEMBER: u64 = 0x1234;
         let mut world = World::new();
         world.init_resource::<NameCache>();
-        world.init_resource::<crate::net::Reputations>();
+        world.init_resource::<benilla_session::net::Reputations>();
         world.init_resource::<crate::ui_party::GroupState>();
         world
             .resource_mut::<crate::ui_party::GroupState>()
@@ -1352,7 +1352,7 @@ mod tests {
         let run = |engaged: bool, charmer: u64, query: &'static str| {
             let mut world = World::new();
             world.init_resource::<NameCache>();
-            world.init_resource::<crate::net::Reputations>();
+            world.init_resource::<benilla_session::net::Reputations>();
             let fields = |pairs: &[(u16, u32)]| {
                 Some(ObjectStore(benilla_protocol::ObjectFields::from_pairs(
                     pairs,
@@ -1385,7 +1385,7 @@ mod tests {
                     .unwrap(),
                 ))
                 .id();
-            let mut index = crate::net::GuidIndex::default();
+            let mut index = benilla_session::net::GuidIndex::default();
             index.0.insert(ME, me);
             index.0.insert(MC, mc);
             for (guid, name, x) in [
@@ -1404,7 +1404,7 @@ mod tests {
                     .insert_player(guid, name.into(), None);
             }
             world.insert_resource(index);
-            world.insert_resource(crate::net::SelfGuid(Some(ME)));
+            world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
             world.insert_resource(crate::auto_combat::CombatModeFlags(
                 u32::from(engaged) * crate::auto_combat::MODE_FAR_SIGHT,
             ));
@@ -1593,7 +1593,7 @@ mod tests {
         let world_with = |totem_faction: u32| {
             let (tx, _rx) = crossbeam_channel::unbounded();
             let mut world = World::new();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             world.init_resource::<Selection>();
             world.init_resource::<crate::spell::QueuedMeleeSpell>();
             world.init_resource::<crate::spell::AutoRepeatActive>();
@@ -1602,7 +1602,7 @@ mod tests {
             world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
             world.init_resource::<super::super::AssistAttack>();
             world.init_resource::<GuidIndex>();
-            world.init_resource::<crate::net::Reputations>();
+            world.init_resource::<benilla_session::net::Reputations>();
             world.insert_resource(fx::factions());
             let mut names = NameCache::default();
             for (entry, name, creature_type) in [

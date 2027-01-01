@@ -674,8 +674,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     same("realmName", ""),
     // The logon server address, a string row judged by `realmlist::on_cvar`.
     deviates(
-        crate::realmlist::CVAR_REALMLIST,
-        crate::realmlist::DEFAULT_REALMLIST,
+        benilla_session::realmlist::CVAR_REALMLIST,
+        benilla_session::realmlist::DEFAULT_REALMLIST,
         "us.logon.worldofwarcraft.com:3724",
         "that host has not resolved since 2019, so shipping it makes every first launch a \
          DNS failure; benilla dials the machine it is running on",
@@ -1216,7 +1216,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // `lastCharacterIndex` (category 4), help "Last character selected": a 0-based row (the
     // selection cell under `"%d"`), so "0" is the first character. It mirrors
     // [`crate::char_select::Roster::pending_index`].
-    same(crate::char_select::CVAR_LAST_CHARACTER, "0"),
+    same(benilla_session::char_select::CVAR_LAST_CHARACTER, "0"),
     // The four user agreements the login screen walks (category 4): "Status of the TOS", "... the
     // EULA", "... the Scanning notice" and "... the Contest notice". The glue manager reads them
     // once at startup as accepted (1) and changed (negative), and its `Accept*` writes "1".

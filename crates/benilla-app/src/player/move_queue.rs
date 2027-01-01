@@ -4,7 +4,7 @@
 //! one's time (`0x6f0a5e`).
 
 use crate::creature_anim::move_event::run_mode_repicks;
-use crate::net::MoveKind;
+use benilla_session::net::MoveKind;
 
 /// One input move event, as the queue holds it.
 #[derive(Clone, Copy, Debug, PartialEq)]

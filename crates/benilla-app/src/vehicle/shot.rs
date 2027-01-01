@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use benilla_formats::{SpellMissileRec, VehicleRec};
 use benilla_protocol::messages::TrajectoryShot;
 
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 /// A pet-bar cast whose missile flies an aim, handed from the cast send to be aimed and sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,22 +347,22 @@ pub(crate) fn send_trajectory_casts(world: &mut World) {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system's full input set
 fn send_trajectory_casts_body(
     mut casts: ResMut<TrajectoryCasts>,
-    net: Option<Res<crate::net::NetCommands>>,
+    net: Option<Res<benilla_session::net::NetCommands>>,
     mover: Query<
         (
             Entity,
-            &crate::net::Guid,
+            &benilla_session::net::Guid,
             Option<&super::Vehicle>,
             Option<&super::aim::MoveFlags2>,
             Option<&crate::entities::CollisionHeight>,
-            Option<&crate::net::ObjectStore>,
+            Option<&benilla_session::net::ObjectStore>,
             Option<&crate::creature_anim::Casting>,
         ),
-        With<crate::net::ActiveMover>,
+        With<benilla_session::net::ActiveMover>,
     >,
     player: Option<Res<crate::player::Player>>,
-    own: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
-    self_guid: Option<Res<crate::net::SelfGuid>>,
+    own: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
+    self_guid: Option<Res<benilla_session::net::SelfGuid>>,
     tables: Res<super::VehicleTables>,
     aim: Res<super::aim::VehicleAim>,
     spells: Option<Res<crate::ui_action::Spells>>,
@@ -403,8 +403,8 @@ fn send_trajectory_casts_body(
         (
             Commands,
             Option<Res<crate::ui_pet::PetBar>>,
-            Option<Res<crate::net::GuidIndex>>,
-            Query<&crate::net::ObjectStore>,
+            Option<Res<benilla_session::net::GuidIndex>>,
+            Query<&benilla_session::net::ObjectStore>,
             Option<Res<crate::ui_spellbook::SkillLines>>,
             Option<Res<crate::items::Items>>,
         ),
@@ -817,10 +817,10 @@ fn refuse_casts(
     }
     ecs.queue(move |world: &mut World| {
         let active = world
-            .get_resource::<crate::net::SelfGuid>()
+            .get_resource::<benilla_session::net::SelfGuid>()
             .and_then(|g| g.0);
         let controlled = world
-            .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+            .query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>()
             .iter(world)
             .next()
             .and_then(|s| s.0.unit_pet_guid());
@@ -883,12 +883,12 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<PendingCast>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<crate::ui_action::RefusalsSeen>();
         world.init_resource::<super::super::targeting::TrajectoryTargeting>();
         let pet = world
-            .spawn(crate::net::ObjectStore(
+            .spawn(benilla_session::net::ObjectStore(
                 benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_OBJECT_TYPE,
                     0x9,
@@ -896,7 +896,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(PET, pet);
         {
@@ -958,8 +958,8 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         {
             let world = app.world_mut();
-            world.insert_resource(crate::net::NetCommands(tx));
-            world.insert_resource(crate::net::SelfGuid(Some(ME)));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
             world.insert_resource(crate::ui_action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(
                     [
@@ -987,16 +987,15 @@ mod tests {
             });
             let me = world
                 .spawn((
-                    crate::net::SelfPlayer,
-                    crate::net::Guid(ME),
-                    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-                        FIELD_OBJECT_TYPE,
-                        0x19,
-                    )])),
+                    benilla_session::net::SelfPlayer,
+                    benilla_session::net::Guid(ME),
+                    benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+                        &[(FIELD_OBJECT_TYPE, 0x19)],
+                    )),
                 ))
                 .id();
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(ME, me);
             world
@@ -1016,11 +1015,11 @@ mod tests {
                 },
             )
             .expect("one-shot");
-        let sent: Vec<crate::net::ClientCommand> = rx.try_iter().collect();
+        let sent: Vec<benilla_session::net::ClientCommand> = rx.try_iter().collect();
         assert!(
             sent.iter().any(|c| matches!(
                 c,
-                crate::net::ClientCommand::CastSpell { spell_id, .. } if *spell_id == NEXT
+                benilla_session::net::ClientCommand::CastSpell { spell_id, .. } if *spell_id == NEXT
             )),
             "the chain runs at count 0: {sent:?}"
         );
@@ -1063,7 +1062,7 @@ mod tests {
         app.cleanup();
         crate::vehicle::add_send_for_tests(&mut app);
         let (net, sent) = crossbeam_channel::unbounded();
-        app.insert_resource(crate::net::NetCommands(net));
+        app.insert_resource(benilla_session::net::NetCommands(net));
         app.insert_resource(crate::creature_anim::SpellVisuals(
             benilla_formats::SpellVisualCatalog::from_tables(
                 HashMap::from([(
@@ -1118,14 +1117,14 @@ mod tests {
         app.init_resource::<crate::ui_pet::PetBar>();
         app.init_resource::<crate::ui_action::usable_cache::UsableCaches>();
         app.init_resource::<crate::ui_script::live::UiEvents>();
-        app.init_resource::<crate::net::GuidIndex>();
+        app.init_resource::<benilla_session::net::GuidIndex>();
         app.init_resource::<crate::spell::PendingCast>();
         app.init_resource::<crate::spell::QueuedMeleeSpell>();
         app.init_resource::<crate::ui_cast::UnitCasts>();
         app.init_resource::<crate::ui_script::UiClock>();
         app.init_resource::<crate::names::NameCache>();
         app.world_mut()
-            .insert_resource(crate::net::SelfGuid(Some(SIGNAL_ME)));
+            .insert_resource(benilla_session::net::SelfGuid(Some(SIGNAL_ME)));
         let script = benilla_ui::script::UiScript::new().expect("a VM");
         script
             .run(
@@ -1147,28 +1146,27 @@ mod tests {
             )
             .expect("the listener registers");
         app.world_mut().insert_non_send_resource(script);
-        let mover = app
-            .world_mut()
-            .spawn((
-                Transform::default(),
-                GlobalTransform::default(),
-                crate::net::Guid(SIGNAL_PET),
-                crate::net::ActiveMover,
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-                    benilla_protocol::field::FIELD_OBJECT_TYPE,
-                    0x9,
-                )])),
-            ))
-            .id();
+        let mover =
+            app.world_mut()
+                .spawn((
+                    Transform::default(),
+                    GlobalTransform::default(),
+                    benilla_session::net::Guid(SIGNAL_PET),
+                    benilla_session::net::ActiveMover,
+                    benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+                        &[(benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9)],
+                    )),
+                ))
+                .id();
         let pet = if controlled { SIGNAL_PET } else { 0x99 };
         let me = app
             .world_mut()
             .spawn((
-                crate::net::SelfPlayer,
-                crate::net::Guid(SIGNAL_ME),
+                benilla_session::net::SelfPlayer,
+                benilla_session::net::Guid(SIGNAL_ME),
                 Transform::default(),
                 GlobalTransform::default(),
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_UNIT_SUMMON, pet as u32),
                     (
                         benilla_protocol::field::FIELD_UNIT_SUMMON + 1,
@@ -1177,7 +1175,10 @@ mod tests {
                 ])),
             ))
             .id();
-        let index = &mut app.world_mut().resource_mut::<crate::net::GuidIndex>().0;
+        let index = &mut app
+            .world_mut()
+            .resource_mut::<benilla_session::net::GuidIndex>()
+            .0;
         index.insert(SIGNAL_ME, me);
         index.insert(SIGNAL_PET, mover);
         (app, sent, mover)
@@ -1198,7 +1199,7 @@ mod tests {
         app.update();
         assert!(matches!(
             sent.try_recv(),
-            Ok(crate::net::ClientCommand::PetCastTrajectory { spell_id, .. }) if spell_id == SIGNAL_SHOT
+            Ok(benilla_session::net::ClientCommand::PetCastTrajectory { spell_id, .. }) if spell_id == SIGNAL_SHOT
         ));
         assert_eq!(
             seen(&app),
@@ -1240,7 +1241,7 @@ mod tests {
         );
         assert!(matches!(
             sent.try_recv(),
-            Ok(crate::net::ClientCommand::PetCastTrajectory { spell_id, .. }) if spell_id == SIGNAL_SHOT
+            Ok(benilla_session::net::ClientCommand::PetCastTrajectory { spell_id, .. }) if spell_id == SIGNAL_SHOT
         ));
         assert_eq!(
             seen(&app),
@@ -1287,14 +1288,14 @@ mod tests {
                 )]);
             }
             let store = |pairs: &[(u16, u32)]| {
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs))
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs))
             };
             world.entity_mut(mover).insert(store(&[
                 (f::FIELD_OBJECT_TYPE, 0x9),
                 (f::FIELD_UNIT_PETNUMBER, pet_number),
                 (f::FIELD_UNIT_MOD_CAST_SPEED, speeds.1.to_bits()),
             ]));
-            let me = world.resource::<crate::net::GuidIndex>().0[&SIGNAL_ME];
+            let me = world.resource::<benilla_session::net::GuidIndex>().0[&SIGNAL_ME];
             world.entity_mut(me).insert(store(&[
                 (f::FIELD_OBJECT_TYPE, 0x19),
                 (f::FIELD_UNIT_MOD_CAST_SPEED, speeds.0.to_bits()),

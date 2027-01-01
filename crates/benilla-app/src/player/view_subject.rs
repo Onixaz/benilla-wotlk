@@ -18,16 +18,14 @@ use crate::creature_anim::move_flags::{self, MoveFlags};
 use crate::creature_anim::MovementState;
 use crate::entities::dest_fx::AreaModel;
 use crate::entities::mount::MountChild;
-use crate::net::{
-    CreatureSwimming, Embodied, GuidIndex, NetEntity, ObjectStore, RemoteMotion, SelfPlayer,
-    UnitMoveModes,
-};
+use crate::net::{CreatureSwimming, RemoteMotion, UnitMoveModes};
 use crate::transport::TransportRider;
 use crate::vehicle::{
     is_vehicle_transport, Passenger, SeatChange, SeatChanges, Vehicle, VehicleTables, SEATED,
 };
 use benilla_formats::VehicleSeatRec;
 use benilla_protocol::EntityKind;
+use benilla_session::net::{Embodied, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::scene_list::SceneBounds;
 use benilla_world::world_point::{Subject, WorldPoint};
 
@@ -1058,7 +1056,7 @@ pub(crate) fn on_clear_far_sight(
 pub(crate) fn on_far_sight_field(
     In(ev): In<benilla_protocol::SessionEvent>,
     mut clear: ResMut<FarSightClear>,
-    self_guid: Res<crate::net::SelfGuid>,
+    self_guid: Res<benilla_session::net::SelfGuid>,
 ) {
     use benilla_protocol::field::FIELD_PLAYER_FARSIGHT;
     use benilla_protocol::SessionEvent;
@@ -2523,7 +2521,7 @@ mod tests {
         app.init_resource::<ViewSubject>()
             .init_resource::<FarSightClear>()
             .init_resource::<GuidIndex>()
-            .insert_resource(crate::net::SelfGuid(Some(ME)))
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)))
             .add_systems(Update, publish_view_subject);
         register(&mut app);
         // A subject standing 100 yards away, at scale 1.

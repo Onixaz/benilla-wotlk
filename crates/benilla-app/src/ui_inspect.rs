@@ -13,7 +13,8 @@ use benilla_ui::script::{InspectArenaTeamWords, InspectHonorData, InvSlotView};
 
 use crate::entities::ItemDisplays;
 use crate::items::Items;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, ObjectStore};
+use crate::net::NetHandlerApp;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore};
 
 /// The inspect target (`0xc24220`): set by `NotifyInspect` (`0x5e76cb`) and cleared by `ClearInspectPlayer` (`0x5e78ae`) when called.
 #[derive(Resource, Default)]

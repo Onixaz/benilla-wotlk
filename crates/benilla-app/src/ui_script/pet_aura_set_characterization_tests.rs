@@ -12,8 +12,8 @@ use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, ME, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
 use crate::portrait::CompanionBooth;
+use benilla_session::net::ClientCommand;
 
 /// Mark of the Wild, a cancelable buff.
 const MARK: u32 = 1126;

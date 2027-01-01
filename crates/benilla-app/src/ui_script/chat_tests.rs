@@ -1153,8 +1153,8 @@ fn a_quick_exit_and_reentry_keeps_the_plates_hover_fade() {
 #[test]
 fn the_stock_afk_and_dnd_commands_reach_the_wire() {
     benilla_formats::wow_data_or_skip!();
-    use crate::net::ChatKind;
     use crate::ui_chat::edit::SendType;
+    use benilla_session::net::ChatKind;
 
     let typed = |line: &str| -> (String, String) {
         let mut s = chat_frame();

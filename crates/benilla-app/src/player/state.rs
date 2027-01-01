@@ -282,7 +282,7 @@ pub(crate) struct Player {
     pub(super) teleported: bool,
     /// A teleport whose tail names a transport not in view: applied once it is, as the executor
     /// runs its event then (`0x71c600` at `0x6ef8cc`).
-    pub(super) teleport_wait: Option<crate::net::TeleportMessage>,
+    pub(super) teleport_wait: Option<benilla_session::net::TeleportMessage>,
     /// Free-fly (`F`): the camera moves on its own and the avatar/server position is frozen.
     pub(crate) detached: bool,
     /// The mover setter stored none (`0x729010` with 0): the unit we drove lost its control, us
@@ -304,13 +304,13 @@ pub(crate) struct Player {
     pub(super) own_modes: Option<MoveModes>,
     /// Mode grants and forced speeds for the mover, held until the driven body is that unit: their
     /// acks carry its pose, which is still the last body's across a hand-over.
-    pub(super) held_modes: Vec<crate::net::MoveModeMessage>,
-    pub(super) held_speeds: Vec<crate::net::SpeedChangeMessage>,
+    pub(super) held_modes: Vec<benilla_session::net::MoveModeMessage>,
+    pub(super) held_speeds: Vec<benilla_session::net::SpeedChangeMessage>,
     /// Collision-height grants (`SMSG_MOVE_SET_COLLISION_HGT`), held with the rest: each is set
     /// and acked as its event runs (`0x6f075f`, `0x6ed6e0`).
     pub(super) held_heights: Vec<super::movement_net::HeightGrant>,
     /// Same-map teleports their handler applied, each queued with the rest in wire order.
-    pub(super) held_teleports: Vec<crate::net::TeleportMessage>,
+    pub(super) held_teleports: Vec<benilla_session::net::TeleportMessage>,
     /// Each server event's time on the movement clock at its handler's step, by its place in the
     /// wire order (`0x86ae20` at `0x7307ab`), which its queued event carries (`0x6ec090`).
     pub(super) received_at: Vec<(u64, u32)>,

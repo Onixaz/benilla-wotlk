@@ -55,17 +55,17 @@ use bevy::prelude::*;
 /// [`super::cast_target::CastTargeting`] reads them.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct BindChecks<'w, 's> {
-    stores: Query<'w, 's, &'static crate::net::ObjectStore>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    stores: Query<'w, 's, &'static benilla_session::net::ObjectStore>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     self_q: Query<
         'w,
         's,
-        (Entity, Option<&'static crate::net::ObjectStore>),
-        With<crate::net::SelfPlayer>,
+        (Entity, Option<&'static benilla_session::net::ObjectStore>),
+        With<benilla_session::net::SelfPlayer>,
     >,
-    guids: Query<'w, 's, &'static crate::net::Guid>,
+    guids: Query<'w, 's, &'static benilla_session::net::Guid>,
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Res<'w, crate::net::Reputations>,
+    reputations: Res<'w, benilla_session::net::Reputations>,
     /// The party slots and raid roster as the frame began; a harness without them has no group.
     roster: Option<Res<'w, super::group_relation::GroupRoster>>,
     names: Option<Res<'w, crate::names::NameCache>>,
@@ -645,7 +645,10 @@ pub(crate) fn click_object_in_world(world: &mut World, entity: Entity) {
 
 fn click_object_step(
     In(entity): In<Entity>,
-    kinds: Query<(&crate::net::Guid, &crate::net::NetEntity)>,
+    kinds: Query<(
+        &benilla_session::net::Guid,
+        &benilla_session::net::NetEntity,
+    )>,
     checks: BindChecks,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     mut ladder: crate::spell::CastLadder,
@@ -831,7 +834,7 @@ impl ScriptCursor<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
+    use benilla_session::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
     use benilla_ui::script::UiScript;
     use crossbeam_channel::Receiver;
     use std::collections::HashMap;
@@ -895,8 +898,8 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(NetCommands(tx));
         world.init_resource::<crate::items::Items>();
-        world.init_resource::<crate::net::GuidIndex>();
-        world.insert_resource(crate::net::Reputations::default());
+        world.init_resource::<benilla_session::net::GuidIndex>();
+        world.insert_resource(benilla_session::net::Reputations::default());
         world.init_resource::<crate::spell::PendingCast>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
@@ -909,7 +912,7 @@ mod tests {
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<crate::ui_party::GroupState>();
         // The refusal's end (`0x808200` -> `0x7fecc0`) runs its cast edge against these.
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         world.init_resource::<crate::ui_cast::UnitCasts>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<crate::ui_script::UiClock>();
@@ -955,7 +958,7 @@ mod tests {
             .spawn((SelfPlayer, Guid(ME), GlobalTransform::default(), live()))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
         let ally = world
@@ -997,7 +1000,7 @@ mod tests {
             held: HashMap::from([(ME, 0)]),
             ..Default::default()
         };
-        let mut index = world.resource_mut::<crate::net::GuidIndex>();
+        let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
         index.0.insert(ME, me);
         if let Some((entity, guid)) = selected {
             index.0.insert(guid, entity);
@@ -1321,7 +1324,7 @@ mod tests {
             ]));
             world.entity_mut(me).insert(ours);
             let pet = world.spawn((Guid(PET), unit(0x09, ALLY))).id();
-            let mut index = world.resource_mut::<crate::net::GuidIndex>();
+            let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
             index.0.insert(ME, me);
             index.0.insert(ALLY, ally);
             index.0.insert(PET, pet);
@@ -1367,7 +1370,7 @@ mod tests {
 
         let (mut world, rx, ally) = unit_world(10.0);
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ALLY, ally);
         world.insert_resource(InteractTarget::holding(ALLY));
@@ -1386,7 +1389,7 @@ mod tests {
 
         let (mut world, rx, ally) = unit_world(10.0);
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ALLY, ally);
         world.init_resource::<InteractTarget>();
@@ -1433,7 +1436,7 @@ mod tests {
             let mut bar = crate::ui_pet::PetBar::default();
             bar.spells.pet_guid = PET;
             world.insert_resource(bar);
-            let mut index = world.resource_mut::<crate::net::GuidIndex>();
+            let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
             index.0.insert(PET, pet);
             arm(&mut world, HEAL, 0x0002);
             // The index of us and the ally, then the aura feed's inputs with the chain's units:
@@ -1676,7 +1679,7 @@ mod tests {
                     target_owner_store: None,
                     self_store: Some(&store),
                     factions: None,
-                    reputations: &crate::net::Reputations::default(),
+                    reputations: &benilla_session::net::Reputations::default(),
                     types: crate::creature_type::CreatureTypeSources {
                         names: Some(&names),
                         forms: None,
@@ -1831,12 +1834,12 @@ mod tests {
                         .spawn((Guid(OWNER), GlobalTransform::default(), owner.clone()))
                         .id();
                     world
-                        .resource_mut::<crate::net::GuidIndex>()
+                        .resource_mut::<benilla_session::net::GuidIndex>()
                         .0
                         .insert(OWNER, owner);
                 }
                 world.insert_resource(fx::factions());
-                world.insert_resource(crate::net::SelfGuid(Some(ME)));
+                world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
                 world.init_resource::<crate::spell::AutoSelfCast>();
                 world.init_resource::<GroupRoster>();
                 let member = |flags| GroupMemberEntry {

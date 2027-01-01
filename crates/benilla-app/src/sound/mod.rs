@@ -3,8 +3,8 @@
 
 use bevy::prelude::*;
 
-use crate::net::Embodied;
 use crate::player::{head_height, CameraPivot, Player};
+use benilla_session::net::Embodied;
 use benilla_world::view::WorldCamera;
 
 mod advanced;
@@ -396,10 +396,10 @@ fn load_materials(mut commands: Commands, assets: Option<Res<benilla_assets::Wor
 /// array (`0x7634f0`), for a player victim's impact. Self-only in the reference and here, since the
 /// inventory fields reach only their owner; `store` must be the player's own.
 pub(super) fn worn_chest_material(
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
     objects: &crate::net::Objects,
     items: &crate::items::Items,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
 ) -> Option<u32> {
     /// The fifth 8-byte guid of the inv-slot array.
     const EQUIPMENT_SLOT_CHEST: u8 = 4;
@@ -411,10 +411,10 @@ pub(super) fn worn_chest_material(
 /// A player's visible chest item's `Material` id (`0x758ed0`), its armor foley's: the item's
 /// template, asked for on a miss, else its `Item.dbc` row.
 pub(super) fn visible_chest_material(
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
     items: &crate::items::Items,
     displays: Option<&crate::entities::ItemDisplays>,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
 ) -> Option<u32> {
     const EQUIPMENT_SLOT_CHEST: u8 = 4;
     let entry = store?.0.player_visible_item_entry(EQUIPMENT_SLOT_CHEST)?;
@@ -445,10 +445,10 @@ impl Default for AudioListener {
 /// The world soundscape is live: in the world and seated on the avatar. The seat check matters
 /// after a logout, when the camera still sits at the old spot until the next take-control.
 fn world_audio_live(
-    state: Res<State<crate::char_select::ClientState>>,
+    state: Res<State<benilla_session::char_select::ClientState>>,
     player: Res<Player>,
 ) -> bool {
-    *state.get() == crate::char_select::ClientState::InWorld && player.active
+    *state.get() == benilla_session::char_select::ClientState::InWorld && player.active
 }
 
 pub(crate) struct SoundPlugin;
@@ -556,7 +556,7 @@ impl Plugin for SoundPlugin {
         .add_systems(
             Update,
             engine::restart_on_lost_device
-                .after(crate::char_select::publish_world_live)
+                .after(benilla_session::char_select::publish_world_live)
                 .in_set(crate::game_loop::NetStep::Runtime),
         )
         .add_systems(PreUpdate, feed_world_hold)
@@ -853,10 +853,14 @@ const OWN_CASES: [(benilla_protocol::EntityKind, [bool; 3], bool, bool); 7] = {
 #[cfg(test)]
 fn stand_off(world: &mut World, unit: Entity, [you, moved, at_character]: [bool; 3]) {
     if you {
-        world.entity_mut(unit).insert(crate::net::SelfPlayer);
+        world
+            .entity_mut(unit)
+            .insert(benilla_session::net::SelfPlayer);
     }
     if moved {
-        world.entity_mut(unit).insert(crate::net::ActiveMover);
+        world
+            .entity_mut(unit)
+            .insert(benilla_session::net::ActiveMover);
     }
     world.resource_mut::<SoundConfig>().listener_at_character = at_character;
     world.resource_mut::<AudioListener>().pos = Vec3::X * 1.0e6;

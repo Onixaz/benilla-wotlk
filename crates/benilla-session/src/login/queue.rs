@@ -15,7 +15,7 @@ const MINUTE_MS: i64 = 60_000;
 /// The reference's queue-estimate ring: `[0]` is the newest sample, `[SAMPLES - 1]` the oldest.
 /// Sampled once per queue packet, on no timer, so its only clock is the server's send cadence.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct QueueEstimate {
+pub struct QueueEstimate {
     tick_ms: [u32; SAMPLES],
     position: [u32; SAMPLES],
 }
@@ -23,7 +23,7 @@ pub(crate) struct QueueEstimate {
 impl QueueEstimate {
     /// Fold one queue packet in at `now_ms`. Once the ring is full, a repeated position only
     /// restamps the newest tick (the reference's guard), so a repeating server keeps the history.
-    pub(crate) fn sample(&mut self, position: u32, now_ms: u32) {
+    pub fn sample(&mut self, position: u32, now_ms: u32) {
         let repeat = position == self.position[0] && self.tick_ms[SAMPLES - 1] != 0;
         if !repeat {
             self.tick_ms.rotate_right(1);
@@ -33,7 +33,7 @@ impl QueueEstimate {
         self.tick_ms[0] = now_ms;
     }
 
-    pub(crate) fn position(&self) -> Option<u32> {
+    pub fn position(&self) -> Option<u32> {
         (self.tick_ms[0] != 0).then_some(self.position[0])
     }
 
@@ -67,7 +67,7 @@ impl QueueEstimate {
     ///
     /// The reference composes `"%s\n%s"` with an always-empty first half, a leading blank line in
     /// two of three states; that blank line is not reproduced.
-    pub(crate) fn text_by(
+    pub fn text_by(
         &self,
         now_ms: u32,
         realm: Option<&str>,
@@ -111,6 +111,8 @@ impl QueueEstimate {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     /// The `QUEUE_*` templates as `GlueStrings.lua` ships them.
     fn template(key: &str) -> String {
         match key {
@@ -147,8 +149,6 @@ Estimated time: %d min"
         }
         .to_string()
     }
-
-    use super::*;
 
     /// Feed packets `step_ms` apart; returns the ring and the instant the last one landed.
     fn ring_of(places: &[u32], step_ms: u32) -> (QueueEstimate, u32) {

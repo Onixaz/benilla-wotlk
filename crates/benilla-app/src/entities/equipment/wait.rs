@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::items::Items;
-use crate::net::{Guid, ObjectStore};
+use benilla_session::net::{Guid, ObjectStore};
 
 use super::{Equipment, COMPOSITE_SLOTS};
 

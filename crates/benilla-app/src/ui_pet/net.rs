@@ -14,8 +14,9 @@ use benilla_ui::names::NameError;
 use benilla_assets::coords::wow_to_bevy;
 
 use super::PetBar;
-use crate::net::{GuidIndex, NetHandlerApp, PetDismissSoundMessage, PetTalkMessage};
+use crate::net::NetHandlerApp;
 use crate::ui_action::{Spells, UiError};
+use benilla_session::net::{GuidIndex, PetDismissSoundMessage, PetTalkMessage};
 
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
@@ -87,7 +88,7 @@ fn on_spells(
     mut list: ResMut<super::PetList>,
     mut possess: ResMut<super::possess::PossessSpell>,
     combat: PetCombat,
-    player: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    player: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     mods: Res<crate::spell::SpellModifiers>,
 ) {
@@ -110,7 +111,7 @@ pub(crate) struct PetCombat<'w, 's> {
         'w,
         's,
         (
-            &'static crate::net::ObjectStore,
+            &'static benilla_session::net::ObjectStore,
             Option<&'static crate::creature_anim::Engaged>,
         ),
     >,
@@ -146,7 +147,7 @@ impl PetCombat<'_, '_> {
 }
 
 /// Our health at or below 0, the setter's dead test on the active player (`0x5d6b55`).
-pub(crate) fn player_dead(store: &crate::net::ObjectStore) -> bool {
+pub(crate) fn player_dead(store: &benilla_session::net::ObjectStore) -> bool {
     store.0.unit_health().is_some_and(|h| h as i32 <= 0)
 }
 
@@ -317,8 +318,11 @@ fn pet_cast_end(world: &mut World, spell_id: u32, cast_count: u8, reason: u8, wi
         let owned = world
             .run_system_cached_with(
                 |In(pet): In<u64>,
-                 self_guid: Option<Res<crate::net::SelfGuid>>,
-                 player: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>| {
+                 self_guid: Option<Res<benilla_session::net::SelfGuid>>,
+                 player: Query<
+                    &benilla_session::net::ObjectStore,
+                    With<benilla_session::net::SelfPlayer>,
+                >| {
                     self_guid.is_some_and(|g| g.0 == Some(pet))
                         || player
                             .iter()
@@ -344,7 +348,12 @@ fn pet_cast_end(world: &mut World, spell_id: u32, cast_count: u8, reason: u8, wi
 struct PetCastEnd<'w, 's> {
     commands: Commands<'w, 's>,
     pending: Option<Res<'w, crate::spell::PendingCast>>,
-    player: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    player: Query<
+        'w,
+        's,
+        &'static benilla_session::net::ObjectStore,
+        With<benilla_session::net::SelfPlayer>,
+    >,
     index: Res<'w, GuidIndex>,
     casting: Query<'w, 's, &'static crate::creature_anim::Casting>,
     cast_events: MessageWriter<'w, crate::creature_anim::CastEvent>,
@@ -1075,14 +1084,14 @@ mod tests {
         world.init_resource::<Messages<crate::creature_anim::CastEvent>>();
         world.init_resource::<Messages<crate::creature_anim::MissileRelease>>();
         world.spawn((
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_SUMMON, PET as u32),
                 (
                     benilla_protocol::field::FIELD_UNIT_SUMMON + 1,
                     (PET >> 32) as u32,
                 ),
             ])),
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
         ));
         let pet = world.spawn_empty().id();
         world.resource_mut::<GuidIndex>().0.insert(PET, pet);
@@ -1152,14 +1161,14 @@ mod tests {
         world.init_resource::<Messages<crate::creature_anim::CastEvent>>();
         world.init_resource::<Messages<crate::creature_anim::MissileRelease>>();
         world.spawn((
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_SUMMON, PET as u32),
                 (
                     benilla_protocol::field::FIELD_UNIT_SUMMON + 1,
                     (PET >> 32) as u32,
                 ),
             ])),
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
         ));
         for guid in [PET, CHARMED] {
             let e = world.spawn_empty().id();
@@ -1222,8 +1231,8 @@ mod tests {
             .id();
         app.insert_resource(GuidIndex([(0x2A, pet)].into_iter().collect()));
         app.world_mut().spawn((
-            crate::net::SelfPlayer,
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_SUMMON,
                 0x2A,
             )])),
@@ -1284,14 +1293,14 @@ mod tests {
             world.init_resource::<Messages<crate::creature_anim::CastEvent>>();
             world.init_resource::<Messages<crate::creature_anim::MissileRelease>>();
             world.spawn((
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_UNIT_CHARM, PET as u32),
                     (
                         benilla_protocol::field::FIELD_UNIT_CHARM + 1,
                         (PET >> 32) as u32,
                     ),
                 ])),
-                crate::net::SelfPlayer,
+                benilla_session::net::SelfPlayer,
             ));
             for guid in [PET, STALE] {
                 let e = world.spawn_empty().id();

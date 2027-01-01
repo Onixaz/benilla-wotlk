@@ -12,7 +12,7 @@ use crate::transport::TransportClock;
 use crossbeam_channel::Sender;
 
 use crate::creature_anim::move_flags;
-use crate::net::{ClientCommand, MoveKind};
+use benilla_session::net::{ClientCommand, MoveKind};
 
 use super::move_queue::MoveEvent;
 
@@ -544,7 +544,7 @@ fn transmit(
     st: WireStatus,
 ) {
     let transport = clock.fill_mover(st.transport);
-    if *crate::net::CAST_TRACE {
+    if *benilla_session::net::CAST_TRACE {
         bevy::log::info!(
             "cast-trace: SEND move {:?} flags={:#x} pos=[{:.3},{:.3},{:.3}] o={:.3}",
             kind,
@@ -1014,13 +1014,13 @@ pub(super) fn wire_transport(player: &Player) -> Option<TransportPose> {
 /// A forced speed or mode packet owed an ack, in the order the server sent it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum OwedAck {
-    Speed(crate::net::SpeedChangeMessage),
+    Speed(benilla_session::net::SpeedChangeMessage),
     /// A collision height the executor sets (`0x6f075f`) and acks (`0x6f077d`).
     Height(HeightGrant),
     /// A mode change, with the mode bits it flipped and their state before it, and the mover's
     /// second word before it.
     Mode {
-        msg: crate::net::MoveModeMessage,
+        msg: benilla_session::net::MoveModeMessage,
         flipped: MoveFlags,
         before: MoveFlags,
         before2: u16,
@@ -1029,7 +1029,7 @@ pub(crate) enum OwedAck {
     /// (`0x6f027e`).
     Knock(super::state::PendingKnockback),
     /// A teleport, applied at its receipt and echoed as the executor runs its event.
-    Teleport(crate::net::TeleportMessage),
+    Teleport(benilla_session::net::TeleportMessage),
     /// A time sync request on our player's movement, answered with its counter and its handler's
     /// time on the packet clock (`0x6ef370`; `0x6e9bb0` at `0x6f0638`, `0x6ed62b`).
     TimeSync {
@@ -1632,7 +1632,7 @@ mod tests {
     #[test]
     fn a_speed_change_is_acked_while_not_driving() {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let ack = crate::net::SpeedChangeMessage {
+        let ack = benilla_session::net::SpeedChangeMessage {
             guid: 7,
             kind: benilla_protocol::SpeedKind::Run,
             counter: 3,
@@ -1734,7 +1734,7 @@ mod tests {
     /// the owed acks, and the can-fly bit before the frame and at its end.
     fn speed_and_can_fly(speed_first: bool, grant: bool) -> (Vec<OwedAck>, MoveFlags, MoveFlags) {
         let (speed_at, mode_at) = if speed_first { (1, 2) } else { (2, 1) };
-        let speed = OwedAck::Speed(crate::net::SpeedChangeMessage {
+        let speed = OwedAck::Speed(benilla_session::net::SpeedChangeMessage {
             guid: 7,
             kind: benilla_protocol::SpeedKind::Run,
             counter: 1,
@@ -1747,7 +1747,7 @@ mod tests {
             move_flags::CAN_FLY
         };
         let mode = OwedAck::Mode {
-            msg: crate::net::MoveModeMessage {
+            msg: benilla_session::net::MoveModeMessage {
                 guid: 7,
                 counter: 2,
                 mode: benilla_protocol::MoveMode::CanFly,
@@ -1962,7 +1962,7 @@ mod tests {
     fn knock_frame(knock_first: bool, other: OwedAck) -> Vec<(char, MoveFlags, f32)> {
         let (knock_at, other_at) = if knock_first { (1, 2) } else { (2, 1) };
         let other = match other {
-            OwedAck::Speed(s) => OwedAck::Speed(crate::net::SpeedChangeMessage {
+            OwedAck::Speed(s) => OwedAck::Speed(benilla_session::net::SpeedChangeMessage {
                 arrival: other_at,
                 ..s
             }),
@@ -1972,7 +1972,7 @@ mod tests {
                 before,
                 before2,
             } => OwedAck::Mode {
-                msg: crate::net::MoveModeMessage {
+                msg: benilla_session::net::MoveModeMessage {
                     arrival: other_at,
                     ..msg
                 },
@@ -2030,7 +2030,7 @@ mod tests {
     /// follows the knockback's ack with the launch.
     #[test]
     fn a_knockback_acks_in_wire_order_beside_a_speed_change() {
-        let speed = OwedAck::Speed(crate::net::SpeedChangeMessage {
+        let speed = OwedAck::Speed(benilla_session::net::SpeedChangeMessage {
             guid: 7,
             kind: benilla_protocol::SpeedKind::Run,
             counter: 1,
@@ -2107,7 +2107,7 @@ mod tests {
     #[test]
     fn a_knockback_acks_in_wire_order_beside_a_mode_grant() {
         let grant = OwedAck::Mode {
-            msg: crate::net::MoveModeMessage {
+            msg: benilla_session::net::MoveModeMessage {
                 guid: 7,
                 counter: 2,
                 mode: benilla_protocol::MoveMode::CanFly,
@@ -2151,7 +2151,7 @@ mod tests {
     #[test]
     fn a_root_acks_then_sends_one_stop_for_the_cleared_direction() {
         let root = OwedAck::Mode {
-            msg: crate::net::MoveModeMessage {
+            msg: benilla_session::net::MoveModeMessage {
                 guid: 7,
                 counter: 1,
                 mode: benilla_protocol::MoveMode::Root,
@@ -2542,7 +2542,7 @@ mod tests {
     #[test]
     fn the_acks_run_in_time_order_with_the_inputs_events() {
         use super::super::move_queue::Queued;
-        let speed = OwedAck::Speed(crate::net::SpeedChangeMessage {
+        let speed = OwedAck::Speed(benilla_session::net::SpeedChangeMessage {
             guid: 1,
             kind: benilla_protocol::messages::SpeedKind::Run,
             counter: 1,
@@ -2590,7 +2590,7 @@ mod tests {
         };
         player.driven.block.position = benilla_movement::math::Vec3::new(7.0, 2.0, 3.0);
         player.driven.block.flags = benilla_movement::flags::FORWARD;
-        let speed = OwedAck::Speed(crate::net::SpeedChangeMessage {
+        let speed = OwedAck::Speed(benilla_session::net::SpeedChangeMessage {
             guid: 1,
             kind: benilla_protocol::messages::SpeedKind::Run,
             counter: 1,
@@ -2620,7 +2620,7 @@ mod tests {
         });
         q.enqueue(Queued {
             time: 40,
-            event: MoveEvent::Server(OwedAck::Speed(crate::net::SpeedChangeMessage {
+            event: MoveEvent::Server(OwedAck::Speed(benilla_session::net::SpeedChangeMessage {
                 guid: 1,
                 kind: benilla_protocol::messages::SpeedKind::Run,
                 counter: 1,

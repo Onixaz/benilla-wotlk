@@ -73,7 +73,7 @@ fn the_walk_bit_reaches_the_clip_through_the_speed_and_nothing_else() {
     };
     let gait = |flags: MoveFlags| {
         let mv = MovementState {
-            speed: crate::net::current_speed(&speeds, flags),
+            speed: benilla_session::net::current_speed(&speeds, flags),
             flags,
             ..Default::default()
         };
@@ -89,7 +89,7 @@ fn the_walk_bit_reaches_the_clip_through_the_speed_and_nothing_else() {
         ..speeds
     };
     let mv = MovementState {
-        speed: crate::net::current_speed(&mounted, f::FORWARD),
+        speed: benilla_session::net::current_speed(&mounted, f::FORWARD),
         flags: f::FORWARD,
         ..Default::default()
     };

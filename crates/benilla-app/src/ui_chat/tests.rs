@@ -2084,7 +2084,7 @@ fn the_talk_gesture_reads_the_plaintext_not_the_garbled_line() {
 #[test]
 fn the_party_leader_sends_the_leader_lane() {
     use super::input::party_lane;
-    use crate::net::ChatKind as K;
+    use benilla_session::net::ChatKind as K;
     assert_eq!(party_lane(K::Party, true), K::PartyLeader);
     assert_eq!(party_lane(K::Raid, true), K::RaidLeader);
     assert_eq!(party_lane(K::Battleground, true), K::BattlegroundLeader);
@@ -2606,11 +2606,11 @@ fn the_chat_cache_restore_is_finished_before_player_login() {
     world.init_resource::<crate::ui_script::ReloadUiPending>();
     world.init_resource::<super::edit::ChannelState>();
     world.init_resource::<crate::ui_party::GroupState>();
-    world.init_resource::<crate::net::SelfGuid>();
+    world.init_resource::<benilla_session::net::SelfGuid>();
     world.init_resource::<super::settings::ChatWindowFile>();
     crate::ui_script::setup_script(&mut world);
 
-    world.insert_resource(crate::char_select::Roster::with_pending_pick(
+    world.insert_resource(benilla_session::char_select::Roster::with_pending_pick(
         vec![benilla_protocol::Character {
             guid: 1,
             name: "Probeorder".into(),
@@ -2689,7 +2689,7 @@ fn send_world(
     script: benilla_ui::script::UiScript,
 ) -> (
     bevy::prelude::World,
-    crossbeam_channel::Receiver<crate::net::ClientCommand>,
+    crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
 ) {
     script
         .run(
@@ -2715,8 +2715,8 @@ fn send_world(
     world.init_resource::<crate::ui_party::GroupState>();
     // The verb returns before its arguments with no active player (`0x50d1ab`).
     world.spawn((
-        crate::net::SelfPlayer,
-        crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::default()),
+        benilla_session::net::SelfPlayer,
+        benilla_session::net::ObjectStore(benilla_protocol::messages::ObjectFields::default()),
     ));
     (world, rx)
 }
@@ -2724,10 +2724,12 @@ fn send_world(
 /// Replace the active player's descriptor that [`send_world`] spawned.
 fn set_self_store(world: &mut bevy::prelude::World, fields: benilla_protocol::ObjectFields) {
     let me = world
-        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<benilla_session::net::SelfPlayer>>()
         .single(world)
         .unwrap();
-    world.entity_mut(me).insert(crate::net::ObjectStore(fields));
+    world
+        .entity_mut(me)
+        .insert(benilla_session::net::ObjectStore(fields));
 }
 
 /// Run `lua` with the `World` lent, as every call into Lua runs.
@@ -2752,7 +2754,7 @@ fn system_seen_on(script: &benilla_ui::script::UiScript) -> Vec<String> {
 /// own line and packet, three lines in all, each added before the verb returns.
 #[test]
 fn afk_then_dnd_clears_the_afk_first() {
-    use crate::net::{ChatKind, ClientCommand};
+    use benilla_session::net::{ChatKind, ClientCommand};
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     run_lent(
@@ -2802,7 +2804,7 @@ fn afk_then_dnd_clears_the_afk_first() {
 /// speaker's tongue the plain send would take.
 #[test]
 fn the_afk_packets_carry_language_zero() {
-    use crate::net::{ChatKind, ClientCommand};
+    use benilla_session::net::{ChatKind, ClientCommand};
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     run_lent(&mut world, r#"SendChatMessage("", "AFK")"#).expect("lua");
@@ -2825,7 +2827,7 @@ fn the_afk_packets_carry_language_zero() {
 /// zeroes the mirror, adds `CLEARED_AFK` in the call and sends the empty AFK message.
 #[test]
 fn the_afk_clear_is_gated_on_the_mirror_and_the_cvar() {
-    use crate::net::{ChatKind, ClientCommand};
+    use benilla_session::net::{ChatKind, ClientCommand};
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     world.resource_mut::<super::away::AfkMirror>().0 = 1;
@@ -2869,11 +2871,11 @@ fn the_afk_clear_is_gated_on_the_mirror_and_the_cvar() {
 
 /// The chat commands a test's receiver holds, as (type, text).
 fn chat_sent(
-    rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>,
-) -> Vec<(crate::net::ChatKind, String)> {
+    rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+) -> Vec<(benilla_session::net::ChatKind, String)> {
     rx.try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::Chat { kind, text, .. } => {
+            benilla_session::net::ClientCommand::Chat { kind, text, .. } => {
                 Some((kind, String::from_utf8(text).unwrap()))
             }
             _ => None,
@@ -2887,7 +2889,7 @@ fn chat_sent(
 /// ahead of the clear's own empty AFK packet.
 #[test]
 fn the_afk_clear_zeroes_the_mirror_before_its_line() {
-    use crate::net::ChatKind;
+    use benilla_session::net::ChatKind;
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     world.resource_mut::<super::away::AfkMirror>().0 = 1;
@@ -2913,7 +2915,7 @@ fn the_afk_clear_zeroes_the_mirror_before_its_line() {
 /// (`0x6dc675`-`0x6dc6e0`); with the mirror already set it adds nothing and still sends the text.
 #[test]
 fn the_afk_mark_clears_a_standing_dnd_in_text_first() {
-    use crate::net::ChatKind;
+    use benilla_session::net::ChatKind;
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     set_self_store(
@@ -2983,7 +2985,7 @@ fn comprehend(world: &mut bevy::prelude::World, language: i32) {
         )]),
     );
     let me = world
-        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<benilla_session::net::SelfPlayer>>()
         .single(world)
         .unwrap();
     world
@@ -2999,11 +3001,11 @@ fn speak_as_race(world: &mut bevy::prelude::World, race: u32, base: (u32, &str))
         benilla_formats::DefaultLanguages::from_rows(&[(race, base.0, base.1)]),
     ));
     let me = world
-        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<benilla_session::net::SelfPlayer>>()
         .single(world)
         .unwrap();
     let mut pairs: Vec<(u16, u32)> = world
-        .get::<crate::net::ObjectStore>(me)
+        .get::<benilla_session::net::ObjectStore>(me)
         .map(|s| {
             s.0.raw_fields()
                 .filter(|&(f, _)| f != FIELD_UNIT_BYTES_0)
@@ -3011,9 +3013,11 @@ fn speak_as_race(world: &mut bevy::prelude::World, race: u32, base: (u32, &str))
         })
         .unwrap_or_default();
     pairs.push((FIELD_UNIT_BYTES_0, race));
-    world.entity_mut(me).insert(crate::net::ObjectStore(
-        benilla_protocol::ObjectFields::from_pairs(&pairs),
-    ));
+    world
+        .entity_mut(me)
+        .insert(benilla_session::net::ObjectStore(
+            benilla_protocol::ObjectFields::from_pairs(&pairs),
+        ));
 }
 
 /// `SendChatMessage`'s language inside the call: the id the binding resolved rides every type's
@@ -3021,7 +3025,7 @@ fn speak_as_race(world: &mut bevy::prelude::World, race: u32, base: (u32, &str))
 /// speaks our race's base language (`0x50d25e` -> `0x6d5e70`) with no skill check (`0x50d282`).
 #[test]
 fn a_named_language_rides_the_chat_command() {
-    use crate::net::{ChatKind, ClientCommand};
+    use benilla_session::net::{ChatKind, ClientCommand};
 
     let mut script = benilla_ui::script::UiScript::new().expect("VM");
     script.set_language_table(vec![(2, "Darnassian".into()), (7, "Common".into())]);
@@ -3062,7 +3066,7 @@ fn a_named_language_rides_the_chat_command() {
 /// so an addon's `SendChatMessage(msg, "SAY")` is not sent in Common.
 #[test]
 fn a_blood_elf_speaks_orcish_when_no_language_is_named() {
-    use crate::net::{ChatKind, ClientCommand};
+    use benilla_session::net::{ChatKind, ClientCommand};
 
     let mut script = benilla_ui::script::UiScript::new().expect("VM");
     script.set_language_table(vec![(1, "Orcish".into()), (7, "Common".into())]);
@@ -3085,7 +3089,7 @@ fn a_blood_elf_speaks_orcish_when_no_language_is_named() {
 #[test]
 fn a_channel_send_carries_the_numbered_slots_name() {
     use super::edit::{ChannelSlot, ChannelState, SlotState};
-    use crate::net::{ChatKind, ClientCommand};
+    use benilla_session::net::{ChatKind, ClientCommand};
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     world.insert_resource(ChannelState {
@@ -3173,7 +3177,7 @@ fn a_channel_send_carries_the_numbered_slots_name() {
 #[test]
 fn the_join_verb_claims_its_record_or_skips_the_send() {
     use super::edit::ChannelState;
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
 
     let script = benilla_ui::script::UiScript::new().expect("VM");
     script
@@ -3286,7 +3290,7 @@ fn a_join_with_ten_records_during_the_load_shows_its_line() {
 /// the packet carries the partial bytes as cut (`0x50d81c`).
 #[test]
 fn a_send_cut_inside_a_character_carries_its_bytes() {
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     run_lent(
@@ -3311,7 +3315,7 @@ fn a_send_cut_inside_a_character_carries_its_bytes() {
 /// party RAID goes as PARTY (`0x50066c`); in a raid it stays RAID.
 #[test]
 fn the_addon_message_gates_run_in_the_call() {
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
     use benilla_ui::script::AddonDistribution as D;
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
@@ -3370,11 +3374,11 @@ fn lead_a_raid(world: &mut bevy::prelude::World, leader: u64) {
 /// (`0x47bd40`).
 #[test]
 fn no_active_player_returns_first_and_the_line_walks_as_utf8() {
-    use crate::net::{ChatKind, ClientCommand};
+    use benilla_session::net::{ChatKind, ClientCommand};
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     let me = world
-        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<benilla_session::net::SelfPlayer>>()
         .single(&world)
         .unwrap();
     world.entity_mut(me).despawn();
@@ -3386,8 +3390,8 @@ fn no_active_player_returns_first_and_the_line_walks_as_utf8() {
     assert_eq!(rx.try_iter().count(), 0);
 
     world.spawn((
-        crate::net::SelfPlayer,
-        crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::default()),
+        benilla_session::net::SelfPlayer,
+        benilla_session::net::ObjectStore(benilla_protocol::messages::ObjectFields::default()),
     ));
     for chunk in [
         r#"SendChatMessage("a\255b")"#,
@@ -3421,7 +3425,7 @@ fn no_active_player_returns_first_and_the_line_walks_as_utf8() {
 /// `|` (`0x50d7a9`), and any other escape is the verb's Lua error with nothing sent (`0x50d7b1`).
 #[test]
 fn the_line_passes_name_tokens_cut_lines_and_walk_escapes() {
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
 
     let script = benilla_ui::script::UiScript::new().expect("VM");
     script
@@ -3506,7 +3510,7 @@ fn lead_a_raid_rows(g: &mut crate::ui_party::GroupState, leader: u64) {
 /// (`0x50d3cc`-`0x50d3dd`). A party leader with no raid gets `ERR_NOT_IN_RAID`, never `0x27`.
 #[test]
 fn the_group_and_language_refusals_return_before_the_afk_clear() {
-    use crate::net::{ChatKind, ClientCommand};
+    use benilla_session::net::{ChatKind, ClientCommand};
 
     let mut script = benilla_ui::script::UiScript::new().expect("VM");
     script.set_language_table(vec![(1, "Orcish".into()), (2, "Darnassian".into())]);
@@ -3528,7 +3532,7 @@ fn the_group_and_language_refusals_return_before_the_afk_clear() {
         .expect("lua");
     let (mut world, rx) = send_world(script);
     world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
-    world.insert_resource(crate::net::SelfGuid(Some(0x7)));
+    world.insert_resource(benilla_session::net::SelfGuid(Some(0x7)));
     world.insert_resource(super::away::AfkMirror(2));
     // We comprehend Darnassian alone, so Orcish is refused.
     comprehend(&mut world, 2);
@@ -3638,7 +3642,7 @@ fn the_group_and_language_refusals_return_before_the_afk_clear() {
 /// their globals, and a refusal (`0x50d340`) still shows in the call.
 #[test]
 fn a_send_during_the_load_reads_the_calling_vms_strings() {
-    use crate::net::ChatKind;
+    use benilla_session::net::ChatKind;
 
     let script = benilla_ui::script::UiScript::new().expect("VM");
     script
@@ -3688,7 +3692,7 @@ fn a_send_during_the_load_reads_the_calling_vms_strings() {
 /// tutorial for every type that reaches it, SAY included (`0x50d695`).
 #[test]
 fn the_send_runs_its_steps_in_order() {
-    use crate::net::{ChatKind, ClientCommand};
+    use benilla_session::net::{ChatKind, ClientCommand};
 
     let mut script = benilla_ui::script::UiScript::new().expect("VM");
     script.set_language_table(vec![(7, "Common".into())]);
@@ -3705,7 +3709,7 @@ fn the_send_runs_its_steps_in_order() {
         .expect("lua");
     let (mut world, rx) = send_world(script);
     world.insert_resource(crate::tutorial::Tutorials::banked_for_test());
-    world.insert_resource(crate::net::SelfGuid(Some(0x7)));
+    world.insert_resource(benilla_session::net::SelfGuid(Some(0x7)));
     lead_a_raid(&mut world, 0x7);
     let sent = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<(ChatKind, String)> {
         rx.try_iter()
@@ -3837,7 +3841,7 @@ fn the_send_runs_its_steps_in_order() {
 #[test]
 fn an_empty_line_sends_nothing_but_afk_and_dnd() {
     use super::edit::{ChannelSlot, ChannelState};
-    use crate::net::{ChatKind, ClientCommand};
+    use benilla_session::net::{ChatKind, ClientCommand};
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     world.insert_resource(super::away::AfkMirror(2));
@@ -3979,14 +3983,14 @@ fn a_custom_channel_is_found_by_name_never_by_a_row_its_name_contains() {
     assert_eq!(c.leave_record("LookingForGroup", 26), Some(1));
     assert!(matches!(
         c.leave_command("LookingForGroupDK".into()),
-        crate::net::ClientCommand::LeaveChannel { channel_id: 0, ref name }
+        benilla_session::net::ClientCommand::LeaveChannel { channel_id: 0, ref name }
             if name == "LookingForGroupDK"
     ));
     c.note_zone_channel_left("LookingForGroupDK");
     assert_eq!(c.zone_mask, Some(1 << 25), "the custom leave keeps bit 26");
     assert!(matches!(
         c.leave_command("LookingForGroup".into()),
-        crate::net::ClientCommand::LeaveChannel { channel_id: 26, .. }
+        benilla_session::net::ClientCommand::LeaveChannel { channel_id: 26, .. }
     ));
     c.note_zone_channel_left("LookingForGroup");
     assert_eq!(c.zone_mask, Some(0));
@@ -3996,7 +4000,7 @@ fn a_custom_channel_is_found_by_name_never_by_a_row_its_name_contains() {
 /// the verb returns, the zone row's slot claimed at the send.
 #[test]
 fn a_channel_join_sends_inside_its_call() {
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     run_lent(&mut world, r#"JoinChannelByName("Charz")"#).expect("lua");
@@ -4083,7 +4087,7 @@ fn throttle_world(
     ms: u64,
 ) -> (
     bevy::prelude::World,
-    crossbeam_channel::Receiver<crate::net::ClientCommand>,
+    crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
 ) {
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     world.init_resource::<bevy::prelude::Time>();
@@ -4098,10 +4102,14 @@ fn pass_ms(world: &mut bevy::prelude::World, ms: u64) {
 }
 
 /// The text of each chat line sent since the last read.
-fn sent_texts(rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> Vec<String> {
+fn sent_texts(
+    rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+) -> Vec<String> {
     rx.try_iter()
         .map(|c| match c {
-            crate::net::ClientCommand::Chat { text, .. } => String::from_utf8(text).unwrap(),
+            benilla_session::net::ClientCommand::Chat { text, .. } => {
+                String::from_utf8(text).unwrap()
+            }
             other => panic!("unexpected command {other:?}"),
         })
         .collect()
@@ -4134,7 +4142,7 @@ fn hear_from(world: &mut bevy::prelude::World, guid: u64, name: &str) {
 #[test]
 fn an_eleventh_whisper_waits_for_the_oldest_to_age_ten_seconds() {
     use super::input::drain_queued_lines;
-    use crate::net::{ChatKind, ClientCommand};
+    use benilla_session::net::{ChatKind, ClientCommand};
 
     let (mut world, rx) = throttle_world(1000);
     whisper(&mut world, "Bob", "w", 12);

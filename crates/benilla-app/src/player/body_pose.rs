@@ -96,7 +96,7 @@ mod tests {
         world.insert_resource(player);
         let me = world
             .spawn((
-                crate::net::Embodied,
+                benilla_session::net::Embodied,
                 Transform::default(),
                 MovementState::default(),
             ))

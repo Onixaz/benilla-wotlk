@@ -449,7 +449,7 @@ pub(super) fn plugin(app: &mut App) {
                 .after(drain_view_requests)
                 .before(super::controller::seat)
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
-                .in_set(crate::char_select::InWorldGated),
+                .in_set(benilla_session::char_select::InWorldGated),
         );
 }
 

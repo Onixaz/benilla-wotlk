@@ -6,10 +6,8 @@ use benilla_protocol::{RelayVerb, SessionEvent, SpeedKind};
 use bevy::prelude::*;
 
 use crate::entities::CollisionHeight;
-use crate::net::{
-    ActiveMover, GuidIndex, MonsterMoveCue, MoveEventCue, RemoteMotion, SelfGuid, SelfMoveMessage,
-    SwimFlyTransition,
-};
+use crate::net::{MonsterMoveCue, MoveEventCue, RemoteMotion, SwimFlyTransition};
+use benilla_session::net::{ActiveMover, GuidIndex, SelfGuid, SelfMoveMessage};
 
 const ME: u64 = 0x0000_0000_0000_0007;
 const EYE: u64 = 0xF130_006F_5F29_221A;
@@ -236,7 +234,7 @@ fn the_update_mirrors_a_watched_units_base_speed() {
     let world = app.world_mut();
     world.entity_mut(mob).insert((
         Transform::default(),
-        crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+        benilla_session::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
             walk: 2.5,
             run: 7.0,
             run_back: 4.5,
@@ -393,7 +391,7 @@ fn a_backward_monster_move_runs_the_unit_backward() {
         let ship = world
             .spawn((
                 Transform::default(),
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_OBJECT_TYPE,
                     0x08,
                 )])),
@@ -628,8 +626,8 @@ fn relayed_player(at: [f32; 3], flags: MoveFlags, level: f32) -> (App, Entity) {
     (app, e)
 }
 
-fn unit_flags(flags: u32) -> crate::net::ObjectStore {
-    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+fn unit_flags(flags: u32) -> benilla_session::net::ObjectStore {
+    benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
         benilla_protocol::field::FIELD_UNIT_FLAGS,
         flags,
     )]))
@@ -938,7 +936,7 @@ fn a_movement_block_decides_another_player() {
         world.get::<RemoteMotion>(e).is_none(),
         "the block takes it over"
     );
-    world.entity_mut(e).insert(crate::net::NetEntity {
+    world.entity_mut(e).insert(benilla_session::net::NetEntity {
         kind: benilla_protocol::EntityKind::Player,
         display_id: None,
         scale: 1.0,
@@ -1067,7 +1065,7 @@ fn watched() -> (App, Entity) {
     };
     world
         .entity_mut(mob)
-        .insert((Transform::default(), crate::net::UnitSpeeds(ones)));
+        .insert((Transform::default(), benilla_session::net::UnitSpeeds(ones)));
     crate::net::handlers::dispatch(world, vec![relay(MOB, RelayVerb::Pose)]);
     world.flush();
     (app, mob)
@@ -1098,7 +1096,10 @@ fn speed_relay(world: &mut World, e: Entity, kind: SpeedKind, speed: f32, ahead_
 
 /// One speed of a unit: its component's, and its body's block's.
 fn speeds_of(world: &World, e: Entity, kind: SpeedKind) -> (f32, f32) {
-    let s = world.get::<crate::net::UnitSpeeds>(e).expect("speeds").0;
+    let s = world
+        .get::<benilla_session::net::UnitSpeeds>(e)
+        .expect("speeds")
+        .0;
     let b = world
         .get::<crate::net::motion::RemoteBody>(e)
         .expect("seeded")

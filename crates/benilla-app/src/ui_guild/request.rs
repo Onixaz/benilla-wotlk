@@ -4,7 +4,7 @@ use benilla_ui::script::GuildRequest;
 use bevy::prelude::*;
 
 use super::GuildState;
-use crate::net::{ClientCommand, NetCommands};
+use benilla_session::net::{ClientCommand, NetCommands};
 
 /// Apply one guild verb's send inside its call.
 pub(crate) fn run_request(world: &mut World, request: GuildRequest) {

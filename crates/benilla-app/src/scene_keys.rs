@@ -90,11 +90,11 @@ use crate::entities::mount::MountBody;
 use crate::entities::spell_fx::FxAttached;
 use crate::entities::{AppliedArtKit, HeldAttached, StalkerModel};
 use crate::go_anim::{GoAnim, GoStateDispatch, ScannedGo};
-use crate::net::GuidIndex;
 use crate::quest_markers::QuestMarkerRoot;
 use crate::transport::Transport;
 use crate::vehicle::SeatRide;
 use benilla_assets::ModelAnimations;
+use benilla_session::net::GuidIndex;
 
 /// Per doodad host: its player and the frame its fired keys resolve in.
 type ScannedDoodad = (

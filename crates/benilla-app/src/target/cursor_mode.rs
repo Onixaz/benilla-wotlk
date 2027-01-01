@@ -5,9 +5,9 @@
 
 use bevy::prelude::*;
 
-use crate::net::{ObjectStore, Reputations, SelfPlayer};
 use crate::spell::usable::{group_test, UnitStoreLookup};
 use crate::unit_auras::UnitAuras;
+use benilla_session::net::{ObjectStore, Reputations, SelfPlayer};
 
 use super::ring::Factions;
 use super::{go_is_nearest, Hovered, HoveredObject};
@@ -878,7 +878,7 @@ pub(super) struct CursorInputs<'w, 's> {
         ),
     >,
     self_q: Query<'w, 's, (&'static Transform, &'static ObjectStore), With<SelfPlayer>>,
-    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
     go_inputs: super::lock::GoLockInputs<'w, 's>,
     go_range: super::use_range::GoUseRange<'w, 's>,
     player_actions: Res<'w, crate::ui_action::PlayerActions>,

@@ -25,13 +25,14 @@ use benilla_ui::script::{
     UiScript,
 };
 
-use crate::char_select::ClientState;
 use crate::chr_classes::ChrClassTable;
 use crate::entities::ItemDisplays;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp, ObjectStore, SelfGuid, SelfPlayer};
+use crate::net::NetHandlerApp;
 use crate::ui_action::{FillArg, UiError};
 use crate::ui_party::GroupState;
+use benilla_session::char_select::ClientState;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 /// The dungeon finder's engine.
 #[derive(Resource, Default)]
@@ -82,7 +83,7 @@ fn load_lfg_catalog(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
 /// account's expansion, which the authentication carried.
 pub(crate) fn initialize_game(world: &mut World) {
     let expansion = world
-        .get_resource::<crate::net::AccountExpansion>()
+        .get_resource::<benilla_session::net::AccountExpansion>()
         .map_or(0, |e| e.0);
     if let Some(mut engine) = world.get_resource_mut::<LfgEngine>() {
         engine.0.initialize_game(expansion);
@@ -130,7 +131,7 @@ pub(crate) struct LfgSources<'w, 's> {
     /// The game UI's map (`[0xbd088c]`, `0x555696`).
     instance: Option<Res<'w, crate::ui_instance::InstanceState>>,
     difficulty: Option<Res<'w, InstanceDifficulty>>,
-    expansion: Option<Res<'w, crate::net::AccountExpansion>>,
+    expansion: Option<Res<'w, benilla_session::net::AccountExpansion>>,
     me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     names: Option<Res<'w, NameCache>>,
     classes: Option<Res<'w, ChrClassTable>>,
@@ -884,7 +885,7 @@ mod tests {
     fn the_game_init_initializes_the_engine() {
         let mut world = World::new();
         world.init_resource::<LfgEngine>();
-        world.insert_resource(crate::net::AccountExpansion(2));
+        world.insert_resource(benilla_session::net::AccountExpansion(2));
         world.resource_mut::<LfgEngine>().0.last_proposal_id = 7;
         initialize_game(&mut world);
         let engine = &world.resource::<LfgEngine>().0;

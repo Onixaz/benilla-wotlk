@@ -19,9 +19,9 @@ use bevy::prelude::*;
 
 use benilla_ui::script::ScriptValue;
 
-use crate::char_select::ClientState;
-use crate::net::{ClientCommand, EnteredWorldMessage, NetCommands};
 use crate::ui_script::live::UiEvents;
+use benilla_session::char_select::ClientState;
+use benilla_session::net::{ClientCommand, EnteredWorldMessage, NetCommands};
 
 /// The popup cue the trigger plays (`0x5308a5`).
 const TUTORIAL_POPUP_SOUND: &str = "TutorialPopup";
@@ -473,7 +473,7 @@ impl Plugin for TutorialPlugin {
                 // The world entry the poll's packet brings, after the glue's Enter World wrote
                 // its CVar at the click, frames ahead of the entry.
                 on_world_enter
-                    .after(crate::char_select::RealmEntrySet)
+                    .after(benilla_session::char_select::RealmEntrySet)
                     .in_set(crate::game_loop::NetStep::Handlers),
             )
             .add_systems(OnExit(ClientState::InWorld), on_world_leave);

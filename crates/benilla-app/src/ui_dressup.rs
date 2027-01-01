@@ -20,8 +20,8 @@ use crate::entities::equip_slot;
 use crate::entities::frame_scene::{CreatureDress, FrameLook};
 use crate::game_loop::RenderStep;
 use crate::items::{Items, RecordWait, RecordWaits};
-use crate::net::{NetCommands, ObjectStore, SelfPlayer};
 use crate::portrait::{DressUpPreview, PaneUnit, PaneUnitKind};
+use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 /// Every rendered equipment slot, the set [`equip_slot`] can map an item into.
 const LOOK_SLOTS: [u8; 14] = [0, 2, 3, 4, 5, 6, 7, 8, 9, 14, 15, 16, 17, 18];
@@ -559,7 +559,7 @@ pub(crate) fn record_callback(world: &mut World, entry: u32, landed: bool, pane:
             .get_non_send_resource::<UiScript>()
             .and_then(|s| s.model_pane_unit(pane));
         let me = world
-            .get_resource::<crate::net::SelfGuid>()
+            .get_resource::<benilla_session::net::SelfGuid>()
             .and_then(|g| g.0);
         unit.is_some() && unit == me
     };
@@ -586,7 +586,10 @@ impl Plugin for DressUpUiPlugin {
         app.init_resource::<DressUpRooms>()
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
             .add_systems(PostUpdate, sync_dressup_booth.in_set(RenderStep::UiRender))
-            .add_systems(OnExit(crate::char_select::ClientState::InWorld), drop_rooms);
+            .add_systems(
+                OnExit(benilla_session::char_select::ClientState::InWorld),
+                drop_rooms,
+            );
     }
 }
 
@@ -796,7 +799,7 @@ mod tests {
     use benilla_protocol::{ItemInfo, ObjectFields};
 
     use crate::items::test_template;
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
 
     /// A human male self-player wearing `entries` (slot, item entry).
     fn player(entries: &[(u8, u32)]) -> ObjectStore {

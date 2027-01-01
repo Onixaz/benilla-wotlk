@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{ComboBank, EquippedRow, PlayerTest};
 
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 /// `SPELL_AURA_COMPREHEND_LANGUAGE`, the aura the known test walks without a language spell
 /// (`0x6e0700`).
@@ -188,7 +188,7 @@ impl PlayerStateLive<'_, '_> {
         guid: u64,
         names: Option<&crate::names::NameCache>,
         name_waits: Option<&mut crate::names::NameWaits>,
-        commands: Option<&crate::net::NetCommands>,
+        commands: Option<&benilla_session::net::NetCommands>,
     ) {
         let (Some(names), Some(commands)) = (names, commands) else {
             return;
@@ -213,7 +213,7 @@ pub(crate) fn player_info_landed(world: &mut World, guid: u64, named: bool) {
     }
     // The update's unit lookup (`0x512b1b`, type mask 8): only a held unit's tooltip refreshes.
     let held = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid).copied())
         .and_then(|e| world.get::<ObjectStore>(e))
         .is_some_and(|s| s.0.is_unit());

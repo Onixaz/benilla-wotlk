@@ -13,8 +13,8 @@ use bevy::prelude::*;
 
 use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 use crate::target::Selection;
+use benilla_session::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 
 use super::pets;
 use super::GroupState;
@@ -501,7 +501,7 @@ pub(crate) struct PartyDrain<'w, 's> {
     names: Res<'w, NameCache>,
     name_waits: Option<ResMut<'w, crate::names::NameWaits>>,
     /// The active player's guid, kept through a worldport (`0x6d9002`).
-    active: Option<Res<'w, crate::net::SelfGuid>>,
+    active: Option<Res<'w, benilla_session::net::SelfGuid>>,
     self_q: Query<'w, 's, &'static Guid, With<SelfPlayer>>,
     commands: Res<'w, NetCommands>,
     /// The Grouping flag `InviteUnit` sets and sends ahead of its refusal (`0x6d430c`).
@@ -523,7 +523,7 @@ pub(crate) struct MarkedUnit<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
 }
 
 impl MarkedUnit<'_, '_> {
@@ -765,7 +765,7 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                         let own = marked.me.iter().next();
                         let player = store.0.object_type()
                             == Some(benilla_protocol::messages::ObjectType::Player);
-                        let empty = crate::net::Reputations::default();
+                        let empty = benilla_session::net::Reputations::default();
                         if own.is_some()
                             && Some(guid) != self_guid
                             && player
@@ -2096,7 +2096,7 @@ mod tests {
         index.0.insert(member(1), alice);
         index.0.insert(0xCA401, carol);
         world.insert_resource(index);
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         {
             let mut names = world.resource_mut::<NameCache>();
             names.insert_player(ME, "Me".into(), None);
@@ -2299,7 +2299,7 @@ mod tests {
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<crate::ui_chat::ChatLog>();
         // Logged in, but no player entity: the loading screen after `SMSG_NEW_WORLD`.
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         world
             .resource_mut::<NameCache>()
             .insert_player(ME, "Me".into(), None);
@@ -2357,7 +2357,7 @@ mod tests {
     fn a_grouped_logout_reads_the_group_until_the_next_game_init() {
         let mut app = crate::game_plugins::schedule_tests::headless_client();
         let world = app.world_mut();
-        world.resource_mut::<crate::net::SelfGuid>().0 = Some(ME);
+        world.resource_mut::<benilla_session::net::SelfGuid>().0 = Some(ME);
         {
             let mut names = world.resource_mut::<NameCache>();
             names.insert_player(ME, "Me".into(), None);
@@ -2396,7 +2396,7 @@ mod tests {
                 end: benilla_protocol::SessionEnd::LoggedOut,
             }],
         );
-        assert_eq!(world.resource::<crate::net::SelfGuid>().0, None);
+        assert_eq!(world.resource::<benilla_session::net::SelfGuid>().0, None);
         crate::ui_script::live::with_live_world(world, |s| {
             s.fire_event("PLAYER_LEAVING_WORLD", Vec::new());
             s.fire_event("PLAYER_LOGOUT", Vec::new());
@@ -2463,7 +2463,7 @@ mod tests {
             ],
         );
         crate::ui_script::live::UiEvents::run_steps(world);
-        world.run_schedule(OnEnter(crate::char_select::ClientState::InWorld));
+        world.run_schedule(OnEnter(benilla_session::char_select::ClientState::InWorld));
         let group = world.resource::<GroupState>();
         assert!(group.in_group, "login-burst group list survives entry");
         assert_eq!(group.party.len(), 1);

@@ -14,8 +14,8 @@ use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
 use crate::names::{CreatureRecord, NameCache};
-use crate::net::{NetEntity, ObjectStore};
 use crate::ui_pet_stats::PetFamilyTables;
+use benilla_session::net::{NetEntity, ObjectStore};
 
 use super::Creatures;
 

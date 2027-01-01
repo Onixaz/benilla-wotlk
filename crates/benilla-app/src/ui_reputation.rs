@@ -19,11 +19,10 @@ use benilla_protocol::messages::FACTION_LIST_LEN;
 use benilla_protocol::{ObjectFields, SessionEvent, SessionEventKind};
 use benilla_ui::script::{FactionEntry, FactionFlag, FactionList, FactionTable, ReputationSend};
 
-use crate::char_select::ClientState;
-use crate::net::{
-    ClientCommand, FactionSlots, NetCommands, NetHandlerApp, ObjectStore, Reputations,
-};
+use crate::net::NetHandlerApp;
 use crate::target::Factions;
+use benilla_session::char_select::ClientState;
+use benilla_session::net::{ClientCommand, FactionSlots, NetCommands, ObjectStore, Reputations};
 
 /// Rank `r` spans `RANK_BOUNDS[r]..RANK_BOUNDS[r + 1]`, the client's table at `0xa2d2fc`, the edges
 /// [`benilla_formats::reputation_rank`] ranks by. The Lua `standingID` is the rank plus one.
@@ -304,8 +303,8 @@ impl FactionTable for AppFactions<'_> {
 
 /// The active player's entity in `world`.
 fn active_entity(world: &World) -> Option<Entity> {
-    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
-    let index = world.get_resource::<crate::net::GuidIndex>()?;
+    let guid = world.get_resource::<benilla_session::net::SelfGuid>()?.0?;
+    let index = world.get_resource::<benilla_session::net::GuidIndex>()?;
     index.0.get(&guid).copied()
 }
 

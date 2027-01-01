@@ -8,8 +8,8 @@ use bevy::prelude::*;
 use std::collections::HashMap;
 use std::sync::RwLock;
 
-use crate::net::{ClientCommand, NetCommands};
-use crate::query_cache::QueryCache;
+use benilla_session::net::{ClientCommand, NetCommands};
+use benilla_session::query_cache::QueryCache;
 
 /// `Lock.dbc`: decides use against cast, and which `LockType` the opener spell must match.
 #[derive(Resource)]
@@ -156,7 +156,7 @@ impl crate::wdb::Persisted for GameObjectTemplates {
     }
 }
 
-impl crate::query_cache::AskOnce for GameObjectTemplates {
+impl benilla_session::query_cache::AskOnce for GameObjectTemplates {
     fn clear_pending(&mut self) {
         self.templates.clear_pending();
         // `entry_of` is object state, not an ask: the world-entry clear runs after the drain that
@@ -374,7 +374,7 @@ impl GameObjectTemplates {
     pub(crate) fn peek_name(
         &self,
         guid: u64,
-        store: Option<&crate::net::ObjectStore>,
+        store: Option<&benilla_session::net::ObjectStore>,
     ) -> Option<&str> {
         self.get(guid)
             .or_else(|| {
@@ -592,7 +592,7 @@ mod tests {
     /// boat created in that drain must stay keyed through it, or it never arms and stays hidden.
     #[test]
     fn a_boat_created_with_the_world_entry_keeps_its_entry() {
-        use crate::query_cache::AskOnce;
+        use benilla_session::query_cache::AskOnce;
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
         let mut t = GameObjectTemplates::default();

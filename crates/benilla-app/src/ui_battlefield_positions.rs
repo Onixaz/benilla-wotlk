@@ -15,9 +15,9 @@ use benilla_protocol::messages::{BattlefieldPosition, BattlefieldPositions as Po
 use benilla_ui::script::{BattlefieldFlagLive, BattlefieldPositionLive, WorldMapPoint};
 
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, ObjectStore};
 use crate::ui_battlefield::BattlefieldQueue;
 use crate::ui_party::GroupState;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore};
 
 /// `RequestBattlefieldPositions` (`0x54cf60`) sends at most once per 5000 ms.
 pub(crate) const REQUEST_THROTTLE: Duration = Duration::from_millis(5000);

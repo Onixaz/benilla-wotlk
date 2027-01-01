@@ -10,9 +10,9 @@ use bevy::prelude::*;
 use super::{push_container, LootState};
 use crate::entities::ItemDisplays;
 use crate::items::{Items, RecordWait, RecordWaits, RollCatalogs};
-use crate::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
 use crate::tutorial::id;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
 /// `OBJECT_FIELD_TYPE`'s player bit: the push names a player object or shows nothing (`0x5239be`).
 const TYPEMASK_PLAYER: u32 = 0x10;
@@ -245,7 +245,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use crossbeam_channel::Receiver;
 
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
 
     const ME: u64 = 0x2A;
     const THEM: u64 = 0xFF;

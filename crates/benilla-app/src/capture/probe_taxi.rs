@@ -13,10 +13,10 @@ use benilla_formats::{load_taxi_nodes, load_taxi_path_nodes};
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
-use crate::net::{ClientCommand, Guid, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use crate::ui_taxi::TaxiState;
 use benilla_assets::{LockRecover, WorldAssets};
+use benilla_session::net::{ClientCommand, Guid, NetEntity, ObjectStore, SelfPlayer};
 
 /// The flight under test: Stormwind (node 2) to Sentinel Hill (node 4), TaxiPath 6.
 const SRC_NODE: u32 = 2;
@@ -145,7 +145,7 @@ fn taxi_probe(
     taxi: Res<TaxiState>,
     units: Query<(&Guid, &NetEntity, &ObjectStore, &Transform), Without<SelfPlayer>>,
     drivers: Query<&crate::creature_anim::AnimDriver>,
-    net: Res<crate::net::NetCommands>,
+    net: Res<benilla_session::net::NetCommands>,
     collision: benilla_world::collision::WorldCollision,
 ) {
     let Ok((self_entity, self_guid, self_store, self_tf, mount_child)) = self_player.single()
@@ -167,7 +167,7 @@ fn taxi_probe(
                 format!(".go xyz {x} {y} {z} 0"),
             ] {
                 let _ = net.0.send(ClientCommand::Chat {
-                    kind: crate::net::ChatKind::Say,
+                    kind: benilla_session::net::ChatKind::Say,
                     target: None,
                     text: text.into(),
                     language: None,

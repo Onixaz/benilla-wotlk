@@ -10,16 +10,15 @@
 //! Only an unattended run ([`crate::run_mode::unattended`]) reconnects, because a client that
 //! re-authenticates takes the account back from whoever displaced it.
 
-pub(crate) mod queue;
-
 use std::sync::atomic::Ordering;
 
 use bevy::prelude::*;
 
-use crate::char_select::ClientState;
-use crate::net::{
-    DisconnectedMessage, LoginAbandon, LoginFailedMessage, LoginQueuedMessage, LoginRequest,
-    LoginSubmit, WorldAuthMessage,
+use crate::net::DisconnectedMessage;
+use benilla_session::char_select::ClientState;
+use benilla_session::net::io::LoginRequest;
+use benilla_session::net::{
+    LoginAbandon, LoginFailedMessage, LoginQueuedMessage, LoginSubmit, WorldAuthMessage,
 };
 
 /// The silent resubmit's pacing after a transport failure or a lost session.
@@ -113,7 +112,7 @@ pub(super) struct Attempt<'w> {
     pub(super) intent: ResMut<'w, LoginIntent>,
     submit: Res<'w, LoginSubmit>,
     abandon: Res<'w, LoginAbandon>,
-    realmlist: Res<'w, crate::realmlist::Realmlist>,
+    realmlist: Res<'w, benilla_session::realmlist::Realmlist>,
 }
 
 impl Attempt<'_> {
@@ -162,8 +161,8 @@ pub(crate) enum GlueLogin {
 pub(crate) fn answer_glue(
     mut asks: MessageReader<GlueLogin>,
     mut attempt: Attempt,
-    pick: Option<Res<crate::net::CharPick>>,
-    realm: Option<Res<crate::net::RealmChoice>>,
+    pick: Option<Res<benilla_session::net::CharPick>>,
+    realm: Option<Res<benilla_session::net::RealmChoice>>,
     state: Res<State<ClientState>>,
     mut exit: MessageWriter<AppExit>,
     mut commands: Commands,
@@ -181,7 +180,7 @@ pub(crate) fn answer_glue(
                 close_logon(&attempt.abandon, &mut attempt.intent, realm.as_deref());
                 if *state.get() == ClientState::CharSelect {
                     if let Some(pick) = pick.as_deref() {
-                        let _ = pick.0.send(crate::net::CharRequest::Abandon);
+                        let _ = pick.0.send(benilla_session::net::CharRequest::Abandon);
                     }
                     commands.set_state(ClientState::Login);
                 }
@@ -201,13 +200,13 @@ pub(crate) fn answer_glue(
 fn close_logon(
     abandon: &LoginAbandon,
     intent: &mut LoginIntent,
-    realm: Option<&crate::net::RealmChoice>,
+    realm: Option<&benilla_session::net::RealmChoice>,
 ) {
     abandon.0.fetch_add(1, Ordering::SeqCst);
     intent.in_flight = false;
     intent.clear();
     if let Some(realm) = realm {
-        let _ = realm.0.send(crate::net::RealmRequest::Close);
+        let _ = realm.0.send(benilla_session::net::RealmRequest::Close);
     }
 }
 
@@ -354,7 +353,7 @@ pub(crate) fn to_select_on_auth(
     state: Res<State<ClientState>>,
     mut next: ResMut<NextState<ClientState>>,
     abandon: Option<Res<LoginAbandon>>,
-    pick: Option<Res<crate::net::CharPick>>,
+    pick: Option<Res<benilla_session::net::CharPick>>,
 ) {
     // A message of an attempt a Cancel or a disconnect has passed since is not an edge: the
     // reference drops the socket there, so the session that parked behind the screen's back is
@@ -370,7 +369,7 @@ pub(crate) fn to_select_on_auth(
     }
     if stale && *state.get() == ClientState::Login {
         if let Some(pick) = pick.as_deref() {
-            let _ = pick.0.send(crate::net::CharRequest::Abandon);
+            let _ = pick.0.send(benilla_session::net::CharRequest::Abandon);
         }
     }
     if !edge {
@@ -404,8 +403,8 @@ mod tests {
         app.init_resource::<Time>()
             .init_resource::<LoginIntent>()
             // Not `Realmlist::default()`, which reads `$WOW_HOST` from the shell.
-            .insert_resource(crate::realmlist::Realmlist::unpinned(
-                crate::realmlist::DEFAULT_REALMLIST,
+            .insert_resource(benilla_session::realmlist::Realmlist::unpinned(
+                benilla_session::realmlist::DEFAULT_REALMLIST,
             ))
             .insert_resource(LoginSubmit(tx))
             .insert_resource(LoginAbandon(std::sync::Arc::new(
@@ -526,7 +525,7 @@ mod tests {
             .insert_resource(LoginAbandon(std::sync::Arc::new(
                 std::sync::atomic::AtomicU64::new(1),
             )))
-            .insert_resource(crate::net::CharPick(tx.into()))
+            .insert_resource(benilla_session::net::CharPick(tx.into()))
             .init_resource::<LoginIntent>()
             .add_message::<WorldAuthMessage>()
             .add_systems(Update, to_select_on_auth);
@@ -539,7 +538,10 @@ mod tests {
             "a stale edge"
         );
         assert!(
-            matches!(rx.try_recv(), Ok(crate::net::CharRequest::Abandon)),
+            matches!(
+                rx.try_recv(),
+                Ok(benilla_session::net::CharRequest::Abandon)
+            ),
             "the parked session is abandoned"
         );
         app.world_mut().write_message(auth(1));
@@ -581,7 +583,7 @@ mod tests {
     fn a_submitted_attempt_carries_the_configured_realmlist() {
         let (mut app, requests) = policy_app();
         app.world_mut()
-            .insert_resource(crate::realmlist::Realmlist::unpinned(
+            .insert_resource(benilla_session::realmlist::Realmlist::unpinned(
                 "logon.example.org:3725",
             ));
         {
@@ -599,7 +601,7 @@ mod tests {
         );
 
         app.world_mut()
-            .insert_resource(crate::realmlist::Realmlist::unpinned(
+            .insert_resource(benilla_session::realmlist::Realmlist::unpinned(
                 "elsewhere.example.org",
             ));
         {

@@ -11,12 +11,12 @@ use bevy::prelude::*;
 
 use crate::creature_anim::select::unify;
 use crate::creature_anim::{move_flags, Engaged};
-use crate::net::{
-    current_speed, CreatureSwimming, Embodied, GuidIndex, ObjectStore, RemoteMotion, Reputations,
-    SelfPlayer, Spline, UnitMoveModes, UnitSpeeds,
-};
+use crate::net::{CreatureSwimming, RemoteMotion, Spline, UnitMoveModes};
 use crate::player::Player;
 use crate::target::{can_assist, Factions};
+use benilla_session::net::{
+    current_speed, Embodied, GuidIndex, ObjectStore, Reputations, SelfPlayer, UnitSpeeds,
+};
 
 /// The descriptor's default combat reach, before a unit's store streams.
 pub(crate) const DEFAULT_REACH: f32 = 1.5;
@@ -184,7 +184,7 @@ impl RangeUnits<'_, '_> {
 mod tests {
     use super::*;
     use crate::creature_anim::move_flags as f;
-    use crate::net::UnitSpeeds;
+    use benilla_session::net::UnitSpeeds;
 
     fn speeds() -> MoveSpeeds {
         MoveSpeeds {
@@ -446,8 +446,8 @@ mod tests {
                 MoveFlags::empty()
             }));
             world.init_resource::<crate::spell::AutoSelfCast>();
-            world.insert_resource(crate::net::Reputations::default());
-            world.insert_resource(crate::net::SelfGuid(Some(ME)));
+            world.insert_resource(benilla_session::net::Reputations::default());
+            world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
             let run = UnitSpeeds(speeds());
             world.spawn((
                 SelfPlayer,

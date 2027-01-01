@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{npc_create, pin, self_values, Rig, ME, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 /// The banker the refusal scenario opens.
 const BANKER: u64 = 0xF130_0000_0200_0001;
@@ -300,7 +300,11 @@ fn the_idle_lists_order_after_a_login_a_reload_and_an_attack() {
         ],
         2,
     );
-    let mob = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
+    let mob = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&MOB];
     {
         let mut selection = rig
             .app
@@ -447,7 +451,11 @@ fn prey_ahead(rig: &mut Rig, yards: f32) {
         ],
         2,
     );
-    let prey = rig.app.world().resource::<crate::net::GuidIndex>().0[&PREY];
+    let prey = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&PREY];
     let mut selection = rig
         .app
         .world_mut()
@@ -820,7 +828,7 @@ fn the_idle_sit_leaves_in_the_ui_idles_turn() {
             .filter_map(|c| match c {
                 ClientCommand::StandStateChange { state } => Some(format!("stand {state}")),
                 ClientCommand::Chat {
-                    kind: crate::net::ChatKind::Afk,
+                    kind: benilla_session::net::ChatKind::Afk,
                     ..
                 } => Some("afk".to_string()),
                 _ => None,
@@ -1006,7 +1014,7 @@ fn an_afk_players_move_key_clears_the_afk_ahead_of_the_move_start() {
             matches!(
                 c,
                 ClientCommand::Chat {
-                    kind: crate::net::ChatKind::Afk,
+                    kind: benilla_session::net::ChatKind::Afk,
                     ..
                 }
             )
@@ -1312,11 +1320,11 @@ fn the_melee_enter_clears_the_auto_ranged_reason() {
     let place = |rig: &mut Rig, yards: f32| {
         let world = rig.app.world_mut();
         let me = world
-            .query_filtered::<&Transform, With<crate::net::SelfPlayer>>()
+            .query_filtered::<&Transform, With<benilla_session::net::SelfPlayer>>()
             .single(world)
             .unwrap()
             .translation;
-        let prey = world.resource::<crate::net::GuidIndex>().0[&PREY];
+        let prey = world.resource::<benilla_session::net::GuidIndex>().0[&PREY];
         let mut t = world.get_mut::<Transform>(prey).unwrap();
         let way = (t.translation - me).normalize();
         t.translation = me + way * yards;
@@ -1387,7 +1395,11 @@ fn right_click_on_a_gossiper() -> Option<(String, Vec<&'static str>)> {
     );
     rig.run(1);
     click_sends(&rx);
-    let npc = rig.app.world().resource::<crate::net::GuidIndex>().0[&BANKER];
+    let npc = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&BANKER];
     super::input_characterization_tests::right_click(
         &mut rig,
         crate::target::PressPick {
@@ -1557,18 +1569,18 @@ fn the_chat_bubbles_world_step_against_the_world_frames_on_update() {
     };
     let world = rig.app.world_mut();
     let me = world
-        .query_filtered::<&Transform, With<crate::net::SelfPlayer>>()
+        .query_filtered::<&Transform, With<benilla_session::net::SelfPlayer>>()
         .single(world)
         .expect("our body")
         .translation;
     let speaker = world
         .spawn((
-            crate::net::NetEntity {
+            benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Unit,
                 display_id: None,
                 scale: 1.0,
             },
-            crate::net::Guid(SPEAKER),
+            benilla_session::net::Guid(SPEAKER),
             Transform::from_translation(me + Vec3::new(5.0, 0.0, 0.0)),
         ))
         .id();
@@ -1694,18 +1706,18 @@ fn the_bubbles_render_reads_the_world_steps_set_of_the_same_frame() {
     };
     let world = rig.app.world_mut();
     let me = world
-        .query_filtered::<&Transform, With<crate::net::SelfPlayer>>()
+        .query_filtered::<&Transform, With<benilla_session::net::SelfPlayer>>()
         .single(world)
         .expect("our body")
         .translation;
     let speaker = world
         .spawn((
-            crate::net::NetEntity {
+            benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Unit,
                 display_id: None,
                 scale: 1.0,
             },
-            crate::net::Guid(SPEAKER),
+            benilla_session::net::Guid(SPEAKER),
             Transform::from_translation(me + Vec3::new(0.0, 0.0, 4.0)),
         ))
         .id();

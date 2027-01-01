@@ -32,12 +32,11 @@ use crate::creature_anim::{move_flags, AnimSoundEvent, MovementState};
 use crate::entities::mount::{MountBody, MountChild};
 use crate::entities::{BoneAttach, VisualAttached};
 use crate::go_templates::GameObjectTemplates;
-use crate::net::{
-    CreatureSwimming, Guid, NetEntity, RemoteMotion, Spline, UnitMoveModes, UnitSpeeds,
-};
+use crate::net::{CreatureSwimming, RemoteMotion, Spline, UnitMoveModes};
 use crate::transport::{CarSequence, ShipProps, Transport, TransportAnchor};
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AssetSet, LockRecover, ModelAnimations, WorldAssets};
+use benilla_session::net::{Guid, NetEntity, UnitSpeeds};
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::rig_anim::{AnimClock, AnimPlayer, RigPose};
 use benilla_world::schedule::WorldStage;
@@ -605,7 +604,7 @@ fn motion_of(
         0.0
     } else {
         match speeds {
-            Some(s) if !on_spline => crate::net::current_speed(&s.0, flags),
+            Some(s) if !on_spline => benilla_session::net::current_speed(&s.0, flags),
             _ => state.speed,
         }
     };

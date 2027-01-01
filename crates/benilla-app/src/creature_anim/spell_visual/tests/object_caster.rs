@@ -77,7 +77,7 @@ fn app(speed: f32, missile: bool) -> App {
 
 fn object(app: &mut App, mask: u32) -> Entity {
     app.world_mut()
-        .spawn(crate::net::ObjectStore(
+        .spawn(benilla_session::net::ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_OBJECT_TYPE,
                 mask,
@@ -416,13 +416,13 @@ fn a_units_item_missile_flies_its_held_item() {
         let caster = app
             .world_mut()
             .spawn((
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
                 },
                 // `UNIT_VIRTUAL_ITEM_SLOT_ID + 2`, the ranged slot.
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_OBJECT_TYPE, UNIT),
                     (
                         benilla_protocol::field::FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID + 2,
@@ -478,13 +478,13 @@ fn a_head_item_needs_the_race_row_its_sex_byte_names() {
         let caster = app
             .world_mut()
             .spawn((
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
                 },
                 // The ranged slot and `UNIT_FIELD_BYTES_0`'s sex byte.
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_OBJECT_TYPE, UNIT),
                     (
                         benilla_protocol::field::FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID + 2,

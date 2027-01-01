@@ -9,9 +9,9 @@ use benilla_world::scene_list::SceneKept;
 
 use super::*;
 use crate::entities::BoneAttach;
-use crate::net::GuidIndex;
 use crate::transport::TransportRider;
 use crate::vehicle::{Vehicle, VehicleTables, SEATED};
+use benilla_session::net::GuidIndex;
 
 const SPEAKER: u64 = 7;
 
@@ -146,8 +146,10 @@ fn the_range_is_strict_and_from_our_player() {
     place(&mut app, 24.99);
     assert_eq!(alpha(&mut app, 6), Some(1.0), "within them");
     // The body the camera rides is not who listens.
-    app.world_mut()
-        .spawn((crate::net::Embodied, Transform::from_xyz(500.0, 0.0, 0.0)));
+    app.world_mut().spawn((
+        benilla_session::net::Embodied,
+        Transform::from_xyz(500.0, 0.0, 0.0),
+    ));
     assert_eq!(alpha(&mut app, 6), Some(1.0));
     let world = app.world_mut();
     let me = world

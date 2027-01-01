@@ -23,9 +23,10 @@ use benilla_ui::script::{
 use crate::entities::ItemDisplays;
 use crate::items::{Items, RecordWait, RecordWaits};
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 mod invoice;
 mod net;
@@ -461,7 +462,12 @@ pub(crate) struct MailLookups<'w, 's> {
     states: Res<'w, crate::world_state::WorldStates>,
     commands: Res<'w, NetCommands>,
     objects: Objects<'w, 's>,
-    self_q: Query<'w, 's, (&'static ObjectStore, &'static crate::net::Guid), With<SelfPlayer>>,
+    self_q: Query<
+        'w,
+        's,
+        (&'static ObjectStore, &'static benilla_session::net::Guid),
+        With<SelfPlayer>,
+    >,
 }
 
 impl MailLookups<'_, '_> {

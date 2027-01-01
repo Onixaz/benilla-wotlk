@@ -4,13 +4,13 @@
 
 use bevy::prelude::*;
 
-use crate::net::ClientCommand;
 use crate::spell::CastCommit;
+use benilla_session::net::ClientCommand;
 
 /// `Dismount()` (`0x51d170`): alive, then the local dismount (`0x7412e0`), its send and the
 /// copy's drop or hold in the call.
 pub(crate) fn dismount(world: &mut World) {
-    let mut me = world.query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>();
+    let mut me = world.query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>();
     if me.single(world).is_ok_and(|s| !s.0.is_dead_or_ghost()) {
         crate::entities::local_dismount(world);
     }
@@ -47,7 +47,7 @@ pub(crate) fn preempt_form_cancel(world: &mut World, spell_id: u32) {
         return;
     };
     let mut q =
-        world.query_filtered::<&mut crate::net::ObjectStore, With<crate::net::SelfPlayer>>();
+        world.query_filtered::<&mut benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>();
     let Ok(mut store) = q.single_mut(world) else {
         return;
     };
@@ -76,7 +76,7 @@ pub(crate) fn cancel_aura_step(world: &mut World, spell_id: u32) {
     // without the send (`0x803270`-`0x80327b`).
     let leg = move |w: &mut World| {
         if !crate::far_sight::switch_view(w, false) {
-            if let Some(net) = w.get_resource::<crate::net::NetCommands>() {
+            if let Some(net) = w.get_resource::<benilla_session::net::NetCommands>() {
                 let _ = net.0.send(ClientCommand::CancelAura { spell_id });
             }
         }
@@ -89,7 +89,7 @@ pub(crate) fn cancel_aura_step(world: &mut World, spell_id: u32) {
 
 /// Whether `0x803173`-`0x803209` blocks canceling `spell_id` on the active player's current form.
 fn is_form_cancel_blocked(world: &mut World, spell_id: u32) -> bool {
-    let mut q = world.query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>();
+    let mut q = world.query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>();
     let Ok(store) = q.single(world) else {
         return false;
     };
@@ -117,7 +117,7 @@ fn takes_far_sight_leg(world: &World, spell_id: u32) -> bool {
 /// Send `cmd` once the raises queued before it have reached their listeners; at once with no queue.
 pub(crate) fn send_after_raises(world: &mut World, cmd: ClientCommand) {
     let send = move |w: &mut World| {
-        if let Some(net) = w.get_resource::<crate::net::NetCommands>() {
+        if let Some(net) = w.get_resource::<benilla_session::net::NetCommands>() {
             let _ = net.0.send(cmd);
         }
     };

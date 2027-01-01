@@ -21,8 +21,8 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
 use super::probes::ProbeClock;
-use crate::net::SelfPlayer;
 use crate::ui_models::{TileFrameCamera, TileRoot, UiModelTiles};
+use benilla_session::net::SelfPlayer;
 
 /// The file framed. `Creature\Wolf\Wolf.m2` carries two cameras (`benilla-extract m2cam`: index
 /// 0 type 0, eye `(1.6927, 0.7238, 0.8837)`, fov `0.95002`; index 1 type 1, eye

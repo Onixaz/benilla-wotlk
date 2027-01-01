@@ -12,7 +12,7 @@ use benilla_protocol::ObjectFields;
 use super::super::skin_composite::{land_skin_composites, SkinKey};
 use super::super::{Equipment, ItemDisplays};
 use super::*;
-use crate::net::NetEntity;
+use benilla_session::net::NetEntity;
 
 /// The one character-body display every arrival wears.
 const BODY: u32 = 42;
@@ -383,9 +383,10 @@ fn a_healed_rig_rebuilds_its_body_in_the_same_frame() {
         .resource_mut::<SkinComposites>()
         .done
         .clear();
-    app.world_mut()
-        .entity_mut(player)
-        .insert((crate::net::Guid(7), benilla_world::rig_palette::RigStarved));
+    app.world_mut().entity_mut(player).insert((
+        benilla_session::net::Guid(7),
+        benilla_world::rig_palette::RigStarved,
+    ));
     app.world_mut()
         .run_system_once(super::super::live_display::heal_rig_starved)
         .expect("the heal runs");

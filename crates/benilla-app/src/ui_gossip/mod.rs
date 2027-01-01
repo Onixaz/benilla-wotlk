@@ -14,10 +14,10 @@ use benilla_ui::script::{GossipOptionView, GossipQuestRow, GossipRead};
 
 use crate::creature_anim::QueueNpcEmotes;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 use crate::ui_quest::{row_is_active, row_is_one_click};
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
+use benilla_session::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 
 /// The gossip globals, plus the NPC-text records by id, which outlive them. The cache holds whole
 /// records: the reference draws the greeting afresh at each draw, from the NPC's gender and a roll.
@@ -478,7 +478,7 @@ mod tests {
         if own_player {
             let fields = benilla_protocol::ObjectFields::from_pairs(&[(2, 0x19)]);
             let me = app.world_mut().spawn(ObjectStore(fields)).id();
-            app.insert_resource(crate::net::SelfGuid(Some(ME)));
+            app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
             app.world_mut().resource_mut::<GuidIndex>().0.insert(ME, me);
         }
         let row = |quest_id, icon| QuestOption {

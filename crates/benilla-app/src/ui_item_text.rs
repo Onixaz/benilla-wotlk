@@ -7,8 +7,9 @@ use bevy::prelude::*;
 use crate::go_templates::GameObjectTemplates;
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, Objects};
-use crate::query_cache::QueryCache;
+use crate::net::Objects;
+use benilla_session::net::{ClientCommand, NetCommands};
+use benilla_session::query_cache::QueryCache;
 
 /// `ITEM_FIELD_FLAGS & 0x2`: the item was read once, so it shows with no read check.
 const ITEM_FIELD_FLAG_TRANSLATED: u32 = 0x2;
@@ -37,7 +38,7 @@ impl crate::wdb::Persisted for PageTexts {
     }
 }
 
-impl crate::query_cache::AskOnce for PageTexts {
+impl benilla_session::query_cache::AskOnce for PageTexts {
     fn clear_pending(&mut self) {
         self.pages.clear_pending();
     }
@@ -78,7 +79,7 @@ impl crate::wdb::Persisted for LetterTexts {
     }
 }
 
-impl crate::query_cache::AskOnce for LetterTexts {
+impl benilla_session::query_cache::AskOnce for LetterTexts {
     fn clear_pending(&mut self) {
         self.texts.clear_pending();
     }
@@ -191,14 +192,14 @@ mod net {
         };
         debug!("item text: read check passed for {item:#x}");
         let entity = world
-            .get_resource::<crate::net::GuidIndex>()
+            .get_resource::<benilla_session::net::GuidIndex>()
             .and_then(|i| i.0.get(&item).copied());
         let Some(entity) = entity else {
             return;
         };
         let mut state = bevy::ecs::system::SystemState::<(
-            Query<&mut crate::net::ObjectStore>,
-            MessageWriter<crate::net::FieldChanged>,
+            Query<&mut benilla_session::net::ObjectStore>,
+            MessageWriter<benilla_session::net::FieldChanged>,
         )>::new(world);
         let (mut stores, mut edges) = state.get_mut(world);
         let Ok(mut store) = stores.get_mut(entity) else {
@@ -209,7 +210,7 @@ mod net {
             benilla_protocol::field::FIELD_ITEM_FLAGS,
             flags,
         )]);
-        crate::net::merge_store_fields(&mut store.0, delta, entity, item, |e| {
+        benilla_session::net::merge_store_fields(&mut store.0, delta, entity, item, |e| {
             edges.write(e);
         });
         state.apply(world);
@@ -249,7 +250,7 @@ mod net {
             return;
         };
         let held = world
-            .get_resource::<crate::net::GuidIndex>()
+            .get_resource::<benilla_session::net::GuidIndex>()
             .is_some_and(|i| i.0.contains_key(&guid));
         if benilla_protocol::guid::is_gameobject(guid) && held {
             debug!("item text: read gameobject page {guid:#x}");
@@ -363,10 +364,18 @@ pub(crate) struct ItemTextCtx<'w, 's> {
     me: Query<
         'w,
         's,
-        (&'static crate::net::ObjectStore, &'static crate::net::Guid),
-        With<crate::net::SelfPlayer>,
+        (
+            &'static benilla_session::net::ObjectStore,
+            &'static benilla_session::net::Guid,
+        ),
+        With<benilla_session::net::SelfPlayer>,
     >,
-    my_auras: Query<'w, 's, &'static crate::unit_auras::UnitAuras, With<crate::net::SelfPlayer>>,
+    my_auras: Query<
+        'w,
+        's,
+        &'static crate::unit_auras::UnitAuras,
+        With<benilla_session::net::SelfPlayer>,
+    >,
     items: Option<Res<'w, Items>>,
     go_templates: Option<Res<'w, GameObjectTemplates>>,
     pages: Option<Res<'w, PageTexts>>,
@@ -704,7 +713,7 @@ pub(crate) fn set_item(world: &mut World, guid: u64, again: bool) {
 fn read_check(world: &mut World, guid: u64) {
     let mut state = bevy::ecs::system::SystemState::<(
         Option<Objects>,
-        Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+        Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
         Option<Res<NetCommands>>,
     )>::new(world);
     let (objects, me, commands) = state.get(world);

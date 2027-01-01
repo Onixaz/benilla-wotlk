@@ -10,8 +10,8 @@ use benilla_protocol::messages::{
     PET_COMMAND_FOLLOW, PET_COMMAND_STAY, PET_REACT_AGGRESSIVE, PET_STATE_VEHICLE,
 };
 
-use crate::net::{ClientCommand, Guid, GuidIndex};
 use crate::target::UNIT_FLAG_POSSESSED;
+use benilla_session::net::{ClientCommand, Guid, GuidIndex};
 
 use super::press_tests::{
     claw, latched, owned_pet, owned_pet_with, pet_actions, player_with, rig, Rig, CHARMEDBY, CLAW,
@@ -71,7 +71,7 @@ fn scene() -> Rig {
         .spawn((
             Guid(FOE),
             Transform::default(),
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
             ])),
@@ -679,7 +679,7 @@ fn a_dead_pet_is_still_usable() {
 fn the_predicate_reads_exactly_the_reference_fields() {
     use super::usable::actions_usable;
     let store = |fields: &[(u16, u32)]| {
-        crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(fields))
+        benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(fields))
     };
     let bar = PetBar {
         spells: benilla_protocol::messages::PetSpells {
@@ -804,7 +804,7 @@ fn a_slot_is_usable_as_its_kind_and_the_spells_exemptions_say() {
     let spell = PetActionEntry::from(CLAW | (u32::from(PET_ACT_ENABLED) << 24));
     let mut d = benilla_formats::SpellDisplay::default();
     let pet = owned_pet();
-    let walk_ok = |_: &benilla_formats::SpellDisplay, _: &crate::net::ObjectStore| true;
+    let walk_ok = |_: &benilla_formats::SpellDisplay, _: &benilla_session::net::ObjectStore| true;
 
     assert!(slot_usable(order, None, true, None, walk_ok));
     assert!(!slot_usable(order, None, false, Some(&pet), walk_ok));
@@ -1067,7 +1067,7 @@ fn two_foes_with(word: u32) -> Rig {
         .spawn((
             Guid(NAMED),
             Transform::from_xyz(5.0, 0.0, 0.0),
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 // `OBJECT_FIELD_TYPE`, a player's: the mouseover token takes a unit.
                 (2, 0x19),
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
@@ -1205,9 +1205,11 @@ fn cast_pet_action_attack_at_a_friend_goes_at_the_selection() {
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
                     (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
                 ];
-                world.entity_mut(foe).insert(crate::net::ObjectStore(
-                    benilla_protocol::ObjectFields::from_pairs(&dead),
-                ));
+                world
+                    .entity_mut(foe)
+                    .insert(benilla_session::net::ObjectStore(
+                        benilla_protocol::ObjectFields::from_pairs(&dead),
+                    ));
             }
         }
         ui(&mut rig, |s| s.run("CastPetAction(3, 'player')").unwrap());
@@ -1302,7 +1304,7 @@ fn a_pet_slot_reads_the_aura_spells_of_the_pet_and_its_target() {
         .spawn((
             Guid(FOE),
             Transform::default(),
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_HEALTH,
                 100,
             )])),
@@ -1355,7 +1357,7 @@ fn a_pet_slot_walk_ignores_control_and_reads_the_map() {
         })
     };
     let world = rig.app.world_mut();
-    world.insert_resource(crate::net::ControlFlag(false));
+    world.insert_resource(benilla_session::net::ControlFlag(false));
     world.insert_resource(benilla_assets::MapCatalogRes(
         benilla_formats::MapCatalog::from_instance_types([(0, 0), (559, 4)]),
     ));

@@ -6,11 +6,12 @@ use bevy::prelude::*;
 
 use super::{StableOpen, SPELL_AURA_OPEN_STABLE};
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp, SelfPlayer};
+use crate::net::NetHandlerApp;
 use crate::ui_action::{Spells, UiError};
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
 use crate::unit_auras::UnitAuras;
+use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
 
 /// Register the stable handlers and the session-end listener.
 pub(super) fn register(app: &mut App) {
@@ -258,10 +259,11 @@ mod tests {
         }];
         list_stabled_pets(0x42, 1, rows, &mut StableOpen::default(), &mut names);
         let pet = 0xF140_0000_0700_002A;
-        let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-            (benilla_protocol::field::FIELD_UNIT_PETNUMBER, 7),
-            (benilla_protocol::field::FIELD_UNIT_PET_NAME_TIMESTAMP, 100),
-        ]));
+        let store =
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_UNIT_PETNUMBER, 7),
+                (benilla_protocol::field::FIELD_UNIT_PET_NAME_TIMESTAMP, 100),
+            ]));
         assert_eq!(
             names.resolve_unit(pet, Some(&store), &commands),
             Some("Rex")

@@ -1001,7 +1001,7 @@ fn place_tiles(
             &TileFrameCamera,
             Option<&ModelSlotView>,
         ),
-        Without<crate::net::ObjectStore>,
+        Without<benilla_session::net::ObjectStore>,
     >,
     mut roots: Query<
         (
@@ -1014,7 +1014,7 @@ fn place_tiles(
         (
             With<TileRoot>,
             Without<TileFrameCamera>,
-            Without<crate::net::ObjectStore>,
+            Without<benilla_session::net::ObjectStore>,
         ),
     >,
     mut parts: Query<

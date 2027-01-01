@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use benilla_protocol::EntityKind;
 
-use crate::net::{NetEntity, ObjectStore};
+use benilla_session::net::{NetEntity, ObjectStore};
 
 use super::{Creatures, GameObjects};
 

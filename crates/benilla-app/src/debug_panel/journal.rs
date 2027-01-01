@@ -9,8 +9,8 @@ use bevy_egui::{egui, EguiContexts};
 
 use crate::creature_anim::{CastEvent, CastEventKind};
 use crate::debug_panel::{overlay_text, OVERLAY_FILL, OVERLAY_TEXT_DIM};
-use crate::net::{Guid, NetCommands, SelfGuid};
 use crate::ui_action::Spells;
+use benilla_session::net::{Guid, NetCommands, SelfGuid};
 
 use crate::ui_script::InspectMode;
 

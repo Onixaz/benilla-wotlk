@@ -5,8 +5,8 @@
 
 use bevy::prelude::*;
 
-use crate::net::{GuidIndex, ObjectStore, SelfPlayer};
 use crate::script_calls::step_ran;
+use benilla_session::net::{GuidIndex, ObjectStore, SelfPlayer};
 
 use super::approach::{Approach, AutoMove};
 use super::mover_sync::end_auto_move;
@@ -95,8 +95,8 @@ mod tests {
     use super::super::movement_net::{Outgoing, Sent};
     use super::super::{approach, mover_sync, Player};
     use super::*;
-    use crate::net::{Embodied, Guid, MoveKind, NetEntity, SelfGuid};
     use crate::spell::{AutoRepeatActive, PendingCast, PendingRecord};
+    use benilla_session::net::{Embodied, Guid, MoveKind, NetEntity, SelfGuid};
 
     const ME: u64 = 0x10;
     const MOB: u64 = 0xF130_0000_0000_0099;
@@ -129,7 +129,7 @@ mod tests {
             let world = app.world_mut();
             world.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
             let (tx, _) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             world.insert_resource(SelfGuid(Some(ME)));
             let row = |attributes| benilla_formats::SpellDisplay {
                 attributes,

@@ -433,8 +433,8 @@ fn a_follow_begun_between_frames_reaches_control_in_the_second_frame() {
 fn a_feign_while_following_with_a_key_held_holds_the_stop() {
     use super::characterization_tests::self_values;
     use super::input_characterization_tests::{airborne, key_body, moves, started};
-    use crate::net::MoveKind;
     use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+    use benilla_session::net::MoveKind;
     const MID: u64 = 0x23;
     let Some((mut rig, rx)) = Rig::login_tapped(
         Vec::new(),
@@ -505,8 +505,8 @@ fn a_move_key_then_a_follow_in_one_call_keeps_the_follow() {
 fn a_follow_after_a_feign_walks_at_once() {
     use super::characterization_tests::self_values;
     use super::input_characterization_tests::{moves, uncovered};
-    use crate::net::MoveKind;
     use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+    use benilla_session::net::MoveKind;
     const MID: u64 = 0x23;
     let Some((mut rig, rx)) = Rig::login_tapped(
         Vec::new(),

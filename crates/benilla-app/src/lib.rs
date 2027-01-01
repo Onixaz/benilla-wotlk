@@ -116,7 +116,6 @@ mod query_cache;
 mod quest_markers;
 mod raid_marks;
 mod ranged_flex;
-mod realm_select;
 mod realmlist;
 mod run_mode;
 mod scene_keys;

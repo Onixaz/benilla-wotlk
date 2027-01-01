@@ -777,7 +777,9 @@ fn a_per_second_cost_without_a_caster_is_no_funnel() {
     };
     let mut bar = Bar::new(flat(), vec![]);
     assert_eq!(bar.info(false), (20, true), "ours");
-    bar.0.app.insert_resource(crate::net::SelfGuid(None));
+    bar.0
+        .app
+        .insert_resource(benilla_session::net::SelfGuid(None));
     assert!(!bar.info(false).1, "no player object");
     let mut bar = Bar::new(flat(), vec![]);
     assert!(!bar.info(true).1, "no pet");

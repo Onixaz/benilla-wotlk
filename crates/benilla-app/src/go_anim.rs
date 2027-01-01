@@ -21,8 +21,8 @@ use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams, WalkedCompletion
 use benilla_world::scene_list::SceneAnimLinked;
 use bevy::prelude::*;
 
-use crate::net::{GuidIndex, ObjectStore};
 use benilla_protocol::field::gameobject_state_of;
+use benilla_session::net::{GuidIndex, ObjectStore};
 
 /// `GO_STATE_ACTIVE` (vmangos `GOState`): open, and passable.
 pub(crate) const GO_STATE_ACTIVE: u32 = 0;
@@ -284,7 +284,7 @@ fn seed_go_state(mut gos: Query<(&ObjectStore, &mut GoAnim), Added<GoAnim>>) {
 /// re-closes a looted chest. Run by [`on_values_state`] and [`on_create_state`] on the packet whose
 /// merge wrote the edges; whether it set a state.
 fn sync_wire_go_state(
-    mut edges: MessageReader<crate::net::FieldChanged>,
+    mut edges: MessageReader<benilla_session::net::FieldChanged>,
     mut live: Query<&mut GoAnim>,
 ) -> bool {
     let mut set = false;
@@ -363,7 +363,7 @@ fn on_spell_go_lock(In(ev): In<benilla_protocol::SessionEvent>, world: &mut Worl
         return;
     };
     let ours = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .is_some_and(|me| me.0 == Some(caster));
     if !ours || hits.len() != 1 {
         return;
@@ -537,7 +537,7 @@ fn on_reset_state(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World)
 type LoadedGoAnim = (
     Entity,
     &'static mut GoAnim,
-    Has<crate::net::FreshSpawn>,
+    Has<benilla_session::net::FreshSpawn>,
     Option<&'static DeferredOneShot>,
 );
 
@@ -555,7 +555,9 @@ fn arm_spawn_anim(mut commands: Commands, mut gos: Query<LoadedGoAnim, Added<GoA
             go.one_shot = Some(ANIM_SPAWN);
         }
         if fresh {
-            commands.entity(e).remove::<crate::net::FreshSpawn>();
+            commands
+                .entity(e)
+                .remove::<benilla_session::net::FreshSpawn>();
         }
     }
 }
@@ -1147,7 +1149,7 @@ mod tests {
                     ..Default::default()
                 },
                 ObjectStore(benilla_protocol::ObjectFields::default()),
-                crate::net::Guid(CRATE),
+                benilla_session::net::Guid(CRATE),
             ))
             .id();
         app.world_mut()
@@ -1506,8 +1508,8 @@ mod tests {
             .init_resource::<GuidIndex>()
             .init_resource::<benilla_assets::AnimRng>()
             .add_message::<GoStateDispatch>()
-            .add_message::<crate::net::FieldChanged>()
-            .insert_resource(crate::net::SelfGuid(Some(ME)));
+            .add_message::<benilla_session::net::FieldChanged>()
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         register_handlers(&mut app);
         let pick = SpellDisplay {
             open_lock: Some(OpenLock {
@@ -1546,7 +1548,7 @@ mod tests {
             .spawn((
                 ObjectStore(store),
                 GoAnim::seen_in(GO_STATE_READY),
-                crate::net::Guid(CHEST),
+                benilla_session::net::Guid(CHEST),
             ))
             .id();
         app.world_mut()
@@ -1586,7 +1588,7 @@ mod tests {
     fn poll(app: &mut App, chest: Entity, packets: Vec<benilla_protocol::SessionEvent>) {
         for ev in packets {
             if let benilla_protocol::SessionEvent::ObjectValues { fields, .. } = &ev {
-                crate::net::apply_fields_for_test(app.world_mut(), chest, fields.clone());
+                benilla_session::net::apply_fields_for_test(app.world_mut(), chest, fields.clone());
             }
             crate::net::handlers::dispatch(app.world_mut(), vec![ev]);
         }
@@ -1726,7 +1728,7 @@ mod tests {
                     state: Some(GO_STATE_ACTIVE),
                     ..Default::default()
                 },
-                crate::net::FreshSpawn,
+                benilla_session::net::FreshSpawn,
             ))
             .id();
         app.world_mut()
@@ -1751,7 +1753,7 @@ mod tests {
         assert!(app
             .world()
             .entity(lid)
-            .get::<crate::net::FreshSpawn>()
+            .get::<benilla_session::net::FreshSpawn>()
             .is_none());
     }
 
@@ -1770,7 +1772,7 @@ mod tests {
                 .world_mut()
                 .spawn((
                     ObjectStore(benilla_protocol::ObjectFields::default()),
-                    crate::net::FreshSpawn,
+                    benilla_session::net::FreshSpawn,
                 ))
                 .id();
             app.world_mut().resource_mut::<GuidIndex>().0.insert(GO, e);
@@ -1819,7 +1821,7 @@ mod tests {
             "the announcement arms 157 Despawn for ONE window"
         );
         assert!(
-            app.world().get::<crate::net::Guid>(go).is_some(),
+            app.world().get::<benilla_session::net::Guid>(go).is_some(),
             "the pin holds the OBJECT alive across its own destroy, not just its model"
         );
 
@@ -1830,7 +1832,7 @@ mod tests {
             "the window ended — the pin drops and the deferred destroy hands the model to the fade"
         );
         assert!(
-            app.world().get::<crate::net::Guid>(go).is_none(),
+            app.world().get::<benilla_session::net::Guid>(go).is_none(),
             "…and the deferred destroy is the teardown: the object ends as the fade begins"
         );
         assert!(

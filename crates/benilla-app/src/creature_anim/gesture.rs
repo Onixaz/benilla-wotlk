@@ -6,7 +6,7 @@
 
 use bevy::prelude::*;
 
-use crate::net::GuidIndex;
+use benilla_session::net::GuidIndex;
 
 use super::{EmoteAnim, PlaySeq};
 
@@ -251,8 +251,8 @@ mod tests {
     /// The real system over the real `Emotes.dbc`; a unit in combat plays nothing.
     #[test]
     fn a_queued_gesture_reaches_the_one_shot_player() {
-        use crate::net::{GuidIndex, ObjectStore};
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::{GuidIndex, ObjectStore};
 
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn a_gesture_over_a_cast_hold_plays_only_after_it_clears() {
         use crate::creature_anim::CastHold;
-        use crate::net::GuidIndex;
+        use benilla_session::net::GuidIndex;
 
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");

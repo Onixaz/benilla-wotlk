@@ -8,10 +8,10 @@ use std::time::Duration;
 use bevy::prelude::*;
 
 use crate::go_templates::GameObjectTemplates;
-use crate::net::{GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use crate::ui_script::live::UiEvents;
 use crate::ui_script::LeavingWorldArmed;
 use crate::world_state::WorldStates;
+use benilla_session::net::{GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 
 /// The warning's spacing, 300000 ms (`0x5285e0`).
 const WARNING_SPACING: Duration = Duration::from_millis(300_000);

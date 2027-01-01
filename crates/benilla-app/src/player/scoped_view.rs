@@ -12,8 +12,8 @@
 use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::prelude::*;
 
-use crate::net::SelfPlayer;
 use crate::ui_action::Spells;
+use benilla_session::net::SelfPlayer;
 use benilla_world::view::{WorldCamera, CAM_FOVY};
 
 /// `0x4c`, the aura name the reference's effect walk matches.

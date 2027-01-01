@@ -599,8 +599,8 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
                 map.map(|m| (m, directory)),
                 place,
             );
-            if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
-                let _ = net.0.send(crate::net::ClientCommand::ReportBug {
+            if let Some(net) = world.get_resource::<benilla_session::net::NetCommands>() {
+                let _ = net.0.send(benilla_session::net::ClientCommand::ReportBug {
                     suggestion,
                     content,
                     description,
@@ -660,8 +660,10 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
     {
         return with_world(|world| {
             if restore.is_some() {
-                if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
-                    let _ = net.0.send(crate::net::ClientCommand::SetSelection { guid });
+                if let Some(net) = world.get_resource::<benilla_session::net::NetCommands>() {
+                    let _ = net
+                        .0
+                        .send(benilla_session::net::ClientCommand::SetSelection { guid });
                 }
             }
             if spell != 0 {
@@ -675,10 +677,10 @@ fn apply_call_in_call(lua: &mlua::Lua, call: ScriptCall) -> bool {
                 );
             }
             if let Some(prev) = restore {
-                if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+                if let Some(net) = world.get_resource::<benilla_session::net::NetCommands>() {
                     let _ = net
                         .0
-                        .send(crate::net::ClientCommand::SetSelection { guid: prev });
+                        .send(benilla_session::net::ClientCommand::SetSelection { guid: prev });
                 }
             }
         })
@@ -888,146 +890,155 @@ fn answer_step(
     }
     crate::ui_script::safe_world::with_world(|world| {
         match ask.clone() {
-        HostAsk::GuildBank(request) => world
-            .run_system_cached_with(crate::ui_guild_bank::decide, request)
-            .ok()
-            .map(HostAnswer::GuildBank),
-        HostAsk::BindSwap(mv) => world
-            .run_system_cached_with(crate::ui_bind_confirm::file_swap, mv)
-            .ok()
-            .map(HostAnswer::BindIndex),
-        HostAsk::BindAutoEquip { bag, slot } => world
-            .run_system_cached_with(crate::ui_bind_confirm::file_auto_equip, (bag, slot))
-            .ok()
-            .flatten()
-            .map(HostAnswer::BindIndex),
-        // The display's chat arm runs the chat add inside the call (`0x52183c` -> `0x509dd0`);
-        // what an enclosing turn queued stays its own.
-        HostAsk::ChatLine { chat_type, text } => {
-            let earlier = world
-                .get_resource_or_init::<crate::ui_script::live::UiEvents>()
-                .set_aside();
-            crate::ui_chat::add_chat_line_in_call(world, chat_type, text);
-            crate::ui_script::live::fire_handler_events(world);
-            world
-                .resource_mut::<crate::ui_script::live::UiEvents>()
-                .put_back(earlier);
-            Some(HostAnswer::Done)
-        }
-        // The word's autorun bit, read at the call (`0x5fc198`), as this pass's syncs left it.
-        HostAsk::Autorun => Some(
-            if world
-                .get_resource::<crate::player::Player>()
-                .is_some_and(|p| p.autorun)
-            {
-                HostAnswer::Done
-            } else {
-                HostAnswer::Declined
-            },
-        ),
-        // The active player's object, read at the call (`0x4d3790` -> `0x4d4db0`).
-        HostAsk::ActivePlayer => Some(
-            if world
-                .query_filtered::<(), (
-                    With<crate::net::ObjectStore>,
-                    With<crate::net::SelfPlayer>,
-                )>()
-                .iter(world)
-                .next()
-                .is_some()
-            {
-                HostAnswer::Done
-            } else {
-                HostAnswer::Declined
-            },
-        ),
-        // `SendChatMessage` past its argument reads, every line it adds added in the call
-        // (`0x50d170`).
-        // What an enclosing turn queued stays its own.
-        HostAsk::ChatSend(send) => {
-            let earlier = world
-                .get_resource_or_init::<crate::ui_script::live::UiEvents>()
-                .set_aside();
-            let refused =
-                crate::ui_chat::input::send_chat_message(world, &UiScript::in_call(lua), send);
-            crate::ui_script::live::fire_handler_events(world);
-            world
-                .resource_mut::<crate::ui_script::live::UiEvents>()
-                .put_back(earlier);
-            Some(refused.map_or(HostAnswer::Done, HostAnswer::LuaError))
-        }
-        // A channel verb's send inside its call.
-        HostAsk::Channel(cmd) => {
-            let earlier = world
-                .get_resource_or_init::<crate::ui_script::live::UiEvents>()
-                .set_aside();
-            // The calling VM's handle: the world-entry load runs its addons with the VM out of the
-            // `World`, and their joins claim and send as any other's (`0x507c47`, `0x507cc1`).
-            let went_on =
-                crate::ui_chat::input::run_channel_command(world, UiScript::in_call(lua), cmd);
-            crate::ui_script::live::fire_handler_events(world);
-            world
-                .resource_mut::<crate::ui_script::live::UiEvents>()
-                .put_back(earlier);
-            Some(if went_on {
-                HostAnswer::Done
-            } else {
-                HostAnswer::Declined
-            })
-        }
-        // The join's profanity test on its typed name, its line shown in the call (`0x50d9c7`,
-        // `0x50d9d8`).
-        HostAsk::ProfaneChannelName(name) => Some(
-            if crate::ui_chat::input::refuse_profane_channel_name(
-                world,
-                &UiScript::in_call(lua),
-                &name,
-            ) {
-                HostAnswer::Declined
-            } else {
-                HostAnswer::Done
-            },
-        ),
-        // `guildRecruitmentChannel`'s callback inside its `SetCVar` (`0x51275f` -> `0x508260`).
-        HostAsk::GuildRecruitmentMode(mode) => {
-            let earlier = world
-                .get_resource_or_init::<crate::ui_script::live::UiEvents>()
-                .set_aside();
-            crate::ui_chat::set_guild_recruitment_mode(world, &mut UiScript::in_call(lua), mode);
-            crate::ui_script::live::fire_handler_events(world);
-            world
-                .resource_mut::<crate::ui_script::live::UiEvents>()
-                .put_back(earlier);
-            Some(HostAnswer::Done)
-        }
-        // `SendAddonMessage`'s packet (`0x50071f`).
-        HostAsk::AddonSend(send) => {
-            crate::ui_chat::input::send_addon_message(world, send);
-            Some(HostAnswer::Done)
-        }
-        // `InteractUnit(unitToken[, exactMatch])` (`0x527f00` -> `0x5277b0`): resolves the target
-        // object and runs the world right-click (select + interact) inside the call.
-        HostAsk::InteractUnit { unit, exact } => {
-            match crate::target::resolve_interact_unit(world, UiScript::in_call(lua), unit, exact) {
-                crate::target::InteractResolve::NoActivePlayer => Some(HostAnswer::Done),
-                crate::target::InteractResolve::Target(None) => Some(HostAnswer::Declined),
-                crate::target::InteractResolve::Target(Some(entity)) => {
-                    step_then_fire(
-                        world,
-                        |world| {
-                            crate::target::hold_setter_rest(world, |world| {
-                                crate::target::right_click_entity_in_call(world, entity);
-                            })
-                        },
-                        |world, &(_, rest)| crate::target::setter_tail(world, rest),
-                    );
-                    Some(HostAnswer::Done)
+            HostAsk::GuildBank(request) => world
+                .run_system_cached_with(crate::ui_guild_bank::decide, request)
+                .ok()
+                .map(HostAnswer::GuildBank),
+            HostAsk::BindSwap(mv) => world
+                .run_system_cached_with(crate::ui_bind_confirm::file_swap, mv)
+                .ok()
+                .map(HostAnswer::BindIndex),
+            HostAsk::BindAutoEquip { bag, slot } => world
+                .run_system_cached_with(crate::ui_bind_confirm::file_auto_equip, (bag, slot))
+                .ok()
+                .flatten()
+                .map(HostAnswer::BindIndex),
+            // The display's chat arm runs the chat add inside the call (`0x52183c` -> `0x509dd0`);
+            // what an enclosing turn queued stays its own.
+            HostAsk::ChatLine { chat_type, text } => {
+                let earlier = world
+                    .get_resource_or_init::<crate::ui_script::live::UiEvents>()
+                    .set_aside();
+                crate::ui_chat::add_chat_line_in_call(world, chat_type, text);
+                crate::ui_script::live::fire_handler_events(world);
+                world
+                    .resource_mut::<crate::ui_script::live::UiEvents>()
+                    .put_back(earlier);
+                Some(HostAnswer::Done)
+            }
+            // The word's autorun bit, read at the call (`0x5fc198`), as this pass's syncs left it.
+            HostAsk::Autorun => Some(
+                if world
+                    .get_resource::<crate::player::Player>()
+                    .is_some_and(|p| p.autorun)
+                {
+                    HostAnswer::Done
+                } else {
+                    HostAnswer::Declined
+                },
+            ),
+            // The active player's object, read at the call (`0x4d3790` -> `0x4d4db0`).
+            HostAsk::ActivePlayer => Some(
+                if world
+                    .query_filtered::<(), (
+                        With<benilla_session::net::ObjectStore>,
+                        With<benilla_session::net::SelfPlayer>,
+                    )>()
+                    .iter(world)
+                    .next()
+                    .is_some()
+                {
+                    HostAnswer::Done
+                } else {
+                    HostAnswer::Declined
+                },
+            ),
+            // `SendChatMessage` past its argument reads, every line it adds added in the call
+            // (`0x50d170`).
+            // What an enclosing turn queued stays its own.
+            HostAsk::ChatSend(send) => {
+                let earlier = world
+                    .get_resource_or_init::<crate::ui_script::live::UiEvents>()
+                    .set_aside();
+                let refused =
+                    crate::ui_chat::input::send_chat_message(world, &UiScript::in_call(lua), send);
+                crate::ui_script::live::fire_handler_events(world);
+                world
+                    .resource_mut::<crate::ui_script::live::UiEvents>()
+                    .put_back(earlier);
+                Some(refused.map_or(HostAnswer::Done, HostAnswer::LuaError))
+            }
+            // A channel verb's send inside its call.
+            HostAsk::Channel(cmd) => {
+                let earlier = world
+                    .get_resource_or_init::<crate::ui_script::live::UiEvents>()
+                    .set_aside();
+                // The calling VM's handle: the world-entry load runs its addons with the VM out of the
+                // `World`, and their joins claim and send as any other's (`0x507c47`, `0x507cc1`).
+                let went_on =
+                    crate::ui_chat::input::run_channel_command(world, UiScript::in_call(lua), cmd);
+                crate::ui_script::live::fire_handler_events(world);
+                world
+                    .resource_mut::<crate::ui_script::live::UiEvents>()
+                    .put_back(earlier);
+                Some(if went_on {
+                    HostAnswer::Done
+                } else {
+                    HostAnswer::Declined
+                })
+            }
+            // The join's profanity test on its typed name, its line shown in the call (`0x50d9c7`,
+            // `0x50d9d8`).
+            HostAsk::ProfaneChannelName(name) => Some(
+                if crate::ui_chat::input::refuse_profane_channel_name(
+                    world,
+                    &UiScript::in_call(lua),
+                    &name,
+                ) {
+                    HostAnswer::Declined
+                } else {
+                    HostAnswer::Done
+                },
+            ),
+            // `guildRecruitmentChannel`'s callback inside its `SetCVar` (`0x51275f` -> `0x508260`).
+            HostAsk::GuildRecruitmentMode(mode) => {
+                let earlier = world
+                    .get_resource_or_init::<crate::ui_script::live::UiEvents>()
+                    .set_aside();
+                crate::ui_chat::set_guild_recruitment_mode(
+                    world,
+                    &mut UiScript::in_call(lua),
+                    mode,
+                );
+                crate::ui_script::live::fire_handler_events(world);
+                world
+                    .resource_mut::<crate::ui_script::live::UiEvents>()
+                    .put_back(earlier);
+                Some(HostAnswer::Done)
+            }
+            // `SendAddonMessage`'s packet (`0x50071f`).
+            HostAsk::AddonSend(send) => {
+                crate::ui_chat::input::send_addon_message(world, send);
+                Some(HostAnswer::Done)
+            }
+            // `InteractUnit(unitToken[, exactMatch])` (`0x527f00` -> `0x5277b0`): resolves the target
+            // object and runs the world right-click (select + interact) inside the call.
+            HostAsk::InteractUnit { unit, exact } => {
+                match crate::target::resolve_interact_unit(
+                    world,
+                    UiScript::in_call(lua),
+                    unit,
+                    exact,
+                ) {
+                    crate::target::InteractResolve::NoActivePlayer => Some(HostAnswer::Done),
+                    crate::target::InteractResolve::Target(None) => Some(HostAnswer::Declined),
+                    crate::target::InteractResolve::Target(Some(entity)) => {
+                        step_then_fire(
+                            world,
+                            |world| {
+                                crate::target::hold_setter_rest(world, |world| {
+                                    crate::target::right_click_entity_in_call(world, entity);
+                                })
+                            },
+                            |world, &(_, rest)| crate::target::setter_tail(world, rest),
+                        );
+                        Some(HostAnswer::Done)
+                    }
                 }
             }
+            // Answered above, outside the borrow.
+            HostAsk::MinimapTrack(_) | HostAsk::WorldFrameExit | HostAsk::MaskProfanity(_) => None,
         }
-        // Answered above, outside the borrow.
-        HostAsk::MinimapTrack(_) | HostAsk::WorldFrameExit | HostAsk::MaskProfanity(_) => None,
-    }
     })
     .flatten()
 }
@@ -1416,7 +1427,7 @@ pub(crate) fn pet_press(
         ui.0.world(move |w| {
             if let (Some(bar), Some(c)) = (
                 w.get_resource::<crate::ui_pet::PetBar>(),
-                w.get_resource::<crate::net::NetCommands>(),
+                w.get_resource::<benilla_session::net::NetCommands>(),
             ) {
                 crate::ui_pet::send_pet_action(bar, c, packed, target_guid);
             }
@@ -1524,13 +1535,13 @@ pub(crate) mod raise_step_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::{
-        ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer,
-    };
     use crate::spell::CastCommit;
     use crate::target::Selection;
     use benilla_protocol::messages::{
         ActionButton, GroupMemberEntry, ACTION_KIND_MACRO, ACTION_KIND_SPELL,
+    };
+    use benilla_session::net::{
+        ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer,
     };
     use benilla_ui::script::{SpellBookState, SpellSlotView, SpellTabView};
     use crossbeam_channel::Receiver;
@@ -1710,7 +1721,7 @@ mod tests {
         let mob = world
             .spawn((
                 Guid(MOB),
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
@@ -3734,7 +3745,7 @@ mod tests {
             let (me, old) = (index[&ME], index[&OLD]);
             world.entity_mut(old).insert((
                 Transform::from_xyz(x, 0.0, 0.0),
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
@@ -5602,7 +5613,7 @@ mod tests {
         let mut sounds = f
             .app
             .world_mut()
-            .resource_mut::<Messages<crate::net::ServerSoundMessage>>();
+            .resource_mut::<Messages<benilla_session::net::ServerSoundMessage>>();
         sounds.drain().map(|s| s.sound_id).collect()
     }
 

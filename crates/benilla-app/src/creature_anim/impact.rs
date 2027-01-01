@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use super::events::AnimSoundEvent;
 use super::SwingMessage;
 use crate::names::type_flags::NO_DEFENSE_ANIM;
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 /// The victim dispatcher's lootable gate (`UNIT_DYNAMIC_FLAGS` bit `0x1`): the dispatcher bails
 /// before every consequence it owns, the floating number included, so a corpse you can loot shows
@@ -160,9 +160,9 @@ pub(crate) fn route_swing_impacts(world: &mut World) {
 fn route_swing_impacts_body(
     mut events: MessageReader<AnimSoundEvent>,
     mut pending: ResMut<PendingImpacts>,
-    entities: Query<(), With<crate::net::NetEntity>>,
+    entities: Query<(), With<benilla_session::net::NetEntity>>,
     stores: Query<&ObjectStore>,
-    guids: Query<&crate::net::Guid>,
+    guids: Query<&benilla_session::net::Guid>,
     mounts: Query<&crate::entities::mount::MountBody>,
     (mut out, mut unanswered): (MessageWriter<SwingImpact>, MessageWriter<UnansweredHit>),
     mut defenses: MessageWriter<DefenseAnim>,
@@ -311,7 +311,7 @@ mod tests {
 
     fn unit(app: &mut App) -> Entity {
         app.world_mut()
-            .spawn(crate::net::NetEntity {
+            .spawn(benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Unit,
                 display_id: None,
                 scale: 1.0,
@@ -369,7 +369,7 @@ mod tests {
     fn dynamic_flags(app: &mut App, entity: Entity, flags: u32) {
         app.world_mut()
             .entity_mut(entity)
-            .insert(crate::net::ObjectStore(
+            .insert(benilla_session::net::ObjectStore(
                 benilla_protocol::messages::ObjectFields::from_pairs(&[(
                     FIELD_DYNAMIC_FLAGS,
                     flags,
@@ -571,7 +571,7 @@ mod tests {
                 let (attacker, victim) = (unit(&mut app), unit(&mut app));
                 app.world_mut()
                     .entity_mut(victim)
-                    .insert(crate::net::ObjectStore(
+                    .insert(benilla_session::net::ObjectStore(
                         benilla_protocol::messages::ObjectFields::from_pairs(&[(
                             OBJECT_FIELD_ENTRY,
                             entry,
@@ -708,7 +708,7 @@ mod tests {
         let world = rig.world();
         for damage in [11, 22] {
             let attacker = world
-                .spawn(crate::net::NetEntity {
+                .spawn(benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,

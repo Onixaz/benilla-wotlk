@@ -8,7 +8,7 @@ use benilla_protocol::guid;
 
 use super::probes::ProbeClock;
 use crate::names::NameCache;
-use crate::net::{Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer};
+use benilla_session::net::{Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::view::WorldCamera;
 
 /// How far the subject gate's warning looks when listing what is nearby.

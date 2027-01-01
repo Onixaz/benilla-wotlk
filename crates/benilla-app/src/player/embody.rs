@@ -17,10 +17,9 @@ use bevy::prelude::*;
 
 use super::state::Player;
 use crate::creature_anim::MovementState;
-use crate::net::{
-    ActiveMover, DisplayFacing, Embodied, GuidIndex, RemoteMotion, SelfGuid, SelfPlayer,
-};
+use crate::net::{DisplayFacing, RemoteMotion};
 use crate::transport::TransportRider;
+use benilla_session::net::{ActiveMover, Embodied, GuidIndex, SelfGuid, SelfPlayer};
 
 /// Keeps [`Embodied`] on the attached body (the possessed unit, else our own, else nobody) and
 /// [`ActiveMover`] on it while it is ours to move; runs before the controller.
@@ -201,7 +200,7 @@ mod tests {
             },
             armed: true,
         });
-        let speeds = crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds::default());
+        let speeds = benilla_session::net::UnitSpeeds(benilla_protocol::MoveSpeeds::default());
         let unit = app
             .world_mut()
             .spawn((Transform::default(), replay, speeds))
@@ -215,7 +214,7 @@ mod tests {
         assert!(app.world().get::<RemoteMotion>(unit).is_none());
         let run = app
             .world()
-            .get::<crate::net::UnitSpeeds>(unit)
+            .get::<benilla_session::net::UnitSpeeds>(unit)
             .unwrap()
             .0
             .run;

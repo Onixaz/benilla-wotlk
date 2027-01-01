@@ -17,12 +17,13 @@ use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp, NetStatus, SelfGuid};
+use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::{FillArg, UiError};
 use crate::ui_chat::ChatSink as _;
 use crate::ui_chat::{ChatEvent, ChatEventKind};
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands, NetStatus, SelfGuid};
 
 /// How often the UI clock is asked for in world (`0x5488f0`: `now + 20000`).
 const UI_TIME_REQUEST_EVERY: Duration = Duration::from_secs(20);
@@ -354,9 +355,9 @@ pub(crate) fn inebriation_record_landed(world: &mut World, item: u32, player: u6
 /// `DRUNK_MESSAGE_ITEM_*` and its link, else `DRUNK_MESSAGE_*`, as a system line added at once.
 fn inebriation_line_now(world: &mut World, player: u64, threshold: u32, item: u32) {
     let is_player = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|index| index.0.get(&player).copied())
-        .and_then(|e| world.get::<crate::net::ObjectStore>(e))
+        .and_then(|e| world.get::<benilla_session::net::ObjectStore>(e))
         .is_some_and(|o| o.0.object_type() == Some(ObjectType::Player));
     if !is_player {
         return;

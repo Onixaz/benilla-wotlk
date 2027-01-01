@@ -11,9 +11,9 @@ use benilla_movement::world::FacetSource;
 use bevy::prelude::*;
 
 use crate::creature_anim::{move_flags, BodyTwist, FallStart, MovementState};
-use crate::net::{
-    ClientCommand, DrivenCreate, DrivenMove, Embodied, GuidIndex, MoveEventCue, NetCommands,
-    ObjectStore, Spline, SplineStopped,
+use crate::net::{MoveEventCue, Spline, SplineStopped};
+use benilla_session::net::{
+    ClientCommand, DrivenCreate, DrivenMove, Embodied, GuidIndex, NetCommands, ObjectStore,
 };
 
 use super::driven::{self, Asked, Deck};
@@ -661,9 +661,9 @@ fn seat_status(p: &Player, time: Option<u32>) -> movement_net::WireStatus {
 /// The swim message with status `st` through the path gate, and the heartbeat's deadline from it.
 fn send_swim_status(p: &mut Player, start: bool, send: &PathSend, st: movement_net::WireStatus) {
     let kind = if start {
-        crate::net::MoveKind::StartSwim
+        benilla_session::net::MoveKind::StartSwim
     } else {
-        crate::net::MoveKind::StopSwim
+        benilla_session::net::MoveKind::StopSwim
     };
     let flags2 = p.move_flags2();
     movement_net::send_on_live_path(&send.net.0, p, flags2, kind, st);
@@ -784,7 +784,7 @@ pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: b
         Entity,
         &mut Transform,
         Option<&mut crate::transport::TransportRider>,
-    ), With<crate::net::SelfPlayer>>();
+    ), With<benilla_session::net::SelfPlayer>>();
     let Ok((e, mut t, rider)) = q.single_mut(world) else {
         return;
     };
@@ -810,7 +810,10 @@ fn our_body_move(
     In((now_ms, m, seat)): In<(u32, DrivenMove, bool)>,
     mut player: ResMut<Player>,
     world: RideWorld,
-    me: Query<(&Transform, Option<&crate::net::UnitSpeeds>), With<crate::net::SelfPlayer>>,
+    me: Query<
+        (&Transform, Option<&benilla_session::net::UnitSpeeds>),
+        With<benilla_session::net::SelfPlayer>,
+    >,
 ) -> Option<(benilla_movement::block::MoveBlock, Vec3, f32)> {
     let seed = me.single().map_or_else(
         |_| Default::default(),
@@ -878,7 +881,7 @@ pub(crate) fn seat_ride_at_receipt(world: &mut World, guid: u64) {
 fn seat_ride_taken(
     In(guid): In<u64>,
     net: Res<NetCommands>,
-    self_guid: Res<crate::net::SelfGuid>,
+    self_guid: Res<benilla_session::net::SelfGuid>,
     mut commands: Commands,
     mut player: ResMut<Player>,
     q: RideBody,

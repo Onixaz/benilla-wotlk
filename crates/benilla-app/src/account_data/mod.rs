@@ -24,7 +24,7 @@ use bevy::prelude::*;
 
 use crate::cvars::{Cvars, Scope};
 use crate::net::NetHandlerApp;
-pub(crate) use store::{AccountData, SlotDef, Wire};
+pub(crate) use store::{AccountData, SlotDef};
 
 pub(crate) struct AccountDataPlugin;
 
@@ -83,7 +83,7 @@ fn open_account_scope(
 /// the login.
 pub(crate) fn open_character_scope(world: &mut World, guid: u64, name: &str) {
     let realm = world
-        .get_resource::<crate::char_select::Roster>()
+        .get_resource::<benilla_session::char_select::Roster>()
         .and_then(|r| r.realm.as_ref().map(|r| r.name.clone()))
         .unwrap_or_default();
     let dir = crate::local_state::account()
@@ -168,15 +168,19 @@ pub(crate) fn send_outbox(world: &mut World) -> bool {
         return false;
     };
     let in_world = world
-        .get_resource::<State<crate::char_select::ClientState>>()
-        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+        .get_resource::<State<benilla_session::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld);
     for wire in wires {
         if in_world {
-            if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
-                let _ = net.0.send(crate::net::ClientCommand::AccountData(wire));
+            if let Some(net) = world.get_resource::<benilla_session::net::NetCommands>() {
+                let _ = net
+                    .0
+                    .send(benilla_session::net::ClientCommand::AccountData(wire));
             }
-        } else if let Some(park) = world.get_resource::<crate::net::CharPick>() {
-            let _ = park.0.send(crate::net::CharRequest::AccountData(wire));
+        } else if let Some(park) = world.get_resource::<benilla_session::net::CharPick>() {
+            let _ = park
+                .0
+                .send(benilla_session::net::CharRequest::AccountData(wire));
         }
     }
     true
@@ -270,7 +274,7 @@ fn config_slot_loaded(world: &mut World, script: &mut UiScript, slot: usize, byt
     // CVars, so only now. A tracking spell the session already holds clears the town type, as its
     // setter did (`0x57ea41`).
     let class_id = world
-        .get_resource::<crate::char_select::Roster>()
+        .get_resource::<benilla_session::char_select::Roster>()
         .and_then(|r| r.pending_row().map(|row| row.class))
         .unwrap_or(0);
     let tracking = world
@@ -372,11 +376,14 @@ fn save_on_exit(world: &mut World) {
     if !save_ui(world) {
         return;
     }
-    let Some(net) = world.get_resource::<crate::net::NetCommands>() else {
+    let Some(net) = world.get_resource::<benilla_session::net::NetCommands>() else {
         return;
     };
     let (done, written) = crossbeam_channel::bounded(1);
-    if net.0.send(crate::net::ClientCommand::Flush(done)).is_ok()
+    if net
+        .0
+        .send(benilla_session::net::ClientCommand::Flush(done))
+        .is_ok()
         && written.recv_timeout(EXIT_FLUSH_WAIT).is_err()
     {
         warn!("account data: the exit's uploads were not confirmed written");
@@ -417,6 +424,7 @@ pub(crate) fn armed_for_test(dir: std::path::PathBuf, due: f64) -> AccountData {
 #[cfg(test)]
 mod shutdown_tests {
     use super::*;
+    use benilla_session::account_data::store::Wire;
 
     /// The flush (`0x6b9b90`) runs each pending slot's save (`0x6b9340`), which sends its upload in
     /// the call: a `/reload`'s shutdown, like a logout's, has it on the wire before it returns.
@@ -427,17 +435,18 @@ mod shutdown_tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut world = World::new();
         world.insert_resource(armed_for_test(dir.clone(), 30.0));
-        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+        world.insert_resource(State::new(
+            benilla_session::char_select::ClientState::InWorld,
+        ));
         let (tx, rx) = crossbeam_channel::unbounded();
-        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(benilla_session::net::NetCommands(tx));
 
         assert!(shutdown(&mut world), "the flush sent its upload");
         assert!(matches!(
             rx.try_recv(),
-            Ok(crate::net::ClientCommand::AccountData(Wire::Upload {
-                slot: 0,
-                ..
-            }))
+            Ok(benilla_session::net::ClientCommand::AccountData(
+                Wire::Upload { slot: 0, .. }
+            ))
         ));
         assert!(!world.resource::<AccountData>().has_outbox());
         let _ = std::fs::remove_dir_all(&dir);

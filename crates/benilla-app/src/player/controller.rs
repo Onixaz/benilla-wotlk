@@ -201,7 +201,7 @@ fn relative_move(
     binds: Res<crate::bindings::BindingsState>,
     window: Single<&Window, With<PrimaryWindow>>,
     mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
-    body: Query<&crate::net::ObjectStore, With<Embodied>>,
+    body: Query<&benilla_session::net::ObjectStore, With<Embodied>>,
     mut tests: ResMut<camera::WorldClickTests>,
     live: crate::vehicle::LiveAim,
 ) -> Option<Turned> {
@@ -413,7 +413,7 @@ fn update_piece(
     mut player: ResMut<Player>,
     facets: benilla_world::terrain_stream::WorldFacets,
     point: benilla_world::world_point::WorldPoint,
-    index: Option<Res<crate::net::GuidIndex>>,
+    index: Option<Res<benilla_session::net::GuidIndex>>,
 ) -> bool {
     let p = &mut *player;
     let send = movement_net::SendMemory {
@@ -481,7 +481,7 @@ fn control_body(
         MessageReader<WorldportMessage>,
         MessageWriter<crate::creature_anim::SheathRequest>,
         // A `MSG_MOVE_*` for our own mover: a pose the server wrote, no ack owed.
-        MessageReader<crate::net::SelfMoveMessage>,
+        MessageReader<benilla_session::net::SelfMoveMessage>,
         MessageReader<StandStateRequest>,
         // `SMSG_STANDSTATE_UPDATE`, applied locally and ungated, with nothing sent back.
         MessageReader<super::ServerStandState>,
@@ -492,14 +492,14 @@ fn control_body(
         // Every rebindable input reads here; raw `keys` serve only free fly and its chord.
         Res<crate::bindings::BindingsState>,
         // Tells a revoked body from a granted creature in the control handoff.
-        Res<crate::net::SelfGuid>,
+        Res<benilla_session::net::SelfGuid>,
         Res<scoped_view::ScopedView>,
         // Our body's create-block mover state, forced in as the reference's create does.
-        MessageReader<crate::net::SelfCreateMover>,
+        MessageReader<benilla_session::net::SelfCreateMover>,
         // The driven body's guid, own modes and second word, for the hand-over (`wire_in`).
         Query<
             (
-                &crate::net::Guid,
+                &benilla_session::net::Guid,
                 Option<&crate::net::UnitMoveModes>,
                 Option<&crate::vehicle::MoveFlags2>,
                 Has<crate::net::SwimFlyTransition>,
@@ -533,13 +533,13 @@ fn control_body(
                 Option<&crate::vehicle::Passenger>,
             ),
             (
-                With<crate::net::SelfPlayer>,
+                With<benilla_session::net::SelfPlayer>,
                 Without<Embodied>,
                 Without<Camera>,
             ),
         >,
         // Whether any object holds a guid, the executor's transport wait (`0x71c600`).
-        Option<Res<crate::net::GuidIndex>>,
+        Option<Res<benilla_session::net::GuidIndex>>,
         // The unit we drive while it stands, what it shows turning toward its facing.
         Query<
             (),
@@ -606,7 +606,9 @@ fn control_body(
                 .single()
                 .ok()
                 .and_then(|(_, _, _, _, _, _, speeds, ..)| speeds)
-                .map_or(0.0, |s| crate::net::current_speed(&s.0, player.move_flags)),
+                .map_or(0.0, |s| {
+                    benilla_session::net::current_speed(&s.0, player.move_flags)
+                }),
             command: follow_command,
             scoped: scoped.active(),
             // [`seat`] asks it of the followed unit.
@@ -1537,6 +1539,7 @@ pub(super) fn seat(
 mod tests {
     use super::*;
     use crate::script_calls::raise_step_tests::RaiseRig;
+    use benilla_session::net::ClientCommand;
 
     /// Each pitch stop the executor ran clears the stored target, then reports the angle before
     /// the next one's (`0x5fb510`).
@@ -1613,7 +1616,7 @@ mod tests {
             std::time::Duration::from_micros(16_667),
         ))
         .insert_resource(NetCommands(tx))
-        .insert_resource(crate::net::SelfGuid(Some(ME)))
+        .insert_resource(benilla_session::net::SelfGuid(Some(ME)))
         .insert_resource(MoveSpeed {
             value: 7.0,
             env_override: false,
@@ -1641,14 +1644,14 @@ mod tests {
         .init_resource::<CameraSeat>()
         .init_resource::<camera_view::CameraViews>()
         .init_resource::<Player>()
-        .add_message::<crate::net::TeleportMessage>()
-        .add_message::<crate::net::SpeedChangeMessage>()
-        .add_message::<crate::net::MoveModeMessage>()
-        .add_message::<crate::net::KnockBackMessage>()
-        .add_message::<crate::net::SelfMoveMessage>()
-        .add_message::<crate::net::SelfCreateMover>()
-        .add_message::<crate::net::DrivenMove>()
-        .add_message::<crate::net::DrivenCreate>()
+        .add_message::<benilla_session::net::TeleportMessage>()
+        .add_message::<benilla_session::net::SpeedChangeMessage>()
+        .add_message::<benilla_session::net::MoveModeMessage>()
+        .add_message::<benilla_session::net::KnockBackMessage>()
+        .add_message::<benilla_session::net::SelfMoveMessage>()
+        .add_message::<benilla_session::net::SelfCreateMover>()
+        .add_message::<benilla_session::net::DrivenMove>()
+        .add_message::<benilla_session::net::DrivenCreate>()
         .add_message::<WorldportMessage>()
         .add_message::<StandStateRequest>()
         .add_message::<super::super::ServerStandState>()
@@ -1675,10 +1678,10 @@ mod tests {
         let at = benilla_assets::coords::wow_to_bevy([x, 0.0, SURFACE - depth]);
         world.spawn((
             Embodied,
-            crate::net::SelfPlayer,
-            crate::net::Guid(ME),
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::Guid(ME),
             Transform::from_translation(at),
-            crate::net::NetEntity {
+            benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Player,
                 display_id: Some(1),
                 scale: 1.0,
@@ -1717,7 +1720,7 @@ mod tests {
     /// The server's teleport to `x`, `depth` under the height of the lake's surface, at its receipt.
     fn teleport(app: &mut App, x: f32, depth: f32) {
         let world = app.world_mut();
-        world.write_message(crate::net::TeleportMessage {
+        world.write_message(benilla_session::net::TeleportMessage {
             guid: ME,
             counter: 1,
             position: [x, 0.0, SURFACE - depth],
@@ -2007,7 +2010,7 @@ mod tests {
 
     /// What one frame sent of its movement messages, in order.
     fn path_sent(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<PathMsg> {
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         let other = PathMsg {
             what: PathSent::Other,
             flags: MoveFlags::empty(),
@@ -2054,24 +2057,26 @@ mod tests {
     fn drive_to(app: &mut App, to: [f32; 3], ms: u32) {
         ride_world(app);
         let start = benilla_assets::coords::bevy_to_wow(app.world().resource::<Player>().pos);
-        app.world_mut().write_message(crate::net::DrivenMove {
-            transport: None,
-            start,
-            spline_id: 9,
-            stop: false,
-            flags: 0,
-            duration_ms: ms,
-            waypoints: vec![to],
-            facing: benilla_protocol::MonsterMoveFacing::None,
-            target: None,
-            arc: None,
-        });
+        app.world_mut()
+            .write_message(benilla_session::net::DrivenMove {
+                transport: None,
+                start,
+                spline_id: 9,
+                stop: false,
+                flags: 0,
+                duration_ms: ms,
+                waypoints: vec![to],
+                facing: benilla_protocol::MonsterMoveFacing::None,
+                target: None,
+                arc: None,
+            });
     }
 
     /// What the ride's steps read beyond the lake rig: the guid index a final facing's target is
     /// found by ([`server_ride`]'s ride world), which the rig itself never needs.
     fn ride_world(app: &mut App) {
-        app.world_mut().init_resource::<crate::net::GuidIndex>();
+        app.world_mut()
+            .init_resource::<benilla_session::net::GuidIndex>();
     }
 
     /// The swim message's frame on a live path, as the frame left the player.
@@ -2287,7 +2292,7 @@ mod tests {
     /// tick's own drop (`0x721b90`) has not come to it.
     #[test]
     fn a_waiting_turn_start_is_dropped_unsent_behind_the_swim_start_on_a_path() {
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         // The same ride with nothing waiting: the frame of its swim start.
         let at = {
             let (mut app, rx) = turner_on_a_path_into_the_lake();
@@ -2341,7 +2346,7 @@ mod tests {
     /// start never goes out, on the path or after it.
     #[test]
     fn a_waiting_turn_start_past_its_wait_is_dropped_unsent_on_a_path() {
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         let (mut app, rx) = turner_on_a_path_into_the_lake();
         // The clock ahead of each frame, which is the one the frame before it ran on.
         let mut clocks = Vec::new();
@@ -2419,7 +2424,7 @@ mod tests {
     #[test]
     fn a_swimming_body_on_a_seat_s_path_stops_at_once_and_drops_a_waiting_start() {
         use crate::creature_anim::move_flags as mf;
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         let (mut app, rx) = world_with_a_lake(LAKE, 4.0, 0.0);
         no_tiles(&mut app);
         frames(&mut app, 3);
@@ -2791,12 +2796,13 @@ mod tests {
             !app.world().resource::<Player>().swimming,
             "no decision while off the list"
         );
-        app.world_mut().write_message(crate::net::SelfCreateMover {
-            flags: MoveFlags::empty(),
-            transport: None,
-            flags2: 0,
-            pitch: 0.0,
-        });
+        app.world_mut()
+            .write_message(benilla_session::net::SelfCreateMover {
+                flags: MoveFlags::empty(),
+                transport: None,
+                flags2: 0,
+                pitch: 0.0,
+            });
         frames(&mut app, 1);
         assert!(
             app.world().resource::<Player>().swimming,

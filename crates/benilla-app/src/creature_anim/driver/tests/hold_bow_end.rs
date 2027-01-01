@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::creature_anim::{AutoRepeatArmed, NockLatch, NockedAmmo, RangedHold};
-use crate::net::{ObjectStore, SelfPlayer};
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 const BOW: Option<(u8, u8)> = Some((2, 0x2));
 

@@ -7,7 +7,7 @@ use benilla_ui::script::SocialRequest;
 use bevy::prelude::*;
 
 use super::SocialState;
-use crate::net::{ClientCommand, NetCommands};
+use benilla_session::net::{ClientCommand, NetCommands};
 
 /// Run `request` with the lent `World`.
 pub(crate) fn run_request(world: &mut World, request: SocialRequest) {

@@ -14,8 +14,8 @@ use bevy::prelude::*;
 
 use benilla_protocol::guid;
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore};
-use crate::query_cache::QueryCache;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore};
+use benilla_session::query_cache::QueryCache;
 
 /// The creature template's `type_flags` dword from `SMSG_CREATURE_QUERY_RESPONSE`, cached by the
 /// reference at `[unit+0x964] + 0xc` (`0x715d7a`). Adjacent bits mean unrelated things, and the
@@ -626,7 +626,7 @@ impl crate::wdb::Persisted for NameCache {
     }
 }
 
-impl crate::query_cache::AskOnce for NameCache {
+impl benilla_session::query_cache::AskOnce for NameCache {
     fn clear_pending(&mut self) {
         NameCache::clear_pending(self);
     }
@@ -877,7 +877,8 @@ pub(crate) mod net {
     use bevy::prelude::*;
 
     use super::{CreatureRecord, NameCache};
-    use crate::net::{NetCommands, NetHandlerApp};
+    use crate::net::NetHandlerApp;
+    use benilla_session::net::NetCommands;
 
     /// Register the five handlers.
     pub(crate) fn register(app: &mut App) {

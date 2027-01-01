@@ -3,8 +3,8 @@
 //! by whether its subject is the player and fills it as the reference's formatter does.
 
 use crate::names::NameCache;
-use crate::net::{NetCommands, ObjectStore};
 use crate::ui_chat::event::ChatEventKind;
+use benilla_session::net::{NetCommands, ObjectStore};
 
 /// How a family builds its GlobalString key: two keys off whether the subject is the player, or one
 /// fixed key.

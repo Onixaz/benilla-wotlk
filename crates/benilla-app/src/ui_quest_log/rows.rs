@@ -19,10 +19,10 @@ use super::{
 use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::{NetCommands, ObjectStore};
 use crate::ui_action::Spells;
 use crate::ui_items::{count_of, InventoryScope};
 use crate::ui_script::live::{UiEvents, UniqueSignals};
+use benilla_session::net::{NetCommands, ObjectStore};
 
 /// A cache record a quest verb asked for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -164,7 +164,7 @@ pub(crate) struct QuestRowLive<'w, 's> {
     rewards: crate::ui_quest::rewards::RewardInputs<'w, 's>,
     spells: Option<Res<'w, Spells>>,
     headers: Option<Res<'w, QuestHeaderNamesRes>>,
-    clock: Option<Res<'w, crate::net::ServerWallClock>>,
+    clock: Option<Res<'w, benilla_session::net::ServerWallClock>>,
 }
 
 /// The main-thread state the rebuild writes in its call, lent to it.
@@ -492,7 +492,7 @@ struct PlanInputs<'a, 'w, 's> {
     expiries: &'a mut QuestExpiries,
     headers: Option<&'a QuestHeaderNamesRes>,
     net: &'a NetCommands,
-    clock: Option<&'a crate::net::ServerWallClock>,
+    clock: Option<&'a benilla_session::net::ServerWallClock>,
     objects: &'a crate::net::Objects<'w, 's>,
     rewards: &'a crate::ui_quest::rewards::RewardInputs<'w, 's>,
     signals: &'a mut UniqueSignals,
@@ -553,7 +553,7 @@ fn plan(p: PlanInputs) -> Option<QuestLogPlan> {
             expiries.mark(id);
             let _ = net
                 .0
-                .send(crate::net::ClientCommand::QuestgiverStatusMultipleQuery);
+                .send(benilla_session::net::ClientCommand::QuestgiverStatusMultipleQuery);
         }
     }
     let player_level = store.0.unit_level().unwrap_or(0);
@@ -619,7 +619,7 @@ fn plan_rows(
     mut expiries: NonSendMut<QuestExpiries>,
     headers: Option<Res<QuestHeaderNamesRes>>,
     net: Res<NetCommands>,
-    clock: Option<Res<crate::net::ServerWallClock>>,
+    clock: Option<Res<benilla_session::net::ServerWallClock>>,
     objects: crate::net::Objects,
     rewards: crate::ui_quest::rewards::RewardInputs,
     mut signals: NonSendMut<UniqueSignals>,
@@ -680,7 +680,7 @@ pub(crate) fn slot_watch(world: &mut World, edges: Vec<SlotEdge>) {
         if let Some(net) = world.get_resource::<NetCommands>() {
             let _ = net
                 .0
-                .send(crate::net::ClientCommand::QuestgiverStatusMultipleQuery);
+                .send(benilla_session::net::ClientCommand::QuestgiverStatusMultipleQuery);
         }
         rebuild(world);
         let id = edge.now.0;
@@ -750,10 +750,12 @@ fn auto_complete(
     };
     if quest_complete(t, &slot, expiries.is_expired(quest_id), &inputs) {
         debug!("ui_quest_log: quest {quest_id} auto-completes from its slot");
-        let _ = net.0.send(crate::net::ClientCommand::QuestgiverComplete {
-            npc: guid,
-            quest: quest_id,
-        });
+        let _ = net
+            .0
+            .send(benilla_session::net::ClientCommand::QuestgiverComplete {
+                npc: guid,
+                quest: quest_id,
+            });
     }
 }
 
@@ -833,6 +835,6 @@ pub(crate) fn item_moved(
     if me {
         let _ = net
             .0
-            .send(crate::net::ClientCommand::QuestgiverStatusMultipleQuery);
+            .send(benilla_session::net::ClientCommand::QuestgiverStatusMultipleQuery);
     }
 }

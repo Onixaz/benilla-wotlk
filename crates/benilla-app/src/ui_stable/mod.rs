@@ -8,9 +8,9 @@ use benilla_ui::script::{
 };
 
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, SelfPlayer};
 use crate::ui_pet_stats::PetFamilyTables;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
 
 use crate::ui_session::NpcSession;
 use crate::unit_auras::UnitAuras;

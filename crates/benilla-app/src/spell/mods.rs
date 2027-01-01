@@ -19,7 +19,8 @@ use benilla_formats::{SpellDisplay, SpellRange};
 
 use crate::chr_classes::ChrClassTable;
 use crate::items::{Items, EQUIPMENT_SLOT_MAINHAND};
-use crate::net::{ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 /// SpellModOps per row: the index stride.
 const OPS: usize = 31;
@@ -383,7 +384,7 @@ pub(crate) fn track_cost_inputs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::char_select::ClientState;
+    use benilla_session::char_select::ClientState;
 
     /// A mage spell (family 3) with the given bits set, against a mage player.
     fn mage(bits: &[u8]) -> SpellDisplay {

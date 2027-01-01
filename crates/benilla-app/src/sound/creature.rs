@@ -17,11 +17,10 @@ use benilla_protocol::{messages::ObjectFields, EntityKind};
 use crate::creature_anim::AnimSoundEvent;
 use crate::entities::mount::{MountBody, MountChild};
 use crate::entities::{AttachPoints, DisplaySwapped};
-use crate::net::{
-    ActiveMover, FieldChanged, NetEntity, ObjectStore, SelfPlayer, UNIT_FLAG2_FEIGN_DEATH,
-};
+use crate::net::UNIT_FLAG2_FEIGN_DEATH;
 use crate::player::UNIT_FLAG_TAXI_FLIGHT;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::{ActiveMover, FieldChanged, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::schedule::WorldStage;
 
@@ -302,7 +301,7 @@ type ReactionUnit = (
 /// (`SMSG_PLAY_OBJECT_SOUND`, registered as `Latch::ObjectSound`) is live on a non-player unit. It
 /// stores no latch.
 fn ai_reaction_vocals(
-    mut reactions: MessageReader<crate::net::AiReactionMessage>,
+    mut reactions: MessageReader<benilla_session::net::AiReactionMessage>,
     units: Query<ReactionUnit>,
     attach: AttachPoints,
     voices: Voices,
@@ -395,7 +394,7 @@ fn ai_reaction_vocals(
 /// these columns, and vmangos sends it only for a `SUMMON_PET`, on a 10% roll per order
 /// (`Unit.cpp:8960`, `PetHandler.cpp:522`, `PetAI.cpp:335`).
 fn pet_talk_vocals(
-    mut talks: MessageReader<crate::net::PetTalkMessage>,
+    mut talks: MessageReader<benilla_session::net::PetTalkMessage>,
     units: Query<(
         &NetEntity,
         &Transform,
@@ -455,7 +454,7 @@ fn pet_talk_vocals(
 /// reference resolves the row by model id (`CreatureModelData[id].SoundID`, no display step, no
 /// fallback), reads `[row+0x74]` and plays it with no unit, latch or mute. vmangos never sends it.
 fn pet_dismiss_sounds(
-    mut dismissals: MessageReader<crate::net::PetDismissSoundMessage>,
+    mut dismissals: MessageReader<benilla_session::net::PetDismissSoundMessage>,
     voices: Option<Res<CreatureVoices>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -1806,8 +1805,8 @@ mod tests {
         world.init_resource::<Messages<DeathSound>>();
         world.init_resource::<Messages<UnitVoicesEnd>>();
         world.init_resource::<Messages<AnimSoundEvent>>();
-        world.init_resource::<Messages<crate::net::AiReactionMessage>>();
-        world.init_resource::<Messages<crate::net::PetTalkMessage>>();
+        world.init_resource::<Messages<benilla_session::net::AiReactionMessage>>();
+        world.init_resource::<Messages<benilla_session::net::PetTalkMessage>>();
         world.init_resource::<Messages<crate::creature_anim::HardLanding>>();
         world.init_resource::<Messages<crate::creature_anim::CeilingBump>>();
         world
@@ -1861,7 +1860,7 @@ mod tests {
     }
 
     fn alert(world: &mut World, unit: Entity) {
-        world.write_message(crate::net::AiReactionMessage {
+        world.write_message(benilla_session::net::AiReactionMessage {
             unit,
             hostile: false,
         });
@@ -1911,13 +1910,13 @@ mod tests {
                 });
             });
             let aggro = heard(&data, (kind, case), GRYPHON, 1378, |world, unit| {
-                world.write_message(crate::net::AiReactionMessage {
+                world.write_message(benilla_session::net::AiReactionMessage {
                     unit,
                     hostile: true,
                 });
             });
             let order = heard(&data, (kind, case), IMP, 9098, |world, unit| {
-                world.write_message(crate::net::PetTalkMessage {
+                world.write_message(benilla_session::net::PetTalkMessage {
                     unit,
                     talk: PET_TALK_ORDER,
                 });
@@ -1933,7 +1932,7 @@ mod tests {
         let data = benilla_formats::wow_data_or_skip!();
         for (kind, case, _, own) in super::super::OWN_CASES {
             let alert = heard(&data, (kind, case), GRYPHON, 1377, |world, unit| {
-                world.write_message(crate::net::AiReactionMessage {
+                world.write_message(benilla_session::net::AiReactionMessage {
                     unit,
                     hostile: false,
                 });

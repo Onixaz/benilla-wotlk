@@ -9,8 +9,8 @@ use benilla_formats::{ScreenEffectCatalog, ScreenEffectEntry, SpellCatalog};
 use benilla_protocol::ObjectFields;
 use benilla_world::ffx_glow::FfxDeathFade;
 
-use crate::net::{ObjectStore, SelfPlayer};
 use crate::unit_auras::UnitAuras;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 /// The effect aura that names a row by its misc value (`0x4f8950`).
 const AURA_SCREEN_EFFECT: u32 = 0x104;

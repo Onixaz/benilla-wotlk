@@ -9,9 +9,10 @@ use benilla_ui::script::{
 };
 
 use crate::items::Items;
-use crate::net::{NetCommands, NetHandlerApp, ObjectStore, SelfPlayer};
+use crate::net::NetHandlerApp;
 use crate::ui_quest_log::QuestLog;
 use crate::ui_script::live::{UiEvents, UniqueSignals};
+use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 /// A quest template's flag that lets its drop items serve as the special item (`0x5e0df9`).
 const QUEST_FLAG_DROP_ITEM_USE: u32 = 0x20000;
@@ -414,15 +415,15 @@ mod tests {
         )]));
         world.insert_resource(spells);
         world.insert_resource(crate::spell::SpellModifiers::default());
-        world.init_resource::<crate::net::Reputations>();
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.init_resource::<benilla_session::net::Reputations>();
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         let me = world
             .spawn((SelfPlayer, unit_store(), Transform::default()))
             .id();
         let mob = world
             .spawn((unit_store(), Transform::from_xyz(yards, 0.0, 0.0)))
             .id();
-        let mut index = crate::net::GuidIndex::default();
+        let mut index = benilla_session::net::GuidIndex::default();
         index.0.insert(ME, me);
         index.0.insert(MOB, mob);
         world.insert_resource(index);
@@ -489,7 +490,7 @@ mod tests {
                 ])),
             ))
             .id();
-        world.insert_resource(crate::net::GuidIndex([(ME, me)].into()));
+        world.insert_resource(benilla_session::net::GuidIndex([(ME, me)].into()));
         world
     }
 
@@ -520,7 +521,7 @@ mod tests {
             poi_board(&mut world, 33).unwrap()[0].as_deref(),
             Some("Diseased Wolf slain: 5/8")
         );
-        let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+        let me = world.resource::<benilla_session::net::GuidIndex>().0[&ME];
         world.get_mut::<ObjectStore>(me).unwrap().0.merge(
             benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_PLAYER_QUEST_LOG_1_1 + 2,

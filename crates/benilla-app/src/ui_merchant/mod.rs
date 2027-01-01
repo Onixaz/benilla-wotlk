@@ -14,11 +14,12 @@ use benilla_ui::script::{
 
 use crate::entities::ItemDisplays;
 use crate::items::Items;
-use crate::net::{ClientCommand, Guid, NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
 use crate::ui_items::{item_link, slot_guid, wire_pos};
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
 use benilla_protocol::messages::BAG_PLAYER_INVENTORY;
+use benilla_session::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
 
 /// A vendor row's unlimited `current_count`, `-1` to Lua.
 const STOCK_UNLIMITED: u32 = 0xFFFF_FFFF;
@@ -984,9 +985,9 @@ pub(crate) mod purse_fixture {
         let (tx, _rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.init_resource::<Items>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<MerchantOpen>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::Reputations>()
             .insert_resource(NetCommands(tx));
         seat(app.world_mut());
         let me = app
@@ -1090,7 +1091,7 @@ mod tests {
         let (tx, _rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.init_resource::<Items>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .insert_resource(NetCommands(tx))
             .insert_resource(RepairTables(tables))
             .insert_resource(factions)
@@ -1169,9 +1170,9 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.init_resource::<Items>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<MerchantOpen>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<crate::ui_chat::ChatLog>()
             .insert_resource(NetCommands(tx));
         seat(app.world_mut());
@@ -1329,8 +1330,9 @@ mod tests {
         let tables = app.world_mut().remove_resource::<RepairTables>().unwrap();
         app.insert_non_send_resource(sword_vm());
 
-        let entity =
-            |app: &App, guid: u64| app.world().resource::<crate::net::GuidIndex>().0[&guid];
+        let entity = |app: &App, guid: u64| {
+            app.world().resource::<benilla_session::net::GuidIndex>().0[&guid]
+        };
         let write = |app: &mut App, e: Entity, pairs: &[(u16, u32)]| {
             let mut store = app.world_mut().get_mut::<ObjectStore>(e).unwrap();
             store.0.merge(ObjectFields::from_pairs(pairs));

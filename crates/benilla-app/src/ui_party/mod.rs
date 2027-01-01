@@ -49,9 +49,11 @@ impl Plugin for UiPartyPlugin {
 
 /// The party's leave-world in the sweep (`0x528d32` -> `0x52d1e0`): with our object held, a
 /// decline goes out (`0x6d44d0`), whether or not an invite is pending; the group stays.
-pub(crate) fn decline_at_leave_world(held: bool, net: Option<&crate::net::NetCommands>) {
+pub(crate) fn decline_at_leave_world(held: bool, net: Option<&benilla_session::net::NetCommands>) {
     if let Some(net) = net.filter(|_| held) {
-        let _ = net.0.send(crate::net::ClientCommand::GroupDecline);
+        let _ = net
+            .0
+            .send(benilla_session::net::ClientCommand::GroupDecline);
     }
 }
 

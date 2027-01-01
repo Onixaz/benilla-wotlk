@@ -9,10 +9,11 @@ use benilla_ui::script::{ScriptValue, UiScript};
 
 use super::QuestGiver;
 use crate::items::Items;
-use crate::net::{NetCommands, NetHandlerApp};
+use crate::net::NetHandlerApp;
 use crate::ui_action::{show_in_turn, ui_error_text, FillArg, UiError};
 use crate::ui_quest_log::QuestLog;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::NetCommands;
 
 /// The turn-ins waiting on their quest's template (`0x6d1192`); a reward item line waits on [`crate::items::RecordWaits`].
 #[derive(Resource, Default)]
@@ -308,7 +309,7 @@ mod tests {
     use super::*;
     use benilla_protocol::messages::QuestTemplate;
 
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
 
     fn template(quest_id: u32, title: &str, next_quest_in_chain: u32) -> QuestTemplate {
         QuestTemplate {

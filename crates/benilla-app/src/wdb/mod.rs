@@ -1,5 +1,6 @@
 //! The query caches on disk: 12340's nine persisted caches as `Cache\WDB\<locale>\*.wdb`
-//! ([`crate::local_state::wdb_dir`]), in the reference's own bytes ([`codec`]).
+//! ([`crate::local_state::wdb_dir`]), in the reference's own bytes
+//! ([`benilla_session::wdb::codec`]).
 //!
 //! As the reference: every file loads once at start (`0x635060`) and is rewritten whole once at
 //! exit (`0x635540`); each answer the server sends lands in its file's records; a server cache
@@ -10,13 +11,11 @@
 //! the same handler table as the wire's, so nothing asks again for what the file already holds.
 //! The item names and the Warden modules, which benilla never asks for, ride along untouched.
 
-pub(crate) mod codec;
-
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
 use crate::net::NetHandlerApp;
-use codec::{Kind, Refused, WdbFile, KINDS};
+use benilla_session::wdb::codec::{Kind, Refused, WdbFile, KINDS};
 
 pub(crate) struct WdbPlugin;
 
@@ -64,7 +63,7 @@ fn load() -> WdbCaches {
     let Some(dir) = crate::local_state::wdb_dir(&locale) else {
         return caches;
     };
-    let code = codec::locale_code(&locale);
+    let code = benilla_session::wdb::codec::locale_code(&locale);
     for (kind, file) in KINDS.iter().zip(caches.files.iter_mut()) {
         let path = dir.join(kind.file);
         let Ok(bytes) = std::fs::read(&path) else {
@@ -85,7 +84,11 @@ fn load() -> WdbCaches {
         }
     }
     // The modules go to Warden's cache, which the IO thread adds downloads to.
-    crate::warden::seed_modules(caches.file_mut(&codec::WARDEN).entries());
+    benilla_session::warden::seed_modules(
+        caches
+            .file_mut(&benilla_session::wdb::codec::WARDEN)
+            .entries(),
+    );
     let total: usize = caches.files.iter().map(WdbFile::len).sum();
     info!("wdb: {total} cached answers from {}", dir.display());
     caches
@@ -101,7 +104,7 @@ fn replay(world: &mut World) {
             .filter(|(kind, _)| benilla_protocol::PERSISTED_RESPONSES.contains(&kind.response))
             .flat_map(|(kind, file)| {
                 file.entries().filter_map(move |(key, body)| {
-                    let wire = codec::wire_of(kind, key, body);
+                    let wire = benilla_session::wdb::codec::wire_of(kind, key, body);
                     match benilla_protocol::messages::parse_server(kind.response, &wire) {
                         Ok(packet) => Some(benilla_protocol::decode(packet)),
                         Err(e) => {
@@ -122,7 +125,7 @@ fn on_query_answer(In(ev): In<SessionEvent>, mut caches: ResMut<WdbCaches>) {
     let SessionEvent::QueryAnswer { opcode, body } = ev else {
         return;
     };
-    if let Some((kind, key, record)) = codec::record_of(opcode, &body) {
+    if let Some((kind, key, record)) = benilla_session::wdb::codec::record_of(opcode, &body) {
         caches.file_mut(&kind).insert(key, record);
     }
 }
@@ -143,7 +146,7 @@ fn on_cache_version(In(ev): In<SessionEvent>, world: &mut World) {
         return;
     }
     info!("wdb: the server's cache version is {version}; the cached answers are dropped");
-    crate::warden::drop_modules();
+    benilla_session::warden::drop_modules();
     drop_persisted::<crate::names::NameCache>(world);
     drop_persisted::<crate::go_templates::GameObjectTemplates>(world);
     drop_persisted::<crate::items::Items>(world);
@@ -175,15 +178,15 @@ fn save(caches: Option<Res<WdbCaches>>) {
         warn!("wdb: cannot create {}: {e}", dir.display());
         return;
     }
-    let code = codec::locale_code(locale);
+    let code = benilla_session::wdb::codec::locale_code(locale);
     // The modules as Warden's cache holds them, downloads included.
     let mut warden = WdbFile::default();
     warden.server_version = caches.files[KINDS.len() - 1].server_version;
-    for (id, body) in crate::warden::module_records() {
+    for (id, body) in benilla_session::warden::module_records() {
         warden.insert(id, body);
     }
     for (kind, file) in KINDS.iter().zip(caches.files.iter()) {
-        let file = if *kind == codec::WARDEN {
+        let file = if *kind == benilla_session::wdb::codec::WARDEN {
             &warden
         } else {
             file
@@ -220,7 +223,7 @@ mod tests {
         {
             let mut caches = app.world_mut().resource_mut::<WdbCaches>();
             caches
-                .file_mut(&codec::CREATURE)
+                .file_mut(&benilla_session::wdb::codec::CREATURE)
                 .insert(69u32.to_le_bytes().to_vec(), wolf_body());
         }
         replay(app.world_mut());

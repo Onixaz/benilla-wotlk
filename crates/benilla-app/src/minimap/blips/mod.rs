@@ -51,8 +51,10 @@ use benilla_ui::script::{MinimapTrackAsk, UiScript};
 
 use crate::go_templates::GameObjectTemplates;
 use crate::names::NameCache;
-use crate::net::{Embodied, Guid, GuidIndex, NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::ui_pass::{UiQuad, UiQuads, UvRect};
+use benilla_session::net::{
+    Embodied, Guid, GuidIndex, NetCommands, NetEntity, ObjectStore, SelfPlayer,
+};
 
 /// The landmark rank radius in yards.
 const LANDMARK_RANK_YD: f32 = 694.444;
@@ -371,7 +373,7 @@ pub(super) type BlipInputs<'w, 's> = (
         Res<'w, GameObjectTemplates>,
         Option<Res<'w, crate::go_templates::Locks>>,
         Option<Res<'w, crate::target::Factions>>,
-        Res<'w, crate::net::Reputations>,
+        Res<'w, benilla_session::net::Reputations>,
     ),
     // Mutable: the update expires and clears it (`0x7f5bdc`, `0x7f64f3`).
     ResMut<'w, crate::poi_marker::PoiMarker>,

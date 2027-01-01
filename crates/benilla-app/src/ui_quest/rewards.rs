@@ -11,9 +11,9 @@ use benilla_protocol::messages::{
 };
 use benilla_ui::script::QuestRewardExtras;
 
-use crate::net::SelfPlayer;
 use crate::ui_action::Spells;
 use crate::unit_auras::UnitAuras;
+use benilla_session::net::SelfPlayer;
 
 /// The quest reward tables; absent without client data, when every extra reads 0.
 #[derive(Resource)]
@@ -44,7 +44,7 @@ const AURA_MOD_XP_QUEST_PCT: u32 = 0x123;
 pub(crate) struct RewardInputs<'w, 's> {
     tables: Option<Res<'w, QuestRewardTablesRes>>,
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     auras: Query<'w, 's, Ref<'static, UnitAuras>, With<SelfPlayer>>,
 }
 

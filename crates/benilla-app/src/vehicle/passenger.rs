@@ -13,8 +13,8 @@
 use bevy::prelude::*;
 
 use crate::entities::mount::MountChild;
-use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid};
 use crate::transport::TransportRider;
+use benilla_session::net::{Guid, GuidIndex, ObjectStore, SelfGuid};
 
 use benilla_formats::VehicleSeatRec;
 use benilla_protocol::SessionEvent;
@@ -518,7 +518,7 @@ pub(crate) fn vehicle_disabled(world: &mut World, vehicle: u64, held: Entity) {
         .map(|(e, _)| e)
         .collect();
     for unit in aboard {
-        if world.get::<crate::net::Embodied>(unit).is_some() {
+        if world.get::<benilla_session::net::Embodied>(unit).is_some() {
             crate::player::queue_fall(world);
         }
         crate::net::leave_transport(world, unit, Some(held), true);
@@ -614,7 +614,7 @@ fn tell_seat(
         }
     });
     let sender = world
-        .get_resource::<crate::net::NetCommands>()
+        .get_resource::<benilla_session::net::NetCommands>()
         .map(|n| n.0.clone());
     let mut player = world.get_resource_mut::<crate::player::Player>()?;
     // Onto another transport's seat, the change stops a swim first (`0x6ec717`), so its message
@@ -2034,7 +2034,7 @@ mod tests {
 
     /// A movement message's kind, word, pitch, fall time and whether it has a jump tail.
     type Sent = (
-        crate::net::MoveKind,
+        benilla_session::net::MoveKind,
         crate::creature_anim::move_flags::MoveFlags,
         f32,
         u32,
@@ -2047,7 +2047,7 @@ mod tests {
         use crate::creature_anim::move_flags as mf;
         let (mut w, me, _) = world();
         let (tx, rx) = crossbeam_channel::unbounded();
-        w.insert_resource(crate::net::NetCommands(tx));
+        w.insert_resource(benilla_session::net::NetCommands(tx));
         let mut player = crate::player::Player::with_move_flags(
             mf::SWIMMING | mf::FORWARD | mf::ASCENDING | mf::PITCH_UP,
         );
@@ -2067,7 +2067,7 @@ mod tests {
         let sent = rx
             .try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::Move {
+                benilla_session::net::ClientCommand::Move {
                     kind,
                     flags,
                     pitch,
@@ -2106,7 +2106,7 @@ mod tests {
         let [(kind, flags, pitch, fall_time, jump)] = sent[..] else {
             panic!("only the change: {sent:?}");
         };
-        assert_eq!(kind, crate::net::MoveKind::ChangeTransport);
+        assert_eq!(kind, benilla_session::net::MoveKind::ChangeTransport);
         assert!(
             !flags.intersects(mf::SWIMMING | mf::ASCENDING | mf::DESCENDING | mf::PITCH_UP),
             "no swim, climb or pitch bits: {flags:?}"
@@ -2153,7 +2153,7 @@ mod tests {
         use crate::creature_anim::move_flags as mf;
         let (mut w, me, _) = world();
         let (tx, _rx) = crossbeam_channel::unbounded();
-        w.insert_resource(crate::net::NetCommands(tx));
+        w.insert_resource(benilla_session::net::NetCommands(tx));
         w.insert_resource(crate::player::Player::with_move_flags(mf::FORWARD));
         set_ride(&mut w, me, Some(rider(CART, 0)), true);
         {
@@ -2619,7 +2619,7 @@ mod tests {
         let (mut w, me, cart) = boarding_world(0x80_0000);
         let target = w.resource::<GuidIndex>().0[&STRANGER];
         w.entity_mut(cart).insert((
-            crate::net::NetEntity {
+            benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Unit,
                 display_id: None,
                 scale: 1.0,
@@ -2631,7 +2631,7 @@ mod tests {
         ));
         for (e, y) in [(me, 5.0), (target, -5.0)] {
             w.entity_mut(e).insert((
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,

@@ -140,10 +140,10 @@ pub(crate) fn change_player_difficulty(
         crate::ui_action::show_line_with_vm(world, vm, "ui_transfer", line);
         return;
     }
-    if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+    if let Some(net) = world.get_resource::<benilla_session::net::NetCommands>() {
         let _ = net
             .0
-            .send(crate::net::ClientCommand::ChangePlayerDifficulty { difficulty });
+            .send(benilla_session::net::ClientCommand::ChangePlayerDifficulty { difficulty });
     }
 }
 

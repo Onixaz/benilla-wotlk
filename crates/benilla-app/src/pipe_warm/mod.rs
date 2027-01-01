@@ -18,9 +18,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{CachedPipelineState, PipelineCache, PipelineDescriptor};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-use crate::char_select::ClientState;
 use crate::loading_screen::LoadingScreen;
 use benilla_assets::materials::WowModelMaterial;
+use benilla_session::char_select::ClientState;
 use benilla_world::model_render::MaterialCache;
 use benilla_world::particles::buffer::{
     EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, EffectVertex, GpuParticle, GpuPool,

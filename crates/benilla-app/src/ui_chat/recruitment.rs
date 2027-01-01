@@ -12,7 +12,7 @@ use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
 use crate::area::AreaTableRes;
-use crate::net::{NetCommands, ObjectStore, SelfPlayer};
+use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 use super::channels::ZoneChannelWalk;
 use super::edit::ChannelState;
@@ -385,7 +385,7 @@ mod tests {
             "a confirmed record stays for its YOU_LEFT, found by ChannelID whatever the zone"
         );
         assert!(
-            matches!(rx.try_recv(), Ok(crate::net::ClientCommand::LeaveChannel { name, .. }) if name == "GuildRecruitment - City"),
+            matches!(rx.try_recv(), Ok(benilla_session::net::ClientCommand::LeaveChannel { name, .. }) if name == "GuildRecruitment - City"),
             "the CMSG_LEAVE_CHANNEL goes out"
         );
         assert_eq!(channels.zone_mask, Some(0), "the mask bit clears");
@@ -438,7 +438,7 @@ mod tests {
             "the pending record is freed and relists"
         );
         assert!(
-            matches!(rx.try_recv(), Ok(crate::net::ClientCommand::LeaveChannel { name, .. }) if name == "GuildRecruitment - City")
+            matches!(rx.try_recv(), Ok(benilla_session::net::ClientCommand::LeaveChannel { name, .. }) if name == "GuildRecruitment - City")
         );
         assert_eq!(channels.number_of("GuildRecruitment - City"), None);
     }
@@ -450,7 +450,7 @@ mod tests {
         zone: u32,
     ) -> (
         World,
-        crossbeam_channel::Receiver<crate::net::ClientCommand>,
+        crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
     ) {
         let mut world = World::new();
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -489,19 +489,21 @@ mod tests {
         (world, rx)
     }
 
-    fn joins(rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> Vec<String> {
+    fn joins(rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>) -> Vec<String> {
         rx.try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::JoinChannel { name, .. } => Some(name),
+                benilla_session::net::ClientCommand::JoinChannel { name, .. } => Some(name),
                 _ => None,
             })
             .collect()
     }
 
-    fn leaves(rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> Vec<String> {
+    fn leaves(
+        rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+    ) -> Vec<String> {
         rx.try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::LeaveChannel { name, .. } => Some(name),
+                benilla_session::net::ClientCommand::LeaveChannel { name, .. } => Some(name),
                 _ => None,
             })
             .collect()
@@ -717,7 +719,7 @@ mod tests {
         real_zone: &str,
     ) -> (
         World,
-        crossbeam_channel::Receiver<crate::net::ClientCommand>,
+        crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
     ) {
         let (mut world, rx) = cascade_world(zone);
         world.insert_resource(ZoneChannelWalk::default());

@@ -9,7 +9,7 @@ use benilla_protocol::EntityKind;
 
 use super::{tall_scale, MarkerSeat};
 use crate::entities::{GameObjects, OverheadFallback, ATTACH_OVERHEAD};
-use crate::net::NetEntity;
+use benilla_session::net::NetEntity;
 
 /// A GameObject marker's seat.
 #[derive(Component)]

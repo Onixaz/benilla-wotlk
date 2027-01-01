@@ -9,7 +9,7 @@ use benilla_protocol::SessionEvent;
 use benilla_ui::script::WowTime;
 
 use super::characterization_tests::{pin, Rig, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 /// A player the name cache has never seen.
 const STRANGER: u64 = 0x42;
@@ -17,7 +17,8 @@ const STRANGER: u64 = 0x42;
 /// The commands sent from here on.
 fn tap(rig: &mut Rig) -> crossbeam_channel::Receiver<ClientCommand> {
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rx
 }
 

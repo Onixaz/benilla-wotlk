@@ -162,7 +162,7 @@ pub(crate) fn float_combat_text(
     (rig, subject, body): (
         Option<Res<crate::player::CameraControl>>,
         Option<Res<crate::player::ViewSubject>>,
-        Query<Entity, With<crate::net::Embodied>>,
+        Query<Entity, With<benilla_session::net::Embodied>>,
     ),
 ) {
     let now = time.elapsed_secs_f64();
@@ -401,7 +401,7 @@ fn drop_indices<T>(v: &mut Vec<T>, mut idx: Vec<usize>) {
 }
 
 /// `CharmedBy`, else `CreatedBy`, when set (`0x4f5f20`).
-fn charmer_or_creator(store: &crate::net::ObjectStore) -> Option<u64> {
+fn charmer_or_creator(store: &benilla_session::net::ObjectStore) -> Option<u64> {
     let set = |g: Option<u64>| g.filter(|&g| g != 0);
     set(store.0.unit_charmed_by()).or_else(|| set(store.0.unit_created_by()))
 }
@@ -411,7 +411,7 @@ fn charmer_or_creator(store: &crate::net::ObjectStore) -> Option<u64> {
 pub(crate) fn owned_by_active_player<'a>(
     source: u64,
     me: Option<u64>,
-    store_of: impl Fn(u64) -> Option<&'a crate::net::ObjectStore>,
+    store_of: impl Fn(u64) -> Option<&'a benilla_session::net::ObjectStore>,
 ) -> Option<DamageSource> {
     let me = me?;
     if source == me {
@@ -428,11 +428,11 @@ pub(crate) fn owned_by_active_player<'a>(
 /// with the blow. Gate A and `K` apply.
 fn melee_impact_text(
     mut impacts: MessageReader<crate::creature_anim::SwingImpact>,
-    self_player: Query<(), With<crate::net::SelfPlayer>>,
-    self_guid: Res<crate::net::SelfGuid>,
-    index: Res<crate::net::GuidIndex>,
-    guids: Query<&crate::net::Guid>,
-    stores: Query<&crate::net::ObjectStore>,
+    self_player: Query<(), With<benilla_session::net::SelfPlayer>>,
+    self_guid: Res<benilla_session::net::SelfGuid>,
+    index: Res<benilla_session::net::GuidIndex>,
+    guids: Query<&benilla_session::net::Guid>,
+    stores: Query<&benilla_session::net::ObjectStore>,
     gates: Res<DamageTextGates>,
     mut text: MessageWriter<CombatTextSpawn>,
 ) {
@@ -581,7 +581,7 @@ mod tests {
             .add_systems(Update, float_combat_text);
         let me = app
             .world_mut()
-            .spawn((Transform::default(), crate::net::Embodied))
+            .spawn((Transform::default(), benilla_session::net::Embodied))
             .id();
         let other = app.world_mut().spawn(Transform::default()).id();
         let float_both = |app: &mut App| {

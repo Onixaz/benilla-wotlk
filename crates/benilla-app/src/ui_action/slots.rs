@@ -12,8 +12,9 @@ use benilla_protocol::messages::{ACTION_KIND_ITEM, ACTION_KIND_MACRO, ACTION_KIN
 use benilla_ui::script::ScriptValue;
 
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, Objects};
+use crate::net::Objects;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{NetCommands, ObjectStore};
 
 use super::usable_cache::{self, Pass};
 use super::{ActionSlots, PlayerActions, Spells};
@@ -113,7 +114,7 @@ fn slot_spell(
 /// What an item slot's spell reads ([`crate::ui_items::slot_use_spell`]).
 #[derive(SystemParam)]
 struct ItemSpells<'w, 's> {
-    me: Query<'w, 's, &'static ObjectStore, With<crate::net::SelfPlayer>>,
+    me: Query<'w, 's, &'static ObjectStore, With<benilla_session::net::SelfPlayer>>,
     objects: Objects<'w, 's>,
     items: Option<Res<'w, Items>>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
@@ -315,7 +316,7 @@ fn item_touch(
     spells: Option<Res<Spells>>,
     items: Option<Res<Items>>,
     commands: Option<Res<NetCommands>>,
-    me: Query<&ObjectStore, With<crate::net::SelfPlayer>>,
+    me: Query<&ObjectStore, With<benilla_session::net::SelfPlayer>>,
     objects: Objects,
 ) -> ItemTouch {
     let mut out = ItemTouch::default();
@@ -658,7 +659,7 @@ mod remove_spell_tests {
         let sent: Vec<(u8, u32)> = rx
             .try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::SetActionButton { button, packed } => {
+                benilla_session::net::ClientCommand::SetActionButton { button, packed } => {
                     Some((button, packed))
                 }
                 _ => None,

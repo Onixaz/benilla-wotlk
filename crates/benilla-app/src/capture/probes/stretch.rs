@@ -1,7 +1,7 @@
 //! The stretch driver's verbs (`WOW_STRETCH=<name>`): a scripted quest stretch (`scripts/stretch.sh`)
 //! runs as a `WOW_PROBE_LUA` chunk, and these are the extra `Probe*` verbs it needs to walk, find,
 //! use, record and judge. A stretch ends by its verdict, by `WOW_PROBE_EXIT_AT` (a timeout, a fail)
-//! or by the wire audit (`crate::net::wire_audit`); the exit code says which ([`exit_code`]).
+//! or by the wire audit (`benilla_session::net::wire_audit`); the exit code says which ([`exit_code`]).
 //!
 //! | verb | does |
 //! |---|---|
@@ -31,7 +31,7 @@ use bevy::window::PrimaryWindow;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 
 use super::ProbeClock;
-use crate::net::{NetEntity, ObjectStore, SelfPlayer};
+use benilla_session::net::{NetEntity, ObjectStore, SelfPlayer};
 
 /// A verdict the stretch never reached: its timeout.
 const CODE_TIMEOUT: i32 = 4;
@@ -267,7 +267,10 @@ fn press_keys(
 
 /// Whether an object counts as alive for the `alive` verbs: a unit with health left, or any
 /// GameObject (which has no health field), and not skipped.
-fn alive(store: &benilla_protocol::ObjectFields, guid: Option<&crate::net::Guid>) -> bool {
+fn alive(
+    store: &benilla_protocol::ObjectFields,
+    guid: Option<&benilla_session::net::Guid>,
+) -> bool {
     store.unit_health().is_none_or(|h| h > 0)
         && guid.is_none_or(|g| !shared(|s| s.skip.contains(&g.0)))
 }
@@ -281,7 +284,7 @@ fn publish(
             &NetEntity,
             &ObjectStore,
             &Transform,
-            Option<&crate::net::Guid>,
+            Option<&benilla_session::net::Guid>,
         ),
         Without<SelfPlayer>,
     >,
@@ -343,7 +346,12 @@ fn drive_stretch(
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut auto: crate::player::AutoMove,
     objects: Query<
-        (Entity, &ObjectStore, &Transform, Option<&crate::net::Guid>),
+        (
+            Entity,
+            &ObjectStore,
+            &Transform,
+            Option<&benilla_session::net::Guid>,
+        ),
         Without<SelfPlayer>,
     >,
     player: Option<Res<crate::player::Player>>,
@@ -437,7 +445,7 @@ fn drive_stretch(
                 stretch.steps,
                 stretch.step
             );
-            let code = exit_code(crate::net::wire_audit::exit_code());
+            let code = exit_code(benilla_session::net::wire_audit::exit_code());
             exit.write(match std::num::NonZeroU8::new(code as u8) {
                 Some(c) => AppExit::Error(c),
                 None => AppExit::Success,

@@ -20,8 +20,8 @@
 use benilla_ui::script::SessionRequest;
 use bevy::prelude::*;
 
-use crate::net::{ClientCommand, NetCommands};
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands};
 
 /// The refusal line for every non-zero reason, never `PLAYER_LOGOUT_FAILED_ERROR`: message `0x19a`
 /// of the error display (`0x6b08e2`), a key so the player's `GlobalStrings.lua` supplies it.

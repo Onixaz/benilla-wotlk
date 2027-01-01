@@ -27,8 +27,9 @@ use bevy::window::PrimaryWindow;
 
 use crate::area::AreaTableRes;
 use crate::names::NameCache;
-use crate::net::{DisconnectedMessage, EnteredWorldMessage, ObjectStore, SelfGuid, SelfPlayer};
+use crate::net::DisconnectedMessage;
 use crate::probe_shield::{ProbeShield, ShieldReport};
+use benilla_session::net::{EnteredWorldMessage, ObjectStore, SelfGuid, SelfPlayer};
 use benilla_world::world_map::CurrentMap;
 
 /// `PLAYER_FLAGS_GM` (vmangos `Player.h`), set by `SetGameMaster(true)` with the faction-35
@@ -97,7 +98,7 @@ impl Plugin for PreflightPlugin {
 }
 
 /// Warn once at startup that this run has no server; a `warn!` so a skim of the log sees it.
-fn offline_notice(net: Option<Res<crate::net::NetOffline>>) {
+fn offline_notice(net: Option<Res<benilla_session::net::NetOffline>>) {
     if net.is_none() {
         return;
     }

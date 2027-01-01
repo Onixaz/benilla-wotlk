@@ -12,8 +12,8 @@ use bevy::prelude::*;
 use benilla_protocol::messages::ACTION_KIND_SPELL;
 
 use super::{ActionSlots, PlayerActions};
-use crate::net::{ClientCommand, NetCommands};
 use crate::ui_spellbook::SkillLines;
+use benilla_session::net::{ClientCommand, NetCommands};
 
 /// Re-points each spell slot at the highest known rank of its chain and sends the move, so the
 /// server's stored copy is fixed too; each slot signals before the next is written, as the

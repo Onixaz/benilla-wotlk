@@ -62,7 +62,7 @@ pub(crate) fn drive_probe_look(
     time: ProbeClock,
     clock: crate::async_clock::AsyncClock,
     mut player: ResMut<Player>,
-    self_player: Query<(), With<crate::net::SelfPlayer>>,
+    self_player: Query<(), With<benilla_session::net::SelfPlayer>>,
 ) {
     if self_player.is_empty() {
         return; // in-world only, like the other probes
@@ -96,7 +96,7 @@ impl Plugin for ProbeLookPlugin {
             drive_probe_look
                 .in_set(WorldStage::Input)
                 .before(crate::player::PlayerControlSet)
-                .in_set(crate::char_select::InWorldGated),
+                .in_set(benilla_session::char_select::InWorldGated),
         );
     }
 }

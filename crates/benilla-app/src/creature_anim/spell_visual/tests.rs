@@ -48,8 +48,8 @@ fn app() -> App {
         .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -417,8 +417,8 @@ fn precast_kit_sound_rings_once_at_start() {
         .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -714,8 +714,8 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
     app.add_plugins(MinimalPlugins);
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>();
-    app.add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>();
+    app.add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>();
     // The watcher's CharProc and sound writers need their messages; kit 409 carries neither.
     app.add_message::<crate::aura_visual::AuraProc>();
     app.add_message::<super::ChainProcPlay>()
@@ -727,7 +727,7 @@ fn aura_state_kit_arms_persistent_and_reaps_on_aura_end() {
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>();
-    app.init_resource::<crate::net::GuidIndex>();
+    app.init_resource::<benilla_session::net::GuidIndex>();
     app.add_message::<crate::aura_visual::BodyProcPlay>();
     app.add_message::<SheathRequest>();
     app.add_message::<SpellKitSound>()
@@ -892,8 +892,8 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
     app.add_plugins(MinimalPlugins);
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>();
-    app.add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>();
+    app.add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>();
     app.add_message::<crate::aura_visual::AuraProc>();
     app.add_message::<super::ChainProcPlay>()
         .add_message::<super::ChannelSpellLeft>()
@@ -904,7 +904,7 @@ fn an_ending_aura_plays_its_state_done_kit_once() {
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>();
-    app.init_resource::<crate::net::GuidIndex>();
+    app.init_resource::<benilla_session::net::GuidIndex>();
     app.add_message::<crate::aura_visual::BodyProcPlay>();
     app.add_message::<SheathRequest>();
     app.add_message::<SpellKitSound>()
@@ -1040,8 +1040,8 @@ fn a_harmful_go_wounds_each_hit_once_and_a_missile_arrival_always() {
         .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -1186,8 +1186,8 @@ fn missile_spawn_defers_iff_the_cast_kit_animates() {
         .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -1405,8 +1405,8 @@ fn ground_app(
         .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -1768,8 +1768,8 @@ fn the_mount_poof_puffs_on_the_build_leg_only() {
     app.add_plugins(MinimalPlugins);
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>();
-    app.add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>();
+    app.add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>();
     app.insert_resource(SpellVisuals(
         SpellVisualCatalog::from_tables(HashMap::new(), HashMap::new()).with_hardcoded(
             "HARDCODED Mount Poof",
@@ -1783,7 +1783,7 @@ fn the_mount_poof_puffs_on_the_build_leg_only() {
     // Streams in already mounted: a create block is no edge.
     let unit = app
         .world_mut()
-        .spawn(crate::net::ObjectStore(
+        .spawn(benilla_session::net::ObjectStore(
             fields(2404).into_created(benilla_protocol::messages::ObjectType::Unit),
         ))
         .id();
@@ -1809,11 +1809,11 @@ fn the_mount_poof_puffs_on_the_build_leg_only() {
     );
 
     // Dismount: the new value is 0, so the build leg is skipped.
-    crate::net::apply_fields_for_test(app.world_mut(), unit, fields(0));
+    benilla_session::net::apply_fields_for_test(app.world_mut(), unit, fields(0));
     app.update();
     assert!(puffs(&mut app).is_empty(), "no poof on the way down");
 
-    crate::net::apply_fields_for_test(app.world_mut(), unit, fields(2404));
+    benilla_session::net::apply_fields_for_test(app.world_mut(), unit, fields(2404));
     app.update();
     assert_eq!(
         puffs(&mut app),
@@ -1830,12 +1830,12 @@ fn the_mount_poof_puffs_on_the_build_leg_only() {
         "the build leg puffs the druid-morph cloud at the base attach"
     );
 
-    crate::net::apply_fields_for_test(app.world_mut(), unit, fields(2404));
+    benilla_session::net::apply_fields_for_test(app.world_mut(), unit, fields(2404));
     app.update();
     assert!(puffs(&mut app).is_empty(), "no re-puff while just riding");
 
     // A swap (N → N′) is a change: the reference rebuilds and puffs again.
-    crate::net::apply_fields_for_test(app.world_mut(), unit, fields(2405));
+    benilla_session::net::apply_fields_for_test(app.world_mut(), unit, fields(2405));
     app.update();
     assert_eq!(
         puffs(&mut app),
@@ -1960,7 +1960,7 @@ fn a_kit_with_a_chain_char_proc_asks_for_a_beam_from_both_dispatcher_sites() {
     // channel kit.
     let channeller = app
         .world_mut()
-        .spawn(crate::net::ObjectStore(
+        .spawn(benilla_session::net::ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,
                 BEAM_SPELL,
@@ -2043,7 +2043,7 @@ const VISIBLE_RANGED_ENTRY_FIELD: u16 =
 /// Keeps the item layer's ask-once channel alive, so an unexpected `ItemQuery` (a template not
 /// landed, which starves the weapon lookup) is observable.
 #[derive(Resource)]
-struct AskLog(crossbeam_channel::Receiver<crate::net::ClientCommand>);
+struct AskLog(crossbeam_channel::Receiver<benilla_session::net::ClientCommand>);
 
 /// The cast router over the shipped tables, with a self-player wearing `weapon` in the ranged slot
 /// and its template landed, as it is by the time anything shoots; `None` without an install.
@@ -2073,8 +2073,8 @@ fn real_shooter(weapon: &RealRanged) -> Option<(App, Entity)> {
         .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -2106,20 +2106,20 @@ fn real_shooter(weapon: &RealRanged) -> Option<(App, Entity)> {
     app.insert_resource(items);
 
     let (tx, rx) = crossbeam_channel::unbounded();
-    app.insert_resource(crate::net::NetCommands(tx));
+    app.insert_resource(benilla_session::net::NetCommands(tx));
     app.insert_resource(AskLog(rx));
 
     // Our own body, a player, with the weapon's entry in the visible-item field.
     let unit = app
         .world_mut()
         .spawn((
-            crate::net::SelfPlayer,
-            crate::net::NetEntity {
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Player,
                 display_id: Some(49), // HumanMale, which authors 46/49/105/106
                 scale: 1.0,
             },
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 VISIBLE_RANGED_ENTRY_FIELD,
                 weapon.entry,
             )])),
@@ -2146,7 +2146,7 @@ fn asked_entries(app: &App) -> Vec<u32> {
         .0
         .try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::ItemQuery { entry, .. } => Some(entry),
+            benilla_session::net::ClientCommand::ItemQuery { entry, .. } => Some(entry),
             _ => None,
         })
         .collect()
@@ -2255,7 +2255,7 @@ fn a_shooter_with_no_ranged_weapon_resolves_no_clip_at_all() {
         return;
     };
     // Slot 17 empty, as the wire says it.
-    crate::net::apply_fields_for_test(
+    benilla_session::net::apply_fields_for_test(
         app.world_mut(),
         unit,
         benilla_protocol::ObjectFields::from_pairs(&[(VISIBLE_RANGED_ENTRY_FIELD, 0)])
@@ -2311,8 +2311,8 @@ fn an_instant_hit_plays_its_impact_kit_and_no_state_kit() {
         .add_message::<super::PrecastAnim>()
         .add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<MissileSpawn>()
         .add_message::<super::MissileRelease>()
         .add_message::<super::DelayedAreaKit>()
@@ -2424,7 +2424,7 @@ fn struck_unit(world: &mut World, health: u32, auras: &[(u8, u32, u8)]) -> Entit
         .into_created(benilla_protocol::messages::ObjectType::Unit);
     world
         .spawn((
-            crate::net::ObjectStore(store),
+            benilla_session::net::ObjectStore(store),
             crate::unit_auras::UnitAuras::of(0, auras),
         ))
         .id()
@@ -2443,8 +2443,8 @@ fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
     app.add_plugins(MinimalPlugins);
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::ChainProcPlay>()
         .add_message::<super::ChannelSpellLeft>()
@@ -2455,7 +2455,7 @@ fn an_anim_only_state_kit_still_arms_on_the_aura_add_edge() {
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
-        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
@@ -2524,8 +2524,8 @@ fn a_detection_aura_s_state_kit_follows_our_own_aura_vision() {
     app.add_plugins(MinimalPlugins);
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::ChainProcPlay>()
         .add_message::<super::ChannelSpellLeft>()
@@ -2536,7 +2536,7 @@ fn a_detection_aura_s_state_kit_follows_our_own_aura_vision() {
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
-        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
@@ -2573,14 +2573,16 @@ fn a_detection_aura_s_state_kit_follows_our_own_aura_vision() {
     app.add_systems(Update, super::arm_aura_state_fx);
 
     let vision = |byte3: u32| {
-        crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[(
-            benilla_protocol::field::FIELD_PLAYER_FIELD_BYTES2,
-            byte3 << 24,
-        )]))
+        benilla_session::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[
+            (
+                benilla_protocol::field::FIELD_PLAYER_FIELD_BYTES2,
+                byte3 << 24,
+            ),
+        ]))
     };
     let me = app
         .world_mut()
-        .spawn((crate::net::SelfPlayer, vision(0)))
+        .spawn((benilla_session::net::SelfPlayer, vision(0)))
         .id();
     let guard = app
         .world_mut()
@@ -2673,7 +2675,7 @@ fn an_earn_arms_the_achievement_base_on_the_earning_player() {
     );
     app.insert_resource(crate::ui_achievement::Achievements(std::sync::Arc::new(db)));
     let unit = app.world_mut().spawn_empty().id();
-    let mut index = crate::net::GuidIndex::default();
+    let mut index = benilla_session::net::GuidIndex::default();
     index.0.insert(0x55, unit);
     app.insert_resource(index);
     let earn = |silent| {
@@ -3145,8 +3147,8 @@ fn a_go_loot_sparkle_follows_dynamic_bit_8_and_the_model_load() {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
     app.add_message::<SpellKitFx>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>();
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>();
     app.insert_resource(SpellVisuals(
         SpellVisualCatalog::from_tables(HashMap::new(), HashMap::new()).with_hardcoded(
             "HARDCODED Loot Art",
@@ -3159,13 +3161,13 @@ fn a_go_loot_sparkle_follows_dynamic_bit_8_and_the_model_load() {
     let go = app
         .world_mut()
         .spawn((
-            crate::net::ObjectStore(dyn_flags(0).into_created(ObjectType::GameObject)),
-            crate::net::NetEntity {
+            benilla_session::net::ObjectStore(dyn_flags(0).into_created(ObjectType::GameObject)),
+            benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::GameObject,
                 display_id: Some(1),
                 scale: 1.0,
             },
-            crate::net::Guid(0xF110_0000_0000_0001),
+            benilla_session::net::Guid(0xF110_0000_0000_0001),
         ))
         .id();
     app.update();
@@ -3177,7 +3179,7 @@ fn a_go_loot_sparkle_follows_dynamic_bit_8_and_the_model_load() {
     };
     drain(&mut app);
 
-    crate::net::apply_fields_for_test(app.world_mut(), go, dyn_flags(0x8));
+    benilla_session::net::apply_fields_for_test(app.world_mut(), go, dyn_flags(0x8));
     app.update();
     assert!(drain(&mut app).is_empty(), "no model yet (0x70d0af)");
 
@@ -3199,11 +3201,11 @@ fn a_go_loot_sparkle_follows_dynamic_bit_8_and_the_model_load() {
         other => panic!("one sparkle arms at model load, got {}", other.len()),
     }
 
-    crate::net::apply_fields_for_test(app.world_mut(), go, dyn_flags(0x9));
+    benilla_session::net::apply_fields_for_test(app.world_mut(), go, dyn_flags(0x9));
     app.update();
     assert!(drain(&mut app).is_empty(), "bit 0x08 did not flip");
 
-    crate::net::apply_fields_for_test(app.world_mut(), go, dyn_flags(0x1));
+    benilla_session::net::apply_fields_for_test(app.world_mut(), go, dyn_flags(0x1));
     app.update();
     assert!(
         matches!(drain(&mut app)[..], [SpellKitFx::Reap { entity, .. }] if entity == go),
@@ -3225,12 +3227,13 @@ fn a_tracked_go_sparkle_takes_its_creators_reaction() {
     use benilla_protocol::ObjectFields;
     const CHEST: u64 = 0xF110_0000_0000_0001;
     const CREATOR: u64 = 30;
-    let store = |pairs: &[(u16, u32)]| crate::net::ObjectStore(ObjectFields::from_pairs(pairs));
+    let store =
+        |pairs: &[(u16, u32)]| benilla_session::net::ObjectStore(ObjectFields::from_pairs(pairs));
     for (creator_template, sparkles) in [(Some(2), false), (Some(1), true), (None, true)] {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         app.add_message::<SpellKitFx>()
-            .add_message::<crate::net::FieldChanged>();
+            .add_message::<benilla_session::net::FieldChanged>();
         app.insert_resource(SpellVisuals(
             SpellVisualCatalog::from_tables(HashMap::new(), HashMap::new()).with_hardcoded(
                 "HARDCODED Loot Art",
@@ -3256,7 +3259,7 @@ fn a_tracked_go_sparkle_takes_its_creators_reaction() {
         app.insert_resource(templates);
         app.insert_resource(cfx::factions());
         app.world_mut().spawn((
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             store(&[
                 (FIELD_UNIT_FACTIONTEMPLATE, 1),
                 (FIELD_UNIT_HEALTH, 100),
@@ -3267,12 +3270,12 @@ fn a_tracked_go_sparkle_takes_its_creators_reaction() {
             app.world_mut()
                 .spawn((
                     fields,
-                    crate::net::NetEntity {
+                    benilla_session::net::NetEntity {
                         kind,
                         display_id: None,
                         scale: 1.0,
                     },
-                    crate::net::Guid(guid),
+                    benilla_session::net::Guid(guid),
                     crate::entities::OverheadFallback(2.0),
                 ))
                 .id()
@@ -3287,7 +3290,7 @@ fn a_tracked_go_sparkle_takes_its_creators_reaction() {
                 (FIELD_GAMEOBJECT_CREATED_BY, CREATOR as u32),
             ]),
         );
-        let mut index = crate::net::GuidIndex::default();
+        let mut index = benilla_session::net::GuidIndex::default();
         if let Some(template) = creator_template {
             let fields = [
                 (FIELD_OBJECT_TYPE, 0x9),
@@ -3670,7 +3673,7 @@ fn a_starts_cast_time_decides_whether_its_precast_plays() {
         let kind = if who == Who::Creature { 0x9 } else { 0x19 };
         let unit = app
             .world_mut()
-            .spawn(crate::net::ObjectStore(
+            .spawn(benilla_session::net::ObjectStore(
                 benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_OBJECT_TYPE,
                     kind,
@@ -3680,7 +3683,7 @@ fn a_starts_cast_time_decides_whether_its_precast_plays() {
         if who == Who::Me {
             app.world_mut()
                 .entity_mut(unit)
-                .insert(crate::net::SelfPlayer);
+                .insert(benilla_session::net::SelfPlayer);
         }
         app.world_mut().write_message(CastEvent {
             seq: 9,
@@ -3792,7 +3795,7 @@ fn a_replaced_cast_takes_its_precast_kits_effects() {
         );
         let unit = app
             .world_mut()
-            .spawn(crate::net::ObjectStore(
+            .spawn(benilla_session::net::ObjectStore(
                 benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_OBJECT_TYPE,
                     0x9,
@@ -3988,7 +3991,7 @@ fn a_channel_kit_naming_stand_only_repicks_the_base() {
         );
         let unit = app
             .world_mut()
-            .spawn(crate::net::ObjectStore(
+            .spawn(benilla_session::net::ObjectStore(
                 benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,
                     SPELL,
@@ -4069,7 +4072,7 @@ fn a_running_channel_cast_again_keeps_its_hold() {
         if me {
             app.world_mut()
                 .entity_mut(unit)
-                .insert(crate::net::SelfPlayer);
+                .insert(benilla_session::net::SelfPlayer);
         }
         app.update();
         assert_eq!(anim(&app, unit), Some((SPELL, CHANNEL_ANIM)));
@@ -4183,7 +4186,7 @@ fn a_cast_end_after_the_channel_cleared_leaves_no_hold() {
     let mut app = app();
     let unit = app
         .world_mut()
-        .spawn(crate::net::ObjectStore(
+        .spawn(benilla_session::net::ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,
                 0,
@@ -4268,7 +4271,7 @@ fn a_dest_location_missile_flies_from_the_source_to_the_dest() {
         "no player of ours: the kit keeps the flight time"
     );
 
-    let me = app.world_mut().spawn(crate::net::SelfPlayer).id();
+    let me = app.world_mut().spawn(benilla_session::net::SelfPlayer).id();
     app.world_mut().write_message(cast);
     app.update();
     let spawns: Vec<MissileSpawn> = app
@@ -4378,7 +4381,7 @@ fn a_dest_location_missile_takes_the_packets_trajectory() {
         "no player of ours: the kit waits the packet's landing time"
     );
 
-    app.world_mut().spawn(crate::net::SelfPlayer);
+    app.world_mut().spawn(benilla_session::net::SelfPlayer);
     app.world_mut().write_message(cast);
     app.update();
     let spawns: Vec<MissileSpawn> = app
@@ -4612,8 +4615,8 @@ fn hold_app() -> (App, Entity, Entity) {
     let me = app
         .world_mut()
         .spawn((
-            crate::net::SelfPlayer,
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[])),
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[])),
         ))
         .id();
     (app, unit, me)
@@ -5014,7 +5017,7 @@ fn a_beam_waited_state_kit_replays_without_its_caster_guid() {
     let target = app
         .world_mut()
         .spawn((
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             ])),
@@ -5071,7 +5074,7 @@ fn aura_arm_app_with(state_kit: VisualKit) -> App {
         .add_message::<super::KitEffectClear>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
-        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
@@ -5138,7 +5141,7 @@ fn an_aura_s_state_kit_beam_names_its_creator() {
         let creator = app.world_mut().spawn_empty().id();
         if streamed {
             app.world_mut()
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(CREATOR, creator);
         }
@@ -5169,7 +5172,7 @@ fn each_aura_slot_plays_its_state_kit_with_its_own_creator() {
         app.world_mut().spawn_empty().id(),
     );
     app.world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .extend([(A, a), (B, b)]);
     let holder = aura_holder(
@@ -5384,7 +5387,7 @@ fn the_channel_poll_reports_the_spell_it_leaves() {
             .collect()
     };
     let store = |spell: u32| {
-        crate::net::ObjectStore(
+        benilla_session::net::ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,
                 spell,
@@ -5620,7 +5623,7 @@ fn a_display_change_re_adds_the_slots_it_does_not_store() {
     let mut app = aura_arm_app();
     let a = app.world_mut().spawn_empty().id();
     app.world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(A, a);
     let holder = aura_holder(&mut app, &[(2, AURA_BEAM_SPELL, A)]);
@@ -5678,7 +5681,7 @@ fn an_anim_rate_state_kit_waits_for_the_model() {
         let mut app = aura_arm_app_with(kit);
         let a = app.world_mut().spawn_empty().id();
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(A, a);
         let holder = aura_holder(&mut app, &[(0, AURA_BEAM_SPELL, A)]);
@@ -5808,7 +5811,7 @@ fn a_beam_spells_flag_1_impact_kit_waits_for_the_beam_or_drops_at_the_timeout() 
     });
     // `OBJECT_FIELD_TYPE`'s mask: object and unit, or object and game object.
     let store = |mask: u32| {
-        crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+        benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
             benilla_protocol::field::FIELD_OBJECT_TYPE,
             mask,
         )]))
@@ -6179,7 +6182,7 @@ fn a_beam_spells_flag_1_state_kit_arms_when_the_beam_reaches_its_unit() {
         .add_message::<SpellKitShake>()
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<super::SpellEffectClear>()
-        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
@@ -6339,12 +6342,12 @@ fn waiting_kit(id: u32, anim_id: Option<u16>) -> VisualKit {
 }
 
 /// A values update of a streamed unit, merged as the drain does.
-fn update_channel(app: &mut App, unit: Entity, update: crate::net::ObjectStore) {
-    crate::net::apply_fields_for_test(app.world_mut(), unit, update.0);
+fn update_channel(app: &mut App, unit: Entity, update: benilla_session::net::ObjectStore) {
+    benilla_session::net::apply_fields_for_test(app.world_mut(), unit, update.0);
 }
 
-fn unit_with_channel(channel: u32) -> crate::net::ObjectStore {
-    crate::net::ObjectStore(
+fn unit_with_channel(channel: u32) -> benilla_session::net::ObjectStore {
+    benilla_session::net::ObjectStore(
         // `OBJECT_FIELD_TYPE` object and unit, and `UNIT_CHANNEL_SPELL`.
         benilla_protocol::ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
@@ -6561,7 +6564,7 @@ fn an_active_aura_only_kit_needs_an_applied_aura() {
 
     const SPELL_ID: u32 = 5570;
     let store = |health| {
-        crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+        benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
             benilla_protocol::field::FIELD_UNIT_HEALTH,
             health,
         )]))
@@ -6706,8 +6709,8 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
     app.add_plugins(MinimalPlugins);
     app.add_message::<SpellKitFx>()
         .add_message::<StateDoneKit>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::ChainProcPlay>()
         .add_message::<super::ChannelSpellLeft>()
@@ -6719,7 +6722,7 @@ fn a_state_kits_anim_rides_the_effect_list_while_its_aura_holds() {
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<super::UnitEffectClear>()
         .add_message::<super::super::AnimKitEffectAdd>()
-        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<SheathRequest>()
         .add_message::<SpellKitSound>()
@@ -7168,7 +7171,7 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
     app.cleanup();
     crate::vehicle::add_send_for_tests(&mut app);
     let (net, sent) = crossbeam_channel::unbounded();
-    app.insert_resource(crate::net::NetCommands(net));
+    app.insert_resource(benilla_session::net::NetCommands(net));
     // The visual's `0x4` flag: the cast kit animates, and nothing holds the cast for it.
     app.insert_resource(SpellVisuals(
         SpellVisualCatalog::from_tables(
@@ -7221,8 +7224,8 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
         .world_mut()
         .spawn((
             Transform::default(),
-            crate::net::Guid(PET),
-            crate::net::ActiveMover,
+            benilla_session::net::Guid(PET),
+            benilla_session::net::ActiveMover,
         ))
         .id();
     let played = |app: &mut App| -> (usize, usize) {
@@ -7253,7 +7256,7 @@ fn an_unheld_trajectory_press_plays_its_cast_kit_and_its_go_does_not() {
     assert!(
         matches!(
             sent.try_recv(),
-            Ok(crate::net::ClientCommand::PetCastTrajectory { spell_id: SHOT, .. })
+            Ok(benilla_session::net::ClientCommand::PetCastTrajectory { spell_id: SHOT, .. })
         ),
         "the press is sent at once"
     );
@@ -7537,7 +7540,7 @@ fn a_looping_kit_sound_ends_with_its_own_effect() {
         ..Default::default()
     };
     let mut app = app();
-    app.init_resource::<crate::net::GuidIndex>()
+    app.init_resource::<benilla_session::net::GuidIndex>()
         .add_systems(Update, super::arm_aura_state_fx.after(route_cast_visuals));
     let stages = [
         (
@@ -7700,7 +7703,7 @@ fn a_replacing_cast_clears_the_last_ones_precast_kit() {
             HashMap::from([(VISUAL, stages)]),
             HashMap::from([(KIT, kit)]),
         )));
-        let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::default());
+        let store = benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::default());
         let caster = app.world_mut().spawn(store).id();
         let mut route = |kinds: &[CastEventKind]| {
             for &kind in kinds {
@@ -7753,8 +7756,8 @@ fn a_replacing_cast_clears_the_last_ones_precast_kit() {
 /// and target-impact kits off the old object alone; no old object or spell clears nothing (`0x73a520`).
 #[test]
 fn channel_object_change_clears_only_the_previous_objects_four_kits() {
-    use crate::net::{GuidIndex, ObjectStore};
     use benilla_protocol::field::{FIELD_UNIT_CHANNEL_OBJECT, FIELD_UNIT_CHANNEL_SPELL};
+    use benilla_session::net::{GuidIndex, ObjectStore};
     let store = |object, spell| {
         ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&[
@@ -7822,10 +7825,10 @@ fn channel_object_change_clears_only_the_previous_objects_four_kits() {
 /// object's loop and another kit's stay.
 #[test]
 fn channel_object_change_stops_the_old_objects_kit_loop() {
-    use crate::net::{GuidIndex, ObjectStore};
     use benilla_protocol::field::{
         FIELD_OBJECT_TYPE, FIELD_UNIT_CHANNEL_OBJECT, FIELD_UNIT_CHANNEL_SPELL,
     };
+    use benilla_session::net::{GuidIndex, ObjectStore};
     const STATE: u32 = 949;
     const OTHER: u32 = 950;
     let channel = |object| {
@@ -7998,7 +8001,7 @@ fn channel_edge_rig() -> (App, Entity, [Entity; 2]) {
         ..crate::ui_action::Spells::empty_for_tests()
     });
     let objects = [0; 2].map(|_| app.world_mut().spawn(channel_store(0, 0)).id());
-    let mut index = crate::net::GuidIndex::default();
+    let mut index = benilla_session::net::GuidIndex::default();
     index.0.extend([(11, objects[0]), (12, objects[1])]);
     app.insert_resource(index);
     let caster = app.world_mut().spawn(channel_store(11, CHANNEL_A)).id();
@@ -8011,9 +8014,9 @@ const CHANNEL_A: u32 = 1;
 const CHANNEL_B: u32 = 2;
 const CHANNEL_C: u32 = 3;
 
-fn channel_store(object: u32, spell: u32) -> crate::net::ObjectStore {
+fn channel_store(object: u32, spell: u32) -> benilla_session::net::ObjectStore {
     use benilla_protocol::field::*;
-    crate::net::ObjectStore(
+    benilla_session::net::ObjectStore(
         benilla_protocol::ObjectFields::from_pairs(&[
             (FIELD_OBJECT_TYPE, 0x9),
             (FIELD_UNIT_CHANNEL_OBJECT, object),

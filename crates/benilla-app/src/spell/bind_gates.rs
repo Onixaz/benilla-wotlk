@@ -61,8 +61,8 @@ mod tests {
     use super::*;
     use crate::creature_type::CreatureTypeSources;
     use crate::names::{CreatureRecord, NameCache};
-    use crate::net::{ObjectStore, Reputations};
     use benilla_protocol::ObjectFields;
+    use benilla_session::net::{ObjectStore, Reputations};
 
     /// Absolute descriptor indices: `OBJECT_FIELD_ENTRY`, `UNIT_FIELD_BYTES_0` (the race byte),
     /// `UNIT_FIELD_HEALTH`, `UNIT_FIELD_FLAGS` and `UNIT_DYNAMIC_FLAGS`.
@@ -97,8 +97,11 @@ mod tests {
         store: &ObjectStore,
         types: CreatureTypeSources,
     ) -> bool {
-        static EMPTY: Reputations =
-            Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
+        static EMPTY: Reputations = Reputations(
+            Vec::new(),
+            Vec::new(),
+            benilla_session::net::FactionSlots::ZERO,
+        );
         let rel = TargetRelations {
             target_store: Some(store),
             target_owner_store: None,

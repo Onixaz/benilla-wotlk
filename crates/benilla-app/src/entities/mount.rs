@@ -13,7 +13,7 @@
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
-use crate::net::{NetEntity, ObjectStore};
+use benilla_session::net::{NetEntity, ObjectStore};
 use benilla_world::rig_anim::RigPose;
 
 /// A mount `SMSG_DISMOUNT` dropped ahead of its field: the dismount sound plays at the drop, and
@@ -36,7 +36,7 @@ pub(super) fn register(app: &mut App) {
 /// unmounted (`0x741a7f`).
 fn on_dismount(
     In(ev): In<benilla_protocol::SessionEvent>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     riders: Query<&crate::vehicle::Passenger>,
     mut stores: Query<&mut ObjectStore>,
     mut dropped: MessageWriter<MountDropped>,
@@ -80,16 +80,19 @@ fn drop_or_hold(store: &mut Mut<ObjectStore>, carries: bool) -> Option<u32> {
 /// The local dismount (`0x7412e0`): for our player off a taxi (`0x741314`), `CMSG_CANCEL_MOUNT_AURA`
 /// (`0x74134f`), then the copy dropped or held in the same call.
 pub(crate) fn local_dismount(world: &mut World) {
-    let mut me = world.query_filtered::<(Entity, &ObjectStore), With<crate::net::SelfPlayer>>();
+    let mut me =
+        world.query_filtered::<(Entity, &ObjectStore), With<benilla_session::net::SelfPlayer>>();
     let Ok((entity, store)) = me.single(world) else {
         return;
     };
     if store.0.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT != 0 {
         return;
     }
-    if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
+    if let Some(net) = world.get_resource::<benilla_session::net::NetCommands>() {
         debug!("dismounts (CMSG_CANCEL_MOUNT_AURA)");
-        let _ = net.0.send(crate::net::ClientCommand::CancelMountAura);
+        let _ = net
+            .0
+            .send(benilla_session::net::ClientCommand::CancelMountAura);
     }
     drop_own_mount(world, entity);
 }
@@ -98,7 +101,7 @@ pub(crate) fn local_dismount(world: &mut World) {
 /// `SMSG_DISMOUNT` does.
 fn drop_own_mount(world: &mut World, entity: Entity) {
     let guid = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0);
     let carries = guid.is_some_and(|guid| {
         world
@@ -120,7 +123,7 @@ fn drop_own_mount(world: &mut World, entity: Entity) {
 /// sender's commands, ahead of the frame's next reader.
 pub(crate) fn queue_drop_own_mount(ecs: &mut Commands) {
     ecs.queue(|world: &mut World| {
-        let mut me = world.query_filtered::<Entity, With<crate::net::SelfPlayer>>();
+        let mut me = world.query_filtered::<Entity, With<benilla_session::net::SelfPlayer>>();
         if let Ok(entity) = me.single(world) {
             drop_own_mount(world, entity);
         }

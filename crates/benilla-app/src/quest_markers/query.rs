@@ -19,9 +19,11 @@ use bevy::prelude::*;
 use benilla_formats::Reaction;
 use benilla_protocol::EntityKind;
 
-use crate::net::{ClientCommand, GuidIndex, NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::target::ring::Factions;
 use crate::ui_quest::QuestStatuses;
+use benilla_session::net::{
+    ClientCommand, GuidIndex, NetCommands, NetEntity, ObjectStore, SelfPlayer,
+};
 
 /// `UNIT_NPC_FLAGS` questgiver service bit (`0x7192c0`).
 const NPC_FLAG_QUESTGIVER: u32 = 0x2;
@@ -54,7 +56,7 @@ pub(crate) fn refresh(world: &mut World, guid: u64) {
 
 type ObjectRow<'a> = (
     Entity,
-    &'a crate::net::Guid,
+    &'a benilla_session::net::Guid,
     &'a NetEntity,
     Ref<'a, ObjectStore>,
     Has<crate::ui_taxi::FlightMasterStatus>,
@@ -66,7 +68,7 @@ pub(super) struct Asks<'w, 's> {
     me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     index: Res<'w, GuidIndex>,
     factions: Option<Res<'w, Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     quest: ResMut<'w, QuestStatuses>,
     net: Res<'w, NetCommands>,
@@ -100,7 +102,7 @@ impl Asks<'_, '_> {
         let Some(me) = self.me.iter().next() else {
             return;
         };
-        let empty = crate::net::Reputations::default();
+        let empty = benilla_session::net::Reputations::default();
         let reaction = crate::target::ring_reaction(
             self.factions.as_deref(),
             self.reputations.as_deref().unwrap_or(&empty),
@@ -133,7 +135,7 @@ impl Asks<'_, '_> {
         let Some(me) = self.me.iter().next() else {
             return;
         };
-        let empty = crate::net::Reputations::default();
+        let empty = benilla_session::net::Reputations::default();
         let reaction = crate::target::ring::gameobject_reaction(
             self.factions.as_deref(),
             self.reputations.as_deref().unwrap_or(&empty),
@@ -208,7 +210,7 @@ fn refresh_one(In(guid): In<u64>, objects: Query<ObjectRow, Without<SelfPlayer>>
 /// The sweep's walk (`0x6d51f0`) over the units: one we may not interact with (`0x729530`) loses
 /// both markers, a flight master is asked its taxi status. A GameObject holds neither here.
 fn walk(objects: Query<ObjectRow, Without<SelfPlayer>>, mut asks: Asks) {
-    let empty = crate::net::Reputations::default();
+    let empty = benilla_session::net::Reputations::default();
     for (entity, guid, net, store, taxi_marked) in &objects {
         if net.kind != EntityKind::Unit || !asks.index.0.contains_key(&guid.0) {
             continue;
@@ -235,12 +237,12 @@ fn walk(objects: Query<ObjectRow, Without<SelfPlayer>>, mut asks: Asks) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::Guid;
     use benilla_protocol::field::{
         FIELD_GAMEOBJECT_BYTES_1, FIELD_PLAYER_FLAGS, FIELD_PLAYER_INV_SLOT_HEAD,
         FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_HEALTH, FIELD_UNIT_LEVEL, FIELD_UNIT_NPC_FLAGS,
     };
     use benilla_protocol::ObjectFields;
+    use benilla_session::net::Guid;
 
     type Sent = crossbeam_channel::Receiver<ClientCommand>;
 
@@ -251,7 +253,7 @@ mod tests {
         app.insert_resource(NetCommands(tx))
             .init_resource::<GuidIndex>()
             .init_resource::<QuestStatuses>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::Reputations>()
             .add_systems(Update, query_statuses);
         let me = app
             .world_mut()
@@ -365,8 +367,8 @@ mod tests {
     /// (`0x744a50` -> `0x729f40`), though nothing about it or us moved.
     #[test]
     fn a_relog_asks_every_giver_again() {
-        use crate::net::{Guid, NetEntity};
         use benilla_protocol::{EntityKind, ObjectFields};
+        use benilla_session::net::{Guid, NetEntity};
 
         const NPC: u64 = 0x4242;
         const FIELD_LEVEL: u16 = benilla_protocol::field::FIELD_UNIT_LEVEL;
@@ -377,7 +379,7 @@ mod tests {
         app.insert_resource(NetCommands(tx))
             .init_resource::<GuidIndex>()
             .init_resource::<QuestStatuses>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::Reputations>()
             .add_systems(Update, query_statuses);
 
         let enter = |app: &mut App| -> (Entity, Entity) {
@@ -439,8 +441,8 @@ mod tests {
     /// marker down, while a giver whose flag stays on keeps its answer.
     #[test]
     fn an_escort_giver_loses_its_marker_when_the_flag_drops_with_the_quest_log_write() {
-        use crate::net::{Guid, NetEntity};
         use benilla_protocol::{EntityKind, ObjectFields};
+        use benilla_session::net::{Guid, NetEntity};
 
         const ESCORT: u64 = 0x5115; // Mist: gives the quest, then follows with npcflags off
         const PLAIN: u64 = 0x5116; // an ordinary giver standing next to her
@@ -457,7 +459,7 @@ mod tests {
         app.insert_resource(NetCommands(tx))
             .init_resource::<GuidIndex>()
             .init_resource::<QuestStatuses>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::Reputations>()
             .add_systems(Update, query_statuses);
 
         let me = app

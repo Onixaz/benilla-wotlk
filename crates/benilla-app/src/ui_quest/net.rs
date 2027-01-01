@@ -8,11 +8,12 @@ use bevy::prelude::*;
 
 use super::{QuestGiver, QuestStatuses};
 use crate::creature_anim::QueueNpcEmotes;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, ObjectStore};
+use crate::net::NetHandlerApp;
 use crate::quest_markers::GO_TYPE_QUESTGIVER;
 use crate::ui_action::{show_in_turn, UiError};
 use crate::ui_quest_log::QuestLog;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore};
 
 /// One handler per kind, plus the session-end listener.
 pub(super) fn register(app: &mut App) {
@@ -105,7 +106,10 @@ fn on_detail(
     In(ev): In<SessionEvent>,
     mut quest: NonSendMut<QuestGiver>,
     commands: Res<NetCommands>,
-    (index, stores): (Res<crate::net::GuidIndex>, Query<&crate::net::ObjectStore>),
+    (index, stores): (
+        Res<benilla_session::net::GuidIndex>,
+        Query<&benilla_session::net::ObjectStore>,
+    ),
     mut emotes: EmoteOut,
     mut ui: ResMut<UiEvents>,
 ) {
@@ -459,10 +463,10 @@ mod tests {
 
     #[test]
     fn a_questgiver_gameobjects_dialog_status_is_stored_as_a_creatures_is() {
-        use crate::net::ObjectStore;
         use benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1;
         use benilla_protocol::messages::dialog_status;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
 
         // Goldshire's Wanted Poster (type 2), an elevator (type 11), a creature and a player.
         const POSTER: u64 = 0xf110_0000_0044_68db;

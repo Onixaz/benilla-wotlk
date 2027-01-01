@@ -199,7 +199,7 @@ pub(crate) fn cancel_auto_repeat_local(
     entity: Option<Entity>,
     auto_repeat: &mut crate::spell::AutoRepeatActive,
     commands: &mut Commands,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
     let _ = crate::spell::press_cancel_auto_repeat(
@@ -235,10 +235,15 @@ pub(crate) fn end_ranged_mode(entity: Entity, commands: &mut Commands) {
 /// held for passengers or on a taxi. Whether it sent; the sender then queues the copy's drop
 /// ([`crate::entities::queue_drop_own_mount`]), the local dismount's tail.
 #[must_use]
-pub(crate) fn dismount_first(own: &crate::net::ObjectStore, net: &crate::net::NetCommands) -> bool {
+pub(crate) fn dismount_first(
+    own: &benilla_session::net::ObjectStore,
+    net: &benilla_session::net::NetCommands,
+) -> bool {
     if own.0.unit_is_mounted() && own.0.unit_flags() & crate::player::UNIT_FLAG_TAXI_FLIGHT == 0 {
         debug!("dismounts first (CMSG_CANCEL_MOUNT_AURA)");
-        let _ = net.0.send(crate::net::ClientCommand::CancelMountAura);
+        let _ = net
+            .0
+            .send(benilla_session::net::ClientCommand::CancelMountAura);
         return true;
     }
     false
@@ -322,19 +327,19 @@ pub(crate) fn stop_attack_local(
     swing: Option<&mut SwingFlags>,
     ecs: &mut Commands,
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
 ) {
     if !gate {
         // Nothing sent: a queued strike survives.
         return;
     }
-    let _ = net.0.send(crate::net::ClientCommand::AttackStop);
+    let _ = net.0.send(benilla_session::net::ClientCommand::AttackStop);
     write_swing(swing, ecs, |f| f.stop = true);
     if let (Some(spell_id), Some(count)) = (queued_melee.current(), queued_melee.count()) {
         // The queued strike's record names its own count (`0x8062de`).
         let _ = net
             .0
-            .send(crate::net::ClientCommand::CancelCast { spell_id, count });
+            .send(benilla_session::net::ClientCommand::CancelCast { spell_id, count });
         queued_melee.clear_if(spell_id);
     }
 }
@@ -351,7 +356,7 @@ pub(crate) fn set_combat_mode_local(
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
     auto_repeat: &mut crate::spell::AutoRepeatActive,
     ecs: &mut Commands,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
     stop_attack_local(gate, swing, ecs, queued_melee, net);
@@ -379,7 +384,7 @@ pub(crate) fn start_attack_local(
     auto_repeat: &mut crate::spell::AutoRepeatActive,
     sheath: &mut MessageWriter<SheathRequest>,
     commands: &mut Commands,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
     if modal.is_some() {
@@ -414,7 +419,7 @@ pub(crate) fn start_attack_local(
     {
         let _ = net
             .0
-            .send(crate::net::ClientCommand::AttackSwing { guid: target });
+            .send(benilla_session::net::ClientCommand::AttackSwing { guid: target });
         // The swing-sent target and flag (`0x6e281e` -> `0x98e540`).
         commands.entity(entity).try_insert(AttackSent);
         write_swing(swing, commands, |f| f.sent = true);
@@ -460,7 +465,7 @@ pub(crate) fn toggle_attack_local(
     auto_repeat: &mut crate::spell::AutoRepeatActive,
     sheath: &mut MessageWriter<SheathRequest>,
     commands: &mut Commands,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
     if in_mode {
@@ -497,7 +502,7 @@ pub(crate) fn toggle_attack_local(
 /// stop, select, re-swing, and the loot its teardown closes.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct AttackSeam<'w, 's> {
-    pub(crate) net: Res<'w, crate::net::NetCommands>,
+    pub(crate) net: Res<'w, benilla_session::net::NetCommands>,
     /// The cast records' count, which a cast sent from here takes (`0x8050dc`); a harness without the spell plugin has none.
     pub(crate) pending: Option<ResMut<'w, crate::spell::PendingCast>>,
     pub(crate) queued_melee: ResMut<'w, crate::spell::QueuedMeleeSpell>,
@@ -505,7 +510,7 @@ pub(crate) struct AttackSeam<'w, 's> {
     pub(crate) sheath: MessageWriter<'w, SheathRequest>,
     pub(crate) ecs: Commands<'w, 's>,
     /// Our own entity.
-    pub(crate) me: Query<'w, 's, Entity, With<crate::net::SelfPlayer>>,
+    pub(crate) me: Query<'w, 's, Entity, With<benilla_session::net::SelfPlayer>>,
     /// The open loot, which the selection teardown closes when it loots the outgoing target.
     pub(crate) loot: ResMut<'w, crate::ui_loot::LootState>,
     /// The loot latch: the teardown's close drops it, and the right-click loot legs arm it.
@@ -521,10 +526,15 @@ pub(crate) struct AttackSeam<'w, 's> {
     /// Our swing-sent and stop flags (`[+0xa28]`, `[+0xa2c]`); a harness without them reads none set.
     pub(crate) swing: Option<ResMut<'w, SwingFlags>>,
     /// The server's attack start on us and our swing sent: the attack-sent guid `[+0xa20]`.
-    attack: Query<'w, 's, (Has<Engaged>, Has<AttackSent>), With<crate::net::SelfPlayer>>,
+    attack: Query<'w, 's, (Has<Engaged>, Has<AttackSent>), With<benilla_session::net::SelfPlayer>>,
     /// The spell rows and our channel the enter's cast test reads (`0x8038f0`).
     spells: Option<Res<'w, crate::ui_action::Spells>>,
-    own: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    own: Query<
+        'w,
+        's,
+        &'static benilla_session::net::ObjectStore,
+        With<benilla_session::net::SelfPlayer>,
+    >,
     /// `TargetLastEnemy`'s memory (`[0xbd07c0]`), stamped inside the setter (`0x524de5`).
     pub(crate) last_enemy: Option<ResMut<'w, crate::target::LastEnemy>>,
     /// `TargetLastFriend`'s memory (`[0xbd07c8]`), stamped inside the setter (`0x524e03`).
@@ -841,7 +851,7 @@ impl RepickBy {
 /// `0x6daf2e`, `0x6d654b`, `0x6cede1`).
 pub(crate) fn repick_ours(world: &mut World) {
     let me = world
-        .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+        .query_filtered::<Entity, With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next();
     if let Some(me) = me {
@@ -853,7 +863,7 @@ pub(crate) fn repick_ours(world: &mut World) {
 /// creep flag (`0x73c856`), the state emote (`0x73f4d9`), the loot flag (`0x73c391`) but on our own
 /// player (`0x73c35d`), the channel's end (`0x73ecdc`), the mount (`0x73d8f3`, `0x73d9fd`), the
 /// health back above 0 (`0x73d56a`) and the dead flag's clear (`0x73c64b`, its word is #2061).
-pub(crate) fn field_repicks(e: &crate::net::FieldChanged, own: bool) -> RepickBy {
+pub(crate) fn field_repicks(e: &benilla_session::net::FieldChanged, own: bool) -> RepickBy {
     use benilla_protocol::field::{
         FIELD_UNIT_BYTES_1, FIELD_UNIT_CHANNEL_SPELL, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FLAGS,
         FIELD_UNIT_HEALTH, FIELD_UNIT_MOUNTDISPLAYID, FIELD_UNIT_NPC_EMOTESTATE, UNIT_DYNFLAG_DEAD,
@@ -2325,8 +2335,8 @@ pub(crate) fn resolved_clip_index(
 #[cfg(test)]
 mod attack_stand_tests {
     use super::*;
-    use crate::net::{ClientCommand, NetCommands};
     use crate::ui_cast::CastBarEdge;
+    use benilla_session::net::{ClientCommand, NetCommands};
 
     /// StartAttack stands a seated player even on the already-engaged skip, which jumps past the
     /// stand to the auto-repeat cancel and sends no `CMSG_ATTACKSWING`.
@@ -2337,7 +2347,7 @@ mod attack_stand_tests {
             .add_message::<crate::player::StandStateRequest>();
         // A dead-letter net channel: no packet is under test.
         let (tx, _rx) = crossbeam_channel::unbounded();
-        app.insert_resource(crate::net::NetCommands(tx));
+        app.insert_resource(benilla_session::net::NetCommands(tx));
         app.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
 
         let me = app.world_mut().spawn_empty().id();
@@ -2346,7 +2356,7 @@ mod attack_stand_tests {
             move |mut commands: Commands,
                   mut auto_repeat: ResMut<crate::spell::AutoRepeatActive>,
                   mut sheath: MessageWriter<SheathRequest>,
-                  net: Res<crate::net::NetCommands>| {
+                  net: Res<benilla_session::net::NetCommands>| {
                 start_attack_local(
                     me,
                     0xdead_beef,
@@ -2412,18 +2422,18 @@ mod attack_stand_tests {
         });
         let me = world
             .spawn((
-                crate::net::SelfPlayer,
-                crate::net::Guid(ME),
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::SelfPlayer,
+                benilla_session::net::Guid(ME),
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_OBJECT_TYPE,
                     0x19,
                 )])),
             ))
             .id();
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
-        world.init_resource::<crate::net::GuidIndex>();
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
         let mut pending = crate::spell::PendingCast::default();
@@ -2552,7 +2562,7 @@ mod attack_stand_tests {
             app.add_message::<SheathRequest>()
                 .add_message::<crate::player::StandStateRequest>();
             let (tx, rx) = crossbeam_channel::unbounded();
-            app.insert_resource(crate::net::NetCommands(tx));
+            app.insert_resource(benilla_session::net::NetCommands(tx));
             app.insert_resource(crate::spell::AutoRepeatActive(None, None, None));
             let me = app.world_mut().spawn_empty().id();
             app.add_systems(
@@ -2560,7 +2570,7 @@ mod attack_stand_tests {
                 move |mut commands: Commands,
                       mut auto_repeat: ResMut<crate::spell::AutoRepeatActive>,
                       mut sheath: MessageWriter<SheathRequest>,
-                      net: Res<crate::net::NetCommands>| {
+                      net: Res<benilla_session::net::NetCommands>| {
                     let read = MeleeRead {
                         cast_skip,
                         ..MeleeRead::attacking(false)
@@ -2590,7 +2600,7 @@ mod attack_stand_tests {
             let sent = app.world().entity(me).contains::<AttackSent>();
             let swung = rx
                 .try_iter()
-                .filter(|c| matches!(c, crate::net::ClientCommand::AttackSwing { .. }))
+                .filter(|c| matches!(c, benilla_session::net::ClientCommand::AttackSwing { .. }))
                 .count();
             (swung, sent)
         };

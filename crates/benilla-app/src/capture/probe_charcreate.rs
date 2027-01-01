@@ -9,7 +9,7 @@
 use benilla_protocol::{messages, CharAction, CharCreateReq};
 use bevy::prelude::*;
 
-use crate::net::CharActionResultMessage;
+use benilla_session::net::CharActionResultMessage;
 
 pub(crate) struct ProbeCharCreatePlugin;
 

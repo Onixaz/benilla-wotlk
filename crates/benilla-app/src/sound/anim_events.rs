@@ -19,9 +19,9 @@ use bevy::prelude::*;
 
 use crate::creature_anim::{AnimSoundEvent, EffectSound, StrikeSounds};
 use crate::entities::mount::MountBody;
-use crate::net::{ActiveMover, NetEntity, ObjectStore};
 use benilla_assets::WorldAssets;
 use benilla_protocol::EntityKind;
+use benilla_session::net::{ActiveMover, NetEntity, ObjectStore};
 use benilla_world::schedule::WorldStage;
 
 use super::emitter_pool::{AmbientEmitterPool, Lane};
@@ -298,7 +298,7 @@ mod tests {
         let mut world = World::new();
         let root = world.spawn_empty().id();
         let mover = world.spawn(ActiveMover).id();
-        let other = world.spawn(crate::net::SelfPlayer).id();
+        let other = world.spawn(benilla_session::net::SelfPlayer).id();
         for (unit, listener_at_character, want) in [
             (mover, true, (None, 0.65)),
             (mover, false, (Some(at), 1.0)),

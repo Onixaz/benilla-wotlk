@@ -7,9 +7,9 @@
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
-use crate::net::ObjectStore;
 use crate::portrait::PortraitPart;
 use benilla_assets::materials::WowModelMaterial;
+use benilla_session::net::ObjectStore;
 use benilla_world::interior::InteriorLit;
 use benilla_world::model_fade::{
     join_unit_appear_fade, FadeMaterials, PendingAppearFade, RenderFade,
@@ -401,7 +401,7 @@ mod tests {
     use super::super::super::display::{empty_display, EntityPart};
     use super::super::super::{BoneAttach, Creatures};
     use super::*;
-    use crate::net::NetEntity;
+    use benilla_session::net::NetEntity;
 
     /// One synthetic body batch at `geoset`.
     fn part(geoset: u16) -> EntityPart {

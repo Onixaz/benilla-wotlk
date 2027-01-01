@@ -16,11 +16,12 @@ use super::{QuestExpiries, QuestLog, QuestLogMarks, GO_OBJECTIVE_BIT};
 use crate::go_templates::GameObjectTemplates;
 use crate::items::Items;
 use crate::names::NameCache;
-#[cfg(test)]
-use crate::net::ClientCommand;
-use crate::net::{NetCommands, NetHandlerApp};
+use crate::net::NetHandlerApp;
 use crate::ui_action::Shown;
 use crate::ui_script::live::UiEvents;
+#[cfg(test)]
+use benilla_session::net::ClientCommand;
+use benilla_session::net::NetCommands;
 
 /// One progress packet, announced in its handler's turn by [`announce_notices`].
 #[derive(Clone, Debug, PartialEq, Eq)]

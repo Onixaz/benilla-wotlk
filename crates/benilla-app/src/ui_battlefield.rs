@@ -25,12 +25,12 @@ use benilla_ui::script::{
 };
 
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use crate::ui_action::UiError;
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
 use crate::world_state::WorldStates;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// `BattlemasterList.dbc` and `PvpDifficulty.dbc`, loaded once.
 #[derive(Resource)]
@@ -715,9 +715,9 @@ fn cached_full_name(names: &NameCache, guid: u64) -> Option<String> {
 /// Our player's store by the active player's guid through the object lookup (`0x4d3790`,
 /// `0x4d4db0`).
 fn own_store(world: &World) -> Option<&ObjectStore> {
-    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
+    let guid = world.get_resource::<benilla_session::net::SelfGuid>()?.0?;
     let entity = *world
-        .get_resource::<crate::net::GuidIndex>()?
+        .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
     world.get::<ObjectStore>(entity)
@@ -855,11 +855,14 @@ pub(crate) fn leave_world(world: &mut World) {
     }
     // The party's part (`0x528d32`), ahead of the battlefield's.
     let held = world
-        .query_filtered::<(), With<crate::net::SelfPlayer>>()
+        .query_filtered::<(), With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .is_some();
-    crate::ui_party::decline_at_leave_world(held, world.get_resource::<crate::net::NetCommands>());
+    crate::ui_party::decline_at_leave_world(
+        held,
+        world.get_resource::<benilla_session::net::NetCommands>(),
+    );
     if let Some(mut queue) = world.get_resource_mut::<BattlefieldQueue>() {
         queue.leave_world();
     }
@@ -943,9 +946,10 @@ mod net {
         BattlemasterTable, WorldPvp,
     };
     use crate::names::NameCache;
-    use crate::net::{NetCommands, NetHandlerApp, SelfPlayer};
+    use crate::net::NetHandlerApp;
     use crate::ui_action::{show_in_turn, UiError};
     use crate::ui_script::live::UiEvents;
+    use benilla_session::net::{NetCommands, SelfPlayer};
 
     pub(super) fn register(app: &mut App) {
         use SessionEventKind as K;

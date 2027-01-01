@@ -188,15 +188,15 @@ pub(super) fn cast_target_refusal(
     spells: &crate::ui_action::Spells,
     target_bound: bool,
     target: Option<(
-        &crate::net::ObjectStore,
+        &benilla_session::net::ObjectStore,
         Option<&crate::unit_auras::UnitAuras>,
     )>,
     caster: Option<(
-        &crate::net::ObjectStore,
+        &benilla_session::net::ObjectStore,
         Option<&crate::unit_auras::UnitAuras>,
     )>,
     mut waived: impl FnMut() -> bool,
-    stance: impl FnMut(&crate::net::ObjectStore, bool) -> Stance,
+    stance: impl FnMut(&benilla_session::net::ObjectStore, bool) -> Stance,
 ) -> Option<u8> {
     // `0x80adc0`-`0x80ade9`: the caster joins the list when any implicit target is 1 (the unit itself).
     let cast_self = spell
@@ -252,7 +252,7 @@ pub(super) fn cast_target_refusal(
     }
     if spell.attributes_ex & 0x100 != 0 {
         let out_of_combat = |unit: Option<(
-            &crate::net::ObjectStore,
+            &benilla_session::net::ObjectStore,
             Option<&crate::unit_auras::UnitAuras>,
         )>| {
             unit.is_some_and(|(store, _)| {
@@ -522,7 +522,7 @@ impl MountedGate {
 
     /// A non-player actor, its type flags read from the creature record (`0x715f70`).
     pub(crate) fn creature(
-        store: &crate::net::ObjectStore,
+        store: &benilla_session::net::ObjectStore,
         names: Option<&crate::names::NameCache>,
     ) -> Self {
         Self::Creature {
@@ -535,7 +535,7 @@ impl MountedGate {
     }
 
     /// Whether `own`, this actor's descriptor, is refused for being mounted.
-    pub(crate) fn refuses(self, own: &crate::net::ObjectStore) -> bool {
+    pub(crate) fn refuses(self, own: &benilla_session::net::ObjectStore) -> bool {
         own.0.unit_mount_display_id() > 0
             && match self {
                 Self::Player {
@@ -771,10 +771,11 @@ mod tests {
     #[test]
     fn the_mounted_gate_exempts_only_a_creature_that_fights_mounted() {
         use benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
-        let own = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-            FIELD_UNIT_MOUNTDISPLAYID,
-            1147,
-        )]));
+        let own =
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                FIELD_UNIT_MOUNTDISPLAYID,
+                1147,
+            )]));
         assert!(MountedGate::Creature { type_flags: 0 }.refuses(&own));
         assert!(!MountedGate::Creature { type_flags: 0x800 }.refuses(&own));
         assert!(
@@ -1471,8 +1472,11 @@ mod tests {
         assert!(!cast_moving_refusal(mf::FORWARD, 0, Some(&no_row)));
     }
 
-    static EMPTY_REPUTATIONS: crate::net::Reputations =
-        crate::net::Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
+    static EMPTY_REPUTATIONS: benilla_session::net::Reputations = benilla_session::net::Reputations(
+        Vec::new(),
+        Vec::new(),
+        benilla_session::net::FactionSlots::ZERO,
+    );
 
     /// A cast context with nothing selected and no body, as the bare cast ladder takes it.
     fn bare_cast_ctx() -> crate::spell::cast_target::CastContext<'static> {
@@ -1507,14 +1511,14 @@ mod tests {
     /// A bare cast World with exactly the resources the cast ladder gathers.
     fn bare_cast_world() -> (
         bevy::prelude::World,
-        crossbeam_channel::Receiver<crate::net::ClientCommand>,
+        crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
     ) {
         use bevy::prelude::*;
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut world = World::new();
-        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(benilla_session::net::NetCommands(tx));
         world.init_resource::<crate::items::Items>();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<crate::spell::PendingCast>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
@@ -1533,11 +1537,11 @@ mod tests {
     /// click on the ground sends the cast (Blizzard, Flamestrike, Rain of Fire, Hurricane rows).
     #[test]
     fn a_press_while_moving_raises_the_ground_cursor_and_the_click_casts() {
-        use crate::net::{Embodied, ObjectStore};
         use crate::spell::cast_target::{CastContext, TargetRelations};
         use crate::spell::{CastCommit, CastLadder, TargetedBind};
         use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH, FIELD_UNIT_POWER1};
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::{Embodied, ObjectStore};
         use bevy::ecs::system::RunSystemOnce;
 
         let data = benilla_formats::wow_data_or_skip!();
@@ -1561,15 +1565,15 @@ mod tests {
             let me = 0x7u64;
             let body = world
                 .spawn((
-                    crate::net::SelfPlayer,
+                    benilla_session::net::SelfPlayer,
                     Embodied,
                     bevy::prelude::Transform::default(),
                 ))
                 .insert(crate::player::LocalControl)
                 .id();
-            world.insert_resource(crate::net::SelfGuid(Some(me)));
+            world.insert_resource(benilla_session::net::SelfGuid(Some(me)));
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(me, body);
             world.insert_resource(crate::player::Player::with_move_flags(
@@ -1629,7 +1633,7 @@ mod tests {
             assert!(
                 sent.iter().any(|c| matches!(
                     c,
-                    crate::net::ClientCommand::CastSpellAtDest { spell_id, .. } if *spell_id == id
+                    benilla_session::net::ClientCommand::CastSpellAtDest { spell_id, .. } if *spell_id == id
                 )),
                 "{name}: the click sends the cast, got {sent:?}"
             );
@@ -2104,24 +2108,24 @@ mod cc_refusal_tests {
         let unit = |pairs: &[(u16, u32)]| {
             let mut all = vec![(FIELD_OBJECT_TYPE, 0x19)];
             all.extend_from_slice(pairs);
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&all))
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&all))
         };
         let target = unit(&[(FIELD_UNIT_AURASTATE, 0x2)]);
         let plain = unit(&[]);
         let passing = unit(&[(FIELD_UNIT_AURASTATE, 0x1)]);
         let fighting = unit(&[(FIELD_UNIT_FLAGS, crate::player::UNIT_FLAG_IN_COMBAT)]);
         let caster: Option<(
-            &crate::net::ObjectStore,
+            &benilla_session::net::ObjectStore,
             Option<&crate::unit_auras::UnitAuras>,
         )> = Some((&plain, None));
         let check = |d: &SpellDisplay,
                      bound: bool,
                      target: Option<(
-            &crate::net::ObjectStore,
+            &benilla_session::net::ObjectStore,
             Option<&crate::unit_auras::UnitAuras>,
         )>,
                      caster: Option<(
-            &crate::net::ObjectStore,
+            &benilla_session::net::ObjectStore,
             Option<&crate::unit_auras::UnitAuras>,
         )>,
                      waived: bool| {

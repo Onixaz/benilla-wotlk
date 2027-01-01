@@ -12,11 +12,11 @@ use benilla_protocol::messages::{
 use benilla_protocol::{ObjectFields, OwnerFallback};
 use benilla_ui::script::{AuraFacts, AuraState, UnitAuraSlots};
 
-use crate::char_select::ClientState;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, Reputations};
 use crate::target::{is_friendly, Factions};
 use crate::ui_action::Spells;
 use crate::unit_auras::{AuraRank, ListRules, UnitAura, UnitAuras};
+use benilla_session::char_select::ClientState;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, Reputations};
 
 /// Adds the session's tracking reset.
 pub(crate) struct UiAuraPlugin;
@@ -441,7 +441,7 @@ pub(crate) struct AuraLive<'w, 's> {
     index: Option<Res<'w, GuidIndex>>,
     stores: Query<'w, 's, &'static ObjectStore>,
     tables: Query<'w, 's, &'static UnitAuras>,
-    me: Option<Res<'w, crate::net::SelfGuid>>,
+    me: Option<Res<'w, benilla_session::net::SelfGuid>>,
     spells: Option<Res<'w, Spells>>,
     // The gate's reaction, the same the selection ring and nameplates read.
     factions: Option<Res<'w, Factions>>,
@@ -651,7 +651,7 @@ fn end_session_tracking(tracking: Option<ResMut<crate::unit_auras::TrackingSpell
 pub(crate) fn cancel_own_aura(world: &mut World, spell_id: u32) {
     let sends = {
         let me = world
-            .get_resource::<crate::net::SelfGuid>()
+            .get_resource::<benilla_session::net::SelfGuid>()
             .and_then(|g| g.0)
             .and_then(|guid| world.get_resource::<GuidIndex>()?.0.get(&guid).copied());
         let Some(me) = me else {

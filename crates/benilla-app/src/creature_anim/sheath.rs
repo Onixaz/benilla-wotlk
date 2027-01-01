@@ -11,7 +11,7 @@ use benilla_assets::{LockRecover, WorldAssets};
 
 use super::{resolved, select, AnimDriver, Wielded, ITEM_CLASS_WEAPON};
 use crate::chr_classes::ChrClassTable;
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 /// A unit's visual sheath state per arm while a draw/stow ceremony plays: each weapon moves at its
 /// own clip's `$SHL`/`$SHR` key, not when the state changes. Absent, the committed state rules.

@@ -131,7 +131,7 @@ pub(crate) fn lock_now(world: &mut World, lock: LockStep) {
 pub(crate) fn lock_then_send_in_turn(
     ui: &mut UiEvents,
     lock: LockStep,
-    send: crate::net::ClientCommand,
+    send: benilla_session::net::ClientCommand,
 ) {
     ui.world(move |w| {
         lock_now(w, lock);
@@ -140,8 +140,8 @@ pub(crate) fn lock_then_send_in_turn(
 }
 
 /// Put `send` on the wire.
-pub(crate) fn send_now(world: &World, send: crate::net::ClientCommand) {
-    if let Some(commands) = world.get_resource::<crate::net::NetCommands>() {
+pub(crate) fn send_now(world: &World, send: benilla_session::net::ClientCommand) {
+    if let Some(commands) = world.get_resource::<benilla_session::net::NetCommands>() {
         let _ = commands.0.send(send);
     }
 }
@@ -245,7 +245,7 @@ fn contents_update(world: &mut World, guid: u64) {
     // The bar's refresh first (`0x5d7074`).
     crate::ui_action::usable_cache::step(crate::ui_action::usable_cache::Pass::Bar)(world);
     let me = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|s| s.0);
     let ids: Vec<i64> = if me == Some(guid) {
         vec![0, -2, -4]
@@ -319,7 +319,7 @@ pub(crate) fn enter_world(world: &mut World) {
 /// One of our player slot fields moved, `old` to `new`, as its watches run in turn: the inventory watch our player registered first (`0x6e51de`), then the containers' (`0x5d9c20`).
 pub(crate) fn inv_slot_changed(world: &mut World, slot: u8, old: u64, new: u64) {
     let me = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|s| s.0);
     // The inventory watch (`0x6dedd0`), on the worn, vault, bank-bag, keyring and token slots (`0x6e51c5`-`0x6e52c3`): a changed slot's new item unlocks (`0x6dee39`), a worn slot fires its equipment event (`0x6dee81`, `0x6deea2`), a vault or bank-bag slot its bank event (`0x6deed6`).
     if matches!(slot, 0..=22 | 39..=73 | 86..=149) {
@@ -459,7 +459,9 @@ fn bag_entries(world: &mut World, bag: u64) -> Vec<u32> {
 fn owned_item(world: &mut World, item: u64) -> Option<(u32, u64)> {
     world
         .run_system_cached_with(
-            |In(item): In<u64>, objects: Objects, self_guid: Option<Res<crate::net::SelfGuid>>| {
+            |In(item): In<u64>,
+             objects: Objects,
+             self_guid: Option<Res<benilla_session::net::SelfGuid>>| {
                 let fields = objects.object(item)?;
                 let me = self_guid.and_then(|s| s.0)?;
                 if fields.item_owner() != Some(me) {
@@ -536,7 +538,7 @@ fn character_item_refresh(world: &mut World, item: u64, entry: Option<u32>) {
         .run_system_cached_with(
             |In((item, entry)): In<(u64, Option<u32>)>,
              objects: Objects,
-             self_guid: Option<Res<crate::net::SelfGuid>>| {
+             self_guid: Option<Res<benilla_session::net::SelfGuid>>| {
                 let me = objects.player_object()?;
                 let fields = objects.object(item);
                 let slot_of = |g: u64| (0..150u8).find(|&s| me.player_slot(s) == Some(g));
@@ -585,7 +587,9 @@ pub(crate) fn disabled(world: &mut World, item: u64, entry: u32) {
 fn owner_is_us(world: &mut World, item: u64) -> bool {
     world
         .run_system_cached_with(
-            |In(item): In<u64>, objects: Objects, self_guid: Option<Res<crate::net::SelfGuid>>| {
+            |In(item): In<u64>,
+             objects: Objects,
+             self_guid: Option<Res<benilla_session::net::SelfGuid>>| {
                 let me = self_guid.and_then(|s| s.0);
                 me.is_some() && objects.object(item).and_then(|f| f.item_owner()) == me
             },
@@ -624,7 +628,9 @@ const INVTYPE_AMMO: u8 = 24;
 pub(crate) fn flags_changed(world: &mut World, item: u64) {
     let worn = world
         .run_system_cached_with(
-            |In(item): In<u64>, objects: Objects, self_guid: Option<Res<crate::net::SelfGuid>>| {
+            |In(item): In<u64>,
+             objects: Objects,
+             self_guid: Option<Res<benilla_session::net::SelfGuid>>| {
                 let me = self_guid.and_then(|s| s.0)?;
                 if objects.object(item)?.item_owner() != Some(me) {
                     return None;
@@ -680,7 +686,9 @@ pub(crate) fn stack_changed(world: &mut World, item: u64) {
 pub(crate) fn charges_changed(world: &mut World, item: u64) {
     let ours = world
         .run_system_cached_with(
-            |In(item): In<u64>, objects: Objects, self_guid: Option<Res<crate::net::SelfGuid>>| {
+            |In(item): In<u64>,
+             objects: Objects,
+             self_guid: Option<Res<benilla_session::net::SelfGuid>>| {
                 let me = self_guid.and_then(|s| s.0);
                 me.is_some() && objects.object(item).and_then(|f| f.item_owner()) == me
             },
@@ -718,7 +726,7 @@ pub(crate) fn enchants_changed(world: &mut World, item: u64) {
         return;
     }
     let me = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|s| s.0);
     if Some(owner) != me {
         return;
@@ -746,7 +754,7 @@ pub(crate) fn post_init_unlock(world: &mut World, item: u64) {
 /// `SMSG_OPEN_CONTAINER` (`0x6e32d0` -> `0x5d7110`): `BAG_OPEN` with 0 for our own guid, a watched bag's id for one of them, nothing else.
 pub(crate) fn open_container(world: &mut World, item: u64) {
     let me = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|s| s.0);
     let ids: Vec<i64> = if me == Some(item) {
         vec![0]

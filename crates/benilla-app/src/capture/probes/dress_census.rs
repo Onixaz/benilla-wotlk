@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use super::ProbeClock;
 use crate::entities::{Equipment, HeldAttached, ATTACH_SLOT_NAMES};
 use crate::names::NameCache;
-use crate::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
+use benilla_session::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
 
 /// Census radius in yards, past what the server streams; `WOW_DRESS_CENSUS_RADIUS` overrides.
 const DEFAULT_RADIUS: f32 = 120.0;

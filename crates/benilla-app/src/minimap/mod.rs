@@ -532,8 +532,8 @@ fn emit_minimap(
         Query<
             (),
             (
-                With<crate::net::SelfPlayer>,
-                Changed<crate::net::ObjectStore>,
+                With<benilla_session::net::SelfPlayer>,
+                Changed<benilla_session::net::ObjectStore>,
             ),
         >,
         Res<MinimapRotate>,
@@ -1517,7 +1517,7 @@ impl ClientGameTime {
 /// The packet clock's time now, the one the client clock runs to.
 fn server_now(world: &World) -> Option<benilla_ui::script::WowTime> {
     world
-        .get_resource::<crate::net::ServerTime>()
+        .get_resource::<benilla_session::net::ServerTime>()
         .and_then(|t| t.0)
         .map(|gt| gt.calendar_now())
 }
@@ -1542,7 +1542,7 @@ fn set_game_clock(world: &mut World) {
 /// (`0x76dae7`-`0x76dafa`); one behind runs to the packet's time a minute at a time.
 fn sync_game_clock(world: &mut World) {
     let lead = world
-        .get_resource::<crate::net::ServerTime>()
+        .get_resource::<benilla_session::net::ServerTime>()
         .and_then(|t| t.0)
         .map_or(0, |gt| gt.lead_minutes());
     if lead > 0 {
@@ -1606,12 +1606,12 @@ impl Plugin for MinimapPlugin {
         }
         app.add_observer(on_cvar);
         app.add_systems(
-            OnEnter(crate::char_select::ClientState::InWorld),
+            OnEnter(benilla_session::char_select::ClientState::InWorld),
             init_game_mask,
         )
         // After the UI shutdown, as `0x52916d` follows `0x529163`.
         .add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
+            OnExit(benilla_session::char_select::ClientState::InWorld),
             shutdown_game_mask.after(crate::ui_script::end_ui_session),
         );
         app.init_resource::<MinimapWidget>()
@@ -1891,9 +1891,17 @@ mod indoor_memo_tests {
         let mut world = World::new();
         world.insert_non_send_resource(script);
         world.insert_resource(super::ClientGameTime(Some(at(14, 40))));
-        let clock = crate::net::GameTime::new(14, 50, 0, crate::net::GameTime::MIN_SPEED)
-            .dated(at(14, 50).encode(), 0);
-        world.insert_resource(crate::net::ServerTime(Some(clock), clock.timescale()));
+        let clock = benilla_session::net::GameTime::new(
+            14,
+            50,
+            0,
+            benilla_session::net::GameTime::MIN_SPEED,
+        )
+        .dated(at(14, 50).encode(), 0);
+        world.insert_resource(benilla_session::net::ServerTime(
+            Some(clock),
+            clock.timescale(),
+        ));
         super::sync_game_clock(&mut world);
         assert_eq!(
             world

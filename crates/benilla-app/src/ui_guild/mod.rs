@@ -13,9 +13,9 @@ use benilla_protocol::ObjectFields;
 use benilla_ui::script::{GuildRank, ScriptValue, UnitGuild, GUILD_RANK_SLOTS};
 use bevy::prelude::*;
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
-use crate::query_cache::QueryCache;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
+use benilla_session::query_cache::QueryCache;
 
 mod event_log;
 mod lines;
@@ -165,7 +165,7 @@ pub(crate) struct GuildCache {
     stamps: Vec<(u32, u32)>,
 }
 
-impl crate::query_cache::AskOnce for GuildCache {
+impl benilla_session::query_cache::AskOnce for GuildCache {
     fn clear_pending(&mut self) {
         self.identities.clear_pending();
     }
@@ -650,7 +650,10 @@ pub(crate) mod net {
         In(ev): In<SessionEvent>,
         mut cache: ResMut<GuildCache>,
         mut waits: ResMut<GuildWaits>,
-        players: Query<(&ObjectStore, &crate::net::Guid), With<crate::net::NetEntity>>,
+        players: Query<
+            (&ObjectStore, &benilla_session::net::Guid),
+            With<benilla_session::net::NetEntity>,
+        >,
         mut ui: ResMut<UiEvents>,
     ) {
         let SessionEvent::GuildQueryResponse(response) = ev else {
@@ -726,7 +729,7 @@ pub(crate) mod net {
         mut ui: ResMut<UiEvents>,
         social: Res<SocialState>,
         notify: Res<GuildMemberNotify>,
-        self_guid: Res<crate::net::SelfGuid>,
+        self_guid: Res<benilla_session::net::SelfGuid>,
         me: Query<&ObjectStore, With<SelfPlayer>>,
         commands: Res<NetCommands>,
     ) {
