@@ -280,6 +280,8 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 .world(|world| crate::ui_logout::set_in_game(world, true));
             // Then the cinematic trigger that waited on the init starts (`0x6e819e`, `0x6e81aa`).
             sc.ui.world(crate::cinematic::start_waiting);
+            // With none started, the loading screen stops hiding the UI (`0x6e81c9`, `0x6e81d3`).
+            sc.ui.world(crate::loading_screen::see_through_at_create);
             // The init's PvP cooldown stamp, after the in-game set (`0x6e8378` -> `0x6e81f2`).
             sc.pvp
                 .enter(fields.player_flags(), std::time::Instant::now());

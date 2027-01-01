@@ -138,14 +138,15 @@ impl super::UiScript {
     /// clock's deltas are: every stored `Instant` then maps onto `GetTime` alike at every read, as
     /// the reference's stored starts do.
     pub fn tick_anchored(&mut self, elapsed: f32, anchor: std::time::Instant) {
-        self.tick_layer(elapsed, anchor, true);
+        self.tick_layer(elapsed, anchor, Some(elapsed));
     }
 
-    /// [`Self::tick_anchored`], with `painted` false while an opaque layer above the UI's hides
-    /// it: the paint's walk gives a layer with no visible rect no update (`0x4a88b7`, its callback
-    /// at `0x4a8a40` never reached), so the clock and the queued events advance and no `OnUpdate`
-    /// or animation runs.
-    pub fn tick_layer(&mut self, elapsed: f32, anchor: std::time::Instant, painted: bool) {
+    /// [`Self::tick_anchored`], with `paint` the seconds the paint of the UI's layer hands its
+    /// update, `None` when it has none: a minimized window paints no layer (`0x4a875f`), and a
+    /// layer under an opaque one has no visible rect and gets no update (`0x4a88b7`, its callback
+    /// at `0x4a8a40` never reached). The clock and the queued events then advance, and no
+    /// `OnUpdate`, animation or pane script runs.
+    pub fn tick_layer(&mut self, elapsed: f32, anchor: std::time::Instant, paint: Option<f32>) {
         // The clock is no extract input and a drained queue is no change: the mutation count
         // stands ([`ModelCell`]); the events fired below bump it through their verbs.
         let quiet = self.visual_epoch();
@@ -154,7 +155,9 @@ impl super::UiScript {
             let mut model = self.model_mut();
             model.now += f64::from(elapsed);
             // The layer update first closes every attribute-change allowance (`0x495320`).
-            model.attribute_changes_allowed.clear();
+            if paint.is_some() {
+                model.attribute_changes_allowed.clear();
+            }
         }
         self.model_ref().clock_wall.set(anchor);
         // The socketed item's changes queue first, the reference signalling them as they land.
@@ -187,11 +190,7 @@ impl super::UiScript {
                 None
             }
         };
-        let in_handlers = if painted {
-            self.update_walk(elapsed, sweep.as_ref())
-        } else {
-            0
-        };
+        let in_handlers = paint.map_or(0, |elapsed| self.update_walk(elapsed, sweep.as_ref()));
         if tracing {
             self.lua.remove_hook();
         }
@@ -211,8 +210,8 @@ impl super::UiScript {
         // only the new winner's `OnEnter` fires.
         let repick = {
             let mut model = self.model_mut();
-            let due = model.hover_repick;
-            model.hover_repick = false;
+            let due = paint.is_some() && model.hover_repick;
+            model.hover_repick &= paint.is_none();
             due.then_some(model.cursor_pos)
         };
         // Clearing the repick flag is not an extract input; `mouse_walk` bumps if hover moves.
@@ -222,10 +221,12 @@ impl super::UiScript {
             self.mouse_walk(x, y, true);
         }
         leg(self, "hover repick");
-        self.paint_model_panes();
-        leg(self, "model panes");
-        super::minimap::paint(&self.lua);
-        leg(self, "minimap paint");
+        if paint.is_some() {
+            self.paint_model_panes();
+            leg(self, "model panes");
+            super::minimap::paint(&self.lua);
+            leg(self, "minimap paint");
+        }
         // `WOW_UI_HANDLERS=<secs>`: last, so its report covers everything this tick fired.
         self.report_handler_profile(elapsed);
         leg(self, "handler profile");

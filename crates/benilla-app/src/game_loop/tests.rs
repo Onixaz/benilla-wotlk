@@ -236,6 +236,8 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::ui_chat::", "Input"),
     ("benilla_app::ui_pet::", "Input"),
     ("benilla_app::ui_tradeskill::", "Input"),
+    // The window's minimize and restore, its own message there (`0x690319`).
+    ("benilla_app::video::watch_minimized", "Input"),
     // The dev instruments that drive the client as a player does ([`Probe::Act`]).
     ("benilla_app::capture::", "Input"),
     ("benilla_app::train::", "Input"),
@@ -2468,6 +2470,107 @@ fn slotted_access(
                 })
                 .collect()
         })
+}
+
+/// The world update's steps a minimized window stops (`0x4a875f`).
+const STOPPED_WHILE_MINIMIZED: &[&str] = &[
+    "World/Listener",
+    "World/DayNight",
+    "World/Tail",
+    "World/Facing",
+    "World/StateTimers",
+];
+
+/// The stopped steps' exclusive systems, whose reads no access declares: each polls state that
+/// waits for it, and takes no message.
+const STOPPED_EXCLUSIVES: &[&str] = &[
+    "benilla_app::ui_notices::world_state_ui_timers",
+    "benilla_app::vehicle::shot::send_trajectory_casts",
+];
+
+/// A step a minimized window stops reads no message: one written while it stands would be dropped
+/// two frames on, and the restored window would never see it.
+#[test]
+fn a_step_the_minimize_stops_takes_no_message() {
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    let systems = slotted_access(&mut app, Update);
+    let messages: Vec<_> = app
+        .world()
+        .components()
+        .iter_registered()
+        .filter(|c| c.name().to_string().contains("messages::Messages<"))
+        .map(|c| c.id())
+        .collect();
+    assert!(!messages.is_empty());
+    let (mut readers, mut exclusives, mut seen) = (Vec::new(), BTreeSet::new(), BTreeSet::new());
+    for (name, slot, access, exclusive) in systems {
+        let Some(slot) = slot.filter(|s| STOPPED_WHILE_MINIMIZED.contains(s)) else {
+            continue;
+        };
+        seen.insert(slot);
+        if exclusive {
+            exclusives.insert(name);
+        } else if messages
+            .iter()
+            .any(|id| access.has_resource_read(*id) && !access.has_resource_write(*id))
+        {
+            readers.push(format!("{slot}: {name}"));
+        }
+    }
+    assert_eq!(seen.len(), STOPPED_WHILE_MINIMIZED.len(), "{seen:?}");
+    assert!(readers.is_empty(), "{readers:#?}");
+    assert_eq!(
+        exclusives,
+        STOPPED_EXCLUSIVES.iter().map(|s| s.to_string()).collect()
+    );
+}
+
+/// Minimized, the world update's own steps stand, and the timers, input, packets, idle and the
+/// steps the handlers feed go on; the restored window runs them all.
+#[test]
+fn a_minimized_window_stops_the_world_update_and_nothing_ahead_of_it() {
+    #[derive(Resource, Default)]
+    struct Ran(Vec<&'static str>);
+    fn ran(step: &'static str) -> impl FnMut(ResMut<Ran>) {
+        move |mut ran| ran.0.push(step)
+    }
+    let mut app = fixture_app(|app| {
+        app.init_resource::<Ran>()
+            .init_resource::<crate::video::WindowMinimized>()
+            .add_systems(
+                Update,
+                (
+                    ran("timers").in_set(GameLoop::Timers),
+                    ran("input").in_set(GameLoop::Input),
+                    ran("net").in_set(GameLoop::Net),
+                    ran("objects").in_set(WorldStep::Objects),
+                    ran("day and night").in_set(WorldStep::DayNight),
+                    ran("facing").in_set(WorldStep::Facing),
+                    ran("state timers").in_set(WorldStep::StateTimers),
+                ),
+            )
+            .add_systems(IdleWork(IdleHandler::Glue), ran("idle"));
+    });
+    let mut pass = |minimized: bool| {
+        app.world_mut()
+            .resource_mut::<crate::video::WindowMinimized>()
+            .0 = minimized;
+        app.update();
+        std::mem::take(&mut app.world_mut().resource_mut::<Ran>().0)
+    };
+    let all = [
+        "timers",
+        "input",
+        "net",
+        "idle",
+        "objects",
+        "day and night",
+        "facing",
+        "state timers",
+    ];
+    assert_eq!(pass(false), all);
+    assert_eq!(pass(true), all[..5]);
+    assert_eq!(pass(false), all);
 }
 
 /// `PostUpdate`'s systems in the order the built schedule runs them, each with its slot, its

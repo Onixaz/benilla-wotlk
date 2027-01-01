@@ -1386,6 +1386,10 @@ fn reload_done(world: &mut World, kept: ReloadKept, started: std::time::Instant,
         // With no world entry to run, the UI init clears the byte at once (`0x52ae91`).
         world.get_resource_or_init::<ReloadEntry>().0 = false;
     }
+    // The reload drops its screen here (`0x52b04d`); ours may stand a few frames more.
+    if let Some(mut screen) = world.get_resource_mut::<crate::loading_screen::LoadingScreen>() {
+        screen.see_through();
+    }
     info!(
         "ui_script: ReloadUI — in-game UI up in {:.0} ms over {slices} frame(s)",
         started.elapsed().as_secs_f32() * 1000.0

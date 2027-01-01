@@ -593,7 +593,6 @@ const MESSAGES_OF_NO_REQUEST: &[(&str, &[&str])] = &[
             "SwingMessage",
             "SwingRefusalEdge",
             "TeleportMessage",
-            "TransferPendingMessage",
             "WorldAuthMessage",
             "WorldportMessage",
         ],

@@ -1265,6 +1265,20 @@ fn map_sets(app: &mut App) {
             )
                 .chain()
                 .in_set(PaintStep::WorldUpdate),
+            // A minimized window's paint has no world update (`0x4a875f`), so these steps stop with
+            // it. The others keep running hidden, where benilla's own work hangs on them: the
+            // objects, lists, stream and scene build and stream in what the packets announce, which
+            // 12340 does in its handlers and its next update's blocking load; and the passengers,
+            // the camera and the weather take messages the handlers wrote, which a stopped step
+            // would lose after two frames.
+            (
+                WorldStep::Listener,
+                WorldStep::DayNight,
+                WorldStep::Tail,
+                WorldStep::Facing,
+                WorldStep::StateTimers,
+            )
+                .distributive_run_if(crate::video::window_shown),
             // The camera's update (`0x607b00` at `0x4fa7bc`) seats it, then the world's lens and view
             // are set (`0x5fe880` at `0x4fa812`).
             (crate::player::CameraSeatSet, view::CameraPoseSet)

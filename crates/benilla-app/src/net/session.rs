@@ -86,7 +86,6 @@ pub(crate) struct Edges<'w> {
     login_failures: MessageWriter<'w, LoginFailedMessage>,
     disconnects: MessageWriter<'w, DisconnectedMessage>,
     transfer: ResMut<'w, PendingTransfer>,
-    transfers_pending: MessageWriter<'w, crate::net::TransferPendingMessage>,
 }
 
 /// The bridge state the session edges write.
@@ -496,7 +495,11 @@ fn unload_world(
     }
 }
 
-fn on_transfer(In(ev): In<SessionEvent>, mut e: Edges) {
+fn on_transfer(
+    In(ev): In<SessionEvent>,
+    mut e: Edges,
+    mut cover: crate::loading_screen::TransferRaise,
+) {
     match ev {
         SessionEvent::TransferPending {
             map_id,
@@ -504,11 +507,11 @@ fn on_transfer(In(ev): In<SessionEvent>, mut e: Edges) {
             transport_map,
         } => {
             let info = transfer_pending(map_id, transport_entry, transport_map, &mut e.transfer);
-            e.transfers_pending
-                .write(crate::net::TransferPendingMessage(info));
+            cover.raise(info);
         }
         SessionEvent::TransferAborted { map, reason, .. } => {
-            transfer_aborted(map, reason, &mut e.transfer)
+            transfer_aborted(map, reason, &mut e.transfer);
+            cover.abort();
         }
         _ => {}
     }
@@ -1382,6 +1385,9 @@ mod teardown_tests {
 
 #[cfg(test)]
 mod new_world_load_tests;
+
+#[cfg(test)]
+mod transfer_cover_tests;
 
 #[cfg(test)]
 mod worldport_gate_tests {

@@ -138,7 +138,6 @@ impl Plugin for NetPlugin {
             .add_message::<PetTalkMessage>()
             .add_message::<PetDismissSoundMessage>()
             .add_message::<WorldportMessage>()
-            .add_message::<TransferPendingMessage>()
             .add_message::<RealmListMessage>()
             .add_message::<CharListMessage>()
             .add_message::<WorldAuthMessage>()
@@ -3165,12 +3164,6 @@ pub(crate) struct KnockBackMessage {
     /// Its place among the frame's forced-move packets ([`ForcedMoveArrivals`]).
     pub(crate) arrival: u64,
 }
-
-/// `SMSG_TRANSFER_PENDING` as it arrives. The loading screen raises on it, not on
-/// [`PendingTransfer`]: AzerothCore sends `SMSG_NEW_WORLD` right behind it, and the worldport
-/// takes the latch in the same drain, before any reader of the resource runs.
-#[derive(Message, Clone, Copy)]
-pub(crate) struct TransferPendingMessage(pub(crate) PendingTransferInfo);
 
 /// A cross-map worldport: snap, swap the map, ack if required.
 #[derive(Message, Clone, Copy)]

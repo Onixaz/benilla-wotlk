@@ -247,6 +247,22 @@ pub(crate) fn frame_raster(
         .or_else(|| window.map(frame_raster_of))
 }
 
+/// Whether the pass's paint reached the UI's layer, which holds the world frame: written by the
+/// layer update ([`extract::tick_script`]), read by what 12340 runs later in that layer's paint.
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct UiLayerPainted(pub(crate) bool);
+
+impl Default for UiLayerPainted {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+
+/// Run condition: the pass's paint reached the UI's layer ([`UiLayerPainted`]).
+pub(crate) fn ui_layer_was_painted(painted: Option<Res<UiLayerPainted>>) -> bool {
+    painted.is_none_or(|p| p.0)
+}
+
 /// What [`extract::tick_script`] hands [`extract::paint_script`]; with `live` false (no VM or
 /// window) the paint does nothing.
 #[derive(Resource, Default)]
@@ -399,6 +415,10 @@ pub(crate) fn resolve_ui_scale(
         return;
     }
     let res = &window.resolution;
+    // A minimized window reports no size on Windows; 12340's minimize resizes nothing (`0x690319`).
+    if res.physical_height() == 0 {
+        return;
+    }
     let want = setting.resolve(res.physical_width() as f32, res.physical_height() as f32);
     scale.set_if_neq(UiScaleCvar(want));
 }
@@ -557,6 +577,7 @@ impl Plugin for UiScriptPlugin {
             // The press hit-tests the rects the last tick resolved, the ones on screen, in-world
             // or on the stock glue screens.
             .init_resource::<UiPassState>()
+            .init_resource::<UiLayerPainted>()
             .add_systems(Update, extract::tick_script.in_set(UiInput))
             // After the plate driver seats this frame's nameplates, and before the append lane
             // fills the widget slot this pass parks.

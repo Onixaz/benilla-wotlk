@@ -721,6 +721,12 @@ impl Rig {
                 .resource_mut::<crate::char_select::Roster>()
                 .chars = vec![crate::char_select::test_character(ME, "Probesix")];
         }
+        // The glue's call, its raise ahead of the commit.
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::char_select::Roster>()
+            .pending_pick = Some(ME);
+        crate::loading_screen::raise_for_entry(rig.app.world_mut());
         rig.app
             .world_mut()
             .write_message(crate::char_select::WorldEntryCommitted { guid: ME });

@@ -1998,6 +1998,8 @@ fn enter_world_step(world: &mut World, mgr: &mut GlueMgr, s: &mut UiScript) {
             if let Some(mut roster) = world.get_resource_mut::<crate::char_select::Roster>() {
                 roster.pending_pick = Some(guid);
             }
+            // The raise (`0x4d9ecd`), ahead of this pass's paint, which leaves the glue out under it.
+            crate::loading_screen::raise_for_entry(world);
             if let Some(mut m) =
                 world.get_resource_mut::<Messages<crate::char_select::WorldEntryCommitted>>()
             {

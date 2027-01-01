@@ -13,6 +13,7 @@
 //! when the destination is scene-presentable ([`WorldLoadProgress`]), never on the body reaching
 //! the ground.
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use std::collections::HashMap;
 
@@ -179,7 +180,7 @@ pub(crate) struct ShipRouteData {
     tiles: Vec<Handle<Image>>,
 }
 
-/// A transport raise's outcome, settled by [`pick_ship_route`] before the raise applies it.
+/// A transport raise's outcome, settled by [`TransferRaise::pick`].
 #[derive(Debug)]
 enum ShipPick {
     /// The route drew: it replaces the art, tip and bar, and the screen keeps no map.
@@ -204,6 +205,10 @@ pub(crate) enum TipEdge {
 #[derive(Resource, Default)]
 pub(crate) struct LoadingScreen {
     active: bool,
+    /// The screen hides the layers under it, as 12340's does from its raise (`0x40a990` clears the
+    /// layer's see-through bit) until our create makes it see-through (`0x407ea0`) or drops it
+    /// (`0x409550`). Our own cover can stand past that; [`Self::hides_the_ui`] does not.
+    opaque: bool,
     /// A raise from an entry edge holds until the destination snap lands, so the old location's
     /// residency cannot clear a screen raised for the new one (at world entry the login vista is
     /// resident well before `SMSG_LOGIN_VERIFY_WORLD`).
@@ -244,14 +249,25 @@ pub(crate) struct LoadingScreen {
     /// The ship route drawn in place of the art, tip and bar (`0x409010`). Only the dismiss and a
     /// failed route clear it: a plain raise onto a live screen keeps it, as the reference's does.
     ship: Option<ShipRoute>,
-    /// A transport raise's outcome, from [`pick_ship_route`], taken by the raise.
-    ship_pick: Option<ShipPick>,
 }
 
 impl LoadingScreen {
     /// Whether the opaque cover is up; the world camera renders under it, never behind the glue.
     pub(crate) fn covering(&self) -> bool {
         self.active
+    }
+
+    /// Whether the screen takes the UI's layer out of the paint (`0x4a88b7`): no `OnUpdate`, no
+    /// animation group and no world update runs under it.
+    pub(crate) fn hides_the_ui(&self) -> bool {
+        self.active && self.opaque
+    }
+
+    /// The screen stops hiding the UI: our player's init makes it see-through on a transport
+    /// (`0x6e81c9`) or drops it (`0x6e81d3`), and so do the other steps that drop 12340's while
+    /// ours waits for the scene.
+    pub(crate) fn see_through(&mut self) {
+        self.opaque = false;
     }
 
     /// The load behind the cover is in: where 12340's blocking load has returned, and its screen
@@ -286,6 +302,7 @@ impl LoadingScreen {
     pub(crate) fn test_loaded() -> Self {
         Self {
             active: true,
+            opaque: true,
             ready_frames: CLEAR_AFTER_READY_FRAMES,
             ..Self::default()
         }
@@ -296,6 +313,7 @@ impl LoadingScreen {
     pub(crate) fn test_covering() -> Self {
         Self {
             active: true,
+            opaque: true,
             ..Self::default()
         }
     }
@@ -310,6 +328,7 @@ impl LoadingScreen {
     /// transition entries calls this, never a snap ([`Self::snap_landed`]).
     fn raise(&mut self, reason: &str, awaiting_snap: bool, map: Option<u32>, now: f32) {
         self.active = true;
+        self.opaque = true;
         self.blackout = false;
         self.awaiting_snap = awaiting_snap;
         self.map = map;
@@ -344,6 +363,14 @@ impl LoadingScreen {
     /// body is ready, as every clear here does.
     pub(crate) fn release_difficulty_change(&mut self) {
         self.snap_landed(None);
+        self.see_through();
+    }
+
+    /// `SMSG_TRANSFER_ABORTED`'s drop (`0x403910` -> `0x409550`): no snap will come, and the
+    /// resident old world clears the screen.
+    pub(crate) fn transfer_aborted(&mut self) {
+        self.snap_landed(None);
+        self.see_through();
     }
 
     /// The destination snap (`SMSG_NEW_WORLD` or `SMSG_LOGIN_VERIFY_WORLD`) landed: it ends the
@@ -375,6 +402,7 @@ impl LoadingScreen {
     /// world entry's setter and this.
     fn dismiss(&mut self) {
         self.active = false;
+        self.opaque = false;
         self.blackout = false;
         self.tip_edge = Some(TipEdge::Clear);
         // The reference clears the texture handle here: the next screen resolves its own art.
@@ -398,21 +426,19 @@ impl LoadingScreen {
 
     /// `SMSG_TRANSFER_PENDING`'s raise (`0x401480`): plain when no transport rides along
     /// (`0x40ab70`), else the transport raise (`0x40ad50`), which keeps no map once its route draws.
-    fn raise_for_transfer(&mut self, map: u32, now: f32) {
-        match self.ship_pick.take() {
-            Some(ShipPick::Route(route)) => {
+    fn raise_for_transfer(&mut self, map: u32, pick: ShipPick, now: f32) {
+        match pick {
+            ShipPick::Route(route) => {
                 // No art resolves, so the area keeps the last screen's aspect, as the reference
                 // keeps its wide flag.
                 self.raise("transfer pending, ship route", true, None, now);
                 self.set_ship(Some(route));
             }
-            Some(ShipPick::Failed) => {
+            ShipPick::Failed => {
                 self.raise("transfer pending", true, Some(map), now);
                 self.set_ship(None);
             }
-            Some(ShipPick::NotAboard) | None => {
-                self.raise("transfer pending", true, Some(map), now)
-            }
+            ShipPick::NotAboard => self.raise("transfer pending", true, Some(map), now),
         }
     }
 }
@@ -445,7 +471,6 @@ impl Plugin for LoadingScreenPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    pick_ship_route,
                     follow_ship_leg,
                     drive_loading_screen,
                     paint_loading_screen.in_set(crate::screen_layer::LayerPaints),
@@ -569,53 +594,114 @@ fn sheet_tile_quads(area: Rect, tiles: &[Handle<Image>], out: &mut Vec<UiQuad>) 
     }
 }
 
-/// Settle a transport raise before [`drive_loading_screen`] applies it (`0x40ad50`): the raise
-/// draws the route when we ride the transport the packet names and the route builds, from the leg
-/// that departs the map the packet says we leave.
-#[allow(clippy::too_many_arguments)]
-fn pick_ship_route(
-    mut transfers: MessageReader<crate::net::TransferPendingMessage>,
-    data: Option<Res<ShipRouteData>>,
-    player: Option<Res<crate::player::Player>>,
-    objects: Query<(&crate::net::Guid, Option<&crate::net::ObjectStore>)>,
-    templates: Res<crate::go_templates::GameObjectTemplates>,
-    mut screen: ResMut<LoadingScreen>,
-) {
-    let Some(&crate::net::TransferPendingMessage(info)) = transfers.read().last() else {
-        return;
-    };
-    // No entry, or no map after it, is the plain raise (`0x401480`).
-    let (Some(entry), Some(from_map)) = (info.transport_entry, info.transport_map) else {
-        return;
-    };
-    if entry == 0 || from_map == u32::MAX {
+/// What `SMSG_TRANSFER_PENDING`'s raise reads, in its handler.
+#[derive(SystemParam)]
+pub(crate) struct TransferRaise<'w, 's> {
+    screen: Option<ResMut<'w, LoadingScreen>>,
+    data: Option<Res<'w, ShipRouteData>>,
+    player: Option<Res<'w, crate::player::Player>>,
+    objects: Query<
+        'w,
+        's,
+        (
+            &'static crate::net::Guid,
+            Option<&'static crate::net::ObjectStore>,
+        ),
+    >,
+    templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
+    // Real time: a load's long frames count in full, whatever the paced clock does.
+    time: Option<Res<'w, Time<Real>>>,
+}
+
+impl TransferRaise<'_, '_> {
+    /// `SMSG_TRANSFER_PENDING`: cover now, before the server unloads us, as both arms of the
+    /// handler do (`0x4014ef`, `0x401509`), so this pass's paint already leaves the UI out.
+    pub(crate) fn raise(&mut self, info: crate::net::PendingTransferInfo) {
+        let pick = self.pick(info);
+        let now = self.time.as_deref().map_or(0.0, Time::elapsed_secs);
+        if let Some(screen) = self.screen.as_mut() {
+            screen.raise_for_transfer(info.map_id, pick, now);
+        }
+    }
+
+    /// `SMSG_TRANSFER_ABORTED`.
+    pub(crate) fn abort(&mut self) {
+        if let Some(screen) = self.screen.as_mut() {
+            screen.transfer_aborted();
+        }
+    }
+
+    /// Settle a transport raise (`0x40ad50`): it draws the route when we ride the transport the
+    /// packet names and the route builds, from the leg that departs the map the packet says we
+    /// leave.
+    fn pick(&self, info: crate::net::PendingTransferInfo) -> ShipPick {
+        // No entry, or no map after it, is the plain raise (`0x401480`).
+        let (Some(entry), Some(from_map)) = (info.transport_entry, info.transport_map) else {
+            return ShipPick::NotAboard;
+        };
+        if entry == 0 || from_map == u32::MAX {
+            return ShipPick::NotAboard;
+        }
+        let aboard = self
+            .player
+            .as_ref()
+            .and_then(|p| p.ride_entity())
+            .and_then(|deck| self.objects.get(deck).ok())
+            .filter(|(_, store)| store.and_then(|s| s.0.object_entry()) == Some(entry));
+        let pick = match aboard {
+            None => ShipPick::NotAboard,
+            Some((guid, _)) => {
+                // A type-15 template's path is its `data0` (property 35); any other type has none.
+                let path = self
+                    .templates
+                    .as_ref()
+                    .and_then(|t| t.get(guid.0))
+                    .and_then(|t| t.mo_transport)
+                    .map(|mo| mo.taxi_path_id);
+                let route = path.zip(self.data.as_ref()).and_then(|(path, d)| {
+                    let leg = d.legs.leg_departing(path, from_map).unwrap_or(u32::MAX);
+                    ship_route(&d.splines, &d.legs, &d.continents, path, leg)
+                });
+                match route {
+                    Some(route) => ShipPick::Route(route),
+                    None => ShipPick::Failed,
+                }
+            }
+        };
+        info!("loading screen: transport {entry} leaving map {from_map} → {pick:?}");
+        pick
+    }
+}
+
+/// The glue world entry's raise over the roster's map, in its call (`0x4d9ecd`): up before the UI
+/// loads behind it and the login goes, held across the server's character load. The tip rides this
+/// raise alone: the reference's setter has one caller, in the same call.
+pub(crate) fn raise_for_entry(world: &mut World) {
+    let map = world
+        .get_resource::<crate::char_select::Roster>()
+        .and_then(|r| r.pending_map());
+    let now = world
+        .get_resource::<Time<Real>>()
+        .map_or(0.0, |t| t.elapsed_secs());
+    if let Some(mut screen) = world.get_resource_mut::<LoadingScreen>() {
+        screen.raise("world entry", true, map, now);
+        screen.entry_ui = Some(EntryUiBar::new(ENTRY_UI_SHARE));
+        screen.tip_edge = Some(TipEdge::Pick);
+    }
+}
+
+/// Our player's init drops the screen, or makes it see-through aboard a transport, unless it
+/// started a cinematic, whose begin drops it (`0x6e81b8`-`0x6e81d3`, `0x527fe0`).
+pub(crate) fn see_through_at_create(world: &mut World) {
+    let held = world
+        .get_resource::<crate::cinematic::Cinematic>()
+        .is_some_and(|c| c.holds_loading_screen());
+    if held {
         return;
     }
-    let aboard = player
-        .as_ref()
-        .and_then(|p| p.ride_entity())
-        .and_then(|deck| objects.get(deck).ok())
-        .filter(|(_, store)| store.and_then(|s| s.0.object_entry()) == Some(entry));
-    let pick = match aboard {
-        None => ShipPick::NotAboard,
-        Some((guid, _)) => {
-            // A type-15 template's path is its `data0` (property 35); any other type has none.
-            let path = templates
-                .get(guid.0)
-                .and_then(|t| t.mo_transport)
-                .map(|mo| mo.taxi_path_id);
-            let route = path.zip(data.as_ref()).and_then(|(path, d)| {
-                let leg = d.legs.leg_departing(path, from_map).unwrap_or(u32::MAX);
-                ship_route(&d.splines, &d.legs, &d.continents, path, leg)
-            });
-            match route {
-                Some(route) => ShipPick::Route(route),
-                None => ShipPick::Failed,
-            }
-        }
-    };
-    info!("loading screen: transport {entry} leaving map {from_map} → {pick:?}");
-    screen.ship_pick = Some(pick);
+    if let Some(mut screen) = world.get_resource_mut::<LoadingScreen>() {
+        screen.see_through();
+    }
 }
 
 /// The camera target's transport's leg, last seen on this map, and the transport.
@@ -813,29 +899,14 @@ pub(crate) fn drive_loading_screen(
     ),
     edges: (
         Res<State<crate::char_select::ClientState>>,
-        MessageReader<crate::char_select::WorldEntryCommitted>,
         MessageReader<crate::net::WorldportMessage>,
         MessageReader<crate::net::TeleportMessage>,
         MessageReader<crate::net::LoggedOutMessage>,
         MessageReader<crate::net::DisconnectedMessage>,
         MessageReader<crate::net::CharacterLoginFailedMessage>,
-        Option<Res<crate::net::PendingTransfer>>,
-        Option<Res<crate::char_select::Roster>>,
-        MessageReader<crate::net::TransferPendingMessage>,
     ),
 ) {
-    let (
-        state,
-        mut entered,
-        mut worldports,
-        mut teleports,
-        mut logouts,
-        mut lost,
-        mut refusals,
-        transfer,
-        roster,
-        mut transfer_packets,
-    ) = edges;
+    let (state, mut worldports, mut teleports, mut logouts, mut lost, mut refusals) = edges;
     let (progress, focus) = (&stream.0, &stream.1);
     let (entry_ui_pending, ui_in_flight, entry_ui_progress) = entry_ui;
     let ui_loading = entry_ui_pending.is_some() || ui_in_flight.is_some();
@@ -855,36 +926,12 @@ pub(crate) fn drive_loading_screen(
     let player_settling = player.as_ref().is_some_and(|p| p.settling);
 
     // --- The edges. ---
-    // Enter World's commit (not the seamless in-world reconnect): up before the UI loads behind it
-    // and the login goes, held across the server's character load (`0x4db864` waits for it to
-    // draw); the art comes from the roster's map.
-    if entered.read().next().is_some() && *state.get() != crate::char_select::ClientState::InWorld {
-        let map = roster.as_ref().and_then(|r| r.pending_map());
-        screen.raise("world entry", true, map, now);
-        screen.entry_ui = Some(EntryUiBar::new(ENTRY_UI_SHARE));
-        // The tip rides this edge alone: the reference's setter has one caller, in the glue's world
-        // entry, which neither `SMSG_TRANSFER_PENDING` arm reaches.
-        screen.tip_edge = Some(TipEdge::Pick);
-    }
-    // `SMSG_TRANSFER_PENDING`: cover now, before the server unloads us, as both arms of the
-    // reference do (`0x4014ef`, `0x401509`); a transport's arm draws its route if it can. Raised
-    // on the packet's message: the worldport that follows in the same drain has already taken
-    // the latch.
-    if let Some(crate::net::TransferPendingMessage(info)) = transfer_packets.read().last() {
-        screen.raise_for_transfer(info.map_id, now);
-    }
-    // The latch cleared with no snap in flight is `SMSG_TRANSFER_ABORTED` (a worldport lands below
-    // this frame): stop waiting, and the resident old world clears the screen.
-    if transfer
-        .as_ref()
-        .is_some_and(|t| t.is_changed() && t.0.is_none())
-    {
-        screen.awaiting_snap = false;
-    }
     // A snap never re-raises a live screen ([`LoadingScreen::far_snap`]).
     for w in worldports.read() {
         if screen.far_snap(w.map_id) {
             screen.raise("worldport", false, Some(w.map_id), now);
+            // 12340 raises none here, so ours hides nothing.
+            screen.see_through();
         }
     }
     // A same-map teleport ends any awaited snap; whether it needs a screen is decided below.
@@ -898,6 +945,7 @@ pub(crate) fn drive_loading_screen(
     let refused = refusals.read().next().is_some();
     if logouts.read().next().is_some() || session_over || refused {
         screen.active = true;
+        screen.see_through();
         screen.blackout = true;
         screen.awaiting_snap = false;
         screen.ready_frames = 0;
@@ -1354,31 +1402,22 @@ mod tests {
     /// the destination's art; riding nothing keeps whatever is up.
     #[test]
     fn a_transport_raise_draws_its_route_or_falls_back_to_the_destinations_art() {
-        let mut screen = LoadingScreen {
-            ship_pick: Some(ShipPick::Route(route())),
-            ..LoadingScreen::default()
-        };
-        screen.raise_for_transfer(0, 0.0);
+        let mut screen = LoadingScreen::default();
+        screen.raise_for_transfer(0, ShipPick::Route(route()), 0.0);
         assert!(screen.active && screen.awaiting_snap);
         assert_eq!(screen.map, None, "the route replaces the art");
         assert_eq!(screen.ship, Some(route()));
-        assert!(screen.ship_pick.is_none(), "the raise takes its pick");
 
         // A plain raise onto the live screen keeps the route but points the map.
-        screen.raise_for_transfer(1, 0.0);
-        assert_eq!(screen.ship, Some(route()));
+        screen.raise_for_transfer(1, ShipPick::NotAboard, 0.0);
+        assert_eq!(screen.ship, Some(route()), "riding nothing keeps it");
         assert_eq!(screen.map, Some(1));
-        screen.ship_pick = Some(ShipPick::NotAboard);
-        screen.raise_for_transfer(1, 0.0);
-        assert_eq!(screen.ship, Some(route()), "riding nothing keeps it too");
 
-        screen.ship_pick = Some(ShipPick::Failed);
-        screen.raise_for_transfer(0, 0.0);
+        screen.raise_for_transfer(0, ShipPick::Failed, 0.0);
         assert_eq!(screen.ship, None, "a failed route clears the one up");
         assert_eq!(screen.map, Some(0));
 
-        screen.ship_pick = Some(ShipPick::Route(route()));
-        screen.raise_for_transfer(0, 0.0);
+        screen.raise_for_transfer(0, ShipPick::Route(route()), 0.0);
         screen.dismiss();
         assert_eq!(screen.ship, None, "the dismiss clears the route");
     }
@@ -1396,6 +1435,37 @@ mod tests {
         screen.dismiss();
         screen.raise_for_ship_leg(Some(route()), 2.0);
         assert_eq!((screen.map, screen.ship.clone()), (None, Some(route())));
+    }
+
+    /// The screen hides the UI from a raise to our create, or to the drop: a started cinematic's
+    /// begin takes it down in the create's place (`0x6e81b8`, `0x527fe0`), and the difficulty
+    /// change's result 9 and an abort drop 12340's in their handlers.
+    #[test]
+    fn a_raise_hides_the_ui_until_the_screen_is_see_through_or_gone() {
+        let raised = || {
+            let mut screen = LoadingScreen::default();
+            assert!(!screen.hides_the_ui());
+            screen.raise("transfer pending", true, Some(0), 0.0);
+            assert!(screen.hides_the_ui());
+            screen
+        };
+        for drop in [
+            LoadingScreen::see_through as fn(&mut LoadingScreen),
+            LoadingScreen::release_difficulty_change,
+            LoadingScreen::transfer_aborted,
+        ] {
+            let mut screen = raised();
+            drop(&mut screen);
+            assert!(screen.covering() && !screen.hides_the_ui());
+        }
+        let mut screen = raised();
+        screen.drop_for_cinematic(Some(1), &mut None);
+        assert!(!screen.covering() && !screen.hides_the_ui());
+        // A raise onto the standing cover hides the UI again.
+        let mut screen = raised();
+        screen.see_through();
+        screen.raise("ship leg", false, None, 0.0);
+        assert!(screen.hides_the_ui());
     }
 
     /// The reference's raises store the map id with no guard.

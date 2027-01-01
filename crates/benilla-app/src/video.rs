@@ -590,6 +590,35 @@ fn detail_doodad_alpha(world: &mut World, args: &str) -> Vec<String> {
     }
 }
 
+/// The window is minimized: 12340's visibility flag, which the minimize drops (`0x690267`-`0x690272`
+/// -> `0x690319`) and every paint reads (`0x4a8758`). Hidden, the paint presents and returns, with no
+/// layer updated or painted (`0x4a875f` -> `0x4a8af9`), while the timers, input, packets and idle of
+/// the pass go on.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct WindowMinimized(pub(crate) bool);
+
+/// Reads the OS window's state where 12340's window messages land, in the pass's input. A platform
+/// that cannot tell (Wayland), or no OS window at all, leaves the flag alone.
+pub(crate) fn watch_minimized(
+    windows: Query<Entity, With<PrimaryWindow>>,
+    mut minimized: ResMut<WindowMinimized>,
+    // `WINIT_WINDOWS` is the main thread's.
+    _main: bevy::ecs::system::NonSendMarker,
+) {
+    let now = windows.single().ok().and_then(|entity| {
+        bevy::winit::WINIT_WINDOWS
+            .with_borrow(|windows| windows.get_window(entity).and_then(|w| w.is_minimized()))
+    });
+    if let Some(now) = now {
+        minimized.set_if_neq(WindowMinimized(now));
+    }
+}
+
+/// Whether the paint paints: the run condition of the world update's steps that stop with it.
+pub(crate) fn window_shown(minimized: Option<Res<WindowMinimized>>) -> bool {
+    !minimized.is_some_and(|m| m.0)
+}
+
 impl Plugin for VideoPlugin {
     fn build(&self, app: &mut App) {
         use crate::console::ConsoleCommandApp;
@@ -603,6 +632,14 @@ impl Plugin for VideoPlugin {
         );
         app.init_resource::<VideoConfig>()
             .init_resource::<GxRestarts>()
+            .init_resource::<WindowMinimized>()
+            .add_systems(
+                Update,
+                // Ahead of the keys and clicks: the window's own messages come first.
+                watch_minimized
+                    .in_set(crate::game_loop::GameLoop::Input)
+                    .before(crate::ui_script::UiPress),
+            )
             .add_systems(Startup, log_display_session)
             // At the frame's end: `RestartGx()` commits the staged rows inside its call
             // ([`restart_gx_now`]), and the window takes them here, so no reader of the window sees

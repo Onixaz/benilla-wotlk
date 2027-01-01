@@ -322,7 +322,8 @@ pub(crate) fn debug_logout_smoke(
     state: Res<State<ClientState>>,
     player: Res<crate::player::Player>,
     commands: Res<crate::net::NetCommands>,
-    roster: ResMut<Roster>,
+    mut ecs: Commands,
+    mut roster: ResMut<Roster>,
     mut commits: MessageWriter<WorldEntryCommitted>,
     streamer: Res<benilla_world::terrain_stream::TerrainStreamer>,
     time: Res<Time>,
@@ -382,6 +383,8 @@ pub(crate) fn debug_logout_smoke(
                     );
                     info!("logout-smoke: re-entering the world as {name}");
                     // The glue's Enter World: the UI loads, then the login goes.
+                    roster.pending_pick = Some(guid);
+                    ecs.queue(crate::loading_screen::raise_for_entry);
                     commits.write(WorldEntryCommitted { guid });
                     (*phase, *mark) = (4, now);
                 }

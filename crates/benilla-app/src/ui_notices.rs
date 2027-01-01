@@ -94,6 +94,7 @@ impl Plugin for NoticesPlugin {
                 // impact keys raise `UNIT_COMBAT` (`0x81c9c0` at `0x79ac08`).
                 world_state_ui_timers
                     .run_if(world_state_ui_timers_due)
+                    .run_if(crate::ui_script::ui_layer_was_painted)
                     .in_set(crate::game_loop::WorldStep::StateTimers),
             );
     }
