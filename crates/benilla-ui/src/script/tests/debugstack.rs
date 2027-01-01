@@ -110,4 +110,8 @@ fn debugstack_leaves_12340s_upvalue_calls_unnamed() {
         "local t = {} function t.probe() return debugstack() end local r = t.probe() return r",
     );
     assert!(field.ends_with(" in function `probe'"), "{field:?}");
+    let method = first(
+        "local t = {} function t:probe() return debugstack() end local r = t:probe() return r",
+    );
+    assert!(method.ends_with(" in function `probe'"), "{method:?}");
 }
