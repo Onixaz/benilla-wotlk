@@ -76,11 +76,12 @@ impl Program {
     }
 }
 
-/// A line the resolve reads (`0x565100`-`0x56514d`): its kind and text (the scan's chosen text).
+/// A line the resolve reads (`0x565100`-`0x56514d`): its kind, text (the scan's chosen text) and target guid (`0x60abf0`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PickedLine<'a> {
     pub(crate) kind: MacroCommandKind,
     pub(crate) text: &'a str,
+    pub(crate) target: u64,
 }
 
 /// Pick the line the resolve reads (`0x565100`-`0x56514d`): a `[` line through `evaluate` (`0x5f0df0`), first pass with non-empty text, else the first line as it stands.
@@ -90,11 +91,12 @@ pub(crate) fn pick_line<'a>(
 ) -> Option<PickedLine<'a>> {
     for command in &program.commands {
         if command.text.starts_with('[') {
-            if let Some((text, _)) = evaluate(command.text.as_str()) {
+            if let Some((text, target)) = evaluate(command.text.as_str()) {
                 if !text.is_empty() {
                     return Some(PickedLine {
                         kind: command.kind,
                         text,
+                        target,
                     });
                 }
             }
@@ -102,6 +104,7 @@ pub(crate) fn pick_line<'a>(
             return Some(PickedLine {
                 kind: command.kind,
                 text: command.text.as_str(),
+                target: 0,
             });
         }
     }
@@ -337,13 +340,13 @@ mod tests {
         resolve_line(pick_line(&parse(&table(), body), |_| None), None, &mut Game)
     }
 
-    /// The picked line's text for `body`, `evaluate` answering its option groups.
+    /// The picked line's text and target for `body`, `evaluate` answering its option groups.
     #[allow(clippy::needless_lifetimes, clippy::redundant_closure)] // the closure coerces the answer to the program's lifetime
     fn picked<'a>(
         program: &'a Program,
         mut evaluate: impl FnMut(&str) -> Option<(&'static str, u64)>,
-    ) -> Option<&'a str> {
-        pick_line(program, |options| evaluate(options)).map(|line| line.text)
+    ) -> Option<(&'a str, u64)> {
+        pick_line(program, |options| evaluate(options)).map(|line| (line.text, line.target))
     }
 
     #[test]
@@ -498,10 +501,14 @@ mod tests {
         assert!(picked(&p, |_| None).is_none());
         assert_eq!(bound("/cast [mod:shift] Fireball"), BoundSpell::None);
         // Shift: the group passes, its text is the spell name.
-        assert_eq!(picked(&p, |_| Some(("Fireball", 0))), Some("Fireball"));
-        let line = pick_line(&p, |_| Some(("Fireball", 0)));
+        assert_eq!(
+            picked(&p, |_| Some(("Fireball", 0))).map(|(t, _)| t),
+            Some("Fireball")
+        );
+        let line = pick_line(&p, |_| Some(("Fireball", 7)));
         assert_eq!(line.map(|l| l.kind), Some(MacroCommandKind::Cast));
         assert_eq!(resolve_line(line, None, &mut Game), BoundSpell::Spell(133));
+        assert_eq!(line.map(|l| l.target), Some(7));
         // First line fails, second binds.
         let p = parse(
             &table(),
@@ -510,27 +517,31 @@ mod tests {
         assert_eq!(
             picked(&p, |o| {
                 (o == "[mod:ctrl] Frostbolt").then_some(("Frostbolt", 0))
-            }),
+            })
+            .map(|(t, _)| t),
             Some("Frostbolt")
         );
         // An empty chosen text falls through to the next line.
         let p = parse(&table(), "/cast [mod] Fireball\n/cast Frostbolt");
         assert_eq!(
-            picked(&p, |o| (o == "[mod] Fireball").then_some(("", 0))),
+            picked(&p, |o| (o == "[mod] Fireball").then_some(("", 0))).map(|(t, _)| t),
             Some("Frostbolt")
         );
         // A line with no leading `[` is read as it stands, its `;` kept, and stops the walk.
         let p = parse(&table(), "/cast Fireball\n/cast [mod] Frostbolt");
-        assert_eq!(picked(&p, |_| Some(("Frostbolt", 0))), Some("Fireball"));
+        assert_eq!(
+            picked(&p, |_| Some(("Frostbolt", 0))).map(|(t, _)| t),
+            Some("Fireball")
+        );
         let p = parse(&table(), "/cast Fireball; Frostbolt");
         assert_eq!(
-            picked(&p, |_| Some(("x", 0))),
+            picked(&p, |_| Some(("x", 0))).map(|(t, _)| t),
             Some("Fireball; Frostbolt"),
             "no option scan runs, so the `;` stays"
         );
         let p = parse(&table(), "/cast [mod] Fireball\n/cast Frostbolt");
         assert_eq!(
-            picked(&p, |o| (o == "[mod] Fireball").then_some(("Fireball", 0))),
+            picked(&p, |o| (o == "[mod] Fireball").then_some(("Fireball", 0))).map(|(t, _)| t),
             Some("Fireball")
         );
         assert!(parse(&table(), "/cast [mod] Fireball\n/cast Frostbolt")

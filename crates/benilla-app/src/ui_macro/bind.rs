@@ -210,15 +210,20 @@ impl MacroLookups for Lookups<'_> {
     }
 }
 
-/// Store the record's fields (`[rec+0x564]`, `[rec+0x568]`): whether the binding moved (`0x5653c6`).
+/// Store the record's fields (`[rec+0x564]`, `[rec+0x568]`, `[rec+0x578]`): whether it moved (`0x5653c6`-`0x5653ea`).
 fn store_binding(
     bindings: &mut HashMap<u32, BoundSpell>,
+    targets: &mut HashMap<u32, u64>,
     index: u32,
     next: BoundSpell,
+    target: u64,
 ) -> bool {
-    let moved = bindings.get(&index).copied() != Some(next);
+    let prev = bindings.get(&index).copied();
+    let prev_target = targets.get(&index).copied().unwrap_or(0);
+    let moved = prev != Some(next) || prev_target != target;
     if moved {
         bindings.insert(index, next);
+        targets.insert(index, target);
     }
     moved
 }
@@ -232,6 +237,7 @@ fn picked_from<'a>(program: &'a Program, pick: Option<&'a MacroPick>) -> Option<
             .map(|c| PickedLine {
                 kind: c.kind,
                 text: pick.text.as_str(),
+                target: pick.target,
             }),
         None => program
             .commands
@@ -240,6 +246,7 @@ fn picked_from<'a>(program: &'a Program, pick: Option<&'a MacroPick>) -> Option<
             .map(|c| PickedLine {
                 kind: c.kind,
                 text: c.text.as_str(),
+                target: 0,
             }),
     }
 }
@@ -257,7 +264,9 @@ pub(crate) fn resolve_lua(
     let MacroBoundSpells(
         bindings,
         MacroParses {
-            programs, item_names, ..
+            programs,
+            targets,
+            item_names,
         },
     ) = bound;
     let Some(program) = programs.get(&index) else {
@@ -269,6 +278,7 @@ pub(crate) fn resolve_lua(
             return MacroResolve::Sequence(line.text.to_string());
         }
     }
+    let target = picked.map_or(0, |line| line.target);
     let mut lookups = Lookups {
         names: item_names,
         book,
@@ -276,19 +286,21 @@ pub(crate) fn resolve_lua(
         held,
     };
     let next = run::resolve_line(picked, answer, &mut lookups);
-    if store_binding(bindings, index, next) {
+    if store_binding(bindings, targets, index, next, target) {
         MacroResolve::Moved(super::vm_bindings(bindings))
     } else {
         MacroResolve::Unchanged
     }
 }
 
-/// Resolve `index` with the World lent: options and sequence through `script` (`0x565100`-`0x56522c`), then lookups and record (`0x56519e`-`0x56537f`).
+/// Resolve `index` with the World lent: options and sequence through `script` (`0x565100`-`0x56522c`), then lookups and record (`0x56519e`-`0x5653c6`).
 fn resolve_staged(script: &mut UiScript, bound: &mut MacroBoundSpells, index: u32) -> bool {
     let MacroBoundSpells(
         bindings,
         MacroParses {
-            programs, item_names, ..
+            programs,
+            targets,
+            item_names,
         },
     ) = bound;
     let Some(program) = programs.get(&index) else {
@@ -333,12 +345,13 @@ fn resolve_staged(script: &mut UiScript, bound: &mut MacroBoundSpells, index: u3
             pet: pet.as_ref(),
             held: held.as_ref(),
         };
-        Some(run::resolve_line(picked, answer_text.as_deref(), &mut lookups))
+        let next = run::resolve_line(picked, answer_text.as_deref(), &mut lookups);
+        Some((next, picked.map_or(0, |line| line.target)))
     });
-    let Some(next) = resolved.flatten() else {
+    let Some((next, target)) = resolved.flatten() else {
         return false;
     };
-    store_binding(bindings, index, next)
+    store_binding(bindings, targets, index, next, target)
 }
 
 impl MacroBoundSpells {
@@ -352,6 +365,11 @@ impl MacroBoundSpells {
                 .map(str::to_string)
                 .collect(),
         )
+    }
+
+    /// Macro `index`'s target guid (`[rec+0x578]`), 0 for none.
+    pub(crate) fn target(&self, index: u32) -> u64 {
+        self.1.targets.get(&index).copied().unwrap_or(0)
     }
 
     /// Whether macro `index` is dynamic (`[rec+0x574]`).
