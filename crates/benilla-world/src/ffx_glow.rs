@@ -105,8 +105,8 @@ pub struct FfxBackdrop {
 #[derive(Resource, Clone, ExtractResource)]
 pub struct FfxGlowGain(pub f32);
 
-/// The FFXDeath gate, the combine's `y`: `1.0` while the player is a released ghost (off
-/// `PLAYER_FLAGS_GHOST`), else `0.0`, with no ramp on either edge.
+/// The FFXDeath gate, the combine's `y`: `1.0` while the screen effect's row installs the death pass
+/// (`0x4f7078`), else `0.0`, with no ramp on either edge (`0x8c02e0`).
 #[derive(Resource, Clone, Default, ExtractResource)]
 pub struct FfxDeathFade(pub f32);
 
@@ -121,7 +121,7 @@ pub struct FfxSwitches {
     pub master: bool,
     /// `ffxGlow`: the glow pass, the drunk and underwater haze and the underwater warp with it.
     pub glow: bool,
-    /// `ffxDeath`: the ghost's death pass.
+    /// `ffxDeath`: the death pass.
     pub death: bool,
 }
 
@@ -137,7 +137,7 @@ impl Default for FfxSwitches {
 }
 
 impl FfxSwitches {
-    /// Whether the pass the slot holds runs: the death pass while a ghost, else the glow pass.
+    /// Whether the pass the slot holds runs: the death pass, else the glow pass.
     fn runs(self, death_pass: bool) -> bool {
         self.master && if death_pass { self.death } else { self.glow }
     }
