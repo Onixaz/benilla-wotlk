@@ -529,8 +529,6 @@ impl<'a> OwnerName<'a> {
     }
 }
 
-/// Whether a player's block takes the realm tag: its name record holds a realm (`0x72d7c4`) and it
-/// is not the active player (`0x72d7e5`).
 /// The overhead block's name (`0x72a290` -> `0x72a000(0, 1)` at `0x72a3c7` and `0x72a44e`) and,
 /// for a player, whether it takes the realm tag (`0x72d7c4`-`0x72d7f0`). Both read the unit name
 /// with follow on, so a line unit under an image aura is named by its first applied caster
@@ -610,6 +608,8 @@ impl LineName {
     }
 }
 
+/// Whether a player's block takes the realm tag: its name record holds a realm (`0x72d7c4`) and it
+/// is not the active player (`0x72d7e5`).
 fn foreign_player(names: &NameCache, guid: u64, is_self: bool) -> bool {
     !is_self && names.player_realm(guid).is_some()
 }
