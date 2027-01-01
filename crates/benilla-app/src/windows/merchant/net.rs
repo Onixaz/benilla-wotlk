@@ -101,12 +101,15 @@ fn on_buy_failed(In(ev): In<SessionEvent>, world: &mut World) {
     }
 }
 
-/// `SMSG_SELL_ITEM`'s error path (`0x6d1540`): the code's line shows (`0x6d15f7`).
+/// `SMSG_SELL_ITEM`'s error path (`0x6d1540`): a nonzero reason's line shows (`0x6d15f7`), then the named item unlocks, line or none (`0x6d1600`-`0x6d160e`).
 fn on_sell_failed(
     In(ev): In<SessionEvent>,
     mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
-    if let SessionEvent::VendorSellFailed { reason, .. } = ev {
+    if let SessionEvent::VendorSellFailed {
+        item_guid, reason, ..
+    } = ev
+    {
         debug!("net: sell failed (reason {reason})");
         if let Some(key) = super::sell_error_key(reason) {
             crate::windows::action::show_in_turn(
@@ -115,6 +118,10 @@ fn on_sell_failed(
                 benilla_ui::frames::action::errors::UiError::key(key),
             );
         }
+        // Reason 0 ends the handler (`0x6d1570`), a zero guid unlocks nothing (`0x6d160a`).
+        if reason != 0 && item_guid != 0 {
+            ui.world(move |world| crate::windows::items::watch::unlock_item(world, item_guid));
+        }
     }
 }
 
@@ -122,4 +129,66 @@ fn on_sell_failed(
 fn on_session_end(In(_): In<SessionEvent>, mut merchant: ResMut<super::MerchantOpen>) {
     merchant.vendor = None;
     merchant.items.clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use benilla_protocol::messages::sell_result;
+    use benilla_protocol::SessionEvent;
+    use bevy::prelude::*;
+
+    use crate::items::pending_item_ops::PendingItemOps;
+
+    const ITEM: u64 = 0x4000_0000_0000_0007;
+
+    /// A refusal of `reason` naming the locked item, as a cursor sale leaves it (`0x585421`):
+    /// what the handler showed and whether the item is still locked.
+    fn refuse(reason: u8) -> (Vec<benilla_ui::frames::action::errors::UiError>, bool) {
+        let mut app = App::new();
+        app.init_resource::<PendingItemOps>()
+            .init_resource::<crate::ui_host::script::live::UiEvents>();
+        app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
+        super::register(&mut app);
+        app.world_mut().resource_mut::<PendingItemOps>().lock(ITEM);
+        let _ = crate::windows::action::take_lines_in_turn();
+        crate::net::handlers::dispatch(
+            app.world_mut(),
+            vec![SessionEvent::VendorSellFailed {
+                vendor: 0,
+                item_guid: ITEM,
+                reason,
+            }],
+        );
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
+        let locked = app.world().resource::<PendingItemOps>().is_locked(ITEM);
+        (crate::windows::action::take_lines_in_turn(), locked)
+    }
+
+    /// `0x6d1600`-`0x6d160e`: the refusal shows its line and unlocks the item it names.
+    #[test]
+    fn a_refused_cursor_sale_leaves_the_item_unlocked() {
+        let (lines, locked) = refuse(sell_result::CANT_SELL_ITEM);
+        assert_eq!(
+            lines,
+            [benilla_ui::frames::action::errors::UiError::key(
+                "ERR_VENDOR_NOT_INTERESTED"
+            )]
+        );
+        assert!(!locked);
+    }
+
+    /// A reason with no line unlocks too: its case goes straight to `0x6d1600` (`0x6d1581`).
+    #[test]
+    fn a_refusal_without_a_line_unlocks_the_item() {
+        let (lines, locked) = refuse(sell_result::UNK);
+        assert!(lines.is_empty(), "{lines:?}");
+        assert!(!locked);
+    }
+
+    /// `0x6d1570`: reason 0 ends the handler.
+    #[test]
+    fn a_zero_reason_unlocks_nothing() {
+        let (lines, locked) = refuse(0);
+        assert!(lines.is_empty() && locked, "{lines:?}");
+    }
 }
