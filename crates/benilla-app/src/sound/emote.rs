@@ -9,7 +9,7 @@ use benilla_formats::EmoteSoundCatalog;
 use benilla_protocol::messages::ObjectType;
 
 use crate::entities::{AttachPoints, Creatures};
-use crate::net::{ActiveMover, EmoteKind, EmoteMessage, ObjectStore, SelfGuid, SelfPlayer};
+use crate::net::{ActiveMover, ObjectStore, SelfGuid, SelfPlayer};
 use crate::spell::group_relation::GroupRoster;
 use crate::ui_social::SocialState;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
@@ -31,6 +31,20 @@ fn voice_race_sex(store: &ObjectStore, creatures: Option<&Creatures>) -> Option<
         .and_then(|d| u32::try_from(d).ok())
         .and_then(|d| creatures?.display_race_sex(d))
         .or_else(|| Some((store.0.unit_race()?, store.0.unit_gender()?)))
+}
+
+/// A text emote's voice, written by its chat line's step after the event and the log (`0x503952`-
+/// `0x50397b`), so it waits and is dropped with the line (`0x503660`).
+#[derive(Message, Clone, Copy)]
+pub(crate) struct TextEmoteSound {
+    /// The performer's wire guid.
+    pub(crate) guid: u64,
+    /// The performer's unit, when in view as the line is shown (`0x503965`-`0x50396f`).
+    pub(crate) source: Option<Entity>,
+    /// Its `EmotesText.dbc` id.
+    pub(crate) text_id: u32,
+    /// The voice file the sender picked, `-1` the normal pick.
+    pub(crate) file_index: i32,
 }
 
 /// The emote-audio catalog (also the chat sender's `/name` → text-id resolver).
@@ -228,11 +242,12 @@ fn form_mutes_voice(form_flags: Option<u32>) -> bool {
     form_flags.is_some_and(|f| f & 1 == 0 && f & 0x1000 != 0)
 }
 
-/// Route a text emote to the performer's race/sex voice. A performer whose race/sex has not arrived
+/// Route a shown text emote to the performer's race/sex voice, in the frame of its line: the chat
+/// add runs in `Update`, this in `PostUpdate`. A performer whose race/sex has not arrived
 /// yet stays silent. `SMSG_EMOTE` plays no sound: the one-shot path never reads `EventSoundID`,
 /// which only the state emote's `$ESD` does.
 fn emote_sounds(
-    mut msgs: MessageReader<EmoteMessage>,
+    mut msgs: MessageReader<TextEmoteSound>,
     units: Query<(&ObjectStore, &Transform)>,
     owners: VoiceOwners,
     spells: Option<Res<crate::ui_action::Spells>>,
@@ -257,13 +272,6 @@ fn emote_sounds(
     let listener = listener.pos;
     let no_roster = GroupRoster::default();
     for m in msgs.read() {
-        let EmoteKind::Text {
-            text_id,
-            file_index,
-        } = m.kind
-        else {
-            continue;
-        };
         // The `Sound_EnableEmoteSounds` CVar gates the text-emote voice, read at play time; a zero never
         // fetches the kit.
         if !config.emote_sounds {
@@ -297,7 +305,7 @@ fn emote_sounds(
         };
         let Some(kit) = emotes
             .0
-            .voice(text_id, race as u32, sex as u32)
+            .voice(m.text_id, race as u32, sex as u32)
             .filter(|&k| k != 0)
         else {
             continue; // most emotes are voiceless (/wave)
@@ -306,7 +314,7 @@ fn emote_sounds(
             kit,
             unit,
             at: attach.point(unit, VOICE_ATTACH, transform.translation),
-            file_index,
+            file_index: m.file_index,
             check_cvars: false,
             own: owners.contains(unit),
             follows: Some(unit),
@@ -327,7 +335,8 @@ fn emote_sounds(
 
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
-    app.add_systems(Startup, load_emote_sounds.after(AssetSet::Open))
+    app.add_message::<TextEmoteSound>()
+        .add_systems(Startup, load_emote_sounds.after(AssetSet::Open))
         .add_systems(
             PostUpdate,
             emote_sounds
@@ -504,6 +513,196 @@ mod tests {
             world.run_system_once(speak).unwrap();
             let got = world.resource::<SoundKits>().opened(LAUGH);
             assert_eq!(got, heard, "own {own}, at the character {at_character}");
+        }
+    }
+
+    /// The performer of the [`Heard`] scenes, in your party.
+    const ANN: u64 = 0x11;
+
+    /// A human male party member in view, the real packet handler, chat add and voice system over
+    /// the install's tables, with no device.
+    struct Heard {
+        world: World,
+        voice: Schedule,
+        cheer: u32,
+        kit: u32,
+        _sent: crossbeam_channel::Receiver<crate::net::ClientCommand>,
+    }
+
+    impl Heard {
+        /// `sentence` is whether `/cheer` has one; `named` whether Ann's name is cached.
+        fn new(data: &std::path::Path, sentence: bool, named: bool) -> Self {
+            use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_BYTES_0};
+            use bevy::ecs::system::RunSystemOnce;
+            let mut world = World::new();
+            let chain = benilla_formats::open_chain(data).expect("open chain");
+            super::super::deviceless_rig(&mut world, chain);
+            world.run_system_once(load_emote_sounds).unwrap();
+            let (cheer, kit) = {
+                let sounds = world.resource::<EmoteSounds>();
+                let cheer = sounds.text_id("CHEER").expect("/cheer");
+                (cheer, sounds.0.voice(cheer, 1, 0).expect("a voiced emote"))
+            };
+            let sent = crate::ui_chat::insert_add_resources(&mut world);
+            let sentences: &[(usize, &str)] = if sentence { &[(4, "%s cheers.")] } else { &[] };
+            world.insert_resource(crate::ui_chat::feed::EmoteTexts(
+                benilla_formats::EmoteTextCatalog::from_rows(cheer, sentences),
+            ));
+            let script = benilla_ui::script::UiScript::new().unwrap();
+            script
+                .run(
+                    r#"
+                    Lines = 0
+                    local f = CreateFrame("Frame")
+                    f:RegisterEvent("CHAT_MSG_TEXT_EMOTE")
+                    f:SetScript("OnEvent", function() Lines = Lines + 1 end)
+                "#,
+                )
+                .unwrap();
+            world.insert_non_send_resource(script);
+            world.init_resource::<Messages<crate::net::EmoteMessage>>();
+            world.init_resource::<crate::creature_anim::PlaySeq>();
+            world.init_resource::<SocialState>();
+            let me = world.spawn(ObjectStore::default()).id();
+            let ann = world
+                .spawn((
+                    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                        (FIELD_OBJECT_TYPE, 0x19),
+                        (FIELD_UNIT_BYTES_0, 0x0101),
+                    ])),
+                    Transform::default(),
+                ))
+                .id();
+            let mut index = world.resource_mut::<crate::net::GuidIndex>();
+            index.0.insert(ME, me);
+            index.0.insert(ANN, ann);
+            world.resource_mut::<SelfGuid>().0 = Some(ME);
+            world.insert_resource(GroupRoster {
+                party: vec![ANN],
+                raid: Vec::new(),
+            });
+            if named {
+                world
+                    .resource_mut::<crate::names::NameCache>()
+                    .insert_player(ANN, "Ann".into(), None);
+            }
+            let mut voice = Schedule::default();
+            voice.add_systems(emote_sounds);
+            Heard {
+                world,
+                voice,
+                cheer,
+                kit,
+                _sent: sent,
+            }
+        }
+
+        /// Ann's `SMSG_TEXT_EMOTE` through its handler and what it queued, then a frame.
+        fn packet(&mut self) {
+            use bevy::ecs::system::RunSystemOnce;
+            let ev = benilla_protocol::SessionEvent::TextEmote {
+                guid: ANN,
+                text_emote: self.cheer,
+                file_index: -1,
+                target_name: String::new(),
+            };
+            self.world
+                .run_system_once_with(crate::creature_anim::net::on_text_emote, ev)
+                .unwrap();
+            crate::ui_script::live::fire_handler_events(&mut self.world);
+        }
+
+        /// Ann's name answer.
+        fn name_lands(&mut self) {
+            self.world
+                .resource_mut::<crate::names::NameCache>()
+                .insert_player(ANN, "Ann".into(), None);
+            crate::ui_chat::feed::land_cached(&mut self.world);
+        }
+
+        /// Run the voice system's frame: whether it opened the voice since the last.
+        fn heard(&mut self) -> bool {
+            self.voice.run(&mut self.world);
+            self.world.resource_mut::<SoundKits>().take_opened(self.kit)
+        }
+
+        fn lines(&self) -> u32 {
+            self.world
+                .non_send_resource::<benilla_ui::script::UiScript>()
+                .eval("return Lines")
+                .unwrap()
+        }
+    }
+
+    #[test]
+    fn a_named_emote_is_heard_once_with_its_line() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut scene = Heard::new(&data, true, true);
+        scene.packet();
+        assert_eq!(scene.lines(), 1);
+        assert!(scene.heard(), "in the line's frame");
+        assert!(!scene.heard(), "once");
+    }
+
+    /// A held emote waits for the performer's name with its line (`0x504107`, `0x50403f`).
+    #[test]
+    fn a_held_emote_is_silent_until_its_name_lands() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut scene = Heard::new(&data, true, false);
+        scene.packet();
+        assert!(!scene.heard(), "held");
+        assert_eq!(scene.lines(), 0);
+        scene.name_lands();
+        assert_eq!(scene.lines(), 1);
+        assert!(scene.heard(), "with its line");
+        assert!(!scene.heard(), "once");
+    }
+
+    /// Outside the world an emote, named or still held, is queued marked and never composed
+    /// (`0x50368c`, `0x504026`).
+    #[test]
+    fn an_emote_outside_the_world_is_never_heard() {
+        let data = benilla_formats::wow_data_or_skip!();
+        for named in [true, false] {
+            let mut scene = Heard::new(&data, true, named);
+            scene
+                .world
+                .resource_mut::<crate::ui_chat::ChatLog>()
+                .leave_world();
+            scene.packet();
+            assert!(!scene.heard(), "named {named}: outside");
+            scene.name_lands();
+            crate::ui_chat::feed::enter_world(&mut scene.world);
+            assert!(!scene.heard(), "named {named}: after the entry");
+            assert_eq!(scene.lines(), 0, "named {named}");
+        }
+    }
+
+    /// A blank sentence skips the event and the log, not the voice (`0x5037fb` -> `0x50394f`).
+    #[test]
+    fn an_emote_with_no_sentence_is_still_heard() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut scene = Heard::new(&data, false, true);
+        scene.packet();
+        assert_eq!(scene.lines(), 0);
+        assert!(scene.heard());
+    }
+
+    /// The handler drops an ignored performer before the name is asked (`0x5040cc`).
+    #[test]
+    fn an_ignored_performers_emote_is_never_heard() {
+        let data = benilla_formats::wow_data_or_skip!();
+        for named in [true, false] {
+            let mut scene = Heard::new(&data, true, named);
+            scene
+                .world
+                .resource_mut::<SocialState>()
+                .set_ignores_for_test(vec![ANN]);
+            scene.packet();
+            assert!(!scene.heard());
+            scene.name_lands();
+            assert!(!scene.heard());
+            assert_eq!(scene.lines(), 0);
         }
     }
 }
