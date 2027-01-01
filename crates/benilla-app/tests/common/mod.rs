@@ -1,5 +1,5 @@
 //! The integration tests' interface loader: integration tests cannot reach
-//! `ui_script::test_ui::load_ui`, which is `#[cfg(test)]`. A bare filename is a file we ship
+//! `ui_host::script::test_ui::load_ui`, which is `#[cfg(test)]`. A bare filename is a file we ship
 //! under `assets/ui`, a path is the reference's own off the installed chain, and `<Script file>`
 //! includes resolve through the same provider. A test that names a chain entry opens with
 //! `benilla_formats::wow_data_or_skip!()`. A kit loads in the production order, `FrameXML.toc`'s
@@ -57,7 +57,7 @@ pub fn load_ui(script: &UiScript, entry: &str) {
 /// Where `entry` falls in the production load: a `FrameXML.toc` row at its row, a file a row pulls
 /// in (`<Include>` or `<Script file=>`, at any depth) just above the first row that does, a layer
 /// file after every row, and `None` for anything else; the copy of
-/// `ui_script::test_ui::production_rank`.
+/// `ui_host::script::test_ui::production_rank`.
 fn production_rank(entry: &str) -> Option<usize> {
     static RANKS: std::sync::OnceLock<std::collections::HashMap<String, usize>> =
         std::sync::OnceLock::new();
@@ -146,7 +146,7 @@ fn follow_production_order(script: &UiScript, entry: &str) {
 }
 
 /// The stock `UIParent.xml`'s unguarded callees, stood in for at load; the copy of
-/// `ui_script::test_ui::UIPARENT_STAND_INS`.
+/// `ui_host::script::test_ui::UIPARENT_STAND_INS`.
 const UIPARENT_STAND_INS: &str = r#"
     -- Callees of the stock UIParent.xml's <OnUpdate> and of UIParent_OnEvent's arms that live in
     -- files a kit may stop short of, plus the bag verbs the stock ShowUIPanel calls and the two
@@ -240,7 +240,7 @@ const UIPARENT_STAND_INS: &str = r#"
 "#;
 
 /// The stock micro-button row's unguarded reads, stood in for on the row's first call; the copy of
-/// `ui_script::test_ui::MICRO_BUTTON_STAND_INS`.
+/// `ui_host::script::test_ui::MICRO_BUTTON_STAND_INS`.
 const MICRO_BUTTON_STAND_INS: &str = r#"
     local real = UpdateMicroButtons
     function UpdateMicroButtons()

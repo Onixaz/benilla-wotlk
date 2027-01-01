@@ -1,5 +1,5 @@
 //! The per-instance body tint: a unit's whole model multiplied by one colour, the render channel
-//! for the aura kits' CharProc 1 (`benilla-app`'s `aura_visual`).
+//! for the aura kits' CharProc 1 (`benilla-app`'s `spell::aura_visual`).
 //!
 //! The reference's M2 instance carries a modulate tint at `model+0x184..0x18c` (default white)
 //! beside the additive highlight, which is [`crate::mesh_tag::HIGHLIGHT_BIT`] here. The animate

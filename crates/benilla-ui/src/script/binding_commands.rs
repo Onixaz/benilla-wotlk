@@ -2,6 +2,8 @@
 //! `ITEM`, `MACRO` and `CLICK` (`0x563150`), and the macro runner they share with `RunMacro`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
 
 use mlua::{Lua, MultiValue, Table, Value};
 
@@ -19,6 +21,49 @@ const MACRO_BODY: usize = 1023;
 /// `TargetNearestFriendPlayer`, `TargetDirectionEnemy` or `TargetDirectionFriend` of a run clears
 /// it, and the run's later ones do nothing (`0x525a90` to `0x525cd0`).
 pub(crate) const MACRO_TARGET_NEAREST: u32 = 0x20;
+
+/// The running macro's global-cooldown cast bit (`0x4` of `[0xbeaf44]`): a refused cast of a spell
+/// with a start-recovery category and time clears it (`0x7fd410`, `0x8085b1`), and the run's later
+/// casts of a spell with a start-recovery time are dropped (`0x80d06f`).
+const MACRO_GCD_CAST: u32 = 0x4;
+
+/// The macro run, shared with the host's cast path: whether one is running (`[0xbeaf4c]`) and the
+/// actions it may still take (`[0xbeaf44]`), each a bit, all set as an outermost run starts.
+#[derive(Debug, Clone, Default)]
+pub struct MacroRun(Arc<(AtomicBool, AtomicU32)>);
+
+impl MacroRun {
+    pub(crate) fn running(&self) -> bool {
+        self.0 .0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_running(&self, running: bool) {
+        self.0 .0.store(running, Ordering::Relaxed);
+    }
+
+    fn open_all(&self) {
+        self.0 .1.store(u32::MAX, Ordering::Relaxed);
+    }
+
+    /// Outside a macro every action is open (`0x50f4d0`).
+    fn open(&self, bit: u32) -> bool {
+        !self.running() || self.0 .1.load(Ordering::Relaxed) & bit != 0
+    }
+
+    fn close(&self, bit: u32) {
+        self.0 .1.fetch_and(!bit, Ordering::Relaxed);
+    }
+
+    /// Whether a cast of a spell with a start-recovery time may go on.
+    pub fn gcd_cast_open(&self) -> bool {
+        self.open(MACRO_GCD_CAST)
+    }
+
+    /// A global-cooldown cast was refused or abandoned.
+    pub fn close_gcd_cast(&self) {
+        self.close(MACRO_GCD_CAST);
+    }
+}
 
 /// One key's override entries by priority, newest first (`0x5603d0`).
 #[derive(Debug, Clone, Default)]
@@ -130,10 +175,9 @@ impl super::UiScript {
         self.model_ref().override_bindings.generation
     }
 
-    /// Run a macro body as `UseAction` does, under the click's button.
-    pub fn run_macro_body(&self, body: &str) {
-        let button = self.model_ref().click_button.clone();
-        run_macro(&self.lua, None, body, button);
+    /// The macro run's handle, for the host's cast path.
+    pub fn macro_run(&self) -> MacroRun {
+        self.model_ref().macro_run.clone()
     }
 
     /// Run a stored macro by 1-based index as `UseAction` does, under the click's button, so
@@ -154,23 +198,23 @@ fn run_macro(lua: &Lua, index: Option<usize>, body: &str, button: Option<String>
     }
     let saved = {
         let mut model = crate::script::model_mut_of(lua);
-        if !model.macro_running {
-            model.macro_actions = u32::MAX;
+        if !model.macro_run.running() {
+            model.macro_run.open_all();
         }
         let saved = (
-            model.macro_running,
+            model.macro_run.running(),
             model.running_macro,
             model.running_macro_button.take(),
             model.click_button.take(),
         );
-        model.macro_running = true;
+        model.macro_run.set_running(true);
         model.running_macro = index;
         model.running_macro_button = button.clone();
         model.click_button = button;
         saved
     };
     for line in body.split(['\r', '\n']) {
-        if !crate::script::model_mut_of(lua).macro_running {
+        if !crate::script::model_mut_of(lua).macro_run.running() {
             break;
         }
         let line = super::chat_record::clipped(line, MACRO_LINE + 1);
@@ -184,7 +228,7 @@ fn run_macro(lua: &Lua, index: Option<usize>, body: &str, button: Option<String>
     }
     if super::taint::secure_only(lua) {
         let mut model = crate::script::model_mut_of(lua);
-        model.macro_running = saved.0;
+        model.macro_run.set_running(saved.0);
         model.running_macro = saved.1;
         model.running_macro_button = saved.2;
         model.click_button = saved.3;
@@ -194,12 +238,10 @@ fn run_macro(lua: &Lua, index: Option<usize>, body: &str, button: Option<String>
 /// Whether a macro's nearest-target cycle may run, clearing the bit when it does: outside a macro
 /// always, inside one once per run.
 pub(crate) fn take_macro_target_nearest(lua: &Lua) -> bool {
-    let mut model = crate::script::model_mut_of(lua);
-    if model.macro_running && model.macro_actions & MACRO_TARGET_NEAREST == 0 {
-        return false;
-    }
-    model.macro_actions &= !MACRO_TARGET_NEAREST;
-    true
+    let run = crate::script::model_mut_of(lua).macro_run.clone();
+    let open = run.open(MACRO_TARGET_NEAREST);
+    run.close(MACRO_TARGET_NEAREST);
+    open
 }
 
 /// The frame a binding clicks (`0x562990`): the global's frame, carrying that exact name.
@@ -507,7 +549,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, ()| {
             if super::taint::secure_only(lua) {
                 let mut model = crate::script::model_mut_of(lua);
-                model.macro_running = false;
+                model.macro_run.set_running(false);
                 model.running_macro = None;
                 model.running_macro_button = None;
                 model.click_button = None;

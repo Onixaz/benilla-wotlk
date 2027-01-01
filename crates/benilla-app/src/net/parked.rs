@@ -10,7 +10,7 @@ use benilla_protocol::{EntityKind, ObjectFields};
 use benilla_world::vis_chain::VisChainOnly;
 use bevy::prelude::*;
 
-use super::{Guid, GuidIndex, NetEntity, ObjectStore, UnitSpeeds};
+use benilla_session::net::{Guid, GuidIndex, NetEntity, ObjectStore, UnitSpeeds};
 
 /// A parked object's life when nothing names it again: the per-packet sweep's age.
 pub(super) const PARK_EXPIRE: Duration = Duration::from_secs(120);
@@ -32,8 +32,8 @@ pub(super) enum Parked {
         store: ObjectFields,
         transform: Transform,
         speeds: Option<UnitSpeeds>,
-        rider: Option<crate::transport::TransportRider>,
-        deck: Option<crate::transport::DeckPassenger>,
+        rider: Option<crate::game_world::transport::TransportRider>,
+        deck: Option<crate::game_world::transport::DeckPassenger>,
     },
     Item {
         store: ObjectFields,
@@ -165,8 +165,12 @@ pub(super) fn park_entity(world: &mut World, guid: u64, e: Entity, now: Instant)
             store,
             transform: *transform,
             speeds: ent.get::<UnitSpeeds>().copied(),
-            rider: ent.get::<crate::transport::TransportRider>().copied(),
-            deck: ent.get::<crate::transport::DeckPassenger>().copied(),
+            rider: ent
+                .get::<crate::game_world::transport::TransportRider>()
+                .copied(),
+            deck: ent
+                .get::<crate::game_world::transport::DeckPassenger>()
+                .copied(),
         }
     } else {
         return;
@@ -213,7 +217,7 @@ pub(super) fn respawn(
                 Visibility::default(),
             ));
             entity.vis_chain_only();
-            crate::go_difficulty::tag(
+            crate::game_world::go_difficulty::tag(
                 &mut entity,
                 kind,
                 store.gameobject_type_id(),

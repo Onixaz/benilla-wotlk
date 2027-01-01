@@ -408,12 +408,17 @@ fn extract_one(
                     wrap,
                 }
             } else {
-                // The draw gate is the texture slot, never the colour (empty `+0xcc` emits
-                // nothing); a vertex colour alone is a tint. A gradient fills the texture slot, so
-                // it draws, at its midpoint since a quad has one tint.
-                let fill = data.fill.or_else(|| data.gradient.map(|g| g.midpoint()));
+                // The draw gate is the texture slot (`+0xd4`, `0x485143`), never the colour: a
+                // vertex colour or a gradient alone draws nothing.
+                let fill = data.fill;
                 let has_path = data.texture.is_some();
                 let has_texture = has_path || fill.is_some();
+                let gradient = data.live_gradient().filter(|_| has_texture).map(|g| {
+                    Box::new(
+                        g.corners()
+                            .map(|c| texture_color(fill, Some(c)).unwrap_or(c)),
+                    )
+                });
                 QuadContent::Texture {
                     path: data.texture,
                     color: has_texture
@@ -431,6 +436,7 @@ fn extract_one(
                     // reference's is a texel block it would grey. No stock caller
                     // desaturates a solid.
                     desaturated: data.desaturated && has_path,
+                    gradient,
                 }
             };
             // A region draws at its owner's scale: only frames carry one.

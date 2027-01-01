@@ -143,7 +143,7 @@ out of scope is closed with the reason.
     it cannot pass. `WOW_NOSOUND=1` runs silent. A capture (`WOW_CAPTURE`) is both, and a rig
     (`WOW_RIG`) is unattended. `WOW_ALLOW_ACCOUNT=1` overrides the account guard.
   - `WOW_RIG="tauren druid 60 at:ThunderBluff"` finds or creates that character on the account,
-    levels it and places it; its spec is the header of `crates/benilla-app/src/capture/probe_rig.rs`.
+    levels it and places it; its spec is the header of `crates/benilla-app/src/dev/capture/probe_rig.rs`.
     `WOW_PROBE_CHAT="<command>"` sends one GM command and logs the reply as `net: server says`.
     An account named `probe` and digits is
     shielded: every world entry sends `.cheat god on`, `.die` clears it for a death test, and
@@ -151,7 +151,7 @@ out of scope is closed with the reason.
   - A trace is `WOW_MOVE_TRACE=<file>`, filtered with `WOW_MOVE_TRACE_TAGS` (`"move,snd,in"`) and
     ended by `WOW_PROBE_EXIT_AT=<seconds>`; grep it for the `rly` and `snd` lines.
   - A capture (`WOW_CAPTURE=<scenario>`, one world viewpoint to one PNG) has its recipe in the
-    header of `crates/benilla-app/src/capture/mod.rs`. Pixel questions go through
+    header of `crates/benilla-app/src/dev/capture/mod.rs`. Pixel questions go through
     `benilla-visual crop`, `series` and `hotspot`.
 - **The loop.** There are two builds. `cargo dev` builds and runs `dev`, the dev build, and a
   probe, every test and both scripts below build the same, so nothing compiles twice. Its debug

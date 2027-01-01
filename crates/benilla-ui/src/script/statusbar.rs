@@ -3,6 +3,8 @@
 //! extract. Only StatusBar frames answer these, so a duck-typing addon sees nil on every other
 //! kind.
 
+use crate::script::binding_abi::as_f32;
+use crate::script::event::fire_value_changed;
 use mlua::{Lua, MultiValue, Table, Value};
 
 use super::object::{draw_layer_from_str, frame_handle_of};
@@ -227,12 +229,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Number(_) | Value::Integer(_) => {
                         data.texture = None;
                         data.fill = Some([
-                            num_f32(&a1),
-                            num_f32(&a2),
-                            num_f32(&a3),
+                            as_f32(&a1),
+                            as_f32(&a2),
+                            as_f32(&a3),
                             match &a4 {
                                 Value::Nil => 1.0,
-                                v => num_f32(v),
+                                v => as_f32(v),
                             },
                         ]);
                     }
@@ -264,9 +266,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(
             |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<f32>)| {
                 let (r, g, b) = (
-                    crate::script::object::as_f32(&r),
-                    crate::script::object::as_f32(&g),
-                    crate::script::object::as_f32(&b),
+                    crate::script::binding_abi::as_f32(&r),
+                    crate::script::binding_abi::as_f32(&g),
+                    crate::script::binding_abi::as_f32(&b),
                 );
                 let id = ensure_bar(lua, &this, None)?;
                 let mut model = crate::script::model_mut_of(lua);
@@ -395,9 +397,7 @@ pub(super) fn engine_load(lua: &Lua, bar: crate::widget::FrameHandle, min: f32, 
 
 /// An engine step's value on `bar`, its script run in the call with no model borrow held (`0x961890`): the plate cast bar's per-frame value (`0x98edfe`).
 pub(super) fn engine_value(lua: &Lua, bar: crate::widget::FrameHandle, v: f32) {
-    if let Some(value) = engine_bar(lua, bar, |sb| store_value(sb, v)).flatten() {
-        fire_engine_value_changed(lua, bar, value);
-    }
+    engine_set_value(lua, bar, v);
 }
 
 /// Run `f` over `bar`'s StatusBar state, `None` when it is no StatusBar.
@@ -441,26 +441,6 @@ pub(super) fn fire_min_max_changed(
     Ok(())
 }
 
-/// Fire `OnValueChanged` (the StatusBar's script slot, `+0x32c`) for a changed value, outside any
-/// model borrow.
-fn fire_value_changed(lua: &Lua, this: &Table, changed: Option<f32>) -> mlua::Result<()> {
-    let Some(value) = changed else { return Ok(()) };
-    let id = {
-        let h = frame_handle_of(lua, this)?;
-        let mut model = crate::script::model_mut_of(lua);
-        model.frame_id(h)
-    };
-    if let Err(e) = event::fire_widget_handler(
-        lua,
-        id,
-        "OnValueChanged",
-        vec![Value::Number(f64::from(value))],
-    ) {
-        crate::script::model_mut_of(lua).record_lua_error(&e);
-    }
-    Ok(())
-}
-
 /// `OnValueChanged` for a bar the engine moved, the nameplate health bars: the reference re-sets
 /// them from a GUID-watch callback on every server update, and that `SetValue` fires the script as
 /// any other does.
@@ -476,13 +456,5 @@ pub(super) fn fire_engine_value_changed(lua: &Lua, bar: crate::widget::FrameHand
         vec![Value::Number(f64::from(value))],
     ) {
         crate::script::model_mut_of(lua).record_lua_error(&e);
-    }
-}
-
-fn num_f32(v: &Value) -> f32 {
-    match v {
-        Value::Number(n) => *n as f32,
-        Value::Integer(i) => *i as f32,
-        _ => 0.0,
     }
 }

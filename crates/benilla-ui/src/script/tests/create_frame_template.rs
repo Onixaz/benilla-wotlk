@@ -572,3 +572,35 @@ fn an_instance_scroll_child_wins_over_the_templates() {
     );
     assert!(s.eval::<bool>("return PaneShared ~= nil").unwrap());
 }
+
+/// A template tagged as the created kind or a kind it derives from applies whole, unwarned; a tag
+/// that is neither is named.
+#[test]
+fn a_template_of_an_ancestor_kind_is_not_a_mismatch() {
+    let mut s = script();
+    register(
+        &s,
+        r#"<Ui>
+             <Frame name="BaseTemplate" virtual="true"/>
+             <Button name="ClickTemplate" virtual="true"/>
+             <Slider name="SlideTemplate" virtual="true"/>
+           </Ui>"#,
+    );
+    for (kind, template, warns) in [
+        ("Button", "BaseTemplate", false),
+        ("Button", "ClickTemplate", false),
+        ("CheckButton", "ClickTemplate", false),
+        ("CheckButton", "BaseTemplate", false),
+        ("Button", "SlideTemplate", true),
+        ("Frame", "ClickTemplate", true),
+    ] {
+        s.run(&format!(r#"CreateFrame("{kind}", nil, nil, "{template}")"#))
+            .unwrap();
+        let warnings = s.take_warnings();
+        assert_eq!(
+            warnings.iter().any(|w| w.contains("was created")),
+            warns,
+            "{template} on a {kind}: {warnings:?}"
+        );
+    }
+}

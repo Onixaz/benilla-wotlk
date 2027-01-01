@@ -2,6 +2,8 @@
 //! list (`SearchLFG*`, `RefreshLFGList`), plus `IsPartyLFG` (`0x52c310`). They push real Lua
 //! booleans (`lua_pushboolean 0x84e4d0`), not the 1/nil of the older predicates.
 
+use crate::script::binding_abi::num;
+use crate::script::binding_abi::string;
 use mlua::{Lua, MultiValue, Table, Value};
 
 use super::cvar_array;
@@ -75,14 +77,6 @@ pub(super) fn write<R>(lua: &Lua, f: impl FnOnce(&mut Model, &mut LfgModel) -> R
     r
 }
 
-pub(super) fn num(v: impl Into<f64>) -> Value {
-    Value::Number(v.into())
-}
-
-pub(super) fn text(lua: &Lua, s: &str) -> mlua::Result<Value> {
-    Ok(Value::String(lua.create_string(s)?))
-}
-
 pub(super) fn values(v: Vec<Value>) -> MultiValue {
     MultiValue::from_vec(v)
 }
@@ -152,7 +146,7 @@ fn dungeon_info(lua: &Lua, lfg: &LfgModel, id: i32) -> mlua::Result<Vec<Value>> 
     let exp = lfg.catalog.expansion(d.id, lfg.account_expansion);
     let size = lfg.catalog.map_difficulty(d.map_id, d.difficulty);
     Ok(vec![
-        text(lua, &d.name)?,
+        string(lua, &d.name)?,
         num(d.type_id),
         num(exp.map_or(d.min_level, |e| e.hard_level_min)),
         num(exp.map_or(d.max_level, |e| e.hard_level_max)),
@@ -161,10 +155,10 @@ fn dungeon_info(lua: &Lua, lfg: &LfgModel, id: i32) -> mlua::Result<Vec<Value>> 
         num(exp.map_or(d.target_level_max, |e| e.target_level_max)),
         num(d.expansion_level),
         num(d.group_id),
-        text(lua, &d.texture)?,
+        string(lua, &d.texture)?,
         num(d.difficulty),
         size.map_or(Value::Nil, |s| num(s.max_players)),
-        text(lua, &d.description)?,
+        string(lua, &d.description)?,
         Value::Boolean(d.flags & FLAG_SEASONAL != 0),
     ])
 }
@@ -219,9 +213,9 @@ pub(crate) fn encounter_info(
     });
     Ok(match found {
         Some(e) => values(vec![
-            text(lua, &e.name)?,
+            string(lua, &e.name)?,
             match &e.icon {
-                Some(icon) => text(lua, icon)?,
+                Some(icon) => string(lua, icon)?,
                 None => Value::Nil,
             },
             Value::Boolean(mask & 1u32.wrapping_shl(e.bit as u32) != 0),
@@ -382,7 +376,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Boolean(l.joined),
                     Value::Boolean(l.no_partial_clear),
                     Value::Boolean(l.achievements),
-                    text(lua, &l.comment)?,
+                    string(lua, &l.comment)?,
                     num(l.dungeons.len() as u32),
                     num(l.needs[0]),
                     num(l.needs[1]),
@@ -405,7 +399,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Boolean(i.queued),
                     Value::Boolean(i.no_partial_clear),
                     Value::Boolean(i.achievements),
-                    text(lua, &i.comment)?,
+                    string(lua, &i.comment)?,
                     num(i.dungeons.len() as u32),
                     num(i.needs[0]),
                     num(i.needs[1]),
@@ -540,7 +534,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             let mut v = Vec::with_capacity(TYPE_TOKENS.len());
             for key in TYPE_TOKENS {
                 let s = crate::strings::global(lua, key).unwrap_or_else(|| key.to_string());
-                v.push(text(lua, &s)?);
+                v.push(string(lua, &s)?);
             }
             Ok(values(v))
         })?,
@@ -594,8 +588,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 let mut v = vec![Value::Boolean(member.confirmed), num(member.level)];
                 match lfg.names.get(&member.guid) {
                     Some(n) => {
-                        v.push(text(lua, &n.name)?);
-                        v.push(text(lua, &n.class_name)?);
+                        v.push(string(lua, &n.name)?);
+                        v.push(string(lua, &n.class_name)?);
                     }
                     None => v.extend([Value::Nil, Value::Nil]),
                 }
@@ -712,9 +706,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     Value::Boolean(true),
                     num(p.slot >> 24),
                     num(p.slot & 0xff_ffff),
-                    text(lua, &d.name)?,
-                    text(lua, &d.texture)?,
-                    text(lua, role_token(me.roles))?,
+                    string(lua, &d.name)?,
+                    string(lua, &d.texture)?,
+                    string(lua, role_token(me.roles))?,
                     Value::Boolean(me.answered),
                     num(total),
                     num(done),
@@ -740,7 +734,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 let member = p.members[i as usize];
                 Ok(values(vec![
                     Value::Boolean(member.roles & 0x1 != 0),
-                    text(lua, role_token(member.roles))?,
+                    string(lua, role_token(member.roles))?,
                     num(0),
                     Value::Boolean(member.answered),
                     Value::Boolean(member.accepted),
@@ -834,8 +828,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     return Ok(values(vec![Value::Boolean(false)]));
                 }
                 let target = match lfg.names.get(&b.target) {
-                    Some(n) if n.realm.is_empty() => text(lua, &n.name)?,
-                    Some(n) => text(lua, &format!("{}-{}", n.name, n.realm))?,
+                    Some(n) if n.realm.is_empty() => string(lua, &n.name)?,
+                    Some(n) => string(lua, &format!("{}-{}", n.name, n.realm))?,
                     None => Value::Nil,
                 };
                 Ok(values(vec![
@@ -846,7 +840,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     num(b.total_votes),
                     num(b.boot_votes),
                     num(b.time_left),
-                    text(lua, &b.reason)?,
+                    string(lua, &b.reason)?,
                 ]))
             })
         })?,
@@ -890,7 +884,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 match l.catalog.dungeon(q.lfg_id as i32) {
                     Some(d) => v.extend([
                         num(d.type_id),
-                        text(lua, &d.name)?,
+                        string(lua, &d.name)?,
                         num(q.average_wait),
                         num(q.tank_wait),
                         num(q.healer_wait),
@@ -1012,9 +1006,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     return Ok(MultiValue::new());
                 };
                 Ok(values(vec![
-                    text(lua, &d.name)?,
+                    string(lua, &d.name)?,
                     num(d.type_id),
-                    text(lua, &d.texture)?,
+                    string(lua, &d.texture)?,
                     num(r.base_money),
                     num(r.variable_money),
                     num(r.base_xp),
@@ -1043,7 +1037,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     .get(&item.display)
                     .cloned()
                     .unwrap_or_default();
-                Ok(values(vec![text(lua, &icon)?, num(item.count)]))
+                Ok(values(vec![string(lua, &icon)?, num(item.count)]))
             })
         })?,
     )?;
@@ -1095,7 +1089,11 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 let Some(d) = l.catalog.dungeon(l.party.lfg_slot as i32 & 0xff_ffff) else {
                     return Ok(MultiValue::new());
                 };
-                Ok(values(vec![text(lua, &d.name)?, num(d.id), num(d.type_id)]))
+                Ok(values(vec![
+                    string(lua, &d.name)?,
+                    num(d.id),
+                    num(d.type_id),
+                ]))
             })
         })?,
     )?;
@@ -1363,7 +1361,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                     .iter()
                     .find(|e| (e.slot & 0xff_ffff) as i32 == id)
                     .map_or(0, |e| if e.locked { e.lock_reason } else { 0 });
-                Ok(values(vec![text(lua, &name)?, num(reason)]))
+                Ok(values(vec![string(lua, &name)?, num(reason)]))
             })
         })?,
     )?;
@@ -1469,8 +1467,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             let name = reward_name(lua, item.item);
             Ok(values(vec![
-                text(lua, &name)?,
-                text(lua, &icon)?,
+                string(lua, &name)?,
+                string(lua, &icon)?,
                 num(item.count),
             ]))
         })?,
@@ -1500,7 +1498,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 })
             };
             Ok(match link {
-                Some(link) => values(vec![text(lua, &link)?]),
+                Some(link) => values(vec![string(lua, &link)?]),
                 None => MultiValue::new(),
             })
         })?,
