@@ -425,6 +425,28 @@ pub(crate) fn inspect_spell_level(
     }
 }
 
+/// The rank over five a unit's own cast-time getter reads (`0x6d6926`, `0x71ad69`): our player's
+/// ([`player_spell_level`]), 0 for another player, which has no skill slots to read (`0x6dc1e9`),
+/// and a unit's level capped at `maxLevel` (`0x71aa70`). `own` is whether `unit` is our player.
+pub(crate) fn unit_spell_level(
+    def: &benilla_formats::SpellDisplay,
+    unit: Option<&crate::net::ObjectStore>,
+    own: bool,
+    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    catalog: Option<&benilla_formats::SpellCatalog>,
+    items: Option<&crate::items::Items>,
+) -> u32 {
+    if own {
+        return player_spell_level(def, def.id, unit, skill_lines, catalog, items);
+    }
+    match unit {
+        Some(u) if u.0.object_type() != Some(benilla_protocol::messages::ObjectType::Player) => {
+            pet_spell_level(def, u.0.unit_level())
+        }
+        _ => 0,
+    }
+}
+
 /// `0x7ff070`'s pet arm: the pet's level times five, capped at `maxLevel` and divided by five
 /// (`0x71aa70`).
 pub(crate) fn pet_spell_level(def: &benilla_formats::SpellDisplay, pet_level: Option<u32>) -> u32 {

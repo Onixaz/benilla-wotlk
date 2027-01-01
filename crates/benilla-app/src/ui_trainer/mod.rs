@@ -499,7 +499,18 @@ impl TrainerLive<'_, '_> {
         if let Some(text) = d.description.as_deref().filter(|t| !t.is_empty()) {
             let store = self.me.iter().next()?;
             let skill_catalog = self.skill_lines.as_deref().map(|s| &*s.catalog);
-            let skill = |id| crate::spell::spell_skill_value(Some(store), skill_catalog, id);
+            let level = |d: &benilla_formats::SpellDisplay| {
+                let catalog = Some(&spells.catalog);
+                let items = Some(&*self.items);
+                crate::spell::player_spell_level(
+                    d,
+                    d.id,
+                    Some(store),
+                    skill_catalog,
+                    catalog,
+                    items,
+                )
+            };
             let operands = crate::spell::text_caster::Operands::of(Some(store), &self.items);
             let fallback = crate::spell::SpellModifiers::default();
             let mods = self.spell_mods.as_deref().unwrap_or(&fallback);
@@ -512,7 +523,7 @@ impl TrainerLive<'_, '_> {
                 Some(&spells.catalog),
                 &operands,
                 mods,
-                &skill,
+                &level,
                 &cost,
             );
             let home_area: Option<String> = self
@@ -526,7 +537,7 @@ impl TrainerLive<'_, '_> {
                 radii: &spells.radii,
                 ranges: Some(&spells.ranges),
                 variables: Some(spells.catalog.description_variables()),
-                skill: &skill,
+                level: &level,
                 lookup: &|id| spells.catalog.get(spells.for_difficulty(id)),
                 mods: Some(mods as &dyn benilla_formats::SpellMods),
                 unmodified_points: false,
