@@ -45,14 +45,32 @@ pub(crate) fn current_instance_type() -> Option<u32> {
     read_live(|l| l.current_map_record().map(|r| r.instance_type)).flatten()
 }
 
+/// The two events `0x519df0` fires with no argument, in its order (`0x519e63`, `0x519e6f`).
+pub const THREAT_WARNING_EVENTS: [&str; 2] =
+    ["UNIT_THREAT_SITUATION_UPDATE", "UNIT_THREAT_LIST_UPDATE"];
+
+/// `threatWarning`'s callback (`0x51d990` -> `0x519df0`): the flag off the new value, then the two
+/// events, inside the call and ahead of the store.
+pub(super) fn threat_warning_changed(lua: &Lua, value: &str) {
+    let held = super::model_mut_of(lua)
+        .threat_warning_mode
+        .replace(atoi(value));
+    for event in THREAT_WARNING_EVENTS {
+        super::tick::fire_event_into(lua, event, Vec::new());
+    }
+    super::model_mut_of(lua).threat_warning_mode = held;
+}
+
 /// The flag `0x519df0` recomputes off the `threatWarning` CVar, the map and the group, read on
 /// demand: mode 0 never, 1 a dungeon or raid map (`InstanceType` 1 or 2, `0x519e4b`), 2 in a party
 /// or raid (`0x519e08`), any other value always; the CVar is read as `atoi` reads it.
 pub(crate) fn threat_warning_enabled(model: &super::Model) -> bool {
-    let mode = model
-        .cvars
-        .get("threatwarning")
-        .map_or(3, |c| atoi(&c.value));
+    let mode = model.threat_warning_mode.unwrap_or_else(|| {
+        model
+            .cvars
+            .get("threatwarning")
+            .map_or(3, |c| atoi(&c.value))
+    });
     match mode {
         0 => false,
         1 => matches!(current_instance_type(), Some(1 | 2)),
@@ -401,6 +419,44 @@ mod tests {
 
         s.set_cvar_host("threatWarning", "7");
         assert!(on(&mut s), "any other value is always");
+    }
+
+    /// `0x51d990` -> `0x519df0`: every set fires both events with no argument inside the call, and
+    /// a listener reads the new flag while the CVar still holds the old value.
+    #[test]
+    fn a_threat_warning_set_signals_both_events_in_the_call() {
+        let mut s = UiScript::new().unwrap();
+        s.register_cvars([("threatWarning", "3")]);
+        s.run(
+            "SEEN = {} local f = CreateFrame('Frame') \
+             f:RegisterEvent('UNIT_THREAT_LIST_UPDATE') \
+             f:RegisterEvent('UNIT_THREAT_SITUATION_UPDATE') \
+             f:SetScript('OnEvent', function(_, e, ...) table.insert(SEEN, e .. ' ' .. \
+             select('#', ...) .. ' ' .. tostring(IsThreatWarningEnabled()) .. ' ' .. \
+             GetCVar('threatWarning')) end)",
+        )
+        .unwrap();
+        let seen = |s: &mut UiScript, set: &str| {
+            s.run(&format!("SEEN = {{}} {set}")).unwrap();
+            s.eval::<Vec<String>>("return SEEN").unwrap()
+        };
+        let pair = |flag: &str, value: &str| {
+            super::THREAT_WARNING_EVENTS.map(|e| format!("{e} 0 {flag} {value}"))
+        };
+        assert_eq!(
+            seen(&mut s, "SetCVar('threatWarning', '0')"),
+            pair("nil", "3")
+        );
+        assert_eq!(
+            seen(&mut s, "SetCVar('threatWarning', '0')"),
+            pair("nil", "0"),
+            "the value held already"
+        );
+        assert_eq!(
+            seen(&mut s, "ConsoleExec('threatWarning 3')"),
+            pair("1", "0")
+        );
+        assert!(s.errors().is_empty(), "{:?}", s.errors());
     }
 
     /// `0x51a8c0`'s seven returns off the current map at the call; no row answers nil, "none", 0, "", 0, 0, nil (`0x51aa26`).

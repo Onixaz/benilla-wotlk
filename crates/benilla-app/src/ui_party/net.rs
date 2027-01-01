@@ -516,7 +516,8 @@ fn wait_in(world: &mut World, guid: u64, w: NameWait) {
 
 /// The list past its member loop (`0x6d8d42`-`0x6d8e87`): the real counts, with
 /// `PARTY_CONVERTED_TO_RAID` queued (`0x6d8d5c`); the leader setter (`0x6d8d94` -> `0x52bc80`); the
-/// LFG-restricted setter, which fires (`0x52c0f8`); `PARTY_MEMBERS_CHANGED` queued (`0x6d8dbc`);
+/// LFG-restricted setter, which fires (`0x52c0f8`); the threat warning's signals (`0x6d8db2`);
+/// `PARTY_MEMBERS_CHANGED` queued (`0x6d8dbc`);
 /// the chime, the new-group line (`0x6d8e08`) and each leave line followed by its targeted clear
 /// (`0x6d8e87`, `0x6d8f10`).
 fn list_after_loop(world: &mut World, tail: ListTail) {
@@ -552,6 +553,8 @@ fn list_after_loop(world: &mut World, tail: ListTail) {
     if restricted {
         ui.fire("PARTY_LFG_RESTRICTED", Vec::new());
     }
+    // `0x6d8db2` -> `0x521be0`, on every list, the empty one included.
+    crate::ui_threat::fire_warning_events(&mut ui);
     // The chime (`0x6d8dd5`), behind both setters' events and ahead of the new-group line (`0x6d8e08`).
     if tail.invite_accept {
         ui.world(|world| {
@@ -2215,7 +2218,7 @@ mod tests {
             send_rows(world, 0, members, 7);
             crate::sound::ui::played::take()
         };
-        // The chime is a step behind the two setters' events (`0x52c0ba`, `0x52c0f8`), ahead of the new-group line's (`0x6d8dd5`, `0x6d8e08`).
+        // The chime is a step behind the two setters' events (`0x52c0ba`, `0x52c0f8`) and the threat warning's (`0x6d8db2`), ahead of the new-group line's (`0x6d8dd5`, `0x6d8e08`).
         let mut lfg = group_list(8, vec![member(7, "Aldwyn")], 7, loot(3, 0, 2));
         if let SessionEvent::GroupList {
             lfg_restricted,
@@ -2233,8 +2236,14 @@ mod tests {
         );
         let queued = world.resource::<UiEvents>().lines();
         assert_eq!(
-            queued[..3],
-            ["LFG_UPDATE", "PARTY_LFG_RESTRICTED", "<world>"],
+            queued[..5],
+            [
+                "LFG_UPDATE",
+                "PARTY_LFG_RESTRICTED",
+                "UNIT_THREAT_SITUATION_UPDATE",
+                "UNIT_THREAT_LIST_UPDATE",
+                "<world>"
+            ],
             "{queued:?}"
         );
         UiEvents::walk_for_test(&mut world);
@@ -2456,6 +2465,47 @@ mod tests {
         }
     }
 
+    /// `0x6d8db2` -> `0x521be0`: every list signals the threat warning, the empty one that ends a
+    /// group included; the removal and the disband do not (`0x6cbe10`, `0x6cbe40`).
+    #[test]
+    fn every_group_list_signals_the_threat_warning_and_a_removal_does_not() {
+        use benilla_ui::script::THREAT_WARNING_EVENTS;
+        let (mut world, _rx) = list_world();
+        let party = || group_list(0, vec![member(0x22, "Aldwyn")], 0x22, loot(3, 0, 2));
+        let warned = |handled: Handled| -> Vec<&'static str> {
+            let fired = handled.fired.into_iter();
+            fired
+                .filter(|e| THREAT_WARNING_EVENTS.contains(e))
+                .collect()
+        };
+        for ev in [party(), leave_list()] {
+            assert_eq!(
+                warned(handle(&mut world, run_list, ev)),
+                THREAT_WARNING_EVENTS
+            );
+        }
+        for (handler, ev) in [
+            (
+                run_uninvited as fn(In<SessionEvent>, &mut World),
+                SessionEvent::GroupUninvited,
+            ),
+            (run_destroyed, SessionEvent::GroupDestroyed),
+        ] {
+            handle(&mut world, run_list, party());
+            assert!(warned(handle(&mut world, handler, ev)).is_empty());
+        }
+    }
+
+    fn run_uninvited(In(ev): In<SessionEvent>, world: &mut World) {
+        use bevy::ecs::system::RunSystemOnce;
+        world.run_system_once_with(on_uninvited, ev).unwrap();
+    }
+
+    fn run_destroyed(In(ev): In<SessionEvent>, world: &mut World) {
+        use bevy::ecs::system::RunSystemOnce;
+        world.run_system_once_with(on_destroyed, ev).unwrap();
+    }
+
     /// `0x52bd90`: only the loot setter signals the method, on a forced or moved field; the reset
     /// of a list with no rows (`0x52d8a0`) signals nothing.
     #[test]
@@ -2567,15 +2617,21 @@ mod tests {
             lfg(vec![member(0x22, "Aldwyn")], true),
         );
         assert_eq!(h.lines[0], UiError::s("ERR_LEFT_GROUP_S", "Brisca"));
-        // The leave line and its targeted clear are the two steps right after the signal.
+        // The leave line and its targeted clear are the two steps right after the signals.
         let at = h
             .walk
             .iter()
             .position(|e| *e == "PARTY_LFG_RESTRICTED")
             .unwrap();
         assert_eq!(
-            &h.walk[at..at + 3],
-            ["PARTY_LFG_RESTRICTED", "<world>", "<world>"]
+            &h.walk[at..at + 5],
+            [
+                "PARTY_LFG_RESTRICTED",
+                "UNIT_THREAT_SITUATION_UPDATE",
+                "UNIT_THREAT_LIST_UPDATE",
+                "<world>",
+                "<world>"
+            ]
         );
     }
 

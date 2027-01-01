@@ -20400,3 +20400,138 @@ fn our_own_dead_stand_state_from_the_field_keeps_our_target() {
     assert_eq!(selected_guid(&rig), Some(ME));
     assert_eq!(death_wire(&rx), Vec::<String>::new());
 }
+
+/// The warning's two events, in `0x519df0`'s order.
+const THREAT_EVENTS: [&str; 2] = benilla_ui::script::THREAT_WARNING_EVENTS;
+
+/// The world entry signals the threat warning (`0x5283a2` -> `0x519df0`) behind `PLAYER_ENTERING_WORLD` and ahead of `PLAYER_ENTERING_BATTLEGROUND`.
+#[test]
+fn the_world_entry_signals_the_threat_warning_at_its_step() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let order = [
+        "PLAYER_ENTERING_WORLD",
+        THREAT_EVENTS[0],
+        THREAT_EVENTS[1],
+        "PLAYER_ENTERING_BATTLEGROUND",
+    ];
+    rig.packets(
+        vec![SessionEvent::Worldport {
+            map_id: 489,
+            position: [1000.0, 1000.0, 300.0],
+            orientation: 0.0,
+            needs_ack: true,
+        }],
+        3,
+    );
+    let seen = rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    assert_eq!(fired(&seen, &order), order);
+}
+
+/// A group list signals the threat warning ahead of `PARTY_MEMBERS_CHANGED` (`0x6d8db2`, `0x6d8dbc`), and a host-side move of the option signals it once (`0x51d990`).
+#[test]
+fn a_group_list_and_a_host_set_signal_the_threat_warning() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    record_into_cvar(
+        &mut rig,
+        "charzThreat",
+        &[THREAT_EVENTS[0], THREAT_EVENTS[1], "PARTY_MEMBERS_CHANGED"],
+        "IsThreatWarningEnabled()",
+    );
+    rig.packets(
+        vec![SessionEvent::GroupList {
+            group_type: 0,
+            own_flags: 0,
+            own_assignments: 0,
+            own_roles: 0,
+            members: vec![benilla_protocol::messages::GroupMemberEntry {
+                name: "Aldwyn".into(),
+                guid: 0x22,
+                status: 1,
+                flags: 0,
+                roles: 0,
+            }],
+            leader: 0x22,
+            loot: None,
+            difficulties: None,
+            lfg_restricted: false,
+            lfg_status: 0,
+            lfg_slot: 0,
+            battleground: false,
+            group_guid: 0,
+            counter: 0,
+        }],
+        3,
+    );
+    assert_eq!(
+        recorded(&rig, "charzThreat"),
+        "UNIT_THREAT_SITUATION_UPDATE@1,UNIT_THREAT_LIST_UPDATE@1,PARTY_MEMBERS_CHANGED@1,"
+    );
+
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("SetCVar('charzThreat', '')"))
+        .expect("a VM")
+        .expect("the record clears");
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::cvars::Cvars>()
+        .set("threatWarning", "0");
+    rig.packets(Vec::new(), 3);
+    assert_eq!(
+        recorded(&rig, "charzThreat"),
+        "UNIT_THREAT_SITUATION_UPDATE@nil,UNIT_THREAT_LIST_UPDATE@nil,"
+    );
+}
+
+/// The stock player frame's aggro glow goes out as the warning is set to Never and comes back as it is turned on, with no threat change (`UnitFrame.lua`'s no-unit arm).
+#[test]
+fn the_player_frame_glow_follows_the_threat_warning_at_once() {
+    const MOB: u64 = 0xF130_0000_0C35_0001;
+    let mob = SessionEvent::ObjectCreate {
+        guid: MOB,
+        kind: EntityKind::Unit,
+        display_id: None,
+        position: [-8949.0, -132.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        fields: ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_MAXHEALTH, 100),
+        ]),
+    };
+    let Some(mut rig) = Rig::login_around(Vec::new(), &[OBJECT_TYPE_PLAYER], vec![mob]) else {
+        return;
+    };
+    rig.packets(
+        vec![SessionEvent::ThreatUpdate(
+            benilla_protocol::messages::ThreatUpdate {
+                unit: MOB,
+                highest: Some(ME),
+                entries: vec![(ME, 100)],
+            },
+        )],
+        3,
+    );
+    let glow = |rig: &mut Rig, chunk: &str| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.run(chunk).expect("the chunk runs");
+            s.eval::<bool>("return PlayerFrameFlash:IsShown() ~= nil")
+                .expect("the stock player frame")
+        })
+        .expect("a VM")
+    };
+    assert!(glow(&mut rig, ""), "aggro");
+    assert!(!glow(&mut rig, "SetCVar('threatWarning', '0')"), "never");
+    assert!(glow(&mut rig, "SetCVar('threatWarning', '3')"), "always");
+}
