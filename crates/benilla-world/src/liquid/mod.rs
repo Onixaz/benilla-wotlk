@@ -32,6 +32,8 @@ use benilla_assets::AssetSet;
 mod drift;
 mod query;
 #[cfg(test)]
+pub(crate) use query::detect_submersion;
+#[cfg(test)]
 mod real_data;
 mod spatial;
 mod surface;
@@ -42,6 +44,7 @@ pub use query::{
     FoamPatch, LiquidClaim, LiquidHit, LiquidSource, RoomPlacements, SubmergedEye, Underwater,
     WaterChunkInfo, WmoPool,
 };
+pub(crate) use query::{claim_in_doubt, liquid_from, room_claim};
 pub(crate) use spatial::maintain_water_index;
 pub use spatial::WaterIndex;
 pub(crate) use surface::{spawn_liquids, spawn_wmo_liquids, LiquidAssets, LiquidSoundSource};
@@ -68,15 +71,6 @@ pub fn spawn_test_liquid_sound(world: &mut World, wow: [f32; 3], liquid_type: u3
     );
     world
         .spawn((info, surface::LiquidSoundSource { liquid_type }))
-        .id()
-}
-
-/// Spawn one liquid face at world corners `face`, a surface decals land on
-/// ([`LiquidDecal`](crate::decal::LiquidDecal)), for dependent-crate tests.
-pub fn spawn_test_liquid_face(world: &mut World, face: [Vec3; 3]) -> Entity {
-    let shape = avian3d::prelude::Collider::trimesh(face.to_vec(), vec![[0, 1, 2]]);
-    world
-        .spawn((LiquidSurface, Transform::IDENTITY, shape))
         .id()
 }
 

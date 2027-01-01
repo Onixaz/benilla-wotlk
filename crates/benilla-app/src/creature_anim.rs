@@ -1514,9 +1514,9 @@ pub(crate) use gesture::{select_gesture, Gesture, GestureQueue};
 mod driver;
 // A monster move's anim tier, applied at its effect start.
 mod spline_tier;
-pub(crate) use driver::oneshot_is_live;
 pub(crate) use driver::wound::KeyWound;
 use driver::{drive_animations, drive_ended_units, drive_hand_grip, wound::play_key_wounds};
+pub(crate) use driver::{live_oneshot_id, oneshot_is_live, refuses_wound_anim};
 pub(crate) use spline_tier::{
     fly_to_ground_ms, landing_start, PendingSplineTier, SplineDrowns, SplineTier,
 };
@@ -1528,7 +1528,7 @@ pub(crate) use events::{
     EffectSound, EventFrame,
 };
 
-/// The `$BTH` breath puffs in a snow zone.
+/// The `$BTH` breath: drunk and underwater bubbles, cold vapour.
 mod breath;
 use breath::{classify_breath, fire_breath};
 
@@ -1987,6 +1987,15 @@ impl AnimDriver {
         }
     }
 
+    /// A driver in the full-body one-shot `id`, for the same.
+    #[cfg(test)]
+    pub(crate) fn in_one_shot(id: u16) -> Self {
+        Self {
+            mode: Mode::Swing { id, under: None },
+            ..Self::default()
+        }
+    }
+
     /// The requested id playing now; the mouse pick's bounds follow it.
     pub(crate) fn active_anim(&self) -> Option<u16> {
         match self.mode {
@@ -2106,7 +2115,7 @@ impl Plugin for CreatureAnimPlugin {
         // breath (`0x71fa90` at `0x73dadc`, from the sorted-models pass `0x793450` at `0x79ab2f`) off
         // the area this frame's world update located, ahead of the time advance that fires its
         // keys (`0x81c9c0` at `0x79ac08`); the keys' handlers run inside that walk, so the ranged
-        // prop's flex, the release key's latch, the nock latch, the breath's puff and the swing
+        // prop's flex, the release key's latch, the nock latch, the breath's effect and the swing
         // impacts follow it.
         app.add_systems(
             PostUpdate,
@@ -2260,7 +2269,11 @@ impl Plugin for CreatureAnimPlugin {
 }
 
 /// The id this model plays for `id` (`0x826350`); identity until `AnimationData.dbc` loads.
-fn resolved_id(anims: &ModelAnimations, id: u16, catalog: Option<&AnimDataCatalog>) -> u16 {
+pub(crate) fn resolved_id(
+    anims: &ModelAnimations,
+    id: u16,
+    catalog: Option<&AnimDataCatalog>,
+) -> u16 {
     resolved(anims, id, catalog).id
 }
 

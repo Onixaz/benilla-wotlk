@@ -24,6 +24,10 @@ pub(crate) use drain::{
     attack_icon_in_world, attack_nearest_probe, use_action, ActionPress, AttackPress, UseOutcome,
 };
 #[cfg(test)]
+mod cast_time_path_tests;
+#[cfg(test)]
+mod cast_time_tests;
+#[cfg(test)]
 mod drain_tests;
 pub(crate) mod drop_item;
 mod errors;
@@ -222,53 +226,52 @@ impl Spells {
         }
     }
 
-    /// The cast time in ms as the reference's cast-time lookup returns it for argument 1, the
-    /// tooltip's: the level-scaled `CastingTimeIndex` row, then spell-mod op 10, with no clamp, so
-    /// row 18's negative time survives. A missing row returns 0 before the modifier. The cast-speed
-    /// multiply is not applied.
-    pub(crate) fn cast_time_unclamped_ms(
+    /// A spell's cast time (`0x7ff180`): level row, op 10, haste, the ranged 500 ms, then the weapon scale;
+    /// `allow_negative` false clamps a result at or below zero to 0 (`0x7ff35b`-`0x7ff36b`).
+    pub(crate) fn cast_time(
         &self,
         def: &benilla_formats::SpellDisplay,
-        caster_level: u32,
         mods: &crate::spell::SpellModifiers,
+        caster: &crate::spell::CastTimeCaster,
+        allow_negative: bool,
     ) -> i32 {
-        self.cast_times
-            .get(def.casting_time_index)
-            .map_or(0, |row| {
-                let resolved = row.resolved_ms(caster_level, def.base_level);
-                mods.apply(def, crate::spell::OP_CAST_TIME, resolved)
-            })
-    }
-
-    /// [`Self::cast_time_unclamped_ms`] for argument 0, the cast validator's (`0x73a0bb` calls
-    /// `0x7ff180`): a missing row is 0, a ranged spell (`Attributes & 0x2`, `0x7ff29b`) adds
-    /// 500 ms (`0x7ff2a5`), and a result at or below zero reads 0; the cast-speed and ranged
-    /// weapon scales are not applied.
-    pub(crate) fn cast_time_ms(
-        &self,
-        def: &benilla_formats::SpellDisplay,
-        caster_level: u32,
-        mods: &crate::spell::SpellModifiers,
-    ) -> u32 {
-        if self.cast_times.get(def.casting_time_index).is_none() {
+        let Some(row) = self.cast_times.get(def.casting_time_index) else {
             return 0;
-        }
-        let time = self.cast_time_unclamped_ms(def, caster_level, mods);
-        let time = if def.attributes & 0x2 != 0 {
-            time.saturating_add(500)
-        } else {
-            time
         };
-        time.max(0) as u32
+        let mut time = row.resolved_ms(caster.level, def.base_level);
+        time = mods.apply(def, crate::spell::OP_CAST_TIME, time);
+        // `0x482900`'s tolerance: |speed - 1.0| below 2.3841858e-7 (2^-22) is no speed (NaN is).
+        const SPEED_EPSILON: f32 = 2.384_185_8e-7;
+        let speed_diff = (caster.cast_speed - 1.0).abs();
+        if def.attributes & 0x30 == 0
+            && def.attributes_ex3 & 0x2000_0000 == 0
+            && time > 0
+            && (speed_diff.is_nan() || speed_diff >= SPEED_EPSILON)
+        {
+            time = (time as f32 * caster.cast_speed).round_ties_even() as i32;
+        }
+        if def.attributes & 0x2 != 0 {
+            time = time.wrapping_add(500);
+            if !caster.is_pet && caster.ranged_item_delay != 0 && caster.ranged_attack_time != 0 {
+                let attack = f64::from(caster.ranged_attack_time);
+                time = (attack / f64::from(caster.ranged_item_delay) * f64::from(time)) as i32;
+            }
+        }
+        if allow_negative {
+            time
+        } else {
+            time.max(0)
+        }
     }
 
     /// Whether a caster's own cast-time getter gives more than 0: a unit's (`0x71ad20`), for which a
     /// ranged slot always does, or a player's (`0x6d68d0`), which adds 500 ms to one (`0x6d69d0`) and
-    /// `mods` for our own (`0x6d696e`). Haste scales a time and never ends it.
+    /// `mods` for our own (`0x6d696e`). Both scale the row by the unit's spell rank over five
+    /// ([`crate::spell::unit_spell_level`]). Haste scales a time and never ends it.
     pub(crate) fn has_cast_time(
         &self,
         def: &benilla_formats::SpellDisplay,
-        caster_level: u32,
+        spell_level: u32,
         player: bool,
         mods: Option<&crate::spell::SpellModifiers>,
     ) -> bool {
@@ -280,7 +283,7 @@ impl Spells {
         if ranged && !player {
             return true;
         }
-        let mut time = row.resolved_ms(caster_level, def.base_level);
+        let mut time = row.resolved_ms(spell_level, def.base_level);
         if let Some(mods) = mods {
             time = mods.apply(def, crate::spell::OP_CAST_TIME, time);
         }

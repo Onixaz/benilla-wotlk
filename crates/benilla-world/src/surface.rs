@@ -71,14 +71,23 @@ impl SurfaceUnderfoot<'_, '_> {
             .map(LinkClaim::place)
     }
 
+    /// The room a unit linked from `mid` is in: [`Self::standing_room`] where that group is an
+    /// interior (`0x7a14ce`).
+    pub(crate) fn interior_room(&self, mid: Vec3) -> Option<WmoRoom> {
+        self.links
+            .at(LinkPose::unit(mid))
+            .standing()
+            .filter(|c| !c.exterior)
+            .map(LinkClaim::place)
+    }
+
     /// The MCNK `areaId` under `pos` (Bevy space), without the WMO claim that the player's own
     /// [`crate::terrain_stream::CurrentArea`] includes.
     pub fn area_id_under(&self, pos: Vec3) -> Option<u32> {
         area_id_under(&self.streamer, &self.adt_tiles, pos)
     }
 
-    /// The MCNK heightfield's height under `pos` (Bevy space), `None` off the streamed set; not
-    /// the physics trimesh, which may differ.
+    /// The MCNK heightfield's height under `pos` (Bevy space), `None` off the streamed set.
     pub fn terrain_height_under(&self, pos: Vec3) -> Option<f32> {
         terrain_height_under(&self.streamer, &self.adt_tiles, pos)
     }

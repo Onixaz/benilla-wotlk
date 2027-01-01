@@ -999,6 +999,7 @@ fn wave(target: &str) -> ChatLine {
         performer: ANN,
         text_id: 101,
         target: target.into(),
+        file_index: -1,
     }
 }
 
@@ -1089,6 +1090,7 @@ fn a_text_emote_outside_the_world_never_shows() {
             performer: BOB,
             text_id: 101,
             target: String::new(),
+            file_index: -1,
         },
     );
     assert_eq!(world.resource::<super::ChatLog>().pending_count(), 1);
@@ -1296,6 +1298,7 @@ fn a_name_answer_runs_its_callbacks_in_registration_order() {
             performer: BOB,
             text_id: 101,
             target: String::new(),
+            file_index: -1,
         },
     );
     add(

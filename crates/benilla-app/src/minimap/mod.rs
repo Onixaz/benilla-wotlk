@@ -513,7 +513,7 @@ fn emit_minimap(
         corpse_poi,
         mut indoor_memo,
         residency,
-        collider_epoch,
+        facets,
         mut class_memo,
         stirred_me,
         rotate,
@@ -525,7 +525,7 @@ fn emit_minimap(
         Res<crate::death::CorpsePoi>,
         Local<IndoorMemo>,
         Res<benilla_world::interior::WmoResidency>,
-        Res<benilla_world::collision::ColliderEpoch>,
+        benilla_world::terrain_stream::WorldFacets,
         // The object classifications and the stamp of the world they read, with the town filter
         // it was taken under.
         Local<(blips::ClassMemo, u64, Option<&'static str>)>,
@@ -986,7 +986,9 @@ fn emit_minimap(
         if let Some(icons) = &assets.object_icons {
             let object = |g: u64| {
                 let e = *guids.0.get(&g)?;
-                Some(&tracked.get(e).ok()?.3?.into_inner().0)
+                let store = tracked.get(e).ok()?.3?;
+                let tick = store.last_changed();
+                Some((store.into_inner(), tick))
             };
             let blip_world = blips::BlipWorld {
                 me: me.map(|(s, _)| s),
@@ -1003,7 +1005,7 @@ fn emit_minimap(
                 group: &group,
                 object: &object,
             };
-            let stamp = (residency.generation(), collider_epoch.get());
+            let stamp = (residency.generation(), facets.map().ground_revision());
             indoor_memo.begin();
             // Everything a classification reads beyond the object's own store: the player, the
             // quest statuses, names, templates, locks, factions, standing, group and town filter.
@@ -1173,7 +1175,7 @@ fn note_indoor_flag(world: &mut World, inside: bool) {
 }
 
 /// The object blips' indoor verdicts by guid: the feet and the world stamps (resident buildings,
-/// collider set) each was rayed at. An object that has not moved over an unchanged world keeps
+/// ground) each was rayed at. An object that has not moved over an unchanged world keeps
 /// its verdict, so only walkers ray; the map keeps only the frame's blips.
 #[derive(Default)]
 struct IndoorMemo {

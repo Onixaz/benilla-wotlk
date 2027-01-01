@@ -1,7 +1,6 @@
 //! [`WorldPlugins`]: the world engine as one plugin group, instruments left to the program. The
 //! order is the client's own, so the client and `benilla-worldview` stay diffable.
 
-use avian3d::prelude::*;
 use bevy::app::PluginGroupBuilder;
 use bevy::prelude::*;
 
@@ -18,32 +17,6 @@ impl PluginGroup for WorldPlugins {
             .add(crate::shaders::plugin)
             .add(MaterialPlugin::<TerrainMaterial>::default())
             .add(MaterialPlugin::<WowModelMaterial>::default())
-            // Physics (avian3d): colliders, their BVH and the shape-casts of controller and picker.
-            .add_group(PhysicsPlugins::default())
-            // No contact pipeline: nothing reads a contact (the player is a shape-cast controller,
-            // units carry no colliders), and trimesh pairs against terrain tiles cost whole ticks.
-            // The collider BVH the shape-casts ride is `ColliderTreePlugin`'s, kept.
-            .disable::<BvhBroadPhasePlugin>()
-            // No dynamics either: the world has no dynamic bodies, joints or force consumers, only
-            // static colliders and kinematic transports that write `Position` directly, and no
-            // `TransformInterpolation` user. Re-enable when a dynamic body enters the world.
-            .disable::<ForcePlugin>()
-            .disable::<MassPropertyPlugin>()
-            .disable::<NarrowPhasePlugin<Collider>>()
-            .disable::<JointPlugin>()
-            .disable::<PhysicsInterpolationPlugin>()
-            // `SolverSchedulePlugin` stays: it owns the step sets every kept system orders on.
-            .disable::<SolverBodyPlugin>()
-            .disable::<IntegratorPlugin>()
-            .disable::<SolverPlugin>()
-            .disable::<CcdPlugin>()
-            .disable::<IslandPlugin>()
-            .disable::<IslandSleepingPlugin>()
-            .disable::<avian3d::dynamics::solver::joint_graph::JointGraphPlugin<FixedJoint>>()
-            .disable::<avian3d::dynamics::solver::joint_graph::JointGraphPlugin<RevoluteJoint>>()
-            .disable::<avian3d::dynamics::solver::joint_graph::JointGraphPlugin<PrismaticJoint>>()
-            .disable::<avian3d::dynamics::solver::joint_graph::JointGraphPlugin<DistanceJoint>>()
-            .disable::<avian3d::dynamics::solver::joint_graph::JointGraphPlugin<SphericalJoint>>()
             .add(WorldFoundation)
             // The per-frame transition order (Input → Stream → Present) by which the loading
             // screen covers a teleport the frame it happens.
@@ -135,7 +108,7 @@ fn bevy_light_exists(lights: Query<(), BevyLight>) -> bool {
     !lights.is_empty()
 }
 
-/// The engine's bare settings, after `PhysicsPlugins`: [`SubstepCount`] overwrites its default.
+/// The engine's bare settings.
 struct WorldFoundation;
 
 impl Plugin for WorldFoundation {
@@ -150,13 +123,8 @@ impl Plugin for WorldFoundation {
             PostUpdate,
             bevy::light::SimulationLightSystems::CheckLightVisibility.run_if(bevy_light_exists),
         );
-        // One solver substep, not avian's 6: with no dynamic bodies, kinematic motion is exact at
-        // any count. Revisit when a dynamic body enters the world.
-        app.insert_resource(SubstepCount(1))
-            // WoW's 19.29 yd/s² gravity for avian's 9.81; a feel knob, not a fidelity target.
-            .insert_resource(Gravity(Vec3::NEG_Y * 19.291_105))
-            // The view distance (`farclip`), one source for the far wall and the per-object cull.
-            .init_resource::<crate::view::ViewDistance>()
+        // The view distance (`farclip`), one source for the far wall and the per-object cull.
+        app.init_resource::<crate::view::ViewDistance>()
             .init_resource::<crate::terrain_stream::TerrainOptions>()
             // `gxMultisample`, committed to the world camera at each `RestartGx`.
             .init_resource::<crate::view::MsaaSetting>()
@@ -170,37 +138,7 @@ impl Plugin for WorldFoundation {
             // The viewer's body, empty in a program with no avatar.
             .init_resource::<crate::view::Viewer>()
             // The dev state, whose defaults are the player's; the debug panel only edits it.
-            .init_resource::<crate::dev_state::DebugState>()
-            // The collider-set stamp cached collision answers are dated by; a removal is stamped in
-            // `First`, before any consumer.
-            .init_resource::<crate::collision::ColliderEpoch>()
-            .init_resource::<crate::collision::MoverTraceExclusions>()
-            .add_systems(First, crate::collision::track_collider_removals);
-        // No pre-step transform propagation: a body's place is the one its own step or the scene's
-        // animate wrote; an opening door's hull reaches physics a frame late. No write-back: no
-        // body here is simulated, so a `Transform` has the one writer that moves it.
-        //
-        // avian's transform-to-position sync walks every collider each step; ours walks the moved
-        // ones (`collision::sync_moved_positions`).
-        app.insert_resource(avian3d::physics_transform::PhysicsTransformConfig {
-            propagate_before_physics: false,
-            transform_to_position: false,
-            position_to_transform: false,
-            ..Default::default()
-        });
-        crate::collision::add_moved_position_sync(app, FixedPostUpdate);
-        crate::collision::use_change_aware_child_sync(app);
-        crate::collision::use_change_aware_aabb_refit(app);
-        // No dynamics, so no collider mass: the update re-walks each attached trimesh's triangles.
-        crate::collision::drop_collider_mass_update(app, FixedPostUpdate);
-        // `WOW_PHYS_HZ=<hz>`: the fixed loop's rate, a measurement lever and never a setting (at
-        // 8 Hz streamed colliders reach the spatial trees up to 125 ms late).
-        if let Some(hz) = std::env::var("WOW_PHYS_HZ")
-            .ok()
-            .and_then(|v| v.parse::<f64>().ok())
-        {
-            app.insert_resource(bevy::time::Time::<bevy::time::Fixed>::from_hz(hz));
-        }
+            .init_resource::<crate::dev_state::DebugState>();
         // `WOW_UPLOAD_BUDGET=<MB>`: cap the per-frame GPU upload of meshes and images (bevy's
         // `RenderAssetBytesPerFrame`, unlimited by default), a measurement lever.
         if let Some(mb) = std::env::var("WOW_UPLOAD_BUDGET")

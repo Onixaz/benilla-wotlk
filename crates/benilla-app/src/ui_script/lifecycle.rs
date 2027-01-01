@@ -250,19 +250,7 @@ fn seed_class_names(world: &World, script: &mut UiScript) {
     let Some(table) = world.get_resource::<crate::chr_classes::ChrClassTable>() else {
         return;
     };
-    script.set_class_names(
-        table
-            .0
-            .names()
-            .iter()
-            .map(|n| benilla_ui::script::ClassNames {
-                file: n.file.clone(),
-                name: n.name.clone(),
-                female: n.female.clone(),
-                male: n.male.clone(),
-            })
-            .collect(),
-    );
+    script.set_class_names(crate::chr_classes::ui_class_names(&table.0));
 }
 
 /// Hand the new VM the zone texts the client keeps across a UI rebuild: the getters read the

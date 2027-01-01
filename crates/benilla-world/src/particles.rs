@@ -59,6 +59,12 @@ impl ParticleTuning {
     }
 }
 
+/// Keeps an emitter's full rate at any distance: its flag `0x400000`, at which `0x97d8cf` jumps
+/// past the distance factor. A recursion model's child emitters never carry it (`0x97ae00` sets
+/// only their `0x1`).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct FullEmissionRate;
+
 /// One live particle, in the frame file flag `0x10` picks. Clear (world mode): `pos`/`vel` are
 /// world coordinates, Bevy axes (a transport's deck while riding one); the birth bakes bone pose,
 /// rotation, scale and position through the live emitter matrix and the draw folds nothing back
@@ -1033,7 +1039,6 @@ pub fn add_particle_sim(app: &mut App) {
         .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
         .init_resource::<crate::liquid::Underwater>()
         .init_resource::<crate::liquid::WaterIndex>()
-        .init_resource::<avian3d::collider_tree::ColliderTrees>()
         .add_systems(
             PostUpdate,
             simulate_particles.in_set(crate::schedule::SceneStep::Effects),
@@ -1091,7 +1096,6 @@ pub(crate) mod tests {
         app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
         app.init_resource::<crate::liquid::Underwater>();
         app.init_resource::<crate::liquid::WaterIndex>();
-        app.init_resource::<avian3d::collider_tree::ColliderTrees>();
         app.insert_resource(Assets::<Image>::default());
         let mut time = Time::<()>::default();
         time.advance_by(std::time::Duration::from_millis(16));

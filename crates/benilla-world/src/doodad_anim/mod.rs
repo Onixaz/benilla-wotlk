@@ -548,32 +548,17 @@ fn arm_doodads(
         if !fresh && player.bone(0).and_then(|b| b.requested_id) == Some(anim_id) {
             continue; // already looping it: a repeat request does not restart the clip
         }
-        let Some(clip_idx) = anims.pick_variation_index(anim_id, rng.draw()) else {
+        let playing = player.bone_clip(0);
+        let Some(clip_idx) = player.arm_sequence(anims, anim_id, !fresh, &mut rng, &clock) else {
             continue; // the model has no such sequence
         };
-        let clip = &anims.clips[usize::from(clip_idx)];
-        let replay = rng.replay_count(clip.replay);
         if !fresh && benilla_assets::trace::enabled_for("ship") {
             let line = format!(
-                "prop {entity} blends {:?} -> {clip_idx} ({anim_id}) over {:.3} s",
-                player.bone_clip(0),
-                clip.blend_time
+                "prop {entity} blends {playing:?} -> {clip_idx} ({anim_id}) over {:.3} s",
+                anims.clips[usize::from(clip_idx)].blend_time
             );
             benilla_assets::trace::line("ship", &line);
         }
-        player.arm_bone(
-            0,
-            clip_idx,
-            clip,
-            ArmParams {
-                requested_id: Some(anim_id),
-                blend: !fresh,
-                auto_vary: true,
-                replay,
-                ..ArmParams::default()
-            },
-            &clock,
-        );
     }
 }
 

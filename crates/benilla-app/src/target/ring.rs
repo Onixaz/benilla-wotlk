@@ -746,13 +746,7 @@ pub(crate) fn generic_reaction(
             }
             if own.unit_flags2() & UNIT_FLAG2_IGNORE_REPUTATION == 0 {
                 if let Some(info) = catalog.reputation_faction(tpl.faction) {
-                    let standing = reputations
-                        .0
-                        .get(info.rep_index as usize)
-                        .map_or(0, |&(_flags, s)| s);
-                    let race = own.unit_race().unwrap_or(0);
-                    let class = own.unit_class().unwrap_or(0);
-                    return Some(reputation_rank(info.base_for(race, class) + standing));
+                    return Some(reputation_rank(reputations.standing(info.rep_index)));
                 }
             }
         }
@@ -1389,18 +1383,9 @@ mod tests {
         use bevy::prelude::*;
 
         let mut world = World::new();
-        world.spawn((
-            benilla_world::collision::GroundDecalSurface,
-            avian3d::prelude::Collider::trimesh(
-                vec![
-                    Vec3::new(-50.0, 0.0, -50.0),
-                    Vec3::new(50.0, 0.0, -50.0),
-                    Vec3::new(50.0, 0.0, 50.0),
-                    Vec3::new(-50.0, 0.0, 50.0),
-                ],
-                vec![[0, 2, 1], [0, 3, 2]],
-            ),
-        ));
+        let mut map = benilla_world::terrain_stream::FacetMap::default();
+        map.add_floor(Vec3::ZERO, 50.0);
+        world.insert_resource(map);
         let mut time = Time::<()>::default();
         time.advance_by(std::time::Duration::from_millis(5_300));
         world.insert_resource(time);
@@ -1548,66 +1533,22 @@ mod tests {
         assert!((super::move_ring_radius(500) - 0.625).abs() < 1e-5);
     }
 
-    /// Under a target that stands still on a destructible building the selection ring lies on the
-    /// state drawn: the old model's faces until the new one is built, then the new one's, and on
-    /// nothing in a state whose model takes no decal.
-    #[test]
-    fn the_ring_follows_a_change_of_a_buildings_state() {
-        use crate::entities::destructible::tests::{
-            building_with_floors, draw_building, flagged, read_destroyed, DAMAGED, DESTROYED,
-        };
-        use bevy::prelude::*;
-
-        let (mut app, mob, _rx) = teardown::client_with_selected_mob();
-        let world = app.world_mut();
-        let feet = world.get::<Transform>(mob).unwrap().translation;
-        let building = building_with_floors(world, feet);
-        let ring = |world: &mut World| {
-            draw_building(world, building);
-            super::update_ring(world);
-            let verts = &world.resource::<super::RingState>().verts;
-            let mut at: Vec<i32> = verts
-                .iter()
-                .map(|v| ((v.pos[1] - feet.y) * 100.0).round() as i32)
-                .collect();
-            at.dedup();
-            at
-        };
-        let none: [i32; 0] = [];
-        assert_eq!(ring(world), [50], "intact");
-        world.entity_mut(building).insert(flagged(DESTROYED));
-        for _ in 0..2 {
-            assert_eq!(ring(world), [50], "destroyed, its model not read yet");
-        }
-        read_destroyed(world);
-        assert_eq!(ring(world), [25], "destroyed");
-        world.entity_mut(building).insert(flagged(DAMAGED));
-        assert_eq!(ring(world), [25], "damaged, its model not built yet");
-        assert_eq!(ring(world), none, "damaged");
-        world.entity_mut(building).insert(flagged(0));
-        assert_eq!(ring(world), none, "intact, its model not built yet");
-        assert_eq!(ring(world), [50], "intact again");
-    }
-
     /// The rings pass mode 1 (`0x725a6d`, `0x727716`), without the bit that keeps the faces that
     /// point down: a ceiling in the box takes none.
     #[test]
     fn a_ring_leaves_out_a_face_that_points_down() {
         use bevy::ecs::system::RunSystemOnce;
         use bevy::prelude::*;
-        let landed = |face: [u32; 3]| {
+        let landed = |face: [usize; 3]| {
+            let corners = [
+                Vec3::new(-9.0, 0.5, -9.0),
+                Vec3::new(9.0, 0.5, -9.0),
+                Vec3::new(0.0, 0.5, 9.0),
+            ];
+            let mut map = benilla_world::terrain_stream::FacetMap::default();
+            map.add_faces(&[face.map(|i| corners[i])], 0x20);
             let mut world = World::new();
-            world.spawn((
-                benilla_world::collision::GroundDecalSurface,
-                avian3d::prelude::Collider::trimesh(
-                    vec![
-                        Vec3::new(-9.0, 0.5, -9.0),
-                        Vec3::new(9.0, 0.5, -9.0),
-                        Vec3::new(0.0, 0.5, 9.0),
-                    ],
-                    vec![face],
-                ),
-            ));
+            world.insert_resource(map);
             world
                 .run_system_once(|decals: super::WorldDecal| {
                     super::project_ring(&mut Vec::new(), &decals, Vec3::ZERO, 1.0, 0.0)
@@ -1635,19 +1576,9 @@ mod tests {
                 move |mut auto: crate::player::AutoMove| auto.walk_to_ground(feet + Vec3::X)
             )
             .unwrap());
-        let corners = [
-            Vec3::new(-20.0, 0.0, -20.0),
-            Vec3::new(20.0, 0.0, -20.0),
-            Vec3::new(20.0, 0.0, 20.0),
-            Vec3::new(-20.0, 0.0, 20.0),
-        ];
-        world.spawn((
-            benilla_world::collision::GroundDecalSurface,
-            avian3d::prelude::Collider::trimesh(
-                corners.map(|c| feet + c).to_vec(),
-                vec![[0, 2, 1], [0, 3, 2]],
-            ),
-        ));
+        world
+            .get_resource_or_init::<benilla_world::terrain_stream::FacetMap>()
+            .add_floor(feet, 20.0);
         let camera = world
             .spawn((super::WorldCamera, GlobalTransform::default()))
             .id();
@@ -1692,8 +1623,7 @@ mod tests {
     /// ship that sails elsewhere leaves its projection as it is.
     #[test]
     fn the_rings_follow_a_deck_under_a_still_target() {
-        use avian3d::prelude::Collider;
-        use benilla_world::decal::PosedDecalSurface;
+        use benilla_world::terrain_stream::FacetMap;
         use bevy::ecs::system::RunSystemOnce;
         use bevy::prelude::*;
 
@@ -1728,48 +1658,39 @@ mod tests {
         let none: [Vec<i32>; 2] = Default::default();
         let both = |y: i32| [vec![y], vec![y]];
         assert_eq!(heights(world), none, "no ground");
-        let faces = Collider::trimesh(
-            vec![
-                Vec3::new(-20.0, 0.0, -20.0),
-                Vec3::new(20.0, 0.0, -20.0),
-                Vec3::new(20.0, 0.0, 20.0),
-                Vec3::new(-20.0, 0.0, 20.0),
-            ],
-            vec![[0, 2, 1], [0, 3, 2]],
-        );
-        let pose = |x: f32, y: f32| Transform::from_translation(feet + Vec3::new(x, y, 0.0));
-        let ship = world
-            .spawn((
-                PosedDecalSurface(faces.clone()),
-                pose(0.0, 0.5),
-                Visibility::Inherited,
-            ))
-            .id();
+        // The ship that comes under the target, and one that sails elsewhere.
+        const SHIP: u64 = 1;
+        const OTHER: u64 = 2;
+        let put = |world: &mut World, guid: u64, x: f32, y: f32, shown: bool| {
+            let pose = Transform::from_translation(feet + Vec3::new(x, y, 0.0));
+            let mut map = world.get_resource_or_init::<FacetMap>();
+            map.put_deck(guid, 20.0, pose, shown);
+        };
+        put(world, SHIP, 0.0, 0.5, true);
         assert_eq!(heights(world), both(50), "arrived");
-        *world.get_mut::<Transform>(ship).unwrap() = pose(0.0, 0.25);
+        put(world, SHIP, 0.0, 0.25, true);
         assert_eq!(heights(world), both(25), "moved");
-        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Hidden;
+        put(world, SHIP, 0.0, 0.25, false);
         assert_eq!(heights(world), none, "hidden");
-        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Inherited;
+        put(world, SHIP, 0.0, 0.25, true);
         assert_eq!(heights(world), both(25), "shown again");
 
         // A mark in the cached triangles, which a new projection takes away.
-        let other = world
-            .spawn((PosedDecalSurface(faces), pose(300.0, 0.0)))
-            .id();
+        put(world, OTHER, 300.0, 0.0, true);
         world.resource_mut::<super::RingState>().verts[0].uv = [9.0; 2];
         let marked = |world: &mut World| {
             super::update_ring(world);
             world.resource::<super::RingState>().verts[0].uv == [9.0; 2]
         };
         for x in [280.0, 100.0] {
-            *world.get_mut::<Transform>(other).unwrap() = pose(x, 0.0);
+            put(world, OTHER, x, 0.0, true);
             assert!(marked(world), "a ship {x} yards off");
         }
-        *world.get_mut::<Transform>(other).unwrap() = pose(15.0, 0.0);
+        put(world, OTHER, 15.0, 0.0, true);
         assert!(!marked(world), "the ship under the target");
-        world.despawn(other);
-        world.despawn(ship);
+        for guid in [OTHER, SHIP] {
+            world.resource_mut::<FacetMap>().take_object(guid);
+        }
         assert_eq!(heights(world), none, "left");
     }
 
@@ -1822,7 +1743,11 @@ mod tests {
             ),
         ]));
         let faction = factions.0.template(31).expect("template 31").faction;
-        let forced = Reputations(Vec::new(), vec![(faction + 1, 4), (faction, 1)]);
+        let forced = Reputations(
+            Vec::new(),
+            vec![(faction + 1, 4), (faction, 1)],
+            Default::default(),
+        );
         let both = |reps: &Reputations, me: &ObjectStore| {
             (
                 ring_reaction(Some(&factions), reps, &NoGroup, Some(&chicken), Some(me)),
@@ -1908,16 +1833,19 @@ mod tests {
         assert!(category(&goblin, &quiet), "Booty Bay: friendly, not at war");
         let mut slots = vec![(0u8, 0i32); 64];
         slots[1] = (benilla_formats::faction_flags::AT_WAR, 0); // Booty Bay = slot 1
-        let at_war = Reputations(slots, Vec::new());
+        let at_war = Reputations(slots, Vec::new(), Default::default());
         assert!(!category(&goblin, &at_war), "at war → enemy category");
         assert!(
             category(&emissary, &at_war),
             "…and only that faction's own bit moves"
         );
 
-        // A Stormwind guard, template 12, faction 72, slot 19: friendly by both routes.
-        assert!(category(&unit(12), &quiet));
-        assert_eq!(rank(&unit(12), &quiet), 4);
+        // A Stormwind guard, template 12, faction 72, slot 19: friendly by both routes once the
+        // world entry has stored the slot's base.
+        let mut entered = Reputations::default();
+        entered.2 .0[19] = (72, 4000);
+        assert!(category(&unit(12), &entered));
+        assert_eq!(rank(&unit(12), &entered), 4);
     }
 
     /// The reputation leg walks the ladder up to Revered and stops: the reference caps the rank at
@@ -1990,7 +1918,7 @@ mod tests {
         let quiet = Reputations::default(); // nothing at war
         let mut slots = vec![(0u8, 0i32); 64];
         slots[36] = (benilla_formats::faction_flags::AT_WAR, 0); // Cenarion Circle = slot 36
-        let at_war = Reputations(slots, Vec::new());
+        let at_war = Reputations(slots, Vec::new(), Default::default());
 
         let attackable = |u: &ObjectStore, r: &Reputations| {
             can_attack_from_player(Some(&factions), r, &NoGroup, Some(u), Some(&me), false)

@@ -388,7 +388,7 @@ fn the_description_names_the_bind_point() {
         radii: &radii,
         ranges: None,
         variables: None,
-        skill: &|_| 0,
+        level: &|_| 0,
         lookup: &|id| spells.get(id),
         mods: None,
         unmodified_points: false,

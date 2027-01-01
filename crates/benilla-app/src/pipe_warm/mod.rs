@@ -105,22 +105,10 @@ pub(crate) fn plugin(app: &mut App) {
     render_app.add_systems(Render, watch_pipelines.in_set(RenderSystems::Cleanup));
 }
 
-/// Tell the render thread a compile burst is on, so it leaves the frame-critical QoS band, and
-/// optimize the collider trees inline for its length: the compiles queue on the
-/// async-compute pool, and an optimize task behind them stalls every physics step that blocks on
-/// it (0.9 s of a Goldshire login). Outside a burst the task overlaps the step, which is faster.
-fn publish_compile_burst(
-    warm: Res<WarmPass>,
-    tree_opt: Option<ResMut<avian3d::collider_tree::ColliderTreeOptimization>>,
-) {
+/// Tell the render thread a compile burst is on, so it leaves the frame-critical QoS band.
+fn publish_compile_burst(warm: Res<WarmPass>) {
     let bursting = warm.spawned_at.is_some() && !warm.done;
     benilla_world::thread_qos::COMPILE_BURST.store(bursting, Ordering::Relaxed);
-    let use_async_tasks = !bursting;
-    if let Some(mut tree_opt) = tree_opt {
-        if tree_opt.use_async_tasks != use_async_tasks {
-            tree_opt.use_async_tasks = use_async_tasks;
-        }
-    }
 }
 
 /// Publish whether the frame is covered to the render world.
@@ -322,7 +310,7 @@ const WARM_SETTLE_SECS: f32 = 0.25;
 /// Rigs revealed per frame, which bounds the first-sight extract and queue work each frame takes
 /// on; the compiles themselves run on the async-compute pool. Pacing at 200 rigs/frame spans the
 /// ~3,300 rigs across ~17 frames instead of stalling on VSync-paced tiny batches while still
-/// keeping the loading screen responsive and leaving async-compute headroom for collider builds.
+/// keeping the loading screen responsive.
 /// `$WOW_WARM_SLICE` overrides it; 0 means unpaced.
 const WARM_REVEAL_PER_FRAME: usize = 200;
 

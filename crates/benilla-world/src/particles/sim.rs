@@ -1,4 +1,3 @@
-use avian3d::prelude::SpatialQuery;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::Projection;
@@ -12,8 +11,8 @@ use super::buffer::{
 use super::quads::{expand_quads, CamBasis, DrawFrame};
 use super::{
     accumulate_emission, drawn_count, emit_local, farthest_first, life_of, next_u32, pool_slots,
-    rand01, rand_s11, take_births, BirthRolls, ChildDraw, ChildEmitter, EmitterFade, ModelTumble,
-    OwnerLoss, Particle, ParticleEmitter, ParticleTuning,
+    rand01, rand_s11, take_births, BirthRolls, ChildDraw, ChildEmitter, EmitterFade,
+    FullEmissionRate, ModelTumble, OwnerLoss, Particle, ParticleEmitter, ParticleTuning,
 };
 
 /// The emitter-constant inputs of one integrator step ([`integrate_particle`]).
@@ -460,7 +459,7 @@ pub(super) fn simulate_particles(
     images: Res<Assets<Image>>,
     mut quads: ResMut<EffectQuads>,
     // The ground-snap probe (file 0x2000): the walking collision geometry.
-    spatial: SpatialQuery,
+    collision: crate::collision::WorldCollision,
     owner_mul: OwnerMultipliers,
     // `Without<WorldCamera>` keeps the `&mut GlobalTransform` disjoint from the camera read.
     mut emitters: Query<
@@ -473,6 +472,7 @@ pub(super) fn simulate_particles(
             Option<&RenderLayers>,
             Option<&EffectLightOverride>,
             Option<&crate::interior::EmitterLitBy>,
+            Has<FullEmissionRate>,
         ),
         crate::view::SceneObject,
     >,
@@ -503,7 +503,6 @@ pub(super) fn simulate_particles(
     // The emission scalar, unfloored: the reference's emission (`0x97d8c0`) multiplies it straight
     // in.
     let density = tuning.density;
-    let snap_filter = crate::collision::WorldCollision::body_filter();
     let (_, cam_rot, _) = cam_tf.to_scale_rotation_translation();
     let cam_right = cam_rot * Vec3::X;
     let cam_up = cam_rot * Vec3::Y;
@@ -534,6 +533,7 @@ pub(super) fn simulate_particles(
                 layers,
                 light_override,
                 lit_by,
+                full_rate,
             )| {
                 let ParticleEmitter {
                     def,
@@ -938,16 +938,17 @@ pub(super) fn simulate_particles(
                 //    rising edge, at the rate track step-sampled on the clip clock; the enabled track
                 //    (file +0x1dc) gates new births only. The reference's one particle distance
                 //    mechanism is this emission LOD: × clamp(1 − (camDist − 50)·0.02, 0.25, 1), then ×
-                //    `particleDensity`.
+                //    `particleDensity`. A [`FullEmissionRate`] emitter skips the LOD (`0x97d8cf`).
                 let emitting = !*draining && gate_on;
                 let rate = vary_rate(def, base_rate, rng);
                 let dist_lod = (1.0 - (placement.translation.distance(e_cam_pos) - 50.0) * 0.02)
                     .clamp(0.25, 1.0);
+                let own_lod = if full_rate { 1.0 } else { dist_lod };
                 let burst = accumulate_emission(
                     def.burst(),
                     rate,
                     emitting,
-                    density * dist_lod,
+                    density * own_lod,
                     dt,
                     accumulator,
                     gate_prev,
@@ -992,7 +993,7 @@ pub(super) fn simulate_particles(
                         // Probed at the world point and stored back; a yaw-only `A` keeps world down.
                         let world = ride.to_world(pos);
                         if let Some(hit) =
-                            spatial.cast_ray(world, Dir3::NEG_Y, 20.0, true, &snap_filter)
+                            collision.ray(world, Dir3::NEG_Y, 20.0, crate::collision::GROUND)
                         {
                             let lift = def.over_life.sample(0.0).size[1] * rolls.size_mul[1];
                             pos = ride.to_stored(world.with_y(world.y - hit.distance + lift));

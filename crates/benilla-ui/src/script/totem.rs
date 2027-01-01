@@ -39,6 +39,13 @@ fn slot_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<usize> {
         })
 }
 
+/// The milliseconds to a totem's expiry on the integer clock (`0x513f50`: the end, start plus
+/// duration, less the time now), 0 once it has passed.
+fn left_ms(start: f64, duration_ms: u32, now: f64) -> i64 {
+    let end_ms = (start * 1000.0) as i64 + i64::from(duration_ms);
+    (end_ms - (now * 1000.0) as i64).max(0)
+}
+
 /// Whole seconds, as the bindings divide milliseconds by 1000 in integers.
 fn whole_seconds(ms: i64) -> i64 {
     ms.max(0) / 1000
@@ -55,12 +62,25 @@ pub(crate) fn totem_update(lua: &Lua, slot: usize) {
 
 pub(super) fn install_tooltip_method(lua: &Lua, m: &mlua::Table) -> mlua::Result<()> {
     // GameTooltip:SetTotem(slot) (`0x6205c0`): the totem's name and its time left, nothing for an
-    // empty slot.
+    // empty slot. The slot is `is-number`-gated, its usage naming the tooltip (`0x6206ba`), then
+    // `_ftol2` (`0x62060c`: truncation, 0x80000000 past the i32 range) and 1 off; a slot outside
+    // 1..4 is no slot (`0x513990` answers null) and does nothing, with no range error.
     m.set(
         "SetTotem",
         lua.create_function(|lua, (this, slot): (mlua::Table, Value)| {
             let h = super::object::frame_handle_of(lua, &this)?;
-            let slot = slot_arg(lua, slot, "Usage: GameTooltip:SetTotem(slot)")?;
+            let Some(slot) = super::binding_abi::number_of(lua, slot)? else {
+                return Err(mlua::Error::runtime(format!(
+                    "Usage: {}:SetTotem(slot)",
+                    super::tooltip::display_name(lua, h)
+                )));
+            };
+            let Some(slot) = usize::try_from(super::binding_abi::ftol(slot).wrapping_sub(1))
+                .ok()
+                .filter(|&s| s < MAX_TOTEM_SLOTS)
+            else {
+                return Ok(());
+            };
             let now = super::clock::now(lua);
             let Some(TotemView {
                 name,
@@ -82,10 +102,9 @@ pub(super) fn install_tooltip_method(lua: &Lua, m: &mlua::Table) -> mlua::Result
                 None,
                 false,
             )?;
-            let left = (start + f64::from(duration_ms) / 1000.0 - now).max(0.0);
             let get = |k: &str| crate::strings::global(lua, k);
             if let Some(text) = super::tooltip::duration_text(
-                (left * 1000.0) as u32,
+                left_ms(start, duration_ms, now) as u32,
                 "SPELL_TIME_REMAINING",
                 true,
                 &get,
@@ -140,10 +159,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, v: Value| {
             let slot = slot_arg(lua, v, "Usage: GetTotemTimeLeft(slot)")?;
             let now = crate::script::clock::now(lua);
-            Ok(live_totem(slot).map_or(0, |t| {
-                let end_ms = (t.start * 1000.0) as i64 + i64::from(t.duration_ms);
-                whole_seconds(end_ms - (now * 1000.0) as i64)
-            }))
+            Ok(live_totem(slot).map_or(0, |t| whole_seconds(left_ms(t.start, t.duration_ms, now))))
         })?,
     )?;
 
@@ -361,5 +377,46 @@ mod tests {
                 crate::script::ScriptCall::TargetTotem(3),
             ]
         );
+    }
+
+    /// `GameTooltip:SetTotem(slot)` (`0x6205c0`): `_ftol2` and 1 off (1.9 is slot 1, 2^32 + 1 is
+    /// 0x80000000 and no slot), and a slot outside 1..4 does nothing (`0x513990` answers null)
+    /// where the other totem bindings raise their range error; a non-number raises the usage,
+    /// naming the tooltip. The time left is on the integer clock, as `GetTotemTimeLeft` reads it.
+    #[test]
+    fn the_tooltip_totem_slot_is_ftol_and_no_slot_does_nothing() {
+        let (s, mut view_v) = script_with(one(0, searing()), [false; 4]);
+        crate::script::live::lending(&mut view_v, || {
+            s.run(
+                r#"BX_Owner = CreateFrame("Frame", "BX_Owner")
+                   BX_TotemTip = CreateFrame("GameTooltip", "BX_TotemTip")
+                   function BX_Totem(slot)
+                       BX_TotemTip:SetOwner(BX_Owner, "ANCHOR_NONE")
+                       BX_TotemTip:ClearLines()
+                       BX_TotemTip:SetTotem(slot)
+                       return BX_TotemTip:NumLines() > 0 and BX_TotemTipTextLeft1:GetText() or nil
+                   end"#,
+            )
+            .unwrap();
+            let shown = |slot: &str| {
+                s.eval::<Option<String>>(&format!("return BX_Totem({slot})"))
+                    .unwrap_or_else(|e| panic!("SetTotem({slot}): {e}"))
+            };
+            for slot in ["1", "1.9", "'1'"] {
+                assert_eq!(shown(slot).as_deref(), Some("Searing Totem"), "{slot}");
+            }
+            for slot in ["2", "0", "0.5", "-1", "5", "2 ^ 32 + 1", "0 / 0", "2 ^ 31"] {
+                assert_eq!(shown(slot), None, "SetTotem({slot}) is no slot, no error");
+            }
+            let err = s
+                .run("BX_TotemTip:SetTotem('fire')")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("Usage: BX_TotemTip:SetTotem(slot)"), "{err}");
+            // 95.5 s plus 30 s against 100 s: 25500 ms, the whole seconds `GetTotemTimeLeft` gives.
+            assert_eq!(left_ms(95.5, 30_000, 100.0), 25_500);
+            assert_eq!(left_ms(95.5, 30_000, 200.0), 0);
+            assert_eq!(s.eval::<i64>("return GetTotemTimeLeft(1)").unwrap(), 25);
+        });
     }
 }

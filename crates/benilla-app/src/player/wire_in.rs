@@ -632,6 +632,10 @@ fn hand_over_driven(
     // The block is the new unit's from here (`[movement+0x44]`), put where that unit stands as it
     // is taken, however alike the last one's pose.
     player.driven.wrote = None;
+    // The activation queues an event on the unit taken, which lists it (`0x6ee910` -> `0x6eccf0`,
+    // `0x6ecd3f`), or keeps its live path, which keeps it listed; its update ends in a decision.
+    player.driven.unlisted = false;
+    player.driven.passed_over = false;
     let queue = std::mem::take(&mut player.driven.queue);
     let own_block = player.driven.block;
     let path = player.driven.path.take().map(|p| (p, player.driven.block));
@@ -1668,7 +1672,7 @@ fn apply_teleport(
             transports
                 .iter()
                 .find(|(_, g, .., store)| g.0 == guid && super::is_transport(store))
-                .map(|(boat, _, _, _, entity, _)| (*boat, entity, guid, local, yaw))
+                .map(|(boat, _, _, entity, _)| (*boat, entity, guid, local, yaw))
         });
     match (deck, boat, board) {
         (Some((_, local, local_yaw)), Some(boat), _) => {
@@ -1709,7 +1713,7 @@ fn seat_on_create_deck(
     transports: &super::TransportQuery,
     t: benilla_protocol::TransportPose,
 ) {
-    let Some((boat, guid, _, _, entity, _)) = transports
+    let Some((boat, guid, _, entity, _)) = transports
         .iter()
         .find(|(_, g, .., store)| g.0 == t.guid && super::is_transport(store))
     else {
@@ -1804,6 +1808,10 @@ fn apply_self_create(player: &mut Player, c: &SelfCreateMover, now_ms: u32) {
     player.mover_pitch = c.pitch;
     player.driven.block.pitch = c.pitch;
     player.driven.block.update_anchors(false);
+    // The create decides the body at once (`0x6e8397`) and lists it (`0x7b5020` at `0x6f1658`,
+    // `0x6f16cd`), still or not.
+    player.driven.unlisted = false;
+    player.driven.passed_over = false;
     player.create_deck = c.transport;
     // Our own create counts as a fall told (`0x73c2d6`), so the first landing is reported at any
     // drop (`0x73d4b8`).
@@ -3050,6 +3058,38 @@ mod control_tests {
         );
     }
 
+    /// A still body off the movers list is listed again as the reins come home: the activation
+    /// of the unit taken (`0x7291f3` -> `0x6ee870`), with no live path on it, queues the event
+    /// `0x6eccf0`, which lists it (`0x6ecd3f`), so its next update runs and ends in the swim
+    /// decision (`0x6f147f` -> `0x6f0bba`). The flush runs first (`0x6ee878`), so the queue holds
+    /// that fall alone (`0x6ee910`), and the hand-over's own mark lists it.
+    #[test]
+    fn the_reins_coming_home_list_a_still_body_again() {
+        use super::super::move_queue::MoveEvent;
+        let (mut world, _rx) = fixture();
+        {
+            let mut p = world.resource_mut::<Player>();
+            p.driven.last_ms = Some(1000);
+            p.driven.unlisted = true;
+            p.driven.passed_over = true;
+        }
+        hold(&mut world, VEHICLE, 0x9);
+        crate::vehicle::set_active_mover(&mut world, VEHICLE);
+        crate::vehicle::set_active_mover(&mut world, ME);
+        let p = world.resource::<Player>();
+        assert!(p.foreign_mover.is_none(), "our body is the mover again");
+        assert_eq!(
+            p.driven.queue.timed(),
+            [(1000, MoveEvent::FallTry)],
+            "the activation's fall, queued last on no path"
+        );
+        assert!(p.driven.path.is_none(), "no path on it");
+        assert!(
+            !p.driven.unlisted && !p.driven.passed_over,
+            "listed: its next update ends in a decision"
+        );
+    }
+
     /// The incoming mover's activation flushes its queue with (0, 0) (`0x6ee878` -> `0x6ed7e0`):
     /// our body's queued root, held while a vehicle moved, is applied and acked with our body the
     /// mover, after the store's claim (`0x729157`), and its move start is let go unsent
@@ -3677,17 +3717,24 @@ mod handover_tests {
             ),
             With<Embodied>,
         >,
-        own: Query<(&Transform, &Guid), Without<Embodied>>,
+        own: Query<
+            (
+                &Transform,
+                &Guid,
+                Option<&crate::transport::TransportRider>,
+                Option<&crate::vehicle::Passenger>,
+            ),
+            Without<Embodied>,
+        >,
         mut out: ResMut<Returned>,
         mut cam: ResMut<TestCam>,
     ) {
         let cam = &mut cam.0;
         let driven = body.single().ok();
-        let own_body = own.iter().find(|(_, g)| g.0 == ME).map(|(t, _)| OwnBody {
-            pos: t.translation,
-            yaw: t.rotation.to_euler(EulerRot::YXZ).0,
-            tail: None,
-        });
+        let own_body = own
+            .iter()
+            .find(|(_, g, ..)| g.0 == ME)
+            .map(|(t, _, rider, seat)| OwnBody::of(t, rider, seat));
         // The frame's packets in their handlers' step, then the movement idle's take-over.
         receive_messages(
             &time,
@@ -4927,6 +4974,81 @@ mod handover_tests {
         assert!(player.foreign_mover.is_none());
         assert!(player.modes.rooted, "our body takes back its own root");
         assert!(player.own_modes.is_none());
+    }
+
+    /// The ack's status is our body's own (`0x71eff7`): seated, the transport flag with the
+    /// vehicle's guid, our place on it and the seat (`0x987187`-`0x9871d8`), beside our world pose.
+    #[test]
+    fn a_root_and_a_speed_for_our_seated_body_are_acked_with_its_seat() {
+        let (mut app, me, eye, rx) = harness();
+        control(app.world_mut(), EYE, true);
+        app.world_mut().write_message(MoveModeMessage {
+            guid: ME,
+            counter: 2,
+            ..root(true)
+        });
+        app.world_mut().write_message(SpeedChangeMessage {
+            guid: ME,
+            kind: SpeedKind::Run,
+            counter: 3,
+            speed: 3.5,
+            arrival: 1,
+        });
+        app.world_mut().entity_mut(me).remove::<Embodied>().insert((
+            crate::vehicle::Passenger {
+                vehicle: EYE,
+                seat: 1,
+                state: crate::vehicle::SEATED,
+            },
+            crate::transport::TransportRider {
+                transport_guid: EYE,
+                local_pos: [0.5, 1.5, 2.5],
+                local_orientation: 0.25,
+                seat: 1,
+            },
+        ));
+        app.world_mut().entity_mut(eye).insert(Embodied);
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+
+        let tail = Some(benilla_protocol::TransportPose {
+            guid: EYE,
+            pos: benilla_protocol::wire::Vector3d {
+                x: 0.5,
+                y: 1.5,
+                z: 2.5,
+            },
+            orientation: 0.25,
+            seat: 1,
+        });
+        let status = (
+            move_flags::ROOT | move_flags::ON_TRANSPORT,
+            bevy_to_wow(Vec3::new(1.0, 2.0, 3.0)),
+            tail,
+        );
+        let acks: Vec<_> = rx
+            .try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::MoveModeAck {
+                    guid,
+                    counter,
+                    flags,
+                    pos,
+                    transport,
+                    ..
+                }
+                | ClientCommand::ForceSpeedAck {
+                    guid,
+                    counter,
+                    flags,
+                    pos,
+                    transport,
+                    ..
+                } => Some((guid, counter, (flags, pos, transport))),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acks, [(ME, 2, status), (ME, 3, status)]);
     }
 
     /// A root taken mid-fall off a spline is held off as a pending root (`0x98c4f0`), and its ack

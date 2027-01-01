@@ -195,7 +195,7 @@ pub(super) fn to_wow(v: Vec3) -> Vec3 {
 /// The flight's world test in WoW coordinates: where a segment first meets a body, and its
 /// fraction.
 pub(super) fn world_hit<'a>(
-    world: &'a benilla_world::collision::WorldCollision<'_, '_>,
+    world: &'a benilla_world::collision::WorldCollision<'_>,
 ) -> impl FnMut(Vec3, Vec3) -> Option<(Vec3, f32)> + 'a {
     move |a, b| {
         let (a, b) = (
@@ -203,7 +203,9 @@ pub(super) fn world_hit<'a>(
             benilla_assets::coords::wow_to_bevy(b.to_array()),
         );
         let (dir, len) = Dir3::new_and_length(b - a).ok()?;
-        let d = world.ray_body(a, dir, len)?.distance;
+        let d = world
+            .ray(a, dir, len, benilla_world::collision::GROUND)?
+            .distance;
         Some((to_wow(a + dir * d), d / len))
     }
 }
@@ -379,7 +381,7 @@ fn send_trajectory_casts_body(
         rigs,
         anim_data,
         anim_clock,
-        (mut ecs, pet_bar),
+        (mut ecs, pet_bar, index, stores, skill_lines, items),
     ): (
         ResMut<super::targeting::TrajectoryTargeting>,
         Option<Res<crate::spell::SpellModifiers>>,
@@ -398,7 +400,14 @@ fn send_trajectory_casts_body(
         )>,
         Option<Res<crate::creature_anim::AnimData>>,
         Option<Res<benilla_world::rig_anim::AnimClock>>,
-        (Commands, Option<Res<crate::ui_pet::PetBar>>),
+        (
+            Commands,
+            Option<Res<crate::ui_pet::PetBar>>,
+            Option<Res<crate::net::GuidIndex>>,
+            Query<&crate::net::ObjectStore>,
+            Option<Res<crate::ui_spellbook::SkillLines>>,
+            Option<Res<crate::items::Items>>,
+        ),
     ),
 ) {
     let now = time.elapsed_secs_f64();
@@ -584,10 +593,29 @@ fn send_trajectory_casts_body(
             refused.push((cast, Some(NOT_READY)));
             continue;
         }
-        let level = store.and_then(|s| s.0.unit_level()).unwrap_or(0);
-        let cast_ms = spells.as_deref().map_or(0, |s| match mods.as_deref() {
-            Some(m) => s.cast_time_unclamped_ms(def, level, m),
-            None => s.cast_time_unclamped_ms(def, level, &Default::default()),
+        // A release is a second cast attempt (`0x80de60` -> `0x80cce0`), so it clicks again (`0x80d6de`-`0x80d70f`).
+        if freed {
+            let click = crate::spell::CastSound::of_spell(def);
+            ecs.queue(move |world: &mut World| click.play(world));
+        }
+        // The trajectory test's cast time (`0x809f80` -> `0x809fd5` -> `0x7ff180`), unclamped.
+        let lookup = |guid: u64| {
+            let &entity = index.as_deref()?.0.get(&guid)?;
+            stores.get(entity).ok().map(|s| &s.0)
+        };
+        let cast_ms = spells.as_deref().map_or(0, |s| {
+            let facts = crate::spell::unit_cast_facts(
+                def,
+                cast.spell_id,
+                store.map_or(0, |s| s.0.unit_pet_number()),
+                own.iter().next(),
+                pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
+                skill_lines.as_deref().map(|s| &*s.catalog),
+                Some(&s.catalog),
+                &lookup,
+                items.as_deref(),
+            );
+            s.cast_time(def, &spell_mods, &facts, true)
         });
         let stages = visuals.as_deref().and_then(|v| {
             v.0.stages(crate::creature_anim::spell_visual::spell_visual_id(def))
@@ -1025,14 +1053,11 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         app.add_message::<crate::creature_anim::CastEvent>()
             .add_message::<crate::creature_anim::AnimSoundEvent>();
-        app.init_resource::<benilla_world::collision::MoverTraceExclusions>();
         app.add_plugins((
             bevy::transform::TransformPlugin,
             bevy::asset::AssetPlugin::default(),
-            avian3d::prelude::PhysicsPlugins::new(PostUpdate),
         ));
         app.init_asset::<Mesh>()
-            .init_resource::<benilla_world::collision::ColliderEpoch>()
             .init_resource::<crate::creature_anim::PlaySeq>();
         app.finish();
         app.cleanup();
@@ -1193,9 +1218,11 @@ mod tests {
                 spell_id: SIGNAL_SHOT,
                 count: 1,
             });
+        crate::sound::ui::played::take();
         app.update();
         assert!(sent.try_recv().is_err(), "the held press sends nothing");
         assert_eq!(seen(&app), "", "the held press runs no selection update");
+        assert!(crate::sound::ui::played::take().is_empty());
         app.world_mut()
             .write_message(crate::creature_anim::AnimSoundEvent {
                 entity: mover,
@@ -1206,6 +1233,11 @@ mod tests {
                 effect: None,
             });
         app.update();
+        // The release is a second cast attempt (`0x80de60`), which clicks.
+        assert_eq!(
+            crate::sound::ui::played::take(),
+            ["KitName(\"GAMESPELLACTIVATE\")"]
+        );
         assert!(matches!(
             sent.try_recv(),
             Ok(crate::net::ClientCommand::PetCastTrajectory { spell_id, .. }) if spell_id == SIGNAL_SHOT
@@ -1214,6 +1246,98 @@ mod tests {
             seen(&app),
             "ACTIONBAR_UPDATE_STATE,CURRENT_SPELL_CAST_CHANGED,ACTIONBAR_UPDATE_COOLDOWN,SPELL_UPDATE_COOLDOWN,PET_BAR_UPDATE_COOLDOWN"
         );
+    }
+
+    /// `0x809fcc`-`0x809fe1`, `0x80a05f`: an aimed press is held for its animation when its live, unclamped cast time is at or below zero, and sent at once otherwise.
+    #[test]
+    fn an_aimed_press_is_held_by_its_live_cast_time() {
+        use benilla_protocol::field as f;
+        // Our speed, the mover's, and the mover's pet number.
+        for (name, base_ms, attributes, speeds, pet_number, held) in [
+            ("a cast time", 1500, 0, (1.0f32, 1.0f32), 0, false),
+            ("below zero", -100, 0, (1.0, 1.0), 0, true),
+            ("hasted to nothing", 1, 0, (0.3, 1.0), 0, true),
+            ("a ranged instant", 0, 0x2, (1.0, 1.0), 0, false),
+            ("a numbered mover, our haste", 1, 0, (0.3, 1.0), 7, false),
+            ("a numbered mover, its haste", 1, 0, (1.0, 0.3), 7, true),
+        ] {
+            let (mut app, sent, mover) = trajectory_signal_app(true, true);
+            let world = app.world_mut();
+            {
+                let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+                let def = benilla_formats::SpellDisplay {
+                    visual: SIGNAL_VISUAL,
+                    missile: SIGNAL_MISSILE,
+                    speed: 24.0,
+                    flies_aim: true,
+                    casting_time_index: 7,
+                    attributes,
+                    ..Default::default()
+                };
+                spells.catalog = benilla_formats::SpellCatalog::from_displays(
+                    [(SIGNAL_SHOT, def)].into_iter().collect(),
+                );
+                spells.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(
+                    7,
+                    benilla_formats::SpellCastTime {
+                        base_ms,
+                        per_level_ms: 0,
+                        minimum_ms: -1000,
+                    },
+                )]);
+            }
+            let store = |pairs: &[(u16, u32)]| {
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs))
+            };
+            world.entity_mut(mover).insert(store(&[
+                (f::FIELD_OBJECT_TYPE, 0x9),
+                (f::FIELD_UNIT_PETNUMBER, pet_number),
+                (f::FIELD_UNIT_MOD_CAST_SPEED, speeds.1.to_bits()),
+            ]));
+            let me = world.resource::<crate::net::GuidIndex>().0[&SIGNAL_ME];
+            world.entity_mut(me).insert(store(&[
+                (f::FIELD_OBJECT_TYPE, 0x19),
+                (f::FIELD_UNIT_MOD_CAST_SPEED, speeds.0.to_bits()),
+                (f::FIELD_UNIT_SUMMON, SIGNAL_PET as u32),
+                (f::FIELD_UNIT_SUMMON + 1, (SIGNAL_PET >> 32) as u32),
+            ]));
+            world
+                .resource_mut::<crate::vehicle::TrajectoryCasts>()
+                .0
+                .push(crate::vehicle::TrajectoryCast {
+                    caster: SIGNAL_PET,
+                    spell_id: SIGNAL_SHOT,
+                    count: 1,
+                });
+            app.update();
+            let casts = sent
+                .try_iter()
+                .filter(|c| {
+                    matches!(
+                        c,
+                        ClientCommand::PetCastTrajectory { spell_id, .. } if *spell_id == SIGNAL_SHOT
+                    )
+                })
+                .count();
+            assert_eq!(casts, usize::from(!held), "{name}");
+            app.world_mut()
+                .write_message(crate::creature_anim::AnimSoundEvent {
+                    entity: mover,
+                    ident: *b"$CSL",
+                    data: 0,
+                    anim_id: 0,
+                    pos: None,
+                    effect: None,
+                });
+            app.update();
+            assert_eq!(
+                sent.try_iter()
+                    .filter(|c| matches!(c, ClientCommand::PetCastTrajectory { .. }))
+                    .count(),
+                usize::from(held),
+                "{name}, at the release"
+            );
+        }
     }
 
     /// `0x808b7f` -> `0x8054f0` -> `0x8055b5`: a refused aimed pet cast runs the selection update for our controlled unit with a non-zero count alone.

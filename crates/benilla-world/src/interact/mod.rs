@@ -1,6 +1,6 @@
 //! What the player is pointing at: the identity of every pickable world thing ([`WorldObject`]),
 //! the world click gestures, and the ray caster ([`pick`]), which casts against resident geometry
-//! so colliderless props that a physics ray misses still pick.
+//! so props that nothing collides with still pick.
 //!
 //! The consolidated render lanes draw many placements with no entity per placement, so a pick
 //! declaration takes three shapes: [`PickMesh`] or [`PickBox`] on an entity, [`PickBlob`] members

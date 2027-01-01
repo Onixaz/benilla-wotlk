@@ -195,13 +195,6 @@ pub(super) fn setup_lighting(
     });
 }
 
-/// The reference's HSV value-only scale (V × f), used by the ocean depth ramp. With H and S fixed
-/// it scales every channel by `f`, so it is exactly a plain multiply. Deviation: no 8-bit repack
-/// (`×255 + 512 >> 14`), because this light lane is float end to end.
-fn hsv_value_scale(c: [f32; 3], f: f32) -> [f32; 3] {
-    [c[0] * f, c[1] * f, c[2] * f]
-}
-
 pub(super) fn update_time_lighting(
     world_time: Res<super::WorldTime>,
     sampler: Option<Res<LightSampler>>,
@@ -257,8 +250,8 @@ pub(super) fn update_time_lighting(
     // The map must be the current continent: `Light.dbc` spheres are filtered by continent, and
     // the wrong map falls back to the other continent's global light.
     let map = current_map.as_ref().map_or(0, |m| m.0);
-    // Submerged, the underwater `LightParams` (slot 1) replaces the atmosphere for every consumer;
-    // the reference switches the active param and draws no overlay.
+    // Submerged, the liquid's `LightID` row or the underwater `LightParams` slot replaces the
+    // atmosphere for every consumer; the reference draws no overlay.
     let submerged = eye_liquid.submersion();
     // A ghost's atmosphere is `LightParams` slot 4, the death profile, at once.
     let ghost = viewer.ghost;
@@ -285,6 +278,7 @@ pub(super) fn update_time_lighting(
                     ghost,
                     view.farclip,
                     &live,
+                    eye_liquid.light(),
                 )
             };
             let clear = blend(false);
@@ -327,15 +321,9 @@ pub(super) fn update_time_lighting(
         room.rate *= 2.0;
     }
     let moon02 = daynight::moon02_state(day_f);
-    // The ocean depth ramp, ocean only: ambient (`DNState+0x178`) × `fac1` down to 0.5 and diffuse
-    // (`+0x174`) × `fac2` down to 0.75 over the first 30 yd. The block's fog-colour commit is dead,
-    // overwritten from the bands.
-    let (fac1, fac2) = submerged
-        .ocean_depth_factors(eye_liquid.eye_z())
-        .unwrap_or((1.0, 1.0));
     let resolved = WowLighting {
-        ambient: hsv_value_scale(atmo.ambient, fac1),
-        diffuse: hsv_value_scale(atmo.sun_diffuse, fac2),
+        ambient: atmo.ambient,
+        diffuse: atmo.sun_diffuse,
         spec: atmo.sun_color, // row 9, the specular colour
         sun_dir,
         celestial_dir,
@@ -417,8 +405,7 @@ pub(super) fn update_time_lighting(
         *last_dump = key;
         let b = |c: [f32; 3]| [c[0] * 255.0, c[1] * 255.0, c[2] * 255.0].map(|v| v.round() as i32);
         eprintln!(
-            // The tail prints the ocean ramp's factors and the eye depth they came from.
-            "[light] map {map} at ({:.1}, {:.1}, {:.1}) minute {minute} ({source:?}) ambient {:?} diffuse {:?} spec {:?} sun_dir {:.3} fog {:?} start/end {:.0}/{:.0} submersion {submerged:?} eye_z {:.1} ocean_fac {:.4}/{:.4}",
+            "[light] map {map} at ({:.1}, {:.1}, {:.1}) minute {minute} ({source:?}) ambient {:?} diffuse {:?} spec {:?} sun_dir {:.3} fog {:?} start/end {:.0}/{:.0} submersion {submerged:?} liquid_light {}",
             wow_pos[0],
             wow_pos[1],
             wow_pos[2],
@@ -429,9 +416,7 @@ pub(super) fn update_time_lighting(
             b(resolved.fog_color),
             resolved.fog_start,
             resolved.fog_end,
-            eye_liquid.eye_z(),
-            fac1,
-            fac2,
+            eye_liquid.light(),
         );
     }
 }
@@ -460,69 +445,6 @@ pub(super) fn apply_sky_backdrop(
     // The buffer holds gamma bytes, so the clear writes the DBC value raw (`linear_rgb` converts
     // nothing); the frame's one decode is the FFXGlow combine.
     clear.0 = Color::linear_rgb(color[0], color[1], color[2]);
-}
-
-#[cfg(test)]
-mod ocean_ramp_tests {
-    use super::hsv_value_scale;
-
-    /// A textbook `RGB → HSV → RGB` round trip, the reference's detour written out.
-    fn round_trip_v_scale(c: [f32; 3], f: f32) -> [f32; 3] {
-        let (r, g, b) = (c[0], c[1], c[2]);
-        let max = r.max(g).max(b);
-        let min = r.min(g).min(b);
-        let v = max;
-        let sat = if max == 0.0 { 0.0 } else { (max - min) / max };
-        let hue = if max == min {
-            0.0
-        } else if max == r {
-            60.0 * (((g - b) / (max - min)) % 6.0)
-        } else if max == g {
-            60.0 * ((b - r) / (max - min) + 2.0)
-        } else {
-            60.0 * ((r - g) / (max - min) + 4.0)
-        };
-        // V *= f, H and S untouched, as the reference's scale does.
-        let v = v * f;
-        // HSV -> RGB
-        let cc = v * sat;
-        let x = cc * (1.0 - (((hue / 60.0) % 2.0) - 1.0).abs());
-        let m = v - cc;
-        let (r1, g1, b1) = match (hue / 60.0).floor() as i32 {
-            0 => (cc, x, 0.0),
-            1 => (x, cc, 0.0),
-            2 => (0.0, cc, x),
-            3 => (0.0, x, cc),
-            4 => (x, 0.0, cc),
-            _ => (cc, 0.0, x),
-        };
-        [r1 + m, g1 + m, b1 + m]
-    }
-
-    /// The value-only scale equals a plain multiply, greys and black (hue undefined) included.
-    #[test]
-    fn the_hsv_detour_is_a_plain_multiply() {
-        let colours = [
-            [0.8, 0.4, 0.1],
-            [0.1, 0.1, 0.1],
-            [0.0, 0.0, 0.0],
-            [1.0, 1.0, 1.0],
-            [0.2, 0.9, 0.55],
-            [0.0, 0.3, 0.7],
-        ];
-        for c in colours {
-            for f in [1.0f32, 0.875, 0.75, 0.5] {
-                let want = round_trip_v_scale(c, f);
-                let got = hsv_value_scale(c, f);
-                for i in 0..3 {
-                    assert!(
-                        (want[i] - got[i]).abs() < 1e-6,
-                        "{c:?} × {f}: HSV round trip {want:?} vs multiply {got:?}"
-                    );
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -688,6 +610,106 @@ mod tests {
             assert_eq!(ramp.t(), 0.0);
             assert_eq!(lighting.wmo_fog_color, lighting.fog_color);
             assert_eq!(lighting.wmo_fog_end, lighting.fog_end);
+        }
+    }
+
+    /// Under a lake, an ocean or a `LightID` liquid, in a storm, the resolved light is that liquid's
+    /// own sample at the eye: no darkening with depth (`0x7f3350`), no storm blend over a `LightID`
+    /// row (`0x7f3331`).
+    #[test]
+    fn a_liquid_lights_the_eye_without_depth_darkening() {
+        use crate::liquid::{LiquidSource, WaterChunkInfo};
+        use benilla_assets::coords::wow_to_bevy;
+        use benilla_formats::{LiquidKind, Submersion};
+
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::Chain::open(&data).expect("open the patch chain");
+        let catalog = benilla_formats::LightCatalog::load(&mut chain).expect("load the lights");
+        // A surface at 0, so the deep eye is under sea level too.
+        let [x, y, surface] = [-9464.0_f32, 62.0, 0.0];
+
+        for (kind, light_id) in [
+            (LiquidKind::Still, 0),
+            (LiquidKind::Ocean, 0),
+            (LiquidKind::Magma, 6),
+        ] {
+            let mut storm = crate::weather::WeatherState::default();
+            storm.sky_density = 1.0;
+            let mut app = App::new();
+            app.init_resource::<super::super::WorldTime>()
+                .init_resource::<DebugState>()
+                .init_resource::<crate::liquid::Underwater>()
+                .init_resource::<crate::liquid::SubmergedEye>()
+                .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
+                .init_resource::<crate::view::Viewer>()
+                .init_resource::<crate::view::ViewDistance>()
+                .init_resource::<Time>()
+                .init_resource::<crate::wmo_portal::CameraWmoFog>()
+                .init_resource::<WmoCrossfade>()
+                .init_resource::<GameClock>()
+                .init_resource::<WowLighting>()
+                .init_resource::<super::super::LightOverrides>()
+                .insert_resource(storm)
+                .insert_resource(LightSampler(
+                    benilla_formats::LightCatalog::load(&mut chain).expect("load the lights"),
+                ))
+                .add_systems(
+                    Update,
+                    (crate::liquid::detect_submersion, update_time_lighting).chain(),
+                );
+            let corners = [[-9.0, -9.0], [9.0, -9.0], [-9.0, 9.0], [9.0, 9.0]];
+            let mut water = WaterChunkInfo::new(
+                LiquidSource::AdtChunk,
+                kind,
+                [2, 2],
+                corners.map(|[dx, dy]| [x + dx, y + dy, surface]).to_vec(),
+                vec![true],
+            );
+            water.light_id = light_id;
+            app.world_mut().spawn(water);
+            let camera = app
+                .world_mut()
+                .spawn((WorldCamera, Projection::default()))
+                .id();
+
+            for depth in [1.0, 25.0] {
+                let eye = [x, y, surface - depth];
+                let at = Transform::from_translation(wow_to_bevy(eye));
+                app.world_mut()
+                    .entity_mut(camera)
+                    .insert((at, GlobalTransform::from(at)));
+                app.update();
+                let submersion = match kind {
+                    LiquidKind::Magma => Submersion::Magma,
+                    _ => Submersion::Water,
+                };
+                let farclip = app.world().resource::<crate::view::ViewDistance>().farclip;
+                let want = catalog.sample_blended_with(
+                    0,
+                    eye,
+                    1440,
+                    // A `LightID` row is the same clear or storm; plain water is the full storm.
+                    true,
+                    submersion,
+                    false,
+                    farclip,
+                    &[],
+                    light_id,
+                );
+                let lighting = app.world().resource::<WowLighting>();
+                for i in 0..3 {
+                    let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+                    assert!(
+                        near(lighting.ambient[i], want.ambient[i])
+                            && near(lighting.diffuse[i], want.sun_diffuse[i]),
+                        "{kind:?} {depth} yd: {:?}/{:?}, want {:?}/{:?}",
+                        lighting.ambient,
+                        lighting.diffuse,
+                        want.ambient,
+                        want.sun_diffuse
+                    );
+                }
+            }
         }
     }
 }

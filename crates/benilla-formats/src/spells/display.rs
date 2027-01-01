@@ -545,6 +545,11 @@ impl SpellDisplay {
         self.attributes & ATTR_RANGED != 0
     }
 
+    /// `Attributes & 0x40000`: holding this cast leaves the weapons as they are (`0x738315`).
+    pub fn leaves_sheath_while_cast(&self) -> bool {
+        self.attributes & 0x0004_0000 != 0
+    }
+
     /// `AttributesEx3 & 0x8000`: damage floats melee white, not spell gold; set on the basic ranged
     /// shots (Auto Shot, Shoot Bow, Throw, wand Shoot).
     pub fn melee_white_damage(&self) -> bool {
@@ -618,14 +623,23 @@ impl SpellDisplay {
         self.effects[0] == SPELL_EFFECT_ATTACK
     }
 
-    /// The tooltip skips its cast-time and cooldown line for a passive or `Effect[0]` 47 or 78;
-    /// [`Self::passive`] must keep reading the attribute alone.
+    /// The tooltip's cast/cooldown line gate (`0x6239ae`, `0x624432`-`0x624457`): passive, `Effect[0]` 47 or 78, or `Attributes & 0x20` with effect 53, 24, 157 or 59 in any slot; [`Self::passive`] must keep reading the attribute alone.
     pub fn tooltip_omits_cast_line(&self) -> bool {
         self.passive
             || matches!(
                 self.effects[0],
                 SPELL_EFFECT_TRADE_SKILL | SPELL_EFFECT_ATTACK
             )
+            || (self.attributes & SPELL_ATTR_IS_TRADESKILL != 0
+                && self.effects.iter().any(|&e| {
+                    matches!(
+                        e,
+                        SPELL_EFFECT_ENCHANT_ITEM
+                            | SPELL_EFFECT_CREATE_ITEM
+                            | SPELL_EFFECT_CREATE_ITEM_2
+                            | SPELL_EFFECT_CREATE_RANDOM_ITEM
+                    )
+                }))
     }
 
     /// No tooltip range cell: tested before the range lookup, an on-next-swing spell or

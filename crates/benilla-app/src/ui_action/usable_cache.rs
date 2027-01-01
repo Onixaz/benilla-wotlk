@@ -26,6 +26,7 @@ use crate::spell::aura_waiver::{
     SPELL_AURA_ABILITY_IGNORE_AURASTATE, SPELL_AURA_MOD_IGNORE_SHAPESHIFT,
 };
 use crate::spell::{usable, Cooldowns};
+use crate::ui_battlefield::INSTANCE_TYPE_ARENA;
 
 use super::{PlayerActions, Spells};
 
@@ -209,12 +210,13 @@ pub(crate) struct UsableInputs<'w, 's> {
 #[derive(SystemParam)]
 pub(crate) struct UsableWorld<'w> {
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
-    /// `Map.dbc`, whose instance type `IsUsableItem`'s arena leg reads (`0x51c538`).
+    /// `Map.dbc`, whose instance type the walk's map legs (`0x80b699`) and `IsUsableItem`'s arena
+    /// leg (`0x51c538`) read.
     maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     combo: Option<Res<'w, crate::spell::ComboPoints>>,
     auto: crate::spell::AutoChecks<'w>,
-    /// The client-control flag a slot with no spell reads (`0x5aa063`).
+    /// The client-control flag a slot with no spell (`0x5aa063`) and the walk (`0x80b6d6`) read.
     control: Option<Res<'w, crate::net::ControlFlag>>,
     /// The creature cache the target leg's assist check and party test read.
     names: Option<Res<'w, crate::names::NameCache>>,
@@ -308,10 +310,11 @@ pub(crate) struct Reads<'a, 'w, 's> {
     /// The player's and the pet's combo points on the target.
     combo: (u8, u8),
     pending: Option<&'a crate::pending_item_ops::PendingItemOps>,
-    /// Whether we hold the client's control (`0xbcfb8c`), which a slot with no spell needs.
+    /// Whether we hold the client's control (`0xbcfb8c`).
     control: bool,
-    /// Whether we stand in an arena, for the item slots' arena leg (`0x5a9f03`).
-    in_arena: bool,
+    /// The current map's `Map.dbc` instance type, for the map legs and the item slots' arena leg
+    /// (`0x5a9f03`).
+    instance_type: Option<u32>,
     /// `autoSelfCast`, for the target leg's fallback to the player.
     auto_self_cast: bool,
     names: Option<&'a crate::names::NameCache>,
@@ -320,11 +323,15 @@ pub(crate) struct Reads<'a, 'w, 's> {
 impl UsableWorld<'_> {
     /// Whether the player stands in an arena, `Map.dbc` instance type 4.
     pub(crate) fn in_arena(&self) -> bool {
-        const INSTANCE_TYPE_ARENA: u32 = 4;
+        self.instance_type() == Some(INSTANCE_TYPE_ARENA)
+    }
+
+    /// The current map's `Map.dbc` instance type, `None` without a row.
+    fn instance_type(&self) -> Option<u32> {
         let (Some(map), Some(maps)) = (self.map.as_deref(), self.maps.as_deref()) else {
-            return false;
+            return None;
         };
-        maps.0.instance_type(map.0) == Some(INSTANCE_TYPE_ARENA)
+        maps.0.instance_type(map.0)
     }
 }
 
@@ -416,7 +423,7 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             combo,
             pending: self.pending,
             control: self.world.control.as_deref().is_none_or(|c| c.0),
-            in_arena: self.world.in_arena(),
+            instance_type: self.world.instance_type(),
             auto_self_cast: self.world.auto.self_cast(),
             names: self.world.names.as_deref(),
         })
@@ -517,6 +524,9 @@ impl Reads<'_, '_, '_> {
             auto_unshift: self.auto_unshift,
             place: self.place.0,
             swim_status: Some(self.swim_status),
+            instance_type: self.instance_type,
+            has_control: self.control,
+            ignore_control: false,
         }
     }
 
@@ -688,7 +698,9 @@ impl Reads<'_, '_, '_> {
                 });
                 // The arena leg (`0x5a9f03`-`0x5a9f8d`), as `IsUsableItem`'s. It runs after the
                 // held count and the on-hold test in the reference; each refusal reads the same.
-                if self.in_arena && template.is_some_and(usable::arena_refuses) {
+                if self.instance_type == Some(INSTANCE_TYPE_ARENA)
+                    && template.is_some_and(usable::arena_refuses)
+                {
                     return Usable::default();
                 }
                 let ctx = self.ctx(store);
@@ -743,6 +755,9 @@ impl Reads<'_, '_, '_> {
             predicted: self.predicted,
             runes: None,
             place: self.place.1,
+            instance_type: self.instance_type,
+            has_control: self.control,
+            ignore_control: false,
             // The pet's bit is not kept: its walk passes the water legs.
             swim_status: None,
             combo_points: self.combo.1,
@@ -1327,6 +1342,59 @@ pub(crate) mod tests {
             "the word without the bit"
         );
         assert_eq!(ready(&mut world, true, swimming), (true, false));
+    }
+
+    /// The stance bar's walk (`0x53d10c`) passes the player as caster and no target, so the
+    /// locked one: the required and excluded aura spells read each one's own auras.
+    #[test]
+    fn a_stance_reads_the_aura_spells_of_the_player_and_the_target() {
+        const MARK: u32 = 6788;
+        const FOE: u64 = 0x77;
+        // In bar order: the player needs it, the player bars it, the target needs it, the target
+        // bars it.
+        let asks: [fn(&mut SpellDisplay); 4] = [
+            |d| d.caster_aura_spell = MARK,
+            |d| d.exclude_caster_aura_spell = MARK,
+            |d| d.target_aura_spell = MARK,
+            |d| d.exclude_target_aura_spell = MARK,
+        ];
+        let rows = (1u32..)
+            .zip(asks)
+            .map(|(id, set)| {
+                let mut d = SpellDisplay {
+                    shapeshift_form: Some(id),
+                    stance_bar_order: id as i32,
+                    ..Default::default()
+                };
+                set(&mut d);
+                (id, d)
+            })
+            .collect();
+        let mut world = world(rows, &[1, 2, 3, 4], &[(FIELD_UNIT_HEALTH, 100)]);
+        let foe = world
+            .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_UNIT_HEALTH, 100),
+            ])))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(FOE, foe);
+        world.resource_mut::<crate::target::Selection>().guid = Some(FOE);
+        edit_step(ListEdit::Rebuild)(&mut world);
+        let mut usable = |holder: Option<u64>| -> Vec<bool> {
+            for guid in [ME, FOE] {
+                let unit = world.resource::<crate::net::GuidIndex>().0[&guid];
+                let held: &[u32] = if holder == Some(guid) { &[MARK] } else { &[] };
+                crate::unit_auras::set_auras_for_test(&mut world, unit, held);
+            }
+            step(Pass::Full)(&mut world);
+            let caches = world.resource::<UsableCaches>();
+            caches.stances.iter().map(|e| e.usable.usable).collect()
+        };
+        assert_eq!(usable(None), [false, true, false, true], "nobody holds it");
+        assert_eq!(usable(Some(ME)), [true, false, false, true], "the player");
+        assert_eq!(usable(Some(FOE)), [false, true, true, false], "the target");
     }
 
     /// The registrar's stance list (`0x542030`): admitted by a form or the force bit, never the

@@ -1,6 +1,5 @@
 //! The avatar, the camera and their input: free-fly until the server places us, then third-person
-//! control of our body, a kinematic capsule over avian's `MoveAndSlide`, streamed to the server as
-//! the active mover. The cursor is [`crate::cursor`]'s; this module only hides it for mouselook.
+//! control of our body, streamed to the server as the active mover. The cursor is [`crate::cursor`]'s; this module only hides it for mouselook.
 //!
 //! As in 1.12, right-drag turns the character, left-drag orbits the camera, both buttons run
 //! forward steering like a right-drag, and the wheel zooms within `cameraDistanceMax`; the
@@ -212,16 +211,13 @@ pub(super) type BodyQuery<'w, 's> = Query<
 >;
 
 /// The streamed objects a ride, the board and the deck carry ([`ride`]) resolve by guid or
-/// entity; [`is_transport`] picks the ones the board and the deck list take. `ColliderAabb` is for
-/// the ride trace: avian refreshes it in `FixedPostUpdate`, before `tick_transports` moves the
-/// deck in `Update`, so the broad-phase box lags its deck by a frame.
+/// entity; [`is_transport`] picks the ones the board and the deck list take.
 pub(super) type TransportQuery<'w, 's> = Query<
     'w,
     's,
     (
         &'static Transform,
         &'static crate::net::Guid,
-        Option<&'static avian3d::prelude::ColliderAabb>,
         Option<&'static crate::transport::TransportHull>,
         Entity,
         &'static crate::net::ObjectStore,

@@ -498,6 +498,8 @@ pub(crate) struct SkinInputs<'w, 's> {
     names: Option<Res<'w, crate::names::NameCache>>,
     /// `SkillLineAbility`/`SkillLine`, for the skinning spell's skill value.
     skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    /// The worn weapons' templates, for the rank's weapon-skill swap (`0x6d4920`).
+    items: Option<Res<'w, crate::items::Items>>,
 }
 
 impl SkinInputs<'_, '_> {
@@ -525,11 +527,6 @@ impl SkinInputs<'_, '_> {
     ) -> Option<(String, i32)> {
         let spells = self.spells.as_deref()?;
         let d = spells.catalog.get(spell_id);
-        let skill = crate::spell::spell_skill_value(
-            me,
-            self.skill_lines.as_ref().map(|s| &*s.catalog),
-            spell_id,
-        );
         let min = d.map_or(0, |d| {
             d.effects
                 .iter()
@@ -539,7 +536,15 @@ impl SkinInputs<'_, '_> {
                         .spell_mods
                         .as_deref()
                         .map(|m| m as &dyn benilla_formats::SpellMods);
-                    benilla_formats::effect_points_int(d, slot, skill, mods).0
+                    let level = crate::spell::player_spell_level(
+                        d,
+                        spell_id,
+                        me,
+                        self.skill_lines.as_ref().map(|s| &*s.catalog),
+                        Some(&spells.catalog),
+                        self.items.as_deref(),
+                    );
+                    benilla_formats::effect_points_int(d, slot, level, mods).0
                 })
         });
         let level = store.0.unit_level().unwrap_or(0) as i32;
@@ -633,15 +638,22 @@ impl Dispatch<'_, '_> {
         self.stores.get(me).ok().map(|(s, _)| s)
     }
 
-    /// The click's attack gate (`0x729a70`): dead, charmed, flags, then mounted only when the
+    /// The click's silent gate on us (`0x729a70`): dead or ghost, then mounted only when the
     /// auto-dismount check (`0x71b0c0`) refuses.
-    fn attack_blocked(&self) -> bool {
+    fn attack_gate_refuses(&self) -> bool {
+        self.self_store()
+            .is_some_and(|s| s.0.is_dead_or_ghost() || self.mounted_gate().refuses(s))
+    }
+
+    /// The attack validator's actor ladder (`0x72bdb0`), as the key of its `ERR_ATTACK_*` line. The
+    /// click shows it (`0x73151c`, message switch 1); the walk's end says nothing, its combat enter
+    /// (`0x71b1e0`) never reaching the validator.
+    fn actor_refusal(&self) -> Option<&'static str> {
         crate::ui_action::attack_actor_blocked(
             self.self_store(),
             self.me().map(|(_, g, _)| g),
             self.mounted_gate(),
         )
-        .is_some()
     }
 
     /// The max range of `spell` toward `target` (`0x802c30`), if the spell tables are loaded.
@@ -1303,14 +1315,14 @@ impl Dispatch<'_, '_> {
         }
     }
 
-    /// `0x6ddbb0`: the NPC-service ladder. Out of the unit's interact reach it walks there when
-    /// `walk`, returning before the ladder and the gesture, and otherwise sends nothing.
-    fn talk(&mut self, entity: Entity, guid: u64, in_reach: bool, walk: bool) {
+    /// `0x6ddbb0`: the NPC-service ladder. Out of the unit's interact reach it returns before the
+    /// ladder and the gesture: walking there when `walk`, else with `ERR_TOO_FAR_TO_INTERACT`.
+    fn talk(&mut self, entity: Entity, guid: u64, walk: bool) {
         let Some(cancels) = self.unshift_to_talk() else {
             return;
         };
         if cancels.is_empty() {
-            self.talk_past_the_form(entity, guid, in_reach, walk);
+            self.talk_past_the_form(entity, guid, walk);
             return;
         }
         debug!("leaves the form first ({cancels:?})");
@@ -1320,17 +1332,25 @@ impl Dispatch<'_, '_> {
                 crate::ui_shapeshift::cancel_aura_step(w, spell_id);
             }
             crate::ui_script::live::in_turn(w, move |w: &mut World| {
-                let ran = w.run_system_cached_with(talk_step, (entity, guid, in_reach, walk));
+                let ran = w.run_system_cached_with(talk_step, (entity, guid, walk));
                 crate::ui_cast::step_ran(ran, "an NPC talk past its form leave");
             });
             crate::ui_script::live::fire_handler_events(w);
         });
     }
 
-    /// The NPC-service ladder past its form leg (`0x6ddc06`): the walk, the service and the gesture.
-    fn talk_past_the_form(&mut self, entity: Entity, guid: u64, in_reach: bool, walk: bool) {
-        if !in_reach {
+    /// The NPC-service ladder past its form leg (`0x6ddc06`): the range test, the service and the
+    /// gesture.
+    fn talk_past_the_form(&mut self, entity: Entity, guid: u64, walk: bool) {
+        // Measured here (`0x6ddc94`-`0x6ddcaf`), not read off the cursor, which grays only a unit
+        // it has a service cursor for.
+        let out_of_reach = self.stores.get(entity).is_ok_and(|(s, _)| {
+            let reach_sq = cursor_mode::unit_interact_reach_sq(s);
+            self.dist_sq(entity).is_some_and(|d2| d2 > reach_sq)
+        });
+        if out_of_reach {
             if walk {
+                // A walk that does not start shows no range line either (`0x6ddcb1`).
                 let reach = self
                     .stores
                     .get(entity)
@@ -1342,6 +1362,9 @@ impl Dispatch<'_, '_> {
                     crate::player::Subject::Unit { dead: false },
                     crate::player::talk_stop(reach),
                 );
+            } else {
+                self.feedback
+                    .line(crate::ui_action::UiError::key("ERR_TOO_FAR_TO_INTERACT"));
             }
             return;
         }
@@ -1479,11 +1502,8 @@ impl Dispatch<'_, '_> {
 }
 
 /// The NPC talk past its form leave, at its step after the drop's listeners.
-fn talk_step(
-    In((entity, guid, in_reach, walk)): In<(Entity, u64, bool, bool)>,
-    mut dispatch: Dispatch,
-) {
-    dispatch.talk_past_the_form(entity, guid, in_reach, walk);
+fn talk_step(In((entity, guid, walk)): In<(Entity, u64, bool)>, mut dispatch: Dispatch) {
+    dispatch.talk_past_the_form(entity, guid, walk);
 }
 
 /// [`act_on_right_click`]'s object leg, on the press pick: select it, then [`interact`]
@@ -1535,7 +1555,8 @@ enum Select<'a, 'w> {
 /// skin, or the `UNIT_NPC_FLAGS` ladder ([`service_arm`]); only the click selects first, and the
 /// attack leg of an [`Interact`] selects through StartAttack. The range gray (`unable`) suppresses
 /// every send but attack, which the server holds until in reach, and skin, whose cast attempt refuses it itself (`0x6d6fb4`); with Click to Move on, each
-/// dispatcher walks there instead (the auto-interact test is their approach flag).
+/// dispatcher walks there instead (the auto-interact test is their approach flag). The NPC talk
+/// measures its own range.
 fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
     let (hovered, hovered_object, cursor) = (&press.hovered, &press.object, &press.cursor);
     let walk = dispatch.auto.can_auto_interact();
@@ -1766,8 +1787,15 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
     };
     match branch {
         UnitBranch::Attack => {
-            // The gates ahead of the combat enter (`0x73151c`): a refusal neither walks nor swings.
-            let refused = dispatch.attack_blocked();
+            // The two gates ahead of the combat enter (`0x731501`, `0x73151c`): a refusal neither
+            // walks nor swings.
+            let mut refused = dispatch.attack_gate_refuses();
+            if !refused {
+                if let Some(key) = dispatch.actor_refusal() {
+                    dispatch.feedback.line(crate::ui_action::UiError::key(key));
+                    refused = true;
+                }
+            }
             match dispatch.melee_approach(entity).filter(|_| !refused) {
                 Some(MeleeApproach::Face(at)) => {
                     dispatch.auto.face(at);
@@ -1778,9 +1806,6 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
                 }
                 None => {}
             }
-            // Silent after the select: the click's has no error display, and the red `ERR_ATTACK_*`
-            // lines are the reference's (the Attack action, pet attack, the cast attempt). The
-            // predicate is the reference's; the reference's own set is not transcribed.
             if refused {
                 // The selection stands with no swing; only an open gate greets (`0x7315e3`).
                 if gate == UnitGate::Open {
@@ -1842,7 +1867,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
         UnitBranch::Dead(DeadUnitLeg::Nothing) => {
             debug!("right-click unit {guid:#x}: dead fork took no leg — nothing sent");
         }
-        UnitBranch::Service if interacts => dispatch.talk(entity, guid, !cursor.unable, walk),
+        UnitBranch::Service if interacts => dispatch.talk(entity, guid, walk),
         // Neither talked to nor attacked: its greeting (`0x7315e3` -> `0x72a680`).
         UnitBranch::Service => {
             dispatch
@@ -1923,10 +1948,10 @@ pub(crate) fn right_click_entity_in_call(world: &mut World, entity: Entity) {
     crate::script_calls::step_ran(world.run_system_cached_with(right_click_entity_step, entity));
 }
 
-/// A targeting cursor up, past the setter's reload and charm returns (`0x524c62`, `0x524cbb`).
+/// A targeting cursor up, past the setter's reload and charmed returns (`0x524c62`, `0x524cbb`).
 fn setter_takes_step(setter: scan::SetterInputs) -> bool {
     let head = setter.head(None, None);
-    head.targeting && !head.reloading && !head.charming
+    head.targeting && !head.reloading && !head.charmed
 }
 
 fn right_click_entity_step(
@@ -2000,15 +2025,7 @@ fn act_on_arrival_body(
         d2.sqrt()
     );
     match verb {
-        ApproachVerb::Talk if unit => {
-            let reach_sq = dispatch
-                .stores
-                .get(entity)
-                .map_or(SERVICE_RANGE_SQ, |(s, _)| {
-                    cursor_mode::unit_interact_reach_sq(s)
-                });
-            dispatch.talk(entity, guid, d2 <= reach_sq, false)
-        }
+        ApproachVerb::Talk if unit => dispatch.talk(entity, guid, false),
         // The reference's own lootable test, which the click's dead fork made earlier.
         ApproachVerb::Loot if unit => {
             if dispatch
@@ -2027,7 +2044,7 @@ fn act_on_arrival_body(
         }
         // The combat enter, no auto flag (`0x71b1e0`), through the click's select and start.
         ApproachVerb::Attack if unit => {
-            if !dispatch.attack_blocked() && dispatch.enter_mounted(entity, false) {
+            if dispatch.actor_refusal().is_none() && dispatch.enter_mounted(entity, false) {
                 dispatch
                     .feedback
                     .arrival_attack
@@ -3304,7 +3321,7 @@ mod tests {
                     .set_status(FM, benilla_protocol::messages::dialog_status::AVAILABLE);
             }
             world
-                .run_system_once_with(talk_step, (fm, FM, true, false))
+                .run_system_once_with(talk_step, (fm, FM, false))
                 .unwrap();
             let sent: Vec<String> = rx
                 .try_iter()
@@ -3505,6 +3522,63 @@ mod tests {
             })
             .collect();
         (pick, legs)
+    }
+
+    /// The GameObject cursor's use check (`0x7112a0`) takes the creator's reaction (`0x70edd0`):
+    /// a chest of our faction a hostile creature made leaves the pointer plain.
+    #[test]
+    fn the_cursor_takes_a_gameobjects_creators_reaction() {
+        use benilla_protocol::field::{
+            FIELD_GAMEOBJECT_BYTES_1, FIELD_GAMEOBJECT_CREATED_BY, FIELD_GAMEOBJECT_FACTION,
+            FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE,
+        };
+        const CHEST: u64 = 0xF110_0000_0000_0001;
+        const CREATOR: u64 = 30;
+        for (creator_template, plain) in [(Some(2), true), (Some(1), false), (None, false)] {
+            let (mut world, _, _rx) = seat_world(Target::Vendor, Ride::Foot);
+            world.insert_resource(crate::spell::targeting::corpse_fixture::factions());
+            let me = me_of(&mut world);
+            world
+                .entity_mut(me)
+                .insert(store(&[(FIELD_UNIT_FACTIONTEMPLATE, 1), (F_HEALTH, 100)]));
+            let chest = world
+                .spawn((
+                    Guid(CHEST),
+                    Transform::default(),
+                    store(&[
+                        (FIELD_GAMEOBJECT_BYTES_1, 3 << 8),
+                        (FIELD_GAMEOBJECT_FACTION, 1),
+                        (FIELD_GAMEOBJECT_CREATED_BY, CREATOR as u32),
+                    ]),
+                ))
+                .id();
+            if let Some(template) = creator_template {
+                let fields = [
+                    (FIELD_OBJECT_TYPE, 0x9),
+                    (FIELD_UNIT_FACTIONTEMPLATE, template),
+                ];
+                let creator = world.spawn(store(&fields)).id();
+                let mut index = world.resource_mut::<crate::net::GuidIndex>();
+                index.0.insert(CREATOR, creator);
+            }
+            world.insert_resource(crate::net::SelfGuid(Some(ME)));
+            let cursor = world
+                .run_system_once(move |inputs: cursor_mode::CursorInputs| {
+                    let object = HoveredObject {
+                        target: Some(chest),
+                        guid: Some(CHEST),
+                        distance: 1.0,
+                    };
+                    cursor_mode::classify(&inputs, &Hovered::default(), &object).0
+                })
+                .unwrap();
+            assert_eq!(
+                cursor.kind == cursor_mode::CursorKind::Point,
+                plain,
+                "{creator_template:?}: {:?}",
+                cursor.kind
+            );
+        }
     }
 
     /// `0x6d7aa0` in the unit cursor (`0x4f7a50`) and right click (`0x731260`): a seat without
@@ -3813,6 +3887,126 @@ mod tests {
         }
     }
 
+    /// The click's attack leg on a wolf out of melee, by us with `own`, airborne when `flying`: the
+    /// lines raised, whether the swing went out and the walk started, and the greetings.
+    fn refused_click(own: &[(u16, u32)], flying: bool) -> (Vec<&'static str>, bool, bool, usize) {
+        let (mut world, _vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), true);
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(me).insert(store(own));
+        if flying {
+            mount_me(&mut world, crate::creature_anim::move_flags::FLYING);
+        }
+        let wolf = world
+            .spawn((
+                Guid(WOLF),
+                store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100)]),
+                Transform::from_xyz(0.0, 0.0, -12.0),
+            ))
+            .id();
+        *world.resource_mut::<PressPick>() = PressPick {
+            hovered: Hovered {
+                target: Some(wolf),
+                guid: Some(WOLF),
+                distance: 12.0,
+                ..Hovered::default()
+            },
+            attack_fork: cursor_mode::AttackFork(true, None),
+            ..PressPick::default()
+        };
+        crate::ui_action::take_lines_in_turn();
+        world
+            .resource_mut::<Messages<WorldRightClick>>()
+            .write(WorldRightClick);
+        world.run_system_once(act_on_right_click).unwrap();
+        let lines = crate::ui_action::take_lines_in_turn();
+        (
+            lines.iter().map(|e| e.key).collect(),
+            rx.try_iter()
+                .any(|c| matches!(c, ClientCommand::AttackSwing { .. })),
+            world.resource::<crate::player::Approach>().active(),
+            greetings(&world),
+        )
+    }
+
+    /// The validator's actor refusals speak on the click (`0x73151c`), with no swing and no walk,
+    /// and the unit still greets (`0x7315e3`).
+    #[test]
+    fn a_right_click_attack_the_validator_refuses_says_why() {
+        use benilla_protocol::field::FIELD_UNIT_FLAGS;
+        let alive = [(F_HEALTH, 100), (F_MAXHEALTH, 100)];
+        assert_eq!(refused_click(&alive, false), (vec![], true, true, 0));
+        for (flag, key) in [
+            (0x0004_0000, "ERR_ATTACK_STUNNED"),
+            (0x0002_0000, "ERR_ATTACK_PACIFIED"),
+            (0x0080_0000, "ERR_ATTACK_FLEEING"),
+            (0x0040_0000, "ERR_ATTACK_CONFUSED"),
+        ] {
+            let own = [alive[0], alive[1], (FIELD_UNIT_FLAGS, flag)];
+            assert_eq!(
+                refused_click(&own, false),
+                (vec![key], false, false, 1),
+                "{key}"
+            );
+        }
+    }
+
+    /// A charmed player's world click is the sky's (`0x4f78b8`), so the charm line comes from the
+    /// unit's dispatcher run alone.
+    #[test]
+    fn an_interaction_attack_while_charmed_says_why() {
+        use benilla_protocol::field::{FIELD_UNIT_CHARMEDBY, FIELD_UNIT_FLAGS};
+        let (mut world, wolf, rx) = wolf_world();
+        let me = world
+            .query_filtered::<Entity, With<SelfPlayer>>()
+            .single(&world)
+            .unwrap();
+        world.entity_mut(me).insert(store(&[
+            (F_HEALTH, 100),
+            (F_MAXHEALTH, 100),
+            (FIELD_UNIT_FLAGS, 0x8),
+            (FIELD_UNIT_CHARMEDBY, 0x77),
+        ]));
+        crate::ui_action::take_lines_in_turn();
+        interact_with(&mut world, wolf);
+        let lines = crate::ui_action::take_lines_in_turn();
+        let keys: Vec<_> = lines.iter().map(|e| e.key).collect();
+        assert_eq!(keys, ["ERR_ATTACK_CHARMED"]);
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        assert!(sent.is_empty(), "{sent:?}");
+        assert!(!world.resource::<crate::player::Approach>().active());
+        assert_eq!(greetings(&world), 1);
+    }
+
+    /// The gate ahead of the validator says nothing (`0x731501`), stunned on top of it too; a dead
+    /// player never reaches the leg (`0x7312a0`), so no greeting either.
+    #[test]
+    fn a_right_click_attack_refused_for_death_or_a_mount_is_silent() {
+        use benilla_protocol::field::{
+            FIELD_PLAYER_FLAGS, FIELD_UNIT_FLAGS, FIELD_UNIT_MOUNTDISPLAYID,
+        };
+        const STUNNED: (u16, u32) = (FIELD_UNIT_FLAGS, 0x0004_0000);
+        const GHOST: (u16, u32) = (FIELD_PLAYER_FLAGS, 0x10);
+        const MOUNT: (u16, u32) = (FIELD_UNIT_MOUNTDISPLAYID, 14_337);
+        for (what, health, extra, flying, greets) in [
+            ("dead", 0, &[STUNNED][..], false, 0),
+            ("ghost", 1, &[GHOST][..], false, 1),
+            ("stunned ghost", 1, &[GHOST, STUNNED][..], false, 1),
+            ("mounted", 100, &[MOUNT][..], true, 1),
+            ("stunned rider", 100, &[MOUNT, STUNNED][..], true, 1),
+        ] {
+            let mut own = vec![(F_HEALTH, health), (F_MAXHEALTH, 100)];
+            own.extend_from_slice(extra);
+            assert_eq!(
+                refused_click(&own, flying),
+                (vec![], false, false, greets),
+                "{what}"
+            );
+        }
+    }
+
     /// A meeting stone's use runs inside the click (`0x712270`): its refusal shows and sends
     /// nothing, and a pass sends the shared use.
     #[test]
@@ -4018,10 +4212,17 @@ mod tests {
         world.run_system_once(act_on_right_click).unwrap();
     }
 
-    /// Out of reach, the auto-interact test starts the walk and nothing goes out; with the option
-    /// off the click stays refused.
+    fn lines() -> Vec<&'static str> {
+        crate::ui_action::take_lines_in_turn()
+            .iter()
+            .map(|e| e.key)
+            .collect()
+    }
+
+    /// Out of reach, the auto-interact test walks with no line; with the option off the click
+    /// shows the range line. Neither asks for the list.
     #[test]
-    fn a_far_vendor_click_walks_only_with_click_to_move_on() {
+    fn a_far_vendor_click_walks_or_says_it_is_too_far() {
         for walk in [true, false] {
             let (mut world, vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), walk);
             click_vendor(&mut world, vendor);
@@ -4030,6 +4231,12 @@ mod tests {
                 walk,
                 "AutoInteract {walk}"
             );
+            let expected: &[&str] = if walk {
+                &[]
+            } else {
+                &["ERR_TOO_FAR_TO_INTERACT"]
+            };
+            assert_eq!(lines(), expected, "AutoInteract {walk}");
             let sent: Vec<ClientCommand> = rx.try_iter().collect();
             assert!(
                 !sent
@@ -4038,6 +4245,50 @@ mod tests {
                 "no list before the walk ends: {sent:?}"
             );
         }
+    }
+
+    /// The range test reads the distance, not the cursor: a quest giver with nothing for us has
+    /// no service cursor to gray, and is walked to or refused all the same.
+    #[test]
+    fn a_far_quest_giver_with_no_cursor_is_still_out_of_reach() {
+        for walk in [true, false] {
+            let (mut world, vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), walk);
+            world.entity_mut(vendor).insert(store(&[
+                (F_HEALTH, 100),
+                (F_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_NPC_FLAGS, 0x2),
+            ]));
+            interact_with(&mut world, vendor);
+            assert_eq!(
+                world.resource::<crate::player::Approach>().active(),
+                walk,
+                "AutoInteract {walk}"
+            );
+            assert_eq!(lines().len(), usize::from(!walk), "AutoInteract {walk}");
+            assert_eq!(rx.try_iter().count(), 0);
+        }
+    }
+
+    /// A walk the leash refuses says its own line, with no range line beside it (`0x6ddcb1`).
+    #[test]
+    fn a_refused_walk_to_a_vendor_shows_no_range_line() {
+        let (mut world, vendor, _rx) = walking_world(Vec3::new(5000.0, 0.0, 0.0), true);
+        interact_with(&mut world, vendor);
+        assert!(!world.resource::<crate::player::Approach>().active());
+        assert_eq!(lines(), ["ERR_AUTOFOLLOW_TOO_FAR"]);
+    }
+
+    /// The walk's end runs the dispatcher with no walk (`0x71b387`): still out of reach, it shows
+    /// the line and sends nothing.
+    #[test]
+    fn an_arrival_still_out_of_reach_says_it_is_too_far() {
+        let (mut world, _vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), true);
+        world.resource_mut::<crate::player::Approach>().arrived =
+            Some((crate::player::ApproachVerb::Talk, VENDOR));
+        world.run_system_once(act_on_arrival).unwrap();
+        assert_eq!(lines(), ["ERR_TOO_FAR_TO_INTERACT"]);
+        assert_eq!(rx.try_iter().count(), 0);
+        assert!(!world.resource::<crate::player::Approach>().active());
     }
 
     /// The reference on arrival: the ladder alone, with no select and no walk of its own.
@@ -4055,6 +4306,7 @@ mod tests {
             ),
             "{sent:?}"
         );
+        assert!(lines().is_empty());
         assert!(world
             .resource::<crate::player::Approach>()
             .arrived
@@ -4227,10 +4479,11 @@ mod tests {
         );
         assert_eq!(world.resource::<Selection>().guid, None);
         assert!(!world.is_resource_changed::<Selection>());
+        assert!(lines().is_empty());
     }
 
     #[test]
-    fn a_far_vendor_interaction_walks_only_with_click_to_move_on() {
+    fn a_far_vendor_interaction_walks_or_says_it_is_too_far() {
         for walk in [true, false] {
             let (mut world, vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), walk);
             interact_with(&mut world, vendor);
@@ -4239,6 +4492,7 @@ mod tests {
                 walk,
                 "AutoInteract {walk}"
             );
+            assert_eq!(lines().len(), usize::from(!walk), "AutoInteract {walk}");
             let sent: Vec<ClientCommand> = rx.try_iter().collect();
             assert!(sent.is_empty(), "{sent:?}");
         }
@@ -7005,7 +7259,7 @@ mod tests {
             world.insert_resource(NetCommands(tx));
             world.insert_resource(fx::factions());
             world.insert_resource(fx::spells());
-            world.insert_resource(crate::net::Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(crate::net::Reputations::default());
             world.init_resource::<crate::spell::PendingCast>();
             world.init_resource::<crate::spell::Cooldowns>();
             world.init_resource::<crate::spell::SpellModifiers>();

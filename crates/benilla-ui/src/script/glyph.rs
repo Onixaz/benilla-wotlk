@@ -394,7 +394,7 @@ fn set_glyph(
     }
     match spell {
         Some((spell, _)) => {
-            let desc = super::tooltip_spell::spell_view_of(lua, spell, false)
+            let desc = super::tooltip_spell::spell_view_of(lua, spell, false, false)
                 .map(|v| v.description)
                 .filter(|d| !d.is_empty());
             if let Some(desc) = desc {

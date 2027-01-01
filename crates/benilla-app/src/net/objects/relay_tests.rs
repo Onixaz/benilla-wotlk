@@ -970,3 +970,79 @@ fn a_player_created_running_shows_the_run() {
     assert!(!still.flags.intersects(move_flags::DIRECTIONS));
     assert_eq!(still.speed, 0.0);
 }
+
+/// A falling path ends a kept flight and nothing else (`0x98c865` -> `0x98c240`), on a creature as
+/// on a relayed player, so the unit it lands no longer idles in the swim slot; any other path
+/// keeps the word.
+#[test]
+fn a_falling_path_ends_a_kept_flight_and_a_normal_path_keeps_it() {
+    use crate::creature_anim::select::{idle_fallback, unify, HOVER};
+    use crate::net::UnitMoveModes;
+    use move_flags::{CAN_FLY, DISABLE_GRAVITY, FLYING, FORWARD, WATERWALKING};
+    let path = |falling: bool| {
+        let (start, end) = ([0.0, 0.0, 20.0], [0.0; 3]);
+        SessionEvent::MonsterMove {
+            guid: MOB,
+            transport: None,
+            seat: -1,
+            exit_voluntary: false,
+            start,
+            spline_id: 1,
+            path: vec![start, end],
+            facing: benilla_protocol::MonsterMoveFacing::None,
+            stop: false,
+            duration_ms: 2000,
+            flying: false,
+            run_mode: true,
+            arc: None,
+            facing_fixed: false,
+            falling,
+            animation: None,
+            cycle: None,
+            spline_flags: if falling {
+                benilla_movement::spline::FALLS
+            } else {
+                0
+            },
+            waypoints: vec![end],
+        }
+    };
+    // What the unit idles in once the path is over.
+    let idle = |word: &UnitMoveModes| {
+        idle_fallback(&unify(None, None, None, None, false, Some(word))).to_vec()
+    };
+    for relayed in [false, true] {
+        for (others, lands_in) in [
+            (CAN_FLY | WATERWALKING, 0),
+            (CAN_FLY | DISABLE_GRAVITY, HOVER),
+        ] {
+            for falling in [true, false] {
+                let (mut app, _, mob) = world();
+                let world = app.world_mut();
+                world.entity_mut(mob).insert(Transform::default());
+                if relayed {
+                    let mut pose = relay(MOB, RelayVerb::Pose);
+                    if let SessionEvent::UnitMove { flags, .. } = &mut pose {
+                        *flags = others | FLYING | FORWARD;
+                    }
+                    crate::net::handlers::dispatch(world, vec![pose]);
+                    assert!(world.get::<RemoteMotion>(mob).is_some());
+                } else {
+                    world.entity_mut(mob).insert(UnitMoveModes(others | FLYING));
+                }
+                crate::net::handlers::dispatch(world, vec![path(falling)]);
+                world.flush();
+                assert!(world.get::<RemoteMotion>(mob).is_none());
+                let word = world.get::<UnitMoveModes>(mob).expect("a kept word");
+                let what = format!("relayed {relayed}, falling {falling}, {others:?}");
+                if falling {
+                    assert_eq!(word.0, others, "{what}");
+                    assert_eq!(idle(word)[0], lands_in, "{what}");
+                } else {
+                    assert_eq!(word.0, others | FLYING, "{what}");
+                    assert_eq!(idle(word), [41, 0], "{what}");
+                }
+            }
+        }
+    }
+}

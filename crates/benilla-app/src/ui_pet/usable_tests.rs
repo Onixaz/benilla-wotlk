@@ -4,6 +4,7 @@
 
 use bevy::prelude::*;
 
+use benilla_formats::SpellDisplay;
 use benilla_protocol::messages::{
     PetActionEntry, PET_ACT_COMMAND, PET_ACT_ENABLED, PET_ACT_REACTION, PET_COMMAND_ATTACK,
     PET_COMMAND_FOLLOW, PET_COMMAND_STAY, PET_REACT_AGGRESSIVE, PET_STATE_VEHICLE,
@@ -1174,14 +1175,20 @@ fn cast_pet_action_attack_sounds_a_new_selection_it_does_not_hold() {
             .count();
         (selection, kits, orders)
     };
-    let select = vec![r#"KitName("igCharacterSelect")"#.to_string()];
+    // The press's own click follows (`0x5d68e8`).
+    let click = r#"KitName("GAMEABILITYACTIVATE")"#.to_string();
+    let select = vec![r#"KitName("igCharacterSelect")"#.to_string(), click.clone()];
     let nobody = Some(u64::MAX - 1);
     let at_focus = "CastPetAction(3, 'focus')";
     assert_eq!(heard(at_focus), (nobody, select, 0));
-    assert_eq!(heard(at_focus), (nobody, Vec::new(), 0), "already selected");
+    assert_eq!(
+        heard(at_focus),
+        (nobody, vec![click.clone()], 0),
+        "already selected"
+    );
     let (selection, kits, _) = heard("CastPetAction(3, 'mouseover')");
     assert_eq!(selection, Some(NAMED));
-    assert!(kits.is_empty(), "a held unit: {kits:?}");
+    assert_eq!(kits, [click], "a held unit");
 }
 
 /// The Attack slot at a friendly unit goes at the selection the pick leaves (`0x72c11f`-`0x72c13e`), also when that is refused and the pet already attacks (`0x5d451e`).
@@ -1262,4 +1269,100 @@ fn a_refused_pet_attack_sends_its_own_guid_while_the_pet_attacks() {
         rig.app.world_mut().resource_mut::<PetBar>().attacking = true;
         assert_eq!(attacked(&mut rig, chunk), [target], "{chunk}");
     }
+}
+
+/// The pet slot's walk (`0x80b5d0` from `0x5d413b`) reads the required and excluded caster aura
+/// spells (`[spell+0x60]`, `[spell+0x68]`) on the pet and the target ones (`[spell+0x64]`,
+/// `[spell+0x6c]`) on its target; the player's auras answer neither while a target is locked.
+#[test]
+fn a_pet_slot_reads_the_aura_spells_of_the_pet_and_its_target() {
+    const MARK: u32 = 6788;
+    // Slot by slot: the pet needs it, the pet bars it, the target needs it, the target bars it.
+    let rows: [fn(&mut benilla_formats::SpellDisplay); 4] = [
+        |d| d.caster_aura_spell = MARK,
+        |d| d.exclude_caster_aura_spell = MARK,
+        |d| d.target_aura_spell = MARK,
+        |d| d.exclude_target_aura_spell = MARK,
+    ];
+    let catalog = (1u32..)
+        .zip(rows)
+        .map(|(id, set)| {
+            let mut d = claw();
+            set(&mut d);
+            (id, d)
+        })
+        .collect();
+    let mut rig = rig(catalog, &[1, 2, 3, 4], Some(owned_pet()));
+    set_pet(
+        &mut rig,
+        &[(benilla_protocol::field::FIELD_OBJECT_GUID, PET as u32)],
+    );
+    let world = rig.app.world_mut();
+    let foe = world
+        .spawn((
+            Guid(FOE),
+            Transform::default(),
+            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_HEALTH,
+                100,
+            )])),
+        ))
+        .id();
+    world.resource_mut::<GuidIndex>().0.insert(FOE, foe);
+    world.resource_mut::<crate::target::Selection>().guid = Some(FOE);
+
+    let mut usable = |holder: Option<u64>| -> Vec<bool> {
+        let world = rig.app.world_mut();
+        for guid in [ME, PET, FOE] {
+            let unit = world.resource::<GuidIndex>().0[&guid];
+            let held: &[u32] = if holder == Some(guid) { &[MARK] } else { &[] };
+            crate::unit_auras::set_auras_for_test(world, unit, held);
+        }
+        crate::ui_script::live::with_live_world(world, |s| {
+            (1..=4)
+                .map(|slot| {
+                    s.eval::<bool>(&format!("return GetPetActionSlotUsable({slot}) == 1"))
+                        .unwrap()
+                })
+                .collect()
+        })
+        .expect("the rig's VM")
+    };
+    assert_eq!(usable(None), [false, true, false, true], "nobody holds it");
+    assert_eq!(usable(Some(PET)), [true, false, false, true], "the pet");
+    assert_eq!(usable(Some(FOE)), [false, true, true, false], "its target");
+    assert_eq!(usable(Some(ME)), [false, true, false, true], "the player");
+}
+
+/// The pet slot's walk (`0x5d413b`) reads the map for its map legs and passes ignore-control
+/// (`0x5d4122`), so the slot stays lit without control.
+#[test]
+fn a_pet_slot_walk_ignores_control_and_reads_the_map() {
+    const ARENA_BARRED: u32 = 0x1_0000;
+    let d = SpellDisplay {
+        attributes_ex4: ARENA_BARRED,
+        ..claw()
+    };
+    let mut rig = rig(vec![(CLAW, d)], &[CLAW], Some(owned_pet()));
+    set_pet(
+        &mut rig,
+        &[(benilla_protocol::field::FIELD_OBJECT_GUID, PET as u32)],
+    );
+    let lit = |rig: &mut Rig| {
+        ui(rig, |s| {
+            s.eval::<bool>("return GetPetActionSlotUsable(1) == 1")
+                .unwrap()
+        })
+    };
+    let world = rig.app.world_mut();
+    world.insert_resource(crate::net::ControlFlag(false));
+    world.insert_resource(benilla_assets::MapCatalogRes(
+        benilla_formats::MapCatalog::from_instance_types([(0, 0), (559, 4)]),
+    ));
+    world.insert_resource(benilla_world::world_map::CurrentMap(0));
+    assert!(lit(&mut rig), "no control");
+    rig.app
+        .world_mut()
+        .insert_resource(benilla_world::world_map::CurrentMap(559));
+    assert!(!lit(&mut rig), "in the arena");
 }

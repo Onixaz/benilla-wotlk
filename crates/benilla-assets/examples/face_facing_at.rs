@@ -5,7 +5,7 @@
 //!
 //! The reference's movement collision is one-sided: the WMO face gather emits each face's plane at
 //! the file winding and the collision test processes it only if `n·dir <= -1e-5`, so a face blocks
-//! a fall only if its authored normal points up. Faces take the app's collider transform,
+//! a fall only if its authored normal points up. Faces take the app's own transform,
 //! `wow_to_bevy` then the placement `Transform`; both are proper rotations, so the winding and the
 //! sign of `n·dir` survive. Output is Blizzard data: never commit it.
 
@@ -136,9 +136,7 @@ fn main() -> anyhow::Result<()> {
         );
     }
     println!(
-        "\n{} face(s) under the pin: reference blocks on {blocks}, falls through {passes}. \
-         We block on all {} (parry trimesh is two-sided).",
-        hits.len(),
+        "\n{} face(s) under the pin: reference blocks on {blocks}, falls through {passes}.",
         hits.len()
     );
     Ok(())

@@ -1678,7 +1678,7 @@ fn note_resident(rig: &mut Rig, handle: bevy::prelude::Handle<benilla_assets::Wm
     rig.app
         .world_mut()
         .resource_mut::<benilla_world::interior::WmoResidency>()
-        .update([handle.id()]);
+        .update([(1, handle.id())]);
     note_placement(rig);
 }
 
@@ -2706,6 +2706,7 @@ fn the_water_sounds_read_inside_at_their_own_step() {
         flags: 0x80,
         class: 0,
         sound_id: kit,
+        light_id: 0,
         vertex_format: None,
         depth_ramp: None,
         sheet: None,
@@ -2812,6 +2813,7 @@ fn the_water_sounds_read_the_active_player_not_the_possessed_unit() {
         flags,
         class: 0,
         sound_id: kit,
+        light_id: 0,
         vertex_format: None,
         depth_ramp: None,
         sheet: None,

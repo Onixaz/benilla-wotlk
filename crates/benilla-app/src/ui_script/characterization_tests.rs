@@ -473,8 +473,68 @@ pub(super) fn pin(seen: &[Seen], events: &[&str], verbs: &[&str]) -> Vec<String>
 /// Set in the child process that runs one rig test; the parent only launches it.
 const CHILD: &str = "BENILLA_CHARZ_CHILD";
 
-/// One child at a time: each opens the install's tables.
-static CHILD_RUNS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The most children at once, whatever the machine.
+const MOST_CHILDREN: u64 = 6;
+
+/// Free memory kept for each child: one takes under 1 GB, the rest is headroom.
+const CHILD_MEMORY: u64 = 2 << 30;
+
+/// The children running now, and the signal that one ended.
+static CHILD_RUNS: (std::sync::Mutex<u64>, std::sync::Condvar) =
+    (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// How many children `free` bytes of memory and `cores` hold at once; one at the least.
+fn children_at_once(free: u64, cores: u64) -> u64 {
+    (free / CHILD_MEMORY).min(cores / 2).clamp(1, MOST_CHILDREN)
+}
+
+/// [`children_at_once`] of this machine as the first child starts, or `CHECK_UI_JOBS`.
+fn child_limit() -> u64 {
+    static LIMIT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        if let Ok(asked) = std::env::var("CHECK_UI_JOBS") {
+            let n = asked.parse::<u64>().ok().filter(|n| *n > 0);
+            return n.expect("CHECK_UI_JOBS is a whole number from 1");
+        }
+        let mut system = sysinfo::System::new();
+        system.refresh_memory();
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+        children_at_once(system.available_memory(), cores)
+    })
+}
+
+/// A running child's place among [`child_limit`], given back as it drops.
+struct ChildPlace;
+
+impl ChildPlace {
+    fn wait() -> Self {
+        let (running, ended) = &CHILD_RUNS;
+        let running = running.lock().unwrap_or_else(|e| e.into_inner());
+        let mut running = ended
+            .wait_while(running, |n| *n >= child_limit())
+            .unwrap_or_else(|e| e.into_inner());
+        *running += 1;
+        Self
+    }
+}
+
+impl Drop for ChildPlace {
+    fn drop(&mut self) {
+        let (running, ended) = &CHILD_RUNS;
+        *running.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        ended.notify_one();
+    }
+}
+
+#[test]
+fn a_machine_short_of_memory_or_cores_runs_one_child_at_a_time() {
+    const GB: u64 = 1 << 30;
+    assert_eq!(children_at_once(GB, 16), 1);
+    assert_eq!(children_at_once(5 * GB, 16), 2);
+    assert_eq!(children_at_once(64 * GB, 16), MOST_CHILDREN);
+    assert_eq!(children_at_once(64 * GB, 2), 1);
+    assert_eq!(children_at_once(64 * GB, 1), 1);
+}
 
 /// Runs the calling test alone in a child copy of this test binary, so the rig's process-wide
 /// state (environment, statics, parked materials) never reaches the tests running beside it.
@@ -483,7 +543,7 @@ fn run_in_child() {
         .name()
         .expect("a test runs on a thread named after it")
         .to_string();
-    let _one = CHILD_RUNS.lock().unwrap_or_else(|e| e.into_inner());
+    let _place = ChildPlace::wait();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args([&name, "--exact", "--include-ignored", "--nocapture"])
         .env(CHILD, "1")
@@ -8709,7 +8769,7 @@ fn a_live_learn_names_what_the_registrar_names() {
     assert_eq!(unlisted(&rig), [HORSE, HERB_GATHERING_2, CAT]);
 }
 
-/// A live learn's order: book, tab flash, tutorial, placement (`0x542cd4`, `0x542d16`, `0x542d1d`, `0x542de3`).
+/// A live learn's order: book, tab flash, tutorial, then the placement through the spell cursor, its setter and its drop (`0x542cd4`, `0x542d16`, `0x542d1d`, `0x542ddd`, `0x542de3`).
 #[test]
 fn a_learns_bar_placement_signals_after_the_book_update() {
     let Some(mut rig) = Rig::login_after(
@@ -8731,6 +8791,9 @@ fn a_learns_bar_placement_signals_after_the_book_update() {
         "SPELLS_CHANGED",
         "LEARNED_SPELL_IN_TAB",
         "TUTORIAL_TRIGGER",
+        "CURSOR_UPDATE",
+        "ACTIONBAR_SHOWGRID",
+        "ACTIONBAR_HIDEGRID",
         "ACTIONBAR_SLOT_CHANGED",
     ];
     assert_eq!(
@@ -8739,9 +8802,85 @@ fn a_learns_bar_placement_signals_after_the_book_update() {
             "SPELLS_CHANGED | act1=nil:nil",
             "LEARNED_SPELL_IN_TAB 2 | act1=nil:nil",
             "TUTORIAL_TRIGGER 40 | act1=nil:nil",
+            "CURSOR_UPDATE | act1=nil:nil",
+            "ACTIONBAR_SHOWGRID | act1=nil:nil",
+            "ACTIONBAR_HIDEGRID | act1=nil:nil",
+            "CURSOR_UPDATE | act1=nil:nil",
             "ACTIONBAR_SLOT_CHANGED 1 | act1=spell:2",
         ]
     );
+}
+
+/// The learn's spell setter clears a held item, unlocking it (`0x520a0a`), and the drop places the spell, not the item (`0x542de3`).
+#[test]
+fn a_learns_bar_placement_drops_a_held_item() {
+    use benilla_protocol::field::{
+        FIELD_ITEM_CONTAINED, FIELD_ITEM_OWNER, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
+        FIELD_PLAYER_PACK_SLOT_1,
+    };
+    const ARROWS: u64 = 0x4000_0000_0000_0400;
+    let Some((mut rig, rx)) = Rig::login_tapped(
+        vec![book(&[FIREBALL_1])],
+        &[OBJECT_TYPE_PLAYER, (FIELD_UNIT_LEVEL, 1)],
+    ) else {
+        return;
+    };
+    let pairs = [
+        (FIELD_OBJECT_ENTRY, 2512),
+        (FIELD_ITEM_OWNER, ME as u32),
+        (FIELD_ITEM_OWNER + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_CONTAINED, ME as u32),
+        (FIELD_ITEM_CONTAINED + 1, (ME >> 32) as u32),
+        (FIELD_ITEM_STACK_COUNT, 20),
+    ];
+    rig.packets(
+        vec![
+            SessionEvent::ItemCreate {
+                guid: ARROWS,
+                container: false,
+                fields: ObjectFields::from_pairs(&pairs).into_created(ObjectType::Item),
+            },
+            self_values(&[
+                (FIELD_PLAYER_PACK_SLOT_1, ARROWS as u32),
+                (FIELD_PLAYER_PACK_SLOT_1 + 1, (ARROWS >> 32) as u32),
+            ]),
+        ],
+        2,
+    );
+    lua(&mut rig, "PickupContainerItem(0, 1)");
+    rig.run(1);
+    rx.try_iter().for_each(drop);
+    let seen = rig.packets(
+        vec![SessionEvent::SpellLearned {
+            spell_id: FROSTBOLT_1,
+        }],
+        3,
+    );
+    assert_eq!(
+        pin(
+            &seen,
+            &["ITEM_UNLOCKED", "ACTIONBAR_SLOT_CHANGED"],
+            &["lock01", "act1"]
+        ),
+        [
+            "ITEM_UNLOCKED 0 1 | lock01=nil act1=nil:nil",
+            "ACTIONBAR_SLOT_CHANGED 1 | lock01=nil act1=spell:2",
+        ]
+    );
+    let writes: Vec<(u8, u32)> = rx
+        .try_iter()
+        .filter_map(|c| match c {
+            crate::net::ClientCommand::SetActionButton { button, packed } => Some((button, packed)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(writes, [(0, FROSTBOLT_1)]);
+    let held: bool = super::live::with_live_world(rig.app.world_mut(), |s| {
+        s.eval::<bool>("return GetCursorInfo() ~= nil")
+    })
+    .expect("a VM")
+    .expect("the cursor read");
+    assert!(!held, "the item left the cursor");
 }
 
 /// The rank replace re-points a bar macro on the old rank, by supersede (`0x6e7e46`) and live learn (`0x6e7b46`), with no slot signal (`0x5ab0f3`).
@@ -8833,7 +8972,8 @@ fn a_use_macro_binds_its_item_by_name_slot_and_bag() {
         FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_PACK_SLOT_1,
     };
     use benilla_protocol::messages::{
-        ActionButton, ItemUseSpell, SpellCooldown, ACTION_BUTTONS_SET, ACTION_KIND_MACRO,
+        ActionButton, ItemSpellEntry, ItemUseSpell, SpellCooldown, ACTION_BUTTONS_SET,
+        ACTION_KIND_MACRO,
     };
     const STONE: u32 = 6948;
     const STONE_SPELL: u32 = 8690;
@@ -8890,6 +9030,17 @@ fn a_use_macro_binds_its_item_by_name_slot_and_bag() {
     let mut stone = crate::items::test_template("Probe Stone");
     stone.display_info_id = 6418;
     stone.stackable = 20;
+    // The on-use block (trigger 0) that the wire's template takes its use spell from: the bar
+    // reads an item's cooldown by it (`0x706b90`).
+    stone.spells = vec![ItemSpellEntry {
+        index: 0,
+        spell_id: STONE_SPELL,
+        trigger: 0,
+        charges: 0,
+        cooldown_ms: -1,
+        category: 0,
+        category_cooldown_ms: -1,
+    }];
     stone.use_spell = Some(ItemUseSpell {
         spell_id: STONE_SPELL,
         cooldown_ms: -1,

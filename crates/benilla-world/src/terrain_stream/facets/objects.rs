@@ -189,6 +189,30 @@ impl FacetMap {
         }
     }
 
+    /// Makes the door `guid` solid or passable where it stands, as its state change does
+    /// (`0x70d8ec`); nothing for an object of another type.
+    pub fn set_door_solid(&mut self, guid: u64, solid: bool) {
+        let Some(&i) = self.objects.by_guid.get(&guid) else {
+            return;
+        };
+        let l = &mut self.objects.list[i];
+        if l.input.go_type == 0 {
+            l.input.solid = solid;
+            l.collision = collision_of(&l.input, l.model.as_ref());
+        }
+    }
+
+    /// Whether the game object `guid` stops a body now; `None` for one the map does not hold, or
+    /// whose model has no hull.
+    pub fn object_solid(&self, guid: u64) -> Option<bool> {
+        if self.holds_wmo_object(guid) {
+            return Some(true);
+        }
+        let l = &self.objects.list[*self.objects.by_guid.get(&guid)?];
+        let hull = l.model.as_ref().is_some_and(|m| !m.normals.is_empty());
+        hull.then(|| l.doodad.is_some() || l.collision.is_some())
+    }
+
     /// Links every object afresh, in the order they came.
     pub(super) fn relink_all(&mut self) {
         self.objects.stale = false;

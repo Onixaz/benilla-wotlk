@@ -57,6 +57,12 @@ pub(crate) const MOUNT: u16 = 91;
 /// 0x40` enable. It needs a session (the loot latch; remote, [`UNIT_FLAG_LOOTING`]) and a kneelable
 /// target (the target's kind; remote, [`UNIT_FLAG_LOOT_SUPPRESS`] clear).
 pub(super) const LOOT: u16 = 50;
+/// LootHold (188), which Loot's end plays (`0x73b91c`); a model without it holds Loot's last frame
+/// (row flag `0x20`, `0x826350`).
+pub(super) const LOOT_HOLD: u16 = 188;
+/// LootUp (189), the get-up: the loot leg's pick over LootHold once another unit's session ends
+/// (`0x7242de`); a model without it plays Loot backwards (row flag `0x10`, `0x826b00`).
+pub(super) const LOOT_UP: u16 = 189;
 
 /// `UNIT_FLAG_LOOTING` (`0x400`), a remote unit's loot-kneel predicate. vmangos sets it for corpse
 /// loot only (`Player.cpp:8148`), so others never see a chest kneel.
@@ -68,6 +74,8 @@ pub(super) const UNIT_FLAG_LOOT_SUPPRESS: u32 = 0x1000_0000;
 
 /// Birth (127), a CREATE_OBJECT2 creature's first animation when its model has it.
 pub(super) const BIRTH: u16 = 127;
+/// JumpEnd, the standing landing.
+pub(super) const JUMP_END: u16 = 39;
 
 /// The stand state byte for `UNIT_SUBMERGED` (9).
 const UNIT_SUBMERGED: u8 = 9;
@@ -529,10 +537,9 @@ pub(super) enum Mode {
     Entering(Special),
     /// Looping a Special until its condition clears.
     Looping(Special),
-    /// The jump landing ([`jump_land_pick`]): JumpLandRun (187) sets no hold bit, so any re-pick
-    /// event (`0x73ac30`) cuts it; JumpEnd (39) cuts on a `0x40f` change, an approximation of
-    /// its hold bit `0x4` (`0x7380c2`; #2060). It plays through to Gait when its clip ends.
-    Land { id: u16, flags: MoveFlags },
+    /// The jump landing ([`jump_land_pick`]): a re-pick event (`0x73ac30`) hands it to the gait's
+    /// pick, where JumpEnd's `0x4` (`0x7380c2`) refuses some. It plays through when its clip ends.
+    Land { id: u16 },
     /// An action one-shot full-body on bone 0 (standing, or a mid-air cast or emote); `under` is
     /// the Special it replaced. Its end (`0x73ba72`) and a move event (`0x73ed10`) re-pick, mid-air to
     /// Fall 40 (`0x724266`).
@@ -591,7 +598,7 @@ pub(super) fn base_candidates(
 /// The idle fallback, the chain's last resolver (`0x71e340`): the swim idle on `SWIMMING` or
 /// `FLYING`, else the prowl idle, else Hover (193) for a body held off the ground
 /// ([`MovementState::hovers`]), else Stand.
-pub(super) fn idle_fallback(state: &MovementState) -> &'static [u16] {
+pub(crate) fn idle_fallback(state: &MovementState) -> &'static [u16] {
     if state
         .flags
         .intersects(move_flags::SWIMMING | move_flags::FLYING)
@@ -754,6 +761,9 @@ pub(super) fn stand_pick(
 pub(super) fn is_stand_change(id: u16) -> bool {
     matches!(id, 6 | 96 | 98 | 99 | 101 | 114 | 116 | 132 | 472)
 }
+
+/// HoldBow, the drawn bow's hold, whose end has its own arm (`0x73b7be`).
+pub(super) const HOLD_BOW: u16 = 109;
 
 /// The local auto-repeat standing idle by the ranged item's subclass (`0x714f90`).
 pub(super) fn ranged_load_anim(ranged: Option<(u8, u8)>) -> u16 {
@@ -949,10 +959,11 @@ pub(super) fn kept_weapon_flags(weapon_flags: u32, cur: u8, keeps: bool) -> u32 
 
 /// The per-animation sheath reconcile: the state the clip's WeaponFlags force, first match winning,
 /// each a snap. `& 4` stows; mounted stows on every recompute and dismount restores nothing
-/// (inferred); `& 0x10` stows and `& 0x20` draws melee (`0x7382bf`, `0x7382c7`), bar the ranged
-/// exemptions while ranged-drawn; engaged draws melee unless ranged-drawn; else a remote unit takes
-/// the server's byte, unless ranged-drawn too: that leg ends without reading it (`0x73825c`,
-/// `0x738437`).
+/// (inferred); a held cast (`[unit+0xa60]`, `0x7382e5`), asked where not ranged-drawn, stows where
+/// `held_cast` says its spell does and ends the reconcile either way; `& 0x10` stows and `& 0x20`
+/// draws melee (`0x7382bf`, `0x7382c7`), bar the ranged exemptions while ranged-drawn; engaged
+/// draws melee unless ranged-drawn; else a remote unit takes the server's byte, unless ranged-drawn
+/// too: that leg ends without reading it (`0x73825c`, `0x738437`).
 pub(super) fn reconcile_sheath(
     cur: u8,
     anim: u16,
@@ -961,6 +972,7 @@ pub(super) fn reconcile_sheath(
     local: bool,
     server_byte: u8,
     mounted: bool,
+    held_cast: Option<bool>,
 ) -> Option<u8> {
     if weapon_flags & 4 != 0 {
         return Some(0);
@@ -978,6 +990,9 @@ pub(super) fn reconcile_sheath(
             }
         }
         return None;
+    }
+    if let Some(stows) = held_cast {
+        return stows.then_some(0);
     }
     if weapon_flags & 0x10 != 0 {
         return Some(0);

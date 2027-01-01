@@ -14,8 +14,8 @@ use benilla_protocol::EntityKind;
 use benilla_world::scene_list::{MapLinkOrder, MapModel, ModelReach, SceneAnimLinked, SceneBounds};
 
 use super::spell_fx::{
-    attach_effect_visuals, burst_decay, end_root, ensure_model, release_root, FxMaterials, SpellFx,
-    ANIM_HOLD,
+    attach_effect_visuals, burst_decay, end_root, ensure_model, keeps_full_rate, release_root,
+    FxAnimLife, FxMaterials, FxRelive, SpellFx, ANIM_HOLD,
 };
 use super::MapLinks;
 
@@ -56,6 +56,8 @@ pub(crate) struct GroundFx {
     /// The unit whose effect list holds it and the effect's spell, 0 for none: it ends when that
     /// unit is gone or its effect list clears (`0x744ac0`).
     owner: Option<(Entity, u32)>,
+    /// The spell whose kit it is, 0 for none ([`keeps_full_rate`]).
+    spell_id: u32,
     /// The kit that plays it, which a kit clear on its unit matches (`0x744ca0`); 0 for none.
     kit_id: u32,
     /// The fade stamp a targeting kit's flight clears it by, 0 for any other's (`0x744cc8`).
@@ -128,6 +130,7 @@ impl GroundFx {
             loop_armed: false,
             expires: None,
             owner: None,
+            spell_id: 0,
             kit_id: 0,
             fade: 0,
             held: looping,
@@ -147,6 +150,74 @@ const ANIM_BIRTH: u16 = 127;
 #[derive(Component)]
 #[require(benilla_scene::scene_cull::SceneAreaModel)]
 pub(crate) struct AreaModel;
+
+/// The radius fit of a DynamicObject whose type byte is neither 1 (area spell) nor 2 (far sight)
+/// (`0x704e25`-`0x704e9f`), on its [`AreaModel`] until the model loads; the row's own scale is
+/// already on the transform.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RadiusFit {
+    /// `DYNAMICOBJECT_RADIUS`.
+    radius: f32,
+    /// The effect row's area effect size.
+    row_radius: f32,
+}
+
+impl RadiusFit {
+    /// The radius over the model's bounding sphere radius when that is above 0.001 (`0x9e56b0`),
+    /// else over the row's when above 0, else 1.
+    fn scale(self, sphere: f32) -> f32 {
+        if sphere > 0.001 {
+            self.radius / sphere
+        } else if self.row_radius > 0.0 {
+            self.radius / self.row_radius
+        } else {
+            1.0
+        }
+    }
+}
+
+/// A destroyed DynamicObject (not one out of range) whose loaded model has `Decay` stays: it plays
+/// it once and is torn down at its end (`0x704a9c`-`0x704ae4`). `false` when nothing holds it.
+pub(crate) fn hold_for_decay(world: &mut World, object: Entity) -> bool {
+    let Some(model) = world
+        .get::<Children>(object)
+        .and_then(|c| c.iter().find(|&c| world.get::<AreaModel>(c).is_some()))
+    else {
+        return false;
+    };
+    let now = world.resource::<Time>().elapsed_secs();
+    let clock = benilla_world::rig_anim::AnimClock::at((f64::from(now) * 1000.0).round() as i64);
+    let mut playing = world.query::<(
+        &benilla_assets::ModelAnimations,
+        &mut benilla_world::rig_anim::AnimPlayer,
+        &mut GroundFx,
+    )>();
+    let Ok((anims, mut player, mut fx)) = playing.get_mut(world, model) else {
+        return false;
+    };
+    let Some(span) = burst_decay(anims, &mut player, &clock) else {
+        return false;
+    };
+    fx.expires = Some(now + span);
+    // Nothing re-arms over it.
+    world.entity_mut(model).remove::<(FxAnimLife, FxRelive)>();
+    true
+}
+
+/// A DynamicObject's loaded model with a `Decay`.
+#[cfg(test)]
+pub(crate) fn decaying_model_for_tests() -> impl Bundle {
+    let decay = super::spell_fx::lifecycle_tests::clip(159, 0, false);
+    (
+        GroundFx {
+            spawned: true,
+            ..GroundFx::new("Spells\\Area.m2".into(), true)
+        },
+        AreaModel,
+        super::spell_fx::lifecycle_tests::test_anims(&[decay]),
+        benilla_world::rig_anim::AnimPlayer::default(),
+    )
+}
 
 /// Visual B, a DynamicObject's shard emitter, a map entity of its own with no model (`0x7fb674`):
 /// its shards are its children in the order it made them (`0x7fc31e`-`0x7fc334`). It outlives its
@@ -195,6 +266,8 @@ pub(crate) struct GroundBurst {
     /// The unit whose effect list holds it and the effect's spell, 0 for none (`0x6f93a0`,
     /// `0x6f7c40`); `None` for a cast with no caster, whose effects no unit holds.
     pub(crate) owner: Option<(Entity, u32)>,
+    /// The spell whose kit it is, held by a unit or not, 0 for none ([`keeps_full_rate`]).
+    pub(crate) spell_id: u32,
     /// The kit that plays it, 0 for a hardcoded effect or a footstep's (`0x6f93a0`, `0x723ded`).
     pub(crate) kit_id: u32,
     /// It loops for as long as its unit holds it, a targeting kit's; else it plays one pass.
@@ -307,6 +380,7 @@ pub(super) fn spawn_held_point_fx(
         .with_scale(Vec3::splat(scale));
     let held = GroundFx {
         owner: Some(hold.owner),
+        spell_id: hold.owner.1,
         kit_id: hold.kit_id,
         fade: hold.fade,
         ..GroundFx::new(path.to_string(), true)
@@ -422,7 +496,7 @@ pub(super) fn arm_ground_effects(
         if let Some((effect, path)) = visuals.0.persistent_area_model(stages) {
             let path = path.to_string();
             ensure_model(&mut fx, &asset_server, &path);
-            // The row's scale when above 0 (`0x704d90`); a portal's radius fit is not built.
+            // The row's scale when above 0 (`0x704e8a`-`0x704e9f`).
             let scale = visuals.0.effect_scale(effect).map_or(1.0, |s| {
                 if s.scale > 0.0 {
                     s.scale
@@ -439,6 +513,12 @@ pub(super) fn arm_ground_effects(
                     Visibility::default(),
                 ))
                 .id();
+            if !matches!(store.0.dynamicobject_bytes().unwrap_or(0) & 0xff, 1 | 2) {
+                commands.entity(child).insert(RadiusFit {
+                    radius: store.0.dynamicobject_radius().unwrap_or(0.0),
+                    row_radius: visuals.0.effect_area_size(effect).unwrap_or(0.0),
+                });
+            }
             // The dynamic object's model-loaded hook forces its model's projected batches by
             // attribute.
             if super::spell_fx::spell_forces_projection(Some(&*spells), spell_id) {
@@ -510,6 +590,7 @@ pub(super) fn spawn_ground_bursts(
         );
         let mut ground = GroundFx::new(burst.path.clone(), burst.looping);
         ground.owner = burst.owner;
+        ground.spell_id = burst.spell_id;
         ground.kit_id = burst.kit_id;
         ground.decays = !burst.looping;
         let at = Transform::from_translation(burst.pos + shift)
@@ -528,8 +609,13 @@ pub(super) fn spawn_ground_bursts(
     }
 }
 
-/// Neither an emitter nor one of its shards.
-type NotOfTheArea = (Without<ShardEmitter>, Without<Shard>);
+/// A living object, neither an emitter nor one of its shards: its disable stops its emitter
+/// (`0x704963`), ahead of its model's fade-out.
+type AreaAnchor = (
+    Without<ShardEmitter>,
+    Without<Shard>,
+    Without<benilla_world::model_fade::DespawnFade>,
+);
 
 /// Emit `rate` shards per second (`0x7fc220`): a random direction at a uniform fraction of the
 /// radius, so they crowd the centre, set on the ground and started up to 510 ms late. On a transport
@@ -546,7 +632,7 @@ pub(super) fn tick_shard_emitters(
     >,
     mut stood: Query<&mut Transform, With<Shard>>,
     // The object's place of this frame, as its step left it: it is a map entity of its own.
-    anchors: Query<(&Transform, Option<&crate::transport::DeckPassenger>), NotOfTheArea>,
+    anchors: Query<(&Transform, Option<&crate::transport::DeckPassenger>), AreaAnchor>,
     ground: benilla_world::surface::TerrainHeight,
 ) {
     let now = time.elapsed_secs();
@@ -620,6 +706,7 @@ type PointModel = (
     Option<&'static mut benilla_world::rig_anim::AnimPlayer>,
     (Has<Shard>, Has<AreaModel>),
     Option<&'static ChildOf>,
+    Option<&'static RadiusFit>,
 );
 
 /// Attach each pending instance's parts once its M2 builds and its start has come, start the
@@ -651,7 +738,7 @@ pub(super) fn attach_ground_fx_models(
     };
     let now = time.elapsed_secs();
     let cleared: Vec<_> = list_clears.read().copied().collect();
-    for (entity, mut inst, mut player_at_end, (shard, area), parent) in &mut instances {
+    for (entity, mut inst, mut player_at_end, (shard, area), parent, fit) in &mut instances {
         let end = inst.owner.and_then(|(o, spell_id)| {
             let ends = |mode: EffectListClear| {
                 cleared.iter().any(|c| c.entity == o && c.mode == mode)
@@ -701,6 +788,7 @@ pub(super) fn attach_ground_fx_models(
                 inst.ground_anchor,
                 // Chained to nothing: its trail goes with it and its pool finishes in place.
                 super::spell_fx::EffectHost {
+                    full_rate: keeps_full_rate(spells.as_deref(), inst.spell_id),
                     shadowless: shard,
                     arm_clock_ms: Some(
                         time.elapsed().saturating_sub(time.delta()).as_millis() as i64
@@ -722,6 +810,15 @@ pub(super) fn attach_ground_fx_models(
                 continue; // model still building
             }
             inst.spawned = true;
+            if let Some(&fit) = fit {
+                // Queued: a `Transform` query here would be ordered against the world plants.
+                let factor = fit.scale(dm.sphere_radius_local);
+                commands
+                    .entity(entity)
+                    .entry::<Transform>()
+                    .and_modify(move |mut place| place.scale *= factor);
+                commands.entity(entity).remove::<RadiusFit>();
+            }
             // An area's lifecycle re-arms its sequences.
             inst.loop_armed = area;
             if area {
@@ -755,6 +852,14 @@ pub(super) fn attach_ground_fx_models(
         }
         if let Some(expires) = inst.expires {
             if now >= expires {
+                // A held DynamicObject's `Decay` ends it (`0x704a40`).
+                if let (true, Some(object)) = (area, parent) {
+                    inst.expires = None;
+                    commands
+                        .entity(object.parent())
+                        .queue_silenced(crate::net::tear_down);
+                    continue;
+                }
                 // The pass's completion (`0x744870`): the model's `Decay`, once, then the end.
                 let clock = benilla_world::rig_anim::AnimClock::at(
                     (f64::from(now) * 1000.0).round() as i64,
@@ -948,6 +1053,7 @@ mod tests {
             scale: 1.0,
             turn: Quat::IDENTITY,
             owner,
+            spell_id: 0,
             kit_id: 0,
             looping,
             ride: None,
@@ -970,6 +1076,77 @@ mod tests {
         app.world_mut().despawn(caster);
         app.update();
         assert_eq!(live(&mut app), vec![(false, None)], "gone with the caster");
+    }
+
+    /// A kit model at a point keeps its full rate where its spell has a missile row, whether a
+    /// unit holds it (`0x745312`-`0x74531b`) or the cast has no caster (`0x802374`-`0x80237b`).
+    #[test]
+    fn a_missile_spells_point_models_keep_their_full_rate() {
+        const PATH: &str = "Spells\\Emitter.mdx";
+        let marks = |spell_id: u32, held: bool| {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<Image>()
+                .init_asset::<Mesh>()
+                .init_asset::<benilla_assets::M2Model>()
+                .init_asset::<benilla_assets::materials::WowModelMaterial>()
+                .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+                .init_resource::<SpellFx>()
+                .init_resource::<super::super::spell_fx::FxTintAnims>()
+                .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+                .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+                .init_resource::<benilla_world::rig_palette::RigPalettes>()
+                .init_resource::<MapLinks>()
+                .add_message::<GroundBurst>()
+                .add_message::<crate::creature_anim::UnitEffectClear>()
+                .add_systems(
+                    Update,
+                    (spawn_ground_bursts, attach_ground_fx_models).chain(),
+                );
+            let spells = [(47801, 8), (133, 0)].map(|(id, missile)| {
+                let spell = benilla_formats::SpellDisplay {
+                    missile,
+                    ..Default::default()
+                };
+                (id, spell)
+            });
+            app.insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(spells.into()),
+                ..crate::ui_action::Spells::empty_for_tests()
+            });
+            let mut dm = crate::entities::empty_shell();
+            dm.parts = Some(Vec::new());
+            dm.emitters = vec![super::super::spell_fx::plain_effects().0];
+            app.world_mut()
+                .resource_mut::<SpellFx>()
+                .models
+                .insert(PATH.into(), dm);
+            let holder = app.world_mut().spawn_empty().id();
+            app.world_mut().write_message(GroundBurst {
+                path: PATH.to_string(),
+                pos: Vec3::ZERO,
+                attach: None,
+                scale: 1.0,
+                turn: Quat::IDENTITY,
+                owner: held.then_some((holder, spell_id)),
+                spell_id,
+                kit_id: 1,
+                looping: true,
+                ride: None,
+                voice: None,
+            });
+            app.update();
+            app.update();
+            let mut q = app.world_mut().query_filtered::<
+                Has<benilla_world::particles::FullEmissionRate>,
+                With<benilla_world::particles::ParticleEmitter>,
+            >();
+            q.iter(app.world()).collect::<Vec<bool>>()
+        };
+        for held in [true, false] {
+            assert_eq!(marks(47801, held), [true], "held {held}");
+            assert_eq!(marks(133, held), [false], "no missile row, held {held}");
+        }
     }
 
     /// A held point play is in its unit's effect list: a death ends it unless its spell persists
@@ -1007,6 +1184,7 @@ mod tests {
                 scale: 1.0,
                 turn: Quat::IDENTITY,
                 owner: Some((caster, spell_id)),
+                spell_id: 0,
                 kit_id: 0,
                 looping: true,
                 ride: None,
@@ -1249,6 +1427,7 @@ mod tests {
             scale: 1.0,
             turn: Quat::IDENTITY,
             owner: Some((unit, 0)),
+            spell_id: 0,
             kit_id: 0,
             looping: false,
             ride: None,
@@ -1347,6 +1526,7 @@ mod tests {
             scale: 1.0,
             turn: Quat::IDENTITY,
             owner,
+            spell_id: 0,
             kit_id,
             looping,
             ride: None,
@@ -1481,6 +1661,7 @@ mod tests {
                 scale: 1.0,
                 turn: Quat::IDENTITY,
                 owner: None,
+                spell_id: 0,
                 kit_id: 0,
                 looping: false,
                 ride,
@@ -1569,6 +1750,25 @@ mod tests {
             .resource_mut::<crate::scene_keys::KeyWalkState>()
             .reset_shard_keys();
         shards
+    }
+
+    /// `0x704963`: an object's disable stops its emitter while its model still fades out.
+    #[test]
+    fn a_fading_objects_emitter_makes_no_more_shards() {
+        for fades in [false, true] {
+            let (mut app, anchor, emitter) = shard_app([40.0, 0.0, 0.0]);
+            if fades {
+                app.world_mut()
+                    .entity_mut(anchor)
+                    .insert(benilla_world::model_fade::DespawnFade::default());
+            }
+            app.world_mut()
+                .get_mut::<ShardEmitter>(emitter)
+                .unwrap()
+                .accum = 1.0;
+            app.update();
+            assert_eq!(app.world().get_entity(emitter).is_err(), fades);
+        }
     }
 
     /// The emitter sets its shards animating in the order it made them (`0x7fb2d0`), so the newest
@@ -1984,11 +2184,11 @@ mod tests {
         assert_eq!(shard_rate_scale(None), 1.0);
     }
 
-    /// The sequences a DynamicObject's model plays in 30 steps of 1/4 s, one after the other, whose
-    /// sequences last a second each, and the steps in which one was started.
-    fn area_plays(clips: &[benilla_assets::AnimClip]) -> (Vec<u16>, Vec<u32>) {
+    const AREA_PATH: &str = "Spells\\Area.m2";
+
+    /// The attach and animation systems over a one-bone model of `clips` and sphere radius `sphere`.
+    fn area_app(clips: &[benilla_assets::AnimClip], sphere: f32) -> App {
         use bevy::time::TimeUpdateStrategy;
-        const PATH: &str = "Spells\\Area.m2";
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default()))
             .insert_resource(TimeUpdateStrategy::ManualDuration(
@@ -2016,7 +2216,7 @@ mod tests {
                     .chain(),
             );
         app.world_mut().resource_mut::<SpellFx>().models.insert(
-            PATH.to_string(),
+            AREA_PATH.to_string(),
             super::super::display::DisplayModel {
                 animations: Some(super::super::spell_fx::lifecycle_tests::test_anims(clips)),
                 skeleton: benilla_assets::ModelSkeleton {
@@ -2030,14 +2230,22 @@ mod tests {
                     head_bone: None,
                     wheel_bones: [None; 8],
                 },
+                sphere_radius_local: sphere,
                 ..super::super::display::empty_display()
             },
         );
+        app
+    }
+
+    /// The sequences a DynamicObject's model plays in 30 steps of 1/4 s, one after the other, whose
+    /// sequences last a second each, and the steps in which one was started.
+    fn area_plays(clips: &[benilla_assets::AnimClip]) -> (Vec<u16>, Vec<u32>) {
+        let mut app = area_app(clips, 0.0);
         let object = app.world_mut().spawn(Transform::default()).id();
         let model = app
             .world_mut()
             .spawn((
-                GroundFx::new(PATH.to_string(), true),
+                GroundFx::new(AREA_PATH.to_string(), true),
                 AreaModel,
                 Transform::default(),
                 Visibility::default(),
@@ -2092,5 +2300,142 @@ mod tests {
             ]),
             [ANIM_BIRTH, ANIM_HOLD]
         );
+    }
+
+    /// The scale the model of a DynamicObject of `type_byte` and radius 20 stands at once loaded,
+    /// its effect row's scale 1.5 and area effect size `row_radius`.
+    fn area_scale(type_byte: Option<u32>, row_radius: f32, sphere: f32) -> f32 {
+        use benilla_formats::{
+            EffectScale, SpellDisplay, SpellVisualCatalog, VisualKit, VisualStages,
+        };
+        use benilla_protocol::field::{
+            FIELD_DYNAMICOBJECT_BYTES, FIELD_DYNAMICOBJECT_RADIUS, FIELD_DYNAMICOBJECT_SPELLID,
+        };
+        const KIT: u32 = 5;
+        const EFFECT: u32 = 9;
+        let mut app = area_app(
+            &[super::super::spell_fx::lifecycle_tests::clip(0, 0, true)],
+            sphere,
+        );
+        app.init_resource::<SpellsInTransit>()
+            .add_message::<SpellKitSound>()
+            .add_systems(Update, arm_ground_effects.before(attach_ground_fx_models));
+        let stages = VisualStages {
+            persistent_area_kit: KIT,
+            ..Default::default()
+        };
+        let kit = VisualKit {
+            id: KIT,
+            world_effect: Some(EFFECT),
+            ..Default::default()
+        };
+        let row = EffectScale {
+            scale: 1.5,
+            min: 0.0,
+            max: 0.0,
+        };
+        let visuals = SpellVisualCatalog::from_tables_with_paths(
+            [(1, stages)].into(),
+            [(KIT, kit)].into(),
+            [(EFFECT, AREA_PATH.to_string())].into(),
+        )
+        .with_effect_scale(EFFECT, row)
+        .with_effect_area_size(EFFECT, row_radius);
+        app.insert_resource(SpellVisuals(visuals));
+        let display = SpellDisplay {
+            visual: 1,
+            ..Default::default()
+        };
+        app.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays([(10, display)].into()),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        let mut fields = vec![
+            (FIELD_DYNAMICOBJECT_SPELLID, 10),
+            (FIELD_DYNAMICOBJECT_RADIUS, 20.0f32.to_bits()),
+        ];
+        fields.extend(type_byte.map(|b| (FIELD_DYNAMICOBJECT_BYTES, b)));
+        let net = NetEntity {
+            kind: EntityKind::DynamicObject,
+            display_id: None,
+            scale: 1.0,
+        };
+        let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&fields));
+        let object = app
+            .world_mut()
+            .spawn((net, Transform::default(), store))
+            .id();
+        for _ in 0..3 {
+            app.update();
+        }
+        let model = app.world().get::<Children>(object).expect("a model")[0];
+        app.world().get::<Transform>(model).expect("placed").scale.x
+    }
+
+    /// `0x704e25`-`0x704e9f`: a type other than 1 and 2 fits the radius over the model's sphere,
+    /// else over the row's area effect size, else keeps 1; the row's scale multiplies all.
+    #[test]
+    fn a_portal_objects_model_is_fitted_to_its_radius() {
+        for portal in [None, Some(3)] {
+            assert_eq!(area_scale(portal, 8.0, 5.0), 6.0, "20 / sphere 5 x 1.5");
+            assert_eq!(area_scale(portal, 8.0, 0.0), 3.75, "20 / row 8 x 1.5");
+            assert_eq!(area_scale(portal, 0.0, 0.0), 1.5, "no radius to fit by");
+        }
+        for unfitted in [1, 2] {
+            assert_eq!(area_scale(Some(unfitted), 8.0, 5.0), 1.5);
+        }
+    }
+
+    /// `0x704a9c`-`0x704ae4`: a destroyed object whose model has `Decay` plays it once and goes at
+    /// its end; one without it is not held.
+    #[test]
+    fn a_destroyed_area_plays_its_decay_once_and_then_goes() {
+        use super::super::spell_fx::lifecycle_tests::clip;
+        for decays in [true, false] {
+            let mut clips = vec![clip(0, 0, true), clip(ANIM_HOLD, 1, true)];
+            if decays {
+                clips.push(clip(159, 2, true));
+            }
+            let mut app = area_app(&clips, 1.0);
+            let object = app.world_mut().spawn(Transform::default()).id();
+            let model = app
+                .world_mut()
+                .spawn((
+                    GroundFx::new(AREA_PATH.to_string(), true),
+                    AreaModel,
+                    Transform::default(),
+                    Visibility::default(),
+                    ChildOf(object),
+                ))
+                .id();
+            for _ in 0..3 {
+                app.update();
+            }
+            assert_eq!(hold_for_decay(app.world_mut(), object), decays);
+            if !decays {
+                continue;
+            }
+            // One pass of 1 s, in frames of 250 ms.
+            for frame in 0..4 {
+                let world = app.world();
+                assert!(
+                    world
+                        .get::<benilla_world::model_fade::DespawnFade>(object)
+                        .is_none(),
+                    "{frame}"
+                );
+                let player = world
+                    .get::<benilla_world::rig_anim::AnimPlayer>(model)
+                    .expect("a rig");
+                let playing = &player.root().expect("playing").current;
+                assert_eq!(playing.clip, Some(2), "{frame}");
+                assert!(!playing.looping);
+                app.update();
+            }
+            assert!(app
+                .world()
+                .get::<benilla_world::model_fade::DespawnFade>(object)
+                .is_some());
+        }
     }
 }

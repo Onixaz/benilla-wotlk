@@ -841,14 +841,17 @@ pub(super) fn install_video_options(lua: &Lua) -> mlua::Result<()> {
         "SetMultisampleFormat",
         lua.create_function(|lua, id: Value| {
             let mut model = crate::script::model_mut_of(lua);
-            // 1-based; anything `lua_isnumber` refuses selects the first entry (`0x54f980`).
+            // 1-based; anything `lua_isnumber` refuses selects the first entry (`0x54f980`). The
+            // number takes the inline cast under the chop control word (`0x54f9c5`: truncation,
+            // the qword's low dword) and 1 off, tested unsigned against the count, so 0, a
+            // negative and NaN are past it and 2^32 + 1 is the first.
             // Deviation: an id past the count is ignored, because the reference then reads one
             // entry past the last, and a clamp would apply a format the player did not pick.
-            let n = lua.coerce_number(id).ok().flatten().map_or(1.0, f64::trunc);
-            let Some(f) = (n >= 1.0)
-                .then(|| model.multisample_formats.get(n as usize - 1).copied())
-                .flatten()
-            else {
+            let i = match super::binding_abi::number_of(lua, id).ok().flatten() {
+                Some(n) => super::binding_abi::chop(n).wrapping_sub(1) as u32,
+                None => 0,
+            };
+            let Some(f) = model.multisample_formats.get(i as usize).copied() else {
                 return Ok(());
             };
             // All three from the chosen entry when any differs, staged for `RestartGx`, which the
@@ -991,25 +994,25 @@ fn install_video_verbs(lua: &Lua) -> mlua::Result<()> {
     // ── SetScreenResolution ──────────────────────────────────────────────────────────────────
     // 1-based (`0x54f570`): anything `lua_isnumber` refuses selects the first entry, and a size
     // equal to `gxResolution`'s writes nothing. It asks for no restart: the panel's `restart` flag
-    // calls `RestartGx` after Okay.
+    // calls `RestartGx` after Okay. The number takes the inline cast under the chop control word
+    // (`0x54f5b4`: truncation, the qword's low dword) and 1 off, tested unsigned against the
+    // count, so 0, a negative and NaN are past it and 2^32 + 1 is the first.
     //
     // Deviation: an index past the count clamps to the last, because the reference reads one
-    // element past it there, uninitialised memory.
+    // element past it there (`0x54f5c4` takes the count itself), uninitialised memory.
     lua.globals().set(
         "SetScreenResolution",
         lua.create_function(|lua, id: Value| {
-            let n = lua.coerce_number(id).ok().flatten().map_or(1.0, f64::trunc);
+            let i = match super::binding_abi::number_of(lua, id).ok().flatten() {
+                Some(n) => super::binding_abi::chop(n).wrapping_sub(1) as u32,
+                None => 0,
+            };
             let modes = display_modes(lua).0;
             if modes.is_empty() {
                 return Ok(());
             }
             let last = modes.len() - 1;
-            let r = modes[if n < 1.0 {
-                0
-            } else {
-                (n as usize - 1).min(last)
-            }]
-            .size;
+            let r = modes[(i as usize).min(last)].size;
             let want = r.to_string();
             let mut model = crate::script::model_mut_of(lua);
             if model
@@ -1197,6 +1200,78 @@ mod tests {
                 .unwrap(),
             3.0
         );
+    }
+
+    /// Both pickers cast their index inline under the chop control word and take 1 off, tested
+    /// unsigned (`0x54f5b4`, `0x54f9c5`): 3.9 is 3, 1.7 is 1, 2^32 + 1 is the first entry (the
+    /// qword's low dword), and 0.5, -1 and NaN are past the count. Past it the resolution clamps to
+    /// the last and the format is ignored (each a stated deviation); a non-number is the first.
+    #[test]
+    fn the_resolution_and_format_pickers_chop_their_index() {
+        use super::ScreenResolution;
+        let size = |width, height| ScreenResolution { width, height };
+        let mut s = UiScript::new().unwrap();
+        s.register_cvars([
+            ("gxResolution", ""),
+            ("gxColorBits", "32"),
+            ("gxDepthBits", "32"),
+            ("gxMultisample", "1"),
+        ]);
+        s.set_screen_resolutions(
+            vec![size(800, 600), size(1024, 768), size(1920, 1080)],
+            Some(size(1024, 768)),
+        );
+        let pick = |s: &UiScript, n: &str| {
+            s.eval::<f64>(&format!(
+                "SetScreenResolution({n}) return GetCurrentResolution()"
+            ))
+            .unwrap_or_else(|e| panic!("SetScreenResolution({n}): {e}"))
+        };
+        for (n, want) in [
+            ("3.9", 3.0),
+            ("1.7", 1.0),
+            ("2.5", 2.0),
+            ("2 ^ 32 + 3", 3.0),
+            ("2 ^ 32 + 1", 1.0),
+            ("0.5", 3.0),
+            ("'x'", 1.0),
+            ("-1", 3.0),
+            ("'2'", 2.0),
+            ("0 / 0", 3.0),
+            ("-0.5", 3.0),
+        ] {
+            assert_eq!(pick(&s, n), want, "SetScreenResolution({n})");
+        }
+
+        s.set_multisample_formats(
+            [1, 2, 4]
+                .map(|samples| MultisampleFormat {
+                    color_bits: 32,
+                    depth_bits: 32,
+                    samples,
+                })
+                .to_vec(),
+        );
+        let format = |s: &UiScript, n: &str| {
+            s.eval::<String>(&format!(
+                "SetMultisampleFormat({n}) return GetCVar('gxMultisample')"
+            ))
+            .unwrap_or_else(|e| panic!("SetMultisampleFormat({n}): {e}"))
+        };
+        for (n, want) in [
+            ("2 ^ 32 + 3", "4"),
+            ("2.9", "2"),
+            ("0.5", "2"),
+            ("1.7", "1"),
+            ("-1", "1"),
+            ("3.5", "4"),
+            ("0 / 0", "4"),
+            ("'x'", "1"),
+            ("2 ^ 32 + 2", "2"),
+            ("4", "2"),
+        ] {
+            assert_eq!(format(&s, n), want, "SetMultisampleFormat({n})");
+        }
     }
 
     fn script_with_volume() -> UiScript {

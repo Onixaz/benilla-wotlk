@@ -21,7 +21,6 @@ fn sim_app() -> App {
         .init_resource::<crate::wmo_portal::CameraInteriorClaim>()
         .init_resource::<crate::liquid::Underwater>()
         .init_resource::<crate::liquid::WaterIndex>()
-        .init_resource::<avian3d::collider_tree::ColliderTrees>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(
             std::time::Duration::from_millis(100),
         ))
@@ -457,6 +456,62 @@ fn a_pour_and_a_childs_pour_start_half_an_interval_in() {
     }
     assert_eq!(born, Some(300), "the step that passes 250 ms");
     assert_eq!(child_born, Some(500), "250 ms of its parent's particle");
+}
+
+/// Births of an emitter of `rate` a second 100 yd off over 2 s, and of its child emitter of the
+/// same rate, marked [`FullEmissionRate`] or not.
+fn births_at_100_yd(marked: bool) -> (usize, usize) {
+    let mut app = sim_app();
+    let at = benilla_assets::coords::wow_to_bevy([100.0, 0.0, 0.0]);
+    let e = spawn_framed(&mut app, EmitterFrames::default(), at, None);
+    let mut def = crate::testing::plain_particle_def();
+    def.timing = benilla_formats::EmitTiming::constant(40.0);
+    def.params = benilla_formats::EmitParams::constant(ParamsNow {
+        lifespan: 60.0,
+        ..crate::testing::particle_params_now()
+    });
+    {
+        let mut c = app.world_mut().get_mut::<ParticleEmitter>(e).unwrap();
+        c.def.timing = def.timing.clone();
+        c.def.params = def.params.clone();
+        c.children = vec![ChildEmitter::bare(def)];
+    }
+    if marked {
+        app.world_mut().entity_mut(e).insert(FullEmissionRate);
+    }
+    // The first update steps no time.
+    for _ in 0..21 {
+        app.update();
+    }
+    let c = cloud(&app, e);
+    (c.live(), c.children[0].particles.len())
+}
+
+/// The distance factor is 0.25 at 100 yd (`0x97d8dc`-`0x97d919`), and an emitter with the flag
+/// skips it (`0x97d8cf`).
+#[test]
+fn a_full_rate_emitter_keeps_its_rate_at_100_yd() {
+    let (marked, _) = births_at_100_yd(true);
+    let (unmarked, _) = births_at_100_yd(false);
+    assert_eq!((marked, unmarked), (80, 20));
+}
+
+/// A recursion model's emitters never take the flag from their parent's, which `0x6f75f0` walks
+/// alone: a particle of either parent births at the factor's quarter.
+#[test]
+fn a_full_rate_emitters_children_still_thin_out() {
+    let (marked, marked_child) = births_at_100_yd(true);
+    let (unmarked, unmarked_child) = births_at_100_yd(false);
+    // Four times the parents, so about four times the children, never sixteen.
+    let per_parent = |child: usize, parent: usize| child as f32 / parent as f32;
+    let (a, b) = (
+        per_parent(marked_child, marked),
+        per_parent(unmarked_child, unmarked),
+    );
+    assert!(
+        (a / b - 1.0).abs() < 0.1,
+        "{marked_child}/{marked} against {unmarked_child}/{unmarked}"
+    );
 }
 
 /// A baked attachment visibility table whose id 0 holds a constant `shown` byte.

@@ -22,8 +22,8 @@ use bevy::prelude::*;
 use crate::go_templates::GoTemplate;
 use crate::net::{Guid, NetEntity, ObjectStore};
 
-use benilla_world::decal::PosedDecalSurface;
-use benilla_world::terrain_stream::PendingCollider;
+use benilla_world::doodad_anim::HostSequence;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, WalkedCompletion};
 use benilla_world::world_unit::MovedObject;
 
 use super::VisualAttached;
@@ -184,12 +184,8 @@ impl SetRole {
             SetRole::Ambient => (finished != CUSTOM1).then_some(CUSTOM1),
             // `0x70b800`: anything but Stand settles to Stand.
             SetRole::Destruction => (finished != STAND).then_some(STAND),
-            // `0x70b830`: Custom0 moves on to Custom1, the rest settle to Stand.
-            SetRole::Impact => match finished {
-                CUSTOM0 => Some(CUSTOM1),
-                STAND => None,
-                _ => Some(STAND),
-            },
+            // `0x70b830`: Custom0 moves on to Custom1, the rest to Stand, a Stand that ended too.
+            SetRole::Impact => Some(if finished == CUSTOM0 { CUSTOM1 } else { STAND }),
             // `0x70b8b0`: Custom0 and Custom1 move on to Custom2, which settles to Stand.
             SetRole::Moved => match finished {
                 CUSTOM0 | CUSTOM1 => Some(CUSTOM2),
@@ -200,14 +196,11 @@ impl SetRole {
     }
 }
 
-/// On a state-set prop's anim root: the requested sequence of its chain and when it ends.
+/// On a state-set prop's anim root: the requested sequence of its chain.
 #[derive(Component, Debug)]
 pub(crate) struct BuildingDoodad {
     role: SetRole,
     requested: u16,
-    /// The scene clock at the end of the sequence asked for, once it plays.
-    ends_at: Option<i64>,
-    done: bool,
 }
 
 impl BuildingDoodad {
@@ -215,13 +208,49 @@ impl BuildingDoodad {
         BuildingDoodad {
             role,
             requested: role.first(),
-            ends_at: None,
-            done: false,
         }
     }
 
     pub(crate) fn role(&self) -> SetRole {
         self.role
+    }
+
+    /// The model's sequence for the requested one, through `AnimationData`'s fallbacks.
+    fn sequence(
+        &self,
+        anims: &benilla_assets::ModelAnimations,
+        catalog: Option<&benilla_formats::AnimDataCatalog>,
+    ) -> u16 {
+        match catalog {
+            Some(data) => anims.resolve(self.requested, data).id,
+            None if anims.find(self.requested).is_some() => self.requested,
+            None => STAND,
+        }
+    }
+
+    /// The set's finish handler, run by the key walk on the frame the sequence ends, ahead of the
+    /// draw: it asks for the next one itself (`0x832ab0`), from time 0 with blend. A looping
+    /// sequence ends at each pass.
+    #[allow(clippy::too_many_arguments)] // the walk's completion context
+    pub(crate) fn finish(
+        &mut self,
+        ended: &WalkedCompletion,
+        request: &mut HostSequence,
+        player: &mut AnimPlayer,
+        anims: &benilla_assets::ModelAnimations,
+        catalog: Option<&benilla_formats::AnimDataCatalog>,
+        rng: &mut benilla_assets::AnimRng,
+        clock: &AnimClock,
+    ) {
+        if ended.bone_state != 0 || ended.requested_id != Some(request.0) {
+            return; // not the sequence this set asked for
+        }
+        let Some(next) = self.role.next(self.requested) else {
+            return;
+        };
+        self.requested = next;
+        request.0 = self.sequence(anims, catalog);
+        player.arm_sequence(anims, request.0, true, rng, clock);
     }
 }
 
@@ -365,9 +394,7 @@ pub(super) fn track_building_states(
     mut commands: Commands,
     sets: BuildingSets,
     parts: Query<(&Children, &GlobalTransform)>,
-    solid: Query<(), Or<(With<avian3d::prelude::Collider>, With<PendingCollider>)>>,
     swaps: Query<&BuildingSwap>,
-    decals: Query<&PosedDecalSurface>,
     mut buildings: Query<
         (
             Entity,
@@ -449,7 +476,7 @@ pub(super) fn track_building_states(
                 commands.entity(entity).remove::<MovedObject>();
             }
             let ghost = parts.get(entity).ok().map(|(children, gt)| {
-                let shown: Vec<Entity> = children.iter().filter(|&c| !solid.contains(c)).collect();
+                let shown: Vec<Entity> = children.iter().collect();
                 let ghost = commands
                     .spawn((
                         gt.compute_transform(),
@@ -466,12 +493,6 @@ pub(super) fn track_building_states(
                 }
                 if old_moved {
                     commands.entity(ghost).insert(MovedObject);
-                }
-                // While it is drawn it takes the decals, as each shown def does (`0x7a6a11`).
-                if let Ok(faces) = decals.get(entity) {
-                    commands
-                        .entity(ghost)
-                        .insert(PosedDecalSurface(faces.0.clone()));
                 }
                 ghost
             });
@@ -498,36 +519,21 @@ pub(super) fn track_building_states(
     }
 }
 
-/// Step each state-set prop through its sequence chain: request the sequence (resolved on the
-/// model through `AnimationData`'s fallbacks), and when it ends, move to the next
-/// one, the reference's finish callbacks.
-pub(super) fn drive_building_doodads(
+/// Ask each state-set prop's arm for its chain's sequence: the first one, or an impact set's
+/// restart. [`BuildingDoodad::finish`] moves the chain on.
+pub(crate) fn drive_building_doodads(
     mut commands: Commands,
-    time: Res<Time>,
-    clock: Option<Res<benilla_world::rig_anim::AnimClock>>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut props: Query<(
         Entity,
-        &mut BuildingDoodad,
+        &BuildingDoodad,
         &benilla_assets::ModelAnimations,
-        &benilla_world::rig_anim::AnimPlayer,
-        Option<&mut benilla_world::doodad_anim::HostSequence>,
+        Option<&mut HostSequence>,
     )>,
 ) {
-    let clock = clock.map_or_else(
-        || benilla_world::rig_anim::AnimClock::from_time(&time),
-        |c| *c,
-    );
-    for (entity, mut doodad, anims, player, current) in &mut props {
-        if doodad.done {
-            continue;
-        }
-        let want = match anim_data.as_deref() {
-            Some(data) => anims.resolve(doodad.requested, &data.0).id,
-            None if anims.find(doodad.requested).is_some() => doodad.requested,
-            None => STAND,
-        };
-        let request = benilla_world::doodad_anim::HostSequence(want);
+    let catalog = anim_data.as_deref().map(|d| &d.0);
+    for (entity, doodad, anims, current) in &mut props {
+        let request = HostSequence(doodad.sequence(anims, catalog));
         match current {
             Some(mut c) => {
                 c.set_if_neq(request);
@@ -535,22 +541,6 @@ pub(super) fn drive_building_doodads(
             None => {
                 commands.entity(entity).insert(request);
             }
-        }
-        match doodad.ends_at {
-            None => {
-                doodad.ends_at = player
-                    .bone(0)
-                    .filter(|b| b.requested_id == Some(want))
-                    .map(|b| b.current.end_ms);
-            }
-            Some(end) if clock.now_ms >= end => match doodad.role.next(doodad.requested) {
-                Some(next) => {
-                    doodad.requested = next;
-                    doodad.ends_at = None;
-                }
-                None => doodad.done = true,
-            },
-            Some(_) => {}
         }
     }
 }
@@ -680,8 +670,7 @@ fn display_height(
 
 /// Run each building swap once the new model is built: without a rise the ghost goes; with one,
 /// the new model's render parts climb and the ghost sinks or stands until the rise ends, then
-/// the parts settle at rest. The colliders stay at rest throughout, the base collision the
-/// reference keeps on while the model is in motion.
+/// the parts settle at rest.
 #[allow(clippy::type_complexity)] // the swap's part queries
 pub(super) fn tend_building_swaps(
     mut commands: Commands,
@@ -692,7 +681,6 @@ pub(super) fn tend_building_swaps(
         (Entity, &mut BuildingSwap, &NetEntity, Option<&Children>),
         With<VisualAttached>,
     >,
-    solid: Query<(), Or<(With<avian3d::prelude::Collider>, With<PendingCollider>)>>,
     mut parts: Query<(&mut Transform, Option<&RiseRest>), Without<BuildingGhostOf>>,
     mut ghosts: Query<&mut Transform, (With<BuildingGhostOf>, Without<RiseRest>)>,
     orphans: Query<(Entity, &BuildingGhostOf)>,
@@ -747,9 +735,6 @@ pub(super) fn tend_building_swaps(
         moved.root(entity);
         let (new_depth, old_depth) = if done { (0.0, None) } else { rise.depths(p) };
         for c in children.into_iter().flatten() {
-            if solid.contains(*c) {
-                continue;
-            }
             let Ok((mut tf, rest)) = parts.get_mut(*c) else {
                 continue;
             };
@@ -786,118 +771,25 @@ pub(crate) mod tests {
     use super::*;
     use crate::go_templates::DestructibleTemplate;
 
-    /// A display whose model is one level floor `y` yards over its origin that takes decals, or no
-    /// such floor; `read` once its model is.
-    fn floor(y: Option<f32>, read: bool) -> crate::entities::display::DisplayModel {
-        use avian3d::prelude::Collider;
-        let level = |y: f32| {
-            let corner = |x: f32, z: f32| Vec3::new(x * 20.0, y, z * 20.0);
-            Collider::trimesh(
-                vec![
-                    corner(-1.0, -1.0),
-                    corner(1.0, -1.0),
-                    corner(1.0, 1.0),
-                    corner(-1.0, 1.0),
-                ],
-                vec![[0, 2, 1], [0, 3, 2]],
-            )
-        };
-        crate::entities::display::DisplayModel {
-            handle: crate::entities::ModelHandle::M2(Handle::default()),
-            parts: read.then(Vec::new),
-            decal_surface: y.map(level),
-            ..crate::entities::display::empty_shell()
+    /// Every arm of the four finish handlers, and where each asks for nothing.
+    #[test]
+    fn each_sets_finish_handler_picks_the_next_sequence() {
+        use SetRole::*;
+        for (role, ended, next) in [
+            (Destruction, CUSTOM0, Some(STAND)),
+            (Destruction, STAND, None),
+            (Ambient, CUSTOM0, Some(CUSTOM1)),
+            (Ambient, CUSTOM1, None),
+            (Impact, CUSTOM0, Some(CUSTOM1)),
+            (Impact, CUSTOM1, Some(STAND)),
+            (Impact, STAND, Some(STAND)),
+            (Moved, CUSTOM0, Some(CUSTOM2)),
+            (Moved, CUSTOM1, Some(CUSTOM2)),
+            (Moved, CUSTOM2, Some(STAND)),
+            (Moved, STAND, None),
+        ] {
+            assert_eq!(role.next(ended), next, "{role:?} after {ended}");
         }
-    }
-
-    /// `GAMEOBJECT_FLAGS` of a building's damaged and destroyed state.
-    pub(crate) const DAMAGED: u32 = 0x200;
-    pub(crate) const DESTROYED: u32 = 0x400;
-
-    /// A building at `at` for the tests of what its faces take: intact, a floor half a yard over its
-    /// origin; damaged, none; destroyed, one a quarter of a yard over it, whose model isn't read
-    /// until [`read_destroyed`].
-    pub(crate) fn building_with_floors(world: &mut World, at: Vec3) -> Entity {
-        const ENTRY: u32 = 190_219;
-        const ROW: u32 = 31;
-        crate::entities::attach::tests::init_build(world);
-        world.init_resource::<Assets<benilla_assets::WmoModel>>();
-        world.init_resource::<benilla_world::rig_anim::MovedModels>();
-        let row = DestructibleModel {
-            wmo: [0, 2, 3, 0],
-            heal_effect: 4,
-            ..Default::default()
-        };
-        world.insert_resource(Destructibles(DestructibleModels::from_rows(
-            [(ROW, row)].into_iter().collect(),
-        )));
-        world.insert_resource(crate::entities::GameObjects {
-            wanted: None,
-            catalog: catalog(&[1, 2, 3]),
-            models: HashMap::from([
-                (1, floor(Some(0.5), true)),
-                (2, floor(None, true)),
-                (3, floor(Some(0.25), false)),
-            ]),
-        });
-        let mut data = [0; 24];
-        data[18] = ROW as i32;
-        world.init_resource::<crate::go_templates::GameObjectTemplates>();
-        world
-            .resource_mut::<crate::go_templates::GameObjectTemplates>()
-            .insert(ENTRY, 33, 1, "Wall".into(), &data);
-        let pose = Transform::from_translation(at);
-        world
-            .spawn((
-                Guid(0xf110_0000_0000_0001 | u64::from(ENTRY) << 24),
-                NetEntity {
-                    kind: benilla_protocol::EntityKind::GameObject,
-                    display_id: Some(1),
-                    scale: 1.0,
-                },
-                flagged(0),
-                pose,
-                GlobalTransform::from(pose),
-                Visibility::Inherited,
-                DestructibleBuilding,
-            ))
-            .id()
-    }
-
-    pub(crate) fn read_destroyed(world: &mut World) {
-        let mut objects = world.resource_mut::<crate::entities::GameObjects>();
-        objects.models.insert(3, floor(Some(0.25), true));
-    }
-
-    /// A building's fields with these `GAMEOBJECT_FLAGS`.
-    pub(crate) fn flagged(flags: u32) -> ObjectStore {
-        use benilla_protocol::field::{FIELD_GAMEOBJECT_BYTES_1, FIELD_GAMEOBJECT_FLAGS};
-        ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-            (FIELD_GAMEOBJECT_FLAGS, flags),
-            (FIELD_GAMEOBJECT_BYTES_1, 33 << 8),
-        ]))
-    }
-
-    /// The part of a frame that draws `building`: its model built, the old one let go, then its
-    /// flags read. Its model gets a child to stand for what it draws.
-    pub(crate) fn draw_building(world: &mut World, building: Entity) {
-        use bevy::ecs::system::RunSystemOnce;
-        let others: Vec<Entity> = world
-            .query_filtered::<Entity, (With<NetEntity>, Without<DestructibleBuilding>)>()
-            .iter(world)
-            .collect();
-        for other in others {
-            world.entity_mut(other).insert(VisualAttached);
-        }
-        world
-            .run_system_once(crate::entities::attach::attach_entity_visuals)
-            .unwrap();
-        let built = world.entity(building);
-        if built.contains::<VisualAttached>() && !built.contains::<Children>() {
-            world.spawn((Transform::default(), ChildOf(building)));
-        }
-        world.run_system_once(tend_building_swaps).unwrap();
-        world.run_system_once(track_building_states).unwrap();
     }
 
     fn catalog(ids: &[u32]) -> GameObjectCatalog {
@@ -1030,7 +922,11 @@ pub(crate) mod tests {
     fn each_role_plays_the_reference_chain() {
         let chain = |role: SetRole| {
             let mut seq = vec![role.first()];
-            while let Some(n) = role.next(*seq.last().unwrap()) {
+            // Settled where nothing follows, or a Stand follows itself.
+            while let Some(n) = role.next(seq[seq.len() - 1]) {
+                if n == seq[seq.len() - 1] {
+                    break;
+                }
                 seq.push(n);
                 assert!(seq.len() < 8, "{role:?} never settles: {seq:?}");
             }

@@ -13,10 +13,7 @@ use bevy::pbr::ExtendedMaterial;
 use bevy::prelude::*;
 
 use super::query::{wet_footprint, FoamPatch, LiquidSource, WmoPool};
-use crate::collision::liquid_layers;
 use crate::lighting::WATER_SHININESS;
-use crate::terrain_stream::{build_collider_task, PendingCollider};
-use avian3d::prelude::{Collider, RigidBody};
 use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::materials::{LiquidExt, LiquidMaterial};
 use benilla_assets::LockRecover;
@@ -228,6 +225,11 @@ impl LiquidAssets {
             .map(|e| e.material.clone())
     }
 
+    /// The row's `LightID`, 0 for a type with no row.
+    fn light_id(&self, liquid_type: u32) -> u32 {
+        self.types.get(liquid_type).map_or(0, |row| row.light_id)
+    }
+
     /// What a liquid of `liquid_type` takes from its row; the default for a type with no row.
     fn type_settings(&self, liquid_type: u32) -> TypeSettings {
         self.types
@@ -342,7 +344,15 @@ pub(crate) fn spawn_liquids<'a>(
     let Some(liquid) = liquid_assets else {
         return;
     };
+    // A chunk's layers arrive together, in its list's order.
+    let (mut last, mut layer) = (None, 0u8);
     for (lq, square, (chunk_x, chunk_y)) in liquids {
+        layer = if last == Some((chunk_x, chunk_y)) {
+            layer.saturating_add(1)
+        } else {
+            0
+        };
+        last = Some((chunk_x, chunk_y));
         // The scene fog: the ADT passes submit none and draw under the scene submit.
         let Some(material) = liquid.material(lq.liquid_type, lq.kind, LiquidPath::Adt) else {
             continue; // this kind's frames failed to load (warned at setup)
@@ -350,7 +360,9 @@ pub(crate) fn spawn_liquids<'a>(
         let Some(height_range) = lq.height_range else {
             continue; // every ADT layer carries its stored range (`0x7c5857`, `0x7c5a0f`)
         };
-        let info = wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk);
+        let mut info =
+            wet_footprint(lq, &Transform::IDENTITY, LiquidSource::AdtChunk).in_layer(layer);
+        info.light_id = liquid.light_id(lq.liquid_type);
         let foam = !lq.kind.is_fullbright(); // white surf is a water thing
         let water = foam.then(|| liquid.type_settings(lq.liquid_type));
         entities.push(
@@ -384,41 +396,7 @@ pub(crate) fn spawn_liquids<'a>(
                 .entity(*entities.last().expect("just pushed"))
                 .insert(FoamPatch);
         }
-        // The waterline for the camera sweep under `cameraWaterCollision`, and what the blob shadow
-        // lands on (`LiquidDecal`).
-        // Built off-thread like the terrain's own trimesh: a tile carries up to 256 layers.
-        if let Some((verts, tris)) = liquid_collider_data(lq) {
-            commands
-                .entity(*entities.last().expect("just pushed"))
-                .insert(PendingCollider::new(
-                    build_collider_task(verts, tris),
-                    Some(liquid_layers()),
-                    true,
-                ));
-        }
     }
-}
-
-/// The collision trimesh input for one [`LiquidMesh`]: the render mesh's own wet-cell triangles,
-/// `None` when every cell is dry.
-fn liquid_collider_data(lq: &LiquidMesh) -> Option<(Vec<Vec3>, Vec<[u32; 3]>)> {
-    let tris: Vec<[u32; 3]> = lq
-        .indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|c| [c[0], c[1], c[2]])
-        .collect();
-    if tris.is_empty() {
-        return None;
-    }
-    let verts: Vec<Vec3> = lq.positions.iter().map(|p| wow_to_bevy(*p)).collect();
-    Some((verts, tris))
-}
-
-/// [`liquid_collider_data`] built inline, for a WMO group's few pools.
-fn liquid_collider(lq: &LiquidMesh) -> Option<Collider> {
-    liquid_collider_data(lq).map(|(verts, tris)| Collider::trimesh(verts, tris))
 }
 
 /// The colour a pool takes from its own MOMT `diffColor`, by its MLIQ `materialId`: any interior one,
@@ -529,19 +507,11 @@ pub(crate) fn spawn_wmo_liquids<'a>(
             ))
             .id();
         // Every kind carries the swim grid, so lava and slime swim; their damage is not modelled.
-        commands.entity(surface).insert(wet_footprint(
-            lq,
-            &transform,
-            LiquidSource::WmoGroup(pool),
-        ));
+        let mut info = wet_footprint(lq, &transform, LiquidSource::WmoGroup(pool));
+        info.light_id = liquid.light_id(lq.liquid_type);
+        commands.entity(surface).insert(info);
         if !lq.kind.is_fullbright() {
             commands.entity(surface).insert(FoamPatch);
-        }
-        // The camera's waterline, model-local under the entity's placement `transform`.
-        if let Some(collider) = liquid_collider(lq) {
-            commands
-                .entity(surface)
-                .insert((collider, RigidBody::Static, liquid_layers()));
         }
         entities.push(surface);
     }
@@ -782,6 +752,7 @@ mod tests {
                 flags: 0,
                 class: 2,
                 sound_id: 0,
+                light_id: 0,
                 vertex_format: None,
                 depth_ramp: None,
                 sheet: None,
@@ -840,13 +811,9 @@ mod tests {
     fn an_adt_layers_cull_box_and_sphere_use_its_stored_height_range() {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        // `spawn_liquids` builds each sheet's collider on the async compute pool.
-        app.add_plugins((
-            bevy::app::TaskPoolPlugin::default(),
-            bevy::asset::AssetPlugin::default(),
-        ))
-        .init_asset::<Mesh>()
-        .init_asset::<LiquidMaterial>();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<LiquidMaterial>();
         let mut sheet = one_sheet([100.0, 100.0, 5.0]);
         sheet.height_range = Some([-4.0, 30.0]);
         let sheets = [sheet];
@@ -880,6 +847,40 @@ mod tests {
         assert_eq!((bounds.lo, bounds.hi), (lo, hi));
         assert_eq!(bounds.center, center);
         assert!((bounds.radius - (hi - center).length()).abs() < 1e-5);
+    }
+
+    /// A chunk's layers are filed in its list order, so the first one over a body answers though
+    /// it is the higher (`0x7a0820`).
+    #[test]
+    fn an_adt_chunks_first_layer_answers_over_a_later_lower_one() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<Mesh>()
+        .init_asset::<LiquidMaterial>();
+        let sheets = [one_sheet([0.0, 0.0, 40.0]), one_sheet([0.0, 0.0, 4.0])];
+        let assets = adt_assets();
+        app.world_mut()
+            .run_system_once(
+                move |mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>| {
+                    spawn_liquids(
+                        &mut commands,
+                        sheets.iter().map(|lq| (lq, [0.0; 4], (2, 3))),
+                        Some(&assets),
+                        &mut meshes,
+                        &mut Vec::new(),
+                    );
+                },
+            )
+            .expect("the spawn system ran");
+        let world = app.world_mut();
+        let mut spawned = world.query::<&crate::liquid::WaterChunkInfo>();
+        let claim = crate::liquid::LiquidClaim::Outdoors;
+        let hit = crate::liquid::liquid_at(spawned.iter(world), [4.0, 4.0, 0.0], claim);
+        assert_eq!(hit.map(|h| h.surface_z), Some(40.0));
     }
 
     /// The smallest MCLQ sheet `spawn_liquids` builds: 2×2 vertices at `at`.
@@ -975,6 +976,7 @@ mod tests {
             flags: 0,
             class: 1,
             sound_id: 0,
+            light_id: 0,
             vertex_format: None,
             depth_ramp: None,
             sheet: None,
@@ -1035,13 +1037,9 @@ mod tests {
     fn an_adt_liquid_surface_is_tagged_exterior_scene() {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        // `spawn_liquids` builds each sheet's collider on the async compute pool.
-        app.add_plugins((
-            bevy::app::TaskPoolPlugin::default(),
-            bevy::asset::AssetPlugin::default(),
-        ))
-        .init_asset::<Mesh>()
-        .init_asset::<LiquidMaterial>();
+        app.add_plugins(bevy::asset::AssetPlugin::default())
+            .init_asset::<Mesh>()
+            .init_asset::<LiquidMaterial>();
         let sheets = [one_sheet([100.0, 100.0, 5.0])];
         let assets = adt_assets();
         let mut spawned = Vec::new();

@@ -4,7 +4,6 @@
 
 use std::time::{Duration, Instant};
 
-use benilla_formats::SpellDisplay;
 use bevy::prelude::*;
 
 use crate::creature_anim::{CastEvent, CastEventKind, Casting, PlaySeq};
@@ -207,31 +206,7 @@ pub(crate) fn clear_on_world_leave(mut pending: ResMut<PendingCast>) {
     pending.clear();
 }
 
-/// Whether the caster's cast time of `def` is above zero (slot `+0x148`): for us after spell-mod op 10, a ranged-slot spell 500 ms longer (`0x6d696e`, `0x6d69d0`); a pet's ranged-slot spell always (`0x71adf2`).
-fn has_cast_time(
-    spells: &Spells,
-    def: &SpellDisplay,
-    store: Option<&crate::net::ObjectStore>,
-    mods: Option<&crate::spell::SpellModifiers>,
-    pet: bool,
-) -> bool {
-    // A missing row reads 0 ahead of the ranged-slot leg (`0x71ad5e`, `0x6d6912`).
-    if spells.cast_times.get(def.casting_time_index).is_none() {
-        return false;
-    }
-    let ranged = def.attributes & 0x2 != 0;
-    if pet && ranged {
-        return true;
-    }
-    let level = store.and_then(|s| s.0.unit_level()).unwrap_or(0);
-    let ms = match mods.filter(|_| !pet) {
-        Some(mods) => spells.cast_time_unclamped_ms(def, level, mods),
-        None => spells.cast_time_unclamped_ms(def, level, &Default::default()),
-    };
-    ms.saturating_add(if ranged { 500 } else { 0 }) > 0
-}
-
-/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit has a cast time for it, started or not, or it is on-next-swing (`0x8062a6`-`0x8062fe`), the enchanting item's release (`0x806258`), the cast end (`0x806358`), the whole finish (`0x806366` -> `0x8054f0`: chain, release, gated selection), then the repeat stop where `stops_repeat` asks it (`0x8063c5`, `0x80646b` -> `0x806375`). A missing spell row ends nothing (`0x80622d`), and a caster that does not resolve to a unit skips the end and the finish (`0x806345`).
+/// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit has a cast time for it (`0x6d68d0` for the player, `0x71ad20` for a pet), started or not, or it is on-next-swing (`0x8062a6`-`0x8062fe`), the enchanting item's release (`0x806258`), the cast end (`0x806358`), the whole finish (`0x806366` -> `0x8054f0`: chain, release, gated selection), then the repeat stop where `stops_repeat` asks it (`0x8063c5`, `0x80646b` -> `0x806375`). A missing spell row ends nothing (`0x80622d`), and a caster that does not resolve to a unit skips the end and the finish (`0x806345`).
 pub(crate) fn cancel_records(
     world: &mut World,
     records: &[(PendingRecord, u64)],
@@ -259,7 +234,17 @@ pub(crate) fn cancel_records(
                 def.attributes & 0x404 != 0
                     || entity.is_some_and(|e| {
                         let mods = world.get_resource::<crate::spell::SpellModifiers>();
-                        has_cast_time(spells, def, world.get(e), mods, record.pet)
+                        let level = crate::spell::unit_spell_level(
+                            def,
+                            world.get::<crate::net::ObjectStore>(e),
+                            world.get::<crate::net::SelfPlayer>(e).is_some(),
+                            world
+                                .get_resource::<crate::ui_spellbook::SkillLines>()
+                                .map(|s| &*s.catalog),
+                            Some(&spells.catalog),
+                            world.get_resource::<crate::items::Items>(),
+                        );
+                        spells.has_cast_time(def, level, !record.pet, mods.filter(|_| !record.pet))
                     })
             });
         if sends {
@@ -860,6 +845,9 @@ pub(crate) struct SelfCancel<'w, 's> {
     pub(crate) press: crate::ui_cast::PressSignals<'w>,
     spells: Option<Res<'w, Spells>>,
     mods: Option<Res<'w, crate::spell::SpellModifiers>>,
+    // The cast-time test's spell rank: the skill lines and the worn weapons' templates.
+    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    items: Option<Res<'w, crate::items::Items>>,
     stores: Query<'w, 's, &'static crate::net::ObjectStore>,
     net: Res<'w, NetCommands>,
     self_guid: Res<'w, SelfGuid>,
@@ -906,6 +894,8 @@ impl SelfCancel<'_, '_> {
             press,
             spells,
             mods,
+            skill_lines,
+            items,
             stores,
             net,
             self_guid,
@@ -999,8 +989,16 @@ impl SelfCancel<'_, '_> {
                 let sends = spells.as_ref().is_none_or(|spells| {
                     spells.catalog.get(spell_id).is_none_or(|def| {
                         let store = self_e.and_then(|e| stores.get(e).ok());
+                        let level = crate::spell::unit_spell_level(
+                            def,
+                            store,
+                            true,
+                            skill_lines.as_deref().map(|s| &*s.catalog),
+                            Some(&spells.catalog),
+                            items.as_deref(),
+                        );
                         def.attributes & 0x404 != 0
-                            || has_cast_time(spells, def, store, mods.as_deref(), false)
+                            || spells.has_cast_time(def, level, true, mods.as_deref())
                     })
                 });
                 if sends {
@@ -1103,6 +1101,7 @@ impl SelfCancel<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_formats::SpellDisplay;
 
     const FIREBALL: u32 = 133;
     const ME: u64 = 0x10;
@@ -1477,6 +1476,40 @@ mod tests {
             assert_eq!(cancels(&mut world, &rx, pets), 1);
         }
 
+        /// A unit's cast-time test reads its level capped at `maxLevel` (`0x71ad69`, `0x71aa70`):
+        /// 100 ms a level from 10 is no time for a level 80 pet's spell capped at 10.
+        #[test]
+        fn a_pets_cast_time_is_read_at_its_capped_level() {
+            let (mut world, rx, unit) = world(&[PET]);
+            let mut spells = spells();
+            let claw = SpellDisplay {
+                casting_time_index: 5,
+                base_level: 10,
+                max_level: 10,
+                ..Default::default()
+            };
+            spells.catalog = benilla_formats::SpellCatalog::from_displays([(CLAW, claw)].into());
+            spells.cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(
+                5,
+                benilla_formats::SpellCastTime {
+                    base_ms: 0,
+                    per_level_ms: 100,
+                    minimum_ms: 0,
+                },
+            )]);
+            world.insert_resource(spells);
+            let pet = benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_protocol::field::FIELD_UNIT_LEVEL,
+                80,
+            )]);
+            world.entity_mut(unit).insert(crate::net::ObjectStore(pet));
+            let record = PendingRecord {
+                pet: true,
+                ..PendingRecord::player(CLAW, 4, PET)
+            };
+            assert_eq!(cancels(&mut world, &rx, record), 0);
+        }
+
         /// A ranged-slot spell has a cast time: ours by its 500 ms (`0x6d69d0`), a pet's always
         /// (`0x71adf2`). An on-next-swing spell sends with none (`0x8062ac`), its unit gone too.
         #[test]
@@ -1625,6 +1658,60 @@ mod tests {
                     .any(|c| matches!(c, crate::net::ClientCommand::CancelCast { .. }));
                 assert_eq!(sent, sends, "known {known}");
                 assert!(!app.world().resource::<PendingCast>().in_flight());
+            }
+        }
+
+        /// Our cast-time test reads our rank over five, not our level (`0x6d6926`, `0x6dc330`):
+        /// 100 ms a level from 10 is no time at rank 50 on a level 80, and a time at rank 400 on a
+        /// level 1.
+        #[test]
+        fn our_cast_time_is_read_at_our_rank() {
+            use benilla_protocol::messages::FIELD_PLAYER_SKILL_INFO_1_1;
+            for (level, rank, sends) in [(80, 50, false), (1, 400, true)] {
+                let def = SpellDisplay {
+                    id: FIREBALL,
+                    base_level: 10,
+                    ..Default::default()
+                };
+                let (mut app, rx) = harness(HashMap::from([(FIREBALL, def)]));
+                app.world_mut()
+                    .resource_mut::<crate::ui_action::Spells>()
+                    .cast_times = benilla_formats::SpellCastTimeCatalog::from_rows([(
+                    0,
+                    benilla_formats::SpellCastTime {
+                        base_ms: 0,
+                        per_level_ms: 100,
+                        minimum_ms: 0,
+                    },
+                )]);
+                app.world_mut()
+                    .insert_resource(crate::ui_spellbook::SkillLines {
+                        catalog: std::sync::Arc::new(
+                            benilla_formats::SkillLineCatalog::from_spell_lines([(FIREBALL, 8)]),
+                        ),
+                    });
+                let fields = benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_UNIT_LEVEL, level),
+                    (FIELD_PLAYER_SKILL_INFO_1_1, 8),
+                    (FIELD_PLAYER_SKILL_INFO_1_1 + 1, rank | 400 << 16),
+                ]);
+                let me = app.world().resource::<GuidIndex>().0[&10];
+                app.world_mut()
+                    .entity_mut(me)
+                    .insert(crate::net::ObjectStore(fields));
+                app.world_mut()
+                    .resource_mut::<PendingCast>()
+                    .arm(FIREBALL, 1);
+                app.world_mut()
+                    .run_system_once(|mut cancel: SelfCancel| {
+                        cancel.stop_casting();
+                        cancel.press.flush(&mut cancel.ecs);
+                    })
+                    .unwrap();
+                let sent = rx
+                    .try_iter()
+                    .any(|c| matches!(c, crate::net::ClientCommand::CancelCast { .. }));
+                assert_eq!(sent, sends, "level {level}, rank {rank}");
             }
         }
 

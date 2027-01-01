@@ -6,10 +6,8 @@
 //!
 //! Each prop spawns through the shared placed-model assembler with its doodad-local transform,
 //! parented under the GameObject, so it rides the moving boat, despawns with it and inherits its
-//! off-map hide; animated props take the ordinary doodad animation host. A prop with a collision
-//! hull gets a body-less collider child, which avian attaches to the transport's kinematic body,
-//! and the mover's ride-attach walks the parent chain, so standing on a crate is standing on the
-//! boat; hull-less furniture is walk-through, as in the reference.
+//! off-map hide; animated props take the ordinary doodad animation host. What a prop's hull stops is
+//! the map's, which holds the building as a def with its doodads.
 //!
 //! Its dressing is entity-owned, never the terrain path's world bake. Emitters ride their host bone
 //! and re-anchor to the prop's live position every frame, as the reference rebuilds its
@@ -34,9 +32,8 @@ use benilla_world::model_render::ShadeSel;
 use benilla_world::particles;
 use benilla_world::scene_list::DoodadOrder;
 use benilla_world::terrain_stream::{
-    build_collider_task, doodad_ground_shade, emitter_fade, fold_interior_probe, hex_word,
-    m2_anim_bound, m2_fade, placement_collider_data, point_light, spawn_model_entities,
-    PendingCollider, ShadeResolve, SpawnedModel, TerrainStreamer,
+    doodad_ground_shade, emitter_fade, fold_interior_probe, hex_word, m2_anim_bound, m2_fade,
+    point_light, spawn_model_entities, ShadeResolve, SpawnedModel, TerrainStreamer,
 };
 use benilla_world::wmo_portal::WmoObject;
 
@@ -330,8 +327,7 @@ pub(super) fn spawn_wmo_gameobject_props(
         // The host's pose this frame, the base of the interior fold and the emitters' first
         // placement; the fold is rigid-motion invariant and the emitters follow their owner.
         let host_world = host_gt.compute_transform();
-        let (mut hulls, mut emitters, mut ribbons, mut lights, mut interior) =
-            (0u32, 0u32, 0u32, 0u32, 0u32);
+        let (mut emitters, mut ribbons, mut lights, mut interior) = (0u32, 0u32, 0u32, 0u32);
         // The anim roots of the props a ship state drives, for `transport::drive_ship_props`.
         let mut ship_props: Vec<Entity> = Vec::new();
         props.0.retain(|prop| {
@@ -487,22 +483,6 @@ pub(super) fn spawn_wmo_gameobject_props(
                 commands.entity(first).insert(PropProbeSlot(slot));
                 interior += 1;
             }
-            // Solid cargo: the hull bakes the prop-local placement into its vertices, and the
-            // child has no `RigidBody`, so avian attaches it to the nearest body ancestor, the
-            // transport's kinematic body (a static WMO GameObject's `Static` one).
-            if let Some((verts, tris)) = placement_collider_data(m.collision.as_ref(), &prop.local)
-            {
-                // No visibility components: a hull draws nothing, and Bevy's hierarchy check only
-                // flags a visible child under a bare parent, never the reverse.
-                let hull = commands
-                    .spawn((
-                        Transform::IDENTITY,
-                        PendingCollider::new(build_collider_task(verts, tris), None, false),
-                    ))
-                    .id();
-                commands.entity(entity).add_child(hull);
-                hulls += 1;
-            }
             // The entity-owned dressing (module docs), which needs a root entity to ride.
             if let Some(&root) = ents.first() {
                 let placement = host_world.mul_transform(prop.local);
@@ -543,6 +523,11 @@ pub(super) fn spawn_wmo_gameobject_props(
                         // Parented, so the off-map hide and the despawn reach the flame; the sim
                         // writes its transform after the animate, so the parent never moves it.
                         commands.entity(entity).add_child(e);
+                        // A building's state sets keep their full rate (`0x70e7e2`, `0x7b69c0`),
+                        // and a set carried over had it on the model it came from; set 0 has not.
+                        if prop.role.is_some() {
+                            commands.entity(e).insert(particles::FullEmissionRate);
+                        }
                         emitters += 1;
                     }
                 }
@@ -605,10 +590,10 @@ pub(super) fn spawn_wmo_gameobject_props(
             }
             false // spawned; drop from the pending list
         });
-        if hulls + emitters + ribbons + lights + interior > 0 {
+        if emitters + ribbons + lights + interior > 0 {
             // What this host's props authored; one host's props may log over several frames.
             info!(
-                "wmo props: {hulls} cargo hulls, {emitters} emitters, {ribbons} ribbons, \
+                "wmo props: {emitters} emitters, {ribbons} ribbons, \
                  {lights} lights, {interior} interior-lane props (riding host {entity})"
             );
         }
@@ -678,5 +663,137 @@ mod tests {
             props.iter().map(groups).collect::<Vec<_>>(),
             [Some(vec![0]), Some(vec![1])]
         );
+    }
+
+    /// A model of one triangle with one emitter.
+    fn emitting_model() -> M2Model {
+        let geometry = benilla_formats::RenderSubmesh {
+            positions: vec![[0.0; 3]; 3],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uvs: vec![[0.0; 2]; 3],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let submesh = benilla_assets::ModelSubmesh {
+            geometry: Arc::new(geometry),
+            texture: None,
+            texture2: None,
+            skin_slot: None,
+            geoset_id: 0,
+            char_slot: None,
+            blend: benilla_formats::ModelBlend::Opaque,
+            two_sided: false,
+            interior: false,
+            emissive: false,
+            icon_slot: false,
+            sidn: None,
+            window: false,
+            additive: false,
+            env_map: false,
+            no_depth_write: false,
+            no_depth_test: false,
+            fog_policy: benilla_formats::FogPolicy::Scene,
+            billboard: None,
+            alpha_anim: None,
+            uv_anim: None,
+            uv_seq: None,
+            uv_rot_seq: None,
+            uv_scale_seq: None,
+            rgb_anim: None,
+            rgb_seq: None,
+            wmo_batch: None,
+            ground_quad: None,
+        };
+        M2Model {
+            submeshes: vec![submesh],
+            bounds: None,
+            collision: None,
+            hull: Default::default(),
+            emitters: vec![crate::entities::spell_fx::plain_effects().0],
+            ribbons: Vec::new(),
+            lights: Vec::new(),
+            skeleton: Default::default(),
+            inverse_bindposes: Handle::default(),
+            animations: None,
+            first_seq_span: None,
+            idle_seq_bounds: None,
+            sequences: Vec::new(),
+            attachments: Vec::new(),
+            attachment_visibility: Default::default(),
+            markers: Vec::new(),
+            portrait_camera: None,
+            portrait_camera_rejected: false,
+            camera0: None,
+            pane_camera: None,
+            cameras: Vec::new(),
+            string_anchors: None,
+            cch_marker: None,
+            global_flags: 0,
+        }
+    }
+
+    /// A building's state sets keep their emitters' full rate (`0x70e7e2`, `0x7b69c0`); set 0's
+    /// props thin out with distance.
+    #[test]
+    fn a_state_sets_emitters_keep_their_full_rate() {
+        use super::super::destructible::SetRole;
+        let marks = |role: Option<SetRole>| {
+            // A noop device backs the light buffer, which nothing here draws.
+            let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+            let light = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+                .init_asset::<Mesh>()
+                .init_asset::<M2Model>()
+                .init_asset::<benilla_assets::AdtTile>()
+                .init_asset::<benilla_assets::materials::WowModelMaterial>()
+                .init_resource::<benilla_world::model_forms::ModelForms>()
+                .init_resource::<benilla_world::model_render::ModelMaterials>()
+                .init_resource::<benilla_world::doodad_anim::UvAnimMaterials>()
+                .init_resource::<benilla_world::doodad_anim::TintAnimMaterials>()
+                .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
+                .init_resource::<PropProbes>()
+                .insert_resource(benilla_world::lighting::SharedLightBuffer(light.into()))
+                .add_systems(Update, spawn_wmo_gameobject_props);
+            let model = emitting_model();
+            let submeshes = model.submeshes.clone();
+            let handle = app.world_mut().resource_mut::<Assets<M2Model>>().add(model);
+            app.world_mut().resource_scope(
+                |world, mut forms: Mut<benilla_world::model_forms::ModelForms>| {
+                    let mut meshes = world.resource_mut::<Assets<Mesh>>();
+                    forms.ensure_now_rigged(&handle, &submeshes, &mut meshes);
+                },
+            );
+            app.world_mut().spawn((
+                GlobalTransform::default(),
+                WmoProps(vec![WmoProp {
+                    handle,
+                    local: Transform::IDENTITY,
+                    interior: None,
+                    role,
+                    rooms: None,
+                }]),
+            ));
+            app.update();
+            let mut q = app.world_mut().query_filtered::<
+                Has<particles::FullEmissionRate>,
+                With<particles::ParticleEmitter>,
+            >();
+            q.iter(app.world()).collect::<Vec<bool>>()
+        };
+        for role in [
+            SetRole::Destruction,
+            SetRole::Impact,
+            SetRole::Ambient,
+            SetRole::Moved,
+        ] {
+            assert_eq!(marks(Some(role)), [true], "{role:?}");
+        }
+        assert_eq!(marks(None), [false]);
     }
 }

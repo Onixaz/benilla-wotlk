@@ -63,7 +63,7 @@ pub struct AdtTile {
     pub doodads: Vec<Doodad>,
     /// WMO building placements (raw WoW coords).
     pub wmos: Vec<WmoInstance>,
-    /// The decoded MCNK chunks, kept resident: the app derives the collider, the MCLQ liquids and
+    /// The decoded MCNK chunks, kept resident: the app derives the walkable ground, the MCLQ liquids and
     /// the ground clutter from them.
     pub chunks: Vec<ChunkMesh>,
     /// MFBO, the tile's flight bounds: nine ceiling heights, then nine floor heights.

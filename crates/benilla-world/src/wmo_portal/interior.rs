@@ -1136,6 +1136,7 @@ fn link_def(
             .collect(),
         group_flags: model.group_nav.iter().map(|n| n.flags).collect(),
         ground_types: Vec::new(),
+        blended: Vec::new(),
         portals: Portals {
             all: model
                 .portal_infos
@@ -1603,11 +1604,7 @@ mod tests {
             group_collision_bounds: Vec::new(),
             group_collision_grids: Vec::new(),
             collision_bounds: None,
-            collision: None,
-            collision_camera: None,
             link_faces: Default::default(),
-            collision_pick: None,
-            collision_decal_blended: None,
             doodads: Vec::new(),
             doodad_sets: Vec::new(),
             group_bounds: Vec::new(),
@@ -2763,7 +2760,7 @@ mod tests {
             .id();
         world
             .resource_mut::<crate::interior::WmoResidency>()
-            .update([handle]);
+            .update([(1, handle)]);
         world
             .synced()
             .run_system_once(track_unit_interiors)

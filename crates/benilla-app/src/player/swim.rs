@@ -158,6 +158,8 @@ pub(crate) fn swim_status(swimming: bool, depth: Option<f32>, h: f32, can_swim: 
 
 /// The swim decision (`0x730d10`): the latch, and from `was` dry (`0x730db9`) the active mover's swim
 /// start (`0x730de8` -> `0x721210`), whose Swimming trigger (`0x72123a`) runs once the commands apply.
+/// It ends the update of a body on the movers list only: a still one that the last update took
+/// off ([`super::driven::Driven::passed_over`]) keeps its swim until an event lists it again.
 pub(super) fn decide(
     player: &mut Player,
     surface_y: Option<f32>,

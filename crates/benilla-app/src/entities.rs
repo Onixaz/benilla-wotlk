@@ -101,8 +101,9 @@ pub(crate) use missile::{
     aim_launch_pos, AttachPosQuery, MissileMiss, MissileSound, PendingMissiles,
 };
 use missile::{
-    attach_missile_models, latch_release_keys, mark_forced_missiles, move_missiles,
-    release_missiles, run_missile_motion, spawn_missiles, MissileMotion, MotionScripts,
+    attach_missile_models, end_cast_missiles, latch_release_keys, mark_forced_missiles,
+    move_missiles, release_missiles, run_missile_motion, spawn_missiles, MissileMotion,
+    MotionScripts,
 };
 pub(crate) use missile::{deck_local, deck_place, DeckPoint, ListedUnit, MissileShape, TargetList};
 
@@ -549,6 +550,18 @@ impl GameObjects {
     ) -> Option<&'a benilla_assets::WmoModel> {
         match &self.models.get(&display_id)?.handle {
             ModelHandle::Wmo(h) => wmos.get(h),
+            _ => None,
+        }
+    }
+
+    /// An M2 display's model, once loaded; `None` for a WMO or model-less display.
+    pub(crate) fn m2<'a>(
+        &self,
+        display_id: u32,
+        m2s: &'a Assets<benilla_assets::M2Model>,
+    ) -> Option<&'a benilla_assets::M2Model> {
+        match &self.models.get(&display_id)?.handle {
+            ModelHandle::M2(h) => m2s.get(h),
             _ => None,
         }
     }
@@ -1078,7 +1091,15 @@ impl Plugin for EntitiesPlugin {
                 )
                     .chain(),
                 // The wire's queue, then the units' display updates launch it (`0x734390`).
-                (spawn_missiles, release_missiles, mark_forced_missiles).chain(),
+                // A cast's end reaches the missiles this frame launched too: our trajectory
+                // cast's GO can share the frame of its local launch.
+                (
+                    spawn_missiles,
+                    end_cast_missiles,
+                    release_missiles,
+                    mark_forced_missiles,
+                )
+                    .chain(),
                 // Equipment resolution creates the item display entries built the same frame,
                 // after the missiles, whose targeting kits' item swaps it dresses that frame.
                 (resolve_equipment, resolve_corpse_equipment),
@@ -1697,7 +1718,6 @@ fn update_display_models(
                                 &asset_server,
                                 &mut mats,
                                 &mut uv,
-                                false, // gameobject: no hull collider, no bake variant
                             );
                         }
                         if dm.parts.is_some() {
@@ -1732,7 +1752,6 @@ fn update_display_models(
                                 &asset_server,
                                 &mut mats,
                                 &mut uv,
-                                true, // gameobject: hull collider and the interior bake variant
                             );
                         }
                         waiting.0 |= dm.parts.is_none();
@@ -1749,16 +1768,7 @@ fn update_display_models(
                 corpse::ensure_bones_display(&mut bones, &cc.0, key, &asset_server);
                 if let Some(dm) = bones.0.get_mut(&key) {
                     if dm.parts.is_none() {
-                        build_parts(
-                            dm,
-                            m2s,
-                            wmos,
-                            &mut forms,
-                            &asset_server,
-                            &mut mats,
-                            &mut uv,
-                            false, // gameobject: a prop body, unit lighting, no hull collider
-                        );
+                        build_parts(dm, m2s, wmos, &mut forms, &asset_server, &mut mats, &mut uv);
                     }
                     waiting.0 |= dm.parts.is_none();
                 }
@@ -1777,16 +1787,7 @@ fn update_display_models(
             let mut built = false;
             for dm in held.bypass_change_detection().models.values_mut() {
                 if dm.parts.is_none() {
-                    build_parts(
-                        dm,
-                        m2s,
-                        wmos,
-                        &mut forms,
-                        &asset_server,
-                        &mut mats,
-                        &mut uv,
-                        false, // gameobject: held items, unit lighting, no collider
-                    );
+                    build_parts(dm, m2s, wmos, &mut forms, &asset_server, &mut mats, &mut uv);
                     built |= dm.parts.is_some();
                 }
             }
@@ -1801,16 +1802,7 @@ fn update_display_models(
         if let Some(fx) = spell_fx.as_deref_mut() {
             for dm in fx.models.values_mut() {
                 if dm.parts.is_none() {
-                    build_parts(
-                        dm,
-                        m2s,
-                        wmos,
-                        &mut forms,
-                        &asset_server,
-                        &mut mats,
-                        &mut uv,
-                        false, // gameobject: effects, unit lighting, no collider
-                    );
+                    build_parts(dm, m2s, wmos, &mut forms, &asset_server, &mut mats, &mut uv);
                 }
             }
         }
@@ -1821,16 +1813,7 @@ fn update_display_models(
         if let Some(glows) = glows.as_deref_mut() {
             for dm in glows.models.values_mut() {
                 if dm.parts.is_none() {
-                    build_parts(
-                        dm,
-                        m2s,
-                        wmos,
-                        &mut forms,
-                        &asset_server,
-                        &mut mats,
-                        &mut uv,
-                        false, // gameobject: effects, unit lighting, no collider
-                    );
+                    build_parts(dm, m2s, wmos, &mut forms, &asset_server, &mut mats, &mut uv);
                 }
             }
         }
@@ -1841,16 +1824,7 @@ fn update_display_models(
         if let Some(kits) = art_kits.as_deref_mut() {
             for dm in kits.models.values_mut() {
                 if dm.parts.is_none() {
-                    build_parts(
-                        dm,
-                        m2s,
-                        wmos,
-                        &mut forms,
-                        &asset_server,
-                        &mut mats,
-                        &mut uv,
-                        false, // gameobject: hung on the object as an effect is, no collider
-                    );
+                    build_parts(dm, m2s, wmos, &mut forms, &asset_server, &mut mats, &mut uv);
                 }
             }
         }

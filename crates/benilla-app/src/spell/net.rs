@@ -332,35 +332,21 @@ fn is_recipe(spells: Option<&Spells>, spell_id: u32) -> bool {
 /// The tutorial a live learn into a tab raises after its flash (`0x542d1b`).
 const LEARN_TUTORIAL: u32 = 0x27;
 
-/// A live learn's first-rank placement on `page`'s first empty button, after the book's listeners (`0x542dc1`-`0x542de3`, `0x5aae80`).
+/// A live learn's first-rank placement on `page`'s first empty button, after the book's listeners: the spell through the cursor and `PlaceAction` (`0x542dc0`-`0x542de3`).
 fn learn_place_step(world: &mut World, spell_id: u32, page: u8) {
-    let Some(net) = world
-        .get_resource::<NetCommands>()
-        .map(|n| NetCommands(n.0.clone()))
+    let Some(slot) = world
+        .get_resource::<crate::ui_action::ActionSlots>()
+        .and_then(|bar| learn_place::first_empty_slot(bar, page))
     else {
         return;
     };
-    let Some(mut bar) = world.get_resource_mut::<crate::ui_action::ActionSlots>() else {
-        return;
-    };
-    if let Some(slot) = place_first_rank(&mut bar, spell_id, page, &net) {
-        crate::ui_script::live::in_turn(world, move |world| {
-            crate::ui_action::slots::slot_changed(world, slot)
-        });
-    }
-}
-
-/// The placement's write on `page`'s first empty button (`0x542dc0`-`0x542de3`): the slot written.
-fn place_first_rank(
-    bar: &mut crate::ui_action::ActionSlots,
-    spell_id: u32,
-    page: u8,
-    net: &NetCommands,
-) -> Option<u8> {
-    let slot = learn_place::first_empty_slot(bar, page)?;
+    let icon = world
+        .get_resource::<Spells>()
+        .and_then(|s| s.catalog.get(spell_id)?.icon.clone());
     info!("net: learned spell {spell_id} placed on bar slot {slot} (page {page})");
-    let packed = spell_id | (u32::from(ACTION_KIND_SPELL) << 24);
-    bar.write_slot(slot, packed, net).then_some(slot)
+    crate::ui_script::live::with_live_world(world, |script| {
+        script.place_learned_spell(spell_id, icon, u32::from(slot) + 1);
+    });
 }
 
 fn on_spell_removed(In(ev): In<SessionEvent>, mut l: Lifecycle, commands: Commands) {
@@ -2571,9 +2557,11 @@ fn spell_go(
     if let Some(d) = display.filter(|_| pet_go_cooldown(caster, self_guid, index, stores)) {
         // No weapon or ranged leg: those are the self leg's. Op 11 still applies off the player's
         // tables, which gate on the spell's family and never the caster.
-        pet_bar
+        let pet = index.0.get(&caster).and_then(|&e| stores.get(e).ok());
+        let speed = crate::spell::cast_speed(pet.map(|s| &s.0));
+        let gcd_ms = pet_bar
             .cooldowns
-            .start_pet_spell(spell_id, d, now, spell_mods);
+            .start_pet_spell(spell_id, d, cast_flags, speed, now, spell_mods);
         // The pet's insert signals the same way, then the pet bar's (`0x80fe3b`-`0x80fe4b`), and
         // no `PET_BAR_UPDATE`.
         crate::ui_action::signals::cooldown_site(
@@ -2586,8 +2574,8 @@ fn spell_go(
             benilla_assets::trace::line(
                 "cd",
                 &format!(
-                    "arm spell={spell_id} rec={}ms cat={}:{}ms (GO pet-insert)",
-                    recovery_ms, d.category, category_ms
+                    "arm spell={spell_id} rec={}ms cat={}:{}ms gcd={}:{gcd_ms}ms (GO pet-insert)",
+                    recovery_ms, d.category, category_ms, d.start_recovery_category
                 ),
             );
         }
@@ -3802,7 +3790,7 @@ mod tests {
         );
     }
 
-    /// [`learned_spell`] then its first-rank placement, as the handler runs it after the book update.
+    /// [`learned_spell`] then its first-rank slot write, for the registrar's gates and page.
     #[allow(clippy::too_many_arguments)]
     fn learn_and_place(
         spell_id: u32,
@@ -3824,8 +3812,9 @@ mod tests {
             net,
             summons,
         );
-        if let Some(page) = page {
-            place_first_rank(bar, spell_id, page, net);
+        // The bar's side of the step's drop; the cursor's is the VM's.
+        if let Some(slot) = page.and_then(|p| learn_place::first_empty_slot(bar, p)) {
+            bar.write_slot(slot, spell_id, net);
         }
     }
 
@@ -4883,6 +4872,19 @@ mod tests {
         display: fn() -> benilla_formats::SpellDisplay,
         mods: crate::spell::SpellModifiers,
     ) -> (u32, u32, u32, u64) {
+        go_cooldowns_flagged(caster, store, item, display, mods, 0)
+    }
+
+    /// [`go_cooldowns`] with the GO's `castFlags`. The list was collected just now, so this GO
+    /// sweeps no record.
+    fn go_cooldowns_flagged(
+        caster: u64,
+        store: ObjectStore,
+        item: Option<(u64, ObjectStore)>,
+        display: impl Fn() -> benilla_formats::SpellDisplay,
+        mods: crate::spell::SpellModifiers,
+        cast_flags: u32,
+    ) -> (u32, u32, u32, u64) {
         use crate::combat_text::CombatTextSpawn;
         use crate::creature_anim::Casting;
         use crate::net::{Guid, SelfPlayer};
@@ -4917,6 +4919,9 @@ mod tests {
             .init_resource::<crate::spell::SpellModifiers>()
             .init_resource::<crate::ui_pet::PetBar>()
             .init_resource::<crate::items::Items>();
+        app.world_mut()
+            .resource_mut::<Cooldowns>()
+            .collect_due(Instant::now());
         let self_e = app
             .world_mut()
             .spawn((Guid(10), SelfPlayer, ObjectStore::default()))
@@ -4964,7 +4969,7 @@ mod tests {
                         caster,
                         0,
                         SPELL,
-                       0,
+                       cast_flags,
                         0,
                         vec![],
                         vec![],
@@ -5085,6 +5090,78 @@ mod tests {
         let (p2, pet2, _, generation) = fire(40, owned(SUMMONEDBY, 99));
         assert!(!p2 && !pet2, "a stranger's pet arms nothing");
         assert_eq!(generation, 0, "and moves no edge");
+    }
+
+    /// The 133/1500 GCD of `ms`, with no recovery.
+    fn gcd_spell(ms: u32) -> benilla_formats::SpellDisplay {
+        benilla_formats::SpellDisplay {
+            spell_family: 9,
+            spell_family_flags: 1,
+            start_recovery_category: 133,
+            start_recovery_ms: ms,
+            ..Default::default()
+        }
+    }
+
+    /// The pet bank's GCD after one GO by our pet, with no press before it.
+    fn pet_go_gcd(
+        store: ObjectStore,
+        ms: u32,
+        mods: crate::spell::SpellModifiers,
+        cast_flags: u32,
+    ) -> u32 {
+        go_cooldowns_flagged(20, store, None, || gcd_spell(ms), mods, cast_flags).1
+    }
+
+    /// A GO of a unit we charm or summoned arms its GCD with no press; ours and a stranger's pet
+    /// arm none, and neither does `castFlags & 0x40000` (`0x80fd31`).
+    #[test]
+    fn an_autocast_go_arms_the_pets_gcd() {
+        let fire = |caster: u64, store: ObjectStore, flags: u32| {
+            let (player, pet, ..) = go_cooldowns_flagged(
+                caster,
+                store,
+                None,
+                || gcd_spell(1500),
+                Default::default(),
+                flags,
+            );
+            (player, pet)
+        };
+        assert_eq!(fire(20, owned(SUMMONEDBY, 10), 0), (0, 1500));
+        assert_eq!(fire(20, owned(CHARMEDBY, 10), 0), (0, 1500));
+        assert_eq!(fire(40, owned(SUMMONEDBY, 99), 0), (0, 0), "a stranger's");
+        assert_eq!(fire(20, owned(SUMMONEDBY, 10), 0x4_0000), (0, 0));
+        assert_eq!(fire(10, ObjectStore::default(), 0), (0, 0), "our own GO");
+    }
+
+    /// Every GCD the GO stores is held to 1000..=1500 ms (`0x80fdf4`), a timeless category's too.
+    #[test]
+    fn the_pet_gos_gcd_is_held_between_1000_and_1500() {
+        for (dbc, held) in [(800, 1000), (2000, 1500), (1200, 1200), (0, 1000)] {
+            let pet = owned(SUMMONEDBY, 10);
+            assert_eq!(pet_go_gcd(pet, dbc, Default::default(), 0), held, "{dbc}");
+        }
+    }
+
+    /// The pet's cast speed scales the 133/1500 GCD before op 21 (`0x80fd90`, `0x80fdc8`): the
+    /// send's order would read (1500 - 100) * 0.8 = 1120.
+    #[test]
+    fn the_pet_gos_gcd_takes_the_pets_cast_speed_then_op_21() {
+        let hasted = || {
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (SUMMONEDBY, 10),
+                (
+                    benilla_protocol::field::FIELD_UNIT_MOD_CAST_SPEED,
+                    0.8f32.to_bits(),
+                ),
+            ]))
+        };
+        assert_eq!(pet_go_gcd(hasted(), 1500, Default::default(), 0), 1200);
+        let mut mods = crate::spell::SpellModifiers::default();
+        mods.set_class_family(9);
+        mods.set(true, 0, crate::spell::OP_GCD, -100);
+        assert_eq!(pet_go_gcd(hasted(), 1500, mods, 0), 1100);
     }
 
     /// Op 11 on the GO insert: the self leg and the pet leg apply the player's table; the item leg

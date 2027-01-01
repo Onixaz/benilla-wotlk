@@ -12,7 +12,8 @@ use std::sync::Arc;
 use crate::math::{Bounds, Vec3};
 use crate::matrix;
 use crate::portal::{self, Portals};
-use crate::wmo::{self, BspNode, Group, Model, PlacedWmo, RayFaces, LEAF, NO_CHILD};
+use crate::ray::{self, FACE_SLACK};
+use crate::wmo::{self, BspNode, Group, Model, PlacedWmo, RayFaces, LEAF, LINK_SKIPS, NO_CHILD};
 use crate::x87::{store, MS_TO_S};
 
 /// How far over the unit's link point the ray starts (`0x9e3004`).
@@ -221,7 +222,7 @@ fn cast(defs: &[Arc<PlacedWmo>], leg: Leg, both: bool) -> [Nearest; 2] {
                 def: def.unique_id,
                 group: i,
             };
-            wmo::ray_faces(group, ray.from, ray.to, |faces| {
+            wmo::ray_faces(group, ray.from, ray.to, LINK_SKIPS, |faces| {
                 ray.meet(model, group, faces, 0, link, hit);
             });
             if flags & GROUP_OUTDOOR == 0 {
@@ -361,27 +362,10 @@ impl Ray {
         }
     }
 
-    /// Where the ray crosses a triangle, as a share of its length (`0x983490`). The first
-    /// coordinate, along `b - a`, has to lie within the slack of both its ends
-    /// (`0x98359b`-`0x9835b3`); the second only over its lower end (`0x9835ee`), its upper end
-    /// being the sum's (`0x9835fa`-`0x98360b`). So the slack past the corner `b` is narrower than
-    /// past `c`.
-    fn crossing(&self, [a, b, c]: [Vec3; 3]) -> Option<f32> {
-        /// The slack at a triangle's edges (`0xa32f78`, passed at `0x7c6670` and `0x7c6b56`).
-        const EDGE: f32 = 0.002;
-        let (dir, e1, e2) = (sub(self.to, self.from), sub(b, a), sub(c, a));
-        let p = cross(dir, e2);
-        let det = dot(e1, p);
-        if det.abs() < 1e-6 {
-            return None;
-        }
-        let s = sub(self.from, a);
-        let u = dot(s, p) / det;
-        let q = cross(s, e1);
-        let v = dot(dir, q) / det;
-        let t = dot(e2, q) / det;
-        let within = (-EDGE..=1.0 + EDGE).contains(&u) && v >= -EDGE && u + v <= 1.0 + EDGE;
-        (within && (0.0..=LONGEST).contains(&t)).then_some(t)
+    /// Where the ray crosses a triangle, as a share of its length ([`ray::crossing`]).
+    fn crossing(&self, triangle: [Vec3; 3]) -> Option<f32> {
+        ray::crossing(self.from, sub(self.to, self.from), triangle, FACE_SLACK)
+            .filter(|t| (0.0..=LONGEST).contains(t))
     }
 }
 
@@ -405,14 +389,6 @@ fn dot(a: Vec3, b: Vec3) -> f32 {
     a.x * b.x + a.y * b.y + a.z * b.z
 }
 
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    Vec3::new(
-        a.y * b.z - a.z * b.y,
-        a.z * b.x - a.x * b.z,
-        a.x * b.y - a.y * b.x,
-    )
-}
-
 fn sides(b: &Bounds, p: Vec3) -> [(f32, f32, f32); 3] {
     [
         (b.min.x, b.max.x, p.x),
@@ -422,12 +398,12 @@ fn sides(b: &Bounds, p: Vec3) -> [(f32, f32, f32); 3] {
 }
 
 /// Whether a box holds a point (`0x75b5b0`).
-fn holds(b: &Bounds, p: Vec3) -> bool {
+pub(crate) fn holds(b: &Bounds, p: Vec3) -> bool {
     sides(b, p).iter().all(|(lo, hi, p)| lo <= p && p <= hi)
 }
 
 /// Whether the way from `from` to `to` meets a box (`0x7f9480`).
-fn crosses(b: &Bounds, from: Vec3, to: Vec3) -> bool {
+pub(crate) fn crosses(b: &Bounds, from: Vec3, to: Vec3) -> bool {
     let (mut near, mut far) = (0.0f32, 1.0f32);
     for ((lo, hi, a), (_, _, z)) in sides(b, from).into_iter().zip(sides(b, to)) {
         let d = z - a;
@@ -493,6 +469,7 @@ mod tests {
                 .collect(),
             group_flags: groups.iter().map(|(f, _)| *f).collect(),
             ground_types: vec![7, 9],
+            blended: Vec::new(),
             portals: Portals::default(),
             loaded: true,
             groups: groups.into_iter().map(|(_, g)| Some(Arc::new(g))).collect(),
@@ -552,7 +529,7 @@ mod tests {
             assert!(t > 0.0, "the floor lies under the start");
             // The ground's height whose share is the floor's, a few steps of an f32 from the
             // nearest, and the lowest one over it whose share is less.
-            let mut z = pose.down.from.z - t * REACH;
+            let mut z = (f64::from(pose.down.from.z) - f64::from(t) / f64::from(0.001f32)) as f32;
             for _ in 0..1024 {
                 if share(z) == t {
                     break;

@@ -284,7 +284,8 @@ up. 12340 takes both only where the name reaches the archives or Windows:
 ## Performance gates
 
 Gates 12340 does not have, kept because they cost less than what they skip. None hides anything
-12340 would show on screen, and none stops a rig 12340's culls set animating.
+12340 would show on screen, but for the shadow in the last row, and none stops a rig 12340's culls
+set animating.
 
 | Where | 12340 | benilla |
 |---|---|---|
@@ -295,6 +296,7 @@ Gates 12340 does not have, kept because they cost less than what they skip. None
 | A hidden batch, or one of a unit or GameObject the culls left out (`crates/benilla-world/src/model_render/park.rs`) | leaves it in place (`0x793205` moves the model alone) | puts its mesh down after 30 frames undrawn, which takes it out of every per-mesh pass, and takes it up on the frame it is drawn again |
 | A left-out doodad's batches (`crates/benilla-scene/src/model_visibility/mod.rs`) | not reached at all (`0x821a20` walks the linked models) | one walk in 32 tests each for range, fade and window, so the hidden ones put their meshes down |
 | A culled body's shade (`crates/benilla-world/src/entity_shade.rs`) | samples it in every world object update (`0x7a06a0` at `0x7a1e44`) | keeps the sample running and writes the parts on the frame a cull keeps the body |
+| A hidden body's room (`crates/benilla-world/src/interior.rs`) | links the body again on its every move, in view or not (`0x7804e9`, `0x7a1bde`) | tests one out of view only while a shadow map takes it, and then each half yard, so its shadow can change maps up to half a yard past a door, or a frame after it comes into a map's reach |
 
 ## Bugs in 12340
 
@@ -873,6 +875,22 @@ means and records the difference here.
   Neither rect draws a world (`0x4f8f0d`, `0x4f8f1e`).
 - **benilla:** casts no ray through a rect that draws no world.
 
+### World ray: a doodad that was never drawn
+
+- **12340:** The ray's test of a list of models (`0x81d040`) skips one whose last posed frame is
+  still unset (`0x81d043`-`0x81d046`). So a doodad stops neither the camera, the pick nor the rain
+  until the camera has looked at it once, and stops them from then on, on screen or not.
+- **benilla:** a doodad stops a ray as soon as it is loaded.
+
+### Water in a building: a slanted ray over its tiles
+
+- **12340:** The ray's walk over a group's liquid tiles (`0x7c9230`, `0x7c9370`) lists, for each
+  column, the tile in the row the ray enters it by. Where the row changed inside the column before,
+  that column's tile in the new row is due too, but the walk lists the new column's in the old row
+  (`0x7c92e8`, `0x7c9428`); only the last column is put right, after the loop (`0x7c933a`,
+  `0x7c947b`). A slanted ray that meets the water in a tile left out passes through it.
+- **benilla:** tests every tile the ray passes over.
+
 ### Chat bubble: a speaker behind the camera
 
 - **12340:** The bubble's render (`0x56c340`) zeroes its point (`0x56c383`-`0x56c389`), has the
@@ -971,3 +989,23 @@ means and records the difference here.
   nothing when the scale it works out is 1 (`0x744580`), which is meant for a mark just hung. So for a
   unit that grew or shrank and comes back to scale 1, the mark keeps the step before the last.
 - **benilla:** writes that last step too.
+
+### Slider: a value set again
+
+- **12340:** `Slider:SetValue` stores a value and runs `OnValueChanged` only where it moves from the
+  held one by two `FLT_EPSILON` (`0x96c13c`–`0x96c151`). It rounds the value onto the slider's step
+  first (`0x96bc10`) and compares that result as it is, before it is stored as a 32-bit float. On the
+  step of 0.001 that nearly every slider has, the two differ by more than that at many values: 48
+  rounds to 48.0000023 and is held as 48.0000038. So the same `SetValue(48)` runs `OnValueChanged`
+  every time, and a handler that sets its own slider to a fixed value never ends.
+- **benilla:** compares the value as it is stored, so a value set again runs nothing.
+- **The Mac build:** does as benilla does: its copy of the setter (`0x81e140`, i386) works in SSE
+  single precision, so the value it compares (`0x81e205`–`0x81e220`) is the one it stores.
+
+### Light in a liquid: a `LightID` with no `LightParams` row
+
+- **12340:** An eye in a liquid whose `LiquidType` row has a `LightID` takes its colours from that
+  `LightParams` row. An id outside the table's range clears the record pointer (`0x7f330c`) and an
+  in-range slot with no row loads null (`0x7f3307`). The colour fill (`0x7ecd80`) then reads the
+  record's id through null (`0x7ebf50`). Every `LightID` in the shipped `LiquidType.dbc` has its row.
+- **benilla:** lights the eye as for a liquid without a `LightID`, from the zone's underwater slot.

@@ -323,6 +323,161 @@ fn battle_shout_description_scales_by_the_skill_level() {
     }
 }
 
+/// A one-handed sword in the visible main hand (`0x6e0537`).
+const SWORD: u32 = 3001;
+
+/// Our fields at level 80: `skills` as (line, value) and, `held`, the sword in the main hand.
+fn swordsman(skills: &[(u32, u32)], held: bool, unit_flags: u32) -> ObjectStore {
+    use benilla_protocol::messages::FIELD_PLAYER_SKILL_INFO_1_1;
+    let mut pairs = vec![
+        (benilla_protocol::field::FIELD_UNIT_LEVEL, 80),
+        (benilla_protocol::field::FIELD_UNIT_FLAGS, unit_flags),
+    ];
+    for (slot, &(line, value)) in (0u16..).zip(skills) {
+        pairs.push((FIELD_PLAYER_SKILL_INFO_1_1 + 3 * slot, line));
+        pairs.push((
+            FIELD_PLAYER_SKILL_INFO_1_1 + 3 * slot + 1,
+            value | 400 << 16,
+        ));
+    }
+    if held {
+        let field = benilla_protocol::field::player_visible_item_entry_field(15);
+        pairs.push((field, SWORD));
+    }
+    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs))
+}
+
+fn sword_items() -> Items {
+    let mut sword = crate::items::test_template("Sword");
+    sword.class = 2;
+    sword.subclass = 7;
+    let mut items = Items::default();
+    items.insert_template(SWORD, Some(sword));
+    items
+}
+
+fn install_spells(chain: &mut benilla_formats::Chain) -> Spells {
+    Spells {
+        power_displays: Default::default(),
+        difficulties: Default::default(),
+        instance_difficulty: Default::default(),
+        catalog: benilla_formats::load_spell_catalog(chain).expect("Spell.dbc"),
+        forms: benilla_formats::load_shapeshift_forms(chain).expect("forms"),
+        ranges: benilla_formats::load_spell_ranges(chain).expect("ranges"),
+        cast_times: benilla_formats::load_spell_cast_times(chain).expect("cast times"),
+        durations: benilla_formats::load_spell_durations(chain).expect("durations"),
+        radii: benilla_formats::load_spell_radii(chain).expect("radii"),
+    }
+}
+
+/// `0x57abdf`, `0x7ff7c3`, `0x6dc34f`: Strike 12057 (weapon damage plus `$s1`: base points 7 + 1
+/// side, 2.25 a level from 1) is in no skill line of ours, so its level is the worn sword's skill.
+/// At Swords 205 that is 205 / 5 = 41, 40 levels over base: 8 + 40 x 2.25 = 98. With no sword to
+/// read, or a disarmed one, its own line gives level 0 and the flat 8.
+#[test]
+fn a_weapon_spells_text_scales_by_the_worn_weapons_skill() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let spells = install_spells(&mut chain);
+    let skill_lines = benilla_formats::load_skill_line_catalog(&mut chain).expect("skill lines");
+    let swords = skill_lines
+        .spell_to_line(201, 0, 0)
+        .expect("One-Handed Swords' line");
+    let mut t = TestCtx::new();
+    t.skill_lines = Some(skill_lines);
+    t.items = sword_items();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    let disarmed = crate::creature_anim::UNIT_FLAG_DISARMED;
+    for (held, flags, points) in [(true, 0, 98), (false, 0, 8), (true, disarmed, 8)] {
+        let store = swordsman(&[(swords, 205)], held, flags);
+        let mut ctx = t.ctx_for(&objects, 0, None, Some(&store));
+        let view = spell_tooltip_view(12057, &spells, &mut ctx).expect("Strike view");
+        assert!(
+            view.description.ends_with(&format!("plus {points}.")),
+            "held {held}, flags {flags:#x}: {}",
+            view.description
+        );
+    }
+}
+
+/// `0x800abc` and `0x7ff7c3` read one level (`0x7ff070`): the worn sword's skill for a sword
+/// spell, capped by the proficiency row's `maxLevel` (`0x6dc3b6`), the spell's own line for one
+/// that needs no weapon, and the pet's level with no swap. Duration row 427 is -10 min and 1 min
+/// a level up to 10 min.
+#[test]
+fn a_text_reads_points_and_duration_at_one_swapped_level() {
+    const STRIKE: u32 = 900_001;
+    const PLAIN: u32 = 900_002;
+    const SWORDS: u32 = 201;
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    let mut spells = install_spells(&mut chain);
+    let spell = |id: u32, mask: u32| benilla_formats::SpellDisplay {
+        id,
+        description: Some("$s1 for $d.".into()),
+        equipped_item_class: 2,
+        equipped_item_subclass_mask: mask,
+        duration_index: 427,
+        base_level: 1,
+        effects: [2, 0, 0],
+        effect_die_sides: [1, 0, 0],
+        effect_real_points_per_level: [1.0, 0.0, 0.0],
+        ..Default::default()
+    };
+    let catalog = |weapon_max_level: u32| {
+        let swords = benilla_formats::SpellDisplay {
+            id: SWORDS,
+            attributes: 0x40,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 7,
+            max_level: weapon_max_level,
+            ..Default::default()
+        };
+        benilla_formats::SpellCatalog::from_displays(
+            [
+                (SWORDS, swords),
+                (STRIKE, spell(STRIKE, 1 << 7)),
+                (PLAIN, spell(PLAIN, 0)),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let mut t = TestCtx::new();
+    t.skill_lines = Some(benilla_formats::SkillLineCatalog::from_spell_lines([
+        (SWORDS, 43),
+        (STRIKE, 26),
+        (PLAIN, 26),
+    ]));
+    t.items = sword_items();
+    let mut objs = no_objects();
+    let objects = objs.get();
+    // Own line 75 is level 15, Swords 105 level 21.
+    let skills = [(26, 75), (43, 105)];
+    for (id, held, weapon_max_level, want) in [
+        (STRIKE, true, 0, "21 for 10 min."),
+        (STRIKE, false, 0, "15 for 4 min."),
+        (STRIKE, true, 18, "18 for 7 min."),
+        (PLAIN, true, 0, "15 for 4 min."),
+    ] {
+        spells.catalog = catalog(weapon_max_level);
+        let store = swordsman(&skills, held, 0);
+        let mut ctx = t.ctx_for(&objects, 0, None, Some(&store));
+        let view = spell_tooltip_view(id, &spells, &mut ctx).expect("view");
+        assert_eq!(
+            view.description, want,
+            "{id}, held {held}, cap {weapon_max_level}"
+        );
+    }
+    spells.catalog = catalog(0);
+    let store = swordsman(&skills, true, 0);
+    let pet = unit(13, 0);
+    let mut ctx = t.pet_ctx(&objects, Some(&store), Some(&pet));
+    let view = spell_tooltip_view(STRIKE, &spells, &mut ctx).expect("pet view");
+    assert_eq!(view.description, "13 for 2 min.");
+}
+
 /// Fireball rank 1 (133) end to end: description 138, cast index 18 (1500 ms), duration 30.
 #[test]
 #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
@@ -2423,6 +2578,262 @@ fn a_late_item_record_rebuilds_the_held_plate_in_place() {
     hover_chest(&mut app, chest);
     assert_eq!(quest_lines(&app), ["Quest 1", " - Egg needed: 0/1"]);
     assert_eq!(eval(&mut app, "return anchored"), anchored);
+}
+
+/// The cast cell reads `0x7ff180`: the cast-speed multiply on the active player, the pet's own
+/// unit for a pet view (`0x7ff22c`-`0x7ff24f`), and the player's spell skill for its level term
+/// (`0x7ff070`, `0x6dc330`).
+#[test]
+fn the_cast_cell_reads_the_cast_time_getter_of_its_caster() {
+    use benilla_formats::{
+        SkillLineCatalog, SpellCastTime, SpellCastTimeCatalog, SpellCatalog, SpellDisplay,
+    };
+    use benilla_protocol::field as f;
+    let _data = benilla_formats::wow_data_or_skip!();
+    const HASTED: u32 = 900_101;
+    const LEVELED: u32 = 900_102;
+    const ROW_1500: u32 = 7;
+    const ROW_LEVELED: u32 = 8;
+    const LINE: u32 = 200;
+    const PET: u64 = 0xF140_0000_0000_0020;
+
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [
+            (
+                HASTED,
+                SpellDisplay {
+                    name: "Hasted".into(),
+                    casting_time_index: ROW_1500,
+                    ..Default::default()
+                },
+            ),
+            (
+                LEVELED,
+                SpellDisplay {
+                    name: "Leveled".into(),
+                    base_level: 10,
+                    casting_time_index: ROW_LEVELED,
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    spells.cast_times = SpellCastTimeCatalog::from_rows([
+        (
+            ROW_1500,
+            SpellCastTime {
+                base_ms: 1500,
+                per_level_ms: 0,
+                minimum_ms: 0,
+            },
+        ),
+        (
+            ROW_LEVELED,
+            SpellCastTime {
+                base_ms: 1000,
+                per_level_ms: 100,
+                minimum_ms: 0,
+            },
+        ),
+    ]);
+    let mut t = TestCtx::new();
+    t.skill_lines = Some(SkillLineCatalog::from_spell_lines([
+        (HASTED, LINE),
+        (LEVELED, LINE),
+    ]));
+    let mut objs = no_objects();
+    let pet_fields = benilla_protocol::ObjectFields::from_pairs(&[
+        (f::FIELD_OBJECT_TYPE, 0x9),
+        (f::FIELD_UNIT_LEVEL, 50),
+        (f::FIELD_UNIT_MOD_CAST_SPEED, 0.7f32.to_bits()),
+    ]);
+    objs.spawn_unit(PET, pet_fields.clone());
+    let player = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+        (f::FIELD_UNIT_LEVEL, 80),
+        (f::FIELD_UNIT_MOD_CAST_SPEED, 0.5f32.to_bits()),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1, LINE),
+        (f::FIELD_PLAYER_SKILL_INFO_1_1 + 1, 350 | 300 << 16),
+        (f::FIELD_UNIT_CHARM, PET as u32),
+        (f::FIELD_UNIT_CHARM + 1, (PET >> 32) as u32),
+    ]));
+    let objects = objs.get();
+    let player_cell = |t: &mut TestCtx, id: u32| {
+        spell_tooltip_view(
+            id,
+            &spells,
+            &mut t.ctx_for(&objects, 0, None, Some(&player)),
+        )
+        .expect("the player's view")
+        .cast_time
+    };
+    let pet_cell = |t: &mut TestCtx, id: u32| {
+        spell_tooltip_view(
+            id,
+            &spells,
+            &mut t.pet_ctx(&objects, Some(&player), Some(&pet_fields)),
+        )
+        .expect("the pet's view")
+        .cast_time
+    };
+    // The player's 0.5 halves 1500; the pet view takes the pet unit's 0.7, not the player's speed.
+    assert_eq!(
+        player_cell(&mut t, HASTED).as_deref(),
+        Some("0.75 sec cast")
+    );
+    assert_eq!(pet_cell(&mut t, HASTED).as_deref(), Some("1.05 sec cast"));
+    // The level is the skill rank over five: skill 350 is level 70, 1000 + 100 * (70 - 10) = 7000,
+    // halved by the player's 0.5 speed to 3500.
+    assert_eq!(
+        player_cell(&mut t, LEVELED).as_deref(),
+        Some("3.5 sec cast")
+    );
+    // Without the skill line the level reads 0, so the per-level term takes the time to zero.
+    let mut no_skill = TestCtx::new();
+    let objects = objs.get();
+    let view = spell_tooltip_view(
+        LEVELED,
+        &spells,
+        &mut no_skill.ctx_for(&objects, 0, None, Some(&player)),
+    )
+    .expect("the level-0 view");
+    assert_eq!(view.cast_time.as_deref(), Some("Instant"));
+}
+
+/// `GameTooltip:SetSpellByID` through the VM with the live view lent: its cast line is the hasted
+/// `0x7ff180` time (`0x624471`).
+#[test]
+fn the_tooltip_verb_shows_the_hasted_cast_time() {
+    use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellCatalog, SpellDisplay};
+    use benilla_protocol::field as f;
+    use benilla_ui::script::{SpellBookState, SpellSlotView};
+    use bevy::prelude::{Transform, World};
+    let _data = benilla_formats::wow_data_or_skip!();
+    const ID: u32 = 900_101;
+    const CRAFT: u32 = 900_102;
+    const ROW: u32 = 7;
+    const ME: u64 = 0x10;
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [
+            (
+                ID,
+                SpellDisplay {
+                    name: "Hasted".into(),
+                    casting_time_index: ROW,
+                    recovery_ms: 120_000,
+                    ..Default::default()
+                },
+            ),
+            (
+                CRAFT,
+                SpellDisplay {
+                    name: "Recipe".into(),
+                    casting_time_index: ROW,
+                    recovery_ms: 120_000,
+                    attributes: 0x20,
+                    effects: [24, 0, 0],
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    spells.cast_times = SpellCastTimeCatalog::from_rows([(
+        ROW,
+        SpellCastTime {
+            base_ms: 1500,
+            per_level_ms: 0,
+            minimum_ms: 0,
+        },
+    )]);
+    let mut world = World::new();
+    world.insert_resource(spells);
+    world.insert_resource(crate::spell::SpellModifiers::default());
+    world.insert_resource(crate::items::Items::default());
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    world.insert_resource(crate::net::NetCommands(tx));
+    world.init_resource::<crate::names::NameCache>();
+    world.insert_resource(crate::net::SelfGuid(Some(ME)));
+    world.init_resource::<crate::net::GuidIndex>();
+    let fields = benilla_protocol::ObjectFields::from_pairs(&[
+        (f::FIELD_OBJECT_TYPE, 0x19),
+        (f::FIELD_OBJECT_GUID, ME as u32),
+        (f::FIELD_OBJECT_GUID + 1, (ME >> 32) as u32),
+        (f::FIELD_UNIT_HEALTH, 100),
+        (f::FIELD_UNIT_MAXHEALTH, 100),
+        (f::FIELD_UNIT_LEVEL, 80),
+        (f::FIELD_UNIT_MOD_CAST_SPEED, 0.7f32.to_bits()),
+    ]);
+    let entity = world
+        .spawn((
+            crate::net::SelfPlayer,
+            crate::net::ObjectStore(fields),
+            Transform::default(),
+        ))
+        .id();
+    world
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .insert(ME, entity);
+    let mut script = benilla_ui::script::UiScript::new().expect("VM");
+    crate::ui_script::load_ui_for_test(&script, "Interface\\FrameXML\\GlobalStrings.lua");
+    script.set_spellbook(SpellBookState {
+        tabs: Vec::new(),
+        slots: vec![
+            SpellSlotView {
+                spell_id: ID,
+                name: "Hasted".into(),
+                ..Default::default()
+            },
+            SpellSlotView {
+                spell_id: CRAFT,
+                name: "Recipe".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    });
+    world.insert_non_send_resource(script);
+    let lines = crate::ui_script::live::with_live_world(&mut world, |s| {
+        s.eval::<String>(
+            r#"
+            local a = CreateFrame("Button", "SB1")
+            a:SetPoint("CENTER", 0, 0)
+            a:SetWidth(10)
+            a:SetHeight(10)
+            local tt = CreateFrame("GameTooltip", "TT")
+            tt:SetOwner(a, "ANCHOR_RIGHT")
+            tt:SetSpellByID(900101)
+            local hasted = {}
+            for i = 1, tt:NumLines() do
+                hasted[#hasted + 1] = (_G["TTTextLeft" .. i]:GetText() or "") .. "/" .. (_G["TTTextRight" .. i]:GetText() or "")
+            end
+            tt:SetSpellByID(900102)
+            local craft = {}
+            for i = 1, tt:NumLines() do
+                craft[#craft + 1] = (_G["TTTextLeft" .. i]:GetText() or "") .. "/" .. (_G["TTTextRight" .. i]:GetText() or "")
+            end
+            return table.concat(hasted, "|") .. "||" .. table.concat(craft, "|")
+            "#,
+        )
+        .expect("the tooltip verb")
+    })
+    .expect("a VM");
+    let (hasted, craft) = lines.split_once("||").expect("both tooltips");
+    assert!(
+        hasted.contains("1.05 sec cast") && hasted.contains("cooldown"),
+        "the hasted cast line: {hasted}"
+    );
+    assert!(
+        ["sec cast", "Instant", "Channeled", "cooldown"]
+            .iter()
+            .all(|cell| !craft.contains(cell)),
+        "the craft flag omits the cast and cooldown line: {craft}"
+    );
 }
 
 /// The unit tooltip's owner line names the owner by guid (`0x61e97f` -> `0x74d750`): an owner it

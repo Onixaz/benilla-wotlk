@@ -317,6 +317,12 @@ impl LiveView<'_, '_> {
         fields.is_unit().then_some(fields)
     }
 
+    /// A streamed object's fields by guid, the object-manager lookup (`0x4d4db0`).
+    fn object_fields(&self, guid: u64) -> Option<&benilla_protocol::ObjectFields> {
+        let &entity = self.index.as_ref()?.0.get(&guid)?;
+        Some(&self.stores.get(entity).ok()?.0)
+    }
+
     /// Our player object's fields (`0x4d3790` then the type-mask lookup): `Some(None)` with none,
     /// `None` with no object index to read.
     fn active_fields(&self) -> Option<Option<&benilla_protocol::ObjectFields>> {
@@ -501,6 +507,21 @@ impl crate::ui_spell_info::CallReads for LiveView<'_, '_> {
     fn link_line(&self, spell_id: u32) -> Option<u32> {
         self.trade_live.link_line(spell_id)
     }
+
+    fn cast_time_state(&self, is_pet: bool) -> (f32, u32, u32) {
+        let Some((_, player)) = self.me() else {
+            return (1.0, 0, 0);
+        };
+        let lookup = |guid: u64| self.object_fields(guid);
+        let (attack, delay) =
+            crate::spell::ranged_cast_facts(Some(&player.0), &lookup, self.items.as_deref());
+        let speed = crate::spell::haste_cast_speed(Some(&player.0), &lookup, is_pet);
+        (speed, attack, delay)
+    }
+
+    fn items(&self) -> Option<&crate::items::Items> {
+        self.items.as_deref()
+    }
 }
 
 impl LiveState for LiveView<'_, '_> {
@@ -611,6 +632,13 @@ impl LiveState for LiveView<'_, '_> {
 
     fn unit_name(&self, guid: u64) -> Option<Option<String>> {
         self.unit_live.name(guid)
+    }
+
+    fn player_realm(&self, guid: u64) -> Option<String> {
+        self.names
+            .as_deref()?
+            .player_realm(guid)
+            .map(str::to_string)
     }
 
     fn unit_guild(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitGuild>> {
@@ -2310,12 +2338,14 @@ impl LiveState for LiveView<'_, '_> {
         form != 0 && d.shapeshift_form == Some(u32::from(form))
     }
 
-    /// The spell tooltip builder at the hover: the player's or its pet's view of the spell, from
-    /// the state as it is now; the reference builds it whole at the call and keeps nothing.
+    /// The spell tooltip builder at the hover: the player's, its pet's or the inspect target's
+    /// view of the spell, from the state as it is now; the reference builds it whole at the call
+    /// and keeps nothing.
     fn spell_tooltip(
         &self,
         spell_id: u32,
         alt_caster: bool,
+        inspect: bool,
         get: &dyn Fn(&str) -> Option<String>,
     ) -> Option<benilla_ui::script::SpellTooltipView> {
         use crate::ui_tooltip::spell_view::{build_view, ViewCaster, ViewCtx};
@@ -2349,11 +2379,36 @@ impl LiveState for LiveView<'_, '_> {
             caster_auras: me.and_then(|(e, _)| self.auras.get(e).ok()),
             operands: &operands,
         };
-        if alt_caster {
-            // The builder's unit selector: the player's charm, else its summon, read as it is now.
-            let pet = store
-                .and_then(|s| s.0.unit_pet_guid())
-                .and_then(|g| self.index.as_ref()?.0.get(&g).copied());
+        if inspect {
+            // The inspect target's streamed unit, ahead of the pet (`0x623951`-`0x623979`); the haste and the
+            // ranged weapon scale stay ours (`0x7ff257`, `0x7ff2ab`).
+            let guid = self.inspect.inspect_target().unwrap_or(0);
+            let entity = (guid != 0)
+                .then(|| self.index.as_ref()?.0.get(&guid).copied())
+                .flatten();
+            let fields = entity
+                .and_then(|e| self.stores.get(e).ok())
+                .map(|s| &s.0)
+                .filter(|f| f.is_unit());
+            let entity = entity.filter(|_| fields.is_some());
+            vctx.caster = ViewCaster::Inspect(fields);
+            vctx.caster_auras = entity.and_then(|e| self.auras.get(e).ok());
+            vctx.form = fields.map_or(0, |f| f.unit_shapeshift_form());
+            vctx.range_caster =
+                entity
+                    .and_then(|e| units.unit(e))
+                    .unwrap_or(benilla_formats::RangeUnit::still(
+                        crate::spell::DEFAULT_REACH,
+                    ));
+            vctx.attack_target = entity.and_then(|e| units.attack_target(e));
+        } else if alt_caster {
+            // The builder's pet selector: the pet info's pet, the pet bar's (`0x5d3390(0)`,
+            // `0x623984`-`0x6239a1`); the haste multiply still reads the player's charm
+            // else summon unit (`0x7ff22c`-`0x7ff24f`).
+            let pet_guid = self.pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid);
+            let pet = (pet_guid != 0)
+                .then(|| self.index.as_ref()?.0.get(&pet_guid).copied())
+                .flatten();
             let pet_fields = pet.and_then(|e| self.stores.get(e).ok()).map(|s| &s.0);
             vctx.caster = ViewCaster::Pet(pet_fields);
             vctx.caster_auras = pet.and_then(|e| self.auras.get(e).ok());
@@ -3106,9 +3161,8 @@ impl LiveState for LiveView<'_, '_> {
     }
 
     fn player_rep_rank(&self, faction: u32) -> Option<u8> {
-        let me = self.unit(self.active_player()?)?;
+        self.unit(self.active_player()?)?;
         Some(crate::ui_items::player_rep_rank(
-            me,
             self.reputations.as_deref(),
             self.factions.as_deref(),
             faction,

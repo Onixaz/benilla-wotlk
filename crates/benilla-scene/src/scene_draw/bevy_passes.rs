@@ -25,8 +25,6 @@ pub(crate) fn drop_bevy_passes(app: &mut App) {
     });
     drop_propagation(app, PostStartup);
     drop_propagation(app, PostUpdate);
-    // The physics step's own copy.
-    drop_propagation(app, FixedPostUpdate);
 }
 
 /// Takes the transform propagation out of `schedule`. 12340 multiplies a model's place by its

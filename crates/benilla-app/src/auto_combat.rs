@@ -292,7 +292,7 @@ fn look(In(target): In<Option<u64>>, sight: Sight) -> Option<Look> {
 /// `UNIT_FLAG_PACIFIED`.
 const UNIT_FLAG_PACIFIED: u32 = 0x2_0000;
 /// The player flag the enter refuses with `ERR_CLIENT_LOCKED_OUT` (`0x6e4aed`).
-const PLAYER_FLAGS_LOCKED_OUT: u32 = 0x100_0000;
+pub(crate) const PLAYER_FLAGS_LOCKED_OUT: u32 = 0x100_0000;
 
 /// Run one step of the mode with the `World` lent, its raises fired at it.
 fn step<I, O, M, S>(world: &mut World, system: S, input: I::Inner<'_>) -> Option<O>

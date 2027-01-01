@@ -98,12 +98,9 @@ pub(crate) enum CastWireTarget {
     /// targeting check). Each click seam tests the word with its own mask, so one word can serve
     /// several: Opening and Pick Lock take a bag item or a world GameObject.
     Targeting(u32),
-    /// Do not send; show this client error.
+    /// Do not send; show this client error, once the range and inhibit checks pass (the resolve at `0x80d727`, its
+    /// refusals `0x80d73a`-`0x80d7ea`).
     Refused(u8),
-    /// A refusal the reference raises in its cast tail after the target resolve returns false. That
-    /// tail runs after the requirement validator, so it fires at the cursor-entry point in
-    /// [`super::send_spell_cast`], not at the resolver's return.
-    RefusedAtArm(u8),
 }
 
 /// Where the target resolve takes its candidate guid. The main hand is taken instead of the
@@ -767,7 +764,7 @@ pub(crate) fn resolve_cast_target(
             }
             // Empty hand: not a cursor. The cast tail re-tests the attribute, clears the word and
             // raises 0x2d, jumping over the cursor arm.
-            None => return CastWireTarget::RefusedAtArm(ERR_MAINHAND_EMPTY),
+            None => return CastWireTarget::Refused(ERR_MAINHAND_EMPTY),
             // A residual the item arm cannot clear waits at the cursor in the reference; no
             // shipped row has one (all 22 carry `Targets == 0x10`).
             Some(_) => {}
@@ -921,7 +918,7 @@ mod tests {
             target_owner_store: None,
             self_store: Some(&me),
             factions: None,
-            reputations: &Reputations(Vec::new(), Vec::new()),
+            reputations: &Reputations::default(),
             types: Default::default(),
             group: Default::default(),
         };
@@ -997,7 +994,7 @@ mod tests {
             (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 35),
             (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x1000),
         ]));
-        let reputations = Reputations(Vec::new(), Vec::new());
+        let reputations = Reputations::default();
         let rel = |target| TargetRelations {
             target_store: Some(target),
             target_owner_store: None,
@@ -1165,7 +1162,7 @@ mod tests {
                 true,
                 &rel_none()
             ),
-            CastWireTarget::RefusedAtArm(ERR_MAINHAND_EMPTY),
+            CastWireTarget::Refused(ERR_MAINHAND_EMPTY),
             "no main hand — \"Your weapon hand is empty\", never the item cursor"
         );
         // A stone, poison, oil or enchant: the same word without the attribute.
@@ -1213,7 +1210,8 @@ mod tests {
     }
 
     fn rel_none() -> TargetRelations<'static> {
-        static EMPTY: Reputations = Reputations(Vec::new(), Vec::new());
+        static EMPTY: Reputations =
+            Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
         TargetRelations {
             target_store: None,
             target_owner_store: None,
@@ -1234,7 +1232,7 @@ mod tests {
             let mut world = World::new();
             world.insert_resource(SelfGuid(Some(0x10)));
             world.insert_resource(AutoSelfCast(true));
-            world.insert_resource(Reputations(Vec::new(), Vec::new()));
+            world.insert_resource(Reputations::default());
             world.insert_resource(GuidIndex::default());
             let mut player = crate::player::Player::with_move_flags(word);
             player.swim_status = status;
@@ -1261,7 +1259,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(SelfGuid(Some(OWNER)));
         world.insert_resource(AutoSelfCast(true));
-        world.insert_resource(Reputations(Vec::new(), Vec::new()));
+        world.insert_resource(Reputations::default());
         world.insert_resource(GuidIndex::default());
         let owner = world
             .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[

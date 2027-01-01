@@ -1625,18 +1625,18 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     }
 
     // GameTooltip:SetMerchantCostItem(index, itemIndex) (`0x62ee70`): the itemIndex-th item a
-    // row's extended cost asks for, built with the sell price skipped. A non-number argument
-    // raises; an invalid row or item index leaves the tooltip as it is.
+    // row's extended cost asks for, built with the sell price skipped. An argument that fails
+    // `is-number` raises; an invalid row or item index leaves the tooltip as it is. Each index
+    // has 1.0 taken off as a double before the inline cast under the chop control word
+    // (`0x62eece`/`0x62eee9`, `0x62eef7`/`0x62ef14`: truncation, the qword's low dword), and
+    // both are signed: the row in [0, count), the item matched by equality.
     m.set(
         "SetMerchantCostItem",
         lua.create_function(|lua, (this, index, item_index): (Table, Value, Value)| {
-            let as_index = |v: &Value| match v {
-                Value::Integer(i) => Some(*i as f64),
-                Value::Number(n) => Some(*n),
-                Value::String(s) => s.to_str().ok().and_then(|s| s.trim().parse::<f64>().ok()),
-                _ => None,
-            };
-            let (Some(index), Some(item_index)) = (as_index(&index), as_index(&item_index)) else {
+            use crate::script::binding_abi::{chop, number_of};
+            let (Some(index), Some(item_index)) =
+                (number_of(lua, index)?, number_of(lua, item_index)?)
+            else {
                 return Err(mlua::Error::runtime(
                     "Invalid merchant slot in SetMerchantCostItem",
                 ));
@@ -1645,7 +1645,7 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 let model = lua
                     .app_data_ref::<crate::script::ModelCell>()
                     .expect("model app_data");
-                let at = |n: f64| usize::try_from((n - 1.0).round() as i64).ok();
+                let at = |n: f64| usize::try_from(chop(n - 1.0)).ok();
                 at(index).zip(at(item_index)).and_then(|(row, item)| {
                     crate::script::merchant::merchant_row(
                         &model,
@@ -1672,11 +1672,13 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         "SetInboxItem",
         lua.create_function(|lua, (this, index, attach): (Table, Value, Value)| {
             let h = frame_handle_of(lua, &this)?;
-            let index = lua.coerce_number(index)?.ok_or_else(|| {
-                mlua::Error::RuntimeError(
-                    "Usage: GameTooltip:SetInboxItem(messageIndex, attachmentIndex)".into(),
-                )
-            })?;
+            // The usage names the tooltip (`0x62fa38`, `%s` from the frame's name).
+            let Some(index) = crate::script::binding_abi::number_of(lua, index)? else {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "Usage: {}:SetInboxItem(messageIndex, attachmentIndex)",
+                    super::tooltip::display_name(lua, h)
+                )));
+            };
             // Both arguments are cast inline (`0x62fa52`, `0x62faa7`).
             let slot = match lua
                 .coerce_number(attach)?

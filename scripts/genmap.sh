@@ -13,12 +13,12 @@ export LC_ALL=C
 field() { grep -m1 "^$2" "$1" 2>/dev/null | sed -E "s/^$2[[:space:]]*=[[:space:]]*\"//; s/\".*$//"; }
 
 # The crates that build Bevy, one per line: a crate whose `[dependencies]` (target-specific ones
-# included, dev- and build-dependencies not) name Bevy or avian3d, or a workspace crate that does.
+# included, dev- and build-dependencies not) name Bevy, or a workspace crate that does.
 bevy_crates() {
   awk '
     FNR == 1 { split(FILENAME, p, "/"); c = p[2]; deps = 0 }
     /^\[/ { deps = ($0 ~ /^\[(target\..*\.)?dependencies\]$/); next }
-    deps && /^(bevy|bevy_[a-z_]+|avian3d)[.[:space:]=]/ { bevy[c] = 1 }
+    deps && /^(bevy|bevy_[a-z_]+)[.[:space:]=]/ { bevy[c] = 1 }
     deps && match($0, /^benilla[-a-z0-9]*[.[:space:]=]/) {
       d = substr($0, 1, RLENGTH - 1); edge[++n] = c SUBSEP d
     }

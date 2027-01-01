@@ -305,6 +305,44 @@ fn a_unit_revived_at_no_health_dies_once() {
     }
 }
 
+/// The channel's handler is the type's (`0x741f50`), so an update that revives a unit runs it once
+/// for a channel that moved while it was parked, and not at all for one that did not.
+#[test]
+fn a_unit_revived_on_another_channel_reports_it_once() {
+    use crate::net::ChannelChanged;
+    use benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL;
+    for (by_create, now) in [(true, 6), (false, 6), (true, 5), (false, 5)] {
+        let mut app = world();
+        let w = app.world_mut();
+        let values = |spell| SessionEvent::ObjectValues {
+            guid: MOB,
+            fields: ObjectFields::from_pairs(&[(FIELD_UNIT_CHANNEL_SPELL, spell)]),
+        };
+        dispatch(w, vec![values(5)]);
+        w.resource_mut::<Messages<ChannelChanged>>().clear();
+        dispatch(w, vec![SessionEvent::ObjectsRemoved(vec![MOB])]);
+        let block = if by_create {
+            let fields = &[(FIELD_OBJECT_TYPE, 0x9), (FIELD_UNIT_CHANNEL_SPELL, now)];
+            create(MOB, EntityKind::Unit, [20.0, 5.0, 0.0], fields)
+        } else {
+            values(now)
+        };
+        dispatch(w, vec![block, SessionEvent::ObjectUpdateEnd]);
+        let entity = entity(w, MOB).expect("revived");
+        let told: Vec<_> = w
+            .resource_mut::<Messages<ChannelChanged>>()
+            .drain()
+            .collect();
+        let once = ChannelChanged {
+            entity,
+            old_spell: 5,
+            old_object: None,
+        };
+        let want = if now == 5 { vec![] } else { vec![once] };
+        assert_eq!(told, want, "create: {by_create}, now {now}");
+    }
+}
+
 /// A unit revived alive, or one parked dead, runs no death, and until the update's end its base
 /// takes no re-pick (`0x7385dd`); past it a values block re-picks again.
 #[test]
@@ -941,5 +979,60 @@ fn an_attack_start_and_an_attack_stop_re_pick_nothing() {
         );
         assert!(w.get::<Engaged>(e).is_none());
         assert_eq!(w.get::<RepickCue>(e), None, "a stop");
+    }
+}
+
+/// `0x70bf13`, type mask `0x20`: the despawn anim marks any GameObject, a transport among them.
+#[test]
+fn a_despawn_anim_marks_a_transport_as_any_gameobject() {
+    for guid in [0xF110_0000_0000_0009, 0xF120_0000_0000_0009] {
+        let mut app = world();
+        let w = app.world_mut();
+        dispatch(
+            w,
+            vec![
+                create(guid, EntityKind::GameObject, [5.0; 3], &[]),
+                SessionEvent::GameObjectDespawnAnim { guid },
+            ],
+        );
+        let e = entity(w, guid).unwrap();
+        let marked = w.get::<crate::go_anim::DespawnAnimAnnounced>(e).is_some();
+        assert!(marked, "{guid:#x}");
+    }
+}
+
+/// A DynamicObject's end animation runs on `SMSG_DESTROY_OBJECT` alone (`0x704a73`): out of range
+/// it goes at once (`0x4d72db`).
+#[test]
+fn only_a_destroy_holds_a_dynamic_object_for_its_decay() {
+    const AREA: u64 = 0xF100_0000_0000_0009;
+    for destroyed in [true, false] {
+        let mut app = world();
+        let w = app.world_mut();
+        w.init_resource::<Time>();
+        dispatch(
+            w,
+            vec![create(AREA, EntityKind::DynamicObject, [5.0; 3], &[])],
+        );
+        let e = entity(w, AREA).unwrap();
+        let decay = crate::entities::dest_fx::decaying_model_for_tests();
+        w.spawn((decay, ChildOf(e)));
+        // AzerothCore announces a despawn anim ahead of the destroy, which marks a GameObject
+        // alone (`0x70bf13`).
+        let gone = if destroyed {
+            SessionEvent::ObjectDestroyed(AREA)
+        } else {
+            SessionEvent::ObjectsRemoved(vec![AREA])
+        };
+        dispatch(
+            w,
+            vec![SessionEvent::GameObjectDespawnAnim { guid: AREA }, gone],
+        );
+        assert_eq!(entity(w, AREA), None, "gone to the server's ids at once");
+        assert!(w.get::<crate::go_anim::PendingDestroy>(e).is_none());
+        assert_eq!(
+            w.get::<benilla_world::model_fade::DespawnFade>(e).is_none(),
+            destroyed
+        );
     }
 }

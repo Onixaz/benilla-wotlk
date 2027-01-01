@@ -30,6 +30,7 @@ fn at(cat: &LightCatalog, pos: [f32; 3], overrides: &[LightOverride]) -> [f32; 3
         false,
         777.0,
         overrides,
+        0,
     )
     .ambient
 }

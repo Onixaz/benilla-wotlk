@@ -52,7 +52,7 @@ const PLAYER_FLAGS_GHOST: u32 = 0x10;
 const INSTANCE_TYPE_BATTLEGROUND: u32 = 3;
 
 /// An arena map's `InstanceType`.
-const INSTANCE_TYPE_ARENA: u32 = 4;
+pub(crate) const INSTANCE_TYPE_ARENA: u32 = 4;
 
 /// `AreaTable.dbc`'s world-PvP flag, `CanHearthAndResurrectFromArea`'s test (`0x54c810`).
 const AREA_FLAG_HEARTH_AND_RESURRECT: u32 = 0x0800_0000;
