@@ -34,8 +34,8 @@ pub(super) const LP_GLOW: usize = 4;
 pub(super) const LP_HIGHLIGHT: usize = 1;
 
 /// `LightParams.dbc` field of lightSkyboxID, record byte `+0x08`: the `LightSkybox.dbc` model that
-/// replaces the celestial pass. The reference fills its skybox slot only while the ghost override
-/// is set, where 5875's 5 non-zero rows were all `DeathClouds.mdx`; 12340 sets it on 158 rows.
+/// replaces the celestial pass. The reference fills its override skybox only while a light slot
+/// override is on, where 5875's 5 non-zero rows were all `DeathClouds.mdx`; 12340 sets it on 158 rows.
 pub(super) const LP_SKYBOX: usize = 2;
 
 /// `LightParams.dbc` fields 5 to 8, after the glow: the water-blend alphas, the depth-alpha

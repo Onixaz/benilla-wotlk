@@ -1,5 +1,6 @@
 //! Frame methods: event registration, script handlers, drag registration and region creation.
 
+use crate::script::binding_abi::text_of;
 use std::collections::HashSet;
 
 use mlua::{Function, Lua, MultiValue, Table, Value};
@@ -105,7 +106,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "SetScript",
         lua.create_function(|lua, (this, args): (Table, MultiValue)| {
-            let name = script_name_arg(lua, args.front())?;
+            let name = text_of(lua, args.front())?;
             let func = match args.get(1) {
                 Some(Value::Function(f)) => Some(Some(f.clone())),
                 Some(Value::Nil) => Some(None),
@@ -125,7 +126,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "GetScript",
         lua.create_function(|lua, (this, name): (Table, Value)| {
-            let Some(name) = script_name_arg(lua, Some(&name))? else {
+            let Some(name) = text_of(lua, Some(&name))? else {
                 return Err(mlua::Error::runtime(format!(
                     "Usage: {}:GetScript(\"type\")",
                     name_or_unnamed(&this)
@@ -140,7 +141,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "HookScript",
         lua.create_function(|lua, (this, name, hook): (Table, Value, Value)| {
-            let name = script_name_arg(lua, Some(&name))?;
+            let name = text_of(lua, Some(&name))?;
             let (Some(name), Value::Function(hook)) = (name, hook) else {
                 return Err(mlua::Error::runtime(format!(
                     "Usage: {}:HookScript(\"type\", function)",
@@ -168,7 +169,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     m.set(
         "HasScript",
         lua.create_function(|lua, (this, name): (Table, Value)| {
-            let Some(name) = script_name_arg(lua, Some(&name))? else {
+            let Some(name) = text_of(lua, Some(&name))? else {
                 return Err(mlua::Error::runtime(format!(
                     "Usage: {}:HasScript(\"type\")",
                     name_or_unnamed(&this)
@@ -374,17 +375,6 @@ fn name_or_unnamed(this: &Table) -> String {
         .ok()
         .flatten()
         .unwrap_or_else(|| super::anchor_args::UNNAMED.to_string())
-}
-
-/// The script-name argument as the verbs' `lua_isstring` takes it: a string, or a number in its
-/// string form; `None` for anything else.
-fn script_name_arg(lua: &Lua, v: Option<&Value>) -> mlua::Result<Option<String>> {
-    match v {
-        Some(v @ (Value::String(_) | Value::Integer(_) | Value::Number(_))) => {
-            Ok(lua.coerce_string(v.clone())?.map(|s| s.to_string_lossy()))
-        }
-        _ => Ok(None),
-    }
 }
 
 /// The canonical spelling of script `name` on the receiver's widget type

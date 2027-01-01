@@ -5,6 +5,7 @@
 //! enchant slot; an empty or out-of-range slot answers nil. The partner rides the `"npc"` unit,
 //! which the app points at them.
 
+use crate::script::binding_abi::opt_string;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::flag;
@@ -208,13 +209,6 @@ fn miss_tuple(n: usize) -> mlua::Result<MultiValue> {
     let mut out = vec![Value::Nil, Value::Nil, Value::Integer(0), Value::Integer(0)];
     out.resize(n, Value::Nil);
     Ok(MultiValue::from_vec(out))
-}
-
-fn opt_string(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
-    Ok(match s {
-        Some(s) => Value::String(lua.create_string(s)?),
-        None => Value::Nil,
-    })
 }
 
 /// Slot 7's enchant text: the window spell's record name, nil with none (`0x587e05`, `0x588019`).

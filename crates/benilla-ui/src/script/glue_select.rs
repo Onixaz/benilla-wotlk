@@ -13,6 +13,8 @@
 //! What a build leaves behind for Lua to see is kept here too: the facing reset and the build
 //! counter that gates `SetCharacterSelectFacing`.
 
+use crate::script::binding_abi::nth_arg;
+use crate::script::model_mut_of;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::{ftol, ftol_arg, string_arg};
@@ -396,14 +398,6 @@ fn model_frame_handle(model: &Model) -> Option<crate::widget::FrameHandle> {
     .then_some(h)
 }
 
-fn model(lua: &Lua) -> crate::script::ModelGuard<'_> {
-    crate::script::model_mut_of(lua)
-}
-
-fn arg(args: &MultiValue, i: usize) -> Value {
-    args.get(i).cloned().unwrap_or(Value::Nil)
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
@@ -417,7 +411,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     "Usage: GetSelectBackgroundModel(index)",
                 ));
             };
-            let m = model(lua);
+            let m = model_mut_of(lua);
             let roster = &m.glue.roster;
             let i = ftol(n).wrapping_sub(1);
             let stage = usize::try_from(i)
@@ -437,10 +431,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: MultiValue| {
             let name = string_arg(
                 lua,
-                arg(&args, 0),
+                nth_arg(&args, 0),
                 "Usage: SetCharSelectModelFrame(\"frameName\")",
             )?;
-            let mut m = model(lua);
+            let mut m = model_mut_of(lua);
             let is_model = m
                 .arena
                 .lookup(&name)
@@ -462,10 +456,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(|lua, args: MultiValue| {
             let file = string_arg(
                 lua,
-                arg(&args, 0),
+                nth_arg(&args, 0),
                 "Usage: SetCharSelectBackground(\"filename\")",
             )?;
-            let mut m = model(lua);
+            let mut m = model_mut_of(lua);
             let Some(h) = model_frame_handle(&m).filter(|_| !file.is_empty()) else {
                 return Ok(());
             };
@@ -494,7 +488,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetCharacterListUpdate",
         lua.create_function(|lua, _: MultiValue| {
-            model(lua).glue.roster.clear();
+            model_mut_of(lua).glue.roster.clear();
             queue(lua, GlueRequest::GetCharacterList);
             Ok(())
         })?,
@@ -503,7 +497,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // `0x4e3140`: the count, a number.
     g.set(
         "GetNumCharacters",
-        lua.create_function(|lua, _: MultiValue| Ok(model(lua).glue.roster.records.len() as f64))?,
+        lua.create_function(|lua, _: MultiValue| {
+            Ok(model_mut_of(lua).glue.roster.records.len() as f64)
+        })?,
     )?;
 
     // `0x4e3170`: one number or `Usage: GetCharacterInfo(index)`, then ten values on every
@@ -512,8 +508,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetCharacterInfo",
         lua.create_function(|lua, args: MultiValue| {
             let index =
-                ftol_arg(lua, arg(&args, 0), "Usage: GetCharacterInfo(index)")?.wrapping_sub(1);
-            let m = model(lua);
+                ftol_arg(lua, nth_arg(&args, 0), "Usage: GetCharacterInfo(index)")?.wrapping_sub(1);
+            let m = model_mut_of(lua);
             let Some(record) = usize::try_from(index)
                 .ok()
                 .and_then(|i| m.glue.roster.records.get(i))
@@ -564,8 +560,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "SelectCharacter",
         lua.create_function(|lua, args: MultiValue| {
             let index =
-                ftol_arg(lua, arg(&args, 0), "Usage: SelectCharacter(index)")?.wrapping_sub(1);
-            let selected = model(lua).glue.roster.select(index);
+                ftol_arg(lua, nth_arg(&args, 0), "Usage: SelectCharacter(index)")?.wrapping_sub(1);
+            let selected = model_mut_of(lua).glue.roster.select(index);
             super::tick::fire_event_into(
                 lua,
                 "UPDATE_SELECTED_CHARACTER",
@@ -581,9 +577,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "DeleteCharacter",
         lua.create_function(|lua, args: MultiValue| {
             let index =
-                ftol_arg(lua, arg(&args, 0), "Usage: DeleteCharacter(index)")?.wrapping_sub(1);
+                ftol_arg(lua, nth_arg(&args, 0), "Usage: DeleteCharacter(index)")?.wrapping_sub(1);
             let guid = usize::try_from(index).ok().and_then(|i| {
-                model(lua)
+                model_mut_of(lua)
                     .glue
                     .roster
                     .records
@@ -604,9 +600,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "RenameCharacter",
         lua.create_function(|lua, args: MultiValue| {
-            let index = ftol_arg(lua, arg(&args, 0), "Usage: RenameCharacter(index, name)")?
-                .wrapping_sub(1);
-            let name = match arg(&args, 1) {
+            let index = ftol_arg(
+                lua,
+                nth_arg(&args, 0),
+                "Usage: RenameCharacter(index, name)",
+            )?
+            .wrapping_sub(1);
+            let name = match nth_arg(&args, 1) {
                 v @ (Value::String(_) | Value::Integer(_) | Value::Number(_)) => {
                     lua.coerce_string(v)?.map(|s| s.to_string_lossy())
                 }
@@ -616,7 +616,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 return Ok(Value::Nil);
             };
             let record = usize::try_from(index).ok().and_then(|i| {
-                let m = model(lua);
+                let m = model_mut_of(lua);
                 m.glue.roster.records.get(i).map(|r| {
                     (
                         r.character.guid,
@@ -658,11 +658,15 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "DeclineCharacter",
         lua.create_function(|lua, args: MultiValue| {
-            let index = ftol_arg(lua, arg(&args, 0), "Usage: DeclineCharacter(index, ...)")?
-                .wrapping_sub(1);
+            let index = ftol_arg(
+                lua,
+                nth_arg(&args, 0),
+                "Usage: DeclineCharacter(index, ...)",
+            )?
+            .wrapping_sub(1);
             let mut cases: [String; 5] = Default::default();
             for (i, case) in cases.iter_mut().enumerate() {
-                let form = match arg(&args, i + 1) {
+                let form = match nth_arg(&args, i + 1) {
                     v @ (Value::String(_) | Value::Integer(_) | Value::Number(_)) => {
                         lua.coerce_string(v)?.map(|s| s.to_string_lossy())
                     }
@@ -674,7 +678,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
             }
             let record = usize::try_from(index).ok().and_then(|i| {
-                let m = model(lua);
+                let m = model_mut_of(lua);
                 m.glue.roster.records.get(i).map(|r| {
                     (
                         r.character.guid,
@@ -706,7 +710,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetCharacterSelectFacing",
         lua.create_function(|lua, _: MultiValue| {
-            let radians = model(lua).glue.roster.cells.facing;
+            let radians = model_mut_of(lua).glue.roster.cells.facing;
             Ok(f64::from(radians) * f64::from(RAD_TO_DEG))
         })?,
     )?;
@@ -718,7 +722,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetCharacterSelectFacing",
         lua.create_function(|lua, args: MultiValue| {
-            let degrees = match lua.coerce_number(arg(&args, 0))? {
+            let degrees = match lua.coerce_number(nth_arg(&args, 0))? {
                 Some(n) => n,
                 None => {
                     return Err(mlua::Error::RuntimeError(
@@ -727,7 +731,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 }
             };
             let radians = (degrees * f64::from(DEG_TO_RAD)) as f32;
-            model(lua).glue.roster.set_facing(radians);
+            model_mut_of(lua).glue.roster.set_facing(radians);
             Ok(args.back().cloned().unwrap_or(Value::Nil))
         })?,
     )?;

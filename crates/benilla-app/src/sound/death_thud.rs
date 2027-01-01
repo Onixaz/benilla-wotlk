@@ -1,6 +1,6 @@
 //! The death thud: the body-fall sound as a corpse lands, on the `$DTH` event; its camera shake is
-//! [`crate::camera_shake`]'s. Every model that keys `$DTH` thuds, players included (`[unit+0xb34]`
-//! holds a player's display too); only the sample scales with the body.
+//! [`crate::player::camera_shake`]'s. Every model that keys `$DTH` thuds, players included
+//! (`[unit+0xb34]` holds a player's display too); only the sample scales with the body.
 //!
 //! ```text
 //! $DTH → sizeClass = CreatureDisplayInfo.SizeClass ?? CreatureModelData.SizeClass
@@ -23,8 +23,8 @@
 //! 3. No terrain, no lookup row or a kit of 0: silent.
 //!
 //! The water column is for a body in any liquid that counts for its unit (`0x7466b0`,
-//! [`crate::unit_liquid`]), magma and slime too, with no depth of its own: in a room a pool close
-//! under the floor is enough.
+//! [`crate::units::unit_liquid`]), magma and slime too, with no depth of its own: in a room a pool
+//! close under the floor is enough.
 //!
 //! The play: bus 0, uncapped, at the unit's feet with no lift, not the capped footstep bus. Its
 //! `1.0` multiplies the kit's `SoundEntries.Volume`, and its `-1` is a file-variation index. Every
@@ -34,11 +34,11 @@ use bevy::prelude::*;
 
 use benilla_formats::{DeathThudCatalog, FootstepCatalog};
 
-use crate::creature_anim::AnimSoundEvent;
-use crate::entities::Creatures;
-use crate::net::NetEntity;
-use crate::unit_liquid::UnitLiquids;
+use crate::units::creature_anim::AnimSoundEvent;
+use crate::units::entities::Creatures;
+use crate::units::unit_liquid::UnitLiquids;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::NetEntity;
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 

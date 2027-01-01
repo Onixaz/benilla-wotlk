@@ -1,0 +1,783 @@
+//! The per-display model cache: a creature, GameObject or held-item display id resolves to a
+//! [`DisplayModel`] whose spawn parts are built once, when its M2 or WMO loads, and shared by every
+//! entity of that display; [`super::attach`] gives each entity its visual from them.
+
+use benilla_assets::{
+    M2Model, ModelAnimations, ModelEmitter, ModelSkeleton, ModelSubmesh, WmoModel,
+};
+use benilla_formats::{
+    CharSkinSlot, CreatureCatalog, GameObjectCatalog, ModelBlend, NpcAppearance,
+};
+use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
+use bevy::prelude::*;
+
+use benilla_assets::materials::WowModelMaterial;
+use benilla_assets::{m2_url, skin_url, wmo_url};
+
+/// A display's model asset: an M2 (creatures, most GameObjects), a WMO (building GameObjects), or
+/// none when the display names no model.
+pub(crate) enum ModelHandle {
+    M2(Handle<M2Model>),
+    Wmo(Handle<WmoModel>),
+    None,
+}
+
+/// One spawn part of a display model: a submesh's render forms and built materials.
+#[derive(Clone)]
+pub(super) struct EntityPart {
+    pub(super) mesh: Handle<Mesh>,
+    /// The resident CPU geometry, cloned onto each part as [`benilla_world::interact::PickMesh`]:
+    /// the render forms are `RENDER_WORLD`-only, leaving pickers no mesh to ray-cast.
+    pub(super) geometry: std::sync::Arc<benilla_formats::RenderSubmesh>,
+    /// The static form's build-time bound, the mesh itself being `RENDER_WORLD`-only.
+    pub(super) aabb: Option<bevy::camera::primitives::Aabb>,
+    /// The skinned form of [`Self::mesh`], which an animated M2 instance draws.
+    pub(super) skinned_mesh: Option<Handle<Mesh>>,
+    pub(super) material: Handle<WowModelMaterial>,
+    /// The M2 variant the interior classifier ([`benilla_world::interior`]) swaps to inside a WMO
+    /// room: the plain day/night matte, sun ×1.0. A WMO part's interior is baked into `material`.
+    pub(super) material_interior: Option<Handle<WowModelMaterial>>,
+    /// The interior-prop variant, whose `MeshTag` the shader reads as a probe slot. Units and
+    /// GameObjects alike take it: the reference registers every entity M2 with one entity-node
+    /// fill, so one law lights them all indoors.
+    pub(super) material_interior_bake: Option<Handle<WowModelMaterial>>,
+    /// The bake variant's blend form, so a fading bake-lit part keeps its probe light.
+    pub(super) material_interior_bake_blend: Option<Handle<WowModelMaterial>>,
+    /// The exterior material's blend form, worn during the spawn appear-fade (`RenderFade`).
+    pub(super) fade_blend: Option<Handle<WowModelMaterial>>,
+    /// The depth-prime form ([`benilla_world::model_render::zfill_material`], the reference's
+    /// `M2UseZFill` clone): a translucent part's colour-masked, z-writing child draws it first, so
+    /// a fading or stealthed body blends as one layer. `None` when the batch disables z-write or
+    /// z-test (the reference's `(flags & 0x10) == 0` gate) or cannot fade (Mod/Mod2x).
+    pub(super) zfill: Option<Handle<WowModelMaterial>>,
+    pub(super) blend: ModelBlend,
+    /// Additive blending (M2 blend mode 3 `NoAlphaAdd` or 4 `Add`), which [`ModelBlend`]'s single
+    /// `Blend` variant folds in with alpha: anything re-deriving a blend state from `blend` needs
+    /// this too, or an additive batch draws alpha-blended.
+    pub(super) additive: bool,
+    /// Two-sided (M2 material flag `0x04`), kept so a per-appearance material swap preserves it.
+    pub(super) two_sided: bool,
+    /// The part's `skinSectionId` (geoset id). A player body's attach spawns only the selected
+    /// geosets; every other model draws whole, even with several authored (101 creature models):
+    /// the reference's visibility array starts all visible and only the character compositor writes
+    /// it, which a creature never reaches.
+    pub(super) geoset_id: u16,
+    /// The character texture slot (type 1 body, 6 hair) a player's attach re-skins per appearance.
+    pub(super) char_slot: Option<CharSkinSlot>,
+    /// A billboard batch's pivot and facing. Never spawn it as an ordinary child: its mesh is
+    /// centred at the bone pivot and a following `BillboardCard` owns its transform.
+    pub(super) billboard: Option<benilla_assets::BillboardInfo>,
+    /// Geometry welded to a billboard bone the card split refused, which draws right only through a
+    /// joint palette ([`DisplayModel::welds_billboard`]).
+    pub(super) welded_billboard: bool,
+    /// The animated material alpha per sequence, colour alpha × transparency weight.
+    pub(super) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    /// The RGB tint in file sequence slot 0 (an M2Color track with more than one colour), its first
+    /// key seeded into the materials.
+    pub(super) rgb_anim: Option<std::sync::Arc<benilla_formats::RgbAnim>>,
+    /// [`Self::rgb_anim`] per file sequence slot, only where the slots disagree: the Freezing
+    /// Trap's glow card is black, so unseen, in every slot but the one it springs in.
+    pub(super) rgb_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 3]>>>,
+    /// The texture-transform translation that scrolls the batch's UVs.
+    pub(super) uv_anim: Option<std::sync::Arc<benilla_formats::UvAnim>>,
+    /// [`Self::uv_anim`] per file sequence slot, only where the slots disagree, so an effect
+    /// advancing `Stand` → `Hold` → `Decay` reads the slot it plays.
+    pub(super) uv_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
+    /// The texture transform's rotation loop per file sequence slot, and below it the scaling one;
+    /// three effect models author them (`benilla-extract fxuvscan`), Shield Wall's halo among them.
+    pub(super) uv_rot_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 4]>>>,
+    pub(super) uv_scale_seq: Option<std::sync::Arc<benilla_formats::SeqLoops<[f32; 2]>>>,
+    /// A flat ground-plane quad ([`benilla_formats::GroundQuad`]), which a base-anchored spell
+    /// effect draws as a terrain-draping decal (`benilla_world::ground_fx`).
+    pub(super) ground_quad: Option<benilla_formats::GroundQuad>,
+}
+
+impl EntityPart {
+    /// The four texture-transform channels as the engine's lanes take them, the one place a spawner
+    /// reads them. Ask `UvLoops::animates`: a scale-only transform or a dead slot-0 translation is
+    /// `None` on the channel you would check first.
+    pub(super) fn uv_loops(&self) -> benilla_world::doodad_anim::UvLoops {
+        benilla_world::doodad_anim::UvLoops {
+            seqs: self.uv_seq.clone(),
+            single: self.uv_anim.clone(),
+            rot: self.uv_rot_seq.clone(),
+            scale: self.uv_scale_seq.clone(),
+            stage1: benilla_world::doodad_anim::UvLoops::stage1_of(&self.geometry),
+        }
+    }
+
+    /// The batch's material loops as a frame's batch takes them: its time-varying tint and its
+    /// texture transform, as the world's attach reads them off the same part.
+    pub(super) fn booth_loops(&self) -> crate::ui_host::portrait::PreviewLoops {
+        let uv = self.uv_loops();
+        crate::ui_host::portrait::PreviewLoops {
+            rgb: self.rgb_anim.clone().filter(|a| a.period > 0.0),
+            uv: uv.animates().then(|| std::sync::Arc::new(uv)),
+        }
+    }
+}
+
+/// Everything needed to render one display id, built once and shared by its entities; `parts` is
+/// `None` while the asset loads, and empty for a model with no geometry.
+pub(crate) struct DisplayModel {
+    pub(crate) handle: ModelHandle,
+    /// The display's particle colour override (`ParticleColorID`), applied to its emitters as the
+    /// model loads.
+    pub(crate) particle_colors: Option<benilla_formats::ParticleColors>,
+    /// The model's directory, where its skin textures live.
+    pub(super) dir: String,
+    /// The creature's `Monster1/2/3` skin variation names.
+    pub(super) skins: [Option<String>; 3],
+    /// A humanoid NPC's body from `CreatureDisplayInfoExtra` (race, sex, customization, the baked
+    /// body atlas), skinned and geoset-filtered as a player's is; a player's own rides the wire.
+    pub(super) npc_appearance: Option<NpcAppearance>,
+    /// A held item's object skin, the `ItemDisplayInfo` texture bound to type-2 batches
+    /// ([`CharSkinSlot::Object`]) from [`Self::dir`].
+    pub(super) object_texture: Option<String>,
+    pub(super) parts: Option<Vec<EntityPart>>,
+    pub(super) emitters: Vec<ModelEmitter>,
+    pub(super) ribbons: Vec<benilla_assets::ModelRibbon>,
+    /// The model's M2 lights, the dynamic light an entity carries: a held torch
+    /// (`Club_1H_Torch_A_01.m2`, one `type == 1` point light) lights the ground around its bearer.
+    pub(super) lights: Vec<benilla_assets::ModelLight>,
+    pub(super) skeleton: ModelSkeleton,
+    /// Attachment points (id → bone and Bevy-space offset) for each instance's `BoneAttach`.
+    pub(super) attachments: Vec<benilla_assets::ModelAttachment>,
+    /// Animation-event markers (FourCC → bone and offset, in file order, first match wins), such as
+    /// the missile launch points `$CSL`/`$CSR`/`$CST`/`$BWR`.
+    pub(super) markers: Vec<benilla_assets::ModelMarker>,
+    pub(super) inverse_bindposes: Option<Handle<SkinnedMeshInverseBindposes>>,
+    pub(super) animations: Option<ModelAnimations>,
+    /// Each attachment's visibility track baked per sequence slot (`0x82e550` -> `0x82e5b8`), the
+    /// byte an attached child model's effect gate reads (`0x828f50`).
+    pub(super) attachment_visibility: std::sync::Arc<benilla_formats::AttachmentVisibility>,
+    /// The global flag `0x4`: attached, the model takes none of its parent's highlight
+    /// ([`benilla_world::model_fade::OwnLook`]).
+    pub(super) own_look: bool,
+    /// The first sequence's authored duration, the spell-effect clock for a model whose sequences
+    /// build no clip (the eat/drink tankard: 6.667 s, no bone keys).
+    pub(crate) first_seq_span: Option<f32>,
+    /// The loader-idle sequence's bounds sphere `(center, radius)` in Bevy model space, kept even
+    /// when [`Self::animations`] is `None` (`0x81cff0`).
+    pub(super) idle_seq_bounds: Option<(Vec3, f32)>,
+    /// The camera framing pivot's heights in model-local yards before scale, stamped on each
+    /// instance; zeros without bounds.
+    pub(super) camera_pivot: crate::player::CameraPivot,
+    /// The authored portrait camera the portrait booth frames through.
+    pub(super) portrait_camera: Option<benilla_assets::PortraitCamera>,
+    /// The portrait camera is listed but the loader rejected it.
+    pub(super) portrait_camera_rejected: bool,
+    /// `cameraLookup[1]`, the rig a `<PlayerModel>` widget renders through; without it the
+    /// reference uses its fixed fallback camera.
+    pub(super) pane_camera: Option<benilla_assets::PortraitCamera>,
+    /// A bow's `$WTT`/`$WTB` string anchors, `[top, bottom]` as
+    /// `(bone, model-local Bevy position)`.
+    pub(super) string_anchors: Option<[(u16, Vec3); 2]>,
+    /// A fishing pole's `$CCH` line anchor in mesh-frame Bevy space.
+    pub(super) cch_marker: Option<Vec3>,
+    /// The authored bbox z-extent in model-local yards before scale: a model with no PlayerName
+    /// attachment anchors overhead text at `feet + scale × this × 1.25`.
+    pub(super) bbox_z_local: f32,
+    /// The vertex-box centre in Bevy model space, the point a GameObject's light attaches from (the
+    /// reference's `[node+0x5c]`) and a portrait looks at.
+    pub(super) bake_center_local: Vec3,
+    /// The collision-box centre in Bevy model space, a GameObject's room-link anchor
+    /// (`0x7438e0`); zero without bounds.
+    pub(super) link_center_local: Vec3,
+    /// The header bounding box in Bevy model space before scale, `[min, max]`: the box a corpse
+    /// gathers its ground faces under (`0x7066b0`).
+    pub(super) bbox_local: [Vec3; 2],
+    /// The header bounding radius before scale, the scene sphere's (`0x4f5e80`).
+    pub(super) sphere_radius_local: f32,
+    /// MD20 `GlobalModelFlags & 3`: `1` pitches to the slope, `3` pitches and rolls, anything else
+    /// stays level.
+    pub(super) terrain_tilt: u8,
+    /// The sequences whose flags blend the ground basis over the `terrain_tilt` result, as
+    /// `(file slot, mode)` with mode 2, 4 or 8 (`0x82dd80`): Death on nearly every body.
+    pub(super) sequence_tilt: std::sync::Arc<[(usize, u8)]>,
+    /// A `Character\` model, the gate for the customization pipeline. It follows the display, not
+    /// the entity kind (a druid in bear form wears a creature model), as the reference's race and
+    /// gender getters read the display's row.
+    pub(super) is_character_body: bool,
+}
+
+impl DisplayModel {
+    /// The ground tilt this model's transform can take, `None` when neither its header flags nor
+    /// any sequence's flags ever tilt it, so it needs no conform node.
+    pub(super) fn conform_spec(&self) -> Option<super::conform::ConformSpec> {
+        (self.terrain_tilt != 0 || !self.sequence_tilt.is_empty()).then(|| {
+            super::conform::ConformSpec {
+                mode: self.terrain_tilt,
+                sequences: self.sequence_tilt.clone(),
+            }
+        })
+    }
+
+    /// Whether a built part is welded to a billboard bone: it has no rigid placement (the reference
+    /// blends it per vertex), so even the item lane must rig for it (seven shoulder models).
+    pub(super) fn welds_billboard(&self) -> bool {
+        self.parts
+            .as_ref()
+            .is_some_and(|p| p.iter().any(|part| part.welded_billboard))
+    }
+
+    /// Whether the display names a model file. An empty `parts` from a named model is that model's
+    /// answer, draw nothing; [`empty_display`] (no catalog row, no model path) is
+    /// an unresolved display, and earns the debug cube.
+    pub(super) fn names_a_model(&self) -> bool {
+        !matches!(self.handle, ModelHandle::None)
+    }
+}
+
+/// A creature display's M2, its skins filled at build; a missing row is empty, while a zero scale
+/// draws at 1.0 (`0x71c169`).
+pub(super) fn new_creature_display(
+    catalog: &CreatureCatalog,
+    display_id: u32,
+    asset_server: &AssetServer,
+) -> DisplayModel {
+    match catalog.model(display_id) {
+        Some(m) => DisplayModel {
+            handle: ModelHandle::M2(asset_server.load(m2_url(&m.model_path))),
+            dir: model_dir(&m.model_path).to_string(),
+            skins: m.textures,
+            npc_appearance: m.npc_appearance,
+            particle_colors: m.particle_colors,
+            is_character_body: m
+                .model_path
+                .get(..10)
+                .is_some_and(|p| p.eq_ignore_ascii_case("character\\")),
+            ..empty_shell()
+        },
+        None => empty_display(),
+    }
+}
+
+/// A GameObject display's M2 or WMO; one with no model path is empty.
+pub(super) fn new_gameobject_display(
+    catalog: &GameObjectCatalog,
+    display_id: u32,
+    asset_server: &AssetServer,
+) -> DisplayModel {
+    let Some(path) = catalog.model_path(display_id) else {
+        return empty_display();
+    };
+    let handle = if path.to_ascii_lowercase().ends_with(".wmo") {
+        ModelHandle::Wmo(asset_server.load(wmo_url(path)))
+    } else {
+        ModelHandle::M2(asset_server.load(m2_url(path)))
+    };
+    DisplayModel {
+        handle,
+        ..empty_shell()
+    }
+}
+
+/// Whether a model with these global flags keeps its own alpha, tint and highlight when attached
+/// (`0x82e1d0`).
+fn has_own_look(global_flags: u32) -> bool {
+    global_flags & 0x4 != 0
+}
+
+/// A blank [`DisplayModel`] awaiting [`build_parts`], for constructors to override.
+pub(crate) fn empty_shell() -> DisplayModel {
+    DisplayModel {
+        handle: ModelHandle::None,
+        particle_colors: None,
+        dir: String::new(),
+        skins: Default::default(),
+        npc_appearance: None,
+        object_texture: None,
+        parts: None,
+        emitters: Vec::new(),
+        ribbons: Vec::new(),
+        lights: Vec::new(),
+        skeleton: ModelSkeleton::default(),
+        attachments: Vec::new(),
+        markers: Vec::new(),
+        string_anchors: None,
+        cch_marker: None,
+        inverse_bindposes: None,
+        animations: None,
+        attachment_visibility: Default::default(),
+        own_look: false,
+        first_seq_span: None,
+        idle_seq_bounds: None,
+        camera_pivot: Default::default(),
+        portrait_camera: None,
+        portrait_camera_rejected: false,
+        pane_camera: None,
+        bbox_z_local: 0.0,
+        bake_center_local: Vec3::ZERO,
+        link_center_local: Vec3::ZERO,
+        bbox_local: [Vec3::ZERO; 2],
+        sphere_radius_local: 0.0,
+        terrain_tilt: 0,
+        sequence_tilt: std::sync::Arc::from([]),
+        is_character_body: false,
+    }
+}
+
+/// A display with no model, its `parts` already empty.
+pub(super) fn empty_display() -> DisplayModel {
+    DisplayModel {
+        parts: Some(Vec::new()),
+        ..empty_shell()
+    }
+}
+
+/// A display's emitters: its particle colours (`ParticleColorID`) replace each emitter's colour
+/// keys (`0x4ea9e0`), as `0x4f20c0` applies them for every model of the display, a world unit's
+/// and a model frame's alike (`0x4f21c8`).
+pub(super) fn display_emitters(
+    colors: Option<benilla_formats::ParticleColors>,
+    emitters: &[benilla_assets::ModelEmitter],
+) -> Vec<benilla_assets::ModelEmitter> {
+    emitters
+        .iter()
+        .map(|e| match colors.and_then(|c| e.def.recolored(&c)) {
+            Some(def) => benilla_assets::ModelEmitter { def, ..e.clone() },
+            None => e.clone(),
+        })
+        .collect()
+}
+
+/// Build a display's spawn parts once its asset and render forms are ready, filling a creature skin
+/// slot from the display's variation (`<dir>\<name>.blp`); until then `parts` stays `None`.
+pub(super) fn build_parts(
+    dm: &mut DisplayModel,
+    m2s: &Assets<M2Model>,
+    wmos: &Assets<WmoModel>,
+    // Entity displays request forms at priority 0, ahead of scenery placements (16 and up).
+    forms: &mut benilla_world::model_forms::ModelForms,
+    asset_server: &AssetServer,
+    mats: &mut benilla_world::model_render::M2BatchMaterials,
+    // Where the display's animated texture transforms go as its materials are built.
+    uv: &mut benilla_world::model_render::EntityUvLane<'_>,
+) {
+    if !mats.ready() {
+        return; // no shared light buffer yet; retry next frame
+    }
+    let mut emitters = Vec::new();
+    let mut ribbons = Vec::new();
+    let mut lights = Vec::new();
+    let mut terrain_tilt = 0u8;
+    let mut sequence_tilt: std::sync::Arc<[(usize, u8)]> = std::sync::Arc::from([]);
+    let mut skeleton = ModelSkeleton::default();
+    let mut attachments = Vec::new();
+    let mut markers = Vec::new();
+    let mut string_anchors = None;
+    let mut cch_marker = None;
+    let mut inverse_bindposes = None;
+    let mut animations = None;
+    let mut attachment_visibility = std::sync::Arc::default();
+    let mut first_seq_span = None;
+    let mut idle_seq_bounds = None;
+    let mut camera_pivot = crate::player::CameraPivot::default();
+    let mut portrait_camera = None;
+    let mut portrait_camera_rejected = false;
+    let mut pane_camera = None;
+    let mut bbox_z_local = 0.0;
+    let mut bake_center_local = Vec3::ZERO;
+    let mut link_center_local = Vec3::ZERO;
+    let mut bbox_local = [Vec3::ZERO; 2];
+    let mut sphere_radius_local = 0.0;
+    let mut own_look = false;
+    let parts = match &dm.handle {
+        ModelHandle::M2(h) => {
+            let Some(model) = m2s.get(h) else {
+                return; // still loading
+            };
+            // Every M2 lane can rig, so both forms are requested; static instances and billboard
+            // cards draw the static one.
+            if !forms.require_rigged(h, 0) {
+                return; // forms still building
+            }
+            emitters = display_emitters(dm.particle_colors, &model.emitters);
+            ribbons = model.ribbons.clone();
+            lights = model.lights.clone();
+            terrain_tilt = (model.global_flags & 3) as u8;
+            own_look = has_own_look(model.global_flags);
+            sequence_tilt = model
+                .sequences
+                .iter()
+                .filter(|s| matches!(s.ground_tilt, 2 | 4 | 8))
+                .map(|s| (s.seq_index, s.ground_tilt))
+                .collect();
+            // Attachment 17's Z + 0.0972, about neck height on every character model, else 0.9 ×
+            // the collision box's Z extent (`0x60505d`-`0x60509b` read the header's +0xbc box).
+            if let Some(b) = model.bounds {
+                camera_pivot = crate::player::CameraPivot {
+                    height_local: b.pivot_z.map(|z| z + 0.0972).unwrap_or_else(|| {
+                        0.9 * (b.collision_box_max[2] - b.collision_box_min[2]).max(0.0)
+                    }),
+                    swim_drop_local: b.swim_pivot_drop,
+                    stand_state_drops_local: b.stand_state_pivot_drops,
+                    mount_drop_local: b.mount_pivot_drop,
+                    seat_local: b.seat_z,
+                    fly_seat_drop_local: b.fly_seat_drop,
+                };
+            }
+            bbox_z_local = model
+                .bounds
+                .map_or(0.0, |b| (b.bbox_max[2] - b.bbox_min[2]).max(0.0));
+            bbox_local = model.bounds.map_or([Vec3::ZERO; 2], |b| {
+                let (a, c) = (
+                    benilla_assets::coords::wow_to_bevy(b.bbox_min),
+                    benilla_assets::coords::wow_to_bevy(b.bbox_max),
+                );
+                [a.min(c), a.max(c)]
+            });
+            sphere_radius_local = model.bounds.map_or(0.0, |b| b.sphere_radius);
+            bake_center_local = model.bounds.map_or(Vec3::ZERO, |b| {
+                benilla_assets::coords::wow_to_bevy([
+                    (b.bbox_min[0] + b.bbox_max[0]) * 0.5,
+                    (b.bbox_min[1] + b.bbox_max[1]) * 0.5,
+                    (b.bbox_min[2] + b.bbox_max[2]) * 0.5,
+                ])
+            });
+            link_center_local = model.bounds.map_or(Vec3::ZERO, |b| {
+                benilla_assets::coords::wow_to_bevy([
+                    (b.collision_box_min[0] + b.collision_box_max[0]) * 0.5,
+                    (b.collision_box_min[1] + b.collision_box_max[1]) * 0.5,
+                    (b.collision_box_min[2] + b.collision_box_max[2]) * 0.5,
+                ])
+            });
+            skeleton = model.skeleton.clone();
+            attachments = model.attachments.clone();
+            markers = model.markers.clone();
+            string_anchors = model.string_anchors;
+            cch_marker = model.cch_marker;
+            inverse_bindposes = Some(model.inverse_bindposes.clone());
+            animations = model.animations.clone();
+            attachment_visibility = model.attachment_visibility.clone();
+            first_seq_span = model.first_seq_span;
+            idle_seq_bounds = model.idle_seq_bounds;
+            portrait_camera = model.portrait_camera;
+            portrait_camera_rejected = model.portrait_camera_rejected;
+            pane_camera = model.pane_camera;
+            let built = forms.slices(h);
+            let (stat_forms, skin_forms) = (built.stat, built.skin.unwrap_or(&[]));
+            model
+                .submeshes
+                .iter()
+                .enumerate()
+                .map(|(pi, sub)| {
+                    let texture = resolve_skin(
+                        sub,
+                        &dm.dir,
+                        &dm.skins,
+                        dm.object_texture.as_deref(),
+                        asset_server,
+                    );
+                    // The authored batch order (index + 1) biases the transparent sort, so coplanar
+                    // transparent batches draw in file order instead of flipping a tie each frame.
+                    let order = u16::try_from(pi + 1).unwrap_or(u16::MAX);
+                    let filled;
+                    let sub = match resolve_skin2(sub, &dm.dir, &dm.skins, asset_server) {
+                        Some(texture2) => {
+                            filled = ModelSubmesh {
+                                texture2: Some(texture2),
+                                ..sub.clone()
+                            };
+                            &filled
+                        }
+                        None => sub,
+                    };
+                    let v = mats.entity_variants(sub, texture, order, uv);
+                    let v = v.expect("light buffer checked at entry");
+                    EntityPart {
+                        // Index-parallel with the submeshes; a miss draws nothing, never panics.
+                        mesh: stat_forms
+                            .get(pi)
+                            .map(|(h, _)| h.clone())
+                            .unwrap_or_default(),
+                        geometry: sub.geometry.clone(),
+                        aabb: stat_forms.get(pi).and_then(|(_, a)| *a),
+                        skinned_mesh: skin_forms.get(pi).cloned(),
+                        material: v.steady,
+                        material_interior: Some(v.interior),
+                        material_interior_bake: Some(v.interior_bake),
+                        material_interior_bake_blend: Some(v.interior_bake_blend),
+                        fade_blend: Some(v.fade_blend),
+                        zfill: v.zfill,
+                        blend: sub.blend,
+                        additive: sub.additive,
+                        two_sided: sub.two_sided,
+                        geoset_id: sub.geoset_id,
+                        char_slot: sub.char_slot,
+                        billboard: sub.billboard.clone(),
+                        welded_billboard: sub.geometry.welded_billboard,
+                        alpha_anim: sub.alpha_anim.clone(),
+                        rgb_anim: sub.rgb_anim.clone(),
+                        rgb_seq: sub.rgb_seq.clone(),
+                        uv_anim: sub.uv_anim.clone(),
+                        uv_seq: sub.uv_seq.clone(),
+                        uv_rot_seq: sub.uv_rot_seq.clone(),
+                        uv_scale_seq: sub.uv_scale_seq.clone(),
+                        ground_quad: sub.ground_quad,
+                    }
+                })
+                .collect()
+        }
+        ModelHandle::Wmo(h) => {
+            let Some(model) = wmos.get(h) else {
+                return;
+            };
+            // WMO-display GameObjects never skin: static forms only.
+            if !forms.require_static(h, 0) {
+                return;
+            }
+            let stat_forms = forms.slices(h).stat;
+            model
+                .submeshes
+                .iter()
+                .enumerate()
+                .map(|(pi, sub)| EntityPart {
+                    mesh: stat_forms
+                        .get(pi)
+                        .map(|(h, _)| h.clone())
+                        .unwrap_or_default(),
+                    geometry: sub.geometry.clone(),
+                    aabb: stat_forms.get(pi).and_then(|(_, a)| *a),
+                    geoset_id: sub.geoset_id, // 0 for WMO: no geoset selection
+                    char_slot: None,          // WMO is never a character body
+                    skinned_mesh: None,       // no skeleton to skin
+                    // One material per batch, interior light baked per submesh (MOBA class, SIDN,
+                    // WINDOW); batch order 0: one building, not the streamer's coplanar stacks.
+                    material: mats
+                        .steady(sub, sub.texture.clone(), 0)
+                        .expect("light buffer checked at entry"),
+                    material_interior: None, // interior is baked into `material`
+                    material_interior_bake: None, // never the M2 footprint lane
+                    material_interior_bake_blend: None,
+                    fade_blend: None, // WMO-display GameObjects do not appear-fade
+                    zfill: None,      // so no depth-prime form either
+                    blend: sub.blend,
+                    additive: sub.additive, // MOMT blendMode 3
+                    two_sided: sub.two_sided,
+                    billboard: None,         // WMO groups have no billboard bones
+                    welded_billboard: false, // so nothing is welded to one
+                    alpha_anim: None,        // nor colour or weight loops
+                    rgb_anim: None,
+                    rgb_seq: None,
+                    uv_anim: None, // nor texture transforms
+                    uv_seq: None,
+                    uv_rot_seq: None,
+                    uv_scale_seq: None,
+                    ground_quad: None, // the fx decal lane is M2-only
+                })
+                .collect()
+        }
+        ModelHandle::None => Vec::new(),
+    };
+    dm.parts = Some(parts);
+    dm.emitters = emitters;
+    dm.ribbons = ribbons;
+    dm.lights = lights;
+    dm.skeleton = skeleton;
+    dm.attachments = attachments;
+    dm.markers = markers;
+    dm.string_anchors = string_anchors;
+    dm.cch_marker = cch_marker;
+    dm.inverse_bindposes = inverse_bindposes;
+    dm.animations = animations;
+    dm.attachment_visibility = attachment_visibility;
+    dm.own_look = own_look;
+    dm.first_seq_span = first_seq_span;
+    dm.idle_seq_bounds = idle_seq_bounds;
+    dm.camera_pivot = camera_pivot;
+    dm.portrait_camera = portrait_camera;
+    dm.portrait_camera_rejected = portrait_camera_rejected;
+    dm.pane_camera = pane_camera;
+    dm.bbox_z_local = bbox_z_local;
+    dm.bake_center_local = bake_center_local;
+    dm.link_center_local = link_center_local;
+    dm.bbox_local = bbox_local;
+    dm.sphere_radius_local = sphere_radius_local;
+    dm.terrain_tilt = terrain_tilt;
+    dm.sequence_tilt = sequence_tilt;
+}
+
+/// A submesh's texture: the display's creature variation (`<dir>\<name>.blp`) for a skin slot the
+/// display fills, else its embedded one, or its `ItemDisplayInfo` texture for an object slot (M2
+/// type 2); `None` draws the material's muted fallback.
+fn resolve_skin(
+    sub: &ModelSubmesh,
+    dir: &str,
+    skins: &[Option<String>; 3],
+    object_texture: Option<&str>,
+    asset_server: &AssetServer,
+) -> Option<Handle<Image>> {
+    let wrap = (sub.geometry.wrap_x, sub.geometry.wrap_y);
+    if sub.char_slot == Some(CharSkinSlot::Object) {
+        return object_texture.map(|t| asset_server.load(skin_url(dir, t, wrap)));
+    }
+    match slot_variation(sub.skin_slot, skins) {
+        Some(name) => Some(asset_server.load(skin_url(dir, name, wrap))),
+        None => sub.texture.clone(),
+    }
+}
+
+/// The display's variation for a creature skin slot, which replaces whatever file the model names
+/// there. 12340 loads every texture record's file, whatever its type (`0x83cdf0`-`0x83ceb5`); for
+/// each non-empty variation (`0x4f2148`-`0x4f21b3`) the texture replace (`0x825260`) swaps the
+/// instance's handle in every record of the slot's type without reading its filename, and an
+/// empty variation leaves the model's file. `ViciousWarRam.m2`'s Monster2 slot names
+/// `viciouswarram2.blp`, which no archive holds, under the Swift Brewfest Ram's
+/// `PvPRidingRamSkinBrewfest`.
+fn slot_variation(slot: Option<u8>, skins: &[Option<String>; 3]) -> Option<&str> {
+    skins.get(usize::from(slot?))?.as_deref()
+}
+
+/// A two-stage combiner's stage-1 texture where it is a creature skin slot the display fills: the
+/// display's variation for that slot, as stage 0's, over any file the model names there. 12340
+/// fetches every stage from the instance's texture array (`0x81f450`), which
+/// [`slot_variation`]'s replace fills, so Svala's Val'kyr body (`Mod_Add`, the skin in both stages)
+/// samples it twice; left empty, the stage binds white and the body draws opaque.
+fn resolve_skin2(
+    sub: &ModelSubmesh,
+    dir: &str,
+    skins: &[Option<String>; 3],
+    asset_server: &AssetServer,
+) -> Option<Handle<Image>> {
+    let (name, wrap) = stage1_skin_and_wrap(sub.geometry.combiner.as_ref(), skins)?;
+    Some(asset_server.load(skin_url(dir, name, wrap)))
+}
+
+/// The variation name and texture-record wrap mode a combiner's stage-1 skin slot draws
+/// (`0x81f538`–`0x81f549`), `None` without a slot or a name.
+fn stage1_skin_and_wrap<'a>(
+    combiner: Option<&benilla_formats::Combiner>,
+    skins: &'a [Option<String>; 3],
+) -> Option<(&'a str, (bool, bool))> {
+    let c = combiner?;
+    Some((slot_variation(c.skin_slot2, skins)?, c.wrap2))
+}
+
+/// `Creature\Kobold\Kobold.mdx` → `Creature\Kobold`, where the skin variations live.
+fn model_dir(model_path: &str) -> &str {
+    model_path
+        .rsplit_once(['\\', '/'])
+        .map(|(dir, _)| dir)
+        .unwrap_or("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Global flag `0x4`: alone on `HolyDivineShield_State_Base`, `0x17` on `Stave_2H_HordeCovenant_D_01`.
+    #[test]
+    fn the_own_look_is_global_flag_4() {
+        assert!(has_own_look(0x4) && has_own_look(0x17));
+        assert!(!has_own_look(0x13));
+    }
+
+    /// A combiner whose stage 1 is a creature skin slot (Svala's Val'kyr body, `Mod_Add` on the
+    /// skin twice) draws that slot's variation, as stage 0 does (`0x81f450`); with no slot, or no
+    /// variation in it, nothing is filled.
+    #[test]
+    fn a_stage1_skin_slot_draws_the_displays_variation() {
+        use benilla_formats::{Combiner, CombinerOp, CombinerShader};
+        let combiner = |skin_slot2| Combiner {
+            shader: CombinerShader::Two(CombinerOp::Mod, CombinerOp::Add),
+            texture2: None,
+            skin_slot2,
+            wrap2: (false, false),
+            stage0_t2: false,
+            stage1_env: false,
+            uv1: None,
+        };
+        let skins = [
+            Some("ValkierFemaleSkinBlack".to_owned()),
+            Some("ValkierFemaleHairBlack".to_owned()),
+            None,
+        ];
+        assert_eq!(
+            stage1_skin_and_wrap(Some(&combiner(Some(0))), &skins),
+            Some(("ValkierFemaleSkinBlack", (false, false)))
+        );
+        assert_eq!(
+            stage1_skin_and_wrap(Some(&combiner(Some(1))), &skins),
+            Some(("ValkierFemaleHairBlack", (false, false)))
+        );
+        assert_eq!(stage1_skin_and_wrap(Some(&combiner(Some(2))), &skins), None);
+        assert_eq!(stage1_skin_and_wrap(Some(&combiner(None)), &skins), None);
+        assert_eq!(stage1_skin_and_wrap(None, &skins), None);
+        // Stage-0 and stage-1 clamped skin URLs carry `@cc`, repeat/repeat keeps the plain URL.
+        assert_eq!(
+            skin_url(
+                "Creature\\Valkier",
+                "ValkierFemaleSkinBlack",
+                (false, false)
+            ),
+            "mpq://creature/valkier/valkierfemaleskinblack@cc.blp"
+        );
+        assert_eq!(
+            skin_url("Creature\\Valkier", "ValkierFemaleSkinBlack", (true, true)),
+            "mpq://creature/valkier/valkierfemaleskinblack.blp"
+        );
+    }
+
+    /// A skin slot the display fills draws the display's variation even where the model names a
+    /// file there (`0x825260` replaces by type alone): the Swift Brewfest Ram's `ViciousWarRam.m2`
+    /// names `viciouswarram2.blp`, which no archive holds, in its Monster2 slot. A slot the
+    /// display leaves empty keeps the model's file, and a batch with no skin slot draws its own.
+    #[test]
+    fn a_displays_variation_replaces_the_file_a_skin_slot_names() {
+        let skins = [
+            Some("PvPRidingRamSkinBrewfest".to_owned()),
+            Some("PvPRidingRamSkinBrewfestAlpha".to_owned()),
+            None,
+        ];
+        assert_eq!(
+            slot_variation(Some(1), &skins),
+            Some("PvPRidingRamSkinBrewfestAlpha")
+        );
+        assert_eq!(
+            slot_variation(Some(0), &skins),
+            Some("PvPRidingRamSkinBrewfest")
+        );
+        assert_eq!(slot_variation(Some(2), &skins), None);
+        assert_eq!(slot_variation(None, &skins), None);
+        assert_eq!(slot_variation(Some(3), &skins), None);
+    }
+
+    /// Both kinds carry the same empty `parts` once built, so only the handle tells a display that
+    /// named no model from one whose model draws nothing.
+    #[test]
+    fn only_a_display_with_no_model_file_earns_the_cube() {
+        assert!(
+            !empty_display().names_a_model(),
+            "a display that resolved to no model must stay cube-eligible"
+        );
+        assert!(
+            !DisplayModel {
+                handle: ModelHandle::None,
+                parts: Some(Vec::new()),
+                ..empty_shell()
+            }
+            .names_a_model(),
+            "the handle decides, not the parts"
+        );
+        assert!(
+            DisplayModel {
+                handle: ModelHandle::M2(Handle::default()),
+                // Built with nothing to draw, like `InvisibleStalker.m2`'s zero batches.
+                parts: Some(Vec::new()),
+                ..empty_shell()
+            }
+            .names_a_model(),
+            "a display that named an M2 is answered by that model, empty parts included"
+        );
+        assert!(
+            DisplayModel {
+                handle: ModelHandle::Wmo(Handle::default()),
+                ..empty_shell()
+            }
+            .names_a_model(),
+            "a WMO display names a model too"
+        );
+    }
+}
