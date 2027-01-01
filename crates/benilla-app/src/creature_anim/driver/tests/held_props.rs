@@ -61,7 +61,7 @@ fn drinker(flags: u32, sheath_byte: u8) -> (App, Entity) {
 
 fn set_byte(app: &mut App, unit: Entity, sheath_byte: u8) {
     use benilla_protocol::field::{FIELD_UNIT_BYTES_2, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH};
-    let store = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+    let store = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
         (FIELD_UNIT_HEALTH, 100),
         (FIELD_UNIT_MAXHEALTH, 100),
         (FIELD_UNIT_BYTES_2, u32::from(sheath_byte)),

@@ -12,8 +12,8 @@ use super::combo::{Banked, ComboPoints};
 use super::shapeshift_waiver_tests::{
     asked, cast, refused, Rig, ASKED, FAMILY, ME, NEEDS_STEALTH, ONLY_STEALTHED, OTHER, PET, WAIVER,
 };
-use crate::net::GuidIndex;
 use crate::ui_script::live::with_world_view;
+use benilla_session::net::GuidIndex;
 
 const FOE: u64 = 0xF130_0000_0000_0077;
 const OWNER: u64 = 0xF130_0000_0000_0088;

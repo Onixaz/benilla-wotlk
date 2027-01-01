@@ -6,8 +6,8 @@ use benilla_formats::AnimDataCatalog;
 use benilla_world::rig_anim::{AnimClock, AnimPlayer};
 use bevy::prelude::*;
 
-use crate::net::{NetCommands, ObjectStore};
 use crate::sound::EmoteSounds;
+use benilla_session::net::{NetCommands, ObjectStore};
 
 use super::super::select::{self, base_candidates, playback_rate, ready_anim, Mode, STAND};
 use super::super::{

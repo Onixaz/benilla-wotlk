@@ -5,8 +5,8 @@ use std::collections::{HashMap, VecDeque};
 
 use bevy::prelude::*;
 
-use crate::net::ChatKind;
 use crate::ui_chat::ChatLog;
+use benilla_session::net::ChatKind;
 
 /// Ten send times in ms, `next` the slot of the oldest (`[0xbcf03c]`, `[0xbcf038]`).
 #[derive(Default)]

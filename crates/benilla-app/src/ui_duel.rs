@@ -9,10 +9,10 @@ use benilla_ui::script::{DuelRequest, ScriptValue};
 use bevy::prelude::*;
 
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands};
 use crate::target::{NameMatch, PlayerLookup};
 use crate::ui_action::{show_in_turn, Spells, UiError};
 use crate::ui_script::live::{LineArg, UiEvents};
+use benilla_session::net::{ClientCommand, NetCommands};
 
 /// The `Effect[0]` that marks the duel spell: the spell-learned walk keeps such a spell in
 /// `[0xbe7d90]` (`0x5420ac`), which `StartDuel` casts (`0x5cf9a1`).
@@ -77,7 +77,7 @@ pub(crate) mod net {
         duel: ResMut<'w, DuelState>,
         ui: ResMut<'w, UiEvents>,
         commands: Res<'w, NetCommands>,
-        self_guid: Res<'w, crate::net::SelfGuid>,
+        self_guid: Res<'w, benilla_session::net::SelfGuid>,
         social: Res<'w, crate::ui_social::SocialState>,
         players: Players<'w, 's>,
     }
@@ -136,8 +136,8 @@ pub(crate) mod net {
     /// Held players as the challenge's lookup finds them (`0x5cfd69`), and the cached names.
     #[derive(bevy::ecs::system::SystemParam)]
     pub(crate) struct Players<'w, 's> {
-        index: Res<'w, crate::net::GuidIndex>,
-        stores: Query<'w, 's, &'static crate::net::ObjectStore>,
+        index: Res<'w, benilla_session::net::GuidIndex>,
+        stores: Query<'w, 's, &'static benilla_session::net::ObjectStore>,
         names: Res<'w, NameCache>,
         commands: Res<'w, NetCommands>,
     }
@@ -618,18 +618,18 @@ mod tests {
         world.insert_resource(NetCommands(tx));
         world.init_resource::<DuelState>();
         world.init_resource::<UiEvents>();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<NameCache>();
         world.init_resource::<crate::ui_social::SocialState>();
-        world.insert_resource(crate::net::SelfGuid(Some(7)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(7)));
         let e = world
-            .spawn(crate::net::ObjectStore(
+            .spawn(benilla_session::net::ObjectStore(
                 ObjectFields::from_pairs(&[(benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19)])
                     .into_created(ObjectType::Player),
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(CHALLENGER, e);
         let script = UiScript::new().unwrap();

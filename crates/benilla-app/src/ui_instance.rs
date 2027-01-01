@@ -834,7 +834,7 @@ pub(crate) fn encounter_enter_world(world: &mut World) {
 /// Drop the witness at logout, as the next login may be another character. The reference's globals stay (its clear runs only on `SMSG_INSTANCE_RESET`).
 fn clear_witness_on_logout(
     mut state: ResMut<InstanceState>,
-    mut logged_out: MessageReader<crate::net::LoggedOutMessage>,
+    mut logged_out: MessageReader<benilla_session::net::LoggedOutMessage>,
 ) {
     if logged_out.read().next().is_some() {
         state.forget_witness();

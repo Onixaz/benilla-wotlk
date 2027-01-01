@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use crate::names::NameCache;
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 /// `UNIT_FIELD_FLAGS` `0x800`, the server-written in-combat flag: the whole trigger for
 /// `PET_ATTACK_START`/`PET_ATTACK_STOP`.

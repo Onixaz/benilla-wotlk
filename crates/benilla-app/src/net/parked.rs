@@ -10,7 +10,7 @@ use benilla_protocol::{EntityKind, ObjectFields};
 use benilla_world::vis_chain::VisChainOnly;
 use bevy::prelude::*;
 
-use super::{Guid, GuidIndex, NetEntity, ObjectStore, UnitSpeeds};
+use benilla_session::net::{Guid, GuidIndex, NetEntity, ObjectStore, UnitSpeeds};
 
 /// A parked object's life when nothing names it again: the per-packet sweep's age.
 pub(super) const PARK_EXPIRE: Duration = Duration::from_secs(120);

@@ -22,11 +22,11 @@ use crate::items::Items;
 use crate::names::NameCache;
 use benilla_protocol::messages::PLAYER_SKILL_SLOTS;
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::ui_action::{PlayerActions, Spells};
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
 use crate::ui_spellbook::SkillLines;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// `SMSG_TRAINER_LIST`'s `trainer_type` at a tradeskill trainer (`m_trainerType == 2`).
 const TRAINER_TYPE_TRADESKILL: u32 = 2;
@@ -265,7 +265,7 @@ pub(crate) fn list(
 ) {
     let held = world.get_resource::<TrainerOpen>().and_then(|t| t.trainer);
     let me = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|s| s.0);
     if trainer == 0 {
         set_none(world);
@@ -331,7 +331,7 @@ fn build_list(
 /// The greeting with its `$` tokens expanded against the active player (`0x596ad3`).
 fn parse_greeting(world: &mut World, greeting: &str) -> String {
     let mut state = bevy::ecs::system::SystemState::<(
-        Query<(&ObjectStore, &crate::net::Guid), With<SelfPlayer>>,
+        Query<(&ObjectStore, &benilla_session::net::Guid), With<SelfPlayer>>,
         Option<Res<NameCache>>,
         Option<Res<NetCommands>>,
         Option<Res<crate::world_state::WorldStates>>,
@@ -433,10 +433,10 @@ pub(crate) struct TrainerLive<'w, 's> {
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     auras: Query<'w, 's, &'static crate::unit_auras::UnitAuras, With<SelfPlayer>>,
     /// `$z`: the bind point's area (`SMSG_BINDPOINTUPDATE`), named through `AreaTable`.
-    home_bind: Option<Res<'w, crate::net::HomeBind>>,
+    home_bind: Option<Res<'w, benilla_session::net::HomeBind>>,
     area_names: Option<Res<'w, crate::ui_quest_log::QuestHeaderNamesRes>>,
     asked: Option<ResMut<'w, TrainerAsked>>,
-    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
 }
 
 impl TrainerLive<'_, '_> {

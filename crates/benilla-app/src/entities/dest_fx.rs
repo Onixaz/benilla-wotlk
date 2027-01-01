@@ -8,9 +8,9 @@ use bevy::prelude::*;
 use crate::creature_anim::{
     EffectListClear, FxStage, KitEffectClear, LoopHold, SpellGoTargets, SpellKitSound, SpellVisuals,
 };
-use crate::net::{NetEntity, ObjectStore};
 use benilla_protocol::messages::ObjectType;
 use benilla_protocol::EntityKind;
+use benilla_session::net::{NetEntity, ObjectStore};
 use benilla_world::scene_list::{MapLinkOrder, MapModel, ModelReach, SceneAnimLinked, SceneBounds};
 
 use super::spell_fx::{
@@ -313,7 +313,7 @@ pub(super) fn record_spells_in_transit(
     mut gos: MessageReader<SpellGoTargets>,
     spells: Option<Res<crate::ui_action::Spells>>,
     units: Query<&GlobalTransform>,
-    stores: Query<&crate::net::ObjectStore>,
+    stores: Query<&benilla_session::net::ObjectStore>,
     time: Res<Time>,
     mut list: ResMut<SpellsInTransit>,
 ) {

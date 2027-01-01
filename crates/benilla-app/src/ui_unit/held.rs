@@ -13,9 +13,9 @@ use benilla_ui::script::UnitState;
 use super::{enrich_unit, faction_group, faction_group_localized, snapshot, unit_reaction};
 use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
-use crate::net::{NetCommands, ObjectStore, Reputations};
 use crate::target::Factions;
 use benilla_protocol::messages::ObjectType;
+use benilla_session::net::{NetCommands, ObjectStore, Reputations};
 
 /// What a held unit's snapshot reads beside its descriptor.
 pub(super) struct HeldUnits<'a> {
@@ -57,7 +57,7 @@ impl HeldUnits<'_> {
     /// a group member or pet selected by guid alone reads its roster record.
     pub(super) fn target(
         &self,
-        index: Option<&crate::net::GuidIndex>,
+        index: Option<&benilla_session::net::GuidIndex>,
         stores: &Query<&ObjectStore>,
         guild: &crate::ui_guild::GuildCache,
         entity: Option<Entity>,
@@ -189,7 +189,7 @@ pub(super) fn is_party_or_raid_member_or_pet(
     self_guid: Option<u64>,
     self_store: Option<&ObjectStore>,
     group: &crate::ui_party::GroupState,
-    index: Option<&crate::net::GuidIndex>,
+    index: Option<&benilla_session::net::GuidIndex>,
     stores: &Query<&ObjectStore>,
 ) -> bool {
     if guid == 0 {
@@ -226,7 +226,7 @@ pub(super) fn is_party_or_raid_member_or_pet(
 /// guid (`0x60c1c0`) and read that guid's object then (`0x60c1f0`), else the group record.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct UnitLive<'w, 's> {
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     stores: Query<'w, 's, &'static ObjectStore>,
     names: Option<Res<'w, NameCache>>,
     commands: Option<Res<'w, NetCommands>>,
@@ -242,15 +242,15 @@ pub(crate) struct UnitLive<'w, 's> {
     go_templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
     items: Option<Res<'w, crate::items::Items>>,
     /// The active player's guid (`0x4d3790`).
-    active: Option<Res<'w, crate::net::SelfGuid>>,
+    active: Option<Res<'w, benilla_session::net::SelfGuid>>,
     transforms: Query<'w, 's, &'static Transform>,
     /// The active mover `[0xca1238]`, a ridden vehicle while seated.
-    movers: Query<'w, 's, &'static Transform, With<crate::net::ActiveMover>>,
+    movers: Query<'w, 's, &'static Transform, With<benilla_session::net::ActiveMover>>,
     /// The selection colour's viewer.
     viewer: crate::far_sight::Viewer<'w, 's>,
     /// The display rows a unit's model alpha is read off (`[unit+0x968]`).
     displays: (
-        Query<'w, 's, &'static crate::net::NetEntity>,
+        Query<'w, 's, &'static benilla_session::net::NetEntity>,
         Option<Res<'w, crate::entities::Creatures>>,
     ),
 }
@@ -601,11 +601,11 @@ impl UnitLive<'_, '_> {
 mod tests {
     use super::*;
     use crate::names::CreatureRecord;
-    use crate::net::{Guid, GuidIndex, SelfPlayer};
     use crate::target::Selection;
     use crate::ui_party::{GroupState, GROUPTYPE_RAID};
     use benilla_protocol::messages::{member_status, GroupMemberEntry};
     use benilla_protocol::ObjectFields;
+    use benilla_session::net::{Guid, GuidIndex, SelfPlayer};
 
     const ME: u64 = 0x10;
     /// party1 and raid1, party2 and raid2, party3 and raid3.
@@ -681,14 +681,14 @@ mod tests {
         let (tx, _rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-            .insert_state(crate::char_select::ClientState::InWorld)
+            .insert_state(benilla_session::char_select::ClientState::InWorld)
             .init_resource::<Selection>()
             .init_resource::<GuidIndex>()
             .init_resource::<Reputations>()
             .init_resource::<NameCache>()
             .init_resource::<GroupState>()
             .insert_resource(NetCommands(tx))
-            .insert_resource(crate::net::SelfGuid(Some(ME)))
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)))
             .add_plugins(crate::ui_aura::UiAuraPlugin);
         app.insert_non_send_resource(UiScript::new().unwrap());
         {
@@ -1119,8 +1119,10 @@ mod tests {
         let wire: Vec<String> = rx
             .try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::NameQuery { guid } => Some(format!("name {guid:x}")),
-                crate::net::ClientCommand::GuildQuery { guild_id } => {
+                benilla_session::net::ClientCommand::NameQuery { guid } => {
+                    Some(format!("name {guid:x}"))
+                }
+                benilla_session::net::ClientCommand::GuildQuery { guild_id } => {
                     Some(format!("guild {guild_id}"))
                 }
                 _ => None,
@@ -1263,11 +1265,13 @@ mod tests {
         });
         app.update();
         while rx.try_recv().is_ok() {}
-        let wire = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+        let wire = |rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>| {
             rx.try_iter()
                 .filter_map(|c| match c {
-                    crate::net::ClientCommand::NameQuery { guid } => Some(format!("name {guid:x}")),
-                    crate::net::ClientCommand::GuildQuery { guild_id } => {
+                    benilla_session::net::ClientCommand::NameQuery { guid } => {
+                        Some(format!("name {guid:x}"))
+                    }
+                    benilla_session::net::ClientCommand::GuildQuery { guild_id } => {
                         Some(format!("guild {guild_id}"))
                     }
                     _ => None,
@@ -1292,7 +1296,7 @@ mod tests {
         let (tx, _rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-            .insert_state(crate::char_select::ClientState::InWorld)
+            .insert_state(benilla_session::char_select::ClientState::InWorld)
             .init_resource::<Selection>()
             .init_resource::<GuidIndex>()
             .init_resource::<Reputations>()
@@ -1331,7 +1335,7 @@ mod tests {
         };
         let me = spawn(&mut app, ME, feign_unit(&[(SUMMON, MY_PET as u32)]));
         app.world_mut().entity_mut(me).insert(SelfPlayer);
-        app.insert_resource(crate::net::SelfGuid(Some(ME)));
+        app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         spawn(&mut app, MY_PET, feign_unit(&[]));
         spawn(&mut app, MATE, feign_unit(&[(SUMMON, MATE_PET as u32)]));
         spawn(&mut app, MATE_PET, feign_unit(&[]));
@@ -1396,7 +1400,7 @@ mod tests {
             ])),
         );
         app.world_mut().entity_mut(me).insert(SelfPlayer);
-        app.insert_resource(crate::net::SelfGuid(Some(ME)));
+        app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         let other = spawn(
             &mut app,
             OTHER,
@@ -1497,7 +1501,7 @@ mod tests {
         app.world_mut()
             .entity_mut(me)
             .insert((SelfPlayer, Transform::IDENTITY));
-        app.insert_resource(crate::net::SelfGuid(Some(ME)));
+        app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         app
     }
 
@@ -1786,7 +1790,7 @@ mod tests {
             ])),
         );
         app.world_mut().entity_mut(me).insert(SelfPlayer);
-        app.insert_resource(crate::net::SelfGuid(Some(ME)));
+        app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
 
         let set_stats = |app: &mut App, status: u16, level: u16| {
             let mut group = GroupState::default();

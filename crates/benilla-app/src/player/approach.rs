@@ -13,7 +13,9 @@ use bevy::prelude::*;
 
 use benilla_protocol::EntityKind;
 
-use crate::net::{Embodied, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer, UnitSpeeds};
+use benilla_session::net::{
+    Embodied, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer, UnitSpeeds,
+};
 
 use super::follow::{self, FollowInput, FollowState};
 use super::state::Player;
@@ -580,9 +582,9 @@ fn steer_approach_body(
         return;
     }
     // The current speed off last frame's word, as the reference reads the mover's own.
-    let speed = mover
-        .single()
-        .map_or(0.0, |s| crate::net::current_speed(&s.0, player.move_flags));
+    let speed = mover.single().map_or(0.0, |s| {
+        benilla_session::net::current_speed(&s.0, player.move_flags)
+    });
     let Some(goal) = approach.goal.as_mut() else {
         return;
     };

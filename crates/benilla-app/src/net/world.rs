@@ -21,7 +21,7 @@ pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
     app.add_systems(Startup, load_weather_table.after(AssetSet::Open))
         .add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
+            OnExit(benilla_session::char_select::ClientState::InWorld),
             reset_phase_mask,
         )
         .net_handler(K::Weather, on_weather)

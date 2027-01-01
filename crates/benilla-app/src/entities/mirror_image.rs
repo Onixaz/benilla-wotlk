@@ -7,7 +7,7 @@ use benilla_protocol::messages::{MirrorImage, MirrorLook};
 use benilla_protocol::{EntityKind, SessionEvent};
 use bevy::prelude::*;
 
-use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, NetEntity, ObjectStore};
+use benilla_session::net::{ClientCommand, Guid, GuidIndex, NetCommands, NetEntity, ObjectStore};
 
 /// `UNIT_FLAG2_MIRROR_IMAGE`, the clone bit `0x73014a` tests.
 const FLAG2_MIRROR_IMAGE: u32 = 0x10;

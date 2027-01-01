@@ -12,8 +12,9 @@ use bevy::prelude::*;
 use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfGuid, SelfPlayer};
+use crate::net::Objects;
 use crate::ui_action::UiError;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 use super::{lines, GuildRegistrarState, PetitionState, PetitionVendorState, Wait};
 
@@ -146,7 +147,7 @@ pub(crate) struct PetitionLive<'w, 's> {
     commands: Res<'w, NetCommands>,
     arena_teams: Res<'w, crate::ui_arena_team::ArenaTeams>,
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
 }
 
@@ -490,7 +491,7 @@ impl PetitionLive<'_, '_> {
             return vec![step(lines::self_offer_line())];
         }
         // `0x5cf2ef` -> `0x729b30`: the full cooperation check including the attack leg.
-        let empty = crate::net::Reputations::default();
+        let empty = benilla_session::net::Reputations::default();
         if !crate::target::ring::cooperates_with_player(
             self.factions.as_deref(),
             self.reputations.as_deref().unwrap_or(&empty),

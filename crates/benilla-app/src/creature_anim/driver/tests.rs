@@ -19,8 +19,8 @@ use super::super::{
 };
 use super::drive_animations;
 use crate::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, MORE_AUDIBLE, NO_FACTION_TOOLTIP};
-use crate::net::NetCommands;
 use benilla_protocol::ObjectFields;
+use benilla_session::net::NetCommands;
 
 /// A held non-weapon keeps Special1H(57): the substitution keys on an empty hand.
 fn holding_a_non_weapon() -> Wielded {
@@ -467,7 +467,7 @@ fn a_drained_emote_queue_restores_the_sheath_at_the_body_clips_end() {
             model,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             MovementState::default(),
         ))
         .id();
@@ -1008,7 +1008,7 @@ fn a_keys_wound_is_posed_at_its_start_the_frame_the_key_fires() {
                 },
                 AnimPlayer::default(),
                 AnimDriver::default(),
-                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (ENTRY, entry),
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, health),
                     (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
@@ -1528,7 +1528,7 @@ fn unit_flag_looting_kneels_stationary_units_only() {
             model,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_FLAGS,
                 0x400,
             )])),
@@ -1550,10 +1550,9 @@ fn unit_flag_looting_kneels_stationary_units_only() {
     app.world_mut().entity_mut(unit).remove::<MovementState>();
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
-            benilla_protocol::field::FIELD_UNIT_FLAGS,
-            0,
-        )])));
+        .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+            &[(benilla_protocol::field::FIELD_UNIT_FLAGS, 0)],
+        )));
     app.update();
     assert_eq!(gait(&app), Some(0), "released — back to Stand");
 }
@@ -1580,8 +1579,8 @@ fn the_self_kneel_rides_the_loot_latch_not_the_flag() {
             model,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::SelfPlayer,
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_FLAGS,
                 0x400,
             )])),
@@ -1643,8 +1642,8 @@ fn the_creep_vis_flag_prowls_the_body() {
             model,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::SelfPlayer,
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_BYTES_1,
                 0,
             )])),
@@ -1655,10 +1654,9 @@ fn the_creep_vis_flag_prowls_the_body() {
     let set_flag = |app: &mut App, v: u32| {
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
-                benilla_protocol::field::FIELD_UNIT_BYTES_1,
-                v,
-            )])));
+            .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                &[(benilla_protocol::field::FIELD_UNIT_BYTES_1, v)],
+            )));
     };
 
     app.update();
@@ -2133,9 +2131,9 @@ fn the_local_players_pitch_and_standing_walk_toggles_hold_an_unheld_one_shot() {
     let mut app = app();
     let (unit, nodes) = spawn_submerger(&mut app, false, true);
     app.world_mut().entity_mut(unit).insert((
-        crate::net::SelfPlayer,
+        benilla_session::net::SelfPlayer,
         MovementState::default(),
-        crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+        benilla_session::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
             walk: 2.5,
             ..Default::default()
         }),
@@ -2174,10 +2172,12 @@ fn the_local_players_pitch_and_standing_walk_toggles_hold_an_unheld_one_shot() {
     }
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
-            walk: 4.0,
-            ..Default::default()
-        }));
+        .insert(benilla_session::net::UnitSpeeds(
+            benilla_protocol::MoveSpeeds {
+                walk: 4.0,
+                ..Default::default()
+            },
+        ));
     app.update();
     assert_eq!(
         gait_of(&app, unit),
@@ -2195,7 +2195,7 @@ fn the_local_players_root_rise_cuts_an_unheld_one_shot_and_its_clear_does_not() 
     let (unit, nodes) = spawn_submerger(&mut app, false, true);
     app.world_mut()
         .entity_mut(unit)
-        .insert((crate::net::SelfPlayer, MovementState::default()));
+        .insert((benilla_session::net::SelfPlayer, MovementState::default()));
     let state = |app: &mut App, flags: MoveFlags, stand_state: u8| {
         app.world_mut().entity_mut(unit).insert(MovementState {
             flags,
@@ -2237,7 +2237,7 @@ fn the_local_players_landing_cuts_on_a_walk_toggle_while_moving_not_on_a_pitch_c
     let unit = jumper(&mut app);
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::SelfPlayer);
+        .insert(benilla_session::net::SelfPlayer);
     app.update();
     let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
     app.world_mut().entity_mut(unit).insert(MovementState {
@@ -2296,7 +2296,7 @@ fn the_local_players_achieved_speed_drop_does_not_cut_jump_land_run() {
     let unit = jumper(&mut app);
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::SelfPlayer);
+        .insert(benilla_session::net::SelfPlayer);
     app.update();
     let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
     app.world_mut().entity_mut(unit).insert(MovementState {
@@ -2342,7 +2342,7 @@ fn a_steered_bodys_achieved_speed_drop_does_not_cut_jump_land_run() {
     let unit = jumper(&mut app);
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::ActiveMover);
+        .insert(benilla_session::net::ActiveMover);
     app.update();
     let mode = |app: &App| app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
     app.world_mut().entity_mut(unit).insert(MovementState {
@@ -2386,7 +2386,7 @@ fn the_local_players_achieved_speed_drop_does_not_cut_emerge() {
     let mut app = app();
     let (unit, nodes) = spawn_submerger(&mut app, false, true);
     app.world_mut().entity_mut(unit).insert((
-        crate::net::SelfPlayer,
+        benilla_session::net::SelfPlayer,
         MovementState {
             flags: move_flags::FORWARD,
             speed: 7.0,
@@ -2935,7 +2935,7 @@ fn masked_cast_unit(app: &mut App) -> (Entity, Vec<u16>) {
                 speed: 7.0,
                 ..Default::default()
             },
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
             ])),
@@ -2962,10 +2962,12 @@ fn masked_cast_unit(app: &mut App) -> (Entity, Vec<u16>) {
 fn kill(app: &mut App, unit: Entity) {
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
-            (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
-            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
-        ])));
+        .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+            &[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+            ],
+        )));
 }
 
 /// A dead or dying play unsets the torso key bone's primary and secondary (`0x7391f0`,
@@ -3195,7 +3197,7 @@ fn a_landed_swing_snaps_its_attacker_out_of_the_ranged_stance() {
             model,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             Wielded {
                 main: Some((2, 0x7)), // 1H sword -> Attack1H (17)
                 off: None,
@@ -3275,7 +3277,7 @@ fn a_melee_to_ranged_toggle_stows_both_hands_before_it_reaches_for_the_bow() {
             AnimPlayer::default(),
             AnimDriver::default(),
             // The Z toggle is the local player's alone.
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             Wielded {
                 main: Some((2, 0x7)),
                 off: Some((4, 6)),
@@ -3706,17 +3708,19 @@ fn the_mount_transition_takes_bone_0_back_from_a_full_body_one_shot() {
             model,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[(FIELD_MOUNTDISPLAYID, 0)])),
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_MOUNTDISPLAYID,
+                0,
+            )])),
             MovementState::default(),
         ))
         .id();
     let mount_field = |app: &mut App, v: u32| {
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
-                FIELD_MOUNTDISPLAYID,
-                v,
-            )])));
+            .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                &[(FIELD_MOUNTDISPLAYID, v)],
+            )));
     };
     let playing = |app: &App| drv_of(app, unit).active_anim();
 
@@ -3785,17 +3789,19 @@ fn the_dismount_cuts_the_saddle_pose_where_the_mount_up_blends_into_it() {
             model,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[(FIELD_MOUNTDISPLAYID, 0)])),
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_MOUNTDISPLAYID,
+                0,
+            )])),
             MovementState::default(),
         ))
         .id();
     let mount_field = |app: &mut App, v: u32| {
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
-                FIELD_MOUNTDISPLAYID,
-                v,
-            )])));
+            .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                &[(FIELD_MOUNTDISPLAYID, v)],
+            )));
     };
     let weight = |app: &App, clip_idx: u16| {
         let now = clock_now(app);
@@ -3859,7 +3865,7 @@ fn a_running_shooter_drops_the_nocked_arrow_and_keeps_its_ammo_cache() {
             archer_model(),
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             Wielded {
                 ranged: Some((2, 0x2)), // bow
                 ..Default::default()
@@ -3909,7 +3915,7 @@ fn the_weapon_visual_hold_alone_never_puts_a_shooter_in_the_drawn_idle() {
             archer_model(),
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             Wielded {
                 ranged: Some((2, 0x2)),
                 ..Default::default()
@@ -3979,7 +3985,7 @@ fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
             },
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             Wielded {
                 ranged: Some((2, 0x2)), // bow
                 ..Default::default()
@@ -4098,7 +4104,7 @@ fn every_shot_of_a_volley_re_arms_the_fire_clip_through_the_emote_lane() {
             },
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             Wielded {
                 ranged: Some((2, 0x2)), // bow
                 ..Default::default()
@@ -4224,12 +4230,12 @@ fn spawn_vendor(app: &mut App) -> (Entity, Vec<u16>) {
             anims,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::NetEntity {
+            benilla_session::net::NetEntity {
                 kind: EntityKind::Unit,
                 display_id: None,
                 scale: 1.0,
             },
-            crate::net::ObjectStore::default(),
+            benilla_session::net::ObjectStore::default(),
             Transform {
                 translation: benilla_assets::coords::wow_to_bevy([5.0, 0.0, 0.0]),
                 rotation: Quat::from_rotation_y(0.0),
@@ -4246,7 +4252,7 @@ fn spawn_vendor(app: &mut App) -> (Entity, Vec<u16>) {
 #[test]
 fn the_interaction_face_me_shuffles_its_feet_for_the_whole_turn() {
     let mut app = app();
-    app.init_resource::<crate::net::GuidIndex>()
+    app.init_resource::<benilla_session::net::GuidIndex>()
         .init_resource::<crate::ui_session::InteractTarget>();
     app.add_systems(
         Update,
@@ -4254,8 +4260,8 @@ fn the_interaction_face_me_shuffles_its_feet_for_the_whole_turn() {
     );
     // Off the vendor's axis at a bearing of ~2.60 rad; exactly ±pi would sit on the yaw wrap.
     app.world_mut().spawn((
-        crate::net::SelfPlayer,
-        crate::net::ActiveMover,
+        benilla_session::net::SelfPlayer,
+        benilla_session::net::ActiveMover,
         Transform::from_translation(benilla_assets::coords::wow_to_bevy([0.0, 3.0, 0.0])),
     ));
     let (npc, nodes) = spawn_vendor(&mut app);
@@ -4296,7 +4302,7 @@ fn the_interaction_face_me_shuffles_its_feet_for_the_whole_turn() {
     // Open its window. 256 ms covers the ease (ten pumps, ~160 ms) and the 250 ms blend-in.
     const VENDOR: u64 = 0xF130_0000_0000_0042;
     app.world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(VENDOR, npc);
     app.world_mut()
@@ -4580,8 +4586,8 @@ fn a_no_wound_creature_takes_no_flinch() {
             pose: Default::default(),
         }
     }
-    fn streamed(entry: u32) -> crate::net::ObjectStore {
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[(OBJECT_FIELD_ENTRY, entry)]))
+    fn streamed(entry: u32) -> benilla_session::net::ObjectStore {
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(OBJECT_FIELD_ENTRY, entry)]))
     }
     const OBJECT_FIELD_ENTRY: u16 = 3;
     const SKELETON: u32 = 1783; // a Scarlet Monastery skeleton's template entry
@@ -4703,7 +4709,10 @@ fn the_no_wound_flag_takes_the_parry_but_not_the_dodge() {
                     main: Some((2, 7)),
                     ..Default::default()
                 },
-                crate::net::ObjectStore(ObjectFields::from_pairs(&[(OBJECT_FIELD_ENTRY, entry)])),
+                benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
+                    OBJECT_FIELD_ENTRY,
+                    entry,
+                )])),
             ))
             .id()
     };
@@ -5437,7 +5446,7 @@ mod routing {
                 model,
                 AnimPlayer::default(),
                 AnimDriver::default(),
-                crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
                     FIELD_MOUNTDISPLAYID,
                     mount_display,
                 )])),
@@ -5680,9 +5689,9 @@ mod routing {
 mod emote_state {
     use super::*;
     use crate::creature_anim::Mode;
-    use crate::net::ObjectStore;
     use crate::sound::EmoteSounds;
     use benilla_formats::EmoteSoundCatalog;
+    use benilla_session::net::ObjectStore;
 
     /// Emote states: 28 plays AnimID 234 and yields to interaction (`0x2000`); 29 plays 235 and
     /// does not.
@@ -5727,7 +5736,7 @@ mod emote_state {
         let mut app = app();
         app.init_resource::<crate::ui_session::InteractTarget>()
             .init_resource::<crate::ui_session::InteractRange>()
-            .init_resource::<crate::net::GuidIndex>();
+            .init_resource::<benilla_session::net::GuidIndex>();
         app.insert_resource(EmoteSounds(
             EmoteSoundCatalog::default()
                 .with_row(YIELDING, 234, 0x2000)
@@ -5763,7 +5772,7 @@ mod emote_state {
         match npc {
             Some(npc) => {
                 world
-                    .resource_mut::<crate::net::GuidIndex>()
+                    .resource_mut::<benilla_session::net::GuidIndex>()
                     .0
                     .insert(guid, npc);
                 crate::ui_session::set_interact_target(world, guid);
@@ -6346,13 +6355,13 @@ fn spawner(app: &mut App, birth: bool, stand_state: u32, fresh: bool) -> Entity 
         spawner_model(birth),
         AnimPlayer::default(),
         AnimDriver::default(),
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand_state),
         ])),
     ));
     if fresh {
-        e.insert(crate::net::FreshSpawn);
+        e.insert(benilla_session::net::FreshSpawn);
     }
     e.id()
 }
@@ -6376,7 +6385,7 @@ fn a_create2_creature_streams_in_on_its_birth() {
     assert!(app
         .world()
         .entity(born)
-        .get::<crate::net::FreshSpawn>()
+        .get::<benilla_session::net::FreshSpawn>()
         .is_none());
     assert_eq!(mode(&app, plain), Mode::Gait, "a CREATE_OBJECT stands");
 }
@@ -6504,10 +6513,9 @@ fn a_tiered_hold_resolves_unless_kit_flag_0x8_and_runs_on_at_its_end() {
             let mut anims = e.get_mut::<ModelAnimations>().unwrap();
             anims.clips[1].anim_id = 300;
             anims.clips[1].frequency = 32767;
-            e.insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
-                benilla_protocol::field::FIELD_UNIT_BYTES_1,
-                1 << 24,
-            )])));
+            e.insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                &[(benilla_protocol::field::FIELD_UNIT_BYTES_1, 1 << 24)],
+            )));
         }
         nodes.swap(1, 2);
         app.update();
@@ -6619,7 +6627,7 @@ fn spawn_mortal(
             anims,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, health),
                 (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_BYTES_1, tier << 24),
@@ -6755,7 +6763,7 @@ fn spawn_dier(app: &mut App, clips: &[(u16, bool)], tier: u32) -> (Entity, Vec<(
             AnimPlayer::default(),
             AnimDriver::default(),
             MovementState::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_BYTES_1, tier << 24),
@@ -6775,11 +6783,13 @@ fn spawn_dier(app: &mut App, clips: &[(u16, bool)], tier: u32) -> (Entity, Vec<(
 fn die(app: &mut App, unit: Entity, tier: u32) {
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
-            (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
-            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
-            (benilla_protocol::field::FIELD_UNIT_BYTES_1, tier << 24),
-        ])));
+        .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+            &[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, tier << 24),
+            ],
+        )));
 }
 
 /// A flyer's model with the fly tier's three death clips, as `NorthrendDrake` authors them.
@@ -7255,10 +7265,12 @@ fn a_swap_carries_a_death_under_half_played() {
     // Killed on a later pass, so Death plays from its start.
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
-            (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
-            (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
-        ])));
+        .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+            &[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
+                (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+            ],
+        )));
     app.update();
     let carried = |app: &App| {
         let e = app.world().entity(unit);
@@ -7383,7 +7395,7 @@ fn spawn_on_clips(
             anims,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
             ])),
@@ -7574,7 +7586,7 @@ fn a_mount_resolves_on_its_riders_anim_tier() {
             .world_mut()
             .spawn((
                 Transform::IDENTITY,
-                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                     (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
                     (benilla_protocol::field::FIELD_UNIT_BYTES_1, tier << 24),
@@ -7643,7 +7655,7 @@ fn a_fly_tier_riders_drake_strokes_in_flyswim_not_the_ground_walk() {
                     speed: 7.0,
                     ..Default::default()
                 },
-                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                     (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
                     (benilla_protocol::field::FIELD_UNIT_BYTES_1, tier << 24),
@@ -7900,7 +7912,7 @@ fn seat_end_is_skipped_on_death_and_cancelled_by_movement() {
     // Dying mid-exit does not arm an exit end for a later revive.
     let doomed = seated(&mut app, exit);
     app.update();
-    let dead_store = crate::net::ObjectStore(
+    let dead_store = benilla_session::net::ObjectStore(
         benilla_protocol::ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 0),
@@ -8197,7 +8209,7 @@ fn plain_caster(app: &mut App, self_player: bool) -> Entity {
     let mut e = app.world_mut().entity_mut(unit);
     e.remove::<crate::vehicle::Vehicle>();
     if self_player {
-        e.insert(crate::net::SelfPlayer);
+        e.insert(benilla_session::net::SelfPlayer);
     }
     unit
 }
@@ -8495,7 +8507,7 @@ fn spawn_submerge_unit(
             anims,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand_state),
             ])),
@@ -8512,10 +8524,12 @@ fn spawn_submerge_unit(
 fn set_stand_state(app: &mut App, unit: Entity, state: u32) {
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
-            (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
-            (benilla_protocol::field::FIELD_UNIT_BYTES_1, state),
-        ])));
+        .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+            &[
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                (benilla_protocol::field::FIELD_UNIT_BYTES_1, state),
+            ],
+        )));
 }
 
 /// Entering stand state 9 picks Submerge (201), holding picks Submerged (202) and holds it;
@@ -8639,8 +8653,8 @@ fn an_unroot_re_picks_the_base_and_cuts_an_unheld_emerge() {
 fn aura_kit_messages(app: &mut App) {
     app.add_message::<crate::creature_anim::spell_visual::StateDoneKit>()
         .add_message::<crate::creature_anim::SpellKitFx>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<crate::creature_anim::ChainProcPlay>()
         .add_message::<crate::creature_anim::ChannelSpellLeft>()
@@ -8653,7 +8667,7 @@ fn aura_kit_messages(app: &mut App) {
         .add_message::<crate::creature_anim::SpellKitSound>()
         .add_message::<crate::creature_anim::AnimKitEffectAdd>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
-        .init_resource::<crate::net::GuidIndex>();
+        .init_resource::<benilla_session::net::GuidIndex>();
     app.add_systems(
         Update,
         (
@@ -9215,7 +9229,7 @@ fn spawn_timed(
             anims,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_BYTES_1, 0),
             ])),
@@ -9310,7 +9324,7 @@ fn a_held_birth_survives_a_re_pick_event_until_its_end_re_picks() {
     let (unit, nodes) = spawn_submerger(&mut app, true, true);
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::FreshSpawn);
+        .insert(benilla_session::net::FreshSpawn);
     let playing = |app: &App, id: u16| plays_node(app, unit, nodes[&id]);
     app.update();
     assert_eq!(gait_of(&app, unit), Some(127), "streamed in on Birth");
@@ -9423,7 +9437,7 @@ fn an_arm_over_a_held_birth_clears_its_bit() {
     let (unit, _) = spawn_submerger(&mut app, true, true);
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::FreshSpawn);
+        .insert(benilla_session::net::FreshSpawn);
     let bits = |app: &App| {
         app.world()
             .entity(unit)
@@ -9454,7 +9468,7 @@ fn an_arm_over_a_held_birth_clears_its_bit() {
 #[test]
 fn an_observed_unit_stows_a_drawn_weapon_for_a_posed_stand_state() {
     let store = |stand: u32, sheath: u32| {
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand),
             (benilla_protocol::field::FIELD_UNIT_BYTES_2, sheath),
@@ -9510,7 +9524,7 @@ fn an_observed_unit_stows_a_drawn_weapon_for_a_posed_stand_state() {
     self_app
         .world_mut()
         .entity_mut(unit)
-        .insert((store(0, 1), crate::net::SelfPlayer));
+        .insert((store(0, 1), benilla_session::net::SelfPlayer));
     self_app.update();
     self_app.world_mut().entity_mut(unit).insert(store(1, 1));
     self_app.update();
@@ -9530,7 +9544,7 @@ fn a_never_sheathe_creature_keeps_its_weapon_when_it_sits() {
     const OBJECT_FIELD_ENTRY: u16 = 3;
     const ENTRY: u32 = 3870;
     let store = |stand: u32| {
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand),
             (benilla_protocol::field::FIELD_UNIT_BYTES_2, 1),
@@ -9589,7 +9603,7 @@ fn a_never_sheathe_creature_keeps_its_weapon_when_it_sits() {
 #[test]
 fn an_echo_of_an_older_sheath_ask_leaves_our_newer_one_alone() {
     let store = |sheath: u32| {
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_BYTES_2, sheath),
         ]))
@@ -9610,7 +9624,7 @@ fn an_echo_of_an_older_sheath_ask_leaves_our_newer_one_alone() {
         if ours {
             app.world_mut()
                 .entity_mut(unit)
-                .insert(crate::net::SelfPlayer);
+                .insert(benilla_session::net::SelfPlayer);
         }
         app.update();
         let ask = |app: &mut App, state| {
@@ -9648,7 +9662,7 @@ fn a_never_sheathe_creature_refuses_sheath_requests() {
     const OBJECT_FIELD_ENTRY: u16 = 3;
     const ENTRY: u32 = 3870;
     let store = |sheath: u32| {
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_BYTES_2, sheath),
             (OBJECT_FIELD_ENTRY, ENTRY),
@@ -9740,7 +9754,7 @@ fn a_never_sheathe_creature_refuses_a_play_forced_stow() {
                     off_sheath: 0,
                     ..Default::default()
                 },
-                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                     (benilla_protocol::field::FIELD_UNIT_BYTES_2, 1),
                     (OBJECT_FIELD_ENTRY, ENTRY),
@@ -9872,7 +9886,7 @@ fn spawn_anim_probe(
             anims,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand_state),
             ])),
@@ -10207,14 +10221,14 @@ mod mount_anim {
             model,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
                 FIELD_MOUNTDISPLAYID,
                 mount_display,
             )])),
             MovementState::default(),
         ));
         if self_player {
-            e.insert(crate::net::SelfPlayer);
+            e.insert(benilla_session::net::SelfPlayer);
         }
         e.id()
     }
@@ -10222,10 +10236,9 @@ mod mount_anim {
     fn set_mount(app: &mut App, unit: Entity, display: u32) {
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
-                FIELD_MOUNTDISPLAYID,
-                display,
-            )])));
+            .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                &[(FIELD_MOUNTDISPLAYID, display)],
+            )));
     }
 
     fn mount_anim_of(app: &App, unit: Entity) -> u16 {
@@ -10457,11 +10470,14 @@ mod mount_anim_pins {
             model,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[(FIELD_MOUNTDISPLAYID, DISPLAY)])),
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
+                FIELD_MOUNTDISPLAYID,
+                DISPLAY,
+            )])),
             MovementState::default(),
         ));
         if ours {
-            e.insert(crate::net::SelfPlayer);
+            e.insert(benilla_session::net::SelfPlayer);
         }
         e.id()
     }
@@ -10709,10 +10725,9 @@ mod mount_anim_pins {
         let unit = spawn(&mut app, model, false);
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
-                FIELD_MOUNTDISPLAYID,
-                0,
-            )])));
+            .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                &[(FIELD_MOUNTDISPLAYID, 0)],
+            )));
         app.update();
         auras(&mut app, unit, &[(0, CARPET, 1)]);
         assert_eq!(stored(&app, unit), CARPET_ANIM, "stored while on foot");
@@ -10727,10 +10742,9 @@ mod mount_anim_pins {
         assert!(plays(&app, unit, 20), "the Knockdown holds the base");
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
-                FIELD_MOUNTDISPLAYID,
-                DISPLAY,
-            )])));
+            .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                &[(FIELD_MOUNTDISPLAYID, DISPLAY)],
+            )));
         app.update();
         assert_eq!(gait_of(&app, unit), Some(CARPET_ANIM));
         assert_eq!(
@@ -10978,7 +10992,7 @@ fn entering_stand_state_9_plays_submerge_over_a_held_birth() {
     let (unit, nodes) = spawn_submerger(&mut app, true, true);
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::FreshSpawn);
+        .insert(benilla_session::net::FreshSpawn);
     app.update();
     assert!(plays_node(&app, unit, nodes[&127]), "streamed in on Birth");
     advance(&mut app, 200);
@@ -11039,7 +11053,7 @@ fn a_death_over_a_held_birth_clears_its_bit() {
     let (unit, nodes) = spawn_submerger(&mut app, true, false);
     app.world_mut()
         .entity_mut(unit)
-        .insert(crate::net::FreshSpawn);
+        .insert(benilla_session::net::FreshSpawn);
     app.update();
     assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth held");
     kill(&mut app, unit);
@@ -11052,13 +11066,13 @@ fn a_death_over_a_held_birth_clears_its_bit() {
 }
 
 /// A living unit's descriptor store with the given extra fields.
-fn alive_store(extra: &[(u16, u32)]) -> crate::net::ObjectStore {
+fn alive_store(extra: &[(u16, u32)]) -> benilla_session::net::ObjectStore {
     let mut pairs = vec![
         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
         (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
     ];
     pairs.extend_from_slice(extra);
-    crate::net::ObjectStore(ObjectFields::from_pairs(&pairs))
+    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&pairs))
 }
 
 /// Each pick input of `PickKey` is a caller of the re-pick `0x73ac30`: changing it alone re-picks a
@@ -11139,7 +11153,7 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
                         speed: 6.0,
                         ..Default::default()
                     },
-                    crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+                    benilla_session::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
                         walk: 2.5,
                         ..Default::default()
                     }),
@@ -11147,7 +11161,7 @@ fn each_pick_event_re_picks_a_settled_loop_and_holds() {
             })),
             Box::new(|app, unit| {
                 app.world_mut().entity_mut(unit).insert((
-                    crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+                    benilla_session::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
                         walk: 4.0,
                         ..Default::default()
                     }),
@@ -11464,9 +11478,9 @@ fn the_interact_set_and_clear_re_pick_with_no_emote_state() {
     let prepare = |app: &mut App, unit: Entity| {
         app.init_resource::<crate::ui_session::InteractTarget>()
             .init_resource::<crate::ui_session::InteractRange>()
-            .init_resource::<crate::net::GuidIndex>();
+            .init_resource::<benilla_session::net::GuidIndex>();
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(GUID, unit);
     };
@@ -11556,7 +11570,7 @@ fn spawn_lookup_unit(
             anims,
             AnimPlayer::default(),
             AnimDriver::default(),
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand_state),
             ])),
@@ -11590,7 +11604,7 @@ fn a_jump_or_fall_during_a_held_birth_cuts_it_and_clears_0x8() {
         let (unit, nodes) = spawn_lookup_unit(&mut app, &rows, 0);
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::net::FreshSpawn);
+            .insert(benilla_session::net::FreshSpawn);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(127), "streamed in on Birth");
         assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth arms 0x8");
@@ -11618,7 +11632,7 @@ fn a_jump_or_fall_during_a_held_birth_cuts_it_and_clears_0x8() {
         let (unit, nodes) = spawn_lookup_unit(&mut app, &rows, 0);
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::net::FreshSpawn);
+            .insert(benilla_session::net::FreshSpawn);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(127), "streamed in on Birth");
         assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth arms 0x8");
@@ -11642,11 +11656,13 @@ fn mounting_during_a_held_birth_or_submerge_interrupts_it() {
     let mount_it = |app: &mut App, unit: Entity, state: u32| {
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
-                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
-                (benilla_protocol::field::FIELD_UNIT_BYTES_1, state),
-                (benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, 2404),
-            ])));
+            .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                &[
+                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    (benilla_protocol::field::FIELD_UNIT_BYTES_1, state),
+                    (benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, 2404),
+                ],
+            )));
     };
     // Birth (127) held on 0x8.
     {
@@ -11655,7 +11671,7 @@ fn mounting_during_a_held_birth_or_submerge_interrupts_it() {
         let (unit, nodes) = spawn_lookup_unit(&mut app, &rows, 0);
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::net::FreshSpawn);
+            .insert(benilla_session::net::FreshSpawn);
         app.update();
         assert_eq!(gait_of(&app, unit), Some(127));
         assert_eq!(hold_bits(&app, unit) & 0x8, 0x8, "Birth held");
@@ -11866,7 +11882,7 @@ fn a_relic_class_never_takes_the_ranged_state() {
     let mut chain = benilla_formats::open_chain(&data).expect("open chain");
     let classes = benilla_formats::load_chr_classes(&mut chain).expect("ChrClasses");
     let store = |class: u32, sheath: u32| {
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
             (benilla_protocol::field::FIELD_UNIT_BYTES_0, class << 8),
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
@@ -11881,7 +11897,7 @@ fn a_relic_class_never_takes_the_ranged_state() {
         let (unit, _) = spawn_on_clips(&mut app, catalog(), &[(0, true)]);
         app.world_mut()
             .entity_mut(unit)
-            .insert((crate::net::SelfPlayer, store(class, 1)));
+            .insert((benilla_session::net::SelfPlayer, store(class, 1)));
         app.update();
         let sheath = |app: &App| {
             app.world()
@@ -11899,7 +11915,7 @@ fn a_relic_class_never_takes_the_ranged_state() {
         let sent: Vec<u32> = rx
             .try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::SetSheathed { state } => Some(state),
+                benilla_session::net::ClientCommand::SetSheathed { state } => Some(state),
                 _ => None,
             })
             .collect();
@@ -11934,7 +11950,7 @@ fn an_unarmed_anim_keeps_the_weapon_drawn_through_a_stow() {
                 main: Some((2, 7)),
                 ..Default::default()
             },
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_BYTES_2, 1),
             ])),
@@ -11981,7 +11997,7 @@ fn an_unarmed_anims_stow_draws_a_sheathed_weapon() {
             main: Some((2, 7)),
             ..Default::default()
         },
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
             benilla_protocol::field::FIELD_UNIT_HEALTH,
             100,
         )])),

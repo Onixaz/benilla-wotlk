@@ -16,9 +16,9 @@ use benilla_protocol::messages::{auction_action, auction_error, auction_sort};
 use benilla_protocol::EntityKind;
 use benilla_ui::script::{UiScript, LIST, OWNER};
 
-use crate::net::{ChatKind, ClientCommand, NetCommands, ObjectStore};
 use crate::player::Player;
 use crate::ui_auction::AuctionOpen;
+use benilla_session::net::{ChatKind, ClientCommand, NetCommands, ObjectStore};
 
 /// Auctioneer Fitch's spawn (map 0, Stormwind Trade District), the `.go xyz` target; the unit
 /// itself is found by its npc flag.

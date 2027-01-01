@@ -141,11 +141,13 @@ pub(crate) use probe_pitch::ProbePitchPlugin;
 ///
 /// One of three readers of `$WOW_CAPTURE`, with `run_mode` and `dev_state::deterministic_run`,
 /// one per layer and sharing no symbol: keep them in step.
-pub(crate) fn start_state() -> crate::char_select::ClientState {
+pub(crate) fn start_state() -> benilla_session::char_select::ClientState {
     match glue_screen() {
-        Some(_) => crate::char_select::ClientState::Login,
-        None if crate::run_mode::scenario_active() => crate::char_select::ClientState::InWorld,
-        None => crate::char_select::ClientState::Login,
+        Some(_) => benilla_session::char_select::ClientState::Login,
+        None if crate::run_mode::scenario_active() => {
+            benilla_session::char_select::ClientState::InWorld
+        }
+        None => benilla_session::char_select::ClientState::Login,
     }
 }
 
@@ -625,7 +627,7 @@ impl Plugin for CapturePlugin {
         // A glue capture stands for a 3.3.5a account: `SMSG_AUTH_RESPONSE`'s expansion byte 2, so
         // the create screen offers the Death Knight.
         if glue.is_some() {
-            app.insert_resource(crate::net::AccountExpansion(2));
+            app.insert_resource(benilla_session::net::AccountExpansion(2));
         }
         let shot_name = scenario.map(|s| s.name).or(glue.map(|g| g.name)).unwrap();
         let out = std::env::var("WOW_CAPTURE_OUT")

@@ -32,9 +32,9 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, T
 use bevy::render::view::Msaa;
 
 use crate::entities::Creatures;
-use crate::net::{NetEntity, SelfPlayer};
 use crate::target::Selection;
 use benilla_assets::materials::WowModelMaterial;
+use benilla_session::net::{NetEntity, SelfPlayer};
 
 mod framing;
 pub(crate) use framing::{
@@ -1064,7 +1064,7 @@ pub(crate) struct BoothBridge<'w> {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct PartyBooths<'w, 's> {
     roster: Res<'w, crate::ui_party::GroupState>,
-    index: Res<'w, crate::net::GuidIndex>,
+    index: Res<'w, benilla_session::net::GuidIndex>,
     names: Res<'w, crate::names::NameCache>,
     /// What the UI drew last frame, read by `"targettarget"` and the loot source.
     panes: Res<'w, BoothPanes>,
@@ -1784,14 +1784,14 @@ fn sync_portraits(
     selection: Res<Selection>,
     self_q: Query<(Entity, Option<&crate::vehicle::Passenger>), With<SelfPlayer>>,
     ent_q: Query<&NetEntity>,
-    stores_q: Query<&crate::net::ObjectStore>,
+    stores_q: Query<&benilla_session::net::ObjectStore>,
     look: DressedLook,
     wow_mats: ResMut<Assets<WowModelMaterial>>,
     mut env_cache: Local<Option<bool>>,
     mut cams: BoothCams,
     (interact, index, quest_giver): (
         Res<crate::ui_session::InteractTarget>,
-        Res<crate::net::GuidIndex>,
+        Res<benilla_session::net::GuidIndex>,
         Option<NonSend<crate::ui_quest::QuestGiver>>,
     ),
     mut party: PartyBooths,
@@ -2823,7 +2823,10 @@ const TEMPORARY_PORTRAIT: &str = "Interface\\CharacterFrame\\TemporaryPortrait";
 
 /// The 2D stand-in for a unit that is not yet renderable: the player file is the one the reference
 /// loads.
-fn temporary_portrait(net: Option<&NetEntity>, store: Option<&crate::net::ObjectStore>) -> String {
+fn temporary_portrait(
+    net: Option<&NetEntity>,
+    store: Option<&benilla_session::net::ObjectStore>,
+) -> String {
     use benilla_protocol::EntityKind;
     if net.map(|n| n.kind) == Some(EntityKind::Player) {
         return match store {
@@ -2908,7 +2911,7 @@ fn party_pet_subject<'a>(
     token: &str,
     drawn: bool,
     entity_of: impl Fn(u64) -> Option<Entity>,
-    store_of: impl Fn(u64) -> Option<&'a crate::net::ObjectStore>,
+    store_of: impl Fn(u64) -> Option<&'a benilla_session::net::ObjectStore>,
 ) -> (Option<Entity>, Option<String>) {
     if !drawn {
         return (None, None);
@@ -3183,7 +3186,7 @@ mod tests {
             let unit = app
                 .world_mut()
                 .spawn((
-                    crate::net::SelfPlayer,
+                    benilla_session::net::SelfPlayer,
                     NetEntity {
                         kind: benilla_protocol::EntityKind::Player,
                         display_id: None,
@@ -3284,7 +3287,7 @@ mod tests {
         let mut world = World::new();
         let held = world.spawn_empty().id();
         let summon = |guid: u64| {
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_SUMMON, guid as u32),
                 (
                     benilla_protocol::field::FIELD_UNIT_SUMMON + 1,
@@ -3321,7 +3324,7 @@ mod tests {
         let subject = |g: &crate::ui_party::GroupState,
                        drawn: bool,
                        pet_held: bool,
-                       owner: Option<&crate::net::ObjectStore>| {
+                       owner: Option<&benilla_session::net::ObjectStore>| {
             party_pet_subject(
                 g,
                 "partypet1",
@@ -3966,7 +3969,7 @@ mod tests {
             .init_resource::<PortraitBakes>()
             .init_resource::<Selection>()
             .init_resource::<crate::ui_party::GroupState>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<crate::names::NameCache>()
             .init_resource::<BoothPanes>()
             .init_resource::<Assets<Image>>()
@@ -3975,7 +3978,7 @@ mod tests {
         let unit = app
             .world_mut()
             .spawn((
-                crate::net::SelfPlayer,
+                benilla_session::net::SelfPlayer,
                 NetEntity {
                     kind: benilla_protocol::EntityKind::Player,
                     display_id: None,
@@ -4059,7 +4062,7 @@ mod tests {
         };
         let unit = app
             .world_mut()
-            .spawn((crate::net::SelfPlayer, net(1130)))
+            .spawn((benilla_session::net::SelfPlayer, net(1130)))
             .id();
         app.world_mut().spawn((
             PortraitPart {

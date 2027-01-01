@@ -6,10 +6,10 @@ use bevy::prelude::*;
 
 use benilla_formats::{RangeTargets, RangeUnit, SpellDisplay, SpellRange};
 
-use crate::net::SelfPlayer;
 use crate::spell::SpellModifiers;
 use crate::target::{CursorKind, PickOcclusion, WorldCursor};
 use crate::ui_action::Spells;
+use benilla_session::net::SelfPlayer;
 
 use super::{SpellTargeting, TargetingWants};
 
@@ -155,7 +155,7 @@ pub(crate) fn drive_targeting_cursor(
     self_tf: Query<&Transform, With<SelfPlayer>>,
     go_tf: Query<&Transform>,
     stores: Query<(
-        &crate::net::ObjectStore,
+        &benilla_session::net::ObjectStore,
         Option<&crate::go_anim::GoAnim>,
         &Transform,
     )>,
@@ -256,7 +256,7 @@ pub(crate) fn drive_targeting_cursor(
 fn object_arm(
     hovered_object: &crate::target::HoveredObject,
     stores: &Query<(
-        &crate::net::ObjectStore,
+        &benilla_session::net::ObjectStore,
         Option<&crate::go_anim::GoAnim>,
         &Transform,
     )>,
@@ -619,9 +619,9 @@ mod tests {
             world.init_resource::<crate::target::HoveredObject>();
             world.init_resource::<crate::go_templates::GameObjectTemplates>();
             world.init_resource::<crate::items::Items>();
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();
-            world.insert_resource(crate::net::Reputations::default());
+            world.insert_resource(benilla_session::net::Reputations::default());
             world.insert_resource(PickOcclusion {
                 distance: 10.0,
                 point,
@@ -701,7 +701,7 @@ mod tests {
                 world.init_resource::<crate::target::HoveredObject>();
                 world.init_resource::<crate::go_templates::GameObjectTemplates>();
                 world.init_resource::<crate::items::Items>();
-                world.insert_resource(crate::net::Reputations::default());
+                world.insert_resource(benilla_session::net::Reputations::default());
                 world.insert_resource(PickOcclusion {
                     distance: 10.0,
                     point: Some(Vec3::new(d, 0.0, 0.0)),
@@ -760,7 +760,7 @@ mod tests {
                     let target = world.spawn(fx::caster(reach)).id();
                     index.insert(ATTACK_TARGET, target);
                 }
-                world.insert_resource(crate::net::GuidIndex(index));
+                world.insert_resource(benilla_session::net::GuidIndex(index));
                 world.resource_mut::<SpellTargeting>().enter(
                     spell,
                     crate::spell::CastCommit::Spell,
@@ -812,8 +812,8 @@ mod tests {
             world.init_resource::<SpellTargeting>();
             world.init_resource::<crate::target::Hovered>();
             world.init_resource::<crate::items::Items>();
-            world.init_resource::<crate::net::GuidIndex>();
-            world.insert_resource(crate::net::Reputations::default());
+            world.init_resource::<benilla_session::net::GuidIndex>();
+            world.insert_resource(benilla_session::net::Reputations::default());
             world.init_resource::<PickOcclusion>();
             let mut mods = SpellModifiers::default();
             mods.set_class_family(3);
@@ -906,9 +906,9 @@ mod tests {
             world.init_resource::<crate::target::HoveredObject>();
             world.init_resource::<crate::go_templates::GameObjectTemplates>();
             world.init_resource::<crate::items::Items>();
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();
-            world.insert_resource(crate::net::Reputations::default());
+            world.insert_resource(benilla_session::net::Reputations::default());
             world.init_resource::<PickOcclusion>();
             let display = |range_index| benilla_formats::SpellDisplay {
                 range_index,
@@ -934,7 +934,7 @@ mod tests {
             // `UNIT_FIELD_HEALTH` 100: a store with no health reads dead to the target bind's
             // gates.
             let live = || {
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_UNIT_HEALTH,
                     100,
                 )]))
@@ -1004,9 +1004,9 @@ mod tests {
             world.init_resource::<crate::target::HoveredObject>();
             world.init_resource::<crate::go_templates::GameObjectTemplates>();
             world.init_resource::<crate::items::Items>();
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();
-            world.insert_resource(crate::net::Reputations::default());
+            world.insert_resource(benilla_session::net::Reputations::default());
             world.init_resource::<PickOcclusion>();
             world.insert_resource(crate::player::Player::with_move_flags(if caster_runs {
                 crate::creature_anim::move_flags::FORWARD
@@ -1032,7 +1032,7 @@ mod tests {
                 },
             )]));
             world.insert_resource(spells);
-            let speeds = crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+            let speeds = benilla_session::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
                 walk: 2.5,
                 run: 7.0,
                 run_back: 4.5,
@@ -1042,14 +1042,14 @@ mod tests {
                 ..Default::default()
             });
             let live = || {
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_UNIT_HEALTH,
                     100,
                 )]))
             };
             world.spawn((
                 SelfPlayer,
-                crate::net::Embodied,
+                benilla_session::net::Embodied,
                 speeds,
                 Transform::default(),
                 GlobalTransform::default(),
@@ -1110,16 +1110,16 @@ mod tests {
         use super::super::corpse_fixture as fx;
         use bevy::ecs::system::RunSystemOnce;
 
-        let verdict = |word: u32, corpse: crate::net::ObjectStore, distance: f32| {
+        let verdict = |word: u32, corpse: benilla_session::net::ObjectStore, distance: f32| {
             let mut world = World::new();
             world.init_resource::<WorldCursor>();
             world.init_resource::<SpellTargeting>();
             world.init_resource::<crate::target::HoveredObject>();
             world.init_resource::<crate::go_templates::GameObjectTemplates>();
             world.init_resource::<crate::items::Items>();
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();
-            world.insert_resource(crate::net::Reputations::default());
+            world.insert_resource(benilla_session::net::Reputations::default());
             world.init_resource::<PickOcclusion>();
             world.insert_resource(fx::spells());
             world.insert_resource(fx::factions());

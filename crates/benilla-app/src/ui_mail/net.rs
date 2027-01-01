@@ -13,11 +13,12 @@ use super::{
     mail_refusal, MailOpen, MailPending, MailRow, NameCallback, NameRecord, MAIL_SENT_KEY,
 };
 use crate::items::{Items, RecordWait, RecordWaits};
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp};
+use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::UiError;
 use crate::ui_script::live::{UiEvents, UniqueSignals};
 use crate::ui_social::SocialState;
+use benilla_session::net::{ClientCommand, NetCommands};
 
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
@@ -72,7 +73,7 @@ fn on_send_mail_result(
     In(ev): In<SessionEvent>,
     mut mail: ResMut<MailOpen>,
     commands: Res<NetCommands>,
-    self_q: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    self_q: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
     mut ui: ResMut<UiEvents>,
 ) {
     if let SessionEvent::SendMailResult(result) = ev {
@@ -531,7 +532,7 @@ mod tests {
         world.init_resource::<MailPending>();
         world.init_resource::<Items>();
         world.init_resource::<NameCache>();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<crate::go_templates::GameObjectTemplates>();
         world.insert_resource(crate::world_state::WorldStates::default());
         world.insert_resource(MailTemplates(
@@ -593,7 +594,7 @@ mod tests {
         world.init_resource::<UiEvents>();
         world.init_resource::<Items>();
         world.init_resource::<NameCache>();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<crate::go_templates::GameObjectTemplates>();
         world.insert_resource(crate::world_state::WorldStates::default());
         world.init_resource::<TextFilterSwitches>();

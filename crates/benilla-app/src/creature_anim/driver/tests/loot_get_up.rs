@@ -52,7 +52,7 @@ impl Looter {
     }
 
     fn flags(&mut self, flags: u32) {
-        let store = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        let store = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (FIELD_UNIT_HEALTH, 100),
             (FIELD_UNIT_FLAGS, flags),
         ]));
@@ -142,7 +142,7 @@ fn movement_a_mount_and_a_suppressed_kneel_get_no_get_up() {
     assert_eq!(moving.gait(), Some(RUN));
 
     let mut mounted = Looter::holds();
-    let store = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+    let store = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
         (FIELD_UNIT_HEALTH, 100),
         (FIELD_UNIT_MOUNTDISPLAYID, 14_338),
     ]));
@@ -184,7 +184,7 @@ fn our_own_unit_holds_the_kneel_and_never_gets_up() {
         .app
         .world_mut()
         .entity_mut(looter.unit)
-        .insert(crate::net::SelfPlayer);
+        .insert(benilla_session::net::SelfPlayer);
     let loot = |looter: &mut Looter, on: bool| {
         looter.app.world_mut().resource_mut::<LootKneel>().0 = on;
         crate::creature_anim::repick_ours(looter.app.world_mut());

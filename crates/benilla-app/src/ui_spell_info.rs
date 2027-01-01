@@ -16,9 +16,9 @@ use benilla_formats::{
 };
 use benilla_ui::script::{SpellInfo, SpellInfoSource, SpellStatEffect, SpellStatEffects, UiScript};
 
-use crate::net::ObjectStore;
 use crate::spell::{usable, SpellModifiers};
 use crate::ui_action::Spells;
+use benilla_session::net::ObjectStore;
 
 /// One caster as the cost, cast and range terms read it at the call.
 pub(crate) struct Caster<'a> {
@@ -600,8 +600,8 @@ mod tests {
                 (CRAFT, 200),
             ])),
         });
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
-        world.init_resource::<crate::net::GuidIndex>();
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
+        world.init_resource::<benilla_session::net::GuidIndex>();
         let fields = benilla_protocol::ObjectFields::from_pairs(&[
             (f::FIELD_OBJECT_TYPE, 0x19),
             (f::FIELD_OBJECT_GUID, ME as u32),
@@ -613,13 +613,13 @@ mod tests {
         ]);
         let entity = world
             .spawn((
-                crate::net::SelfPlayer,
-                crate::net::ObjectStore(fields),
+                benilla_session::net::SelfPlayer,
+                benilla_session::net::ObjectStore(fields),
                 Transform::default(),
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, entity);
         world.insert_non_send_resource(UiScript::new().expect("VM"));

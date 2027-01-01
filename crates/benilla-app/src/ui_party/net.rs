@@ -11,10 +11,11 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use super::difficulty::RaidMap;
 use super::{GroupState, NameWait, RosterStep, GROUPTYPE_RAID};
 use crate::names::NameCache;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, ObjectStore, SelfGuid};
+use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::UiError;
 use crate::ui_script::live::{UiEvents, UniqueSignals};
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
 /// The frame's unique signals (`0x615020`), absent in a bare app.
 type Signals<'w> = Option<NonSendMut<'w, UniqueSignals>>;
@@ -1505,10 +1506,10 @@ fn line_now(world: &mut World, line: UiError) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::ClientCommand;
     use crate::ui_script::live::UniqueSignals;
     use benilla_protocol::guid;
     use benilla_protocol::messages::member_status;
+    use benilla_session::net::ClientCommand;
 
     /// The group's callbacks linked on the name records, in link order.
     fn name_waits(world: &World) -> Vec<(u64, NameWait)> {
@@ -3052,7 +3053,10 @@ mod tests {
         use bevy::ecs::system::RunSystemOnce;
 
         let (mut world, _rx) = list_world();
-        world.spawn((crate::net::Guid(ME), crate::net::SelfPlayer));
+        world.spawn((
+            benilla_session::net::Guid(ME),
+            benilla_session::net::SelfPlayer,
+        ));
         world.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
         let mut list = group_list(kind, vec![member(0x22, "Aldwyn")], 0x22, loot(3, 0, 2));
         if let SessionEvent::GroupList {

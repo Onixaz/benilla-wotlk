@@ -20,10 +20,10 @@ use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::AreaTriggerCatalog;
 use bevy::prelude::*;
 
-use crate::char_select::ClientState;
-use crate::net::{ClientCommand, NetCommands};
 use crate::player::Player;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::char_select::ClientState;
+use benilla_session::net::{ClientCommand, NetCommands};
 use benilla_world::world_map::CurrentMap;
 
 /// The `AreaTrigger.dbc` catalog, bucketed by map; absent when the data did not load.
@@ -239,7 +239,7 @@ mod tests {
 
         match rx.try_recv().expect("a heartbeat goes first") {
             ClientCommand::Move {
-                kind: crate::net::MoveKind::Heartbeat,
+                kind: benilla_session::net::MoveKind::Heartbeat,
                 pos,
                 ..
             } => {

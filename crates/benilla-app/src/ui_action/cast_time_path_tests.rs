@@ -1,13 +1,13 @@
 //! The cast time (`0x7ff180`) as `GetSpellInfo` (`0x540c6a`) and the spell tooltip (`0x624471`) answer it, through the verbs on a live world.
 
 use super::Spells;
-use crate::net::{GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 use crate::spell::{SpellModifiers, OP_CAST_TIME};
 use benilla_formats::{
     SkillLineCatalog, SpellCastTime, SpellCastTimeCatalog, SpellCatalog, SpellDisplay,
 };
 use benilla_protocol::field as f;
 use benilla_protocol::ObjectFields;
+use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 use bevy::prelude::{Transform, World};
 
 const SPELL: u32 = 900_201;
@@ -49,7 +49,7 @@ fn stream(world: &mut World, id: u64, type_mask: u32, own: &[(u16, u32)]) -> bev
     pairs.extend(own);
     let entity = world
         .spawn((
-            crate::net::Guid(id),
+            benilla_session::net::Guid(id),
             ObjectStore(ObjectFields::from_pairs(&pairs)),
             Transform::default(),
         ))
@@ -101,7 +101,9 @@ fn live_world(def: SpellDisplay, time: SpellCastTime, own: &[(u16, u32)]) -> Wor
     world.init_resource::<crate::items::Items>();
     world.init_resource::<crate::names::NameCache>();
     world.init_resource::<GuidIndex>();
-    world.insert_resource(crate::net::NetCommands(crossbeam_channel::unbounded().0));
+    world.insert_resource(benilla_session::net::NetCommands(
+        crossbeam_channel::unbounded().0,
+    ));
     world.insert_resource(SelfGuid(Some(ME)));
     world.insert_resource(crate::ui_spellbook::SkillLines {
         catalog: std::sync::Arc::new(SkillLineCatalog::from_spell_lines([(SPELL, LINE)])),

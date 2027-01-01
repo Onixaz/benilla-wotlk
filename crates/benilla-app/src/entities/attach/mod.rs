@@ -7,8 +7,8 @@ use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
 use crate::creature_anim::AnimDriver;
-use crate::net::ObjectStore;
 use crate::player::CameraPivot;
+use benilla_session::net::ObjectStore;
 use benilla_world::interact::WorldObject;
 use benilla_world::model_fade::JoinedFade;
 use benilla_world::model_render::ModelKind;
@@ -251,7 +251,7 @@ pub(crate) fn appear_ramps(
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct FadeGate<'w, 's> {
     passengers: Query<'w, 's, &'static crate::vehicle::Passenger>,
-    guids: Option<Res<'w, crate::net::GuidIndex>>,
+    guids: Option<Res<'w, benilla_session::net::GuidIndex>>,
     vehicles: Query<
         'w,
         's,
@@ -1228,8 +1228,8 @@ fn display_label(handle: &ModelHandle) -> String {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::net::NetEntity;
     use benilla_assets::{ModelJoint, ModelSkeleton};
+    use benilla_session::net::NetEntity;
     use benilla_world::entity_shade::GroundShade;
     use benilla_world::rig_anim::AnimPlayer;
     use bevy::ecs::world::CommandQueue;

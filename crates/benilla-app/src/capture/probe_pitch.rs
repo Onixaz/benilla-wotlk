@@ -64,7 +64,7 @@ pub(crate) fn drive_probe_pitch(
     time: ProbeClock,
     clock: crate::async_clock::AsyncClock,
     mut player: ResMut<Player>,
-    self_player: Query<(), With<crate::net::SelfPlayer>>,
+    self_player: Query<(), With<benilla_session::net::SelfPlayer>>,
     mut announced: Local<Option<f32>>,
 ) {
     if self_player.is_empty() {
@@ -104,7 +104,7 @@ impl Plugin for ProbePitchPlugin {
             drive_probe_pitch
                 .in_set(WorldStage::Input)
                 .before(crate::player::PlayerControlSet)
-                .in_set(crate::char_select::InWorldGated),
+                .in_set(benilla_session::char_select::InWorldGated),
         );
     }
 }

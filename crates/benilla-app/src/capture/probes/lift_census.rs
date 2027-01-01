@@ -18,8 +18,8 @@ use bevy::prelude::*;
 
 use super::ProbeClock;
 use crate::entities::VisualAttached;
-use crate::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
 use crate::transport::{ElevatorSeed, Transport, TransportAnchor};
+use benilla_session::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::world_map::CurrentMap;
 
 /// Depth of the render-descendant walk; a GO's submeshes sit two levels down (root, anim host).

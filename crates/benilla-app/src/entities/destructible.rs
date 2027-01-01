@@ -20,8 +20,7 @@ use benilla_formats::{
 use bevy::prelude::*;
 
 use crate::go_templates::GoTemplate;
-use crate::net::{Guid, NetEntity, ObjectStore};
-
+use benilla_session::net::{Guid, NetEntity, ObjectStore};
 use benilla_world::doodad_anim::HostSequence;
 use benilla_world::rig_anim::{AnimClock, AnimPlayer, WalkedCompletion};
 use benilla_world::world_unit::MovedObject;

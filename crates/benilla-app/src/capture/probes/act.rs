@@ -169,7 +169,7 @@ struct ProbeKeyTap {
 fn fire_probe_key(
     mut probe: ResMut<ProbeKeys>,
     time: ProbeClock,
-    self_player: Query<(), With<crate::net::SelfPlayer>>,
+    self_player: Query<(), With<benilla_session::net::SelfPlayer>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut buttons: ResMut<ButtonInput<MouseButton>>,
     mut events: MessageWriter<bevy::input::keyboard::KeyboardInput>,
@@ -306,11 +306,11 @@ fn fire_probe_interacts(
     mut auto: crate::player::AutoMove,
     objects: Query<(
         Entity,
-        &crate::net::NetEntity,
-        &crate::net::ObjectStore,
+        &benilla_session::net::NetEntity,
+        &benilla_session::net::ObjectStore,
         &Transform,
     )>,
-    me: Query<&Transform, With<crate::net::SelfPlayer>>,
+    me: Query<&Transform, With<benilla_session::net::SelfPlayer>>,
 ) {
     let walk_by = PROBE_WALK_BY.lock().ok().and_then(|mut w| w.take());
     if let (Some(by), Some(at)) = (walk_by, me.iter().next().map(|t| t.translation)) {
@@ -499,9 +499,9 @@ fn fire_probe_lua(world: &mut World) {
         return;
     }
     let in_world = *world
-        .resource::<State<crate::char_select::ClientState>>()
+        .resource::<State<benilla_session::char_select::ClientState>>()
         .get()
-        == crate::char_select::ClientState::InWorld;
+        == benilla_session::char_select::ClientState::InWorld;
     let entry_ui_pending = world.contains_resource::<crate::ui_script::PendingEntryUiLoad>();
     let self_player = super::in_world(world);
     let window = world.query::<&Window>().iter(world).any(|w| w.focused);

@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use super::entries::{self, CombatLogClock, NameRef, NameSources, NewEntry};
 use super::producers::LogCtx;
 use crate::names::NameKey;
-use crate::net::{GuidIndex, ObjectStore};
+use benilla_session::net::{GuidIndex, ObjectStore};
 
 /// The store and the name callbacks its entries wait on (`0xadb950`), in ask order.
 #[derive(Resource, Default)]
@@ -96,7 +96,7 @@ pub(crate) fn queue(world: &mut World, new: NewEntry) {
             names.reask_pet(
                 pet_number,
                 guid,
-                world.resource::<crate::net::NetCommands>(),
+                world.resource::<benilla_session::net::NetCommands>(),
             );
         });
     }

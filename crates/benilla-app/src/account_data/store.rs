@@ -3,6 +3,7 @@
 //! that folder's `cache.md5`, and the server's copy kept in step through the times packet, a
 //! download, and an upload 30 seconds after a save or at the logout flush.
 
+use benilla_session::account_data::store::Wire;
 use std::path::{Path, PathBuf};
 
 use benilla_protocol::messages::{AccountDataTimes, AccountDataUpdate};
@@ -132,19 +133,6 @@ struct SlotState {
     /// A load asked while the slot waited, owed when it stops waiting (the stored callback,
     /// `0xad94f8`, which `0x6b9050` keeps and the times and bytes handlers run).
     load_owed: bool,
-}
-
-/// What goes to the server.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Wire {
-    /// `CMSG_REQUEST_ACCOUNT_DATA`.
-    Request { slot: u32 },
-    /// `CMSG_UPDATE_ACCOUNT_DATA`, the file's exact bytes.
-    Upload {
-        slot: u32,
-        time: u32,
-        bytes: Vec<u8>,
-    },
 }
 
 /// Which slots may sync now: `synchronizeSettings` and the slot's gate CVar (`0x6b9440`, `0x6b94c0`).

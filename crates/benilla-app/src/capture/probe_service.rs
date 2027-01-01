@@ -27,11 +27,11 @@ use bevy::prelude::*;
 
 use benilla_protocol::EntityKind;
 
-use crate::net::{ChatKind, ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use crate::target::click::{service_action, service_arm, ServiceAction, ServiceArm};
 use crate::target::cursor_mode::npc_flags as f;
 use crate::ui_gossip::GossipState;
+use benilla_session::net::{ChatKind, ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use benilla_ui::script::UiScript;
 
 use crate::ui_quest::{QuestGiver, QuestStatuses};

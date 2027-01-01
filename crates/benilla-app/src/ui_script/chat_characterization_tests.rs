@@ -5,7 +5,7 @@
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{pin, Rig, Seen, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 /// Run `chunk` with the `World` lent, as a script call between frames runs, and what the observer
 /// saw inside it.

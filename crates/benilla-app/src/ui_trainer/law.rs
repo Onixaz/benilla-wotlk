@@ -14,7 +14,7 @@ use benilla_ui::script::{
 
 use crate::entities::ItemDisplays;
 use crate::items::Items;
-use crate::net::NetCommands;
+use benilla_session::net::NetCommands;
 
 use super::reeval::{known_or_higher, PlayerView};
 use super::TRAINER_TYPE_TRADESKILL;

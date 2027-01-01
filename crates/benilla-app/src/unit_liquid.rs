@@ -16,8 +16,8 @@ use bevy::prelude::*;
 
 use crate::entities::effect_size::EffectSizes;
 use crate::entities::NoLiquidFlags;
-use crate::net::{NetEntity, ObjectStore};
 use crate::sound::{LineCrossings, SplashLine};
+use benilla_session::net::{NetEntity, ObjectStore};
 
 /// A surface counts from this far under the feet (`0x9f1968`).
 pub(crate) const SURFACE_EPS: f32 = 0.01;

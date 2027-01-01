@@ -67,9 +67,10 @@ use benilla_ui::script::{
     VehicleRequest, VehicleSeatView, VehicleTree, VehicleUnitView,
 };
 
-use crate::net::{ClientCommand, GuidIndex, NetHandlerApp, ObjectStore, SelfGuid, VehicleCommand};
+use crate::net::NetHandlerApp;
 use crate::transport::TransportRider;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, GuidIndex, ObjectStore, SelfGuid, VehicleCommand};
 
 /// The vehicle tables, and the `SoundEntries` names the seats' enter and exit sounds have;
 /// empty without client data.
@@ -87,7 +88,7 @@ pub(crate) struct VehicleTables {
 pub(crate) struct PlayerVehicles<'w, 's> {
     vehicles: Query<'w, 's, &'static Vehicle>,
     passengers: Query<'w, 's, &'static Passenger>,
-    me: Query<'w, 's, &'static Passenger, With<crate::net::SelfPlayer>>,
+    me: Query<'w, 's, &'static Passenger, With<benilla_session::net::SelfPlayer>>,
     tables: Option<Res<'w, VehicleTables>>,
 }
 
@@ -464,7 +465,7 @@ type VehicleUnits<'w, 's> = Query<
     'w,
     's,
     (
-        &'static crate::net::Guid,
+        &'static benilla_session::net::Guid,
         &'static ObjectStore,
         Option<&'static TransportRider>,
         Option<&'static Passenger>,
@@ -773,7 +774,7 @@ fn dismisses_vehicle(world: &mut World) -> bool {
 /// Our passenger's stop (`0x747fa0`) at the frame's time `at`: seated, its input stops
 /// (`0x747fd1`), then its seat (`0x747fd6`).
 fn stop_seat(world: &mut World, at: u32) {
-    let mut me = world.query_filtered::<&Passenger, With<crate::net::SelfPlayer>>();
+    let mut me = world.query_filtered::<&Passenger, With<benilla_session::net::SelfPlayer>>();
     if !me.single(world).is_ok_and(|p| p.state == SEATED) {
         return;
     }
@@ -812,8 +813,8 @@ pub(crate) fn stop_for_cast(world: &mut World, caster: Option<u64>, spell_id: u3
 #[allow(clippy::type_complexity)] // the mover's facts, one query
 fn request_step(
     In((request, at)): In<(VehicleRequest, u32)>,
-    net: Option<Res<crate::net::NetCommands>>,
-    me: Query<Option<&Passenger>, With<crate::net::SelfPlayer>>,
+    net: Option<Res<benilla_session::net::NetCommands>>,
+    me: Query<Option<&Passenger>, With<benilla_session::net::SelfPlayer>>,
     mut units: Query<
         (
             &Transform,
@@ -954,7 +955,7 @@ fn request_step(
 /// `0x512ce7`), which reads these facts live.
 #[allow(clippy::type_complexity)] // the mover's facts, one query
 fn refresh_vehicle_rig(
-    mover: Query<(Option<&Vehicle>, Option<&Passenger>), With<crate::net::ActiveMover>>,
+    mover: Query<(Option<&Vehicle>, Option<&Passenger>), With<benilla_session::net::ActiveMover>>,
     player: Option<Res<crate::player::Player>>,
     tables: Res<VehicleTables>,
     rig: Option<ResMut<crate::player::CameraControl>>,
@@ -1000,7 +1001,7 @@ fn report_vehicle_aim_angle(world: &mut World) {
 
 /// The angle a pitching mover reports, if it has a vehicle record.
 fn pitching_angle(
-    mover: Query<Option<&Vehicle>, With<crate::net::ActiveMover>>,
+    mover: Query<Option<&Vehicle>, With<benilla_session::net::ActiveMover>>,
     player: Option<Res<crate::player::Player>>,
     tables: Res<VehicleTables>,
 ) -> Option<[f32; 2]> {
@@ -1059,7 +1060,7 @@ mod tests {
                 raw_facing: 0.0,
             })
             .id();
-        let me = w.spawn(crate::net::SelfPlayer).id();
+        let me = w.spawn(benilla_session::net::SelfPlayer).id();
         let mut state: SystemState<PlayerVehicles> = SystemState::new(&mut w);
         assert!(state.get(&w).takes_us(bike, BIKE, true));
         assert!(
@@ -1363,7 +1364,7 @@ mod tests {
         ])
         .into_created(ObjectType::Player);
         w.entity_mut(me).insert((
-            crate::net::Guid(ME),
+            benilla_session::net::Guid(ME),
             ObjectStore(charm),
             Passenger {
                 vehicle: CART,
@@ -1377,7 +1378,7 @@ mod tests {
                 seat: 0,
             },
         ));
-        w.entity_mut(cart).insert(crate::net::Guid(CART));
+        w.entity_mut(cart).insert(benilla_session::net::Guid(CART));
         const FAR: u64 = 0x21;
         let mut group = crate::ui_party::GroupState::default();
         group.stats.insert(
@@ -1438,7 +1439,7 @@ mod tests {
             ..Default::default()
         });
         w.entity_mut(me).insert((
-            crate::net::ActiveMover,
+            benilla_session::net::ActiveMover,
             Vehicle {
                 id: 36,
                 raw_facing: 0.0,
@@ -1481,7 +1482,7 @@ mod tests {
             w.insert_resource(spells);
             w.init_resource::<crate::player::Player>();
             w.resource_mut::<MoverGlobal>().0 = mover;
-            w.entity_mut(me).insert(crate::net::SelfPlayer);
+            w.entity_mut(me).insert(benilla_session::net::SelfPlayer);
             if seated {
                 w.entity_mut(me).insert(Passenger {
                     vehicle: CART,
@@ -1516,7 +1517,7 @@ mod tests {
         for (flags2, closes) in [(0, true), (aim::FLAG2_FULL_SPEED_PITCHING, false)] {
             let mut world = World::new();
             let (tx, _rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             world.init_resource::<crate::items::Items>();
             world.init_resource::<crate::ui_loot::LootState>();
             world.init_resource::<GuidIndex>();

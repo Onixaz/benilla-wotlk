@@ -13,9 +13,10 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::creature_anim::Engaged;
-use crate::net::{GuidIndex, NetHandlerApp, ObjectStore, SelfGuid, SelfPlayer};
+use crate::net::NetHandlerApp;
 use crate::target::DeselectGuid;
 use crate::ui_party::GroupState;
+use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 
 /// `UNIT_FLAG_NOT_SELECTABLE`, whose rise breaks the target (`0x73c5b4`).
 pub(crate) const UNIT_FLAG_NOT_SELECTABLE: u32 = 0x0200_0000;

@@ -3,9 +3,8 @@
 //! server cache version), then `key | u32 size | body` entries in insertion order, then a zero key
 //! and a zero size.
 
-use std::collections::HashMap;
-
 use benilla_protocol::messages::opcode;
+use std::collections::HashMap;
 
 /// The build every header carries and every load demands (`0x66a124`, `0x67bb50`).
 const BUILD: u32 = 12340;
@@ -14,25 +13,25 @@ const BUILD: u32 = 12340;
 /// `+0x45`, static constructors `0x9cb680`..`0x9cb920`). Name, guild, pet name, petition, arena
 /// team and dance caches are built with it off and never touch disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Kind {
+pub struct Kind {
     /// The FourCC as the u32 the header holds ('WMOB' reads `BOMW` on disk).
     pub(crate) signature: u32,
-    pub(crate) file: &'static str,
+    pub file: &'static str,
     /// `sizeof(T)` in memory, which the header carries and the load compares; not a body length.
     pub(crate) record_size: u32,
     /// The record type's cache version.
-    pub(crate) version: u32,
+    pub version: u32,
     /// Bytes of the key: u32 entries, the u64 item guid of item text, the 16-byte Warden id.
     pub(crate) key_len: usize,
     /// The response whose answers land here; 0 for the Warden modules, which have no query.
-    pub(crate) response: u16,
+    pub response: u16,
 }
 
 const fn fourcc(s: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*s)
 }
 
-pub(crate) const CREATURE: Kind = Kind {
+pub const CREATURE: Kind = Kind {
     signature: fourcc(b"WMOB"),
     file: "creaturecache.wdb",
     record_size: 0x6c,
@@ -40,6 +39,7 @@ pub(crate) const CREATURE: Kind = Kind {
     key_len: 4,
     response: opcode::SMSG_CREATURE_QUERY_RESPONSE,
 };
+
 pub(crate) const GAMEOBJECT: Kind = Kind {
     signature: fourcc(b"WGOB"),
     file: "gameobjectcache.wdb",
@@ -48,6 +48,7 @@ pub(crate) const GAMEOBJECT: Kind = Kind {
     key_len: 4,
     response: opcode::SMSG_GAMEOBJECT_QUERY_RESPONSE,
 };
+
 pub(crate) const ITEM_NAME: Kind = Kind {
     signature: fourcc(b"WNDB"),
     file: "itemnamecache.wdb",
@@ -56,6 +57,7 @@ pub(crate) const ITEM_NAME: Kind = Kind {
     key_len: 4,
     response: opcode::SMSG_ITEM_NAME_QUERY_RESPONSE,
 };
+
 pub(crate) const ITEM: Kind = Kind {
     signature: fourcc(b"WIDB"),
     file: "itemcache.wdb",
@@ -64,6 +66,7 @@ pub(crate) const ITEM: Kind = Kind {
     key_len: 4,
     response: opcode::SMSG_ITEM_QUERY_SINGLE_RESPONSE,
 };
+
 pub(crate) const NPC_TEXT: Kind = Kind {
     signature: fourcc(b"WNPC"),
     file: "npccache.wdb",
@@ -72,6 +75,7 @@ pub(crate) const NPC_TEXT: Kind = Kind {
     key_len: 4,
     response: opcode::SMSG_NPC_TEXT_UPDATE,
 };
+
 pub(crate) const QUEST: Kind = Kind {
     signature: fourcc(b"WQST"),
     file: "questcache.wdb",
@@ -80,6 +84,7 @@ pub(crate) const QUEST: Kind = Kind {
     key_len: 4,
     response: opcode::SMSG_QUEST_QUERY_RESPONSE,
 };
+
 pub(crate) const PAGE_TEXT: Kind = Kind {
     signature: fourcc(b"WPTX"),
     file: "pagetextcache.wdb",
@@ -88,6 +93,7 @@ pub(crate) const PAGE_TEXT: Kind = Kind {
     key_len: 4,
     response: opcode::SMSG_PAGE_TEXT_QUERY_RESPONSE,
 };
+
 pub(crate) const ITEM_TEXT: Kind = Kind {
     signature: fourcc(b"WITX"),
     file: "itemtextcache.wdb",
@@ -96,7 +102,8 @@ pub(crate) const ITEM_TEXT: Kind = Kind {
     key_len: 8,
     response: opcode::SMSG_ITEM_TEXT_QUERY_RESPONSE,
 };
-pub(crate) const WARDEN: Kind = Kind {
+
+pub const WARDEN: Kind = Kind {
     signature: fourcc(b"WRDN"),
     file: "wowcache.wdb",
     record_size: 0x08,
@@ -106,13 +113,13 @@ pub(crate) const WARDEN: Kind = Kind {
 };
 
 /// Every persisted cache, in the reference's construction order.
-pub(crate) const KINDS: [Kind; 9] = [
+pub const KINDS: [Kind; 9] = [
     CREATURE, GAMEOBJECT, ITEM_NAME, ITEM, NPC_TEXT, QUEST, PAGE_TEXT, ITEM_TEXT, WARDEN,
 ];
 
 /// The header's locale: the mounted four-letter code packed big-endian (`0x406381`), so `enUS`
 /// reads `SUne` on disk.
-pub(crate) fn locale_code(locale: &str) -> u32 {
+pub fn locale_code(locale: &str) -> u32 {
     locale
         .bytes()
         .take(4)
@@ -121,7 +128,7 @@ pub(crate) fn locale_code(locale: &str) -> u32 {
 
 /// Why a file loaded nothing.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Refused {
+pub enum Refused {
     /// Short header, or another signature, build, locale, record size or format version: nothing
     /// loads, and the next save writes over it (`0x67bb2c`).
     Header,
@@ -131,44 +138,43 @@ pub(crate) enum Refused {
 
 /// One cache's records in insertion order, the order the save walks (`0x67af9d`).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct WdbFile {
+pub struct WdbFile {
     /// The server cache version the header carries (`+0x38`), stored unchecked on load.
-    pub(crate) server_version: u32,
+    pub server_version: u32,
     entries: Vec<(Vec<u8>, Vec<u8>)>,
     index: HashMap<Vec<u8>, usize>,
 }
 
 impl WdbFile {
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
     /// The records, in file order.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+    pub fn entries(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
         self.entries
             .iter()
             .map(|(k, b)| (k.as_slice(), b.as_slice()))
     }
 
-    #[cfg(test)]
-    pub(crate) fn get(&self, key: &[u8]) -> Option<&[u8]> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn get(&self, key: &[u8]) -> Option<&[u8]> {
         self.index.get(key).map(|&i| self.entries[i].1.as_slice())
     }
 
     /// An answer landed: a new key goes to the tail, as a fresh hash node does; a key already held
     /// is re-answered only after an invalidation deleted it, so it moves to the tail too.
-    pub(crate) fn insert(&mut self, key: Vec<u8>, body: Vec<u8>) {
+    pub fn insert(&mut self, key: Vec<u8>, body: Vec<u8>) {
         self.remove(&key);
         self.index.insert(key.clone(), self.entries.len());
         self.entries.push((key, body));
     }
 
-    pub(crate) fn remove(&mut self, key: &[u8]) -> bool {
+    pub fn remove(&mut self, key: &[u8]) -> bool {
         let Some(i) = self.index.remove(key) else {
             return false;
         };
@@ -183,7 +189,7 @@ impl WdbFile {
 
     /// The version check (`0x66f940`): another server cache version drops every record. Whether it
     /// did.
-    pub(crate) fn set_server_version(&mut self, version: u32) -> bool {
+    pub fn set_server_version(&mut self, version: u32) -> bool {
         if self.server_version == version {
             return false;
         }
@@ -195,7 +201,7 @@ impl WdbFile {
 
     /// Load: the header must match `kind` and `locale` field for field; a duplicate key overwrites
     /// in place, as `Unpack` into the found node does.
-    pub(crate) fn parse(kind: &Kind, locale: u32, bytes: &[u8]) -> Result<Self, Refused> {
+    pub fn parse(kind: &Kind, locale: u32, bytes: &[u8]) -> Result<Self, Refused> {
         let u32_at = |at: usize| -> Option<u32> {
             Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
         };
@@ -245,7 +251,7 @@ impl WdbFile {
     }
 
     /// Save: the whole file, rewritten (`CREATE_ALWAYS`, `0x66a0dd`).
-    pub(crate) fn encode(&self, kind: &Kind, locale: u32) -> Vec<u8> {
+    pub fn encode(&self, kind: &Kind, locale: u32) -> Vec<u8> {
         let mut out = Vec::with_capacity(
             32 + self
                 .entries
@@ -302,7 +308,7 @@ fn pack<'a>(kind: &Kind, body: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
 
 /// What an answer stores, from the response as it came off the wire: the key and the body `Pack`
 /// rebuilds, or `None` for a refusal the reference never caches.
-pub(crate) fn record_of(response: u16, wire: &[u8]) -> Option<(Kind, Vec<u8>, Vec<u8>)> {
+pub fn record_of(response: u16, wire: &[u8]) -> Option<(Kind, Vec<u8>, Vec<u8>)> {
     let kind = *KINDS
         .iter()
         .find(|k| k.response == response && k.response != 0)?;
@@ -330,7 +336,7 @@ pub(crate) fn record_of(response: u16, wire: &[u8]) -> Option<(Kind, Vec<u8>, Ve
 }
 
 /// The response a stored record answers, rebuilt for the handlers it replays through.
-pub(crate) fn wire_of(kind: &Kind, key: &[u8], body: &[u8]) -> Vec<u8> {
+pub fn wire_of(kind: &Kind, key: &[u8], body: &[u8]) -> Vec<u8> {
     match kind.response {
         opcode::SMSG_QUEST_QUERY_RESPONSE => body.to_vec(),
         opcode::SMSG_ITEM_TEXT_QUERY_RESPONSE => [&[0u8][..], key, body].concat(),

@@ -11,9 +11,9 @@ use benilla_protocol::messages::{
     PetActionEntry, PET_COMMAND_ATTACK, PET_COMMAND_FOLLOW, PET_COMMAND_STAY,
 };
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore};
 use crate::target::{is_possessed_by, Selection};
 use crate::ui_action::Spells;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore};
 
 use super::bar::active_aura_press;
 use super::{PetBar, PetUnit};
@@ -422,12 +422,12 @@ pub(crate) fn pet_stop_on_old_target_clear(
     mut previous: Local<Option<u64>>,
     mut bar: ResMut<PetBar>,
     commands: Res<NetCommands>,
-    self_guid: Res<crate::net::SelfGuid>,
+    self_guid: Res<benilla_session::net::SelfGuid>,
     movers: Query<
         &ObjectStore,
         (
-            With<crate::net::ActiveMover>,
-            Without<crate::net::SelfPlayer>,
+            With<benilla_session::net::ActiveMover>,
+            Without<benilla_session::net::SelfPlayer>,
         ),
     >,
 ) {

@@ -367,7 +367,7 @@ fn a_torn_down_unit_stops_where_it_stands() {
             lap(10, false, Instant::now()),
             WalkEndFacing(MonsterMoveFacing::Angle(1.0)),
             motion(move_flags::FORWARD, 0.0),
-            crate::net::Guid(7),
+            benilla_session::net::Guid(7),
         ))
         .id();
     crate::net::tear_down(world.entity_mut(unit));
@@ -375,7 +375,7 @@ fn a_torn_down_unit_stops_where_it_stands() {
     assert!(unit.get::<Spline>().is_none());
     assert!(unit.get::<WalkEndFacing>().is_none());
     assert!(unit.get::<RemoteMotion>().is_none());
-    assert!(unit.get::<crate::net::Guid>().is_none());
+    assert!(unit.get::<benilla_session::net::Guid>().is_none());
     assert!(unit.get::<DespawnFade>().is_some());
 }
 

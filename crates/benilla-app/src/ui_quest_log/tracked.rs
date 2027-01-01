@@ -9,7 +9,7 @@ use super::{creature_line, item_line, objective_name, GO_OBJECTIVE_BIT};
 use crate::go_templates::GameObjectTemplates;
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::NetCommands;
+use benilla_session::net::NetCommands;
 
 /// What a held creature or GameObject is looked up by in each quest.
 #[derive(Debug, Default, PartialEq)]

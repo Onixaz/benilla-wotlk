@@ -23,11 +23,13 @@ use benilla_protocol::EntityKind;
 
 use super::probes::ProbeClock;
 use crate::creature_anim::AnimDriver;
-use crate::net::{ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use crate::target::click::{resolve_go_action, GoAction};
 use crate::target::lock::GoLockInputs;
 use crate::ui_loot::{LootKneel, LootLatch, LootState};
+use benilla_session::net::{
+    ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer,
+};
 
 /// The default object: AzerothCore's `Ammo Crate` at `gameobject` 10663 (template 176785,
 /// `Lock.dbc` 43, `LockType 13 "Open Kneeling"`) in Dun Morogh. Ordinary world chests are

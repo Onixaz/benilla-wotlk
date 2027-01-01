@@ -4,7 +4,7 @@
 
 use bevy::prelude::*;
 
-use crate::net::SelfPlayer;
+use benilla_session::net::SelfPlayer;
 
 use super::TargetingWants;
 
@@ -181,7 +181,7 @@ enum PickLeg {
 /// The picked slot's item guid; an empty slot keeps the mode.
 fn pick_guid(
     In((bag, slot)): In<(i64, u32)>,
-    self_q: Query<&crate::net::ObjectStore, With<SelfPlayer>>,
+    self_q: Query<&benilla_session::net::ObjectStore, With<SelfPlayer>>,
     objects: crate::net::Objects,
 ) -> Option<u64> {
     let slot0 = u8::try_from(slot.saturating_sub(1)).unwrap_or(0);
@@ -200,11 +200,11 @@ fn item_leg(
     In(leg): In<PickLeg>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
     refunds: Option<NonSend<crate::ui_socket::RefundRecords>>,
-    self_q: Query<&crate::net::ObjectStore, With<SelfPlayer>>,
+    self_q: Query<&benilla_session::net::ObjectStore, With<SelfPlayer>>,
     enchants: Option<Res<crate::items::Enchants>>,
     mut parked: ResMut<EnchantConfirmItem>,
     windows: (
-        Res<crate::net::PlayedClock>,
+        Res<benilla_session::net::PlayedClock>,
         Option<Res<crate::ui_trade::TradeSession>>,
     ),
     mut ladder: crate::spell::CastLadder,

@@ -8,8 +8,8 @@ use benilla_protocol::messages::{
 };
 use benilla_ui::script::PetActionView;
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore};
 use crate::target::UNIT_FLAG_POSSESSED;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore};
 
 use super::bar::*;
 use super::drain::*;
@@ -467,7 +467,7 @@ fn target_moves_with(possessed: bool) -> (bool, Vec<ClientCommand>) {
     let (tx, rx) = crossbeam_channel::unbounded();
     let mut app = bevy::prelude::App::new();
     app.insert_resource(NetCommands(tx))
-        .insert_resource(crate::net::SelfGuid(Some(ME)))
+        .insert_resource(benilla_session::net::SelfGuid(Some(ME)))
         .insert_resource(crate::target::Selection {
             guid: Some(7),
             ..Default::default()
@@ -484,7 +484,7 @@ fn target_moves_with(possessed: bool) -> (bool, Vec<ClientCommand>) {
     let flags = if possessed { UNIT_FLAG_POSSESSED } else { 0 };
     app.world_mut().spawn((
         owned_pet_with(&[(FLAGS, flags | 0x800)]),
-        crate::net::ActiveMover,
+        benilla_session::net::ActiveMover,
     ));
     app.update();
     app.world_mut()
@@ -840,8 +840,8 @@ fn a_held_pet_reads_connected_and_its_stock_power_bar_shows_its_power() {
     crate::ui_script::test_ui::load_stock_ui(&mut script);
 
     let mut app = App::new();
-    app.add_message::<crate::net::FieldChanged>()
-        .init_resource::<crate::net::GuidIndex>()
+    app.add_message::<benilla_session::net::FieldChanged>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .init_resource::<crate::names::NameCache>();
     summoning(&mut app, PET);
     let (tx, rx) = crossbeam_channel::unbounded();
@@ -851,12 +851,12 @@ fn a_held_pet_reads_connected_and_its_stock_power_bar_shows_its_power() {
     let pet = app
         .world_mut()
         .spawn((
-            crate::net::Guid(PET),
+            benilla_session::net::Guid(PET),
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&fields)),
         ))
         .id();
     app.world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(PET, pet);
     app.insert_non_send_resource(script);
@@ -927,8 +927,8 @@ fn a_held_pet_names_its_templates_creature_type() {
         }),
     );
     let mut app = App::new();
-    app.add_message::<crate::net::FieldChanged>()
-        .init_resource::<crate::net::GuidIndex>()
+    app.add_message::<benilla_session::net::FieldChanged>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .insert_resource(names);
     summoning(&mut app, PET);
     let (tx, rx) = crossbeam_channel::unbounded();
@@ -938,7 +938,7 @@ fn a_held_pet_names_its_templates_creature_type() {
     let pet = app
         .world_mut()
         .spawn((
-            crate::net::Guid(PET),
+            benilla_session::net::Guid(PET),
             // A unit object, as the unit lookup's mask asks (`0x60c1f0`).
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (2, 0x9),
@@ -947,7 +947,7 @@ fn a_held_pet_names_its_templates_creature_type() {
         ))
         .id();
     app.world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(PET, pet);
     app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
@@ -965,13 +965,13 @@ fn a_held_pet_names_its_templates_creature_type() {
 fn summoning(app: &mut bevy::prelude::App, pet: u64) {
     const ME: u64 = 0x19;
     let summon = benilla_protocol::field::FIELD_UNIT_SUMMON;
-    app.insert_resource(crate::net::SelfGuid(Some(ME)));
+    app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
     let me = app
         .world_mut()
         .spawn((
-            crate::net::Guid(ME),
+            benilla_session::net::Guid(ME),
             // The token resolver's player lookup reads the marker until #1654.
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (2, 0x19),
                 (summon, pet as u32),
@@ -980,7 +980,7 @@ fn summoning(app: &mut bevy::prelude::App, pet: u64) {
         ))
         .id();
     app.world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(ME, me);
 }
@@ -1023,9 +1023,9 @@ fn named_pet_rig() -> (
     names.insert_pet(RENAMED_NUMBER, "Rex".into());
     names.set_pet_stamp(RENAMED_NUMBER, 100);
     let mut app = App::new();
-    app.add_message::<crate::net::FieldChanged>()
-        .init_resource::<crate::net::GuidIndex>()
-        .init_resource::<crate::net::SelfGuid>()
+    app.add_message::<benilla_session::net::FieldChanged>()
+        .init_resource::<benilla_session::net::GuidIndex>()
+        .init_resource::<benilla_session::net::SelfGuid>()
         .insert_resource(names)
         .insert_resource(PetBar {
             spells: PetSpells {
@@ -1038,7 +1038,10 @@ fn named_pet_rig() -> (
     app.insert_resource(NetCommands(tx));
     let pet = app
         .world_mut()
-        .spawn((crate::net::Guid(RENAMED_PET), stamped_pet_store(100)))
+        .spawn((
+            benilla_session::net::Guid(RENAMED_PET),
+            stamped_pet_store(100),
+        ))
         .id();
     // Our summon field names the pet, as the `"pet"` token reads it.
     const ME: u64 = 0x7;
@@ -1046,9 +1049,9 @@ fn named_pet_rig() -> (
     let me = app
         .world_mut()
         .spawn((
-            crate::net::Guid(ME),
+            benilla_session::net::Guid(ME),
             // The token resolver's player lookup reads the marker until #1654.
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (2, 0x19),
                 (summon, RENAMED_PET as u32),
@@ -1056,8 +1059,12 @@ fn named_pet_rig() -> (
             ])),
         ))
         .id();
-    app.world_mut().resource_mut::<crate::net::SelfGuid>().0 = Some(ME);
-    let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
+    app.world_mut()
+        .resource_mut::<benilla_session::net::SelfGuid>()
+        .0 = Some(ME);
+    let mut index = app
+        .world_mut()
+        .resource_mut::<benilla_session::net::GuidIndex>();
     index.0.insert(RENAMED_PET, pet);
     index.0.insert(ME, me);
     app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());

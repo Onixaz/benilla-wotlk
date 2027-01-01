@@ -9,10 +9,10 @@ use crossbeam_channel::Receiver;
 
 use super::world_frame_tests::{frame, lift_cover, lua, place, point_at, OBJECT_TYPE_PLAYER};
 use crate::bindings::BindingsState;
-use crate::net::{ClientCommand, MoveKind};
 use crate::player::CameraControl;
 use crate::ui_script::characterization_tests::Rig;
 use crate::ui_script::live::with_live_world;
+use benilla_session::net::{ClientCommand, MoveKind};
 
 /// Where the world is under [`inset`], and where the black is.
 const WORLD: Vec2 = Vec2::new(800.0, 300.0);

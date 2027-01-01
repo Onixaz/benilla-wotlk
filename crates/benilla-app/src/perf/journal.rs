@@ -279,7 +279,7 @@ fn journal_fps(
     setting: Res<FpsJournalSetting>,
     time: Res<Time<Real>>,
     player: Option<Res<crate::player::Player>>,
-    streamed: Query<(), With<crate::net::NetEntity>>,
+    streamed: Query<(), With<benilla_session::net::NetEntity>>,
     entities: Query<()>,
     residency: JournalResidency,
     gpu: JournalGpu,

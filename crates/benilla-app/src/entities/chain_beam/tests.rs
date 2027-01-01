@@ -8,7 +8,7 @@ use benilla_formats::{
 };
 
 use super::*;
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 /// Chain Lightning (`benilla-extract <Data> spellvis 421`): visual 36.
 const CHAIN_SPELL: u32 = 421;

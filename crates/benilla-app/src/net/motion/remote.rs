@@ -22,10 +22,10 @@ use std::collections::VecDeque;
 use crate::creature_anim::{move_flags, FallStart};
 use crate::player::{GRAVITY, TERMINAL_VELOCITY};
 
-use super::super::{ActiveMover, UnitSpeeds};
 use super::body::hover_keeps_listed;
 use super::relay::{PendingMove, RelayChain, RelayMove};
 use super::{yaw_of, MoveEventCue, Spline};
+use benilla_session::net::{ActiveMover, UnitSpeeds};
 
 /// Another player's movement state as the animation reads it, mirrored from its [`RemoteBody`]
 /// after each frame's update; the WoW-space pose the `Transform` is derived from.
@@ -359,7 +359,7 @@ fn drop_transport(commands: &mut Commands, e: Entity, on: Option<u64>, cue: bool
     commands.queue(move |world: &mut World| {
         let on = on.and_then(|g| {
             world
-                .get_resource::<crate::net::GuidIndex>()?
+                .get_resource::<benilla_session::net::GuidIndex>()?
                 .0
                 .get(&g)
                 .copied()
@@ -638,7 +638,7 @@ fn trace_runaway(guid_hint: Entity, rm: &RemoteMotion, now_ms: f64, silent_s: u3
         rm.wow_pos[1] - rm.last_apply_pos[1],
     ];
     // Packets still landing means the server stopped relaying this unit; none means the socket.
-    let (pkts, age) = crate::net::io::inbound_census();
+    let (pkts, age) = benilla_session::net::io::inbound_census();
     let age = age.map_or_else(|| "never".to_string(), |ms| format!("{ms}ms"));
     benilla_assets::trace::line(
         "run",
@@ -728,13 +728,13 @@ pub(in crate::net) fn apply_move(
             // nothing (`0x6ea378`, `0x6ea415`).
             let held = |g| {
                 world
-                    .get_resource::<crate::net::GuidIndex>()
+                    .get_resource::<benilla_session::net::GuidIndex>()
                     .is_none_or(|i| i.0.contains_key(&g))
             };
             if ride.is_some_and(|r| boards_unheld(on.unwrap_or(0), r.transport_guid, held)) {
                 let on = on.and_then(|g| {
                     world
-                        .get_resource::<crate::net::GuidIndex>()?
+                        .get_resource::<benilla_session::net::GuidIndex>()?
                         .0
                         .get(&g)
                         .copied()
@@ -896,7 +896,7 @@ pub(crate) fn flush_relay(world: &mut World, e: Entity, mut cue: bool) -> bool {
 fn flush_status(
     In((e, cue)): In<(Entity, bool)>,
     time: Res<Time<Real>>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     mut commands: Commands,
     mut units: Query<(
         &mut RemoteMotion,
@@ -956,7 +956,7 @@ fn deck_frame(guid: u64, t: &Transform) -> Deck {
 /// The deck `guid`, streamed.
 fn deck_of(world: &World, guid: u64) -> Option<Deck> {
     let &e = world
-        .get_resource::<crate::net::GuidIndex>()?
+        .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
     world.get::<crate::transport::Transport>(e)?;
@@ -1228,11 +1228,11 @@ pub(in crate::net) fn move_remote_units(
             Has<super::FacingStep>,
             Option<&mut crate::transport::TransportRider>,
             // Trace-only: joins a `rem` line to its `rly` lines.
-            Option<&crate::net::Guid>,
+            Option<&benilla_session::net::Guid>,
             // The body's box (`+0xcc`, `+0xc8`) and its descriptors' scale and hover height.
             Option<&crate::entities::CollisionHeight>,
             Option<&crate::entities::CollisionRadius>,
-            Option<&crate::net::ObjectStore>,
+            Option<&benilla_session::net::ObjectStore>,
             &mut super::MoveEventCue,
             Option<Mut<'static, super::UnitMoveModes>>,
         ),
@@ -1242,8 +1242,8 @@ pub(in crate::net) fn move_remote_units(
             Without<crate::transport::Transport>,
         ),
     >,
-    transports: Query<(&crate::net::Guid, &Transform), With<crate::transport::Transport>>,
-    index: Res<crate::net::GuidIndex>,
+    transports: Query<(&benilla_session::net::Guid, &Transform), With<crate::transport::Transport>>,
+    index: Res<benilla_session::net::GuidIndex>,
 ) {
     use crate::creature_anim::{ease_strafe_yaw, strafe_body_offset, wrap_pi};
     let dt = time.delta_secs();

@@ -16,7 +16,9 @@ use super::entries::CombatLogClock;
 use super::Log;
 use crate::combat_text::{CombatTextSpawn, DamageTextGates};
 use crate::names::{NameCache, NameKey};
-use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid};
+use benilla_session::net::{
+    ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid,
+};
 
 mod predicted_health;
 

@@ -9,7 +9,7 @@ use bevy::time::Real;
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::UiScript;
 
-use crate::net::{ControlFlag, Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
+use benilla_session::net::{ControlFlag, Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 
 pub(crate) const ME: u64 = 0x5;
 

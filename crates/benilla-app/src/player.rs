@@ -15,8 +15,8 @@ use bevy::prelude::*;
 use bevy::window::{CursorOptions, PrimaryWindow};
 
 use crate::creature_anim::{move_flags, wrap_pi, BodyTwist, MovementState};
-use crate::net::{ClientCommand, Embodied, NetCommands, WorldportMessage};
 use benilla_assets::AssetSet;
+use benilla_session::net::{Embodied, NetCommands, WorldportMessage};
 use benilla_world::schedule::WorldStage;
 
 mod approach;
@@ -195,15 +195,15 @@ pub(super) type BodyQuery<'w, 's> = Query<
         &'static mut Transform,
         Option<&'static mut MovementState>,
         Option<&'static crate::creature_anim::AnimDriver>,
-        Option<&'static crate::net::ObjectStore>,
+        Option<&'static benilla_session::net::ObjectStore>,
         Has<crate::creature_anim::Engaged>,
-        Option<&'static crate::net::UnitSpeeds>,
+        Option<&'static benilla_session::net::UnitSpeeds>,
         Option<&'static mut BodyTwist>,
         // Both hands and the ranged slot, for the `Z` toggle's cycle (the reference reads each
         // through the weapon getter).
         Option<&'static crate::creature_anim::Wielded>,
         // The raw `OBJECT_FIELD_SCALE_X`, not the transform's 2 s-eased scale.
-        Option<&'static crate::net::NetEntity>,
+        Option<&'static benilla_session::net::NetEntity>,
         // Its move events' stamp, for the base re-pick.
         Option<&'static mut crate::net::MoveEventCue>,
     ),
@@ -217,27 +217,27 @@ pub(super) type TransportQuery<'w, 's> = Query<
     's,
     (
         &'static Transform,
-        &'static crate::net::Guid,
+        &'static benilla_session::net::Guid,
         Option<&'static crate::transport::TransportHull>,
         Entity,
-        &'static crate::net::ObjectStore,
+        &'static benilla_session::net::ObjectStore,
     ),
     (Without<Embodied>, Without<FlyCam>),
 >;
 
 /// An object the board takes (`0x74b3f0` at `0x6ec43d`): a game object whose `GAMEOBJECT_FLAGS`
 /// carries `0x8` (`0x712f20`), from its create, whatever its template or arm.
-pub(super) fn is_transport(store: &crate::net::ObjectStore) -> bool {
+pub(super) fn is_transport(store: &benilla_session::net::ObjectStore) -> bool {
     use benilla_protocol::messages::ObjectType;
     store.0.object_type() == Some(ObjectType::GameObject) && store.0.gameobject_flags() & 0x8 != 0
 }
 
 /// A game object's descriptor with `GAMEOBJECT_FLAGS` set to `flags`, for the board's tests.
 #[cfg(test)]
-pub(crate) fn go_store(flags: u32) -> crate::net::ObjectStore {
+pub(crate) fn go_store(flags: u32) -> benilla_session::net::ObjectStore {
     use benilla_protocol::field::{FIELD_GAMEOBJECT_FLAGS, FIELD_OBJECT_TYPE};
     use benilla_protocol::messages::{ObjectFields, ObjectType};
-    crate::net::ObjectStore(
+    benilla_session::net::ObjectStore(
         ObjectFields::from_pairs(&[(FIELD_OBJECT_TYPE, 0x21), (FIELD_GAMEOBJECT_FLAGS, flags)])
             .into_created(ObjectType::GameObject),
     )
@@ -292,7 +292,7 @@ impl Plugin for PlayerPlugin {
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
                 facet_probe::probe_facets
                     .after(control)
-                    .in_set(crate::char_select::InWorldGated),
+                    .in_set(benilla_session::char_select::InWorldGated),
             );
         }
         app.add_observer(camera::on_cvar);
@@ -320,7 +320,7 @@ impl Plugin for PlayerPlugin {
                 )
                     .in_set(WorldStage::Input)
                     .before(control)
-                    .in_set(crate::char_select::InWorldGated),
+                    .in_set(benilla_session::char_select::InWorldGated),
             );
         app.add_systems(
             Startup,
@@ -346,7 +346,7 @@ impl Plugin for PlayerPlugin {
                 .in_set(PlayerControlSet)
                 .in_set(WorldStage::Input)
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
-                .in_set(crate::char_select::InWorldGated),
+                .in_set(benilla_session::char_select::InWorldGated),
         )
         // The camera's seat, in the world update after every `OnUpdate`; off where `control` is.
         .init_resource::<controller::CameraSeat>()
@@ -355,7 +355,7 @@ impl Plugin for PlayerPlugin {
             controller::seat
                 .in_set(CameraSeatSet)
                 .run_if(not(resource_exists::<crate::run_mode::CaptureMode>))
-                .in_set(crate::char_select::InWorldGated),
+                .in_set(benilla_session::char_select::InWorldGated),
         )
         // The posture queue (the `/sit` family), which `control` alone executes.
         .add_message::<StandStateRequest>()
@@ -367,7 +367,7 @@ impl Plugin for PlayerPlugin {
             land::land_here
                 .in_set(WorldStage::Input)
                 .before(control)
-                .in_set(crate::char_select::InWorldGated),
+                .in_set(benilla_session::char_select::InWorldGated),
         )
         // A session end (a `/logout` or a lost session) drops `active`, re-arming the take-control
         // latch for the next login: the game's destroy drops the movement's state (`0x4065e6` in
@@ -416,7 +416,7 @@ impl Plugin for PlayerPlugin {
                 mover_sync::sync_tracking_bits,
             )
                 .chain()
-                .in_set(crate::char_select::InWorldGated),
+                .in_set(benilla_session::char_select::InWorldGated),
         )
         // The self-avatar fade shares the `MeshTag` and material channel with the interior
         // classifier and the appear and despawn fades, and writes `Visibility` for the

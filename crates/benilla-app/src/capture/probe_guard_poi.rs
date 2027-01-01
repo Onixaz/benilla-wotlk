@@ -9,10 +9,10 @@
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
-use crate::net::{ClientCommand, Guid, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use crate::poi_marker::PoiMarker;
 use crate::ui_gossip::GossipState;
+use benilla_session::net::{ClientCommand, Guid, NetEntity, ObjectStore, SelfPlayer};
 
 /// A Stormwind City Guard's spawn (vmangos `creature` guid 79664, entry 68, map 0); the guard is
 /// then found in the streamed world by his gossip flag.
@@ -69,7 +69,7 @@ fn guard_poi_probe(
     gossip: Res<GossipState>,
     marker: Res<PoiMarker>,
     units: Query<(&Guid, &NetEntity, &ObjectStore, &Transform), Without<SelfPlayer>>,
-    net: Res<crate::net::NetCommands>,
+    net: Res<benilla_session::net::NetCommands>,
 ) {
     if self_player.single().is_err() {
         return;
@@ -80,7 +80,7 @@ fn guard_poi_probe(
             let [x, y, z] = GUARD_AT;
             info!("PROBE guardpoi: hopping to a Stormwind City Guard at ({x}, {y}, {z})");
             let _ = net.0.send(ClientCommand::Chat {
-                kind: crate::net::ChatKind::Say,
+                kind: benilla_session::net::ChatKind::Say,
                 target: None,
                 text: format!(".go xyz {x} {y} {z} 0").into(),
                 language: None,

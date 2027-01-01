@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use crate::creature_anim::{NockedAmmo, VisualSheath, Wielded, UNIT_FLAG_DISARMED};
 use crate::items::Items;
-use crate::net::{NetCommands, NetEntity, ObjectStore};
+use benilla_session::net::{NetCommands, NetEntity, ObjectStore};
 
 use super::super::frame_scene::{CreatureDress, FrameLook};
 use super::super::item_glow::{self, ItemGlows};
@@ -439,7 +439,7 @@ pub(in crate::entities) fn resolve_equipment(
             Option<&mut ItemSwaps>,
             Option<&WornEntries>,
         ),
-        Has<crate::net::SelfPlayer>,
+        Has<benilla_session::net::SelfPlayer>,
         Option<&super::super::mirror_image::MirrorLookOf>,
         Option<&super::super::seen_as::SeenAsCreature>,
     )>,
@@ -1326,9 +1326,9 @@ mod tests {
     use super::super::{Equipment, HeldItems, ItemDisplays};
     use super::{ammo_attach, attach_id, placement, resolve_corpse_equipment, resolve_equipment};
     use crate::items::Items;
-    use crate::net::{ClientCommand, NetCommands, NetEntity, ObjectStore};
     use benilla_protocol::messages::{ItemInfo, ObjectFields};
     use benilla_protocol::EntityKind;
+    use benilla_session::net::{ClientCommand, NetCommands, NetEntity, ObjectStore};
 
     #[test]
     fn corpse_dresses_from_its_own_snapshot() {
@@ -1499,7 +1499,7 @@ mod tests {
         items.insert_template(300, Some(worn(700, 5))); // INVTYPE_CHEST
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         app.insert_resource(items);
-        app.init_resource::<crate::net::GuidIndex>();
+        app.init_resource::<benilla_session::net::GuidIndex>();
         app.insert_resource(NetCommands(tx));
         app.insert_resource(ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
@@ -1599,7 +1599,7 @@ mod tests {
         items.insert_template(500, Some(worn(950, 13))); // INVTYPE_WEAPON
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         app.insert_resource(items);
-        app.init_resource::<crate::net::GuidIndex>();
+        app.init_resource::<benilla_session::net::GuidIndex>();
         app.insert_resource(NetCommands(tx));
         app.insert_resource(ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
@@ -1893,7 +1893,7 @@ mod tests {
         items.insert_template(511, Some(worn(1, 20)));
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         app.insert_resource(items);
-        app.init_resource::<crate::net::GuidIndex>();
+        app.init_resource::<benilla_session::net::GuidIndex>();
         app.insert_resource(NetCommands(tx));
         let catalog = ItemDisplayCatalog::from_displays(
             [777, 778]
@@ -1991,7 +1991,7 @@ mod tests {
             store,
         ));
         if in_chair {
-            player.insert(crate::net::SelfPlayer);
+            player.insert(benilla_session::net::SelfPlayer);
         }
         let player = player.id();
         app.add_systems(Update, resolve_equipment);
@@ -2200,7 +2200,7 @@ mod tests {
             items.insert_template(200, Some(worn(800, 16)));
             let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
             app.insert_resource(items);
-            app.init_resource::<crate::net::GuidIndex>();
+            app.init_resource::<benilla_session::net::GuidIndex>();
             app.insert_resource(NetCommands(tx));
             let mut displays = ItemDisplays::icons_for_tests(
                 benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
@@ -2257,7 +2257,7 @@ mod tests {
         items.insert_template(501, Some(worn(778, 20)));
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         app.insert_resource(items);
-        app.init_resource::<crate::net::GuidIndex>();
+        app.init_resource::<benilla_session::net::GuidIndex>();
         app.insert_resource(NetCommands(tx));
         let catalog = ItemDisplayCatalog::from_displays(
             [900, 777, 778]
@@ -2456,7 +2456,7 @@ mod tests {
         items.insert_template(101, Some(worn(901, 1))); // the swap target
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         app.insert_resource(items);
-        app.init_resource::<crate::net::GuidIndex>();
+        app.init_resource::<benilla_session::net::GuidIndex>();
         app.insert_resource(NetCommands(tx));
         app.insert_resource(ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
@@ -2546,7 +2546,7 @@ mod tests {
             );
             let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
             app.insert_resource(items);
-            app.init_resource::<crate::net::GuidIndex>();
+            app.init_resource::<benilla_session::net::GuidIndex>();
             app.insert_resource(NetCommands(tx));
             app.insert_resource(ItemDisplays::icons_for_tests(
                 benilla_formats::ItemDisplayCatalog::from_displays(
@@ -2651,7 +2651,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()));
         let (tx, _rx) = crossbeam_channel::unbounded::<ClientCommand>();
         app.init_resource::<Items>();
-        app.init_resource::<crate::net::GuidIndex>();
+        app.init_resource::<benilla_session::net::GuidIndex>();
         app.insert_resource(NetCommands(tx));
         let mut displays = ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),
@@ -2895,7 +2895,7 @@ mod tests {
         );
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         app.insert_resource(items);
-        app.init_resource::<crate::net::GuidIndex>();
+        app.init_resource::<benilla_session::net::GuidIndex>();
         app.insert_resource(NetCommands(tx));
         app.insert_resource(ItemDisplays::icons_for_tests(
             benilla_formats::ItemDisplayCatalog::from_displays(std::collections::HashMap::new()),

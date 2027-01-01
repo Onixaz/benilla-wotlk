@@ -1218,8 +1218,8 @@ pub(super) fn tend_world_plants(
     mut plants: Query<(Entity, &WorldPlantFx, &mut Transform)>,
     owners: Query<(
         &GlobalTransform,
-        Option<&crate::net::NetEntity>,
-        Option<&crate::net::ObjectStore>,
+        Option<&benilla_session::net::NetEntity>,
+        Option<&benilla_session::net::ObjectStore>,
     )>,
     sizes: crate::entities::effect_size::EffectSizes,
 ) {
@@ -1643,8 +1643,8 @@ pub(super) fn attach_spell_fx(
         Option<&mut benilla_world::rig_anim::RigPose>,
         &GlobalTransform,
         Has<crate::entities::VisualAttached>,
-        Option<&crate::net::NetEntity>,
-        Option<&crate::net::ObjectStore>,
+        Option<&benilla_session::net::NetEntity>,
+        Option<&benilla_session::net::ObjectStore>,
     )>,
     fx: Option<ResMut<SpellFx>>,
     asset_server: Res<AssetServer>,

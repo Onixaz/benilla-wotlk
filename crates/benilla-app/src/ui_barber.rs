@@ -14,11 +14,11 @@ use benilla_formats::{BarberShopStyle, GameTableId};
 use benilla_ui::script::{BarberRead, BarberStyle, GlueCustomizeGrid};
 
 use crate::creature_anim::AnimDriver;
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::player::camera_view::BarberView;
 use crate::player::camera_zoom::ZoomLimit;
 use crate::player::StandStateRequest;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// The barber's cape, the `ItemDisplayInfo` the chair puts in the tabard slot (`0x52fb2a`).
 pub(crate) const BARBER_CAPE_DISPLAY: u32 = 54559;

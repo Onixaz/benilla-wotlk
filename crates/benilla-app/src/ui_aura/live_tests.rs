@@ -11,10 +11,12 @@ use benilla_protocol::SessionEvent;
 use benilla_ui::script::{TrackingSpell, UiScript};
 use bevy::prelude::*;
 
-use crate::net::{Guid, GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid, SelfPlayer};
 use crate::target::Selection;
 use crate::ui_party::GroupState;
 use crate::ui_script::live::{flush_unique_signals, with_live_world, UniqueSignals};
+use benilla_session::net::{
+    Guid, GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid, SelfPlayer,
+};
 
 const ME: u64 = 0x10;
 const MOB: u64 = 0xF130_0000_0000_0001;
@@ -30,7 +32,7 @@ fn app() -> App {
     let (tx, _) = crossbeam_channel::unbounded();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-        .insert_state(crate::char_select::ClientState::InWorld)
+        .insert_state(benilla_session::char_select::ClientState::InWorld)
         .init_resource::<Selection>()
         .init_resource::<GuidIndex>()
         .init_resource::<Reputations>()

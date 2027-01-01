@@ -13,9 +13,10 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
-use crate::net::{GuidIndex, NetHandlerApp, ObjectStore};
+use crate::net::NetHandlerApp;
 use crate::ui_battlefield::BattlefieldQueue;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{GuidIndex, ObjectStore};
 
 /// The opponent and pet slots.
 pub(crate) const ARENA_SLOTS: usize = 5;

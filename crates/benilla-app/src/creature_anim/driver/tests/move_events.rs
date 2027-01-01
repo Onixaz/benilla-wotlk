@@ -4,7 +4,8 @@ use super::*;
 use crate::creature_anim::move_event::{Found, Landed, Repicks};
 use crate::creature_anim::select::{FallStart, Mode, Special};
 use crate::creature_anim::AirState;
-use crate::net::{ActiveMover, MoveEventCue, RemoteMotion, SelfPlayer};
+use crate::net::{MoveEventCue, RemoteMotion};
+use benilla_session::net::{ActiveMover, SelfPlayer};
 
 /// How a body gets its movement view.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -393,7 +394,7 @@ fn a_runner_slowed_to_a_walking_pace_lands_without_a_landing_run() {
     for kind in BODIES {
         for (base, landing) in [(5.0, false), (3.5, false), (5.1, true), (7.0, true)] {
             let (mut app, host, anim) = body(kind);
-            let speeds = crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+            let speeds = benilla_session::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
                 walk: 2.5,
                 ..Default::default()
             });
@@ -1075,10 +1076,12 @@ fn a_landing_paces_by_the_speed_it_found() {
         let (mut app, host, anim) = fighter(kind);
         app.world_mut()
             .entity_mut(host)
-            .insert(crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
-                walk: 2.5,
-                ..Default::default()
-            }));
+            .insert(benilla_session::net::UnitSpeeds(
+                benilla_protocol::MoveSpeeds {
+                    walk: 2.5,
+                    ..Default::default()
+                },
+            ));
         jumps(&mut app, host, move_flags::FORWARD);
         paces(&mut app, host, move_flags::FORWARD, 7.0, 7.0);
         airs(&mut app, host, 0.0, None, Some(AirState::default()));
@@ -1496,7 +1499,7 @@ fn the_last_ask_of_a_loading_model_plays_at_its_load() {
         model.clips.push(clip(WAVE, 20, false));
         e.insert((
             crate::creature_anim::ModelAsked::now(),
-            crate::net::NetEntity {
+            benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Unit,
                 display_id: Some(1),
                 scale: 1.0,
@@ -1902,7 +1905,7 @@ fn a_precast_kit_shows_at_once_on_a_faller() {
         app.update();
         assert_eq!(clip(&app, anim), 5, "the run off the edge");
         app.world_mut().entity_mut(anim).insert((
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (
                     benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL,

@@ -22,9 +22,9 @@ use benilla_protocol::messages::mail_flags;
 use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
-use crate::net::{ChatKind, ClientCommand, NetCommands};
 use crate::player::Player;
 use crate::ui_mail::MailOpen;
+use benilla_session::net::{ChatKind, ClientCommand, NetCommands};
 
 /// The Goldshire mailbox (map 0).
 const MAILBOX_AT: [f32; 3] = [-9455.99, 45.82, 56.44];

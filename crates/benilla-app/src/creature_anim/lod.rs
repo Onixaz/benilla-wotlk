@@ -16,8 +16,7 @@ use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
 use crate::entities::mount::MountBody;
-use crate::net::Embodied;
-
+use benilla_session::net::Embodied;
 use benilla_world::model_fade::ParentModel;
 use benilla_world::rig_anim::{AnimParked, RigPose};
 use benilla_world::scene_list::{DetachedModel, SceneAnimLinked};
@@ -430,7 +429,7 @@ mod tests {
         const ENTRY: u32 = 69;
         app.world_mut()
             .entity_mut(behind)
-            .insert(crate::net::ObjectStore(
+            .insert(benilla_session::net::ObjectStore(
                 benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_OBJECT_ENTRY,
                     ENTRY,

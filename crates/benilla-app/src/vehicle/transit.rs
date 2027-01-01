@@ -9,7 +9,7 @@ use bevy::prelude::*;
 use benilla_formats::VehicleSeatRec;
 use benilla_world::rig_anim::{RigFrame, RigPose};
 
-use crate::net::NetEntity;
+use benilla_session::net::NetEntity;
 
 use super::passenger::{SeatRecord, Transit};
 use super::ride::{held_seat, plays_exit_anims, seat_pose, RideFrames, SeatModels, SeatPose};
@@ -160,7 +160,7 @@ type Movers<'w, 's> = Query<
     's,
     (
         Option<&'static crate::net::UnitBody>,
-        Has<crate::net::Embodied>,
+        Has<benilla_session::net::Embodied>,
     ),
 >;
 

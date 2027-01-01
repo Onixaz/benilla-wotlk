@@ -111,7 +111,7 @@ impl Plugin for UiChatPlugin {
                 idle::idle_handler
                     .in_set(crate::game_loop::UiIdleStep::Rest)
                     .after(crate::ui_script::live::flush_unique_signals)
-                    .run_if(in_state(crate::char_select::ClientState::InWorld)),
+                    .run_if(in_state(benilla_session::char_select::ClientState::InWorld)),
             )
             // The held chat lines' pass, between the power regen's tick (`0x52b21a`) and the
             // dynamic macros (`0x52b22e`), at `0x52b224`.
@@ -133,7 +133,7 @@ impl Plugin for UiChatPlugin {
             // After the UI shutdown (`0x529163`), whose leave-world raises PLAYER_LEAVING_WORLD
             // (`0x528edc`) with the channels still held; the chat shutdown follows (`0x529172`).
             .add_systems(
-                OnExit(crate::char_select::ClientState::InWorld),
+                OnExit(benilla_session::char_select::ClientState::InWorld),
                 (channels::end_session_channels, end_session_chat)
                     .after(crate::ui_script::end_ui_session),
             );

@@ -10,11 +10,11 @@ use benilla_formats::GuildEmblem;
 use benilla_ui::script::{UiScript, TABARD_COUNTS, TABARD_CREATION_COST};
 
 use crate::game_loop::RenderStep;
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::portrait::TabardBooth;
 use crate::ui_guild::GuildCache;
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// The designer's globals: the vendor (`0xc0e518`) and the save latch (`0xc9eacc`).
 #[derive(Resource, Default)]
@@ -235,9 +235,10 @@ mod net {
     use bevy::prelude::*;
 
     use super::{TabardDesign, TabardOpen};
-    use crate::net::{NetHandlerApp, ObjectStore, SelfPlayer};
+    use crate::net::NetHandlerApp;
     use crate::ui_guild::GuildCache;
     use crate::ui_script::live::UiEvents;
+    use benilla_session::net::{ObjectStore, SelfPlayer};
 
     pub(super) fn register(app: &mut App) {
         use SessionEventKind as K;

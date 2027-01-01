@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use super::{CastFail, PlayerActions, TextSink};
 use crate::entities::ItemDisplays;
 use crate::items::{test_template, Items};
-use crate::net::{ClientCommand, NetCommands};
+use benilla_session::net::{ClientCommand, NetCommands};
 
 /// A new human warrior's food button (vmangos `playercreateinfo_action`): Tough Jerky on wire
 /// slot 83, the Battle Stance page.
@@ -50,7 +50,7 @@ fn app_with_food_on_the_bar() -> (App, crossbeam_channel::Receiver<ClientCommand
     app.insert_resource(actions)
         .init_resource::<PlayerActions>()
         .init_resource::<Items>()
-        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .init_resource::<crate::ui_chat::ChatLog>()
         .insert_resource(ItemDisplays::icons_for_tests(
             ItemDisplayCatalog::from_displays(displays),
@@ -200,7 +200,7 @@ fn a_pets_refused_cast_writes_no_combat_log_line() {
             ..Spells::empty_for_tests()
         })
         .init_resource::<Items>()
-        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .init_resource::<crate::ui_chat::ChatLog>()
         .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
         .insert_resource(NetCommands(tx));
@@ -245,7 +245,7 @@ fn a_custom_refusal_shows_its_row_and_is_not_logged() {
     app.insert_resource(PlayerActions::default())
         .insert_resource(Spells::empty_for_tests())
         .init_resource::<Items>()
-        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .init_resource::<crate::ui_chat::ChatLog>()
         .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
         .insert_resource(NetCommands(tx));
@@ -329,7 +329,7 @@ fn need_more_items_and_min_skill_fill_both_argument_words() {
         .insert_resource(crate::ui_spellbook::SkillLines {
             catalog: std::sync::Arc::new(lines),
         })
-        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .init_resource::<crate::ui_chat::ChatLog>()
         .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
         .insert_resource(NetCommands(tx));
@@ -386,7 +386,7 @@ fn a_refusal_naming_an_uncached_item_shows_when_the_answer_lands() {
         ..Spells::empty_for_tests()
     })
     .init_resource::<Items>()
-    .init_resource::<crate::net::GuidIndex>()
+    .init_resource::<benilla_session::net::GuidIndex>()
     .init_resource::<crate::ui_chat::ChatLog>()
     .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
     .insert_resource(NetCommands(tx));
@@ -546,14 +546,14 @@ fn the_reagent_limit_and_glyph_arms_name_what_12340_names() {
             flags: 0,
         }]),
     ))
-    .init_resource::<crate::net::GuidIndex>()
+    .init_resource::<benilla_session::net::GuidIndex>()
     .init_resource::<crate::ui_chat::ChatLog>()
     .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
     .insert_resource(NetCommands(tx));
     // The glyph's item object: object and item bits, its template entry.
     let glyph = app
         .world_mut()
-        .spawn(crate::net::ObjectStore(
+        .spawn(benilla_session::net::ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x3),
                 (benilla_protocol::field::FIELD_OBJECT_ENTRY, GLYPH_ITEM),
@@ -561,7 +561,7 @@ fn the_reagent_limit_and_glyph_arms_name_what_12340_names() {
         ))
         .id();
     app.world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(GLYPH_GUID, glyph);
     let script = UiScript::new().unwrap();
@@ -650,7 +650,7 @@ fn the_equipped_item_arms_name_the_wire_words() {
     })
     .insert_resource(crate::ui_items::ItemSubClasses(subs))
     .init_resource::<Items>()
-    .init_resource::<crate::net::GuidIndex>()
+    .init_resource::<benilla_session::net::GuidIndex>()
     .init_resource::<crate::ui_chat::ChatLog>()
     .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()
     .insert_resource(NetCommands(tx));
@@ -718,7 +718,7 @@ fn a_silent_exit_ends_the_cast_quietly() {
         ..Spells::empty_for_tests()
     })
     .init_resource::<Items>()
-    .init_resource::<crate::net::GuidIndex>()
+    .init_resource::<benilla_session::net::GuidIndex>()
     .init_resource::<crate::ui_chat::ChatLog>()
     .init_resource::<crate::ui_script::live::UiEvents>()
     .init_resource::<crate::ui_action::cast_refusal::FailuresLogged>()

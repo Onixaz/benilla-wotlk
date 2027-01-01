@@ -101,7 +101,7 @@ pub(crate) struct GamePlugins {
     /// deterministic whether or not a server is up.
     pub(crate) connect: bool,
     /// [`crate::char_select::CharSelectPlugin::start`]: the screen this session opens on.
-    pub(crate) start: crate::char_select::ClientState,
+    pub(crate) start: benilla_session::char_select::ClientState,
 }
 
 impl PluginGroup for GamePlugins {
@@ -144,7 +144,7 @@ impl PluginGroup for GamePlugins {
             .add(crate::ui_movie::player::MoviePlayerPlugin)
             .add(crate::char_select::CharSelectPlugin { start: self.start })
             .add(crate::login::LoginPlugin)
-            .add(crate::realm_select::RealmSelectPlugin)
+            .add(benilla_session::realm_select::RealmSelectPlugin)
             .add(SoundPlugin)
             .add(TargetPlugin)
             .add(TransportPlugin)
@@ -333,7 +333,7 @@ pub(crate) mod schedule_tests {
         extra(&mut app);
         app.add_plugins(GamePlugins {
             connect: false,
-            start: crate::char_select::ClientState::Login,
+            start: benilla_session::char_select::ClientState::Login,
         });
         // The two asset types the real app's loaders register that the movement update of other
         // units reads (the surface under a unit); nothing loads into them here.

@@ -11,10 +11,11 @@ use bevy::prelude::*;
 use super::{OfferUpdate, TradeSession};
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, ObjectStore};
+use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::{FillArg, UiError};
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore};
 
 /// Register the trade's handlers: one per kind, plus the session-end listener.
 pub(super) fn register(app: &mut App) {
@@ -723,7 +724,7 @@ mod lock_tests {
     use bevy::prelude::*;
 
     use super::super::TradeSession;
-    use crate::net::{ClientCommand, NetCommands};
+    use benilla_session::net::{ClientCommand, NetCommands};
 
     /// A world with the trade's handlers, an open window on `0x7`, a pack of three items and a spy logging the trade and lock events.
     fn rig() -> (App, crossbeam_channel::Receiver<ClientCommand>) {
@@ -1231,11 +1232,11 @@ mod lock_tests {
             if cached {
                 names.insert_player(0x7, "Grubbis".to_string(), None);
             }
-            let mut index = crate::net::GuidIndex::default();
+            let mut index = benilla_session::net::GuidIndex::default();
             if streamed {
                 let e = app
                     .world_mut()
-                    .spawn(crate::net::ObjectStore::default())
+                    .spawn(benilla_session::net::ObjectStore::default())
                     .id();
                 index.0.insert(0x7, e);
             }
@@ -1317,11 +1318,14 @@ mod lock_tests {
             (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
             (benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE, 1_000),
         ]);
-        let me = app.world_mut().spawn(crate::net::ObjectStore(purse)).id();
-        let mut index = crate::net::GuidIndex::default();
+        let me = app
+            .world_mut()
+            .spawn(benilla_session::net::ObjectStore(purse))
+            .id();
+        let mut index = benilla_session::net::GuidIndex::default();
         index.0.insert(0x42, me);
         app.insert_resource(index)
-            .insert_resource(crate::net::SelfGuid(Some(0x42)));
+            .insert_resource(benilla_session::net::SelfGuid(Some(0x42)));
         run(&mut app, "PickupPlayerMoney(300)");
         spy(&mut app, &["PLAYER_MONEY", "TRADE_SHOW"]);
         log(&mut app);

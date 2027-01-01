@@ -13,8 +13,8 @@ use benilla_formats::{
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
-use crate::net::NetEntity;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::NetEntity;
 use benilla_world::scene_list::MapLinkOrder;
 use benilla_world::schedule::WorldStage;
 
@@ -669,7 +669,7 @@ pub(crate) fn stamp_arrivals(
     time: Res<Time>,
     links: Option<ResMut<MapLinks>>,
     names: Option<Res<crate::names::NameCache>>,
-    nets: Query<(&NetEntity, Option<&crate::net::ObjectStore>)>,
+    nets: Query<(&NetEntity, Option<&benilla_session::net::ObjectStore>)>,
     arrived: Query<Entity, (Added<NetEntity>, Without<Arrival>)>,
 ) {
     if let Some(mut links) = links {
@@ -833,12 +833,12 @@ type WireBody = (
 
 type ViewerRow = (
     Entity,
-    Has<crate::net::Embodied>,
+    Has<benilla_session::net::Embodied>,
     Has<benilla_world::world_unit::ViewerUnit>,
 );
 
 type ViewerCandidate = Or<(
-    With<crate::net::Embodied>,
+    With<benilla_session::net::Embodied>,
     With<benilla_world::world_unit::ViewerUnit>,
 )>;
 
@@ -1000,7 +1000,7 @@ impl Plugin for EntitiesPlugin {
             .init_resource::<PlacementPreview>()
             // Leaving the world frees the preview (`0x8074ef`).
             .add_systems(
-                OnExit(crate::char_select::ClientState::InWorld),
+                OnExit(benilla_session::char_select::ClientState::InWorld),
                 placement_preview::clear_placement_preview,
             )
             .add_observer(queue_map_link_order);
@@ -1576,8 +1576,14 @@ impl Default for Waiting {
 fn update_display_models(
     // For corpses: `CORPSE_FLAG_BONES` decides which cache holds the model.
     (entities, changed, mut waiting): (
-        Query<(&NetEntity, Option<&crate::net::ObjectStore>)>,
-        Query<Ref<NetEntity>, Or<(Changed<NetEntity>, Changed<crate::net::ObjectStore>)>>,
+        Query<(&NetEntity, Option<&benilla_session::net::ObjectStore>)>,
+        Query<
+            Ref<NetEntity>,
+            Or<(
+                Changed<NetEntity>,
+                Changed<benilla_session::net::ObjectStore>,
+            )>,
+        >,
         Local<Waiting>,
     ),
     mut creatures: Option<ResMut<Creatures>>,
@@ -1852,11 +1858,15 @@ fn update_display_models(
 fn apply_unit_base_model_hide(
     mut commands: Commands,
     changed: Query<
-        (Entity, &crate::net::ObjectStore, &NetEntity),
-        Or<(Changed<crate::net::ObjectStore>, Added<NetEntity>)>,
+        (Entity, &benilla_session::net::ObjectStore, &NetEntity),
+        Or<(Changed<benilla_session::net::ObjectStore>, Added<NetEntity>)>,
     >,
     (mut flagged, mut ran): (Local<bevy::ecs::entity::EntityHashSet>, Local<bool>),
-    units: Query<(&crate::net::ObjectStore, &NetEntity, Has<mount::MountChild>)>,
+    units: Query<(
+        &benilla_session::net::ObjectStore,
+        &NetEntity,
+        Has<mount::MountChild>,
+    )>,
     mut parts: Query<&mut benilla_world::model_render::BaseModelPart>,
     attached: Query<
         (&benilla_world::model_fade::ParentModel, &Visibility),
@@ -2044,7 +2054,7 @@ mod world_unit_tests {
             .world_mut()
             .spawn((
                 net(EntityKind::Player, 1.0),
-                crate::net::Embodied,
+                benilla_session::net::Embodied,
                 collision_height::CollisionHeight(2.5),
             ))
             .id();
@@ -2134,7 +2144,7 @@ mod world_unit_tests {
         let mut app = App::new();
         let me = app
             .world_mut()
-            .spawn((net(EntityKind::Player, 1.0), crate::net::Embodied))
+            .spawn((net(EntityKind::Player, 1.0), benilla_session::net::Embodied))
             .id();
         app.world_mut()
             .run_system_once(publish_world_units)
@@ -2146,7 +2156,7 @@ mod world_unit_tests {
 
         app.world_mut()
             .entity_mut(me)
-            .remove::<crate::net::Embodied>();
+            .remove::<benilla_session::net::Embodied>();
         app.world_mut()
             .run_system_once(publish_world_units)
             .expect("reconciler runs");
@@ -2227,7 +2237,7 @@ mod world_unit_tests {
                 .map(|o| o.0)
         };
         let store = |entry: u32| {
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_OBJECT_ENTRY,
                 entry,
             )]))

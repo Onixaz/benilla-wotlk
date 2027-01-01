@@ -12,9 +12,9 @@ use bevy::window::PrimaryWindow;
 
 use crate::creature_anim::AnimDriver;
 use crate::entities::HeldAttached;
-use crate::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::CameraControl;
 use crate::ui_script::PointerOverUi;
+use benilla_session::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::billboard::BillboardCard;
 use benilla_world::camera_step::{pick_camera, WorldViewRect};
 use benilla_world::collision::{WorldCollision, WorldTrace};
@@ -40,7 +40,7 @@ pub(super) fn update_pick_occlusion(
     collision: WorldCollision,
     doodads: DoodadOccluders,
     targeting: Option<Res<crate::spell::SpellTargeting>>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     transforms: Query<&GlobalTransform>,
     mut occlusion: ResMut<PickOcclusion>,
 ) {
@@ -187,7 +187,7 @@ impl PickPose<'_, '_> {
 pub(super) struct TargetHoverState<'w, 's> {
     /// For the highlight test's `UNIT_FIELD_CREATEDBY` clause (`0x71a390`) and the pick filter's
     /// possession clause (`0x4f7350`).
-    self_guid: Res<'w, crate::net::SelfGuid>,
+    self_guid: Res<'w, benilla_session::net::SelfGuid>,
     /// The pet list, for the highlight test's pet clause (`0x71a390`).
     pets: Option<Res<'w, crate::ui_pet::PetList>>,
     /// The reference's pick flag `0x20`, as the frame began.
@@ -498,7 +498,7 @@ pub(super) struct HitUnits<'w, 's> {
     kinds: Query<'w, 's, (&'static Guid, &'static NetEntity)>,
     /// The mouse focus's unit and the objects by guid; `Option`, as a pick harness holds neither.
     focus: Option<Res<'w, super::FocusFrameUnit>>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
 }
 
 /// The layer update's focus test and frame leg. Whether the world frame holds the mouse focus is
@@ -530,7 +530,7 @@ pub(crate) fn pick_focus_frame_unit(world: &mut World) {
     .unwrap_or((true, None, None));
     let plate = plate.and_then(|guid| {
         world
-            .get_resource::<crate::net::GuidIndex>()
+            .get_resource::<benilla_session::net::GuidIndex>()
             .and_then(|index| index.0.get(&guid).copied())
     });
     if let Some(mut hover) = world.get_resource_mut::<crate::vplates::PlateHover>() {
@@ -917,18 +917,18 @@ fn net_entity_of(
 pub(crate) struct GoGateInputs<'w, 's> {
     pub(crate) templates: Res<'w, crate::go_templates::GameObjectTemplates>,
     factions: Option<Res<'w, super::ring::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     pub(crate) destructibles: Option<Res<'w, crate::entities::destructible::Destructibles>>,
     locks: Option<Res<'w, crate::go_templates::Locks>>,
     objects: crate::net::Objects<'w, 's>,
-    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
 }
 
 impl GoGateInputs<'_, '_> {
     /// The reaction of the GameObject whose fields are `store` (`0x70edd0`).
     fn reaction(&self, store: &ObjectStore, self_store: Option<&ObjectStore>) -> u8 {
-        let empty = crate::net::Reputations::default();
+        let empty = benilla_session::net::Reputations::default();
         let creator = store.0.gameobject_created_by();
         super::ring::gameobject_reaction(
             self.factions.as_deref(),
@@ -1744,15 +1744,15 @@ mod tests {
         world.init_resource::<Hovered>();
         world.init_resource::<HoveredObject>();
         world.init_resource::<crate::go_templates::GameObjectTemplates>();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<Assets<Mesh>>();
         world.init_resource::<benilla_world::rig_palette::RigPalettes>();
-        world.insert_resource(crate::net::SelfGuid(Some(1)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(1)));
         world.init_resource::<WorldViewRect>();
         world.init_resource::<crate::spell::PicksSelf>();
         world.init_resource::<crate::spell::CorpsePick>();
         world.init_resource::<crate::spell::targeting::UnitPick>();
-        world.insert_resource(crate::net::Reputations::default());
+        world.insert_resource(benilla_session::net::Reputations::default());
         let mut camera = Camera::default();
         camera.computed.clip_from_view = Mat4::perspective_infinite_reverse_rh(1.0, 1.0, 0.1);
         camera.computed.target_info = Some(RenderTargetInfo {
@@ -2900,7 +2900,7 @@ mod tests {
                     )))
                     .id();
                 world
-                    .resource_mut::<crate::net::GuidIndex>()
+                    .resource_mut::<benilla_session::net::GuidIndex>()
                     .0
                     .insert(30, creator);
             }

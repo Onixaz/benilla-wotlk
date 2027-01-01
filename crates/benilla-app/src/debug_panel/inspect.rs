@@ -7,8 +7,8 @@ use bevy::window::PrimaryWindow;
 use bevy_egui::{egui, EguiContexts};
 
 use super::{overlay_text, OVERLAY_FILL, OVERLAY_TEXT_DIM};
-use crate::net::ObjectStore;
 use crate::ui_script::{InspectMode, PointerOverUi};
+use benilla_session::net::ObjectStore;
 use benilla_world::interact::{WorldObject, WorldPick};
 use benilla_world::model_render::ModelKind;
 use benilla_world::modkeys::DEV_CHORD;
@@ -89,7 +89,7 @@ type PartReadout = (
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct InspectStores<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
-    kinds: Query<'w, 's, &'static crate::net::NetEntity>,
+    kinds: Query<'w, 's, &'static benilla_session::net::NetEntity>,
     /// Every pickable part with its draw verdict; a prop spawned twice reads twice its batches.
     objects: Query<'w, 's, PartReadout>,
     /// For a glow card: its bound material, whether that is still additive, and whether its
@@ -103,9 +103,9 @@ pub(super) struct InspectStores<'w, 's> {
     /// The MCNK height under the hovered unit, the `ground` line's `terrain`.
     points: benilla_world::world_point::WorldPoint<'w, 's>,
     factions: Option<Res<'w, crate::target::ring::Factions>>,
-    self_store: Query<'w, 's, &'static ObjectStore, With<crate::net::SelfPlayer>>,
+    self_store: Query<'w, 's, &'static ObjectStore, With<benilla_session::net::SelfPlayer>>,
     /// The live standings: `ring_reaction` takes the reputation branch before the template one.
-    reputations: Res<'w, crate::net::Reputations>,
+    reputations: Res<'w, benilla_session::net::Reputations>,
     /// The group roster, the reaction's party rung.
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     /// This frame's rendered plate verdict, not a re-derivation, so the card matches the screen.
@@ -118,8 +118,8 @@ pub(super) struct InspectStores<'w, 's> {
     destructibles: Option<Res<'w, crate::entities::destructible::Destructibles>>,
     /// The trap arm's inputs, for the `interact` verdict.
     locks: Option<Res<'w, crate::go_templates::Locks>>,
-    guid_index: Res<'w, crate::net::GuidIndex>,
-    self_guid: Res<'w, crate::net::SelfGuid>,
+    guid_index: Res<'w, benilla_session::net::GuidIndex>,
+    self_guid: Res<'w, benilla_session::net::SelfGuid>,
     /// The published GameObject mouseover the tooltip reads; the card's own dev pick bypasses the
     /// publish, so this shows when the two differ.
     hovered_go: Res<'w, crate::target::HoveredObject>,
@@ -149,13 +149,13 @@ pub(super) fn inspect_ui(
     // The pickable mesh is a child of the net entity, whose `ObjectStore` is on the parent.
     parents: Query<&ChildOf>,
     stores: InspectStores,
-    guids: Query<&crate::net::Guid>,
+    guids: Query<&benilla_session::net::Guid>,
     castings: Query<&crate::creature_anim::Casting>,
     drivers: Query<&crate::creature_anim::AnimDriver>,
     anim_data: Option<Res<crate::creature_anim::AnimData>>,
     spells: Option<Res<crate::ui_action::Spells>>,
     names: Res<crate::names::NameCache>,
-    net_commands: Res<crate::net::NetCommands>,
+    net_commands: Res<benilla_session::net::NetCommands>,
     // Bundled for the arity ceiling: the copy-click button and the flag it yields to, a left
     // press the UI already consumed as a cursor-payload drop.
     click_input: (

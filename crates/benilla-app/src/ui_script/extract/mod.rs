@@ -503,7 +503,7 @@ pub(crate) struct TickLocals {
     last_dpi: f32,
     error_tally: super::VmMemo<super::ScriptErrorTally>,
     // The "are we created" query [`ui_layer_painted`] asks each frame, built once.
-    me: Option<QueryState<(), With<crate::net::SelfPlayer>>>,
+    me: Option<QueryState<(), With<benilla_session::net::SelfPlayer>>>,
 }
 
 /// One frame's window and clock reads: width, height, DPI, physical size, delta, anchor, cost
@@ -597,7 +597,7 @@ pub(crate) fn tick_script(
 /// `me` is the caller's across frames: a fresh query matches every archetype in the world.
 pub(crate) fn ui_layer_painted(
     world: &mut World,
-    me: &mut Option<QueryState<(), With<crate::net::SelfPlayer>>>,
+    me: &mut Option<QueryState<(), With<benilla_session::net::SelfPlayer>>>,
 ) -> bool {
     !crate::ui_script::ingame_ui_up_in(world)
         || me
@@ -3099,7 +3099,7 @@ mod extract_gate_tests {
 #[cfg(test)]
 mod layer_tests {
     use super::*;
-    use crate::char_select::ClientState;
+    use benilla_session::char_select::ClientState;
 
     /// The glue and a world with our create paint the UI; the in-game UI before our create, behind
     /// the opaque loading screen, does not.
@@ -3115,7 +3115,7 @@ mod layer_tests {
             !ui_layer_painted(&mut world, &mut held),
             "behind the cover, before our create"
         );
-        let me = world.spawn(crate::net::SelfPlayer).id();
+        let me = world.spawn(benilla_session::net::SelfPlayer).id();
         assert!(ui_layer_painted(&mut world, &mut held), "our create");
         world.entity_mut(me).despawn();
         assert!(

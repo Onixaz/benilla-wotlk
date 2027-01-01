@@ -9,9 +9,8 @@ use bevy::prelude::*;
 use super::select::unify;
 use super::{move_flags, MovementState};
 use crate::entities::mount::{MountBody, MountChild};
-use crate::net::{
-    CreatureSwimming, DisplayFacing, RemoteMotion, Spline, UnitMoveModes, UnitSpeeds,
-};
+use crate::net::{CreatureSwimming, DisplayFacing, RemoteMotion, Spline, UnitMoveModes};
+use benilla_session::net::UnitSpeeds;
 
 /// The wheel state, on a unit whose model carries any wheel key bone (the wheel mask, `0x715fd0`).
 #[derive(Component)]

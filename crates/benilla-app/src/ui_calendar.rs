@@ -24,8 +24,9 @@ use benilla_ui::script::{
 
 use crate::chr_classes::ChrClassTable;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp, ObjectStore, SelfGuid, SelfPlayer};
+use crate::net::NetHandlerApp;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 /// The holiday and map tables, absent when the client data failed to load.
 #[derive(Resource, Clone)]

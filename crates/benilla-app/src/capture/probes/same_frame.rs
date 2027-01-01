@@ -39,7 +39,7 @@ use benilla_world::rig_anim::RigPose;
 use crate::creature_anim::{is_footstep_sound, AnimSoundEvent};
 use crate::entities::mount::MountChild;
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
-use crate::net::SelfPlayer;
+use benilla_session::net::SelfPlayer;
 
 pub(crate) struct SameFramePlugin;
 

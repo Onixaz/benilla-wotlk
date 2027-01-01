@@ -19,7 +19,7 @@ const BOB: u64 = 0x12;
 struct Feed {
     world: World,
     /// The outbound side of `NetCommands`, where the name queries land.
-    sent: crossbeam_channel::Receiver<crate::net::ClientCommand>,
+    sent: crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
 }
 
 impl Feed {
@@ -60,15 +60,15 @@ impl Feed {
         world.init_resource::<crate::names::NameWaits>();
         world.insert_resource(crate::chat_bubble::BubbleConfig::default());
         world.insert_resource(crate::creature_anim::GestureQueue::default());
-        world.insert_resource(crate::net::NetCommands(tx));
-        world.insert_resource(crate::net::SelfGuid::default());
-        world.insert_resource(crate::net::GuidIndex::default());
+        world.insert_resource(benilla_session::net::NetCommands(tx));
+        world.insert_resource(benilla_session::net::SelfGuid::default());
+        world.insert_resource(benilla_session::net::GuidIndex::default());
         world.insert_resource(crate::world_state::WorldStates::default());
         world.insert_resource(super::language::ChatLanguages::default());
         world.insert_resource(crate::items::Items::default());
         world.insert_resource(crate::text_filter::TextFilter::default());
         world.insert_resource(crate::text_filter::TextFilterSwitches::default());
-        world.insert_resource(crate::net::ServerTime::default());
+        world.insert_resource(benilla_session::net::ServerTime::default());
         Feed { world, sent }
     }
 
@@ -154,7 +154,7 @@ fn a_join_resolved_after_its_name_query_is_stamped_too() {
     assert!(
         matches!(
             f.sent.try_recv(),
-            Ok(crate::net::ClientCommand::NameQuery { guid: ANN })
+            Ok(benilla_session::net::ClientCommand::NameQuery { guid: ANN })
         ),
         "and the name was asked for"
     );

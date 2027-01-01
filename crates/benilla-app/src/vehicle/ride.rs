@@ -20,9 +20,9 @@ use benilla_world::rig_anim::{AnimClock, AnimPlayer, RigFrame, RigPose};
 
 use crate::entities::mount::{MountBody, MountChild};
 use crate::entities::{BoneAttach, VisualAttached};
-use crate::net::{Embodied, Guid, GuidIndex, NetEntity, ObjectStore, SelfGuid};
 use crate::player::{Player, SeatHold};
 use crate::transport::TransportRider;
+use benilla_session::net::{Embodied, Guid, GuidIndex, NetEntity, ObjectStore, SelfGuid};
 
 use super::camera::unit_facing;
 use super::passenger::{SeatRecord, Transit};

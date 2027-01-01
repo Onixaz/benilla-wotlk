@@ -12,8 +12,8 @@ use crate::creature_anim::spell_visual::spell_visual_id;
 use crate::creature_anim::{KitPush, PlaySeq, SpellVisuals};
 use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
-use crate::net::{Guid, NetCommands, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use crate::target::{party_of, reaction_from_player, Factions};
+use benilla_session::net::{Guid, NetCommands, NetEntity, ObjectStore, Reputations, SelfPlayer};
 
 /// The aura type the reference's own-aura walk hands to `0x6d73b0` (`0x7249fc`, `0x71ea00`).
 const SPELL_AURA_CREATURE_VISION: u32 = 233;
@@ -254,7 +254,7 @@ pub(super) fn register(app: &mut App) {
     app.init_resource::<CreatureVision>()
         .add_message::<VisionMoved>()
         .add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
+            OnExit(benilla_session::char_select::ClientState::InWorld),
             end_session_vision,
         );
 }

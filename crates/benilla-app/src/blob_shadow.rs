@@ -42,7 +42,7 @@ use bevy::ecs::entity::EntityHashSet;
 use bevy::prelude::*;
 
 use crate::creature_anim::AnimData;
-use crate::net::{Embodied, NetEntity};
+use benilla_session::net::{Embodied, NetEntity};
 use benilla_world::decal::{
     DecalFrame, GroundPatch, LiquidDecal, LiquidPatch, LiquidStamp, ReceiverStamp, Receivers,
     WorldDecal,
@@ -304,14 +304,14 @@ fn update_shadows(
     decals: WorldDecal,
     liquids: LiquidDecal,
     unit_alpha: benilla_world::model_fade::UnitRenderAlpha,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     owners: Query<
         (
             Ref<Transform>,
             Ref<ModelAnimations>,
             Ref<NetEntity>,
             Option<&crate::entities::mount::MountChild>,
-            Option<&crate::net::ObjectStore>,
+            Option<&benilla_session::net::ObjectStore>,
             Has<crate::entities::NoBlobShadow>,
             Has<benilla_world::model_fade::DespawnFade>,
         ),
@@ -327,7 +327,7 @@ fn update_shadows(
     >,
     // A unit as the guid lookup finds it, by the guid table and the type alone (`0x4d4db0`,
     // `0x4d4df7`): no model needed.
-    by_guid: Query<(&NetEntity, Option<&crate::net::ObjectStore>), Without<BlobShadow>>,
+    by_guid: Query<(&NetEntity, Option<&benilla_session::net::ObjectStore>), Without<BlobShadow>>,
     mut shadows: Query<(&BlobShadow, &mut ShadowKey)>,
     // A once-a-second census of shadows and why the hidden ones hid, at
     // `RUST_LOG=benilla_app::blob_shadow=debug` (a `benilla::` filter matches nothing).
@@ -796,7 +796,7 @@ mod tests {
             .init_resource::<Assets<Image>>()
             .init_resource::<benilla_world::view::Viewer>()
             .init_resource::<EffectQuads>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .insert_resource(ShadowAssets {
                 texture: Handle::default(),
             })
@@ -868,8 +868,10 @@ mod tests {
     }
 
     /// The descriptor with one field set.
-    fn field(at: u16, value: u32) -> crate::net::ObjectStore {
-        crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(at, value)]))
+    fn field(at: u16, value: u32) -> benilla_session::net::ObjectStore {
+        benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            at, value,
+        )]))
     }
 
     /// The blob's box as `[half width, half length, up, down]`, across and along the facing at
@@ -1012,7 +1014,7 @@ mod tests {
         app.insert_resource(rows([(BODY, 0.0, [[-3.0, -3.0, 0.0], [3.0, 3.0, 3.0]])]));
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::net::ObjectStore(
+            .insert(benilla_session::net::ObjectStore(
                 benilla_protocol::ObjectFields::from_pairs(fields),
             ));
         (app, unit)
@@ -1109,7 +1111,7 @@ mod tests {
         crate::net::tear_down(app.world_mut().entity_mut(body));
         assert_box(blob_box(&mut app, body), STAND, "alone");
         let fresh = |stand: u32, mount: u32| {
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (FIELD_OBJECT_GUID, GUID),
                 (FIELD_UNIT_BYTES_1, stand),
                 (FIELD_UNIT_MOUNTDISPLAYID, mount),
@@ -1125,7 +1127,7 @@ mod tests {
             ))
             .id();
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(u64::from(GUID), unit);
         assert_box(blob_box(&mut app, body), WIDE, "made again, no model");
@@ -1145,7 +1147,7 @@ mod tests {
         app.world_mut().entity_mut(unit).insert(fresh(9, 0));
         assert!(blob_box(&mut app, body).is_none(), "submerged");
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .remove(&u64::from(GUID));
         crate::net::tear_down(app.world_mut().entity_mut(unit));
@@ -1356,7 +1358,7 @@ mod tests {
         let flags = |app: &mut App, bits: u32| {
             app.world_mut()
                 .entity_mut(unit)
-                .insert(crate::net::ObjectStore(
+                .insert(benilla_session::net::ObjectStore(
                     benilla_protocol::ObjectFields::from_pairs(&[(
                         benilla_protocol::field::FIELD_UNIT_FLAGS_2,
                         bits,
@@ -1384,7 +1386,7 @@ mod tests {
             let mut drawn = |state: u32| {
                 app.world_mut()
                     .entity_mut(unit)
-                    .insert(crate::net::ObjectStore(
+                    .insert(benilla_session::net::ObjectStore(
                         benilla_protocol::ObjectFields::from_pairs(&[(
                             benilla_protocol::field::FIELD_UNIT_BYTES_1,
                             state | 0x0900,
@@ -1428,7 +1430,7 @@ mod tests {
             // The create: the descriptor with the entity.
             app.world_mut().entity_mut(unit).remove::<NetEntity>();
             app.world_mut().entity_mut(unit).insert((
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_OBJECT_ENTRY,
                     7,
                 )])),

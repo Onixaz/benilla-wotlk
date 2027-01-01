@@ -3,8 +3,9 @@
 use super::spell_view::{build_view, ViewCaster, ViewCtx};
 use super::*;
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
 use crate::ui_action::{real_spells, PlayerActions, Spells};
+use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 /// No known spells, for views that read none.
 static NO_SPELLS: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
@@ -22,7 +23,7 @@ fn spell_tooltip_view(
 pub(super) struct TestCtx {
     pub(super) items: Items,
     pub(super) commands: NetCommands,
-    _rx: crossbeam_channel::Receiver<crate::net::ClientCommand>,
+    _rx: crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
     /// The builder's lookup over the shipped `GlobalStrings.lua`: a stub would pass on wording
     /// the client never shows.
     get: Box<Getter>,
@@ -1230,8 +1231,8 @@ fn mouseover_app() -> (App, Entity, Entity) {
         .init_resource::<HoveredObject>()
         .init_resource::<NameCache>()
         .init_resource::<crate::names::NameWaits>()
-        .init_resource::<crate::net::Reputations>()
-        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<benilla_session::net::Reputations>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .init_resource::<crate::go_templates::GameObjectTemplates>()
         .init_resource::<Items>()
         .init_resource::<PlayerActions>()
@@ -1246,7 +1247,7 @@ fn mouseover_app() -> (App, Entity, Entity) {
         spawn_unit(&mut app, WOLF, 0x9),
         spawn_unit(&mut app, BOAR, 0x9),
     );
-    app.insert_resource(crate::net::SelfGuid(Some(ME)))
+    app.insert_resource(benilla_session::net::SelfGuid(Some(ME)))
         .insert_resource(crate::target::Selection {
             target: Some(wolf),
             guid: Some(WOLF),
@@ -1262,12 +1263,12 @@ fn spawn_unit(app: &mut App, guid: u64, kind: u32) -> Entity {
     let entity = app
         .world_mut()
         .spawn((
-            crate::net::Guid(guid),
+            benilla_session::net::Guid(guid),
             ObjectStore(ObjectFields::from_pairs(&[(2, kind)])),
         ))
         .id();
     app.world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(guid, entity);
     entity
@@ -2388,7 +2389,7 @@ fn quest_app(
 
 /// Merge `pairs` into the held object `guid`'s fields.
 fn merge_fields(app: &mut App, guid: u64, pairs: &[(u16, u32)]) {
-    let entity = app.world().resource::<crate::net::GuidIndex>().0[&guid];
+    let entity = app.world().resource::<benilla_session::net::GuidIndex>().0[&guid];
     let mut store = app.world_mut().get_mut::<ObjectStore>(entity).unwrap();
     store
         .0
@@ -2755,10 +2756,10 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
     world.insert_resource(crate::spell::SpellModifiers::default());
     world.insert_resource(crate::items::Items::default());
     let (tx, _rx) = crossbeam_channel::unbounded();
-    world.insert_resource(crate::net::NetCommands(tx));
+    world.insert_resource(benilla_session::net::NetCommands(tx));
     world.init_resource::<crate::names::NameCache>();
-    world.insert_resource(crate::net::SelfGuid(Some(ME)));
-    world.init_resource::<crate::net::GuidIndex>();
+    world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
+    world.init_resource::<benilla_session::net::GuidIndex>();
     let fields = benilla_protocol::ObjectFields::from_pairs(&[
         (f::FIELD_OBJECT_TYPE, 0x19),
         (f::FIELD_OBJECT_GUID, ME as u32),
@@ -2770,13 +2771,13 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
     ]);
     let entity = world
         .spawn((
-            crate::net::SelfPlayer,
-            crate::net::ObjectStore(fields),
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::ObjectStore(fields),
             Transform::default(),
         ))
         .id();
     world
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(ME, entity);
     let mut script = benilla_ui::script::UiScript::new().expect("VM");

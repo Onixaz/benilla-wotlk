@@ -12,7 +12,7 @@
 
 use bevy::prelude::*;
 
-use crate::net::SelfPlayer;
+use benilla_session::net::SelfPlayer;
 
 pub(crate) struct ProbeCastCancelPlugin;
 

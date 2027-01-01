@@ -37,9 +37,9 @@ use benilla_protocol::messages::AttackSwingError;
 use bevy::prelude::*;
 
 use crate::creature_anim::Engaged;
-use crate::net::SelfPlayer;
 use crate::ui_action::signals::{QueuedSignals, SignalSink};
 use crate::ui_action::UiError;
+use benilla_session::net::SelfPlayer;
 
 /// The reference's re-arm interval.
 const REPEAT: Duration = Duration::from_millis(0xfa0);
@@ -167,7 +167,7 @@ impl Plugin for SwingRefusalPlugin {
                     .before(crate::ui_script::UiFeed),
             )
             .add_systems(
-                OnEnter(crate::char_select::ClientState::InWorld),
+                OnEnter(benilla_session::char_select::ClientState::InWorld),
                 on_world_enter,
             );
     }

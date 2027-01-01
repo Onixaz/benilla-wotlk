@@ -20,8 +20,8 @@ use bevy::prelude::*;
 use super::ProbeClock;
 use crate::entities::{FallbackCube, HeldAttached, VisualAttached, ATTACH_SLOT_NAMES};
 use crate::names::NameCache;
-use crate::net::{Guid, NetEntity, SelfPlayer};
 use crate::target::hover::pick_model_roots;
+use benilla_session::net::{Guid, NetEntity, SelfPlayer};
 
 /// Census radius in yards, past the server's visibility radius; `WOW_UNIT_VISUALS_RADIUS` sets it.
 const DEFAULT_RADIUS: f32 = 120.0;
@@ -73,7 +73,7 @@ type VisualQuery = (
     // Its mount, the third chained-model root the pick offers.
     Option<&'static crate::entities::mount::MountChild>,
     // For a `TYPEID_CORPSE`, which has no name: bone pile or dressed body.
-    Option<&'static crate::net::ObjectStore>,
+    Option<&'static benilla_session::net::ObjectStore>,
 );
 
 /// One line per streamed entity within [`UnitVisuals::radius`], cubes first, under a summary line.

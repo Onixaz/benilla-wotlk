@@ -11,7 +11,7 @@ use super::move_queue::{MoveEvent, Queued};
 use super::state::MoverInput;
 use super::{Approach, CameraControl, Player};
 use crate::bindings::{BindingsState, Input};
-use crate::net::{Embodied, ObjectStore};
+use benilla_session::net::{Embodied, ObjectStore};
 
 /// Each channel's started bit as the last sync left it (the input control's word, `0x10000` move,
 /// `0x20000` strafe, `0x40000` turn, `0x80000` pitch, `0x100000` vertical), held as the direction
@@ -99,7 +99,7 @@ const ALWAYS_PITCHES: u16 = 0x20;
 #[derive(bevy::ecs::system::SystemParam)]
 struct MoverUnit<'w, 's> {
     global: Option<Res<'w, crate::vehicle::MoverGlobal>>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     embodied: Query<'w, 's, Entity, With<Embodied>>,
     units: Query<
         'w,
@@ -127,7 +127,7 @@ impl MoverUnit<'_, '_> {
 /// `0x5fbfa6`, `0x5fab14`).
 fn no_mover(
     global: Option<&crate::vehicle::MoverGlobal>,
-    index: Option<&crate::net::GuidIndex>,
+    index: Option<&benilla_session::net::GuidIndex>,
 ) -> bool {
     global.is_some_and(|g| g.0 == 0 || index.is_some_and(|i| !i.0.contains_key(&g.0)))
 }
@@ -640,7 +640,7 @@ impl super::movement_net::StreamHost for World {
 /// clear with its stop leg (`0x72aefc`, `0x72d1e9`), then an open loot's close (`0x523640`).
 pub(crate) fn server_moves_mover(world: &mut World, guid: u64, what: &str) {
     let own = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0);
     let mover = world
         .get_resource::<Player>()
@@ -925,7 +925,7 @@ fn tracked_in_view(world: &World) -> bool {
         .get_resource::<FollowState>()
         .and_then(|f| f.guid)
         .or_else(|| world.get_resource::<Approach>().and_then(Approach::tracked));
-    let index = world.get_resource::<crate::net::GuidIndex>();
+    let index = world.get_resource::<benilla_session::net::GuidIndex>();
     guid.is_some_and(|g| index.is_some_and(|i| i.0.contains_key(&g)))
 }
 
@@ -1153,7 +1153,7 @@ pub(crate) fn jump(world: &mut World) {
         .run_system_cached(
             |player: Res<Player>,
              global: Option<Res<crate::vehicle::MoverGlobal>>,
-             index: Option<Res<crate::net::GuidIndex>>,
+             index: Option<Res<benilla_session::net::GuidIndex>>,
              mover: Query<&ObjectStore, With<Embodied>>,
              hold: crate::vehicle::MoverHold| {
                 // The mover the global names, or nothing to jump (`0x5fbfa6`).
@@ -1207,7 +1207,10 @@ pub(crate) fn jump(world: &mut World) {
             if let Some(unit) = unit {
                 world.write_message(crate::creature_anim::MountFlourish { unit });
             }
-            crate::ui_items::watch::send_now(world, crate::net::ClientCommand::MountSpecial);
+            crate::ui_items::watch::send_now(
+                world,
+                benilla_session::net::ClientCommand::MountSpecial,
+            );
         }
     }
 }
@@ -1254,7 +1257,7 @@ pub(crate) fn toggle_run(world: &mut World) {
     let Ok(Some(walking)) = world.run_system_cached(
         |player: Res<Player>,
          global: Option<Res<crate::vehicle::MoverGlobal>>,
-         index: Option<Res<crate::net::GuidIndex>>,
+         index: Option<Res<benilla_session::net::GuidIndex>>,
          mover: Query<&ObjectStore, With<Embodied>>,
          hold: crate::vehicle::MoverHold| {
             // The mover the global names, or nothing to toggle (`0x5fab14`).
@@ -1546,8 +1549,8 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                Sent::Move(crate::net::MoveKind::StartForward),
-                Sent::Move(crate::net::MoveKind::Stop)
+                Sent::Move(benilla_session::net::MoveKind::StartForward),
+                Sent::Move(benilla_session::net::MoveKind::Stop)
             ]
         );
     }
@@ -1558,8 +1561,8 @@ mod tests {
     /// (`0x6ef870`).
     #[test]
     fn a_take_off_reports_set_fly_then_the_ascent_in_one_pass() {
-        use crate::net::MoveKind;
         use benilla_movement::flags as mf;
+        use benilla_session::net::MoveKind;
         let mut world = world_at(1000);
         {
             let mut p = world.resource_mut::<Player>();
@@ -1621,9 +1624,12 @@ mod tests {
                 .map(|o| (o.kind, o.status.time))
                 .collect::<Vec<_>>(),
             [
-                (Sent::Move(crate::net::MoveKind::StartForward), Some(1003)),
                 (
-                    Sent::Move(crate::net::MoveKind::StartStrafeLeft),
+                    Sent::Move(benilla_session::net::MoveKind::StartForward),
+                    Some(1003)
+                ),
+                (
+                    Sent::Move(benilla_session::net::MoveKind::StartStrafeLeft),
                     Some(1003)
                 )
             ]

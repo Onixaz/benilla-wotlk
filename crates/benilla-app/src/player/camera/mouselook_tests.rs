@@ -398,7 +398,10 @@ fn a_relative_move_pitches_the_mover_under_the_dive_limit() {
         });
         w.insert_resource(crate::player::ViewSubject::default());
         let store = benilla_protocol::ObjectFields::from_pairs(field.as_slice());
-        w.spawn((crate::net::Embodied, crate::net::ObjectStore(store)));
+        w.spawn((
+            benilla_session::net::Embodied,
+            benilla_session::net::ObjectStore(store),
+        ));
         w.resource_mut::<CameraControl>().water_band = band;
         w.query::<&mut FlyCam>().single_mut(&mut w).unwrap().pitch = down;
         crate::player::take_relative_move(
@@ -958,8 +961,8 @@ fn a_charmed_players_left_click_settles_on_the_sky() {
             ..Default::default()
         });
         w.spawn((
-            crate::net::SelfPlayer,
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 benilla_protocol::field::FIELD_UNIT_CHARMEDBY,
                 charm,
             )])),
@@ -1130,21 +1133,21 @@ fn with_body(world: &mut World, flags: u32) {
     use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH};
     const SELF: u64 = 1;
     let (tx, _rx) = crossbeam_channel::unbounded();
-    world.insert_resource(crate::net::NetCommands(tx));
+    world.insert_resource(benilla_session::net::NetCommands(tx));
     world.init_resource::<crate::items::Items>();
     world.init_resource::<Time>();
     world.init_resource::<CameraOptions>();
     world.init_resource::<crate::ui_loot::LootState>();
-    world.insert_resource(crate::net::SelfGuid(Some(SELF)));
+    world.insert_resource(benilla_session::net::SelfGuid(Some(SELF)));
     world.insert_resource(crate::player::Player {
         active: true,
         ..default()
     });
     world.spawn((
-        crate::net::ActiveMover,
-        crate::net::Embodied,
-        crate::net::Guid(SELF),
-        crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[
+        benilla_session::net::ActiveMover,
+        benilla_session::net::Embodied,
+        benilla_session::net::Guid(SELF),
+        benilla_session::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[
             (FIELD_UNIT_HEALTH, 100),
             (FIELD_UNIT_FLAGS, flags),
         ])),

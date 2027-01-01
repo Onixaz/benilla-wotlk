@@ -12,11 +12,11 @@ use super::{
     corpse_range_event, refresh_active_player, talk_to_spirit_healer, ActivePlayerInit,
     CorpsePoint, DeathGlobals, DeathNet, ReleasePoint, ResurrectOffer,
 };
-use crate::net::{
-    GuidIndex, MoveModeMessage, NetCommands, NetHandlerApp, ObjectStore, SelfGuid, SelfPlayer,
-    UnitMoveModes,
-};
+use crate::net::{NetHandlerApp, UnitMoveModes};
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{
+    GuidIndex, MoveModeMessage, NetCommands, ObjectStore, SelfGuid, SelfPlayer,
+};
 
 /// Register the death handlers and the session-end listener.
 pub(super) fn register(app: &mut App) {
@@ -284,7 +284,7 @@ fn on_move_mode(
     index: Res<GuidIndex>,
     mut modes: Query<&mut UnitMoveModes>,
     mut death_net: ResMut<DeathNet>,
-    mut arrivals: ResMut<crate::net::ForcedMoveArrivals>,
+    mut arrivals: ResMut<benilla_session::net::ForcedMoveArrivals>,
     mut out: MessageWriter<MoveModeMessage>,
 ) {
     if let SessionEvent::MoveMode {
@@ -304,7 +304,7 @@ fn on_move_mode(
                 counter,
                 mode,
                 apply,
-                arrival: arrivals.next(),
+                arrival: arrivals.next_place(),
             },
             &self_guid,
             &mut death_net,
@@ -494,7 +494,7 @@ mod tests {
         w.insert_resource(SelfGuid(Some(ME)));
         w.init_resource::<DeathNet>();
         w.init_resource::<Messages<MoveModeMessage>>();
-        w.init_resource::<crate::net::ForcedMoveArrivals>();
+        w.init_resource::<benilla_session::net::ForcedMoveArrivals>();
         let eye = w
             .spawn(UnitMoveModes(crate::creature_anim::move_flags::ROOT))
             .id();

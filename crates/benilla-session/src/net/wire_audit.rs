@@ -17,15 +17,13 @@
 //! The state is per world session: the read thread starts it over before the session's first
 //! packet.
 
+use crate::net::{ClientCommand, VehicleCommand};
+use benilla_protocol::messages::move_flags::MoveFlags;
+use benilla_protocol::messages::{move_flags as mf, MoveMode};
+use benilla_protocol::SessionEvent;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
-
-use benilla_protocol::messages::move_flags::{self as mf, MoveFlags};
-use benilla_protocol::messages::MoveMode;
-use benilla_protocol::SessionEvent;
-
-use super::{ClientCommand, VehicleCommand};
 
 /// The movement-flag bits only the server grants: root, water walk, feather fall, hover, can-fly
 /// and gravity off.
@@ -42,8 +40,10 @@ pub(crate) const ACK_DEADLINE: Duration = Duration::from_secs(5);
 
 /// A pose within this of another unit's last sent pose is that unit's.
 const SAME_POSE: f32 = 0.05;
+
 /// A pose within this of the unit's own last one is its own, whatever else sits there.
 const OWN_POSE: f32 = 5.0;
+
 /// Each rule's `warn!` lines, capped per session; the count is not.
 const WARN_CAP: u32 = 20;
 
@@ -95,7 +95,7 @@ fn with<R>(f: impl FnOnce(&mut Audit) -> R) -> R {
 /// A new world session, before its first inbound packet: the counted changes, claims and sent
 /// poses of the last session are void.
 /// The modes stay, as a create re-states them, and a stale one can only hide a break.
-pub(crate) fn reset(mover: u64) {
+pub fn reset(mover: u64) {
     with(|a| {
         a.owed.clear();
         a.claimed.clear();
@@ -108,7 +108,7 @@ pub(crate) fn reset(mover: u64) {
 }
 
 /// The summary line, and the exit code an unattended run owes: 3 for any broken rule.
-pub(crate) fn exit_code() -> i32 {
+pub fn exit_code() -> i32 {
     let (total, counts) = with(|a| (a.total, a.counts.clone()));
     if total == 0 {
         bevy::log::info!("wire-audit: clean");
@@ -121,7 +121,7 @@ pub(crate) fn exit_code() -> i32 {
 }
 
 /// What the server sent, before the game thread sees it.
-pub(crate) fn inbound(ev: &SessionEvent) {
+pub fn inbound(ev: &SessionEvent) {
     with(|a| a.inbound(ev, Instant::now()));
 }
 
@@ -377,9 +377,10 @@ fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::MoveKind;
+    use crate::net::{ClientCommand, MoveKind};
 
     const ME: u64 = 0x405;
+
     const EYE: u64 = 0xF130_006F_5F41_59F3;
 
     fn audit() -> Audit {

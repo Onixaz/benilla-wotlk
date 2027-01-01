@@ -13,8 +13,8 @@ use super::{
     SpellEffectClear, SpellKitFx, SpellKitSound, SpellVisuals,
 };
 use crate::aura_visual::AuraProc;
-use crate::net::ObjectStore;
 use crate::unit_auras::UnitAuras;
+use benilla_session::net::ObjectStore;
 
 /// The units whose props [`gate_held_props`] hides.
 #[derive(Resource, Default)]

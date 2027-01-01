@@ -85,12 +85,12 @@ use benilla_ui::script::{
     NoticeState, ScriptValue, UiScript, VmKind,
 };
 
-use crate::login::queue::QueueEstimate;
 use crate::login::GlueLogin;
-use crate::net::{
-    CharListMessage, CharRequest, DisconnectedMessage, LoginFailedMessage, LoginQueuedMessage,
-    LoginStageMessage, ParkRequest, RealmListMessage, RealmRequest, RosterFailedMessage,
-    WorldAuthMessage,
+use crate::net::DisconnectedMessage;
+use benilla_session::login::queue::QueueEstimate;
+use benilla_session::net::{
+    CharListMessage, CharRequest, LoginFailedMessage, LoginQueuedMessage, LoginStageMessage,
+    ParkRequest, RealmListMessage, RealmRequest, RosterFailedMessage, WorldAuthMessage,
 };
 
 /// The glue manager's `screenState`, named by the functions that set each value: the states the
@@ -1052,7 +1052,7 @@ impl GlueMgr {
         reply: Option<&benilla_protocol::messages::AddonReply>,
     ) {
         let realm = s
-            .cvar(crate::realm_select::CVAR_REALM_NAME)
+            .cvar(benilla_session::realm_select::CVAR_REALM_NAME)
             .unwrap_or_default();
         let roster: Vec<String> = self.roster.iter().map(|c| c.name.clone()).collect();
         super::addons::register_for_glue(s, &realm, &roster, reply);
@@ -1709,8 +1709,8 @@ pub(crate) struct LoginNews<'w, 's> {
     roster_failures: MessageReader<'w, 's, RosterFailedMessage>,
     realm_lists: MessageReader<'w, 's, RealmListMessage>,
     disconnects: MessageReader<'w, 's, DisconnectedMessage>,
-    results: MessageReader<'w, 's, crate::net::CharActionResultMessage>,
-    char_login_failures: MessageReader<'w, 's, crate::net::CharacterLoginFailedMessage>,
+    results: MessageReader<'w, 's, benilla_session::net::CharActionResultMessage>,
+    char_login_failures: MessageReader<'w, 's, benilla_session::net::CharacterLoginFailedMessage>,
 }
 
 /// The scripted run's pick on the stock screen, once its roster has loaded: the named row's
@@ -1835,7 +1835,7 @@ fn settle_on(world: &mut World, vm: Option<&UiScript>) {
         seed(
             mgr,
             &mut script,
-            world.get_resource::<crate::realm_select::Realms>(),
+            world.get_resource::<benilla_session::realm_select::Realms>(),
         );
         Some(std::mem::take(&mut mgr.outbox))
     })
@@ -1946,7 +1946,7 @@ fn apply_request(
         // `0x4dcac0`: each dirty node written in the call.
         GlueRequest::SaveAddOns(lists) => {
             let realm = s
-                .cvar(crate::realm_select::CVAR_REALM_NAME)
+                .cvar(benilla_session::realm_select::CVAR_REALM_NAME)
                 .unwrap_or_default();
             super::addons::save_glue_addons(&realm, &lists);
         }
@@ -1956,14 +1956,14 @@ fn apply_request(
         GlueRequest::ReadyForAccountDataTimes => {
             if mgr.connected {
                 mgr.park_out
-                    .push(crate::net::CharRequest::AccountDataReady.into());
+                    .push(benilla_session::net::CharRequest::AccountDataReady.into());
             }
         }
         // `0x4de2e0` and `0x4de250`: a `CMSG_REALM_SPLIT` on the world link.
         GlueRequest::RealmSplit(state) => {
             if mgr.connected {
                 mgr.park_out
-                    .push(crate::net::CharRequest::RealmSplit(state).into());
+                    .push(benilla_session::net::CharRequest::RealmSplit(state).into());
             }
         }
         GlueRequest::Screenshot => {}
@@ -1995,13 +1995,15 @@ fn enter_world_step(world: &mut World, mgr: &mut GlueMgr, s: &mut UiScript) {
             if let Some(mut m) = world.get_resource_mut::<Messages<crate::cvars::SaveConfig>>() {
                 m.write(crate::cvars::SaveConfig);
             }
-            if let Some(mut roster) = world.get_resource_mut::<crate::char_select::Roster>() {
+            if let Some(mut roster) =
+                world.get_resource_mut::<benilla_session::char_select::Roster>()
+            {
                 roster.pending_pick = Some(guid);
             }
-            if let Some(mut m) =
-                world.get_resource_mut::<Messages<crate::char_select::WorldEntryCommitted>>()
+            if let Some(mut m) = world
+                .get_resource_mut::<Messages<benilla_session::char_select::WorldEntryCommitted>>()
             {
-                m.write(crate::char_select::WorldEntryCommitted { guid });
+                m.write(benilla_session::char_select::WorldEntryCommitted { guid });
             }
         }
     }
@@ -2009,7 +2011,7 @@ fn enter_world_step(world: &mut World, mgr: &mut GlueMgr, s: &mut UiScript) {
         set_cvar(
             world,
             s,
-            crate::char_select::CVAR_LAST_CHARACTER,
+            benilla_session::char_select::CVAR_LAST_CHARACTER,
             &index.to_string(),
         );
     }
@@ -2043,20 +2045,21 @@ fn head(
     mut mgr: ResMut<GlueMgr>,
     vm: Option<NonSend<UiScript>>,
     cvars: Option<Res<crate::cvars::Cvars>>,
-    mut roster: Option<ResMut<crate::char_select::Roster>>,
-    realms: Option<Res<crate::realm_select::Realms>>,
+    mut roster: Option<ResMut<benilla_session::char_select::Roster>>,
+    realms: Option<Res<benilla_session::realm_select::Realms>>,
     create: Option<Res<crate::entities::CharCreate>>,
     classes: Option<Res<crate::chr_classes::ChrClassTable>>,
-    state: Option<Res<State<crate::char_select::ClientState>>>,
-    addon_reply: Option<Res<crate::net::AddonInfoReply>>,
+    state: Option<Res<State<benilla_session::char_select::ClientState>>>,
+    addon_reply: Option<Res<benilla_session::net::AddonInfoReply>>,
     factions: Option<Res<crate::target::ring::Factions>>,
-    expansion: Option<Res<crate::net::AccountExpansion>>,
+    expansion: Option<Res<benilla_session::net::AccountExpansion>>,
 ) -> Head {
     let mut script = vm
         .as_deref()
         .filter(|s| s.vm_kind() == VmKind::Glue)
         .map(|s| s.share());
-    let in_world = state.is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+    let in_world =
+        state.is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld);
     let glue_up = script.is_some() && !in_world;
 
     // The agreements, read once off the VM's CVar mirror once the sync has seeded it.
@@ -2156,7 +2159,10 @@ enum News {
 
 /// The native login's messages since the last idle, in the order the manager takes them: the
 /// logon's own first, its list ending it ahead of the connect that list answers.
-fn read_news(mut news: LoginNews, abandon: Option<Res<crate::net::LoginAbandon>>) -> Vec<News> {
+fn read_news(
+    mut news: LoginNews,
+    abandon: Option<Res<benilla_session::net::LoginAbandon>>,
+) -> Vec<News> {
     let mut out = Vec::new();
     out.extend(news.stages.read().map(|m| News::Stage(m.stage)));
     out.extend(
@@ -2181,7 +2187,7 @@ fn read_news(mut news: LoginNews, abandon: Option<Res<crate::net::LoginAbandon>>
     out.extend(lists);
     out.extend(news.failures.read().map(|m| News::Failed(m.clone())));
     // A session of an attempt a Cancel or a disconnect has passed is not the screen's.
-    let generation = crate::net::LoginAbandon::now(abandon.as_deref());
+    let generation = benilla_session::net::LoginAbandon::now(abandon.as_deref());
     out.extend(
         news.world_auths
             .read()
@@ -2253,7 +2259,7 @@ pub(crate) fn drive_glue_mgr(world: &mut World) {
             News::RealmList(realms, failed) => {
                 // The name a connect resolves.
                 let name = glue_vm(world)
-                    .and_then(|s| s.cvar(crate::realm_select::CVAR_REALM_NAME))
+                    .and_then(|s| s.cvar(benilla_session::realm_select::CVAR_REALM_NAME))
                     .unwrap_or_default();
                 mgr.on_realm_list(realms, failed, &name);
             }
@@ -2283,8 +2289,10 @@ fn send_asks(world: &mut World, mgr: &mut GlueMgr) {
             }
         }
     }
-    let now = crate::net::LoginAbandon::now(world.get_resource::<crate::net::LoginAbandon>());
-    if let Some(choice) = world.get_resource::<crate::net::RealmChoice>() {
+    let now = benilla_session::net::LoginAbandon::now(
+        world.get_resource::<benilla_session::net::LoginAbandon>(),
+    );
+    if let Some(choice) = world.get_resource::<benilla_session::net::RealmChoice>() {
         for mut ask in park_asks {
             if let ParkRequest::Realm(RealmRequest::Enter { generation, .. }) = &mut ask {
                 *generation = now;
@@ -2437,7 +2445,11 @@ fn glue_create_catalog(
 
 /// The glue VM's slots, from the manager's state: a copy 12340 has none of, until the verbs read
 /// the manager through the lent view (#1752).
-fn seed(mgr: &mut GlueMgr, script: &mut UiScript, realms: Option<&crate::realm_select::Realms>) {
+fn seed(
+    mgr: &mut GlueMgr,
+    script: &mut UiScript,
+    realms: Option<&benilla_session::realm_select::Realms>,
+) {
     for notice in GlueNotice::ALL {
         let want = mgr.notice(notice);
         if script.glue_notice(notice) != want {
@@ -2461,7 +2473,7 @@ fn seed(mgr: &mut GlueMgr, script: &mut UiScript, realms: Option<&crate::realm_s
         }
         _ => (
             script
-                .cvar(crate::realm_select::CVAR_REALM_NAME)
+                .cvar(benilla_session::realm_select::CVAR_REALM_NAME)
                 .unwrap_or_default(),
             false,
             false,
@@ -2674,18 +2686,18 @@ pub(super) fn seat_glue_vm(world: &mut World, script: &mut UiScript) {
         .and_then(|c| c.get(crate::login::CVAR_ACCOUNT_NAME).map(str::to_string))
         .unwrap_or_default();
     mgr.seat(script, tables, &saved);
-    if let Some(r) = world.get_resource::<crate::realm_select::Realms>() {
+    if let Some(r) = world.get_resource::<benilla_session::realm_select::Realms>() {
         let (categories, types) = r.glue_setup();
         script.set_glue_realm_setup(categories, types);
     }
     let reply = world
-        .get_resource::<crate::net::AddonInfoReply>()
+        .get_resource::<benilla_session::net::AddonInfoReply>()
         .and_then(|r| r.0.clone());
     mgr.register_addons(script, reply.as_ref());
     seed(
         &mut mgr,
         script,
-        world.get_resource::<crate::realm_select::Realms>(),
+        world.get_resource::<benilla_session::realm_select::Realms>(),
     );
     world.insert_resource(mgr);
 }

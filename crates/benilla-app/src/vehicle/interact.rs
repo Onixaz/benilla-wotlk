@@ -5,8 +5,8 @@
 use bevy::prelude::*;
 
 use crate::auto_combat::{CombatModeFlags, MODE_FAR_SIGHT};
-use crate::net::{GuidIndex, ObjectStore, SelfGuid};
 use crate::transport::TransportRider;
+use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid};
 
 use super::passenger::is_vehicle_transport;
 use super::{Vehicle, VehicleTables};
@@ -98,7 +98,7 @@ impl UnitInteraction<'_, '_> {
         &self,
         target: &ObjectStore,
         factions: Option<&crate::target::Factions>,
-        reputations: &crate::net::Reputations,
+        reputations: &benilla_session::net::Reputations,
         party: &dyn crate::target::GroupMembers,
     ) -> bool {
         target.0.unit_health().is_some_and(|h| h > 0)

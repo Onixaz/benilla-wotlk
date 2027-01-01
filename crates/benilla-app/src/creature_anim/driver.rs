@@ -20,11 +20,9 @@ use benilla_protocol::EntityKind;
 use crate::aura_visual::AnimRateFreeze;
 use crate::names::type_flags::{DO_NOT_PLAY_WOUND_ANIM, NEVER_SHEATHE};
 use crate::names::CreatureRecord;
-use crate::net::{
-    ClientCommand, FacingStep, MonsterMoveCue, MoveEventCue, NetCommands, ObjectStore,
-    RemoteMotion, SelfPlayer, Spline, UnitSpeeds,
-};
+use crate::net::{FacingStep, MonsterMoveCue, MoveEventCue, RemoteMotion, Spline};
 use crate::sound::EmoteSounds;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer, UnitSpeeds};
 
 use super::select::{
     self, current_special, defense_anim, is_swing_id, route_mounted, route_oneshot,
@@ -554,7 +552,7 @@ type UnitData = (
             Option<&'static crate::vehicle::Passenger>,
         ),
         // Created by update type 3: the stand-state seed its first pass reads.
-        Has<crate::net::FreshSpawn>,
+        Has<benilla_session::net::FreshSpawn>,
         // The unit's anim-kit effects: its effect list's kit anims (`0x71f560`, `0x71e400`).
         Option<&'static super::AnimKitEffects>,
         Option<&'static crate::entities::spell_fx::FxAttached>,
@@ -573,7 +571,7 @@ type UnitData = (
             // The last move event that re-picked (`0x73ed10`).
             Option<&'static MoveEventCue>,
             // Its display, whose model's flag gives the whole-body bit (`0x72db79`).
-            Option<&'static crate::net::NetEntity>,
+            Option<&'static benilla_session::net::NetEntity>,
             // The last packet that may re-pick.
             Option<&'static super::RepickCue>,
             // The death its destroy played.
@@ -634,7 +632,7 @@ pub(crate) struct DriveWorld<'w, 's> {
     /// The interact target, whose state emote is passed over when the row's `EmoteFlags` carry
     /// `0x2000`, and the base re-picks its set and clear call (`0x51fdaf`, `0x518db0`).
     interact: Option<Res<'w, crate::ui_session::InteractTarget>>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     /// The displays' model rows, for the whole-body flag.
     creatures: Option<Res<'w, crate::entities::Creatures>>,
     /// A vehicle's record, for its flag `0x10000`.
@@ -760,7 +758,7 @@ pub(super) fn drive_animations(
     // The units whose model still loads.
     loading: Query<
         (
-            &crate::net::NetEntity,
+            &benilla_session::net::NetEntity,
             Option<&Wielded>,
             Option<&crate::vehicle::VehicleSeatLoop>,
         ),
@@ -1607,7 +1605,9 @@ fn drive_unit(
     // The stand-state seed lasts one pass (`0x73acf1`), this one: `0x740068` seeds the previous
     // stand state past the last so the first pick enters the pose.
     if fresh_spawn {
-        commands.entity(entity).remove::<crate::net::FreshSpawn>();
+        commands
+            .entity(entity)
+            .remove::<benilla_session::net::FreshSpawn>();
         drv.anim_stand_state = 10;
     }
 

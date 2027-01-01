@@ -20,10 +20,10 @@ use benilla_ui::script::{
     TalentRankView, TalentTabView, TalentView,
 };
 
-use crate::char_select::ClientState;
 use crate::net::NetHandlerApp;
 use crate::ui_action::Spells;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::char_select::ClientState;
 
 /// The talent catalog (`Talent.dbc`, `TalentTab.dbc`), absent when the client data failed to load.
 #[derive(Resource)]
@@ -281,7 +281,7 @@ pub(crate) fn enter_world(world: &mut World) {
         return;
     }
     let race_class = world
-        .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+        .query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .and_then(|s| Some((s.0.unit_race()?, s.0.unit_class()?)));

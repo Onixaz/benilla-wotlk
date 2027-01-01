@@ -202,7 +202,7 @@ impl Plugin for UiMirrorPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
         app.init_resource::<MirrorRecords>().add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
+            OnExit(benilla_session::char_select::ClientState::InWorld),
             shutdown_game.after(crate::ui_script::end_ui_session),
         );
     }

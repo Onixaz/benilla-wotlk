@@ -11,9 +11,9 @@ use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands};
 use crate::ui_action::{show_in_turn, UiError};
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands};
 
 /// The share state: the quest the last escort confirm named.
 #[derive(Resource, Default)]

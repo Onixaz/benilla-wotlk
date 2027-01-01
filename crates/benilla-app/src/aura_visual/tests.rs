@@ -227,7 +227,7 @@ fn app_with_chains() -> App {
     app.add_plugins(MinimalPlugins);
     app.add_message::<crate::creature_anim::SpellKitFx>();
     app.add_message::<crate::creature_anim::spell_visual::StateDoneKit>();
-    app.add_message::<crate::net::FieldChanged>();
+    app.add_message::<benilla_session::net::FieldChanged>();
     app.add_message::<crate::creature_anim::SpellKitSound>();
     app.add_message::<AuraProc>();
     app.add_message::<crate::creature_anim::ChainProcPlay>()
@@ -238,7 +238,7 @@ fn app_with_chains() -> App {
         .add_message::<crate::creature_anim::SpellEffectClear>()
         .add_message::<crate::creature_anim::KitEffectClear>()
         .add_message::<crate::creature_anim::UnitEffectClear>();
-    app.init_resource::<crate::net::GuidIndex>();
+    app.init_resource::<benilla_session::net::GuidIndex>();
     app.add_message::<crate::creature_anim::BaseAnimRecompute>();
     app.add_message::<crate::creature_anim::AnimKitEffectAdd>();
     app.add_message::<crate::creature_anim::SheathRequest>();
@@ -1423,7 +1423,7 @@ fn body_app() -> (App, Entity) {
         .add_systems(Update, (play_body_procs, tick_body_procs).chain());
     let unit = app
         .world_mut()
-        .spawn(crate::net::NetEntity {
+        .spawn(benilla_session::net::NetEntity {
             kind: EntityKind::Unit,
             display_id: None,
             scale: 1.0,
@@ -1479,7 +1479,7 @@ fn a_zero_ramp_fade_return_lands_on_its_due_frame() {
         .add_systems(Update, (play_body_procs, tick_body_procs).chain());
     let unit = app
         .world_mut()
-        .spawn(crate::net::NetEntity {
+        .spawn(benilla_session::net::NetEntity {
             kind: EntityKind::Unit,
             display_id: None,
             scale: 1.0,
@@ -1966,8 +1966,8 @@ fn a_pending_appear_dropped_by_a_rebuild_does_not_stay_hidden() {
 #[test]
 fn appear_gate_rejects_12340_instant_flags() {
     use crate::entities::appear_ramps;
-    use crate::net::ObjectStore;
     use benilla_protocol::{field, ObjectFields};
+    use benilla_session::net::ObjectStore;
 
     let plain = ObjectStore(ObjectFields::from_pairs(&[]));
     assert!(appear_ramps(Some(&plain), None, |_, _| true));
@@ -2054,12 +2054,12 @@ fn spawn_with_entry(app: &mut App, kind: EntityKind, entry: u32) -> Entity {
     const OBJECT_FIELD_ENTRY: u16 = 3;
     app.world_mut()
         .spawn((
-            crate::net::NetEntity {
+            benilla_session::net::NetEntity {
                 kind,
                 display_id: None,
                 scale: 1.0,
             },
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 OBJECT_FIELD_ENTRY,
                 entry,
             )])),

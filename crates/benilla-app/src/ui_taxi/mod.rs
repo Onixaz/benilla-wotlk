@@ -10,9 +10,9 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{TaxiAct, TaxiOutcome, TaxiUiState};
 
-use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 
 mod routing;
 pub(crate) use routing::ResolvedTaxiNode;
@@ -124,7 +124,7 @@ fn build_table(world: &mut World, current: u32, known: &TaxiMask) -> Option<Taxi
         .and_then(|(c, t)| c.template(t))
         .map(|t| t.group_mask);
     let expansion = world
-        .get_resource::<crate::net::AccountExpansion>()
+        .get_resource::<benilla_session::net::AccountExpansion>()
         .map_or(0, |e| e.0);
     let cat = world.get_resource::<TaxiCatalogs>()?;
     let mut known = known.clone();

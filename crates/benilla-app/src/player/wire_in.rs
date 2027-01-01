@@ -15,7 +15,7 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_movement::blend::BLENDS;
 
 use crate::creature_anim::{move_flags, wrap_pi};
-use crate::net::{
+use benilla_session::net::{
     ClientCommand, KnockBackMessage, MoveModeMessage, NetCommands, SelfCreateMover,
     SelfMoveMessage, SpeedChangeMessage, TeleportMessage, WorldportMessage,
 };
@@ -52,7 +52,7 @@ fn flush_queue(world: &mut World, halt_always: bool, unit: Option<u64>) {
     player.driven.block.flags2 &= !BLENDS;
     let unit = unit.and_then(|g| {
         world
-            .get_resource::<crate::net::GuidIndex>()
+            .get_resource::<benilla_session::net::GuidIndex>()
             .and_then(|i| i.0.get(&g).copied())
     });
     if let Some(e) = unit {
@@ -89,7 +89,7 @@ fn flush_queue(world: &mut World, halt_always: bool, unit: Option<u64>) {
     // The events are the flushed unit's own, stamped before the body changes hands.
     if let Some(cue) = player.driven.repick.take() {
         let body = unit.or_else(|| {
-            let mut q = world.query_filtered::<Entity, With<crate::net::Embodied>>();
+            let mut q = world.query_filtered::<Entity, With<benilla_session::net::Embodied>>();
             q.single(world).ok()
         });
         stamp_repick(world, body, cue);
@@ -229,7 +229,7 @@ fn hand_back_control(player: &mut Player) {
 /// control update later in the same poll wins.
 pub(crate) fn hand_back_control_at_create(world: &mut World) {
     let me = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0);
     if let Some(e) = me.and_then(|g| unit_entity(world, g)) {
         world.entity_mut(e).insert(LocalControl);
@@ -272,12 +272,12 @@ pub(crate) fn clear_deferred_control(world: &mut World) {
 /// The unit `guid` names, held as a unit (`0x4d4db0`, mask 8).
 fn unit_entity(world: &World, guid: u64) -> Option<Entity> {
     let e = *world
-        .get_resource::<crate::net::GuidIndex>()?
+        .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
     world
-        .get::<crate::net::ObjectStore>(e)
-        .is_some_and(crate::net::ObjectStore::is_unit)
+        .get::<benilla_session::net::ObjectStore>(e)
+        .is_some_and(benilla_session::net::ObjectStore::is_unit)
         .then_some(e)
 }
 
@@ -294,7 +294,7 @@ fn camera_target(world: &World) -> Option<u64> {
         .and_then(|c| c.0)
         .or_else(|| {
             world
-                .get_resource::<crate::net::SelfGuid>()
+                .get_resource::<benilla_session::net::SelfGuid>()
                 .and_then(|g| g.0)
         })
 }
@@ -367,7 +367,7 @@ fn run_control_update(world: &mut World, unit: Entity, guid: u64, allow: bool) {
 /// (`0x7290ee`-`0x7290fd`).
 pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
     let self_guid = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0);
     let Some(net) = world
         .get_resource::<NetCommands>()
@@ -393,7 +393,7 @@ pub(crate) fn mover_outgoing(world: &mut World, old: u64) {
 /// re-seat.
 pub(crate) fn mover_stored(world: &mut World, guid: u64) {
     let self_guid = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0);
     let modes = (guid != 0).then(|| unit_modes(world, guid));
     let seat = crate::vehicle::seat_of(world, guid);
@@ -430,7 +430,7 @@ fn keep_ended_path(world: &mut World, new: u64) {
         .filter(|&g| g != new)
         .and_then(|g| {
             world
-                .get_resource::<crate::net::GuidIndex>()?
+                .get_resource::<benilla_session::net::GuidIndex>()?
                 .0
                 .get(&g)
                 .copied()
@@ -474,7 +474,7 @@ pub(crate) fn queue_fall(world: &mut World) {
 /// both push 0.
 pub(crate) fn flush_for_move(world: &mut World, guid: u64) {
     let self_guid = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0);
     if world
         .get_resource::<Player>()
@@ -493,11 +493,11 @@ pub(crate) fn flush_for_move(world: &mut World, guid: u64) {
 /// time (`0x6eccf0` at `0x6ee910`).
 pub(crate) fn mover_activated(world: &mut World, guid: u64) {
     let self_guid = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0);
     let ours = self_guid == Some(guid);
     let unit = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid).copied());
     if world.get_resource::<Player>().is_none() {
         return;
@@ -695,7 +695,7 @@ fn hand_over_driven(
 /// The modes `guid`'s own word and second word hold, as the take-control edge reads them.
 fn unit_modes(world: &World, guid: u64) -> super::state::MoveModes {
     let Some(e) = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid).copied())
     else {
         return Default::default();
@@ -786,7 +786,7 @@ pub(super) fn body_update(
             Has<crate::vehicle::TransitWait>,
             Option<&mut crate::net::MoveEventCue>,
         ),
-        With<crate::net::SelfPlayer>,
+        With<benilla_session::net::SelfPlayer>,
     >,
 ) {
     let decks = super::driven::decks(&transports);
@@ -811,7 +811,7 @@ pub(super) fn body_update(
 pub(super) fn other_units_update(world: &mut World) {
     use movement_net::OwedAck;
     let self_guid = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0);
     let Some(player) = world.get_resource::<Player>() else {
         return;
@@ -829,7 +829,7 @@ pub(super) fn other_units_update(world: &mut World) {
     units.dedup();
     for guid in units {
         let unit = world
-            .get_resource::<crate::net::GuidIndex>()
+            .get_resource::<benilla_session::net::GuidIndex>()
             .and_then(|i| i.0.get(&guid).copied());
         // One whose move waits on its vehicle keeps its queue whole (`0x6ef8b5`).
         if unit.is_some_and(|e| {
@@ -1036,7 +1036,7 @@ impl OwnBody {
 /// already on its state.
 pub(crate) fn body_acks_before_the_return(world: &mut World, guid: u64) {
     let ours = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .is_some_and(|g| g.0 == Some(guid));
     let away = world
         .get_resource::<Player>()
@@ -1054,7 +1054,7 @@ pub(crate) fn body_acks_before_the_return(world: &mut World, guid: u64) {
         &Transform,
         Option<&crate::transport::TransportRider>,
         Option<&crate::vehicle::Passenger>,
-    ), With<crate::net::SelfPlayer>>();
+    ), With<benilla_session::net::SelfPlayer>>();
     let body = q
         .single(world)
         .ok()
@@ -1549,14 +1549,14 @@ fn receive(
         MessageReader<KnockBackMessage>,
     ),
     transports: super::TransportQuery,
-    index: Option<Res<crate::net::GuidIndex>>,
-    self_guid: Res<crate::net::SelfGuid>,
-    driven: Query<&crate::net::Guid, With<super::Embodied>>,
+    index: Option<Res<benilla_session::net::GuidIndex>>,
+    self_guid: Res<benilla_session::net::SelfGuid>,
+    driven: Query<&benilla_session::net::Guid, With<benilla_session::net::Embodied>>,
     own_body: Query<
         (),
         (
-            With<crate::net::SelfPlayer>,
-            Without<super::Embodied>,
+            With<benilla_session::net::SelfPlayer>,
+            Without<benilla_session::net::Embodied>,
             Without<Camera>,
         ),
     >,
@@ -1704,7 +1704,7 @@ fn apply_teleport(
 
 /// A unit's collision height becomes the granted one (`0x6e9600` writes the block's `+0xcc`).
 fn set_collision_height(world: &mut World, guid: u64, height: f32) {
-    let index = world.get_resource::<crate::net::GuidIndex>();
+    let index = world.get_resource::<benilla_session::net::GuidIndex>();
     let Some(e) = index.and_then(|i| i.0.get(&guid).copied()) else {
         return;
     };
@@ -1970,7 +1970,7 @@ pub(crate) fn movement_destroyed(world: &mut World) {
 /// (`MiscHandler.cpp:329`) and the next session never unroots, so any kept mover state persists.
 /// The reference also keeps no mover state, shutting the game down on logout.
 pub(super) fn release_on_session_end(
-    mut logouts: MessageReader<crate::net::LoggedOutMessage>,
+    mut logouts: MessageReader<benilla_session::net::LoggedOutMessage>,
     mut lost: MessageReader<crate::net::DisconnectedMessage>,
     mut player: ResMut<Player>,
 ) {
@@ -2028,8 +2028,9 @@ mod worldport_teardown_tests {
 #[cfg(test)]
 mod session_end_tests {
     use super::*;
-    use crate::net::{DisconnectedMessage, LoggedOutMessage};
+    use crate::net::DisconnectedMessage;
     use benilla_protocol::SessionEnd;
+    use benilla_session::net::LoggedOutMessage;
 
     fn harness() -> App {
         let mut app = App::new();
@@ -2209,7 +2210,7 @@ mod self_move_tests {
         let mut p = super::Player::default();
         super::apply_self_create(
             &mut p,
-            &crate::net::SelfCreateMover {
+            &benilla_session::net::SelfCreateMover {
                 transport: None,
                 flags: f::CAN_FLY | f::FLYING | f::HOVER | f::ROOT,
                 flags2: 0x2,
@@ -2222,7 +2223,7 @@ mod self_move_tests {
         assert_eq!(p.mover_pitch, 0.4);
         super::apply_self_create(
             &mut p,
-            &crate::net::SelfCreateMover {
+            &benilla_session::net::SelfCreateMover {
                 transport: None,
                 flags: MoveFlags::empty(),
                 flags2: 0,
@@ -2241,7 +2242,7 @@ mod self_move_tests {
         p.driven.block.flags = (f::FORWARD | f::LEFT).bits();
         super::apply_self_create(
             &mut p,
-            &crate::net::SelfCreateMover {
+            &benilla_session::net::SelfCreateMover {
                 transport: None,
                 flags: f::SWIMMING | f::ON_TRANSPORT,
                 flags2: 0,
@@ -2266,7 +2267,7 @@ mod self_move_tests {
             };
             super::apply_self_create(
                 &mut p,
-                &crate::net::SelfCreateMover {
+                &benilla_session::net::SelfCreateMover {
                     transport: None,
                     flags,
                     flags2,
@@ -2309,7 +2310,7 @@ mod self_move_tests {
             p.driven.deadline = 7;
             super::apply_self_create(
                 &mut p,
-                &crate::net::SelfCreateMover {
+                &benilla_session::net::SelfCreateMover {
                     transport: None,
                     flags,
                     flags2: 0,
@@ -2334,7 +2335,7 @@ mod self_move_tests {
         };
         super::apply_self_create(
             &mut p,
-            &crate::net::SelfCreateMover {
+            &benilla_session::net::SelfCreateMover {
                 transport: None,
                 flags: MoveFlags::empty(),
                 flags2: 0,
@@ -2350,9 +2351,9 @@ mod self_move_tests {
 mod control_tests {
     use super::*;
     use crate::far_sight::FarSightCamera;
-    use crate::net::{GuidIndex, ObjectStore, SelfGuid};
     use crate::vehicle::MoverGlobal;
     use benilla_protocol::field::FIELD_OBJECT_TYPE;
+    use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid};
 
     const ME: u64 = 0x0000_0000_0000_0045;
     const VEHICLE: u64 = 0xF150_0000_0000_0106;
@@ -2386,7 +2387,7 @@ mod control_tests {
         world.insert_resource(SelfGuid(Some(ME)));
         world.init_resource::<GuidIndex>();
         world.init_resource::<Player>();
-        world.init_resource::<crate::net::ControlFlag>();
+        world.init_resource::<benilla_session::net::ControlFlag>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
         hold(&mut world, ME, 0x19);
         hand_back_control_at_create(&mut world);
@@ -2623,7 +2624,7 @@ mod control_tests {
         super::super::move_queue::Queued {
             time: 10,
             event: super::super::move_queue::MoveEvent::Server(movement_net::OwedAck::Mode {
-                msg: crate::net::MoveModeMessage {
+                msg: benilla_session::net::MoveModeMessage {
                     guid: ME,
                     counter,
                     mode,
@@ -2708,7 +2709,7 @@ mod control_tests {
         let me = world.resource::<GuidIndex>().0[&ME];
         world
             .entity_mut(me)
-            .insert((Transform::default(), crate::net::SelfPlayer));
+            .insert((Transform::default(), benilla_session::net::SelfPlayer));
         world.resource_mut::<Player>().modes.flags2 = STALE;
         // Not off the mover: nothing of this runs.
         {
@@ -2750,7 +2751,7 @@ mod control_tests {
             let mut p = world.resource_mut::<Player>();
             p.driven.block.flags = benilla_movement::flags::FORWARD;
             p.driven.last_ms = Some(20);
-            let root = crate::net::MoveModeMessage {
+            let root = benilla_session::net::MoveModeMessage {
                 guid: ME,
                 counter: 3,
                 mode: MoveMode::Root,
@@ -2967,11 +2968,11 @@ mod control_tests {
     fn our_bodys_owed_acks_go_out_before_the_reins_come_back() {
         use super::super::movement_net::OwedAck;
         let (mut world, rx) = fixture();
-        world.spawn((crate::net::SelfPlayer, Transform::default()));
+        world.spawn((benilla_session::net::SelfPlayer, Transform::default()));
         hold(&mut world, VEHICLE, 0x9);
         crate::vehicle::set_active_mover(&mut world, VEHICLE);
         let root = |counter, arrival| OwedAck::Mode {
-            msg: crate::net::MoveModeMessage {
+            msg: benilla_session::net::MoveModeMessage {
                 guid: ME,
                 counter,
                 mode: MoveMode::Root,
@@ -3113,7 +3114,7 @@ mod control_tests {
         {
             let mut p = world.resource_mut::<Player>();
             p.driven.last_ms = Some(500);
-            let root = crate::net::MoveModeMessage {
+            let root = benilla_session::net::MoveModeMessage {
                 guid: ME,
                 counter: 4,
                 mode: MoveMode::Root,
@@ -3203,7 +3204,7 @@ mod control_tests {
     fn a_unit_taken_with_an_ended_path_owes_its_done_at_the_activation() {
         let (mut world, rx) = fixture();
         hold(&mut world, VEHICLE, 0x9);
-        let e = world.resource::<crate::net::GuidIndex>().0[&VEHICLE];
+        let e = world.resource::<benilla_session::net::GuidIndex>().0[&VEHICLE];
         let mut ended = benilla_movement::spline::Path {
             id: 9,
             ..Default::default()
@@ -3268,7 +3269,10 @@ mod control_tests {
         };
         // A parabolic one's stop lands it again (`0x6eae9c`).
         let landed = |world: &World| {
-            let &e = world.resource::<crate::net::GuidIndex>().0.get(&VEHICLE)?;
+            let &e = world
+                .resource::<benilla_session::net::GuidIndex>()
+                .0
+                .get(&VEHICLE)?;
             world.get::<crate::net::MoveEventCue>(e)?.1.landed
         };
         let (mut world, rx) = fixture();
@@ -3299,7 +3303,7 @@ mod control_tests {
         for live in [false, true] {
             let (mut world, _rx) = fixture();
             hold(&mut world, VEHICLE, 0x9);
-            let e = world.resource::<crate::net::GuidIndex>().0[&VEHICLE];
+            let e = world.resource::<benilla_session::net::GuidIndex>().0[&VEHICLE];
             world.entity_mut(e).insert(crate::net::UnitBody {
                 path: live.then(|| benilla_movement::spline::Path {
                     id: 3,
@@ -3320,7 +3324,7 @@ mod control_tests {
     fn the_setter_unseeds_both_movers_relay_chains() {
         let (mut world, _rx) = fixture();
         hold(&mut world, VEHICLE, 0x9);
-        let e = world.resource::<crate::net::GuidIndex>().0[&VEHICLE];
+        let e = world.resource::<benilla_session::net::GuidIndex>().0[&VEHICLE];
         let seeded = || {
             let mut m = crate::net::RemoteMotion::for_test(0.0, 0.0);
             m.relay.schedule(0, 0.0, MoveFlags::empty(), true);
@@ -3442,7 +3446,7 @@ mod control_tests {
                 p.driven.queue.enqueue(Queued {
                     time: 10,
                     event: MoveEvent::Server(OwedAck::Mode {
-                        msg: crate::net::MoveModeMessage {
+                        msg: benilla_session::net::MoveModeMessage {
                             guid: ME,
                             counter: 5,
                             mode: MoveMode::Root,
@@ -3606,7 +3610,7 @@ mod teleport_tests {
         for (flags, aboard) in [(0x8, true), (0x0, false)] {
             let mut world = World::new();
             world.spawn((
-                crate::net::Guid(DECK),
+                benilla_session::net::Guid(DECK),
                 Transform::from_xyz(10.0, 5.0, -3.0),
                 super::super::go_store(flags),
             ));
@@ -3676,9 +3680,10 @@ mod teleport_tests {
 mod handover_tests {
     use super::*;
     use crate::creature_anim::move_flags;
-    use crate::net::{Embodied, Guid};
-    use crate::net::{GuidIndex, MoveKind, UnitMoveModes};
+    use crate::net::UnitMoveModes;
     use benilla_protocol::SpeedKind;
+    use benilla_session::net::{Embodied, Guid};
+    use benilla_session::net::{GuidIndex, MoveKind};
     use crossbeam_channel::Receiver;
 
     const ME: u64 = 0x45;
@@ -3973,7 +3978,7 @@ mod handover_tests {
     /// when it was the mover (`0x7290fd`), then the store and its claim (`0x72910a`, `0x729157`).
     fn control(world: &mut World, mover: u64, allow_move: bool) {
         assert!(allow_move, "the setter stores a unit in control");
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         if mover != ME && world.resource::<Player>().foreign_mover.is_none() {
             mover_outgoing(world, ME);
         }
@@ -4101,7 +4106,7 @@ mod handover_tests {
     fn a_unit_not_the_mover_acks_its_own_changes_off_a_path() {
         let (mut app, _, eye, rx) = harness();
         let w = app.world_mut();
-        w.insert_resource(crate::net::SelfGuid(Some(ME)));
+        w.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         w.resource_mut::<GuidIndex>().0.insert(EYE, eye);
         w.entity_mut(eye).insert(crate::net::Spline {
             points: vec![[0.0; 3], [1.0, 0.0, 0.0]],
@@ -4557,7 +4562,7 @@ mod handover_tests {
         rx.try_iter()
             .filter_map(|c| match c {
                 ClientCommand::Move {
-                    kind: crate::net::MoveKind::Heartbeat,
+                    kind: benilla_session::net::MoveKind::Heartbeat,
                     flags,
                     pos,
                     ..
@@ -4684,8 +4689,8 @@ mod handover_tests {
                 pitch,
                 movement_net::ArcEdges {
                     ran: [
-                        crate::net::MoveKind::Heartbeat,
-                        crate::net::MoveKind::StartForward,
+                        benilla_session::net::MoveKind::Heartbeat,
+                        benilla_session::net::MoveKind::StartForward,
                     ]
                     .into_iter()
                     .map(|kind| movement_net::Outgoing {

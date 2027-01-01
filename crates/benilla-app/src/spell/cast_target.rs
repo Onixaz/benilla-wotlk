@@ -27,10 +27,10 @@ use super::bind_gates::{bind_gates, unit_alive};
 use super::group_relation::{GroupInputs, GroupRoster};
 use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
-use crate::net::{GuidIndex, ObjectStore, Reputations, SelfGuid, SelfPlayer};
 use crate::target::{can_assist, can_attack, Factions, Selection};
 use crate::unit_auras::UnitAuras;
 use benilla_protocol::messages::OwnerFallback;
+use benilla_session::net::{GuidIndex, ObjectStore, Reputations, SelfGuid, SelfPlayer};
 
 /// `TARGET_FLAG_*` bits of the client's targeting flag word.
 const TF_UNIT: u32 = 0x0002;
@@ -905,11 +905,11 @@ mod tests {
         // `UNIT_FIELD_FLAGS` bit 3 (player-controlled) on us alone selects the attack check's mixed
         // arm; with no catalog the reaction resolves neutral, so the enemy bit clears. Both carry
         // `UNIT_FIELD_HEALTH` (22): a store with none reads dead to the gates.
-        let me = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        let me = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_FLAGS, 1 << 3),
         ]));
-        let it = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        let it = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 0),
         ]));
@@ -1210,8 +1210,11 @@ mod tests {
     }
 
     fn rel_none() -> TargetRelations<'static> {
-        static EMPTY: Reputations =
-            Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
+        static EMPTY: Reputations = Reputations(
+            Vec::new(),
+            Vec::new(),
+            benilla_session::net::FactionSlots::ZERO,
+        );
         TargetRelations {
             target_store: None,
             target_owner_store: None,

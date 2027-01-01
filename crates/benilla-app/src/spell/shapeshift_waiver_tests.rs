@@ -15,10 +15,12 @@ use crossbeam_channel::Receiver;
 
 use super::cast_target::CastTargeting;
 use super::{CastCommit, CastLadder, TargetedBind};
-use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 use crate::ui_action::{take_refusals, CastFail, Spells};
 use crate::ui_script::live::with_world_view;
 use crate::ui_spell_info::CallReads;
+use benilla_session::net::{
+    ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer,
+};
 
 pub(super) const ME: u64 = 0x10;
 pub(super) const PET: u64 = 0xF140_0000_0000_0020;
@@ -180,7 +182,7 @@ impl Rig {
             .init_resource::<Time<Real>>()
             .init_resource::<crate::items::Items>()
             .init_resource::<crate::names::NameCache>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<crate::target::Selection>()
             .init_resource::<super::AutoSelfCast>()
             .init_resource::<super::PendingCast>()

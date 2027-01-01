@@ -17,15 +17,15 @@ pub(super) use parse::{parse_line, ParsedChat};
 pub(crate) use throttle::{drain_queued_lines, SendThrottle};
 
 use crate::creature_anim::{move_flags, MovementState};
-use crate::net::{ClientCommand, NetCommands, SelfPlayer};
 use crate::target::Selection;
+use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
 
 /// The target half of `GetSlashCmdTarget` (`ChatFrame.lua:650-658`): a bare command falls back
 /// to the selection only when it is a player. A streamed player's name is always cached.
 /// A streamed player by name, case-insensitive, for `/reaction`'s typed argument.
 fn streamed_player_named(
     name: &str,
-    index: &crate::net::GuidIndex,
+    index: &benilla_session::net::GuidIndex,
     names: &crate::names::NameCache,
 ) -> Option<u64> {
     index
@@ -54,7 +54,7 @@ fn emote_token(world: &mut World, arg: Option<&str>) -> Option<benilla_ui::scrip
     crate::ui_script::safe_world::lend(world, |s| {
         s.emote_target(arg, |guid| {
             let streamed = crate::ui_script::safe_world::with_world(|w| {
-                w.get_resource::<crate::net::GuidIndex>()
+                w.get_resource::<benilla_session::net::GuidIndex>()
                     .is_some_and(|i| i.0.contains_key(&guid))
             });
             streamed.unwrap_or(false) && !benilla_protocol::guid::is_player(guid)
@@ -106,15 +106,15 @@ pub(super) struct ChatProbes<'w, 's> {
     >,
     clock: Option<Res<'w, benilla_world::lighting::GameClock>>,
     world: benilla_world::world_point::WorldPoint<'w, 's>,
-    stores: Query<'w, 's, &'static crate::net::ObjectStore>,
-    self_store: Query<'w, 's, &'static crate::net::ObjectStore, With<SelfPlayer>>,
+    stores: Query<'w, 's, &'static benilla_session::net::ObjectStore>,
+    self_store: Query<'w, 's, &'static benilla_session::net::ObjectStore, With<SelfPlayer>>,
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Res<'w, crate::net::Reputations>,
+    reputations: Res<'w, benilla_session::net::Reputations>,
     /// `/reaction <name>`'s resolve, for a player a scripted probe cannot click.
-    guids: Res<'w, crate::net::GuidIndex>,
-    kinds: Query<'w, 's, &'static crate::net::NetEntity>,
+    guids: Res<'w, benilla_session::net::GuidIndex>,
+    kinds: Query<'w, 's, &'static benilla_session::net::NetEntity>,
     /// `/partytest raid` seats us as the leader, and the wire names a leader by guid.
-    self_guid: Res<'w, crate::net::SelfGuid>,
+    self_guid: Res<'w, benilla_session::net::SelfGuid>,
     /// Our own server spline, flying on a taxi: the emote gates read it live.
     self_spline: Query<'w, 's, &'static crate::net::Spline, With<SelfPlayer>>,
     /// Our own auto-attack target, a gate of `DoEmote`'s local play.
@@ -348,7 +348,7 @@ fn chat_arm(
                 .and_then(|e| kinds.get(e).ok())
                 .is_some_and(|n| n.kind == benilla_protocol::EntityKind::Player);
             let mut lines = Vec::new();
-            let describe = |label: &str, s: Option<&crate::net::ObjectStore>| match s {
+            let describe = |label: &str, s: Option<&benilla_session::net::ObjectStore>| match s {
                 Some(s) => format!(
                     "reaction: {label} flags 0x{:08x} (player-controlled {}) faction_tpl {:?} \
                          duel_team {} duel_arbiter 0x{:016x}",
@@ -1395,7 +1395,9 @@ pub(super) fn emote_gate(
 /// `PLAYER_FLAGS_DND` (`0x4`) off our live descriptor. Live, not mirrored, as in the reference: AFK
 /// keeps an optimistic global and DND nothing, so a second `/dnd` before the server's update
 /// re-marks where a second `/afk` clears.
-fn is_dnd(self_q: &Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>) -> bool {
+fn is_dnd(
+    self_q: &Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
+) -> bool {
     self_q
         .iter()
         .next()
@@ -1411,8 +1413,11 @@ fn auto_clear_afk(cvars: &crate::cvars::Cvars) -> bool {
 /// The leader's lanes: a party line goes out as `0x33` (`0x50d516`), a raid line as `0x27`
 /// (`0x50d412`) and a battleground line as `0x2d` (`0x50d4e9`) when we lead the party, each past
 /// its group gate.
-pub(super) fn party_lane(wire: crate::net::ChatKind, leads: bool) -> crate::net::ChatKind {
-    use crate::net::ChatKind as K;
+pub(super) fn party_lane(
+    wire: benilla_session::net::ChatKind,
+    leads: bool,
+) -> benilla_session::net::ChatKind {
+    use benilla_session::net::ChatKind as K;
     if !leads {
         return wire;
     }
@@ -1473,10 +1478,10 @@ fn speaks_language(world: &mut World, language: u32) -> bool {
             |In(language): In<u32>,
              me: Query<
                 (
-                    &crate::net::ObjectStore,
+                    &benilla_session::net::ObjectStore,
                     Option<&crate::unit_auras::UnitAuras>,
                 ),
-                With<crate::net::SelfPlayer>,
+                With<benilla_session::net::SelfPlayer>,
             >,
              actions: Option<Res<crate::ui_action::PlayerActions>>,
              spells: Option<Res<crate::ui_action::Spells>>,
@@ -1519,7 +1524,7 @@ fn world_vm(world: &World) -> Option<benilla_ui::script::UiScript> {
 /// Send `text` on `kind`, the verb's packet out in its turn.
 fn send_chat(
     world: &World,
-    kind: crate::net::ChatKind,
+    kind: benilla_session::net::ChatKind,
     target: Option<String>,
     text: Vec<u8>,
     language: Option<u32>,
@@ -1566,7 +1571,13 @@ fn clear_afk_with(
     let line = vm_string(vm, "CLEARED_AFK").unwrap_or_default();
     super::away::add_system(world, line);
     // Language 0 (`0x6d5356`), never the speaker's tongue.
-    send_chat(world, crate::net::ChatKind::Afk, None, Vec::new(), Some(0));
+    send_chat(
+        world,
+        benilla_session::net::ChatKind::Afk,
+        None,
+        Vec::new(),
+        Some(0),
+    );
     true
 }
 
@@ -1595,7 +1606,10 @@ fn set_afk_with(world: &mut World, vm: Option<&benilla_ui::script::UiScript>, ms
     if !mirror.is_afk() {
         let dnd = world
             .run_system_cached(
-                |q: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>| is_dnd(&q),
+                |q: Query<
+                    &benilla_session::net::ObjectStore,
+                    With<benilla_session::net::SelfPlayer>,
+                >| is_dnd(&q),
             )
             .unwrap_or(false);
         if dnd {
@@ -1608,7 +1622,13 @@ fn set_afk_with(world: &mut World, vm: Option<&benilla_ui::script::UiScript>, ms
         world.resource_mut::<super::away::AfkMirror>().0 = 1;
     }
     // Language 0 (`0x6dc724`), never the speaker's tongue.
-    send_chat(world, crate::net::ChatKind::Afk, None, body, Some(0));
+    send_chat(
+        world,
+        benilla_session::net::ChatKind::Afk,
+        None,
+        body,
+        Some(0),
+    );
 }
 
 /// `SendChatMessage`'s body inside the call (`0x50d170`), past the binding's type, empty-line and
@@ -1641,7 +1661,7 @@ pub(crate) fn send_chat_message(
     }
     let target_empty = send.target.as_deref().is_none_or(str::is_empty);
     let me = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0)
         .unwrap_or(0);
     // The group facts read at the call: party (`0x4fb0b0`), raid count (`[0xbeb608]`), officer
@@ -1726,7 +1746,7 @@ pub(crate) fn send_chat_message(
     // Every string reads the calling VM: the world-entry load holds the `World`'s VM outside it.
     let strings = |key: &str| vm_string(Some(vm), key);
     // AFK marks or clears and returns (`0x50d5a7`-`0x50d5ee`): no AFK clear, dead gate or tutorial.
-    if wire == crate::net::ChatKind::Afk {
+    if wire == benilla_session::net::ChatKind::Afk {
         let mirror = world
             .get_resource::<super::away::AfkMirror>()
             .copied()
@@ -1750,11 +1770,14 @@ pub(crate) fn send_chat_message(
     }
     // Every other type first clears a standing AFK (`0x50d417`-`0x50d425`), `/dnd` included.
     clear_afk_with(world, Some(vm), false);
-    let text = if wire == crate::net::ChatKind::Dnd {
+    let text = if wire == benilla_session::net::ChatKind::Dnd {
         // DND has no mirror: the live descriptor bit (`0x50d43c`).
         let dnd = world
             .run_system_cached(
-                |q: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>| is_dnd(&q),
+                |q: Query<
+                    &benilla_session::net::ObjectStore,
+                    With<benilla_session::net::SelfPlayer>,
+                >| is_dnd(&q),
             )
             .unwrap_or(false);
         let out = super::away::dnd_line(&send.text, dnd, &strings);
@@ -1776,7 +1799,7 @@ pub(crate) fn send_chat_message(
         return Some(send_text::INVALID_ESCAPE);
     };
     // Whisper, Battle.net and channel lines are throttled (`0x50d74a`-`0x50d757`).
-    use crate::net::ChatKind as K;
+    use benilla_session::net::ChatKind as K;
     if matches!(wire, K::Whisper | K::Bn | K::Channel) {
         let line = throttle::Line {
             kind: wire,
@@ -1792,8 +1815,8 @@ pub(crate) fn send_chat_message(
 }
 
 /// The lanes `SendChatMessage` sends while dead or a ghost (`0x50d643`-`0x50d67d`).
-fn speaks_while_dead(wire: crate::net::ChatKind) -> bool {
-    use crate::net::ChatKind as K;
+fn speaks_while_dead(wire: benilla_session::net::ChatKind) -> bool {
+    use benilla_session::net::ChatKind as K;
     matches!(
         wire,
         K::Whisper
@@ -1815,9 +1838,10 @@ fn speaks_while_dead(wire: crate::net::ChatKind) -> bool {
 fn self_dead_or_ghost(world: &mut World) -> bool {
     world
         .run_system_cached(
-            |q: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>| {
-                q.iter().next().is_some_and(|s| s.0.is_dead_or_ghost())
-            },
+            |q: Query<
+                &benilla_session::net::ObjectStore,
+                With<benilla_session::net::SelfPlayer>,
+            >| { q.iter().next().is_some_and(|s| s.0.is_dead_or_ghost()) },
         )
         .unwrap_or(false)
 }
@@ -1875,7 +1899,7 @@ mod party_test_raid_tests {
         world.init_resource::<crate::names::NameCache>();
         party_test_raid(&mut world, Some(0x19));
         let (tx, _rx) = crossbeam_channel::unbounded();
-        let commands = crate::net::NetCommands(tx);
+        let commands = benilla_session::net::NetCommands(tx);
         let group = world.resource::<crate::ui_party::GroupState>();
         let names = world.resource::<crate::names::NameCache>();
         assert_eq!(group.members.len(), 24, "every synthetic member, us aside");

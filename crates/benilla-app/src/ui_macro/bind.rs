@@ -14,10 +14,10 @@ use benilla_ui::script::{
 };
 
 use crate::items::{Items, RandomProperties};
-use crate::net::NetCommands;
 use crate::ui_action::ActionSlots;
 use crate::ui_chat::commands::SlashCommands;
 use crate::ui_items::ObjectLookup;
+use benilla_session::net::NetCommands;
 
 use super::run::{self, ItemAt, MacroLookups, Program};
 use super::{BoundSpell, MacroBoundSpells};
@@ -100,7 +100,7 @@ pub(crate) fn drop_spell_names(world: &World, names: &[String]) {
     };
     let objects = crate::ui_items::WorldObjects(world);
     let me = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|s| s.0)
         .and_then(|guid| objects.object(guid));
     if let (Some(me), Some(items), Some(commands)) = (
@@ -410,7 +410,7 @@ fn find(world: &mut World, script: &mut UiScript, index: u32) -> bool {
                 .map(|(bar, spells)| crate::ui_pet_book::named_slots(bar, spells));
             let objects = crate::ui_items::WorldObjects(world);
             let me = world
-                .get_resource::<crate::net::SelfGuid>()
+                .get_resource::<benilla_session::net::SelfGuid>()
                 .and_then(|s| s.0)
                 .and_then(|guid| objects.object(guid));
             let held = match (

@@ -9,7 +9,8 @@ use benilla_ui::script::{EquipmentSetRequest, EquipmentSetView, UiScript};
 use bevy::prelude::*;
 
 use super::PlayerActions;
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp};
+use crate::net::NetHandlerApp;
+use benilla_session::net::{ClientCommand, NetCommands};
 
 pub(super) fn register(app: &mut App) {
     app.net_handler(SessionEventKind::EquipmentSetList, on_equipment_set_list)

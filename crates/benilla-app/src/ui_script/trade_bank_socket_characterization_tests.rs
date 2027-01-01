@@ -16,7 +16,7 @@ use crossbeam_channel::Receiver;
 use super::characterization_tests::{
     name_answer, npc_create, pin, player_create_with, Rig, Seen, ME, OBJECT_TYPE_PLAYER,
 };
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 /// The player we trade with, a human like us.
 const PARTNER: u64 = 0x0000_0000_0000_0777;
@@ -99,7 +99,7 @@ fn with_partner(rig: &mut Rig) {
     );
     let world = rig.app.world_mut();
     let entity = world
-        .resource::<crate::net::GuidIndex>()
+        .resource::<benilla_session::net::GuidIndex>()
         .0
         .get(&PARTNER)
         .copied();
@@ -127,7 +127,12 @@ fn open_vault(rig: &mut Rig) {
     rig.packets(vec![npc_create(VAULT, 0x80_0000)], 2);
     {
         let world = rig.app.world_mut();
-        let net = crate::net::NetCommands(world.resource::<crate::net::NetCommands>().0.clone());
+        let net = benilla_session::net::NetCommands(
+            world
+                .resource::<benilla_session::net::NetCommands>()
+                .0
+                .clone(),
+        );
         world
             .non_send_resource_mut::<crate::ui_guild_bank::GuildBankState>()
             .talk(VAULT, &net);

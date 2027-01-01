@@ -8,7 +8,8 @@ use benilla_ui::script::UnitState;
 use bevy::prelude::*;
 
 use crate::names::NameCache;
-use crate::net::{GuidIndex, NetCommands, NetHandlerApp};
+use crate::net::NetHandlerApp;
+use benilla_session::net::{GuidIndex, NetCommands};
 
 /// Each unit's `(master looter, looter)` guids, 0 for none.
 #[derive(Resource, Default)]

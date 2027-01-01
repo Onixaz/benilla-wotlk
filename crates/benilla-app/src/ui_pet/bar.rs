@@ -21,11 +21,11 @@ use super::{PetBar, PetUnit};
 pub(crate) struct PetSlotWalk<'w, 's> {
     objects: crate::net::Objects<'w, 's>,
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     /// The group, for the reaction's party rung; a harness without it has no group.
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     items: Option<Res<'w, crate::items::Items>>,
-    commands: Option<Res<'w, crate::net::NetCommands>>,
+    commands: Option<Res<'w, benilla_session::net::NetCommands>>,
     combo: Option<Res<'w, crate::spell::ComboPoints>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     /// `predictedHealth` and `predictedPower`, the walk's power leg's.
@@ -33,9 +33,9 @@ pub(crate) struct PetSlotWalk<'w, 's> {
     /// The map, for the walk's place legs, and `Map.dbc` for its map legs.
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
     maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
-    control: Option<Res<'w, crate::net::ControlFlag>>,
+    control: Option<Res<'w, benilla_session::net::ControlFlag>>,
     /// The active player, the target leg's `autoSelfCast` unit.
-    me: Option<Res<'w, crate::net::SelfGuid>>,
+    me: Option<Res<'w, benilla_session::net::SelfGuid>>,
     self_cast: Option<Res<'w, crate::spell::AutoSelfCast>>,
     names: Option<Res<'w, crate::names::NameCache>>,
 }
@@ -49,7 +49,7 @@ pub(crate) struct WalkLent<'a> {
 }
 
 impl crate::spell::usable::UnitStoreLookup for PetUnit<'_, '_> {
-    fn store(&self, guid: u64) -> Option<&crate::net::ObjectStore> {
+    fn store(&self, guid: u64) -> Option<&benilla_session::net::ObjectStore> {
         PetUnit::store(self, guid)
     }
 
@@ -68,7 +68,7 @@ impl PetSlotWalk<'_, '_> {
         spell_id: u32,
         d: &benilla_formats::SpellDisplay,
         spells: Option<&Spells>,
-        pet: &crate::net::ObjectStore,
+        pet: &benilla_session::net::ObjectStore,
         pet_unit: &PetUnit,
         cooldowns: &crate::spell::Cooldowns,
     ) -> bool {

@@ -77,7 +77,7 @@ pub(crate) fn clear_virtual_item_on_left_click(world: &mut World) {
 fn focused_plate_entity(world: &mut World) -> Option<Entity> {
     let guid = crate::ui_script::safe_world::lend(world, |s| s.nameplate_focus()).flatten()?;
     world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|index| index.0.get(&guid).copied())
 }
 
@@ -434,7 +434,7 @@ fn skin_cast_step(
 fn skin_arm_loot_step(
     mut loot: ResMut<crate::ui_loot::LootState>,
     mut latch: ResMut<crate::ui_loot::LootLatch>,
-    net: Res<crate::net::NetCommands>,
+    net: Res<benilla_session::net::NetCommands>,
     cfg: Res<crate::ui_loot::LootConfig>,
     script: Option<NonSend<benilla_ui::script::UiScript>>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
@@ -492,7 +492,7 @@ pub(crate) struct SkinInputs<'w, 's> {
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     range_units: crate::spell::RangeUnits<'w, 's>,
     factions: Option<Res<'w, super::ring::Factions>>,
-    reputations: Res<'w, crate::net::Reputations>,
+    reputations: Res<'w, benilla_session::net::Reputations>,
     /// The group, for the reaction's party rung; none without the party plugin.
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     names: Option<Res<'w, crate::names::NameCache>>,
@@ -1423,7 +1423,7 @@ impl Dispatch<'_, '_> {
             {
                 debug!("right-click interact: {guid:#x} (a player vehicle with a free seat)");
                 let _ = self.seam.net.0.send(ClientCommand::Vehicle(
-                    crate::net::VehicleCommand::ByGuid {
+                    benilla_session::net::VehicleCommand::ByGuid {
                         opcode: benilla_protocol::messages::opcode::CMSG_PLAYER_VEHICLE_ENTER,
                         guid,
                     },
@@ -1897,7 +1897,7 @@ pub(crate) fn act_on_interact(world: &mut World) {
 fn interact_step(
     mut requests: MessageReader<Interact>,
     mut selection: ResMut<Selection>,
-    kinds: Query<(&Guid, &crate::net::NetEntity)>,
+    kinds: Query<(&Guid, &benilla_session::net::NetEntity)>,
     mut set: ParamSet<(cursor_mode::CursorInputs, Dispatch)>,
 ) -> bool {
     use benilla_protocol::EntityKind;
@@ -1957,7 +1957,7 @@ fn setter_takes_step(setter: scan::SetterInputs) -> bool {
 fn right_click_entity_step(
     In(entity): In<Entity>,
     mut selection: ResMut<Selection>,
-    kinds: Query<(&Guid, &crate::net::NetEntity)>,
+    kinds: Query<(&Guid, &benilla_session::net::NetEntity)>,
     mut set: ParamSet<(cursor_mode::CursorInputs, Dispatch)>,
 ) {
     use benilla_protocol::EntityKind;
@@ -1998,8 +1998,8 @@ pub(super) fn act_on_arrival(world: &mut World) {
 /// [`act_on_arrival`]'s body: what it raises fires as the step returns.
 fn act_on_arrival_body(
     mut dispatch: Dispatch,
-    index: Res<crate::net::GuidIndex>,
-    kinds: Query<&crate::net::NetEntity>,
+    index: Res<benilla_session::net::GuidIndex>,
+    kinds: Query<&benilla_session::net::NetEntity>,
 ) {
     use crate::player::{ApproachVerb, Subject};
     use benilla_protocol::EntityKind;
@@ -3140,7 +3140,7 @@ mod tests {
     /// (`0x5278c0`).
     #[test]
     fn an_object_hit_never_deselects_but_empty_world_does() {
-        use crate::net::NetCommands;
+        use benilla_session::net::NetCommands;
         use bevy::ecs::system::RunSystemOnce;
 
         const HELD: u64 = 0xF00D;
@@ -3203,7 +3203,7 @@ mod tests {
         );
     }
 
-    use crate::net::{ClientCommand, NetCommands, ObjectStore};
+    use benilla_session::net::{ClientCommand, NetCommands, ObjectStore};
     use bevy::ecs::system::RunSystemOnce;
 
     const F_HEALTH: u16 = benilla_protocol::field::FIELD_UNIT_HEALTH;
@@ -3233,7 +3233,7 @@ mod tests {
         world.init_resource::<crate::creature_anim::GestureQueue>();
         world.init_resource::<crate::go_templates::GameObjectTemplates>();
         world.init_resource::<crate::items::Items>();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<crate::ui_action::PlayerActions>();
         world.init_resource::<crate::ui_action::LearnedAbilities>();
         world.init_non_send_resource::<crate::ui_quest::QuestGiver>();
@@ -3253,7 +3253,7 @@ mod tests {
         world.init_resource::<Time>();
         world.init_resource::<crate::player::Player>();
         world.init_resource::<Messages<Interact>>();
-        world.init_resource::<crate::net::Reputations>();
+        world.init_resource::<benilla_session::net::Reputations>();
         world.init_resource::<crate::ui_loot::LootConfig>();
         world.init_resource::<crate::ui_trainer::TrainerAsked>();
         world.init_resource::<Messages<DeselectGuid>>();
@@ -3401,7 +3401,7 @@ mod tests {
         let (mut world, unit, rx) = walking_world(Vec3::new(2.5, 0.0, 0.0), false);
         let me = me_of(&mut world);
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
         match target {
@@ -3470,7 +3470,7 @@ mod tests {
                 });
             }
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(VEHICLE, vehicle);
         }
@@ -3486,7 +3486,7 @@ mod tests {
 
     /// The press pick over `unit`, classified as the hover would be.
     fn press_over(world: &mut World, unit: Entity) -> PressPick {
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         let guid = world.get::<Guid>(unit).unwrap().0;
         world
             .run_system_once(move |inputs: cursor_mode::CursorInputs| {
@@ -3558,10 +3558,10 @@ mod tests {
                     (FIELD_UNIT_FACTIONTEMPLATE, template),
                 ];
                 let creator = world.spawn(store(&fields)).id();
-                let mut index = world.resource_mut::<crate::net::GuidIndex>();
+                let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
                 index.0.insert(CREATOR, creator);
             }
-            world.insert_resource(crate::net::SelfGuid(Some(ME)));
+            world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
             let cursor = world
                 .run_system_once(move |inputs: cursor_mode::CursorInputs| {
                     let object = HoveredObject {
@@ -3648,7 +3648,7 @@ mod tests {
             (FIELD_UNIT_CHARMEDBY, ME as u32),
         ]);
         let existing = world
-            .resource::<crate::net::GuidIndex>()
+            .resource::<benilla_session::net::GuidIndex>()
             .0
             .get(&viewed)
             .copied();
@@ -3659,7 +3659,7 @@ mod tests {
             None => {
                 let e = world.spawn((Guid(viewed), unit)).id();
                 world
-                    .resource_mut::<crate::net::GuidIndex>()
+                    .resource_mut::<benilla_session::net::GuidIndex>()
                     .0
                     .insert(viewed, e);
             }
@@ -4157,7 +4157,7 @@ mod tests {
                 Guid(VENDOR),
                 store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100), (F_NPC_FLAGS, 0x80)]),
                 Transform::from_translation(at),
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
@@ -4165,7 +4165,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(VENDOR, vendor);
         (world, vendor, rx)
@@ -4321,7 +4321,7 @@ mod tests {
                 Guid(CHEST),
                 store(&[(GO_TYPE_FIELD, go_type << 8)]),
                 Transform::from_translation(at),
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::GameObject,
                     display_id: None,
                     scale: 1.0,
@@ -4329,7 +4329,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(CHEST, object);
         object
@@ -4550,7 +4550,7 @@ mod tests {
                 Guid(WOLF),
                 store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100)]),
                 Transform::from_xyz(3.0, 0.0, 0.0),
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
@@ -4988,14 +4988,16 @@ mod tests {
                 .unwrap()
                 .0;
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(WOLF, wolf);
-            world.entity_mut(wolf).insert(crate::net::NetEntity {
-                kind: benilla_protocol::EntityKind::Unit,
-                display_id: None,
-                scale: 1.0,
-            });
+            world
+                .entity_mut(wolf)
+                .insert(benilla_session::net::NetEntity {
+                    kind: benilla_protocol::EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                });
             if engaged {
                 world.entity_mut(me).insert(Engaged(WOLF));
             } else {
@@ -5093,7 +5095,7 @@ mod tests {
                 Guid(WOLF),
                 store(&[(F_HEALTH, 100), (F_MAXHEALTH, 100)]),
                 Transform::from_xyz(0.0, 0.0, -z),
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
@@ -5101,7 +5103,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(WOLF, wolf);
         *world.resource_mut::<PressPick>() = PressPick {
@@ -5450,7 +5452,7 @@ mod tests {
                 Guid(BODY),
                 store(&[(F_HEALTH, 0), (F_MAXHEALTH, 100), (F_DYNAMIC_FLAGS, 0x1)]),
                 Transform::from_xyz(0.0, 0.0, -at),
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
@@ -5458,7 +5460,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(BODY, body);
         let corpse = world
@@ -5978,8 +5980,8 @@ mod tests {
     #[test]
     fn a_mounted_skin_click_refuses_through_the_cast_failure_path() {
         use crate::creature_anim::move_flags::FLYING;
-        use crate::net::NetEntity;
         use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        use benilla_session::net::NetEntity;
         use benilla_ui::script::UiScript;
         const SKIN: u32 = 8613;
         const DEAD: u64 = 0xF130_0000_0000_00AA;
@@ -6000,7 +6002,7 @@ mod tests {
         ));
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         world.insert_resource(NetCommands(tx));
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         world.init_resource::<crate::names::NameCache>();
         world.init_resource::<crate::ui_script::UiClock>();
         world.init_resource::<crate::ui_cast::UnitCasts>();
@@ -6013,7 +6015,7 @@ mod tests {
         world.init_resource::<crate::spell::cast_target::AutoSelfCast>();
         world.init_resource::<crate::ui_action::RefusalsSeen>();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
         world
@@ -6061,7 +6063,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(DEAD, dead);
         *world.resource_mut::<PressPick>() = PressPick {
@@ -6135,9 +6137,9 @@ mod tests {
         Entity,
         Entity,
     ) {
-        use crate::net::NetEntity;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        use benilla_session::net::NetEntity;
         use benilla_ui::script::UiScript;
         use std::collections::HashMap;
         const DEAD: u64 = 0xF130_0000_0000_00AA;
@@ -6157,7 +6159,7 @@ mod tests {
         ));
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         world.insert_resource(NetCommands(tx));
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         world.init_resource::<crate::names::NameCache>();
         world.init_resource::<crate::ui_script::UiClock>();
         world.init_resource::<crate::ui_cast::UnitCasts>();
@@ -6171,7 +6173,7 @@ mod tests {
         world.init_resource::<crate::spell::cast_target::AutoDismount>();
         world.init_resource::<crate::ui_action::RefusalsSeen>();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
         world
@@ -6225,7 +6227,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(DEAD, dead);
         *world.resource_mut::<PressPick>() = PressPick {
@@ -6664,13 +6666,13 @@ mod tests {
         at: Vec3,
         range_max: Option<f32>,
     ) -> (World, crossbeam_channel::Receiver<ClientCommand>, u64) {
-        use crate::net::NetEntity;
         use crate::spell::targeting::corpse_fixture as fx;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::field::{
             FIELD_CORPSE_BYTES_1, FIELD_CORPSE_DYNAMIC_FLAGS, FIELD_CORPSE_FLAGS,
             FIELD_CORPSE_ITEM, FIELD_OBJECT_TYPE,
         };
+        use benilla_session::net::NetEntity;
         use benilla_ui::script::UiScript;
         use std::collections::HashMap;
         const REMOVE_INSIGNIA: u32 = 22027;
@@ -6694,7 +6696,7 @@ mod tests {
         ));
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         world.insert_resource(NetCommands(tx));
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         world.insert_resource(fx::factions());
         world.init_resource::<crate::names::NameCache>();
         world.init_resource::<crate::ui_script::UiClock>();
@@ -6709,7 +6711,7 @@ mod tests {
         world.init_resource::<crate::spell::cast_target::AutoDismount>();
         world.init_resource::<crate::ui_action::RefusalsSeen>();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
         world
@@ -6761,7 +6763,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(CORPSE, corpse);
         *world.resource_mut::<PressPick>() = PressPick {
@@ -6963,12 +6965,12 @@ mod tests {
     /// (`MouseoverGuid`), missing object, and tainted caller.
     #[test]
     fn interact_unit_covers_token_name_go_mouseover_missing_and_taint() {
-        use crate::net::NetEntity;
         use benilla_protocol::field::{
             FIELD_CORPSE_DYNAMIC_FLAGS, FIELD_GAMEOBJECT_BYTES_1, FIELD_OBJECT_ENTRY,
             FIELD_OBJECT_TYPE, FIELD_UNIT_NPC_FLAGS,
         };
         use benilla_protocol::EntityKind;
+        use benilla_session::net::NetEntity;
         use benilla_ui::script::UiScript;
 
         const VENDOR_GUID: u64 = 0xF130_0000_0001_0001;
@@ -7068,7 +7070,7 @@ mod tests {
             ))
             .id();
         {
-            let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
+            let index = &mut world.resource_mut::<benilla_session::net::GuidIndex>().0;
             index.insert(VENDOR_GUID, vendor);
             index.insert(GOSSIP_GUID, gossip);
             index.insert(CHEST_GUID, chest);
@@ -7225,13 +7227,13 @@ mod tests {
     /// right click still runs.
     #[test]
     fn an_interact_unit_hands_a_gameobject_or_corpse_to_the_targeting_cursor() {
-        use crate::net::NetEntity;
         use crate::spell::targeting::corpse_fixture as fx;
         use benilla_protocol::field::{
             FIELD_CORPSE_BYTES_1, FIELD_CORPSE_DYNAMIC_FLAGS, FIELD_GAMEOBJECT_BYTES_1,
             FIELD_OBJECT_TYPE,
         };
         use benilla_protocol::EntityKind;
+        use benilla_session::net::NetEntity;
 
         const CHEST: u64 = 0xF110_0000_0003_0001;
         const OPENING: u32 = 3365;
@@ -7259,7 +7261,7 @@ mod tests {
             world.insert_resource(NetCommands(tx));
             world.insert_resource(fx::factions());
             world.insert_resource(fx::spells());
-            world.insert_resource(crate::net::Reputations::default());
+            world.insert_resource(benilla_session::net::Reputations::default());
             world.init_resource::<crate::spell::PendingCast>();
             world.init_resource::<crate::spell::Cooldowns>();
             world.init_resource::<crate::spell::SpellModifiers>();
@@ -7301,7 +7303,7 @@ mod tests {
                 ))
                 .id();
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(guid, object);
             world.resource_mut::<crate::spell::SpellTargeting>().enter(

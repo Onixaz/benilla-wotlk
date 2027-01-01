@@ -11,7 +11,7 @@ use benilla_protocol::messages::{
 use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 
 use super::characterization_tests::{npc_create, self_values, Rig, ME, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 const QUEST: u32 = 7;
 const ITEM: u32 = 5000;
@@ -20,7 +20,8 @@ const ITEM_GUID: u64 = 0x4000_0000_0000_0100;
 /// The commands sent from here on.
 fn tap(rig: &mut Rig) -> crossbeam_channel::Receiver<ClientCommand> {
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rx
 }
 
@@ -184,18 +185,21 @@ fn the_abandon_and_the_push_need_our_player_object() {
     let guid = rig
         .app
         .world_mut()
-        .resource_mut::<crate::net::SelfGuid>()
+        .resource_mut::<benilla_session::net::SelfGuid>()
         .0
         .take();
     assert_eq!(guid, Some(ME));
     call(&mut rig, VERBS);
     assert!(sent(&rx, VERB_SENDS).is_empty(), "no active guid");
-    rig.app.world_mut().resource_mut::<crate::net::SelfGuid>().0 = guid;
+    rig.app
+        .world_mut()
+        .resource_mut::<benilla_session::net::SelfGuid>()
+        .0 = guid;
     // The active guid names no held object.
     let entity = rig
         .app
         .world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .remove(&ME)
         .expect("our player is held");
@@ -203,7 +207,7 @@ fn the_abandon_and_the_push_need_our_player_object() {
     assert!(sent(&rx, VERB_SENDS).is_empty(), "no object for the guid");
     rig.app
         .world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(ME, entity);
     // The rows and the mark stood all along: the same calls send with the player held.

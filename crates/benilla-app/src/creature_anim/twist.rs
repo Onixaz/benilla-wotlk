@@ -79,7 +79,7 @@ fn key_bone_pitch(
     unit: Entity,
     vehicles: &Query<(
         &crate::vehicle::Vehicle,
-        Has<crate::net::ActiveMover>,
+        Has<benilla_session::net::ActiveMover>,
         Option<&crate::net::RemoteMotion>,
     )>,
     tables: Option<&crate::vehicle::VehicleTables>,
@@ -114,10 +114,10 @@ pub(super) fn apply_body_twist(
     anchors: Query<&benilla_world::rig_anim::RigAnchor>,
     parents: Query<&ChildOf>,
     locals: Query<&Transform>,
-    stores: Query<&crate::net::ObjectStore>,
+    stores: Query<&benilla_session::net::ObjectStore>,
     vehicles: Query<(
         &crate::vehicle::Vehicle,
-        Has<crate::net::ActiveMover>,
+        Has<benilla_session::net::ActiveMover>,
         Option<&crate::net::RemoteMotion>,
     )>,
     tables: Option<Res<crate::vehicle::VehicleTables>>,

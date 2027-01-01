@@ -219,7 +219,7 @@ pub(super) fn pump_emitters(
 fn follow_and_release_emitters(
     mut doodads: RemovedComponents<benilla_world::doodad_anim::DoodadAnimHost>,
     mut gos: RemovedComponents<crate::go_anim::GoAnim>,
-    mut disabled: RemovedComponents<crate::net::Guid>,
+    mut disabled: RemovedComponents<benilla_session::net::Guid>,
     // A transport's model fires the doodad keys too ([`crate::scene_keys`]).
     mut transports: RemovedComponents<Transport>,
     owners: Owners,

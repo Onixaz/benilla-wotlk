@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use crate::net::{ClientCommand, Guid, GuidIndex, ObjectStore, SelfPlayer};
+use benilla_session::net::{ClientCommand, Guid, GuidIndex, ObjectStore, SelfPlayer};
 
 use super::Selection;
 
@@ -32,7 +32,7 @@ impl RosterTarget<'_, '_> {
         selection: &mut ResMut<Selection>,
         group: Option<&crate::ui_party::GroupState>,
         held: impl Fn(Entity) -> bool,
-        net: &crate::net::NetCommands,
+        net: &benilla_session::net::NetCommands,
     ) {
         let Some(guid) = selection.guid else {
             return;
@@ -93,7 +93,7 @@ mod tests {
     fn world() -> (World, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut world = World::new();
-        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(benilla_session::net::NetCommands(tx));
         world.init_resource::<GuidIndex>();
         world.init_resource::<Selection>();
         let mut group = crate::ui_party::GroupState::default();
@@ -127,7 +127,7 @@ mod tests {
                  roster: RosterTarget,
                  group: Res<crate::ui_party::GroupState>,
                  held: Query<(), With<Guid>>,
-                 net: Res<crate::net::NetCommands>| {
+                 net: Res<benilla_session::net::NetCommands>| {
                     roster.follow(&mut selection, Some(&group), |e| held.contains(e), &net);
                 },
             )

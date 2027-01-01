@@ -14,8 +14,8 @@ use bevy::prelude::*;
 use benilla_protocol::messages::{ObjectType, OwnerFallback};
 
 use super::cast_target::TargetRelations;
-use crate::net::{ObjectStore, SelfGuid};
 use crate::ui_party::{raid_row_guids, GroupState};
+use benilla_session::net::{ObjectStore, SelfGuid};
 
 /// `UNIT_FIELD_FLAGS & 0x8`, `UNIT_FLAG_PLAYER_CONTROLLED` (vmangos `UnitDefines.h:548`), which
 /// both predicates test on both units.
@@ -218,13 +218,13 @@ pub(crate) mod fixture {
 mod tests {
     use super::fixture::*;
     use super::*;
-    use crate::net::Reputations;
     use crate::spell::cast_target::{
         cast_target_mask, resolve_cast_target, unit_binds, CastCandidates, CastWireTarget,
     };
     use crate::spell::targeting::corpse_fixture as fx;
     use benilla_formats::SpellDisplay;
     use benilla_protocol::messages::GroupMemberEntry;
+    use benilla_session::net::Reputations;
     use bevy::ecs::system::RunSystemOnce;
 
     const ME: u64 = 1;

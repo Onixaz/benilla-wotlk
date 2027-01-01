@@ -36,9 +36,9 @@ use benilla_formats::{DeathThudCatalog, FootstepCatalog};
 
 use crate::creature_anim::AnimSoundEvent;
 use crate::entities::Creatures;
-use crate::net::NetEntity;
 use crate::unit_liquid::UnitLiquids;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::NetEntity;
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 

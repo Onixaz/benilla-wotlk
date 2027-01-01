@@ -19,7 +19,8 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp, SelfPlayer};
+use crate::net::NetHandlerApp;
+use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
 
 /// The movie tables; empty without client data.
 #[derive(Resource, Default)]

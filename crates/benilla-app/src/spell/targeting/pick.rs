@@ -17,11 +17,11 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::SpellTargeting;
-use crate::net::{Guid, GuidIndex, ObjectStore, Reputations, SelfGuid, SelfPlayer};
 use crate::spell::bind_gates::unit_alive;
 use crate::spell::cast_target::{owner_store, TargetRelations};
 use crate::spell::group_relation::{GroupInputs, GroupRoster};
 use crate::target::Factions;
+use benilla_session::net::{Guid, GuidIndex, ObjectStore, Reputations, SelfGuid, SelfPlayer};
 
 /// Flags `0x8` and `0x10`, which the pick's unit and player arms test and the flag builder sets
 /// together (`or esi,0x18`) for a word with unit bits.
@@ -317,11 +317,11 @@ impl PickChecks<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::{GuidIndex, Reputations};
     use crate::spell::group_relation::publish_group_roster;
     use crate::spell::targeting::corpse_fixture as fx;
     use benilla_protocol::messages::GroupMemberEntry;
     use benilla_protocol::ObjectFields;
+    use benilla_session::net::{GuidIndex, Reputations};
     use bevy::ecs::system::RunSystemOnce;
 
     /// Absolute descriptor indices: `OBJECT_FIELD_TYPE`, `UNIT_FIELD_HEALTH`,
@@ -588,7 +588,7 @@ mod tests {
         world.insert_resource(SelfGuid(Some(1)));
         let me = world
             .spawn((
-                crate::net::SelfPlayer,
+                benilla_session::net::SelfPlayer,
                 Guid(1),
                 GlobalTransform::default(),
                 unit(&[(TYPE, PLAYER_TYPE), (TEMPLATE, 1), (FLAGS, 0x8)]),

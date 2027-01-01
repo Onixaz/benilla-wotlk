@@ -389,8 +389,9 @@ fn the_spell_level_is_the_skill_rank_or_the_pet_level_over_five() {
         max_level: 70,
         ..Default::default()
     };
-    let store =
-        |skill: u32| crate::net::ObjectStore(ObjectFields::from_pairs(&player_skill_fields(skill)));
+    let store = |skill: u32| {
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&player_skill_fields(skill)))
+    };
     // The rank value is 5 per level, capped at maxLevel * 5 (`0x6dc330`, `0x71aa70`).
     assert_eq!(
         player_spell_level(
@@ -468,7 +469,7 @@ fn unit_cast_facts_take_the_pet_number_and_the_active_players_slot() {
         slot_guid[1],
     ];
     pairs.extend(player_skill_fields(400));
-    let player = crate::net::ObjectStore(ObjectFields::from_pairs(&pairs));
+    let player = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&pairs));
     let catalog = SkillLineCatalog::from_spell_lines([(SPELL, LINE)]);
     let def = spell(0x2, 0);
     let objects = objs.get();
@@ -595,7 +596,7 @@ fn the_player_rank_swaps_to_the_worn_weapons_skill_spell() {
         pairs
     };
     let level = |pairs: &[(u16, u32)], def: &SpellDisplay, cat: &SpellCatalog, items: &Items| {
-        let store = crate::net::ObjectStore(ObjectFields::from_pairs(pairs));
+        let store = benilla_session::net::ObjectStore(ObjectFields::from_pairs(pairs));
         player_spell_level(
             def,
             SPELL,
@@ -610,7 +611,7 @@ fn the_player_rank_swaps_to_the_worn_weapons_skill_spell() {
     // Swords 350 over five is 70, not the spell's own line's 200 over five (40).
     assert_eq!(level(&with_sword(15), &wanted, &bare, &items), 70);
     // Without the catalog there is no swap: the spell's own line.
-    let store = crate::net::ObjectStore(ObjectFields::from_pairs(&with_sword(15)));
+    let store = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&with_sword(15)));
     assert_eq!(
         player_spell_level(
             &wanted,
@@ -702,7 +703,7 @@ fn the_cast_time_test_reads_the_units_own_rank() {
         let mut pairs = player_skill_fields(100).to_vec();
         pairs.push((f::FIELD_OBJECT_TYPE, object_type));
         pairs.push((f::FIELD_UNIT_LEVEL, 70));
-        crate::net::ObjectStore(ObjectFields::from_pairs(&pairs))
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&pairs))
     };
     let (creature, player) = (unit(0x9), unit(0x19));
     let level = |store, own| unit_spell_level(&def, store, own, Some(&catalog), None, None);

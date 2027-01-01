@@ -98,13 +98,13 @@ fn pack(out: &mut Vec<u8>, src: &[u8]) {
 /// player name cache's record with no query, and no guid or no record the global `missing`.
 fn token_name(world: &World, vm: &UiScript, guid: u64, missing: &str) -> String {
     let entity = (guid != 0)
-        .then(|| world.get_resource::<crate::net::GuidIndex>())
+        .then(|| world.get_resource::<benilla_session::net::GuidIndex>())
         .flatten()
         .and_then(|i| i.0.get(&guid).copied());
     let unit = entity.filter(|&e| {
         world
-            .get::<crate::net::ObjectStore>(e)
-            .is_some_and(crate::net::ObjectStore::is_unit)
+            .get::<benilla_session::net::ObjectStore>(e)
+            .is_some_and(benilla_session::net::ObjectStore::is_unit)
     });
     if let Some(unit) = unit {
         return unit_name(world, vm, unit, guid, true);
@@ -135,15 +135,15 @@ fn unit_name(world: &World, vm: &UiScript, unit: Entity, guid: u64, follow: bool
         });
     let names = world
         .get_resource::<crate::names::NameCache>()
-        .zip(world.get_resource::<crate::net::NetCommands>());
+        .zip(world.get_resource::<benilla_session::net::NetCommands>());
     if let Some(caster) = caster {
         let in_view = world
-            .get_resource::<crate::net::GuidIndex>()
+            .get_resource::<benilla_session::net::GuidIndex>()
             .and_then(|i| i.0.get(&caster).copied())
             .filter(|&e| {
                 world
-                    .get::<crate::net::ObjectStore>(e)
-                    .is_some_and(crate::net::ObjectStore::is_unit)
+                    .get::<benilla_session::net::ObjectStore>(e)
+                    .is_some_and(benilla_session::net::ObjectStore::is_unit)
             });
         if let Some(e) = in_view {
             return unit_name(world, vm, e, caster, false);
@@ -165,7 +165,7 @@ fn unit_name(world: &World, vm: &UiScript, unit: Entity, guid: u64, follow: bool
     }
     names
         .and_then(|(names, net)| {
-            let store = world.get::<crate::net::ObjectStore>(unit);
+            let store = world.get::<benilla_session::net::ObjectStore>(unit);
             super::super::combat::object_name(guid, store, names, net)
         })
         .unwrap_or_else(|| vm.unknown_being())
@@ -200,7 +200,7 @@ fn combat_string(vm: &UiScript, key: &str) -> String {
 /// (`0x4f7290`).
 fn self_drunkness(world: &mut World) -> Option<f32> {
     let (byte, fake) = world
-        .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+        .query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .map(|s| {
@@ -301,10 +301,10 @@ mod tests {
         const CASTER: u64 = 0x33;
         const IMAGE_SPELL: u32 = 58836;
         let mut world = World::new();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<crate::names::NameCache>();
         let (tx, _rx) = crossbeam_channel::unbounded();
-        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(benilla_session::net::NetCommands(tx));
         world.insert_resource(crate::ui_action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [(
@@ -320,7 +320,7 @@ mod tests {
             ..crate::ui_action::Spells::empty_for_tests()
         });
         let player = || {
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 FIELD_OBJECT_TYPE,
                 0x19,
             )]))
@@ -333,7 +333,7 @@ mod tests {
             ))
             .id();
         {
-            let mut index = world.resource_mut::<crate::net::GuidIndex>();
+            let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
             index.0.insert(UNIT, unit);
             index.0.insert(IMAGE, image);
         }
@@ -368,7 +368,7 @@ mod tests {
         let creature = (u64::from(guid::HIGH_UNIT) << 48) | (u64::from(EMPTY_ENTRY) << 24) | 1;
         let go = (u64::from(guid::HIGH_GAMEOBJECT) << 48) | (u64::from(GO_ENTRY) << 24) | 2;
         let mut world = World::new();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         let mut names = crate::names::NameCache::default();
         names.insert_player(MAGE, "Khadgar".into(), None);
         names.set_player_realm(MAGE, "Dalaran".into());
@@ -384,7 +384,7 @@ mod tests {
         gos.insert(GO_ENTRY, 0, 0, "Ritual Brazier".into(), &[0; 24]);
         world.insert_resource(gos);
         let (tx, _rx) = crossbeam_channel::unbounded();
-        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(benilla_session::net::NetCommands(tx));
         world.insert_resource(crate::ui_action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(
                 [(
@@ -404,10 +404,9 @@ mod tests {
         let mut name_by = |caster: u64| {
             let image = world
                 .spawn((
-                    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-                        FIELD_OBJECT_TYPE,
-                        0x19,
-                    )])),
+                    benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+                        &[(FIELD_OBJECT_TYPE, 0x19)],
+                    )),
                     crate::unit_auras::UnitAuras::of(caster, &[(0, IMAGE_SPELL, 0x1)]),
                 ))
                 .id();

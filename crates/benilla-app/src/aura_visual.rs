@@ -527,8 +527,8 @@ pub(crate) fn drain_aura_procs(
     mut commands: Commands,
     mut nodes: Query<&mut AuraNodes>,
     (units, stores, names): (
-        Query<&crate::net::NetEntity>,
-        Query<&crate::net::ObjectStore>,
+        Query<&benilla_session::net::NetEntity>,
+        Query<&benilla_session::net::ObjectStore>,
         Option<Res<crate::names::NameCache>>,
     ),
     creatures: Option<Res<crate::entities::Creatures>>,
@@ -726,7 +726,7 @@ fn trace_edge(what: &str, entity: Entity, spell_id: u32, n: &AuraNodes) {
 /// Wolf's display 4613 reads 102); no row reads 1.0.
 fn base_alpha(
     entity: Entity,
-    units: &Query<&crate::net::NetEntity>,
+    units: &Query<&benilla_session::net::NetEntity>,
     creatures: Option<&crate::entities::Creatures>,
 ) -> f32 {
     let Ok(net) = units.get(entity) else {
@@ -737,7 +737,7 @@ fn base_alpha(
 
 /// The display-row half of [`base_alpha`], for callers already holding the `NetEntity`.
 fn display_base_alpha(
-    net: &crate::net::NetEntity,
+    net: &benilla_session::net::NetEntity,
     creatures: Option<&crate::entities::Creatures>,
 ) -> f32 {
     if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
@@ -758,8 +758,12 @@ pub(crate) fn refresh_base_alpha(
     creatures: Option<Res<crate::entities::Creatures>>,
     mut commands: Commands,
     mut units: Query<
-        (Entity, &crate::net::NetEntity, Option<&mut AuraNodes>),
-        Changed<crate::net::NetEntity>,
+        (
+            Entity,
+            &benilla_session::net::NetEntity,
+            Option<&mut AuraNodes>,
+        ),
+        Changed<benilla_session::net::NetEntity>,
     >,
 ) {
     let now = time.elapsed_secs();
@@ -1078,8 +1082,8 @@ pub(crate) fn is_body_proc(proc: &benilla_formats::CharProc) -> bool {
 /// takes a record (`0x72db11`), and a unit whose query has not answered has none, so players and
 /// unqueried creatures are coloured.
 fn skips_harmful_body_colour(
-    net: &crate::net::NetEntity,
-    store: Option<&crate::net::ObjectStore>,
+    net: &benilla_session::net::NetEntity,
+    store: Option<&benilla_session::net::ObjectStore>,
     names: Option<&crate::names::NameCache>,
     spells: Option<&crate::ui_action::Spells>,
     spell_id: u32,
@@ -1103,7 +1107,10 @@ pub(crate) fn play_body_procs(
     time: Res<Time>,
     mut commands: Commands,
     mut nodes: Query<&mut AuraNodes>,
-    units: Query<(&crate::net::NetEntity, Option<&crate::net::ObjectStore>)>,
+    units: Query<(
+        &benilla_session::net::NetEntity,
+        Option<&benilla_session::net::ObjectStore>,
+    )>,
     creatures: Option<Res<crate::entities::Creatures>>,
     names: Option<Res<crate::names::NameCache>>,
     spells: Option<Res<crate::ui_action::Spells>>,

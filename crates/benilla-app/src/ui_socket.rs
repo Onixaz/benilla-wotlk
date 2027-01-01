@@ -13,12 +13,12 @@ use benilla_ui::script::{RefundView, UiScript};
 use benilla_ui::strings::Arg;
 
 use crate::items::Items;
-use crate::net::{
-    merge_store_fields, ClientCommand, FieldChanged, GuidIndex, NetCommands, NetHandlerApp,
-    ObjectStore, Objects,
-};
+use crate::net::{NetHandlerApp, Objects};
 use crate::ui_action::UiError;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{
+    merge_store_fields, ClientCommand, FieldChanged, GuidIndex, NetCommands, ObjectStore,
+};
 
 /// The template flag that marks a purchase with a refund record (`template+0x18 & 0x1000`).
 pub(crate) const ITEM_FLAG_REFUNDABLE: u32 = 0x1000;
@@ -280,7 +280,7 @@ fn refund_result(world: &mut World, result: u32, cost: Option<PurchaseCost>) {
     let mut lines = Vec::new();
     let mut errors = Vec::new();
     let player = world
-        .resource::<crate::net::SelfGuid>()
+        .resource::<benilla_session::net::SelfGuid>()
         .0
         .and_then(|g| world.resource::<GuidIndex>().0.get(&g).copied())
         .and_then(|e| world.get::<ObjectStore>(e))

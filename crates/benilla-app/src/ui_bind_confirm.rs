@@ -128,7 +128,7 @@ impl BindGate<'_, '_> {
         &self,
         objects: &Objects,
         items: &Items,
-        commands: &crate::net::NetCommands,
+        commands: &benilla_session::net::NetCommands,
         item_guid: u64,
     ) -> bool {
         let Some(fields) = objects.object(item_guid) else {
@@ -153,7 +153,7 @@ impl BindGate<'_, '_> {
         &self,
         objects: &Objects,
         items: &Items,
-        commands: &crate::net::NetCommands,
+        commands: &benilla_session::net::NetCommands,
         item_guid: u64,
     ) -> bool {
         let Some(fields) = objects.object(item_guid) else {
@@ -222,7 +222,7 @@ pub(crate) fn file_auto_equip(
     In((bag, slot)): In<(i64, u32)>,
     mut equips: ResMut<PendingEquips>,
     objects: Objects,
-    self_q: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    self_q: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
 ) -> Option<u32> {
     let (bag_index, wire_slot) = crate::ui_items::wire_pos(bag, slot)?;
     let slot0 = u8::try_from(slot.checked_sub(1)?).ok()?;

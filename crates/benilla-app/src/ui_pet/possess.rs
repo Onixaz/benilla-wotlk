@@ -84,7 +84,7 @@ pub(crate) fn world_entry_step(world: &mut World) {
         return;
     }
     let me = world
-        .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+        .query_filtered::<Entity, With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next();
     run_step(world, me);
@@ -107,14 +107,16 @@ fn run_step(world: &mut World, me: Option<Entity>) {
     crate::ui_script::live::fire_handler_events(world);
     let gated = me.is_some_and(|me| {
         world
-            .get::<crate::net::ObjectStore>(me)
+            .get::<benilla_session::net::ObjectStore>(me)
             .and_then(|s| s.0.unit_pet_guid())
             .is_some()
     });
     if gated {
-        if let Some(commands) = world.get_resource::<crate::net::NetCommands>() {
+        if let Some(commands) = world.get_resource::<benilla_session::net::NetCommands>() {
             debug!("ui_pet: world entry with a pet out, asking its bar");
-            let _ = commands.0.send(crate::net::ClientCommand::RequestPetInfo);
+            let _ = commands
+                .0
+                .send(benilla_session::net::ClientCommand::RequestPetInfo);
         }
     }
     if let Some(me) = me.filter(|_| gated) {
@@ -130,7 +132,7 @@ pub(super) fn world_entry_clear(
     mut bar: ResMut<super::PetBar>,
     list: Option<ResMut<super::PetList>>,
     mut held: ResMut<PossessSpell>,
-    player: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    player: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
     mut ui: ResMut<UiEvents>,
 ) {
     let changed = std::mem::take(&mut bar.cached) != 0;
@@ -145,7 +147,7 @@ pub(super) fn world_entry_clear(
 
 /// Our fields, auras and transport seat, as the lookup reads them.
 type OurPossessRead = (
-    &'static crate::net::ObjectStore,
+    &'static benilla_session::net::ObjectStore,
     Option<&'static UnitAuras>,
     Option<&'static crate::transport::TransportRider>,
 );

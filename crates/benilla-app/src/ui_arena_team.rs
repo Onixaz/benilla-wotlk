@@ -14,9 +14,9 @@ use benilla_protocol::messages::{
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::{ArenaTeamMemberRef, ArenaTeamRecordView, ArenaTeamRequest};
 
-use crate::net::{ArenaTeamCommand, ClientCommand, NetCommands, ObjectStore, SelfPlayer};
-use crate::query_cache::QueryCache;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ArenaTeamCommand, ClientCommand, NetCommands, ObjectStore, SelfPlayer};
+use benilla_session::query_cache::QueryCache;
 
 /// The roster query's throttle per slot (`0x5a3600`).
 const ROSTER_THROTTLE: Duration = Duration::from_secs(10);
@@ -43,7 +43,7 @@ pub(crate) struct ArenaTeams {
 #[derive(Resource, Default)]
 pub(crate) struct RosterThrottle([Option<Instant>; 3]);
 
-impl crate::query_cache::AskOnce for ArenaTeams {
+impl benilla_session::query_cache::AskOnce for ArenaTeams {
     fn clear_pending(&mut self) {
         self.records.clear_pending();
     }
@@ -370,9 +370,9 @@ pub(crate) fn run_request(world: &mut World, request: ArenaTeamRequest) {
 /// Our arena team words, off our player's store by the active player's guid through the object
 /// lookup (`0x4d3790`, `0x4d4db0`).
 fn own_info(world: &World) -> Option<[[u32; 7]; 3]> {
-    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
+    let guid = world.get_resource::<benilla_session::net::SelfGuid>()?.0?;
     let entity = *world
-        .get_resource::<crate::net::GuidIndex>()?
+        .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
     read_info(&world.get::<ObjectStore>(entity)?.0)
@@ -385,8 +385,9 @@ mod net {
 
     use super::{command_result_line, event_line, show_line, ArenaTeams, RosterThrottle};
     use crate::names::NameCache;
-    use crate::net::{NetHandlerApp, SelfGuid};
+    use crate::net::NetHandlerApp;
     use crate::ui_script::live::UiEvents;
+    use benilla_session::net::SelfGuid;
 
     pub(super) fn register(app: &mut App) {
         use SessionEventKind as K;

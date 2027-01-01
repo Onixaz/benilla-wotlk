@@ -7,9 +7,9 @@
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
-use crate::net::{ClientCommand, Guid, SelfPlayer};
 use crate::player::Player;
 use crate::transport::{Transport, TransportAnchor};
+use benilla_session::net::{ClientCommand, Guid, SelfPlayer};
 use benilla_world::world_map::CurrentMap;
 
 pub(crate) struct ProbeCrossingPlugin;
@@ -88,7 +88,7 @@ fn crossing_probe(
     player: Res<Player>,
     current_map: Option<Res<CurrentMap>>,
     transports: Query<(&Guid, &Transport, &TransportAnchor)>,
-    net: Res<crate::net::NetCommands>,
+    net: Res<benilla_session::net::NetCommands>,
 ) {
     if self_player.is_empty() {
         return;
@@ -131,7 +131,7 @@ fn crossing_probe(
                 );
                 // Always send the map id: `.go xyz` without one stays on the current map.
                 let _ = net.0.send(ClientCommand::Chat {
-                    kind: crate::net::ChatKind::Say,
+                    kind: benilla_session::net::ChatKind::Say,
                     target: None,
                     text: format!(".go xyz {x} {y} {z} {}", m as i32).into(),
                     language: None,
@@ -165,7 +165,7 @@ fn crossing_probe(
                     guid.0
                 );
                 let _ = net.0.send(ClientCommand::Chat {
-                    kind: crate::net::ChatKind::Say,
+                    kind: benilla_session::net::ChatKind::Say,
                     target: None,
                     text: format!(".go xyz {x} {y} {} ", z + DROP_HEIGHT).into(),
                     language: None,

@@ -11,7 +11,7 @@
 use bevy::prelude::*;
 
 use crate::creature_anim::Engaged;
-use crate::net::{ObjectStore, Reputations, SelfPlayer};
+use benilla_session::net::{ObjectStore, Reputations, SelfPlayer};
 
 use super::relations::can_attack;
 use super::{Factions, Selection};

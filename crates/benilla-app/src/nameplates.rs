@@ -31,9 +31,9 @@ use benilla_ui::script::{JustifyH, JustifyV, Outline, TitleRow};
 
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::names::NameCache;
-use crate::net::{Guid, NetCommands, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use crate::target::{highlight_variant, CombatFlash, Factions, RingVariant, Selection};
 use crate::ui_text::{layout_text_quads, FontSpec, Justify, TextSeat, UiFontAtlas};
+use benilla_session::net::{Guid, NetCommands, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use benilla_world::view::WorldCamera;
 
 /// The height-scale law: `d > KNEE ? d/KNEE · RATE · FLOOR : FLOOR`, `d` the anchor's height above
@@ -199,12 +199,12 @@ impl UnitName<'_> {
 pub(crate) fn resolve_unit_name<'s, 'a>(
     guid: u64,
     follow: bool,
-    unit_store: impl Fn(u64) -> Option<&'s crate::net::ObjectStore>,
+    unit_store: impl Fn(u64) -> Option<&'s benilla_session::net::ObjectStore>,
     unit_auras: impl Fn(u64) -> Option<&'s crate::unit_auras::UnitAuras>,
     effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
     names: &'a crate::names::NameCache,
     go_templates: Option<&'a crate::go_templates::GameObjectTemplates>,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
 ) -> UnitName<'a> {
     if follow {
         if let Some(caster) = unit_auras(guid).and_then(|a| first_image_caster(a, effect_auras)) {
@@ -230,10 +230,10 @@ fn first_image_caster(
 /// unit in view is named again with `follow` off (`0x72a16c`), any other by guid (`0x74d750`).
 fn follow_caster<'s, 'a>(
     caster: u64,
-    unit_store: impl Fn(u64) -> Option<&'s crate::net::ObjectStore>,
+    unit_store: impl Fn(u64) -> Option<&'s benilla_session::net::ObjectStore>,
     names: &'a crate::names::NameCache,
     go_templates: Option<&'a crate::go_templates::GameObjectTemplates>,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
 ) -> UnitName<'a> {
     match unit_store(caster).filter(|s| s.is_unit()) {
         Some(store) => UnitName::Own(names.resolve_unit(caster, Some(store), net)),
@@ -252,11 +252,11 @@ pub(crate) fn named_by_unit_walk(guid: u64) -> bool {
 /// gameobject cache. [`UnitName::Own`]`(None)` while the name is not cached (asked) or without
 /// the name cache.
 pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> UnitName<'_> {
-    let index = world.get_resource::<crate::net::GuidIndex>();
+    let index = world.get_resource::<benilla_session::net::GuidIndex>();
     let spells = world.get_resource::<crate::ui_action::Spells>();
     let Some((names, net)) = world
         .get_resource::<crate::names::NameCache>()
-        .zip(world.get_resource::<crate::net::NetCommands>())
+        .zip(world.get_resource::<benilla_session::net::NetCommands>())
     else {
         return UnitName::Own(None);
     };
@@ -266,7 +266,7 @@ pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> UnitNam
         |g| {
             index
                 .and_then(|i| i.0.get(&g))
-                .and_then(|&e| world.get::<crate::net::ObjectStore>(e))
+                .and_then(|&e| world.get::<benilla_session::net::ObjectStore>(e))
         },
         |g| {
             index
@@ -1064,7 +1064,7 @@ pub(crate) fn drive_nameplates(
             &Transform,
             Option<&ObjectStore>,
             // The viewer's own units (`0x71ffc0`): the active player or the unit it moves.
-            (Has<SelfPlayer>, Has<crate::net::ActiveMover>),
+            (Has<SelfPlayer>, Has<benilla_session::net::ActiveMover>),
         ),
         crate::portrait::NotBooth,
     >,
@@ -1089,7 +1089,7 @@ pub(crate) fn drive_nameplates(
         // The title rows and the VM the build reads its strings off.
         crate::ui_honor::NameStrings,
         // A controller guid to its unit, for the player-controlled arm.
-        Res<crate::net::GuidIndex>,
+        Res<benilla_session::net::GuidIndex>,
         // The seats units ride, for the driver leg.
         Query<&crate::vehicle::Passenger>,
         // The auras and their spells' effect auras, for the aura-279 line source.
@@ -1523,7 +1523,7 @@ fn place_nameplates(
     trace: (
         Res<NameAnchorTrace>,
         Res<Time>,
-        Query<(), With<crate::net::SelfPlayer>>,
+        Query<(), With<benilla_session::net::SelfPlayer>>,
     ),
     // unit → the slow mean of (anchor - root) while mounted, the rock-damping state.
     mut rock: Local<bevy::ecs::entity::EntityHashMap<Vec3>>,
@@ -1807,10 +1807,10 @@ mod tests {
     #[test]
     fn resolve_unit_name_follows_aura_279_when_asked() {
         use crate::names::NameCache;
-        use crate::net::{NetCommands, ObjectStore};
         use crate::unit_auras::UnitAuras;
         use benilla_protocol::field::FIELD_OBJECT_TYPE;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::{NetCommands, ObjectStore};
 
         const IMAGE: u64 = 0x10;
         const CASTER_IN_VIEW: u64 = 0x20;
@@ -1888,10 +1888,10 @@ mod tests {
     #[test]
     fn an_out_of_view_image_caster_is_named_by_guid() {
         use crate::names::{CreatureRecord, NameCache};
-        use crate::net::{NetCommands, ObjectStore};
         use crate::unit_auras::UnitAuras;
         use benilla_protocol::field::FIELD_OBJECT_TYPE;
         use benilla_protocol::{guid, ObjectFields};
+        use benilla_session::net::{NetCommands, ObjectStore};
 
         const IMAGE: u64 = 0x10;
         const MAGE: u64 = 0x20;

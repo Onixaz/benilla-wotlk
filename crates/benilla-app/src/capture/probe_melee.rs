@@ -9,8 +9,8 @@
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
-use crate::net::SelfPlayer;
 use crate::target::AttackNearestRequest;
+use benilla_session::net::SelfPlayer;
 
 pub(crate) struct ProbeMeleePlugin;
 
@@ -28,7 +28,7 @@ fn melee_probe(
     mut last: Local<f64>,
     self_player: Query<(), With<SelfPlayer>>,
     selection: Res<crate::target::Selection>,
-    net: Res<crate::net::NetCommands>,
+    net: Res<benilla_session::net::NetCommands>,
     mut requests: MessageWriter<AttackNearestRequest>,
 ) {
     if self_player.is_empty() {
@@ -39,7 +39,9 @@ fn melee_probe(
         *last = now;
         if let Some(guid) = selection.guid {
             info!("melee probe: swinging at {guid:#x}");
-            let _ = net.0.send(crate::net::ClientCommand::AttackSwing { guid });
+            let _ = net
+                .0
+                .send(benilla_session::net::ClientCommand::AttackSwing { guid });
         } else {
             info!("melee probe: acquiring nearest");
             requests.write(AttackNearestRequest);

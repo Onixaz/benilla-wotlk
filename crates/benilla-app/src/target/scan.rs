@@ -17,8 +17,10 @@ use bevy::prelude::*;
 
 use crate::creature_anim::Engaged;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, Guid, GuidIndex, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use benilla_assets::{LockRecover, WorldAssets};
+use benilla_session::net::{
+    ClientCommand, Guid, GuidIndex, NetEntity, ObjectStore, Reputations, SelfPlayer,
+};
 use benilla_world::camera_step::WorldViewRect;
 
 use super::relations::{can_assist, can_attack};
@@ -606,7 +608,7 @@ fn assist_attack_step(
     In(guid): In<u64>,
     assist_attack: Option<Res<super::AssistAttack>>,
     index: Option<Res<GuidIndex>>,
-    self_guid: Option<Res<crate::net::SelfGuid>>,
+    self_guid: Option<Res<benilla_session::net::SelfGuid>>,
     stores: Query<&ObjectStore>,
     me: Query<&ObjectStore, With<SelfPlayer>>,
     tables: GateTables,
@@ -628,7 +630,7 @@ fn assist_attack_step(
 fn setter_rest_step(
     In(rest): In<SetterRest>,
     selection: Res<Selection>,
-    self_guid: Option<Res<crate::net::SelfGuid>>,
+    self_guid: Option<Res<benilla_session::net::SelfGuid>>,
     stores: Query<&ObjectStore>,
     me: Query<&ObjectStore, With<SelfPlayer>>,
     tables: GateTables,
@@ -1529,8 +1531,8 @@ pub(crate) fn select_round_attacker(world: &mut World, attacker: u64) {
 /// The select's commit; `true` when the selection moved.
 fn select_round_attacker_step(
     In(guid): In<u64>,
-    index: Res<crate::net::GuidIndex>,
-    self_guid: Res<crate::net::SelfGuid>,
+    index: Res<benilla_session::net::GuidIndex>,
+    self_guid: Res<benilla_session::net::SelfGuid>,
     stores: Query<&ObjectStore>,
     mut selection: ResMut<Selection>,
     mut seam: crate::creature_anim::AttackSeam,
@@ -1581,7 +1583,7 @@ fn select_round_attacker_step(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::NetCommands;
+    use benilla_session::net::NetCommands;
 
     /// The direction scan's projection is from the world frame's corner, in the window's scale, and
     /// refused off its rect (`0x4f6d20`).

@@ -12,7 +12,7 @@ use bevy::prelude::*;
 use crossbeam_channel::Sender;
 
 use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
-use crate::net::NetEvents;
+use benilla_session::net::NetEvents;
 
 /// Our character's guid.
 pub(super) const ME: u64 = 0x10;
@@ -605,7 +605,10 @@ impl Rig {
     pub fn login_tapped(
         before: Vec<SessionEvent>,
         fields: &[(u16, u32)],
-    ) -> Option<(Self, crossbeam_channel::Receiver<crate::net::ClientCommand>)> {
+    ) -> Option<(
+        Self,
+        crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+    )> {
         let (tx, rx) = crossbeam_channel::unbounded();
         Some((Self::login_full(before, fields, Vec::new(), Some(tx))?, rx))
     }
@@ -615,7 +618,10 @@ impl Rig {
         before: Vec<SessionEvent>,
         fields: &[(u16, u32)],
         after: Vec<SessionEvent>,
-    ) -> Option<(Self, crossbeam_channel::Receiver<crate::net::ClientCommand>)> {
+    ) -> Option<(
+        Self,
+        crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+    )> {
         let (tx, rx) = crossbeam_channel::unbounded();
         Some((Self::login_full(before, fields, after, Some(tx))?, rx))
     }
@@ -624,14 +630,14 @@ impl Rig {
         before: Vec<SessionEvent>,
         fields: &[(u16, u32)],
         after: Vec<SessionEvent>,
-        tap: Option<Sender<crate::net::ClientCommand>>,
+        tap: Option<Sender<benilla_session::net::ClientCommand>>,
     ) -> Option<Self> {
         Self::login_entry(before, fields, after, tap, false)
     }
 
     /// The headless client at its first frame, on the login screen, in a child process with a
     /// scratch home and a stub device. `None` (a skip) with no install, and in the parent.
-    pub fn headless(tap: Option<Sender<crate::net::ClientCommand>>) -> Option<Self> {
+    pub fn headless(tap: Option<Sender<benilla_session::net::ClientCommand>>) -> Option<Self> {
         benilla_formats::wow_data_or_skip!(None);
         if std::env::var_os(CHILD).is_none() {
             run_in_child();
@@ -689,7 +695,7 @@ impl Rig {
         let (tx, rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetEvents(rx));
         if let Some(tap) = tap {
-            app.insert_resource(crate::net::NetCommands(tap));
+            app.insert_resource(benilla_session::net::NetCommands(tap));
         }
         Some(Self {
             app,
@@ -711,19 +717,19 @@ impl Rig {
         before: Vec<SessionEvent>,
         fields: &[(u16, u32)],
         after: Vec<SessionEvent>,
-        tap: Option<Sender<crate::net::ClientCommand>>,
+        tap: Option<Sender<benilla_session::net::ClientCommand>>,
         row: bool,
     ) -> Option<Self> {
         let mut rig = Self::headless(tap)?;
         if row {
             rig.app
                 .world_mut()
-                .resource_mut::<crate::char_select::Roster>()
+                .resource_mut::<benilla_session::char_select::Roster>()
                 .chars = vec![crate::char_select::test_character(ME, "Probesix")];
         }
         rig.app
             .world_mut()
-            .write_message(crate::char_select::WorldEntryCommitted { guid: ME });
+            .write_message(benilla_session::char_select::WorldEntryCommitted { guid: ME });
         for _ in 0..30 {
             rig.run(1);
             if crate::ui_script::ingame_ui_up_in(rig.app.world()) {
@@ -1684,8 +1690,8 @@ fn logging_in_dead_in_an_arena_fires_player_dead_with_the_arena_up() {
 /// `PLAYER_DEAD` comes last (`0x6e818b`).
 #[test]
 fn the_world_entry_triggers_its_tutorials_between_the_corpse_step_and_the_release() {
-    use crate::net::ClientCommand;
     use benilla_protocol::field::FIELD_PLAYER_FLAGS;
+    use benilla_session::net::ClientCommand;
     let Some((mut rig, rx)) = Rig::login_tapped(
         vec![SessionEvent::TutorialFlags(vec![0; 32])],
         &[OBJECT_TYPE_PLAYER, (FIELD_UNIT_HEALTH, 0)],
@@ -1904,10 +1910,16 @@ fn a_required_items_create_and_destroy_signal_the_log_and_reask_the_givers() {
         3,
     );
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
-    let reasks = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
+    let reasks = |rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>| {
         rx.try_iter()
-            .filter(|c| matches!(c, crate::net::ClientCommand::QuestgiverStatusMultipleQuery))
+            .filter(|c| {
+                matches!(
+                    c,
+                    benilla_session::net::ClientCommand::QuestgiverStatusMultipleQuery
+                )
+            })
             .count()
     };
     let item = |guid: u64, entry: u32, owner: u64| SessionEvent::ItemCreate {
@@ -1964,8 +1976,8 @@ fn a_required_items_create_and_destroy_signal_the_log_and_reask_the_givers() {
 /// Every write to one of our quest slots runs the slot watch (`0x6df370`): it re-asks every giver's status first (`0x6df3b4`), then after the rebuild and the accept an auto-complete quest (`0x6df4d6`) on a log row whose slot now passes the completion test (`0x6df4e2`) is completed toward the player itself (`0x6df505`). A kill counter short of its count, or a finished quest without the flag, sends no completion.
 #[test]
 fn the_slot_watch_reasks_then_auto_completes_a_finished_quest() {
-    use crate::net::ClientCommand;
     use benilla_protocol::messages::{quest_flags, QuestTemplate, QUEST_LOG_SLOT_FIELDS};
+    use benilla_session::net::ClientCommand;
     const PLAIN: u32 = QUEST + 1;
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
@@ -1991,7 +2003,8 @@ fn the_slot_watch_reasks_then_auto_completes_a_finished_quest() {
         2,
     );
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let sends = |rx: &crossbeam_channel::Receiver<ClientCommand>| {
         rx.try_iter()
             .filter_map(|c| match c {
@@ -2044,11 +2057,17 @@ fn each_watch_that_moves_the_offers_asks_the_givers_and_no_other() {
     };
     rig.run(2);
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let asks = |rig: &mut Rig, ev: SessionEvent| {
         rig.packets(vec![ev], 2);
         rx.try_iter()
-            .filter(|c| matches!(c, crate::net::ClientCommand::QuestgiverStatusMultipleQuery))
+            .filter(|c| {
+                matches!(
+                    c,
+                    benilla_session::net::ClientCommand::QuestgiverStatusMultipleQuery
+                )
+            })
             .count()
     };
     for (what, field, value, want) in [
@@ -2883,7 +2902,7 @@ fn the_death_verbs_read_the_world_between_frames() {
     let me = |rig: &mut Rig| {
         let world = rig.app.world_mut();
         world
-            .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+            .query_filtered::<Entity, With<benilla_session::net::SelfPlayer>>()
             .single(world)
             .expect("our player")
     };
@@ -2905,7 +2924,7 @@ fn the_death_verbs_read_the_world_between_frames() {
     let entity = me(&mut rig);
     rig.app
         .world_mut()
-        .get_mut::<crate::net::ObjectStore>(entity)
+        .get_mut::<benilla_session::net::ObjectStore>(entity)
         .unwrap()
         .0
         .merge(ObjectFields::from_pairs(&[
@@ -2975,7 +2994,7 @@ fn the_death_verbs_read_the_world_between_frames() {
         let e = me(rig);
         let world = rig.app.world_mut();
         let at = world.get::<Transform>(e).unwrap().translation;
-        let healer = world.resource::<crate::net::GuidIndex>().0[&HEALER];
+        let healer = world.resource::<benilla_session::net::GuidIndex>().0[&HEALER];
         world.get_mut::<Transform>(healer).unwrap().translation = at + Vec3::X * yards;
         world
             .resource_mut::<crate::death::DeathGlobals>()
@@ -4381,11 +4400,12 @@ fn purchase_slot_gates_refuses_and_sends_at_its_call() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
-    let sends = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
+    let sends = |rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>| {
         rx.try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::BuyBankSlot { guid } => Some(guid),
+                benilla_session::net::ClientCommand::BuyBankSlot { guid } => Some(guid),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -4553,7 +4573,8 @@ fn a_window_on_the_banker_itself_stays_open_after_the_bank_closes() {
         quests: Vec::new(),
     });
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let greeting = SessionEvent::NpcGreeting {
         text_id: 1,
         blocks: vec![benilla_protocol::messages::NpcTextBlock {
@@ -4610,7 +4631,8 @@ fn only_an_open_reaching_the_setter_closes_the_bank() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let open = |rig: &mut Rig| {
         rig.packets(vec![SessionEvent::ShowBank { banker: BANKER }], 2);
         assert!(rig
@@ -4673,7 +4695,12 @@ fn only_an_open_reaching_the_setter_closes_the_bank() {
     assert!(fired(&seen, CLOSED).is_empty(), "no hello: nothing opens");
     {
         let world = rig.app.world_mut();
-        let net = crate::net::NetCommands(world.resource::<crate::net::NetCommands>().0.clone());
+        let net = benilla_session::net::NetCommands(
+            world
+                .resource::<benilla_session::net::NetCommands>()
+                .0
+                .clone(),
+        );
         world
             .non_send_resource_mut::<crate::ui_guild_bank::GuildBankState>()
             .talk(BANKER + 5, &net);
@@ -7680,12 +7707,12 @@ fn a_bag_index_reads_the_watched_bag_behind_the_banker_gate() {
 /// A refundable purchase's record is asked by the item's post-init, by the merchant list for one held before the player, and answered into the verbs at the call; the result's lines print from its handler (`0x70ae34`, `0x6d1760`, `0x6d1650`, `0x6d9b40`).
 #[test]
 fn a_refund_record_is_asked_read_at_the_call_and_its_result_prints_in_the_handler() {
-    use crate::net::ClientCommand;
     use benilla_protocol::field::{
         FIELD_ITEM_CONTAINED, FIELD_ITEM_OWNER, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
         FIELD_PLAYER_PACK_SLOT_1,
     };
     use benilla_protocol::messages::{PurchaseCost, RefundRecord};
+    use benilla_session::net::ClientCommand;
     const BADGE_BOUGHT: u32 = 40_001;
     const EARLY: u64 = 0x4000_0000_0000_0500;
     const LATER: u64 = 0x4000_0000_0000_0501;
@@ -7722,7 +7749,8 @@ fn a_refund_record_is_asked_read_at_the_call_and_its_result_prints_in_the_handle
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let asks = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<u64> {
         rx.try_iter()
             .filter_map(|c| match c {
@@ -7863,13 +7891,19 @@ fn the_guild_bank_fires_from_its_handlers_with_the_bank_read_at_the_call() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     // A guild banker held beside us, so the walk-away watchdog keeps it open.
     const VAULT: u64 = BANKER + 9;
     rig.packets(vec![npc_create(VAULT, 0x80_0000)], 2);
     {
         let world = rig.app.world_mut();
-        let net = crate::net::NetCommands(world.resource::<crate::net::NetCommands>().0.clone());
+        let net = benilla_session::net::NetCommands(
+            world
+                .resource::<benilla_session::net::NetCommands>()
+                .0
+                .clone(),
+        );
         world
             .non_send_resource_mut::<crate::ui_guild_bank::GuildBankState>()
             .talk(VAULT, &net);
@@ -8010,7 +8044,8 @@ fn a_name_answer_runs_the_chat_line_and_the_bank_log_in_the_order_they_asked() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let log = |player: u64| {
         SessionEvent::GuildBankLog(GuildBankLog {
             tab: 0,
@@ -8052,7 +8087,8 @@ fn a_name_answer_runs_the_event_log_and_the_level_grant_in_the_order_they_asked(
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let log = |player1: u64| {
         SessionEvent::GuildEventLog(vec![GuildEventLogEntry {
             kind: 2,
@@ -8113,12 +8149,18 @@ fn one_records_callbacks_run_in_ask_order_across_subsystems() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     const VAULT: u64 = BANKER + 9;
     rig.packets(vec![npc_create(VAULT, 0x80_0000)], 2);
     {
         let world = rig.app.world_mut();
-        let net = crate::net::NetCommands(world.resource::<crate::net::NetCommands>().0.clone());
+        let net = benilla_session::net::NetCommands(
+            world
+                .resource::<benilla_session::net::NetCommands>()
+                .0
+                .clone(),
+        );
         world
             .non_send_resource_mut::<crate::ui_guild_bank::GuildBankState>()
             .talk(VAULT, &net);
@@ -8238,7 +8280,8 @@ fn the_walk_away_watchdog_closes_both_banks_with_their_events() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rig.packets(
         vec![
             banker_create(0x20000),
@@ -8259,7 +8302,12 @@ fn the_walk_away_watchdog_closes_both_banks_with_their_events() {
     rig.packets(vec![npc_create(VAULT, 0x80_0000)], 2);
     {
         let world = rig.app.world_mut();
-        let net = crate::net::NetCommands(world.resource::<crate::net::NetCommands>().0.clone());
+        let net = benilla_session::net::NetCommands(
+            world
+                .resource::<benilla_session::net::NetCommands>()
+                .0
+                .clone(),
+        );
         world
             .non_send_resource_mut::<crate::ui_guild_bank::GuildBankState>()
             .talk(VAULT, &net);
@@ -8286,13 +8334,14 @@ fn the_walk_away_watchdog_closes_both_banks_with_their_events() {
 /// An item record is read from the item cache at each call (`0x67ca30`): `GetItemInfo`'s miss passes no callback and asks nothing (`0x67ca5d`), a tooltip's leaves its callback and asks once (`CMSG_ITEM_QUERY_SINGLE`); the answer's handler stores it and runs the UI's callbacks on it, so a tooltip waiting on it repaints in the packet's frame, and the next `GetItemInfo` and `GetItemStats` read it with no feed between.
 #[test]
 fn an_item_record_reads_at_the_call_and_its_answer_repaints_from_the_handler() {
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
     const CLOTH: u32 = 2589;
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let eval = |rig: &mut Rig, chunk: &str| {
         super::live::with_live_world(rig.app.world_mut(), |s| s.eval::<String>(chunk))
             .expect("a VM")
@@ -8355,7 +8404,8 @@ fn every_window_open_takes_the_interact_target_from_the_vendor_holding_it() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rig.packets(
         vec![
             npc_create(VENDOR, GOSSIP_NPC),
@@ -8494,7 +8544,8 @@ fn a_creature_givers_next_panel_finishes_the_last_and_a_gameobjects_does_not() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let board = SessionEvent::ObjectCreate {
         guid: BOARD,
         kind: EntityKind::GameObject,
@@ -8551,7 +8602,8 @@ fn npc_on_a_gameobject_names_its_template_and_is_no_unit() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let mailbox = |guid: u64, entry: u32| SessionEvent::ObjectCreate {
         guid,
         kind: EntityKind::GameObject,
@@ -8662,7 +8714,9 @@ fn a_companion_learned_live_casts_by_name_until_unlearned() {
             rig.run(1);
             rx.try_iter()
                 .filter_map(|c| match c {
-                    crate::net::ClientCommand::CastSpell { spell_id, .. } => Some(spell_id),
+                    benilla_session::net::ClientCommand::CastSpell { spell_id, .. } => {
+                        Some(spell_id)
+                    }
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -8680,7 +8734,7 @@ fn a_companion_learned_live_casts_by_name_until_unlearned() {
         let learned = rig.packets(vec![SessionEvent::SpellLearned { spell_id }], 2);
         let in_event = rx
             .try_iter()
-            .filter(|c| matches!(c, crate::net::ClientCommand::CastSpell { .. }))
+            .filter(|c| matches!(c, benilla_session::net::ClientCommand::CastSpell { .. }))
             .count();
         assert_eq!(in_event, 1, "{name} casts inside COMPANION_LEARNED");
         assert_eq!(
@@ -8874,7 +8928,9 @@ fn a_learns_bar_placement_drops_a_held_item() {
     let writes: Vec<(u8, u32)> = rx
         .try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::SetActionButton { button, packed } => Some((button, packed)),
+            benilla_session::net::ClientCommand::SetActionButton { button, packed } => {
+                Some((button, packed))
+            }
             _ => None,
         })
         .collect();
@@ -8998,7 +9054,8 @@ fn a_use_macro_binds_its_item_by_name_slot_and_bag() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     lua(
         &mut rig,
         "CreateMacro('n', 'Interface\\\\Icons\\\\INV_Misc_QuestionMark', '/use Probe Stone') \
@@ -9789,7 +9846,7 @@ fn the_vehicle_token_reads_the_seat_at_the_call() {
     let me = rig
         .app
         .world_mut()
-        .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+        .query_filtered::<Entity, With<benilla_session::net::SelfPlayer>>()
         .single(rig.app.world())
         .expect("our player");
     let seat = crate::vehicle::Passenger {
@@ -9832,7 +9889,8 @@ fn a_trade_fires_from_its_handlers_with_the_offer_read_at_the_call() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rig.packets(
         vec![
             player_create_with(PARTNER, &[human]),
@@ -9969,7 +10027,8 @@ fn a_loot_window_fires_from_its_handlers_with_the_rows_read_at_the_call() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let template = |entry: u32, name: &str| SessionEvent::ItemTemplate {
         entry,
         info: Some(Box::new(crate::items::test_template(name))),
@@ -10097,7 +10156,8 @@ fn the_loot_verbs_act_and_raise_inside_their_call() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let bop = benilla_protocol::ItemInfo {
         quality: 4,
         bonding: 1,
@@ -10190,11 +10250,11 @@ fn the_loot_verbs_act_and_raise_inside_their_call() {
         matches!(
             sent[..],
             [
-                crate::net::ClientCommand::LootMoney,
-                crate::net::ClientCommand::AutostoreLootItem { slot: 1 },
-                crate::net::ClientCommand::LootRelease { guid: CORPSE },
+                benilla_session::net::ClientCommand::LootMoney,
+                benilla_session::net::ClientCommand::AutostoreLootItem { slot: 1 },
+                benilla_session::net::ClientCommand::LootRelease { guid: CORPSE },
                 // The dead corpse deselected inside the close (`0x5237ae`).
-                crate::net::ClientCommand::SetSelection { guid: 0 },
+                benilla_session::net::ClientCommand::SetSelection { guid: 0 },
             ]
         ),
         "{sent:?}"
@@ -10237,7 +10297,7 @@ fn the_loot_verbs_act_and_raise_inside_their_call() {
     assert!(
         matches!(
             sent[..],
-            [crate::net::ClientCommand::AutostoreLootItem { slot: 1 }]
+            [benilla_session::net::ClientCommand::AutostoreLootItem { slot: 1 }]
         ),
         "{sent:?}"
     );
@@ -10833,8 +10893,8 @@ fn the_faction_list_answers_at_the_logout_events() {
     .unwrap();
     rig.app
         .world_mut()
-        .resource_mut::<NextState<crate::char_select::ClientState>>()
-        .set(crate::char_select::ClientState::CharSelect);
+        .resource_mut::<NextState<benilla_session::char_select::ClientState>>()
+        .set(benilla_session::char_select::ClientState::CharSelect);
     rig.run(2);
     let cvars = rig.app.world().resource::<crate::cvars::Cvars>();
     let rows = cvars.get("charzRepLeaving").unwrap_or_default();
@@ -10851,7 +10911,10 @@ fn the_faction_list_answers_at_the_logout_events() {
         "cleared after the events"
     );
     // The store is zeroed with the list (`0x5d15ba`), so a re-login reads no previous standing.
-    let store = rig.app.world().resource::<crate::net::Reputations>();
+    let store = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::Reputations>();
     assert!(
         store.0.iter().all(|&s| s == (0, 0)),
         "store zeroed: {:?}",
@@ -10869,7 +10932,8 @@ fn a_loot_close_sets_its_chest_ready_inside_the_call() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let chest = SessionEvent::ObjectCreate {
         guid: CHEST,
         kind: EntityKind::GameObject,
@@ -10897,7 +10961,11 @@ fn a_loot_close_sets_its_chest_ready_inside_the_call() {
         .into_created(ObjectType::GameObject),
     };
     rig.packets(vec![chest], 2);
-    let e = rig.app.world().resource::<crate::net::GuidIndex>().0[&CHEST];
+    let e = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&CHEST];
     rig.app
         .world_mut()
         .entity_mut(e)
@@ -10925,7 +10993,7 @@ fn a_loot_close_sets_its_chest_ready_inside_the_call() {
                     let go = w.entity(e);
                     crate::go_anim::go_state(
                         go.get::<crate::go_anim::GoAnim>(),
-                        go.get::<crate::net::ObjectStore>().expect("a store"),
+                        go.get::<benilla_session::net::ObjectStore>().expect("a store"),
                     )
                 }))
             })
@@ -10963,7 +11031,8 @@ fn group_loot_rolls_fire_from_their_handlers_with_the_rolls_read_at_the_call() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let template = |entry: u32, name: &str| SessionEvent::ItemTemplate {
         entry,
         info: Some(Box::new(crate::items::test_template(name))),
@@ -11075,7 +11144,8 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     // The object manager holds Eastern Kingdoms.
     rig.app
         .world_mut()
@@ -11230,14 +11300,16 @@ fn a_new_map_closes_the_loot_in_its_leave_and_the_rolls_after_it() {
     );
     let sent: Vec<_> = rx.try_iter().collect();
     assert!(
-        sent.iter()
-            .any(|c| matches!(c, crate::net::ClientCommand::LootRelease { guid: CORPSE })),
+        sent.iter().any(|c| matches!(
+            c,
+            benilla_session::net::ClientCommand::LootRelease { guid: CORPSE }
+        )),
         "the leave releases the window: {sent:?}"
     );
     assert!(
         sent.iter().any(|c| matches!(
             c,
-            crate::net::ClientCommand::LootRoll {
+            benilla_session::net::ClientCommand::LootRoll {
                 looted_target: CORPSE,
                 roll_type: 0,
                 ..
@@ -11297,7 +11369,8 @@ fn the_roll_votes_act_inside_their_call_and_need_reads_the_carried_count() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let template = |entry: u32, info: benilla_protocol::ItemInfo| SessionEvent::ItemTemplate {
         entry,
         info: Some(Box::new(info)),
@@ -11410,12 +11483,12 @@ fn the_roll_votes_act_inside_their_call_and_need_reads_the_carried_count() {
         matches!(
             sent[..],
             [
-                crate::net::ClientCommand::LootRoll {
+                benilla_session::net::ClientCommand::LootRoll {
                     looted_target: CORPSE,
                     item_slot: 1,
                     roll_type: 2,
                 },
-                crate::net::ClientCommand::LootRoll {
+                benilla_session::net::ClientCommand::LootRoll {
                     looted_target: CORPSE,
                     item_slot: 2,
                     roll_type: 1,
@@ -11443,7 +11516,8 @@ fn item_pushes_run_at_their_step_and_from_their_records_callback() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let template = |entry: u32, name: &str| SessionEvent::ItemTemplate {
         entry,
         info: Some(Box::new(crate::items::test_template(name))),
@@ -11523,7 +11597,8 @@ fn a_mailbox_fires_from_its_handlers_with_the_inbox_read_at_the_call() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let template = |entry: u32, name: &str| SessionEvent::ItemTemplate {
         entry,
         info: Some(Box::new(crate::items::test_template(name))),
@@ -11618,20 +11693,25 @@ fn a_mailbox_fires_from_its_handlers_with_the_inbox_read_at_the_call() {
     rig.take();
     // The mark-as-read (`0x56fe30`) sends only for a row whose read bit is clear (`0x56fe54`),
     // inside the call: two reads of the unread letter send one packet, a read row none.
-    let marks = |rig: &mut Rig, chunk: &str| -> Vec<crate::net::ClientCommand> {
+    let marks = |rig: &mut Rig, chunk: &str| -> Vec<benilla_session::net::ClientCommand> {
         while rx.try_recv().is_ok() {}
         super::live::with_live_world(rig.app.world_mut(), |s| s.run(chunk))
             .expect("a VM")
             .expect("the text read runs");
         rx.try_iter()
-            .filter(|c| matches!(c, crate::net::ClientCommand::MailMarkAsRead { .. }))
+            .filter(|c| {
+                matches!(
+                    c,
+                    benilla_session::net::ClientCommand::MailMarkAsRead { .. }
+                )
+            })
             .collect()
     };
     let first = marks(&mut rig, "GetInboxText(1) GetInboxText(1)");
     assert!(
         matches!(
             first.as_slice(),
-            [crate::net::ClientCommand::MailMarkAsRead {
+            [benilla_session::net::ClientCommand::MailMarkAsRead {
                 mailbox: MAILBOX,
                 mail_id: 11,
             }]
@@ -11651,7 +11731,7 @@ fn a_mailbox_fires_from_its_handlers_with_the_inbox_read_at_the_call() {
     assert!(
         matches!(
             sent.as_slice(),
-            [crate::net::ClientCommand::MailReturnToSender {
+            [benilla_session::net::ClientCommand::MailReturnToSender {
                 mailbox: MAILBOX,
                 mail_id: 11,
                 sender: SENDER,
@@ -12218,7 +12298,8 @@ fn the_entry_and_enchant_watches_update_the_bar_ahead_of_their_slot_events() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let mut weapon = crate::items::test_template("Weapon");
     weapon.class = 2;
     weapon.subclass = 7;
@@ -12345,7 +12426,8 @@ fn abandon_skill_sends_inside_the_call() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let lines = super::live::with_live_world(rig.app.world_mut(), |s| {
         s.eval::<i64>("AbandonSkill(2) AbandonSkill(1) return GetNumSkillLines()")
     })
@@ -12354,7 +12436,7 @@ fn abandon_skill_sends_inside_the_call() {
     let sent: Vec<u32> = rx
         .try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::UnlearnSkill { skill_id } => Some(skill_id),
+            benilla_session::net::ClientCommand::UnlearnSkill { skill_id } => Some(skill_id),
             _ => None,
         })
         .collect();
@@ -12393,12 +12475,13 @@ fn an_auction_house_fires_from_its_handlers_with_the_lists_read_at_the_call() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let template = |entry: u32, name: &str| SessionEvent::ItemTemplate {
         entry,
         info: Some(Box::new(crate::items::test_template(name))),
     };
-    let sends = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+    let sends = |rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>| {
         rx.try_iter()
             .map(|c| format!("{c:?}"))
             .filter(|c| c.starts_with("Auction") || c.starts_with("Emote"))
@@ -12665,11 +12748,12 @@ fn set_current_title_sends_inside_the_call() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
-    let sends = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
+    let sends = |rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>| {
         rx.try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::SetTitle { mask_id } => Some(mask_id),
+                benilla_session::net::ClientCommand::SetTitle { mask_id } => Some(mask_id),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -12744,7 +12828,8 @@ fn a_spoken_line_fires_in_its_handler_or_at_its_names_answer() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     const ANN: u64 = 0x31;
     const BOB: u64 = 0x32;
     // The line before its answer: held, then added at the answer, before the next handler.
@@ -12765,7 +12850,12 @@ fn a_spoken_line_fires_in_its_handler_or_at_its_names_answer() {
     );
     let asks = rx
         .try_iter()
-        .filter(|c| matches!(c, crate::net::ClientCommand::NameQuery { guid: ANN }))
+        .filter(|c| {
+            matches!(
+                c,
+                benilla_session::net::ClientCommand::NameQuery { guid: ANN }
+            )
+        })
         .count();
     assert_eq!(asks, 1, "the add asks the name once, with its callback");
     // The answer before the line: the line finds the name and fires in its own handler.
@@ -12814,14 +12904,20 @@ fn request_time_played_sends_inside_the_call() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run("RequestTimePlayed() RequestTimePlayed()").unwrap();
     })
     .expect("a VM");
     let sent = rx
         .try_iter()
-        .filter(|c| matches!(c, crate::net::ClientCommand::PlayedTime { show: true }))
+        .filter(|c| {
+            matches!(
+                c,
+                benilla_session::net::ClientCommand::PlayedTime { show: true }
+            )
+        })
         .count();
     assert_eq!(sent, 2, "each call sends before the chunk returns");
 }
@@ -13211,14 +13307,15 @@ fn the_learn_verbs_send_inside_the_call() {
     let first = first_talent(1, 8);
     rig.packets(vec![talents_info(3, 0, &[&[(first, 0)]])], 2);
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
-    let sends = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
+    let sends = |rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>| {
         rx.try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::LearnTalent { talent_id, rank } => {
+                benilla_session::net::ClientCommand::LearnTalent { talent_id, rank } => {
                     Some(format!("learn {talent_id}:{rank}"))
                 }
-                crate::net::ClientCommand::LearnPreviewTalents { talents } => {
+                benilla_session::net::ClientCommand::LearnPreviewTalents { talents } => {
                     Some(format!("preview {talents:?}"))
                 }
                 _ => None,
@@ -14848,7 +14945,8 @@ fn remove_glyph_from_socket_sends_inside_the_call() {
     let (minor, _, spell) = two_minor_glyphs();
     rig.packets(vec![glyph_talents([0, minor as u16, 0, 0, 0, 0])], 2);
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let left = super::live::with_live_world(rig.app.world_mut(), |s| {
         s.eval::<i64>(
             "RemoveGlyphFromSocket(2) RemoveGlyphFromSocket(7) RemoveGlyphFromSocket(0) \
@@ -14860,7 +14958,7 @@ fn remove_glyph_from_socket_sends_inside_the_call() {
     let sent: Vec<u32> = rx
         .try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::RemoveGlyph { socket } => Some(socket),
+            benilla_session::net::ClientCommand::RemoveGlyph { socket } => Some(socket),
             _ => None,
         })
         .collect();
@@ -14894,10 +14992,11 @@ fn join_charz(rig: &mut Rig) {
     if !rig
         .app
         .world()
-        .contains_resource::<crate::net::NetCommands>()
+        .contains_resource::<benilla_session::net::NetCommands>()
     {
         let (tx, _rx) = crossbeam_channel::unbounded();
-        rig.app.insert_resource(crate::net::NetCommands(tx));
+        rig.app
+            .insert_resource(benilla_session::net::NetCommands(tx));
     }
     super::live::with_live_world(rig.app.world_mut(), |s| s.run("JoinChannelByName('Charz')"))
         .expect("a VM")
@@ -15009,8 +15108,8 @@ fn the_channels_answer_at_the_logout_events() {
     .unwrap();
     rig.app
         .world_mut()
-        .resource_mut::<NextState<crate::char_select::ClientState>>()
-        .set(crate::char_select::ClientState::CharSelect);
+        .resource_mut::<NextState<benilla_session::char_select::ClientState>>()
+        .set(benilla_session::char_select::ClientState::CharSelect);
     rig.run(2);
     let cvars = rig.app.world().resource::<crate::cvars::Cvars>();
     assert_eq!(cvars.get("charzChanLeaving"), Some("1:1,Charz"));
@@ -15047,8 +15146,8 @@ fn a_dropped_session_keeps_the_channels_for_the_ui_shutdown() {
     rig.run(1);
     rig.app
         .world_mut()
-        .resource_mut::<NextState<crate::char_select::ClientState>>()
-        .set(crate::char_select::ClientState::InWorld);
+        .resource_mut::<NextState<benilla_session::char_select::ClientState>>()
+        .set(benilla_session::char_select::ClientState::InWorld);
     rig.run(2);
     let cvars = rig.app.world().resource::<crate::cvars::Cvars>();
     assert_eq!(cvars.get("charzChanDropped"), Some("1,Charz"));
@@ -15089,7 +15188,8 @@ fn the_roster_fires_at_its_last_name_in_either_packet_order() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     join_charz(&mut rig);
     rig.packets(vec![joined_notice("Charz")], 1);
     // The custom header's one entry: group header, world header, custom header, Charz.
@@ -15126,8 +15226,10 @@ fn the_roster_fires_at_its_last_name_in_either_packet_order() {
         "the list waits; the answer's handler fires the roster"
     );
     assert!(
-        rx.try_iter()
-            .any(|c| matches!(c, crate::net::ClientCommand::NameQuery { guid: ANN })),
+        rx.try_iter().any(|c| matches!(
+            c,
+            benilla_session::net::ClientCommand::NameQuery { guid: ANN }
+        )),
         "the list asks the uncached name"
     );
     let seen = rig.packets(
@@ -15166,7 +15268,8 @@ fn the_roster_and_a_held_line_run_in_registration_order() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     join_charz(&mut rig);
     rig.packets(vec![joined_notice("Charz")], 1);
     super::live::with_live_world(rig.app.world_mut(), |s| {
@@ -15224,7 +15327,8 @@ fn the_join_writes_its_flags_and_an_equal_display_list_fires_nothing() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     join_charz(&mut rig);
     rig.packets(
         vec![channel_notice(
@@ -15272,7 +15376,8 @@ fn the_voice_notices_write_the_record_and_rebuild_after_the_line() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     join_charz(&mut rig);
     rig.packets(
         vec![channel_notice(
@@ -15370,7 +15475,8 @@ fn a_cached_members_answer_leaves_the_rosters_count() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     join_charz(&mut rig);
     rig.packets(vec![joined_notice("Charz")], 1);
     super::live::with_live_world(rig.app.world_mut(), |s| {
@@ -15416,7 +15522,8 @@ fn a_join_verb_and_the_walks_rename_claim_records_with_no_relist() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     // The rig has no asset chain: `ChatChannels.dbc` is read here, as the startup load reads it.
     let data = benilla_formats::wow_data().expect("install");
     let mut chain = benilla_formats::open_chain(&data).expect("open chain");
@@ -15445,7 +15552,7 @@ fn a_join_verb_and_the_walks_rename_claim_records_with_no_relist() {
     assert!(
         rx.try_iter().any(|c| matches!(
             c,
-            crate::net::ClientCommand::JoinChannel { ref name, .. } if name == "General - Elwynn Forest"
+            benilla_session::net::ClientCommand::JoinChannel { ref name, .. } if name == "General - Elwynn Forest"
         )),
         "the join went out inside the call"
     );
@@ -15463,7 +15570,7 @@ fn a_join_verb_and_the_walks_rename_claim_records_with_no_relist() {
             .app
             .world_mut()
             .resource_mut::<crate::ui_chat::ChannelState>(),
-        &crate::net::NetCommands(crossbeam_channel::unbounded().0),
+        &benilla_session::net::NetCommands(crossbeam_channel::unbounded().0),
     );
     rig.run(2);
     assert!(
@@ -15489,7 +15596,8 @@ fn a_join_awaiting_its_confirm_reads_as_joined_by_nothing() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     join_charz(&mut rig);
     rx.try_iter().for_each(drop);
     const READ: &str = "local n, name, i = GetChannelName(1)
@@ -15522,8 +15630,8 @@ fn a_join_awaiting_its_confirm_reads_as_joined_by_nothing() {
             .filter(|c| {
                 matches!(
                     c,
-                    crate::net::ClientCommand::LeaveChannel { .. }
-                        | crate::net::ClientCommand::Chat { .. }
+                    benilla_session::net::ClientCommand::LeaveChannel { .. }
+                        | benilla_session::net::ClientCommand::Chat { .. }
                 )
             })
             .count()
@@ -15540,8 +15648,10 @@ fn a_join_awaiting_its_confirm_reads_as_joined_by_nothing() {
     let seen = rig.packets(vec![member()], 1);
     assert!(fired(&seen, &["CHAT_MSG_CHANNEL_JOIN"]).is_empty());
     assert!(
-        !rx.try_iter()
-            .any(|c| matches!(c, crate::net::ClientCommand::NameQuery { guid: ANN })),
+        !rx.try_iter().any(|c| matches!(
+            c,
+            benilla_session::net::ClientCommand::NameQuery { guid: ANN }
+        )),
         "the pending record's member notice ends before the name ask"
     );
     assert_eq!(read(&mut rig), "0,nil,0,1,0", "pending: only the name leg");
@@ -15915,7 +16025,11 @@ const MOB: u64 = 0xF130_0000_0C35_0031;
 
 /// The held attacker's clip crossing its `$CAH` impact key, as the anim scanner reports it.
 fn impact_key(rig: &mut Rig, attacker: u64) -> Vec<Seen> {
-    let entity = rig.app.world().resource::<crate::net::GuidIndex>().0[&attacker];
+    let entity = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&attacker];
     rig.take();
     rig.app
         .world_mut()
@@ -16003,10 +16117,10 @@ fn a_round_on_us_selects_its_attacker_inside_the_handler_only_with_no_target_hel
     };
     rig.run(2);
     rig.packets(vec![mob_create(MOB)], 2);
-    let selects = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+    let selects = |rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>| {
         rx.try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::SetSelection { guid } => Some(guid),
+                benilla_session::net::ClientCommand::SetSelection { guid } => Some(guid),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -16179,9 +16293,9 @@ fn a_round_on_us_cancels_the_repeat_after_its_select_signals() {
     let wire: Vec<&str> = rx
         .try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::SetSelection { guid: MOB } => Some("select"),
-            crate::net::ClientCommand::AddonMessage { .. } => Some("addon"),
-            crate::net::ClientCommand::CancelAutoRepeat => Some("cancel"),
+            benilla_session::net::ClientCommand::SetSelection { guid: MOB } => Some("select"),
+            benilla_session::net::ClientCommand::AddonMessage { .. } => Some("addon"),
+            benilla_session::net::ClientCommand::CancelAutoRepeat => Some("cancel"),
             _ => None,
         })
         .collect();
@@ -16283,7 +16397,11 @@ fn the_threat_verbs_read_the_list_live_and_its_signals_fire_after_the_packets() 
     };
     rig.run(2);
     rig.packets(vec![mob_create(MOB)], 2);
-    let entity = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
+    let entity = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&MOB];
     {
         let mut selection = rig
             .app
@@ -16516,7 +16634,11 @@ fn each_missile_miss_fires_at_its_arrival() {
     };
     rig.run(2);
     rig.take();
-    let me = rig.app.world().resource::<crate::net::GuidIndex>().0[&ME];
+    let me = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&ME];
     {
         let mut misses = rig
             .app
@@ -16559,7 +16681,7 @@ fn a_frames_missile_miss_logs_ahead_of_its_impact_keys_unit_combat() {
     rig.take();
     let world = rig.app.world_mut();
     let (me, mob) = {
-        let index = &world.resource::<crate::net::GuidIndex>().0;
+        let index = &world.resource::<benilla_session::net::GuidIndex>().0;
         (index[&ME], index[&MOB])
     };
     world.write_message(crate::creature_anim::AnimSoundEvent {
@@ -16671,7 +16793,7 @@ fn a_party_members_death_line_names_an_out_of_view_image_caster_with_its_realm()
     );
     {
         let world = rig.app.world_mut();
-        let mate = world.resource::<crate::net::GuidIndex>().0[&MATE];
+        let mate = world.resource::<benilla_session::net::GuidIndex>().0[&MATE];
         world
             .entity_mut(mate)
             .insert(crate::unit_auras::UnitAuras::of(
@@ -17117,7 +17239,11 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
         return;
     };
     rig.packets(vec![player_create(OTHER), name_answer(OTHER, "Othar")], 3);
-    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let other = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&OTHER];
     // The seat holds through the death: leaving it logs one of its own (`0x748cf2`).
     let world = rig.app.world_mut();
     let cart = world
@@ -17126,7 +17252,7 @@ fn a_seated_units_death_logs_only_under_the_death_anim_flag() {
             raw_facing: 0.0,
         })
         .id();
-    let mut index = world.resource_mut::<crate::net::GuidIndex>();
+    let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
     index.0.insert(CART, cart);
     let world = rig.app.world_mut();
     world.init_resource::<Messages<crate::sound::DeathSound>>();
@@ -18168,7 +18294,7 @@ fn a_far_sight_subject_indoors_takes_the_minimap_inside() {
         .id();
     rig.app
         .world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(EYE, eye);
     #[allow(clippy::cast_possible_truncation)] // the guid's two halves
@@ -18260,7 +18386,7 @@ fn a_far_sight_subject_turns_the_map_the_compass_and_the_ping_alike() {
         .id();
     rig.app
         .world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(EYE, eye);
     #[allow(clippy::cast_possible_truncation)] // the guid's two halves
@@ -18428,7 +18554,7 @@ fn the_ticket_events_fire_in_wire_order() {
 /// (`0x5ad33b`-`0x5ad34c`).
 #[test]
 fn the_world_entry_zeroes_the_ticket_ids() {
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[]) else {
         return;
     };
@@ -18589,7 +18715,8 @@ fn the_inebriation_line_adds_in_its_handler_or_its_records_callback() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let template = |entry: u32, name: &str| SessionEvent::ItemTemplate {
         entry,
         info: Some(Box::new(crate::items::test_template(name))),
@@ -18677,7 +18804,8 @@ fn the_inebriation_line_names_an_image_holder_by_its_caster() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rig.packets(
         vec![
             player_create(HOLDER),
@@ -18688,7 +18816,7 @@ fn the_inebriation_line_names_an_image_holder_by_its_caster() {
     );
     {
         let world = rig.app.world_mut();
-        let holder = world.resource::<crate::net::GuidIndex>().0[&HOLDER];
+        let holder = world.resource::<benilla_session::net::GuidIndex>().0[&HOLDER];
         world
             .entity_mut(holder)
             .insert(crate::unit_auras::UnitAuras::of(
@@ -18750,7 +18878,8 @@ fn the_inebriation_line_names_an_out_of_view_caster_with_its_realm() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rig.packets(
         vec![
             player_create(HOLDER),
@@ -18769,7 +18898,7 @@ fn the_inebriation_line_names_an_out_of_view_caster_with_its_realm() {
     );
     {
         let world = rig.app.world_mut();
-        let holder = world.resource::<crate::net::GuidIndex>().0[&HOLDER];
+        let holder = world.resource::<benilla_session::net::GuidIndex>().0[&HOLDER];
         world
             .entity_mut(holder)
             .insert(crate::unit_auras::UnitAuras::of(
@@ -18827,7 +18956,8 @@ fn the_inebriation_line_reads_unknownobjects_plural_twin_first() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rig.packets(vec![player_create(UNNAMED)], 2);
     super::live::with_live_world(rig.app.world_mut(), |s| {
         s.run("UNKNOWNOBJECT_P1 = 'Someone'").unwrap()
@@ -18907,10 +19037,10 @@ fn a_realm_first_line_adds_in_its_handler_between_its_neighbours() {
 /// (`0x6d74fc`), then adds its line (`0x6d7559`), before the call returns.
 #[test]
 fn the_refer_a_friend_verbs_send_or_refuse_inside_their_calls() {
-    use crate::net::ClientCommand;
     use benilla_protocol::field::{
         FIELD_PLAYER_FIELD_BYTES, FIELD_UNIT_DYNAMIC_FLAGS, FIELD_UNIT_FACTIONTEMPLATE,
     };
+    use benilla_session::net::ClientCommand;
     const FRIEND: u64 = 0x0000_0000_0000_0C01;
     const STRANGER: u64 = 0x0000_0000_0000_0C02;
     const MATE: u64 = 0x0000_0000_0000_0C03;
@@ -18923,7 +19053,8 @@ fn the_refer_a_friend_verbs_send_or_refuse_inside_their_calls() {
         return;
     };
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     let raf = |guid| {
         player_create_with(
             guid,
@@ -18946,7 +19077,11 @@ fn the_refer_a_friend_verbs_send_or_refuse_inside_their_calls() {
         2,
     );
     let target = |rig: &mut Rig, guid: u64| {
-        let entity = rig.app.world().resource::<crate::net::GuidIndex>().0[&guid];
+        let entity = rig
+            .app
+            .world()
+            .resource::<benilla_session::net::GuidIndex>()
+            .0[&guid];
         let mut selection = rig
             .app
             .world_mut()
@@ -19299,7 +19434,7 @@ fn a_shared_quest_open_across_a_port_declines_to_the_sharer() {
     assert!(
         sent.iter().any(|c| matches!(
             c,
-            crate::net::ClientCommand::QuestPushResult {
+            benilla_session::net::ClientCommand::QuestPushResult {
                 sharer: SHARER,
                 quest: QUEST,
                 msg,
@@ -19774,7 +19909,8 @@ fn a_logout_drops_the_rolls_ahead_of_its_leave_with_our_pet_held() {
         return;
     };
     let (tx, _rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     summon_pet(&mut rig);
     record_into_cvar(
         &mut rig,
@@ -20050,8 +20186,8 @@ fn a_dead_battleground_entry_sends_the_release_after_the_events_listeners() {
     let sent: Vec<&str> = rx
         .try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::PlayedTime { show: true } => Some("played"),
-            crate::net::ClientCommand::RepopRequest { automatic: true } => Some("repop"),
+            benilla_session::net::ClientCommand::PlayedTime { show: true } => Some("played"),
+            benilla_session::net::ClientCommand::RepopRequest { automatic: true } => Some("repop"),
             _ => None,
         })
         .collect();
@@ -20123,8 +20259,8 @@ fn a_ghosts_entry_asks_for_its_corpse_after_the_range_events_listeners() {
     let sent: Vec<&str> = rx
         .try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::PlayedTime { show: true } => Some("played"),
-            crate::net::ClientCommand::CorpseQuery => Some("corpse"),
+            benilla_session::net::ClientCommand::PlayedTime { show: true } => Some("played"),
+            benilla_session::net::ClientCommand::CorpseQuery => Some("corpse"),
             _ => None,
         })
         .collect();
@@ -20143,7 +20279,7 @@ const GROWL: u32 = 2649;
 /// Select `guid` through the selection setter's tail.
 fn select_held(rig: &mut Rig, guid: u64) {
     let world = rig.app.world_mut();
-    let entity = world.resource::<crate::net::GuidIndex>().0[&guid];
+    let entity = world.resource::<benilla_session::net::GuidIndex>().0[&guid];
     let mut selection = world.resource_mut::<crate::target::Selection>();
     (selection.target, selection.guid) = (Some(entity), Some(guid));
     crate::ui_unit::target_set_tail(world);
@@ -20179,7 +20315,7 @@ fn selected_guid(rig: &Rig) -> Option<u64> {
 /// An auto-attack and an auto-repeat running.
 fn attacking_with_auto_repeat(rig: &mut Rig) {
     let world = rig.app.world_mut();
-    let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+    let me = world.resource::<benilla_session::net::GuidIndex>().0[&ME];
     world
         .entity_mut(me)
         .insert(crate::creature_anim::Engaged(0));
@@ -20187,8 +20323,10 @@ fn attacking_with_auto_repeat(rig: &mut Rig) {
 }
 
 /// The wire's cast, attack and selection commands.
-fn death_wire(rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> Vec<String> {
-    use crate::net::ClientCommand as C;
+fn death_wire(
+    rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+) -> Vec<String> {
+    use benilla_session::net::ClientCommand as C;
     rx.try_iter()
         .filter_map(|c| match c {
             C::CancelCast { spell_id, count } => Some(format!("cancel {spell_id} {count}")),

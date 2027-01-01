@@ -11,8 +11,9 @@
 use crate::creature_anim::move_flags::MoveFlags;
 use bevy::prelude::*;
 
-use crate::net::{EmoteKind, EmoteMessage, ObjectStore, RemoteMotion};
+use crate::net::RemoteMotion;
 use crate::sound::EmoteSounds;
+use benilla_session::net::{EmoteKind, EmoteMessage, ObjectStore};
 
 use super::{move_flags, select, CastHold, EmoteAnim, Engaged, MovementState};
 

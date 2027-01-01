@@ -15,7 +15,7 @@ use super::difficulty::SPELL_EFFECT_SUMMON_RAF_FRIEND;
 use super::feed::{raid_roster_row, raid_rows, RaidSelf};
 use super::GroupState;
 use crate::names::NameCache;
-use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
+use benilla_session::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 
 /// The group state and what its rows resolve against.
 #[derive(SystemParam)]

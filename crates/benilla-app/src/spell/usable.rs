@@ -23,11 +23,12 @@ use benilla_formats::{
 };
 
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, Objects, Reputations};
+use crate::net::Objects;
 use crate::spell::Cooldowns;
 use crate::spell::{SpellModifiers, OP_COST};
 use crate::target::{can_assist, can_attack, Factions};
 use crate::ui_battlefield::INSTANCE_TYPE_ARENA;
+use benilla_session::net::{NetCommands, ObjectStore, Reputations};
 
 use crate::ui_action::Spells;
 
@@ -4509,14 +4510,14 @@ mod tests {
             benilla_formats::MapCatalog::from_instance_types([(0, 0), (559, 4)]),
         ));
         world.insert_resource(benilla_world::world_map::CurrentMap(559));
-        world.insert_resource(crate::net::ControlFlag(true));
+        world.insert_resource(benilla_session::net::ControlFlag(true));
         assert_eq!(both(&mut rig), (true, true));
         rig.app
             .world_mut()
-            .insert_resource(crate::net::ControlFlag(false));
+            .insert_resource(benilla_session::net::ControlFlag(false));
         assert_eq!(both(&mut rig), (false, false), "no control");
         let world = rig.app.world_mut();
-        world.insert_resource(crate::net::ControlFlag(true));
+        world.insert_resource(benilla_session::net::ControlFlag(true));
         world.insert_resource(benilla_world::world_map::CurrentMap(0));
         assert_eq!(both(&mut rig), (false, false), "outside the arena");
     }

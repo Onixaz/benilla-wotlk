@@ -288,7 +288,7 @@ fn the_roster_seat_names_the_character_the_addons_will_meet() {
     assert_eq!((seat.health, seat.max_health), (0, 0));
 
     assert!(
-        super::seat_from_roster(&crate::char_select::Roster::default()).is_none(),
+        super::seat_from_roster(&benilla_session::char_select::Roster::default()).is_none(),
         "no pick, no seat — a capture must load exactly as it did before"
     );
 }
