@@ -5,6 +5,9 @@
 //! battlemaster), which the list handler fills (`0x54e390`); the slots, clocks and
 //! `BattlemasterList.dbc` resolved for the player are read live when a verb is called.
 
+use crate::script::binding_abi::opt_string;
+use crate::script::binding_abi::zero_based;
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::{bool_or_default, chop_arg, flag, ftol_arg};
@@ -238,11 +241,6 @@ fn instance() -> BattlefieldInstance {
     super::read_live(|l| l.battlefield_instance()).unwrap_or_default()
 }
 
-/// The reference's 1-based index, `(u32)tonumber − 1`: 0 and negatives wrap past any bound.
-fn index0(n: i32) -> u32 {
-    (n as u32).wrapping_sub(1)
-}
-
 /// The reference's five-entry status table with its `"error"` default (`0x54bc70`).
 fn status_text(status: u32) -> &'static str {
     match status {
@@ -261,13 +259,6 @@ fn player_exists(model: &Model) -> bool {
 
 fn n(v: u32) -> Value {
     Value::Number(f64::from(v))
-}
-
-fn opt_string(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
-    Ok(match s {
-        Some(s) => Value::String(lua.create_string(s)?),
-        None => Value::Nil,
-    })
 }
 
 impl super::UiScript {
@@ -383,17 +374,12 @@ fn request(lua: &Lua, request: BattlefieldRequest) {
     super::calls::make(lua, super::ScriptCall::Battlefield(request));
 }
 
-fn read(lua: &Lua) -> mlua::AppDataRef<'_, crate::script::ModelCell> {
-    lua.app_data_ref::<crate::script::ModelCell>()
-        .expect("model app_data")
-}
-
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
     g.set(
         "GetNumBattlefields",
-        lua.create_function(|lua, ()| Ok(read(lua).battlefield.instances.len() as i64))?,
+        lua.create_function(|lua, ()| Ok(model_ref_of(lua).battlefield.instances.len() as i64))?,
     )?;
 
     // Six values (`0x54d770`): name, the side's description, max group, canEnter, isHoliday,
@@ -401,7 +387,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldInfo",
         lua.create_function(|lua, ()| {
-            let model = read(lua);
+            let model = model_ref_of(lua);
             let Some(r) = model
                 .battlefield
                 .listed()
@@ -425,8 +411,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldInstanceInfo",
         lua.create_function(|lua, index: Value| {
-            let index = index0(chop_arg(lua, index, "Usage: GetBattlefieldInfo(index)")?);
-            let model = read(lua);
+            let index = zero_based(chop_arg(lua, index, "Usage: GetBattlefieldInfo(index)")?);
+            let model = model_ref_of(lua);
             if !player_exists(&model) {
                 return Ok(MultiValue::new());
             }
@@ -440,7 +426,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "IsBattlefieldArena",
         lua.create_function(|lua, ()| {
-            let model = read(lua);
+            let model = model_ref_of(lua);
             Ok(flag(
                 model
                     .battlefield
@@ -469,7 +455,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "CanJoinBattlefieldAsGroup",
         lua.create_function(|lua, ()| {
-            let model = read(lua);
+            let model = model_ref_of(lua);
             Ok(flag(
                 model.battlefield.listed().is_some_and(|r| r.groups_allowed),
             ))
@@ -483,7 +469,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "JoinBattlefield",
         lua.create_function(
             |lua, (index, as_group, rated): (Value, Option<Value>, Option<Value>)| {
-                let index = index0(chop_arg(lua, index, "Usage: JoinBattlefield(index)")?);
+                let index = zero_based(chop_arg(lua, index, "Usage: JoinBattlefield(index)")?);
                 let as_group = bool_or_default(as_group.as_ref(), false);
                 let rated = bool_or_default(rated.as_ref(), false);
                 let model = crate::script::model_mut_of(lua);
@@ -562,7 +548,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedBattlefield",
         lua.create_function(|lua, index: Value| {
-            let index = index0(chop_arg(
+            let index = zero_based(chop_arg(
                 lua,
                 index,
                 "Usage: SetSelectedBattlefield(index)",
@@ -578,7 +564,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetSelectedBattlefield",
         lua.create_function(|lua, ()| {
-            let model = read(lua);
+            let model = model_ref_of(lua);
             let bf = &model.battlefield;
             Ok(bf
                 .instances
@@ -592,7 +578,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldStatus",
         lua.create_function(|lua, index: Value| {
-            let index = index0(chop_arg(lua, index, "Usage: GetBattlefieldStatus(index)")?);
+            let index = zero_based(chop_arg(lua, index, "Usage: GetBattlefieldStatus(index)")?);
             let Some(s) = slot(index) else {
                 return Ok(MultiValue::from_vec(vec![
                     Value::Nil,
@@ -620,7 +606,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetBattlefieldPortExpiration",
         lua.create_function(|lua, index: Value| {
-            let index = index0(chop_arg(
+            let index = zero_based(chop_arg(
                 lua,
                 index,
                 "Usage: GetBattlefieldPortExpiration(index)",
@@ -644,7 +630,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, index: Value| {
-                let index = index0(chop_arg(lua, index, usage)?);
+                let index = zero_based(chop_arg(lua, index, usage)?);
                 Ok(slot(index).map_or(0, |s| i64::from(get(&s))))
             })?,
         )?;
@@ -670,7 +656,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "AcceptBattlefieldPort",
         lua.create_function(|lua, (index, accept): (Value, Option<Value>)| {
-            let index = index0(chop_arg(
+            let index = zero_based(chop_arg(
                 lua,
                 index,
                 "Usage: AcceptBattlefieldPort(index, accept)",
@@ -723,7 +709,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "GetNumBattlegroundTypes",
-        lua.create_function(|lua, ()| Ok(read(lua).battlefield.order(types()).len() as i64))?,
+        lua.create_function(|lua, ()| {
+            Ok(model_ref_of(lua).battlefield.order(types()).len() as i64)
+        })?,
     )?;
 
     // Five values (`0x54e010`): name, canEnter, isHoliday, isRandom, id; nothing off the list.
@@ -731,7 +719,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetBattlegroundInfo",
         lua.create_function(|lua, index: Value| {
             let index = ftol_arg(lua, index, "Usage: GetBattlegroundInfo(index)")?;
-            let model = read(lua);
+            let model = model_ref_of(lua);
             let row = usize::try_from(index.wrapping_sub(1))
                 .ok()
                 .and_then(|i| model.battlefield.order(types()).get(i).copied())
@@ -768,7 +756,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "RequestBattlegroundInstanceInfo",
         lua.create_function(|lua, index: Value| {
-            let index = index0(ftol_arg(
+            let index = zero_based(ftol_arg(
                 lua,
                 index,
                 "Usage: RequestBattlegroundInstanceInfo(index)",
@@ -798,18 +786,18 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     g.set(
         "GetHolidayBGHonorCurrencyBonuses",
-        lua.create_function(|lua, ()| Ok(reward(&read(lua).battlefield.holiday)))?,
+        lua.create_function(|lua, ()| Ok(reward(&model_ref_of(lua).battlefield.holiday)))?,
     )?;
     g.set(
         "GetRandomBGHonorCurrencyBonuses",
-        lua.create_function(|lua, ()| Ok(reward(&read(lua).battlefield.random)))?,
+        lua.create_function(|lua, ()| Ok(reward(&model_ref_of(lua).battlefield.random)))?,
     )?;
 
     // Four values (`0x54c8a0`), nothing off the one queue.
     g.set(
         "GetWorldPVPQueueStatus",
         lua.create_function(|lua, index: Value| {
-            let index = index0(chop_arg(
+            let index = zero_based(chop_arg(
                 lua,
                 index,
                 "Usage: GetWorldPVPQueueStatus(index)",

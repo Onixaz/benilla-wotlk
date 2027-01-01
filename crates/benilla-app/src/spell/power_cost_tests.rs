@@ -17,11 +17,12 @@ use bevy::prelude::*;
 use super::shapeshift_waiver_tests::{cast, refused, Rig, ASKED, ME, PET};
 use super::{SpellModifiers, OP_COST};
 use crate::items::Items;
-use crate::ui_action::usable_cache::{Pass, UsableRun};
-use crate::ui_action::ACTION_KIND_PET;
-use crate::ui_macro::{BoundSpell, MacroBoundSpells};
-use crate::ui_script::live::with_world_view;
-use crate::ui_spellbook::SkillLines;
+use crate::ui_host::script::live::with_world_view;
+use crate::windows::action::usable_cache::{Pass, UsableRun};
+use crate::windows::action::ACTION_KIND_PET;
+use crate::windows::macros::MacroBoundSpells;
+use crate::windows::spellbook::SkillLines;
+use benilla_ui::frames::macros::run::BoundSpell;
 
 /// The cast-failure reason a press short of power is refused with.
 const NO_POWER: u8 = 0x4d;
@@ -76,7 +77,7 @@ impl Bar {
         let mut rig = Rig::new(all, 0);
         rig.app
             .init_resource::<MacroBoundSpells>()
-            .init_resource::<crate::ui_pet::PetBar>();
+            .init_resource::<crate::windows::pet::PetBar>();
         let mut bar = Self(rig);
         bar.me(&[]);
         bar
@@ -123,7 +124,7 @@ impl Bar {
 
     /// The pet bar's words from its first slot.
     fn pet_bar(&mut self, words: &[u32]) {
-        let mut bar = crate::ui_pet::PetBar::default();
+        let mut bar = crate::windows::pet::PetBar::default();
         bar.spells.pet_guid = PET;
         for (cell, &word) in bar.spells.bar.iter_mut().zip(words) {
             *cell = benilla_protocol::messages::PetActionEntry::from(word);
@@ -134,7 +135,7 @@ impl Bar {
     /// Bar `slot` written through the bar's own writer; a zero `id` clears it.
     fn put(&mut self, slot: u8, kind: u8, id: u32) -> &mut Self {
         let packed = u32::from(kind) << 24 | id;
-        crate::ui_action::slots::write(self.0.app.world_mut(), slot, packed);
+        crate::windows::action::slots::write(self.0.app.world_mut(), slot, packed);
         self
     }
 
@@ -182,7 +183,7 @@ impl Bar {
         mods.set(false, MASKED, OP_COST, pct);
     }
 
-    fn view<R>(&mut self, f: impl FnOnce(&mut crate::ui_script::live::LiveView) -> R) -> R {
+    fn view<R>(&mut self, f: impl FnOnce(&mut crate::ui_host::script::live::LiveView) -> R) -> R {
         with_world_view(self.0.app.world_mut(), f)
     }
 
@@ -211,7 +212,7 @@ impl Bar {
 
     /// The usable walk of the call (`0x541680`): usable, and short of power.
     fn usable(&mut self, pet: bool) -> (bool, bool) {
-        use crate::ui_spell_info::CallReads;
+        use crate::windows::spell_info::CallReads;
         self.view(|l| l.spell_usable(ASKED, pet))
             .expect("the walk's inputs")
     }
@@ -479,7 +480,7 @@ fn a_totem_behind_a_macro_an_item_or_a_pet_word_counts() {
     assert_eq!(bar.cost(), 40, "the pet's third word again");
     let world = bar.0.app.world_mut();
     world
-        .resource_mut::<crate::ui_pet::PetBar>()
+        .resource_mut::<crate::windows::pet::PetBar>()
         .spells
         .pet_guid = 0;
     assert_eq!(bar.cost(), 10, "the words without a pet (`0x5a8117`)");
@@ -674,11 +675,13 @@ fn an_inspected_player_s_call_sums_our_bar_at_rank_zero() {
     bar.me(&skill(0, 374, 200));
     bar.totem(0, 1);
     bar.unit(OTHER_PLAYER, 0x19, &[(FIELD_UNIT_LEVEL, 80)]);
-    bar.0.app.init_resource::<crate::ui_inspect::InspectGuid>();
+    bar.0
+        .app
+        .init_resource::<crate::windows::inspect::InspectGuid>();
     let inspect = |bar: &mut Bar, guid: u64| {
         let world = bar.0.app.world_mut();
         world
-            .resource_mut::<crate::ui_inspect::InspectGuid>()
+            .resource_mut::<crate::windows::inspect::InspectGuid>()
             .set(guid);
         bar.cell(false, true)
     };
@@ -777,7 +780,9 @@ fn a_per_second_cost_without_a_caster_is_no_funnel() {
     };
     let mut bar = Bar::new(flat(), vec![]);
     assert_eq!(bar.info(false), (20, true), "ours");
-    bar.0.app.insert_resource(crate::net::SelfGuid(None));
+    bar.0
+        .app
+        .insert_resource(benilla_session::net::SelfGuid(None));
     assert!(!bar.info(false).1, "no player object");
     let mut bar = Bar::new(flat(), vec![]);
     assert!(!bar.info(true).1, "no pet");
@@ -842,10 +847,12 @@ fn a_trainer_s_description_reads_the_summed_cost() {
         req_skill_value: 0,
         req_spells: [0; 3],
     }];
-    bar.0.app.insert_resource(crate::ui_trainer::TrainerOpen {
-        services,
-        ..Default::default()
-    });
+    bar.0
+        .app
+        .insert_resource(crate::windows::trainer::TrainerOpen {
+            services,
+            ..Default::default()
+        });
     let text = bar.view(|l| l.trainer_description(0, &|_| None)).flatten();
     assert_eq!(text.as_deref(), Some(TOLD));
 }
@@ -874,8 +881,8 @@ fn an_item_set_s_bonus_text_reads_the_summed_cost() {
     bar.totem(0, 1_000_001);
     bar.0
         .app
-        .insert_resource(crate::ui_items::ItemSets(sets))
-        .init_resource::<crate::item_names::ItemNames>();
+        .insert_resource(crate::windows::items::ItemSets(sets))
+        .init_resource::<crate::items::item_names::ItemNames>();
     let view = bar.view(|l| l.item_set(set, &|_| None)).expect("the set");
     assert_eq!(view.bonuses[0].1, TOLD);
 }
@@ -883,7 +890,7 @@ fn an_item_set_s_bonus_text_reads_the_summed_cost() {
 /// The shipped calls of the shaman: each sums the four slots its own page of the totem bar holds.
 #[test]
 fn the_shipped_totem_calls_cost_their_own_page_of_totems() {
-    let Some(spells) = crate::ui_action::real_spells() else {
+    let Some(spells) = crate::windows::action::real_spells() else {
         return;
     };
     // Stoneskin, Searing, Healing Stream and Windfury, each one element.

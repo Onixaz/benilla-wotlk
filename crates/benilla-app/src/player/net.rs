@@ -7,8 +7,9 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
 use super::{Player, ServerStandState};
-use crate::entities::CollisionHeight;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, SelfGuid, SelfPlayer};
+use crate::net::NetHandlerApp;
+use crate::units::entities::CollisionHeight;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid, SelfPlayer};
 
 /// Registers the handlers; called from [`super::PlayerPlugin`].
 pub(super) fn register(app: &mut App) {
@@ -35,9 +36,9 @@ fn on_time_sync_req(
     self_guid: Res<SelfGuid>,
     index: Res<GuidIndex>,
     commands: Res<NetCommands>,
-    clock: crate::async_clock::AsyncClock,
+    clock: crate::host::async_clock::AsyncClock,
     player: Option<ResMut<Player>>,
-    mut arrivals: ResMut<crate::net::ForcedMoveArrivals>,
+    mut arrivals: ResMut<benilla_session::net::ForcedMoveArrivals>,
 ) {
     let SessionEvent::TimeSyncReq { counter } = ev else {
         return;
@@ -49,7 +50,7 @@ fn on_time_sync_req(
     let sync = super::movement_net::OwedAck::TimeSync {
         counter,
         client_ms,
-        arrival: arrivals.next(),
+        arrival: arrivals.next_place(),
     };
     match player {
         Some(mut p) if p.active && !p.detached => {
@@ -80,8 +81,8 @@ fn on_time_sync_req(
 fn on_set_collision_height(
     In(ev): In<SessionEvent>,
     player: Option<ResMut<Player>>,
-    mut arrivals: ResMut<crate::net::ForcedMoveArrivals>,
-    clock: crate::async_clock::AsyncClock,
+    mut arrivals: ResMut<benilla_session::net::ForcedMoveArrivals>,
+    clock: crate::host::async_clock::AsyncClock,
     mut commands: Commands,
 ) {
     let SessionEvent::MoveSetCollisionHeight {
@@ -96,7 +97,7 @@ fn on_set_collision_height(
     let Some(mut player) = player else {
         return;
     };
-    let arrival = arrivals.next();
+    let arrival = arrivals.next_place();
     // The handler's clock, the event's time (`0x86ae20` at `0x7307ab`).
     player.received_at.push((arrival, clock.now()));
     player.held_heights.push(super::movement_net::HeightGrant {
@@ -138,7 +139,7 @@ fn on_stand_state_update(
     mut out: MessageWriter<ServerStandState>,
     // `Option`: a client built without the player plugin holds no mover.
     player: Option<ResMut<Player>>,
-    me: Query<&crate::net::ObjectStore, With<SelfPlayer>>,
+    me: Query<&benilla_session::net::ObjectStore, With<SelfPlayer>>,
 ) {
     if let SessionEvent::StandStateUpdate { state } = ev {
         // With our player held (`0x73f571`).
@@ -161,7 +162,7 @@ fn on_stand_state_update(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::Guid;
+    use benilla_session::net::Guid;
 
     const ME: u64 = 0x42;
 
@@ -173,7 +174,7 @@ mod tests {
             .insert_resource(SelfGuid(Some(ME)))
             .init_resource::<GuidIndex>()
             .init_resource::<Time>()
-            .init_resource::<crate::net::ForcedMoveArrivals>();
+            .init_resource::<benilla_session::net::ForcedMoveArrivals>();
         register(&mut app);
         if index_me {
             // What our create's step writes; no tag yet, since that runs a frame later.
