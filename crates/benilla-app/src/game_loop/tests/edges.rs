@@ -264,7 +264,8 @@ fn message_kinds(app: &App) -> BTreeMap<ComponentId, String> {
 
 /// The files that read `kind` in a module none of whose `systems` does, a folder's own modules each
 /// on their own: the reader runs inside another system's step, whose declared access does not show
-/// it. Each file comes with its module's path and its text.
+/// it. A `SystemParam`'s reader, which names its lifetimes, is its system's, in any module of the
+/// folder. Each file comes with its module's path and its text.
 fn read_inside_a_step(
     files: &[(String, String, String)],
     kind: &str,
@@ -273,16 +274,23 @@ fn read_inside_a_step(
 ) -> Vec<String> {
     let short = kind.rsplit("::").next().unwrap_or(kind);
     let reader = regex::Regex::new(&format!(
-        r"Message(?:Reader|Mutator)<(?:'\w+, )*(?:\w+::)*{short}>"
+        r"Message(?:Reader|Mutator)<((?:'\w+, )*)(?:\w+::)*{short}>"
     ))
     .expect("a valid pattern");
+    let read_in = |under: &str| {
+        systems
+            .iter()
+            .any(|(name, access)| access.has_resource_read(id) && name.starts_with(under))
+    };
     files
         .iter()
-        .filter(|(.., text)| reader.is_match(text))
-        .filter(|(_, module, _)| {
-            !systems
-                .iter()
-                .any(|(name, access)| access.has_resource_read(id) && name.starts_with(module))
+        .filter(|(_, module, text)| {
+            reader.captures_iter(text).any(|found| {
+                let param = !found[1].is_empty();
+                let folder = module.match_indices("::").nth(1).map(|(at, _)| at + 2);
+                let under = folder.filter(|_| param).unwrap_or(module.len());
+                !read_in(&module[..under])
+            })
         })
         .map(|(file, ..)| format!("a step in {file}"))
         .collect()
