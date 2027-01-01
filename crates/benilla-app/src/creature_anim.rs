@@ -1516,7 +1516,7 @@ mod driver;
 mod spline_tier;
 pub(crate) use driver::wound::KeyWound;
 use driver::{drive_animations, drive_ended_units, drive_hand_grip, wound::play_key_wounds};
-pub(crate) use driver::{oneshot_is_live, refuses_wound_anim};
+pub(crate) use driver::{live_oneshot_id, oneshot_is_live, refuses_wound_anim};
 pub(crate) use spline_tier::{
     fly_to_ground_ms, landing_start, PendingSplineTier, SplineDrowns, SplineTier,
 };
@@ -1977,6 +1977,15 @@ impl AnimDriver {
         }
     }
 
+    /// A driver in the full-body one-shot `id`, for the same.
+    #[cfg(test)]
+    pub(crate) fn in_one_shot(id: u16) -> Self {
+        Self {
+            mode: Mode::Swing { id, under: None },
+            ..Self::default()
+        }
+    }
+
     /// The requested id playing now; the mouse pick's bounds follow it.
     pub(crate) fn active_anim(&self) -> Option<u16> {
         match self.mode {
@@ -2250,7 +2259,11 @@ impl Plugin for CreatureAnimPlugin {
 }
 
 /// The id this model plays for `id` (`0x826350`); identity until `AnimationData.dbc` loads.
-fn resolved_id(anims: &ModelAnimations, id: u16, catalog: Option<&AnimDataCatalog>) -> u16 {
+pub(crate) fn resolved_id(
+    anims: &ModelAnimations,
+    id: u16,
+    catalog: Option<&AnimDataCatalog>,
+) -> u16 {
     resolved(anims, id, catalog).id
 }
 

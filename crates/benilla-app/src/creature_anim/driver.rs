@@ -220,7 +220,18 @@ pub(crate) fn oneshot_is_live(
     catalog: Option<&AnimDataCatalog>,
     now_ms: i64,
 ) -> bool {
-    live_oneshot(drv, player, anims, catalog, now_ms).is_some()
+    live_oneshot_id(drv, player, anims, catalog, now_ms).is_some()
+}
+
+/// The id the live one-shot was asked as.
+pub(crate) fn live_oneshot_id(
+    drv: &AnimDriver,
+    player: &AnimPlayer,
+    anims: &ModelAnimations,
+    catalog: Option<&AnimDataCatalog>,
+    now_ms: i64,
+) -> Option<u16> {
+    live_oneshot(drv, player, anims, catalog, now_ms).map(|(id, _)| id)
 }
 
 /// Retire the key-bone clip into its 150 ms cross-fade to rest (`0x832840`).
