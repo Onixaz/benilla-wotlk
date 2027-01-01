@@ -108,7 +108,7 @@ mod tests {
             .create_function(|_, ()| Ok(benilla_ui::script::read_live(|l| l.has_control())))
             .unwrap();
         lua.globals().set("LentHasControl", f).unwrap();
-        world.insert_resource(crate::net::ControlFlag(false));
+        world.insert_resource(benilla_session::net::ControlFlag(false));
         let seen = lend(&mut world, |s| {
             s.eval::<Option<bool>>("return LentHasControl()").unwrap()
         });

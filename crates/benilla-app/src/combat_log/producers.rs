@@ -15,11 +15,11 @@ use crate::combat_text::{
     damage_color, miss_word, CombatTextSpawn, DamageSource, DamageTextGates, COLOR_PET_MELEE_ORANGE,
 };
 use crate::names::NameCache;
-use crate::net::{GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid};
 use crate::target::ring::Factions;
 use crate::ui_action::Spells;
 use crate::ui_party::GroupState;
 use crate::ui_unit::CombatText;
+use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid};
 
 /// `Attributes & 0x180`: the spell is neither displayed nor logged.
 const ATTR_NOT_LOGGED: u32 = 0x180;

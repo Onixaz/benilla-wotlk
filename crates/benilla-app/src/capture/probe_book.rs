@@ -14,9 +14,11 @@ use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
 use super::probes::ProbeClock;
-use crate::net::{ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use crate::ui_script::{UiCostWanted, UiFrameCost};
+use benilla_session::net::{
+    ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer,
+};
 
 /// A standing position beside the plaque.
 const PLAQUE_AT: [f32; 3] = [-8760.2, 402.3, 103.9];

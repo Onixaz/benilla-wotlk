@@ -750,14 +750,14 @@ fn tab_round_trip_with_a_selected_skill_by_point() {
     // Sent inside the click's call (`0x5ce368`), through the `World` the call is lent.
     let (tx, rx) = crossbeam_channel::unbounded();
     let mut world = bevy::prelude::World::new();
-    world.insert_resource(crate::net::NetCommands(tx));
+    world.insert_resource(benilla_session::net::NetCommands(tx));
     crate::ui_script::live::lend_world(&mut world, &mut s, |s| {
         s.run("StaticPopup1Button1:Click()").unwrap()
     });
     let sent: Vec<u32> = rx
         .try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::UnlearnSkill { skill_id } => Some(skill_id),
+            benilla_session::net::ClientCommand::UnlearnSkill { skill_id } => Some(skill_id),
             _ => None,
         })
         .collect();

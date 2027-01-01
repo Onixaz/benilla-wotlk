@@ -13,9 +13,10 @@ use benilla_protocol::{
 use bevy::prelude::*;
 use std::sync::Arc;
 
-use crate::net::{GuidIndex, SelfGuid, Spline};
+use crate::net::Spline;
 use crate::transport::TransportRider;
 use crate::vehicle::{Passenger, TransitWait, VehicleTables, SEATED};
+use benilla_session::net::{GuidIndex, SelfGuid};
 
 const ME: u64 = 0x0000_0000_0000_0007;
 const MOB: u64 = 0xF130_0000_1234_0001;
@@ -373,14 +374,14 @@ fn a_move_onto_a_transport_not_held_is_dropped() {
 /// where it stands on the new transport in its tail (`0x6f0cd7`); another unit's tells nothing.
 #[test]
 fn a_seat_change_of_our_own_unit_is_told_as_it_is_made() {
-    use crate::net::{ClientCommand, MoveKind, NetCommands};
+    use benilla_session::net::{ClientCommand, MoveKind, NetCommands};
     let mut app = world(exit_seat(0));
     let w = app.world_mut();
     let (tx, rx) = crossbeam_channel::unbounded();
     w.insert_resource(NetCommands(tx));
     w.init_resource::<crate::player::Player>();
     let me = entity(w, ME);
-    w.entity_mut(me).insert(crate::net::Embodied);
+    w.entity_mut(me).insert(benilla_session::net::Embodied);
     let told = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<Option<TransportPose>> {
         rx.try_iter()
             .filter_map(|c| match c {
@@ -418,14 +419,14 @@ fn a_seat_change_of_our_own_unit_is_told_as_it_is_made() {
 /// the seat as the move is read and owes it back there, with the seat's tail (`0x6eae70`).
 #[test]
 fn a_seat_s_enter_is_over_as_it_is_read() {
-    use crate::net::{ClientCommand, NetCommands};
+    use benilla_session::net::{ClientCommand, NetCommands};
     let mut app = world(exit_seat(0));
     let w = app.world_mut();
     let (tx, rx) = crossbeam_channel::unbounded();
     w.insert_resource(NetCommands(tx));
     w.init_resource::<crate::player::Player>();
     let me = entity(w, ME);
-    w.entity_mut(me).insert(crate::net::Embodied);
+    w.entity_mut(me).insert(benilla_session::net::Embodied);
     let done = |rx: &crossbeam_channel::Receiver<ClientCommand>| -> Vec<_> {
         rx.try_iter()
             .filter_map(|c| match c {
@@ -1146,7 +1147,7 @@ fn a_held_exit_run_as_its_vehicle_goes_keeps_its_end() {
 }
 
 fn held_exit_as(gone: SessionEvent, tells: &[(bool, f32, f32)]) {
-    use crate::net::{ClientCommand, MoveKind, NetCommands};
+    use benilla_session::net::{ClientCommand, MoveKind, NetCommands};
     let mut app = world(VehicleSeatRec {
         flags: 0x8_0000,
         vehicle_anims: [-1, 107, -1],
@@ -1160,7 +1161,7 @@ fn held_exit_as(gone: SessionEvent, tells: &[(bool, f32, f32)]) {
     player.active = true;
     w.insert_resource(player);
     let me = entity(w, ME);
-    w.entity_mut(me).insert(crate::net::Embodied);
+    w.entity_mut(me).insert(benilla_session::net::Embodied);
     let off = |guid| {
         let mut ev = forced(path(guid, false, 40.0, false));
         if let SessionEvent::MonsterMove { facing, .. } = &mut ev {

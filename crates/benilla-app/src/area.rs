@@ -53,9 +53,9 @@ use crate::console::ConsoleCommandApp;
 
 use benilla_formats::{AreaGroupCatalog, AreaTableCatalog};
 
-use crate::net::{ObjectStore, SelfPlayer};
 use crate::target::Factions;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 /// The shared `AreaTable.dbc` catalog, read by the world map and this module; absent if the DBC
 /// failed to read.
@@ -337,7 +337,7 @@ fn feed_zone_events(world: &mut World) {
         let mut movers = world.query_filtered::<(
             &Transform,
             Option<&benilla_world::world_unit::WorldUnit>,
-        ), With<crate::net::ActiveMover>>();
+        ), With<benilla_session::net::ActiveMover>>();
         let mover = movers
             .iter(world)
             .next()
@@ -348,7 +348,7 @@ fn feed_zone_events(world: &mut World) {
             let mut players = world.query_filtered::<(
                 &Transform,
                 Option<&benilla_world::world_unit::WorldUnit>,
-            ), With<crate::net::SelfPlayer>>();
+            ), With<benilla_session::net::SelfPlayer>>();
             let Some(pose) = players
                 .iter(world)
                 .next()
@@ -396,12 +396,12 @@ fn resolve_zone(
     areas: Option<Res<AreaTableRes>>,
     factions: Option<Res<Factions>>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
-    roster: Option<Res<crate::char_select::Roster>>,
+    roster: Option<Res<benilla_session::char_select::Roster>>,
     mut cache: ResMut<ZoneCache>,
     mut ids: ResMut<ZoneIds>,
     mut step_keys: ResMut<ZoneStepKeys>,
     current_map: Option<Res<benilla_world::world_map::CurrentMap>>,
-    net: Option<Res<crate::net::NetCommands>>,
+    net: Option<Res<benilla_session::net::NetCommands>>,
     sounds: Option<Res<crate::sound::zone::AreaSounds>>,
     mut sound: ZoneSoundParams,
     time: Option<Res<Time>>,
@@ -546,7 +546,7 @@ fn resolve_zone(
         if let Some(net) = net.as_deref() {
             let _ = net
                 .0
-                .send(crate::net::ClientCommand::ZoneReport { zone_id });
+                .send(benilla_session::net::ClientCommand::ZoneReport { zone_id });
         }
     }
     // `0x5204e4`, `0x5204ea`, `0x5204ef`: the feedback writes the zone, area and WMO group ids.
@@ -945,7 +945,7 @@ pub(crate) struct ForceZoneSounds<'w, 's> {
             &'static Transform,
             Option<&'static benilla_world::world_unit::WorldUnit>,
         ),
-        With<crate::net::ActiveMover>,
+        With<benilla_session::net::ActiveMover>,
     >,
     players: Query<
         'w,

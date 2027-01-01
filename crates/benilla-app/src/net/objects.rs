@@ -24,13 +24,13 @@ use super::motion::{
     trace_create_spline, trace_move_snap, wire_yaw, write_pose, SplineStopped, ROOT_APPLY_WIPE,
 };
 use super::parked::{self, ParkedObjects, ALLOC_EXPIRE, PARK_EXPIRE};
-use super::{
-    merge_store_fields, ActiveMover, ChannelChanged, FieldChanged, FreshSpawn, Guid, GuidIndex,
-    MoveEventCue, NetCommands, NetEntity, NetHandlerApp, ObjectStore, RemoteMotion, SelfGuid,
-    SpeedChangeMessage, Spline, UnitMoveModes, UnitSpeeds,
-};
+use super::{MoveEventCue, NetHandlerApp, RemoteMotion, Spline, UnitMoveModes};
 use crate::creature_anim::move_event::Repicks;
 use benilla_protocol::{CreateSpline, MoverState, TransportPose};
+use benilla_session::net::{
+    merge_store_fields, ActiveMover, ChannelChanged, FieldChanged, FreshSpawn, Guid, GuidIndex,
+    NetCommands, NetEntity, ObjectStore, SelfGuid, SpeedChangeMessage, UnitSpeeds,
+};
 
 /// `SMSG_GAMEOBJECT_DESPAWN_ANIM`: AnimationData 157 on the one-shot channel. vmangos sends
 /// `SMSG_DESTROY_OBJECT` in the same tick, so the mark is a component queued now, ahead of the
@@ -103,13 +103,13 @@ pub(crate) struct Scene<'w, 's> {
     field_changes: MessageWriter<'w, FieldChanged>,
     channel_changes: MessageWriter<'w, ChannelChanged>,
     speed_changes: MessageWriter<'w, SpeedChangeMessage>,
-    self_moves: MessageWriter<'w, super::SelfMoveMessage>,
+    self_moves: MessageWriter<'w, benilla_session::net::SelfMoveMessage>,
     /// A monster move on the unit we drive, which the mover builds on its own block.
-    driven_moves: MessageWriter<'w, super::DrivenMove>,
+    driven_moves: MessageWriter<'w, benilla_session::net::DrivenMove>,
     /// The path our own create carries, for the mover's block.
-    driven_moves_created: MessageWriter<'w, super::DrivenCreate>,
+    driven_moves_created: MessageWriter<'w, benilla_session::net::DrivenCreate>,
     /// The unit we drive.
-    embodied: Query<'w, 's, (), With<super::Embodied>>,
+    embodied: Query<'w, 's, (), With<benilla_session::net::Embodied>>,
     /// The units on a path, and those a move ended as it was read.
     walks: Query<'w, 's, (), With<Spline>>,
     stopped: Query<'w, 's, (), With<SplineStopped>>,
@@ -117,8 +117,8 @@ pub(crate) struct Scene<'w, 's> {
     waits: Query<'w, 's, (), (With<crate::vehicle::TransitWait>, Without<Spline>)>,
     /// The transports whose decks a body may ride in their frame.
     decks: Query<'w, 's, (), With<crate::transport::Transport>>,
-    self_creates: MessageWriter<'w, super::SelfCreateMover>,
-    control: ResMut<'w, super::ControlFlag>,
+    self_creates: MessageWriter<'w, benilla_session::net::SelfCreateMover>,
+    control: ResMut<'w, benilla_session::net::ControlFlag>,
     ui: ResMut<'w, crate::ui_script::live::UiEvents>,
     signals: NonSendMut<'w, crate::ui_script::live::UniqueSignals>,
     /// The current target, whose aura state the usable update watches (`0x716810`).
@@ -285,15 +285,17 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
                 .enter(fields.player_flags(), std::time::Instant::now());
         }
         if let Some(m) = mover.filter(|_| sc.self_guid.0 == Some(guid)) {
-            sc.self_creates.write(super::SelfCreateMover {
-                flags: m.flags,
-                transport,
-                flags2: m.flags2,
-                pitch: m.pitch,
-            });
+            sc.self_creates
+                .write(benilla_session::net::SelfCreateMover {
+                    flags: m.flags,
+                    transport,
+                    flags2: m.flags2,
+                    pitch: m.pitch,
+                });
             // The path our own create carries goes onto the mover's block (`0x6f1240`).
             if let Some(s) = spline.clone() {
-                sc.driven_moves_created.write(super::DrivenCreate(s));
+                sc.driven_moves_created
+                    .write(benilla_session::net::DrivenCreate(s));
             }
         }
         // A parked object revives with its fields replaced and, a unit, its movement and attack
@@ -1512,7 +1514,7 @@ fn take_monster_move(
         if aside && sc.self_guid.0 == Some(guid) {
             let seat = transport.is_some_and(|t| !deck(t));
             let target = facing_target(&sc, facing);
-            let m = super::DrivenMove {
+            let m = benilla_session::net::DrivenMove {
                 transport,
                 start,
                 spline_id,
@@ -1711,7 +1713,7 @@ fn driven_move(
             ec.remove::<Spline>();
         }
     }
-    sc.driven_moves.write(super::DrivenMove {
+    sc.driven_moves.write(benilla_session::net::DrivenMove {
         transport,
         start,
         spline_id,
@@ -1875,7 +1877,7 @@ fn on_spline_move_mode(In(ev): In<SessionEvent>, mut sc: Scene) {
 fn on_speed(
     In(ev): In<SessionEvent>,
     mut sc: Scene,
-    mut arrivals: ResMut<super::ForcedMoveArrivals>,
+    mut arrivals: ResMut<benilla_session::net::ForcedMoveArrivals>,
 ) {
     match ev {
         SessionEvent::ForceSpeedChange {
@@ -1892,7 +1894,7 @@ fn on_speed(
             &mut sc.speeds,
             &sc.self_guid,
             &mut sc.speed_changes,
-            arrivals.next(),
+            arrivals.next_place(),
             &mut sc.commands,
         ),
         SessionEvent::SpeedChanged {
@@ -2138,7 +2140,7 @@ fn unit_move(
     remote_motion: &mut Query<&mut RemoteMotion>,
     bodies: &Query<&mut UnitBody>,
     transforms: &mut Query<&mut Transform>,
-    self_moves: &mut MessageWriter<crate::net::SelfMoveMessage>,
+    self_moves: &mut MessageWriter<benilla_session::net::SelfMoveMessage>,
 ) {
     use crate::net::motion::{apply_move, trace_relay, PendingMove, RelayOutcome, RemoteBody};
     // Our own guid: the server writing our pose (`SetAsServerSide`, `ctime = 0`), which the
@@ -2157,7 +2159,7 @@ fn unit_move(
             0,
             RelayOutcome::SelfMover,
         );
-        self_moves.write(crate::net::SelfMoveMessage {
+        self_moves.write(benilla_session::net::SelfMoveMessage {
             position: mv.position,
             orientation: mv.orientation,
             flags: mv.flags,
@@ -3195,7 +3197,11 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
         // player's death ([`crate::death`]).
         if !own_unit {
             sc.ui.world(move |world| {
-                let e = world.resource::<super::GuidIndex>().0.get(&guid).copied();
+                let e = world
+                    .resource::<benilla_session::net::GuidIndex>()
+                    .0
+                    .get(&guid)
+                    .copied();
                 if let Some(mut e) = e.and_then(|e| world.get_entity_mut(e).ok()) {
                     e.remove::<crate::creature_anim::Engaged>();
                 }

@@ -12,7 +12,7 @@ use super::super::live_display::{refresh_live_display, AppliedDisplay, DisplaySw
 use super::super::VisualAttached;
 use super::*;
 use crate::names::CreatureRecord;
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 /// The body every unit here shows, and the creature's only display.
 const NATIVE: u32 = 49;

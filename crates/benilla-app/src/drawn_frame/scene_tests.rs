@@ -7,10 +7,10 @@ use benilla_world::rig_anim::{AnimParked, GlobalSeqDrive, RigFrame, RigPose, Sce
 use bevy::prelude::*;
 
 use crate::entities::mount::{reseat_rig, MountBody};
-use crate::net::{Guid, GuidIndex};
 use crate::portrait::StageRig;
 use crate::transport::{DeckPassenger, Transport, TransportAnchor};
 use crate::ui_script::characterization_tests::Rig;
+use benilla_session::net::{Guid, GuidIndex};
 
 const OBJECT_TYPE_PLAYER: (u16, u32) = (2, 0x19);
 const LIFT: u64 = 0xF120_0000_0000_0077;

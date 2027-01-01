@@ -7,7 +7,7 @@ use benilla_protocol::SessionEvent;
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{pin, Rig, Seen, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 /// The session events.
 const EVENTS: &[&str] = &[
@@ -258,7 +258,10 @@ fn the_session_verbs_read_and_set_at_the_call() {
         return;
     };
     {
-        let ping = rig.app.world().resource::<crate::net::PingShared>();
+        let ping = rig
+            .app
+            .world()
+            .resource::<benilla_session::net::PingShared>();
         let mut clock = benilla_assets::LockRecover::lock_recover(&*ping.0);
         clock.open();
         clock.file_rtt(40);

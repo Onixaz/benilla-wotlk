@@ -47,7 +47,7 @@ fn install_glue_side_vm(world: &mut World, screen: super::glue::GlueScreen) {
     if !stock_up {
         error!("ui_script: the stock glue VM did not come up with its character select screen; the roster is fetched at the park");
     }
-    if let Some(policy) = world.get_resource::<crate::net::RosterPolicy>() {
+    if let Some(policy) = world.get_resource::<benilla_session::net::RosterPolicy>() {
         policy
             .0
             .store(stock_up, std::sync::atomic::Ordering::SeqCst);
@@ -408,11 +408,11 @@ fn unpark_boot_vm(world: &mut World) {
 pub(crate) fn ingame_ui_up(
     pending: Option<Res<PendingEntryUiLoad>>,
     in_flight: Option<Res<crate::game_loop::UiInitInFlight>>,
-    state: Option<Res<State<crate::char_select::ClientState>>>,
+    state: Option<Res<State<benilla_session::char_select::ClientState>>>,
 ) -> bool {
     pending.is_none()
         && in_flight.is_none()
-        && state.is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld)
+        && state.is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld)
 }
 
 /// [`ingame_ui_up`] read off the `World`, for a handler's step.
@@ -422,8 +422,8 @@ pub(crate) fn ingame_ui_up_in(world: &World) -> bool {
             .get_resource::<crate::game_loop::UiInitInFlight>()
             .is_none()
         && world
-            .get_resource::<State<crate::char_select::ClientState>>()
-            .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld)
+            .get_resource::<State<benilla_session::char_select::ClientState>>()
+            .is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld)
 }
 
 /// In the glue idle (`0x4dab40`, its init call `0x4db8f5`), which IDLE (`0x47f15b`) walks after the
@@ -443,9 +443,9 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
         return;
     }
     let in_world = *world
-        .resource::<State<crate::char_select::ClientState>>()
+        .resource::<State<benilla_session::char_select::ClientState>>()
         .get()
-        == crate::char_select::ClientState::InWorld;
+        == benilla_session::char_select::ClientState::InWorld;
     if !in_world {
         // Left the world before the load ran: nothing to build a UI for.
         world.remove_resource::<PendingEntryUiLoad>();
@@ -467,7 +467,7 @@ pub(crate) fn run_pending_entry_load(world: &mut World) {
     // account-data scope opens (`0x4055cf`), then the UI init loads the addons onto it. Its slots
     // wait for the character's times, which only the login brings: their loads run then.
     let pick = world
-        .get_resource::<crate::char_select::Roster>()
+        .get_resource::<benilla_session::char_select::Roster>()
         .and_then(|r| r.pending_row().map(|row| (row.guid, row.name.clone())));
     if let Some((guid, name)) = &pick {
         crate::account_data::open_character_scope(world, *guid, name);
@@ -548,8 +548,8 @@ fn continue_entry_load(world: &mut World, mut load: EntryUiLoad) {
     // The session closed under the load (its close drops the latch) or the world was left: the
     // half-built UI is dropped, and the close already skipped the shutdown writes.
     let in_world = world
-        .get_resource::<State<crate::char_select::ClientState>>()
-        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+        .get_resource::<State<benilla_session::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld);
     if world.remove_resource::<PendingEntryUiLoad>().is_none() || !in_world {
         world.remove_resource::<PendingEntryUiLoad>();
         release_ui_init(world);
@@ -610,7 +610,7 @@ pub(crate) fn initialize_game(world: &mut World) {
     crate::ui_party::net::initialize_game(world);
     crate::ui_lfg::initialize_game(world);
     crate::ui_battlefield_score::initialize_game(world);
-    if let Some(mut control) = world.get_resource_mut::<crate::net::ControlFlag>() {
+    if let Some(mut control) = world.get_resource_mut::<benilla_session::net::ControlFlag>() {
         control.0 = true;
     }
 }
@@ -622,8 +622,8 @@ pub(crate) fn send_owed_login(world: &mut World) {
         return;
     };
     let in_world = world
-        .get_resource::<State<crate::char_select::ClientState>>()
-        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+        .get_resource::<State<benilla_session::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld);
     if !in_world {
         return;
     }
@@ -631,8 +631,8 @@ pub(crate) fn send_owed_login(world: &mut World) {
     if benilla_assets::trace::enabled() {
         benilla_assets::trace::line("ui", "login owed by the UI load");
     }
-    if let Some(pick) = world.get_resource::<crate::net::CharPick>() {
-        let _ = pick.0.send(crate::net::CharRequest::Enter(guid));
+    if let Some(pick) = world.get_resource::<benilla_session::net::CharPick>() {
+        let _ = pick.0.send(benilla_session::net::CharRequest::Enter(guid));
     }
 }
 
@@ -704,19 +704,19 @@ fn begin_ingame_ui_load(world: &mut World) -> Option<EntryUiLoad> {
     };
     // The character whose AddOn enable state gates which addons run.
     let identity = world
-        .get_resource::<crate::char_select::Roster>()
+        .get_resource::<benilla_session::char_select::Roster>()
         .and_then(crate::ui_macro::identity);
     // The realm's character list is the enable store's node set: the reference keeps one
     // `ADDONSTATELIST` node per character, and an addon this one never set resolves from the rest.
     let roster: Vec<String> = world
-        .get_resource::<crate::char_select::Roster>()
+        .get_resource::<benilla_session::char_select::Roster>()
         .map(|r| r.chars.iter().map(|c| c.name.clone()).collect())
         .unwrap_or_default();
     // The addon array before any addon file runs: `SMSG_ADDON_INFO` lands during the handshake, so
     // the reference has it before the UI init's addon walk and `GetNumAddOns()` at file scope sees
     // it. A server that never answered leaves it empty for the session, as in the reference.
     let reply = world
-        .get_resource::<crate::net::AddonInfoReply>()
+        .get_resource::<benilla_session::net::AddonInfoReply>()
         .and_then(|r| r.0.clone());
     if let Some(reply) = &reply {
         script.note_addon_info_reply(&reply.hidden);
@@ -728,13 +728,13 @@ fn begin_ingame_ui_load(world: &mut World) -> Option<EntryUiLoad> {
     // The realm before the load, since addons read `GetRealmName()` at file scope; the roster
     // carries the realm-list entry this session connected to.
     let realm = world
-        .get_resource::<crate::char_select::Roster>()
+        .get_resource::<benilla_session::char_select::Roster>()
         .and_then(|r| r.realm.as_ref().map(|r| r.name.clone()))
         .unwrap_or_default();
     // Lent, as the `realmName` row's write reaches the engine table in the set (`0x7668c0`).
     super::live::lend_world(world, &mut script, |script| script.set_realm_name(&realm));
     // The expansion before the load too: `ReputationFrame_OnLoad` sets `MAX_PLAYER_LEVEL` from it.
-    if let Some(expansion) = world.get_resource::<crate::net::AccountExpansion>() {
+    if let Some(expansion) = world.get_resource::<benilla_session::net::AccountExpansion>() {
         script.set_account_expansion(expansion.0);
     }
     // The game UI's init flags these read-only before the UI init loads anything, so an in-game
@@ -750,13 +750,13 @@ fn begin_ingame_ui_load(world: &mut World) -> Option<EntryUiLoad> {
     // each rebuilt VM is told once. The snapshot stands in for the descriptor until that streams in.
     let factions = world.get_resource::<crate::target::Factions>();
     if let Some(record) = world
-        .get_resource::<crate::char_select::Roster>()
+        .get_resource::<benilla_session::char_select::Roster>()
         .and_then(|r| record_from_roster(r, factions))
     {
         script.set_player_record(record);
     }
     if let Some(seat) = world
-        .get_resource::<crate::char_select::Roster>()
+        .get_resource::<benilla_session::char_select::Roster>()
         .and_then(seat_from_roster)
     {
         script.set_unit("player", Some(seat));
@@ -885,7 +885,7 @@ fn finish_ingame_ui_load(world: &mut World, load: EntryUiLoad) {
     // yet, and [`arm_leaving_world_on_self_create`] arms it at the player's create, so the
     // character's slots that land before that create load outside the world.
     let has_player = world
-        .query_filtered::<(), With<crate::net::SelfPlayer>>()
+        .query_filtered::<(), With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .is_some();
@@ -912,7 +912,7 @@ fn roster_sex(gender: u8) -> u8 {
 /// the reference resolves them through `ChrRaces`/`ChrClasses`/`FactionTemplate`/`FactionGroup` at
 /// call time, the same answer.
 pub(crate) fn record_from_roster(
-    roster: &crate::char_select::Roster,
+    roster: &benilla_session::char_select::Roster,
     factions: Option<&crate::target::Factions>,
 ) -> Option<benilla_ui::script::PlayerRecord> {
     let row = roster.pending_row()?;
@@ -933,7 +933,7 @@ pub(crate) fn record_from_roster(
 /// [`record_from_roster`] answers name, race, class, sex and faction group; health and power stay
 /// zero, the descriptor's to say.
 pub(crate) fn seat_from_roster(
-    roster: &crate::char_select::Roster,
+    roster: &benilla_session::char_select::Roster,
 ) -> Option<benilla_ui::script::UnitState> {
     let row = roster.pending_row()?;
     let race = crate::ui_unit::race_names_of(row.race, Some(row.gender));
@@ -1028,7 +1028,7 @@ impl LeavingWorldArmed {
 /// Arm the latch when the local player's entity appears: the reference's entry into the world-enter
 /// cascade, which a fresh login and a worldport's new-world create both take.
 pub(crate) fn arm_leaving_world_on_self_create(
-    created: Query<(), Added<crate::net::SelfPlayer>>,
+    created: Query<(), Added<benilla_session::net::SelfPlayer>>,
     mut armed: ResMut<LeavingWorldArmed>,
 ) {
     if !created.is_empty() {
@@ -1063,10 +1063,12 @@ pub(crate) fn end_ui_session(world: &mut World) {
     // The reference's exit to the glue: `"charselect"` after a logout, `"login"` after a
     // disconnect; the state this exit enters says which.
     let screen = match world
-        .get_resource::<State<crate::char_select::ClientState>>()
+        .get_resource::<State<benilla_session::char_select::ClientState>>()
         .map(|s| *s.get())
     {
-        Some(crate::char_select::ClientState::CharSelect) => super::glue::GlueScreen::CharSelect,
+        Some(benilla_session::char_select::ClientState::CharSelect) => {
+            super::glue::GlueScreen::CharSelect
+        }
         _ => super::glue::GlueScreen::Login,
     };
     install_glue_side_vm(world, screen);
@@ -1108,21 +1110,21 @@ fn shutdown_head(world: &mut World, root: ShutdownRoot, ui_loaded: bool) {
     crate::ui_focus::shutdown_clear_target(world, root == ShutdownRoot::Reload);
     // The focus clear (`0x528f89` -> `0x51ff20`), then the trade cancel (`0x528f91` -> `0x704040`).
     crate::ui_script::safe_world::lend(world, |script| script.set_focus_guid(0));
-    if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
-        let _ = net.0.send(crate::net::ClientCommand::CancelTrade);
+    if let Some(net) = world.get_resource::<benilla_session::net::NetCommands>() {
+        let _ = net.0.send(benilla_session::net::ClientCommand::CancelTrade);
     }
     crate::ui_tradeskill::shutdown_close(world);
     // The active player's guid gates the rest (`0x528fb7`); after the game's destroy there is none (`0x4d37a9`).
     let active = root == ShutdownRoot::Reload
         && world
-            .get_resource::<crate::net::SelfGuid>()
+            .get_resource::<benilla_session::net::SelfGuid>()
             .is_some_and(|g| g.0.is_some());
     if !active {
         return;
     }
     // Its object gates the follow cancel and the regen (`0x528fd8`), not the leave.
     let seated = world
-        .query_filtered::<(), With<crate::net::SelfPlayer>>()
+        .query_filtered::<(), With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .is_some();
@@ -1232,9 +1234,9 @@ pub(crate) fn run_pending_reload(world: &mut World) {
         return;
     }
     let in_world = *world
-        .resource::<State<crate::char_select::ClientState>>()
+        .resource::<State<benilla_session::char_select::ClientState>>()
         .get()
-        == crate::char_select::ClientState::InWorld;
+        == benilla_session::char_select::ClientState::InWorld;
     if !in_world {
         info!("ui_script: ReloadUI outside the world — dropped");
         return;
@@ -1322,8 +1324,8 @@ pub(crate) fn continue_reload_load(world: &mut World) {
         return;
     };
     let in_world = world
-        .get_resource::<State<crate::char_select::ClientState>>()
-        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+        .get_resource::<State<benilla_session::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld);
     if !in_world {
         release_ui_init(world);
         world.get_resource_or_init::<ReloadEntry>().0 = false;
@@ -1375,7 +1377,7 @@ fn reload_done(world: &mut World, kept: ReloadKept, started: std::time::Instant,
     // the active player set: our own player's entity exists. Not the active-mover set, which only
     // the player's create runs.
     let seated = world
-        .query_filtered::<(), With<crate::net::SelfPlayer>>()
+        .query_filtered::<(), With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .is_some();
@@ -1412,7 +1414,7 @@ fn exit_gate(
     id: Res<AddOnIdentity>,
     pending_entry: Option<Res<PendingEntryUiLoad>>,
     in_flight: Option<Res<crate::game_loop::UiInitInFlight>>,
-    state: Option<Res<State<crate::char_select::ClientState>>>,
+    state: Option<Res<State<benilla_session::char_select::ClientState>>>,
     mut exits: MessageReader<AppExit>,
 ) -> Option<Option<(String, String)>> {
     exits.read().next()?;
@@ -1423,7 +1425,7 @@ fn exit_gate(
     }
     // The game's destroy skips its UI shutdown with no game up (`0x406516`-`0x40651c`), so a quit
     // from the login or character screen fires no event and saves nothing.
-    if !state.is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld) {
+    if !state.is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld) {
         return None;
     }
     Some(id.0.clone())
@@ -1638,7 +1640,9 @@ mod tests {
         use benilla_ui::script::{TalentPages, TalentSide, TalentTabView};
         let close = |armed: bool| {
             let mut world = World::new();
-            world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+            world.insert_resource(State::new(
+                benilla_session::char_select::ClientState::InWorld,
+            ));
             world.init_resource::<Messages<WorldLeaveSweepMessage>>();
             world.init_resource::<LeavingWorldArmed>();
             if armed {
@@ -1656,8 +1660,8 @@ mod tests {
             talents.enter_world(|| Some(pages(1)));
             world.insert_resource(crate::ui_talent::TalentState(talents));
             world.spawn((
-                crate::net::SelfPlayer,
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::default()),
+                benilla_session::net::SelfPlayer,
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::default()),
             ));
             let script = UiScript::new().unwrap();
             script
@@ -1706,7 +1710,9 @@ mod tests {
         // In combat, following, with a focus: every leg of every root has something to do.
         let world_at = || {
             let mut world = World::new();
-            world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+            world.insert_resource(State::new(
+                benilla_session::char_select::ClientState::InWorld,
+            ));
             world.init_resource::<Messages<WorldLeaveSweepMessage>>();
             world.init_resource::<Messages<AppExit>>();
             world.init_resource::<AddOnIdentity>();
@@ -1716,14 +1722,14 @@ mod tests {
             world.init_resource::<crate::ui_instance::InstanceState>();
             world.init_resource::<crate::ui_tradeskill::TradeSkillOpen>();
             world.insert_resource(PossessSpell(42, false));
-            world.insert_resource(crate::net::SelfGuid(Some(7)));
+            world.insert_resource(benilla_session::net::SelfGuid(Some(7)));
             world.insert_resource(crate::vehicle::MoverGlobal(7));
             let mut follow = crate::player::FollowState::default();
             follow.start(42, 0);
             world.insert_resource(follow);
             world.spawn((
-                crate::net::SelfPlayer,
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::SelfPlayer,
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_UNIT_FLAGS,
                     crate::player::UNIT_FLAG_IN_COMBAT,
                 )])),
@@ -1792,19 +1798,21 @@ mod tests {
             let mut world = world_at();
             world.init_resource::<crate::ui_party::GroupState>();
             let me = world
-                .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+                .query_filtered::<Entity, With<benilla_session::net::SelfPlayer>>()
                 .single(&world)
                 .unwrap();
-            world.entity_mut(me).insert(crate::net::ObjectStore(
-                benilla_protocol::ObjectFields::from_pairs(&[
-                    (
-                        benilla_protocol::field::FIELD_UNIT_FLAGS,
-                        crate::player::UNIT_FLAG_IN_COMBAT,
-                    ),
-                    (benilla_protocol::field::FIELD_UNIT_SUMMON, 0x55),
-                ]),
-            ));
-            world.insert_resource(crate::net::GuidIndex([(7, me)].into()));
+            world
+                .entity_mut(me)
+                .insert(benilla_session::net::ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(&[
+                        (
+                            benilla_protocol::field::FIELD_UNIT_FLAGS,
+                            crate::player::UNIT_FLAG_IN_COMBAT,
+                        ),
+                        (benilla_protocol::field::FIELD_UNIT_SUMMON, 0x55),
+                    ]),
+                ));
+            world.insert_resource(benilla_session::net::GuidIndex([(7, me)].into()));
             world
                 .non_send_resource_mut::<UiScript>()
                 .set_focus_guid(focus);
@@ -1853,7 +1861,9 @@ mod tests {
         );
         let close = |held: bool, repeat: bool, self_guid: Option<u64>| {
             let mut world = World::new();
-            world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+            world.insert_resource(State::new(
+                benilla_session::char_select::ClientState::InWorld,
+            ));
             world.init_resource::<Messages<WorldLeaveSweepMessage>>();
             world.init_resource::<AddOnIdentity>();
             world.init_resource::<LeavingWorldArmed>();
@@ -1867,7 +1877,7 @@ mod tests {
                     .list
                     .set_recast(3275, 2);
             }
-            world.insert_resource(crate::net::SelfGuid(self_guid));
+            world.insert_resource(benilla_session::net::SelfGuid(self_guid));
             world.init_resource::<crate::spell::SpellTargeting>();
             if held {
                 let mut targeting = world.resource_mut::<crate::spell::SpellTargeting>();
@@ -1875,9 +1885,9 @@ mod tests {
                 targeting.count_at_commit(3);
             }
             world.spawn((
-                crate::net::SelfPlayer,
-                crate::net::Guid(7),
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::default()),
+                benilla_session::net::SelfPlayer,
+                benilla_session::net::Guid(7),
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::default()),
             ));
             let script = UiScript::new().unwrap();
             script.run(spy).unwrap();
@@ -1930,13 +1940,15 @@ mod tests {
         );
         let close = |root: ShutdownRoot, guid: Option<u64>| {
             let mut world = World::new();
-            world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+            world.insert_resource(State::new(
+                benilla_session::char_select::ClientState::InWorld,
+            ));
             world.init_resource::<Messages<WorldLeaveSweepMessage>>();
             world.init_resource::<AddOnIdentity>();
             world.init_resource::<LeavingWorldArmed>();
             world.resource_mut::<LeavingWorldArmed>().arm();
             world.init_resource::<super::super::live::UiEvents>();
-            world.insert_resource(crate::net::SelfGuid(guid));
+            world.insert_resource(benilla_session::net::SelfGuid(guid));
             let mut follow = crate::player::FollowState::default();
             follow.start(42, 0);
             world.insert_resource(follow);
@@ -1975,15 +1987,17 @@ mod tests {
         let reload = |seated: bool| {
             let mut world = World::new();
             let (tx, rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
-            world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
+            world.insert_resource(State::new(
+                benilla_session::char_select::ClientState::InWorld,
+            ));
             world.insert_resource(crate::run_mode::CaptureMode);
             world.init_resource::<Messages<WorldLeaveSweepMessage>>();
             world.init_resource::<LeavingWorldArmed>();
             world.resource_mut::<LeavingWorldArmed>().arm();
             if seated {
-                world.spawn(crate::net::SelfPlayer);
-                world.insert_resource(crate::net::SelfGuid(Some(7)));
+                world.spawn(benilla_session::net::SelfPlayer);
+                world.insert_resource(benilla_session::net::SelfGuid(Some(7)));
             }
             world.insert_resource(ReloadUiPending(true));
             run_pending_reload(&mut world);
@@ -1994,7 +2008,7 @@ mod tests {
                 .count();
             let cascades = rx
                 .try_iter()
-                .filter(|c| matches!(c, crate::net::ClientCommand::QueryTime))
+                .filter(|c| matches!(c, benilla_session::net::ClientCommand::QueryTime))
                 .count();
             (sweeps, cascades)
         };
@@ -2058,7 +2072,9 @@ mod tests {
                 .unwrap()
         };
         let mut world = World::new();
-        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+        world.insert_resource(State::new(
+            benilla_session::char_select::ClientState::InWorld,
+        ));
         world.insert_resource(crate::run_mode::CaptureMode);
         world.init_resource::<Messages<WorldLeaveSweepMessage>>();
         world.init_resource::<LeavingWorldArmed>();
@@ -2092,9 +2108,9 @@ mod tests {
     fn the_roster_policy_follows_the_vm_that_stands() {
         use std::sync::atomic::Ordering;
         let mut world = World::new();
-        let policy = crate::net::RosterPolicy(Default::default());
+        let policy = benilla_session::net::RosterPolicy(Default::default());
         world.insert_resource(policy.clone());
-        world.insert_resource(State::new(crate::char_select::ClientState::Login));
+        world.insert_resource(State::new(benilla_session::char_select::ClientState::Login));
         setup_script(&mut world);
         // The stock policy needs the stock files to have loaded: no install, no screen.
         let up = benilla_formats::wow_data().is_some();
@@ -2111,7 +2127,7 @@ mod tests {
             return;
         };
         let mut world = World::new();
-        world.insert_resource(State::new(crate::char_select::ClientState::Login));
+        world.insert_resource(State::new(benilla_session::char_select::ClientState::Login));
         world.insert_resource(atlas);
         world.spawn((Window::default(), bevy::window::PrimaryWindow));
         setup_script(&mut world);
@@ -2135,7 +2151,7 @@ mod tests {
     /// `ReloadUI()` never builds the glue.
     #[test]
     fn the_stock_glue_stands_where_the_boot_vm_does() {
-        use crate::char_select::ClientState;
+        use benilla_session::char_select::ClientState;
         use benilla_ui::script::VmKind;
         let shown = |world: &World, frame: &str| {
             benilla_formats::wow_data().is_none()

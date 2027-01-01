@@ -17,7 +17,7 @@ pub(super) fn publish_viewer(
     player: Option<Res<Player>>,
     rig: Option<Res<super::CameraControl>>,
     screen: Option<Res<crate::loading_screen::LoadingScreen>>,
-    store: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    store: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
 ) {
     // Drunk and ghost are whole-screen effects of our own character, so they read `SelfPlayer`,
     // not the body we drive: possessing a boar does not sober you up.
@@ -57,13 +57,13 @@ pub(super) fn publish_viewer(
 pub(super) fn publish_view_focus(
     mut focus: ResMut<ViewFocus>,
     mut player: Option<ResMut<Player>>,
-    roster: Option<Res<crate::char_select::Roster>>,
+    roster: Option<Res<benilla_session::char_select::Roster>>,
     cinematic: Option<Res<crate::cinematic::Cinematic>>,
     mut was_flying: Local<bool>,
 ) {
     let entry = roster
         .as_deref()
-        .and_then(crate::char_select::Roster::pending_entry);
+        .and_then(benilla_session::char_select::Roster::pending_entry);
     // A cinematic flies the eye away from the body (a Tauren intro opens 1741 yd out), so the
     // stream follows the camera, as in free-fly.
     let flying = cinematic.as_deref().is_some_and(|c| c.is_playing());
@@ -110,7 +110,7 @@ pub(super) fn release_post_snap_hold(
     time: Res<Time>,
     clock: crate::async_clock::AsyncClock,
     mut last_counters: Local<Option<[usize; 6]>>,
-    net_cmds: Option<Res<crate::net::NetCommands>>,
+    net_cmds: Option<Res<benilla_session::net::NetCommands>>,
 ) {
     let Some(p) = progress else { return };
     // Residency counts only for the tile under the body. On a mismatch (the teleport's snap frame,
@@ -168,7 +168,9 @@ pub(super) fn release_post_snap_hold(
     if !player.settling && player.owes_worldport_ack {
         if let Some(net) = net_cmds.as_deref() {
             player.owes_worldport_ack = false;
-            let _ = net.0.send(crate::net::ClientCommand::WorldportAck);
+            let _ = net
+                .0
+                .send(benilla_session::net::ClientCommand::WorldportAck);
             info!("worldport: ack sent at settle release");
         }
     }
@@ -542,7 +544,7 @@ mod tests {
     fn the_resident_release_pays_the_worldport_ack_once() {
         let mut app = app();
         let (tx, rx) = crossbeam_channel::unbounded();
-        app.insert_resource(crate::net::NetCommands(tx));
+        app.insert_resource(benilla_session::net::NetCommands(tx));
         {
             let mut player = app.world_mut().resource_mut::<Player>();
             player.world_stale = false;
@@ -567,9 +569,12 @@ mod tests {
             p.scene_ready = true;
         });
         assert!(!settling(&mut app));
-        let sent: Vec<crate::net::ClientCommand> = rx.try_iter().collect();
+        let sent: Vec<benilla_session::net::ClientCommand> = rx.try_iter().collect();
         assert!(
-            matches!(sent[..], [crate::net::ClientCommand::WorldportAck]),
+            matches!(
+                sent[..],
+                [benilla_session::net::ClientCommand::WorldportAck]
+            ),
             "exactly one worldport ack at the release, got {sent:?}"
         );
         // Paid once: further quiet frames send nothing more.
@@ -582,7 +587,7 @@ mod tests {
     fn a_timeout_release_still_pays_the_ack() {
         let mut app = app();
         let (tx, rx) = crossbeam_channel::unbounded();
-        app.insert_resource(crate::net::NetCommands(tx));
+        app.insert_resource(benilla_session::net::NetCommands(tx));
         {
             let mut player = app.world_mut().resource_mut::<Player>();
             player.world_stale = false;
@@ -598,9 +603,12 @@ mod tests {
             });
         }
         assert!(!settling(&mut app), "the stall backstop never fired");
-        let sent: Vec<crate::net::ClientCommand> = rx.try_iter().collect();
+        let sent: Vec<benilla_session::net::ClientCommand> = rx.try_iter().collect();
         assert!(
-            matches!(sent[..], [crate::net::ClientCommand::WorldportAck]),
+            matches!(
+                sent[..],
+                [benilla_session::net::ClientCommand::WorldportAck]
+            ),
             "the timeout release must still ack the transfer, got {sent:?}"
         );
     }

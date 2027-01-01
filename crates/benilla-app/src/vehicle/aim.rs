@@ -18,7 +18,7 @@ use bevy::prelude::*;
 use benilla_formats::VehicleRec;
 use benilla_protocol::messages::opcode;
 
-use crate::net::{ClientCommand, VehicleCommand};
+use benilla_session::net::{ClientCommand, VehicleCommand};
 
 /// `MOVEMENTFLAG2_FULL_SPEED_PITCHING`: a pitch request queues the pitch-to-angle turn
 /// (`0x5fb422`) rather than a pitch set.
@@ -109,7 +109,13 @@ pub(super) struct MoverPose {
 }
 
 impl MoverPose {
-    fn send(&self, net: &crate::net::NetCommands, opcode: u16, flags: MoveFlags, pitch: f32) {
+    fn send(
+        &self,
+        net: &benilla_session::net::NetCommands,
+        opcode: u16,
+        flags: MoveFlags,
+        pitch: f32,
+    ) {
         let _ = net.0.send(ClientCommand::Vehicle(VehicleCommand::Pitch {
             opcode,
             mover: self.guid,
@@ -167,7 +173,7 @@ pub(super) fn set_unit_pitch(
     rec: Option<&VehicleRec>,
     mover_rec: Option<&VehicleRec>,
     pitch: f32,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
     angles: &mut Angles,
 ) -> Option<f32> {
     if unit.flags2 & FLAG2_FULL_SPEED_PITCHING != 0 {
@@ -274,11 +280,11 @@ pub(crate) struct LiveAim<'w, 's> {
         's,
         (
             Option<&'static super::Vehicle>,
-            Option<&'static crate::net::ObjectStore>,
+            Option<&'static benilla_session::net::ObjectStore>,
             Option<&'static super::Passenger>,
-            Option<&'static crate::net::Guid>,
+            Option<&'static benilla_session::net::Guid>,
         ),
-        With<crate::net::ActiveMover>,
+        With<benilla_session::net::ActiveMover>,
     >,
     vehicles: Query<'w, 's, &'static super::Vehicle>,
     tables: Option<Res<'w, super::VehicleTables>>,
@@ -332,8 +338,8 @@ impl LiveAim<'_, '_> {
     fn may_pitch(
         &self,
         rec: Option<&VehicleRec>,
-        store: Option<&crate::net::ObjectStore>,
-        guid: Option<&crate::net::Guid>,
+        store: Option<&benilla_session::net::ObjectStore>,
+        guid: Option<&benilla_session::net::Guid>,
         player: &Player,
     ) -> bool {
         let alive_and_standing = store.is_some_and(|s| {
@@ -758,7 +764,7 @@ mod tests {
     #[test]
     fn an_aim_unit_pitch_snaps_and_reports_by_the_mover_record() {
         let (tx, rx) = crossbeam_channel::unbounded();
-        let net = crate::net::NetCommands(tx);
+        let net = benilla_session::net::NetCommands(tx);
         let unit = MoverPose {
             guid: 0xF150_0000_0000_0001,
             flags: MoveFlags::empty(),

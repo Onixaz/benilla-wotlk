@@ -21,9 +21,10 @@ use bevy::prelude::*;
 
 use super::probes::ProbeClock;
 use crate::items::Items;
-use crate::net::{ChatKind, ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
 use crate::pending_item_ops::PendingItemOps;
 use crate::ui_loot::{LootConfig, LootLatch, LootState};
+use benilla_session::net::{ChatKind, ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// The default template, Brooding Darkwater Clam (entry 44700), which AzerothCore's 3.3.5a data
 /// flags lootable with no lock.

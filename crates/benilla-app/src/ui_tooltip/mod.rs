@@ -11,8 +11,8 @@ use benilla_ui::script::TooltipTint;
 use benilla_ui::strings::Arg;
 
 use crate::names::NameCache;
-use crate::net::{NetCommands, ObjectStore, SelfPlayer};
 use crate::target::{go_is_nearest, Hovered, HoveredObject, MouseoverGuid, GO_FLAG_LOCKED};
+use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 pub(crate) mod spell_view;
 
@@ -195,7 +195,7 @@ pub(crate) fn creature_landed(world: &mut World, entry: u32) {
     // unit-name update's signal and `UNIT_CLASSIFICATION_CHANGED` to every token naming it
     // (`0x72ce5c` -> `0x512b3f`, `0x72ce67`).
     let mut askers: Vec<u64> = world
-        .query::<(&crate::net::Guid, &ObjectStore)>()
+        .query::<(&benilla_session::net::Guid, &ObjectStore)>()
         .iter(world)
         .filter(|(_, s)| s.0.is_unit() && s.0.object_entry() == Some(entry))
         .map(|(g, _)| g.0)
@@ -273,7 +273,7 @@ pub(crate) fn corpse_name_landed(world: &mut World, success: bool) {
 /// (`0x622491`).
 fn corpse_plate(world: &mut World, corpse: u64) -> (bool, Option<String>) {
     let Some(store) = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|i| i.0.get(&corpse).copied())
         .and_then(|e| world.get::<ObjectStore>(e))
     else {
@@ -309,7 +309,7 @@ pub(crate) const UNIT_FLAG_SKINNABLE: u32 = 0x0400_0000;
 /// The unit object `guid`, looked up by the unit mask.
 fn held_unit(world: &World, guid: u64) -> Option<&ObjectStore> {
     let entity = *world
-        .get_resource::<crate::net::GuidIndex>()?
+        .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
     world.get::<ObjectStore>(entity).filter(|s| s.0.is_unit())

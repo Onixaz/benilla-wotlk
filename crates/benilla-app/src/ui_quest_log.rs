@@ -23,9 +23,9 @@ use benilla_ui::strings::{fill, Arg};
 use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands};
-use crate::query_cache::QueryCache;
 use crate::ui_action::Spells;
+use benilla_session::net::{ClientCommand, NetCommands};
+use benilla_session::query_cache::QueryCache;
 use rows::QuestAsk;
 
 /// Marks a GameObject objective's entry on the wire (vmangos `Quest.cpp:512-516`).
@@ -113,7 +113,7 @@ impl crate::wdb::Persisted for QuestLog {
     }
 }
 
-impl crate::query_cache::AskOnce for QuestLog {
+impl benilla_session::query_cache::AskOnce for QuestLog {
     fn clear_pending(&mut self) {
         self.templates.clear_pending();
     }
@@ -193,7 +193,7 @@ mod net {
     /// `SMSG_QUERY_TIME_RESPONSE` sets the log's clock (`0x5dff40`), arms the rebuild's re-ask (`0x5dff77`), then queues `QUEST_LOG_UPDATE` (`0x5dff89`) in turn with the frame's other unique signals.
     fn on_server_time(
         In(ev): In<SessionEvent>,
-        clock: Option<Res<crate::net::ServerWallClock>>,
+        clock: Option<Res<benilla_session::net::ServerWallClock>>,
         mut rebuild: NonSendMut<RebuildMarks>,
         mut signals: NonSendMut<UniqueSignals>,
     ) {
@@ -945,17 +945,17 @@ fn load_quest_tag_names(mut commands: Commands, assets: Option<Res<benilla_asset
 
 /// Our player's guid and descriptor by the active player's guid looked up with the player mask (`0x4d3790`, `0x4d4db0`, mask `0x10`).
 pub(crate) fn own_player(world: &World) -> Option<(u64, &ObjectFields)> {
-    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
+    let guid = world.get_resource::<benilla_session::net::SelfGuid>()?.0?;
     let entity = *world
-        .get_resource::<crate::net::GuidIndex>()?
+        .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
-    let store = world.get::<crate::net::ObjectStore>(entity)?;
+    let store = world.get::<benilla_session::net::ObjectStore>(entity)?;
     is_player(store).then_some((guid, &store.0))
 }
 
 /// The player type mask's test on a held object (`0x4d4db0`, mask `0x10`).
-fn is_player(store: &crate::net::ObjectStore) -> bool {
+fn is_player(store: &benilla_session::net::ObjectStore) -> bool {
     matches!(
         store.0.object_type(),
         Some(benilla_protocol::messages::ObjectType::Player)
@@ -965,14 +965,14 @@ fn is_player(store: &crate::net::ObjectStore) -> bool {
 /// Our player as a system reads it: the active player's guid looked up with the player mask at the read (`0x4d3790`, `0x4d4db0`, mask `0x10`).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct OwnPlayer<'w, 's> {
-    guid: Option<Res<'w, crate::net::SelfGuid>>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
-    stores: Query<'w, 's, &'static crate::net::ObjectStore>,
+    guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
+    stores: Query<'w, 's, &'static benilla_session::net::ObjectStore>,
 }
 
 impl OwnPlayer<'_, '_> {
     /// Our player's descriptor and guid, `None` while the manager holds no player for the active guid.
-    pub(crate) fn get(&self) -> Option<(&crate::net::ObjectStore, u64)> {
+    pub(crate) fn get(&self) -> Option<(&benilla_session::net::ObjectStore, u64)> {
         let guid = self.guid.as_ref()?.0?;
         let store = self.stores.get(*self.index.as_ref()?.0.get(&guid)?).ok()?;
         is_player(store).then_some((store, guid))
@@ -1026,8 +1026,8 @@ pub(crate) fn run_request(world: &mut World, request: QuestRequest) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::{Guid, ObjectStore, SelfPlayer};
     use benilla_protocol::messages::quest_flags;
+    use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
 
     // ── order_groups ────────────────────────────────────────────────────────────────────────────
 
@@ -1543,7 +1543,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.insert_resource(NetCommands(tx));
-        app.init_resource::<crate::net::GuidIndex>()
+        app.init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<NameCache>()
             .init_resource::<crate::names::NameWaits>()
             .init_resource::<Items>()
@@ -1579,9 +1579,9 @@ mod tests {
                 SelfPlayer,
             ))
             .id();
-        app.insert_resource(crate::net::SelfGuid(Some(0x2A)));
+        app.insert_resource(benilla_session::net::SelfGuid(Some(0x2A)));
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(0x2A, me);
         app.insert_non_send_resource(UiScript::new().unwrap());
@@ -2040,7 +2040,7 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.insert_resource(NetCommands(tx));
-        app.init_resource::<crate::net::GuidIndex>()
+        app.init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<NameCache>()
             .init_resource::<crate::names::NameWaits>()
             .init_resource::<Items>()
@@ -2048,7 +2048,7 @@ mod tests {
             .init_resource::<crate::ui_chat::ChatLog>()
             .init_resource::<crate::ui_quest::lines::TurnIns>()
             .init_non_send_resource::<crate::ui_script::live::UniqueSignals>()
-            .init_resource::<crate::net::ServerWallClock>();
+            .init_resource::<benilla_session::net::ServerWallClock>();
         let mut log = QuestLog::default();
         for &(_, id, zos) in quests {
             let mut t = quest_template([empty(), empty(), empty(), empty()]);
@@ -2066,9 +2066,9 @@ mod tests {
             .spawn((ObjectStore(store_of(quests)), Guid(0x2A), SelfPlayer))
             .id();
         // The object lookup finds our player by the active guid (`0x4d3790`, `0x4d4db0`).
-        app.insert_resource(crate::net::SelfGuid(Some(0x2A)));
+        app.insert_resource(benilla_session::net::SelfGuid(Some(0x2A)));
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(0x2A, player);
         app.insert_non_send_resource(UiScript::new().unwrap());
@@ -2221,9 +2221,11 @@ mod tests {
     /// A time response as its two handlers take it: the clock's sample, then the rebuild's re-ask armed from it (`0x5dff40`, `0x5dff77`).
     fn answer_time(app: &mut App, unix: u32, reset_in: u32) {
         let w = app.world_mut();
-        w.resource_mut::<crate::net::ServerWallClock>()
+        w.resource_mut::<benilla_session::net::ServerWallClock>()
             .sample(unix, reset_in);
-        let at = w.resource::<crate::net::ServerWallClock>().reask_at();
+        let at = w
+            .resource::<benilla_session::net::ServerWallClock>()
+            .reask_at();
         w.non_send_resource_mut::<rows::RebuildMarks>()
             .arm_reask(at);
     }

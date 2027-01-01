@@ -12,9 +12,9 @@ use bevy::prelude::*;
 use benilla_ui::script::{TradeCells, TradeItemSend, TradeRequest, TradeTargetItem};
 
 use crate::names::NameCache;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore};
 use crate::ui_action::signals::SignalSink;
 use crate::ui_session::NpcSession;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore};
 
 mod net;
 pub(crate) use net::name_callback;
@@ -593,7 +593,7 @@ pub(super) fn answer_trade_request_ladder(
     mut signals: crate::ui_action::signals::QueuedSignals,
     social: Res<crate::ui_social::SocialState>,
     cinematic: Res<crate::cinematic::Cinematic>,
-    control: Res<crate::net::ControlFlag>,
+    control: Res<benilla_session::net::ControlFlag>,
     auction: Res<crate::ui_auction::AuctionOpen>,
     block_trades: Res<BlockTrades>,
     index: Res<GuidIndex>,
@@ -754,7 +754,7 @@ fn initiate_trade(world: &mut World, target: u64, net: &NetCommands) {
     use crate::ui_action::{show_in_turn, UiError};
     // Our player by the active player's guid, and the target as a held player (`0x52264b`, `0x522660`): either missing answers nothing (`0x52266d`, `0x522671`).
     let Some(me) = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0)
     else {
         return;
@@ -764,7 +764,7 @@ fn initiate_trade(world: &mut World, target: u64, net: &NetCommands) {
         world.get::<ObjectStore>(entity)
     }
     let (no_reputations, no_group) = Default::default();
-    let reputations = world.get_resource::<crate::net::Reputations>();
+    let reputations = world.get_resource::<benilla_session::net::Reputations>();
     let group = world.get_resource::<crate::ui_party::GroupState>();
     let refusal = {
         let Some(own) = store_of(world, me) else {
@@ -1243,7 +1243,7 @@ mod tests {
                 std::collections::HashMap::new(),
             ),
         ));
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         world.init_resource::<GuidIndex>();
         for &(guid, template) in [(ME, 1)].iter().chain(them) {
             if world.resource::<GuidIndex>().0.contains_key(&guid) {
@@ -1517,7 +1517,7 @@ mod tests {
             .init_resource::<crate::ui_social::SocialState>()
             .init_resource::<crate::cinematic::Cinematic>()
             .init_resource::<crate::player::Player>()
-            .init_resource::<crate::net::ControlFlag>()
+            .init_resource::<benilla_session::net::ControlFlag>()
             .init_resource::<crate::ui_auction::AuctionOpen>()
             .init_resource::<BlockTrades>()
             .init_resource::<crate::names::NameWaits>()
@@ -1671,7 +1671,9 @@ mod tests {
     }
 
     fn set_control_lost(app: &mut App) {
-        app.world_mut().resource_mut::<crate::net::ControlFlag>().0 = false;
+        app.world_mut()
+            .resource_mut::<benilla_session::net::ControlFlag>()
+            .0 = false;
     }
 
     fn set_auction_open(app: &mut App) {

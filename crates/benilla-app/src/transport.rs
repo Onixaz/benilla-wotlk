@@ -29,7 +29,7 @@ use benilla_protocol::{TransportPose, TransportTime};
 use bevy::prelude::*;
 
 use crate::go_templates::GameObjectTemplates;
-use crate::net::{Guid, ObjectStore};
+use benilla_session::net::{Guid, ObjectStore};
 
 mod car_sequence;
 use benilla_assets::{LockRecover, WorldAssets};
@@ -251,7 +251,7 @@ fn stamp_transport_hulls(
     wmos: Res<Assets<benilla_assets::WmoModel>>,
     m2s: Res<Assets<benilla_assets::M2Model>>,
     pending: Query<
-        (Entity, &crate::net::NetEntity),
+        (Entity, &benilla_session::net::NetEntity),
         (
             With<Transport>,
             With<crate::entities::VisualAttached>,
@@ -693,7 +693,7 @@ fn parent_or_identity(q: [f32; 4]) -> [f32; 4] {
 /// Hand each lift its GO state edges, in wire order, before the tick samples it: the state is
 /// `GAMEOBJECT_BYTES_1` byte 0, and the type, art kit and progress share the word.
 fn follow_lift_states(
-    mut edges: MessageReader<crate::net::FieldChanged>,
+    mut edges: MessageReader<benilla_session::net::FieldChanged>,
     mut lifts: Query<(&mut Transport, &TransportAnchor)>,
 ) {
     for e in edges.read() {
@@ -917,7 +917,7 @@ fn write_deck_pose(sample: &TransportSample, transform: &mut Mut<Transform>) {
 /// [`tick_transports`] would hide the deck. Order: before it, and before `WorldStage::Input`.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn reseek_ridden_transport_at_worldport(
-    mut worldports: MessageReader<crate::net::WorldportMessage>,
+    mut worldports: MessageReader<benilla_session::net::WorldportMessage>,
     player: Res<crate::player::Player>,
     mut transports: Query<(
         &Guid,
@@ -1045,7 +1045,7 @@ pub(crate) struct TransportRider {
 /// facing pump governs shows its deck-local display facing, else the wire's (`0x7362e3`).
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(crate) fn compose_riders(
-    guid_index: Res<crate::net::GuidIndex>,
+    guid_index: Res<benilla_session::net::GuidIndex>,
     boats: Query<&Transform, (With<Transport>, Without<TransportRider>)>,
     mut riders: Query<
         (
@@ -1110,7 +1110,7 @@ pub(crate) struct DeckPassenger {
 #[allow(clippy::type_complexity)]
 fn compose_deck_passengers(
     mut commands: Commands,
-    guid_index: Res<crate::net::GuidIndex>,
+    guid_index: Res<benilla_session::net::GuidIndex>,
     mut sets: ParamSet<(
         (
             Query<&Transform, (With<Transport>, Without<DeckPassenger>)>,
@@ -1133,7 +1133,7 @@ fn compose_deck_passengers(
 
 #[allow(clippy::type_complexity)]
 fn place_deck_passengers(
-    guid_index: &crate::net::GuidIndex,
+    guid_index: &benilla_session::net::GuidIndex,
     boats: &Query<&Transform, (With<Transport>, Without<DeckPassenger>)>,
     passengers: &mut Query<(&DeckPassenger, &mut Transform), Without<Transport>>,
 ) {
@@ -1300,8 +1300,8 @@ fn place_deck_effects(
 fn stamp_ride_frames(
     mut commands: Commands,
     player: Res<crate::player::Player>,
-    guid_index: Res<crate::net::GuidIndex>,
-    body: Query<Entity, With<crate::net::Embodied>>,
+    guid_index: Res<benilla_session::net::GuidIndex>,
+    body: Query<Entity, With<benilla_session::net::Embodied>>,
     riders: Query<(Entity, &TransportRider)>,
     passengers: Query<(Entity, &DeckPassenger)>,
     stamped: Query<(Entity, &RideFrame)>,
@@ -1349,7 +1349,7 @@ mod tests {
     #[test]
     fn a_point_effect_rides_its_transport_while_it_and_its_unit_last() {
         let mut app = App::new();
-        app.init_resource::<crate::net::GuidIndex>()
+        app.init_resource::<benilla_session::net::GuidIndex>()
             .add_systems(Update, compose_deck_passengers);
         let world = app.world_mut();
         let deck = world.spawn(Transform::from_xyz(10.0, 0.0, 0.0)).id();
@@ -1410,10 +1410,11 @@ mod tests {
         const DECK: u64 = 0x1fc0_0000_0000_0006;
         const VICTIM: u64 = 7;
         let mut app = App::new();
-        app.init_resource::<crate::net::GuidIndex>().add_systems(
-            Update,
-            (crate::net::drive_display_facing, compose_riders).chain(),
-        );
+        app.init_resource::<benilla_session::net::GuidIndex>()
+            .add_systems(
+                Update,
+                (crate::net::drive_display_facing, compose_riders).chain(),
+            );
         let deck = app
             .world_mut()
             .spawn((
@@ -1428,7 +1429,7 @@ mod tests {
         let victim = app
             .world_mut()
             .spawn((
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
@@ -1440,12 +1441,12 @@ mod tests {
         let crew = app
             .world_mut()
             .spawn((
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
                 },
-                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_UNIT_TARGET, VICTIM as u32),
                     (benilla_protocol::field::FIELD_UNIT_TARGET + 1, 0),
                 ])),
@@ -1458,7 +1459,9 @@ mod tests {
                 },
             ))
             .id();
-        let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
+        let mut index = app
+            .world_mut()
+            .resource_mut::<benilla_session::net::GuidIndex>();
         index.0.insert(DECK, deck);
         index.0.insert(VICTIM, victim);
         let yaw = |app: &App| {
@@ -1512,9 +1515,9 @@ mod tests {
     /// a level deck for the ship's model, and `mover`, which asks for the floor, for our control.
     #[test]
     fn a_ship_gives_a_standing_unit_its_floor_in_the_frame_it_shows_hides_or_moves() {
-        use crate::char_select::{ClientState, InWorldGated};
         use crate::game_loop::{IdleHandler, IdleWork};
         use crate::sound::footsteps::{tests::hull, Footsteps};
+        use benilla_session::char_select::{ClientState, InWorldGated};
         use benilla_world::schedule::WorldStage;
         use benilla_world::terrain_stream::{FacetMap, FacetWmoObjects};
         use benilla_world::world_point::{Subject, WorldPoint};
@@ -1591,11 +1594,11 @@ mod tests {
         .init_resource::<Assets<benilla_assets::M2Model>>()
         .init_resource::<GameObjectTemplates>()
         .init_resource::<crate::player::Player>()
-        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<benilla_session::net::GuidIndex>()
         .init_resource::<Stand>()
         .init_resource::<Published>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::WorldportMessage>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::WorldportMessage>()
         .add_systems(
             Update,
             (move |mut map: ResMut<FacetMap>, list: Res<FacetWmoObjects>| {
@@ -1627,7 +1630,7 @@ mod tests {
             .world_mut()
             .spawn((
                 Guid(SHIP),
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::GameObject,
                     display_id: Some(DISPLAY),
                     scale: 1.0,
@@ -1893,7 +1896,7 @@ mod tests {
         const CAR: u64 = 0xF110_0000_0000_0003;
         let mut app = App::new();
         app.insert_resource(CurrentMap(618))
-            .add_message::<crate::net::FieldChanged>()
+            .add_message::<benilla_session::net::FieldChanged>()
             .add_systems(Update, (follow_lift_states, tick_transports).chain());
         let lift = app
             .world_mut()
@@ -1927,14 +1930,15 @@ mod tests {
         // The state byte under the type byte (11).
         let word = |state: u32| 11 << 8 | state;
         let edge = |app: &mut App, old: u32, new: u32| {
-            app.world_mut().write_message(crate::net::FieldChanged {
-                entity: lift,
-                guid: CAR,
-                kind: ObjectType::GameObject,
-                index: FIELD_GAMEOBJECT_BYTES_1,
-                old: word(old),
-                new: word(new),
-            });
+            app.world_mut()
+                .write_message(benilla_session::net::FieldChanged {
+                    entity: lift,
+                    guid: CAR,
+                    kind: ObjectType::GameObject,
+                    index: FIELD_GAMEOBJECT_BYTES_1,
+                    old: word(old),
+                    new: word(new),
+                });
         };
 
         for ms in [0, 15_000, 40_000, 100_000] {
@@ -1958,14 +1962,15 @@ mod tests {
         assert!((height(&app) - 20.0).abs() < 1e-3, "held at the stop");
 
         // An edge of another byte of the word is no state change.
-        app.world_mut().write_message(crate::net::FieldChanged {
-            entity: lift,
-            guid: CAR,
-            kind: ObjectType::GameObject,
-            index: FIELD_GAMEOBJECT_BYTES_1,
-            old: word(0),
-            new: word(0) | 0xff00_0000,
-        });
+        app.world_mut()
+            .write_message(benilla_session::net::FieldChanged {
+                entity: lift,
+                guid: CAR,
+                kind: ObjectType::GameObject,
+                index: FIELD_GAMEOBJECT_BYTES_1,
+                old: word(0),
+                new: word(0) | 0xff00_0000,
+            });
         pass(&mut app, 5_000);
         assert!((height(&app) - 20.0).abs() < 1e-3, "{}", height(&app));
 

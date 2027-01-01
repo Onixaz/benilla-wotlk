@@ -9,8 +9,9 @@ use crate::entities::ItemDisplays;
 use crate::items::Items;
 use benilla_protocol::ObjectFields;
 
-use crate::net::{NetCommands, Objects};
+use crate::net::Objects;
 use crate::pending_item_ops::PendingItemOps;
+use benilla_session::net::NetCommands;
 
 use super::{
     has_key, BAG_SLOT_FIRST, BANK_BAG_ID_FIRST, BANK_BAG_ID_LAST, BANK_CONTAINER, BANK_SLOTS,
@@ -84,7 +85,7 @@ impl ContainerLive<'_, '_> {
     /// while disarmed or empty-handed, else the main hand's icon.
     pub(crate) fn attack_texture(
         &self,
-        me: &crate::net::ObjectStore,
+        me: &benilla_session::net::ObjectStore,
         forms: &std::collections::HashMap<u32, benilla_formats::ShapeshiftForm>,
     ) -> String {
         crate::ui_action::melee_auto_attack_icon(
@@ -98,7 +99,7 @@ impl ContainerLive<'_, '_> {
     }
 
     /// The ranged weapon's face at the call (`0x5a85e0`), `None` disarmed, thrown or empty.
-    pub(crate) fn ranged_texture(&self, me: &crate::net::ObjectStore) -> Option<String> {
+    pub(crate) fn ranged_texture(&self, me: &benilla_session::net::ObjectStore) -> Option<String> {
         crate::ui_action::ranged_weapon_icon(
             me,
             &self.objects,

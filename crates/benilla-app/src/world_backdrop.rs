@@ -260,7 +260,7 @@ pub(crate) struct SceneBackdrop;
 /// only on a frame it rendered, so its gate may run after this; so is, in world, the camera an
 /// empty rect switched off, whose switch comes back on after this in the frame the rect does.
 fn claim_backdrop(
-    state: Res<State<crate::char_select::ClientState>>,
+    state: Res<State<benilla_session::char_select::ClientState>>,
     view: Res<WorldViewRect>,
     mut dark: Local<bool>,
     cameras: Query<(Entity, &Camera), With<WorldCamera>>,
@@ -268,7 +268,8 @@ fn claim_backdrop(
     mut ui: Query<&mut FfxBackdrop, With<PlayerUiCamera>>,
 ) {
     let was_dark = std::mem::replace(&mut *dark, view.0.is_some_and(|r| r.is_empty()));
-    let back = was_dark && !*dark && *state.get() == crate::char_select::ClientState::InWorld;
+    let back =
+        was_dark && !*dark && *state.get() == benilla_session::char_select::ClientState::InWorld;
     let world = cameras
         .iter()
         .find_map(|(entity, camera)| (camera.is_active || back).then_some(entity));
@@ -372,7 +373,9 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<WorldViewRect>()
-            .insert_resource(State::new(crate::char_select::ClientState::InWorld))
+            .insert_resource(State::new(
+                benilla_session::char_select::ClientState::InWorld,
+            ))
             .add_systems(Update, claim_backdrop);
         let ui = app
             .world_mut()
@@ -405,7 +408,9 @@ mod tests {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
             .init_resource::<WorldViewRect>()
-            .insert_resource(State::new(crate::char_select::ClientState::InWorld))
+            .insert_resource(State::new(
+                benilla_session::char_select::ClientState::InWorld,
+            ))
             .add_systems(Update, claim_backdrop);
         let ui = app
             .world_mut()

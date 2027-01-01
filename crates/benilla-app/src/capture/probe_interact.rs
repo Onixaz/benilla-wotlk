@@ -10,9 +10,11 @@ use benilla_assets::coords::bevy_to_wow;
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
-use crate::net::{ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use crate::target::click::{service_action, service_arm, ServiceAction};
+use benilla_session::net::{
+    ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer,
+};
 
 /// Let the world stream before the first scan.
 const SETTLE_SECS: f64 = 3.0;

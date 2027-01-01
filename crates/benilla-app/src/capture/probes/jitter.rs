@@ -18,7 +18,7 @@ use benilla_world::view::WorldCamera;
 
 use super::ProbeClock;
 use crate::names::NameCache;
-use crate::net::{Guid, NetEntity, SelfPlayer};
+use benilla_session::net::{Guid, NetEntity, SelfPlayer};
 
 /// `WOW_JITTER`'s parsed knobs plus the two-frame history the differences are taken over.
 #[derive(Resource)]

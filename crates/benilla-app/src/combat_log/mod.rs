@@ -14,8 +14,9 @@ use bevy::prelude::*;
 
 use crate::combat_text::CombatTextSpawn;
 use crate::creature_anim::{defends, DefenseAnim, SpellClang};
-use crate::net::{GuidIndex, NetHandlerApp, ObjectStore, SelfGuid, ServerSoundMessage};
+use crate::net::NetHandlerApp;
 use crate::ui_chat::ChatSink as _;
+use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid, ServerSoundMessage};
 
 pub(crate) mod chat;
 pub(crate) mod entries;
@@ -475,7 +476,7 @@ pub(crate) fn log_missile_misses(world: &mut World) {
 
 fn missile_missed(
     In(m): In<crate::entities::MissileMiss>,
-    guids: Query<&crate::net::Guid>,
+    guids: Query<&benilla_session::net::Guid>,
     mut log: Log,
 ) {
     let (Ok(caster), Ok(target)) = (guids.get(m.caster), guids.get(m.anchor)) else {

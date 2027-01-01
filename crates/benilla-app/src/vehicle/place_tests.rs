@@ -13,8 +13,8 @@ use bevy::ecs::system::RunSystemOnce;
 use super::super::passenger::{track_passengers, walk_passengers};
 use super::super::{set_ride, Vehicle};
 use super::*;
-use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid};
 use crate::transport::TransportRider;
+use benilla_session::net::{Guid, GuidIndex, ObjectStore, SelfGuid};
 
 const CART: u64 = 0xF150_0000_0000_0001;
 const TURRET: u64 = 0xF150_0000_0000_0002;

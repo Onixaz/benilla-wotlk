@@ -6,8 +6,8 @@ use bevy::prelude::*;
 use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::BloodCatalog;
 
-use crate::net::NetEntity;
 use benilla_assets::{LockRecover, WorldAssets};
+use benilla_session::net::NetEntity;
 
 use super::spell_visual::FxSlot;
 use super::spell_visual::SpellVisuals;

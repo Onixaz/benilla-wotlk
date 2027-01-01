@@ -6,8 +6,8 @@ use benilla_formats::{SpellCatalog, SpellDisplay};
 use benilla_protocol::messages::ACTION_KIND_SPELL;
 
 use crate::cvars::Cvars;
-use crate::net::NetCommands;
 use crate::ui_action::ActionSlots;
+use benilla_session::net::NetCommands;
 
 /// The calls and Totemic Recall (`0xaccccc`): their learn or unlearn refills the bar.
 pub(crate) const CALL_SPELLS: [u32; 4] = [66842, 66843, 66844, 36936];
@@ -264,7 +264,7 @@ mod tests {
         let mut sent: Vec<u8> = rx
             .try_iter()
             .map(|c| match c {
-                crate::net::ClientCommand::SetActionButton { button, .. } => button,
+                benilla_session::net::ClientCommand::SetActionButton { button, .. } => button,
                 other => panic!("{other:?}"),
             })
             .collect();

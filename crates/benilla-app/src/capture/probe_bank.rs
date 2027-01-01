@@ -18,9 +18,9 @@ use benilla_protocol::messages::{
 use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
-use crate::net::{ChatKind, ClientCommand, NetCommands, ObjectStore};
 use crate::player::Player;
 use crate::ui_bank::BankPrices;
+use benilla_session::net::{ChatKind, ClientCommand, NetCommands, ObjectStore};
 
 /// Soleil Stonemantle's spawn (vmangos `creature` guid 12629, map 0).
 const BANKER_AT: [f32; 3] = [-4895.64, -1004.66, 504.024];

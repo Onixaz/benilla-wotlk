@@ -7,10 +7,10 @@ use benilla_protocol::SessionEvent;
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{self_values, Rig, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
 use crate::sound::ui::played;
 use crate::target::CursorKind;
 use crate::ui_action::{CastFail, UiError};
+use benilla_session::net::ClientCommand;
 
 /// A sounding row of the message catalog: an error line with a speech tag.
 const VOICED: &str = "ERR_NOT_ENOUGH_MONEY";

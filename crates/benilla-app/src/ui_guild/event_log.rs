@@ -10,8 +10,9 @@ use benilla_ui::script::GuildEventRow;
 use bevy::prelude::*;
 
 use crate::names::{NameCache, NameKey, NameWait};
-use crate::net::{NetCommands, NetHandlerApp};
+use crate::net::NetHandlerApp;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::NetCommands;
 
 /// The log's 100 rows: the handler caps the count at 100 (`0x5ca6a0`).
 const MAX_ROWS: usize = 100;
@@ -200,7 +201,7 @@ mod tests {
 
     fn net() -> (
         NetCommands,
-        crossbeam_channel::Receiver<crate::net::ClientCommand>,
+        crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
     ) {
         let (tx, rx) = crossbeam_channel::unbounded();
         (NetCommands(tx), rx)

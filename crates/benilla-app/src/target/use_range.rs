@@ -7,7 +7,7 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use bevy::prelude::*;
 
 use super::lock::LockOutcome;
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 const GO_TYPE_DOOR: i32 = 0;
 const GO_TYPE_QUESTGIVER: i32 = 2;

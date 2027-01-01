@@ -8,11 +8,12 @@ use bevy::prelude::*;
 
 use super::{LootLatch, LootState};
 use crate::items::RecordWaits;
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp};
+use crate::net::NetHandlerApp;
 use crate::pending_item_ops::PendingItemOps;
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::UiError;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands};
 
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;
@@ -58,7 +59,7 @@ fn response_step(
     In(ev): In<SessionEvent>,
     mut select: crate::target::SelectCommit,
     player: Option<Res<crate::player::Player>>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     mut pending: ResMut<PendingItemOps>,
     mut ui: ResMut<UiEvents>,
 ) {
@@ -136,7 +137,7 @@ fn on_removed(
     In(ev): In<SessionEvent>,
     mut loot: ResMut<LootState>,
     latch: Res<LootLatch>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     mut waits: NonSendMut<RecordWaits>,
     mut ui: ResMut<UiEvents>,
 ) {
@@ -190,7 +191,7 @@ fn on_money_notify(
 fn on_clear_money(
     In(ev): In<SessionEvent>,
     mut loot: ResMut<LootState>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     mut ui: ResMut<UiEvents>,
 ) {
     if let SessionEvent::LootClearMoney = ev {
@@ -239,7 +240,7 @@ fn on_master_list(
     In(ev): In<SessionEvent>,
     mut loot: ResMut<LootState>,
     group: Res<crate::ui_party::GroupState>,
-    self_guid: Res<crate::net::SelfGuid>,
+    self_guid: Res<benilla_session::net::SelfGuid>,
 ) {
     if let SessionEvent::LootMasterList { candidates } = ev {
         loot_master_list(candidates, &mut loot, &group, self_guid.0);
@@ -663,11 +664,11 @@ mod tests {
 
     /// A `NetCommands` and its receiver, to read what a handler sent.
     fn net() -> (
-        crate::net::NetCommands,
+        benilla_session::net::NetCommands,
         crossbeam_channel::Receiver<ClientCommand>,
     ) {
         let (tx, rx) = crossbeam_channel::unbounded();
-        (crate::net::NetCommands(tx), rx)
+        (benilla_session::net::NetCommands(tx), rx)
     }
 
     /// No `CMSG_LOOT` armed the latch: pickpocketing, fishing, disenchanting, skinning,
@@ -883,7 +884,7 @@ mod tests {
         world.insert_resource(net().0);
         world.insert_resource(LootLatch(Some(LOCKBOX)));
         world.init_resource::<UiEvents>();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<bevy::ecs::message::Messages<crate::target::DeselectGuid>>();
         let mut pending = PendingItemOps::default();
         pending.lock(LOCKBOX);
@@ -928,20 +929,22 @@ mod tests {
         world.insert_resource(net);
         let corpse = world
             .spawn((
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
                 },
                 // `UNIT_FIELD_HEALTH` (22) at 0.
-                crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[(
-                    benilla_protocol::field::FIELD_UNIT_HEALTH,
-                    0,
-                )])),
+                benilla_session::net::ObjectStore(
+                    benilla_protocol::messages::ObjectFields::from_pairs(&[(
+                        benilla_protocol::field::FIELD_UNIT_HEALTH,
+                        0,
+                    )]),
+                ),
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(CORPSE, corpse);
         world
@@ -1003,7 +1006,7 @@ mod tests {
                 let (net, _rx) = net();
                 let mut world = opened_lockbox_world();
                 world.insert_resource(net);
-                let me = world.spawn(crate::net::SelfPlayer).id();
+                let me = world.spawn(benilla_session::net::SelfPlayer).id();
                 if windowed {
                     open(&mut world);
                 }
@@ -1053,10 +1056,10 @@ mod tests {
 
     /// [`tabbed_world`]'s seating, into any world.
     fn seat_tabbed(world: &mut World) -> crossbeam_channel::Receiver<ClientCommand> {
-        use crate::net::{Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
         use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH};
         use benilla_protocol::messages::{ObjectFields, ObjectType};
         use benilla_protocol::EntityKind::{GameObject, Unit};
+        use benilla_session::net::{Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
         let unit = |kind, type_mask, pairs: &[(u16, u32)]| {
             let mut fields = vec![(OBJECT_FIELD_TYPE, type_mask)];
             fields.extend_from_slice(pairs);
@@ -1080,7 +1083,7 @@ mod tests {
         world.init_resource::<crate::spell::AutoRepeatActive>();
         world.init_resource::<bevy::ecs::message::Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<GuidIndex>();
-        world.init_resource::<crate::net::Reputations>();
+        world.init_resource::<benilla_session::net::Reputations>();
         world.init_resource::<crate::target::AssistAttack>();
         world.init_resource::<crate::target::Selection>();
         world.init_resource::<PendingItemOps>();
@@ -1238,7 +1241,7 @@ mod tests {
     /// until the server's stop (`0x6e26a8`-`0x6e26c2`).
     #[test]
     fn looting_while_swinging_at_the_tab_target_stops_the_swing() {
-        use crate::net::SelfPlayer;
+        use benilla_session::net::SelfPlayer;
         let (mut world, rx) = tabbed_world();
         let me = world
             .query_filtered::<Entity, With<SelfPlayer>>()
@@ -1267,9 +1270,9 @@ mod tests {
     /// mid-swing stops and selects, and the combat enter's refusal stops again (`0x6e26c2`).
     #[test]
     fn looting_a_hostile_body_while_swinging_never_swings_at_it() {
-        use crate::net::{ObjectStore, SelfPlayer};
         use benilla_protocol::field::{FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_HEALTH};
         use benilla_protocol::messages::{ObjectFields, ObjectType};
+        use benilla_session::net::{ObjectStore, SelfPlayer};
         const UNIT_FIELD_BYTES_0: u16 = benilla_protocol::field::FIELD_UNIT_BYTES_0;
         let data = benilla_formats::wow_data_or_skip!();
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
@@ -1315,7 +1318,7 @@ mod tests {
         world
             .entity_mut(me)
             .insert((me_store, crate::creature_anim::Engaged(KOBOLD)));
-        let corpse = world.resource::<crate::net::GuidIndex>().0[&CORPSE];
+        let corpse = world.resource::<benilla_session::net::GuidIndex>().0[&CORPSE];
         world.entity_mut(corpse).insert(creature(hostile, 0));
         world.resource_mut::<LootLatch>().0 = Some(CORPSE);
         respond(&mut world, CORPSE, 1);
@@ -1369,7 +1372,7 @@ mod tests {
             .init_resource::<crate::ui_guild::GuildCache>()
             .insert_non_send_resource(s);
         app.init_resource::<crate::ui_script::live::UiEvents>()
-            .add_message::<crate::net::FieldChanged>()
+            .add_message::<benilla_session::net::FieldChanged>()
             .add_systems(Update, crate::ui_script::live::fire_handler_events);
         app
     }
@@ -1382,9 +1385,9 @@ mod tests {
         let mut chain = benilla_formats::open_chain(&data).expect("open chain");
         let catalog = benilla_formats::load_faction_catalog(&mut chain).expect("Faction.dbc");
         world.insert_resource(crate::target::Factions::from_catalog(catalog));
-        use crate::net::{ObjectStore, SelfPlayer};
         use benilla_protocol::field::FIELD_UNIT_HEALTH;
         use benilla_protocol::messages::{ObjectFields, ObjectType};
+        use benilla_session::net::{ObjectStore, SelfPlayer};
         const UNIT_FIELD_BYTES_0: u16 = benilla_protocol::field::FIELD_UNIT_BYTES_0;
         const PLAYER_BYTES_2: u16 = benilla_protocol::field::FIELD_PLAYER_BYTES_2;
         let me = world
@@ -1402,10 +1405,13 @@ mod tests {
         ));
         // The active player's guid and its index entry, which the player verbs' lookup reads
         // (`0x4d3790`, `0x4d4db0`).
-        let guid = world.get::<crate::net::Guid>(me).expect("our guid").0;
-        world.insert_resource(crate::net::SelfGuid(Some(guid)));
+        let guid = world
+            .get::<benilla_session::net::Guid>(me)
+            .expect("our guid")
+            .0;
+        world.insert_resource(benilla_session::net::SelfGuid(Some(guid)));
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(guid, me);
     }
@@ -1607,7 +1613,7 @@ mod tests {
         for (flags, stays) in [(f::FORWARD, false), (MoveFlags::empty(), true)] {
             let mut app = stock_app();
             let (tx, rx) = crossbeam_channel::unbounded();
-            app.insert_resource(crate::net::NetCommands(tx));
+            app.insert_resource(benilla_session::net::NetCommands(tx));
             seat_drain(
                 app.world_mut(),
                 crate::player::Player::with_move_flags(flags),
@@ -1673,7 +1679,7 @@ mod tests {
         let (mut world, _rx) = tabbed_world();
         let e = world.spawn_empty().id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(LOCKBOX, e);
         world.resource_mut::<LootLatch>().0 = Some(LOCKBOX);

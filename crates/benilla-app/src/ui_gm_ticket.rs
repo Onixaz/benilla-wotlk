@@ -12,7 +12,7 @@ use bevy::prelude::*;
 
 use benilla_assets::coords::bevy_to_wow;
 
-use crate::net::{ClientCommand, NetCommands};
+use benilla_session::net::{ClientCommand, NetCommands};
 
 /// `SPELL_EFFECT_STUCK` (84, `0x54`): the `Effect[0]` that registers the spell book's stuck spell
 /// (`[0xbe7d8c]` at `0x5420b7`), cast by `Stuck()` (`0x510410`).
@@ -250,10 +250,11 @@ pub(crate) mod net {
     use benilla_ui::script::ScriptValue;
     use bevy::prelude::*;
 
-    use crate::net::{ClientCommand, NetCommands, NetHandlerApp};
+    use crate::net::NetHandlerApp;
     use crate::ui_action::signals::SignalSink;
     use crate::ui_action::UiError;
     use crate::ui_script::live::UiEvents;
+    use benilla_session::net::{ClientCommand, NetCommands};
 
     use super::{update_ticket_args, GmTicketState};
 

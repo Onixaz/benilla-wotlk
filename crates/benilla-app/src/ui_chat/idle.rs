@@ -123,7 +123,7 @@ pub(crate) fn idle_action(idle: Duration, gates: IdleGates) -> IdleAction {
 fn idle_reads(
     time: Res<Time<Real>>,
     last: Res<LastInput>,
-    self_q: Query<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    self_q: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
     mirror: Res<AfkMirror>,
     follow: Res<crate::player::FollowState>,
     approach: Res<crate::player::Approach>,
@@ -198,7 +198,7 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
-    use crate::net::{ClientCommand, ObjectStore, SelfPlayer};
+    use benilla_session::net::{ClientCommand, ObjectStore, SelfPlayer};
 
     /// Descriptor indices, spelled here so a fixture reads like the field it sets.
     const UNIT_FLAGS: u16 = benilla_protocol::field::FIELD_UNIT_FLAGS;
@@ -566,7 +566,7 @@ mod tests {
                 sent.as_slice(),
                 [
                     ClientCommand::StandStateChange { state: 1 },
-                    ClientCommand::Chat { kind: crate::net::ChatKind::Afk, target: None, text, .. },
+                    ClientCommand::Chat { kind: benilla_session::net::ChatKind::Afk, target: None, text, .. },
                 ] if text == b"Away from Keyboard"
             ),
             "{sent:?}"

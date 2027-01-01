@@ -11,9 +11,10 @@ use benilla_ui::script::{ScriptValue, UiScript, UnitState};
 
 use crate::creature_type::CreatureTypeSources;
 use crate::names::NameCache;
-use crate::net::{Guid, NetCommands, NetHandlerApp, ObjectStore, Reputations, SelfPlayer};
+use crate::net::NetHandlerApp;
 use crate::player::UNIT_FLAG_IN_COMBAT;
 use crate::target::{ring_reaction, Factions, Selection};
+use benilla_session::net::{Guid, NetCommands, ObjectStore, Reputations, SelfPlayer};
 
 pub(crate) mod held;
 pub(crate) mod player;
@@ -98,8 +99,8 @@ impl Plugin for UiUnitPlugin {
         .init_resource::<RestStates>()
         // A UI-only harness has no sound or net stack, and a missing resource or message is a
         // system-validation panic; declaring twice is idempotent.
-        .add_message::<crate::net::WorldportMessage>()
-        .add_message::<crate::net::FieldChanged>()
+        .add_message::<benilla_session::net::WorldportMessage>()
+        .add_message::<benilla_session::net::FieldChanged>()
         .init_resource::<crate::ui_script::LeavingWorldArmed>()
         .net_handler(
             benilla_protocol::SessionEventKind::PowerUpdate,
@@ -848,7 +849,7 @@ pub(crate) struct TargetSetTail<'w, 's> {
     tables: SnapshotTables<'w>,
     self_q: Query<'w, 's, (&'static ObjectStore, &'static Guid), With<SelfPlayer>>,
     stores: Query<'w, 's, &'static ObjectStore>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     names: Res<'w, NameCache>,
     commands: Res<'w, NetCommands>,
     factions: Option<Res<'w, Factions>>,
@@ -933,7 +934,7 @@ pub(crate) fn world_entry(world: &mut World) {
     crate::ui_char::enter_world(world);
     crate::ui_items::watch::enter_world(world);
     crate::ui_quest::enter_world(world);
-    crate::net::send_query_time(world);
+    benilla_session::net::send_query_time(world);
     crate::ui_quest_log::rows::world_entry_part(world);
     crate::ui_merchant::enter_world(world);
     crate::ui_trade::enter_world(world);
@@ -946,7 +947,7 @@ pub(crate) fn world_entry(world: &mut World) {
     crate::ui_petition::enter_world(world);
     // The skill list's rebuild and `SKILL_LINES_CHANGED` (`0x528226`).
     crate::ui_script::live::in_turn(world, crate::ui_char::rebuild_skills);
-    if world.contains_resource::<crate::net::NetCommands>()
+    if world.contains_resource::<benilla_session::net::NetCommands>()
         && world.contains_resource::<crate::ui_mail::MailPending>()
     {
         if let Err(e) = world.run_system_cached(crate::ui_mail::send_query_next_mail_time_on_enter)
@@ -1026,9 +1027,9 @@ pub(crate) fn target_set_tail(world: &mut World) {
 /// token naming the unit (`0x722ca9` -> `0x60bf10`).
 fn on_power_update(
     In(ev): In<benilla_protocol::SessionEvent>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     mut stores: Query<&mut ObjectStore>,
-    self_guid: Option<Res<crate::net::SelfGuid>>,
+    self_guid: Option<Res<benilla_session::net::SelfGuid>>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
     let benilla_protocol::SessionEvent::PowerUpdate {
@@ -1057,7 +1058,7 @@ pub(crate) fn apply_predicted_power(
     guid: u64,
     power_type: u8,
     value: u32,
-    index: &crate::net::GuidIndex,
+    index: &benilla_session::net::GuidIndex,
     stores: &mut Query<&mut ObjectStore>,
     me: Option<u64>,
     ui: &mut crate::ui_script::live::UiEvents,
@@ -1097,7 +1098,7 @@ pub(crate) fn apply_predicted_power(
 /// and sets the copy whatever the CVar says.
 fn on_health_update(
     In(ev): In<benilla_protocol::SessionEvent>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     mut stores: Query<&mut ObjectStore>,
 ) {
     let benilla_protocol::SessionEvent::HealthUpdate { guid, value } = ev else {
@@ -1110,7 +1111,7 @@ fn on_health_update(
 pub(crate) fn apply_predicted_health(
     guid: u64,
     value: u32,
-    index: &crate::net::GuidIndex,
+    index: &benilla_session::net::GuidIndex,
     stores: &mut Query<&mut ObjectStore>,
 ) {
     let Some(mut store) = index.0.get(&guid).and_then(|&e| stores.get_mut(e).ok()) else {
@@ -1138,7 +1139,7 @@ pub(crate) fn apply_cast_power(
     power: u32,
     is_go: bool,
     frame_ms: u32,
-    index: &crate::net::GuidIndex,
+    index: &benilla_session::net::GuidIndex,
     stores: &mut Query<&mut ObjectStore>,
     me: Option<u64>,
     ui: &mut crate::ui_script::live::UiEvents,
@@ -1199,12 +1200,12 @@ pub(crate) fn apply_cast_power(
 #[derive(bevy::ecs::system::SystemParam)]
 struct SeatedVehicle<'w, 's> {
     me: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     units: Query<
         'w,
         's,
         (
-            Has<crate::net::ActiveMover>,
+            Has<benilla_session::net::ActiveMover>,
             Option<&'static crate::net::RemoteMotion>,
             Option<&'static crate::net::UnitMoveModes>,
         ),
@@ -1296,11 +1297,11 @@ mod tests {
 
         let ask = |state: u8, vehicle: Option<(bool, MoveFlags)>, player_flying: bool| {
             let mut world = World::new();
-            let mut index = crate::net::GuidIndex(Default::default());
+            let mut index = benilla_session::net::GuidIndex(Default::default());
             if let Some((driven, word)) = vehicle {
                 let mut e = world.spawn(crate::net::UnitMoveModes(word));
                 if driven {
-                    e.insert(crate::net::ActiveMover);
+                    e.insert(benilla_session::net::ActiveMover);
                 }
                 index.0.insert(77, e.id());
             }
@@ -1366,7 +1367,7 @@ mod tests {
 
         let mut app = App::new();
         app.init_resource::<crate::ui_party::GroupState>()
-            .init_resource::<crate::net::GuidIndex>();
+            .init_resource::<benilla_session::net::GuidIndex>();
         let wolf = app
             .world_mut()
             .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
@@ -1379,7 +1380,9 @@ mod tests {
                 (2, 0x21),
             ])))
             .id();
-        let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
+        let mut index = app
+            .world_mut()
+            .resource_mut::<benilla_session::net::GuidIndex>();
         index.0.insert(WOLF, wolf);
         index.0.insert(CHEST, chest);
         let resolve = |app: &mut App| {
@@ -1401,10 +1404,10 @@ mod tests {
     /// no unit.
     mod group_pet_tokens {
         use super::*;
-        use crate::net::GuidIndex;
         use crate::ui_party::{GroupState, GROUPTYPE_RAID};
         use benilla_protocol::messages::{member_status, GroupMemberEntry, PartyMemberStatsInfo};
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::GuidIndex;
         use bevy::ecs::system::RunSystemOnce;
 
         const ME: u64 = 0x10;
@@ -1693,7 +1696,7 @@ mod tests {
                     held: std::collections::HashMap::from([(ME, 0), (pet(1), 0)]),
                     ..Default::default()
                 });
-            app.insert_resource(crate::net::SelfGuid(Some(ME)));
+            app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
             let answer = |app: &mut App, expr: &str| {
                 crate::ui_script::live::with_live_world(app.world_mut(), |s| {
                     s.eval::<bool>(expr).unwrap()
@@ -1726,11 +1729,11 @@ mod tests {
     /// end of the chain and any break in it names nobody.
     mod target_chain_tokens {
         use super::*;
-        use crate::net::GuidIndex;
         use crate::target::MouseoverGuid;
         use crate::ui_party::{GroupState, GROUPTYPE_RAID};
         use benilla_protocol::messages::{member_status, GroupMemberEntry};
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::GuidIndex;
         use bevy::ecs::system::RunSystemOnce;
 
         const ME: u64 = 0x10;
@@ -1795,7 +1798,7 @@ mod tests {
             let me = spawn(&mut app, ME, fields(PLAYER, MY_PET, MOB));
             app.world_mut().entity_mut(me).insert(SelfPlayer);
             // Our player is the active guid's object (`0x4d3790`, `0x4d4db0`).
-            app.insert_resource(crate::net::SelfGuid(Some(ME)));
+            app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
             spawn(&mut app, A, fields(PLAYER, A_PET, MOB));
             spawn(&mut app, B, fields(PLAYER, 0, A));
             spawn(&mut app, C, fields(PLAYER, 0, GONE));
@@ -2061,14 +2064,14 @@ mod tests {
         let (tx, _rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-            .insert_state(crate::char_select::ClientState::InWorld)
+            .insert_state(benilla_session::char_select::ClientState::InWorld)
             .init_resource::<Selection>()
             .init_resource::<crate::ui_pet::PetBar>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<Reputations>()
             .init_resource::<crate::ui_party::GroupState>()
             .insert_resource(NetCommands(tx))
-            .insert_resource(crate::net::SelfGuid(Some(ME)))
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)))
             .add_plugins(crate::ui_aura::UiAuraPlugin);
         app.insert_non_send_resource(UiScript::new().unwrap());
 
@@ -2091,7 +2094,7 @@ mod tests {
                 ))
                 .id();
             app.world_mut()
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(guid, e);
             e
@@ -2322,7 +2325,7 @@ mod tests {
                     Transform::from_xyz(yards, 0.0, 0.0),
                 ))
                 .id();
-            app.insert_resource(crate::net::GuidIndex(
+            app.insert_resource(benilla_session::net::GuidIndex(
                 [(ME, me), (guid, target)].into_iter().collect(),
             ));
             app.insert_resource(Selection {
@@ -2340,7 +2343,7 @@ mod tests {
                     ..Default::default()
                 });
 
-            app.insert_resource(crate::net::SelfGuid(Some(ME)));
+            app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
             crate::ui_script::live::with_live_world(app.world_mut(), |s| {
                 s.eval::<bool>(expr).unwrap()
             })
@@ -2782,8 +2785,8 @@ mod tests {
             // The error line's sink is the chat log and the message-sound queue.
             .init_resource::<crate::ui_guild::GuildCache>()
             .init_resource::<InteractTarget>()
-            .init_resource::<crate::net::GuidIndex>();
-        app.add_message::<crate::net::FieldChanged>();
+            .init_resource::<benilla_session::net::GuidIndex>();
+        app.add_message::<benilla_session::net::FieldChanged>();
         let (tx, _rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetCommands(tx));
         app.insert_non_send_resource(UiScript::new().unwrap());
@@ -2798,7 +2801,9 @@ mod tests {
         };
         let brog = vendor(7);
         let dobbins = vendor(9);
-        let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
+        let mut index = app
+            .world_mut()
+            .resource_mut::<benilla_session::net::GuidIndex>();
         index.0.insert(BROG, brog);
         index.0.insert(DOBBINS, dobbins);
         // Read at the call, through the lent view (`0x60c1c0`).
@@ -2881,7 +2886,7 @@ mod tests {
             .init_resource::<crate::ui_party::GroupState>()
             .init_resource::<crate::ui_chat::ChatLog>()
             .init_resource::<crate::ui_guild::GuildCache>();
-        app.add_message::<crate::net::FieldChanged>();
+        app.add_message::<benilla_session::net::FieldChanged>();
         let (tx, _rx) = crossbeam_channel::unbounded();
         app.insert_resource(NetCommands(tx));
         app.insert_non_send_resource(UiScript::new().unwrap());
@@ -2897,8 +2902,8 @@ mod tests {
         spells.forms.insert(CAT_FORM, form(1));
         spells.forms.insert(NO_TYPE_FORM, form(-1));
         app.insert_resource(spells);
-        app.init_resource::<crate::net::GuidIndex>()
-            .insert_resource(crate::net::SelfGuid(Some(0x77)));
+        app.init_resource::<benilla_session::net::GuidIndex>()
+            .insert_resource(benilla_session::net::SelfGuid(Some(0x77)));
 
         let me = app
             .world_mut()
@@ -2921,7 +2926,9 @@ mod tests {
         };
         let wolf = creature(69);
         let druid = creature(70);
-        let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
+        let mut index = app
+            .world_mut()
+            .resource_mut::<benilla_session::net::GuidIndex>();
         index.0.insert(0x77, me);
         index.0.insert(WOLF, wolf);
         index.0.insert(DRUID, druid);
@@ -3171,7 +3178,7 @@ mod tests {
                     (FIELD_UNIT_FLAGS_2, flags2),
                 ])))
                 .id();
-            let mut idx = crate::net::GuidIndex::default();
+            let mut idx = benilla_session::net::GuidIndex::default();
             idx.0.insert(ME, e);
             world.insert_resource(idx);
             world.insert_resource(crate::ui_script::live::UiEvents::default());
@@ -3185,7 +3192,7 @@ mod tests {
             };
             world
                 .run_system_once(
-                    move |index: Res<crate::net::GuidIndex>,
+                    move |index: Res<benilla_session::net::GuidIndex>,
                           mut stores: Query<&mut ObjectStore>,
                           mut ui: ResMut<crate::ui_script::live::UiEvents>| {
                         apply_cast_power(

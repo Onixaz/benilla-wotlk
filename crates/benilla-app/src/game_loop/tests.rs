@@ -250,7 +250,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::net::", "Net"),
     ("benilla_app::poi_marker::", "Net"),
     ("benilla_app::probe_shield::", "Net"),
-    ("benilla_app::query_cache::", "Net"),
     ("benilla_app::quest_markers::query::", "Net"),
     ("benilla_app::screenshot::", "Net"),
     ("benilla_app::sound::engine::", "Net"),
@@ -286,6 +285,7 @@ const CENSUS: &[(&str, &str)] = &[
     // read by the key turn clamp `0x6f0f70` and the free-look sync `0x6023d0` through `0x71c1e0`)
     // and the fixed rendered facing (`0x73dab0`), for the movement idle and the gait.
     ("benilla_app::vehicle::refresh_vehicle_rig", "Net"),
+    ("benilla_session::", "Net"),
     ("benilla_world::terrain_stream::release_world", "Net"),
     ("benilla_world::view::", "Net"),
     ("benilla_world::wdl::", "Net"),
@@ -1600,7 +1600,7 @@ fn the_sound_idles_are_their_own_handlers_in_registration_order() {
     world.init_resource::<IdleList>();
     world.insert_resource(crate::run_mode::CaptureMode);
     world.insert_resource(bevy::prelude::State::new(
-        crate::char_select::ClientState::InWorld,
+        benilla_session::char_select::ClientState::InWorld,
     ));
     world.insert_resource(crate::ui_script::PendingEntryUiLoad);
     crate::ui_script::run_pending_entry_load(&mut world);

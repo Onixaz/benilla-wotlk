@@ -18,9 +18,9 @@ use benilla_ui::script::{
 };
 
 use crate::names::NameCache;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore};
 use crate::ui_battlefield::BattlefieldQueue;
 use crate::world_state_ui::WorldStateUiRes;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore};
 
 /// `RequestBattlefieldScoreData`'s throttle (`0x54ce30`).
 const REQUEST_THROTTLE: Duration = Duration::from_millis(5000);
@@ -208,8 +208,9 @@ mod net {
 
     use super::{board_log, BattlefieldScoreboard, ScoreRequestClock};
     use crate::names::NameCache;
-    use crate::net::{NetCommands, NetHandlerApp};
+    use crate::net::NetHandlerApp;
     use crate::ui_script::live::UiEvents;
+    use benilla_session::net::NetCommands;
 
     pub(super) fn register(app: &mut App) {
         use SessionEventKind as K;

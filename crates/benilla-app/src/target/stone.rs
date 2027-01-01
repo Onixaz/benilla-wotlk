@@ -5,8 +5,8 @@
 
 use bevy::prelude::*;
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::ui_party::GroupState;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// The selected unit as the use reads it: its guid, and its level when its object is in view.
 #[derive(Clone, Copy, Debug, Default)]

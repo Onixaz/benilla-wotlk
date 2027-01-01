@@ -40,13 +40,11 @@ use crate::creature_anim::select::unify;
 use crate::creature_anim::{is_footstep_sound, move_flags, AnimSoundEvent, MovementState};
 use crate::entities::Creatures;
 use crate::items::Items;
-use crate::net::{
-    CreatureSwimming, NetCommands, NetEntity, ObjectStore, RemoteMotion, SelfPlayer, Spline,
-    UnitMoveModes,
-};
+use crate::net::{CreatureSwimming, RemoteMotion, Spline, UnitMoveModes};
 use crate::unit_liquid::{UnitLiquid, UnitLiquids, SURFACE_EPS};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
+use benilla_session::net::{NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 
@@ -519,7 +517,7 @@ pub(crate) mod tests {
             world.insert_resource(Footsteps(steps));
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(NetCommands(crossbeam_channel::unbounded().0));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             world.init_resource::<Messages<AnimSoundEvent>>();
             // A display whose voice has a character's footstep class.
             let net = NetEntity {
@@ -615,7 +613,7 @@ pub(crate) mod tests {
             world.insert_resource(Footsteps(steps));
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(super::super::Materials(materials));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
             world.insert_resource(NetCommands(tx));
             let mut items = Items::default();

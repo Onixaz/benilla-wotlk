@@ -7,9 +7,9 @@ use bevy::prelude::*;
 use benilla_protocol::messages::{ExplorationXp, LevelUpInfo, XpGain};
 
 use crate::combat_text::CombatTextSpawn;
-use crate::net::{GuidIndex, ObjectStore, SelfGuid};
 use crate::ui_chat::{XpLine, REST_STATE_KEYS};
 use crate::ui_unit::RestStates;
+use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid};
 
 /// `SMSG_LOG_XPGAIN` (`0x7191a0`): `"XP: %d"` over self, category 4, the one emitter that skips
 /// Gate A, for kill and quest XP alike (`0x50b337`), then the chat line. A loss on our own player
@@ -97,7 +97,7 @@ pub(super) fn exploration_xp(
     index: &GuidIndex,
     self_guid: &SelfGuid,
     stores: &Query<&ObjectStore>,
-    sound_out: &mut MessageWriter<crate::net::ServerSoundMessage>,
+    sound_out: &mut MessageWriter<benilla_session::net::ServerSoundMessage>,
     chat_log: &mut crate::ui_script::live::UiEvents,
 ) {
     let Some(name) = area_table.and_then(|t| t.0.name(x.area_id)) else {
@@ -123,8 +123,8 @@ pub(super) fn exploration_xp(
     );
     chat_log.push_exploration(name, xp);
     if let Some(kit) = kit {
-        sound_out.write(crate::net::ServerSoundMessage {
-            kind: crate::net::ServerSoundKind::Sound2d,
+        sound_out.write(benilla_session::net::ServerSoundMessage {
+            kind: benilla_session::net::ServerSoundKind::Sound2d,
             sound_id: kit,
             source: None,
         });

@@ -20,7 +20,7 @@ use bevy::prelude::*;
 
 use super::display::{empty_shell, DisplayModel, ModelHandle};
 use crate::creature_anim::AnimData;
-use crate::net::{NetEntity, ObjectStore};
+use benilla_session::net::{NetEntity, ObjectStore};
 
 /// `AnimationData.dbc` 6 `Dead`, the settled corpse pose (`0x705d2e push 0x6`).
 const DEAD: u16 = 6;

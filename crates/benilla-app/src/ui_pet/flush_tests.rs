@@ -8,7 +8,7 @@ use benilla_protocol::SessionEvent;
 
 use super::press_tests::{claw, growl, listen, listening_vm, rig, Rig, CLAW, GROWL, ME, PET};
 use super::PetBar;
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 /// The three events, in the reference's order.
 const FLUSH: [&str; 3] = [
@@ -317,7 +317,7 @@ fn a_pet_gcd_sweeps_the_spellbooks_pet_tab_button() {
     {
         let world = rig.app.world_mut();
         // Our class, so the book reads a token; no `ChrClasses` row, so "PET".
-        let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+        let me = world.resource::<benilla_session::net::GuidIndex>().0[&ME];
         world
             .entity_mut(me)
             .insert(super::press_tests::player_with(&[(

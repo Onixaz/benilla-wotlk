@@ -12,9 +12,9 @@ use super::camera_water::DiveTilt;
 use super::camera_zoom::{ZoomLimit, CAM_DISTANCE_MAX_RANGE};
 use crate::creature_anim::{move_flags as mf, wrap_pi};
 use crate::cvars::camera_tuning::SmoothRows;
-use crate::net::Embodied;
 use crate::target::WorldDropClick;
 use benilla_assets::materials::WowModelMaterial;
+use benilla_session::net::Embodied;
 use benilla_world::interact::{WorldClick, WorldRightClick};
 use benilla_world::model_fade::{
     floor_self_fade, self_model_fade_alpha, FadeMaterials, PendingAppearFade, RenderFade,
@@ -1546,7 +1546,7 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
     } else {
         let mut drop = armed.drop;
         let charmed = world
-            .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+            .query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>()
             .iter(world)
             .any(|s| s.0.unit_charmed_by().is_some());
         if charmed {
@@ -1777,7 +1777,7 @@ pub(super) fn turn_by_move(
 pub(super) fn limit_sync_pitch(
     aim: f32,
     tracking: bool,
-    followed: Option<&crate::net::ObjectStore>,
+    followed: Option<&benilla_session::net::ObjectStore>,
     rig: &CameraControl,
     options: &super::camera_dynamics::CameraOptions,
 ) -> f32 {

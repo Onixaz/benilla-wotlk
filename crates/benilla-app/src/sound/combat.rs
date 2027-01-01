@@ -29,9 +29,9 @@ use crate::creature_anim::{
     SwingMessage, UnansweredHit, Wielded,
 };
 use crate::entities::HeldAttached;
-use crate::net::{ActiveMover, NetEntity, SelfPlayer};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
+use benilla_session::net::{ActiveMover, NetEntity, SelfPlayer};
 use benilla_world::schedule::WorldStage;
 
 use super::anim_events::strike_play;
@@ -305,7 +305,7 @@ type CombatUnit = (
     &'static Transform,
     Option<&'static Wielded>,
     &'static NetEntity,
-    Option<&'static crate::net::ObjectStore>,
+    Option<&'static benilla_session::net::ObjectStore>,
     // Whose vocal it is ([`own_vocal`]).
     (Has<SelfPlayer>, Has<ActiveMover>),
 );
@@ -359,7 +359,7 @@ fn combat_sounds(
     tables: MeleeTables,
     objects: crate::net::Objects,
     items: Option<Res<crate::items::Items>>,
-    net_commands: Res<crate::net::NetCommands>,
+    net_commands: Res<benilla_session::net::NetCommands>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
     mut out: NonSendMut<SoundOutput>,
@@ -822,7 +822,7 @@ fn combat_sounds(
 /// holds no template (`0x72db11`).
 fn more_audible(
     net: &NetEntity,
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
     names: Option<&crate::names::NameCache>,
 ) -> bool {
     store
@@ -839,7 +839,7 @@ fn more_audible(
 fn player_voice_filter(
     out: &SoundOutput,
     net: &NetEntity,
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
 ) -> Option<super::dsp::VoiceFilter> {
     (net.kind == EntityKind::Player)
         .then(|| super::kit::voice_filter(out, store))
@@ -864,10 +864,10 @@ pub(super) fn plugin(app: &mut App) {
 mod tests {
     use super::*;
     use crate::entities::mount::{MountBody, MountChild};
-    use crate::net::Embodied;
     use crate::sound::creature::CreatureVoices;
     use crate::sound::test_rig::{kit, Rig};
     use benilla_formats::{CreatureVoice, CreatureVoiceCatalog};
+    use benilla_session::net::Embodied;
     use std::collections::HashMap;
 
     /// The reference's `$CSS` split is `{0, 2, 6}`; immune and deflect take the connecting swing.
@@ -1315,9 +1315,9 @@ mod tests {
             super::super::deviceless_rig(&mut world, chain);
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(WeaponImpacts(impacts));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             let visual = benilla_formats::VisualStages {
                 strike_sound: Some(STRIKE),
                 ..Default::default()
@@ -1387,9 +1387,9 @@ mod tests {
             super::super::deviceless_rig(&mut world, chain);
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(WeaponImpacts(impacts));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             world.init_resource::<Messages<SwingMessage>>();
             world.init_resource::<Messages<SwingImpact>>();
             world.init_resource::<Messages<UnansweredHit>>();
@@ -1458,9 +1458,9 @@ mod tests {
             super::super::deviceless_rig(&mut world, chain);
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(WeaponImpacts(impacts));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             world.init_resource::<Messages<SwingMessage>>();
             world.init_resource::<Messages<SwingImpact>>();
             world.init_resource::<Messages<UnansweredHit>>();
@@ -1559,9 +1559,9 @@ mod tests {
         super::super::deviceless_rig(&mut world, chain);
         world.insert_resource(CreatureVoices(voices));
         world.insert_resource(WeaponImpacts(impacts));
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         let (tx, _rx) = crossbeam_channel::unbounded();
-        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(benilla_session::net::NetCommands(tx));
         world.init_resource::<Messages<SwingMessage>>();
         world.init_resource::<Messages<SwingImpact>>();
         world.init_resource::<Messages<UnansweredHit>>();
@@ -1946,9 +1946,9 @@ mod tests {
             super::super::deviceless_rig(&mut world, chain);
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(WeaponImpacts(impacts));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             let mut names = crate::names::NameCache::default();
             for (entry, type_flags) in [
                 (
@@ -2000,7 +2000,7 @@ mod tests {
                 ..default()
             };
             let fields = [(OBJECT_FIELD_ENTRY, entry)];
-            let store = crate::net::ObjectStore(
+            let store = benilla_session::net::ObjectStore(
                 benilla_protocol::messages::ObjectFields::from_pairs(&fields),
             );
             self.world
@@ -2155,9 +2155,9 @@ mod tests {
             let voices = CreatureVoiceCatalog::from_rows(displays, rows);
             world.insert_resource(CreatureVoices(voices));
             world.insert_resource(WeaponImpacts(impacts));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
-            world.insert_resource(crate::net::NetCommands(tx));
+            world.insert_resource(benilla_session::net::NetCommands(tx));
             let mut names = crate::names::NameCache::default();
             for (entry, type_flags) in [(LOUD, crate::names::type_flags::MORE_AUDIBLE), (PLAIN, 0)]
             {
@@ -2184,7 +2184,7 @@ mod tests {
                         scale: 1.0,
                     };
                     let fields = [(OBJECT_FIELD_ENTRY, entry)];
-                    let store = crate::net::ObjectStore(
+                    let store = benilla_session::net::ObjectStore(
                         benilla_protocol::messages::ObjectFields::from_pairs(&fields),
                     );
                     let unit = world.spawn((net, Transform::default(), store)).id();

@@ -16,9 +16,9 @@ use benilla_formats::{
 };
 use benilla_ui::script::{SpellInfo, SpellInfoSource, SpellStatEffect, SpellStatEffects, UiScript};
 
-use crate::net::ObjectStore;
 use crate::spell::{usable, SpellModifiers};
 use crate::ui_action::Spells;
+use benilla_session::net::ObjectStore;
 
 /// One caster as the cost, cast and range terms read it at the call.
 pub(crate) struct Caster<'a> {
@@ -571,10 +571,10 @@ mod tests {
         world.insert_resource(crate::items::Items::default());
         world.insert_resource(actions);
         let (tx, _rx) = crossbeam_channel::unbounded();
-        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(benilla_session::net::NetCommands(tx));
         world.init_resource::<crate::names::NameCache>();
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
-        world.init_resource::<crate::net::GuidIndex>();
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
+        world.init_resource::<benilla_session::net::GuidIndex>();
         let fields = benilla_protocol::ObjectFields::from_pairs(&[
             (f::FIELD_OBJECT_TYPE, 0x19),
             (f::FIELD_OBJECT_GUID, ME as u32),
@@ -586,13 +586,13 @@ mod tests {
         ]);
         let entity = world
             .spawn((
-                crate::net::SelfPlayer,
-                crate::net::ObjectStore(fields),
+                benilla_session::net::SelfPlayer,
+                benilla_session::net::ObjectStore(fields),
                 Transform::default(),
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, entity);
         let mut script = UiScript::new().expect("VM");
@@ -696,15 +696,15 @@ mod tests {
         ]);
         let entity = world
             .spawn((
-                crate::net::SelfPlayer,
-                crate::net::ObjectStore(fields),
+                benilla_session::net::SelfPlayer,
+                benilla_session::net::ObjectStore(fields),
                 Transform::default(),
             ))
             .id();
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
-        world.init_resource::<crate::net::GuidIndex>();
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, entity);
         let script = UiScript::new().expect("VM");
@@ -761,8 +761,8 @@ mod tests {
             world.insert_resource(SkillLines {
                 catalog: Arc::new(SkillLineCatalog::from_spell_lines([(SPELL, LINE)])),
             });
-            world.insert_resource(crate::net::SelfGuid(with_caster.then_some(ME)));
-            world.init_resource::<crate::net::GuidIndex>();
+            world.insert_resource(benilla_session::net::SelfGuid(with_caster.then_some(ME)));
+            world.init_resource::<benilla_session::net::GuidIndex>();
             if with_caster {
                 let base = f::FIELD_PLAYER_SKILL_INFO_1_1;
                 let fields = benilla_protocol::ObjectFields::from_pairs(&[
@@ -777,13 +777,13 @@ mod tests {
                 ]);
                 let entity = world
                     .spawn((
-                        crate::net::SelfPlayer,
-                        crate::net::ObjectStore(fields),
+                        benilla_session::net::SelfPlayer,
+                        benilla_session::net::ObjectStore(fields),
                         Transform::default(),
                     ))
                     .id();
                 world
-                    .resource_mut::<crate::net::GuidIndex>()
+                    .resource_mut::<benilla_session::net::GuidIndex>()
                     .0
                     .insert(ME, entity);
             }
@@ -894,8 +894,8 @@ mod tests {
                 (CRAFT, 200),
             ])),
         });
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
-        world.init_resource::<crate::net::GuidIndex>();
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
+        world.init_resource::<benilla_session::net::GuidIndex>();
         let fields = benilla_protocol::ObjectFields::from_pairs(&[
             (f::FIELD_OBJECT_TYPE, 0x19),
             (f::FIELD_OBJECT_GUID, ME as u32),
@@ -907,13 +907,13 @@ mod tests {
         ]);
         let entity = world
             .spawn((
-                crate::net::SelfPlayer,
-                crate::net::ObjectStore(fields),
+                benilla_session::net::SelfPlayer,
+                benilla_session::net::ObjectStore(fields),
                 Transform::default(),
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, entity);
         world.insert_non_send_resource(UiScript::new().expect("VM"));

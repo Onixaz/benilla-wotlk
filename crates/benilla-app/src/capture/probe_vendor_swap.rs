@@ -27,9 +27,9 @@ use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
 use crate::names::NameCache;
-use crate::net::{ChatKind, ClientCommand, NetCommands};
 use crate::player::Player;
 use crate::portrait::{BoothPanes, PortraitImages, PortraitSource};
+use benilla_session::net::{ChatKind, ClientCommand, NetCommands};
 
 /// Brog Hamfist `<General Supplies>`: `creature_template.entry = 151`, `npc_flags = 4`.
 const BROG_ENTRY: u32 = 151;

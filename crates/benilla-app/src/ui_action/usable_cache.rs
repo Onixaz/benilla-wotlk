@@ -21,12 +21,13 @@ use benilla_protocol::messages::{
 use benilla_ui::script::ScriptValue;
 
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
 use crate::spell::aura_waiver::{
     SPELL_AURA_ABILITY_IGNORE_AURASTATE, SPELL_AURA_MOD_IGNORE_SHAPESHIFT,
 };
 use crate::spell::{usable, Cooldowns};
 use crate::ui_battlefield::INSTANCE_TYPE_ARENA;
+use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 use super::{PlayerActions, Spells};
 
@@ -217,7 +218,7 @@ pub(crate) struct UsableWorld<'w> {
     combo: Option<Res<'w, crate::spell::ComboPoints>>,
     auto: crate::spell::AutoChecks<'w>,
     /// The client-control flag a slot with no spell (`0x5aa063`) and the walk (`0x80b6d6`) read.
-    control: Option<Res<'w, crate::net::ControlFlag>>,
+    control: Option<Res<'w, benilla_session::net::ControlFlag>>,
     /// The creature cache the target leg's assist check and party test read.
     names: Option<Res<'w, crate::names::NameCache>>,
     /// `Item.dbc` rows, the ammo search's class and subclass read (`0x707220`, `0x707250`).
@@ -233,7 +234,7 @@ pub(crate) struct UsableWorld<'w> {
 #[derive(SystemParam)]
 pub(crate) struct UsableTables<'w> {
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     cvars: Option<Res<'w, crate::cvars::Cvars>>,
     runes: Option<Res<'w, crate::ui_rune::Runes>>,
@@ -267,7 +268,7 @@ pub(crate) struct Sources<'a, 'w, 's> {
     pub(crate) pending: Option<&'a crate::pending_item_ops::PendingItemOps>,
     pub(crate) world: &'a UsableWorld<'w>,
     pub(crate) factions: Option<&'a crate::target::Factions>,
-    pub(crate) reputations: Option<&'a crate::net::Reputations>,
+    pub(crate) reputations: Option<&'a benilla_session::net::Reputations>,
     pub(crate) mods: Option<&'a crate::spell::SpellModifiers>,
     pub(crate) cvars: Option<&'a crate::cvars::Cvars>,
     pub(crate) runes: Option<&'a crate::ui_rune::Runes>,
@@ -297,7 +298,7 @@ pub(crate) struct Reads<'a, 'w, 's> {
     objects: &'a Objects<'w, 's>,
     auras: &'a Query<'w, 's, &'static crate::unit_auras::UnitAuras>,
     factions: Option<&'a crate::target::Factions>,
-    reputations: &'a crate::net::Reputations,
+    reputations: &'a benilla_session::net::Reputations,
     group: Option<&'a crate::ui_party::GroupState>,
     mods: &'a crate::spell::SpellModifiers,
     predicted: usable::Predicted,
@@ -1126,7 +1127,7 @@ pub(crate) fn moves_usability(d: &benilla_formats::SpellDisplay) -> bool {
 /// creation, the target or the focus, or any read of an arena opponent's, runs the usable update.
 pub(crate) fn aura_read(world: &mut World, guid: u64, changed: bool) {
     let me = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0);
     let focus = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
@@ -1139,7 +1140,7 @@ pub(crate) fn aura_read(world: &mut World, guid: u64, changed: bool) {
         .get_resource::<crate::ui_arena::ArenaOpponents>()
         .is_some_and(|a| a.opponents().contains(&guid));
     let unit = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid).copied())
         .and_then(|e| world.get::<ObjectStore>(e));
     let ours = |g: Option<u64>| me.is_some() && g.filter(|&g| g != 0) == me;
@@ -1313,7 +1314,7 @@ pub(crate) mod tests {
         world.init_resource::<Cooldowns>();
         world.init_resource::<crate::target::Selection>();
         world.init_resource::<crate::spell::SpellModifiers>();
-        world.init_resource::<crate::net::Reputations>();
+        world.init_resource::<benilla_session::net::Reputations>();
         world.init_resource::<Items>();
         world.insert_resource(NetCommands(tx));
         world.init_resource::<UsableCaches>();
@@ -1325,7 +1326,7 @@ pub(crate) mod tests {
                 ObjectStore(benilla_protocol::ObjectFields::from_pairs(fields)),
             ))
             .id();
-        let mut index = crate::net::GuidIndex::default();
+        let mut index = benilla_session::net::GuidIndex::default();
         index.0.insert(ME, me);
         world.insert_resource(index);
     }
@@ -1354,7 +1355,7 @@ pub(crate) mod tests {
         edit_step(ListEdit::Rebuild)(&mut world);
         let update =
             |world: &mut World, lit| {
-                let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+                let me = world.resource::<benilla_session::net::GuidIndex>().0[&ME];
                 world.entity_mut(me).insert(ObjectStore(
                     benilla_protocol::ObjectFields::from_pairs(&fields(lit)),
                 ));
@@ -1460,14 +1461,14 @@ pub(crate) mod tests {
             ])))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(FOE, foe);
         world.resource_mut::<crate::target::Selection>().guid = Some(FOE);
         edit_step(ListEdit::Rebuild)(&mut world);
         let mut usable = |holder: Option<u64>| -> Vec<bool> {
             for guid in [ME, FOE] {
-                let unit = world.resource::<crate::net::GuidIndex>().0[&guid];
+                let unit = world.resource::<benilla_session::net::GuidIndex>().0[&guid];
                 let held: &[u32] = if holder == Some(guid) { &[MARK] } else { &[] };
                 crate::unit_auras::set_auras_for_test(&mut world, unit, held);
             }
@@ -1582,7 +1583,7 @@ pub(crate) mod tests {
         assert_eq!(pair(&world), (true, false));
         let power =
             |world: &mut World, mana| {
-                let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+                let me = world.resource::<benilla_session::net::GuidIndex>().0[&ME];
                 world.entity_mut(me).insert(ObjectStore(
                     benilla_protocol::ObjectFields::from_pairs(&fields(mana)),
                 ));
@@ -1641,8 +1642,8 @@ pub(crate) mod tests {
             false,
         );
         let usable = |world: &mut World, control: bool, flags: u32| {
-            world.insert_resource(crate::net::ControlFlag(control));
-            let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+            world.insert_resource(benilla_session::net::ControlFlag(control));
+            let me = world.resource::<benilla_session::net::GuidIndex>().0[&ME];
             world
                 .entity_mut(me)
                 .insert(ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
@@ -1761,7 +1762,7 @@ pub(crate) mod tests {
         );
         app.world_mut().init_resource::<Time<Real>>();
         app.world_mut()
-            .insert_resource(crate::net::SelfGuid(Some(ME)));
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         app.world_mut()
             .insert_resource(crate::ui_cast::UnitCasts::default());
         app.add_plugins(crate::unit_auras::UnitAurasPlugin);
@@ -1853,7 +1854,7 @@ pub(crate) mod tests {
             );
             app.world_mut().init_resource::<Time<Real>>();
             app.world_mut()
-                .insert_resource(crate::net::SelfGuid(Some(ME)));
+                .insert_resource(benilla_session::net::SelfGuid(Some(ME)));
             app.world_mut()
                 .insert_resource(crate::ui_cast::UnitCasts::default());
             app.add_plugins(crate::unit_auras::UnitAurasPlugin);
@@ -1931,7 +1932,7 @@ pub(crate) mod tests {
         );
         app.world_mut().init_resource::<Time<Real>>();
         app.world_mut()
-            .insert_resource(crate::net::SelfGuid(Some(ME)));
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         app.world_mut()
             .insert_resource(crate::ui_cast::UnitCasts::default());
         app.add_plugins(crate::unit_auras::UnitAurasPlugin);

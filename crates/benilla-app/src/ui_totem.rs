@@ -12,10 +12,11 @@ use benilla_ui::script::{ScriptValue, TotemView, MAX_TOTEM_SLOTS};
 
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, NetHandlerApp, ObjectStore, SelfPlayer};
+use crate::net::NetHandlerApp;
 use crate::ui_action::Spells;
 use crate::ui_items::{tool_categories, InventoryScope};
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 
 /// Each slot's tool row, as `GetTotemInfo` asks for it (`0x51d3c9`): fire, earth, water, air.
 const SLOT_TOOLS: [u32; MAX_TOTEM_SLOTS] = [4, 2, 5, 3];

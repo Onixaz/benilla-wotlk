@@ -8,12 +8,12 @@ use benilla_ui::script::{
     PET_OF_ANYONE,
 };
 
-use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 use crate::target::{MouseoverGuid, Selection};
 use crate::ui_arena::ArenaOpponents;
 use crate::ui_instance::EncounterUnits;
 use crate::ui_party::GroupState;
 use crate::vehicle::Passenger;
+use benilla_session::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 
 /// What the resolver reads from the game, wherever its state is held.
 pub(crate) trait UnitWorld {

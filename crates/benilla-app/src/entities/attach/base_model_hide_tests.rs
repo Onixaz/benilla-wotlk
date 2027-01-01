@@ -13,7 +13,7 @@ use benilla_world::model_render::{ModelKind, ModelPart};
 
 use super::char_skin::CharSkinMaterials;
 use super::dress::{spawn_part, OwnMats, PartDress};
-use crate::net::{NetEntity, ObjectStore};
+use benilla_session::net::{NetEntity, ObjectStore};
 
 /// The visibility authority and the batch-alpha lane around them, over a fixed clock.
 fn scene_app() -> App {

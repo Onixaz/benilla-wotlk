@@ -8,8 +8,8 @@ use bevy::prelude::*;
 
 use benilla_formats::OverrideSpellsRec;
 
-use crate::net::{ObjectStore, SelfPlayer};
 use crate::ui_action::TempActionBar;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 use super::VehicleTables;
 

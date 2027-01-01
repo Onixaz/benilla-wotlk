@@ -93,7 +93,7 @@ fn far_sight_through_a_held_subject_takes_full_control() {
         .insert_resource(SelfGuid(Some(ME)));
     // The engage's combat-mode teardown (`0x6e29c9`) runs on the seam.
     let (tx, _rx) = crossbeam_channel::unbounded();
-    app.insert_resource(crate::net::NetCommands(tx))
+    app.insert_resource(benilla_session::net::NetCommands(tx))
         .init_resource::<crate::spell::QueuedMeleeSpell>()
         .init_resource::<crate::spell::AutoRepeatActive>()
         .init_resource::<crate::ui_loot::LootState>()
@@ -103,7 +103,7 @@ fn far_sight_through_a_held_subject_takes_full_control() {
     let me = app
         .world_mut()
         .spawn((
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
@@ -311,7 +311,7 @@ fn the_far_sight_watch_votes_for_held_subjects_only() {
     let mut app = crate::game_plugins::schedule_tests::headless_client();
     app.insert_non_send_resource(UiScript::new().unwrap());
     let (tx, rx) = crossbeam_channel::unbounded();
-    app.insert_resource(crate::net::NetCommands(tx));
+    app.insert_resource(benilla_session::net::NetCommands(tx));
     let world = app.world_mut();
     world.resource_mut::<SelfGuid>().0 = Some(ME);
     let me = [(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
@@ -323,7 +323,7 @@ fn the_far_sight_watch_votes_for_held_subjects_only() {
         dispatch(world, events);
         rx.try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::FarSight { engage } => Some(engage),
+                benilla_session::net::ClientCommand::FarSight { engage } => Some(engage),
                 _ => None,
             })
             .collect()

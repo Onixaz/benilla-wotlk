@@ -15,9 +15,9 @@ use benilla_ui::script::{DressUpIntent, LiveState, UiScript};
 use bevy::prelude::*;
 
 use crate::items::{test_spawn_item, test_template, Items};
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::ui_action::{PlayerActions, Spells};
 use crate::ui_script::live::{with_live_world, with_world_view};
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// Titan's Grip, as `Spell.dbc` ships it: first effect 155, weapons, types 21 and 22.
 const TITANS_GRIP: u32 = 46917;
@@ -111,10 +111,10 @@ impl Hands {
             .init_resource::<crate::ui_bind_confirm::PendingBindOnUse>()
             .init_resource::<Items>()
             .init_resource::<crate::names::NameCache>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<crate::ui_dressup::DressUpRooms>()
             .init_resource::<PlayerActions>()
-            .insert_resource(crate::net::SelfGuid(Some(ME)))
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)))
             .insert_resource(NetCommands(tx));
         let mut spells = Spells::empty_for_tests();
         spells.catalog = SpellCatalog::from_displays(HashMap::from([
@@ -142,11 +142,13 @@ impl Hands {
             .world_mut()
             .spawn((
                 SelfPlayer,
-                crate::net::Guid(ME),
+                benilla_session::net::Guid(ME),
                 ObjectStore(ObjectFields::from_pairs(&fields)),
             ))
             .id();
-        let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
+        let mut index = app
+            .world_mut()
+            .resource_mut::<benilla_session::net::GuidIndex>();
         index.0.insert(ME, me);
         for &(_, entry, kind) in held {
             let fields =
@@ -894,7 +896,7 @@ fn a_held_item_whose_object_is_gone_fails_every_slot() {
     let entity = h
         .app
         .world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .remove(&guid(300))
         .expect("the item object");
@@ -915,7 +917,11 @@ fn a_held_bag_that_fills_leaves_the_bank_slots() {
     test_spawn_item(h.app.world_mut(), guid(300), bag_fields(0), true);
     h.lua("PickupBagFromSlot(20)");
     assert_eq!(h.eval("return CursorCanGoInSlot(40) and 'Y' or 'N'"), "Y");
-    let bag = h.app.world().resource::<crate::net::GuidIndex>().0[&guid(300)];
+    let bag = h
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&guid(300)];
     h.app
         .world_mut()
         .get_mut::<ObjectStore>(bag)

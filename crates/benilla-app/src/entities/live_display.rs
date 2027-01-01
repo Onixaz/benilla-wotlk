@@ -12,7 +12,7 @@
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
-use crate::net::{Guid, NetEntity, ObjectStore};
+use benilla_session::net::{Guid, NetEntity, ObjectStore};
 
 use super::collision_height::{box_height, client_controlled, BoxInputs, CollisionHeight};
 use super::{Creatures, VisualAttached};
@@ -105,7 +105,10 @@ pub(super) fn refresh_live_display(
     >,
     mut swapped: MessageWriter<DisplaySwapped>,
     carry: crate::creature_anim::SwapCarry,
-    (index, stores): (Option<Res<crate::net::GuidIndex>>, Query<&ObjectStore>),
+    (index, stores): (
+        Option<Res<benilla_session::net::GuidIndex>>,
+        Query<&ObjectStore>,
+    ),
 ) {
     // The prism reads only the static catalog of `Creatures`, whose model cache changes often.
     let catalog_new = creatures.as_ref().is_some_and(|c| c.is_added());
@@ -364,7 +367,7 @@ pub(super) fn register(app: &mut App) {
 fn on_force_display_update(
     In(ev): In<benilla_protocol::SessionEvent>,
     mut commands: Commands,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     units: Query<&NetEntity, With<VisualAttached>>,
     mut swapped: MessageWriter<DisplaySwapped>,
     carry: crate::creature_anim::SwapCarry,
@@ -443,7 +446,7 @@ mod tests {
             .spawn((
                 benilla_world::rig_palette::RigStarved,
                 VisualAttached,
-                crate::net::Guid(0xB0B),
+                benilla_session::net::Guid(0xB0B),
                 AppliedDisplay(Some(7)),
             ))
             .add_child(child)
@@ -594,7 +597,7 @@ mod tests {
                 benilla_world::rig_palette::RigStarved,
                 VisualAttached,
                 benilla_world::model_fade::DespawnFade::default(),
-                crate::net::Guid(0xB0B),
+                benilla_session::net::Guid(0xB0B),
             ))
             .id();
         app.update();

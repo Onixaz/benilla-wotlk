@@ -11,8 +11,9 @@ use bevy::prelude::*;
 
 use super::{ListKind, NameWait, SocialState};
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp};
+use crate::net::NetHandlerApp;
 use crate::ui_action::UiError;
+use benilla_session::net::{ClientCommand, NetCommands};
 
 /// Register the handlers, one per kind, and the session-end listener.
 pub(super) fn register(app: &mut App) {

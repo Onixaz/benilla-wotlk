@@ -67,7 +67,7 @@ fn fire_trail_census(
     trails: Query<(Entity, &RibbonTrail, Option<&ViewVisibility>)>,
     // The deck's live pose, read through the same `ride_matrix` the sim uses.
     decks: Query<&GlobalTransform, Without<RibbonTrail>>,
-    guids: Query<&crate::net::Guid>,
+    guids: Query<&benilla_session::net::Guid>,
     // Ride-frame stamps, counted apart from the trails: a rider whose trail is not folded shows.
     stamped: Query<Entity, With<benilla_world::ride_frame::RideFrame>>,
 ) {

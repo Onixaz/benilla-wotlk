@@ -16,11 +16,11 @@
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
-use crate::net::{ClientCommand, Guid, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use crate::target::cursor_mode::npc_flags;
 use crate::ui_battlefield::Battlefield;
 use crate::ui_battlefield::BattlefieldQueue;
+use benilla_session::net::{ClientCommand, Guid, NetEntity, ObjectStore, SelfPlayer};
 
 /// Elfarran's spawn (vmangos `creature` guid 54614, entry 14981, map 0), Stormwind's Warsong
 /// Gulch battlemaster; he is then found in the streamed world by his npc flag.
@@ -73,7 +73,7 @@ fn bg_queue_probe(
     battlefield: Res<Battlefield>,
     queue: Res<BattlefieldQueue>,
     units: Query<(&Guid, &NetEntity, &ObjectStore, &Transform), Without<SelfPlayer>>,
-    net: Res<crate::net::NetCommands>,
+    net: Res<benilla_session::net::NetCommands>,
 ) {
     let Ok(store) = me.single() else {
         return;
@@ -84,7 +84,7 @@ fn bg_queue_probe(
             // Revive first: `CanInteractWithNPC` refuses a dead player (vmangos `Player.cpp:2529`)
             // with a log line that reads like a wrong guid; `.revive` on the living is a no-op.
             let _ = net.0.send(ClientCommand::Chat {
-                kind: crate::net::ChatKind::Say,
+                kind: benilla_session::net::ChatKind::Say,
                 target: None,
                 text: ".revive".to_string().into(),
                 language: None,
@@ -94,7 +94,7 @@ fn bg_queue_probe(
             if level < QUEUE_LEVEL {
                 info!("PROBE bgqueue: level {level} — raising to {QUEUE_LEVEL} for the bracket");
                 let _ = net.0.send(ClientCommand::Chat {
-                    kind: crate::net::ChatKind::Say,
+                    kind: benilla_session::net::ChatKind::Say,
                     target: None,
                     text: format!(".levelup {}", QUEUE_LEVEL - level).into(),
                     language: None,
@@ -103,7 +103,7 @@ fn bg_queue_probe(
             let [x, y, z] = BATTLEMASTER_AT;
             info!("PROBE bgqueue: hopping to the Warsong Gulch battlemaster at ({x}, {y}, {z})");
             let _ = net.0.send(ClientCommand::Chat {
-                kind: crate::net::ChatKind::Say,
+                kind: benilla_session::net::ChatKind::Say,
                 target: None,
                 text: format!(".go xyz {x} {y} {z} 0").into(),
                 language: None,

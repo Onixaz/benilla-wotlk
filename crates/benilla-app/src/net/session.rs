@@ -12,13 +12,14 @@ use crate::names::NameCache;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::ecs::system::SystemParam;
 
-use super::{
+use super::{DisconnectedMessage, NetHandlerApp};
+use benilla_session::net::{
     CharActionResultMessage, CharListMessage, CharacterLoginFailedMessage, ControlFlag,
-    DisconnectedMessage, DroppedOpcodes, EnteredWorldMessage, GameTime, GuidIndex, HomeBind,
-    KnockBackMessage, LoggedOutMessage, LoginFailedMessage, LoginQueuedMessage, LoginStageMessage,
-    NetCommands, NetHandlerApp, NetStatus, ObjectStore, PendingTransfer, Proficiencies,
-    RealmListMessage, Reputations, RosterFailedMessage, SelfGuid, ServerTime, ServerWallClock,
-    TeleportMessage, WorldAuthMessage, WorldportMessage,
+    DroppedOpcodes, EnteredWorldMessage, GameTime, GuidIndex, HomeBind, KnockBackMessage,
+    LoggedOutMessage, LoginFailedMessage, LoginQueuedMessage, LoginStageMessage, NetCommands,
+    NetStatus, ObjectStore, PendingTransfer, Proficiencies, RealmListMessage, Reputations,
+    RosterFailedMessage, SelfGuid, ServerTime, ServerWallClock, TeleportMessage, WorldAuthMessage,
+    WorldportMessage,
 };
 
 /// Registers the session handlers.
@@ -55,7 +56,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::ForcedReactions, on_reputations)
         .add_systems(Last, leave_link)
         .add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
+            OnExit(benilla_session::char_select::ClientState::InWorld),
             (clear_forced_reactions, forget_loaded_map),
         )
         .net_handler(K::BindPoint, on_player_store)
@@ -74,9 +75,9 @@ pub(crate) struct Edges<'w> {
     char_actions: MessageWriter<'w, CharActionResultMessage>,
     char_login_failures: MessageWriter<'w, CharacterLoginFailedMessage>,
     entered_world: MessageWriter<'w, EnteredWorldMessage>,
-    addon_reply: ResMut<'w, super::AddonInfoReply>,
-    account_expansion: ResMut<'w, super::AccountExpansion>,
-    billing_time_rested: Option<ResMut<'w, super::BillingTimeRested>>,
+    addon_reply: ResMut<'w, benilla_session::net::AddonInfoReply>,
+    account_expansion: ResMut<'w, benilla_session::net::AccountExpansion>,
+    billing_time_rested: Option<ResMut<'w, benilla_session::net::BillingTimeRested>>,
     logged_out: MessageWriter<'w, LoggedOutMessage>,
     knockbacks: MessageWriter<'w, KnockBackMessage>,
     login_stages: MessageWriter<'w, LoginStageMessage>,
@@ -86,7 +87,7 @@ pub(crate) struct Edges<'w> {
     login_failures: MessageWriter<'w, LoginFailedMessage>,
     disconnects: MessageWriter<'w, DisconnectedMessage>,
     transfer: ResMut<'w, PendingTransfer>,
-    transfers_pending: MessageWriter<'w, crate::net::TransferPendingMessage>,
+    transfers_pending: MessageWriter<'w, benilla_session::net::TransferPendingMessage>,
 }
 
 /// The bridge state the session edges write.
@@ -233,7 +234,7 @@ fn logged_out_edge(mut e: Edges, mut b: Bridge) {
 /// The bridge's half of the session end; each window's own listener runs after it.
 /// `SMSG_KICK_REASON` in the world: stored for the disconnect to report (`0x4d9572`). The glue's
 /// authenticator-seed arm (`0x4d9543`) never reaches the world stream.
-fn on_kick_reason(In(ev): In<SessionEvent>, mut kick: ResMut<super::KickReason>) {
+fn on_kick_reason(In(ev): In<SessionEvent>, mut kick: ResMut<benilla_session::net::KickReason>) {
     if let SessionEvent::KickReason { reason } = ev {
         info!("net: kick reason {reason}");
         kick.0 = reason;
@@ -265,7 +266,7 @@ fn disconnected_edge(
     In(ev): In<SessionEvent>,
     mut e: Edges,
     mut b: Bridge,
-    kick: Res<super::KickReason>,
+    kick: Res<benilla_session::net::KickReason>,
 ) {
     if let SessionEvent::Disconnected { reason, end } = ev {
         disconnected(
@@ -290,8 +291,8 @@ fn on_mover_edge(
     In(ev): In<SessionEvent>,
     mut e: Edges,
     mut b: Bridge,
-    movers: Query<&super::Guid, With<super::ActiveMover>>,
-    mut arrivals: ResMut<super::ForcedMoveArrivals>,
+    movers: Query<&benilla_session::net::Guid, With<benilla_session::net::ActiveMover>>,
+    mut arrivals: ResMut<benilla_session::net::ForcedMoveArrivals>,
 ) {
     match ev {
         SessionEvent::Teleport {
@@ -498,7 +499,7 @@ fn on_transfer(In(ev): In<SessionEvent>, mut e: Edges) {
         } => {
             let info = transfer_pending(map_id, transport_entry, transport_map, &mut e.transfer);
             e.transfers_pending
-                .write(crate::net::TransferPendingMessage(info));
+                .write(benilla_session::net::TransferPendingMessage(info));
         }
         SessionEvent::TransferAborted { map, reason, .. } => {
             transfer_aborted(map, reason, &mut e.transfer)
@@ -542,7 +543,7 @@ fn on_clock(In(ev): In<SessionEvent>, mut b: Bridge) {
 fn on_reputations(
     In(ev): In<SessionEvent>,
     mut b: Bridge,
-    me: Query<(), With<crate::net::SelfPlayer>>,
+    me: Query<(), With<benilla_session::net::SelfPlayer>>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
     if let SessionEvent::ForcedReactions { reactions } = ev {
@@ -658,7 +659,7 @@ fn connected(
     name: String,
     tutorial_flags: Option<Vec<u8>>,
     addon_info: Option<benilla_protocol::messages::AddonReply>,
-    addon_reply: &mut crate::net::AddonInfoReply,
+    addon_reply: &mut benilla_session::net::AddonInfoReply,
     self_guid: &mut SelfGuid,
     status: &mut NetStatus,
     names: &mut NameCache,
@@ -709,13 +710,14 @@ fn leave_link(
     mut logouts: MessageReader<LoggedOutMessage>,
     mut refusals: MessageReader<CharacterLoginFailedMessage>,
     mut owed: Local<bool>,
-    state: Option<Res<State<crate::char_select::ClientState>>>,
+    state: Option<Res<State<benilla_session::char_select::ClientState>>>,
     net: Res<NetCommands>,
 ) {
     let ended = logouts.read().count() + refusals.read().count();
     *owed |= ended > 0;
-    if *owed && state.is_none_or(|s| *s.get() != crate::char_select::ClientState::InWorld) {
-        let _ = net.0.send(super::ClientCommand::LeftWorld);
+    if *owed && state.is_none_or(|s| *s.get() != benilla_session::char_select::ClientState::InWorld)
+    {
+        let _ = net.0.send(benilla_session::net::ClientCommand::LeftWorld);
         *owed = false;
     }
 }
@@ -804,7 +806,7 @@ fn teleport(
     transport: Option<benilla_protocol::TransportPose>,
     orientation: f32,
     self_guid: &SelfGuid,
-    arrivals: &mut super::ForcedMoveArrivals,
+    arrivals: &mut benilla_session::net::ForcedMoveArrivals,
     teleports: &mut MessageWriter<TeleportMessage>,
     commands: &mut Commands,
 ) {
@@ -815,7 +817,7 @@ fn teleport(
             position,
             orientation,
             transport: transport.map(|t| (t.guid, [t.pos.x, t.pos.y, t.pos.z], t.orientation)),
-            arrival: arrivals.next(),
+            arrival: arrivals.next_place(),
         });
         // Our body made the mover first (`0x72d319`-`0x72d32e`), then its movement ended.
         commands.queue(move |world: &mut World| crate::vehicle::set_active_mover(world, guid));
@@ -836,7 +838,7 @@ fn knock_back(
     launch: JumpInfo,
     self_guid: &SelfGuid,
     active_mover: Option<u64>,
-    arrivals: &mut super::ForcedMoveArrivals,
+    arrivals: &mut benilla_session::net::ForcedMoveArrivals,
     knockbacks: &mut MessageWriter<KnockBackMessage>,
     commands: &mut Commands,
 ) {
@@ -845,7 +847,7 @@ fn knock_back(
             guid,
             counter,
             launch,
-            arrival: arrivals.next(),
+            arrival: arrivals.next_place(),
         });
         commands.queue(move |world: &mut World| {
             crate::player::mover_sync::server_moves_mover(world, guid, "knockback");
@@ -864,12 +866,12 @@ fn transfer_pending(
     transport_entry: Option<u32>,
     transport_map: Option<u32>,
     pending: &mut PendingTransfer,
-) -> crate::net::PendingTransferInfo {
+) -> benilla_session::net::PendingTransferInfo {
     match transport_entry {
         Some(entry) => info!("net: transfer pending → map {map_id} riding transport {entry}"),
         None => info!("net: transfer pending → map {map_id}"),
     }
-    let info = crate::net::PendingTransferInfo {
+    let info = benilla_session::net::PendingTransferInfo {
         map_id,
         transport_entry,
         transport_map,
@@ -1426,8 +1428,8 @@ mod control_flag_tests;
 #[cfg(test)]
 mod leave_link_tests {
     use super::*;
-    use crate::char_select::ClientState;
-    use crate::net::ClientCommand;
+    use benilla_session::char_select::ClientState;
+    use benilla_session::net::ClientCommand;
 
     /// The writer is given up once per ended session, and only past `OnExit(InWorld)`.
     #[test]

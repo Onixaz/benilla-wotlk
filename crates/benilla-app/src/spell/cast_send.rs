@@ -22,8 +22,9 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::items::Items;
-use crate::net::{ClientCommand, NetCommands, Objects, SelfPlayer};
+use crate::net::Objects;
 use crate::unit_auras::UnitAuras;
+use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
 
 use super::dispel_leg::Stance;
 use super::{cast_target, item_level, rank_pick, validator, AutoRepeatActive};
@@ -242,7 +243,7 @@ pub(crate) struct CastLadder<'w, 's> {
     /// test reads.
     pub(crate) spell_enchant: Option<ResMut<'w, crate::ui_socket::SpellEnchantConfirm>>,
     pub(crate) trade_window: (
-        Option<Res<'w, crate::net::PlayedClock>>,
+        Option<Res<'w, benilla_session::net::PlayedClock>>,
         Option<Res<'w, crate::items::Enchants>>,
     ),
     /// The units attacking (`[unit+0xa20]`), which skips a pet's attack pick (`0x80d648`).
@@ -264,11 +265,14 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) own: Query<
         'w,
         's,
-        (&'static crate::net::ObjectStore, Option<&'static UnitAuras>),
+        (
+            &'static benilla_session::net::ObjectStore,
+            Option<&'static UnitAuras>,
+        ),
         With<SelfPlayer>,
     >,
     /// Our own player's guid, the selection update's active-player leg (`0x8054c8`, `0x7fe8d0`).
-    pub(crate) self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    pub(crate) self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
     /// Every unit's aura table, the send's target check on a cursor click (`0x803500`).
     pub(crate) unit_auras: Query<'w, 's, &'static UnitAuras>,
     /// Our passenger record, the active-spell test's vehicle (`[unit+0xf60]`).
@@ -287,7 +291,7 @@ pub(crate) struct CastLadder<'w, 's> {
 #[derive(SystemParam)]
 struct ClickReactions<'w> {
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     names: Option<Res<'w, crate::names::NameCache>>,
     roster: Option<Res<'w, super::group_relation::GroupRoster>>,
 }
@@ -331,7 +335,7 @@ impl CastLadder<'_, '_> {
     pub(crate) fn is_active_spell(
         &self,
         spell_id: u32,
-        store: Option<&crate::net::ObjectStore>,
+        store: Option<&benilla_session::net::ObjectStore>,
         auras: Option<&crate::unit_auras::UnitAuras>,
     ) -> bool {
         let Some(spells) = self.spells.as_ref() else {
@@ -366,7 +370,7 @@ impl CastLadder<'_, '_> {
     pub(crate) fn cancel_active_spell(
         &mut self,
         spell_id: u32,
-        store: Option<&crate::net::ObjectStore>,
+        store: Option<&benilla_session::net::ObjectStore>,
         auras: Option<&crate::unit_auras::UnitAuras>,
     ) {
         let (Some(spells), Some(store)) = (self.spells.as_ref(), store) else {
@@ -479,14 +483,14 @@ impl CastLadder<'_, '_> {
     /// The caster's [`dispel_stance`] toward a clicked unit.
     fn click_stance(
         &self,
-        caster: (u64, &crate::net::ObjectStore),
-        unit: (u64, &crate::net::ObjectStore),
+        caster: (u64, &benilla_session::net::ObjectStore),
+        unit: (u64, &benilla_session::net::ObjectStore),
         is_self: bool,
     ) -> Stance {
         let Some(reputations) = self.reactions.reputations.as_deref() else {
             return Stance::Unknown;
         };
-        let owner = |store: &crate::net::ObjectStore| {
+        let owner = |store: &benilla_session::net::ObjectStore| {
             let guid = store
                 .0
                 .unit_owner(benilla_protocol::messages::OwnerFallback::CreatedBy)?;
@@ -521,7 +525,7 @@ impl CastLadder<'_, '_> {
             Some(pet) => (self.objects.store(pet)?, self.auras_of(pet)),
             None => self.own.single().ok()?,
         };
-        let unit = |guid: u64| -> Option<(&crate::net::ObjectStore, Option<&UnitAuras>)> {
+        let unit = |guid: u64| -> Option<(&benilla_session::net::ObjectStore, Option<&UnitAuras>)> {
             let store = self.objects.store(guid)?;
             store.0.is_unit().then(|| (store, self.auras_of(guid)))
         };
@@ -531,7 +535,7 @@ impl CastLadder<'_, '_> {
         let mut waived = || super::aura_waiver::aura_state_waived(owner_auras, &spells.catalog, d);
         let caster_guid =
             casts_as_pet(commit, Some(d)).or_else(|| self.self_guid.as_deref().and_then(|g| g.0));
-        let stance = |store: &crate::net::ObjectStore, caster: bool| {
+        let stance = |store: &benilla_session::net::ObjectStore, caster: bool| {
             let Some(me) = caster_guid else {
                 return Stance::Unknown;
             };
@@ -1637,7 +1641,7 @@ impl CastLadder<'_, '_> {
 fn possessed_or_fleeing_refusal(
     spell_id: u32,
     def: Option<&benilla_formats::SpellDisplay>,
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
 ) -> Option<u8> {
     let (d, store) = (def?, store?);
     if store.0.object_type() != Some(benilla_protocol::messages::ObjectType::Player) {
@@ -1662,7 +1666,7 @@ fn possessed_or_fleeing_refusal(
 /// castable while dead (`Attributes & 0x800000`).
 fn dead_refusal_condition(
     def: Option<&benilla_formats::SpellDisplay>,
-    self_store: Option<&crate::net::ObjectStore>,
+    self_store: Option<&benilla_session::net::ObjectStore>,
 ) -> bool {
     self_store.is_some_and(|s| s.0.is_dead_or_ghost())
         && !def.is_some_and(|d| d.attributes & benilla_formats::ATTR_CASTABLE_WHILE_DEAD != 0)
@@ -1671,7 +1675,7 @@ fn dead_refusal_condition(
 fn caster_dead_refusal(
     spell_id: u32,
     def: Option<&benilla_formats::SpellDisplay>,
-    self_store: Option<&crate::net::ObjectStore>,
+    self_store: Option<&benilla_session::net::ObjectStore>,
     cast_errors: &mut impl CastRefusals,
 ) -> bool {
     if !dead_refusal_condition(def, self_store) {
@@ -3413,7 +3417,7 @@ fn send_target_refusal(
     let mut waived =
         || super::aura_waiver::aura_state_waived(ctx.self_owner_auras, &spells.catalog, d);
     // The resolved target is `rel`'s target or the caster, the two stores taken above.
-    let stance = |_: &crate::net::ObjectStore, is_caster: bool| {
+    let stance = |_: &benilla_session::net::ObjectStore, is_caster: bool| {
         let is_self = is_caster || (ctx.self_guid.is_some() && target == ctx.self_guid);
         dispel_stance(&ctx.rel, is_self)
     };
@@ -3437,7 +3441,7 @@ fn send_target_refusal(
 #[allow(clippy::too_many_arguments)]
 fn flying_refusal(
     d: &benilla_formats::SpellDisplay,
-    store: &crate::net::ObjectStore,
+    store: &benilla_session::net::ObjectStore,
     move_flags: crate::creature_anim::move_flags::MoveFlags,
     copy_gone: bool,
     suppressed: bool,
@@ -3693,11 +3697,11 @@ pub(crate) fn start_sent_cast(
 ) {
     ecs.queue(move |world: &mut World| {
         let guid = caster.or(world
-            .get_resource::<crate::net::SelfGuid>()
+            .get_resource::<benilla_session::net::SelfGuid>()
             .and_then(|g| g.0));
         let Some(entity) = guid.and_then(|g| {
             world
-                .get_resource::<crate::net::GuidIndex>()
+                .get_resource::<benilla_session::net::GuidIndex>()
                 .and_then(|i| i.0.get(&g).copied())
         }) else {
             return;
@@ -3745,7 +3749,7 @@ fn sends_trajectory(world: &World, caster: Entity, spell_id: u32) -> bool {
         return false;
     };
     let pet_number = world
-        .get::<crate::net::ObjectStore>(caster)
+        .get::<benilla_session::net::ObjectStore>(caster)
         .map_or(0, |s| s.0.unit_pet_number());
     let lookup = |guid: u64| world_object(world, guid);
     let cast_caster = crate::spell::unit_cast_facts(
@@ -3780,32 +3784,32 @@ fn sends_trajectory(world: &World, caster: Entity, spell_id: u32) -> bool {
 
 /// Our active player's descriptor store in a bare world, the active-player lookup (`0x4d3790`,
 /// type mask 0x10).
-fn world_player_store(world: &World) -> Option<&crate::net::ObjectStore> {
-    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
+fn world_player_store(world: &World) -> Option<&benilla_session::net::ObjectStore> {
+    let guid = world.get_resource::<benilla_session::net::SelfGuid>()?.0?;
     let &entity = world
-        .get_resource::<crate::net::GuidIndex>()?
+        .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
-    let store = world.get::<crate::net::ObjectStore>(entity)?;
+    let store = world.get::<benilla_session::net::ObjectStore>(entity)?;
     (store.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player)).then_some(store)
 }
 
 /// A streamed object's fields by guid in a bare world, the object-pointer lookup (`0x4d4db0`).
 fn world_object(world: &World, guid: u64) -> Option<&benilla_protocol::ObjectFields> {
     let &entity = world
-        .get_resource::<crate::net::GuidIndex>()?
+        .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
     world
-        .get::<crate::net::ObjectStore>(entity)
+        .get::<benilla_session::net::ObjectStore>(entity)
         .map(|store| &store.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::Reputations;
     use crate::ui_action::CastFail;
+    use benilla_session::net::Reputations;
     use bevy::ecs::system::RunSystemOnce;
     use crossbeam_channel::Receiver;
 
@@ -3821,8 +3825,11 @@ mod tests {
     };
     const HEARTH_GUID: u64 = 0x4000_0000_0000_0042;
 
-    static EMPTY_REPUTATIONS: Reputations =
-        Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
+    static EMPTY_REPUTATIONS: Reputations = Reputations(
+        Vec::new(),
+        Vec::new(),
+        benilla_session::net::FactionSlots::ZERO,
+    );
 
     /// A context with nothing selected: every rung that needs world state is inert.
     fn ctx() -> cast_target::CastContext<'static> {
@@ -3861,7 +3868,7 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(NetCommands(tx));
         world.init_resource::<Items>();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<crate::spell::PendingCast>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
@@ -3944,7 +3951,7 @@ mod tests {
             .collect(),
         );
         world.insert_resource(spells);
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         world.insert_resource(crate::vehicle::MoverGlobal(ME));
         world.init_resource::<crate::player::Player>();
         let queued = |world: &mut World| {
@@ -3973,9 +3980,9 @@ mod tests {
     /// waives it, and the Attack button's own entry takes the same rung.
     #[test]
     fn a_dead_or_ghost_caster_is_refused_as_dead_unless_the_spell_waives_it() {
-        use crate::net::ObjectStore;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const PLAIN: u32 = 100;
         const WHILE_DEAD: u32 = 200;
         const PROFESSION: u32 = 300;
@@ -4089,8 +4096,8 @@ mod tests {
     /// reads 0x39 with no packet; the `Attributes & 0x01000000` spell casts in the saddle.
     #[test]
     fn a_seated_cast_stands_first_unless_auto_stand_refuses() {
-        use crate::net::{Embodied, ObjectStore, SelfPlayer};
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::{Embodied, ObjectStore, SelfPlayer};
         const SPELL: u32 = 100;
         let (mut world, rx) = world();
         let mut spells = crate::ui_action::Spells::empty_for_tests();
@@ -4118,9 +4125,9 @@ mod tests {
             ))
             .insert(crate::player::LocalControl)
             .id();
-        world.insert_resource(crate::net::SelfGuid(Some(me)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(me)));
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(me, body);
         world.init_resource::<crate::player::Player>();
@@ -4194,14 +4201,14 @@ mod tests {
             let (mut world, rx, me) = sender_world();
             world.insert_resource(crate::player::Player::default());
             world.entity_mut(me).insert((
-                crate::net::Embodied,
+                benilla_session::net::Embodied,
                 crate::player::LocalControl,
                 Transform::default(),
                 MovementState {
                     stand_state: 1,
                     ..Default::default()
                 },
-                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                     (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1),
                 ])),
@@ -4252,10 +4259,10 @@ mod tests {
     /// A cast its form refuses leaves the form first, unless the auto-unshift check says no.
     #[test]
     fn a_shapeshifted_cast_leaves_the_form_unless_auto_unshift_refuses() {
-        use crate::net::ObjectStore;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const SPELL: u32 = 100;
         const FORM_AURA: u32 = 27545;
         let (mut world, rx) = world();
@@ -4335,10 +4342,10 @@ mod tests {
     /// effect keeps the refusal.
     #[test]
     fn aura_275_waives_the_cast_ladder_form_and_stealth_refusals() {
-        use crate::net::ObjectStore;
         use crate::unit_auras::UnitAuras;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const SPELL: u32 = 100;
         const AURA: u32 = 2750;
 
@@ -4482,10 +4489,10 @@ mod tests {
     /// A mount spell leaves a stance-flagged form that changes the model, as Moonkin Form does.
     #[test]
     fn a_mount_spell_leaves_a_stance_flagged_form_with_a_model() {
-        use crate::net::ObjectStore;
         use benilla_formats::{ShapeshiftForm, SpellDisplay, SPELL_AURA_MOUNTED};
         use benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const MOUNT: u32 = 100;
         const FORM_AURA: u32 = 24858;
         const FORM: u32 = 31;
@@ -4562,10 +4569,10 @@ mod tests {
 
     #[test]
     fn a_mounted_cast_dismounts_first_unless_auto_dismount_refuses() {
-        use crate::net::ObjectStore;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const PLAIN: u32 = 100;
         const SADDLE: u32 = 200;
 
@@ -4911,9 +4918,9 @@ mod tests {
         world.init_resource::<Messages<crate::creature_anim::CastEvent>>();
         world.init_resource::<crate::creature_anim::PlaySeq>();
         let me = world.spawn(SelfPlayer).id();
-        world.insert_resource(crate::net::SelfGuid(Some(SENDER)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(SENDER)));
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(SENDER, me);
         (world, rx, me)
@@ -5111,9 +5118,11 @@ mod tests {
                         pairs.push((base + 1, (g >> 32) as u32));
                     }
                 }
-                world.entity_mut(me).insert(crate::net::ObjectStore(
-                    benilla_protocol::ObjectFields::from_pairs(&pairs),
-                ));
+                world
+                    .entity_mut(me)
+                    .insert(benilla_session::net::ObjectStore(
+                        benilla_protocol::ObjectFields::from_pairs(&pairs),
+                    ));
                 let gcd = |flies_aim| benilla_formats::SpellDisplay {
                     flies_aim,
                     start_recovery_category: 133,
@@ -5379,7 +5388,7 @@ mod tests {
             let (mut world, rx) = combat_world(false);
             world
                 .run_system_once(move |mut ladder: CastLadder| {
-                    let me = crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                    let me = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
                         benilla_protocol::field::FIELD_UNIT_BYTES_0,
                         class << 8,
                     )]));
@@ -5444,7 +5453,7 @@ mod tests {
             world.insert_resource(spells);
             world
                 .run_system_once(move |mut ladder: CastLadder| {
-                    let me = crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+                    let me = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
                         benilla_protocol::field::FIELD_UNIT_BYTES_0,
                         4u32 << 8,
                     )]));
@@ -5515,7 +5524,7 @@ mod tests {
             world.insert_resource(spells);
             world
                 .run_system_once(move |mut ladder: CastLadder| {
-                    let me = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    let me = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                         (benilla_protocol::field::FIELD_UNIT_POWER1, 500),
@@ -5570,7 +5579,7 @@ mod tests {
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             ];
             pairs.extend_from_slice(fields);
-            crate::net::ObjectStore(ObjectFields::from_pairs(&pairs))
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&pairs))
         };
         let held: &'static crate::unit_auras::UnitAuras = Box::leak(Box::new(
             crate::unit_auras::UnitAuras::of(1, &[(0, AURA, 1)]),
@@ -5659,7 +5668,7 @@ mod tests {
         let count = world.resource::<crate::spell::PendingCast>().next_count();
         world
             .run_system_once(move |mut ladder: CastLadder| {
-                let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                let target = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 ]));
@@ -5747,7 +5756,7 @@ mod tests {
         world.insert_resource(spells);
         world
             .run_system_once(move |mut ladder: CastLadder| {
-                let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                let target = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 ]));
@@ -5832,7 +5841,7 @@ mod tests {
             let count = world.resource::<crate::spell::PendingCast>().next_count();
             world
                 .run_system_once(move |mut ladder: CastLadder| {
-                    let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    let target = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                     ]));
@@ -5948,7 +5957,9 @@ mod tests {
             }
             world
                 .entity_mut(me)
-                .insert(crate::net::ObjectStore(ObjectFields::from_pairs(&pairs)));
+                .insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                    &pairs,
+                )));
             let mut spells = Spells::empty_for_tests();
             spells.catalog = SpellCatalog::from_displays(
                 [(
@@ -5965,7 +5976,7 @@ mod tests {
             world.insert_resource(spells);
             world
                 .run_system_once(move |mut ladder: CastLadder| {
-                    let target = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    let target = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                     ]));
@@ -6307,12 +6318,14 @@ mod tests {
             let mut spells = Spells::empty_for_tests();
             spells.catalog = catalog();
             world.insert_resource(spells);
-            world.entity_mut(me).insert(crate::net::ObjectStore(
-                benilla_protocol::ObjectFields::from_pairs(&[
-                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
-                    (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
-                ]),
-            ));
+            world
+                .entity_mut(me)
+                .insert(benilla_session::net::ObjectStore(
+                    benilla_protocol::ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+                    ]),
+                ));
             world
                 .run_system_once(move |mut ladder: CastLadder| {
                     ladder.commit_targeted(spell, CastCommit::Spell, bound);
@@ -6688,9 +6701,9 @@ mod tests {
     /// The power gate: an unaffordable spell refuses 0x4d locally; an item press skips it.
     #[test]
     fn an_unaffordable_press_refuses_locally_and_items_skip_the_gate() {
-        use crate::net::ObjectStore;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
 
         let (mut world, rx) = world();
         let mut displays = std::collections::HashMap::new();
@@ -6755,10 +6768,10 @@ mod tests {
     /// The power gate (`0x8017e0`) reads the totem call's summed bar cost (`0x8012f0`), and a press short of it is refused 0x4d.
     #[test]
     fn a_totem_call_press_pays_the_summed_bar_cost() {
-        use crate::net::ObjectStore;
         use benilla_formats::{SpellCatalog, SpellDisplay};
         use benilla_protocol::messages::{ActionButton, ACTION_KIND_SPELL};
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const CALL: u32 = 900_301;
         const A: u32 = 900_302;
         const B: u32 = 900_303;
@@ -6863,10 +6876,10 @@ mod tests {
         form_aura: Option<u32>,
         setup: impl FnOnce(&mut World),
     ) -> (Vec<ClientCommand>, Vec<CastFail>) {
-        use crate::net::{Embodied, ObjectStore};
         use benilla_formats::SpellDisplay;
         use benilla_protocol::messages::AURA_UPDATE_FLAG_CANCELABLE;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::{Embodied, ObjectStore};
         const GROUND: u32 = 10;
         let (mut world, rx) = world();
         let mut spells = crate::ui_action::Spells::empty_for_tests();
@@ -6904,9 +6917,9 @@ mod tests {
             .spawn((SelfPlayer, Embodied, Transform::default()))
             .insert(crate::player::LocalControl)
             .id();
-        world.insert_resource(crate::net::SelfGuid(Some(me)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(me)));
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(me, body);
         world.init_resource::<crate::player::Player>();
@@ -7213,15 +7226,14 @@ mod tests {
         spells.catalog =
             benilla_formats::SpellCatalog::from_displays([(SPELL, def)].into_iter().collect());
         world.insert_resource(spells);
-        world.insert_resource(crate::net::SelfGuid(ctx().self_guid));
+        world.insert_resource(benilla_session::net::SelfGuid(ctx().self_guid));
         // The finish ends the cursor for a caster the world holds.
-        let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-            benilla_protocol::field::FIELD_OBJECT_TYPE,
-            0x19,
-        )]));
+        let store = benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+            &[(benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19)],
+        ));
         let body = world.spawn((SelfPlayer, store)).id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ctx().self_guid.expect("a self guid"), body);
         if has_object {
@@ -7443,7 +7455,7 @@ mod tests {
         world.spawn(SelfPlayer);
         // A live, player-controlled player of faction template 1, which assists its own kind.
         let player = |level: u32| {
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (FIELD_OBJECT_TYPE, 0x19),
                 (FIELD_UNIT_FACTIONTEMPLATE, 1),
                 (FIELD_UNIT_FLAGS, 0x8),
@@ -7556,7 +7568,7 @@ mod tests {
         // Template 1 is a player like us; template 2 a hostile creature.
         let player = |faction: u32| {
             let (kind, flags) = if faction == 1 { (0x19, 0x8) } else { (0x9, 0) };
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (FIELD_OBJECT_TYPE, kind),
                 (FIELD_UNIT_FACTIONTEMPLATE, faction),
                 (FIELD_UNIT_FLAGS, flags),
@@ -7610,8 +7622,8 @@ mod tests {
                 ..Spells::empty_for_tests()
             });
             world.insert_resource(factions());
-            world.init_resource::<crate::net::Reputations>();
-            world.insert_resource(crate::net::SelfGuid(Some(SENDER)));
+            world.init_resource::<benilla_session::net::Reputations>();
+            world.insert_resource(benilla_session::net::SelfGuid(Some(SENDER)));
             let table = crate::unit_auras::UnitAuras::of(SENDER, auras);
             let self_cast = spell == SELF_CLEANSE;
             let none = crate::unit_auras::UnitAuras::default;
@@ -7624,7 +7636,7 @@ mod tests {
                 .id();
             let table = crate::unit_auras::UnitAuras::of(OTHER, auras);
             let other = world.spawn((player(faction), table)).id();
-            let mut index = world.resource_mut::<crate::net::GuidIndex>();
+            let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
             index.0.insert(SENDER, me);
             index.0.insert(OTHER, other);
             let auras = auras.to_vec();
@@ -7681,9 +7693,9 @@ mod tests {
     /// `0x80d42a`-`0x80d445`: a cast from an item whose template flags hold `0x10000000` skips the token check whole, while the same item without the flag refuses its reagent `0x5c`.
     #[test]
     fn an_items_no_reagent_cost_flag_skips_the_token_check_on_the_cast() {
-        use crate::net::ObjectStore;
         use benilla_formats::SpellDisplay;
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::ObjectStore;
         const ITEM_SPELL: u32 = 9371;
         const ITEM_ENTRY: u32 = 4000;
         let (mut world, rx) = world();
@@ -7805,12 +7817,12 @@ mod tests {
         sub_classes: Option<benilla_formats::ItemSubClassCatalog>,
         cache_weapon_template: bool,
     ) -> (Vec<CastFail>, Vec<ClientCommand>) {
-        use crate::net::ObjectStore;
         use benilla_protocol::field::{
             FIELD_ITEM_DURABILITY, FIELD_ITEM_FLAGS, FIELD_ITEM_MAXDURABILITY, FIELD_OBJECT_ENTRY,
             FIELD_OBJECT_TYPE, FIELD_PLAYER_AMMO_ID, FIELD_PLAYER_INV_SLOT_HEAD,
             FIELD_PLAYER_PACK_SLOT_1, FIELD_UNIT_HEALTH,
         };
+        use benilla_session::net::ObjectStore;
         const RANGED_SPELL: u32 = 5001;
         const BOW_GUID: u64 = 0x4000_0000_0000_00b0;
         const ARROW_GUID: u64 = 0x4000_0000_0000_00a1;
@@ -8117,11 +8129,11 @@ mod tests {
     /// (`UNIT_FIELD_FLAGS_2 & 0x400`).
     #[test]
     fn a_pet_ranged_attempt_needs_its_virtual_ranged_item() {
-        use crate::net::ObjectStore;
         use benilla_protocol::field::{
             FIELD_OBJECT_TYPE, FIELD_UNIT_FLAGS_2, FIELD_UNIT_HEALTH,
             FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID,
         };
+        use benilla_session::net::ObjectStore;
         const PET: u64 = 0x2a;
         let def = || benilla_formats::SpellDisplay {
             attributes: 0x2,
@@ -8189,7 +8201,7 @@ mod tests {
     fn fly_store(
         mount: u32,
         shadow: impl FnOnce(&mut benilla_protocol::ObjectFields),
-    ) -> crate::net::ObjectStore {
+    ) -> benilla_session::net::ObjectStore {
         use benilla_protocol::field::{
             FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH, FIELD_UNIT_MOUNTDISPLAYID,
         };
@@ -8199,7 +8211,7 @@ mod tests {
             (FIELD_UNIT_MOUNTDISPLAYID, mount),
         ]);
         shadow(&mut fields);
-        crate::net::ObjectStore(fields)
+        benilla_session::net::ObjectStore(fields)
     }
 
     /// The send's flying leg (`0x80afe3`-`0x80b0ae`) at its own door: the flying bit, the mount
@@ -8230,7 +8242,7 @@ mod tests {
         ]);
         let mods = crate::spell::SpellModifiers::default();
         let check = |def: &SpellDisplay,
-                     store: &crate::net::ObjectStore,
+                     store: &benilla_session::net::ObjectStore,
                      flags: MoveFlags,
                      copy_gone,
                      suppressed,
@@ -8379,7 +8391,9 @@ mod tests {
             channel_interrupt_flags: 0x18,
             ..Default::default()
         };
-        let run = |def: SpellDisplay, store: &'static crate::net::ObjectStore, flags: MoveFlags| {
+        let run = |def: SpellDisplay,
+                   store: &'static benilla_session::net::ObjectStore,
+                   flags: MoveFlags| {
             let (mut world, rx) = world();
             let mut spells = Spells::empty_for_tests();
             spells.catalog =
@@ -8491,7 +8505,7 @@ mod tests {
         use crate::creature_anim::move_flags::FLYING;
         use benilla_formats::SpellDisplay;
         const SPELL: u32 = 5104;
-        let run = |store: &'static crate::net::ObjectStore| {
+        let run = |store: &'static benilla_session::net::ObjectStore| {
             let (mut world, rx) = world();
             let mut spells = Spells::empty_for_tests();
             spells.catalog = benilla_formats::SpellCatalog::from_displays(
@@ -8648,7 +8662,7 @@ mod tests {
                 ))
                 .id();
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(PET, pet);
             world
@@ -8703,12 +8717,12 @@ mod tests {
             let mut pairs = vec![(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
             pairs.extend_from_slice(extra);
             let pet = world
-                .spawn(crate::net::ObjectStore(
+                .spawn(benilla_session::net::ObjectStore(
                     benilla_protocol::ObjectFields::from_pairs(&pairs),
                 ))
                 .id();
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(PET, pet);
             world
@@ -8807,16 +8821,18 @@ mod tests {
                         }),
                     );
                 let store = || {
-                    crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-                        (FIELD_OBJECT_TYPE, 0x9),
-                        (FIELD_OBJECT_ENTRY, ENTRY),
-                        (FIELD_UNIT_HEALTH, 100),
-                        (FIELD_UNIT_MOUNTDISPLAYID, 2410),
-                    ]))
+                    benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+                        &[
+                            (FIELD_OBJECT_TYPE, 0x9),
+                            (FIELD_OBJECT_ENTRY, ENTRY),
+                            (FIELD_UNIT_HEALTH, 100),
+                            (FIELD_UNIT_MOUNTDISPLAYID, 2410),
+                        ],
+                    ))
                 };
                 let pet = world.spawn(store()).id();
                 world
-                    .resource_mut::<crate::net::GuidIndex>()
+                    .resource_mut::<benilla_session::net::GuidIndex>()
                     .0
                     .insert(PET, pet);
                 let leaked: &'static _ = Box::leak(Box::new(store()));
@@ -8954,7 +8970,7 @@ mod tests {
             )],
         );
         world.entity_mut(me).insert((
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
@@ -9101,9 +9117,9 @@ mod tests {
         }
         world.insert_resource(displays);
         mine.extend_from_slice(extra);
-        let store: &'static crate::net::ObjectStore = Box::leak(Box::new(crate::net::ObjectStore(
-            benilla_protocol::ObjectFields::from_pairs(&mine),
-        )));
+        let store: &'static benilla_session::net::ObjectStore = Box::leak(Box::new(
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&mine)),
+        ));
         world
             .run_system_once(move |mut ladder: CastLadder| {
                 let mut c = ctx();
@@ -9269,7 +9285,7 @@ mod tests {
     fn airborne_cast(
         def: benilla_formats::SpellDisplay,
         others: Vec<(u32, benilla_formats::SpellDisplay)>,
-        store: &'static crate::net::ObjectStore,
+        store: &'static benilla_session::net::ObjectStore,
         auras: Option<&'static crate::unit_auras::UnitAuras>,
     ) -> (Vec<u8>, Vec<ClientCommand>) {
         use crate::creature_anim::move_flags::FLYING;
@@ -9544,7 +9560,7 @@ mod tests {
             if flying {
                 fields.drop_mount();
             }
-            crate::net::ObjectStore(fields)
+            benilla_session::net::ObjectStore(fields)
         };
         let mut own = vec![
             (f::FIELD_UNIT_SUMMON, PET as u32),
@@ -9603,7 +9619,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(PET, pet);
         let caster: &'static _ = Box::leak(Box::new(if by_pet { pets } else { ours }));
@@ -9837,7 +9853,7 @@ mod tests {
             )]);
             world.insert_resource(spells);
             let store = |pairs: &[(u16, u32)]| {
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs))
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs))
             };
             world.entity_mut(me).insert(store(&[
                 (f::FIELD_OBJECT_TYPE, 0x19),
@@ -9853,7 +9869,7 @@ mod tests {
                 ]))
                 .id();
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(PET, pet);
             world
@@ -9877,7 +9893,7 @@ mod tests {
         use benilla_protocol::field as f;
         const FORM: u32 = 27;
         const FORM_SPELL: u32 = 33943;
-        let flying: &'static _ = Box::leak(Box::new(crate::net::ObjectStore(
+        let flying: &'static _ = Box::leak(Box::new(benilla_session::net::ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&[
                 (f::FIELD_OBJECT_TYPE, 0x19),
                 (f::FIELD_UNIT_HEALTH, 100),

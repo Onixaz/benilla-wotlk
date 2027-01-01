@@ -23,10 +23,12 @@ use bevy::prelude::*;
 use benilla_protocol::EntityKind;
 
 use super::probes::ProbeClock;
-use crate::net::{ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::Player;
 use crate::quest_markers::{QuestMarkerRoot, GO_TYPE_QUESTGIVER};
 use crate::ui_quest::QuestStatuses;
+use benilla_session::net::{
+    ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer,
+};
 
 /// The probe's default object: the `Wanted Poster` outside the Goldshire inn (`gameobject` 26843,
 /// template 68, quest 176). `[x, y, z, map]`.

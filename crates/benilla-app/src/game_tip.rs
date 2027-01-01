@@ -270,7 +270,7 @@ fn drive_game_tip(
     mut screen: ResMut<crate::loading_screen::LoadingScreen>,
     mut tips: ResMut<GameTips>,
     mut setting: ResMut<GameTipSetting>,
-    roster: Option<Res<crate::char_select::Roster>>,
+    roster: Option<Res<benilla_session::char_select::Roster>>,
     // The cursor persists through the registry, which composes the file and feeds the VM's mirror.
     mut cvars: ResMut<crate::cvars::Cvars>,
 ) {

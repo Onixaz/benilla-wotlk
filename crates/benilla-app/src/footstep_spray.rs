@@ -24,9 +24,9 @@ use crate::entities::dest_fx::GroundBurst;
 use crate::entities::effect_size::EffectSizes;
 use crate::entities::{CollisionHeight, Creatures};
 use crate::footfall::{FootfallSwitches, Footfalls};
-use crate::net::{NetEntity, ObjectStore, UnitSpeeds};
 use crate::sound::footsteps::Footsteps;
 use crate::unit_liquid::{UnitLiquid, UnitLiquids};
+use benilla_session::net::{NetEntity, ObjectStore, UnitSpeeds};
 
 /// The two splashes, in the order `0x6f7520` puts their rows at `0xca050c` (names from `0xada764`).
 const SPLASHES: [&str; 2] = [

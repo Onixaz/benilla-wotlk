@@ -6,7 +6,7 @@ use benilla_formats::{SpellCatalog, SummonPropertiesCatalog};
 use benilla_protocol::messages::{PET_ACT_COMMAND, PET_COMMAND_DISMISS};
 use benilla_ui::script::{PetMenuOutcome, PetMenuVerb};
 
-use crate::net::{ClientCommand, NetCommands};
+use benilla_session::net::{ClientCommand, NetCommands};
 
 use super::{PetBar, PetUnit};
 

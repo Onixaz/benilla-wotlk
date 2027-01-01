@@ -12,8 +12,8 @@ use crate::creature_anim::{
 use crate::entities::dest_fx::{BurstVoice, GroundFx};
 use crate::entities::spell_fx::FxAttached;
 use crate::far_sight::Viewer;
-use crate::net::ActiveMover;
 use benilla_assets::WorldAssets;
+use benilla_session::net::ActiveMover;
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
@@ -1150,12 +1150,15 @@ mod tests {
         ] {
             let mut rig = advanced_rig(usage);
             let place = Transform::from_xyz(5.0, 0.0, 0.0);
-            let net = crate::net::NetEntity {
+            let net = benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::DynamicObject,
                 display_id: None,
                 scale: 1.0,
             };
-            let object = rig.world.spawn((place, net, crate::net::Guid(9))).id();
+            let object = rig
+                .world
+                .spawn((place, net, benilla_session::net::Guid(9)))
+                .id();
             let gone = |rig: &mut crate::sound::test_rig::Rig| {
                 let ran = rig.world.run_system_cached(stop_on_despawn);
                 ran.expect("the object's end");
@@ -1542,8 +1545,8 @@ mod tests {
     /// units play a kit; the answer is whether our character's was flat, then the other's.
     fn flat_kit_sounds(moved: Option<u64>, field: u64, engaged: bool) -> Option<(bool, bool)> {
         use crate::auto_combat::{CombatModeFlags, MODE_FAR_SIGHT};
-        use crate::net::{GuidIndex, ObjectStore, SelfGuid};
         use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_PLAYER_FARSIGHT};
+        use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid};
         use bevy::ecs::system::RunSystemOnce;
         let data = benilla_formats::wow_data_or_skip!(None);
         let mut world = kit_world(&data);

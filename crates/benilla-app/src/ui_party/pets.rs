@@ -50,11 +50,11 @@ pub(super) fn stats_state(
 pub(in crate::ui_party) mod tests {
     use super::*;
     use crate::names::NameCache;
-    use crate::net::{FieldChanged, Guid};
-    use crate::net::{GuidIndex, NetCommands, ObjectStore};
     use benilla_protocol::messages::{
         member_status, GroupMemberEntry, ObjectFields, PartyMemberStatsInfo,
     };
+    use benilla_session::net::{FieldChanged, Guid};
+    use benilla_session::net::{GuidIndex, NetCommands, ObjectStore};
     use benilla_ui::script::UiScript;
     use bevy::prelude::*;
 
@@ -677,15 +677,15 @@ pub(in crate::ui_party) mod tests {
         let me = app
             .world_mut()
             .spawn((
-                crate::net::SelfPlayer,
+                benilla_session::net::SelfPlayer,
                 Guid(ME),
                 store(&[(2, 0x19), (BYTES_0, NIGHT_ELF), (BYTES_2, CAT_FORM << 24)]),
             ))
             .id();
         // Our player is the active guid's object, looked up with the player mask (`0x4d4db0`).
-        app.insert_resource(crate::net::SelfGuid(Some(ME)));
+        app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
         stream(
@@ -717,7 +717,7 @@ pub(in crate::ui_party) mod tests {
         // A worldport: our object goes, the active guid stays, so row 1 stays the member
         // (`0x6d9002`) and row 2, ours, reads no unit.
         app.world_mut()
-            .insert_resource(crate::net::SelfGuid(Some(ME)));
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         app.world_mut().despawn(me);
         frame(&mut app);
         assert_eq!(

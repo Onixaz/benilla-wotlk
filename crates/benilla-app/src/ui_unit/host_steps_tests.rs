@@ -7,9 +7,11 @@ use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 use crossbeam_channel::Receiver;
 
-use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 use crate::target::Selection;
 use crate::ui_party::GroupState;
+use benilla_session::net::{
+    ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer,
+};
 
 const ME: u64 = 0x10;
 /// A player we target.

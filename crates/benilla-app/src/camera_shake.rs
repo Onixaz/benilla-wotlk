@@ -33,10 +33,11 @@ use crate::creature_anim::{
 };
 use crate::entities::Creatures;
 use crate::footfall::Footfalls;
-use crate::net::{Embodied, NetEntity, ObjectStore, Spline};
+use crate::net::Spline;
 use crate::player::ViewSubject;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
+use benilla_session::net::{Embodied, NetEntity, ObjectStore};
 use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;
 
@@ -286,9 +287,9 @@ fn fire_shakes(
 /// way a kit's group plays, and a nonzero sound kit there too (`0x6e4172`).
 fn on_camera_shake(
     In(ev): In<benilla_protocol::SessionEvent>,
-    me: Query<Entity, With<crate::net::SelfPlayer>>,
+    me: Query<Entity, With<benilla_session::net::SelfPlayer>>,
     mut shakes: MessageWriter<SpellKitShake>,
-    mut sounds: MessageWriter<crate::net::ServerSoundMessage>,
+    mut sounds: MessageWriter<benilla_session::net::ServerSoundMessage>,
 ) {
     let benilla_protocol::SessionEvent::CameraShake { group, sound_kit } = ev else {
         return;
@@ -298,8 +299,8 @@ fn on_camera_shake(
     };
     shakes.write(SpellKitShake::Play { entity, group });
     if sound_kit != 0 {
-        sounds.write(crate::net::ServerSoundMessage {
-            kind: crate::net::ServerSoundKind::ObjectSound { pushed: false },
+        sounds.write(benilla_session::net::ServerSoundMessage {
+            kind: benilla_session::net::ServerSoundKind::ObjectSound { pushed: false },
             sound_id: sound_kit,
             source: Some(entity),
         });

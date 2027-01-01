@@ -19,7 +19,7 @@ fn stormwind() -> Option<(World, crossbeam_channel::Receiver<ClientCommand>)> {
     world.init_resource::<GuidIndex>();
     world.init_resource::<crate::ui_session::InteractTarget>();
     world.insert_resource(NetCommands(tx));
-    world.insert_resource(crate::net::AccountExpansion(2));
+    world.insert_resource(benilla_session::net::AccountExpansion(2));
     world.insert_resource(catalogs);
     world.insert_resource(factions);
     world.insert_resource(reps);
@@ -31,7 +31,7 @@ fn stormwind() -> Option<(World, crossbeam_channel::Receiver<ClientCommand>)> {
     ));
     let master = world
         .spawn((
-            crate::net::Guid(MASTER),
+            benilla_session::net::Guid(MASTER),
             ObjectStore(ObjectFields::from_pairs(&[
                 (FIELD_UNIT_FACTIONTEMPLATE, template),
                 (FIELD_UNIT_FLAGS, 0x1000),

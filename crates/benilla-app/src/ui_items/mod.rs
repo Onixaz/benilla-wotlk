@@ -21,9 +21,10 @@ use bevy::prelude::*;
 use crate::ui_action::signals::SignalSink;
 
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, Objects};
+use crate::net::Objects;
 use crate::pending_item_ops::PendingItemOps;
 use crate::ui_unit::UnitFeed;
+use benilla_session::net::{NetCommands, ObjectStore};
 
 mod drain;
 mod equip_error;
@@ -569,7 +570,7 @@ impl ObjectLookup for WorldObjects<'_> {
     fn object(&self, guid: u64) -> Option<&ObjectFields> {
         let entity = *self
             .0
-            .get_resource::<crate::net::GuidIndex>()?
+            .get_resource::<benilla_session::net::GuidIndex>()?
             .0
             .get(&guid)?;
         self.0.get::<ObjectStore>(entity).map(|s| &s.0)
@@ -654,7 +655,7 @@ pub(crate) fn carry_refusal_in(
     count: u32,
 ) -> Option<benilla_ui::script::CarryRefusal> {
     let objects = WorldObjects(world);
-    let me = world.get_resource::<crate::net::SelfGuid>()?.0?;
+    let me = world.get_resource::<benilla_session::net::SelfGuid>()?.0?;
     let store = objects.object(me)?;
     let items = world.get_resource::<Items>()?;
     let limits = world
@@ -890,7 +891,7 @@ pub(crate) struct TestObjects {
 impl TestObjects {
     pub(crate) fn new() -> Self {
         let mut world = World::new();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         let state = bevy::ecs::system::SystemState::new(&mut world);
         Self { world, state }
     }
@@ -904,10 +905,13 @@ impl TestObjects {
     pub(crate) fn spawn_unit(&mut self, guid: u64, fields: ObjectFields) {
         let entity = self
             .world
-            .spawn((crate::net::Guid(guid), crate::net::ObjectStore(fields)))
+            .spawn((
+                benilla_session::net::Guid(guid),
+                benilla_session::net::ObjectStore(fields),
+            ))
             .id();
         self.world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(guid, entity);
     }
@@ -1198,14 +1202,14 @@ pub(crate) fn send_item_use(
             let _ = ladder
                 .commands
                 .0
-                .send(crate::net::ClientCommand::QuestgiverQuery { npc, quest });
+                .send(benilla_session::net::ClientCommand::QuestgiverQuery { npc, quest });
             true
         }
         ItemUseRoute::ShowPetition { item } => {
             let _ = ladder
                 .commands
                 .0
-                .send(crate::net::ClientCommand::PetitionShowSignatures { item });
+                .send(benilla_session::net::ClientCommand::PetitionShowSignatures { item });
             true
         }
         // The bind-on-use deferral covers `Nothing` too: four of the five paths into it are on-use spell lookup failures.
@@ -1353,7 +1357,7 @@ static LINK_LEVEL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 
 /// Runs before the feeds that build links, so a login's first bag push stamps the level.
 fn track_link_level(
-    self_q: Query<&ObjectStore, (With<crate::net::SelfPlayer>, Changed<ObjectStore>)>,
+    self_q: Query<&ObjectStore, (With<benilla_session::net::SelfPlayer>, Changed<ObjectStore>)>,
 ) {
     if let Some(level) = self_q.iter().next().and_then(|s| s.0.unit_level()) {
         LINK_LEVEL.store(level, std::sync::atomic::Ordering::Relaxed);
@@ -2074,7 +2078,7 @@ mod find_item_tests {
     fn has_key_finds_a_key_anywhere_the_reference_looks() {
         use super::{has_key, BAG_FAMILY_KEYS};
         use crate::items::{test_template, Items};
-        use crate::net::NetCommands;
+        use benilla_session::net::NetCommands;
 
         const KEY: u32 = 7_146; // The Scarlet Key (bag_family 9)
         const BREAD: u32 = 4_540;

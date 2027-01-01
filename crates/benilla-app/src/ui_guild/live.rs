@@ -11,7 +11,7 @@ use super::event_log::GuildEventLog;
 use super::{GuildCache, GuildState, GuildWaits, RecordWait};
 use crate::area::AreaTableRes;
 use crate::names::NameCache;
-use crate::net::{NetCommands, ObjectStore, SelfPlayer};
+use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 #[derive(SystemParam)]
 pub(crate) struct GuildLive<'w, 's> {

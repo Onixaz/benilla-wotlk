@@ -7,10 +7,9 @@ use bevy::prelude::*;
 
 use super::live::{step, Walk};
 use super::{lines, GuildRegistrarState, PetitionState, PetitionVendorState, Record, Wait};
-use crate::net::{
-    GuidIndex, NetCommands, NetHandlerApp, ObjectStore, Objects, SelfGuid, SelfPlayer,
-};
+use crate::net::{NetHandlerApp, Objects};
 use crate::ui_script::live::{in_turn, UiEvents};
+use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 pub(super) fn register(app: &mut App) {
     use SessionEventKind as K;

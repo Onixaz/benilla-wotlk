@@ -32,13 +32,13 @@ use bevy::prelude::*;
 use benilla_assets::coords::wow_to_bevy;
 use benilla_formats::VehicleSeatRec;
 
-use crate::net::{GuidIndex, NetEntity, SelfPlayer};
 use crate::player::camera::{max_camera_height, FlyCam};
 use crate::player::camera_zoom::{
     set_vehicle_zoom, VehicleSeatZoom, VehicleZoom, ZoomLimit, CAM_DIST_MIN,
 };
 use crate::player::{CameraControl, VehicleChase};
 use crate::player::{RemoteView, VehicleFocus};
+use benilla_session::net::{GuidIndex, NetEntity, SelfPlayer};
 
 use super::{Passenger, Vehicle, VehicleTables};
 
@@ -141,7 +141,7 @@ type ChainUnit = (
     Option<&'static super::passenger::Transit>,
     Option<&'static crate::transport::TransportRider>,
     Option<&'static NetEntity>,
-    Has<crate::net::Embodied>,
+    Has<benilla_session::net::Embodied>,
 );
 
 /// One camera's step and what it reports: its centre, facing and target.
@@ -647,14 +647,14 @@ pub(super) fn feed_vehicle_camera(
             &Transform,
             Option<&Passenger>,
             Option<&super::passenger::Transit>,
-            Has<crate::net::Embodied>,
+            Has<benilla_session::net::Embodied>,
         ),
         With<SelfPlayer>,
     >,
-    units: Query<(&Transform, Has<crate::net::Embodied>)>,
+    units: Query<(&Transform, Has<benilla_session::net::Embodied>)>,
     vehicles: Query<&Vehicle>,
     chain: Query<ChainUnit>,
-    movers: Query<(&Transform, Has<Vehicle>), With<crate::net::Embodied>>,
+    movers: Query<(&Transform, Has<Vehicle>), With<benilla_session::net::Embodied>>,
     index: Res<GuidIndex>,
     tables: Res<VehicleTables>,
     limit: Option<Res<ZoomLimit>>,
@@ -1324,7 +1324,7 @@ mod tests {
                     id: 335,
                     raw_facing: face,
                 },
-                crate::net::Embodied,
+                benilla_session::net::Embodied,
             ))
             .id();
         world.spawn((

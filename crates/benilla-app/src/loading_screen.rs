@@ -155,10 +155,10 @@ impl EntryCover {
 /// `First`: advance or reset the covered-frame count.
 fn count_entry_cover(
     screen: Res<LoadingScreen>,
-    state: Res<State<crate::char_select::ClientState>>,
+    state: Res<State<benilla_session::char_select::ClientState>>,
     mut cover: ResMut<EntryCover>,
 ) {
-    let in_world = *state.get() == crate::char_select::ClientState::InWorld;
+    let in_world = *state.get() == benilla_session::char_select::ClientState::InWorld;
     cover.tick(screen.covering() && in_world);
 }
 
@@ -574,14 +574,17 @@ fn sheet_tile_quads(area: Rect, tiles: &[Handle<Image>], out: &mut Vec<UiQuad>) 
 /// that departs the map the packet says we leave.
 #[allow(clippy::too_many_arguments)]
 fn pick_ship_route(
-    mut transfers: MessageReader<crate::net::TransferPendingMessage>,
+    mut transfers: MessageReader<benilla_session::net::TransferPendingMessage>,
     data: Option<Res<ShipRouteData>>,
     player: Option<Res<crate::player::Player>>,
-    objects: Query<(&crate::net::Guid, Option<&crate::net::ObjectStore>)>,
+    objects: Query<(
+        &benilla_session::net::Guid,
+        Option<&benilla_session::net::ObjectStore>,
+    )>,
     templates: Res<crate::go_templates::GameObjectTemplates>,
     mut screen: ResMut<LoadingScreen>,
 ) {
-    let Some(&crate::net::TransferPendingMessage(info)) = transfers.read().last() else {
+    let Some(&benilla_session::net::TransferPendingMessage(info)) = transfers.read().last() else {
         return;
     };
     // No entry, or no map after it, is the plain raise (`0x401480`).
@@ -635,19 +638,19 @@ fn follow_ship_leg(
     player: Option<Res<crate::player::Player>>,
     embodied: Query<
         (
-            Has<crate::net::SelfPlayer>,
+            Has<benilla_session::net::SelfPlayer>,
             Option<&crate::transport::TransportRider>,
         ),
-        With<crate::net::Embodied>,
+        With<benilla_session::net::Embodied>,
     >,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     current_map: Option<Res<CurrentMap>>,
     transports: Query<(
-        &crate::net::Guid,
+        &benilla_session::net::Guid,
         &crate::transport::Transport,
         &crate::transport::TransportAnchor,
     )>,
-    mut worldports: MessageReader<crate::net::WorldportMessage>,
+    mut worldports: MessageReader<benilla_session::net::WorldportMessage>,
     templates: Res<crate::go_templates::GameObjectTemplates>,
     data: Option<Res<ShipRouteData>>,
     time: Res<Time<Real>>,
@@ -812,16 +815,16 @@ pub(crate) fn drive_loading_screen(
         Option<Res<crate::ui_script::UiLoadProgress>>,
     ),
     edges: (
-        Res<State<crate::char_select::ClientState>>,
-        MessageReader<crate::char_select::WorldEntryCommitted>,
-        MessageReader<crate::net::WorldportMessage>,
-        MessageReader<crate::net::TeleportMessage>,
-        MessageReader<crate::net::LoggedOutMessage>,
+        Res<State<benilla_session::char_select::ClientState>>,
+        MessageReader<benilla_session::char_select::WorldEntryCommitted>,
+        MessageReader<benilla_session::net::WorldportMessage>,
+        MessageReader<benilla_session::net::TeleportMessage>,
+        MessageReader<benilla_session::net::LoggedOutMessage>,
         MessageReader<crate::net::DisconnectedMessage>,
-        MessageReader<crate::net::CharacterLoginFailedMessage>,
-        Option<Res<crate::net::PendingTransfer>>,
-        Option<Res<crate::char_select::Roster>>,
-        MessageReader<crate::net::TransferPendingMessage>,
+        MessageReader<benilla_session::net::CharacterLoginFailedMessage>,
+        Option<Res<benilla_session::net::PendingTransfer>>,
+        Option<Res<benilla_session::char_select::Roster>>,
+        MessageReader<benilla_session::net::TransferPendingMessage>,
     ),
 ) {
     let (
@@ -858,7 +861,9 @@ pub(crate) fn drive_loading_screen(
     // Enter World's commit (not the seamless in-world reconnect): up before the UI loads behind it
     // and the login goes, held across the server's character load (`0x4db864` waits for it to
     // draw); the art comes from the roster's map.
-    if entered.read().next().is_some() && *state.get() != crate::char_select::ClientState::InWorld {
+    if entered.read().next().is_some()
+        && *state.get() != benilla_session::char_select::ClientState::InWorld
+    {
         let map = roster.as_ref().and_then(|r| r.pending_map());
         screen.raise("world entry", true, map, now);
         screen.entry_ui = Some(EntryUiBar::new(ENTRY_UI_SHARE));
@@ -870,7 +875,8 @@ pub(crate) fn drive_loading_screen(
     // reference do (`0x4014ef`, `0x401509`); a transport's arm draws its route if it can. Raised
     // on the packet's message: the worldport that follows in the same drain has already taken
     // the latch.
-    if let Some(crate::net::TransferPendingMessage(info)) = transfer_packets.read().last() {
+    if let Some(benilla_session::net::TransferPendingMessage(info)) = transfer_packets.read().last()
+    {
         screen.raise_for_transfer(info.map_id, now);
     }
     // The latch cleared with no snap in flight is `SMSG_TRANSFER_ABORTED` (a worldport lands below
@@ -912,7 +918,7 @@ pub(crate) fn drive_loading_screen(
             }
         );
     }
-    if screen.blackout && *state.get() != crate::char_select::ClientState::InWorld {
+    if screen.blackout && *state.get() != benilla_session::char_select::ClientState::InWorld {
         // The glue is up (it renders above this root); the cover's job is done.
         screen.dismiss();
     }
@@ -923,7 +929,7 @@ pub(crate) fn drive_loading_screen(
     if !screen.active
         && !progress.focus_resident
         && focus.follows_body()
-        && *state.get() == crate::char_select::ClientState::InWorld
+        && *state.get() == benilla_session::char_select::ClientState::InWorld
     {
         // Same map by construction: the ground under the body.
         screen.raise("focus not resident", false, map_id, now);
@@ -941,7 +947,7 @@ pub(crate) fn drive_loading_screen(
     screen.last_pos = body;
     if relocated
         && !screen.active
-        && *state.get() == crate::char_select::ClientState::InWorld
+        && *state.get() == benilla_session::char_select::ClientState::InWorld
         && !(progress.is_ready() && progress.presentable())
     {
         screen.raise("teleport, destination not presentable", false, map_id, now);

@@ -797,12 +797,12 @@ pub(super) struct ArrivalOut<'w, 's> {
     /// Where a beam spell's flag-0x1 targeting kit waits, and what it needs to tell.
     waits: Option<ResMut<'w, crate::creature_anim::BeamKitWaits>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
-    kinds: Query<'w, 's, &'static crate::net::NetEntity>,
+    kinds: Query<'w, 's, &'static benilla_session::net::NetEntity>,
     time: Res<'w, Time>,
     /// A listed guid's unit, looked up where the missile meets it.
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     /// Our own player, which plays an area landing whose caster is gone (`0x700ed9`).
-    me: Query<'w, 's, Entity, With<crate::net::SelfPlayer>>,
+    me: Query<'w, 's, Entity, With<benilla_session::net::SelfPlayer>>,
     /// What is placed in the world, and where.
     placed: Query<'w, 's, &'static GlobalTransform>,
 }
@@ -2492,23 +2492,28 @@ pub(super) struct TrajectoryWorld<'w, 's> {
         (
             Entity,
             &'static GlobalTransform,
-            &'static crate::net::NetEntity,
-            &'static crate::net::ObjectStore,
-            Option<&'static crate::net::UnitSpeeds>,
+            &'static benilla_session::net::NetEntity,
+            &'static benilla_session::net::ObjectStore,
+            Option<&'static benilla_session::net::UnitSpeeds>,
         ),
     >,
-    movers: Query<'w, 's, (), With<crate::net::ActiveMover>>,
+    movers: Query<'w, 's, (), With<benilla_session::net::ActiveMover>>,
     passengers: Query<'w, 's, &'static crate::vehicle::Passenger>,
     riders: Query<'w, 's, &'static crate::transport::TransportRider>,
-    index: Res<'w, crate::net::GuidIndex>,
-    self_guid: Res<'w, crate::net::SelfGuid>,
-    me: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::SelfPlayer>>,
+    index: Res<'w, benilla_session::net::GuidIndex>,
+    self_guid: Res<'w, benilla_session::net::SelfGuid>,
+    me: Query<
+        'w,
+        's,
+        &'static benilla_session::net::ObjectStore,
+        With<benilla_session::net::SelfPlayer>,
+    >,
     creatures: Option<Res<'w, super::Creatures>>,
     names: Option<Res<'w, crate::names::NameCache>>,
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
-    net: Option<Res<'w, crate::net::NetCommands>>,
+    net: Option<Res<'w, benilla_session::net::NetCommands>>,
 }
 
 impl TrajectoryWorld<'_, '_> {
@@ -2936,8 +2941,8 @@ fn collide(
     let t = trajectory::segment_hit(previous, now, &spheres)?;
     let at = previous.lerp(now, t);
     if let Some(net) = world.net.as_deref() {
-        let _ = net.0.send(crate::net::ClientCommand::Vehicle(
-            crate::net::VehicleCommand::ProjectileHit {
+        let _ = net.0.send(benilla_session::net::ClientCommand::Vehicle(
+            benilla_session::net::VehicleCommand::ProjectileHit {
                 caster: flight.caster,
                 spell,
                 cast_id: flight.cast_id,
@@ -2965,7 +2970,7 @@ pub(super) fn register(app: &mut App) {
 /// (`0x703a80`), with no arrival.
 fn on_pre_resurrect(
     In(ev): In<benilla_protocol::SessionEvent>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     missiles: Query<(Entity, &Missile)>,
     mut commands: Commands,
     mut sounds: MessageWriter<MissileSound>,
@@ -3247,7 +3252,7 @@ mod tests {
         let unit = app
             .world_mut()
             .spawn((
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
@@ -4001,8 +4006,8 @@ mod tests {
     /// A flying app with the systems a miss's whole route needs.
     fn flying_app() -> App {
         let mut app = app();
-        app.init_resource::<crate::net::GuidIndex>()
-            .init_resource::<crate::net::SelfGuid>()
+        app.init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<benilla_session::net::SelfGuid>()
             .add_systems(Update, move_missiles.after(release_missiles));
         app
     }
@@ -4272,7 +4277,7 @@ mod tests {
         let caster = caster(&mut app, Vec3::ZERO);
         app.world_mut()
             .entity_mut(caster)
-            .insert(crate::net::NetEntity {
+            .insert(benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Unit,
                 display_id: None,
                 scale: 1.0,
@@ -4541,8 +4546,8 @@ mod tests {
     fn a_trajectory_shot_arcs_and_lands_at_a_server_hit() {
         use bevy::ecs::system::RunSystemOnce;
         let mut app = app();
-        app.init_resource::<crate::net::GuidIndex>()
-            .init_resource::<crate::net::SelfGuid>()
+        app.init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<benilla_session::net::SelfGuid>()
             .add_systems(Update, move_missiles.after(release_missiles));
         let caster = caster(&mut app, Vec3::ZERO);
         let at = Vec3::new(40.0, 0.0, 0.0);
@@ -4601,8 +4606,8 @@ mod tests {
     /// cast count 7.
     fn trajectory_shot() -> (App, Entity) {
         let mut app = app();
-        app.init_resource::<crate::net::GuidIndex>()
-            .init_resource::<crate::net::SelfGuid>()
+        app.init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<benilla_session::net::SelfGuid>()
             .add_systems(
                 Update,
                 (
@@ -4852,8 +4857,8 @@ mod tests {
         const KIT: u32 = 8729;
         const EFFECT: u32 = 3807;
         let mut app = app();
-        app.init_resource::<crate::net::GuidIndex>()
-            .init_resource::<crate::net::SelfGuid>()
+        app.init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<benilla_session::net::SelfGuid>()
             .add_systems(Update, move_missiles.after(release_missiles));
         let mut slots = [None; 9];
         slots[2] = Some(EFFECT);
@@ -4957,8 +4962,8 @@ mod tests {
         const KIT: u32 = 8730;
         const EFFECT: u32 = 3807;
         let mut app = app();
-        app.init_resource::<crate::net::GuidIndex>()
-            .init_resource::<crate::net::SelfGuid>()
+        app.init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<benilla_session::net::SelfGuid>()
             .add_systems(Update, move_missiles.after(release_missiles));
         let mut slots = [None; 9];
         slots[2] = Some(EFFECT);
@@ -5168,7 +5173,7 @@ mod tests {
             .world_mut()
             .spawn((
                 GlobalTransform::from_xyz(24.0, 0.0, 0.0),
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: None,
                     scale: 1.0,
@@ -5251,7 +5256,7 @@ mod tests {
         let caster = caster(&mut app, Vec3::ZERO);
         app.world_mut()
             .entity_mut(caster)
-            .insert(crate::net::NetEntity {
+            .insert(benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Unit,
                 display_id: None,
                 scale: 1.0,
@@ -5302,8 +5307,8 @@ mod tests {
     #[test]
     fn a_ground_following_flight_with_no_terrain_lands_on_time() {
         let mut app = app();
-        app.init_resource::<crate::net::GuidIndex>()
-            .init_resource::<crate::net::SelfGuid>()
+        app.init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<benilla_session::net::SelfGuid>()
             .add_systems(Update, move_missiles.after(release_missiles));
         let caster = caster(&mut app, Vec3::ZERO);
         let target = app
@@ -5343,8 +5348,8 @@ mod tests {
     fn a_scripted_model_draws_off_its_flight_and_retimes_it() {
         use benilla_formats::{MissileMotionRec, SpellVisualCatalog};
         let mut app = app();
-        app.init_resource::<crate::net::GuidIndex>()
-            .init_resource::<crate::net::SelfGuid>()
+        app.init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<benilla_session::net::SelfGuid>()
             .init_non_send_resource::<MotionScripts>()
             .add_systems(
                 Update,
@@ -5434,7 +5439,7 @@ speedAbs = 48"
             .world_mut()
             .spawn((
                 GlobalTransform::from_translation(at),
-                crate::net::NetEntity {
+                benilla_session::net::NetEntity {
                     kind,
                     display_id: None,
                     scale: 1.0,
@@ -5442,7 +5447,7 @@ speedAbs = 48"
             ))
             .id();
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(guid, e);
         e
@@ -5566,7 +5571,7 @@ speedAbs = 48"
         let caster = caster(&mut app, Vec3::ZERO);
         let me = app
             .world_mut()
-            .spawn((GlobalTransform::default(), crate::net::SelfPlayer))
+            .spawn((GlobalTransform::default(), benilla_session::net::SelfPlayer))
             .id();
         let at = Vec3::new(2.4, 0.0, 0.0);
         app.world_mut().write_message(ground_go(caster, at));

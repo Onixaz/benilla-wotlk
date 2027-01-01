@@ -10,7 +10,8 @@ use benilla_protocol::messages::{AuraRecord, AuraUpdate};
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
-use crate::net::{GuidIndex, NetHandlerApp, ObjectStore};
+use crate::net::NetHandlerApp;
+use benilla_session::net::{GuidIndex, ObjectStore};
 
 /// Where a new aura goes in a display list (`0x727c00`): ours first, then those we could apply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -380,7 +381,7 @@ pub(crate) struct TrackingSpell(pub(crate) u32);
 /// What our own auras' effect watch reads: our guid, the catalog, the stance bar, the book's
 /// tracking spells, the tracking global and the queue it fires into.
 type OwnAuraWatch<'w> = (
-    Option<Res<'w, crate::net::SelfGuid>>,
+    Option<Res<'w, benilla_session::net::SelfGuid>>,
     Option<Res<'w, crate::ui_action::Spells>>,
     Option<Res<'w, crate::ui_action::usable_cache::UsableCaches>>,
     Option<Res<'w, crate::ui_spellbook::SpellBook>>,
@@ -1027,7 +1028,7 @@ mod tests {
         spells.catalog = benilla_formats::load_spell_catalog(&mut chain).expect("Spell.dbc");
         let mut app = app();
         app.insert_resource(spells)
-            .insert_resource(crate::net::SelfGuid(Some(UNIT)))
+            .insert_resource(benilla_session::net::SelfGuid(Some(UNIT)))
             .init_resource::<CreatureVision>();
         let e = app.world_mut().spawn(unit_store()).id();
         let other = app.world_mut().spawn(unit_store()).id();

@@ -12,7 +12,7 @@ use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, ME, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 /// The pet the pet scenarios hold.
 const PET: u64 = 0xF140_0000_0100_0001;
@@ -74,7 +74,7 @@ fn create(
 fn select(rig: &mut Rig, guid: u64) {
     let world = rig.app.world_mut();
     let entity = world
-        .resource::<crate::net::GuidIndex>()
+        .resource::<benilla_session::net::GuidIndex>()
         .0
         .get(&guid)
         .copied();

@@ -6,7 +6,8 @@ use benilla_formats::SpellDisplay;
 use crate::creature_anim::UNIT_FLAG_DISARMED;
 use crate::entities::ItemDisplays;
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, Objects};
+use crate::net::Objects;
+use benilla_session::net::{NetCommands, ObjectStore};
 
 const EQUIPMENT_SLOT_MAINHAND: u8 = 15;
 

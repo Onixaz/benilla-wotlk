@@ -3,8 +3,8 @@
 use benilla_assets::ModelAnimations;
 use bevy::prelude::*;
 
-use crate::net::{GuidIndex, NetEntity};
 use crate::sound::EmoteSounds;
+use benilla_session::net::{GuidIndex, NetEntity};
 
 use super::{AnimData, AnimDriver, EmoteAnim, PlaySeq};
 

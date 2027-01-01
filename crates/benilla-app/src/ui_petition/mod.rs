@@ -14,9 +14,9 @@ use benilla_protocol::messages::PetitionShowListEntry;
 use benilla_ui::script::ArenaBannerChoice;
 use bevy::prelude::*;
 
-use crate::net::{ClientCommand, NetCommands};
-use crate::query_cache::QueryCache;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands};
+use benilla_session::query_cache::QueryCache;
 
 mod lines;
 mod live;
@@ -146,7 +146,7 @@ struct Record {
 /// An arena charter's `static_type`.
 const STATIC_TYPE_ARENA: u32 = benilla_protocol::messages::PETITION_TYPE_ARENA;
 
-impl crate::query_cache::AskOnce for PetitionState {
+impl benilla_session::query_cache::AskOnce for PetitionState {
     fn clear_pending(&mut self) {
         self.records.clear_pending();
     }

@@ -16,9 +16,9 @@ use bevy::prelude::*;
 
 use benilla_protocol::messages::CorpseTarget;
 
-use crate::net::ObjectStore;
 use crate::spell::cast_send::TargetedBind;
 use crate::target::Factions;
+use benilla_session::net::ObjectStore;
 
 /// `TARGET_FLAG_CORPSE_ALLY` and `TARGET_FLAG_CORPSE_ENEMY`, as the flag word carries them.
 const WORD_ALLY: u32 = 0x8000;
@@ -157,8 +157,8 @@ pub(crate) mod fixture {
     use benilla_formats::{FactionCatalog, FactionTemplate};
     use benilla_protocol::ObjectFields;
 
-    use crate::net::ObjectStore;
     use crate::target::Factions;
+    use benilla_session::net::ObjectStore;
 
     pub(crate) const HUMAN: u8 = 1;
     pub(crate) const ORC: u8 = 2;

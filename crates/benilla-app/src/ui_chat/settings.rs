@@ -49,8 +49,8 @@ use benilla_ui::script::{
 };
 
 use super::edit::zone_bit;
-use crate::net::{ClientCommand, NetCommands};
 use crate::ui_script::VmMemo;
+use benilla_session::net::{ClientCommand, NetCommands};
 
 /// Whether this VM restored the file, which is also what owes the shutdown a write: a VM that
 /// never read it must not write its stock table over the player's.
@@ -1001,7 +1001,9 @@ POSITION "
             .expect("rename");
 
         // `/reload` at once.
-        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+        world.insert_resource(State::new(
+            benilla_session::char_select::ClientState::InWorld,
+        ));
         world.resource_mut::<crate::ui_script::ReloadUiPending>().0 = true;
         crate::ui_script::run_pending_reload(&mut world);
 
@@ -1026,8 +1028,8 @@ POSITION "
     }
 
     /// A roster with one character picked, which keys the chat cache path.
-    fn probe_roster(name: &str) -> crate::char_select::Roster {
-        crate::char_select::Roster::with_pending_pick(
+    fn probe_roster(name: &str) -> benilla_session::char_select::Roster {
+        benilla_session::char_select::Roster::with_pending_pick(
             vec![benilla_protocol::Character {
                 guid: 1,
                 name: name.into(),

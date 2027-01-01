@@ -6,11 +6,11 @@ use benilla_formats::{CompanionKind, SpellCatalog, SummonPropertiesCatalog, SPEL
 use benilla_ui::script::{CompanionType, CompanionView, ScriptValue, UiScript};
 
 use crate::names::{NameCache, NameKey};
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use crate::spell::SummonSlots;
 use crate::ui_action::{Spells, UiError};
 use crate::ui_script::live::UiEvents;
 use crate::unit_auras::UnitAuras;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// `SkillLine.dbc` "Companion Pets": `SummonRandomCritter`'s pool (`0x6e7bc4`).
 pub(crate) const SKILL_LINE_COMPANIONS: u32 = 778;
@@ -511,7 +511,7 @@ pub(crate) struct CompanionLive<'w, 's> {
     me: Query<'w, 's, (&'static ObjectStore, Option<&'static UnitAuras>), With<SelfPlayer>>,
     seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<SelfPlayer>>,
     /// The vehicle our seat names, the active test's own-vehicle arm (`0x802cf3`).
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     stores: Query<'w, 's, &'static ObjectStore>,
 }
 

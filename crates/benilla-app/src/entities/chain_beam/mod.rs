@@ -16,7 +16,7 @@ use crate::creature_anim::{
     BeamKitWaits, ChainProcPlay, KitEffectClear, SpellEffectClear, SpellGoTargets, SpellVisuals,
     UnitEffectClear,
 };
-use crate::net::{Guid, GuidIndex, NetEntity};
+use benilla_session::net::{Guid, GuidIndex, NetEntity};
 use lightning::{Lightning, Scratch};
 
 use super::OverheadFallback;
@@ -202,7 +202,7 @@ fn beam_texture_url(raw: &str) -> String {
 fn select_targets(
     spell_id: u32,
     hops: Vec<Entity>,
-    store: &crate::net::ObjectStore,
+    store: &benilla_session::net::ObjectStore,
     index: &GuidIndex,
 ) -> Vec<Entity> {
     let channelling = spell_id != 0 && store.0.unit_channel_spell() == spell_id;
@@ -233,7 +233,7 @@ pub(super) fn spawn_chain_beams(
     spells: Option<Res<crate::ui_action::Spells>>,
     asset_server: Res<AssetServer>,
     index: Res<GuidIndex>,
-    stores: Query<(&crate::net::ObjectStore, Option<&Guid>)>,
+    stores: Query<(&benilla_session::net::ObjectStore, Option<&Guid>)>,
     beams: Query<(Entity, &ChainBeam)>,
     transforms: Query<&GlobalTransform, Without<WorldCamera>>,
     (mut locations, mut hop_lists): (ResMut<ChainLocations>, ResMut<ChainHopLists>),

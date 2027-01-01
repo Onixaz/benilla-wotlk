@@ -10,8 +10,9 @@ use benilla_protocol::field::FIELD_PLAYER_KNOWN_TITLES;
 use benilla_protocol::{ObjectFields, SessionEvent, SessionEventKind};
 use benilla_ui::script::{PlayerTitles, TitleRow};
 
-use crate::net::{NetHandlerApp, ObjectStore, SelfPlayer};
+use crate::net::NetHandlerApp;
 use crate::ui_quest::rewards::QuestRewardTablesRes;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 pub(crate) struct UiTitlePlugin;
 
@@ -122,7 +123,7 @@ fn on_title_earned(In(ev): In<SessionEvent>, world: &mut World) {
 fn earned_title_row(
     In(mask_id): In<u32>,
     tables: Option<Res<QuestRewardTablesRes>>,
-    self_q: Query<(&crate::net::Guid, &ObjectStore), With<SelfPlayer>>,
+    self_q: Query<(&benilla_session::net::Guid, &ObjectStore), With<SelfPlayer>>,
 ) -> Option<(u64, TitleRow, bool)> {
     let tables = tables?;
     let (guid, store) = self_q.iter().next()?;
@@ -138,7 +139,7 @@ fn earned_title_row(
 mod tests {
     use super::*;
     use crate::names::NameCache;
-    use crate::net::{ClientCommand, GuidIndex, NetCommands};
+    use benilla_session::net::{ClientCommand, GuidIndex, NetCommands};
     use bevy::ecs::system::RunSystemOnce;
 
     const IMAGE_SPELL: u32 = 58836;
@@ -178,7 +179,11 @@ mod tests {
             .unwrap();
         world.insert_non_send_resource(script);
         let held = world
-            .spawn((crate::net::Guid(me), ObjectStore::default(), SelfPlayer))
+            .spawn((
+                benilla_session::net::Guid(me),
+                ObjectStore::default(),
+                SelfPlayer,
+            ))
             .id();
         world.resource_mut::<GuidIndex>().0.insert(me, held);
         (world, rx)

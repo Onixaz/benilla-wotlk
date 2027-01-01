@@ -50,7 +50,7 @@ fn on_combo_points(
     In(ev): In<SessionEvent>,
     mut combo: ResMut<ComboPoints>,
     pet_bar: Res<crate::ui_pet::PetBar>,
-    self_guid: Option<Res<crate::net::SelfGuid>>,
+    self_guid: Option<Res<benilla_session::net::SelfGuid>>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
     use crate::ui_action::usable_cache::{step, Pass};

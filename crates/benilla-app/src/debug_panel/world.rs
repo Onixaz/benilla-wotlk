@@ -27,9 +27,9 @@ pub(super) struct WorldReadout<'w, 's> {
     skybox: Res<'w, benilla_world::skybox::CameraSkybox>,
     skybox_weight: Res<'w, benilla_world::skybox::SkyboxWeight>,
     streamer: Res<'w, benilla_world::terrain_stream::TerrainStreamer>,
-    self_guid: Res<'w, crate::net::SelfGuid>,
+    self_guid: Res<'w, benilla_session::net::SelfGuid>,
     names: Res<'w, crate::names::NameCache>,
-    net_commands: Res<'w, crate::net::NetCommands>,
+    net_commands: Res<'w, benilla_session::net::NetCommands>,
     camera: Query<'w, 's, &'static Transform, With<benilla_world::view::WorldCamera>>,
     land: MessageWriter<'w, LandHere>,
 }

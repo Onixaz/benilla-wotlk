@@ -13,7 +13,7 @@ use benilla_world::model_render::ModelKind;
 
 use super::char_skin::CharSkinMaterials;
 use super::dress::{spawn_part, OwnMats, PartDress};
-use crate::net::{NetEntity, ObjectStore};
+use benilla_session::net::{NetEntity, ObjectStore};
 
 /// The world's model lane with Bevy's transform and visibility propagation (so a hidden part
 /// parks as it does in the client), and the unit pre-animate's hide ahead of the authority.

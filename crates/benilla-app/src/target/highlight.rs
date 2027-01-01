@@ -42,7 +42,7 @@ pub(super) fn apply_highlight(
     hovered: Res<Hovered>,
     hovered_go: Res<HoveredObject>,
     selection: Res<Selection>,
-    stores: Query<&crate::net::ObjectStore>,
+    stores: Query<&benilla_session::net::ObjectStore>,
     templates: Option<Res<crate::go_templates::GameObjectTemplates>>,
     destructibles: Option<Res<crate::entities::destructible::Destructibles>>,
     no_glow: Query<(), NoGlow>,
@@ -163,9 +163,9 @@ mod tests {
     use super::*;
     use crate::entities::destructible::Destructibles;
     use crate::entities::WmoDoodadProp;
-    use crate::net::ObjectStore;
     use benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1;
     use benilla_protocol::ObjectFields;
+    use benilla_session::net::ObjectStore;
 
     /// A hovered WMO GameObject lights its WMO group parts and leaves its M2 doodad props
     /// unhighlighted (`0x7964a0`), and a type-33 building lights only in GO state 1 (`0x70ca90`),

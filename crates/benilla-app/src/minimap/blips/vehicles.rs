@@ -10,10 +10,10 @@ use benilla_assets::coords::bevy_to_wow;
 
 use benilla_protocol::messages::OwnerFallback;
 
-use crate::net::ObjectStore;
 use crate::target::UNIT_FLAG_POSSESSED;
 use crate::ui_pass::{UiQuad, UiQuads};
 use crate::vehicle::{Vehicle, VehicleTables};
+use benilla_session::net::ObjectStore;
 
 use super::{BlipCtx, BLIP_BASIS_PX, BLIP_EDGE_RATIO};
 

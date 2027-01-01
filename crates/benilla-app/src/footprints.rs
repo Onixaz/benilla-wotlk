@@ -35,10 +35,10 @@ use bevy::prelude::*;
 use crate::creature_anim::{footfall_side, AnimSoundEvent};
 use crate::entities::Creatures;
 use crate::footfall::{FootfallSwitches, Footfalls};
-use crate::net::NetEntity;
 use crate::sound::footsteps::Footsteps;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_formats::{FootprintParams, FootstepCatalog};
+use benilla_session::net::NetEntity;
 use benilla_world::decal::{DecalFrame, WorldDecal};
 use benilla_world::particles::buffer::EffectVertex;
 use benilla_world::schedule::WorldStage;
@@ -470,7 +470,9 @@ mod tests {
             crate::footfall::tests::fields(&[(benilla_protocol::field::FIELD_PLAYER_FLAGS, 0x10)]);
         world.entity_mut(unit).insert(ghost);
         assert!(!printed(&mut world), "a gate of the handler");
-        world.entity_mut(unit).remove::<crate::net::ObjectStore>();
+        world
+            .entity_mut(unit)
+            .remove::<benilla_session::net::ObjectStore>();
 
         world.resource_mut::<FootfallSwitches>().prints = false;
         assert!(!printed(&mut world), "showfootprints 0");

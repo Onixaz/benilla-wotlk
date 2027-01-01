@@ -18,9 +18,10 @@ use crate::area::AreaTableRes;
 use crate::chr_classes::ChrClassTable;
 use crate::entities::CharCreate;
 use crate::names::NameCache;
-use crate::net::{NetCommands, Objects, SelfGuid};
+use crate::net::Objects;
 use crate::ui_guild::GuildCache;
 use crate::ui_party::GroupState;
+use benilla_session::net::{NetCommands, SelfGuid};
 
 /// `Map.dbc` instance types that run the local pass (`0x6b88cb`, `0x6b88d1`).
 const INSTANCE_TYPE_BATTLEGROUND: u32 = 3;

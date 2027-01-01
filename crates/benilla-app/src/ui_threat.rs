@@ -15,8 +15,9 @@ use bevy::prelude::*;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::{ThreatEntry, ThreatList, UiScript, THREAT_WARNING_EVENTS};
 
-use crate::net::{GuidIndex, NetHandlerApp, ObjectStore, SelfGuid};
+use crate::net::NetHandlerApp;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid};
 
 /// `0x71c3b0`'s sound when the player reaches the highest's threat (`threatPlaySounds`).
 const SOUND_AT_HIGHEST: u32 = 15262;
@@ -553,8 +554,8 @@ mod tests {
             world.insert_resource(SelfGuid(Some(ME)));
             let me = world
                 .spawn((
-                    crate::net::SelfPlayer,
-                    crate::net::Guid(ME),
+                    benilla_session::net::SelfPlayer,
+                    benilla_session::net::Guid(ME),
                     Transform::default(),
                     ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                         (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),

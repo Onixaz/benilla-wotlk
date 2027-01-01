@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::creature_anim::AutoRepeatArmed;
-use crate::net::SelfPlayer;
+use benilla_session::net::SelfPlayer;
 
 const BOW: (u8, u8) = (2, 2);
 const CROSSBOW: (u8, u8) = (2, 18);

@@ -143,8 +143,8 @@ pub(super) fn bind_target_object(ladder: &mut crate::spell::CastLadder, guid: u6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::{ClientCommand, NetCommands};
     use benilla_assets::coords::bevy_to_wow;
+    use benilla_session::net::{ClientCommand, NetCommands};
     use bevy::ecs::system::SystemId;
     use crossbeam_channel::Receiver;
 
@@ -160,8 +160,8 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(NetCommands(tx));
         world.init_resource::<crate::items::Items>();
-        world.init_resource::<crate::net::GuidIndex>();
-        world.insert_resource(crate::net::Reputations::default());
+        world.init_resource::<benilla_session::net::GuidIndex>();
+        world.insert_resource(benilla_session::net::Reputations::default());
         world.init_resource::<crate::spell::PendingCast>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::Cooldowns>();
@@ -525,7 +525,7 @@ mod tests {
             },
         )]));
         world.insert_resource(spells);
-        world.spawn((crate::net::SelfPlayer, GlobalTransform::default()));
+        world.spawn((benilla_session::net::SelfPlayer, GlobalTransform::default()));
         let ally = world
             .spawn(GlobalTransform::from_translation(Vec3::new(40.0, 0.0, 0.0)))
             .id();
@@ -582,13 +582,13 @@ mod tests {
 
         let clicked = |word: u32,
                        commit: crate::spell::cast_send::CastCommit,
-                       corpse: crate::net::ObjectStore,
+                       corpse: benilla_session::net::ObjectStore,
                        distance: f32| {
             let (mut world, rx, id) = fixture();
             world.insert_resource(fx::spells());
             world.insert_resource(fx::factions());
             world.spawn((
-                crate::net::SelfPlayer,
+                benilla_session::net::SelfPlayer,
                 GlobalTransform::default(),
                 fx::caster(1.5),
             ));

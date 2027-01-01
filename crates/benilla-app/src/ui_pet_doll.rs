@@ -46,7 +46,7 @@ pub(crate) fn sync_pet_booth(
 /// The unit's health and power modifiers (`0x71b8d0`, `0x71b960`) for our pet: 1.0
 /// under a hunter (`0x71b99e`, class 3), else its creature record's multipliers, 0.0 uncached.
 pub(crate) fn pet_modifiers(
-    pet: &crate::net::ObjectStore,
+    pet: &benilla_session::net::ObjectStore,
     owner_class: Option<u8>,
     names: &crate::names::NameCache,
 ) -> (f32, f32) {
@@ -65,7 +65,7 @@ mod tests {
     use crate::ui_char::unit_combat_stats;
     use benilla_protocol::messages::{ObjectFields, ObjectType};
 
-    use crate::net::ObjectStore;
+    use benilla_session::net::ObjectStore;
 
     // The UNIT-block field indices the core reads (`benilla_protocol`'s `fields::FIELD_UNIT_*`).
     const BASEATTACKTIME: u16 = benilla_protocol::field::FIELD_UNIT_BASEATTACKTIME;

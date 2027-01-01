@@ -7,7 +7,7 @@ use std::time::Instant;
 use benilla_ui::script::UiScript;
 
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, SelfGuid, SelfPlayer};
+use benilla_session::net::{NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 use super::errors::{first_missing_totem, first_short_reagent};
 use super::{cast_fail, CastFail, Caster, Shown, Spells};
@@ -574,13 +574,13 @@ pub(crate) fn refusal_unit_present(world: &World, guid: u64) -> bool {
         return false;
     }
     let Some(entity) = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid).copied())
     else {
         return false;
     };
     world
-        .get::<crate::net::ObjectStore>(entity)
+        .get::<benilla_session::net::ObjectStore>(entity)
         .is_some_and(|s| s.0.is_unit())
 }
 
@@ -590,12 +590,15 @@ pub(crate) fn play_refusal_fizzle(world: &mut World, spell_id: u32) {
         return;
     };
     let Some(entity) = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid).copied())
     else {
         return;
     };
-    if world.get::<crate::net::ObjectStore>(entity).is_none() {
+    if world
+        .get::<benilla_session::net::ObjectStore>(entity)
+        .is_none()
+    {
         return;
     }
     let sound_id = world.get_resource::<Spells>().and_then(|s| {
@@ -606,10 +609,11 @@ pub(crate) fn play_refusal_fizzle(world: &mut World, spell_id: u32) {
     let Some(sound_id) = sound_id else {
         return;
     };
-    if let Some(mut messages) = world.get_resource_mut::<Messages<crate::net::ServerSoundMessage>>()
+    if let Some(mut messages) =
+        world.get_resource_mut::<Messages<benilla_session::net::ServerSoundMessage>>()
     {
-        messages.write(crate::net::ServerSoundMessage {
-            kind: crate::net::ServerSoundKind::ObjectSound { pushed: false },
+        messages.write(benilla_session::net::ServerSoundMessage {
+            kind: benilla_session::net::ServerSoundKind::ObjectSound { pushed: false },
             sound_id,
             source: Some(entity),
         });
@@ -679,7 +683,7 @@ pub(crate) fn cancel_repeat_on_refusal(
                 .is_some_and(|d| d.casting_cancels_autorepeat())
         {
             if let Some(net) = world.get_resource::<NetCommands>() {
-                let _ = net.0.send(crate::net::ClientCommand::CancelCast {
+                let _ = net.0.send(benilla_session::net::ClientCommand::CancelCast {
                     spell_id: cached,
                     count: 0,
                 });
@@ -889,11 +893,11 @@ mod tests {
     fn the_refusal_fizzle_plays_the_school_sound_on_the_active_player() {
         use bevy::prelude::*;
         let mut world = World::new();
-        world.init_resource::<Messages<crate::net::ServerSoundMessage>>();
-        world.init_resource::<crate::net::GuidIndex>();
-        world.insert_resource(crate::net::SelfGuid(Some(7)));
+        world.init_resource::<Messages<benilla_session::net::ServerSoundMessage>>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
+        world.insert_resource(benilla_session::net::SelfGuid(Some(7)));
         let entity = world
-            .spawn(crate::net::ObjectStore(
+            .spawn(benilla_session::net::ObjectStore(
                 benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_OBJECT_TYPE,
                     0x19,
@@ -901,7 +905,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(7, entity);
         let catalog = benilla_formats::SpellCatalog::from_displays(
@@ -923,7 +927,7 @@ mod tests {
         // Through the refusal display (`0x808200`): the fizzle plays on the active player before the line.
         super::show_refusal_edge(&mut world, super::CastFail::local(133, 0x3c), None);
         let sounds: Vec<_> = world
-            .resource_mut::<Messages<crate::net::ServerSoundMessage>>()
+            .resource_mut::<Messages<benilla_session::net::ServerSoundMessage>>()
             .drain()
             .collect();
         assert_eq!(sounds.len(), 1);
@@ -945,7 +949,7 @@ mod tests {
         world.resource_mut::<super::Spells>().catalog = mute;
         super::show_refusal_edge(&mut world, super::CastFail::local(133, 0x3c), None);
         assert!(world
-            .resource::<Messages<crate::net::ServerSoundMessage>>()
+            .resource::<Messages<benilla_session::net::ServerSoundMessage>>()
             .is_empty());
     }
 }

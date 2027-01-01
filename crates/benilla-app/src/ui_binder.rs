@@ -4,8 +4,8 @@ use benilla_ui::script::{ScriptValue, UiScript};
 use bevy::prelude::*;
 
 use crate::area::AreaTableRes;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 
 /// The latched innkeeper (`0xc9eb20`), set by the binder talk and never cleared.
 #[derive(Resource, Default)]
@@ -178,8 +178,8 @@ pub(crate) mod net {
 
     use bevy::ecs::message::MessageWriter;
 
-    use crate::net::{ServerSoundKind, ServerSoundMessage};
     use benilla_protocol::{SessionEvent, SessionEventKind};
+    use benilla_session::net::{ServerSoundKind, ServerSoundMessage};
 
     use crate::net::NetHandlerApp;
 

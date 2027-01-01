@@ -5,9 +5,9 @@ use benilla_ui::script::{CombatLogEvent, CombatLogInfo, CombatLogSpell, Damage, 
 use bevy::prelude::*;
 
 use crate::names::{NameCache, NameKey};
-use crate::net::{NetCommands, ObjectStore, Reputations};
 use crate::target::ring::Factions;
 use crate::ui_party::{member_assignments, GroupState};
+use benilla_session::net::{NetCommands, ObjectStore, Reputations};
 
 /// `time()` and the client clock at world entry, the timestamp base (`0x7538a0`).
 #[derive(Resource, Default, Clone, Copy)]

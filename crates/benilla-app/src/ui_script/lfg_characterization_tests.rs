@@ -6,12 +6,13 @@ use benilla_protocol::messages::{LfgDungeonReward, LfgPacket, LfgUpdate};
 use benilla_protocol::SessionEvent;
 
 use super::characterization_tests::{pin, Rig, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 /// The commands sent from here on.
 fn tap(rig: &mut Rig) -> crossbeam_channel::Receiver<ClientCommand> {
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rx
 }
 
@@ -194,9 +195,9 @@ fn a_dungeon_finder_packet_in_the_login_burst_outlives_the_initialization() {
 /// `0x5cb900`), then the calendar's pending-invite count (`0x528285` -> `0x5be2a0`).
 #[test]
 fn the_world_entry_asks_in_the_cascade_order_through_the_calendar() {
-    use crate::net::ArenaTeamCommand;
     use benilla_protocol::field::FIELD_PLAYER_FIELD_ARENA_TEAM_INFO_1_1 as TEAM;
     use benilla_protocol::field::FIELD_PLAYER_GUILDID;
+    use benilla_session::net::ArenaTeamCommand;
     use benilla_ui::script::LfgRequest;
 
     let Some((_rig, rx)) = Rig::login_tapped(

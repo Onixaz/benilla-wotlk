@@ -102,7 +102,7 @@ type Flyer = (
 pub(super) fn bump_flight_ceiling(
     time: Res<Time>,
     map: Option<Res<benilla_world::terrain_stream::FacetMap>>,
-    flyers: Query<Flyer, With<crate::net::NetEntity>>,
+    flyers: Query<Flyer, With<benilla_session::net::NetEntity>>,
     vehicles: super::driver::VehicleAnims,
     mut next: Local<Option<std::time::Duration>>,
     mut seq: ResMut<super::PlaySeq>,
@@ -219,7 +219,7 @@ mod tests {
         z: f32,
     ) -> super::Entity {
         use super::*;
-        let net = crate::net::NetEntity {
+        let net = benilla_session::net::NetEntity {
             kind: benilla_protocol::EntityKind::Player,
             display_id: None,
             scale: 1.0,

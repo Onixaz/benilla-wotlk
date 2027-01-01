@@ -108,8 +108,8 @@ fn seated(upper: Option<u16>) -> SeatPose {
 }
 
 /// A living unit on the mount `display`.
-fn mounted_on(display: u32) -> crate::net::ObjectStore {
-    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+fn mounted_on(display: u32) -> benilla_session::net::ObjectStore {
+    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
         (benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID, display),
     ]))
@@ -125,16 +125,16 @@ fn eat_emote() -> crate::sound::EmoteSounds {
 }
 
 /// A living unit in the state emote `id`.
-fn emote_state(id: u32) -> crate::net::ObjectStore {
-    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+fn emote_state(id: u32) -> benilla_session::net::ObjectStore {
+    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
         (benilla_protocol::field::FIELD_UNIT_NPC_EMOTESTATE, id),
     ]))
 }
 
 /// A killed unit.
-fn killed() -> crate::net::ObjectStore {
-    crate::net::ObjectStore(ObjectFields::from_pairs(&[(
+fn killed() -> benilla_session::net::ObjectStore {
+    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
         benilla_protocol::field::FIELD_UNIT_MAXHEALTH,
         100,
     )]))
@@ -303,7 +303,7 @@ impl Rig {
     /// The model goes, and [`Rig::load`] brings it back.
     fn unload(&mut self) {
         self.remove::<AnimDriver>();
-        self.insert(crate::net::NetEntity {
+        self.insert(benilla_session::net::NetEntity {
             kind: benilla_protocol::EntityKind::Unit,
             display_id: Some(1),
             scale: 1.0,
@@ -518,7 +518,7 @@ fn the_displays_model_row_gives_the_flag_and_a_new_display_drops_the_lock() {
     let whole = (1..40_000)
         .find(|&d| cat.plays_whole_body(d))
         .expect("a model with the flag");
-    let shown = |display_id| crate::net::NetEntity {
+    let shown = |display_id| benilla_session::net::NetEntity {
         kind: benilla_protocol::EntityKind::Unit,
         display_id: Some(display_id),
         scale: 1.0,
@@ -810,7 +810,7 @@ fn a_mount_and_a_dismount_cut_any_lock() {
     let field = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
     for lock in [KNOCKDOWN, LIFT_OFF, TO_FLY] {
         let mount = |display| {
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (field, display),
             ]))
@@ -844,7 +844,7 @@ fn a_flinch_shows_over_a_knockdown() {
                 .world_mut()
                 .resource_mut::<crate::names::NameCache>();
             names.insert_creature(ENTRY, row);
-            rig.insert(crate::net::ObjectStore(
+            rig.insert(benilla_session::net::ObjectStore(
                 benilla_protocol::ObjectFields::from_pairs(&[
                     (3, ENTRY),
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
@@ -1310,7 +1310,7 @@ fn a_ride_loop_closes_its_vehicles_base_until_its_passenger_leaves() {
 fn an_anim_asked_for_while_the_model_loads_plays_once_when_it_is_in() {
     for moving in [false, true] {
         let mut rig = Rig::new();
-        rig.insert(crate::net::NetEntity {
+        rig.insert(benilla_session::net::NetEntity {
             kind: benilla_protocol::EntityKind::Unit,
             display_id: Some(1),
             scale: 1.0,
@@ -1541,7 +1541,7 @@ fn passenger(upper: Option<u16>) -> Rig {
 fn a_seated_passengers_idles_take_its_torso() {
     use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_EMOTESTATE};
     let fields = |field, value| {
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (FIELD_UNIT_HEALTH, 100),
             (field, value),
         ]))
@@ -1701,10 +1701,9 @@ fn a_seats_upper_anim_without_a_lower_one_takes_the_base() {
     rig.app.insert_resource(crate::sound::EmoteSounds(
         benilla_formats::EmoteSoundCatalog::default().with_row(7, EAT.into(), 0),
     ));
-    rig.insert(crate::net::ObjectStore(ObjectFields::from_pairs(&[
-        (FIELD_UNIT_HEALTH, 100),
-        (FIELD_UNIT_NPC_EMOTESTATE, 7),
-    ])));
+    rig.insert(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+        &[(FIELD_UNIT_HEALTH, 100), (FIELD_UNIT_NPC_EMOTESTATE, 7)],
+    )));
     assert_eq!((rig.base(), rig.torso()), (Some(EAT), None));
 
     let mut rig = board();
@@ -1758,7 +1757,7 @@ fn a_seated_passengers_stand_state_takes_its_torso() {
 fn a_seated_passengers_looping_pick_ends_with_its_passes() {
     use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_EMOTESTATE};
     let emote = |state| {
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (FIELD_UNIT_HEALTH, 100),
             (FIELD_UNIT_NPC_EMOTESTATE, state),
         ]))
@@ -1780,7 +1779,7 @@ fn a_seated_passengers_looping_pick_ends_with_its_passes() {
 fn a_pick_with_no_anim_clears_a_seated_passengers_torso() {
     use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_NPC_EMOTESTATE};
     let fields = |field, value| {
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (FIELD_UNIT_HEALTH, 100),
             (field, value),
         ]))
@@ -1831,7 +1830,7 @@ fn a_pick_with_no_anim_clears_a_seated_passengers_torso() {
 fn a_re_pick_leaves_a_seated_looters_kneel() {
     use benilla_protocol::field::{FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH};
     let mut rig = passenger(None);
-    let looting = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+    let looting = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
         (FIELD_UNIT_HEALTH, 100),
         (FIELD_UNIT_FLAGS, 0x400),
     ]));
@@ -2273,7 +2272,7 @@ fn our_melee_enter_keeps_a_running_swing() {
 fn a_passenger_killed_in_its_seat_dies_as_it_leaves() {
     use crate::vehicle::{Passenger, SEATED};
     let killed = |flags2| {
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_FLAGS_2, flags2),
         ]))
@@ -2331,7 +2330,7 @@ fn a_seated_feign_or_dead_stand_state_lies_down_in_its_seat() {
     let unit = |health, more: &[(u16, u32)]| {
         let mut fields = vec![(FIELD_UNIT_MAXHEALTH, 100), (FIELD_UNIT_HEALTH, health)];
         fields.extend(more);
-        crate::net::ObjectStore(ObjectFields::from_pairs(&fields))
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&fields))
     };
     let bit = (FIELD_UNIT_DYNAMIC_FLAGS, 0x20);
     let feign = [bit, (FIELD_UNIT_FLAGS_2, 1)];
@@ -2375,7 +2374,7 @@ fn our_loot_and_a_kit_of_one_pass_take_the_base_in_arrival_order() {
     let looter = |kneels| {
         let mut rig = Rig::with_clips(&[(LOOT, 1.0, false)]);
         rig.app.insert_resource(LootKneel(kneels));
-        rig.insert(crate::net::SelfPlayer);
+        rig.insert(benilla_session::net::SelfPlayer);
         if kneels {
             rig.packet(ALWAYS, ());
             rig.app.update();
@@ -3076,7 +3075,7 @@ fn a_channels_cast_anim_goes_up_over_a_live_torso() {
     rig.play(WAVE);
     rig.moves(MoveFlags::empty());
     rig.insert((
-        crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL, 20793),
         ])),
@@ -3386,7 +3385,7 @@ fn a_state_kits_tier_row_takes_over_its_raw_anims_time() {
         rig.play(playing);
         advance(&mut rig.app, 500);
         rig.insert((
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_BYTES_1, 1 << 24),
             ])),
@@ -3705,7 +3704,7 @@ fn a_state_kits_anim_on_the_torso_stows_by_its_own_row() {
 fn a_channels_hold_never_goes_to_a_movers_torso() {
     let channels = |anim_id| {
         (
-            crate::net::ObjectStore(ObjectFields::from_pairs(&[
+            benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL, 20793),
             ])),
@@ -3750,7 +3749,7 @@ const POSES: [(u16, f32, bool); 6] = [
 fn posed(stand: u8, own: bool) -> Rig {
     let mut rig = Rig::with_clips(&POSES);
     if own {
-        rig.insert(crate::net::SelfPlayer);
+        rig.insert(benilla_session::net::SelfPlayer);
     } else {
         rig.remove::<MovementState>();
         rig.insert(emote_state(0));
@@ -3771,8 +3770,8 @@ fn pose(rig: &mut Rig, stand: u8, own: bool) {
 }
 
 /// A living unit's fields in the stand state `stand`.
-fn unit_in(stand: u8) -> crate::net::ObjectStore {
-    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+fn unit_in(stand: u8) -> benilla_session::net::ObjectStore {
+    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
         (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
         (benilla_protocol::field::FIELD_UNIT_BYTES_1, stand.into()),
     ]))

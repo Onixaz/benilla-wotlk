@@ -9,8 +9,8 @@ use bevy::prelude::*;
 
 use benilla_protocol::messages::PetSpells;
 
-use crate::net::{GuidIndex, ObjectStore};
 use crate::spell::Cooldowns;
+use benilla_session::net::{GuidIndex, ObjectStore};
 
 mod bar;
 mod drain;
@@ -132,9 +132,9 @@ pub(crate) struct PetUnit<'w, 's> {
     index: Res<'w, GuidIndex>,
     stores: Query<'w, 's, &'static ObjectStore>,
     auras: Query<'w, 's, &'static crate::unit_auras::UnitAuras>,
-    self_guid: Res<'w, crate::net::SelfGuid>,
+    self_guid: Res<'w, benilla_session::net::SelfGuid>,
     /// Our seat, whose vehicle is the transport the predicate asks after.
-    seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<crate::net::SelfPlayer>>,
+    seat: Query<'w, 's, &'static crate::vehicle::Passenger, With<benilla_session::net::SelfPlayer>>,
     /// The pet's own seat and `SummonProperties.dbc`, the active test's reads (`0x802ce8`, `0x802d6e`).
     seats: Query<'w, 's, &'static crate::vehicle::Passenger>,
     summons: Option<Res<'w, crate::spell::SummonSlots>>,

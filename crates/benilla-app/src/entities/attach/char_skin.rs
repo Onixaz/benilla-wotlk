@@ -6,8 +6,8 @@ use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
 use super::super::frame_scene::CreatureDress;
-use crate::net::{NetEntity, ObjectStore};
 use benilla_assets::materials::WowModelMaterial;
+use benilla_session::net::{NetEntity, ObjectStore};
 
 use super::super::skin_composite::BodyAtlas;
 use super::super::{DisplayModel, EntityPart, SkinComposites, SkinKey, SkinSections};

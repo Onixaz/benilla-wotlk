@@ -767,9 +767,9 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
     }
     // `$WOW_HOST` is the session's realmlist, which a test run must never write into the file.
     if set("WOW_HOST") {
-        let v = world.get_resource::<crate::realmlist::Realmlist>();
+        let v = world.get_resource::<benilla_session::realmlist::Realmlist>();
         out.push((
-            crate::realmlist::CVAR_REALMLIST,
+            benilla_session::realmlist::CVAR_REALMLIST,
             v.map(|r| r.address().to_string()),
         ));
     }
@@ -1525,7 +1525,7 @@ mod tests {
         // A string row reaches its knob; a value that is not an address leaves the knob alone.
         apply(&mut app, "realmList", "logon.example.org:3724");
         assert_eq!(
-            res::<crate::realmlist::Realmlist>(&app).address(),
+            res::<benilla_session::realmlist::Realmlist>(&app).address(),
             "logon.example.org:3724"
         );
         apply(
@@ -1534,12 +1534,12 @@ mod tests {
             r#"SET realmlist "elsewhere.example.org""#,
         );
         assert_eq!(
-            res::<crate::realmlist::Realmlist>(&app).address(),
+            res::<benilla_session::realmlist::Realmlist>(&app).address(),
             "elsewhere.example.org"
         );
         apply(&mut app, "realmList", "not an address");
         assert_eq!(
-            res::<crate::realmlist::Realmlist>(&app).address(),
+            res::<benilla_session::realmlist::Realmlist>(&app).address(),
             "elsewhere.example.org",
             "a known key with a bad value is consumed, and the resource keeps its truth",
         );
@@ -2189,8 +2189,8 @@ mod tests {
             // Literal, not Default: RenderScale::default() reads $WOW_RENDER_SCALE.
             .insert_resource(RenderScale(1.0))
             // Literal: `Realmlist::default()` reads `$WOW_HOST`.
-            .insert_resource(crate::realmlist::Realmlist::unpinned(
-                crate::realmlist::DEFAULT_REALMLIST,
+            .insert_resource(benilla_session::realmlist::Realmlist::unpinned(
+                benilla_session::realmlist::DEFAULT_REALMLIST,
             ))
             .init_resource::<crate::ui_guild::GuildMemberNotify>()
             .init_resource::<crate::ui_trade::BlockTrades>()
@@ -2305,8 +2305,8 @@ mod tests {
     /// reach the file through the registry's dirty/compose path.
     #[test]
     fn entering_the_world_survives_the_quit_and_comes_back_selected() {
-        use crate::char_select::{ClientState, Roster};
         use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
+        use benilla_session::char_select::{ClientState, Roster};
         let _l = ENV_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2330,12 +2330,13 @@ mod tests {
         app.add_plugins(bevy::state::app::StatesPlugin);
         crate::char_select::add_test_systems(&mut app, tx);
         app.update(); // Startup loads the (absent) file; the first Update seeds the VM table
-        app.world_mut().write_message(crate::net::CharListMessage {
-            characters: roster(),
-            realm: None,
-            cause: benilla_protocol::RosterCause::Park,
-            epoch: 0,
-        });
+        app.world_mut()
+            .write_message(benilla_session::net::CharListMessage {
+                characters: roster(),
+                realm: None,
+                cause: benilla_protocol::RosterCause::Park,
+                epoch: 0,
+            });
         app.update();
         app.world_mut().resource_mut::<Roster>().pending_pick = Some(3); // guid 3 = row 2
         app.update();
@@ -2354,16 +2355,17 @@ mod tests {
         app.add_plugins(bevy::state::app::StatesPlugin);
         crate::char_select::add_test_systems(&mut app, tx);
         app.update();
-        app.world_mut().write_message(crate::net::CharListMessage {
-            characters: roster(),
-            realm: None,
-            cause: benilla_protocol::RosterCause::Park,
-            epoch: 0,
-        });
+        app.world_mut()
+            .write_message(benilla_session::net::CharListMessage {
+                characters: roster(),
+                realm: None,
+                cause: benilla_protocol::RosterCause::Park,
+                epoch: 0,
+            });
         app.update();
 
         assert_eq!(
-            res::<Cvars>(&app).get(crate::char_select::CVAR_LAST_CHARACTER),
+            res::<Cvars>(&app).get(benilla_session::char_select::CVAR_LAST_CHARACTER),
             Some("2"),
             "the second launch must read the SAME row back, which the stock screen selects",
         );
@@ -2468,8 +2470,11 @@ mod tests {
         );
         // A default `realmlist::normalize` rejects would ship a client that cannot dial.
         assert_eq!(
-            crate::realmlist::normalize(default_of(crate::realmlist::CVAR_REALMLIST)).as_deref(),
-            Some(crate::realmlist::DEFAULT_REALMLIST),
+            benilla_session::realmlist::normalize(default_of(
+                benilla_session::realmlist::CVAR_REALMLIST
+            ))
+            .as_deref(),
+            Some(benilla_session::realmlist::DEFAULT_REALMLIST),
         );
     }
 

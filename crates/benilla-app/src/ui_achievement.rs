@@ -18,9 +18,10 @@ use benilla_ui::script::{
     CriteriaWire,
 };
 
-use crate::char_select::ClientState;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp, SelfGuid};
+use crate::net::NetHandlerApp;
+use benilla_session::char_select::ClientState;
+use benilla_session::net::{ClientCommand, NetCommands, SelfGuid};
 
 /// The achievement tables, absent when the client data failed to load.
 #[derive(Resource, Clone)]

@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use benilla_formats::ShapeshiftForm;
 
 use crate::names::NameCache;
-use crate::net::ObjectStore;
 use crate::ui_action::Spells;
+use benilla_session::net::ObjectStore;
 
 /// What the resolver reads beside the unit's own fields: the creature template cache and the
 /// form table. A source that is absent resolves nothing at its stage.

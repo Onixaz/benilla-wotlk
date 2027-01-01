@@ -132,7 +132,7 @@ fn fire_probe_exit(
         info!("probe-exit: {at}s elapsed — exiting");
         probe.fired = true;
         // A broken wire rule fails an unattended run.
-        let code = crate::net::wire_audit::exit_code();
+        let code = benilla_session::net::wire_audit::exit_code();
         // A stretch that reached no verdict by its timeout failed.
         let code = if super::stretch::active() {
             super::stretch::exit_code(code)

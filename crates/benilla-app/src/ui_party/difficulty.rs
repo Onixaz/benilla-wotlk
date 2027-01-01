@@ -8,8 +8,8 @@ use benilla_protocol::messages::DifficultySet;
 use bevy::prelude::*;
 
 use super::{GroupState, GROUPTYPE_RAID};
-use crate::net::ClientCommand;
 use crate::ui_action::{FillArg, Spells, UiError};
+use benilla_session::net::ClientCommand;
 
 /// `SPELL_EFFECT_SUMMON_RAF_FRIEND`, the `Effect[0]` that makes a spell `[0xbe7d88]` (`0x5420bf`).
 pub(super) const SPELL_EFFECT_SUMMON_RAF_FRIEND: u32 = 152;

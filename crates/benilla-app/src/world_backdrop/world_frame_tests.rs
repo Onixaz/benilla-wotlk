@@ -577,7 +577,7 @@ fn creature(rig: &mut Rig, right: f32) {
     rig.run(3);
     // The model's box and sphere, which the culls judge a unit by (`0x780240`).
     let world = rig.app.world_mut();
-    let mut units = world.query::<(Entity, &crate::net::Guid)>();
+    let mut units = world.query::<(Entity, &benilla_session::net::Guid)>();
     let (npc, _) = units
         .iter(world)
         .find(|(_, guid)| guid.0 == NPC)
@@ -593,7 +593,7 @@ fn creature(rig: &mut Rig, right: f32) {
 /// The creature's place, after `to` moves it.
 fn creature_at(rig: &mut Rig, to: Option<Vec3>) -> Vec3 {
     let world = rig.app.world_mut();
-    let mut units = world.query::<(&crate::net::Guid, &mut Transform)>();
+    let mut units = world.query::<(&benilla_session::net::Guid, &mut Transform)>();
     let (_, mut at) = units
         .iter_mut(world)
         .find(|(guid, _)| guid.0 == NPC)
@@ -872,7 +872,9 @@ fn a_loading_speaker_walks_away_from_its_bubble() {
     creature(&mut rig, 0.0);
     rig.app.insert_resource(Loading(false)).add_systems(
         crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
-        |loading: Res<Loading>, units: Query<(Entity, &crate::net::Guid)>, mut c: Commands| {
+        |loading: Res<Loading>,
+         units: Query<(Entity, &benilla_session::net::Guid)>,
+         mut c: Commands| {
             for (unit, _) in units.iter().filter(|u| loading.0 && u.1 .0 == NPC) {
                 c.entity(unit).remove::<crate::entities::VisualAttached>();
             }

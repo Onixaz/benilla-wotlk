@@ -5,8 +5,8 @@
 
 use bevy::prelude::*;
 
-use crate::net::{ActiveMover, FieldChanged};
 use benilla_assets::WorldAssets;
+use benilla_session::net::{ActiveMover, FieldChanged};
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{play_kit_ext, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};

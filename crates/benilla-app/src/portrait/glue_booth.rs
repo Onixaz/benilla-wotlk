@@ -2766,7 +2766,10 @@ mod tests {
         assert_eq!(body.net.display_id, Some(49));
         assert_eq!(unit.get::<FrameLook>(), Some(&look));
         assert_eq!(unit.get::<FrameClock>(), Some(&FrameClock::Live));
-        assert!(!unit.contains::<crate::net::NetEntity>(), "no world object");
+        assert!(
+            !unit.contains::<benilla_session::net::NetEntity>(),
+            "no world object"
+        );
         assert_eq!(
             app.world().get::<Children>(root).map(|c| c.len()),
             Some(1),

@@ -142,7 +142,7 @@ fn queue_wobble(
     rig: Res<super::CameraControl>,
     binds: Option<Res<crate::bindings::BindingsState>>,
     mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
-    body: Query<&crate::net::ObjectStore, With<crate::net::Embodied>>,
+    body: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::Embodied>>,
     hold: crate::vehicle::MoverHold,
 ) -> bool {
     // The display update takes the active player (`0x4f8731`-`0x4f874e`): our own body.

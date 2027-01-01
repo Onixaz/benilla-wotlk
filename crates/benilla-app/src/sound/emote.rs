@@ -9,9 +9,9 @@ use benilla_formats::EmoteSoundCatalog;
 use benilla_protocol::messages::ObjectType;
 
 use crate::entities::{AttachPoints, Creatures};
-use crate::net::{ActiveMover, ObjectStore, SelfGuid, SelfPlayer};
 use crate::spell::group_relation::GroupRoster;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::{ActiveMover, ObjectStore, SelfGuid, SelfPlayer};
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{
@@ -499,7 +499,7 @@ mod tests {
         voice: Schedule,
         cheer: u32,
         kit: u32,
-        _sent: crossbeam_channel::Receiver<crate::net::ClientCommand>,
+        _sent: crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
     }
 
     impl Heard {
@@ -533,7 +533,7 @@ mod tests {
                 )
                 .unwrap();
             world.insert_non_send_resource(script);
-            world.init_resource::<Messages<crate::net::EmoteMessage>>();
+            world.init_resource::<Messages<benilla_session::net::EmoteMessage>>();
             world.init_resource::<crate::creature_anim::PlaySeq>();
             world.init_resource::<crate::ui_social::SocialState>();
             let me = world.spawn(ObjectStore::default()).id();
@@ -546,7 +546,7 @@ mod tests {
                     Transform::default(),
                 ))
                 .id();
-            let mut index = world.resource_mut::<crate::net::GuidIndex>();
+            let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
             index.0.insert(ME, me);
             index.0.insert(ANN, ann);
             world.resource_mut::<SelfGuid>().0 = Some(ME);

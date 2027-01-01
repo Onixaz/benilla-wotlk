@@ -53,7 +53,7 @@ pub(super) fn seed_realm_list(world: &mut World, mut step: Local<u8>) {
             }
         }
         2 => {
-            world.write_message(crate::net::RealmListMessage {
+            world.write_message(benilla_session::net::RealmListMessage {
                 realms: fixture(),
                 failed: false,
             });

@@ -5,8 +5,8 @@
 use bevy::prelude::*;
 
 use super::{QuestLog, QuestLogMarks};
-use crate::net::NetCommands;
 use crate::poi_marker::PoiMarker;
+use benilla_session::net::NetCommands;
 
 /// The selection setter's point half: the shown point cleared (`0x5dffbf`), then `quest`'s shown.
 pub(super) fn select(world: &mut World, clear: bool, quest: u32) {

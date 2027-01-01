@@ -101,11 +101,12 @@ pub(crate) struct StockFeed {
 pub(crate) fn feed_stock_glue_preview(
     script: Option<NonSend<benilla_ui::script::UiScript>>,
     mgr: Res<GlueMgr>,
-    state: Option<Res<State<crate::char_select::ClientState>>>,
+    state: Option<Res<State<benilla_session::char_select::ClientState>>>,
     mut preview: ResMut<GluePreview>,
     mut feed: Local<super::VmMemo<StockFeed>>,
 ) {
-    let in_world = state.is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+    let in_world =
+        state.is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld);
     let script = script
         .as_deref()
         .filter(|s| s.vm_kind() == VmKind::Glue && !in_world);

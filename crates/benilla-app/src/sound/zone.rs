@@ -14,9 +14,9 @@ use kira::sound::FromFileError;
 
 use benilla_formats::{AreaSoundCatalog, Chain};
 
-use crate::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
+use benilla_session::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_world::lighting::GameClock;
 
 use super::advanced::AdvancedSounds;
@@ -114,10 +114,10 @@ pub(super) struct ScreenEffectInput<'w, 's> {
         'w,
         's,
         (
-            &'static crate::net::ObjectStore,
+            &'static benilla_session::net::ObjectStore,
             Option<&'static crate::unit_auras::UnitAuras>,
         ),
-        With<crate::net::SelfPlayer>,
+        With<benilla_session::net::SelfPlayer>,
     >,
 }
 
@@ -1658,8 +1658,8 @@ fn server_sounds(
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
     transforms: Query<&Transform, Without<Camera3d>>,
-    movers: Query<(), With<crate::net::ActiveMover>>,
-    net_objects: Query<&crate::net::NetEntity>,
+    movers: Query<(), With<benilla_session::net::ActiveMover>>,
+    net_objects: Query<&benilla_session::net::NetEntity>,
 ) {
     if msgs.is_empty() {
         return;
@@ -1985,11 +1985,11 @@ pub(super) fn plugin(app: &mut App) {
                 .in_set(crate::game_loop::NetStep::Startup),
         )
         .add_systems(
-            OnEnter(crate::char_select::ClientState::InWorld),
+            OnEnter(benilla_session::char_select::ClientState::InWorld),
             reset_intro_cooldowns,
         )
         .add_systems(
-            OnExit(crate::char_select::ClientState::InWorld),
+            OnExit(benilla_session::char_select::ClientState::InWorld),
             leave_world,
         );
 }
@@ -2074,10 +2074,10 @@ mod tests {
         start_bed, stop_lua_music, stop_world_soundscape, OpenedBed, ZoneAudio, AURA_SCREEN_EFFECT,
         SCREEN_EFFECT_GHOST, SCREEN_EFFECT_INVIS_VISION,
     };
-    use crate::net::{ServerSoundKind, ServerSoundMessage};
     use crate::sound::kit::{placement, SoundKits};
     use crate::sound::mixer;
     use crate::sound::zone_slots::{DesiredMusic, ZoneSoundSlots};
+    use benilla_session::net::{ServerSoundKind, ServerSoundMessage};
     use bevy::prelude::{Vec3, World};
     use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
     use kira::sound::{FromFileError, PlaybackState};

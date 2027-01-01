@@ -17,9 +17,9 @@ use benilla_ui::script::{TownKind, TownType};
 use crate::creature_type::CreatureTypeSources;
 use crate::go_templates::GameObjectTemplates;
 use crate::names::NameCache;
-use crate::net::{GuidIndex, NetEntity, ObjectStore, Reputations};
 use crate::target::Factions;
 use crate::ui_pass::{UiQuad, UiQuads, UvRect};
+use benilla_session::net::{GuidIndex, NetEntity, ObjectStore, Reputations};
 
 use super::{
     party_member_pos, BlipCtx, BlipHit, HoverName, ObjectBlipHit, ObjectHover, TrackedCandidates,

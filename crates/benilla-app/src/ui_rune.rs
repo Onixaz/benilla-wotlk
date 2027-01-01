@@ -10,8 +10,9 @@ use benilla_formats::SpellRuneCostCatalog;
 use benilla_protocol::{ObjectFields, SessionEvent, SessionEventKind};
 use benilla_ui::script::{RuneChange, RuneEvent, RuneRegen, RuneState, ScriptValue};
 
-use crate::net::{NetHandlerApp, ObjectStore, SelfGuid, SelfPlayer};
+use crate::net::NetHandlerApp;
 use crate::ui_action::Spells;
+use benilla_session::net::{ObjectStore, SelfGuid, SelfPlayer};
 
 /// `castFlags` the start and go handlers require before predicting runes (`0x806742`,
 /// `0x806766`): the caster's power left, and the rune block.
@@ -60,7 +61,7 @@ impl Plugin for UiRunePlugin {
             .add_systems(Startup, load_rune_costs.after(AssetSet::Open))
             // A game start runs the rune table's init (`0x52b550` -> `0x5edef0`).
             .add_systems(
-                OnEnter(crate::char_select::ClientState::InWorld),
+                OnEnter(benilla_session::char_select::ClientState::InWorld),
                 |mut runes: ResMut<Runes>| runes.state.initialize_game(),
             )
             // The UI idle's power regen ticks the runes each frame (`0x52b21a` -> `0x5196f0` ->

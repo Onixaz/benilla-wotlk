@@ -195,7 +195,7 @@ fn a_fresh_sitter_under_a_state_kit_sits_as_it_leaves() {
         app.world_mut().entity_mut(unit).insert((
             unit_in(1),
             state_kit(kit, 0),
-            crate::net::FreshSpawn,
+            benilla_session::net::FreshSpawn,
         ));
         app.update();
         let mut rig = Rig {

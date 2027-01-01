@@ -138,9 +138,9 @@ pub(crate) fn read_loot_frame(world: &mut bevy::prelude::World) {
 
 /// The streamed units and objects other than us, as the probes' scan reads them.
 pub(crate) type Seen = Vec<(
-    crate::net::Guid,
-    crate::net::NetEntity,
-    crate::net::ObjectStore,
+    benilla_session::net::Guid,
+    benilla_session::net::NetEntity,
+    benilla_session::net::ObjectStore,
     bevy::prelude::Transform,
 )>;
 
@@ -149,21 +149,23 @@ pub(crate) fn seen(world: &mut bevy::prelude::World) -> Seen {
     use bevy::prelude::*;
     world
         .query_filtered::<(
-            &crate::net::Guid,
-            &crate::net::NetEntity,
-            &crate::net::ObjectStore,
+            &benilla_session::net::Guid,
+            &benilla_session::net::NetEntity,
+            &benilla_session::net::ObjectStore,
             &Transform,
-        ), Without<crate::net::SelfPlayer>>()
+        ), Without<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .map(|(g, n, s, t)| (*g, *n, s.clone(), *t))
         .collect()
 }
 
 /// Our store this frame, `None` before we are in the world.
-pub(crate) fn self_store(world: &mut bevy::prelude::World) -> Option<crate::net::ObjectStore> {
+pub(crate) fn self_store(
+    world: &mut bevy::prelude::World,
+) -> Option<benilla_session::net::ObjectStore> {
     use bevy::prelude::*;
     world
-        .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+        .query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .cloned()
@@ -173,7 +175,7 @@ pub(crate) fn self_store(world: &mut bevy::prelude::World) -> Option<crate::net:
 pub(crate) fn in_world(world: &mut bevy::prelude::World) -> bool {
     use bevy::prelude::*;
     world
-        .query_filtered::<(), With<crate::net::SelfPlayer>>()
+        .query_filtered::<(), With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .is_some()

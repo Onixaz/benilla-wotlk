@@ -24,7 +24,9 @@ use bevy::prelude::*;
 
 use crate::login::LoginIntent;
 use crate::names::NameCache;
-use crate::net::{EnteredWorldMessage, ObjectStore, SelfGuid, SelfPlayer, ServerSaidMessage};
+use benilla_session::net::{
+    EnteredWorldMessage, ObjectStore, SelfGuid, SelfPlayer, ServerSaidMessage,
+};
 
 /// `PLAYER_FLAGS_GM`: the body carries the faction-35 re-template.
 const PLAYER_FLAGS_GM: u32 = 0x0000_0008;
@@ -414,7 +416,7 @@ mod tests {
         let run = |account: &str| -> (Vec<String>, ShieldReport, ShieldReport) {
             let mut app = App::new();
             let (tx, rx) = crossbeam_channel::unbounded();
-            app.insert_resource(crate::net::NetCommands(tx))
+            app.insert_resource(benilla_session::net::NetCommands(tx))
                 .init_resource::<ProbeShield>()
                 .init_resource::<Time>()
                 .init_resource::<NameCache>()
@@ -439,7 +441,7 @@ mod tests {
             let typed: Vec<String> = rx
                 .try_iter()
                 .filter_map(|c| match c {
-                    crate::net::ClientCommand::Chat { text, .. } => {
+                    benilla_session::net::ClientCommand::Chat { text, .. } => {
                         Some(String::from_utf8_lossy(&text).into_owned())
                     }
                     _ => None,

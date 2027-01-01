@@ -62,20 +62,20 @@ pub(crate) fn drive_fx_view(
             pos.y += req.up;
             return commands
                 .spawn((
-                    crate::net::Guid(FXVIEW_UNIT_GUID),
-                    crate::net::NetEntity {
+                    benilla_session::net::Guid(FXVIEW_UNIT_GUID),
+                    benilla_session::net::NetEntity {
                         kind: benilla_protocol::EntityKind::Unit,
                         display_id: Some(display),
                         scale: req.scale,
                     },
-                    crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(
-                        &[
+                    benilla_session::net::ObjectStore(
+                        benilla_protocol::messages::ObjectFields::from_pairs(&[
                             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100), // UNIT_FIELD_HEALTH
                             (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100), // UNIT_FIELD_MAXHEALTH
                             (benilla_protocol::field::FIELD_UNIT_LEVEL, 60), // UNIT_FIELD_LEVEL
                             (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 35), // UNIT_FIELD_FACTIONTEMPLATE: friendly, no combat pose
-                        ],
-                    )),
+                        ]),
+                    ),
                     Transform::from_translation(pos)
                         .with_rotation(Quat::from_rotation_y(req.yaw_deg.to_radians())),
                     Visibility::default(),
@@ -94,19 +94,21 @@ pub(crate) fn drive_fx_view(
             pos.y += req.up;
             return commands
                 .spawn((
-                    crate::net::Guid(FXVIEW_GO_GUID),
-                    crate::net::NetEntity {
+                    benilla_session::net::Guid(FXVIEW_GO_GUID),
+                    benilla_session::net::NetEntity {
                         kind: benilla_protocol::EntityKind::GameObject,
                         display_id: Some(display),
                         scale: req.scale,
                     },
-                    crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(
-                        // `GAMEOBJECT_BYTES_1`: the state in byte 0, the type in byte 1.
-                        &[(
-                            benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
-                            (req.go_state & 0xff) | (req.go_type & 0xff) << 8,
-                        )],
-                    )),
+                    benilla_session::net::ObjectStore(
+                        benilla_protocol::messages::ObjectFields::from_pairs(
+                            // `GAMEOBJECT_BYTES_1`: the state in byte 0, the type in byte 1.
+                            &[(
+                                benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                                (req.go_state & 0xff) | (req.go_type & 0xff) << 8,
+                            )],
+                        ),
+                    ),
                     Transform::from_translation(pos)
                         .with_rotation(Quat::from_rotation_y(req.yaw_deg.to_radians())),
                     Visibility::default(),

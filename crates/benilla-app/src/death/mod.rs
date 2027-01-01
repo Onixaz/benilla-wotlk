@@ -9,9 +9,10 @@ use bevy::prelude::*;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_ui::script::{DeathAction, ScriptValue, UiScript};
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
 use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 pub(crate) mod net;
 pub(crate) use net::resurrect_name_callback;
@@ -175,7 +176,7 @@ pub(crate) struct DeathView<'w, 's> {
     me_at: Query<'w, 's, &'static Transform, (With<SelfPlayer>, With<ObjectStore>)>,
     /// Where each held object stands, which the spirit-healer reach measures to.
     places: Query<'w, 's, (&'static ObjectStore, &'static Transform)>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     /// Our mover, whose flags `IsFalling` tests.
     player: Option<Res<'w, crate::player::Player>>,
     objects: Option<Objects<'w, 's>>,
@@ -527,7 +528,7 @@ fn on_death(guid: u64, fields: &benilla_protocol::ObjectFields, dead_flag: bool,
             *swing = crate::creature_anim::SwingFlags::default();
         }
         let mine = world
-            .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+            .query_filtered::<Entity, With<benilla_session::net::SelfPlayer>>()
             .iter(world)
             .next();
         if let Some(e) = mine {
@@ -558,7 +559,7 @@ pub(crate) fn death_anim(world: &mut World, guid: u64) {
 /// The death anim's sounds: the cry (`0x756220`) and the body loop's stop (`0x756227`).
 fn death_cry(world: &mut World, guid: u64) {
     let unit = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid).copied());
     let Some((entity, store)) = unit.and_then(|e| Some((e, world.get::<ObjectStore>(e)?))) else {
         return;
@@ -583,7 +584,7 @@ pub(crate) struct DestroyedDying(pub(crate) u16);
 pub(crate) fn destroyed_dying(world: &mut World, guid: u64, anim: bool) {
     party_member_died(world, guid);
     let unit = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid).copied());
     let Some(entity) = unit.filter(|&e| world.get_entity(e).is_ok()) else {
         return;
@@ -611,7 +612,7 @@ pub(crate) fn destroyed_dying(world: &mut World, guid: u64, anim: bool) {
 /// health, its log, cry and loop stop first (`0x7561ed`), then our own refresh (`0x756238`).
 pub(crate) fn seat_left_dead(world: &mut World, guid: u64) {
     let dead = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid))
         .and_then(|&e| world.get::<ObjectStore>(e))
         .is_some_and(|s| s.0.unit_is_dead());
@@ -620,7 +621,7 @@ pub(crate) fn seat_left_dead(world: &mut World, guid: u64) {
     }
     death_anim(world, guid);
     let own = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .is_some_and(|me| me.0 == Some(guid));
     if let Some(mut ui) = world.get_resource_mut::<UiEvents>().filter(|_| own) {
         refresh_active_player(0, &mut ui);
@@ -635,7 +636,7 @@ pub(crate) fn party_member_died(world: &mut World, guid: u64) {
         .get_resource::<crate::ui_party::GroupState>()
         .is_some_and(|g| g.party_slots().any(|m| m.guid == guid));
     let dead_flag = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|i| i.0.get(&guid))
         .and_then(|&e| world.get::<ObjectStore>(e))
         .is_none_or(|s| s.0.unit_dynamic_flags() & UNIT_DYNFLAG_DEAD != 0);
@@ -871,7 +872,7 @@ pub(crate) fn queue_spirit_healer_talk(commands: &mut Commands, npc: u64) {
 pub(crate) fn spirit_healer_talk_system(
     In(npc): In<u64>,
     self_q: Query<(&ObjectStore, &Transform), With<SelfPlayer>>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     units: Query<(&ObjectStore, &Transform)>,
     mut globals: ResMut<DeathGlobals>,
     mut ui: ResMut<UiEvents>,
@@ -890,7 +891,7 @@ pub(crate) fn spirit_healer_talk_system(
 /// A held unit's `UNIT_FIELD_COMBATREACH` and place.
 pub(crate) fn healer_reach(
     guid: u64,
-    index: &crate::net::GuidIndex,
+    index: &benilla_session::net::GuidIndex,
     units: &Query<(&ObjectStore, &Transform)>,
 ) -> Option<(f32, Vec3)> {
     let (store, t) = units.get(*index.0.get(&guid)?).ok()?;
@@ -995,7 +996,7 @@ pub(crate) fn corpse_transport_guid(transport: u32) -> u64 {
 /// every 30 s, and the last answer's position and facing carry the point.
 fn resolve_corpse_position(
     mut death_net: ResMut<DeathNet>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     transforms: Query<&Transform>,
     net: Res<NetCommands>,
     time: Res<Time<Real>>,
@@ -1867,7 +1868,7 @@ mod corpse_tests {
                 corpse: Some(cp),
                 ..default()
             })
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<Time<Real>>();
         (app, rx)
     }
@@ -1936,7 +1937,7 @@ mod corpse_tests {
             ])))
             .id();
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(corpse_transport_guid(BOAT), boat);
         app.world_mut()
@@ -1959,8 +1960,8 @@ mod self_res_tests {
 
     use super::{resolve_self_res, self_res_to_spend, SelfRes, SPELL_EFFECT_SELF_RESURRECT};
     use crate::items::Items;
-    use crate::net::{ClientCommand, NetCommands};
     use crate::ui_action::Spells;
+    use benilla_session::net::{ClientCommand, NetCommands};
 
     /// Reincarnation's effect spell, what the server writes into the field.
     const REINCARNATION: u32 = 21169;
@@ -2202,9 +2203,9 @@ mod self_res_tests {
     #[test]
     fn on_death_clears_target_loot_spells_and_repop_on_taxi() {
         use super::{DeathCx, DeathGlobals, DeathNet};
-        use crate::net::{ObjectStore, SelfPlayer};
         use crate::ui_script::live::UiEvents;
         use benilla_protocol::{field, ObjectFields};
+        use benilla_session::net::{ObjectStore, SelfPlayer};
         use bevy::prelude::{Messages, World};
 
         let mut world = World::new();
@@ -2224,9 +2225,9 @@ mod self_res_tests {
         world.init_resource::<crate::spell::ActiveChannel>();
         world.init_resource::<crate::spell::SpellTargeting>();
         world.init_resource::<crate::creature_anim::PlaySeq>();
-        world.init_resource::<crate::net::GuidIndex>();
-        world.init_resource::<crate::net::SelfGuid>();
-        world.init_resource::<crate::net::Reputations>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::SelfGuid>();
+        world.init_resource::<benilla_session::net::Reputations>();
         world.init_resource::<crate::ui_party::GroupState>();
         world.init_resource::<crate::ui_loot::LootState>();
         world.init_resource::<crate::ui_loot::LootLatch>();
@@ -2243,16 +2244,16 @@ mod self_res_tests {
         ]);
         let me_e = world
             .spawn((
-                crate::net::Guid(ME),
+                benilla_session::net::Guid(ME),
                 SelfPlayer,
                 ObjectStore(fields.clone()),
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me_e);
-        world.resource_mut::<crate::net::SelfGuid>().0 = Some(ME);
+        world.resource_mut::<benilla_session::net::SelfGuid>().0 = Some(ME);
         world.resource_mut::<crate::target::Selection>().guid = Some(TARGET);
 
         {

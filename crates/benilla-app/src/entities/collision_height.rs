@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use crate::net::{NetEntity, ObjectStore};
+use benilla_session::net::{NetEntity, ObjectStore};
 
 use super::model_scale::ModelScale;
 use super::Creatures;
@@ -231,8 +231,8 @@ pub(super) fn stamp_collision_heights(
 #[cfg(test)]
 mod native_display {
     use super::prism_display_id;
-    use crate::net::ObjectStore;
     use benilla_protocol::ObjectFields;
+    use benilla_session::net::ObjectStore;
 
     /// `UNIT_FIELD_NATIVEDISPLAYID`, between DISPLAYID (131) and MOUNTDISPLAYID (133).
     const NATIVE: u16 = benilla_protocol::field::FIELD_UNIT_NATIVEDISPLAYID;

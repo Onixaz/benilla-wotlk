@@ -21,11 +21,11 @@ use std::collections::HashMap;
 
 use crate::entities::destructible::{tend_building_defs, BuildingDefs, DestructibleBuilding};
 use crate::entities::GameObjects;
-use crate::net::{FieldChanged, Guid, NetEntity, ObjectStore};
 use crate::transport::DeckPassenger;
 use benilla_protocol::field::{gameobject_state_of, FIELD_GAMEOBJECT_BYTES_1};
 use benilla_protocol::messages::ObjectType;
 use benilla_protocol::EntityKind;
+use benilla_session::net::{FieldChanged, Guid, NetEntity, ObjectStore};
 
 /// GameObject types (`GameObjects.dbc` type ids) the facet query reads by kind.
 const DOOR: u32 = 0;

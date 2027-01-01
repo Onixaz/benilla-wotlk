@@ -3,8 +3,8 @@ use benilla_protocol::messages::ObjectType;
 
 use super::rep_view::RepView;
 use super::*;
-use crate::net::{FactionSlots, GuidIndex, SelfGuid};
 use crate::ui_script::live::UniqueSignals;
+use benilla_session::net::{FactionSlots, GuidIndex, SelfGuid};
 
 /// The pane's bar reads [`RANK_BOUNDS`], the nameplate the rank function: they must agree.
 #[test]
@@ -491,9 +491,14 @@ fn every_reader_takes_the_base_from_the_stores_column() {
 }
 
 /// The sweeps sent since the last call.
-fn reasks(rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> usize {
+fn reasks(rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>) -> usize {
     rx.try_iter()
-        .filter(|c| matches!(c, crate::net::ClientCommand::QuestgiverStatusMultipleQuery))
+        .filter(|c| {
+            matches!(
+                c,
+                benilla_session::net::ClientCommand::QuestgiverStatusMultipleQuery
+            )
+        })
         .count()
 }
 
