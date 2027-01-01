@@ -3,6 +3,7 @@
 use super::*;
 use crate::entity_shade::{EntityShadePlugin, GroundShade};
 use crate::lighting::CharacterAmbient;
+use crate::scene_list::SceneCast;
 use crate::world_unit::WorldUnit;
 use std::time::Duration;
 
@@ -745,10 +746,11 @@ fn a_settled_body_writes_no_light() {
     assert_eq!(writes(&app), settled);
 }
 
+/// Parks a body whose sphere reaches a shadow map.
 fn park(app: &mut App, body: Entity) {
     app.world_mut()
         .entity_mut(body)
-        .insert(crate::rig_anim::AnimParked);
+        .insert((crate::rig_anim::AnimParked, SceneCast(true)));
 }
 
 fn wake(app: &mut App, body: Entity) {
@@ -845,4 +847,49 @@ fn a_still_parked_body_rays_only_when_a_building_streams() {
         frame(&mut app, LONG);
         assert_eq!(standing(&app, body), Standing::Outdoors, "moved {moved}");
     }
+}
+
+/// A parked body that reaches no shadow map casts no ray, and is put where it stands once it does.
+#[test]
+fn a_parked_body_rays_only_while_a_shadow_map_takes_it() {
+    let mut app = world_with_room(None);
+    let (body, _) = body(&mut app, true, GroundShade::default(), Vec3::ZERO);
+    frame(&mut app, LONG);
+    park(&mut app, body);
+    let cast = |app: &mut App, cast| {
+        app.world_mut()
+            .entity_mut(body)
+            .insert(SceneCast(cast))
+            .id()
+    };
+    cast(&mut app, false);
+    go(&mut app, body, OUTSIDE, SHORT);
+    frame(&mut app, LONG);
+    assert_eq!(standing(&app, body), Standing::Indoors, "no map reads it");
+    cast(&mut app, true);
+    frame(&mut app, SHORT);
+    assert_eq!(standing(&app, body), Standing::Outdoors);
+}
+
+/// A parked body is put where it stands again each half yard, however short its steps, and where it
+/// stopped once it wakes.
+#[test]
+fn a_parked_body_rays_again_every_half_yard() {
+    let mut app = world_with_room(None);
+    let at = |x: f32| Vec3::X * x;
+    // The room's wall stands at 10 yd.
+    let (body, _) = body(&mut app, true, GroundShade::default(), at(9.8));
+    frame(&mut app, LONG);
+    park(&mut app, body);
+    go(&mut app, body, at(10.1), SHORT);
+    frame(&mut app, SHORT);
+    assert_eq!(standing(&app, body), Standing::Indoors, "0.3 yd on");
+    go(&mut app, body, at(10.4), SHORT);
+    frame(&mut app, SHORT);
+    assert_eq!(standing(&app, body), Standing::Outdoors, "0.6 yd on");
+    go(&mut app, body, at(9.95), SHORT);
+    frame(&mut app, SHORT);
+    assert_eq!(standing(&app, body), Standing::Outdoors, "0.45 yd back");
+    wake(&mut app, body);
+    assert_eq!(standing(&app, body), Standing::Indoors, "woken");
 }

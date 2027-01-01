@@ -27,6 +27,12 @@ use benilla_assets::materials::WowModelMaterial;
 /// classify and footprint chain every tick, so the MOCV light must never step.
 const RESAMPLE_DIST_SQ: f32 = 1e-4;
 
+/// The same for a parked anchor, half a yard.
+///
+/// Deviation: 12340 links a body again on its every move, in view or not (`0x7804e9`). Out of view
+/// only its shadow shows, which changes maps at most this far past a door.
+const PARKED_RESAMPLE_DIST_SQ: f32 = 0.25;
+
 /// The resident WMO placements, as a change signal: a building streaming in under a standing NPC
 /// must re-light it. Rebuilt each frame by [`crate::terrain_stream`].
 #[derive(Resource, Default)]
@@ -238,7 +244,11 @@ impl InteriorAnchor {
             Some(_) => return true,
             None => (self.last_pos, self.generation),
         };
-        seen != generation || pos.distance_squared(rayed_at) >= RESAMPLE_DIST_SQ
+        let step = match is_parked {
+            true => PARKED_RESAMPLE_DIST_SQ,
+            false => RESAMPLE_DIST_SQ,
+        };
+        seen != generation || pos.distance_squared(rayed_at) >= step
     }
 
     /// Test-only: a settled anchor of that standing.
@@ -647,8 +657,8 @@ pub(crate) fn fold_node_light(
 /// Lights each entity part by where its anchor stands: outside, the scene light × the ramped
 /// intensity byte, or its own probe while it holds an ambient of its own; in a room, the footprint
 /// bake folded into that probe, or the day/night matte. An anchor rays again only when it moves or a
-/// building streams, a parked one for its [`Standing`] alone; its parts are written only when its law
-/// changes, or through [`InteriorReauthor`].
+/// building streams, a parked one for its [`Standing`] alone and only while a shadow map reads that;
+/// its parts are written only when its law changes, or through [`InteriorReauthor`].
 #[allow(clippy::type_complexity)]
 pub fn classify_entity_interior(
     mut commands: Commands,
@@ -679,6 +689,7 @@ pub fn classify_entity_interior(
             Option<&LitEmitters>,
             // A parked rig is out of view: it is rayed for its standing, its light on waking.
             Has<crate::rig_anim::AnimParked>,
+            Option<&crate::scene_list::SceneCast>,
         ),
         Or<(With<LitParts>, With<LitEmitters>)>,
     >,
@@ -709,9 +720,12 @@ pub fn classify_entity_interior(
     {
         let due: Vec<(Entity, crate::wmo_portal::LightAttach, Vec3)> = anchors
             .iter()
-            .filter(|(_, anchor_t, _, state, .., parked)| {
+            .filter(|(_, anchor_t, _, state, .., parked, cast)| {
+                // Deviation: 12340 links every body that moves (`0x7a1bde`). Only the shadow maps
+                // read a parked one's standing, so one that reaches none waits until it does.
+                let read = !parked || cast.is_some_and(|cast| cast.0);
                 state.as_deref().is_none_or(|s| {
-                    s.ray_due(anchor_t.translation(), residency.generation, *parked)
+                    read && s.ray_due(anchor_t.translation(), residency.generation, *parked)
                 })
             })
             .filter(|(_, _, lit_parts, _, _, _, lit_emitters, ..)| {
@@ -755,8 +769,17 @@ pub fn classify_entity_interior(
             }
         }
     }
-    for (anchor, anchor_t, lit_parts, mut state, containment, bake_center, lit_emitters, parked) in
-        &mut anchors
+    for (
+        anchor,
+        anchor_t,
+        lit_parts,
+        mut state,
+        containment,
+        bake_center,
+        lit_emitters,
+        parked,
+        _,
+    ) in &mut anchors
     {
         n_anchors += 1;
         let pos = anchor_t.translation();
