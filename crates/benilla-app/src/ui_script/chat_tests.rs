@@ -365,7 +365,7 @@ fn chat_click_dismisses_a_stuck_spell_but_not_an_item() {
             item_id: 117,
             link: None,
             locked: false,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             cooldown: None,
             readable: false,
             creator: None,

@@ -281,8 +281,8 @@ pub struct InvSlotView {
     pub link: Option<String>,
     /// Whether a pending item operation covers this slot (`IsInventoryItemLocked`).
     pub locked: bool,
-    /// The 1-based live-API slots this item could be equipped into; empty if none.
-    pub equip_slots: Vec<u8>,
+    /// The item's equip-check facts: class, subclass, `InventoryType` and template flags.
+    pub equip: super::EquipFacts,
     /// The resolved `ITEM_FIELD_CREATOR` name, the tooltip's "<Made by %s>" line.
     pub creator: Option<String>,
     /// The resolved enchant slots in slot order. An inspected player's record has all 7 too, but
@@ -793,9 +793,9 @@ impl InvSlotView {
             locked: slot.locked,
             creator: slot.creator.clone(),
             enchants: slot.enchants.clone(),
-            // Slot 20 (`Bag0Slot`) among `equip_slots` marks a container (`INVTYPE_BAG`). The bank
-            // vault is past the `0x16` short-circuit, so only `Some` versus `None` matters.
-            contents_count: slot.equip_slots.contains(&20).then_some(0),
+            // `INVTYPE_BAG` marks a container. The bank vault is past the `0x16` short-circuit, so
+            // only `Some` versus `None` matters.
+            contents_count: (slot.equip.inventory_type == 18).then_some(0),
             ..Default::default()
         }
     }

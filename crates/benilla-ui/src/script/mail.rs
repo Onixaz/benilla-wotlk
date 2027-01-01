@@ -379,7 +379,7 @@ pub(super) fn use_container_item(
             link: s.link,
             count: None,
             quality: s.quality,
-            equip_slots: s.equip_slots,
+            equip: s.equip,
             bar_placeable: s.bar_placeable,
         },
     );

@@ -1828,7 +1828,7 @@ pub(super) fn use_container_item(
         link: s.link.clone(),
         count: None,
         quality: s.quality,
-        equip_slots: s.equip_slots.clone(),
+        equip: s.equip,
         bar_placeable: s.bar_placeable,
     });
     cursor::set_item_lock(model, bag, slot, true);

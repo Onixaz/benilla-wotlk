@@ -1842,7 +1842,7 @@ mod tests {
             link: None,
             count: None,
             quality: None,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             bar_placeable: false,
         }));
 

@@ -66,7 +66,7 @@ fn the_stock_bank_shows_28_slots_and_seven_bags() {
             item_id: 21841,
             icon: Some(format!("Interface\\Icons\\INV_Misc_Bag_{i}")),
             count: 1,
-            equip_slots: vec![20, 21, 22, 23],
+            equip: benilla_ui::script::EquipFacts::inventory(18),
             ..Default::default()
         });
     }
@@ -111,7 +111,7 @@ fn the_stock_bank_shows_28_slots_and_seven_bags() {
             item_id: 4500,
             icon: Some("Interface\\Icons\\INV_Misc_Bag_Placed".into()),
             count: 1,
-            equip_slots: vec![20, 21, 22, 23],
+            equip: benilla_ui::script::EquipFacts::inventory(18),
             ..Default::default()
         });
         s.set_bank_bag_slots(bags);

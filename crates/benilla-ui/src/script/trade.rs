@@ -621,7 +621,7 @@ pub(super) fn use_container_item(
             link: s.link,
             count: None,
             quality: s.quality,
-            equip_slots: s.equip_slots,
+            equip: s.equip,
             bar_placeable: s.bar_placeable,
         },
     );
@@ -1922,7 +1922,7 @@ mod tests {
             link: None,
             count: None,
             quality: None,
-            equip_slots: vec![20, 21, 22, 23],
+            equip: crate::script::EquipFacts::inventory(18),
             bar_placeable: true,
         }));
         s.run("ClickTradeButton(1)").unwrap();

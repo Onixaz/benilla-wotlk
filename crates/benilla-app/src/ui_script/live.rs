@@ -3129,6 +3129,17 @@ impl LiveState for LiveView<'_, '_> {
         ))
     }
 
+    fn player_equip_bypass(&self, class: u32, subclass: u32, slot: u32) -> Option<bool> {
+        self.unit(self.active_player()?)?;
+        Some(crate::ui_items::equip_bypass_allows(
+            self.actions.as_deref(),
+            self.spells.as_deref(),
+            class,
+            subclass,
+            slot,
+        ))
+    }
+
     fn player_level(&self) -> Option<u32> {
         let me = self.unit(self.active_player()?)?;
         Some(me.unit_level().unwrap_or(0))
@@ -3591,7 +3602,6 @@ impl LiveState for LiveView<'_, '_> {
             self.enchants.as_deref(),
             self.commands.as_deref()?,
             self.pending.as_deref()?,
-            self.classes.as_deref().map(|t| &t.0),
             slot,
         ))
     }
@@ -3996,7 +4006,8 @@ impl LiveState for LiveView<'_, '_> {
         intent: benilla_ui::script::DressUpIntent,
     ) {
         let waits = self.record_waits.as_deref_mut();
-        self.dressup.dress_up(pane.bits(), intent, waits);
+        let actions = self.actions.as_deref();
+        self.dressup.dress_up(pane.bits(), intent, waits, actions);
     }
 
     fn barber(&self) -> Option<benilla_ui::script::BarberRead<'_>> {

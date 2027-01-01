@@ -2436,7 +2436,7 @@ fn a_bag_items_use_with_an_item_cursor_casts_at_it_and_clears_the_cursor() {
                         benilla_ui::script::ContainerSlot {
                             item_id: WATER,
                             count: 5,
-                            equip_slots: vec![5],
+                            equip: benilla_ui::script::EquipFacts::inventory(5),
                             ..Default::default()
                         },
                     )]),

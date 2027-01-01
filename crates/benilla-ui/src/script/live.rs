@@ -1841,6 +1841,12 @@ pub trait LiveState {
         None
     }
 
+    /// Whether a known spell whose first effect is 155 allows item `class`/`subclass` in 0-based
+    /// `slot` (`0x7083f7`-`0x708485`); `None` with no active player.
+    fn player_equip_bypass(&self, _class: u32, _subclass: u32, _slot: u32) -> Option<bool> {
+        None
+    }
+
     /// `CurrencyTypes.dbc` and `CurrencyCategory.dbc`, `None` before they load.
     fn currency_catalog(&self) -> Option<&super::CurrencyCatalogView> {
         None

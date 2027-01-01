@@ -61,7 +61,7 @@ pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, i
                     quality: Some(u32::try_from(s.quality).unwrap_or(0)),
                     count: None,
                     bar_placeable: s.bar_placeable,
-                    equip_slots: s.equip_slots.clone(),
+                    equip: s.equip,
                 });
             match picked {
                 // The setter, then the lock (`0x5e893a`).
@@ -165,8 +165,8 @@ pub(super) fn equip_cursor_item(model: &mut crate::script::ModelGuard<'_>, id: i
 }
 
 /// `CursorCanGoInSlot(id)`, the doll slot's highlight on `CURSOR_UPDATE`
-/// (`PaperDollFrame.lua:609-615`): `equip_slots`, which follows vmangos `Player::FindEquipSlot`,
-/// where the reference's slot test reads a static slot mask per `InventoryType`.
+/// (`PaperDollFrame.lua:609-615`): the client's slot check (`0x7082b0`) on the held item's facts,
+/// read at the call.
 pub(super) fn cursor_can_go_in_slot(model: &Model, id: u32) -> bool {
     match &model.cursor {
         Some(CursorPayload::Item(item)) => super::bag_verbs::fits_slot(item, id),
@@ -370,9 +370,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::script::cursor::{CursorAction, CursorPayload, CursorSpell, EQUIPMENT_BAG};
+    use crate::script::cursor::{
+        CursorAction, CursorItem, CursorPayload, CursorSpell, EQUIPMENT_BAG,
+    };
     use crate::script::live::TestTargeting;
-    use crate::script::{ContainerMove, ContainerSlot, ContainerState, InvSlotView, UiScript};
+    use crate::script::{
+        ContainerMove, ContainerSlot, ContainerState, EquipBypass, EquipFacts, InvSlotView,
+        PlayerReqState, UiScript,
+    };
 
     /// Head (1), a ring in finger slot 11 that also fits 12, and Tabard (19).
     fn doll_slots() -> crate::script::InventorySlots {
@@ -393,7 +398,7 @@ mod tests {
             name: Some("Test Helm".into()),
             link: Some("|cff1eff00|Hitem:1234:0:0:0|h[Test Helm]|h|r".into()),
             locked: false,
-            equip_slots: vec![1],
+            equip: crate::script::EquipFacts::inventory(1),
             creator: None,
             enchants: Vec::new(),
         });
@@ -413,7 +418,7 @@ mod tests {
             name: Some("Test Ring".into()),
             link: Some("|cffffffff|Hitem:555:0:0:0|h[Test Ring]|h|r".into()),
             locked: false,
-            equip_slots: vec![11, 12], // either finger: the doll-to-doll swap
+            equip: crate::script::EquipFacts::inventory(11), // either finger: the doll-to-doll swap
             creator: None,
             enchants: Vec::new(),
         });
@@ -433,7 +438,7 @@ mod tests {
             name: Some("Test Tabard".into()),
             link: Some("|cffffffff|Hitem:999:0:0:0|h[Test Tabard]|h|r".into()),
             locked: false,
-            equip_slots: vec![19],
+            equip: crate::script::EquipFacts::inventory(19),
             creator: None,
             enchants: Vec::new(),
         });
@@ -461,7 +466,7 @@ mod tests {
                 item_id: 2000,
                 link: Some("|cff0070dd|Hitem:2000:0:0:0|h[Another Helm]|h|r".into()),
                 locked: false,
-                equip_slots: vec![1], // fits HeadSlot only
+                equip: crate::script::EquipFacts::inventory(1), // fits HeadSlot only
                 cooldown: None,
                 readable: false,
                 creator: None,
@@ -489,7 +494,7 @@ mod tests {
             (held.bag, held.slot, held.item_id),
             (EQUIPMENT_BAG, 1, 1234)
         );
-        assert_eq!(held.equip_slots, vec![1]);
+        assert_eq!(held.equip, crate::script::EquipFacts::inventory(1));
         assert!(s.eval::<bool>("return IsInventoryItemLocked(1)").unwrap());
         assert!(s.eval::<bool>("return CursorHasItem()").unwrap());
     }
@@ -505,6 +510,59 @@ mod tests {
         assert!(!s.eval::<bool>("return IsInventoryItemLocked(1)").unwrap());
     }
 
+    /// `CursorCanGoInSlot` asks the slot check at the call (`0x7082b0`): a held two-hander enters
+    /// the off hand when its bypass spell is learned and leaves it again when unlearned, the
+    /// item still on the cursor.
+    #[test]
+    fn cursor_can_go_in_slot_follows_the_known_spell_while_the_item_stays_held() {
+        let mut s = UiScript::new().unwrap();
+        let mut slots = std::collections::HashMap::new();
+        slots.insert(
+            1,
+            ContainerSlot {
+                item_id: 3000,
+                count: 1,
+                equip: EquipFacts::new(2, 8, 17, 0),
+                ..Default::default()
+            },
+        );
+        s.set_container(
+            0,
+            Some(ContainerState {
+                bag_family: 0,
+                name: Some("Backpack".into()),
+                num_slots: 16,
+                slots,
+            }),
+        );
+        s.set_inventory_slots(Default::default());
+        let titans_grip = EquipBypass {
+            item_class: 2,
+            subclass_mask: 0xa1b3,
+            inventory_type_mask: (1 << 21) | (1 << 22),
+        };
+        let known = |s: &mut UiScript, spells: Vec<EquipBypass>| {
+            s.set_player_req_state(PlayerReqState {
+                equip_bypasses: spells,
+                ..Default::default()
+            });
+        };
+        known(&mut s, vec![]);
+        s.run("PickupContainerItem(0, 1)").unwrap();
+        assert_eq!(s.cursor_item().unwrap().item_id, 3000);
+        assert!(!s.eval::<bool>("return CursorCanGoInSlot(17)").unwrap());
+        known(&mut s, vec![titans_grip]);
+        assert!(s.eval::<bool>("return CursorCanGoInSlot(17)").unwrap());
+        assert_eq!(s.cursor_item().unwrap().item_id, 3000);
+        known(&mut s, vec![]);
+        assert!(!s.eval::<bool>("return CursorCanGoInSlot(17)").unwrap());
+        assert_eq!(s.cursor_item().unwrap().item_id, 3000);
+        assert!(
+            s.eval::<bool>("return CursorCanGoInSlot(16)").unwrap(),
+            "the main hand still takes it without the spell"
+        );
+    }
+
     #[test]
     fn place_fitting_bag_item_onto_doll_slot_queues_move_and_clears() {
         let mut s = UiScript::new().unwrap();
@@ -512,7 +570,10 @@ mod tests {
         s.set_container(0, Some(one_fitting_bag_item()));
 
         s.run("PickupContainerItem(0, 1)").unwrap();
-        assert_eq!(s.cursor_item().unwrap().equip_slots, vec![1]);
+        assert_eq!(
+            s.cursor_item().unwrap().equip,
+            crate::script::EquipFacts::inventory(1)
+        );
 
         assert!(s.eval::<bool>("return PickupInventoryItem(1)").unwrap());
         assert!(s.cursor_item().is_none(), "a plain clear, no hop");
@@ -557,12 +618,15 @@ mod tests {
     }
 
     #[test]
-    fn doll_to_doll_ring_swap_fits_via_shared_equip_slots() {
+    fn doll_to_doll_ring_swap_fits_via_the_slot_table() {
         let mut s = UiScript::new().unwrap();
         s.set_inventory_slots(doll_slots());
 
         assert!(s.eval::<bool>("return PickupInventoryItem(11)").unwrap());
-        assert_eq!(s.cursor_item().unwrap().equip_slots, vec![11, 12]);
+        assert_eq!(
+            s.cursor_item().unwrap().equip,
+            crate::script::EquipFacts::inventory(11)
+        );
 
         assert!(s.eval::<bool>("return PickupInventoryItem(12)").unwrap());
         assert!(s.cursor_item().is_none());
@@ -604,10 +668,10 @@ mod tests {
             durability: None,
             flags: 0,
             item_id: 2512,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             ..Default::default()
         });
-        // An equipped bag in Bag0Slot (id 20): its equip_slots is the four bag slots.
+        // An equipped bag in Bag0Slot (id 20): inventory type 18 names the four bag slots.
         slots[20] = Some(InvSlotView {
             guid: 0,
             gems: [0; 3],
@@ -624,7 +688,7 @@ mod tests {
             name: Some("Small Brown Pouch".into()),
             link: Some("|cffffffff|Hitem:4496:0:0:0|h[Small Brown Pouch]|h|r".into()),
             locked: false,
-            equip_slots: vec![20, 21, 22, 23],
+            equip: crate::script::EquipFacts::inventory(18),
             creator: None,
             enchants: Vec::new(),
         });
@@ -664,7 +728,7 @@ mod tests {
                 item_id: 4496,
                 link: Some("|cffffffff|Hitem:4496:0:0:0|h[Small Brown Pouch]|h|r".into()),
                 locked: false,
-                equip_slots: vec![20, 21, 22, 23], // INVTYPE_BAG → any bag slot
+                equip: crate::script::EquipFacts::inventory(18), // INVTYPE_BAG → any bag slot
                 cooldown: None,
                 readable: false,
                 creator: None,
@@ -726,6 +790,57 @@ mod tests {
             texture: None,
         }));
         assert!(!s.eval::<bool>("return CursorCanGoInSlot(1)").unwrap());
+    }
+
+    /// The table's relic, ring, trinket, bag and bank-bag answers at the verb (`0x7082b0`).
+    #[test]
+    fn cursor_can_go_in_slot_answers_relic_ring_trinket_bag_and_bank_bags() {
+        let mut s = UiScript::new().unwrap();
+        fn hold(s: &mut UiScript, equip: EquipFacts) {
+            s.set_cursor_for_test(CursorPayload::Item(CursorItem {
+                bag: 0,
+                slot: 1,
+                item_id: 3000,
+                texture: None,
+                link: None,
+                count: None,
+                quality: None,
+                bar_placeable: false,
+                equip,
+            }));
+        }
+        let can = |s: &UiScript, slot: u32| {
+            s.eval::<bool>(&format!("return CursorCanGoInSlot({slot})"))
+                .unwrap()
+        };
+        hold(&mut s, EquipFacts::inventory(11));
+        assert!(can(&s, 11) && can(&s, 12) && !can(&s, 1), "ring");
+        hold(&mut s, EquipFacts::inventory(12));
+        assert!(can(&s, 13) && can(&s, 14) && !can(&s, 11), "trinket");
+        hold(&mut s, EquipFacts::new(1, 0, 18, 0));
+        assert!(
+            can(&s, 20) && can(&s, 23) && !can(&s, 1) && can(&s, 68),
+            "bag and bank bag"
+        );
+        hold(&mut s, EquipFacts::inventory(28));
+        assert!(
+            !can(&s, 18) && !can(&s, 15),
+            "a relic without the relic flag"
+        );
+        hold(&mut s, EquipFacts::inventory(15));
+        assert!(can(&s, 18), "a ranged weapon without the relic flag");
+        s.set_player_req_state(PlayerReqState {
+            class_flags: 0x8,
+            ..Default::default()
+        });
+        hold(&mut s, EquipFacts::inventory(28));
+        assert!(can(&s, 18), "a relic class's relic");
+        hold(&mut s, EquipFacts::inventory(15));
+        assert!(!can(&s, 18), "a relic class's ranged weapon");
+        hold(&mut s, EquipFacts::inventory(1));
+        for slot in 68..=74 {
+            assert!(can(&s, slot), "bank bag {slot}");
+        }
     }
 
     #[test]

@@ -11,8 +11,8 @@ use bevy::prelude::*;
 use benilla_formats::{GameTableId, GameTables};
 use benilla_protocol::messages::{PLAYER_COMBAT_RATINGS, PLAYER_SKILL_SLOTS};
 use benilla_ui::script::{
-    weapon_subclass_skill, InvSlotView, ScriptValue, SkillEntry, SkillLive, SkillsState, UiScript,
-    UnitCombatStats, SKILL_DEFENSE, SKILL_UNARMED,
+    weapon_subclass_skill, EquipFacts, InvSlotView, ScriptValue, SkillEntry, SkillLive,
+    SkillsState, UiScript, UnitCombatStats, SKILL_DEFENSE, SKILL_UNARMED,
 };
 
 use crate::entities::ItemDisplays;
@@ -21,7 +21,7 @@ use crate::items::Items;
 use crate::net::{NetCommands, ObjectStore, Objects, SelfPlayer};
 use crate::pending_item_ops::PendingItemOps;
 use crate::portrait::PaperDollBooth;
-use crate::ui_items::{find_equip_slot, item_link};
+use crate::ui_items::item_link;
 
 /// Equipment slots, 0-based (`EQUIPMENT_SLOT_*`): main hand, off hand, ranged.
 const SLOT_MAIN_HAND: u8 = 15;
@@ -684,8 +684,6 @@ fn slot_view(
     names: Option<&crate::names::NameCache>,
     // `ItemSubClass.dbc`, for the count gate below; absent, every bag counts 0.
     sub_classes: Option<&crate::ui_items::ItemSubClasses>,
-    // The player's `ChrClasses.dbc` relic flag, which decides `find_equip_slot`'s INVSLOT 17.
-    has_relic_slot: bool,
     guid: u64,
 ) -> Option<InvSlotView> {
     let countdowns = objects.countdowns(guid);
@@ -733,7 +731,7 @@ fn slot_view(
     // already in the slots above.
     let roll = obj.item_random_properties_id();
     let t = items.template(entry, guid, commands);
-    let (name, quality, display, link, equip_slots, kind, bar_placeable) = match t {
+    let (name, quality, display, link, equip, kind, bar_placeable) = match t {
         Some(t) => {
             let name = rolls.name(&t.name, roll);
             (
@@ -746,12 +744,13 @@ fn slot_view(
                     &name,
                     t.quality,
                 )),
-                find_equip_slot(t.inventory_type, has_relic_slot),
+                EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags)
+                    .container_with_items(crate::ui_items::container_has_items(obj)),
                 (t.class, t.subclass),
                 t.placeable_on_action_bar(),
             )
         }
-        None => (None, 0, 0, None, Vec::new(), (0, 0), false),
+        None => (None, 0, 0, None, EquipFacts::default(), (0, 0), false),
     };
     // A container counts its contents' stacks when its subclass's `DisplayFlags` has 0x4, else 0
     // (`GetInventoryItemCount`); the bit is on Soul Bag (1/1) and the Quiver class (11/0..3) only,
@@ -783,7 +782,7 @@ fn slot_view(
         flags,
         already_bound,
         locked: pending.is_locked(guid),
-        equip_slots,
+        equip,
         bar_placeable,
         creator,
         enchants,
@@ -830,7 +829,6 @@ pub(crate) struct SlotReads<'a> {
     pub(crate) pending: &'a PendingItemOps,
     pub(crate) names: Option<&'a crate::names::NameCache>,
     pub(crate) sub_classes: Option<&'a crate::ui_items::ItemSubClasses>,
-    pub(crate) classes: Option<&'a benilla_formats::ChrClasses>,
 }
 
 /// Doll id `live` (`GetInventorySlotInfo`'s: 0 ammo, 1..=19 the equipment, 20..=23 the equipped
@@ -847,14 +845,15 @@ fn inventory_slot(
             return None;
         }
         let t = r.items.template(ammo_id, 0, r.commands);
-        let (name, quality, display, link) = match t {
+        let (name, quality, display, link, equip) = match t {
             Some(t) => (
                 Some(t.name.clone()),
                 t.quality as i32,
                 t.display_info_id,
                 Some(item_link(ammo_id, &t.name, t.quality)),
+                EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags),
             ),
-            None => (None, 0, 0, None),
+            None => (None, 0, 0, None, EquipFacts::default()),
         };
         let icon = t.and(crate::ui_items::item_icon(r.icons, display));
         return Some(InvSlotView {
@@ -872,9 +871,9 @@ fn inventory_slot(
             quality,
             name,
             link,
-            // No click or drag path reaches the ammo slot: nothing locks it, it fits nowhere.
+            // No click or drag path reaches the ammo slot: nothing locks it.
             locked: false,
-            equip_slots: Vec::new(),
+            equip,
             bar_placeable: false,
             creator: None,
             // No ammo instance streams, only its template id: no enchants, no countdown.
@@ -889,10 +888,6 @@ fn inventory_slot(
         .0
         .player_inv_slot(live as u8 - 1)
         .filter(|g| *g != 0)?;
-    let has_relic_slot = store
-        .0
-        .unit_class()
-        .is_some_and(|c| r.classes.is_some_and(|t| t.has_relic_slot(u32::from(c))));
     slot_view(
         objects,
         r.items,
@@ -902,7 +897,6 @@ fn inventory_slot(
         r.pending,
         r.names,
         r.sub_classes,
-        has_relic_slot,
         guid,
     )
 }
@@ -929,8 +923,6 @@ fn bank_bag_slot(
         r.pending,
         r.names,
         r.sub_classes,
-        // A bank bag slot holds a bag; the relic flag decides INVSLOT 17 alone.
-        false,
         guid,
     )
 }
@@ -1023,7 +1015,6 @@ impl CharLive<'_, '_> {
         enchants: Option<&'a crate::items::Enchants>,
         commands: &'a NetCommands,
         pending: &'a PendingItemOps,
-        classes: Option<&'a benilla_formats::ChrClasses>,
     ) -> SlotReads<'a> {
         SlotReads {
             items,
@@ -1036,7 +1027,6 @@ impl CharLive<'_, '_> {
             pending,
             names: self.names.as_deref(),
             sub_classes: self.sub_classes.as_deref(),
-            classes,
         }
     }
 
@@ -1049,10 +1039,9 @@ impl CharLive<'_, '_> {
         enchants: Option<&crate::items::Enchants>,
         commands: &NetCommands,
         pending: &PendingItemOps,
-        classes: Option<&benilla_formats::ChrClasses>,
         live: usize,
     ) -> Option<InvSlotView> {
-        let r = self.slot_reads(items, enchants, commands, pending, classes);
+        let r = self.slot_reads(items, enchants, commands, pending);
         inventory_slot(store, &self.objects, r, live)
     }
 
@@ -1066,7 +1055,7 @@ impl CharLive<'_, '_> {
         pending: &PendingItemOps,
         i: usize,
     ) -> Option<InvSlotView> {
-        let r = self.slot_reads(items, enchants, commands, pending, None);
+        let r = self.slot_reads(items, enchants, commands, pending);
         bank_bag_slot(store, &self.objects, r, i)
     }
 

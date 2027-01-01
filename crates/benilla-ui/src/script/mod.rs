@@ -193,6 +193,7 @@ mod inventory_verbs;
 mod item_link;
 mod item_scaling;
 mod item_search;
+mod item_slot;
 mod item_stats;
 mod item_summary;
 mod item_text;
@@ -450,6 +451,9 @@ pub use glyph::{
 pub use inspect::{InspectView, UnitReach};
 pub use instance::{InstanceLock, MapRecordView};
 pub use item_scaling::{ScalingDistributionView, ScalingTables, ScalingValuesView};
+pub use item_slot::{
+    can_go_in_slot, equip_bypass_matches, EquipBypass, EquipFacts, INVENTORY_TYPE_SLOTS,
+};
 pub use item_stats::equip_loc_token;
 pub use item_stats::{
     item_usable, item_use_refusal, EnchantEffectView, EnchantRowView, GemView, ItemLimitView,

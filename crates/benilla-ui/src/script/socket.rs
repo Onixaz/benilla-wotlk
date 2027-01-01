@@ -137,7 +137,7 @@ fn cursor_item(held: &Held) -> cursor::CursorItem {
             quality: s.quality,
             count: None,
             bar_placeable: s.bar_placeable,
-            equip_slots: s.equip_slots.clone(),
+            equip: s.equip,
         },
         Held::Worn(_, s) => cursor::CursorItem {
             bag,
@@ -148,7 +148,7 @@ fn cursor_item(held: &Held) -> cursor::CursorItem {
             quality: Some(u32::try_from(s.quality).unwrap_or(0)),
             count: None,
             bar_placeable: s.bar_placeable,
-            equip_slots: s.equip_slots.clone(),
+            equip: s.equip,
         },
     }
 }

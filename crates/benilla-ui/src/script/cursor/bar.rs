@@ -322,7 +322,7 @@ mod tests {
             link: None,
             count: None,
             quality: Some(1),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         }));
 
         assert!(s.eval::<bool>("return PlaceAction(4)").unwrap());
@@ -419,7 +419,7 @@ mod tests {
             link: None,
             count: None,
             quality: Some(1),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         }));
 
         assert!(!s.eval::<bool>("return PlaceAction(4)").unwrap());
@@ -505,7 +505,7 @@ mod tests {
             link: None,
             count: None,
             quality: Some(1),
-            equip_slots: vec![20, 21, 22, 23],
+            equip: crate::script::EquipFacts::inventory(18),
         }));
 
         assert!(s.eval::<bool>("return PlaceAction(4)").unwrap());

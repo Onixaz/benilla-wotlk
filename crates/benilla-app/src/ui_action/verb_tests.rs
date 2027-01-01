@@ -1431,7 +1431,7 @@ fn a_lock_greys_a_set_slot_and_signals_the_bar_inside_the_verb() {
             guid: WORN,
             item_id: 1002,
             count: 1,
-            equip_slots: vec![1],
+            equip: benilla_ui::script::EquipFacts::inventory(1),
             ..Default::default()
         });
         app.world_mut()

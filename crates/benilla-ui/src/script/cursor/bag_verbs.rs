@@ -26,26 +26,22 @@ fn autostore_container(live: u32) -> Option<i64> {
     }
 }
 
-/// `Bag0Slot`, the first equipped bag slot: only a container names it in `equip_slots`.
-const BAG0_SLOT: u8 = 20;
-
 /// The seven bank bag slots' ids (`BankButtonIDToInvSlotID(5..=11, isBag)`).
 pub(super) const BANK_BAG_INV_SLOTS: std::ops::RangeInclusive<u32> = 68..=74;
 
-/// Whether the held item is a container, the reference's `TYPEMASK_CONTAINER` test: only
-/// `INVTYPE_BAG` maps to the bag slots in `FindEquipSlot`, so no other item names Bag0Slot.
+/// Whether the held item is a container: `INVTYPE_BAG`, the only type whose table row (`0xa2d288`)
+/// carries the four bag slots.
 fn is_container(item: &CursorItem) -> bool {
-    item.equip_slots.contains(&BAG0_SLOT)
+    item.equip.inventory_type == 18
 }
 
-/// Whether the held item may go in doll slot `id`: its `equip_slots`, or any item at a bank bag
-/// slot, which `FindEquipSlot` never names: the reference's slot check (`0x6d4a00`) passes every
-/// 0-based slot from 23 (`0x7084ce`), so the swap goes out and the server refuses a non-bag.
+/// Whether the held item may go in live slot `id`: the client's slot check (`0x7082b0`) reads the
+/// item's facts at the call, with every 0-based slot from 23 (`0x7084ce`) answering yes.
 pub(super) fn fits_slot(item: &CursorItem, id: u32) -> bool {
-    if BANK_BAG_INV_SLOTS.contains(&id) {
-        return true;
-    }
-    u8::try_from(id).is_ok_and(|id| item.equip_slots.contains(&id))
+    let Ok(id) = i32::try_from(id) else {
+        return false;
+    };
+    super::super::item_slot::item_fits_slot(item.equip, id - 1)
 }
 
 /// `PutItemInBag(inventorySlot)` (`0x5ea780` -> `0x5e8d30`): true (the reference's `1`) when the click was consumed against an occupied slot, else false (nil). An empty cursor's nil is what lets `BagSlotButton_OnClick` open the bag.
@@ -196,7 +192,7 @@ pub(super) fn pickup_bag_from_slot(model: &mut crate::script::ModelGuard<'_>, li
             quality: Some(u32::try_from(s.quality).unwrap_or(0)),
             count: None,
             bar_placeable: s.bar_placeable,
-            equip_slots: s.equip_slots.clone(),
+            equip: s.equip,
         })
         .filter(is_container);
     // The setter, then the lock (`0x5e8d17`).
@@ -288,13 +284,13 @@ mod tests {
         assert!(crate::script::tick::fired::names().is_empty());
     }
 
-    /// An item that is a bag: `equip_slots` is `find_equip_slot(INVTYPE_BAG)`.
+    /// An item that is a bag: inventory type 18, the four bag slots (`0xa2d288`).
     fn bag_slot_view(item_id: u32) -> InvSlotView {
         InvSlotView {
             item_id,
             icon: Some("Interface\\Icons\\INV_Misc_Bag_08".into()),
             count: 1,
-            equip_slots: vec![20, 21, 22, 23],
+            equip: crate::script::EquipFacts::inventory(18),
             ..Default::default()
         }
     }
@@ -308,7 +304,7 @@ mod tests {
                 item_id: 4500,
                 count: 1,
                 texture: Some("Interface\\Icons\\INV_Misc_Bag_08".into()),
-                equip_slots: vec![20, 21, 22, 23],
+                equip: crate::script::EquipFacts::inventory(18),
                 ..Default::default()
             },
         );
@@ -318,7 +314,7 @@ mod tests {
                 item_id: 1234,
                 count: 1,
                 texture: Some("Interface\\Icons\\INV_Helmet_01".into()),
-                equip_slots: vec![1],
+                equip: crate::script::EquipFacts::inventory(1),
                 ..Default::default()
             },
         );
@@ -587,7 +583,7 @@ mod tests {
             ContainerSlot {
                 item_id: 1234,
                 count: 1,
-                equip_slots: vec![1],
+                equip: crate::script::EquipFacts::inventory(1),
                 ..Default::default()
             },
         );

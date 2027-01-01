@@ -111,9 +111,9 @@ pub struct CursorItem {
     pub count: Option<u32>,
     /// Quality (0..6) at pickup, for a world drop's `DELETE_ITEM_CONFIRM`.
     pub quality: Option<u32>,
-    /// The 1-based inventory slot ids the item can be equipped into, empty if none: the paper
-    /// doll's place and `CursorCanGoInSlot` read it.
-    pub equip_slots: Vec<u8>,
+    /// The item's equip-check facts: class, subclass, `InventoryType` and template flags, read
+    /// by `CursorCanGoInSlot` and the doll's drop (`0x7082b0`).
+    pub equip: super::EquipFacts,
     /// Whether `PlaceAction` accepts it, its only item filter.
     pub bar_placeable: bool,
 }
@@ -673,7 +673,7 @@ pub(crate) fn split_container_item(
         quality: s.quality,
         count: (n < s.count).then_some(n),
         bar_placeable: s.bar_placeable,
-        equip_slots: s.equip_slots.clone(),
+        equip: s.equip,
     };
     clear_cursor(model);
     // A targeting cursor stops after the clear (`0x5d85f4`).
@@ -1074,7 +1074,7 @@ mod tests {
                 item_id: 117,
                 link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
                 locked: false,
-                equip_slots: Vec::new(),
+                equip: Default::default(),
                 cooldown: None,
                 readable: false,
                 creator: None,
@@ -1153,7 +1153,7 @@ mod tests {
             link: Some("|Hitem:117|h[Tough Jerky]|h".into()),
             count: None,
             quality: Some(3),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         }));
         assert!(s.eval::<bool>("return CursorHasItem()").unwrap());
         assert!(!s.eval::<bool>("return CursorHasSpell()").unwrap());
@@ -1246,7 +1246,7 @@ mod tests {
             link: None,
             count: None,
             quality: None,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         });
         for (pick, prompts) in [
             (WorldPick::Terrain, true),
@@ -1349,7 +1349,7 @@ mod tests {
             link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
             count: None,
             quality: Some(1),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             bar_placeable: true,
         }));
         assert_eq!(
@@ -1688,7 +1688,7 @@ mod tests {
             link: None,
             count: None,
             quality: None,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             bar_placeable: true,
         });
         for (payload, clears) in [

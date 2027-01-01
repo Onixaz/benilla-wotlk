@@ -618,7 +618,7 @@ fn click_petition_button(model: &mut crate::script::ModelGuard<'_>, vendor_open:
             link: s.link.clone(),
             count: None,
             quality: s.quality,
-            equip_slots: s.equip_slots.clone(),
+            equip: s.equip,
             bar_placeable: s.bar_placeable,
         });
     if let Some(item) = back {

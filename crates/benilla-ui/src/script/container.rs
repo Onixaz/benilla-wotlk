@@ -38,8 +38,8 @@ pub struct ContainerSlot {
     /// An `|Hitem:…|h[Name]|h` link once the name is known.
     pub link: Option<String>,
     pub locked: bool,
-    /// The 1-based inventory slots the item equips into, from `inventoryType`; empty if none.
-    pub equip_slots: Vec<u8>,
+    /// The item's equip-check facts: class, subclass, `InventoryType` and template flags.
+    pub equip: super::EquipFacts,
     /// Whether the item may go on an action bar: `PlaceAction`'s only item filter, an on-use spell
     /// or equippable.
     pub bar_placeable: bool,
@@ -386,7 +386,7 @@ impl super::UiScript {
             quality: s.quality,
             count: None,
             bar_placeable: s.bar_placeable,
-            equip_slots: s.equip_slots.clone(),
+            equip: s.equip,
         };
         cursor::set_cursor_item_silent(&mut model, item);
     }
@@ -550,7 +550,7 @@ fn take_slot_item(model: &mut crate::script::ModelGuard<'_>, bag: i64, slot: u32
         quality: s.quality,
         count: None,
         bar_placeable: s.bar_placeable,
-        equip_slots: s.equip_slots.clone(),
+        equip: s.equip,
     };
     cursor::set_cursor(model, CursorPayload::Item(item));
     cursor::set_item_lock(model, bag, slot, true);
@@ -1272,7 +1272,7 @@ mod tests {
                 item_id: 117,
                 link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
                 locked: false,
-                equip_slots: Vec::new(),
+                equip: Default::default(),
                 cooldown: None,
                 readable: false,
                 creator: None,
@@ -1572,7 +1572,7 @@ mod tests {
                 ContainerSlot {
                     item_id,
                     count: 1,
-                    equip_slots: vec![1],
+                    equip: crate::script::EquipFacts::inventory(1),
                     ..Default::default()
                 },
             );
@@ -1590,7 +1590,7 @@ mod tests {
         worn[1] = Some(crate::script::InvSlotView {
             item_id: 77,
             count: 1,
-            equip_slots: vec![1],
+            equip: crate::script::EquipFacts::inventory(1),
             ..Default::default()
         });
         s.set_inventory_slots(worn);
@@ -1786,7 +1786,7 @@ mod tests {
                 item_id: 200, // item B, a different id
                 link: Some("|Hitem:200|h[Shiny Gem]|h".into()),
                 locked: false,
-                equip_slots: Vec::new(),
+                equip: Default::default(),
                 cooldown: None,
                 readable: false,
                 creator: None,

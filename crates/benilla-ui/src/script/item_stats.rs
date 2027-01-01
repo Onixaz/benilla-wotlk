@@ -187,6 +187,9 @@ pub struct PlayerReqState {
     /// `ChrClasses.dbc` flags of the class (`row + 0x24`): `0x10` lets a scaling mail item read as
     /// leather, `0x20` a scaling plate item as mail or leather (`0x6288f5`).
     pub class_flags: u32,
+    /// The known equip-bypass spells' fields: each first effect 155 (`0x6d49c0`), whose class,
+    /// subclass and inventory-type masks the hand check tests (`0x7083f7`-`0x708485`).
+    pub equip_bypasses: Vec<super::item_slot::EquipBypass>,
 }
 
 /// The fields of the active player a requirement gate reads in one go: none of them walks a table.
@@ -212,6 +215,9 @@ pub trait ReqFields {
     /// The reputation rank with `faction`, 0 hated … 7 exalted; 0 for an unknown faction.
     fn rep_rank(&self, faction: u32) -> u8;
     fn can_dual_wield(&self) -> bool;
+    /// Whether a known equip-bypass spell's first effect 155 allows `class`/`subclass` in 0-based
+    /// `slot` (`0x7082b0` -> `0x7083f7`-`0x708485`).
+    fn equip_bypass(&self, class: u32, subclass: u32, slot: u32) -> bool;
     fn honor_rank(&self) -> u8;
     fn pvp_medals(&self) -> u32;
     fn class_flags(&self) -> u32;
@@ -238,6 +244,11 @@ impl ReqFields for PlayerReqState {
     }
     fn can_dual_wield(&self) -> bool {
         self.can_dual_wield
+    }
+    fn equip_bypass(&self, class: u32, subclass: u32, slot: u32) -> bool {
+        self.equip_bypasses
+            .iter()
+            .any(|&s| super::item_slot::equip_bypass_matches(s, class, subclass, slot))
     }
     fn honor_rank(&self) -> u8 {
         self.honor_rank
@@ -329,6 +340,13 @@ impl ReqFields for LiveReq {
     }
     fn can_dual_wield(&self) -> bool {
         Self::read(|l| l.player_can_dual_wield(), |r| r.can_dual_wield).unwrap_or(false)
+    }
+    fn equip_bypass(&self, class: u32, subclass: u32, slot: u32) -> bool {
+        Self::read(
+            |l| l.player_equip_bypass(class, subclass, slot),
+            |r| r.equip_bypass(class, subclass, slot),
+        )
+        .unwrap_or(false)
     }
     fn honor_rank(&self) -> u8 {
         self.fields().honor_rank
