@@ -628,7 +628,6 @@ pub(crate) const REGISTERED_WOTLK: &[Registered] = &[
     // The rest of the camera's CVar registration (`0x5fd910`), `0x5fd964`-`0x5fe2a7`, all flags
     // 0x10 but the vehicle distance's 0x20. No host reader: the follow rig keeps its own model.
     same("cameraSavedVehicleDistance", "-1.0").per_character(),
-    same("mouseInvertYaw", "0").per_account(),
     same("cameraDistanceMoveSpeed", "8.33").per_account(),
     same("cameraFoVSmoothSpeed", "0.5").per_account(),
     same("cameraDistanceSmoothSpeed", "8.33").per_account(),
@@ -894,6 +893,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     .per_account()
     .hidden(),
     same("mouseInvertPitch", "0").per_account(),
+    // `mouseInvertYaw` (`0x5fd9bc`, "0"): no stock control, for the console and addons.
+    same("mouseInvertYaw", "0").per_account(),
     // `autoLootDefault` (`0x51db43`, "0"): a loot opens without the auto-loot modifier's sweep.
     same("autoLootDefault", "0").per_account(),
     // The overhead-name rows' first four (registered at `0x7e6150`); the guild and

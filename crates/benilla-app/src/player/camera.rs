@@ -83,6 +83,7 @@ pub(crate) fn on_cvar(
     let v = ev.num();
     match ev.key().as_str() {
         "mouseinvertpitch" => look.invert_pitch = v != 0.0,
+        "mouseinvertyaw" => look.invert_yaw = v != 0.0,
         "mousespeed" => {
             look.sensitivity = v.clamp(*MOUSE_SPEED_RANGE.start(), *MOUSE_SPEED_RANGE.end());
         }
@@ -148,6 +149,8 @@ pub(crate) const CAMERA_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.1..=360.0
 #[derive(Resource, Clone, Copy)]
 pub(crate) struct LookConfig {
     pub(crate) invert_pitch: bool,
+    /// `mouseInvertYaw`: reverses the mouse-look's yaw step (`0x6021d0`, `0x6023a1`).
+    pub(crate) invert_yaw: bool,
     pub(crate) sensitivity: f32,
     /// `cameraYawMoveSpeed`, the MOUSE_LOOK_SPEED slider (90 to 270 by 10).
     pub(crate) yaw_speed: f32,
@@ -160,6 +163,7 @@ impl Default for LookConfig {
     fn default() -> Self {
         Self {
             invert_pitch: false,
+            invert_yaw: false,
             sensitivity: 1.0,
             // The reference's defaults: 0.225° of yaw and 0.15° of pitch a pixel.
             yaw_speed: 180.0,
@@ -1592,7 +1596,13 @@ pub(super) fn turn_by_move(
 ) -> Option<LookSync> {
     let (yaw_rate, pitch_rate) = (look_cfg.yaw_rate(), look_cfg.pitch_rate());
     let delta = m.delta;
-    let d_yaw = -delta.x * yaw_rate;
+    // `mouseInvertYaw` flips only the yaw axis, under either button (`0x6023a5`).
+    let dx = if look_cfg.invert_yaw {
+        -delta.x
+    } else {
+        delta.x
+    };
+    let d_yaw = -dx * yaw_rate;
     // The step lands wrapped into one turn (`0x6020b0` → `0x5fe5f0`): a yaw that only accumulates
     // loses the float resolution the body's turn chase settles on.
     cam.yaw = wrap_pi(cam.yaw + d_yaw);

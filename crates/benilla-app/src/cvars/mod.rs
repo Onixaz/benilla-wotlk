@@ -1318,6 +1318,7 @@ mod tests {
             d["mouseInvertPitch"] != 0.0,
             LookConfig::default().invert_pitch
         );
+        assert_eq!(d["mouseInvertYaw"] != 0.0, LookConfig::default().invert_yaw);
         assert_eq!(d["mousespeed"], LookConfig::default().sensitivity);
         assert_eq!(d["cameraDistanceMax"], ZoomLimit::default().distance_max());
         assert_eq!(d["cameraDistanceMaxFactor"], ZoomLimit::default().factor());
@@ -1606,6 +1607,9 @@ mod tests {
         assert!(!res::<ClickConfig>(&app).deselect_on_click);
         apply(&mut app, "MouseInvertPitch", "1");
         assert!(res::<LookConfig>(&app).invert_pitch);
+        assert!(!res::<LookConfig>(&app).invert_yaw);
+        apply(&mut app, "mouseinvertyaw", "1");
+        assert!(res::<LookConfig>(&app).invert_yaw);
         apply(&mut app, "mousespeed", "1.4");
         assert_eq!(res::<LookConfig>(&app).sensitivity, 1.4);
         apply(&mut app, "mousespeed", "9");
