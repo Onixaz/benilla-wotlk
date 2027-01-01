@@ -528,7 +528,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
 
     // GetContainerFreeSlots(bag [, table]) (`0x5d7820`): the free slots in order, appended over a
-    // given table's front; nothing for the bank with no banker, or a bag not held.
+    // given table's front. No player, the bank with no banker, a bag outside -1..11 or one not
+    // held answer no values, not a nil (`0x5d7847`, `0x5d7a79`).
     g.set(
         "GetContainerFreeSlots",
         lua.create_function(|lua, (bag, table): (Value, Value)| {
@@ -544,7 +545,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 || !(-1..=11).contains(&bag)
                 || (bag == BANK_CONTAINER as i32 && !super::bank::bank_open())
             {
-                return Ok(Value::Nil);
+                return Ok(MultiValue::new());
             }
             let held = super::container::index_bag(&model, i64::from(bag));
             let held = held.as_ref();
@@ -553,7 +554,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 -1 => 28,
                 _ => match held.map(|c| c.num_slots) {
                     Some(n) if n > 0 => n,
-                    _ => return Ok(Value::Nil),
+                    _ => return Ok(MultiValue::new()),
                 },
             };
             let out = match table {
@@ -567,7 +568,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     count += 1;
                 }
             }
-            Ok(Value::Table(out))
+            Ok(MultiValue::from_vec(vec![Value::Table(out)]))
         })?,
     )?;
 
@@ -711,6 +712,27 @@ mod tests {
             .eval("local t = {} GetContainerFreeSlots(0, t) return t[2]")
             .unwrap();
         assert_eq!(kept, 2);
+    }
+
+    /// Every miss of `GetContainerFreeSlots` returns no values (`0x5d7847`, `0x5d7a79`), not a
+    /// nil: a bag outside -1..11, the bank with no banker, a bag slot holding no bag, and no
+    /// player.
+    #[test]
+    fn free_slots_misses_return_no_values() {
+        let s = carrying(25);
+        s.run(
+            r#"
+            assert(select('#', GetContainerFreeSlots(0)) == 1)
+            for _, bag in ipairs({ 12, -2, -1, 3, 2 ^ 31 }) do
+                assert(select('#', GetContainerFreeSlots(bag)) == 0, bag)
+                assert(select('#', GetContainerFreeSlots(bag, {})) == 0, bag)
+            end
+            "#,
+        )
+        .unwrap();
+        let s = UiScript::new().unwrap();
+        s.run(r#"assert(select('#', GetContainerFreeSlots(0)) == 0, "no player")"#)
+            .unwrap();
     }
 
     /// The search's default places take the token slots (`0x7546ff`, `0x753a50`), which count 32
