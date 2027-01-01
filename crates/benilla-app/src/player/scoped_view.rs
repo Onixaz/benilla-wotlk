@@ -12,8 +12,8 @@
 use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::prelude::*;
 
-use crate::net::SelfPlayer;
-use crate::ui_action::Spells;
+use crate::windows::action::Spells;
+use benilla_session::net::SelfPlayer;
 use benilla_world::view::{WorldCamera, CAM_FOVY};
 
 /// `0x4c`, the aura name the reference's effect walk matches.
@@ -39,7 +39,7 @@ impl ScopedView {
 /// Drives the projection from aura 76 in our own aura table only, as the reference gates it:
 /// another player's spyglass must not zoom ours.
 pub(super) fn apply_scoped_view(
-    self_q: Query<&crate::unit_auras::UnitAuras, With<SelfPlayer>>,
+    self_q: Query<&crate::units::unit_auras::UnitAuras, With<SelfPlayer>>,
     spells: Option<Res<Spells>>,
     mut scoped: ResMut<ScopedView>,
     mut projections: Query<&mut Projection, With<WorldCamera>>,

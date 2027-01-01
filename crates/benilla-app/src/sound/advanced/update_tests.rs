@@ -1,10 +1,10 @@
 //! The advanced sounds as their callers and the frame pump drive them, against 12340's list.
 
 use super::*;
-use crate::net::{GameTime, ServerTime};
 use crate::sound::kit::stop_source;
 use crate::sound::test_rig::{kit, Rig};
 use benilla_formats::SoundKit;
+use benilla_session::net::{GameTime, ServerTime};
 
 /// The kit under test and a second one of the same row.
 const HUM: u32 = 1;

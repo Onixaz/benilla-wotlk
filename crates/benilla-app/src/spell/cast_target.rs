@@ -17,7 +17,7 @@
 //! `0x80` instead raises the local no-target/invalid-target refusal; STRING bit 13 remains
 //! unmodeled and refuses locally with "Invalid target".
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_formats::SpellDisplay;
 use benilla_ui::script::CastAt;
 use bevy::ecs::system::SystemParam;
@@ -25,12 +25,12 @@ use bevy::prelude::*;
 
 use super::bind_gates::{bind_gates, unit_alive};
 use super::group_relation::{GroupInputs, GroupRoster};
-use crate::creature_type::CreatureTypeSources;
-use crate::names::NameCache;
-use crate::net::{GuidIndex, ObjectStore, Reputations, SelfGuid, SelfPlayer};
 use crate::target::{can_assist, can_attack, Factions, Selection};
-use crate::unit_auras::UnitAuras;
+use crate::units::creature_type::CreatureTypeSources;
+use crate::units::names::NameCache;
+use crate::units::unit_auras::UnitAuras;
 use benilla_protocol::messages::OwnerFallback;
+use benilla_session::net::{GuidIndex, ObjectStore, Reputations, SelfGuid, SelfPlayer};
 
 /// `TARGET_FLAG_*` bits of the client's targeting flag word.
 const TF_UNIT: u32 = 0x0002;
@@ -271,7 +271,7 @@ pub(crate) struct CastTargeting<'w, 's> {
     /// The creature-type gate's template cache and form table; a harness without them resolves
     /// no type.
     names: Option<Res<'w, NameCache>>,
-    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    spells: Option<Res<'w, crate::windows::action::Spells>>,
     self_transform: Query<'w, 's, &'static Transform, With<SelfPlayer>>,
     transforms: Query<'w, 's, &'static Transform>,
     /// `Option`: the body exists only in world, and the cast-result handler must fetch this param
@@ -452,7 +452,7 @@ impl CastTargeting<'_, '_> {
             .unwrap_or(MoveFlags::empty());
         ctx.self_swimming = ctx
             .self_move_flags
-            .intersects(crate::creature_anim::move_flags::SWIMMING);
+            .intersects(crate::units::creature_anim::move_flags::SWIMMING);
         // The auto checks answer for the active player alone (`0x71b090`, `0x71b0c0`, `0x71b130`).
         ctx.stand_state = store.map_or(0, |s| s.0.unit_stand_state());
         ctx.auto_dismount = false;
@@ -469,9 +469,9 @@ impl CastTargeting<'_, '_> {
     /// `vm` answering the focus and a name.
     pub(crate) fn aim(
         &self,
-        tokens: &crate::ui_unit::UnitTokens,
+        tokens: &crate::windows::unit::UnitTokens,
         at: &CastAt,
-        vm: crate::ui_unit::VmUnits<'_>,
+        vm: crate::windows::unit::VmUnits<'_>,
     ) -> Aim {
         match at {
             CastAt::Selection => Aim::Selection,
@@ -626,7 +626,7 @@ impl Default for SecureAbilityToggle {
 /// `autoSelfCast`'s, `autoDismount`'s, `autoDismountFlying`'s, `autoStand`'s, `autoUnshift`'s and
 /// `secureAbilityToggle`'s change callbacks: flags.
 pub(crate) fn on_cvar(
-    ev: On<crate::cvars::CvarChanged>,
+    ev: On<crate::host::cvars::CvarChanged>,
     mut auto: ResMut<AutoSelfCast>,
     mut dismount: ResMut<AutoDismount>,
     mut posture: ResMut<AutoPosture>,
@@ -905,11 +905,11 @@ mod tests {
         // `UNIT_FIELD_FLAGS` bit 3 (player-controlled) on us alone selects the attack check's mixed
         // arm; with no catalog the reaction resolves neutral, so the enemy bit clears. Both carry
         // `UNIT_FIELD_HEALTH` (22): a store with none reads dead to the gates.
-        let me = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        let me = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_FLAGS, 1 << 3),
         ]));
-        let it = crate::net::ObjectStore(ObjectFields::from_pairs(&[
+        let it = benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE, 0),
         ]));
@@ -1210,8 +1210,11 @@ mod tests {
     }
 
     fn rel_none() -> TargetRelations<'static> {
-        static EMPTY: Reputations =
-            Reputations(Vec::new(), Vec::new(), crate::net::FactionSlots::ZERO);
+        static EMPTY: Reputations = Reputations(
+            Vec::new(),
+            Vec::new(),
+            benilla_session::net::FactionSlots::ZERO,
+        );
         TargetRelations {
             target_store: None,
             target_owner_store: None,
@@ -1241,7 +1244,7 @@ mod tests {
                 .run_system_once(|targeting: CastTargeting| targeting.context().self_swimming)
                 .expect("the targeting system runs")
         };
-        let swim = crate::creature_anim::move_flags::SWIMMING;
+        let swim = crate::units::creature_anim::move_flags::SWIMMING;
         assert!(
             swimming(true, MoveFlags::empty()),
             "the bit without the word"
@@ -1252,7 +1255,7 @@ mod tests {
     /// A pet cast's context carries the aura table of the last known unit up `UNIT_FIELD_CREATEDBY` (`0x72aaf0`).
     #[test]
     fn pet_context_finds_the_creators_aura_table() {
-        use crate::unit_auras::UnitAuras;
+        use crate::units::unit_auras::UnitAuras;
         use bevy::ecs::system::RunSystemOnce;
         const OWNER: u64 = 0x10;
         const PET: u64 = 0x20;
@@ -1278,7 +1281,7 @@ mod tests {
             .0
             .extend([(OWNER, owner), (PET, pet)]);
         let answers = |world: &mut World, mask: u32| {
-            let spells = crate::ui_action::Spells {
+            let spells = crate::windows::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays(
                     [(
                         2620u32,
@@ -1292,7 +1295,7 @@ mod tests {
                     .into_iter()
                     .collect(),
                 ),
-                ..crate::ui_action::Spells::empty_for_tests()
+                ..crate::windows::action::Spells::empty_for_tests()
             };
             world
                 .run_system_once(move |targeting: CastTargeting| {
@@ -1355,9 +1358,9 @@ pub(crate) struct RangeFactsView<'w, 's> {
     factions: Option<Res<'w, Factions>>,
     reputations: Option<Res<'w, Reputations>>,
     /// The group the party and raid tables read at the call.
-    group: Option<Res<'w, crate::ui_party::GroupState>>,
+    group: Option<Res<'w, crate::windows::party::GroupState>>,
     names: Option<Res<'w, NameCache>>,
-    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    spells: Option<Res<'w, crate::windows::action::Spells>>,
     self_transform: Query<'w, 's, &'static Transform, (With<SelfPlayer>, With<ObjectStore>)>,
     transforms: Query<'w, 's, &'static Transform, With<ObjectStore>>,
     range_units: super::RangeUnits<'w, 's>,

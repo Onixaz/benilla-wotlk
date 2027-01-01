@@ -8,6 +8,7 @@
 //! query does; with no characters there is no list, so each addon reads its default state and
 //! nothing can set or save it.
 
+use crate::script::binding_abi::nth_arg;
 use mlua::{Lua, MultiValue, Value};
 
 use super::addon_enable::EnableLists;
@@ -87,10 +88,6 @@ fn character_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<Optio
     }
 }
 
-fn arg(args: &MultiValue, i: usize) -> Value {
-    args.get(i).cloned().unwrap_or(Value::Nil)
-}
-
 /// A Lua index into the registry row, or the reference's range error.
 fn row(lua: &Lua, index: Value, usage: &'static str) -> mlua::Result<usize> {
     let model = crate::script::model_mut_of(lua);
@@ -105,11 +102,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetAddOnEnableState",
         lua.create_function(|lua, args: MultiValue| {
             const USAGE: &str = "Usage: GetAddOnEnableState(\"character\", index)";
-            let character = character_arg(lua, arg(&args, 0), USAGE)?;
-            if lua.coerce_number(arg(&args, 1))?.is_none() {
+            let character = character_arg(lua, nth_arg(&args, 0), USAGE)?;
+            if lua.coerce_number(nth_arg(&args, 1))?.is_none() {
                 return Err(mlua::Error::runtime(USAGE));
             }
-            let row = row(lua, arg(&args, 1), USAGE)?;
+            let row = row(lua, nth_arg(&args, 1), USAGE)?;
             let m = crate::script::model_mut_of(lua);
             let name = &m.addons[row].name;
             Ok(f64::from(m.glue.addons.state(
@@ -136,11 +133,11 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, args: MultiValue| {
-                let character = character_arg(lua, arg(&args, 0), usage)?;
-                if lua.coerce_number(arg(&args, 1))?.is_none() {
+                let character = character_arg(lua, nth_arg(&args, 0), usage)?;
+                if lua.coerce_number(nth_arg(&args, 1))?.is_none() {
                     return Err(mlua::Error::runtime(usage));
                 }
-                let row = row(lua, arg(&args, 1), usage)?;
+                let row = row(lua, nth_arg(&args, 1), usage)?;
                 let mut m = crate::script::model_mut_of(lua);
                 set_row(&mut m, row, character.as_deref(), on);
                 Ok(())
@@ -154,7 +151,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         g.set(
             name,
             lua.create_function(move |lua, args: MultiValue| {
-                let character = match arg(&args, 0) {
+                let character = match nth_arg(&args, 0) {
                     v @ (Value::String(_) | Value::Integer(_) | Value::Number(_)) => {
                         lua.coerce_string(v)?.map(|s| s.to_string_lossy())
                     }
@@ -212,10 +209,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "LaunchAddOnURL",
         lua.create_function(|lua, args: MultiValue| {
             const USAGE: &str = "Usage: LaunchAddOnURL(index)";
-            if lua.coerce_number(arg(&args, 0))?.is_none() {
+            if lua.coerce_number(nth_arg(&args, 0))?.is_none() {
                 return Err(mlua::Error::runtime(USAGE));
             }
-            let row = row(lua, arg(&args, 0), USAGE)?;
+            let row = row(lua, nth_arg(&args, 0), USAGE)?;
             let url = crate::script::model_mut_of(lua).addons[row].url.clone();
             if let Some(url) = url {
                 queue(lua, GlueRequest::LaunchUrl(url));

@@ -12,6 +12,7 @@
 //! Bindings window. `platform="mac"` marks the `ITUNES_REMOTE` rows; the loader skips another
 //! platform's row, here at registration.
 
+use crate::framexml::{attr_ci, direct_text};
 use std::fmt;
 
 /// One `<Binding>` element as the file states it; the section carry-forward and the
@@ -133,26 +134,10 @@ pub fn parse_modified_clicks(text: &str) -> Result<Vec<ModifiedClick>, Error> {
         .collect())
 }
 
-/// Case-insensitive attribute lookup, as the reference's `GetAttribute` folds case.
-fn attr_ci(node: roxmltree::Node, name: &str) -> Option<String> {
-    node.attributes()
-        .find(|a| a.name().eq_ignore_ascii_case(name))
-        .map(|a| a.value().to_string())
-}
-
 /// True only for a case-insensitive `"true"` (the reference has no `"false"` branch), so
 /// `runOnUp="1"` is false.
 fn attr_bool(node: roxmltree::Node, name: &str) -> bool {
     attr_ci(node, name).is_some_and(|v| v.eq_ignore_ascii_case("true"))
-}
-
-/// The node's direct text and CDATA, concatenated: `roxmltree` splits `a &lt; b` into three text
-/// nodes.
-fn direct_text(node: roxmltree::Node) -> String {
-    node.children()
-        .filter(|n| n.is_text())
-        .filter_map(|n| n.text())
-        .collect()
 }
 
 #[cfg(test)]

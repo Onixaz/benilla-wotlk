@@ -22,7 +22,7 @@ fn deeprun_tram_takes_light_record_1_not_an_invented_default() {
         NOON,
         false,
         Submersion::Dry,
-        false,
+        None,
         777.0,
     );
 
@@ -53,7 +53,7 @@ fn deeprun_tram_takes_light_record_1_not_an_invented_default() {
         NOON,
         false,
         Submersion::Dry,
-        false,
+        None,
         777.0,
     );
     assert_eq!(
@@ -68,7 +68,7 @@ fn deeprun_tram_takes_light_record_1_not_an_invented_default() {
         0,
         false,
         Submersion::Dry,
-        false,
+        None,
         777.0,
     );
     assert_ne!(
@@ -93,7 +93,7 @@ fn maps_with_positioned_rows_but_no_global_are_left_alone() {
         NOON,
         false,
         Submersion::Dry,
-        false,
+        None,
         777.0,
     );
     let tram = cat.sample_blended(
@@ -102,7 +102,7 @@ fn maps_with_positioned_rows_but_no_global_are_left_alone() {
         NOON,
         false,
         Submersion::Dry,
-        false,
+        None,
         777.0,
     );
     let rgb = |c: [f32; 3]| c.map(|v| (v * 255.0).round() as i32);
