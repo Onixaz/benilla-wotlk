@@ -240,14 +240,16 @@ pub(super) fn splash_only(player: &mut Player, surface_y: Option<f32>, feet_z: f
 /// Hands on a dry decision of the unit we drive, at `depth` on its height `h`. The first after our
 /// body's create runs behind the one its constructor made on a body created still (`0x73fb44` ->
 /// `0x73c260` -> `0x6f1520` -> `0x6eb9a6`), on the constructor's height (`0x6ebd75`) and with no
-/// splash sound yet (`0x73f718`); our init's (`0x6e8397`) follows on our own height, as a
-/// player's in view does. Benilla decides our body first once its ground is here, so both go
-/// there, at the one depth: the body has not moved between them.
+/// splash sound yet (`0x73f718`). That one reads no liquid: the body's map entity is made only after
+/// the constructor (`0x4d401a`, then `0x743760` -> `0x7438b0`), so `0x77f1e0` finds none
+/// (`0x77f1e8`) and the depth is 0 (`0x730d42`): it cannot cross and stores 0 (`0x730e4a`). Our
+/// init's (`0x6e8397`) follows on our own height at the real depth, as a player's in view does,
+/// and may cross and sound.
 fn hand_on_dry(player: &mut Player, created_still: bool, depth: f32, h: f32) {
     if created_still {
         player.dry_decisions.push(DryDecision {
             unit: Decided::Mover,
-            depth,
+            depth: 0.0,
             h: crate::player::DEFAULT_COLLISION_HEIGHT,
             create: true,
         });
@@ -919,8 +921,9 @@ mod tests {
 
     /// Our body created still has had a silent decision in its constructor (`0x73fb44` ->
     /// `0x6eb9a6`, before `0x73fef2`): the first decision after the create hands it on first, on
-    /// the constructor's height (`0x6ebd75`) and the same depth, and only once. One created
-    /// swimming, or whose decision is skipped, has nothing from it.
+    /// the constructor's height (`0x6ebd75`) and depth 0, as no map entity is there yet for its
+    /// liquid (`0x77f1e8`), and only once. One created swimming, or whose decision is skipped, has
+    /// nothing from it.
     #[test]
     fn our_body_s_constructor_decision_goes_first_and_silent() {
         let all = |p: &mut Player| -> Vec<(f32, f32, bool)> {
@@ -935,7 +938,7 @@ mod tests {
         update_swimming(&mut p, Some(0.5), PLAYER);
         assert_eq!(
             all(&mut p),
-            [(0.5, ctor, true), (0.5, HUMAN_MALE, false)],
+            [(0.0, ctor, true), (0.5, HUMAN_MALE, false)],
             "the constructor's, then ours"
         );
         update_swimming(&mut p, Some(0.5), PLAYER);
@@ -944,7 +947,7 @@ mod tests {
         splash_only(&mut p, Some(1.0), 0.0, false);
         assert_eq!(
             all(&mut p),
-            [(1.0, ctor, true), (1.0, HUMAN_MALE, false)],
+            [(0.0, ctor, true), (1.0, HUMAN_MALE, false)],
             "out of control too"
         );
         let mut p = player_at(0.0);

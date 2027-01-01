@@ -1028,6 +1028,14 @@ pub(in crate::net) fn mark_swimming_creatures(
                             SwimOwed::Create | SwimOwed::CreatePlayer { still: true } => 1,
                             _ => 0,
                         };
+                        // The constructor's own decision (a still player's, `0x73fb44`) reads no
+                        // liquid: the unit's map entity is made after the constructor (`0x4d401a`,
+                        // then `0x743760` -> `0x7438b0`), so `0x77f1e0` finds none (`0x77f1e8`) and
+                        // its depth is 0 (`0x730d42`). Its splash line cannot cross and stores 0.
+                        let constructed = usize::from(matches!(
+                            b.swim_owed,
+                            SwimOwed::CreatePlayer { still: true }
+                        ));
                         // The walk's verdict is queued (`0x6f0bba`); one as its movement arrives
                         // runs at once (`0x6eb9a6`), with no event.
                         let queued = match b.swim_owed {
@@ -1042,10 +1050,11 @@ pub(in crate::net) fn mark_swimming_creatures(
                         }
                         for (i, height) in heights.into_iter().flatten().enumerate() {
                             let was = b.block.flags & benilla_movement::flags::SWIMMING != 0;
+                            let read = if i < constructed { None } else { depth };
                             if let Some(dry) = dry.as_mut().filter(|_| !was) {
                                 dry.0.push(crate::player::DryDecision {
                                     unit: crate::player::Decided::Unit(e),
-                                    depth: depth.unwrap_or(0.0),
+                                    depth: read.unwrap_or(0.0),
                                     h: height.0,
                                     create: i < silent,
                                 });
@@ -2496,10 +2505,11 @@ mod server_moved_players {
         near(&dried(&mut app, mark), &[], "swimming");
     }
 
-    /// A player created still is decided twice, both on the create's depth: in the constructor on
-    /// its height (`0x73fb44` -> `0x6eb9a6`, `0x6ebd75`), with no splash sound yet (`0x73f718`
-    /// before `0x73fef2`), then by its init on its own height (`0x6e8397`), which at that same
-    /// depth cannot cross. One created moving has only the init's, which may cross and sound.
+    /// A player created still is decided twice: in the constructor on its height (`0x73fb44` ->
+    /// `0x6eb9a6`, `0x6ebd75`), with no splash sound yet (`0x73f718` before `0x73fef2`) and at
+    /// depth 0, since its map entity, which holds the liquid, is made after the constructor
+    /// (`0x743760` -> `0x7438b0`; `0x77f1e8`); then by its init on its own height at the create's
+    /// depth (`0x6e8397`), which may cross and sound. One created moving has only the init's.
     #[test]
     fn a_still_player_s_constructor_decision_is_silent() {
         use crate::player::DEFAULT_COLLISION_HEIGHT;
@@ -2520,9 +2530,15 @@ mod server_moved_players {
             let got = dried(&mut app, mark);
             let seen: Vec<_> = got.iter().map(|d| (d.h, d.create)).collect();
             assert_eq!(seen, want, "still {still}: {got:?}");
+            let depths: Vec<_> = got.iter().map(|d| d.depth).collect();
+            let want_depths: &[f32] = if still { &[0.0, 0.5] } else { &[0.5] };
             assert!(
-                got.iter().all(|d| (d.depth - 0.5).abs() < 1e-4),
-                "one depth: {got:?}"
+                depths.len() == want_depths.len()
+                    && depths
+                        .iter()
+                        .zip(want_depths)
+                        .all(|(a, b)| (a - b).abs() < 1e-4),
+                "the constructor's reads no liquid: {got:?}"
             );
         }
     }

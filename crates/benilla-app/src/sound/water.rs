@@ -133,9 +133,9 @@ fn water_splashes(
         crossings.0.insert(entity);
         // A decision on the constructor's height has no sound: it runs (`0x73fd0b`, or in the
         // constructor for a body created still, `0x73fb44`) before the create sets the splash kit
-        // (`0x73fef2`). A player's init runs after both (`0x6e8397`), on its own height, and sounds
-        // only for a player created moving: after the constructor's decision stored the same depth,
-        // the init's cannot cross.
+        // (`0x73fef2`). The constructor's reads no liquid (no map entity yet, `0x77f1e8`), so it
+        // stores 0 and never crosses. A player's init runs after both (`0x6e8397`), on its own
+        // height at the real depth, and sounds when that line lies under the depth, still or moving.
         if create {
             continue;
         }
@@ -376,9 +376,9 @@ mod tests {
         assert_eq!(got, [other]);
     }
 
-    /// A decision on the constructor's height crosses for the ring but has no sound yet
-    /// (`0x73fd0b`, `0x73fb44`, before `0x73fef2`); a player's init, and any later decision,
-    /// splashes.
+    /// A creature's create decision, on the constructor's height, crosses for the ring but has no
+    /// sound yet (`0x73fd0b` before `0x73fef2`); a player's init, and any later decision, splashes.
+    /// The record's `create` is what silences it, whatever the unit's kind.
     #[test]
     fn a_create_s_crossing_is_silent() {
         for (kind, create, want) in [
@@ -400,34 +400,34 @@ mod tests {
         }
     }
 
-    /// A player created still, waist-deep: the constructor's decision crosses silently and stores
-    /// the depth (`0x73fb44` -> `0x6eb9a6`, `0x730e4a`), so the init's at the same depth never
-    /// crosses, whatever its own height (`0x6e8397`; both sides of `0x730df9`/`0x730e0c` compare
-    /// one line with equal depths). The ring is the constructor's alone. Each decision runs on its
-    /// own, so each crossing is counted.
+    /// A player created still, waist-deep: the constructor's decision reads no liquid, since the
+    /// unit's map entity is made after it (`0x743760` -> `0x7438b0`; `0x77f1e8`), so at depth 0 it
+    /// neither crosses nor stores anything but 0 (`0x730e4a`). The init's at the real depth, on its
+    /// own height and with the splash kit set (`0x6e8397` after `0x73fef2`), crosses and sounds when
+    /// its line lies under the depth (`0x730df9`/`0x730e0c`). Each decision runs on its own.
     #[test]
-    fn a_still_player_waist_deep_comes_in_silent() {
+    fn a_still_player_waist_deep_splashes_on_its_own_height() {
         use crate::player::DEFAULT_COLLISION_HEIGHT as CTOR;
-        // Lines at 0.4·h: the constructor's 0.811, 0.5's 0.2, 2.0's 0.8, 3.0's 1.2.
-        for own in [0.5, 2.0, 3.0] {
+        // Lines at 0.4·h against depth 1.0: 0.5's 0.2 and 2.0's 0.8 under it, 3.0's 1.2 over.
+        for (own, want) in [(0.5, Some(MEDIUM)), (2.0, Some(MEDIUM)), (3.0, None)] {
             let Some((mut world, unit, splashes)) = sounding(EntityKind::Player, HUMAN) else {
                 return;
             };
             let ctor = DryDecision {
                 h: CTOR,
                 create: true,
-                ..dry(unit, 1.0)
+                ..dry(unit, 0.0)
             };
             let init = DryDecision {
                 h: own,
                 ..dry(unit, 1.0)
             };
             let first = crossings(&mut world, splashes, &[ctor]);
-            assert_eq!(first, [unit], "the constructor's ring, own height {own}");
-            let second = crossings(&mut world, splashes, &[init]);
-            assert!(second.is_empty(), "no second crossing, own height {own}");
-            let got = sounds(&mut world, splashes, &[]);
-            assert!(got.is_empty(), "no sound, own height {own}");
+            assert!(first.is_empty(), "no crossing at depth 0, own height {own}");
+            let got = sounds(&mut world, splashes, &[init]);
+            assert_eq!(got, Vec::from_iter(want), "the init's, own height {own}");
+            let rang = !world.resource::<LineCrossings>().0.is_empty();
+            assert_eq!(rang, want.is_some(), "its ring, own height {own}");
         }
     }
 
