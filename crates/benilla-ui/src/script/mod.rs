@@ -343,6 +343,7 @@ pub use battlefield_score::{
     ScoreName,
 };
 pub use bind_confirm::PendingEquipAnswer;
+pub use binding_commands::MacroRun;
 pub use calendar::scrub as scrub_text;
 pub use calls::{
     set_answer, set_apply, AnswerHost, ApplyCall, BagRequest, BugReportUi, CastAt,
