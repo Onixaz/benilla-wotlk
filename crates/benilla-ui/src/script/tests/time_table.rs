@@ -171,11 +171,13 @@ fn time_raises_12340s_missing_fields() {
             "{chunk}"
         );
     }
-    assert!(
-        error("time(5)").contains("bad argument #1"),
-        "{}",
-        error("time(5)")
-    );
+    // luaL_checktype's error (`0x84f960`, `0x84f8b0`), at the calling line.
+    for (arg, got) in [("5", "number"), ("false", "boolean"), ("'x'", "string")] {
+        assert_eq!(
+            error(&format!("time({arg})")),
+            format!("Caller.lua:1: bad argument #1 to 'time' (table expected, got {got})")
+        );
+    }
     assert!(s
         .eval::<bool>("return time() > 1700000000 and time(nil) >= time() - 1")
         .unwrap());

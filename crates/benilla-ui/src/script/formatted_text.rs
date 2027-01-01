@@ -165,7 +165,7 @@ impl Stack<'_> {
 }
 
 /// `luaL_typename`: Lua's name of the value's type.
-fn type_name(v: &Value) -> &'static str {
+pub(super) fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Nil => "nil",
         Value::Boolean(_) => "boolean",
@@ -184,7 +184,7 @@ fn type_name(v: &Value) -> &'static str {
 /// from its first argument after the object. Lua 5.1's `getinfo "n"` names a function only from a
 /// Lua caller's call instruction, so a call from C, or from one of Benilla's Lua stand-ins for the
 /// reference's C code (a hook wrapper, `securecall`), has no name.
-fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
+pub(super) fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
     let (name, method) = if super::stdlib::runs_as_c(lua, 1) {
         (None, false)
     } else {
