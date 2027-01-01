@@ -1405,8 +1405,8 @@ fn init_game_mask(
 }
 
 /// The minimap's game shutdown (`0x52916d` -> `0x57bd90`): the mask is closed and cleared.
-fn shutdown_game_mask(mask: Option<ResMut<MinimapMask>>) {
-    if let Some(mut mask) = mask {
+pub(crate) fn shutdown_game_mask(world: &mut World) {
+    if let Some(mut mask) = world.get_resource_mut::<MinimapMask>() {
         mask.current = None;
     }
 }
@@ -1615,11 +1615,6 @@ impl Plugin for MinimapPlugin {
         app.add_systems(
             OnEnter(benilla_session::char_select::ClientState::InWorld),
             init_game_mask,
-        )
-        // After the UI shutdown, as `0x52916d` follows `0x529163`.
-        .add_systems(
-            OnExit(benilla_session::char_select::ClientState::InWorld),
-            shutdown_game_mask.after(crate::ui_host::script::end_ui_session),
         );
         app.init_resource::<MinimapWidget>()
             .init_resource::<MinimapZoom>()
@@ -1998,7 +1993,7 @@ mod mask_tests {
         let addon = world.resource_mut::<Assets<Image>>().add(Image::default());
         m.create(r"Interface\Square", |_| Some(addon.clone()));
         world.insert_resource(m);
-        world.run_system_cached(super::shutdown_game_mask).unwrap();
+        super::shutdown_game_mask(&mut world);
         assert_eq!(world.resource::<MinimapMask>().current, None);
         let stock = world.resource_mut::<Assets<Image>>().add(Image::default());
         let mut asked = None;

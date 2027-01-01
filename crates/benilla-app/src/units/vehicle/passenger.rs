@@ -1259,24 +1259,49 @@ fn queued_bodies(
 /// The units whose wait is over.
 fn waits_over(
     held: Query<(Entity, &TransitWait), With<Guid>>,
-    mut waits: VehicleWaits,
+    waits: VehicleWaits,
     time: Option<Res<Time<Real>>>,
 ) -> Vec<Entity> {
     let now = time.map_or(0.0, |t| t.elapsed_secs_f64());
-    let events: Vec<(Entity, [u8; 4])> = waits
-        .anim_events
-        .as_mut()
-        .map(|ev| {
-            ev.read()
-                .filter(|ev| ev.ident[..2] == *b"$V")
-                .map(|ev| (ev.entity, ev.ident))
-                .collect()
-        })
-        .unwrap_or_default();
     held.iter()
-        .filter(|(_, w)| waits.done(w, now, &events))
+        .filter(|(_, w)| waits.done(w, now))
         .map(|(e, _)| e)
         .collect()
+}
+
+/// The vehicles' grab and throw keys (`0x757060` at `0x732875`, `0x7570f0` at `0x73293c`), in their
+/// handler: each passenger whose wait such a key ends ([`is_wait_event`]) runs its held move there
+/// (`0x748230` -> `0x747990`), which re-picks its base for the animate that follows.
+pub(crate) fn answer_vehicle_keys(
+    world: &mut World,
+    keys: &mut bevy::ecs::system::SystemState<
+        MessageReader<'static, 'static, crate::units::creature_anim::AnimSoundEvent>,
+    >,
+    waiting: &mut QueryState<(Entity, &TransitWait), With<Guid>>,
+) {
+    let fired: Vec<(Entity, [u8; 4])> = keys
+        .get_mut(world)
+        .read()
+        .filter(|key| key.ident[..2] == *b"$V")
+        .map(|key| (key.entity, key.ident))
+        .collect();
+    for (model, ident) in fired {
+        let over: Vec<Entity> = waiting
+            .iter(world)
+            .filter(|(_, w)| w.until_s.is_none() && w.model == model)
+            .filter(|(_, w)| is_wait_event(ident, w.entering, w.seat))
+            .map(|(unit, _)| unit)
+            .collect();
+        for unit in over {
+            end_wait(world, unit);
+            world.write_message(crate::units::creature_anim::KeyPlay::Moved(unit));
+        }
+    }
+}
+
+/// Whether a passenger waits on its vehicle's anim, the one thing a key can end.
+pub(super) fn a_passenger_waits(waiting: Query<(), With<TransitWait>>) -> bool {
+    !waiting.is_empty()
 }
 
 /// The vehicles whose forced facing target's enter anim has ended or been cut short (`0x757356`).
@@ -1296,8 +1321,8 @@ fn facings_over(
         .collect()
 }
 
-/// The vehicle-anim wait's reads and its play: who waits, the vehicle's animation state, grab
-/// events, and the one-shot that plays the seat anim on the vehicle's model ([`anim_model`]).
+/// The vehicle-anim wait's reads and its play: who waits, the vehicle's animation state, and the
+/// one-shot that plays the seat anim on the vehicle's model ([`anim_model`]).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct VehicleWaits<'w, 's> {
     anims: Query<
@@ -1316,7 +1341,6 @@ pub(super) struct VehicleWaits<'w, 's> {
     /// The models that queue what is asked of them.
     unbuilt: Query<'w, 's, (), Unbuilt>,
     anim_data: Option<Res<'w, crate::units::creature_anim::AnimData>>,
-    anim_events: Option<MessageReader<'w, 's, crate::units::creature_anim::AnimSoundEvent>>,
     clock: Option<Res<'w, benilla_world::rig_anim::AnimClock>>,
     time: Option<Res<'w, Time>>,
     seq: Option<ResMut<'w, crate::units::creature_anim::PlaySeq>>,
@@ -1374,21 +1398,16 @@ impl VehicleWaits<'_, '_> {
         }
     }
 
-    /// The wait is over: its fixed time has passed (`0x748070`), the vehicle's anim fired its grab
-    /// or throw event ([`is_wait_event`]) or ended, or 3 s have passed (`0x7490c0`).
-    fn done(&self, w: &TransitWait, now: f64, events: &[(Entity, [u8; 4])]) -> bool {
+    /// The wait is over: its fixed time has passed (`0x748070`), the vehicle's anim has ended, or 3 s
+    /// have passed (`0x7490c0`). The anim's grab or throw key ends it in its own handler
+    /// ([`answer_vehicle_keys`]).
+    fn done(&self, w: &TransitWait, now: f64) -> bool {
         let waited = now - w.start_s;
         if waited >= VEHICLE_WAIT_MAX_S {
             return true;
         }
         if let Some(until) = w.until_s {
             return now >= until;
-        }
-        if events
-            .iter()
-            .any(|&(e, ident)| e == w.model && is_wait_event(ident, w.entering, w.seat))
-        {
-            return true;
         }
         self.anim_over(w.vehicle, w.model, w.key_bone, waited, now)
     }
@@ -2958,11 +2977,12 @@ mod tests {
     /// `0x73d69a`).
     #[test]
     fn a_mounted_vehicles_wait_follows_its_mounts_model() {
-        use crate::units::creature_anim::{AnimDriver, AnimSoundEvent};
+        use crate::units::creature_anim::{AnimDriver, AnimSoundEvent, KeyPlay};
         use benilla_world::rig_anim::{AnimClock, AnimPlayer};
         let (mut w, me, cart) = boarding_world(0x80_0000);
         seat_row(&mut w, |seat| seat.vehicle_anim_bones = [-1; 3]);
         w.init_resource::<Messages<AnimSoundEvent>>();
+        w.init_resource::<Messages<KeyPlay>>();
         let model = mount(&mut w, cart);
         assert!(board(&mut w, me));
         let data = w
@@ -2985,13 +3005,26 @@ mod tests {
                 effect: None,
             });
         };
+        let mut keys = IntoSystem::into_system(answer_vehicle_keys);
+        keys.initialize(&mut w);
         grab(&mut w, cart);
+        keys.run((), &mut w).unwrap();
         at(&mut w, 500);
         assert!(w.entity(me).contains::<TransitWait>());
         assert_eq!(forced(&w, cart), Some(ME));
         grab(&mut w, model);
-        at(&mut w, 516);
+        keys.run((), &mut w).unwrap();
         assert!(!w.entity(me).contains::<TransitWait>(), "its grab");
+        let moved: Vec<Entity> = w
+            .resource_mut::<Messages<KeyPlay>>()
+            .drain()
+            .map(|play| match play {
+                KeyPlay::Moved(unit) => unit,
+                _ => panic!("a grab runs a move"),
+            })
+            .collect();
+        assert_eq!(moved, [me], "the move's re-pick, in the key's step");
+        at(&mut w, 516);
         at(&mut w, 1100);
         assert_eq!(forced(&w, cart), None, "its end");
     }

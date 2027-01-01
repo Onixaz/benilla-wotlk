@@ -118,7 +118,7 @@ use spell_fx::{attach_spell_fx, resolve_spell_fx};
 
 /// The object a ground-targeted spell would place, drawn at the cursor.
 mod placement_preview;
-pub(crate) use placement_preview::PlacementPreview;
+pub(crate) use placement_preview::{leave_world as drop_placement_preview, PlacementPreview};
 
 /// Dest-anchored spell effects: a DynamicObject's area visual and a cast's burst at its point.
 pub(crate) mod dest_fx;
@@ -971,6 +971,33 @@ pub(crate) fn dev_systems(app: &mut App) {
     );
 }
 
+/// Adds the effects the units' key handlers play, made and attached in the handler (`0x6f9260` at
+/// `0x732d78`, the spurt's in the victim's round `0x755e40`, the step's at `0x723ded`), so the
+/// animate that follows poses them on the frame's own time.
+pub(crate) fn key_effects(app: &mut App) {
+    app.init_resource::<spell_fx::KeyFx>()
+        .init_resource::<dest_fx::KeyPoints>()
+        .add_message::<spell_fx::KeyKitFx>()
+        .add_message::<dest_fx::KeyBurst>()
+        .add_systems(
+            PostUpdate,
+            (
+                (
+                    spell_fx::play_key_fx,
+                    spell_fx::attach_key_fx,
+                    spell_fx::fire_key_fx_starts,
+                )
+                    .chain()
+                    .run_if(on_message::<spell_fx::KeyKitFx>),
+                (dest_fx::spawn_key_bursts, dest_fx::attach_key_bursts)
+                    .chain()
+                    .run_if(on_message::<dest_fx::KeyBurst>),
+            )
+                .chain()
+                .in_set(crate::units::creature_anim::KeyEffects),
+        );
+}
+
 /// The glue screens' character and pet as frame units ([`build_glue_units`]), published in the
 /// pass that reads the look, after the glue VM's feed and before the booth stands them, so a click's
 /// frame acts on it; their dressing and build run with every frame unit's, in the next update.
@@ -1000,14 +1027,10 @@ impl Plugin for EntitiesPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MapLinks>()
             .init_resource::<PlacementPreview>()
-            // Leaving the world frees the preview (`0x8074ef`).
-            .add_systems(
-                OnExit(benilla_session::char_select::ClientState::InWorld),
-                placement_preview::clear_placement_preview,
-            )
             .add_observer(queue_map_link_order);
         app.add_message::<mount::MountDropped>();
         app.add_plugins(UnitPreAnimatePlugin);
+        key_effects(app);
         mount::register(app);
         mirror_image::register(app);
         seen_as::register(app);
@@ -1232,9 +1255,9 @@ impl Plugin for EntitiesPlugin {
                 .in_set(crate::units::creature_anim::UnitKeyHandlers)
                 // A completion callback (`0x832415`), as a GameObject's: after the keys' handlers,
                 // the ranged weapon's Stand re-arms among them, which it rolls the same frame, and
-                // the impacts' raise, which lends the whole World; on models disjoint from the
-                // GameObjects', whose completions it runs ahead of in a fixed order.
-                .after(crate::units::creature_anim::route_swing_impacts)
+                // what those start; on models disjoint from the GameObjects', whose completions it
+                // runs ahead of in a fixed order.
+                .after(crate::units::creature_anim::KeyRounds)
                 .before(crate::game_world::go_anim::GoCompletion),
         )
         .init_resource::<ChainLocations>()

@@ -19,7 +19,7 @@ use benilla_ui::frames::items::{BAGS, BAG_SLOT_FIRST, BANK_BAG_SLOT_FIRST};
 /// the first byte and on zero skips the trigger block, so an undescribed spell such as a key's
 /// `Opening` prints no line.
 fn spell_desc_text(
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<crate::windows::action::SpellsAt>,
     id: u32,
     // The player's spell level (`TokenContext::level`).
     level: &dyn Fn(&benilla_formats::SpellDisplay) -> u32,
@@ -104,7 +104,7 @@ type TooltipStrings<'a> = (
 /// trigger-spell text and the skill, spell and reputation requirements.
 fn template_view(
     t: &ItemInfo,
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<crate::windows::action::SpellsAt>,
     mods: Option<&crate::spell::SpellModifiers>,
     level: &dyn Fn(&benilla_formats::SpellDisplay) -> u32,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
@@ -125,6 +125,7 @@ fn template_view(
 ) -> benilla_ui::script::ItemTemplateView {
     let spell_name = |id: u32| -> Option<String> {
         spells
+            .as_ref()
             .and_then(|s| s.catalog.get(id))
             .map(|sd| sd.name.clone())
     };
@@ -226,8 +227,8 @@ fn template_view(
         item_set: t.item_set,
         random_property: t.random_property,
         random_suffix: t.random_suffix,
-        recipe_creates: recipe_creates(t, spells),
-        taught: taught_spell(t, spells),
+        recipe_creates: recipe_creates(t, spells.as_deref()),
+        taught: taught_spell(t, spells.as_deref()),
         item_spells: t
             .spells
             .iter()
@@ -329,6 +330,7 @@ pub(crate) struct ItemSetLive<'w, 's> {
     spell_mods: Res<'w, crate::spell::SpellModifiers>,
     skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
     auras: Query<'w, 's, &'static crate::units::unit_auras::UnitAuras, With<SelfPlayer>>,
+    difficulty: crate::windows::party::SpellDifficulty<'w>,
 }
 
 impl ItemSetLive<'_, '_> {
@@ -376,6 +378,7 @@ impl ItemSetLive<'_, '_> {
         let caster = text_caster
             .as_ref()
             .map(|c| c as &dyn benilla_formats::Caster);
+        let spells = spells.map(|s| s.at(self.difficulty.index()));
         let mut pending = Vec::new();
         let members = row
             .items
@@ -568,6 +571,7 @@ pub(crate) struct ItemRecordLive<'w, 's> {
     enchants: Option<Res<'w, crate::items::Enchants>>,
     limits: Option<Res<'w, crate::windows::trade::ItemLimitCategories>>,
     auras: Query<'w, 's, &'static crate::units::unit_auras::UnitAuras, With<SelfPlayer>>,
+    difficulty: crate::windows::party::SpellDifficulty<'w>,
 }
 
 impl ItemRecordLive<'_, '_> {
@@ -601,7 +605,7 @@ impl ItemRecordLive<'_, '_> {
         let build = |caster: Option<&dyn benilla_formats::Caster>| {
             template_view(
                 t,
-                spells,
+                spells.map(|s| s.at(self.difficulty.index())),
                 mods,
                 &level,
                 skill_catalog,
@@ -1089,7 +1093,7 @@ mod tests {
             );
             assert_eq!(
                 super::spell_desc_text(
-                    Some(&spells),
+                    Some(spells.at(None)),
                     id,
                     &|_| 0,
                     None,
@@ -1106,7 +1110,7 @@ mod tests {
 
         // The control: Fireball (133), described, still yields its line.
         let fireball = super::spell_desc_text(
-            Some(&spells),
+            Some(spells.at(None)),
             133,
             &|_| 0,
             None,
@@ -1131,7 +1135,7 @@ mod tests {
         let no_strings = |_: &str| None;
         let line = |gender: u8| {
             super::spell_desc_text(
-                Some(&spells),
+                Some(spells.at(None)),
                 587,
                 &|_| 0,
                 None,

@@ -25,7 +25,7 @@ use benilla_formats::AreaPoi;
 use bevy::prelude::*;
 use bevy::time::Real;
 
-use benilla_session::net::{LoggedOutMessage, WorldportMessage};
+use benilla_session::net::WorldportMessage;
 
 /// The arrival radius squared, 100 yd^2, compared strictly.
 const ARRIVE_CLEAR_YD_SQ: f32 = 100.0;
@@ -145,13 +145,19 @@ pub(crate) fn enter_world(world: &mut World) {
     }
 }
 
-/// World entry clears the marker: a worldport or a logout.
+/// World entry clears the marker: a worldport here, a character's end in [`leave_world`].
 fn clear_on_world_entry(
     mut marker: ResMut<PoiMarker>,
     mut worldports: MessageReader<WorldportMessage>,
-    mut logged_out: MessageReader<LoggedOutMessage>,
 ) {
-    if worldports.read().next().is_some() || logged_out.read().next().is_some() {
+    if worldports.read().next().is_some() {
+        marker.poi = None;
+    }
+}
+
+/// The slot goes with the game ([`crate::game_destroy`]).
+pub(crate) fn leave_world(world: &mut World) {
+    if let Some(mut marker) = world.get_resource_mut::<PoiMarker>() {
         marker.poi = None;
     }
 }

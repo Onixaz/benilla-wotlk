@@ -120,7 +120,7 @@ pub(crate) fn cast_pet_spell(
     on_self: bool,
     sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) -> crate::windows::pet::PetCast {
-    if p.bar.spells.pet_guid == 0 {
+    if p.bar().spells.pet_guid == 0 {
         debug!("ui_pet_book: dropping a queued pet book cast — the bar is gone");
         return crate::windows::pet::PetCast::Done;
     }

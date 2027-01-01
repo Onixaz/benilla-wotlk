@@ -23,7 +23,6 @@ use benilla_ui::script::{
 use crate::net::NetHandlerApp;
 use crate::windows::action::Spells;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
-use benilla_session::char_select::ClientState;
 
 /// The talent catalog (`Talent.dbc`, `TalentTab.dbc`), absent when the client data failed to load.
 #[derive(Resource)]
@@ -41,12 +40,7 @@ impl Plugin for UiTalentPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TalentState>()
             .net_handler(SessionEventKind::TalentsInfo, on_talents_info)
-            .add_systems(Startup, load_talents.after(AssetSet::Open))
-            // The game shutdown's talent part (`0x5291d6`, `0x5291db`), after the UI's.
-            .add_systems(
-                OnExit(ClientState::InWorld),
-                shutdown.after(crate::ui_host::script::end_ui_session),
-            );
+            .add_systems(Startup, load_talents.after(AssetSet::Open));
     }
 }
 
@@ -69,8 +63,10 @@ fn load_talents(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
 
 /// The game shutdown (`0x5c9dc0`, `0x5c9f60`): every side's tabs and groups emptied, after the UI
 /// shutdown's world leave unbuilt them ([`leave_world`]).
-fn shutdown(mut state: ResMut<TalentState>) {
-    state.0.shutdown();
+pub(crate) fn shutdown(world: &mut World) {
+    if let Some(mut state) = world.get_resource_mut::<TalentState>() {
+        state.0.shutdown();
+    }
 }
 
 /// Whether a packet's rank names a rank spell with a spell record: the talent row (`0x5c934e`),

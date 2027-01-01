@@ -9,15 +9,15 @@
 use benilla_session::net::{
     population_pulse, publish_world_time, AccountExpansion, AddonInfoReply, AiReactionMessage,
     BillingTimeRested, ChannelChanged, CharActionResultMessage, CharListMessage, CharPick,
-    CharacterLoginFailedMessage, ClientCommand, ControlFlag, DrivenCreate, DrivenMove,
-    DroppedOpcodes, EmoteMessage, EnteredWorldMessage, FieldChanged, ForcedMoveArrivals, GuidIndex,
-    HomeBind, KickReason, KnockBackMessage, LoggedOutMessage, LoginAbandon, LoginFailedMessage,
-    LoginQueuedMessage, LoginStageMessage, LoginSubmit, MoveModeMessage, NetCommands, NetEvents,
-    NetOffline, NetStatus, ObjectStore, PendingTransfer, PetDismissSoundMessage, PetTalkMessage,
-    PingShared, PlayedClock, Proficiencies, RealmChoice, RealmListMessage, Reputations,
-    RosterFailedMessage, RosterPolicy, SelfCreateMover, SelfGuid, SelfMoveMessage, SelfPlayer,
-    ServerSaidMessage, ServerSoundMessage, ServerTime, ServerWallClock, SpeedChangeMessage,
-    TeleportMessage, TransferPendingMessage, WorldAuthMessage, WorldportMessage,
+    ClientCommand, ControlFlag, DrivenCreate, DrivenMove, DroppedOpcodes, EmoteMessage,
+    EnteredWorldMessage, FieldChanged, ForcedMoveArrivals, GuidIndex, HomeBind, KickReason,
+    KnockBackMessage, LoginAbandon, LoginFailedMessage, LoginQueuedMessage, LoginStageMessage,
+    LoginSubmit, MoveModeMessage, NetCommands, NetEvents, NetOffline, NetStatus, ObjectStore,
+    PendingTransfer, PetDismissSoundMessage, PetTalkMessage, PingShared, PlayedClock,
+    Proficiencies, RealmChoice, RealmListMessage, Reputations, RosterFailedMessage, RosterPolicy,
+    SelfCreateMover, SelfGuid, SelfMoveMessage, SelfPlayer, ServerSaidMessage, ServerSoundMessage,
+    ServerTime, ServerWallClock, SpeedChangeMessage, TeleportMessage, WorldAuthMessage,
+    WorldportMessage,
 };
 
 use benilla_protocol::ObjectFields;
@@ -38,10 +38,13 @@ pub(crate) use motion::{flush_relay, leave_transport, store_queued_speeds};
 pub(crate) use motion::{PendingMove, RelayMove, WatchedBody};
 pub(crate) use objects::{run_monster_move, tear_down, STAND_STATE_DEAD, UNIT_FLAG2_FEIGN_DEATH};
 pub(crate) use parked::ParkedObjects;
-pub(crate) use world::clear_world_state;
+pub(crate) use world::{clear_world_state, reset_phase_mask};
 mod session;
 mod world;
-pub(crate) use session::{control_flag_half, LoadedMap};
+pub(crate) use session::{
+    clear_forced_reactions, control_flag_half, drop_every_object, new_world_load_due,
+    run_new_world_load, LoadedMap,
+};
 
 pub(crate) use apply::{apply_net_updates, tag_self_player};
 pub(crate) use handlers::NetHandlerApp;
@@ -140,16 +143,13 @@ impl Plugin for NetPlugin {
             .add_message::<PetTalkMessage>()
             .add_message::<PetDismissSoundMessage>()
             .add_message::<WorldportMessage>()
-            .add_message::<TransferPendingMessage>()
             .add_message::<RealmListMessage>()
             .add_message::<CharListMessage>()
             .add_message::<WorldAuthMessage>()
             .add_message::<RosterFailedMessage>()
             .add_message::<CharActionResultMessage>()
-            .add_message::<CharacterLoginFailedMessage>()
             .add_message::<EnteredWorldMessage>()
             .add_message::<ServerSaidMessage>()
-            .add_message::<LoggedOutMessage>()
             .add_message::<LoginStageMessage>()
             .add_message::<LoginQueuedMessage>()
             .add_message::<LoginFailedMessage>()
@@ -324,7 +324,7 @@ pub(crate) struct DisconnectedMessage {
     pub(crate) reason: String,
     pub(crate) end: benilla_protocol::SessionEnd,
     /// The reference's `DISCONNECTED_FROM_SERVER`: back at the account screen, nothing retried.
-    /// Decided once in [`Self::new`], so its four readers (teardown, screen, cover, credentials)
+    /// Decided once in [`Self::new`], so its readers (the destroy, the screen, the credentials)
     /// cannot disagree.
     pub(crate) session_over: bool,
     /// The last [`KickReason`], `DISCONNECTED_FROM_SERVER`'s argument.

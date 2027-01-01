@@ -233,7 +233,6 @@ fn plate_click_step(
 /// only clears. The click's object is the plate's own guid (`0x4f78cb`), never the press pick.
 fn plate_right_click_step(
     In(entity): In<Entity>,
-    mut selection: ResMut<Selection>,
     guids: Query<&Guid>,
     mut set: ParamSet<(cursor_mode::CursorInputs, Dispatch)>,
     me: Query<&ObjectStore, With<SelfPlayer>>,
@@ -245,7 +244,7 @@ fn plate_right_click_step(
         return false;
     };
     let pick = plate_pick(&set.p0(), entity, guid.0);
-    interact(&mut set.p1(), &pick, Select::First(&mut selection));
+    interact(&mut set.p1(), &pick, Select::First);
     false
 }
 
@@ -378,10 +377,6 @@ pub(crate) struct Feedback<'w, 's> {
     ui: ResMut<'w, crate::ui_host::script::live::UiEvents>,
     /// The read call's queue, which runs it with the world once the click returns.
     queue: Commands<'w, 's>,
-    /// The loot close's dead-unit deselect (`0x5237ae`).
-    deselect: MessageWriter<'w, DeselectGuid>,
-    /// The melee walk's combat enter, which the selection's drain runs.
-    arrival_attack: MessageWriter<'w, ArrivalAttack>,
     /// The unit click's last leg (`0x7315eb`).
     greeting: MessageWriter<'w, crate::sound::NpcGreetingRequest>,
 }
@@ -458,6 +453,7 @@ fn skin_arm_loot_step(
 /// to Move's walk, an approach's arrival through [`act_on_arrival`] without it.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Dispatch<'w, 's> {
+    selection: ResMut<'w, Selection>,
     seam: crate::units::creature_anim::AttackSeam<'w, 's>,
     self_player: Query<'w, 's, (Entity, &'static Guid, Has<Engaged>), With<SelfPlayer>>,
     // Through `creature_anim::gesture`, the chat path's entry, as the reference's dispatcher does.
@@ -610,8 +606,8 @@ impl Dispatch<'_, '_> {
             &self.seam.net,
             &mut *self.feedback.ui,
         );
-        self.feedback.fire_raised();
         self.deselect_dead(closed);
+        self.feedback.fire_raised();
     }
 
     /// `CloseLoot(1, 0, 0)` ahead of a loot send (`0x6daec5`, `0x6dacf4`, `0x71115b`), its raises
@@ -624,17 +620,50 @@ impl Dispatch<'_, '_> {
             true,
             &mut *self.feedback.ui,
         );
-        self.feedback.fire_raised();
         self.deselect_dead(closed);
+        self.feedback.fire_raised();
     }
 
-    /// The close's dead-unit deselect (`0x52378c`).
+    /// The select and the swing of a melee walk's combat enter (`0x71b234`), ahead of the setter's
+    /// tail.
+    fn attack_on_arrival(&mut self, entity: Entity, guid: u64) {
+        let me = self.me();
+        let swinging = me.is_some_and(|(_, _, engaged)| engaged);
+        let target = self.stores.get(entity).ok().map(|(s, _)| s);
+        let head = self.setter.head(me.map(|(_, g, _)| g), target);
+        let sink = &mut *self.feedback.ui;
+        let outcome = scan::commit(
+            &mut self.selection,
+            &mut self.seam,
+            entity,
+            guid,
+            target,
+            swinging,
+            head,
+            true,
+            sink,
+        );
+        self.seam.start(guid, swinging || outcome.swung, sink);
+        self.feedback.fire_raised();
+    }
+
+    /// The close's dead-unit deselect inside it (`0x5237ae` -> `0x5241b0`), ahead of what the click
+    /// sends; its tail runs as the click's setter step returns.
     fn deselect_dead(&mut self, closed: Option<u64>) {
-        if let Some(guid) =
-            closed.filter(|&g| crate::windows::loot::dead_unit_source(&self.go_inputs.objects, g))
-        {
-            self.feedback.deselect.write(DeselectGuid(guid));
-        }
+        let selected = self.selection.guid;
+        let Some(_) = closed.filter(|&g| {
+            selected == Some(g)
+                && crate::windows::loot::dead_unit_source(&self.go_inputs.objects, g)
+        }) else {
+            return;
+        };
+        let engaged = self.me().is_some_and(|(_, _, engaged)| engaged);
+        clear(
+            &mut self.selection,
+            &mut self.seam,
+            engaged,
+            &mut *self.feedback.ui,
+        );
     }
 
     fn me(&self) -> Option<(Entity, u64, bool)> {
@@ -1539,10 +1568,9 @@ fn talk_step(In((entity, guid, walk)): In<(Entity, u64, bool)>, mut dispatch: Di
 fn right_click_step(
     // The press pick: the reference picks once, on the down edge.
     press: Res<PressPick>,
-    mut selection: ResMut<Selection>,
     mut dispatch: Dispatch,
 ) -> bool {
-    interact(&mut dispatch, &press, Select::First(&mut selection));
+    interact(&mut dispatch, &press, Select::First);
     true
 }
 
@@ -1574,9 +1602,10 @@ fn walk_toward_sky_step(press: Res<PressPick>, mut dispatch: Dispatch) -> bool {
 /// Where [`interact`] selects its unit, if it does: the world click's entry selects first, whatever
 /// leg follows; a crate's [`Interact`] runs the dispatcher alone, and only its attack leg selects,
 /// through StartAttack's selection set.
-enum Select<'a, 'w> {
-    First(&'a mut ResMut<'w, Selection>),
-    OnAttack(&'a mut ResMut<'w, Selection>),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Select {
+    First,
+    OnAttack,
 }
 
 /// Act on a pick by the cursor's classification of it: a GameObject, a corpse, an attack, loot,
@@ -1585,7 +1614,7 @@ enum Select<'a, 'w> {
 /// every send but attack, which the server holds until in reach, and skin, whose cast attempt refuses it itself (`0x6d6fb4`); with Click to Move on, each
 /// dispatcher walks there instead (the auto-interact test is their approach flag). The NPC talk
 /// measures its own range.
-fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
+fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
     let (hovered, hovered_object, cursor) = (&press.hovered, &press.object, &press.cursor);
     let walk = dispatch.auto.can_auto_interact();
     let self_mounted = dispatch.mounted();
@@ -1743,16 +1772,16 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
             sink,
         )
     };
-    let mut outcome = match &mut select {
-        Select::First(selection) => {
+    let mut outcome = match select {
+        Select::First => {
             let sink: &mut dyn crate::windows::action::signals::SignalSink =
                 match dispatch.service.script.as_deref_mut() {
                     Some(script) => script,
                     None => &mut unheld,
                 };
-            commit(&mut dispatch.seam, selection, sink)
+            commit(&mut dispatch.seam, &mut dispatch.selection, sink)
         }
-        Select::OnAttack(_) => scan::CommitOutcome::default(),
+        Select::OnAttack => scan::CommitOutcome::default(),
     };
     // A dead player acts on nothing, but through a possessed unit (`0x731298`, `0x7312a0`).
     if dispatch
@@ -1847,13 +1876,13 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
             } else {
                 // StartAttack's own select, past its gates and before the swing: the click's
                 // commit, with its stop and re-swing mid-combat.
-                if let Select::OnAttack(selection) = &mut select {
+                if select == Select::OnAttack {
                     let sink: &mut dyn crate::windows::action::signals::SignalSink =
                         match dispatch.service.script.as_deref_mut() {
                             Some(script) => script,
                             None => &mut unheld,
                         };
-                    outcome = commit(&mut dispatch.seam, selection, sink);
+                    outcome = commit(&mut dispatch.seam, &mut dispatch.selection, sink);
                 }
                 debug!("right-click attack: {guid:#x}");
                 // The combat enter (`0x73154a`), silent when the click can walk in.
@@ -1915,56 +1944,52 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, mut select: Select) {
 #[derive(Message, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Interact(pub Entity);
 
-/// Each [`Interact`], its object classified as a press over it would be, each its own setter step.
+/// Each [`Interact`] a crate on top or a probe wrote, each its own setter step.
 pub(crate) fn act_on_interact(world: &mut World) {
     if super::nothing_asked::<Interact>(world) {
         return;
     }
-    while super::setter_system(world, interact_step) {}
+    let asked = world.run_system_cached(|mut asks: MessageReader<Interact>| {
+        asks.read().map(|&Interact(e)| e).collect::<Vec<_>>()
+    });
+    for entity in crate::ui_host::script_calls::step_ran(asked).unwrap_or_default() {
+        interact_in_call(world, entity);
+    }
 }
 
-/// One [`Interact`]; `false` when none is left.
+/// The object's own right-click dispatcher, run at the caller's step: a GameObject's from
+/// `DeclineQuest` (`0x58ceb2` -> `0x711140`), or an [`Interact`]'s.
+pub(crate) fn interact_in_call(world: &mut World, entity: Entity) {
+    super::setter_step(world, |world| {
+        crate::ui_host::script_calls::step_ran(world.run_system_cached_with(interact_step, entity));
+    });
+}
+
+/// `entity` classified as a press over it would be, and its dispatcher run.
 fn interact_step(
-    mut requests: MessageReader<Interact>,
-    mut selection: ResMut<Selection>,
+    In(entity): In<Entity>,
     kinds: Query<(&Guid, &benilla_session::net::NetEntity)>,
     mut set: ParamSet<(cursor_mode::CursorInputs, Dispatch)>,
-) -> bool {
+) {
     use benilla_protocol::EntityKind;
-    let Some(&Interact(entity)) = requests.read().next() else {
-        return false;
+    let Ok((guid, net)) = kinds.get(entity) else {
+        return;
     };
-    {
-        let Ok((guid, net)) = kinds.get(entity) else {
-            return true;
-        };
-        let mut pick = PressPick::default();
-        match net.kind {
-            EntityKind::Unit | EntityKind::Player => {
-                (pick.hovered.target, pick.hovered.guid) = (Some(entity), Some(guid.0));
-            }
-            EntityKind::Corpse => {
-                (pick.hovered.corpse, pick.hovered.corpse_guid) = (Some(entity), Some(guid.0));
-            }
-            EntityKind::GameObject => {
-                (pick.object.target, pick.object.guid) = (Some(entity), Some(guid.0));
-            }
-            EntityKind::DynamicObject | EntityKind::Other => return true,
+    let mut pick = PressPick::default();
+    match net.kind {
+        EntityKind::Unit | EntityKind::Player => {
+            (pick.hovered.target, pick.hovered.guid) = (Some(entity), Some(guid.0));
         }
-        (pick.cursor, pick.attack_fork) =
-            cursor_mode::classify(&set.p0(), &pick.hovered, &pick.object);
-        interact(&mut set.p1(), &pick, Select::OnAttack(&mut selection));
+        EntityKind::Corpse => {
+            (pick.hovered.corpse, pick.hovered.corpse_guid) = (Some(entity), Some(guid.0));
+        }
+        EntityKind::GameObject => {
+            (pick.object.target, pick.object.guid) = (Some(entity), Some(guid.0));
+        }
+        EntityKind::DynamicObject | EntityKind::Other => return,
     }
-    true
-}
-
-/// A crate's [`Interact`] on `entity`, run now.
-#[cfg(test)]
-pub(crate) fn interact_now(world: &mut World, entity: Entity) {
-    world
-        .resource_mut::<Messages<Interact>>()
-        .write(Interact(entity));
-    act_on_interact(world);
+    (pick.cursor, pick.attack_fork) = cursor_mode::classify(&set.p0(), &pick.hovered, &pick.object);
+    interact(&mut set.p1(), &pick, Select::OnAttack);
 }
 
 /// `InteractUnit`'s right-click (`0x5277b0`): selects the object first (`0x524bf0`, units/players)
@@ -1988,7 +2013,6 @@ fn setter_takes_step(setter: scan::SetterInputs) -> bool {
 
 fn right_click_entity_step(
     In(entity): In<Entity>,
-    mut selection: ResMut<Selection>,
     kinds: Query<(&Guid, &benilla_session::net::NetEntity)>,
     mut set: ParamSet<(cursor_mode::CursorInputs, Dispatch)>,
 ) {
@@ -2010,7 +2034,7 @@ fn right_click_entity_step(
         EntityKind::DynamicObject | EntityKind::Other => return,
     }
     (pick.cursor, pick.attack_fork) = cursor_mode::classify(&set.p0(), &pick.hovered, &pick.object);
-    interact(&mut set.p1(), &pick, Select::First(&mut selection));
+    interact(&mut set.p1(), &pick, Select::First);
 }
 
 /// The verb an approach owed, once it arrived (run at the stop): the dispatcher alone, with no
@@ -2024,7 +2048,9 @@ pub(super) fn act_on_arrival(world: &mut World) {
     {
         return;
     }
-    crate::ui_host::script_calls::raising_step(world, act_on_arrival_body);
+    super::setter_step(world, |world| {
+        crate::ui_host::script_calls::raising_step(world, act_on_arrival_body);
+    });
 }
 
 /// [`act_on_arrival`]'s body: what it raises fires as the step returns.
@@ -2077,10 +2103,7 @@ fn act_on_arrival_body(
         // The combat enter, no auto flag (`0x71b1e0`), through the click's select and start.
         ApproachVerb::Attack if unit => {
             if dispatch.actor_refusal().is_none() && dispatch.enter_mounted(entity, false) {
-                dispatch
-                    .feedback
-                    .arrival_attack
-                    .write(ArrivalAttack { entity, guid });
+                dispatch.attack_on_arrival(entity, guid);
             }
         }
         // The spell by the target, re-read at arrival (`0x6d6f40` → `0x53bce0`): a corpse or a
@@ -2542,107 +2565,30 @@ pub(crate) fn service_action(
     }
 }
 
-/// Drain the arrivals' combat enters, then the guid-scoped deselects ([`DeselectGuid`]), each a
-/// setter step. `ClearTarget()`, the last leg of the Esc chain (`UIParent.lua:1492`), is a script
-/// call and lands in call order ([`crate::ui_host::script_calls`]).
-pub(crate) fn clear_target_requests(world: &mut World) {
-    if !super::nothing_asked::<ArrivalAttack>(world) {
-        while super::setter_system(world, arrival_step) {}
-    }
-    if !super::nothing_asked::<DeselectGuid>(world) {
-        super::setter_system(world, deselect_asks_step);
-    }
-}
-
-/// One [`ArrivalAttack`]'s select and swing; `false` when none is left.
-fn arrival_step(
-    mut selection: ResMut<Selection>,
-    mut seam: crate::units::creature_anim::AttackSeam,
-    engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
-    mut arrivals: MessageReader<ArrivalAttack>,
-    enemies: Query<&ObjectStore>,
-    me: Query<&Guid, With<SelfPlayer>>,
-    setter: scan::SetterInputs,
-    mut signals: crate::windows::action::signals::QueuedSignals,
-) -> bool {
-    let Some(ask) = arrivals.read().next().copied() else {
-        return false;
-    };
-    let swinging = !engaged.is_empty();
-    let target_store = enemies.get(ask.entity).ok();
-    let outcome = scan::commit(
-        &mut selection,
-        &mut seam,
-        ask.entity,
-        ask.guid,
-        target_store,
-        swinging,
-        setter.head(me.single().ok().map(|g| g.0), target_store),
-        true,
-        &mut signals,
-    );
-    seam.start(ask.guid, swinging || outcome.swung, &mut signals);
-    signals.flush(&mut seam.ecs);
-    true
-}
-
-/// The queued guid-scoped deselects: the selection clears once if any names it, or any is 0.
-fn deselect_asks_step(
-    mut selection: ResMut<Selection>,
-    mut seam: crate::units::creature_anim::AttackSeam,
-    engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
-    mut guid_asks: MessageReader<DeselectGuid>,
-    mut signals: crate::windows::action::signals::QueuedSignals,
-) -> bool {
-    if guid_asks
-        .read()
-        .any(|ask| ask.0 == 0 || selection.guid == Some(ask.0))
-    {
-        clear(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
-        signals.flush(&mut seam.ecs);
-    }
-    true
-}
-
 /// The UI's targeted clear (`0x5241b0`, argument 1) at its caller's step: the selection drops
 /// while it is `guid`, or whatever it is for 0 (`0x5241e6`), then its tail, the usable update and
-/// `PLAYER_TARGET_CHANGED` (`0x524316`, `0x524321`); `false` where the selection is not set up,
-/// and the caller asks through [`DeselectGuid`].
-pub(crate) fn deselect_guid_now(world: &mut World, guid: u64) -> bool {
+/// `PLAYER_TARGET_CHANGED` (`0x524316`, `0x524321`). Nothing is cleared where the selection is not
+/// set up.
+pub(crate) fn deselect_guid_now(world: &mut World, guid: u64) {
     if !world.contains_resource::<Selection>() {
-        return false;
+        return;
     }
     super::setter_step(world, |world| {
-        world
-            .run_system_cached_with(
-                |In(guid): In<u64>,
-                 mut selection: ResMut<Selection>,
-                 mut seam: crate::units::creature_anim::AttackSeam,
-                 engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
-                 mut signals: crate::windows::action::signals::QueuedSignals| {
-                    if guid == 0 || selection.guid == Some(guid) {
-                        clear(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
-                        signals.flush(&mut seam.ecs);
-                    }
-                },
-                guid,
-            )
-            .is_ok()
-    })
+        crate::ui_host::script_calls::step_ran(world.run_system_cached_with(
+            |In(guid): In<u64>,
+             mut selection: ResMut<Selection>,
+             mut seam: crate::units::creature_anim::AttackSeam,
+             engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
+             mut signals: crate::windows::action::signals::QueuedSignals| {
+                if guid == 0 || selection.guid == Some(guid) {
+                    clear(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
+                    signals.flush(&mut seam.ecs);
+                }
+            },
+            guid,
+        ));
+    });
 }
-
-/// The combat enter a melee walk's arrival owes, drained by [`clear_target_requests`].
-#[derive(bevy::ecs::message::Message, Clone, Copy, Debug)]
-pub(crate) struct ArrivalAttack {
-    entity: Entity,
-    guid: u64,
-}
-
-/// A deselect that applies only if the selection is this guid, or whatever it is for 0 (the UI's
-/// targeted clear, `0x5241b0`), raised by every loot close for a dead unit and by
-/// `SMSG_CLEAR_TARGET`, and drained by [`clear_target_requests`].
-#[derive(bevy::ecs::message::Message, Clone, Copy, Debug)]
-pub(crate) struct DeselectGuid(pub(crate) u64);
 
 /// Registers the `SMSG_CLEAR_TARGET` handler.
 pub(super) fn register_clear_target(app: &mut App) {
@@ -2657,9 +2603,7 @@ pub(super) fn register_clear_target(app: &mut App) {
 fn on_clear_target(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
     if let benilla_protocol::SessionEvent::ClearTarget { guid } = ev {
         debug!("net: clear target {guid:#x}");
-        if !deselect_guid_now(world, guid) {
-            world.write_message(DeselectGuid(guid));
-        }
+        deselect_guid_now(world, guid);
     }
 }
 
@@ -2678,9 +2622,10 @@ pub(super) fn deselect(
     clear(selection, seam, engaged, sink);
 }
 
-/// Drop the target and send `CMSG_SET_SELECTION` 0 (a no-op with none): the teardown with its send,
-/// which a despawn and a dead unit's loot close reach without the selection set, so the last-target
-/// pair is left. When `engaged`, melee stops too. Weapons stay drawn.
+/// Drop the target (`0x5241b0`, argument 1; a no-op with none): its teardown, then the send of
+/// `CMSG_SET_SELECTION` 0, which a despawn and a dead unit's loot close reach without
+/// the selection set, so the last-target pair is left. When `engaged`, melee stops too. Weapons
+/// stay drawn.
 pub(super) fn clear(
     selection: &mut Selection,
     seam: &mut crate::units::creature_anim::AttackSeam,
@@ -2690,12 +2635,10 @@ pub(super) fn clear(
     // Keyed on the guid: a group member's selection may hold no entity (`0x5241b0`).
     selection.target = None;
     if let Some(old) = selection.guid.take() {
-        // The teardown closes the old target's loot before its own send, its raises into `sink`.
+        // The teardown closes the old target's loot first, its raises into `sink`.
         seam.close_loot_on(old, sink);
+        seam.clear_old_target(engaged, sink);
         let _ = seam.net.0.send(ClientCommand::SetSelection { guid: 0 });
-        // The clear's combat-mode teardown (`0x5242b4`), the real StopAttack, which also
-        // un-queues a pending on-next-swing strike.
-        seam.stop(engaged, sink);
     }
 }
 
@@ -3288,8 +3231,6 @@ mod tests {
         world.init_resource::<benilla_session::net::Reputations>();
         world.init_resource::<crate::windows::loot::LootConfig>();
         world.init_resource::<crate::windows::trainer::TrainerAsked>();
-        world.init_resource::<Messages<DeselectGuid>>();
-        world.init_resource::<Messages<ArrivalAttack>>();
         world.init_resource::<crate::units::creature_anim::SwingFlags>();
         world.init_resource::<ButtonInput<KeyCode>>();
         world.spawn((SelfPlayer, Guid(ME)));
@@ -4491,7 +4432,7 @@ mod tests {
             .collect()
     }
 
-    /// A crate's [`Interact`] on `entity`, the selection's change tick cleared first.
+    /// A crate's [`Interact`] on `entity`, asked once, the selection's change tick cleared first.
     fn interact_with(world: &mut World, entity: Entity) {
         world.clear_trackers();
         world
@@ -5047,7 +4988,6 @@ mod tests {
             world.resource_mut::<crate::player::Approach>().arrived =
                 Some((ApproachVerb::Attack, WOLF));
             world.run_system_once(act_on_arrival).unwrap();
-            world.run_system_once(clear_target_requests).unwrap();
             world.flush();
             assert_eq!(
                 rx.try_iter()
@@ -5204,11 +5144,11 @@ mod tests {
         assert_eq!(errors[0].key, "ERR_OUT_OF_RANGE");
     }
 
-    /// The walk's arrival is a combat enter too (`0x71b234`): the dismount, then the owed swing.
+    /// The walk's arrival is a combat enter too (`0x71b234`): the dismount, then the swing.
     #[test]
-    fn a_mounted_arrival_dismounts_and_owes_the_swing() {
+    fn a_mounted_arrival_dismounts_and_swings() {
         const F_MOUNT: u16 = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
-        let (mut world, _, wolf) = mounted_click(3.0, true);
+        let (mut world, _, _) = mounted_click(3.0, true);
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         world.insert_resource(NetCommands(tx));
         // The click's dismount dropped the copy (`0x741398`); one still mounted at the walk's end.
@@ -5221,16 +5161,24 @@ mod tests {
             (F_MAXHEALTH, 100),
             (F_MOUNT, 14_337),
         ]));
+        world
+            .entity_mut(me)
+            .remove::<(Engaged, crate::units::creature_anim::AttackSent)>();
+        *world.resource_mut::<crate::units::creature_anim::SwingFlags>() = Default::default();
         world.resource_mut::<crate::player::Approach>().arrived =
             Some((crate::player::ApproachVerb::Attack, WOLF));
         world.run_system_once(act_on_arrival).unwrap();
-        assert!(rx
-            .try_iter()
-            .any(|c| matches!(c, ClientCommand::CancelMountAura)));
-        let owed = world.resource::<Messages<ArrivalAttack>>();
-        assert!(owed
-            .iter_current_update_messages()
-            .any(|a| a.entity == wolf && a.guid == WOLF));
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                dismounts_or_swings(&sent)[..],
+                [
+                    ClientCommand::CancelMountAura,
+                    ClientCommand::AttackSwing { guid: WOLF }
+                ]
+            ),
+            "{sent:?}"
+        );
     }
 
     /// The melee row's 80 yd leash refuses with `ERR_AUTOFOLLOW_TOO_FAR`; the swing still goes out.
@@ -5833,6 +5781,63 @@ mod tests {
                     .any(|c| matches!(c, ClientCommand::LootRelease { guid: LOOTED })),
                 "type {go_type}"
             );
+        }
+    }
+
+    /// A use's loot close deselects the dead body it closed on inside itself (`0x5237ae` ->
+    /// `0x5241b0`): the release, the clear, then the use on the wire; a live body stays selected.
+    #[test]
+    fn a_use_deselects_the_dead_body_its_close_was_on_ahead_of_its_send() {
+        const BODY: u64 = 0xF130_0000_0000_0066;
+        for health in [0, 100] {
+            let (mut world, _vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), false);
+            let body = world
+                .spawn((
+                    Guid(BODY),
+                    store(&[
+                        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                        (F_HEALTH, health),
+                        (F_MAXHEALTH, 100),
+                    ]),
+                    Transform::from_xyz(1.0, 0.0, 0.0),
+                    benilla_session::net::NetEntity {
+                        kind: benilla_protocol::EntityKind::Unit,
+                        display_id: None,
+                        scale: 1.0,
+                    },
+                ))
+                .id();
+            world
+                .resource_mut::<benilla_session::net::GuidIndex>()
+                .0
+                .insert(BODY, body);
+            {
+                let mut selection = world.resource_mut::<Selection>();
+                selection.guid = Some(BODY);
+                selection.target = Some(body);
+            }
+            world
+                .resource_mut::<crate::windows::loot::LootState>()
+                .open_for_test(BODY, 1, 0, Vec::new());
+            world.resource_mut::<crate::windows::loot::LootLatch>().0 = Some(BODY);
+            let chest = spawn_chest(&mut world, Vec3::new(2.0, 0.0, 0.0));
+            interact_in_call(&mut world, chest);
+            let sent: Vec<_> = rx
+                .try_iter()
+                .map(|c| match c {
+                    ClientCommand::LootRelease { guid: BODY } => "release",
+                    ClientCommand::SetSelection { guid: 0 } => "clear",
+                    ClientCommand::GameObjUse { guid: CHEST } => "use",
+                    _ => "other",
+                })
+                .collect();
+            let (want, selected): (&[_], _) = if health == 0 {
+                (&["release", "clear", "use"], None)
+            } else {
+                (&["release", "use"], Some(BODY))
+            };
+            assert_eq!(sent, want, "health {health}");
+            assert_eq!(world.resource::<Selection>().guid, selected);
         }
     }
 

@@ -20,7 +20,6 @@ use bevy::prelude::*;
 use benilla_ui::script::ScriptValue;
 
 use crate::ui_host::script::live::UiEvents;
-use benilla_session::char_select::ClientState;
 use benilla_session::net::{ClientCommand, EnteredWorldMessage, NetCommands};
 
 /// The popup cue the trigger plays (`0x5308a5`).
@@ -452,13 +451,17 @@ fn on_world_enter(
     }
 }
 
-fn on_world_leave(tutorials: Res<Tutorials>, cvars: Option<ResMut<crate::host::cvars::Cvars>>) {
-    // `0x530300`: the list goes back into `flaggedTutorials`.
-    if let Some(mut cvars) = cvars {
-        cvars.set(
-            "flaggedTutorials",
-            &benilla_ui::script::encode_tracked(&tutorials.completed),
-        );
+/// The UI shutdown's save (`0x530300`): the list goes back into `flaggedTutorials`, ahead of the
+/// CVar files.
+pub(crate) fn save_flagged(world: &mut World) {
+    let Some(list) = world
+        .get_resource::<Tutorials>()
+        .map(|t| benilla_ui::script::encode_tracked(&t.completed))
+    else {
+        return;
+    };
+    if let Some(mut cvars) = world.get_resource_mut::<crate::host::cvars::Cvars>() {
+        cvars.set("flaggedTutorials", &list);
     }
 }
 
@@ -468,17 +471,15 @@ impl Plugin for TutorialPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
         app.add_observer(on_cvar);
-        app.init_resource::<Tutorials>()
-            .add_systems(
-                Update,
-                // The banks stand before the entry's triggers run (`0x52837d`).
-                // The world entry the poll's packet brings, after the glue's Enter World wrote
-                // its CVar at the click, frames ahead of the entry.
-                on_world_enter
-                    .after(benilla_session::char_select::RealmEntrySet)
-                    .in_set(crate::game_loop::NetStep::Handlers),
-            )
-            .add_systems(OnExit(ClientState::InWorld), on_world_leave);
+        app.init_resource::<Tutorials>().add_systems(
+            Update,
+            // The banks stand before the entry's triggers run (`0x52837d`).
+            // The world entry the poll's packet brings, after the glue's Enter World wrote
+            // its CVar at the click, frames ahead of the entry.
+            on_world_enter
+                .after(benilla_session::char_select::RealmEntrySet)
+                .in_set(crate::game_loop::NetStep::Handlers),
+        );
     }
 }
 

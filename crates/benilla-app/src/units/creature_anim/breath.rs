@@ -23,7 +23,7 @@ use benilla_world::world_point::Subject;
 use bevy::prelude::*;
 
 use crate::game_world::area::AreaTableRes;
-use crate::units::entities::spell_fx::SpellFx;
+use crate::units::entities::spell_fx::{KeyKitFx, SpellFx};
 use crate::units::entities::{BoneAttach, Creatures};
 use crate::units::unit_liquid::UnitLiquids;
 use benilla_session::net::{NetEntity, ObjectStore, SelfPlayer};
@@ -162,7 +162,7 @@ pub(super) fn fire_breath(
     visuals: Option<Res<SpellVisuals>>,
     creatures: Option<Res<Creatures>>,
     mut last: ResMut<LastPuff>,
-    mut fx: MessageWriter<SpellKitFx>,
+    mut fx: MessageWriter<KeyKitFx>,
 ) {
     if events.is_empty() {
         return;
@@ -221,7 +221,7 @@ pub(super) fn fire_breath(
             Ok(b) if !b.points.contains_key(&BREATH_ATTACH) => BASE_ATTACH,
             _ => BREATH_ATTACH,
         };
-        fx.write(SpellKitFx::Begin {
+        fx.write(KeyKitFx(SpellKitFx::Begin {
             entity: ev.entity,
             spell_id: 0,
             persistent: false,
@@ -238,7 +238,7 @@ pub(super) fn fire_breath(
                 kit_id: 0,
                 kit_anim: None,
             }],
-        });
+        }));
     }
     // Forget despawned units.
     last.0.retain(|(e, _), _| models.contains(*e));
@@ -306,7 +306,7 @@ mod tests {
             world.init_resource::<Time>();
             world.init_resource::<LastPuff>();
             world.init_resource::<Messages<AnimSoundEvent>>();
-            world.init_resource::<Messages<SpellKitFx>>();
+            world.init_resource::<Messages<KeyKitFx>>();
             let mut schedule = Schedule::default();
             schedule.add_systems((classify_breath, fire_breath).chain());
             Self { world, schedule }
@@ -345,10 +345,10 @@ mod tests {
             self.world
                 .resource_mut::<Messages<AnimSoundEvent>>()
                 .clear();
-            let mut played = self.world.resource_mut::<Messages<SpellKitFx>>();
+            let mut played = self.world.resource_mut::<Messages<KeyKitFx>>();
             let effects: Vec<_> = played
                 .drain()
-                .map(|fx| match fx {
+                .map(|fx| match fx.0 {
                     SpellKitFx::Begin { effects, .. } => (effects[0].effect, effects[0].tag),
                     _ => panic!("a breath only begins"),
                 })

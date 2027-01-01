@@ -1181,6 +1181,22 @@ impl GlueMgr {
         }
     }
 
+    /// An unattended run's reconnect, its game still up, has no glue screens to press the realm or
+    /// ask for the roster the kept pick answers: the list dials the realm last connected to.
+    fn redial(&mut self) {
+        let Some(realm) = self.selected.clone() else {
+            return;
+        };
+        info!("glue: the reconnect dials {:?}", realm.name);
+        self.park_out.push(
+            RealmRequest::Enter {
+                realm,
+                generation: 0,
+            }
+            .into(),
+        );
+    }
+
     /// A login stage off the IO thread. `glue_up` is whether the stock screens stand: a stage of
     /// an attempt the native policy made on its own (the `WOW_USER` fast path, a resubmit) shows
     /// as a login only there.
@@ -1714,7 +1730,6 @@ pub(crate) struct LoginNews<'w, 's> {
     realm_lists: MessageReader<'w, 's, RealmListMessage>,
     disconnects: MessageReader<'w, 's, DisconnectedMessage>,
     results: MessageReader<'w, 's, benilla_session::net::CharActionResultMessage>,
-    char_login_failures: MessageReader<'w, 's, benilla_session::net::CharacterLoginFailedMessage>,
 }
 
 /// The scripted run's pick on the stock screen, once its roster has loaded: the named row's
@@ -1992,30 +2007,11 @@ fn atoi(text: &str) -> i64 {
 
 /// The glue world entry inside its caller (`0x4d9bd0`), for the VM's selection: a rename's flag
 /// answers `FORCE_RENAME_CHARACTER` (`0x4d9cb0`); a pick sets `lastCharacterIndex` (`0x4d9d82`),
-/// saves `Config.wtf` (`0x4d9ed8`) and commits the entry the idle's state-10 arm runs.
+/// raises the loading screen (`0x4d9ecd`), saves `Config.wtf` (`0x4d9ed8`) and commits the entry the
+/// idle's state-10 arm runs.
 fn enter_world_step(world: &mut World, mgr: &mut GlueMgr, s: &mut UiScript) {
     let index = s.glue_select_cells().selected;
-    match mgr.enter_world(index) {
-        EnterWorld::Nothing => {}
-        EnterWorld::Rename(text) => mgr.outbox.push(Outgoing::ForceRename(Text::Key(text))),
-        EnterWorld::Picked(guid) => {
-            if let Some(mut m) =
-                world.get_resource_mut::<Messages<crate::host::cvars::SaveConfig>>()
-            {
-                m.write(crate::host::cvars::SaveConfig);
-            }
-            if let Some(mut roster) =
-                world.get_resource_mut::<benilla_session::char_select::Roster>()
-            {
-                roster.pending_pick = Some(guid);
-            }
-            if let Some(mut m) = world
-                .get_resource_mut::<Messages<benilla_session::char_select::WorldEntryCommitted>>()
-            {
-                m.write(benilla_session::char_select::WorldEntryCommitted { guid });
-            }
-        }
-    }
+    let entry = mgr.enter_world(index);
     if let Some(index) = mgr.last_character.take() {
         set_cvar(
             world,
@@ -2024,6 +2020,42 @@ fn enter_world_step(world: &mut World, mgr: &mut GlueMgr, s: &mut UiScript) {
             &index.to_string(),
         );
     }
+    match entry {
+        EnterWorld::Nothing => {}
+        EnterWorld::Rename(text) => mgr.outbox.push(Outgoing::ForceRename(Text::Key(text))),
+        EnterWorld::Picked(guid) => {
+            if let Some(mut roster) =
+                world.get_resource_mut::<benilla_session::char_select::Roster>()
+            {
+                roster.pending_pick = Some(guid);
+            }
+            // The raise (`0x4d9ecd`), ahead of this pass's paint, which leaves the glue out under it.
+            crate::glue::loading_screen::raise_for_entry(world);
+            crate::host::cvars::save_config_now(world);
+            if let Some(mut m) = world
+                .get_resource_mut::<Messages<benilla_session::char_select::WorldEntryCommitted>>()
+            {
+                m.write(benilla_session::char_select::WorldEntryCommitted { guid });
+            }
+        }
+    }
+}
+
+/// Enter World pressed on row `row` of `roster`, over a connected realm.
+#[cfg(test)]
+pub(crate) fn enter_world_at(world: &mut World, roster: Vec<Character>, row: i32) {
+    let mut script = UiScript::new_glue().expect("a glue VM");
+    script.set_glue_select_cells(benilla_ui::script::GlueSelectCells {
+        selected: row,
+        ..script.glue_select_cells()
+    });
+    let mut mgr = GlueMgr {
+        connected: true,
+        selected: Some(tests::realm("Alpha")),
+        roster,
+        ..tests::accepted()
+    };
+    enter_world_step(world, &mut mgr, &mut script);
 }
 
 /// A glue verb's CVar write, in the host's table inside the call (`0x7668c0`): the one store the
@@ -2163,7 +2195,6 @@ enum News {
     RosterFailed(u64),
     Roster(Vec<Character>, RosterCause, u64),
     Disconnected(DisconnectedMessage),
-    CharLoginFailed(u8),
 }
 
 /// The native login's messages since the last idle, in the order the manager takes them: the
@@ -2218,11 +2249,6 @@ fn read_news(
             .read()
             .map(|m| News::Disconnected(m.clone())),
     );
-    out.extend(
-        news.char_login_failures
-            .read()
-            .map(|m| News::CharLoginFailed(m.result)),
-    );
     out
 }
 
@@ -2271,19 +2297,34 @@ pub(crate) fn drive_glue_mgr(world: &mut World) {
                     .and_then(|s| s.cvar(benilla_session::realm_select::CVAR_REALM_NAME))
                     .unwrap_or_default();
                 mgr.on_realm_list(realms, failed, &name);
+                if !glue_up && !failed {
+                    mgr.redial();
+                }
             }
             News::Failed(msg) => mgr.on_failed(&msg),
-            News::WorldAuth(realm, epoch) => mgr.on_world_authenticated(realm, epoch),
+            News::WorldAuth(realm, epoch) => {
+                mgr.on_world_authenticated(realm, epoch);
+                if !glue_up {
+                    mgr.park_out.push(CharRequest::Enumerate.into());
+                }
+            }
             News::RosterFailed(epoch) => mgr.on_roster_failed(epoch),
             News::Roster(characters, cause, epoch) => mgr.on_roster(characters, cause, epoch),
             News::Disconnected(msg) => {
                 mgr.on_disconnected(msg.end, msg.session_over, msg.kick_reason);
             }
-            News::CharLoginFailed(result) => mgr.on_char_login_failed(result),
         });
     }
     step(world, |_, mgr, _| mgr.tick());
     scripted_pick(world);
+}
+
+/// A refused character login, in its handler (`0x6b20a7` -> `0x4066a0`), ahead of the character
+/// screen it comes back to.
+pub(crate) fn character_login_refused(world: &mut World, result: u8) {
+    if let Some(mut mgr) = world.get_resource_mut::<GlueMgr>() {
+        mgr.on_char_login_failed(result);
+    }
 }
 
 /// Send the asks made so far: the login engine's, and the park requests in the order they were

@@ -873,6 +873,10 @@ pub(crate) fn leave_world(world: &mut World) {
     // The auction house's close (`0x528d55`), ahead of the stable's.
     crate::windows::auction::leave_world(world);
     crate::windows::stable::leave_world(world);
+    // The socketing window's close (`0x5c4ee0`), ahead of the petition vendor's.
+    if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
+        ui.write(UiScript::leave_socketing_world);
+    }
     // The capture point list empties (`0x528d87`).
     crate::game_world::outdoor_pvp::leave_world(world);
     // The barber shop's close (`0x528da5`), then the encounter's part (`0x528db4`), ahead of the interaction close.

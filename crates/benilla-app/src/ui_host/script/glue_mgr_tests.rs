@@ -1011,7 +1011,6 @@ pub(super) fn stock_app() -> (
         .add_message::<RealmListMessage>()
         .add_message::<DisconnectedMessage>()
         .add_message::<benilla_session::net::CharActionResultMessage>()
-        .add_message::<benilla_session::net::CharacterLoginFailedMessage>()
         .add_message::<GlueLogin>()
         .init_resource::<crate::ui_host::script::server_alert::Launched>()
         .add_message::<AppExit>()
@@ -1364,7 +1363,6 @@ fn live_app_with(
         .add_message::<RealmListMessage>()
         .add_message::<DisconnectedMessage>()
         .add_message::<benilla_session::net::CharActionResultMessage>()
-        .add_message::<benilla_session::net::CharacterLoginFailedMessage>()
         .add_message::<GlueLogin>()
         .init_resource::<crate::ui_host::script::server_alert::Launched>()
         .add_message::<AppExit>()
@@ -2480,4 +2478,57 @@ fn an_html_refusal_shows_its_text_in_the_html_region() {
         );
         assert_eq!(bounds_h, line_h, "{key}: the bounds are the text's");
     }
+}
+
+/// An unattended run's reconnect with its game still up: no glue screen stands to press the realm or
+/// to ask for the roster, so the list dials the realm last connected to, its connect asks for the
+/// roster, and the kept pick answers that.
+#[test]
+fn a_reconnect_under_the_game_dials_its_realm_and_asks_for_the_roster() {
+    let (tx, asks) = crossbeam_channel::unbounded();
+    let abandon = Arc::new(AtomicU64::new(3));
+    let mut world = World::new();
+    world.insert_resource(GlueMgr {
+        selected: Some(realm("Alpha")),
+        ..accepted()
+    });
+    world.insert_resource(State::new(ClientState::InWorld));
+    world.insert_resource(LoginAbandon(abandon.clone()));
+    world.insert_resource(benilla_session::net::RealmChoice(
+        benilla_session::net::ParkSender::Park(tx, std::marker::PhantomData),
+    ));
+    world.init_resource::<Messages<LoginStageMessage>>();
+    world.init_resource::<Messages<LoginFailedMessage>>();
+    world.init_resource::<Messages<LoginQueuedMessage>>();
+    world.init_resource::<Messages<CharListMessage>>();
+    world.init_resource::<Messages<WorldAuthMessage>>();
+    world.init_resource::<Messages<RosterFailedMessage>>();
+    world.init_resource::<Messages<RealmListMessage>>();
+    world.init_resource::<Messages<DisconnectedMessage>>();
+    world.init_resource::<Messages<benilla_session::net::CharActionResultMessage>>();
+
+    world.write_message(RealmListMessage {
+        realms: vec![realm("Beta"), realm("Alpha")],
+        failed: false,
+    });
+    drive_glue_mgr(&mut world);
+    match asks.try_recv() {
+        Ok(ParkRequest::Realm(RealmRequest::Enter { realm, generation })) => {
+            assert_eq!((realm.name.as_str(), generation), ("Alpha", 3));
+        }
+        other => panic!("the list dials the realm: {:?}", other.is_ok()),
+    }
+    assert!(asks.try_recv().is_err());
+
+    world.write_message(WorldAuthMessage {
+        realm: realm("Alpha"),
+        epoch: 2,
+        generation: 3,
+    });
+    drive_glue_mgr(&mut world);
+    assert!(matches!(
+        asks.try_recv(),
+        Ok(ParkRequest::Char(CharRequest::Enumerate))
+    ));
+    assert!(asks.try_recv().is_err());
 }

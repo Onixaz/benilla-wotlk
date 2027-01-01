@@ -492,6 +492,7 @@ pub(crate) struct TickInputs<'w, 's> {
     ui_cost_wanted: Res<'w, super::UiCostWanted>,
     ui_scale: Option<ResMut<'w, super::UiScaleCvar>>,
     ui_scale_setting: Option<Res<'w, super::UiScaleSetting>>,
+    minimized: Option<Res<'w, crate::host::video::WindowMinimized>>,
 }
 
 /// [`tick_script`]'s memory across frames.
@@ -505,6 +506,13 @@ pub(crate) struct TickLocals {
     error_tally: super::VmMemo<super::ScriptErrorTally>,
     // The "are we created" query [`ui_layer_painted`] asks each frame, built once.
     me: Option<QueryState<(), With<benilla_session::net::SelfPlayer>>>,
+    // The seconds the next paint of the layer owes its walk, as 12340's layers keep theirs
+    // (`0xb49a10`): every frame adds its own (`0x4a8460`), and only a paint that runs empties it
+    // (`0x4a8720`).
+    owed: f32,
+    // The window size of the last shown frame: a minimized window reports none on Windows, and
+    // 12340's minimize resizes nothing (`0x690319`).
+    shown: Option<(f32, f32, UVec2)>,
 }
 
 /// One frame's window and clock reads: width, height, DPI, physical size, delta, anchor, cost
@@ -540,8 +548,13 @@ pub(crate) fn tick_script(
         match (has_vm, i.window.single()) {
             (true, Ok(window)) => {
                 let dpi = window.scale_factor();
-                let (w, h) = (window.width(), window.height());
-                let physical = UVec2::new(window.physical_width(), window.physical_height());
+                let mut size = (window.width(), window.height(), window.physical_size());
+                if i.minimized.as_deref().is_some_and(|m| m.0) {
+                    size = locals.shown.unwrap_or(size);
+                } else {
+                    locals.shown = Some(size);
+                }
+                let (w, h, physical) = size;
                 // The scale follows the same window read, so a resolution written earlier in this
                 // `Update` reaches this frame's layout (`0x513240`, `0x51fb80`).
                 let ui_scale = match (i.ui_scale.as_mut(), i.ui_scale_setting.as_deref()) {
@@ -600,23 +613,44 @@ pub(crate) fn tick_script(
     }
 }
 
-/// Whether the paint reaches the UI's layer this frame. 12340's loading screen goes up opaque
-/// (`0x40a990` clears its see-through bit) on a layer above the UI's before the in-game UI loads,
-/// and turns see-through only inside our create (`0x6e81c9` -> `0x407ea0`); until then the paint
-/// gives the hidden UI layer no update (`0x4a88b7`), so no `OnUpdate` runs between the UI load and
-/// `PLAYER_LOGIN`, nor while a worldport waits for our create again.
+/// Whether the paint reaches the UI's layer this frame. 12340's loading screen goes up opaque on a
+/// layer above the UI's ([`crate::glue::loading_screen::LoadingScreen::hides_the_ui`]), from
+/// `SMSG_TRANSFER_PENDING` or the glue's world entry to our create, and the paint gives a layer with
+/// nothing visible no update (`0x4a88b7`). The in-game UI with no player of ours waits for that
+/// create too, whether or not a screen announced it. The loading cover itself is no gate: ours
+/// stands past the create until the scene is ready, and 12340's UI updates from the create on.
 ///
 /// `me` is the caller's across frames: a fresh query matches every archetype in the world.
 pub(crate) fn ui_layer_painted(
     world: &mut World,
     me: &mut Option<QueryState<(), With<benilla_session::net::SelfPlayer>>>,
 ) -> bool {
-    !crate::ui_host::script::ingame_ui_up_in(world)
-        || me
-            .get_or_insert_with(|| world.query_filtered())
-            .iter(world)
-            .next()
-            .is_some()
+    let hidden = world
+        .get_resource::<crate::glue::loading_screen::LoadingScreen>()
+        .is_some_and(|s| s.hides_the_ui());
+    !hidden
+        && (!crate::ui_host::script::ingame_ui_up_in(world)
+            || me
+                .get_or_insert_with(|| world.query_filtered())
+                .iter(world)
+                .next()
+                .is_some())
+}
+
+/// The seconds this frame's paint of the UI's layer hands its walk, `None` with no paint of it. A
+/// minimized window's frames stay owed, so the first `OnUpdate` after the restore gets them all
+/// (`0x4a8720`, whose hidden branch skips the clear); a frame under an opaque screen is painted
+/// without the UI, and its seconds go with it.
+fn layer_elapsed(world: &mut World, locals: &mut TickLocals, delta: f32) -> Option<f32> {
+    locals.owed += delta;
+    let minimized = world
+        .get_resource::<crate::host::video::WindowMinimized>()
+        .is_some_and(|m| m.0);
+    if minimized {
+        return None;
+    }
+    let owed = std::mem::take(&mut locals.owed);
+    ui_layer_painted(world, &mut locals.me).then_some(owed)
 }
 
 /// [`tick_script`]'s body with the `World` lent to every call into Lua it makes.
@@ -627,7 +661,10 @@ fn tick_lent(
     locals: &mut TickLocals,
     (w, h, dpi, physical, delta, anchor, cost_wanted, ui_scale, ui_scale_env): TickRead,
 ) -> Option<(super::UiPassState, f64)> {
-    let painted = ui_layer_painted(world, &mut locals.me);
+    let paint = layer_elapsed(world, locals, delta);
+    if let Some(mut painted) = world.get_resource_mut::<super::UiLayerPainted>() {
+        painted.set_if_neq(super::UiLayerPainted(paint.is_some()));
+    }
     crate::ui_host::script::safe_world::lend(world, |script| {
         // The client's root is 768 units tall at every aspect (`f(screenH) = 768`, the caret's
         // `H_px/192`). The VM lives in it: quads scale ×s out, and the mouse and the measures ÷s in.
@@ -684,7 +721,7 @@ fn tick_lent(
             }
             // The VM's clock anchored at `Time<Real>`'s last update, whose deltas it accumulates;
             // every `Instant` to `GetTime` conversion goes through this pair, never `Instant::now()`.
-            script.tick_layer(delta, anchor, painted);
+            script.tick_layer(delta, anchor, paint);
         }
         let ui_now = script.now();
         let us_tick = lap();
@@ -791,10 +828,11 @@ fn tick_lent(
 /// `resolve` for what was written since the tick, the walk, and the conversion into [`UiQuads`].
 /// Exclusive: the resolve fires `OnSizeChanged` and the scroll-range handlers, with the `World`
 /// lent. At its head the model files that landed run their panes' load completion
-/// ([`crate::ui_host::models::land_files`]); the panes' models draw behind the walk
-/// (`crate::ui_host::models::sync_tiles`).
+/// ([`crate::ui_host::models::land_files`]), then the panes' render callbacks run ([`paint_panes`]); the
+/// panes' models draw behind the walk (`crate::ui_host::models::sync_tiles`).
 pub(crate) fn paint_script(world: &mut World) {
     crate::ui_host::models::land_files(world);
+    paint_panes(world);
     let Ok(Some(start)) = world.run_system_cached(paint_measure) else {
         return;
     };
@@ -811,6 +849,24 @@ pub(crate) fn paint_script(world: &mut World) {
     }
     if let Err(e) = world.run_system_cached_with(paint_extract, start) {
         warn!("ui_script: the paint's extract did not run: {e}");
+    }
+}
+
+/// The scripts and the compass turn of the frames' render callbacks (`0x495410`), behind the world
+/// frame's, which updates and renders the world (`0x4faf90`): ahead of the measure and the resolve,
+/// so what a script writes paints this frame. None runs where the layer was not painted.
+fn paint_panes(world: &mut World) {
+    let live = world
+        .get_resource::<super::UiPassState>()
+        .is_some_and(|pass| pass.live);
+    let painted = world
+        .get_resource::<super::UiLayerPainted>()
+        .is_none_or(|painted| painted.0);
+    if live && painted {
+        super::safe_world::lend(world, |script| {
+            script.epoch_trace_phase("panes");
+            script.paint_panes();
+        });
     }
 }
 
@@ -2557,6 +2613,70 @@ mod extract_gate_tests {
         app
     }
 
+    /// A pane's `OnUpdateModel` runs in the render (`0x95fba0` in `0x95fc30`), behind the world
+    /// update's `WORLD_STATE_UI_TIMER_UPDATE` (`0x5488f0`), and what it writes paints that frame.
+    /// A layer that is not painted runs none.
+    #[test]
+    fn a_panes_script_follows_the_world_update_and_paints_its_write() {
+        let mut app = app_from_script(
+            r#"
+            LOG = {}
+            local note = function(what) table.insert(LOG, what) end
+            local f = CreateFrame("Frame")
+            f:SetScript("OnUpdate", function() note("OnUpdate") end)
+            f:SetScript("OnEvent", function(_, event) note(event) end)
+            f:RegisterEvent("WORLD_STATE_UI_TIMER_UPDATE")
+            local box = CreateFrame("Frame")
+            box:SetPoint("TOPLEFT", 0, 0)
+            box:SetWidth(50); box:SetHeight(50)
+            local mark = box:CreateTexture(nil, "ARTWORK")
+            mark:SetTexture(1, 0, 0)
+            mark:SetAllPoints()
+            local pane = CreateFrame("Model")
+            pane:SetPoint("TOPLEFT", 100, -100)
+            pane:SetWidth(64); pane:SetHeight(64)
+            pane:SetModel("Interface\\Pane.m2")
+            pane:SetScript("OnUpdateModel", function()
+                note("OnUpdateModel")
+                box:SetWidth(box:GetWidth() + 30)
+            end)
+        "#,
+        );
+        app.init_resource::<crate::ui_host::script::UiLayerPainted>()
+            .init_resource::<crate::host::video::WindowMinimized>()
+            .add_systems(
+                Update,
+                (|mut script: NonSendMut<UiScript>| {
+                    script.fire_event("WORLD_STATE_UI_TIMER_UPDATE", Vec::new());
+                })
+                .after(tick_script)
+                .before(paint_script),
+            );
+        let mut frame = || {
+            app.update();
+            let world = app.world();
+            let log: String = world
+                .non_send_resource::<UiScript>()
+                .eval("local s = table.concat(LOG, ' ') LOG = {} return s")
+                .unwrap();
+            let width = world.resource::<UiQuads>().quads[0].rect.width();
+            (log, width)
+        };
+        let order = "OnUpdate WORLD_STATE_UI_TIMER_UPDATE OnUpdateModel";
+        assert_eq!(frame(), (order.to_string(), 80.0));
+        assert_eq!(frame(), (order.to_string(), 110.0));
+        app.world_mut()
+            .resource_mut::<crate::host::video::WindowMinimized>()
+            .0 = true;
+        app.update();
+        let log: String = app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval("return table.concat(LOG, ' ')")
+            .unwrap();
+        assert_eq!(log, "WORLD_STATE_UI_TIMER_UPDATE");
+    }
+
     #[test]
     fn a_settled_frame_skips_and_a_paint_write_reopens_the_gate() {
         let mut app = app_with_marker();
@@ -3107,6 +3227,65 @@ mod extract_gate_tests {
         assert_eq!(slot_facing(&app), None, "a hidden Minimap parks nothing");
     }
 
+    /// A minimized window paints no layer (`0x4a875f`): no `OnUpdate` runs and the layout keeps its
+    /// size, whatever the window reports, while `GetTime` and the events advance; the first
+    /// `OnUpdate` after the restore gets all the seconds the paint owed (`0x4a8720`).
+    #[test]
+    fn a_minimized_window_runs_no_on_update_and_owes_its_time() {
+        use crate::host::video::WindowMinimized;
+        let mut app = app_from_script(
+            r#"SEEN = {}
+            local f = CreateFrame("Frame")
+            f:SetScript("OnUpdate", function(_, e) table.insert(SEEN, string.format("%.2f", e)) end)
+            f:RegisterEvent("PLAYER_LOGIN")
+            f:SetScript("OnEvent", function(_, ev) table.insert(SEEN, ev) end)"#,
+        );
+        app.init_resource::<WindowMinimized>()
+            .init_resource::<crate::ui_host::script::UiLayerPainted>();
+        let mut frame = |minimized: bool, event: bool| {
+            let world = app.world_mut();
+            world.resource_mut::<WindowMinimized>().0 = minimized;
+            world
+                .resource_mut::<Time<Real>>()
+                .advance_by(std::time::Duration::from_millis(250));
+            let mut windows = world.query_filtered::<&mut Window, With<PrimaryWindow>>();
+            let size = if minimized {
+                UVec2::ZERO
+            } else {
+                UVec2::new(1024, 768)
+            };
+            windows.single_mut(world).unwrap().resolution = size.into();
+            if event {
+                world
+                    .non_send_resource_mut::<UiScript>()
+                    .fire_event("PLAYER_LOGIN", Vec::new());
+            }
+            app.update();
+            assert_eq!(
+                app.world()
+                    .resource::<crate::ui_host::script::UiLayerPainted>()
+                    .0,
+                !minimized
+            );
+            app.world()
+                .non_send_resource::<UiScript>()
+                .eval::<String>(
+                    "local s = table.concat(SEEN, ' ') SEEN = {} \
+                     return string.format('%s @%.2f %d', s, GetTime(), GetScreenHeight())",
+                )
+                .unwrap()
+        };
+        let start: f32 = frame(false, false)
+            .split_once('@')
+            .and_then(|(_, t)| t.split_once(' ')?.0.parse().ok())
+            .unwrap();
+        let at = |n: f32| format!("@{:.2} 768", start + 0.25 * n);
+        assert_eq!(frame(true, true), format!("PLAYER_LOGIN {}", at(1.0)));
+        assert_eq!(frame(true, false), format!(" {}", at(2.0)));
+        assert_eq!(frame(false, false), format!("0.75 {}", at(3.0)));
+        assert_eq!(frame(false, false), format!("0.25 {}", at(4.0)));
+    }
+
     /// The held quads were rasterized under the old seam, so a resize takes the full path.
     #[test]
     fn a_resize_takes_the_full_path_not_the_splice() {
@@ -3141,8 +3320,34 @@ mod layer_tests {
     use super::*;
     use benilla_session::char_select::ClientState;
 
-    /// The glue and a world with our create paint the UI; the in-game UI before our create, behind
-    /// the opaque loading screen, does not.
+    /// An opaque screen takes the UI out of the paint with our player still standing: behind a
+    /// transfer's until our create, and behind a same-map cover until its drop; and the cover that
+    /// stands past our create takes nothing.
+    #[test]
+    fn an_opaque_screen_hides_the_ui_layer_with_our_player_standing() {
+        use crate::glue::loading_screen::{see_through_at_create, LoadingScreen};
+        let mut world = World::new();
+        let mut held = None;
+        world.insert_resource(State::new(ClientState::InWorld));
+        world.spawn(benilla_session::net::SelfPlayer);
+        world.init_resource::<LoadingScreen>();
+        assert!(ui_layer_painted(&mut world, &mut held), "no screen");
+        world.insert_resource(LoadingScreen::test_covering());
+        assert!(!ui_layer_painted(&mut world, &mut held), "raised");
+        see_through_at_create(&mut world);
+        assert!(
+            world.resource::<LoadingScreen>().covering(),
+            "the cover stands"
+        );
+        assert!(ui_layer_painted(&mut world, &mut held), "past our create");
+        // The glue is under it too, from Enter World's call.
+        world.insert_resource(State::new(ClientState::CharSelect));
+        world.insert_resource(LoadingScreen::test_covering());
+        assert!(!ui_layer_painted(&mut world, &mut held), "the glue");
+    }
+
+    /// The glue and a world with our create paint the UI; the in-game UI before our create does
+    /// not.
     #[test]
     fn the_ui_layer_is_hidden_from_the_ui_load_until_our_create() {
         let mut world = World::new();

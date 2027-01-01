@@ -217,6 +217,16 @@ impl Plugin for VehiclePlugin {
                 on_cancel_expected_ride,
             )
             .add_systems(Startup, load_vehicle_tables.after(AssetSet::Open))
+            // A vehicle's grab and throw keys end its passengers' waits in the key's handler
+            // (`0x732875`, `0x73293c`), inside the scene's time advance (`0x81c9c0` at `0x79ac08`).
+            .add_systems(
+                PostUpdate,
+                passenger::answer_vehicle_keys
+                    .run_if(passenger::a_passenger_waits)
+                    .in_set(crate::units::creature_anim::KeyRounds)
+                    .after(crate::spell::swing_refusal::show_swing_refusal)
+                    .before(crate::units::creature_anim::route_swing_impacts),
+            )
             .add_systems(
                 Update,
                 (

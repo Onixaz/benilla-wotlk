@@ -21,7 +21,6 @@ use benilla_ui::script::{FactionEntry, FactionFlag, FactionList, FactionTable, R
 
 use crate::net::NetHandlerApp;
 use crate::target::Factions;
-use benilla_session::char_select::ClientState;
 use benilla_session::net::{ClientCommand, FactionSlots, NetCommands, ObjectStore, Reputations};
 
 /// Rank `r` spans `RANK_BOUNDS[r]..RANK_BOUNDS[r + 1]`, the client's table at `0xa2d2fc`, the edges
@@ -38,19 +37,13 @@ const FACTION_FLAG_RANK_SHOWN: u8 = 0x80;
 #[derive(Resource, Default)]
 pub(crate) struct ReputationList(pub(crate) FactionList);
 
-/// The reputation handlers and the list's game-shutdown clear.
+/// The reputation handlers.
 pub(crate) struct UiReputationPlugin;
 
 impl Plugin for UiReputationPlugin {
     fn build(&self, app: &mut App) {
         use SessionEventKind as K;
         app.init_resource::<ReputationList>()
-            // After the UI shutdown's `PLAYER_LEAVING_WORLD` and `PLAYER_LOGOUT`, which still read
-            // the list (`0x529160`: `0x528f00`, then `0x5d14f0` at `0x5291b3`).
-            .add_systems(
-                OnExit(ClientState::InWorld),
-                shutdown.after(crate::ui_host::script::end_ui_session),
-            )
             .net_handler(K::Reputations, on_initialize_factions)
             .net_handler(K::ReputationDelta, on_standing)
             .net_handler(K::ReputationVisible, on_visible)
@@ -58,11 +51,14 @@ impl Plugin for UiReputationPlugin {
     }
 }
 
-/// The game shutdown's clear (`0x5d14f0`): no rows, no headers, no selection (`0x5d14f9`), then
+/// The game shutdown's clear (`0x5d14f0` at `0x5291b3`), after the UI shutdown's `PLAYER_LOGOUT`,
+/// which still reads the list: no rows, no headers, no selection (`0x5d14f9`), then
 /// every slot's faction, flags, base and standing zeroed (`0x5d15ba`).
-fn shutdown(mut list: ResMut<ReputationList>, store: Option<ResMut<Reputations>>) {
-    *list = ReputationList::default();
-    if let Some(mut store) = store {
+pub(crate) fn shutdown(world: &mut World) {
+    if let Some(mut list) = world.get_resource_mut::<ReputationList>() {
+        *list = ReputationList::default();
+    }
+    if let Some(mut store) = world.get_resource_mut::<Reputations>() {
         store.0.fill((0, 0));
         store.2 = FactionSlots::default();
     }

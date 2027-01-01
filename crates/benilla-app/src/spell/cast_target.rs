@@ -203,6 +203,8 @@ pub(crate) struct CastContext<'a> {
     pub(crate) self_owner_auras: Option<&'a UnitAuras>,
     /// The cast's unit candidate's aura table, the target aura-spell legs' read.
     pub(crate) target_auras: Option<&'a UnitAuras>,
+    /// The current map's difficulty, at which the aura-spell legs read their spells (`0x802850`).
+    pub(crate) difficulty: Option<u32>,
     /// The caster's combo points on the cast's target, the finisher gate's read
     /// (`GetComboPoints(target)`, the player's at `0x80d518`, the pet's at `0x80d54e`).
     pub(crate) combo_points: u8,
@@ -282,6 +284,7 @@ pub(crate) struct CastTargeting<'w, 's> {
     range_units: super::RangeUnits<'w, 's>,
     /// The player's and the pet's combo banks; a harness without them holds none.
     combo: Option<Res<'w, super::ComboPoints>>,
+    difficulty: crate::windows::party::SpellDifficulty<'w>,
 }
 
 impl CastTargeting<'_, '_> {
@@ -357,6 +360,7 @@ impl CastTargeting<'_, '_> {
             self_owner_auras: self
                 .creator_auras(self_store.map(|store| (store, self.self_auras.iter().next()))),
             target_auras: selected.and_then(|e| self.unit_auras.get(e).ok()),
+            difficulty: self.difficulty.index(),
             combo_points: self.combo_on(false, 0),
         }
     }

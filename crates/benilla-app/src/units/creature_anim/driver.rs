@@ -33,9 +33,8 @@ use super::sheath::{advance_sheath_ceremony, start_sheath_ceremony};
 use super::{
     class_flags, move_event, move_flags, resolved, routed_behavior, AnimData, AnimDriver,
     AnimPlayFlags, AutoRepeatArmed, BaseAnimRecompute, CastHold, DeathRun, DefenseAnim, EmoteAnim,
-    Engaged, MovementState, NockLatch, Overlay, PrecastAnim, PrecastKind, SheathGate,
-    SheathRequest, SheathSwapMessage, SwingImpact, SwingMessage, SwingSlowdown, UnitAnimRng,
-    Wielded, WoundAnim,
+    Engaged, KeyPlay, MovementState, NockLatch, Overlay, PrecastAnim, PrecastKind, SheathGate,
+    SheathRequest, SheathSwapMessage, SwingMessage, UnitAnimRng, Wielded, WoundAnim,
 };
 
 mod grip;
@@ -709,8 +708,6 @@ struct FrameAsks {
     /// Defense reactions (`$CPP`) by victim, last wins; resolved per unit, as the parry keys the
     /// victim's own mainhand.
     pending_defense: EntityHashMap<u32>,
-    /// Whiff slow-downs: the attacker's in-flight swing drops to half speed.
-    pending_slow: EntityHashSet,
     /// Stage-2 base recomputes, last wins: of two in a frame the second's verdict stands.
     pending_recompute: EntityHashMap<(u16, AnimPlayFlags)>,
     /// The units a kit's play reached without a base play of its own: a state kit's, whose effect
@@ -718,8 +715,6 @@ struct FrameAsks {
     kits_done: EntityHashSet,
     /// Sheath requests; the last sheath-state set wins.
     pending_sheath: EntityHashMap<SheathRequest>,
-    /// The units whose base the interact target's set or clear re-picked this frame.
-    repicks: EntityHashSet,
 }
 
 /// `WOW_ANIM_COST=1` counts the frame's resting rows, the ones an input memo could skip; no skip
@@ -741,17 +736,14 @@ pub(super) fn drive_animations(
     mut units: Query<UnitData, Driven>,
     world: DriveWorld,
     mut swings: MessageReader<SwingMessage>,
-    mut impacts: MessageReader<SwingImpact>,
     mut defenses: MessageReader<DefenseAnim>,
-    mut slows: MessageReader<SwingSlowdown>,
     mut emotes: MessageReader<EmoteAnim>,
     mut spell_wounds: MessageReader<WoundAnim>,
     mut sheath_requests: MessageReader<SheathRequest>,
     mut sheath_swaps: MessageWriter<SheathSwapMessage>,
     // One tuple: Bevy takes 16 parameters.
-    (mut recomputes, mut cues, mut precasts, mut effect_adds): (
+    (mut recomputes, mut precasts, mut effect_adds): (
         MessageReader<BaseAnimRecompute>,
-        MessageReader<crate::windows::session::InteractCue>,
         MessageReader<PrecastAnim>,
         MessageReader<super::AnimKitEffectAdd>,
     ),
@@ -769,11 +761,9 @@ pub(super) fn drive_animations(
         pending,
         pending_wound,
         pending_defense,
-        pending_slow,
         pending_recompute,
         kits_done,
         pending_sheath,
-        repicks,
     } = &mut asks;
     let mut lay = |unit: Entity, turn: WoundTurn, edge: WoundEdge| {
         let last = pending_wound.entry(unit).or_insert((turn, edge));
@@ -790,28 +780,12 @@ pub(super) fn drive_animations(
                 .push((OneShotReq::Swing(s.hit_info), s.seq));
         }
     }
-    // The flinch fires at the swing clip's impact keyframe, not at packet receive.
-    for SwingImpact {
-        swing: s,
-        text_only,
-        ..
-    } in impacts.read()
-    {
-        if !text_only && s.hit_info & 0x2 != 0 {
-            if let Some(victim) = s.victim {
-                lay(victim, (0, 0), WoundEdge::Melee(s.hit_info));
-            }
-        }
-    }
     for w in spell_wounds.read() {
         let turn = (w.seq, if w.after_kit { 2 } else { 0 });
-        lay(w.entity, turn, WoundEdge::Spell { crit: false });
+        lay(w.entity, turn, WoundEdge { crit: false });
     }
     for d in defenses.read() {
         pending_defense.insert(d.victim, d.victim_state);
-    }
-    for s in slows.read() {
-        pending_slow.insert(s.0);
     }
     for p in precasts.read() {
         let req = match p.kind {
@@ -894,10 +868,6 @@ pub(super) fn drive_animations(
     for (child, req) in to_mount {
         pending.entry(child).or_default().push(req);
     }
-    repicks.extend(cues.read().filter_map(|c| match *c {
-        crate::windows::session::InteractCue::RePick(guid) => world.entity_of(guid),
-        _ => None,
-    }));
     // In `PlaySeq` order.
     for reqs in pending.values_mut() {
         reqs.sort_by_key(|&(_, seq)| seq);
@@ -1005,6 +975,67 @@ pub(crate) fn drive_ended_units(
     sheath_swaps.write_batch(swaps.drain(..));
 }
 
+/// The whiff slow-down: a miss, dodge or evade plays the rest of the swing at 0.5. Deviation: the
+/// reference writes bone 0's rate blindly; we scope it to the swing's own bones, because a moving
+/// attacker's gait would otherwise slow too. A stop leaves the swing on the torso and the base at
+/// one time (`0x73901d`-`0x73909d`), so both slow and end together. The id is re-checked, as
+/// `Mode::Swing` also holds non-swing one-shots.
+fn slow_swing(drv: &AnimDriver, player: &mut AnimPlayer, clock: &AnimClock) {
+    let torso = drv
+        .overlay
+        .filter(|ov| is_swing_id(ov.id))
+        .map(|ov| ov.bone);
+    let base = matches!(drv.mode, Mode::Swing { id: m, .. } if is_swing_id(m)).then_some(0);
+    for bone in torso.into_iter().chain(base) {
+        player.set_bone_speed(bone, 0.5, clock.now_ms);
+    }
+}
+
+/// Plays what the units' keys start on them, in the keys' order: a combat key runs its whole round
+/// in its handler (`0x756240` at `0x7326ce`), a grab or a throw the passenger's held move
+/// (`0x747990`). The handlers run inside the time advance (`0x79ac08`), the scene's clock already
+/// moved, so each clip starts on this frame's time and the animate behind it (`0x79ac13`) poses it.
+pub(super) fn play_keys(
+    mut commands: Commands,
+    mut plays: MessageReader<KeyPlay>,
+    mut units: ParamSet<(Query<UnitData, Driven>, Query<wound::Struck, Driven>)>,
+    world: DriveWorld,
+    mut sheath_swaps: MessageWriter<SheathSwapMessage>,
+    mut swaps: Local<Vec<SheathSwapMessage>>,
+) {
+    let clock = world.clock();
+    let clock = AnimClock::in_walk(clock.now_ms, clock.prev_ms);
+    let cost = DriveCost::default();
+    for play in plays.read() {
+        let (unit, asks) = match *play {
+            KeyPlay::Slow(attacker) => {
+                if let Ok(mut item) = units.p0().get_mut(attacker) {
+                    slow_swing(&item.3, &mut item.2, &clock);
+                }
+                continue;
+            }
+            KeyPlay::Flinch { victim, hit_info } => {
+                let catalog = world.catalog();
+                if let Ok(unit) = units.p1().get_mut(victim) {
+                    wound::strike(victim, unit, hit_info, catalog, &world.session_rng, &clock);
+                }
+                continue;
+            }
+            KeyPlay::Defense(d) => {
+                let mut asks = FrameAsks::default();
+                asks.pending_defense.insert(d.victim, d.victim_state);
+                (d.victim, asks)
+            }
+            KeyPlay::Moved(unit) => (unit, FrameAsks::default()),
+        };
+        if let Ok(item) = units.p0().get_mut(unit) {
+            let cx = world.cx(&asks, clock, &cost);
+            drive_unit(&cx, &mut commands, &mut swaps, item);
+        }
+    }
+    sheath_swaps.write_batch(swaps.drain(..));
+}
+
 /// The last anim trace line per traced unit; the trace writes only on change.
 static ANIM_TRACE_LAST: LazyLock<Mutex<HashMap<Entity, String>>> = LazyLock::new(Default::default);
 
@@ -1052,11 +1083,9 @@ fn drive_unit(
                 pending,
                 pending_wound,
                 pending_defense,
-                pending_slow,
                 pending_recompute,
                 kits_done,
                 pending_sheath,
-                repicks,
             },
         creatures,
         vehicle_tables,
@@ -1356,6 +1385,8 @@ fn drive_unit(
     let always_told = (repick_cue.always != cue_before.always).then_some(repick_cue.always);
     let enter_told = (repick_cue.enter != cue_before.enter).then_some(repick_cue.enter);
     let told = stand_told.max(always_told).max(enter_told);
+    // One ahead of the model's load is the load's own pick (`0x73e9a0`).
+    let interact_told = !first && repick_cue.interact != cue_before.interact;
     // The move events since the last pass; the polled turn joins them below.
     let own_event = drv.moves.is_new(move_event);
     let landed = drv.moves.landing(found);
@@ -1525,7 +1556,6 @@ fn drive_unit(
             && !pending.contains_key(&entity)
             && !pending_wound.contains_key(&entity)
             && !pending_defense.contains_key(&entity)
-            && !pending_slow.contains(&entity)
             && !pending_sheath.contains_key(&entity)
         {
             cost.resting.fetch_add(1, Ordering::Relaxed);
@@ -2846,22 +2876,6 @@ fn drive_unit(
     let base_hold = drv.gait.filter(|_| drv.mode == Mode::Gait);
     let base_hold = base_hold.filter(|_| base_asked(&drv, &player, anims, clock.now_ms).is_some());
 
-    // The whiff slow-down: a miss, dodge or evade plays the rest of the swing at 0.5. Deviation:
-    // the reference writes bone 0's rate blindly; we scope it to the swing's own bones, because a
-    // moving attacker's gait would otherwise slow too. A stop leaves the swing on the torso and the
-    // base at one time (`0x73901d`-`0x73909d`), so both slow and end together. The id is re-checked,
-    // as `Mode::Swing` also holds non-swing one-shots.
-    if pending_slow.contains(&entity) {
-        let torso = drv
-            .overlay
-            .filter(|ov| is_swing_id(ov.id))
-            .map(|ov| ov.bone);
-        let base = matches!(drv.mode, Mode::Swing { id: m, .. } if is_swing_id(m)).then_some(0);
-        for bone in torso.into_iter().chain(base) {
-            player.set_bone_speed(bone, 0.5, clock.now_ms);
-        }
-    }
-
     // A Special edge is a normal play, so it clears the deferred cache; the level does not, as the
     // fall stage picks none over its own anims (`0x724250`).
     let special_edge = special != drv.last_special;
@@ -2888,11 +2902,8 @@ fn drive_unit(
     // `mode::run` re-pick, which is what ends a turn-shuffle.
     let main = player.root_clip();
     // A unit left lying by a dying kit lies to its anim's end or the next event (`0x73ba72`).
-    let lies_on = lies_on
-        && !cut
-        && !moved
-        && !repicks.contains(&entity)
-        && !pending_recompute.contains_key(&entity);
+    let lies_on =
+        lies_on && !cut && !moved && !interact_told && !pending_recompute.contains_key(&entity);
     if let Some((idx, s)) = main
         .filter(|_| lies_on)
         .and_then(|idx| Some((idx, player.root()?)))
@@ -3070,7 +3081,7 @@ fn drive_unit(
     // live one-shot as any base arm, a pose's to its loop (`0x71e23f`); the forced key change runs
     // the chooser next pass whatever the state emote did (`0x73ac30`).
     let interacting = interact == Some(entity);
-    if repicks.contains(&entity) && !latched && !drv.arm.closed() {
+    if interact_told && !latched && !drv.arm.closed() {
         // The set re-picks with the NPC named, so it ends a hold; the clear re-picks with it still
         // named, so the state stays passed over until the next re-pick.
         drv.interact_hold = !interacting;
@@ -3703,13 +3714,7 @@ fn drive_unit(
     if let Some((_, edge)) = wound {
         use benilla_protocol::messages::hit_info;
         // The id by severity and engagement (`0x7366a3`, `0x736727`).
-        let id = match edge {
-            WoundEdge::Melee(info) => select::wound_anim(info, engaged),
-            WoundEdge::Spell { crit } => {
-                let crit = if crit { hit_info::CRIT } else { 0 };
-                select::wound_anim(crit, engaged)
-            }
-        };
+        let id = select::wound_anim(if edge.crit { hit_info::CRIT } else { 0 }, engaged);
         wound_play(
             entity,
             &mut drv,

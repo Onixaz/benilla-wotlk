@@ -187,6 +187,7 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("schedule::SceneQueries", "record"),
     ("schedule::WorldStage", "record"),
     ("schedule::WorldWork", "record"),
+    ("schedule::leave_world", "record"),
     ("sky_order::Rung", "wall"),
     ("surface::TerrainHeight", "wall"),
     ("terrain_stream::SPAWN_XY", "wall"),

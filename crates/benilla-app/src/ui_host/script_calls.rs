@@ -1236,8 +1236,7 @@ fn apply_one(
                         // selection signal (`0x5abe32`).
                         let held = appliers
                             .p6()
-                            .bar
-                            .as_ref()
+                            .bar()
                             .spells
                             .bar
                             .get(index as usize)
@@ -1312,7 +1311,7 @@ fn apply_one(
             | ScriptCall::ReportBug { .. }
             | ScriptCall::ChangePlayerDifficulty(_) => {}
             ScriptCall::UseItem { bag, slot } => appliers.p5().use_item(ui.0, bag, slot),
-            ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid),
+            ScriptCall::InteractObject(guid) => appliers.p0().interact_object(guid, ui.0),
             ScriptCall::UseContainerItem { bag, slot } => {
                 // The vendor the bag click sells to (`0xbfa3e8`).
                 let vendor = merchant.as_ref().and_then(|m| m.vendor);
@@ -1345,7 +1344,7 @@ fn apply_one(
                     // An empty slot queues no action.
                     let (pet, held) = {
                         let press = appliers.p6();
-                        let spells = &press.bar.as_ref().spells;
+                        let spells = &press.bar().spells;
                         let word = (slot as usize)
                             .checked_sub(1)
                             .and_then(|i| spells.bar.get(i));
@@ -1430,6 +1429,10 @@ impl crate::windows::action::signals::SignalSink for StepSink<'_> {
         crate::windows::action::signals::SignalSink::sound(self.0, kit);
     }
 
+    fn item_pickup(&mut self, display_id: u32) {
+        crate::windows::action::signals::SignalSink::item_pickup(self.0, display_id);
+    }
+
     fn line(&mut self, line: benilla_ui::frames::action::errors::UiError) {
         self.0
             .write(move |script| crate::windows::action::signals::SignalSink::line(script, line));
@@ -1452,7 +1455,7 @@ pub(crate) fn pet_press(
     ) -> crate::windows::pet::PetCast,
 ) -> crate::windows::pet::PetCast {
     let at = |press: &crate::windows::pet::PetPress| {
-        let bar = press.bar.as_ref();
+        let bar = press.bar();
         (bar.bar_signals, bar.cooldowns.generation)
     };
     let (signals, generation) = at(press);
@@ -7680,6 +7683,61 @@ mod tests {
                 );
             })
             .expect("one-shot");
+    }
+
+    /// `DeclineQuest` at a questgiver object runs the object's right-click inside the call
+    /// (`0x58ceb2` -> `0x711140`): its use is out ahead of the chunk's next packet.
+    #[test]
+    fn a_decline_uses_its_object_inside_the_call() {
+        const CHEST: u64 = 0xF110_0000_0000_0042;
+        let mut f = frame(true);
+        let world = f.app.world_mut();
+        world.init_resource::<crate::player::Player>();
+        let chest = world
+            .spawn((
+                Guid(CHEST),
+                benilla_session::net::NetEntity {
+                    kind: benilla_protocol::EntityKind::GameObject,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Transform::from_xyz(2.0, 0.0, 0.0),
+                GlobalTransform::from_translation(Vec3::new(2.0, 0.0, 0.0)),
+                ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x21),
+                    (benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1, 3 << 8),
+                ])),
+            ))
+            .id();
+        world.resource_mut::<GuidIndex>().0.insert(CHEST, chest);
+        world
+            .non_send_resource_mut::<crate::windows::quest::QuestGiver>()
+            .open(
+                CHEST,
+                crate::windows::quest::QuestView::Detail(
+                    benilla_protocol::messages::QuestDetails {
+                        npc: CHEST,
+                        quest_id: 6,
+                        ..Default::default()
+                    },
+                ),
+            );
+        run(&mut f, "DeclineQuest() ClearTarget()");
+        let sent: Vec<_> =
+            f.rx.try_iter()
+                .filter(|c| !matches!(c, ClientCommand::NameQuery { .. }))
+                .collect();
+        assert!(
+            matches!(
+                sent[..],
+                [
+                    ClientCommand::GameObjUse { guid: CHEST },
+                    ClientCommand::SetSelection { guid: 0 },
+                ]
+            ),
+            "{sent:?}"
+        );
+        assert_eq!(selected(&f), None);
     }
 
     /// `0x80d6e5` -> `0x4d0020`: an item's click is its own use kit, silent without one, and a

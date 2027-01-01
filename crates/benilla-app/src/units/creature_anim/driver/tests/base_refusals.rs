@@ -51,11 +51,7 @@ const LOOT: u16 = 50;
 const LOAD_BOW: u16 = 105;
 
 /// A handler that re-picks whatever the state is.
-const ALWAYS: RepickBy = RepickBy {
-    stand: false,
-    always: true,
-    enter: false,
-};
+const ALWAYS: RepickBy = RepickBy::ALWAYS;
 
 /// The kits' and gaits' clips; the locking ones last two seconds.
 const CLIPS: [(u16, f32, bool); 37] = [
@@ -2859,7 +2855,7 @@ fn a_missed_swing_slows_on_the_torso_and_the_base() {
     let unit = rig.unit;
     rig.app
         .world_mut()
-        .write_message(crate::units::creature_anim::SwingSlowdown(unit));
+        .write_message(crate::units::creature_anim::KeyPlay::Slow(unit));
     rig.app.update();
     let torso = rig.drv().overlay.unwrap().bone;
     let slot = |rig: &Rig, bone| {

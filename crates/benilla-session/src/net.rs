@@ -2024,8 +2024,8 @@ pub enum ClientCommand {
     ClearTradeItem {
         trade_slot: u8,
     },
-    /// `CMSG_LOGOUT_REQUEST`: `SMSG_LOGOUT_COMPLETE` becomes a [`LoggedOutMessage`] and a
-    /// reconnect to character select.
+    /// `CMSG_LOGOUT_REQUEST`: `SMSG_LOGOUT_COMPLETE` runs the game's destroy (`benilla-app`'s
+    /// `game_destroy`) and a reconnect to character select.
     Logout,
     /// `CMSG_LOGOUT_CANCEL`; acked by `SMSG_LOGOUT_CANCEL_ACK`.
     LogoutCancel,
@@ -2647,13 +2647,6 @@ pub struct CharActionResultMessage {
     pub code: u8,
 }
 
-/// `SMSG_CHARACTER_LOGIN_FAILED`: the picked character was refused. `result` is the raw reason,
-/// read by the glue manager (`benilla-app`'s `ui::script::glue_mgr`).
-#[derive(Message, Clone, Copy)]
-pub struct CharacterLoginFailedMessage {
-    pub result: u8,
-}
-
 /// We entered the world.
 #[derive(Message)]
 pub struct EnteredWorldMessage {
@@ -2683,10 +2676,6 @@ pub struct BillingTimeRested(pub u32);
 pub struct ServerSaidMessage {
     pub text: String,
 }
-
-/// `SMSG_LOGOUT_COMPLETE`: back to character select. The drain tears down our own entity.
-#[derive(Message)]
-pub struct LoggedOutMessage;
 
 /// A login stage, shown as its `LOGIN_STATE_*` string.
 #[derive(Message, Clone, Copy)]
@@ -2839,12 +2828,6 @@ pub struct KnockBackMessage {
     /// Its place among the frame's forced-move packets ([`ForcedMoveArrivals`]).
     pub arrival: u64,
 }
-
-/// `SMSG_TRANSFER_PENDING` as it arrives. The loading screen raises on it, not on
-/// [`PendingTransfer`]: AzerothCore sends `SMSG_NEW_WORLD` right behind it, and the worldport
-/// takes the latch in the same drain, before any reader of the resource runs.
-#[derive(Message, Clone, Copy)]
-pub struct TransferPendingMessage(pub PendingTransferInfo);
 
 /// A cross-map worldport: snap, swap the map, ack if required.
 #[derive(Message, Clone, Copy)]

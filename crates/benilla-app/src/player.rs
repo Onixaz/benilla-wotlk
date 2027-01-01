@@ -101,7 +101,9 @@ pub(crate) use server_ride::{
     build_ride_at_receipt, our_body_move_at_receipt, seat_ride_at_receipt,
 };
 pub(crate) use wire_in::LocalControl;
-pub(crate) use wire_in::{body_acks_before_the_return, movement_destroyed, receive_server_moves};
+pub(crate) use wire_in::{
+    body_acks_before_the_return, movement_destroyed, receive_server_moves, release,
+};
 pub(crate) use wire_in::{
     clear_deferred_control, control_update, flush_for_move, hand_back_control_at_create,
     in_local_control, mover_activated, mover_outgoing, mover_stored, queue_fall,
@@ -374,16 +376,6 @@ impl Plugin for PlayerPlugin {
                 .in_set(WorldStage::Input)
                 .before(control)
                 .in_set(benilla_session::char_select::InWorldGated),
-        )
-        // A session end (a `/logout` or a lost session) drops `active`, re-arming the take-control
-        // latch for the next login: the game's destroy drops the movement's state (`0x4065e6` in
-        // `0x406510`), here off the session's end in the poll, with the handlers' data ahead of
-        // the passes that raise; ungated, as the message lands while the state flips.
-        .add_systems(
-            Update,
-            wire_in::release_on_session_end
-                .in_set(crate::game_loop::NetStep::Handlers)
-                .before(crate::glue::char_select::debug_logout_smoke),
         )
         // Embodiment, before every reader of the marker.
         .add_systems(

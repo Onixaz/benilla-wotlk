@@ -265,6 +265,7 @@ pub(crate) struct LiveView<'w, 's> {
     /// units' positions, the corpse and release points and the gossip directions point.
     player: Option<Res<'w, crate::player::Player>>,
     current_map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
+    spell_difficulty: crate::windows::party::SpellDifficulty<'w>,
     zone_ids: Option<Res<'w, crate::game_world::area::ZoneIds>>,
     areas: Option<Res<'w, crate::game_world::area::AreaTableRes>>,
     unit_pose: Query<'w, 's, &'static Transform, With<benilla_session::net::NetEntity>>,
@@ -2446,6 +2447,7 @@ impl LiveState for LiveView<'_, '_> {
             auras: me.and_then(|(e, _)| self.auras.get(e).ok()),
             caster_auras: me.and_then(|(e, _)| self.auras.get(e).ok()),
             operands: &operands,
+            difficulty: self.spell_difficulty.index(),
         };
         if inspect {
             // The inspect target's streamed unit, ahead of the pet (`0x623951`-`0x623979`); the haste and the
@@ -4942,8 +4944,9 @@ pub(crate) fn with_world_view<R>(world: &mut World, f: impl FnOnce(&mut LiveView
     // Read-only `read_live` calls take `&dyn LiveState` and queue no commands; skip `apply`.
     if !benilla_ui::script::world_loan::is_reading() {
         // The queued commands a write made inside its call (the cursor's window icon, `0x6162c0`)
-        // apply before the call returns.
+        // apply before the call returns, as does a clear of the interact target (`0x518d50`).
         state.0.apply(world);
+        crate::windows::session::finish_clear_in_call(world);
     }
     out
 }
@@ -5123,14 +5126,6 @@ pub(crate) fn queue_unit_signal(world: &mut World, unit: u64, event: &'static st
     if let Some(mut signals) = world.get_non_send_resource_mut::<UniqueSignals>() {
         signals.unique_unit_signal(unit, event);
     }
-}
-
-/// The disconnect runs the game UI's shutdown, which empties the unique signals (`0x52902f`).
-pub(crate) fn clear_unique_signals(
-    In(_): In<benilla_protocol::SessionEvent>,
-    mut signals: NonSendMut<UniqueSignals>,
-) {
-    signals.clear();
 }
 
 #[cfg(test)]
