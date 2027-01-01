@@ -130,10 +130,9 @@ impl SeatPose {
 }
 
 /// On the model playing a vehicle's seat anims ([`anim_model`]): the whole-model ride loops seated
-/// passengers' `0x20000` seats play on it
-/// (`0x7489c0`, through `0x756f80`), each played again at its end (`0x747980` for `0x757280`) until
-/// its last seat lets go (`0x7577e0`), keyed by seat index so exiting one seat never clears
-/// another seat's loop. Per-bone loops (`bone < 35`) live on [`benilla_world::rig_anim::AnimPlayer`].
+/// passengers' `0x20000` seats play on it (`0x7489c0`, through `0x756f80`), each played again at its
+/// end (`0x747980` for `0x757280`) until its last seat lets go (`0x7577e0`), keyed by seat index so
+/// exiting one seat never clears another seat's loop. Per-bone loops (`bone < 35`) live on [`benilla_world::rig_anim::AnimPlayer`].
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VehicleSeatLoop(pub(crate) Vec<(u8, u16)>);
 
@@ -156,8 +155,8 @@ impl VehicleSeatLoop {
     }
 }
 
-/// Runs `f` on the [`AnimPlayer`] of the model playing `vehicle`'s seat anims, the claims of passengers no longer held dropped first
-/// (`0x7572f2`).
+/// Runs `f` on the [`AnimPlayer`] of the model playing `vehicle`'s seat anims, the claims of
+/// passengers no longer held dropped first (`0x7572f2`).
 pub(super) fn key_bones(
     commands: &mut Commands,
     vehicle: Entity,
