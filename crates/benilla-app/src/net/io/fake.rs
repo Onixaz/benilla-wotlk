@@ -68,6 +68,9 @@ pub(crate) struct FakeRealm {
     pub(crate) address: String,
     pub(crate) realm_type: u8,
     pub(crate) flags: u8,
+    pub(crate) lock: u8,
+    /// Major, minor, patch and build, sent for a realm flagged `0x04`.
+    pub(crate) build: ([u8; 3], u16),
     pub(crate) characters: u8,
     pub(crate) category: u8,
 }
@@ -80,6 +83,8 @@ impl FakeRealm {
             address: address.into(),
             realm_type: 0,
             flags: 0,
+            lock: 0,
+            build: ([0; 3], 0),
             characters: 0,
             category: 1,
         }
@@ -228,11 +233,15 @@ fn serve_realmd(
         let mut records = Vec::new();
         for (i, r) in realms.iter().enumerate() {
             // realm_type, locked, flags
-            records.extend_from_slice(&[r.realm_type, 0, r.flags]);
+            records.extend_from_slice(&[r.realm_type, r.lock, r.flags]);
             records.extend_from_slice(format!("{}\0{}\0", r.name, r.address).as_bytes());
             records.extend_from_slice(&1f32.to_le_bytes()); // population
                                                             // characters, category, id
             records.extend_from_slice(&[r.characters, r.category, i as u8 + 1]);
+            if r.flags & 0x04 != 0 {
+                records.extend_from_slice(&r.build.0);
+                records.extend_from_slice(&r.build.1.to_le_bytes());
+            }
         }
         let mut list = vec![0x10];
         list.extend_from_slice(&((4 + 2 + records.len() + 2) as u16).to_le_bytes());

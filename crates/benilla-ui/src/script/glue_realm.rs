@@ -24,6 +24,12 @@ pub struct GlueRealm {
     pub realm_type: u32,
     /// `+0x08`: bit `0x01` invalid, `0x02` down, `0x20`/`0x40`/`0x80` recommended, new, full.
     pub flags: u8,
+    /// `+0x140`, bit `0x01` locked.
+    pub lock: u8,
+    /// `+0x141`, major, minor and patch, shown for a realm flagged `0x04`.
+    pub version: [u8; 3],
+    /// `+0x144`, the build beside them.
+    pub build: u16,
     /// `+0x12c`.
     pub population: f32,
     /// `+0x130`, the account's characters there.
@@ -477,7 +483,7 @@ fn number_at(lua: &Lua, args: &MultiValue, i: usize) -> Option<f64> {
     lua.coerce_number(v).ok().flatten()
 }
 
-/// `GetRealmInfo`'s eight returns for a realm, or its not-found leg.
+/// `GetRealmInfo`'s fourteen returns for a realm, or its not-found leg.
 fn realm_info(
     lua: &Lua,
     list: &GlueRealmList,
@@ -494,10 +500,16 @@ fn realm_info(
             Value::Nil,
             Value::Nil,
             Value::Number(0.0),
+            Value::Nil,
+            Value::Nil,
+            Value::Nil,
+            Value::Nil,
+            Value::Nil,
+            Value::Nil,
         ]));
     };
     let (pvp, rp) = list.type_of(r.realm_type);
-    Ok(MultiValue::from_vec(vec![
+    let mut values = vec![
         Value::String(lua.create_string(&r.name)?),
         Value::Number(f64::from(r.characters)),
         flag(r.flags & 0x01 != 0),
@@ -511,7 +523,17 @@ fn realm_info(
             list.mean,
             list.stddev,
         ))),
-    ]))
+        flag(r.lock & 0x01 != 0),
+    ];
+    // Major, minor, patch, build and type for a realm flagged `0x04`, else five nils.
+    if r.flags & 0x04 != 0 {
+        let [major, minor, patch] = r.version.map(u32::from);
+        let shown = [major, minor, patch, u32::from(r.build), r.realm_type];
+        values.extend(shown.map(|n| Value::Number(f64::from(n))));
+    } else {
+        values.extend([const { Value::Nil }; 5]);
+    }
+    Ok(MultiValue::from_vec(values))
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
@@ -563,7 +585,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // Eight values on every returning path (`0x4debc0`).
+    // Fourteen values on every returning path (`0x4debc0`).
     g.set(
         "GetRealmInfo",
         lua.create_function(|lua, args: MultiValue| {
@@ -790,6 +812,9 @@ mod tests {
             name: name.into(),
             realm_type,
             flags,
+            lock: 0,
+            version: [0; 3],
+            build: 0,
             population: pop,
             characters: chars,
             category,
@@ -861,7 +886,7 @@ mod tests {
         v
     }
 
-    /// `GetRealmInfo`'s eight returns.
+    /// `GetRealmInfo`'s first eight returns.
     type Info = (
         Option<String>,
         f64,
@@ -930,9 +955,53 @@ mod tests {
         );
     }
 
-    /// Eight values on every path; the not-found leg is `nil, 0, nil ×5, 0`.
+    /// `GetRealmInfo`'s ninth return on: locked, then major, minor, patch, build, type.
+    type Tail = (
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    );
+
+    fn tail(s: &UiScript, call: &str) -> Tail {
+        s.eval(&format!("return select(9, {call})")).unwrap()
+    }
+
+    /// The lock byte's bit `0x01` and, for a realm flagged `0x04` alone, its version, build and
+    /// type.
     #[test]
-    fn get_realm_info_returns_eight_values_in_the_references_order() {
+    fn get_realm_info_returns_the_lock_and_the_flagged_realms_build() {
+        let build = |name: &str, flags: u8, lock: u8| GlueRealm {
+            lock,
+            version: [3, 2, 1],
+            build: 12340,
+            ..realm(name, 1, 8, flags, 0, 1.0)
+        };
+        let mut s = vm(vec![
+            build("Alpha", 0, 0x01),
+            build("Beta", 0x04, 0),
+            build("Gamma", 0, 0x02),
+        ]);
+        s.rebuild_glue_realms();
+        assert_eq!(
+            tail(&s, "GetRealmInfo(1, 1)"),
+            (Some(1), None, None, None, None, None)
+        );
+        assert_eq!(
+            tail(&s, "GetRealmInfo(1, 2)"),
+            (None, Some(3), Some(2), Some(1), Some(12340), Some(8))
+        );
+        assert_eq!(
+            tail(&s, "GetRealmInfo(1, 3)"),
+            (None, None, None, None, None, None)
+        );
+    }
+
+    /// Fourteen values on every path; the not-found leg is `nil, 0, nil ×5, 0, nil ×6`.
+    #[test]
+    fn get_realm_info_returns_fourteen_values_in_the_references_order() {
         let mut s = vm(vec![
             realm("Alpha", 1, 1, 0x01, 3, 1.0),
             realm("Beta", 1, 8, 0x02 | 0x20, 0, 1.0),
@@ -942,7 +1011,7 @@ mod tests {
         assert_eq!(
             s.eval::<usize>("return (function(...) return arg.n end)(GetRealmInfo(1, 1))")
                 .unwrap(),
-            8
+            14
         );
         assert_eq!(
             info(&s, "GetRealmInfo(1, 1)"),
@@ -975,9 +1044,13 @@ mod tests {
             (None, 0.0, None, None, None, None, None, 0.0)
         );
         assert_eq!(
+            tail(&s, "GetRealmInfo(1, 3)"),
+            (None, None, None, None, None, None)
+        );
+        assert_eq!(
             s.eval::<usize>("return (function(...) return arg.n end)(GetRealmInfo(1, 3))")
                 .unwrap(),
-            8
+            14
         );
         let err = s.run("GetRealmInfo()").unwrap_err().to_string();
         assert!(
