@@ -259,18 +259,23 @@ pub fn spawn_anim_host(
     })
 }
 
-/// The anim root of one animated placement: the gate's state and what to re-arm on resume.
-/// It despawns with its tile, its bone anchors with it. A static placement that only carries
-/// emitters or ribbons gets one too, so every map doodad takes the scene culls' verdict
-/// (`0x799a79` -> `0x799aab`/`0x799a8c`).
-/// Lifecycle events for [`DoodadAnimHost`] entities, drained by `benilla-scene::scene_doodads`.
+/// The [`DoodadAnimHost`]s that came and went since the last cull, drained by it
+/// (`benilla-scene::scene_doodads`).
 #[derive(Resource, Default)]
 pub struct DoodadHostEvents {
+    /// Hosts that landed: the next cull reads their placement, tagged after them.
     pub landed: Vec<Entity>,
+    /// Hosts that live on but no cull judges from here on ([`ObjectProp::leave_rooms`]): the next
+    /// cull forgets that the last one held them, so it does not stop them.
     pub released: Vec<Entity>,
+    /// Hosts that despawned, a tile's worth in a frame: they only leave their lists, as the next
+    /// cull finds nothing to stop on one the last held.
+    pub gone: Vec<Entity>,
 }
 
-/// The doodad hosts judged or dropped by the frame's culls, read by [`gate_doodad_anim`].
+/// The doodads whose verdict this frame's culls may have moved, for [`gate_doodad_anim`]: the ones
+/// they visited, then the ones they stopped. A resident one outside both is as the last frame left
+/// it, neither linked nor kept.
 #[derive(Resource, Default)]
 pub struct JudgedDoodads(pub Vec<Entity>);
 
@@ -282,10 +287,14 @@ fn host_lands(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecy
 
 fn host_goes(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
     if let Some(mut events) = world.get_resource_mut::<DoodadHostEvents>() {
-        events.released.push(ctx.entity);
+        events.gone.push(ctx.entity);
     }
 }
 
+/// The anim root of one animated placement: the gate's state and what to re-arm on resume.
+/// It despawns with its tile, its bone anchors with it. A static placement that only carries
+/// emitters or ribbons gets one too, so every map doodad takes the scene culls' verdict
+/// (`0x799a79` -> `0x799aab`/`0x799a8c`).
 #[derive(Component)]
 #[component(on_add = host_lands, on_remove = host_goes)]
 pub struct DoodadAnimHost {
@@ -451,6 +460,13 @@ impl DoodadAnimHost {
             drawn: active,
             parked_at: 0.0,
         }
+    }
+
+    /// The batches that take the host's verdict, for dependent-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn with_batches(mut self, batches: Vec<Entity>) -> Self {
+        self.meshes = batches;
+        self
     }
 
     /// Sets the placed box's largest side (yd), which picks the fade level

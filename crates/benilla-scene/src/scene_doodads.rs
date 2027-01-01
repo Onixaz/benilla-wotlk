@@ -121,14 +121,17 @@ impl SceneDoodads {
         self.lanes.insert(entity, Lane::Map { uid, chunks });
     }
 
-    /// Lists what landed, removes what despawned/released, and re-lists map doodads when a tile
-    /// changed the chunks' lists.
+    /// Takes what went or was released off its lists, lists what landed, and the map doodads anew
+    /// when a tile changed the chunks' lists.
     fn sync<'a>(
         &mut self,
         events: &mut DoodadHostEvents,
         rooms: &SceneRooms,
         place: impl Fn(Entity) -> Option<DoodadPlace<'a>>,
     ) {
+        for entity in events.gone.drain(..) {
+            self.unlist(entity);
+        }
         for entity in events.released.drain(..) {
             self.release(entity);
         }
@@ -214,19 +217,16 @@ impl SceneDoodads {
                 }
             }
         };
-        if occlusion.walked() {
-            for &chunk in occlusion.kept_chunks() {
-                if let Some(list) = self.chunks.get(&chunk) {
-                    reach_list(list);
-                }
-            }
-        } else {
-            // Without an occlusion pass (a headless rig) every map chunk is open.
-            for list in self.chunks.values() {
+        for chunk in occlusion.kept_chunks() {
+            if let Some(list) = self.chunks.get(chunk) {
                 reach_list(list);
             }
         }
         for (&instance, lists) in &self.buildings {
+            // A hidden GameObject's placement is down, and no walk comes to its groups.
+            if !rooms.stands(instance) {
+                continue;
+            }
             for (group, list) in lists.iter().enumerate() {
                 if list.is_empty() {
                     continue;
@@ -261,7 +261,8 @@ impl SceneDoodads {
     /// this frame did not reach, and publishes the judged list to [`JudgedDoodads`].
     pub fn end(&mut self, judged: Option<&mut JudgedDoodads>) -> &[Entity] {
         self.left.clear();
-        for entity in self.held.drain(..).chain(self.born.drain(..)) {
+        // The born first: one may have taken the entity index of a held host that despawned.
+        for entity in self.born.drain(..).chain(self.held.drain(..)) {
             if self.marks.mark(entity) {
                 self.left.push(entity);
             }
@@ -278,5 +279,75 @@ impl SceneDoodads {
     /// How many placed doodads are resident.
     pub fn resident(&self) -> usize {
         self.lanes.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_world::doodad_anim::{MoverGate, ObjectProp};
+    use benilla_world::scene_list::SceneKept;
+    use benilla_world::wmo_portal::WmoGroupVis;
+
+    fn world() -> World {
+        let mut world = World::new();
+        world.init_resource::<SceneDoodads>();
+        world.init_resource::<DoodadHostEvents>();
+        world
+    }
+
+    /// The hosts one frame's cull stops when it visits none.
+    fn stopped(world: &mut World) -> Vec<Entity> {
+        let mut events = std::mem::take(&mut *world.resource_mut::<DoodadHostEvents>());
+        let mut doodads = world.resource_mut::<SceneDoodads>();
+        for entity in events.released.drain(..) {
+            doodads.release(entity);
+        }
+        doodads.marks.begin();
+        doodads.end(None).to_vec()
+    }
+
+    /// The props of a building's old model, which stays up beside the new one, are no cull's to
+    /// judge: the last cull kept them, and the next does not take them out.
+    #[test]
+    fn a_prop_that_leaves_its_rooms_is_not_stopped_by_the_next_cull() {
+        let run = |leaves: bool| {
+            let mut world = world();
+            let instance = world.spawn_empty().id();
+            let room = WmoGroupVis {
+                instance,
+                groups: [0].into(),
+            };
+            let batch = world.spawn((SceneKept(false), room)).id();
+            let host = DoodadAnimHost::staged(1.0, Vec3::ZERO, instance, &[0], false)
+                .with_batches(vec![batch]);
+            let entity = world.spawn((host, ObjectProp::staged())).id();
+            world.resource_mut::<SceneDoodads>().hold(entity);
+            assert!(stopped(&mut world).is_empty(), "the cull that kept it");
+            if leaves {
+                ObjectProp::leave_rooms(world.entity_mut(entity));
+                assert!(world.get::<MoverGate>(entity).is_some());
+                assert!(world.get::<SceneKept>(batch).unwrap().0);
+                assert!(world.get::<WmoGroupVis>(batch).is_none());
+            }
+            stopped(&mut world) == [entity]
+        };
+        assert!(run(false), "a listed one it does not visit");
+        assert!(!run(true));
+    }
+
+    /// A host that landed on the entity index of a held one that despawned is still stopped by the
+    /// cull that does not visit it: the marks go by index, so the held one must not take its mark.
+    #[test]
+    fn a_born_host_on_a_gone_hosts_index_is_still_stopped() {
+        let mut world = world();
+        let gone = world.spawn_empty().id();
+        world.resource_mut::<SceneDoodads>().hold(gone);
+        assert!(stopped(&mut world).is_empty(), "the cull that kept it");
+        world.despawn(gone);
+        let born = world.spawn_empty().id();
+        assert_eq!(born.index(), gone.index(), "the index is taken again");
+        world.resource_mut::<SceneDoodads>().born.push(born);
+        assert_eq!(stopped(&mut world), [born]);
     }
 }

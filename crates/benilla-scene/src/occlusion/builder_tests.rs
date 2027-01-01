@@ -8,6 +8,7 @@ use benilla_world::scene_list::{SceneAnimLinked, SceneBounds};
 use benilla_world::terrain_stream::FacetMap;
 use bevy::camera::PerspectiveProjection;
 
+use crate::scene_doodads::SceneDoodads;
 use crate::testkit::{
     big_wall, chunk_mesh, high_map, set_tables, side_wall, small_wall, tall_map, NoHull,
 };
@@ -228,6 +229,24 @@ fn no_live_world_clears_the_occlusion_queries() {
         app.world().resource::<OcclusionQueries>().chunk_clips() > 0,
         "back in the world the buffer fills again"
     );
+}
+
+/// `showCull` (`0x77f650`) clears the buffer's enable bit: the buffer query answers nothing
+/// occluded while the terrain still fills nothing.
+#[test]
+fn culling_off_disables_the_buffer() {
+    let (mut app, _) = app_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571, Some(high_map(0)));
+    let low = spawn_object(&mut app, [160.0, 116.0, 0.0], 0.5);
+    app.update();
+    assert!(!linked(&app, low), "culling on: the low object is stopped");
+    app.world_mut().resource_mut::<WorldCulling>().0 = false;
+    app.update();
+    assert_eq!(
+        app.world().resource::<OcclusionQueries>().chunk_clips(),
+        0,
+        "culling off: the buffer is not filled"
+    );
+    assert!(linked(&app, low), "culling off: the object is not occluded");
 }
 
 /// The synthetic map 0 wall at x = 0: the point `k` yd along its normal and the look
@@ -694,6 +713,47 @@ fn the_exterior_doodad_cull_asks_the_buffer_not_the_volumes() {
         doodad_linked(&app, host),
         "0x799980 asks only the buffer, so the volume does not reject the map doodad"
     );
+}
+
+/// From a room with no view outside the render clears the sort table (`0x79aa67`): the chunk cull
+/// keeps no chunk, so no MCRF list is walked and no map doodad is visited (`0x799980`).
+#[test]
+fn a_sealed_room_visits_no_map_doodad() {
+    let mut chunk = chunk_mesh(12, 12, vec![0.0; 145]);
+    chunk.doodad_refs = vec![9];
+    let mut map = FacetMap::new(false, |_, _| true);
+    map.insert_tile(31, 31, &[chunk], &[placed_doodad(9)], &[], None, &NoHull);
+    let (mut app, _) = app_at([50.0, 116.0, 0.0], [1.0, 0.0, 0.0], 571, Some(map));
+    let host = map_doodad_host(&mut app, 9, [116.0, 116.0, 0.0], 0.5);
+    app.update();
+    let visited = |app: &App| app.world().resource::<SceneDoodads>().reached().to_vec();
+    assert_eq!(visited(&app), [host], "outdoors: its chunk is kept");
+    assert!(doodad_linked(&app, host));
+    set_sort_portal(&mut app, true, -1.0, [0.0; 4]);
+    app.update();
+    assert!(visited(&app).is_empty(), "sealed: no chunk is walked");
+    assert!(!doodad_linked(&app, host));
+}
+
+/// A hidden building GameObject's placement is down: its props stay resident with its root, and no
+/// walk comes to its groups, so no cull visits them.
+#[test]
+fn a_hidden_buildings_props_are_visited_by_no_cull() {
+    let (mut app, _) = app_at([0.0, 0.0, 0.0], [1.0, 0.0, 0.0], 571, None);
+    let hidden = app.world_mut().spawn_empty().id();
+    let center = wow_to_bevy([20.0, 0.0, 0.0]);
+    let prop = app
+        .world_mut()
+        .spawn((
+            DoodadAnimHost::staged(0.5, center, hidden, &[0], true).with_box_size(20.0),
+            GlobalTransform::from_translation(center),
+        ))
+        .id();
+    app.update();
+    let doodads = app.world().resource::<SceneDoodads>();
+    assert_eq!(doodads.resident(), 1, "the prop is listed");
+    assert!(doodads.reached().is_empty(), "no cull visits it");
+    assert!(!doodad_linked(&app, prop));
 }
 
 fn group_app(group: ([f32; 3], [f32; 3]), doodad_at: [f32; 3], radius: f32) -> (App, Entity) {
