@@ -29,7 +29,7 @@ impl GxFader {
 }
 
 /// Where a fader at distance `d` moves from `current`, by the entity path's own
-/// [`crate::model_fade::doodad_fade_alpha`]; the exits shift the sample by [`FADE_HYST`].
+/// [`benilla_world::model_fade::doodad_fade_alpha`]; the exits shift the sample by [`FADE_HYST`].
 fn fade_step(size: f32, d: f32, current: FadeClass) -> FadeClass {
     use benilla_world::model_fade::doodad_fade_alpha as alpha;
     match current {

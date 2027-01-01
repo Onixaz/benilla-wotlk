@@ -9,6 +9,7 @@ use bevy::prelude::*;
 
 use crate::occlusion::{OcclusionQueries, VolumeDef, WorldOccluderDef};
 
+/// An empty-hull model source: the chunk's own faces suffice for the gather and buffer.
 pub(crate) struct NoHull;
 impl FacetModels for NoHull {
     fn m2(&self, _: &str) -> Option<Arc<benilla_movement::doodad::Model>> {
@@ -36,6 +37,7 @@ impl FacetModels for TallHull {
     }
 }
 
+/// The smallest chunk geometry: 145 heights in `mcvt`, no positions.
 pub(crate) fn chunk_mesh(index_x: u32, index_y: u32, mcvt: Vec<f32>) -> benilla_formats::ChunkMesh {
     benilla_formats::ChunkMesh {
         mcsh: None,

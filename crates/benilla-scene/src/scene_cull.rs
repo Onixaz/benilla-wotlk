@@ -90,7 +90,12 @@ pub enum Model {
 }
 
 /// The scene's animate list (`[scene+0x28]`, walked from its head at `0x81c9f1`-`0x81c9fd`):
-/// rebuilt by each frame's culls and read by `benilla-app`'s key walk.
+/// rebuilt by each frame's culls, which head-link every model they set (`0x823f10` at
+/// `0x823f3b`-`0x823f4b`) and unlink a stopped one (`0x823f5c`-`0x823f7c`), and drained by the
+/// animate at the frame's end (`0x821c09`-`0x821c28`), each drained model's lighting set up there
+/// (`0x831af0` at `0x821c20`; not ported: the material lights the parts). The vector holds this
+/// frame's linked models as the culls set them; `benilla-app`'s key walk orders the ones whose keys
+/// fire ([`scene_list::walk_key`]). The next frame's culls clear and rebuild it.
 #[derive(Resource, Default)]
 pub struct AnimateList {
     /// This frame's linked models, each with its set step.
@@ -99,6 +104,7 @@ pub struct AnimateList {
 
 impl AnimateList {
     /// The entities in walk order from the head, for tests.
+    #[cfg(feature = "test-support")]
     pub fn walked(&self) -> Vec<Entity> {
         let mut linked = self.linked.clone();
         linked.sort_unstable_by_key(|&(step, entity, _)| scene_list::walk_key(step, entity));
@@ -112,6 +118,8 @@ impl AnimateList {
 #[component(storage = "SparseSet")]
 pub struct SeatHidden;
 
+/// Per doodad host the culls judge: its sphere and the map placement id its chunks' MCRF lists
+/// name.
 type CullDoodad = (
     Entity,
     &'static mut DoodadAnimHost,
@@ -120,15 +128,21 @@ type CullDoodad = (
     Option<&'static ObjectProp>,
 );
 
+/// Per GameObject: its model box and sphere and its room, which place it in the scene's culls.
 type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
+/// What the cull reads of a GameObject: its marks say whether it is hidden, and moved from its spot.
 type CullGo = (
     Entity,
     &'static GlobalTransform,
     PlacedGo,
     (Has<ObjectHidden>, Has<MovedObject>),
 );
+/// What the cull reads of a unit.
 type CullUnit = (Entity, &'static GlobalTransform, PlacedGo);
 
+/// A map model's cull facts, and the two kinds whose keys play: a shard emitter's shards and a
+/// dynamic object's own model. A missile sets no event callback, and an effect placed by position
+/// has no target for its own to play at (`0x6f7b2c`), so neither has a key to fire.
 type MapModelKind = (
     Option<&'static MapModel>,
     Option<&'static Children>,
@@ -136,6 +150,8 @@ type MapModelKind = (
     Has<SceneAreaModel>,
 );
 
+/// A visual the keyed walks do not cover (a static GameObject, a transport's WMO hull): its box,
+/// room and frame for the membership test its emitters and ribbons read.
 type UnkeyedModel = (
     Entity,
     Option<&'static SceneBounds>,
@@ -148,6 +164,9 @@ type UnkeyedModel = (
     Has<MovedObject>,
 );
 
+/// The unkeyed visuals are those the two keyed walks skip: no animations or player, or a
+/// GameObject neither keyed nor driven and a unit without a driver. A shard takes its emitter's
+/// step.
 pub type UnkeyedFilter = (
     With<SceneAnimLinked>,
     Without<SceneShard>,
@@ -158,7 +177,9 @@ pub type UnkeyedFilter = (
     )>,
 );
 
+/// The verdicts a cull leaves on a model: kept for the draw, and reaching a shadow map.
 type CullVerdict = (&'static mut SceneKept, Option<&'static mut SceneCast>);
+/// The marks the culls write on a model, and the models a mark of their own judges.
 type CullMarks<'w, 's> = (
     Query<'w, 's, &'static mut SceneAnimLinked>,
     Query<'w, 's, CullVerdict>,
@@ -166,6 +187,8 @@ type CullMarks<'w, 's> = (
     Option<Res<'w, BareStalkers>>,
 );
 
+/// What the culls keep from frame to frame, and the list's steps for the readers outside the key
+/// walk (the lamp grid's filing order).
 type CullState<'w> = (
     ResMut<'w, AnimateList>,
     ResMut<'w, GroupCulls>,
@@ -177,8 +200,12 @@ type CullState<'w> = (
 );
 
 /// The culls' half of the scene render's animate list: sets, stops and links the models this
-/// frame's culls reach (`0x823f10`), writing each doodad's linked verdict for the gate.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+/// frame's culls reach (`0x823f10`), writing each doodad's linked verdict for the gate. In 12340
+/// the sort-table cull (`0x79a790` at `0x79aa56`) and the room walk (`0x79a260` at `0x79ab2a`)
+/// run before the sorted models (`0x793450` at `0x79ab2f`); this half runs after benilla's
+/// `SceneModels` and stamps every set with its [`SetStep`], ahead of the animation advance, and the
+/// key walk runs over the list it leaves. What it keeps for the draw it leaves as [`SceneKept`].
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // one Bevy system's full input set
 pub fn cull_scene_anim_list(
     camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
     distance: Res<ViewDistance>,
@@ -194,6 +221,7 @@ pub fn cull_scene_anim_list(
             With<SceneKeyedObject>,
         ),
     >,
+    // A model frame's units are on its own scene's list, never the world's.
     units: Query<
         CullUnit,
         (
@@ -218,9 +246,13 @@ pub fn cull_scene_anim_list(
         mut steps,
     ): CullState<'_>,
 ) {
+    // The animate drained the list at the last frame's end (`0x821c09`-`0x821c28`).
     if let Some(steps) = steps.as_deref_mut() {
         steps.clear();
     }
+    // The stalker model with no model hung on it goes to the left-out list ahead of every test
+    // (`0x792e6e`, `0x792e79`, `0x792edb`), and that list's pass stops one whatever hangs on it
+    // (`0x7934d8` -> `0x79354d`). Indoors 12340 draws a bare one once (`docs/DEVIATIONS.md`).
     let as_stalker = |entity: Entity, step: ModelStep| {
         let Some(bare) = stalkers.as_deref().and_then(|s| s.bare(entity)) else {
             return step;
@@ -231,15 +263,23 @@ pub fn cull_scene_anim_list(
             step
         }
     };
+    // No world camera, no world scene render and no animate list: a rig harness's units fire in
+    // the key walk while their park lets them animate.
     let Ok((camera, projection)) = camera.single() else {
         return;
     };
     let view = SortView::of_camera(camera);
+    // The culls' sphere tests, through the clip matrix the frame's room walk flooded with; the
+    // sort table's cull uses the portal-view rect or is cleared when indoors with no view.
     let cull = SceneCull::of_camera_with_sort(camera, projection, distance.farclip, &sort_portal);
+    // The resident areas' distance order (`0x7b5950`), once for the frame's chunk-lane ties.
     let areas = rooms.area_order(&view);
     let list = &mut *list;
     let (mut stopped, mut reached) = (0usize, 0usize);
 
+    // `0x821a20` drains the list after the frame's advance (`0x821c09`-`0x821c28`), so this
+    // frame's culls start from an empty list and link every model they set anew. A model keeps its
+    // track memory until the cull below judges whether it stays linked.
     list.linked.clear();
     groups.begin(|placement| rooms.stands(placement));
     let mut keep = |entity: Entity, kept: bool, cast: bool| {
@@ -261,12 +301,18 @@ pub fn cull_scene_anim_list(
         }
     };
 
+    // The culls' 10 yd rule (`0x799a79`, `0x7988fc`, `0x799c18`) is the doodad gate's verdict: a
+    // linked host animates and fires, an unlinked one stops, and one no cull reaches is unlinked.
+    // Only the doodads of the chunks and groups the culls kept are visited (`0x799e3f`, `0x79a242`,
+    // `0x799b70`).
     scene_doodads.reach(
         &mut host_events,
         |entity| {
             let (_, host, _, object, ..) = doodads.get(entity).ok()?;
             Some(DoodadPlace {
                 host,
+                // A map doodad's host carries its MDDF unique id as its WorldObject id, the id its
+                // chunks' MCRF lists name.
                 map_id: object.map(|o| o.id),
                 rides: movers.contains(entity),
             })
@@ -303,6 +349,8 @@ pub fn cull_scene_anim_list(
         } else {
             ModelStep::Stop
         };
+        // `0x799c2f` stops and `0x791e33` sets again in one frame: the list carries only the set
+        // at its step, and the gate sees no stop edge (`0x823f10` links and unlinks).
         let linked = if let Some(step) = step.set() {
             list.linked.push((step, entity, Model::Doodad));
             true
@@ -316,6 +364,8 @@ pub fn cull_scene_anim_list(
             scene_doodads.hold(entity);
         }
     }
+    // What the last cull left linked or kept and this one does not reach: the animate drained its
+    // link at the last frame's end (`0x821c09`-`0x821c28`).
     for &entity in scene_doodads.end(judged_doodads.as_deref_mut()) {
         stopped += 1;
         if let Ok((_, mut host, ..)) = doodads.get_mut(entity) {
@@ -351,10 +401,14 @@ pub fn cull_scene_anim_list(
             !hidden && casts.takes_object(eye, at.centre, at.radius, moved),
         );
     }
+    // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
+    // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
     for (entity, world, (bounds, room)) in &units {
+        // A mount hangs under its rider, whose place alone the pre-animate sets (`0x71fed0`).
         let world = placed.of(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
         let link = map_orders.get(entity).copied().unwrap_or_default();
+        // A unit never carries the hidden flag: the two 12340 writers hide GameObjects or the spell cursor object.
         let step = scene_list::object_step(
             &view,
             &cull,
@@ -381,10 +435,13 @@ pub fn cull_scene_anim_list(
             casts.takes(eye, at.centre, at.radius),
         );
     }
+    // The remaining attached visuals and the map models: their effects follow the same membership.
     for (entity, bounds, room, hidden, world, link, building, kind, moved) in &unkeyed {
         let (model, shards, emits, area) = kind;
+        // One hung on a bone stands where its parents do this frame.
         let world = placed.of(entity).unwrap_or(*world);
         let at = Placed::of(bounds, &world);
+        // A WMO object is a placement, no map entity (`0x711a10`): the culls judge its groups.
         if building {
             write_link(entity, !hidden);
             keep(
@@ -409,7 +466,9 @@ pub fn cull_scene_anim_list(
             reach,
         );
         let step = as_stalker(entity, step);
+        // A missile is set in its own step already, whatever the culls say (`0x701ed7`).
         write_link(entity, step.set().is_some() || reach == ModelReach::SelfSet);
+        // Its lights are filed at its place in the list, keyed or not.
         if let (Some(steps), Some(step)) = (steps.as_deref_mut(), step.set()) {
             steps.link(entity, step);
         }
@@ -419,6 +478,7 @@ pub fn cull_scene_anim_list(
             }
         }
         if emits {
+            // Its callback sets each shard in turn (`0x7fb375`), at the emitter's step.
             for &shard in shards.into_iter().flatten() {
                 write_link(shard, step.set().is_some());
             }
@@ -426,12 +486,14 @@ pub fn cull_scene_anim_list(
                 list.linked.push((step, entity, Model::Shards));
             }
         }
+        // The shadow gather skips an entity with no model, the emitter's (`0x7bba55`).
         keep(
             entity,
             bounds.is_none() || step.kept(),
             !hidden && !emits && casts.takes_object(eye, at.centre, at.radius, moved),
         );
     }
+    // The keyed models' steps for the readers outside the key walk.
     if let Some(steps) = steps.as_deref_mut() {
         for &(step, entity, _) in &list.linked {
             steps.link(entity, step);
@@ -456,6 +518,7 @@ pub fn cull_scene_anim_list(
     );
 }
 
+/// Leaves the frame's verdict on a placed doodad's host and its batches.
 fn leave_doodad(
     host: &mut Mut<DoodadAnimHost>,
     linked: bool,
@@ -474,8 +537,13 @@ fn leave_doodad(
 }
 
 /// Holds an attached child model's pose, keys and draw while its parent reads outside the scene
-/// animate list or the parent's attachment record byte is zero (`0x82e550` -> `0x82e608`).
-#[allow(clippy::type_complexity)]
+/// animate list or the parent's attachment record byte is zero: the top walk skips a child whose
+/// `+0x48` parent is set (`0x821b75`/`0x821b79`), only the parent's attachment pass advances it
+/// (`0x82e550` -> `0x82e5f4` -> `0x82e608` -> `0x82e680`), and its sequence time is the scene clock
+/// minus the start (`0x82f467`, `0x82f47c`-`0x82f4ab`), so the clip clock keeps running while
+/// `AnimParked` holds the pose and keys. On re-link the pose samples the current phase; a hidden
+/// record byte also keeps the child out of the draw pass (`0x828f50` -> `0x828f5e` -> `0x828a00`).
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub fn gate_attached_children(
     mut commands: Commands,
     time: Res<Time>,
@@ -484,6 +552,7 @@ pub fn gate_attached_children(
         (
             Entity,
             Option<&mut Visibility>,
+            // A model with no sequence still has a pose to hold: an item welded to a billboard bone.
             (Has<AnimPlayer>, Has<RigPose>),
             Has<AnimParked>,
             Option<&SeatHidden>,
@@ -508,6 +577,8 @@ pub fn gate_attached_children(
     let now = time.elapsed_secs_f64();
     let now_ms = anim_clock.as_deref().map(|c| c.now_ms);
     for (entity, vis, (player, pose), parked, seat) in &mut children {
+        // Membership is the first verdict up the parent chain; every edge's slot byte must read
+        // nonzero (0x82e608) for the parent's attachment pass to reach the child.
         let mut at = entity;
         let mut linked = true;
         let mut shown = true;
@@ -571,8 +642,9 @@ pub fn gate_attached_children(
     }
 }
 
-/// Whether a parent's attachment record byte for `slot` reads nonzero at the record bone's
-/// sequence and clip time (`0x82e5a1`-`0x82e5ab`, `0x82e550`, `0x82e608`).
+/// Whether a parent's attachment record byte for `slot` reads nonzero at the record bone's sequence
+/// and clip time (`0x82e5a1`-`0x82e5ab` indexes the bone state by the record's bone; `0x82e550`
+/// samples the track at `0x82e5b8`; the child walk reads the byte at `0x82e608`).
 fn slot_shown(
     tracks: &AttachmentVisibility,
     pose: AttachmentPose<'_>,
@@ -608,6 +680,9 @@ pub fn plugin(app: &mut App) {
         .init_resource::<DoodadHostEvents>()
         .init_resource::<JudgedDoodads>()
         .init_resource::<EntityCasts>()
+        // The scene render's culls (`0x79a790` at `0x79aa56`, the room walk `0x79a260` at
+        // `0x79ab2a`) set or stop the animate list ahead of the time advance (`0x81c9c0` at
+        // `0x79ac08`).
         .add_systems(
             PostUpdate,
             cull_scene_anim_list
@@ -615,10 +690,14 @@ pub fn plugin(app: &mut App) {
                 .in_set(WorldWork::Scene)
                 .after(SceneModels)
                 .after(SceneQueries)
+                // The world render sets the viewport (`0x681f60` at `0x4f905a`) before the scene (`0x4f909f`).
                 .after(bevy::camera::CameraUpdateSystems)
                 .before(AnimationSystems)
                 .before(DoodadGateSet),
         )
+        // The attached children's pose, keys and draw follow that list and the parent's attachment
+        // record byte ahead of the time advance, so a child of a stopped model holds on the same
+        // frame.
         .add_systems(
             PostUpdate,
             gate_attached_children

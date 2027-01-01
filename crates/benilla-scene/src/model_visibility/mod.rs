@@ -314,7 +314,7 @@ pub(crate) fn apply_model_visibility(
                 return Walked::Undrawn;
             }
         }
-        // The size-levelled distance fade ([`crate::model_fade`]), measured to the placed
+        // The size-levelled distance fade ([`benilla_world::model_fade`]), measured to the placed
         // box's centre.
         let fade_alpha = match (fade, cam_pos) {
             (Some(f), Some(c)) => {
@@ -515,6 +515,9 @@ pub(crate) fn apply_model_visibility(
 
 /// Registers the model `Visibility` authority inside `ModelVisAuthority` (which `benilla-world`'s
 /// `model_render` orders between `classify_water_side` and `take_up_shown` in `ModelVisSet`).
+/// The model-`Visibility` authority, the one writer, after the batch-alpha writers: it skips a
+/// batch below the reference's full-alpha floor (`0x821ef0`-`0x821efd`); the portal PVS it reads is
+/// decided in the world update ahead of the scene.
 pub fn plugin(app: &mut App) {
     app.add_systems(
         PostUpdate,

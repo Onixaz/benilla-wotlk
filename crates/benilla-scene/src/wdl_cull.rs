@@ -1,8 +1,4 @@
-//! The far horizon's area cull (`0x791980` -> `0x7cc0b0`), after the sort table's buckets: when
-//! the low-detail enable bit is clear (`0x791989`) it draws no far tile; otherwise each low-detail
-//! area passes its box against the horizon frustum (`0x7cc1ca`), the volume query on its sphere
-//! (`0x7cc1da`), and, when farclip is past 300, the box buffer query on the finished heights with
-//! flags `0x28` (`0x7cc1fc`-`0x7cc1ff`).
+//! The far horizon's area cull ([`cull_horizon_areas`]), whose tiles `benilla_world::wdl` streams.
 
 use bevy::camera::primitives::Frustum;
 use bevy::camera::{CameraProjection, PerspectiveProjection};
@@ -45,6 +41,12 @@ fn horizon_frustum(
     Some(narrowed_to_portal(&clip, sort).unwrap_or_else(|| Frustum::from_clip_from_world(&clip)))
 }
 
+/// The far horizon's area cull (`0x791980` -> `0x7cc0b0`), after the sort table's buckets: when
+/// the low-detail enable bit is clear (`0x791989`) it returns without a horizon and draws no far
+/// tile; otherwise each low-detail area passes its box against the horizon frustum (`0x7cc1ca`),
+/// the volume query on its sphere (`0x7cc1da`), then, when farclip is past 300, the box buffer
+/// query on the finished heights with flags `0x28` (`0x7cc1fc`-`0x7cc1ff`, only bit `0x8` read
+/// at `0x78fe22`); a cleared sort table (`0x79aa67`) draws none.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub fn cull_horizon_areas(
     camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
@@ -100,6 +102,8 @@ pub fn cull_horizon_areas(
 pub(crate) fn plugin(app: &mut App) {
     app.init_resource::<OcclusionQueries>()
         .init_resource::<WorldLowDetail>()
+        // The horizon's area cull (`0x791980` at `0x79a84b`), after the sort table's buckets,
+        // before the views' fill reads it.
         .add_systems(
             PostUpdate,
             cull_horizon_areas
@@ -130,7 +134,9 @@ mod tests {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// The horizon area cull (`0x791980` -> `0x7cc0b0`) on one tile through the real system:
+    /// a camera at the origin looking along +x, its `farclip` and `horizon_scale`, the query tables,
+    /// the portal view and the low-detail enable bit (`0xcd774c` bit `0x4000000`).
     fn cull_one(
         farclip: f32,
         horizon_scale: f32,
@@ -171,6 +177,9 @@ mod tests {
             .expect("visibility")
     }
 
+    /// The low-detail enable bit (`0xcd774c` bit `0x4000000`, on at boot at `0x780f5b`) gates the
+    /// horizon cull: `0x791980` returns early when it is clear (`0x791989`), so no far tile is
+    /// drawn. `showLowDetail` (`0x77f820`) toggles it.
     #[test]
     fn the_low_detail_bit_gates_the_horizon_cull() {
         let kept = bounds_of(400.0, 500.0, -50.0, 50.0, 0.0, 10.0);
@@ -185,6 +194,7 @@ mod tests {
                 true
             ),
             Visibility::Inherited,
+            "low detail on: the tile inside the horizon frustum is drawn"
         );
         assert_eq!(
             cull_one(
@@ -197,9 +207,14 @@ mod tests {
                 false
             ),
             Visibility::Hidden,
+            "low detail off: the horizon cull returns early and hides every tile"
         );
     }
 
+    /// The far horizon's area cull (`0x791980` -> `0x7cc0b0`): the horizon frustum (`0x7cc1ca`,
+    /// near `farclip − 50`, far `scale × farclip`, narrowed to the portal view), the volumes
+    /// query (`0x7cc1da`), the box buffer query on the finished heights only with farclip past
+    /// 300 (`0x7cc1ff`) and a cleared sort table (`0x79aa67`) drawing none.
     #[test]
     fn the_horizon_cull_tests_the_horizon_frustum_the_volumes_and_the_finished_buffer() {
         let open = SortPortalView::default();
@@ -208,10 +223,12 @@ mod tests {
             view_depth: -1.0,
             rect: [0.0; 4],
         };
+        // farclip 350, scale 4: horizon near 300, far 1400.
         let kept = bounds_of(400.0, 500.0, -50.0, 50.0, 0.0, 10.0);
         assert_eq!(
             cull_one(350.0, 4.0, kept, Vec::new(), Vec::new(), open, true),
-            Visibility::Inherited
+            Visibility::Inherited,
+            "empty volumes and buffer, inside the horizon frustum: drawn"
         );
         assert_eq!(
             cull_one(
@@ -224,6 +241,7 @@ mod tests {
                 true
             ),
             Visibility::Hidden,
+            "in front of farclip − 50: the horizon near plane rejects it"
         );
         assert_eq!(
             cull_one(
@@ -236,6 +254,7 @@ mod tests {
                 true
             ),
             Visibility::Hidden,
+            "past scale × farclip: the horizon far plane rejects it"
         );
         assert_eq!(
             cull_one(
@@ -248,6 +267,7 @@ mod tests {
                 true
             ),
             Visibility::Hidden,
+            "outside the side planes: the horizon frustum rejects it"
         );
         assert_eq!(
             cull_one(
@@ -260,6 +280,7 @@ mod tests {
                 true
             ),
             Visibility::Hidden,
+            "behind a volume: the volume query rejects it"
         );
         assert_eq!(
             cull_one(
@@ -272,6 +293,7 @@ mod tests {
                 true
             ),
             Visibility::Hidden,
+            "below the finished buffer with farclip past 300: the box buffer query rejects it"
         );
         assert_eq!(
             cull_one(
@@ -284,10 +306,12 @@ mod tests {
                 true
             ),
             Visibility::Inherited,
+            "farclip at or below 300 skips the box buffer query"
         );
         assert_eq!(
             cull_one(350.0, 4.0, kept, Vec::new(), Vec::new(), closed, true),
             Visibility::Hidden,
+            "a cleared sort table draws no horizon"
         );
         let doorway = SortPortalView {
             inside: true,
@@ -305,6 +329,7 @@ mod tests {
                 true
             ),
             Visibility::Inherited,
+            "inside the portal view rect: drawn"
         );
         assert_eq!(
             cull_one(
@@ -317,6 +342,7 @@ mod tests {
                 true
             ),
             Visibility::Hidden,
+            "outside the portal view rect: the narrowed horizon frustum rejects it"
         );
     }
 }

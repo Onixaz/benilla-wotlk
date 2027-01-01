@@ -42,7 +42,7 @@ const MAX_DIRTY_FRAMES: u32 = 600;
 pub const ATTRIBUTE_GX_WORD: MeshVertexAttribute =
     MeshVertexAttribute::new("Gx_Word", 988_101, VertexFormat::Uint32);
 /// Per-vertex point-light anchor: the placement's world origin, as in `wow_model.wgsl`. A WMO item
-/// takes its group's lamps by its record's slot instead ([`crate::lighting::group_lamps`]).
+/// takes its group's lamps by its record's slot instead ([`benilla_world::lighting::group_lamps`]).
 pub const ATTRIBUTE_GX_ANCHOR: MeshVertexAttribute =
     MeshVertexAttribute::new("Gx_Anchor", 988_102, VertexFormat::Float32x3);
 
@@ -180,7 +180,7 @@ struct GxFader {
     center: Vec3,
     /// The world bounding-sphere radius about [`Self::center`].
     radius: f32,
-    /// Band edges from [`crate::model_fade::fade_band`], for the cell ring test only.
+    /// Band edges from [`benilla_world::model_fade::fade_band`], for the cell ring test only.
     near: f32,
     far: f32,
     /// A WMO prop's building and naming rooms, which its exiled entities are culled by.
@@ -355,14 +355,14 @@ impl StaticGxPass for StaticGx {
 
 impl StaticGx {
     /// Whether a WMO instance has a published region: its groups' lamp slots
-    /// ([`crate::lighting::group_lamps`]) live as long as it does.
+    /// ([`benilla_world::lighting::group_lamps`]) live as long as it does.
     pub(crate) fn has_wmo_region(&self, instance: Entity) -> bool {
         self.world.wmos.contains_key(&instance)
     }
 
     /// Regions whose first bake has not published: diverted geometry that nothing draws yet, which
-    /// the reveal gate ([`crate::terrain_stream::WorldLoadProgress`]) waits on. A published region
-    /// re-baking still draws its previous bake and does not count.
+    /// the reveal gate ([`benilla_world::terrain_stream::WorldLoadProgress`]) waits on. A published
+    /// region re-baking still draws its previous bake and does not count.
     pub(crate) fn undrawn_regions(&self) -> usize {
         let world = &self.world;
         let cells = self

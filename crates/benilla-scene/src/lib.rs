@@ -35,14 +35,18 @@ impl PluginGroup for ScenePlugins {
     fn build(self) -> PluginGroupBuilder {
         PluginGroupBuilder::start::<Self>()
             .add(shaders::plugin)
+            // The WMO portal PVS: groups reachable from the camera's, applied by `model_visibility`.
             .add(portal_walk::plugin)
             .add(occlusion::plugin)
             .add(scene_cull::SceneCullPlugin)
             .add(liquid_cull::plugin)
             .add(wdl_cull::plugin)
             .add(model_visibility::plugin)
+            // What each view draws, filled from the culls' answers in place of Bevy's passes.
             .add(scene_draw::SceneDrawPlugin)
+            // From inside a building, the exterior draws only through the flood's portal windows.
             .add(portal_paint::plugin)
+            // The retained static-world pass; `WOW_STATIC_GX=0` opts out, registering nothing.
             .add(static_gx::StaticGxPlugin)
     }
 }

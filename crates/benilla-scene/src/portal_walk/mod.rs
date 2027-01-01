@@ -13,10 +13,10 @@
 //! flood root, carrying its rect on.
 //!
 //! This module computes each group's visible bit ([`WmoPortalInstance::visible`]); the one
-//! `Visibility` authority, `crate::model_render`'s `apply_model_visibility`, ANDs it with the rest.
-//! The seed is the down-ray in [`seed`]. The epsilons here (the side test at exactly `0.0`, rect
-//! collapse `0.001`, the `w`-clamp pair, the `0.1` near-parallel snap) are the client's own: do
-//! not loosen them into tolerances.
+//! `Visibility` authority, `crate::model_visibility`'s `apply_model_visibility`, ANDs it with the
+//! rest. The seed is the down-ray in `benilla_world::wmo_portal`. The epsilons here (the side test
+//! at exactly `0.0`, rect collapse `0.001`, the `w`-clamp pair, the `0.1` near-parallel snap) are
+//! the client's own: do not loosen them into tolerances.
 
 mod probe;
 
@@ -30,6 +30,10 @@ pub use benilla_world::wmo_portal::{
     WmoMovedPlacement, WmoPlacementId, WmoPlacementOrder, WmoPortalInstance, WmoPvsSet, WmoRoom,
     FULL_VIEW,
 };
+
+#[cfg(test)]
+use benilla_world::wmo_portal::NEAREST_TIE_EPS;
+use benilla_world::wmo_portal::{CALLBACK_PASS, EXTERIOR, EXTERIOR_LIT, MAX_FLOOR_DROP};
 
 use crate::occlusion::{OcclusionFrame, OcclusionQueries, OcclusionVolumes};
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
@@ -45,14 +49,6 @@ use bevy::ecs::system::SystemParam;
 use bevy::math::{Affine3A, Vec4};
 use bevy::prelude::*;
 
-/// MOGP EXTERIOR, an outdoor group: it seeds the outside leg, and a portal onto one opens a window.
-pub(crate) const EXTERIOR: u32 = 0x8;
-
-/// MOGP EXTERIOR_LIT, an interior-graph group lit as outdoors: the unit light classify takes the
-/// exterior leg on `MOGI & 0x48`, the zone-text bit on `0x8` alone. Stormwind's streets (115 of 306
-/// groups) and Orgrimmar's valleys are `0x40` without `0x8`.
-const EXTERIOR_LIT: u32 = 0x40;
-
 /// Eye-on-portal-plane band (yd): an eye this close to a portal's plane and inside its polygon gets
 /// the full-screen rect (`|d| <= 0.01`). The side test still runs: the recorded skip flag is dead
 /// code.
@@ -65,15 +61,6 @@ const W_CLAMP_BAND: f32 = 0.001;
 const W_CLAMP_SUB: f32 = 1.0e-5;
 /// Minimum NDC extent of a narrowed rect (`0.001`); a collapse kills the branch.
 const RECT_EPS: f32 = 0.001;
-/// Nearest-crossing accept eps for the portal leg, in yards (`1e-4` of [`MAX_FLOOR_DROP`]).
-#[cfg(test)]
-const NEAREST_TIE_EPS: f32 = 1.0e-4 * MAX_FLOOR_DROP;
-/// MOGI/MOGP `0x10000`, the callback-pass group: drawn in a third pass against the full camera
-/// frustum, gated on nothing, and skipped by Pass 2. Both passes read MOGI; [`WmoGroupNav::flags`]
-/// is MOGP, which differs only by `0x1|0x4|0x200|0x800|0x1000` in all 5219 shipped groups, so the
-/// two agree here and on [`EXTERIOR`]. 24 groups carry it: 14 in `stormwind.wmo`, 6 in Dire Maul
-/// and the 4 Razorfen enclosing shells.
-const CALLBACK_PASS: u32 = 0x10000;
 /// Destination flags whose portal ref stamps the portal record (`0x7ac3c0`-`0x7ac3d8`, `0x7a8f3b`) and merges into the frustum rect only on `0x10008` (`0x7a9069`-`0x7a9072`).
 const EXTERIOR_VIEW: u32 = 0x50148;
 /// Destination flags that merge the portal view and end the recursion: exterior `0x8` or callback-pass `0x10000` (`0x7ac3ce`, `0x7ac3ea`).
@@ -123,10 +110,6 @@ pub(crate) fn plugin(app: &mut App) {
                 .after(CameraPoseSet),
         );
 }
-
-/// Max drop (yd) for the current-group down-ray, the client's ray length: a floor further below
-/// is not the room you are in.
-const MAX_FLOOR_DROP: f32 = 1760.0;
 
 /// `WOW_CULLDUMP=<path>`, read once.
 fn cull_dump_path() -> &'static Option<std::path::PathBuf> {
@@ -2807,7 +2790,7 @@ mod tests {
             wow_to_bevy(at),
             building,
             &[group],
-            false,
+            true,
         );
         host.fade.size = 1.0;
         host

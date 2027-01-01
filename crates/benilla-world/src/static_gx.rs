@@ -14,12 +14,14 @@ use crate::model_render::ShadeSel;
 pub use crate::schedule::StaticGxBake;
 use benilla_formats::{ModelBlend, RenderSubmesh, WmoBatchClass};
 
-/// Record column w, bit 14: the item's interior fog lane, read by `static_gx.wgsl`.
+/// Record column w, bit 14: the item's interior fog lane, read by `static_gx.wgsl`. Bit 0 is the
+/// kill bit and bits 1..=13 the probe slot (a WMO item: its group-lamp slot).
 pub const RECORD_FOG_BIT: u32 = 1 << 14;
 
-/// Packs the per-item record column w: bit 0 is the exile kill bit, bits 1..=13 are the slot.
+/// A record's column w but its fog bit ([`RECORD_FOG_BIT`]): the kill bit, then an interior prop's
+/// probe slot or a WMO item's group-lamp slot in bits 1..=13, which `static_gx.wgsl` reads back.
 pub fn record_flags(kill: u32, slot: u16) -> u32 {
-    (kill & 1) | (u32::from(slot) << 1)
+    kill | (u32::from(slot) << 1)
 }
 
 /// On unless `WOW_STATIC_GX=0`; read once, and the plugin registers nothing when off.

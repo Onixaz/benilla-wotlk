@@ -15,6 +15,7 @@ use bevy::camera::visibility::CascadesVisibleEntities;
 use bevy::light::{Cascades, SimulationLightSystems};
 use bevy::prelude::*;
 
+/// Switches the world camera on after Bevy's light passes, as its gate does in the render.
 #[derive(Resource)]
 struct SwitchOn(bool);
 
@@ -33,6 +34,9 @@ fn fill_views(app: &mut App) {
     benilla_world::rig_anim::place_plugin(app);
 }
 
+/// The draw's light prepare unwraps a shadow light's cascades and frusta for every active
+/// view: a world camera switched on after the light passes finds its maps there, and the
+/// caster under the viewer in its dynamic map.
 #[test]
 fn a_world_camera_switched_on_after_the_light_passes_has_its_maps() {
     let mut app = App::new();
@@ -82,6 +86,7 @@ fn a_world_camera_switched_on_after_the_light_passes_has_its_maps() {
             Visibility::Visible,
         ))
         .id();
+    // The light comes up behind the glue screens, the world camera off.
     app.update();
     app.update();
     app.world_mut().resource_mut::<SwitchOn>().0 = true;
@@ -102,6 +107,9 @@ fn a_world_camera_switched_on_after_the_light_passes_has_its_maps() {
     assert!(dyn_map.entities.contains(&caster), "{:?}", dyn_map.entities);
 }
 
+/// At modes 3 and 4 a unit's skinned part, which carries no `Aabb` and which Bevy admits to
+/// every cascade, casts into the dynamic map alone: a band it reached would hold the body
+/// where it stood when the band drew, a second shadow trailing the moving one.
 #[test]
 fn a_skinned_unit_part_stays_out_of_the_held_bands() {
     let mut app = App::new();
@@ -161,6 +169,7 @@ fn a_skinned_unit_part_stays_out_of_the_held_bands() {
         .id();
     app.update();
     app.update();
+    // Past band 0's update distance: band 0 redraws this frame.
     app.world_mut().resource_mut::<Viewer>().at = Some(Vec3::X * 3.0);
     app.update();
 
@@ -177,6 +186,8 @@ fn a_skinned_unit_part_stays_out_of_the_held_bands() {
     }
 }
 
+/// The caster passes over whole parts at mode 4: which maps hold a placed model that moves, one
+/// that stands, a unit outdoors and one indoors.
 #[test]
 fn each_caster_reaches_its_own_maps() {
     let mut app = App::new();
@@ -253,6 +264,7 @@ fn each_caster_reaches_its_own_maps() {
     let upstairs = body(Standing::Indoors, 4.5);
     app.update();
     app.update();
+    // Past band 0's update distance: band 0 redraws this frame.
     app.world_mut().resource_mut::<Viewer>().at = Some(Vec3::X * 3.0);
     app.update();
 
@@ -288,6 +300,8 @@ fn drop_booth(booth: Res<Booth>, mut commands: Commands) {
     commands.entity(booth.0).despawn();
 }
 
+/// A booth's camera despawned after the light passes leaves no key in the light's maps, which
+/// would stop the render's light extract ahead of the world camera's.
 #[test]
 fn a_view_despawned_after_the_light_passes_leaves_the_light_maps() {
     let mut app = App::new();

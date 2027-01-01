@@ -225,8 +225,8 @@ impl SceneCull {
     }
 
     /// The view of the world camera at `camera` through `projection`: its frustum built from the
-    /// clip matrix the room walk floods with ([`crate::wmo_portal`]), so the frame's culls read
-    /// one camera, not the frustum `PostUpdate` built the frame before.
+    /// clip matrix the room walk floods with ([`benilla_world::wmo_portal`]), so the frame's culls
+    /// read one camera, not the frustum `PostUpdate` built the frame before.
     pub fn of_camera(camera: &GlobalTransform, projection: &Projection, farclip: f32) -> Self {
         let clip_from_world = projection.get_clip_from_view() * camera.to_matrix().inverse();
         Self::new(
@@ -263,7 +263,8 @@ impl SceneCull {
 
     /// Whether `frustum` keeps a sphere: no plane has it wholly outside (`0x983d20`, the loop to
     /// six at `0x983d57`). Bevy's own far plane is its projection's, which has none
-    /// ([`crate::view::CAM_FAR`]), so the far plane is `farclip`'s ([`crate::view::within_farclip`]).
+    /// ([`benilla_world::view::CAM_FAR`]), so the far plane is `farclip`'s
+    /// ([`benilla_world::view::within_farclip`]).
     fn keeps(&self, frustum: &Frustum, centre: Vec3, radius: f32) -> bool {
         let c = Vec3A::from(centre).extend(1.0);
         frustum.half_spaces[..5]
@@ -990,6 +991,8 @@ pub fn reach_step(
     if hidden {
         return ModelStep::NotReached;
     }
+    // Within the sorted-models pass's reach (`0x793510`) a model is set animating whatever the culls
+    // say.
     let near = reach != ModelReach::Near
         || view
             .eye
@@ -1063,6 +1066,7 @@ fn table_step(at: &Placed, link: MapLinkOrder, near: bool, frame: CullFrame) -> 
         cull,
         occlusion,
     } = frame;
+    // The object's distance bucket: its world box's nearest corner on the facing plane.
     let Some(b) = view.nearest_bucket(at.world_box.0, at.world_box.1) else {
         return ModelStep::NotReached;
     };
@@ -1709,10 +1713,8 @@ pub(crate) mod tests {
     fn host(at: [f32; 3], building: Option<(Entity, &[u16])>) -> DoodadAnimHost {
         let center = wow_to_bevy(at);
         match building {
-            Some((instance, groups)) => {
-                DoodadAnimHost::staged(1.0, center, instance, groups, false)
-            }
-            None => DoodadAnimHost::staged_map(1.0, center, false),
+            Some((instance, groups)) => DoodadAnimHost::staged(1.0, center, instance, groups, true),
+            None => DoodadAnimHost::staged_map(1.0, center, true),
         }
         .with_box_size(20.0)
     }

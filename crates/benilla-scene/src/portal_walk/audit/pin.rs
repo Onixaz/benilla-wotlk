@@ -64,7 +64,7 @@ fn site_from_env() -> Site {
 /// The group census: every group's flags, portal edges and bbox in the model and world frames,
 /// aimed by the same `WOW_PIN_*` variables as the pin probe.
 #[test]
-#[ignore = "instrument: aimed by WOW_PIN_*, run by hand — cargo test -p benilla-world --lib wmo_portal::audit::pin -- --ignored --nocapture"]
+#[ignore = "instrument: aimed by WOW_PIN_*, run by hand — cargo test -p benilla-scene --lib portal_walk::audit::pin -- --ignored --nocapture"]
 fn wmo_group_census() {
     let site = site_from_env();
     let subject = load_subject(site.wmo, Some(&site));
@@ -316,7 +316,7 @@ fn wmo_group_census() {
 ///   cargo test -p benilla-world --lib wmo_pin_probe -- --ignored --nocapture
 /// ```
 #[test]
-#[ignore = "instrument: aimed by WOW_PIN_*, run by hand — cargo test -p benilla-world --lib wmo_portal::audit::pin -- --ignored --nocapture"]
+#[ignore = "instrument: aimed by WOW_PIN_*, run by hand — cargo test -p benilla-scene --lib portal_walk::audit::pin -- --ignored --nocapture"]
 fn wmo_pin_probe() {
     fn xyz(var: &str, default: [f32; 3]) -> [f32; 3] {
         let Ok(s) = std::env::var(var) else {
@@ -660,7 +660,7 @@ fn shadowfang_courtyard_leaves_the_far_room_on_the_scene_fog() {
 /// are off the interior-fog chain. A unit in one classifies indoors by its own down-ray, so the
 /// `[P+0x98]` conjunct is what puts it on the scene fog: g13's centre is 91 yd from the eye, where
 /// the building's MFOG is ~84% saturated and the scene fog ~3%. The conjunct's own test is
-/// `crate::interior`'s `a_settled_anchor_follows_its_rooms_fog_gate_without_moving`.
+/// `benilla_world::interior`'s `a_settled_anchor_follows_its_rooms_fog_gate_without_moving`.
 #[test]
 fn shadowfang_sees_true_interiors_that_are_off_the_fog_chain() {
     let _data = benilla_formats::wow_data_or_skip!();

@@ -1,7 +1,8 @@
 //! Picking for the retained pass: a diverted batch has no entity to carry a
-//! [`crate::interact::PickMesh`], so the lane answers the ray as a [`PickSource`]. Admission reads
-//! the published lists the render node draws from ([`super::render::GxWorld::visible`],
-//! `visible_wmos`), so the answer cannot disagree with the pixels.
+//! [`benilla_world::interact::PickMesh`], so the lane answers the ray as a [`PickSource`].
+//! Admission reads the published lists the render node draws from
+//! ([`super::render::GxWorld::visible`], `visible_wmos`), so the answer cannot disagree with the
+//! pixels.
 
 use std::sync::Arc;
 

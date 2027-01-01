@@ -1,6 +1,19 @@
 //! What each view draws, filled from the frame's own culls: the world view's visible list, each
 //! shadow cascade's casters and the draw flag the renderer extracts by, in place of Bevy's
 //! visibility check, propagation, hidden sweep and directional caster check.
+//!
+//! The scene cull (`0x79a790`) decides once, kind by kind, what the frame draws, and the fill
+//! reads its answers: a map chunk from the render-chunk list (`0x799e80`-`0x799ee2`), a building's
+//! batch from its group's verdict (`0x79a160`), a placed doodad's from its own (`0x799980`,
+//! `0x7987a0`), a unit's or GameObject's from its root's (`0x793060`, `0x793270`), both left as
+//! [`benilla_world::scene_list::SceneKept`] and read through [`SceneShown`]. The batches come off
+//! the model walk's own list ([`ShownParts`]), so nothing is walked here to find what is hidden. The
+//! kinds with no entry in the sort table (sky, clouds, decals, clutter, plates) are tested on their
+//! boxes.
+//!
+//! A view on its own render layer (a portrait booth, a model frame, the minimap's composite) is no
+//! world scene: it draws every subject of its layer ([`fill_layer_views`]), as a model frame draws
+//! its whole scene (`0x823cb0`).
 
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::light::SimulationLightSystems;

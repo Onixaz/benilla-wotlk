@@ -1424,7 +1424,7 @@ impl OcclusionBuffer {
     /// Records the chunk cull's keep of map chunk `(chunk_x, chunk_y)` at `bucket`: the terrain
     /// chunk cull (`0x799d40`) walks the gathered bucket lists, and its keep is what the
     /// exterior-doodad cull (`0x799980`) reads.
-    /// `level` is the class it gives them ([`crate::model_fade::cull_level`]).
+    /// `level` is the class it gives them ([`benilla_world::model_fade::cull_level`]).
     fn mark_kept(&mut self, bucket: u8, level: usize, chunk_x: u32, chunk_y: u32) {
         if chunk_x >= 1024 || chunk_y >= 1024 {
             return;
@@ -2255,7 +2255,9 @@ impl OcclusionQueries {
     }
 }
 
-/// Builds this frame's occlusion volumes and occlusion buffer ahead of the scene cull.
+/// Builds this frame's occlusion volumes and occlusion buffer ahead of the scene cull, as the
+/// reference's scene render does: the occluder volumes (`0x007cd850` at `0x0079a7a5`) and the
+/// occlusion buffer (`0x0079a94b`-`0x0079a974`, filled per bucket at `0x00793760`).
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub fn build_occlusion_queries(
     camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
@@ -2373,7 +2375,9 @@ mod builder_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::{camera_at, high_chunk_at, high_map, projection, tall_map, NoHull};
+    use crate::testkit::{
+        camera_at, high_chunk_at, high_map, leak_verts, projection, tall_map, NoHull,
+    };
     use benilla_assets::coords::wow_to_bevy;
 
     fn frame_at(eye: [f32; 3], look: [f32; 3], map_id: u32) -> OcclusionFrame {
@@ -2497,10 +2501,6 @@ mod tests {
             clipped.plane_count() > 16,
             "the clipped outline keeps its planes"
         );
-    }
-
-    fn leak_verts(verts: &[[f32; 3]]) -> &'static [[f32; 3]] {
-        Box::leak(verts.to_vec().into_boxed_slice())
     }
 
     fn set_tables(

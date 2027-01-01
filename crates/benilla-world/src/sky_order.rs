@@ -33,7 +33,7 @@ pub(crate) fn sky_pipeline_state(descriptor: &mut RenderPipelineDescriptor) {
     }
 }
 
-/// The portal lists ([`crate::portal_paint`]), drawn ahead of the sky they cover (`0x79ac78`
+/// The portal lists (`benilla-scene`'s `portal_paint`), drawn ahead of the sky they cover (`0x79ac78`
 /// before `0x79acbc`): the ladder's lowest rung.
 pub const PORTAL_PAINT_BIAS: f32 = -1.2e6;
 /// Stars, the sky pass's first draw.

@@ -56,7 +56,7 @@ pub(crate) struct GxItemDraw {
     /// The MOHD ambient of a WMO item under the unified law (MOHD `0x2`).
     pub unified: Option<[u8; 3]>,
     /// Record column w bits 1..=13: an interior prop's probe slot, a WMO item's group-lamp slot
-    /// ([`crate::lighting::group_lamps`]); 0 elsewhere.
+    /// ([`benilla_world::lighting::group_lamps`]); 0 elsewhere.
     pub slot: u16,
     /// The class the item enters the shadow maps as: a WMO group's only when the group is exterior
     /// (`MOGP & 0x48`, `0x7bc890`), a cell or prop item unless its batch never casts
@@ -118,7 +118,7 @@ pub(crate) struct GxSel {
     /// Drawn this frame: PVS ∧ frustum ∧ farclip ∧ the exterior window gate.
     pub drawn: Vec<bool>,
     /// On the interior fog lane: the client's per-group, from the portal flood
-    /// ([`crate::wmo_portal::GroupPvs::interior_fog`]).
+    /// ([`benilla_world::wmo_portal::GroupPvs::interior_fog`]).
     pub fog: Vec<bool>,
 }
 

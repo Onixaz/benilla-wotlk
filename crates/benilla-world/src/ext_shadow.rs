@@ -1646,6 +1646,7 @@ mod tests {
     fn a_booth_camera_switched_on_after_the_light_passes_has_empty_maps() {
         #[derive(Resource)]
         struct SwitchOn(bool);
+        /// Switches every booth camera on after Bevy's light passes, as the UI render's gate does.
         fn switch_booths_on_late(
             on: Res<SwitchOn>,
             mut cams: Query<&mut Camera, Without<WorldCamera>>,

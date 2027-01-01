@@ -163,7 +163,7 @@ pub(super) fn flush_static_gx(
     }
 }
 
-/// Gives a baked WMO region's groups their lamp slots ([`crate::lighting::group_lamps`]), each
+/// Gives a baked WMO region's groups their lamp slots ([`benilla_world::lighting::group_lamps`]), each
 /// group's sphere carried through its placement (`0x7bdf5d`-`0x7bdf6e`), and writes each item's
 /// group slot where a prop item keeps its probe slot (record column w bits 1..=13): `static_gx.wgsl`
 /// reads it as the lamp slot on a WMO item, the probe slot on an interior prop.

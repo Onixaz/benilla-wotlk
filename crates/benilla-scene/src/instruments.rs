@@ -11,6 +11,7 @@ pub struct SceneInstrumentsPlugin {
 impl Plugin for SceneInstrumentsPlugin {
     fn build(&self, app: &mut App) {
         crate::model_visibility::trace::plugin(app, self.every);
+        // `WOW_OCCLUSION_STATS=1`: per frame, the occlusion build's counts.
         if self.every || std::env::var_os("WOW_OCCLUSION_STATS").is_some() {
             app.add_plugins(crate::occlusion::stats_systems);
         }

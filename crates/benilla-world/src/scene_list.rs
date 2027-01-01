@@ -328,8 +328,10 @@ impl<'a> AttachmentPose<'a> {
 /// The order of the models set in one sort-table lane, ascending = the reference's set order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum SortTie {
-    /// The chunk lane: the area's rank in the distance sort (`0x7b5950`), the chunk's rank in its
-    /// area's walk (`0x7d6bf0`), then the doodad's index in the chunk's MCRF list (`0x7c6150`).
+    /// The chunk lane: the area's rank in the distance sort (`0x7b5950`: nearest bounds first,
+    /// ordered at `0x7b5b4c` by `0x7b47f0`), the chunk's rank in its area's walk (`0x7d6bf0`),
+    /// then the doodad's index in the chunk's MCRF list (`0x7c6150` tail-links). `0x792d80`
+    /// tail-links each chunk into its bucket list at `0x792de6`, and `0x799d40` walks from the head.
     Chunk { area: u32, chunk: u32, mcrf: u32 },
     /// The object lane: the map entity list reversed by the bucket's head link (`0x792f46`).
     Object(Reverse<MapLinkOrder>),
@@ -460,14 +462,17 @@ impl ModelStep {
 
 /// A linked model's place in the walk of the animate list from its head, ascending: the reverse of
 /// the set order, since `0x823f10` links at the head (`0x823f3b`-`0x823f4b`), ties carried by
-/// [`SetStep`] and entity.
+/// [`SetStep`] and entity. The time advance (`0x81c9f1`-`0x81c9fd`) and the animate
+/// (`0x821bee`-`0x821c07`) walk the one list `[scene+0x28]` in this order.
 pub fn walk_key(step: SetStep, entity: Entity) -> Reverse<(SetStep, Entity)> {
     Reverse((step, entity))
 }
 
 /// This frame's animate list as its readers outside the key walk see it: each model the culls set
 /// animating, by its [`SetStep`]. Rebuilt by every frame's culls, as the animate drains the list at
-/// the frame's end (`0x821c09`-`0x821c28`).
+/// the frame's end (`0x821c09`-`0x821c28`). The animate updates each listed root in walk order
+/// ([`walk_key`]), which re-files its lights in the scene's lamp grid (`0x821bfd` -> `0x828a00`,
+/// `0x828af4` -> `0x835690`): the order [`crate::lighting`]'s group pick offers a cell's lamps in.
 #[derive(Resource, Default, Debug)]
 pub struct AnimateSteps(bevy::ecs::entity::EntityHashMap<SetStep>);
 

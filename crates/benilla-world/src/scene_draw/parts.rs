@@ -141,6 +141,7 @@ impl ShownParts {
     }
 
     /// What the model walk left to the draws, and whether to a view, for tests.
+    #[cfg(feature = "test-support")]
     pub fn left(&mut self) -> Vec<(Entity, bool)> {
         self.walked
             .iter_mut()

@@ -7,7 +7,7 @@
 //! The reference itself reads "outside" over a floorless pocket (under an open staircase), so a
 //! violation whose camera seeds no group is faithful-cull residue; one that seeds a group fails.
 //! The asserting audits are data-gated and the instruments are `#[ignore]`d; all of them:
-//! `cargo test -p benilla-world --lib wmo_portal::audit -- --include-ignored --nocapture`
+//! `cargo test -p benilla-scene --lib portal_walk::audit -- --include-ignored --nocapture`
 
 use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
 use benilla_assets::WmoGroupNav;
@@ -996,7 +996,7 @@ fn utgarde_forge_fires_link_into_the_furnace_room() {
 /// never meets; and the groups whose MOGI flags (the cast's, `0x7ae7b0`) and MOGP flags (the
 /// claim's exterior bit) disagree in `0x8` or `0x410080`.
 #[test]
-#[ignore = "instrument: run by hand — cargo test -p benilla-world --lib wmo_portal::audit::link_cast_census -- --ignored --nocapture"]
+#[ignore = "instrument: run by hand — cargo test -p benilla-scene --lib portal_walk::audit::link_cast_census -- --ignored --nocapture"]
 fn link_cast_census() {
     use benilla_movement::math::Vec3 as MVec3;
     use std::collections::HashMap;
@@ -1111,7 +1111,7 @@ fn link_cast_census() {
 /// Counts the install's props that an exterior or callback group (`0x10008`) and an interior one
 /// both name, the ones the room walk can set where the sort table leaves them.
 #[test]
-#[ignore = "instrument: run by hand — cargo test -p benilla-world --lib wmo_portal::audit::shared_doodad_census -- --ignored --nocapture"]
+#[ignore = "instrument: run by hand — cargo test -p benilla-scene --lib portal_walk::audit::shared_doodad_census -- --ignored --nocapture"]
 fn shared_doodad_census() {
     let data = benilla_formats::wow_data_or_skip!();
     let chain = open_chain(&data).expect("open the patch chain");

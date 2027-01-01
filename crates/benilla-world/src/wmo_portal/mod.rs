@@ -54,7 +54,7 @@ pub const EXTERIOR: u32 = 0x8;
 pub const EXTERIOR_LIT: u32 = 0x40;
 
 /// MOGP bits the object link cast skips (`0x7c2664`): a group flagged `0x410080` takes no link.
-pub const LINK_GROUP_SKIP: u32 = 0x0041_0080;
+const LINK_GROUP_SKIP: u32 = 0x0041_0080;
 
 /// Max drop (yd) for the current-group down-ray, the client's ray length: a floor further below
 /// is not the room you are in.
@@ -67,7 +67,11 @@ pub const MAX_FLOOR_DROP: f32 = 1760.0;
 pub const NEAREST_TIE_EPS: f32 = 1.0e-4 * MAX_FLOOR_DROP;
 
 /// MOGI/MOGP `0x10000`, the callback-pass group: drawn in a third pass against the full camera
-/// frustum, gated on nothing, and skipped by Pass 2.
+/// frustum, gated on nothing, and skipped by Pass 2. Both passes read MOGI;
+/// [`benilla_assets::WmoGroupNav::flags`] is MOGP, which differs only by
+/// `0x1|0x4|0x200|0x800|0x1000` in all 5219 shipped groups, so the two agree here and on
+/// [`EXTERIOR`]. 24 groups carry it: 14 in `stormwind.wmo`, 6 in Dire Maul and the 4 Razorfen
+/// enclosing shells.
 pub const CALLBACK_PASS: u32 = 0x10000;
 
 /// An NDC rectangle `[min_x, min_y, max_x, max_y]`, the screen frustum the flood carries.
@@ -126,16 +130,23 @@ impl ExteriorWindows {
             return None;
         };
         let (cam_t, proj) = cam?;
-        let merged = rects
-            .iter()
-            .copied()
-            .reduce(|[a0, b0, a1, b1], [c0, d0, c1, d1]| {
-                [a0.min(c0), b0.min(d0), a1.max(c1), b1.max(d1)]
-            })
-            .filter(|&[x0, y0, x1, y1]| x1 > x0 && y1 > y0);
         let clip_from_world = proj.get_clip_from_view() * cam_t.to_matrix().inverse();
-        Some(merged.map(|r| window_frustum(r, &clip_from_world)))
+        Some(merged_window(rects).map(|r| window_frustum(r, &clip_from_world)))
     }
+}
+
+/// The exterior rect from inside a building: the union of the outdoor windows, as the reference's
+/// portal-view merge folds each into the frustum's portal view. `None` with no window, or one that
+/// collapsed to no area, which would extract a frustum of NaN planes.
+fn merged_window(rects: &[Rect]) -> Option<Rect> {
+    let merged = rects
+        .iter()
+        .copied()
+        .reduce(|[a0, b0, a1, b1], [c0, d0, c1, d1]| {
+            [a0.min(c0), b0.min(d0), a1.max(c1), b1.max(d1)]
+        })?;
+    let [x0, y0, x1, y1] = merged;
+    (x1 > x0 && y1 > y0).then_some(merged)
 }
 
 /// The sort-table cull's portal view (`0x00adf58c`): whether the viewer stands inside a WMO group
@@ -418,6 +429,9 @@ impl Plugin for WmoPortalPlugin {
         .add_systems(First, interior::clear_link_cast_memo)
         .add_systems(
             Update,
+            // The viewer's locate (`0x795d40` at `0x783381`) claims the groups in the world's
+            // update; the portal flood runs from them in the scene render (`0x79a260` at
+            // `0x79ab2a`).
             (track_current_interior, track_area_wmo, track_unit_interiors)
                 .in_set(WmoInteriorTrack)
                 .in_set(WmoPvsSet)
@@ -431,8 +445,8 @@ impl Plugin for WmoPortalPlugin {
 /// Whether a placement of `model` needs the per-frame flood: it has a portal graph, or a group
 /// the outside leg would not seed. The scene takes a group from outside only under `0x10008`
 /// (`0x792ad0`), so a portal-less model's interior group draws only while the camera's down-ray
-/// stands in it (`0x795d40`). A model of outside groups alone keeps every group drawn without the
-/// walk.
+/// stands in it (`0x795d40`): the `ND_WinterOrc_Wall` core, a `0x2000` slab lit near-black inside
+/// the `0x8` shell. A model of outside groups alone keeps every group drawn without the walk.
 pub fn floods(model: &WmoModel) -> bool {
     let has_portals = !model.portal_refs.is_empty() && !model.portal_infos.is_empty();
     has_portals
@@ -442,14 +456,33 @@ pub fn floods(model: &WmoModel) -> bool {
             .any(|g| g.flags & (EXTERIOR | CALLBACK_PASS) == 0)
 }
 
-/// Slice of vertices belonging to `info`, or `None` if malformed / degenerate (< 3 vertices).
+/// The portal's polygon (WoW model space), or `None` if the span is out of range or under 3.
 pub fn portal_poly<'a>(
     portal_vertices: &'a [[f32; 3]],
     info: &WmoPortalInfo,
 ) -> Option<&'a [[f32; 3]]> {
-    let s = info.start_vertex as usize;
-    let e = s + info.count as usize;
-    (info.count >= 3 && e <= portal_vertices.len()).then(|| &portal_vertices[s..e])
+    let start = info.start_vertex as usize;
+    let verts = portal_vertices.get(start..start + info.count as usize)?;
+    (verts.len() >= 3).then_some(verts)
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    /// The portal-view merge folds the windows into one rect; a window collapsed to no area, or
+    /// none at all, admits nothing rather than building a frustum of NaN planes.
+    #[test]
+    fn the_windows_merge_into_one_rect() {
+        assert_eq!(
+            merged_window(&[[0.1, -0.5, 0.3, 0.2], [-0.8, -0.2, -0.6, 0.9]]),
+            Some([-0.8, -0.5, 0.3, 0.9])
+        );
+        assert_eq!(merged_window(&[]), None);
+        assert_eq!(merged_window(&[[0.5, -1.0, 0.5, 1.0]]), None);
+        // No size gate: a sliver still bounds a real volume.
+        assert!(merged_window(&[[0.0, -1.0, 0.01, 1.0]]).is_some());
+    }
 }
 
 #[cfg(test)]

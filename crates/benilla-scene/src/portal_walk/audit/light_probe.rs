@@ -16,7 +16,7 @@ use benilla_world::wmo_portal::{
 /// Dump a tile's WMO placements (model, uid, position), for pinning a new [`Site`]:
 /// `WOW_DUMP_TILE=map,x,y`, default Goldshire's `Azeroth,31,49`.
 #[test]
-#[ignore = "instrument: run by hand — cargo test -p benilla-world --lib wmo_portal::audit::light_probe -- --ignored --nocapture"]
+#[ignore = "instrument: run by hand — cargo test -p benilla-scene --lib portal_walk::audit::light_probe -- --ignored --nocapture"]
 fn dump_tile_placements() {
     let spec = std::env::var("WOW_DUMP_TILE").unwrap_or_else(|_| "Azeroth,31,49".into());
     let parts: Vec<&str> = spec.split(',').collect();
@@ -58,7 +58,7 @@ fn raw_downray_winner(model: &WmoModel, probe: [f32; 3]) -> Option<(usize, f32)>
 /// The forge floor's lane map, per 0.5 yd cell: a digit is a footprint bake (group mod 10), `D`
 /// blended toward the outdoors by MOPY&1, `d` day/night by a footprint miss, `X` an exterior face, `·` no floor.
 #[test]
-#[ignore = "instrument: run by hand — cargo test -p benilla-world --lib wmo_portal::audit::light_probe -- --ignored --nocapture"]
+#[ignore = "instrument: run by hand — cargo test -p benilla-scene --lib portal_walk::audit::light_probe -- --ignored --nocapture"]
 fn forge_floor_lane_map() {
     let subject = load_subject(BLACKSMITH.wmo, Some(&BLACKSMITH));
     let model = &subject.model;
@@ -181,7 +181,7 @@ fn face_stack(model: &WmoModel, x: f32, y: f32, max_z: f32) {
 /// (`area_down_ray` at feet + 0.1). The reference lights the entrance corridor as indoors, and
 /// its minimap names it "Lion's Pride Inn".
 #[test]
-#[ignore = "instrument: run by hand — cargo test -p benilla-world --lib wmo_portal::audit::light_probe -- --ignored --nocapture"]
+#[ignore = "instrument: run by hand — cargo test -p benilla-scene --lib portal_walk::audit::light_probe -- --ignored --nocapture"]
 fn inn_corridor_light_probe() {
     let subject = load_subject(GOLDSHIRE.wmo, Some(&GOLDSHIRE));
     let model = &subject.model;
@@ -351,7 +351,7 @@ fn inn_corridor_light_probe() {
 /// bounding-box centre, not its position, so probe one at `z + centre`
 /// (`benilla-extract m2coll <model>` prints the box).
 #[test]
-#[ignore = "instrument: run by hand — cargo test -p benilla-world --lib wmo_portal::audit::light_probe -- --ignored --nocapture"]
+#[ignore = "instrument: run by hand — cargo test -p benilla-scene --lib portal_walk::audit::light_probe -- --ignored --nocapture"]
 fn world_point_light_probe() {
     let spec =
         std::env::var("WOW_LIGHT_AT").unwrap_or_else(|_| "Kalimdor,1629.4,-4373.4,31.3".into());

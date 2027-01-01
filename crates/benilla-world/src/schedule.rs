@@ -101,7 +101,8 @@ pub struct WmoInteriorTrack;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LiquidCullSet;
 
-/// The retained static pass's bake, walk and publish, which the WMO groups' lamp pick follows.
+/// The retained static pass's bake, walk and publish, which the WMO groups' lamp pick follows
+/// ([`crate::lighting::group_lamps`]): the bake claims each region's group slots.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StaticGxBake;
 

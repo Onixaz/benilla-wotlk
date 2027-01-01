@@ -625,6 +625,7 @@ pub(crate) fn plugin(app: &mut App) {
             .after(SceneModels)
             .before(SceneCullSet),
     )
+    // The scene's time advance (`0x81c9c0` at `0x79ac08`, inside `0x79a870`) fires the keys.
     .add_systems(
         PostUpdate,
         fire_scene_anim_keys
@@ -673,7 +674,8 @@ mod tests {
         list.into_iter().map(|(_, entity, _)| entity).collect()
     }
 
-    /// `showCull` (`0x77f650`) clears the buffer's enable bit.
+    /// `showCull` (`0x77f650`) clears the buffer's enable bit, which the occlusion build reads
+    /// (`benilla_scene::occlusion`).
     #[test]
     fn show_cull_toggles_world_culling() {
         let mut world = World::new();
@@ -686,7 +688,8 @@ mod tests {
     }
 
     /// `showLowDetail` (`0x77f820`) toggles the low-detail enable bit (`0xcd774c` bit `0x4000000`,
-    /// set at boot by `0x780f5b`), with the reference's strings (`0xa3e690`, `0xa3e674`).
+    /// set at boot by `0x780f5b`): the command clears it, says so with the reference's strings
+    /// (`0xa3e690`, `0xa3e674`), and sets it again; the far horizon cull reads it (`0x791989`).
     #[test]
     fn show_low_detail_toggles_the_low_detail_bit() {
         let mut world = World::new();
