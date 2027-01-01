@@ -162,8 +162,6 @@ impl super::UiScript {
             }
         }
         self.model_ref().clock_wall.set(anchor);
-        // The socketed item's changes queue first, the reference signalling them as they land.
-        self.watch_socket_item();
         // Events queued since the last tick fire before this tick's walk.
         let pending = drain_field!(self, pending_events);
         self.restore_epoch(quiet);

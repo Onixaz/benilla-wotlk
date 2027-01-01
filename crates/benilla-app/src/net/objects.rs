@@ -4035,7 +4035,8 @@ fn own_player_watches(sc: &mut Scene, guid: u64, edges: &[(u16, u32, u32)]) {
         }
         // The coinage watch (`0x6da070`): the coin sound for a change either way (`0x6da07b`), the trainer's re-evaluation (`0x6da085`), then `PLAYER_MONEY` (`0x6da091`), then an offer past the new purse trimmed to it (`0x6da104`).
         if index == benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE {
-            sc.ui.write(|script| script.play_sound_kit("LOOTWINDOWCOINSOUND"));
+            sc.ui
+                .write(|script| script.play_sound_kit("LOOTWINDOWCOINSOUND"));
             sc.ui.world(crate::ui_trainer::refresh);
             sc.ui.fire("PLAYER_MONEY", Vec::new());
             // The givers' status (`0x6da0b7`).
@@ -4908,7 +4909,7 @@ fn owned_item_record_watch(sc: &mut Scene, item: u64, entry: u32) {
     }
 }
 
-/// An item's disable on a destroy or out-of-range (`0x70afc0`): on an item we own (`0x70b0b5`-`0x70b0be`), the stack watch's walk (`0x70b0eb` -> `0x5e1250`), then the character page's refresh (`0x70b0fa`).
+/// An item's disable on a destroy or out-of-range (`0x70afc0`): on an item we own (`0x70b0b5`-`0x70b0be`), the stack watch's walk (`0x70b0eb` -> `0x5e1250`), then the character page's refresh (`0x70b0fa`) and the socketing window's removal (`0x70b109`).
 fn item_disable_watch(sc: &mut Scene, guid: u64) {
     if !guid::is_item(guid) {
         return;
@@ -4926,7 +4927,7 @@ fn item_disable_watch(sc: &mut Scene, guid: u64) {
         .world(move |world| crate::ui_action::slots::update_item(world, entry));
     let me = sc.self_guid.0.is_some_and(|g| sc.index.0.contains_key(&g));
     item_log_walk(sc, entry, me);
-    // The character page's refresh (`0x70b0fa`).
+    // The character page's refresh (`0x70b0fa`), then the socketing window's removal (`0x70b109`).
     sc.ui
         .world(move |world| crate::ui_items::watch::disabled(world, guid, entry));
 }

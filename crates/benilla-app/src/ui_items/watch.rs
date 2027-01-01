@@ -576,9 +576,12 @@ fn character_item_refresh(world: &mut World, item: u64, entry: Option<u32>) {
     }
 }
 
-/// The disable's character page refresh on an item of ours, of entry `entry` (`0x70b0fa` -> `0x5e84c0`).
+/// The disable's character page refresh on an item of ours, of entry `entry` (`0x70b0fa` -> `0x5e84c0`), then the socketing window's removal (`0x70b109`).
 pub(crate) fn disabled(world: &mut World, item: u64, entry: u32) {
     character_item_refresh(world, item, Some(entry));
+    if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
+        ui.write(move |script| script.socket_item_removed(item));
+    }
 }
 
 /// Whether item `item` is ours, its owner the active player (`0x707752`-`0x707761`).
@@ -696,7 +699,7 @@ pub(crate) fn charges_changed(world: &mut World, item: u64) {
     }
 }
 
-/// An item's enchants moved (`0x708bd0` -> `0x707f50`): a charter returns (`0x707f6b`), an unheld owner too (`0x707f9e`); on ours (`0x707fb8`), no unlock, the bar's item update (`0x707fc6`), its container's `BAG_UPDATE` (`0x707fe4`) and the character page's slot event (`0x707ff3`).
+/// An item's enchants moved (`0x708bd0` -> `0x707f50`): a charter returns (`0x707f6b`), an unheld owner too (`0x707f9e`); on ours (`0x707fb8`), no unlock, the bar's item update (`0x707fc6`), its container's `BAG_UPDATE` (`0x707fe4`), the character page's slot event (`0x707ff3`), the alert recompute (`0x707ff8`) and the socketing window's update (`0x708007`).
 pub(crate) fn enchants_changed(world: &mut World, item: u64) {
     let found = world
         .run_system_cached_with(
@@ -728,6 +731,9 @@ pub(crate) fn enchants_changed(world: &mut World, item: u64) {
     character_item_updated(world, item);
     // Then the alert recompute (`0x707ff8`), in turn after the legs above.
     crate::ui_script::live::in_turn(world, crate::ui_char::update_inventory_alerts);
+    if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
+        ui.write(move |script| script.socket_item_updated(item));
+    }
 }
 
 /// The post-init's unlock on an item we own (`0x70ad20`): a single item unlocks itself (`0x70ad9e`), a stackable kind every item of it outside the bank (`0x70ad8d`); then the bar's faces, the trade-skill list's refresh in place (`0x70ade4`) and the bar's item update (`0x70adf0`).
