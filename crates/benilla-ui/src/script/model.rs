@@ -764,12 +764,14 @@ pub(crate) struct Model {
     /// A waiting item setter is running again, which `SetHyperlink`'s toggle must not read.
     pub(crate) item_setter_again: bool,
     /// The player's level, class, race and skills, for a tooltip's red requirement lines.
-    /// Stand-in spell tooltip views by spell id, the player's and its pet's, for a VM with no
-    /// live view: the live view builds each at the hover.
+    /// Stand-in spell tooltip views by spell id, the player's, its pet's and the inspect
+    /// target's, for a VM with no live view: the live view builds each at the hover.
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) spell_tooltips: HashMap<u32, super::SpellTooltipView>,
     #[cfg(any(test, feature = "fixtures"))]
     pub(crate) pet_spell_tooltips: HashMap<u32, super::SpellTooltipView>,
+    #[cfg(any(test, feature = "fixtures"))]
+    pub(crate) inspect_spell_tooltips: HashMap<u32, super::SpellTooltipView>,
     /// The tooltips whose item setter missed a record, re-run when it lands.
     pub(crate) item_tooltip_waits: HandleMap<FrameHandle, super::tooltip_item::ItemWait>,
     /// The item setter call running, collecting what it misses.
@@ -1652,6 +1654,8 @@ impl Model {
             spell_tooltips: HashMap::new(),
             #[cfg(any(test, feature = "fixtures"))]
             pet_spell_tooltips: HashMap::new(),
+            #[cfg(any(test, feature = "fixtures"))]
+            inspect_spell_tooltips: HashMap::new(),
             item_tooltip_waits: HandleMap::default(),
             item_render: None,
             quest_log_collapse_filter: -1,

@@ -193,22 +193,34 @@ impl<'w, 's> LiveView<'w, 's> {
             .map_or(0, |u| u.spell_id)
     }
 
-    /// The spell an item slot's history read takes (`0x809030`), for a cached template whose
-    /// blocks name an on-use spell (`0x706b90`: trigger 0, any id but 0; then no worn copy is
-    /// searched, `0x5a86c4`): the first such block with an id above 0, read signed (`0x809074`),
-    /// or `Some(None)` when each is `-1`. `None` for a template not cached or with no on-use block.
-    fn item_history_spell(&self, item_id: u32) -> Option<Option<u32>> {
-        let (_, items, _) = self.containers.as_ref()?.item_reads();
+    /// The spell an item slot's history read takes (`0x5a8e40`), `None` when nothing is read. The
+    /// template is looked up with no ask (`0x5a8e96`), and one not cached reads nothing
+    /// (`0x5a8e9d`). One whose blocks name an on-use spell (`0x706b90`: trigger 0, any id but 0;
+    /// then no worn copy is searched, `0x5a86c4`) reads its first such block with an id above 0,
+    /// read signed (`0x809074`), and nothing when each is `-1` (`0x809086`). Otherwise a worn copy
+    /// (`0x5a86b0`, equipment slots 0-18 in any state) reads by its own use spell (`0x8090c0`),
+    /// here 0 since its use enchant is not built; with none worn nothing is read (`0x809030`).
+    fn item_history_spell(&self, item_id: u32) -> Option<u32> {
+        let (objects, items, _) = self.containers.as_ref()?.item_reads();
         let t = items.template_cached(item_id)?;
-        if !t.spells.iter().any(|s| s.trigger == 0 && s.spell_id != 0) {
-            return None;
-        }
-        Some(
-            t.spells
+        if t.spells.iter().any(|s| s.trigger == 0 && s.spell_id != 0) {
+            return t
+                .spells
                 .iter()
                 .find(|s| s.trigger == 0 && i32::try_from(s.spell_id).is_ok_and(|id| id > 0))
-                .map(|s| s.spell_id),
-        )
+                .map(|s| s.spell_id);
+        }
+        let (_, me) = self.me()?;
+        crate::ui_items::find_item(
+            &me.0,
+            objects,
+            item_id,
+            crate::ui_items::ItemSearch {
+                equipment_only: true,
+                live_charges_only: false,
+            },
+        )?;
+        Some(0)
     }
 
     /// Run `f` over the call's spell answers.
@@ -340,15 +352,12 @@ impl<'w, 's> LiveView<'w, 's> {
         let now = std::time::Instant::now();
         let d = |spell| self.spells.as_deref().and_then(|s| s.catalog.get(spell));
         if r.item != 0 {
+            // With nothing read the verb's enable stays at its 0 (`0x5a91fa`).
+            let Some(spell) = self.item_history_spell(r.item) else {
+                return (0, 0, false);
+            };
             let Some(cooldowns) = self.cooldowns.as_deref() else {
                 return IDLE;
-            };
-            // A template whose on-use spells are all `-1` reads nothing (`0x809086`), and the
-            // verb's enable stays at its 0 (`0x5a91fa`).
-            let spell = match self.item_history_spell(r.item) {
-                Some(Some(spell)) => spell,
-                Some(None) => return (0, 0, false),
-                None => r.spell,
             };
             return cooldowns
                 .info(spell, r.item, d(spell), now)
@@ -457,22 +466,31 @@ impl<'w, 's> LiveView<'w, 's> {
     }
 
     /// The icon a question-mark macro shows for what it is bound to (`0x566ac0`): the item's art,
-    /// or the spell's icon, its `ActiveIconID` while its own aura with flag `0x10` is up, by the
-    /// macro's own walk (`0x566c38`, `0x566c48`); `Some(None)` for a macro bound to neither.
+    /// or the spell's icon, its `ActiveIconID` while its own aura with flag `0x10` is up on us, or on
+    /// our pet for a pet's spell (`0x566be5` -> `0x566bf5`), by the macro's own walk (`0x566c38`,
+    /// `0x566c48`); `Some(None)`, which leaves the question mark, for
+    /// a macro bound to neither, to a spell with no record, or to an icon id with no row
+    /// (`0x566c66` -> `0x566c93`).
     pub(super) fn bound_icon(&self, index: u32) -> Option<Option<String>> {
         use crate::ui_macro::BoundSpell;
-        Some(match self.bound.as_deref()?.0.get(&index) {
+        let bound = self.bound.as_deref()?.0.get(&index);
+        Some(match bound {
             Some(&BoundSpell::Item(item)) => self.item_art(item),
             Some(&BoundSpell::Spell(spell) | &BoundSpell::PetSpell(spell)) => self
                 .spells
                 .as_deref()
                 .and_then(|s| s.catalog.get(spell))
                 .and_then(|d| {
-                    let auras = self.me().and_then(|(e, _)| self.auras.get(e).ok());
-                    crate::ui_action::toggle::macro_icon_active(spell, d, auras)
-                        .then(|| d.active_icon.clone())
-                        .flatten()
-                        .or_else(|| d.icon.clone())
+                    let unit = match bound {
+                        Some(BoundSpell::PetSpell(_)) => self.pet_bar.as_deref().and_then(|b| {
+                            let index = self.index.as_deref()?;
+                            index.0.get(&b.spells.pet_guid).copied()
+                        }),
+                        _ => self.me().map(|(e, _)| e),
+                    };
+                    let auras = unit.and_then(|e| self.auras.get(e).ok());
+                    let active = crate::ui_action::toggle::macro_icon_active(spell, d, auras);
+                    crate::ui_action::toggle::shown_icon(d, active)
                 }),
             _ => None,
         })

@@ -271,6 +271,78 @@ fn a_far_sight_focus_engages_as_it_is_created() {
     }
 }
 
+/// Our `PLAYER_FARSIGHT` watch votes 1 only on a held subject (`0x6e502f`); an unheld one takes the
+/// immediate clear (`0x6e503b`), which keeps the bit and votes nothing while the field names it
+/// (`0x6e28e6`), and 0 takes it with the release's vote of 0. A subject lost under a field that
+/// still names it votes nothing from the world update either (`0x4fa76c`).
+#[test]
+fn the_far_sight_watch_votes_for_held_subjects_only() {
+    use benilla_protocol::field::*;
+    use benilla_protocol::messages::ObjectType;
+    use benilla_protocol::{EntityKind, ObjectFields};
+    const EYE: u64 = 0xF130_0000_0000_0001;
+    const OTHER: u64 = 0xF130_0000_0000_0002;
+    const UNHELD: u64 = 0xF130_0000_0000_0099;
+    let create =
+        |guid, kind, object: ObjectType, fields: &[(u16, u32)]| SessionEvent::ObjectCreate {
+            guid,
+            kind,
+            display_id: None,
+            position: [0.0; 3],
+            orientation: 0.0,
+            scale: 1.0,
+            speeds: None,
+            mover: None,
+            transport_progress: None,
+            transport: None,
+            spline: None,
+            vehicle: None,
+            attack_target: None,
+            spawned: false,
+            fields: ObjectFields::from_pairs(fields).into_created(object),
+        };
+    let names = |subject: u64| SessionEvent::ObjectValues {
+        guid: ME,
+        fields: ObjectFields::from_pairs(&[
+            (FIELD_PLAYER_FARSIGHT, subject as u32),
+            (FIELD_PLAYER_FARSIGHT + 1, (subject >> 32) as u32),
+        ]),
+    };
+    let mut app = crate::game_plugins::schedule_tests::headless_client();
+    app.insert_non_send_resource(UiScript::new().unwrap());
+    let (tx, rx) = crossbeam_channel::unbounded();
+    app.insert_resource(crate::net::NetCommands(tx));
+    let world = app.world_mut();
+    world.resource_mut::<SelfGuid>().0 = Some(ME);
+    let me = [(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
+    let unit = [(FIELD_OBJECT_TYPE, 0x9), (FIELD_UNIT_HEALTH, 50)];
+    let mut events = vec![create(ME, EntityKind::Player, ObjectType::Player, &me)];
+    events.extend([EYE, OTHER].map(|g| create(g, EntityKind::Unit, ObjectType::Unit, &unit)));
+    dispatch(world, events);
+    let votes = |world: &mut World, events| -> Vec<bool> {
+        dispatch(world, events);
+        rx.try_iter()
+            .filter_map(|c| match c {
+                crate::net::ClientCommand::FarSight { engage } => Some(engage),
+                _ => None,
+            })
+            .collect()
+    };
+    let none: [bool; 0] = [];
+
+    assert_eq!(votes(world, vec![names(UNHELD)]), none, "unheld, bit clear");
+    assert_eq!(votes(world, vec![names(0)]), none, "cleared, bit clear");
+    assert_eq!(votes(world, vec![names(EYE)]), [true], "held");
+    assert_eq!(votes(world, vec![names(UNHELD)]), none, "unheld, bit set");
+    assert!(crate::far_sight::engaged(world), "the bit stays");
+    assert_eq!(votes(world, vec![names(0)]), [false], "cleared");
+    assert_eq!(votes(world, vec![names(OTHER)]), [true], "held again");
+    dispatch(world, vec![SessionEvent::ObjectDestroyed(OTHER)]);
+    crate::far_sight::world_update_leg(world);
+    assert_eq!(votes(world, vec![]), none, "the named subject gone");
+    assert!(crate::far_sight::engaged(world), "the bit stays");
+}
+
 /// A game start gives control back (`0x52b8a0`), so a session that ended with control lost fires
 /// no `PLAYER_CONTROL_GAINED` at the next character's own create.
 #[test]

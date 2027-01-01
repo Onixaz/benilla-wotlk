@@ -112,6 +112,15 @@ pub(crate) trait CallReads {
     fn link_line(&self, _spell_id: u32) -> Option<u32> {
         None
     }
+    /// The haste unit's cast speed (`0x7ff22c`-`0x7ff24f`), our ranged attack time (`0x7ff336`) and our
+    /// ranged item's delay (`0x7ff323`); `(1.0, 0, 0)` without one.
+    fn cast_time_state(&self, _is_pet: bool) -> (f32, u32, u32) {
+        (1.0, 0, 0)
+    }
+    /// The item cache the `0x6dc330` weapon-skill swap (`0x6d4920`) reads, `None` without one.
+    fn items(&self) -> Option<&crate::items::Items> {
+        None
+    }
 }
 
 /// The spell tables an answer reads.
@@ -297,14 +306,19 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
         let cost = caster.as_ref().map_or(d.mana_cost, |c| {
             usable::power_cost_at(d, &c.store.0, c.level, mods)
         });
-        let skill = match (pet, caster.as_ref()) {
-            (false, Some(c)) => {
-                crate::spell::spell_skill_value(Some(c.store), self.tables.skill_lines, spell_id)
-            }
-            (true, Some(c)) => c.level.saturating_mul(5),
+        let skill_level = match (pet, caster.as_ref()) {
+            (false, Some(c)) => crate::spell::player_spell_level(
+                d,
+                spell_id,
+                Some(c.store),
+                self.tables.skill_lines,
+                Some(&self.tables.spells.catalog),
+                self.reads.items(),
+            ),
+            (true, Some(c)) => crate::spell::pet_spell_level(d, Some(c.level)),
             _ => 0,
         };
-        let level = d.skill_level(skill) as i32;
+        let level = skill_level as i32;
         let per_second = (d.mana_per_second as i32).wrapping_add(
             (d.mana_per_second_per_level as i32)
                 .wrapping_mul(level.wrapping_sub(d.base_level as i32)),
@@ -320,12 +334,20 @@ impl<R: CallReads + ?Sized> SpellInfoSource for Answers<'_, R> {
         } else {
             (i64::from(per_second), true)
         };
-        // The cast-time read, `(spell, pet, 0, 1)`, as a dword, 0 for an `Attributes & 0x40` spell.
+        // The cast-time read, `(spell, pet, 0, 1)`: 0 for an `Attributes & 0x40` spell (`0x540c4b`),
+        // else `0x7ff180` unclamped, its signed dword pushed as 12340's `fild` does (`0x540c72`).
+        let (cast_speed, ranged_attack_time, ranged_item_delay) = self.reads.cast_time_state(pet);
+        let cast_facts = crate::spell::CastTimeCaster {
+            level: skill_level,
+            cast_speed,
+            ranged_attack_time,
+            ranged_item_delay,
+            is_pet: pet,
+        };
         let cast_ms = if d.attributes & 0x40 != 0 {
             0
         } else {
-            let level = caster.as_ref().map_or(0, |c| c.level);
-            spells.cast_time_unclamped_ms(d, level, mods) as u32
+            spells.cast_time(d, mods, &cast_facts, true)
         };
         // The range needs the player and the caster: a melee row is 0, 0; else the min/max range
         // read with no target, and a minimum-range row's floor `5 + min` (`0x7ff400`).
@@ -485,5 +507,142 @@ mod tests {
             );
             assert_eq!(got, want);
         }
+    }
+
+    /// The `GetSpellInfo` verb reads `0x7ff180` unclamped with the player's cast speed
+    /// (`0x7ff271`), and answers 0 for a passive spell (`0x540c4b`) and the signed negative time
+    /// as 12340 pushes it (`0x540c72`).
+    #[test]
+    fn the_get_spell_info_verb_reads_the_cast_time_getter() {
+        use crate::ui_spellbook::SkillLines;
+        use benilla_formats::{
+            SkillLineCatalog, SpellCastTime, SpellCastTimeCatalog, SpellCatalog, SpellDisplay,
+        };
+        use benilla_protocol::field as f;
+        use bevy::prelude::{Transform, World};
+        const HASTED: u32 = 900_101;
+        const NEGATIVE: u32 = 900_102;
+        const PASSIVE: u32 = 900_103;
+        const CRAFT: u32 = 900_104;
+        const ROW: u32 = 7;
+        const ROW_NEGATIVE: u32 = 8;
+        const ME: u64 = 0x10;
+
+        let mut spells = Spells::empty_for_tests();
+        spells.catalog = SpellCatalog::from_displays(
+            [
+                (
+                    HASTED,
+                    SpellDisplay {
+                        name: "Hasted".into(),
+                        casting_time_index: ROW,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    NEGATIVE,
+                    SpellDisplay {
+                        name: "Negative".into(),
+                        casting_time_index: ROW_NEGATIVE,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    PASSIVE,
+                    SpellDisplay {
+                        name: "Passive".into(),
+                        casting_time_index: ROW,
+                        attributes: 0x40,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    CRAFT,
+                    SpellDisplay {
+                        name: "Craft".into(),
+                        casting_time_index: ROW,
+                        attributes: 0x20,
+                        effects: [24, 0, 0],
+                        ..Default::default()
+                    },
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        spells.cast_times = SpellCastTimeCatalog::from_rows([
+            (
+                ROW,
+                SpellCastTime {
+                    base_ms: 1500,
+                    per_level_ms: 0,
+                    minimum_ms: 0,
+                },
+            ),
+            (
+                ROW_NEGATIVE,
+                SpellCastTime {
+                    base_ms: -500,
+                    per_level_ms: 0,
+                    minimum_ms: -1000,
+                },
+            ),
+        ]);
+        let mut world = World::new();
+        world.insert_resource(spells);
+        world.insert_resource(SpellModifiers::default());
+        world.insert_resource(crate::items::Items::default());
+        world.insert_resource(SkillLines {
+            catalog: std::sync::Arc::new(SkillLineCatalog::from_spell_lines([
+                (HASTED, 200),
+                (NEGATIVE, 200),
+                (PASSIVE, 200),
+                (CRAFT, 200),
+            ])),
+        });
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.init_resource::<crate::net::GuidIndex>();
+        let fields = benilla_protocol::ObjectFields::from_pairs(&[
+            (f::FIELD_OBJECT_TYPE, 0x19),
+            (f::FIELD_OBJECT_GUID, ME as u32),
+            (f::FIELD_OBJECT_GUID + 1, (ME >> 32) as u32),
+            (f::FIELD_UNIT_HEALTH, 100),
+            (f::FIELD_UNIT_MAXHEALTH, 100),
+            (f::FIELD_UNIT_LEVEL, 80),
+            (f::FIELD_UNIT_MOD_CAST_SPEED, 0.7f32.to_bits()),
+        ]);
+        let entity = world
+            .spawn((
+                crate::net::SelfPlayer,
+                crate::net::ObjectStore(fields),
+                Transform::default(),
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ME, entity);
+        world.insert_non_send_resource(UiScript::new().expect("VM"));
+        let cast_of = |world: &mut World, id: u32| -> f64 {
+            crate::ui_script::live::with_live_world(world, |s| {
+                s.eval::<f64>(&format!(
+                    "local _, _, _, _, _, _, c = GetSpellInfo({id}) return c"
+                ))
+                .expect("the verb")
+            })
+            .expect("a VM")
+        };
+        assert_eq!(cast_of(&mut world, HASTED), 1050.0, "1500 ms at 0.7 speed");
+        assert_eq!(
+            cast_of(&mut world, NEGATIVE),
+            -500.0,
+            "unclamped and signed"
+        );
+        assert_eq!(cast_of(&mut world, PASSIVE), 0.0, "a passive spell");
+        assert_eq!(
+            cast_of(&mut world, CRAFT),
+            1500.0,
+            "0x540c6a has no craft line gate; 0x20 only skips haste (0x7ff215)"
+        );
     }
 }

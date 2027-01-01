@@ -1693,12 +1693,14 @@ pub trait LiveState {
         None
     }
 
-    /// The spell tooltip builder's view of `spell_id` at the call, against the player or with
-    /// `alt_caster` its pet, its keyed cells filled through `get`; `None` without a row.
+    /// The spell tooltip builder's view of `spell_id` at the call, against the player, with
+    /// `alt_caster` its pet or with `inspect` the inspect target (which wins, `0x623951`), its
+    /// keyed cells filled through `get`; `None` without a row.
     fn spell_tooltip(
         &self,
         _spell_id: u32,
         _alt_caster: bool,
+        _inspect: bool,
         _get: &dyn Fn(&str) -> Option<String>,
     ) -> Option<super::SpellTooltipView> {
         None

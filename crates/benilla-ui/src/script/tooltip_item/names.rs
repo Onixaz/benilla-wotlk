@@ -4,15 +4,15 @@
 //! `INVTYPE_WEAPONOFFHAND` both read "Off Hand" in enUS and differ elsewhere. [`CLASS_NAMES`] and
 //! [`RACE_NAMES`] are the enUS answers; another locale's come from `ChrClasses.dbc` and `ChrRaces.dbc`.
 
-/// The reference's quality colour table, read by `GetItemQualityColor`.
-pub(super) const QUALITY_RGB: [[f32; 3]; 7] = [
-    [0.616, 0.616, 0.616], // 0 Poor
-    [1.0, 1.0, 1.0],       // 1 Common    ffffff
-    [0.118, 1.0, 0.0],     // 2 Uncommon
-    [0.0, 0.439, 0.867],   // 3 Rare
-    [0.639, 0.208, 0.933], // 4 Epic
-    [1.0, 0.502, 0.0],     // 5 Legendary
-    [0.902, 0.8, 0.502],   // 6 Artifact
+use super::super::item_link::QUALITY_COLORS;
+
+/// The colours the name line reads past the eight-entry quality palette. The line indexes the
+/// palette (`0xad2d84`) with no bound (`0x627b04`-`0x627b0a`), so a quality of 8 to 16 wears the
+/// colour that follows it in memory (`0xad2da4`-`0xad2dc4`), other tables' entries; the ninth past
+/// the palette is the last colour there before plain numbers.
+const PAST_THE_PALETTE: [u32; 9] = [
+    0xff66bbff, 0xff00ccff, 0xff00ccff, 0xffff9966, 0xffdddd88, 0xff6699ff, 0xff88dddd, 0xff666666,
+    0xff999999,
 ];
 
 // The tooltip colours: white ffffffff, red ffff2020, green ff00ff00, gold ffffd200, gray ff808080.
@@ -183,9 +183,19 @@ pub(super) fn full_mask(ids: &[(u32, &str)]) -> i32 {
     ids.iter().fold(0i32, |m, &(id, _)| m | (1 << (id - 1)))
 }
 
+/// The name line's quality colour, as bytes over 255 like every line colour: the palette for
+/// 0 to 7, heirloom (7) included, then the colours that follow it. A quality past those reads data
+/// that is not a colour in the reference; it is drawn Common white here.
 pub(super) fn quality_color(q: u32) -> [f32; 4] {
-    let c = QUALITY_RGB.get(q as usize).unwrap_or(&QUALITY_RGB[1]);
-    [c[0], c[1], c[2], 1.0]
+    let argb = match QUALITY_COLORS.get(q as usize) {
+        Some(&(r, g, b, _)) => u32::from_be_bytes([0xff, r, g, b]),
+        None => PAST_THE_PALETTE
+            .get(q as usize - QUALITY_COLORS.len())
+            .copied()
+            .unwrap_or(0xffffffff),
+    };
+    let [a, r, g, b] = argb.to_be_bytes().map(|c| f32::from(c) / 255.0);
+    [r, g, b, a]
 }
 
 pub(super) fn req_color(ok: bool) -> [f32; 4] {

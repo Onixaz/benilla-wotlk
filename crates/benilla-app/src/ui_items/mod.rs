@@ -847,6 +847,18 @@ impl TestObjects {
         crate::items::test_spawn_item(&mut self.world, guid, fields, false);
     }
 
+    /// One non-item object in the index (a unit), its fields alone.
+    pub(crate) fn spawn_unit(&mut self, guid: u64, fields: ObjectFields) {
+        let entity = self
+            .world
+            .spawn((crate::net::Guid(guid), crate::net::ObjectStore(fields)))
+            .id();
+        self.world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(guid, entity);
+    }
+
     /// The same for a container instance (`TYPEMASK_CONTAINER`).
     pub(crate) fn spawn_container(&mut self, guid: u64, fields: ObjectFields) {
         crate::items::test_spawn_item(&mut self.world, guid, fields, true);

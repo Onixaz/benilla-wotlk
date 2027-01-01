@@ -993,8 +993,8 @@ pub(in crate::net) fn mark_swimming_creatures(
                 if held {
                     b.swim_owed = SwimOwed::None;
                 } else if let Some(store) = store.as_ref() {
-                    let claim = world.claim(benilla_world::world_point::Subject::Unit(e));
                     let wow = bevy_to_wow(t.translation);
+                    let claim = world.claim_at(benilla_world::world_point::Subject::Unit(e), wow);
                     if claim != benilla_world::liquid::LiquidClaim::Unknown
                         && facets.map().loaded_at(wow[0], wow[1])
                     {
@@ -1069,10 +1069,10 @@ pub(in crate::net) fn mark_swimming_creatures(
                 // water over it). An unsettled claim may not enter swim, but a stale mark may
                 // always clear; unstamped, it is retried until the claim lands.
                 // The room is looked up once, for this test and the liquid query both.
-                let claim = world.claim(benilla_world::world_point::Subject::Unit(e));
+                let wow = bevy_to_wow(t.translation);
+                let claim = world.claim_at(benilla_world::world_point::Subject::Unit(e), wow);
                 if marked || claim != benilla_world::liquid::LiquidClaim::Unknown {
                     set = !evaluated;
-                    let wow = bevy_to_wow(t.translation);
                     let depth = world
                         .liquid_at_claimed(claim, wow)
                         .map(|hit| hit.surface_z - wow[2]);

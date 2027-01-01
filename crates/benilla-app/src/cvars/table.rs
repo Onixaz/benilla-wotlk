@@ -626,9 +626,9 @@ pub(crate) const REGISTERED_WOTLK: &[Registered] = &[
     same("miniWorldMap", "0").per_character(),
     same("dontShowEquipmentSetsOnItems", "0").per_account(),
     // The rest of the camera's CVar registration (`0x5fd910`), `0x5fd964`-`0x5fe2a7`, all flags
-    // 0x10 but the vehicle distance's 0x20. No host reader: the follow rig keeps its own model.
+    // 0x10 but the vehicle distance's 0x20. No host reader but where a row says so: the follow rig
+    // keeps its own model.
     same("cameraSavedVehicleDistance", "-1.0").per_character(),
-    same("mouseInvertYaw", "0").per_account(),
     same("cameraDistanceMoveSpeed", "8.33").per_account(),
     same("cameraFoVSmoothSpeed", "0.5").per_account(),
     same("cameraDistanceSmoothSpeed", "8.33").per_account(),
@@ -636,8 +636,10 @@ pub(crate) const REGISTERED_WOTLK: &[Registered] = &[
     same("cameraFlyingMountHeightSmoothSpeed", "2.0").per_account(),
     same("cameraViewBlendStyle", "1").per_account(),
     same("camerasmooth", "1").per_account(),
+    // Read by the follow, as are the two pitch limits below (`0x5ffee5`, `0x6026c1`).
     same("cameraSmoothPitch", "1").per_account(),
     same("cameraSmoothYaw", "1").per_account(),
+    // Read by the follow: at 0 no auto-return arms on a view saved off its default (`0x5fff50`).
     same("cameraCustomViewSmoothing", "0").per_account(),
     same("cameraHeightIgnoreStandState", "0").per_account(),
     same("cameraDive", "1").per_account(),
@@ -894,6 +896,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     .per_account()
     .hidden(),
     same("mouseInvertPitch", "0").per_account(),
+    // `mouseInvertYaw` (`0x5fd9bc`, "0"): no stock control, for the console and addons.
+    same("mouseInvertYaw", "0").per_account(),
     // `autoLootDefault` (`0x51db43`, "0"): a loot opens without the auto-loot modifier's sweep.
     same("autoLootDefault", "0").per_account(),
     // The overhead-name rows' first four (registered at `0x7e6150`); the guild and
@@ -941,16 +945,15 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // slider's, not the CVar's.
     same("cameraDistanceMax", "15.0").per_account(),
     same("cameraDistanceMaxFactor", "1.0").per_account(),
-    // `cameraSmoothStyle`, the auto-return behind the character. The engine's enum is 0 Never, 1
-    // Smart, 2 Always, as the stock dropdown writes it (`UIOptionsFrame.lua:525,536,547`); 3, the
-    // Never entry's position, is the validator's upper bound (`(v, 0, 3)`). See `FollowStyle`.
-    same("cameraSmoothStyle", "1").per_account(),
+    // `cameraSmoothStyle`, the camera's auto-return: 0 Never, 1 Smart, 2 Always, 3 Spline, 4
+    // Smarter, default "4" (`[0xad1c2c]`, `0x5fdd4b`). See `FollowStyle`.
+    same("cameraSmoothStyle", "4").per_account(),
     // Read for `cameraSmoothStyle` under Track or Fear; the stock Click-to-Move Camera dropdown.
-    same("cameraSmoothTrackingStyle", "1").per_account(),
+    same("cameraSmoothTrackingStyle", "4").per_account(),
     // AUTO_FOLLOW_SPEED (`UIOptionsFrame.lua:88`), deg/s, registered "180.0": it sets the
     // transition's duration (`|dyaw| / rate * factor`), an average rate, not a slew. The knob
     // clamps it to `FOLLOW_SPEED_RANGE`. The stock Save also writes `cameraPitchSmoothSpeed` at a
-    // quarter (`:353`), unregistered here: `FollowRig` has one rate.
+    // quarter, the pitch return's rate.
     same("cameraYawSmoothSpeed", "180").per_account(),
     // `cameraPivot` "1", smart pivot: gate, routing, release; ours is
     // `player::camera_dynamics::SmartPivot`.

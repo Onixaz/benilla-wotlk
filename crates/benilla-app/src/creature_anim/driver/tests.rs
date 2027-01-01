@@ -1499,10 +1499,7 @@ fn the_swim_relatch_holds_the_kick_and_a_ground_cut_fades_it_running() {
     app.update();
     assert_eq!(
         drv(&app),
-        super::super::select::Mode::Land {
-            id: 39,
-            flags: MoveFlags::empty()
-        },
+        super::super::select::Mode::Land { id: 39 },
         "a stopped ground landing picks JumpEnd"
     );
     let (kick_speed, _) =
@@ -2079,11 +2076,10 @@ fn a_fall_flicker_does_not_cut_the_landing() {
     }
 }
 
-/// JumpEnd (39) survives flag changes outside `0x40F` as the approximation of its hold bit `0x4`
-/// (`0x7380c2`, `0x71e36a`, `0x71df13`; #2060): a walk-mode toggle or root alone picks an idle and
-/// leaves it playing, while a direction bit re-picks the gait over it.
+/// JumpEnd (39) survives the events that pick only an idle, a walk-mode toggle or a root, by its
+/// hold bit `0x4` (`0x7380c2`, `0x71e36a`), while a move's event picks the gait over it.
 #[test]
-fn jump_end_holds_through_flag_changes_as_the_hold_bit_approximation() {
+fn jump_end_holds_through_picks_of_an_idle() {
     let mut app = app();
     let unit = jumper(&mut app);
     app.update();
@@ -2111,16 +2107,15 @@ fn jump_end_holds_through_flag_changes_as_the_hold_bit_approximation() {
             ..Default::default()
         });
         app.update();
-        assert!(
-            matches!(mode(&app), super::super::select::Mode::Land { id: 39, .. }),
-            "flags {flags:?} keep JumpEnd (hold bit 0x4 approximation): {:?}",
-            mode(&app)
-        );
+        app.update();
+        let drv = app.world().entity(unit).get::<AnimDriver>().unwrap();
+        assert_eq!(drv.arm.asked_base(), Some(39), "flags {flags:?}");
     }
     app.world_mut().entity_mut(unit).insert(MovementState {
         flags: move_flags::FORWARD,
         ..Default::default()
     });
+    app.update();
     app.update();
     assert_eq!(
         mode(&app),
@@ -2577,10 +2572,7 @@ fn landing_mid_cast_plays_the_land_pick() {
     let mode = app.world().entity(unit).get::<AnimDriver>().unwrap().mode;
     assert_eq!(
         mode,
-        super::super::select::Mode::Land {
-            id: 39,
-            flags: MoveFlags::empty()
-        },
+        super::super::select::Mode::Land { id: 39 },
         "the land pick cuts the held cast at touchdown"
     );
 }
@@ -2648,10 +2640,7 @@ fn a_cast_over_the_fall_loop_takes_the_key_bone() {
     app.update();
     assert_eq!(
         mode(&app),
-        super::super::select::Mode::Land {
-            id: 39,
-            flags: MoveFlags::empty()
-        },
+        super::super::select::Mode::Land { id: 39 },
         "the landing pick ends the fall"
     );
 }
@@ -3672,10 +3661,7 @@ fn a_mounted_landing_runs_at_the_gaits_rate_not_at_one_times() {
     app.update();
     assert_eq!(
         drv_of(&app, unit).mode,
-        super::super::select::Mode::Land {
-            id: 187,
-            flags: move_flags::FORWARD
-        },
+        super::super::select::Mode::Land { id: 187 },
         "a forward landing picks JumpLandRun"
     );
     assert!(
@@ -8630,6 +8616,7 @@ fn aura_kit_messages(app: &mut App) {
     app.add_message::<crate::creature_anim::spell_visual::StateDoneKit>()
         .add_message::<crate::creature_anim::SpellKitFx>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<crate::creature_anim::ChainProcPlay>()
         .add_message::<crate::creature_anim::ChannelSpellLeft>()

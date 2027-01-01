@@ -2013,3 +2013,347 @@ fn the_new_map_s_create_ends_the_wait_for_our_body_under_any_mover() {
     );
     assert!(falls(&mut rig), "our body is there again");
 }
+
+/// A Demolisher we drive, standing on its ground, its server's second word `flags2` and its
+/// `Vehicle.dbc` row's flags `row`, with the tap on what it sends.
+fn driven_demolisher(
+    flags2: u16,
+    row: u32,
+) -> Option<(Rig, crossbeam_channel::Receiver<crate::net::ClientCommand>)> {
+    let (mut rig, rx) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER])?;
+    input::uncovered(&mut rig);
+    let mut create = vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME);
+    if let SessionEvent::ObjectCreate { mover, .. } = &mut create {
+        *mover = Some(benilla_protocol::MoverState {
+            flags: Default::default(),
+            pitch: 0.0,
+            flags2,
+        });
+    }
+    rig.packets(vec![create], 2);
+    let world = rig.app.world_mut();
+    let mut catalog = (*world.resource::<crate::vehicle::VehicleTables>().catalog).clone();
+    let rec = catalog.vehicles.get_mut(&DEMOLISHER_ID).expect("the row");
+    rec.flags = row;
+    world
+        .resource_mut::<crate::vehicle::VehicleTables>()
+        .catalog = std::sync::Arc::new(catalog);
+    ride(&mut rig, ME, Some((DEMOLISHER, 0)), 2);
+    rig.packets(
+        vec![charm(DEMOLISHER), control(DEMOLISHER), farsight(DEMOLISHER)],
+        3,
+    );
+    let mut p = rig.app.world_mut().resource_mut::<crate::player::Player>();
+    // No terrain streams, so it is stood on its ground here.
+    p.settling = false;
+    p.driven.block.flags &= !benilla_movement::flags::FALLING;
+    rig.run(2);
+    rx.try_iter().count();
+    Some((rig, rx))
+}
+
+/// The moves sent in `frames` frames, each with its status's direction, turn, jump and vertical
+/// bits.
+fn drove(
+    rig: &mut Rig,
+    rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>,
+    frames: usize,
+) -> Vec<(MoveKind, u32)> {
+    use benilla_movement::flags as mf;
+    let bits = mf::FORWARD
+        | mf::BACKWARD
+        | mf::STRAFE_LEFT
+        | mf::STRAFE_RIGHT
+        | mf::LEFT
+        | mf::RIGHT
+        | mf::ASCENDING
+        | mf::DESCENDING;
+    rig.run(frames);
+    rx.try_iter()
+        .filter_map(|c| match c {
+            crate::net::ClientCommand::Move { kind, flags, .. }
+                if !matches!(kind, MoveKind::Heartbeat) =>
+            {
+                Some((kind, flags.bits() & bits))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A key's press or release with the `World` lent.
+fn drive_key(rig: &mut Rig, command: &str, down: bool) {
+    input::key_event(rig);
+    super::live::with_live_world(rig.app.world_mut(), |s| s.execute_binding(command, down))
+        .expect("a VM")
+        .expect("the body runs");
+}
+
+/// Under `NO_STRAFE` (`0x1`) the strafe start changes no flag, its message still sent as the
+/// executor sends it whatever the start answers (`0x6efb2a`), and the turn key turns under the
+/// look where it would strafe (`0x5fb0df`).
+#[test]
+fn a_driven_vehicle_under_no_strafe_does_not_strafe_and_turns_under_the_look() {
+    use benilla_movement::flags as mf;
+    let run = |flags2| {
+        let (mut rig, rx) = driven_demolisher(flags2, 0)?;
+        drive_key(&mut rig, "STRAFELEFT", true);
+        let strafed = drove(&mut rig, &rx, 2);
+        drive_key(&mut rig, "STRAFELEFT", false);
+        drove(&mut rig, &rx, 2);
+        let mut q = rig.app.world_mut().query::<&mut bevy::window::Window>();
+        for mut w in q.iter_mut(rig.app.world_mut()) {
+            w.focused = true;
+        }
+        call(&mut rig, "MouselookStart() return 'x'");
+        drove(&mut rig, &rx, 2);
+        drive_key(&mut rig, "TURNLEFT", true);
+        Some((strafed, drove(&mut rig, &rx, 2)))
+    };
+    let (Some(free), Some(held)) = (run(0), run(0x1)) else {
+        return;
+    };
+    assert_eq!(
+        free,
+        (
+            vec![(MoveKind::StartStrafeLeft, mf::STRAFE_LEFT)],
+            vec![(MoveKind::StartStrafeLeft, mf::STRAFE_LEFT)],
+        )
+    );
+    assert_eq!(
+        held,
+        (
+            vec![(MoveKind::StartStrafeLeft, 0)],
+            vec![
+                (MoveKind::StartStrafeLeft, 0),
+                (MoveKind::StartTurnLeft, mf::LEFT),
+            ],
+        )
+    );
+}
+
+/// `NO_JUMPING` (`0x2`) refuses the jump (`0x988447`), and nothing is sent.
+#[test]
+fn a_driven_vehicle_under_no_jumping_does_not_jump() {
+    let run = |flags2| {
+        let (mut rig, rx) = driven_demolisher(flags2, 0)?;
+        drive_key(&mut rig, "JUMP", true);
+        Some(drove(&mut rig, &rx, 2))
+    };
+    let (Some(free), Some(held), Some(strafeless)) = (run(0), run(0x2), run(0x1)) else {
+        return;
+    };
+    assert_eq!(free, [(MoveKind::Jump, 0)]);
+    assert_eq!(held, []);
+    assert_eq!(strafeless, [(MoveKind::Jump, 0)]);
+}
+
+/// A flying vehicle under `NO_STRAFE` neither ascends nor descends (`0x9898e0`).
+#[test]
+fn a_driven_flyer_under_no_strafe_neither_ascends_nor_descends() {
+    use benilla_movement::flags as mf;
+    let run = |flags2| {
+        let (mut rig, rx) = driven_demolisher(flags2, 0)?;
+        rig.packets(
+            vec![SessionEvent::MoveMode {
+                guid: DEMOLISHER,
+                counter: 1,
+                mode: benilla_protocol::messages::MoveMode::CanFly,
+                apply: true,
+            }],
+            2,
+        );
+        drive_key(&mut rig, "JUMP", true);
+        rig.run(2);
+        drive_key(&mut rig, "JUMP", false);
+        rig.run(2);
+        rx.try_iter().count();
+        let flags = rig
+            .app
+            .world()
+            .resource::<crate::player::Player>()
+            .driven
+            .block
+            .flags;
+        assert_ne!(flags & mf::FLYING, 0, "it flies");
+        drive_key(&mut rig, "JUMP", true);
+        let up = drove(&mut rig, &rx, 2);
+        drive_key(&mut rig, "JUMP", false);
+        drove(&mut rig, &rx, 2);
+        drive_key(&mut rig, "SITORSTAND", true);
+        Some((up, drove(&mut rig, &rx, 2)))
+    };
+    let (Some(free), Some(held)) = (run(0), run(0x1)) else {
+        return;
+    };
+    assert_eq!(
+        free,
+        (
+            vec![(MoveKind::StartAscend, mf::ASCENDING)],
+            vec![(MoveKind::StartDescend, mf::DESCENDING)],
+        )
+    );
+    assert_eq!(held, (vec![], vec![]));
+}
+
+/// A vehicle row's `0x80` on the ground drives it forward from the moment we take it
+/// (`0x729205`), with no key held, over the backward key and beside a strafe (`0x5fae93`). The
+/// row's `0x100` is the swimmer's and flyer's (`0x74bbae`).
+#[test]
+fn an_always_forward_vehicle_drives_with_no_key_held() {
+    use benilla_movement::flags as mf;
+    let row = |flags| {
+        let (rig, _rx) = driven_demolisher(0, flags)?;
+        Some(input::started(&rig)[0])
+    };
+    let (Some(none), Some(ground), Some(air)) = (row(0), row(0x80), row(0x100)) else {
+        return;
+    };
+    assert_eq!((none, ground, air), (0, 1, 0));
+
+    let Some((mut rig, rx)) = driven_demolisher(0, 0x80) else {
+        return;
+    };
+    drive_key(&mut rig, "MOVEBACKWARD", true);
+    assert_eq!(drove(&mut rig, &rx, 2), []);
+    drive_key(&mut rig, "STRAFELEFT", true);
+    assert_eq!(
+        drove(&mut rig, &rx, 2),
+        [(MoveKind::StartStrafeLeft, mf::FORWARD | mf::STRAFE_LEFT)]
+    );
+}
+
+/// A flying vehicle reads its row's `0x100`, not its `0x80` (`0x74bbae`).
+#[test]
+fn a_flying_always_forward_vehicle_reads_its_air_flag() {
+    let run = |row| {
+        let (mut rig, _rx) = driven_demolisher(0, row)?;
+        rig.packets(
+            vec![SessionEvent::MoveMode {
+                guid: DEMOLISHER,
+                counter: 1,
+                mode: benilla_protocol::messages::MoveMode::CanFly,
+                apply: true,
+            }],
+            2,
+        );
+        drive_key(&mut rig, "JUMP", true);
+        rig.run(2);
+        drive_key(&mut rig, "JUMP", false);
+        rig.run(2);
+        Some(input::started(&rig)[0])
+    };
+    let (Some(ground), Some(air)) = (run(0x80), run(0x100)) else {
+        return;
+    };
+    // The ground flag's run stops as it takes off.
+    assert_eq!((ground, air), (0, 1));
+}
+
+/// A Click to Move walk's end stops our body, but not one its `UNIT_FIELD_FLAGS_2` `0x40` runs
+/// forward: the tracking's stop returns early for it (`0x71aef2`-`0x71af03`). Click to Move
+/// refuses a driven vehicle (`0x721f50`), so this arm is our own body's.
+#[test]
+fn a_walk_s_end_does_not_stop_a_body_forced_forward() {
+    use crate::player::AutoMove;
+    use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+    use bevy::ecs::system::RunSystemOnce;
+    let run = |flags2| {
+        let (mut rig, rx) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER])?;
+        input::uncovered(&mut rig);
+        rig.run(2);
+        call(&mut rig, r#"SetCVar("AutoInteract", "1") return 'x'"#);
+        let at = input::pos(&rig) + bevy::prelude::Vec3::new(30.0, 0.0, 0.0);
+        let arms = rig
+            .app
+            .world_mut()
+            .run_system_once(move |mut auto: AutoMove| auto.walk_to_ground(at))
+            .expect("the system runs");
+        assert!(arms, "the walk arms");
+        rig.run(5);
+        assert_eq!(input::started(&rig)[0], 0, "a walk holds no key's bit");
+        rig.packets(vec![self_values(&[(FIELD_UNIT_FLAGS_2, flags2)])], 2);
+        rx.try_iter().count();
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::player::Approach>()
+            .stop();
+        Some(drove(&mut rig, &rx, 3))
+    };
+    let (Some(free), Some(forced)) = (run(0), run(0x40)) else {
+        return;
+    };
+    assert!(free.iter().any(|m| m.0 == MoveKind::Stop), "{free:?}");
+    assert!(!forced.iter().any(|m| m.0 == MoveKind::Stop), "{forced:?}");
+}
+
+/// Handing back an always-forward vehicle syncs our own body (`0x729205`), which reads no vehicle
+/// flag: no run starts on us.
+#[test]
+fn our_body_taken_back_from_an_always_forward_vehicle_does_not_run_on() {
+    let Some((mut rig, rx)) = driven_demolisher(0, 0x80) else {
+        return;
+    };
+    // Any sync runs the vehicle, so this holds however it was taken.
+    drive_key(&mut rig, "TURNLEFT", true);
+    drive_key(&mut rig, "TURNLEFT", false);
+    rig.run(2);
+    assert_eq!(input::started(&rig)[0], 1, "it runs");
+    ride(&mut rig, ME, None, 2);
+    rx.try_iter().count();
+    rig.packets(vec![charm(0), control(ME), farsight(0)], 0);
+    let sent = drove(&mut rig, &rx, 3);
+    assert!(
+        !sent.iter().any(|m| m.0 == MoveKind::StartForward),
+        "{sent:?}"
+    );
+    assert_eq!(input::started(&rig)[0], 0);
+}
+
+/// The force-move bit on the vehicle we drive syncs it as it does our own body
+/// (`0x73c7eb`-`0x73c817`): it starts and stops with no key.
+#[test]
+fn the_force_move_bit_on_the_vehicle_we_drive_starts_and_stops_it() {
+    use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+    let flag = |v| SessionEvent::ObjectValues {
+        guid: DEMOLISHER,
+        fields: ObjectFields::from_pairs(&[(FIELD_UNIT_FLAGS_2, v)]),
+    };
+    let Some((mut rig, rx)) = driven_demolisher(0, 0) else {
+        return;
+    };
+    rig.packets(vec![flag(0x40)], 0);
+    let sent = drove(&mut rig, &rx, 2);
+    assert_eq!(input::started(&rig)[0], 1, "{sent:?}");
+    rig.packets(vec![flag(0)], 0);
+    let sent = drove(&mut rig, &rx, 2);
+    assert_eq!(input::started(&rig)[0], 0, "{sent:?}");
+}
+
+/// With the active mover out of view the sync, the jump and the run toggle return at once
+/// (`0x5fbbed`, `0x5fbfa6`, `0x5fab14`): a key starts nothing on our own body.
+#[test]
+fn a_key_starts_nothing_while_the_active_mover_is_out_of_view() {
+    const UNSEEN: u64 = 0xF150_0000_0000_0777;
+    let run = |mover| {
+        let (mut rig, rx) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER])?;
+        input::uncovered(&mut rig);
+        rig.run(2);
+        rig.app
+            .world_mut()
+            .resource_mut::<crate::vehicle::MoverGlobal>()
+            .0 = mover;
+        rx.try_iter().count();
+        drive_key(&mut rig, "MOVEFORWARD", true);
+        drive_key(&mut rig, "JUMP", true);
+        drive_key(&mut rig, "TOGGLERUN", true);
+        let p = rig.app.world().resource::<crate::player::Player>();
+        let queued = p.driven.queue.timed().len();
+        Some((input::started(&rig)[0], queued > 0))
+    };
+    let (Some(ours), Some(unseen)) = (run(ME), run(UNSEEN)) else {
+        return;
+    };
+    assert_eq!(ours, (1, true));
+    assert_eq!(unseen, (0, false));
+}

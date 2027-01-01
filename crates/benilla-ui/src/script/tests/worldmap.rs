@@ -467,6 +467,21 @@ fn set_map_zoom_walks_the_levels_and_raises_past_the_catalog() {
             "return select('#', GetMapZones(0)) == 0 and select('#', GetMapZones(-1)) == 0"
         )
         .unwrap());
+    // The index is cast inline under the chop control word (`0x544bdd`): 2.7 is 2, 1.5 is 1,
+    // 2^32 + 2 keeps its low dword 2; 0.5 chops to 0 and NaN to 0.
+    let zones = |s: &MapSession, c: &str| {
+        s.eval::<String>(&format!("return table.concat({{ GetMapZones({c}) }}, ',')"))
+            .unwrap()
+    };
+    for (c, same) in [
+        ("2.7", "2"),
+        ("1.5", "1"),
+        ("2 ^ 32 + 2", "2"),
+        ("0.5", "0"),
+        ("0 / 0", "0"),
+    ] {
+        assert_eq!(zones(&s, c), zones(&s, same), "GetMapZones({c})");
+    }
 
     s.run("SetMapZoom(2)").unwrap();
     assert_eq!(map(&s), (Some("Azeroth".into()), 2, 0));
@@ -756,6 +771,19 @@ fn landmarks_pass_their_gates_and_answer_seven_values() {
     );
     s.set_world_map_world_states(HashMap::from([(2372, 3)]));
     assert_eq!(names(&mut s), ["Goldshire", "Stormwind", "Tower"]);
+    // The index is chopped (`0x545a7d`): 2.6 is 2, 1.5 is 1, 2^32 + 3 keeps its low dword 3.
+    for (i, want) in [
+        ("2.6", "Stormwind"),
+        ("1.5", "Goldshire"),
+        ("2 ^ 32 + 3", "Tower"),
+    ] {
+        assert_eq!(
+            s.eval::<String>(&format!("return (GetMapLandmarkInfo({i}))"))
+                .unwrap(),
+            want,
+            "GetMapLandmarkInfo({i})"
+        );
+    }
     let (name, desc, icon, _, _, link, battle) = s
         .eval::<(String, Option<String>, i64, f64, f64, Option<i64>, bool)>(
             "return GetMapLandmarkInfo(3)",
@@ -823,6 +851,15 @@ fn overlays_reveal_at_zone_level_only() {
         )
     );
     assert_eq!(s.arity("GetMapOverlayInfo(3)").unwrap(), 7);
+    // The index is chopped (`0x545cce`): 1.9 and 2^32 + 1 are overlay 1.
+    for i in ["1.9", "2 ^ 32 + 1"] {
+        assert_eq!(
+            s.eval::<String>(&format!("return (GetMapOverlayInfo({i}))"))
+                .unwrap(),
+            "Interface\\WorldMap\\Elwynn\\NORTHSHIREVALLEY",
+            "GetMapOverlayInfo({i})"
+        );
+    }
     s.run("SetMapZoom(2)").unwrap();
     assert_eq!(s.eval::<i64>("return GetNumMapOverlays()").unwrap(), 0);
 }

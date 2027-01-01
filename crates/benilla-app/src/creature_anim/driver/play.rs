@@ -7,6 +7,9 @@ use benilla_world::rig_anim::{AnimClock, AnimPlayer, AnimSlot, ArmParams, Walked
 use super::super::{anim_kit_flag, find_resolved, resolved, AnimDriver, AnimKitEffect, Overlay};
 use super::select::{self, jump_land_pick, Mode, Special};
 
+/// Bit `0x4` of the animation-state word `[unit+0xa38]`: JumpEnd (behaviour 39) plays, and no turn's
+/// shuffle (`0x71df13`) nor default pick (`0x71e36a`) replaces it (`0x7380c2`).
+const JUMP_END_HOLD: u32 = 0x4;
 /// Bit `0x8` of the animation-state word `[unit+0xa38]`: a Birth (behaviour 127) plays on the
 /// base and must end before the next pick (`0x7380ad`).
 const BIRTH_HOLD: u32 = 0x8;
@@ -30,6 +33,8 @@ const TIER_LOCK: u32 = 0x200_0000;
 /// What a held one-shot's end does (`0x73b510`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HoldEnd {
+    /// JumpEnd ended: `0x73b956` clears `0x4` and re-picks.
+    JumpEnd,
     /// Birth ended: `0x73b971` clears `0x8` and re-picks.
     Birth,
     /// Submerge ended: `0x73b934` clears `0x400000` and plays Submerged (202).
@@ -110,6 +115,7 @@ impl BaseArm {
     fn bit(&self, id: u16, catalog: Option<&AnimDataCatalog>) -> u32 {
         match select::behavior_of(id, catalog) {
             _ if self.mount => 0,
+            select::JUMP_END => JUMP_END_HOLD,
             select::BIRTH => BIRTH_HOLD,
             select::KNOCKDOWN => KNOCKDOWN_LOCK,
             select::LIFT_OFF | select::LAND => TAXI_LOCK,
@@ -259,11 +265,21 @@ impl BaseArm {
         self.held[Bone::Key as usize].map(|(id, _)| id)
     }
 
-    /// The held Birth or Submerge whose end is awaited.
+    /// The held JumpEnd, Birth or Submerge whose end is awaited.
     pub(super) fn held(&self) -> Option<u16> {
         self.held[Bone::Base as usize]
-            .filter(|&(_, bit)| bit & (BIRTH_HOLD | SUBMERGE_HOLD) != 0)
+            .filter(|&(_, bit)| bit & (JUMP_END_HOLD | BIRTH_HOLD | SUBMERGE_HOLD) != 0)
             .map(|(id, _)| id)
+    }
+
+    /// Whether `0x40000c` is set, so the turn gate refuses a shuffle (`0x71df13`).
+    pub(super) fn holds_turn(&self) -> bool {
+        self.holds() || self.holds_default()
+    }
+
+    /// Whether `0x4` is set, so the default stage picks nothing (`0x71e36a` tests `0x800004`).
+    pub(super) fn holds_default(&self) -> bool {
+        self.bits & JUMP_END_HOLD != 0
     }
 
     /// Whether `0x400008` is set, so the submerge stage claims the pick with no id (`0x71dffc`).
@@ -281,7 +297,7 @@ impl BaseArm {
         self.bits |= STAND_EDGE;
     }
 
-    /// The held Birth or Submerge's end, polled once a frame (`0x73bf23` calls `0x73b510` when the
+    /// The held JumpEnd, Birth or Submerge's end, polled once a frame (`0x73bf23` calls `0x73b510` when the
     /// base sequence completes): clears its bit and says what follows.
     pub(super) fn hold_ended(
         &mut self,
@@ -293,12 +309,12 @@ impl BaseArm {
         if !oneshot_finished(player, anims, self.held()?, catalog, now_ms) {
             return None;
         }
-        let submerge = self.bits & SUBMERGE_HOLD != 0;
+        let (_, bit) = self.held[Bone::Base as usize]?;
         self.end(Bone::Base);
-        Some(if submerge {
-            HoldEnd::Submerge
-        } else {
-            HoldEnd::Birth
+        Some(match bit {
+            SUBMERGE_HOLD => HoldEnd::Submerge,
+            BIRTH_HOLD => HoldEnd::Birth,
+            _ => HoldEnd::JumpEnd,
         })
     }
 }
@@ -1210,10 +1226,7 @@ pub(super) fn leave_special(
                     override_raw,
                     clock,
                 );
-                Mode::Land {
-                    id,
-                    flags: mv.flags,
-                }
+                Mode::Land { id }
             }
             None => Mode::Gait,
         }

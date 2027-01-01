@@ -239,6 +239,142 @@ fn the_mailbox_type_tracks_mailboxes() {
     );
 }
 
+const TOTEM: u64 = 0xF130_0000_0000_0043;
+
+/// A mailbox of faction template `faction`, made by `creator` (0 for none).
+fn mailbox_of(faction: u32, creator: u64) -> ObjectStore {
+    use benilla_protocol::field::{FIELD_GAMEOBJECT_CREATED_BY, FIELD_GAMEOBJECT_FACTION};
+    store(&[
+        (FIELD_GAMEOBJECT_BYTES_1, 19 << 8),
+        (FIELD_GAMEOBJECT_FACTION, faction),
+        (FIELD_GAMEOBJECT_CREATED_BY, creator as u32),
+        (FIELD_GAMEOBJECT_CREATED_BY + 1, (creator >> 32) as u32),
+    ])
+}
+
+/// A creature of faction template `template`.
+fn creature(template: u32) -> ObjectStore {
+    use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE};
+    store(&[
+        (FIELD_OBJECT_TYPE, 0x9),
+        (FIELD_UNIT_FACTIONTEMPLATE, template),
+    ])
+}
+
+/// The tracked check (`0x71f8b0`) reads the creator's reaction ahead of the GameObject's own
+/// faction (`0x70edd0`), and that faction only while the creator is not held.
+#[test]
+fn a_tracked_gameobject_takes_its_creators_reaction() {
+    use crate::spell::targeting::corpse_fixture as cfx;
+    let factions = cfx::factions();
+    let mut fx = Fixture::new();
+    fx.me = creature(1);
+    let (friend, foe) = (creature(1), creature(2));
+    let town = Some(town("MINIMAP_TRACKING_MAILBOX"));
+    let tracked = |held: Option<&ObjectStore>, go: &ObjectStore| {
+        let object = |g| (g == TOTEM).then_some(held?).map(|s| (s, Tick::new(1)));
+        let mut w = fx.world(SelfTracking::default(), town);
+        w.factions = Some(&factions);
+        w.object = &object;
+        blip(w.classify(1, EntityKind::GameObject, Some(go), false)) == Some(Blip::Tracked)
+    };
+    // Template 1 is ours, template 2 hostile to it.
+    assert!(!tracked(Some(&foe), &mailbox_of(1, TOTEM)));
+    assert!(tracked(Some(&friend), &mailbox_of(2, TOTEM)));
+    assert!(tracked(None, &mailbox_of(1, TOTEM)), "not held");
+    assert!(!tracked(None, &mailbox_of(2, TOTEM)), "not held");
+    assert!(tracked(None, &mailbox_of(2, ME)), "our own");
+}
+
+/// A faction with a reputation slot is read by our standing (`0x71f85e`), not by the templates.
+#[test]
+fn a_tracked_gameobjects_faction_with_a_reputation_slot_reads_our_standing() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+    for (standing, want) in [(-6000, None), (3000, Some(Blip::Tracked))] {
+        let (factions, stormwind, reps) = crate::target::stormwind_fixture(&mut chain, standing);
+        let mut fx = Fixture::new();
+        fx.me = store(&crate::target::human_warrior_fields());
+        fx.reputations = reps;
+        let mut w = fx.world(
+            SelfTracking::default(),
+            Some(town("MINIMAP_TRACKING_MAILBOX")),
+        );
+        w.factions = Some(&factions);
+        let go = mailbox_of(stormwind, 0);
+        let got = blip(w.classify(1, EntityKind::GameObject, Some(&go), false));
+        assert_eq!(got, want, "standing {standing}");
+    }
+}
+
+/// A kept classification is redone when the GameObject's creator arrives, changes or leaves.
+#[test]
+fn a_creator_arriving_reclassifies_its_still_gameobject() {
+    use crate::spell::targeting::corpse_fixture as cfx;
+    use bevy::ecs::system::SystemState;
+    let factions = cfx::factions();
+    let mut fx = Fixture::new();
+    fx.me = creature(1);
+    let mut world = World::new();
+    world.spawn((
+        crate::net::Guid(1),
+        NetEntity {
+            kind: EntityKind::GameObject,
+            display_id: None,
+            scale: 1.0,
+        },
+        GlobalTransform::default(),
+        mailbox_of(1, TOTEM),
+    ));
+    let (foe, friend) = (creature(2), creature(1));
+    let mut state = SystemState::<TrackedCandidates>::new(&mut world);
+    let candidates = state.get(&world);
+    let mut memo = ClassMemo::default();
+    let mut dots = |held: Option<(u32, u32)>| {
+        memo.begin();
+        let object = |g| {
+            let (template, tick) = held.filter(|_| g == TOTEM)?;
+            let store = if template == 2 { &foe } else { &friend };
+            Some((store, Tick::new(tick)))
+        };
+        let mut w = fx.world(
+            SelfTracking::default(),
+            Some(town("MINIMAP_TRACKING_MAILBOX")),
+        );
+        w.factions = Some(&factions);
+        w.object = &object;
+        let ctx = BlipCtx {
+            center: Vec2::ZERO,
+            side: 140.0,
+            px_per_yd: 1.0,
+            radius_yd: 100.0,
+            z: 0,
+            alpha: 1.0,
+            wx: 0.0,
+            wy: 0.0,
+            turn: 0.0,
+        };
+        let counts = emit_object_blips(
+            &ctx,
+            &w,
+            &candidates,
+            &Handle::default(),
+            false,
+            |_, _| false,
+            &mut memo,
+            0,
+            &mut UiQuads::default(),
+            &mut Vec::new(),
+        );
+        counts[Blip::Tracked as usize]
+    };
+    assert_eq!(dots(None), 1);
+    assert_eq!(dots(Some((2, 2))), 0, "arrived");
+    assert_eq!(dots(None), 1, "left");
+    assert_eq!(dots(Some((2, 2))), 0);
+    assert_eq!(dots(Some((1, 3))), 1, "changed");
+}
+
 /// Bit `1 << (n − 1)`, `n` the lock's skill-slot `LockType` or the creature type.
 #[test]
 fn tracking_predicates_follow_the_mask_bit_law() {

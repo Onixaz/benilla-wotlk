@@ -122,6 +122,7 @@ impl Plugin for NetPlugin {
             .init_resource::<crate::world_state::WorldStates>()
             .add_message::<TeleportMessage>()
             .add_message::<FieldChanged>()
+            .add_message::<ChannelChanged>()
             .add_message::<SelfMoveMessage>()
             .add_message::<DrivenMove>()
             .add_message::<DrivenCreate>()
@@ -326,20 +327,32 @@ impl FieldChanged {
     }
 }
 
-/// Merge a descriptor update into a store and emit its [`FieldChanged`] edges; the drain and the
-/// test harness share it.
+/// One run of 12340's handler on a unit's 12 bytes of channel object and channel spell
+/// (`0x741f50`): once per update that moved any of them, with the old values (`0x73f4f0`).
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ChannelChanged {
+    pub entity: Entity,
+    pub old_spell: u32,
+    pub old_object: Option<u64>,
+}
+
+/// Merge a descriptor update into a store, emit its [`FieldChanged`] edges and report a unit's
+/// [`ChannelChanged`]; the drain and the test harness share it.
 pub(crate) fn merge_store_fields(
     store: &mut ObjectFields,
     delta: ObjectFields,
     entity: Entity,
     guid: u64,
     mut emit: impl FnMut(FieldChanged),
-) {
+) -> Option<ChannelChanged> {
+    use benilla_protocol::messages::ObjectType;
     let Some(kind) = store.created_as() else {
         // A bare delta with no create: nothing for the reference to notify on; the fields land.
         store.merge(delta);
-        return;
+        return None;
     };
+    let channel = |s: &ObjectFields| (s.unit_channel_spell(), s.unit_channel_object());
+    let old = channel(store);
     store.merge_diff(delta, |index, old, new| {
         emit(FieldChanged {
             entity,
@@ -350,6 +363,12 @@ pub(crate) fn merge_store_fields(
             new,
         });
     });
+    let moved = matches!(kind, ObjectType::Unit | ObjectType::Player) && channel(store) != old;
+    moved.then_some(ChannelChanged {
+        entity,
+        old_spell: old.0,
+        old_object: old.1,
+    })
 }
 
 /// Apply a descriptor update the way the drain does. The first one must be
@@ -358,8 +377,11 @@ pub(crate) fn merge_store_fields(
 pub(crate) fn apply_fields_for_test(world: &mut World, entity: Entity, delta: ObjectFields) {
     let guid = world.get::<Guid>(entity).map_or(0, |g| g.0);
     let mut edges = Vec::new();
+    let mut channel = None;
     match world.get_mut::<ObjectStore>(entity) {
-        Some(mut store) => merge_store_fields(&mut store.0, delta, entity, guid, |e| edges.push(e)),
+        Some(mut store) => {
+            channel = merge_store_fields(&mut store.0, delta, entity, guid, |e| edges.push(e));
+        }
         None => {
             assert!(
                 delta.created_as().is_some(),
@@ -371,6 +393,10 @@ pub(crate) fn apply_fields_for_test(world: &mut World, entity: Entity, delta: Ob
     world
         .resource_mut::<Messages<FieldChanged>>()
         .write_batch(edges);
+    if let Some(channel) = channel {
+        // Only a rig that reads it registers it.
+        world.write_message(channel);
+    }
 }
 
 /// Our own character's entity (guid == [`SelfGuid`]): identity, not what we steer ([`Embodied`]).
@@ -639,11 +665,7 @@ impl Objects<'_, '_> {
 
     /// A streamed object's merged descriptor fields, found as the reference does, by guid.
     pub fn object(&self, guid: u64) -> Option<&ObjectFields> {
-        self.index
-            .0
-            .get(&guid)
-            .and_then(|&e| self.stores.get(e).ok())
-            .map(|s| &s.0)
+        self.store(guid).map(|s| &s.0)
     }
 
     /// A streamed object's descriptor store by guid.
@@ -672,6 +694,11 @@ impl Objects<'_, '_> {
         self.player()
             .and_then(|e| self.stores.get(e).ok())
             .map(|s| &s.0)
+    }
+
+    /// Our own player's descriptor store, once in the world.
+    pub(crate) fn player_store(&self) -> Option<&ObjectStore> {
+        self.player().and_then(|e| self.stores.get(e).ok())
     }
 
     /// An item object's countdown cells.
@@ -3194,12 +3221,10 @@ pub(crate) enum ServerSoundKind {
     },
 }
 
-/// `SMSG_TEXT_EMOTE` or `SMSG_EMOTE`; an unstreamed performer is dropped (voice needs its race
-/// and sex).
+/// `SMSG_TEXT_EMOTE` or `SMSG_EMOTE`, for the unit's animation; a text emote's voice follows its
+/// chat line instead ([`crate::sound::TextEmoteSound`]).
 #[derive(Message, Clone, Copy)]
 pub(crate) struct EmoteMessage {
-    /// The performer's wire guid, known even while its entity has not streamed.
-    pub(crate) guid: u64,
     pub(crate) source: Option<Entity>,
     pub(crate) kind: EmoteKind,
     /// Its `PlaySeq` stamp, in packet order.
@@ -3208,8 +3233,8 @@ pub(crate) struct EmoteMessage {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EmoteKind {
-    /// An `EmotesText.dbc` id and the voice file the sender picked, `-1` the normal pick.
-    Text { text_id: u32, file_index: i32 },
+    /// An `EmotesText.dbc` id.
+    Text { text_id: u32 },
     /// An `Emotes.dbc` id (its `EventSoundID`).
     Anim(u32),
 }

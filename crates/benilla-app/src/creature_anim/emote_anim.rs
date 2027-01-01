@@ -164,10 +164,7 @@ mod tests {
     fn only_anim_kind_resolves_and_only_through_the_catalog() {
         let lookup = |id: u32| if id == 3 { Some(66) } else { None };
         assert_eq!(resolve_anim_emote(EmoteKind::Anim(3), lookup), Some(66));
-        let text = EmoteKind::Text {
-            text_id: 101,
-            file_index: 0,
-        };
+        let text = EmoteKind::Text { text_id: 101 };
         assert_eq!(resolve_anim_emote(text, lookup), None);
         // An id the catalog lacks (AnimID 0 included) stays `None`.
         assert_eq!(resolve_anim_emote(EmoteKind::Anim(999), lookup), None);
@@ -373,7 +370,6 @@ mod tests {
             .id();
         let emote = |app: &mut App| {
             app.world_mut().write_message(EmoteMessage {
-                guid: 7,
                 source: Some(unit),
                 kind: EmoteKind::Anim(WAVE),
                 seq: 1,

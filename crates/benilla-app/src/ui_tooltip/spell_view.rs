@@ -46,8 +46,12 @@ impl TooltipTables<'_> {
 pub(crate) enum ViewCaster<'a> {
     /// The active player ([`ViewCtx::store`]), selector 0.
     Player,
-    /// Selector 1: the player's charm, else its summon, `None` when neither is streamed.
+    /// Selector 1: the pet the pet bar names (`0x5d3390(0)`, `0x623984`-`0x6239a1`), `None` when it
+    /// is not streamed.
     Pet(Option<&'a benilla_protocol::ObjectFields>),
+    /// Selector 2 (`0x7ff073`): the inspect target (`0x623951`-`0x623979`), `None` when no unit is
+    /// held; its spell rank is the active player's only when it is our own object (`0x6dc1e9`).
+    Inspect(Option<&'a benilla_protocol::ObjectFields>),
 }
 
 impl ViewCaster<'_> {
@@ -96,8 +100,8 @@ pub(crate) struct ViewCtx<'a, 'w, 's> {
     pub(crate) known: &'a std::collections::BTreeSet<u32>,
     /// The player's auras, which a description's `$?a` reads.
     pub(crate) auras: Option<&'a crate::unit_auras::UnitAuras>,
-    /// The caster's auras: the player's, or the pet's when the view is the pet's: the form line's
-    /// type-275 waiver reads them (`0x7283a0`).
+    /// The caster's auras: the player's, the pet's on a pet view or the inspect target's on an
+    /// inspect view: the form line's type-275 waiver reads them (`0x7283a0`).
     pub(crate) caster_auras: Option<&'a crate::unit_auras::UnitAuras>,
     /// The expression operands off the player's fields, this frame's.
     pub(crate) operands: &'a crate::spell::text_caster::Operands,
@@ -115,15 +119,30 @@ pub(crate) fn build_view(
     let d = spells.catalog.get(spell_id)?;
     let form = vctx.form;
     let caster = vctx.caster;
-    // The `$`-tokens' level, by the view's caster selector.
+    let active_guid = vctx.store.and_then(|s| s.0.object_guid());
+    let is_active = |unit: Option<&benilla_protocol::ObjectFields>| {
+        matches!(
+            (unit.and_then(|u| u.object_guid()), active_guid),
+            (Some(a), Some(b)) if a == b
+        )
+    };
+    let inspect_is_active = match caster {
+        ViewCaster::Inspect(unit) => is_active(unit),
+        _ => false,
+    };
+    let player_skill = |id| {
+        let (race, class) = crate::spell::race_class(vctx.store);
+        let line = vctx
+            .skill_lines
+            .and_then(|c| c.spell_to_line(id, race, class));
+        line.map_or(0, |line| crate::spell::skill_line_value(vctx.store, line))
+    };
+    // The `$`-tokens' level, by the view's caster selector; an inspected player other than us
+    // reads every skill slot as 0 (`0x6dc1e9`).
     let skill = |id| match caster {
-        ViewCaster::Player => {
-            let (race, class) = crate::spell::race_class(vctx.store);
-            let line = vctx
-                .skill_lines
-                .and_then(|c| c.spell_to_line(id, race, class));
-            line.map_or(0, |line| crate::spell::skill_line_value(vctx.store, line))
-        }
+        ViewCaster::Player => player_skill(id),
+        ViewCaster::Inspect(unit) if is_active(unit) => player_skill(id),
+        ViewCaster::Inspect(_) => 0,
         ViewCaster::Pet(pet) => ViewCaster::pet_skill_value(pet),
     };
     let lookup = |id| spells.catalog.get(spells.for_difficulty(id));
@@ -131,22 +150,39 @@ pub(crate) fn build_view(
     let home_area = || home;
     // `$g`/`$G` read the active player's gender byte, a pet view's too.
     let gender = || vctx.store.and_then(|s| s.0.unit_gender()).unwrap_or(0);
-    // The caster's skill level for this spell: the level the cost's and the cast time's per-level
-    // terms read.
-    let pet_level = |pet| d.skill_level(ViewCaster::pet_skill_value(pet));
-    // `$c` reads the view's caster's cost, as the cost cell does.
+    // The caster's spell rank over five for a display's per-level terms: `0x7ff070`'s three
+    // selectors, an inspect target's own object reading the active player's skills (`0x6dc1e9`).
+    let caster_level = |def: &benilla_formats::SpellDisplay, id: u32| match caster {
+        ViewCaster::Player => crate::spell::player_spell_level(
+            def,
+            id,
+            vctx.store,
+            vctx.skill_lines,
+            Some(&spells.catalog),
+            Some(vctx.items),
+        ),
+        ViewCaster::Pet(pet) => def.skill_level(ViewCaster::pet_skill_value(pet)),
+        ViewCaster::Inspect(unit) => crate::spell::inspect_spell_level(
+            def,
+            id,
+            unit,
+            vctx.store,
+            vctx.skill_lines,
+            Some(&spells.catalog),
+            Some(vctx.items),
+        ),
+    };
+    // `$c` reads the view's caster's cost, as the cost cell does (`0x623bb9`).
     let text_cost = |t: &benilla_formats::SpellDisplay| match caster {
         ViewCaster::Player => vctx
             .store
             .map_or(t.mana_cost, |s| usable::power_cost(t, s, vctx.spell_mods))
             as i32,
         ViewCaster::Pet(pet) => pet.map_or(-1, |p| {
-            usable::power_cost_at(
-                t,
-                p,
-                t.skill_level(ViewCaster::pet_skill_value(Some(p))),
-                vctx.spell_mods,
-            ) as i32
+            usable::power_cost_at(t, p, caster_level(t, t.id), vctx.spell_mods) as i32
+        }),
+        ViewCaster::Inspect(unit) => unit.map_or(-1, |u| {
+            usable::power_cost_at(t, u, caster_level(t, t.id), vctx.spell_mods) as i32
         }),
     };
     let text_caster = vctx
@@ -191,7 +227,10 @@ pub(crate) fn build_view(
             .store
             .map_or(d.mana_cost, |s| usable::power_cost(d, s, vctx.spell_mods)),
         ViewCaster::Pet(pet) => pet.map_or(0, |p| {
-            usable::power_cost_at(d, p, pet_level(Some(p)), vctx.spell_mods)
+            usable::power_cost_at(d, p, caster_level(d, spell_id), vctx.spell_mods)
+        }),
+        ViewCaster::Inspect(unit) => unit.map_or(0, |u| {
+            usable::power_cost_at(d, u, caster_level(d, spell_id), vctx.spell_mods)
         }),
     };
     // The spell's `PowerDisplay.dbc` row and the power's name from its tag (`0x6238a0`).
@@ -252,9 +291,15 @@ pub(crate) fn build_view(
                 target: None,
                 attack_target: vctx.attack_target,
             };
+            let mut range_caster = vctx.range_caster;
+            // `0x7ff480` reads the caster's own ranged-slot item; an inspected player other than
+            // us holds no item in its bag, so our ranged-mod range cannot apply.
+            if matches!(caster, ViewCaster::Inspect(_)) && !inspect_is_active {
+                range_caster.player = false;
+            }
             let (min, max) = vctx
                 .spell_mods
-                .min_max_range(d, row, vctx.range_caster, targets)?;
+                .min_max_range(d, row, range_caster, targets)?;
             if max <= 0.0 {
                 return None;
             }
@@ -269,18 +314,24 @@ pub(crate) fn build_view(
             keyed(vctx.get, "SPELL_RANGE", &[Arg::S(&yards)])
         })
         .flatten();
-    // The cast line: its gate also omits it for a TRADE_SKILL or ATTACK `Effect[0]`; then the
-    // ladder over the cast-time getter with selector 1, unclamped, where a negative time is
-    // "Instant cast" and a zero one is "Instant cast" only for a mana spell with a cost.
+    // No cast line for a TRADE_SKILL or ATTACK `Effect[0]`, a passive or a craft spell (`0x624432`-`0x624457`).
+    // Else the unclamped time: negative is "Instant cast", zero only for a mana spell with a cost.
     let cast_time = if d.tooltip_omits_cast_line() {
         None
     } else {
-        // The cast-time getter takes the selector too, and its level term is the skill level's.
-        let level = match caster {
-            ViewCaster::Player => vctx.store.and_then(|s| s.0.unit_level()).unwrap_or(0),
-            ViewCaster::Pet(pet) => pet_level(pet),
-        };
-        let base = spells.cast_time_unclamped_ms(d, level, vctx.spell_mods);
+        // The cast-time getter takes the selector too: its level is `0x7ff070`'s, the player's
+        // spell rank over five or the pet's level, and `is_pet` picks the pet arm and skips the
+        // ranged weapon scale (`0x7ff2ab`).
+        let is_pet = matches!(caster, ViewCaster::Pet(_));
+        let level = caster_level(d, spell_id);
+        let facts = crate::spell::CastTimeCaster::gather(
+            level,
+            is_pet,
+            vctx.store,
+            &|g| vctx.objects.object(g),
+            Some(vctx.items),
+        );
+        let base = spells.cast_time(d, vctx.spell_mods, &facts, true);
         // `%.3g` templates: the seconds go over as a real.
         if base > 0 {
             let (key, v) = if base >= 60_000 {
@@ -350,7 +401,7 @@ pub(crate) fn build_view(
         .flatten();
     // No caster unit passes the form test; a spell with no stance mask fails it for every form,
     // and an aura of type 275 naming the spell passes it (`0x7283a0`).
-    let form_met = matches!(caster, ViewCaster::Pet(None))
+    let form_met = matches!(caster, ViewCaster::Pet(None) | ViewCaster::Inspect(None))
         || (form != 0 && d.stances & (1u32 << (u32::from(form) - 1)) != 0)
         || crate::spell::aura_waiver::ignores_shapeshift(vctx.caster_auras, &spells.catalog, d);
     // The required-item line: a mask is named whole by `ItemSubClassMask.dbc` before its subclasses

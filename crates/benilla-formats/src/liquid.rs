@@ -315,17 +315,16 @@ pub(crate) fn build_mh2o_mesh(
 }
 
 impl LiquidMesh {
-    /// Drop the cells `keep` rejects (indexed like [`Self::wet`]) and rebuild [`Self::indices`];
-    /// the vertex grid stays whole. Applies [`Self::shared`] once the model has every group.
+    /// Draw only the wet cells `keep` accepts (indexed like [`Self::wet`]): rebuild
+    /// [`Self::indices`]. The vertex grid and [`Self::wet`] stay whole, as every group's liquid
+    /// query reads its own MLIQ (`0x7c8360`). Applies [`Self::shared`] once the model has every
+    /// group.
     pub fn retain_cells(&mut self, keep: impl Fn(usize) -> bool) {
         let (cols, rows) = (self.grid[0] as usize, self.grid[1] as usize);
         let (xt, yt) = (cols.saturating_sub(1), rows.saturating_sub(1));
         let mut dropped = false;
         for c in 0..self.wet.len() {
-            if self.wet[c] && !keep(c) {
-                self.wet[c] = false;
-                dropped = true;
-            }
+            dropped |= self.wet[c] && !keep(c);
         }
         if !dropped {
             return;
@@ -333,7 +332,7 @@ impl LiquidMesh {
         self.indices.clear();
         for ty in 0..yt {
             for tx in 0..xt {
-                if !self.wet[ty * xt + tx] {
+                if !self.wet[ty * xt + tx] || !keep(ty * xt + tx) {
                     continue;
                 }
                 let tl = (ty * cols + tx) as u32;

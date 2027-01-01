@@ -130,7 +130,7 @@ pub(super) fn held_count(model: &super::Model, item: &CursorItem) -> u32 {
         .map_or(1, |s| s.count.max(1))
 }
 
-/// A spell payload, mode 3, from `PickupSpell` on the player's spellbook.
+/// A spell payload, mode 3, from `PickupSpell` on the player's spellbook, a companion pickup or a learn's placement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CursorSpell {
     pub book_slot: u32,
@@ -779,6 +779,31 @@ impl super::UiScript {
         if holds {
             clear_cursor(&mut self.model_mut());
         }
+    }
+
+    /// A learned first rank's placement: the spell onto the cursor through its setter (`0x542ddd` -> `0x520960`), which leaves the cursor alone for a spell with no `icon` (`0x5209ff`), then `PlaceAction` on the 1-based `action` (`0x542de3` -> `0x5ab120`).
+    pub fn place_learned_spell(&mut self, spell_id: u32, icon: Option<String>, action: u32) {
+        let mut changed = Vec::new();
+        let placed = {
+            let mut model = self.model_mut();
+            if let Some(texture) = icon.filter(|i| !i.is_empty()) {
+                set_cursor(
+                    &mut model,
+                    CursorPayload::Spell(CursorSpell {
+                        book_slot: 0,
+                        book_type: "spell".to_string(),
+                        spell_id,
+                        texture: Some(texture),
+                        passive: false,
+                    }),
+                );
+            }
+            bar::place_action(&mut model, action, &mut changed)
+        };
+        if let Err(line) = placed {
+            super::ui_errors::show_line_now(self.lua(), line);
+        }
+        super::action_slots::signal_all(self.lua(), changed);
     }
 
     /// The object click's clear (`0x527870`): only a virtual item clears (`0x527873` ->

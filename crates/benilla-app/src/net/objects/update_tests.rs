@@ -305,6 +305,44 @@ fn a_unit_revived_at_no_health_dies_once() {
     }
 }
 
+/// The channel's handler is the type's (`0x741f50`), so an update that revives a unit runs it once
+/// for a channel that moved while it was parked, and not at all for one that did not.
+#[test]
+fn a_unit_revived_on_another_channel_reports_it_once() {
+    use crate::net::ChannelChanged;
+    use benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL;
+    for (by_create, now) in [(true, 6), (false, 6), (true, 5), (false, 5)] {
+        let mut app = world();
+        let w = app.world_mut();
+        let values = |spell| SessionEvent::ObjectValues {
+            guid: MOB,
+            fields: ObjectFields::from_pairs(&[(FIELD_UNIT_CHANNEL_SPELL, spell)]),
+        };
+        dispatch(w, vec![values(5)]);
+        w.resource_mut::<Messages<ChannelChanged>>().clear();
+        dispatch(w, vec![SessionEvent::ObjectsRemoved(vec![MOB])]);
+        let block = if by_create {
+            let fields = &[(FIELD_OBJECT_TYPE, 0x9), (FIELD_UNIT_CHANNEL_SPELL, now)];
+            create(MOB, EntityKind::Unit, [20.0, 5.0, 0.0], fields)
+        } else {
+            values(now)
+        };
+        dispatch(w, vec![block, SessionEvent::ObjectUpdateEnd]);
+        let entity = entity(w, MOB).expect("revived");
+        let told: Vec<_> = w
+            .resource_mut::<Messages<ChannelChanged>>()
+            .drain()
+            .collect();
+        let once = ChannelChanged {
+            entity,
+            old_spell: 5,
+            old_object: None,
+        };
+        let want = if now == 5 { vec![] } else { vec![once] };
+        assert_eq!(told, want, "create: {by_create}, now {now}");
+    }
+}
+
 /// A unit revived alive, or one parked dead, runs no death, and until the update's end its base
 /// takes no re-pick (`0x7385dd`); past it a values block re-picks again.
 #[test]

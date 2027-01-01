@@ -332,35 +332,21 @@ fn is_recipe(spells: Option<&Spells>, spell_id: u32) -> bool {
 /// The tutorial a live learn into a tab raises after its flash (`0x542d1b`).
 const LEARN_TUTORIAL: u32 = 0x27;
 
-/// A live learn's first-rank placement on `page`'s first empty button, after the book's listeners (`0x542dc1`-`0x542de3`, `0x5aae80`).
+/// A live learn's first-rank placement on `page`'s first empty button, after the book's listeners: the spell through the cursor and `PlaceAction` (`0x542dc0`-`0x542de3`).
 fn learn_place_step(world: &mut World, spell_id: u32, page: u8) {
-    let Some(net) = world
-        .get_resource::<NetCommands>()
-        .map(|n| NetCommands(n.0.clone()))
+    let Some(slot) = world
+        .get_resource::<crate::ui_action::ActionSlots>()
+        .and_then(|bar| learn_place::first_empty_slot(bar, page))
     else {
         return;
     };
-    let Some(mut bar) = world.get_resource_mut::<crate::ui_action::ActionSlots>() else {
-        return;
-    };
-    if let Some(slot) = place_first_rank(&mut bar, spell_id, page, &net) {
-        crate::ui_script::live::in_turn(world, move |world| {
-            crate::ui_action::slots::slot_changed(world, slot)
-        });
-    }
-}
-
-/// The placement's write on `page`'s first empty button (`0x542dc0`-`0x542de3`): the slot written.
-fn place_first_rank(
-    bar: &mut crate::ui_action::ActionSlots,
-    spell_id: u32,
-    page: u8,
-    net: &NetCommands,
-) -> Option<u8> {
-    let slot = learn_place::first_empty_slot(bar, page)?;
+    let icon = world
+        .get_resource::<Spells>()
+        .and_then(|s| s.catalog.get(spell_id)?.icon.clone());
     info!("net: learned spell {spell_id} placed on bar slot {slot} (page {page})");
-    let packed = spell_id | (u32::from(ACTION_KIND_SPELL) << 24);
-    bar.write_slot(slot, packed, net).then_some(slot)
+    crate::ui_script::live::with_live_world(world, |script| {
+        script.place_learned_spell(spell_id, icon, u32::from(slot) + 1);
+    });
 }
 
 fn on_spell_removed(In(ev): In<SessionEvent>, mut l: Lifecycle, commands: Commands) {
@@ -3804,7 +3790,7 @@ mod tests {
         );
     }
 
-    /// [`learned_spell`] then its first-rank placement, as the handler runs it after the book update.
+    /// [`learned_spell`] then its first-rank slot write, for the registrar's gates and page.
     #[allow(clippy::too_many_arguments)]
     fn learn_and_place(
         spell_id: u32,
@@ -3826,8 +3812,9 @@ mod tests {
             net,
             summons,
         );
-        if let Some(page) = page {
-            place_first_rank(bar, spell_id, page, net);
+        // The bar's side of the step's drop; the cursor's is the VM's.
+        if let Some(slot) = page.and_then(|p| learn_place::first_empty_slot(bar, p)) {
+            bar.write_slot(slot, spell_id, net);
         }
     }
 

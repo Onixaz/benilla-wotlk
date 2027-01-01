@@ -945,7 +945,8 @@ fn net_entity_of(
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct GoGateInputs<'w, 's> {
     pub(crate) templates: Res<'w, crate::go_templates::GameObjectTemplates>,
-    pub(crate) factions: Option<Res<'w, super::ring::Factions>>,
+    factions: Option<Res<'w, super::ring::Factions>>,
+    reputations: Option<Res<'w, crate::net::Reputations>>,
     pub(crate) destructibles: Option<Res<'w, crate::entities::destructible::Destructibles>>,
     locks: Option<Res<'w, crate::go_templates::Locks>>,
     objects: crate::net::Objects<'w, 's>,
@@ -954,6 +955,20 @@ pub(crate) struct GoGateInputs<'w, 's> {
 }
 
 impl GoGateInputs<'_, '_> {
+    /// The reaction of the GameObject whose fields are `store` (`0x70edd0`).
+    fn reaction(&self, store: &ObjectStore, self_store: Option<&ObjectStore>) -> u8 {
+        let empty = crate::net::Reputations::default();
+        let creator = store.0.gameobject_created_by();
+        super::ring::gameobject_reaction(
+            self.factions.as_deref(),
+            self.reputations.as_deref().unwrap_or(&empty),
+            super::party_of(self.group.as_deref()),
+            creator.and_then(|g| self.objects.store(g)),
+            store.0.gameobject_faction(),
+            self_store,
+        )
+    }
+
     /// The use check's inputs beyond the descriptor of the GameObject `guid`, whose fields are
     /// `store`.
     fn overrides(
@@ -1189,11 +1204,7 @@ pub(super) fn update_hover(
             store.0.gameobject_flags(),
             store.0.gameobject_dynamic_flags(),
             tmpl.map(|t| t.mouseover_column(objects.gate.destructibles.as_deref())),
-            crate::target::cursor_mode::go_reaction(
-                objects.gate.factions.as_deref(),
-                store.0.gameobject_faction(),
-                self_store,
-            ),
+            Some(objects.gate.reaction(store, self_store)),
             objects.gate.overrides(store, guid, self_store),
         ) {
             return false;
@@ -1390,11 +1401,7 @@ pub(super) fn update_hover(
                 let net = resolve_net(part);
                 // Usable (`0x70ba00`) 1, else 0. A store not yet streamed reads usable.
                 let group = objects.stores.get(net).map_or(1, |s| {
-                    let reaction = crate::target::cursor_mode::go_reaction(
-                        objects.gate.factions.as_deref(),
-                        s.0.gameobject_faction(),
-                        self_store,
-                    );
+                    let reaction = Some(objects.gate.reaction(s, self_store));
                     let go_guid = objects.guids.get(net).ok().map(|g| g.0);
                     let overrides = objects.gate.overrides(s, go_guid, self_store);
                     u32::from(crate::target::cursor_mode::go_highlightable(
@@ -2924,6 +2931,44 @@ mod tests {
     fn both_picks(world: &mut World) -> (Hovered, HoveredObject) {
         let hovered = pick_under(world, None);
         (hovered, *world.resource::<HoveredObject>())
+    }
+
+    /// The highlight test takes a GameObject's creator's reaction ahead of its own faction's
+    /// (`0x70edd0`): a chest of our faction a hostile creature made is no mouseover.
+    #[test]
+    fn a_gameobject_of_a_hostile_creator_is_not_hovered() {
+        use benilla_protocol::field::{
+            FIELD_GAMEOBJECT_BYTES_1, FIELD_GAMEOBJECT_CREATED_BY, FIELD_GAMEOBJECT_FACTION,
+            FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE,
+        };
+        for (creator_template, hovered) in [(Some(2), false), (Some(1), true), (None, true)] {
+            let mut world = unit_pick_world();
+            let chest = object_at(&mut world, 20, Vec3::ZERO);
+            world.entity_mut(chest).insert(ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (FIELD_GAMEOBJECT_BYTES_1, 3 << 8),
+                    (FIELD_GAMEOBJECT_FACTION, 1),
+                    (FIELD_GAMEOBJECT_CREATED_BY, 30),
+                ]),
+            ));
+            if let Some(template) = creator_template {
+                let fields = [
+                    (FIELD_OBJECT_TYPE, 0x9),
+                    (FIELD_UNIT_FACTIONTEMPLATE, template),
+                ];
+                let creator = world
+                    .spawn(ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+                        &fields,
+                    )))
+                    .id();
+                world
+                    .resource_mut::<crate::net::GuidIndex>()
+                    .0
+                    .insert(30, creator);
+            }
+            let (_, go) = both_picks(&mut world);
+            assert_eq!(go.target, hovered.then_some(chest), "{creator_template:?}");
+        }
     }
 
     /// A unit and a GameObject on one ray: the one pick (`0x4f9550`) names the nearer alone, so

@@ -1010,6 +1010,39 @@ fn the_tooltip_gates_read_effect_and_mask() {
         ..Default::default()
     };
     assert!(trade_skill.tooltip_omits_cast_line());
+    // The craft flag (`0x6239ae`): `Attributes & 0x20` and effect 53, 24, 157 or 59 in any slot.
+    for effect in [53u32, 24, 157, 59] {
+        for slot in 0..3 {
+            let mut effects = [0u32; 3];
+            effects[slot] = effect;
+            let craft = SpellDisplay {
+                attributes: 0x20,
+                effects,
+                ..Default::default()
+            };
+            assert!(
+                craft.tooltip_omits_cast_line(),
+                "0x20 with effect {effect} in slot {slot}"
+            );
+        }
+        let mut effects = [0u32; 3];
+        effects[0] = effect;
+        let bare = SpellDisplay {
+            effects,
+            ..Default::default()
+        };
+        assert!(
+            !bare.tooltip_omits_cast_line(),
+            "effect {effect} without 0x20"
+        );
+    }
+    // `Attributes & 0x20` alone is not the craft flag: the effect must be a craft one.
+    let tradeskill_only = SpellDisplay {
+        attributes: 0x20,
+        effects: [6, 0, 0],
+        ..Default::default()
+    };
+    assert!(!tradeskill_only.tooltip_omits_cast_line());
 }
 
 /// The weapon auto-pick family (`Attributes & 0x200`): for a player caster the cast binds an
@@ -1843,4 +1876,40 @@ fn real_spell_catalog_reads_spell_priority() {
 
     assert_eq!(cat.get(52987).expect("Penance").priority, 50);
     assert_eq!(cat.get(61451).expect("Flying Carpet").priority, 0);
+}
+
+/// `0x6e0340`: each weapon subclass maps to its passive `EquippedItemClass` 2 proficiency spell
+/// with a single-bit subclass mask, the subclasses with no such spell reading 0.
+#[test]
+fn real_weapon_proficiency_spells_fill_the_weapon_skill_table() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let cat = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
+    for (sub, id) in [
+        (0u32, 196u32),
+        (2, 264),
+        (7, 201),
+        (15, 1180),
+        (18, 5011),
+        (19, 5009),
+    ] {
+        assert_eq!(cat.weapon_skill_spell(sub), id, "subclass {sub}");
+    }
+    for sub in [9u32, 11, 12, 17] {
+        assert_eq!(cat.weapon_skill_spell(sub), 0, "subclass {sub}");
+    }
+    for sub in 0..32u32 {
+        let id = cat.weapon_skill_spell(sub);
+        if id == 0 {
+            continue;
+        }
+        let d = cat.get(id).expect("the proficiency spell's row");
+        assert!(d.passive, "{id} is passive");
+        assert_eq!(d.equipped_item_class, 2, "{id} is a weapon spell");
+        assert_eq!(
+            d.equipped_item_subclass_mask,
+            1 << sub,
+            "{id} names subclass {sub} alone"
+        );
+    }
 }
