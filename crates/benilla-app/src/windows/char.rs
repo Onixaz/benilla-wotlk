@@ -117,18 +117,15 @@ impl Plugin for UiCharPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SkillInfo>()
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
-            .add_systems(PostUpdate, sync_char_booth.in_set(RenderStep::UiRender))
-            // After the UI shutdown's `PLAYER_LEAVING_WORLD` and `PLAYER_LOGOUT` (`0x529160`: `0x528f00`, then `0x5291c2`).
-            .add_systems(
-                OnExit(benilla_session::char_select::ClientState::InWorld),
-                free_skills.after(crate::ui_host::script::end_ui_session),
-            );
+            .add_systems(PostUpdate, sync_char_booth.in_set(RenderStep::UiRender));
     }
 }
 
 /// The game shutdown's free of the skill list (`0x5cd3a0`).
-fn free_skills(mut list: ResMut<SkillInfo>) {
-    *list = SkillInfo::default();
+pub(crate) fn free_skills(world: &mut World) {
+    if let Some(mut list) = world.get_resource_mut::<SkillInfo>() {
+        *list = SkillInfo::default();
+    }
 }
 
 /// The yaw `CharacterModelFrame` draws onto the booth, read each frame as the shown model frame renders (`0x960240`; a hidden frame leaves the render, `0x49187b`), the facing its rotate buttons write (`0x9606e0`); written only on change, so the booth is not marked changed every frame.
@@ -878,7 +875,7 @@ fn inventory_slot(
             quality,
             name,
             link,
-            // No click or drag path reaches the ammo slot: nothing locks it.
+            // Ammo has no item object to lock.
             locked: false,
             equip,
             bar_placeable: false,

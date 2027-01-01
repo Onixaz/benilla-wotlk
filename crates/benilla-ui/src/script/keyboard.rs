@@ -5,7 +5,8 @@
 //! Each walk tests its own bit (`0x48f6b1`), which Lua `SetScript` leaves alone (`0x49ed6a`).
 //!
 //! The focused EditBox is a frame in the same walk, consuming through its own vtable, so a
-//! keyboard frame in a higher stratum pre-empts it and one in a lower stratum does not. A key no
+//! keyboard frame in a higher stratum pre-empts it and one in a lower stratum does not, PRINTSCREEN
+//! aside, which the box declines ([`super::editbox::declines_key`]). A key no
 //! frame consumes falls through to the editbox routing, focus acquisition included.
 //!
 //! A key-up goes only to the frame that took that key's press (`0x494490`), which runs `OnKeyUp`
@@ -197,7 +198,7 @@ pub(super) fn frame_key_input(lua: &Lua, key: &str) -> bool {
             let model = lua
                 .app_data_ref::<crate::script::ModelCell>()
                 .expect("model app_data");
-            if model.focused_editbox == Some(h) {
+            if model.focused_editbox == Some(h) && !super::editbox::declines_key(key) {
                 return false; // the box's chord path owns this key
             }
         }

@@ -11,7 +11,7 @@ use benilla_world::rig_anim::{AnimPlayer, SceneMover};
 use benilla_world::scene_list::ModelReach;
 use benilla_world::world_unit::ObjectHidden;
 
-use super::spell_fx::{attach_effect_visuals, release_root, EffectHost, FxMaterials};
+use super::spell_fx::{attach_effect_visuals, release_root, update_clock, EffectHost, FxMaterials};
 use super::{GameObjects, MapLinks};
 use crate::game_world::go_templates::GameObjectTemplates;
 use crate::player::Player;
@@ -63,7 +63,13 @@ pub(super) struct PreviewModel {
 }
 
 /// Drops the preview and its model with the world (`0x8074ef`-`0x80751c`).
-pub(super) fn clear_placement_preview(
+pub(crate) fn leave_world(world: &mut World) {
+    if world.contains_resource::<PlacementPreview>() {
+        crate::ui_host::script_calls::step_ran(world.run_system_cached(clear_placement_preview));
+    }
+}
+
+fn clear_placement_preview(
     mut commands: Commands,
     mut preview: ResMut<PlacementPreview>,
     mut emitters: Query<&mut benilla_world::particles::ParticleEmitter>,
@@ -225,7 +231,7 @@ pub(super) fn attach_placement_preview(
             false,
             EffectHost {
                 room_lit: true,
-                arm_clock_ms: Some(time.elapsed().saturating_sub(time.delta()).as_millis() as i64),
+                arm_clock: Some(update_clock(&time, None)),
                 ..default()
             },
             None,
@@ -438,7 +444,7 @@ mod tests {
                 r.step();
             }),
             ("world leave", |r| {
-                r.world.run_system_once(clear_placement_preview).unwrap();
+                leave_world(&mut r.world);
             }),
         ];
         for (name, end) in ends {

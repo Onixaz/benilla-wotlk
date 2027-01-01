@@ -556,6 +556,16 @@ impl WorldMapState {
         }
     }
 
+    /// A vehicle's point as `0x54c592`-`0x54c5da` tests it: none on the world sheet, where
+    /// `0x544140` returns false (`0x5441ff`), and none with a coordinate within 2^-22 of 0.
+    pub(crate) fn vehicle_point(&self, p: WorldMapPoint) -> Option<(f32, f32)> {
+        if self.selection.continent == -1 {
+            return None;
+        }
+        let (u, v) = self.project(p).0;
+        (u.abs() >= 2.0 * f32::EPSILON && v.abs() >= 2.0 * f32::EPSILON).then_some((u, v))
+    }
+
     /// A unit's blip (`0x5444f0`): the projection, hidden on the Outland flag.
     pub(crate) fn blip(&self, p: Option<WorldMapPoint>) -> (f32, f32) {
         match p.map(|p| self.project(p)) {

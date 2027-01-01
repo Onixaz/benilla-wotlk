@@ -386,8 +386,8 @@ pub(super) type BlipInputs<'w, 's> = (
     VehicleInputs<'w, 's>,
 );
 
-/// The vehicle pass's inputs: the streamed vehicles, their tables, our own seat, and a scratch
-/// list kept across frames.
+/// The vehicle pass's inputs: the streamed vehicles, their tables, our own seat, a scratch list
+/// kept across frames, and the battlefield vehicle list with the guids it names.
 pub(super) type VehicleInputs<'w, 's> = (
     Query<
         'w,
@@ -401,6 +401,8 @@ pub(super) type VehicleInputs<'w, 's> = (
     Res<'w, crate::units::vehicle::VehicleTables>,
     Query<'w, 's, &'static crate::units::vehicle::Passenger, With<SelfPlayer>>,
     Local<'s, Vec<TrackedVehicle>>,
+    Res<'w, crate::units::vehicle::TrackedVehicles>,
+    Res<'w, benilla_session::net::GuidIndex>,
 );
 
 /// Every streamed object the classifier considers; our own avatar is the arrow, never a dot.

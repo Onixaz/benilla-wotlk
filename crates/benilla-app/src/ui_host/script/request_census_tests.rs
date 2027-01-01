@@ -3,7 +3,10 @@
 //! accessor here holds one: each is listed in [`NOT_REQUESTS`] with why it is no queue between Lua
 //! and the engine, and a new one fails [`the_request_queues_only_shrink`] until it is argued the
 //! same way or cites the 12340 queue it matches (the unique signals, `0x615020`/`0x614760`); a
-//! model field a borrow's end empties is held to [`DROP_HANDS_ON`] the same way.
+//! model field a borrow's end empties is held to [`DROP_HANDS_ON`] the same way. A Bevy message can
+//! carry a request as well, so each message type of this crate is either a request's, listed in
+//! [`MESSAGE_REQUESTS`] with the issue that runs it in its call, or argued in
+//! [`MESSAGES_OF_NO_REQUEST`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -165,7 +168,7 @@ fn test_only_modules(root: &Path) -> BTreeSet<PathBuf> {
 }
 
 /// The production text of every file under `root` the player build compiles, by path.
-fn production_files(root: &Path) -> Vec<(PathBuf, String)> {
+pub(crate) fn production_files(root: &Path) -> Vec<(PathBuf, String)> {
     let tests = test_only_modules(root);
     rust_files(root)
         .into_iter()
@@ -181,6 +184,11 @@ fn production_files(root: &Path) -> Vec<(PathBuf, String)> {
             (f, text)
         })
         .collect()
+}
+
+/// The session crate's sources, which declare the packets' messages.
+pub(crate) fn session_src_dir() -> PathBuf {
+    src_dir().join("../../benilla-session/src")
 }
 
 /// Every accessor in benilla-ui's production files, as [`drains_in`] finds them.
@@ -536,5 +544,235 @@ fn no_borrow_end_hands_on_a_new_field() {
     assert!(
         DROP_HANDS_ON.windows(2).all(|w| w[0].0 < w[1].0),
         "DROP_HANDS_ON is sorted"
+    );
+}
+
+/// The messages that carry a request 12340 runs where it is made: (the message, its file, the
+/// issue that runs it there). Sorted; it only shrinks. `scripts/census-owners.sh` fails while an
+/// owner is closed.
+const MESSAGE_REQUESTS: &[(&str, &str, u32)] = &[
+    ("GlueLogin", "glue/login/mod.rs", 1752),
+    ("SheathRequest", "units/creature_anim/sheath.rs", 2437),
+    ("StandStateRequest", "player.rs", 1712),
+];
+
+/// The messages that carry none, under the reason each group has: (why, the messages). Each group
+/// is sorted.
+const MESSAGES_OF_NO_REQUEST: &[(&str, &[&str])] = &[
+    (
+        "a packet's fact, written by its handler for the engine's own state; the Lua side reads live state and takes its events from the handler",
+        &[
+            "AiReactionMessage",
+            "ChannelChanged",
+            "CharActionResultMessage",
+            "CharListMessage",
+            "DestLocCast",
+            "DisconnectedMessage",
+            "DrivenCreate",
+            "DrivenMove",
+            "EmoteMessage",
+            "EnteredWorldMessage",
+            "FieldChanged",
+            "KnockBackMessage",
+            "LoginFailedMessage",
+            "LoginQueuedMessage",
+            "LoginStageMessage",
+            "MoveModeMessage",
+            "PetDismissSoundMessage",
+            "PetTalkMessage",
+            "RealmListMessage",
+            "RosterFailedMessage",
+            "SelfCreateMover",
+            "SelfMoveMessage",
+            "ServerSaidMessage",
+            "ServerSoundMessage",
+            "ServerStandState",
+            "SpeedChangeMessage",
+            "SwingMessage",
+            "TeleportMessage",
+            "WorldAuthMessage",
+            "WorldportMessage",
+        ],
+    ),
+    (
+        "the clip, sound or effect of what its writer has already done, for the one system that plays them; no Lua reads it",
+        &[
+            "AnimKitEffectAdd",
+            "AnimSoundEvent",
+            "AuraProc",
+            "BaseAnimRecompute",
+            "BodyProcPlay",
+            "CastEvent",
+            "CeilingBump",
+            "ChainProcPlay",
+            "ChannelSpellLeft",
+            "CombatTextSpawn",
+            "DeathSound",
+            "DefenseAnim",
+            "DelayedAreaKit",
+            "DisplaySwapped",
+            "EmoteAnim",
+            "GoStateDispatch",
+            "GroundBurst",
+            "HardLanding",
+            "KeyBurst",
+            "KeyKitFx",
+            "KeyPlay",
+            "KeyWound",
+            "KitEffectClear",
+            "KitPush",
+            "MissileMiss",
+            "MissileRelease",
+            "MissileSound",
+            "MissileSpawn",
+            "MountDropped",
+            "MountFlourish",
+            "NpcGreetingRequest",
+            "PrecastAnim",
+            "QueueNpcEmotes",
+            "SheathSwapMessage",
+            "SpellClang",
+            "SpellEffectClear",
+            "SpellGoTargets",
+            "SpellKitFx",
+            "SpellKitShake",
+            "SpellKitSound",
+            "StateDoneKit",
+            "SwingImpact",
+            "TextEmoteSound",
+            "TrailArm",
+            "UnansweredHit",
+            "UnitEffectClear",
+            "UnitVoicesEnd",
+            "VisionMoved",
+            "WoundAnim",
+        ],
+    ),
+    (
+        "the engine's own step to the engine: a click on the world, the barber's camera at SMSG_ENABLE_BARBER_SHOP, the world leave",
+        &[
+            "BarberView",
+            "WorldDropClick",
+            "WorldLeaveSweepMessage",
+        ],
+    ),
+    (
+        "the glue world entry's own deferral: the verb leaves the glue in state 10 (0x4d9bd0) and the glue idle's arm enters the world",
+        &["WorldEntryCommitted"],
+    ),
+    (
+        "a crate on top's, or a probe's, from a system of its own; the client runs an object's dispatcher in the call that asks (0x58ceb2)",
+        &["Interact"],
+    ),
+    (
+        "an instrument's: a probe, the debug panel, or benilla's own chat line, none of them a 12340 verb",
+        &[
+            "AssistRequest",
+            "AttackNearestRequest",
+            "LandHere",
+            "TargetByNameRequest",
+        ],
+    ),
+];
+
+/// The message types `text` declares for the player build: a `struct` or `enum` that derives
+/// `Message`.
+fn messages_in(text: &str) -> BTreeSet<String> {
+    let item = regex::Regex::new(
+        r"#\[derive\(([^)]*)\)\]\s*(?:(?://[^\n]*|#\[[^\n]*\])\s*)*(?:pub(?:\([a-z ]+\))? )?(?:struct|enum) (\w+)",
+    )
+    .expect("a valid pattern");
+    item.captures_iter(text)
+        .filter(|c| {
+            c[1].split(',')
+                .any(|d| d.trim().rsplit("::").next() == Some("Message"))
+                && !gated(&attrs_above(text, c.get(2).expect("the name").start()))
+        })
+        .map(|c| c[2].to_string())
+        .collect()
+}
+
+/// The scanner takes a message by its derive, by path or by name, and passes over another derive
+/// and a fixture's message.
+#[test]
+fn the_message_scanner_finds_a_new_message() {
+    let text = "\
+/// A request.
+#[derive(Message, Clone, Copy)]
+pub(crate) struct Asked(u64);
+
+#[derive(bevy::ecs::message::Message)]
+#[allow(dead_code)]
+/// Documented below its derive.
+enum Step {
+    One,
+}
+
+#[derive(Resource, Clone)]
+pub struct NoMessage;
+
+#[cfg(test)]
+#[derive(Message)]
+struct Fixture;
+";
+    assert_eq!(
+        messages_in(text),
+        BTreeSet::from(["Asked".to_string(), "Step".to_string()])
+    );
+}
+
+/// Every message this crate and the session's declare is listed once, as a request left to run in
+/// its call or as none; a migrated one leaves the list with its type.
+#[test]
+fn the_message_requests_only_shrink() {
+    let mut found = BTreeMap::new();
+    for root in [src_dir(), session_src_dir()] {
+        for (file, text) in production_files(&root) {
+            for name in messages_in(&text) {
+                let old = found.insert(name.clone(), rel_path(&file));
+                assert!(old.is_none(), "two messages named {name}");
+            }
+        }
+    }
+    let mut listed = BTreeMap::new();
+    for &(name, file, _) in MESSAGE_REQUESTS {
+        assert!(
+            listed.insert(name, Some(file)).is_none(),
+            "{name} listed twice"
+        );
+    }
+    for name in MESSAGES_OF_NO_REQUEST.iter().flat_map(|(_, names)| *names) {
+        assert!(listed.insert(name, None).is_none(), "{name} listed twice");
+    }
+    let new: Vec<_> = found
+        .iter()
+        .filter(|(n, _)| !listed.contains_key(n.as_str()))
+        .collect();
+    assert!(
+        new.is_empty(),
+        "new messages: one that carries a verb's request runs inside its call instead (#1392); \
+         list any other under its reason: {new:?}"
+    );
+    let gone: Vec<_> = listed
+        .iter()
+        .filter(|(n, file)| {
+            found
+                .get(**n)
+                .is_none_or(|at| file.is_some_and(|file| file != at))
+        })
+        .collect();
+    assert!(
+        gone.is_empty(),
+        "messages that left the tree or their file: strike or move them: {gone:?}"
+    );
+    assert!(
+        MESSAGE_REQUESTS.windows(2).all(|w| w[0].0 < w[1].0),
+        "MESSAGE_REQUESTS is sorted"
+    );
+    assert!(
+        MESSAGES_OF_NO_REQUEST
+            .iter()
+            .all(|(why, names)| !why.is_empty() && names.windows(2).all(|w| w[0] < w[1])),
+        "each group is sorted and has its reason"
     );
 }

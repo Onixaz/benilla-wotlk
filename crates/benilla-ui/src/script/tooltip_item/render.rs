@@ -13,6 +13,7 @@ use crate::script::{ItemTemplateView, ReqFields};
 use crate::strings::{fill, Arg};
 
 use super::names::*;
+use super::restrictions::restriction_lines;
 use super::set_count::{count_set, WornPiece};
 use super::sockets::{empty_socket, socket_lines, use_enchant_lines};
 
@@ -912,44 +913,16 @@ fn render_lines(
             add((line, WHITE))?;
         }
     }
-    if !preview
-        && v.allowable_class > 0
-        && (v.allowable_class & full_mask(&CLASS_NAMES)) != full_mask(&CLASS_NAMES)
-    {
-        let list: Vec<&str> = CLASS_NAMES
-            .iter()
-            .filter(|&&(id, _)| v.allowable_class & (1 << (id - 1)) != 0)
-            .map(|&(id, n)| crate::locale::class_name(id).unwrap_or(n))
-            .collect();
-        if !list.is_empty() {
-            let class_id = req.class_id();
-            let ok = class_id > 0 && v.allowable_class & (1 << (class_id - 1)) != 0;
-            keyed(
-                "ITEM_CLASSES_ALLOWED",
-                &[Arg::S(&list.join(", "))],
-                req_color(ok),
-                false,
-            )?;
-        }
-    }
-    if !preview
-        && v.allowable_race > 0
-        && (v.allowable_race & full_mask(&RACE_NAMES)) != full_mask(&RACE_NAMES)
-    {
-        let list: Vec<&str> = RACE_NAMES
-            .iter()
-            .filter(|&&(id, _)| v.allowable_race & (1 << (id - 1)) != 0)
-            .map(|&(id, n)| crate::locale::race_name(id).unwrap_or(n))
-            .collect();
-        if !list.is_empty() {
-            let race_id = req.race_id();
-            let ok = race_id > 0 && v.allowable_race & (1 << (race_id - 1)) != 0;
-            keyed(
-                "ITEM_RACES_ALLOWED",
-                &[Arg::S(&list.join(", "))],
-                req_color(ok),
-                false,
-            )?;
+    // The race and class lines, which the socket preview cuts (`0x62ac08`).
+    if !preview {
+        let lines = restriction_lines(
+            v.allowable_race,
+            v.allowable_class,
+            req.race_id(),
+            req.class_id(),
+        );
+        for (key, names, ok) in lines {
+            keyed(key, &[Arg::S(&names)], req_color(ok), false)?;
         }
     }
     // A scaling item with a distribution prints its range and the shown level, red outside the

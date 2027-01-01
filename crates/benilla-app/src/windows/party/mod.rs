@@ -12,8 +12,6 @@ use benilla_protocol::messages::{
 use benilla_ui::frames::action::errors::{FillArg, UiError};
 use bevy::prelude::*;
 
-use crate::ui_host::script::UiFeed;
-
 pub(crate) mod difficulty;
 mod feed;
 pub(crate) mod live;
@@ -34,6 +32,8 @@ pub(crate) use feed::{
     GROUP_MEMBER_SUBGROUP,
 };
 
+pub(crate) use difficulty::{spell_difficulty, SpellDifficulty};
+
 pub(crate) struct UiPartyPlugin;
 
 impl Plugin for UiPartyPlugin {
@@ -42,8 +42,7 @@ impl Plugin for UiPartyPlugin {
         // A UI-only harness has no sound stack; the list handler queues the join chime.
         app.init_resource::<GroupState>()
             // The leave paths owe `CANCEL_SUMMON`, which the summon feed fires.
-            .init_resource::<crate::windows::summon::SummonState>()
-            .add_systems(Update, difficulty::feed_instance_difficulty.in_set(UiFeed));
+            .init_resource::<crate::windows::summon::SummonState>();
     }
 }
 

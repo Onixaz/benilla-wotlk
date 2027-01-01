@@ -1,23 +1,26 @@
-//! Print screen: the capture, the file writer and the "Screen Captured" status, which must never
-//! appear in the shot it announces. The binding runs `TakeScreenshot()` (`WorldFrame.lua:46`),
-//! which hides `ScreenshotStatus` and calls `Screenshot()`; the verb stores the request inside
-//! its call ([`request_capture`], `0x5150e0` -> `0x4a8550`), and the engine later answers
-//! `SCREENSHOT_SUCCEEDED` or `SCREENSHOT_FAILED` from the capture's callback (`0x512e20`).
+//! Print screen: the capture, the file writer and the status event of the side that asked. In game
+//! the binding runs `TakeScreenshot()` (`WorldFrame.lua:46`), which hides `ScreenshotStatus` and
+//! calls `Screenshot()`; the glue screens' key handlers call their own `Screenshot()`
+//! (`AccountLogin.lua:122`, `CharacterSelect.lua:231`). Either verb stores the one request inside
+//! its call ([`request_capture`]: `0x5150e0` and `0x4dc520`, both through `0x4a8550`), with its
+//! own callback: `0x512e20` answers `SCREENSHOT_SUCCEEDED` or `SCREENSHOT_FAILED`, `0x4d8540`
+//! `GLUE_SCREENSHOT_SUCCEEDED` or `GLUE_SCREENSHOT_FAILED`.
 //!
 //! [`ask_for_captures`] holds each ask exactly one frame, so the shot is a whole frame drawn after
-//! the binding's `Hide()`, never one where a second press's fading status still shows.
+//! the binding's `Hide()`, never one where a second press's fading status still shows. The glue
+//! hides nothing: its picture is the screen as it stands.
 //!
-//! The file is the capture's (`0x4a8570`): `Screenshots\WoWScrnShot_<%m%d%y_%H%M%S>` in local
-//! time, a run-length Targa with no alpha when `screenshotFormat` is `tga` in any case, else a
-//! JPEG at `screenshotQuality` ([`jpeg_quality`]). Deviation: the JPEG carries no hidden client
-//! stamp, the reference's watermark (`0x4a8633`).
+//! The file is the capture's (`0x4a8570`), the same for both sides:
+//! `Screenshots\WoWScrnShot_<%m%d%y_%H%M%S>` in local time, a run-length Targa with no alpha when
+//! `screenshotFormat` is `tga` in any case, else a JPEG at `screenshotQuality` ([`jpeg_quality`]).
+//! Deviation: the JPEG carries no hidden client stamp, the reference's watermark (`0x4a8633`).
 //!
-//! The reference fires `SCREENSHOT_SUCCEEDED` even when the write fails, a bug not copied:
-//! [`report_captures`] answers `SCREENSHOT_FAILED` and logs the reason.
+//! The reference answers success even when the write fails, a bug not copied:
+//! [`report_captures`] answers the failure event and logs the reason.
 //!
-//! As in the reference, a raw `Screenshot()` from Lua skips the `Hide()`. The glue screens'
-//! capture keys are not built.
+//! As in the reference, a raw `Screenshot()` from Lua skips the `Hide()`.
 
+use benilla_ui::script::{UiScript, VmKind};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::tasks::IoTaskPool;
@@ -72,6 +75,15 @@ fn atoi(s: &str) -> i32 {
     s[..end].parse().unwrap_or(0)
 }
 
+/// Which `Screenshot()` asked: its callback is the one the capture answers (`0x4a8ab0`).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// The in-game verb's `0x512e20`.
+    Game,
+    /// The glue verb's `0x4d8540`.
+    Glue,
+}
+
 /// The writer thread's answer.
 enum Outcome {
     Saved(std::path::PathBuf),
@@ -81,16 +93,16 @@ enum Outcome {
 /// The writer threads' channel and the naming clock.
 #[derive(Resource)]
 struct ScreenshotState {
-    tx: crossbeam_channel::Sender<Outcome>,
-    rx: crossbeam_channel::Receiver<Outcome>,
+    tx: crossbeam_channel::Sender<(Asker, Outcome)>,
+    rx: crossbeam_channel::Receiver<(Asker, Outcome)>,
     /// The last name's stamp and its count; counted here, not probed on disk, because the worker
     /// may not have created the previous file yet.
     last_stamp: String,
     within_second: u32,
-    /// Whether a capture was asked for this frame, stored by the verb inside its call.
-    asked: bool,
-    /// Whether a capture was asked for on the previous frame (module doc).
-    pending: bool,
+    /// The capture asked for this frame, stored by the verb inside its call.
+    asked: Option<Asker>,
+    /// The capture asked for on the previous frame (module doc).
+    pending: Option<Asker>,
 }
 
 impl Default for ScreenshotState {
@@ -101,8 +113,8 @@ impl Default for ScreenshotState {
             rx,
             last_stamp: String::new(),
             within_second: 0,
-            asked: false,
-            pending: false,
+            asked: None,
+            pending: None,
         }
     }
 }
@@ -136,41 +148,47 @@ impl ScreenshotState {
 }
 
 /// `Screenshot()`'s store inside its call (`0x4a855c`-`0x4a8567`): one request, which a second
-/// call in the same frame stores again, so the paint captures once (`0x4a8acd`).
-pub(crate) fn request_capture(world: &mut World) {
+/// call in the same frame stores over, callback included, so the paint captures once
+/// (`0x4a8acd`) and answers the later asker.
+pub(crate) fn request_capture(world: &mut World, asker: Asker) {
     if let Some(mut state) = world.get_resource_mut::<ScreenshotState>() {
-        state.asked = true;
+        state.asked = Some(asker);
     }
 }
 
-/// Whether a capture was asked for this frame, for a test.
+/// Who asked for a capture this frame, for a test.
 #[cfg(test)]
-pub(crate) fn asked(world: &World) -> bool {
+pub(crate) fn asked(world: &World) -> Option<Asker> {
     world.resource::<ScreenshotState>().asked
 }
 
 /// Captures each `Screenshot()` one frame after the call. Spawn last frame's ask before holding
 /// this frame's: that order is the one-frame hold (module doc).
 fn ask_for_captures(mut commands: Commands, mut state: ResMut<ScreenshotState>) {
-    if std::mem::take(&mut state.pending) {
+    if let Some(asker) = state.pending.take() {
         commands
-            .spawn(Screenshot::primary_window())
+            .spawn((Screenshot::primary_window(), asker))
             .observe(write_capture);
     }
-    state.pending = std::mem::take(&mut state.asked);
+    state.pending = state.asked.take();
 }
 
 /// Names the file and hands the encode and write to a worker, off the frame.
 fn write_capture(
     captured: On<ScreenshotCaptured>,
+    askers: Query<&Asker>,
     mut state: ResMut<ScreenshotState>,
     cvars: Option<Res<crate::host::cvars::Cvars>>,
 ) {
+    let Ok(&asker) = askers.get(captured.entity) else {
+        return;
+    };
     // No folder under a `$WOW_CAPTURE` run or without an exe directory: report it as a failure.
     let Some(dir) = crate::host::local_state::screenshots_dir() else {
-        let _ = state
-            .tx
-            .send(Outcome::Failed("no client folder to write into".into()));
+        let _ = state.tx.send((
+            asker,
+            Outcome::Failed("no client folder to write into".into()),
+        ));
         return;
     };
     let format = Format::from_cvars(cvars.as_deref());
@@ -186,7 +204,7 @@ fn write_capture(
         Err(e) => {
             let _ = state
                 .tx
-                .send(Outcome::Failed(format!("unreadable frame: {e}")));
+                .send((asker, Outcome::Failed(format!("unreadable frame: {e}"))));
             return;
         }
     };
@@ -198,7 +216,7 @@ fn write_capture(
                 .and_then(|()| encode(&dynamic, format, &path))
                 .map(|()| Outcome::Saved(path.clone()))
                 .unwrap_or_else(|e| Outcome::Failed(format!("{}: {e}", path.display())));
-            let _ = tx.send(outcome);
+            let _ = tx.send((asker, outcome));
         })
         .detach();
 }
@@ -216,30 +234,40 @@ fn encode(rgb: &image::RgbImage, format: Format, path: &std::path::Path) -> std:
     std::io::Write::flush(&mut out)
 }
 
-/// The capture's callback (`0x512e20`), run for each finished write with the `World` lent:
-/// `SCREENSHOT_SUCCEEDED` or `SCREENSHOT_FAILED`, only with the game UI up (`0x512e23`), else the
-/// outcome drops; always a frame after the capture, so the status cannot be in the picture.
+/// The asker's callback (`0x512e20` or `0x4d8540`), run for each finished write with the `World`
+/// lent, on the asker's own UI only: the game's with the game UI up (`0x512e23`), the glue's with
+/// the glue VM standing. An outcome whose side is gone drops. Always a frame after the capture, so
+/// the status cannot be in the picture.
 /// Deviation: 12340 fires it in the capturing frame's paint after that frame's Lua (`0x4a8aaa` ->
 /// `0x4a8ab0`); here the capture and the file write finish off the frame, on the renderer and a
 /// worker, so it fires at the `UiFeed` of the first frame after the write.
 fn report_captures(world: &mut World) {
-    let outcomes: Vec<Outcome> = world.resource::<ScreenshotState>().rx.try_iter().collect();
-    let ui_up = crate::ui_host::script::ingame_ui_up_in(world);
-    for outcome in outcomes {
+    let outcomes: Vec<(Asker, Outcome)> =
+        world.resource::<ScreenshotState>().rx.try_iter().collect();
+    for (asker, outcome) in outcomes {
+        let (succeeded, failed) = match asker {
+            Asker::Game => ("SCREENSHOT_SUCCEEDED", "SCREENSHOT_FAILED"),
+            Asker::Glue => ("GLUE_SCREENSHOT_SUCCEEDED", "GLUE_SCREENSHOT_FAILED"),
+        };
         let event = match outcome {
             Outcome::Saved(path) => {
                 info!("screenshot: wrote {}", path.display());
-                "SCREENSHOT_SUCCEEDED"
+                succeeded
             }
             Outcome::Failed(why) => {
                 warn!("screenshot: FAILED — {why}");
-                "SCREENSHOT_FAILED"
+                failed
             }
         };
-        if !ui_up {
-            continue;
+        let up = match asker {
+            Asker::Game => crate::ui_host::script::ingame_ui_up_in(world),
+            Asker::Glue => world
+                .get_non_send_resource::<UiScript>()
+                .is_some_and(|s| s.vm_kind() == VmKind::Glue),
+        };
+        if up {
+            crate::ui_host::script::safe_world::raise(world, event, Vec::new());
         }
-        crate::ui_host::script::safe_world::raise(world, event, Vec::new());
     }
 }
 
@@ -331,7 +359,7 @@ mod tests {
         world.insert_resource(State::new(
             benilla_session::char_select::ClientState::InWorld,
         ));
-        let script = benilla_ui::script::UiScript::new().unwrap();
+        let script = UiScript::new().unwrap();
         script
             .run(
                 "Heard = {} local f = CreateFrame('Frame') \
@@ -341,12 +369,14 @@ mod tests {
             .unwrap();
         world.insert_non_send_resource(script);
         let tx = world.resource::<ScreenshotState>().tx.clone();
-        tx.send(Outcome::Saved("a.jpg".into())).unwrap();
-        tx.send(Outcome::Failed("disk full".into())).unwrap();
+        tx.send((Asker::Game, Outcome::Saved("a.jpg".into())))
+            .unwrap();
+        tx.send((Asker::Game, Outcome::Failed("disk full".into())))
+            .unwrap();
         report_captures(&mut world);
         assert_eq!(
             world
-                .non_send_resource::<benilla_ui::script::UiScript>()
+                .non_send_resource::<UiScript>()
                 .eval::<Vec<String>>("return Heard")
                 .unwrap(),
             ["SCREENSHOT_SUCCEEDED", "SCREENSHOT_FAILED"]
@@ -361,7 +391,7 @@ mod tests {
         world.insert_resource(State::new(
             benilla_session::char_select::ClientState::CharSelect,
         ));
-        let script = benilla_ui::script::UiScript::new().unwrap();
+        let script = UiScript::new().unwrap();
         script
             .run(
                 "Heard = 0 local f = CreateFrame('Frame')                  f:RegisterEvent('SCREENSHOT_SUCCEEDED')                  f:SetScript('OnEvent', function() Heard = Heard + 1 end)",
@@ -369,7 +399,8 @@ mod tests {
             .unwrap();
         world.insert_non_send_resource(script);
         let tx = world.resource::<ScreenshotState>().tx.clone();
-        tx.send(Outcome::Saved("a.jpg".into())).unwrap();
+        tx.send((Asker::Game, Outcome::Saved("a.jpg".into())))
+            .unwrap();
         report_captures(&mut world);
         world.insert_resource(State::new(
             benilla_session::char_select::ClientState::InWorld,
@@ -377,11 +408,109 @@ mod tests {
         report_captures(&mut world);
         assert_eq!(
             world
-                .non_send_resource::<benilla_ui::script::UiScript>()
+                .non_send_resource::<UiScript>()
                 .eval::<u32>("return Heard")
                 .unwrap(),
             0
         );
+    }
+
+    /// A VM of either kind that notes each screenshot event it hears, in the `World`.
+    fn listening(world: &mut World, script: UiScript) {
+        script
+            .run(
+                "Heard = {} local f = CreateFrame('Frame') \
+                 for _, e in ipairs({ 'SCREENSHOT_SUCCEEDED', 'SCREENSHOT_FAILED', \
+                 'GLUE_SCREENSHOT_SUCCEEDED', 'GLUE_SCREENSHOT_FAILED' }) do f:RegisterEvent(e) end \
+                 f:SetScript('OnEvent', function(_, e) Heard[#Heard + 1] = e end)",
+            )
+            .unwrap();
+        world.insert_non_send_resource(script);
+    }
+
+    fn heard(world: &World) -> Vec<String> {
+        world
+            .non_send_resource::<UiScript>()
+            .eval("return Heard")
+            .unwrap()
+    }
+
+    fn finish(world: &mut World, asker: Asker, outcome: Outcome) {
+        let tx = world.resource::<ScreenshotState>().tx.clone();
+        tx.send((asker, outcome)).unwrap();
+        report_captures(world);
+    }
+
+    /// The glue's callback fires its own two events (`0x4d8540`).
+    #[test]
+    fn each_glue_outcome_raises_its_glue_event() {
+        let mut world = World::new();
+        world.init_resource::<ScreenshotState>();
+        world.insert_resource(State::new(
+            benilla_session::char_select::ClientState::CharSelect,
+        ));
+        listening(&mut world, UiScript::new_glue().unwrap());
+        finish(&mut world, Asker::Glue, Outcome::Saved("a.jpg".into()));
+        finish(&mut world, Asker::Glue, Outcome::Failed("disk full".into()));
+        assert_eq!(
+            heard(&world),
+            ["GLUE_SCREENSHOT_SUCCEEDED", "GLUE_SCREENSHOT_FAILED"]
+        );
+    }
+
+    /// A write that ends on the other side of the world entry answers nobody there: never the
+    /// other side's event, never its own name into the other side's VM.
+    #[test]
+    fn an_outcome_never_crosses_to_the_other_side() {
+        let mut world = World::new();
+        world.init_resource::<ScreenshotState>();
+        world.insert_resource(State::new(
+            benilla_session::char_select::ClientState::InWorld,
+        ));
+        listening(&mut world, UiScript::new().unwrap());
+        finish(&mut world, Asker::Glue, Outcome::Saved("a.jpg".into()));
+        assert_eq!(heard(&world), Vec::<String>::new(), "asked in the glue");
+
+        world.insert_resource(State::new(
+            benilla_session::char_select::ClientState::CharSelect,
+        ));
+        listening(&mut world, UiScript::new_glue().unwrap());
+        finish(&mut world, Asker::Game, Outcome::Saved("a.jpg".into()));
+        assert_eq!(heard(&world), Vec::<String>::new(), "asked in the world");
+    }
+
+    /// The glue's `Screenshot()` stores the request inside its call (`0x4dc520` -> `0x4a8550`).
+    #[test]
+    fn the_glue_verb_stores_the_request() {
+        let mut world = World::new();
+        world.init_resource::<ScreenshotState>();
+        world.init_resource::<crate::ui_host::script::glue_mgr::GlueMgr>();
+        world.insert_non_send_resource(UiScript::new_glue().unwrap());
+        crate::ui_host::script::safe_world::lend(&mut world, |s| s.run("Screenshot()"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(asked(&world), Some(Asker::Glue));
+    }
+
+    /// One slot: a second ask before the shutter stores over the first, callback included.
+    #[test]
+    fn the_later_asker_takes_the_one_slot() {
+        for (first, second) in [(Asker::Game, Asker::Glue), (Asker::Glue, Asker::Game)] {
+            let mut app = App::new();
+            app.init_resource::<ScreenshotState>();
+            app.add_systems(Update, ask_for_captures);
+            request_capture(app.world_mut(), first);
+            request_capture(app.world_mut(), second);
+            app.update();
+            app.update();
+            let captures: Vec<Asker> = app
+                .world_mut()
+                .query_filtered::<&Asker, With<Screenshot>>()
+                .iter(app.world())
+                .copied()
+                .collect();
+            assert_eq!(captures, [second]);
+        }
     }
 
     /// An ask made during frame N is spawned on frame N+1.
@@ -393,11 +522,11 @@ mod tests {
         app.add_systems(Update, ask_for_captures);
 
         // Frame N: the binding asked twice, inside the calls: one request.
-        request_capture(app.world_mut());
-        request_capture(app.world_mut());
+        request_capture(app.world_mut(), Asker::Game);
+        request_capture(app.world_mut(), Asker::Game);
         app.update();
         assert!(
-            app.world().resource::<ScreenshotState>().pending,
+            app.world().resource::<ScreenshotState>().pending.is_some(),
             "the ask is held, not yet a capture"
         );
         assert_eq!(
@@ -411,7 +540,7 @@ mod tests {
         // Frame N+1.
         app.update();
         assert!(
-            !app.world().resource::<ScreenshotState>().pending,
+            app.world().resource::<ScreenshotState>().pending.is_none(),
             "the held ask is consumed on the next frame"
         );
         assert_eq!(

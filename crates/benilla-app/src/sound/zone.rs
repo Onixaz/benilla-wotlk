@@ -1635,23 +1635,41 @@ fn server_sound_extras(
     }
 }
 
-/// `OnExit(InWorld)`: the world soundscape stops on a 250 ms declick, not the musical fades.
-fn leave_world(
-    mut zone: NonSendMut<ZoneAudio>,
-    mut slots: ResMut<ZoneSoundSlots>,
-    time: Res<Time>,
-    config: Option<Res<SoundConfig>>,
-    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
-) {
-    let cx =
-        zone_slots::music_context(time.elapsed_secs_f64(), config.as_deref(), movie.as_deref());
-    stop_world_soundscape(&mut zone, &mut slots, "left world", cx);
-    // The Lua slot only here: a loading cover stops it at its end (`0x409605` -> `0x4c93b0`).
-    drop_lua_music(&mut zone);
-    // The game's destroy clears the screen effect (`0x406616`).
-    slots.set_screen_effect_sounds(None, 0, 0, cx);
-    // 12340 clears the kit at the next game's init (`0x40557d`), with no zone update between.
-    slots.set_weather_kit(-1);
+/// The music selection's inputs at this step.
+fn music_context_of(world: &World) -> zone_slots::MusicContext {
+    zone_slots::music_context(
+        world
+            .get_resource::<Time>()
+            .map_or(0.0, |t| t.elapsed_secs_f64()),
+        world.get_resource::<SoundConfig>(),
+        world.get_resource::<crate::windows::movie::MoviePlaying>(),
+    )
+}
+
+/// The game's destroy clears the screen effect (`0x406616`), and its sounds with it.
+pub(crate) fn clear_screen_effect(world: &mut World) {
+    let cx = music_context_of(world);
+    if let Some(mut slots) = world.get_resource_mut::<ZoneSoundSlots>() {
+        slots.set_screen_effect_sounds(None, 0, 0, cx);
+    }
+}
+
+/// The zone sounds' shutdown (`0x4c9bf0`): the world soundscape stops on a 250 ms declick, not the
+/// musical fades.
+pub(crate) fn leave_world(world: &mut World) {
+    let cx = music_context_of(world);
+    if !world.contains_resource::<ZoneSoundSlots>() {
+        return;
+    }
+    world.resource_scope(|world, mut slots: Mut<ZoneSoundSlots>| {
+        if let Some(mut zone) = world.get_non_send_resource_mut::<ZoneAudio>() {
+            stop_world_soundscape(&mut zone, &mut slots, "left world", cx);
+            // The Lua slot only here: a loading cover stops it at its end (`0x409605` -> `0x4c93b0`).
+            drop_lua_music(&mut zone);
+        }
+        // 12340 clears the kit at the next game's init (`0x40557d`), with no zone update between.
+        slots.set_weather_kit(-1);
+    });
 }
 
 /// A new world's load clears the screen effect (`0x403bb7`) and weather kit (`0x403be9`) sounds.
@@ -1877,10 +1895,6 @@ pub(super) fn plugin(app: &mut App) {
         .add_systems(
             OnEnter(benilla_session::char_select::ClientState::InWorld),
             reset_intro_cooldowns,
-        )
-        .add_systems(
-            OnExit(benilla_session::char_select::ClientState::InWorld),
-            leave_world,
         );
 }
 

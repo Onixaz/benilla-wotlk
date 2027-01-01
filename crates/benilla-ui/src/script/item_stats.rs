@@ -785,7 +785,7 @@ impl super::UiScript {
     }
 }
 
-/// The client's loaded item tables, read in place at the call: `ItemRandomProperties`, `ItemRandomSuffix`, `SpellItemEnchantment` and the two scaling tables.
+/// The client's loaded item tables, read in place at the call: `ItemRandomProperties`, `ItemRandomSuffix`, `SpellItemEnchantment`, the two scaling tables, `ChrRaces` and `ChrClasses`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ItemTables {
     pub random_properties: std::collections::HashMap<u32, super::RandomPropertyView>,
@@ -793,6 +793,28 @@ pub struct ItemTables {
     pub rand_prop_points: std::collections::HashMap<u32, RandPropPointsView>,
     pub enchant_rows: std::collections::HashMap<u32, EnchantRowView>,
     pub scaling: super::ScalingTables,
+    /// Every `ChrRaces.dbc` row in record order (`0xad3444`).
+    pub races: Vec<ChrRaceRow>,
+    /// Every `ChrClasses.dbc` row in record order (`0xad3420`).
+    pub classes: Vec<ChrClassRow>,
+}
+
+/// What the tooltip's race and class lines read of a `ChrRaces.dbc` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChrRaceRow {
+    pub id: u32,
+    /// `+0x4`: bit `0x1` keeps the race out of the lines.
+    pub flags: u32,
+    /// `Name_lang` (`+0x38`).
+    pub name: String,
+}
+
+/// What the tooltip's race and class lines read of a `ChrClasses.dbc` row.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChrClassRow {
+    pub id: u32,
+    /// `Name_lang` (`+0x10`).
+    pub name: String,
 }
 
 /// One `RandPropPoints.dbc` row (`0x7075a0`).

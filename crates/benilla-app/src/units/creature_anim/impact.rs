@@ -67,9 +67,19 @@ pub(crate) fn defends(store: &ObjectStore) -> bool {
     !store.0.unit_feigns_death() && store.0.unit_stand_state() != 7
 }
 
-/// The whiff slow-down: the attacker's swing runs at half speed for its remainder.
+/// What a unit's event key starts on a unit's animation inside its handler, played in the keys'
+/// order by [`super::driver::play_keys`].
 #[derive(Message, Clone, Copy)]
-pub(crate) struct SwingSlowdown(pub(crate) Entity);
+pub(crate) enum KeyPlay {
+    /// A whiff: the attacker's swing runs at half speed for its remainder.
+    Slow(Entity),
+    /// The victim's defense clip (`$CPP`).
+    Defense(DefenseAnim),
+    /// The victim's flinch under a hit of `hit_info` (`0x736640`).
+    Flinch { victim: Entity, hit_info: u32 },
+    /// A monster move the unit held ran in the handler, which re-picks its base (`0x73d28c`).
+    Moved(Entity),
+}
 
 /// A swing awaiting its clip's keys (`attacker+0xb98`); `defended` latches the one `$CPP`, so a
 /// variation wrap cannot defend it twice.
@@ -165,8 +175,7 @@ fn route_swing_impacts_body(
     guids: Query<&benilla_session::net::Guid>,
     mounts: Query<&crate::units::entities::mount::MountBody>,
     (mut out, mut unanswered): (MessageWriter<SwingImpact>, MessageWriter<UnansweredHit>),
-    mut defenses: MessageWriter<DefenseAnim>,
-    mut slows: MessageWriter<SwingSlowdown>,
+    mut plays: MessageWriter<KeyPlay>,
     mut ui: Option<ResMut<crate::ui_host::script::live::UiEvents>>,
     names: Option<Res<crate::units::names::NameCache>>,
 ) {
@@ -189,7 +198,7 @@ fn route_swing_impacts_body(
                 }
                 if is_whiff(p.swing.victim_state) {
                     // Not behind the lootable gate: the slow-down is outside the dispatcher.
-                    slows.write(SwingSlowdown(unit));
+                    plays.write(KeyPlay::Slow(unit));
                 }
                 // A lootable victim takes nothing, not even the number; the record is consumed all
                 // the same, as the reference's tag handler clears it whatever the dispatcher does.
@@ -201,6 +210,12 @@ fn route_swing_impacts_body(
                     p.swing.victim.and_then(|v| guids.get(v).ok()),
                 ) {
                     crate::windows::unit::melee_unit_combat(ui, victim.0, &p.swing);
+                }
+                if let Some(victim) = p.swing.victim.filter(|_| p.swing.hit_info & 0x2 != 0) {
+                    plays.write(KeyPlay::Flinch {
+                        victim,
+                        hit_info: p.swing.hit_info,
+                    });
                 }
                 out.write(SwingImpact {
                     swing: p.swing,
@@ -239,10 +254,10 @@ fn route_swing_impacts_body(
                             .and_then(|(entry, n)| n.creature_record(entry))
                             .is_some_and(|r| r.type_flags & NO_DEFENSE_ANIM != 0);
                         if let Some(victim) = p.swing.victim.filter(|_| !refused) {
-                            defenses.write(DefenseAnim {
+                            plays.write(KeyPlay::Defense(DefenseAnim {
                                 victim,
                                 victim_state: if own_clip { p.swing.victim_state } else { 5 },
-                            });
+                            }));
                         }
                         // 0x75650d clears 0x2 in the hit info (attacker+0xba8): a defended hit never flinches or bleeds.
                         p.swing.hit_info &= !0x2;
@@ -284,8 +299,7 @@ mod tests {
         app.add_message::<AnimSoundEvent>();
         app.add_message::<SwingImpact>();
         app.add_message::<UnansweredHit>();
-        app.add_message::<DefenseAnim>();
-        app.add_message::<SwingSlowdown>();
+        app.add_message::<KeyPlay>();
         app.add_systems(Update, route_swing_impacts);
         app
     }
@@ -352,14 +366,24 @@ mod tests {
             .collect()
     }
 
-    fn drain_defenses(app: &mut App, cursor: &mut MessageCursor<DefenseAnim>) -> Vec<u32> {
-        let msgs = app.world().resource::<Messages<DefenseAnim>>();
-        cursor.read(msgs).map(|d| d.victim_state).collect()
+    fn drain_plays(app: &mut App, cursor: &mut MessageCursor<KeyPlay>) -> Vec<KeyPlay> {
+        let msgs = app.world().resource::<Messages<KeyPlay>>();
+        cursor.read(msgs).copied().collect()
     }
 
-    fn drain_slows(app: &mut App, cursor: &mut MessageCursor<SwingSlowdown>) -> usize {
-        let msgs = app.world().resource::<Messages<SwingSlowdown>>();
-        cursor.read(msgs).count()
+    fn drain_defenses(app: &mut App, cursor: &mut MessageCursor<KeyPlay>) -> Vec<u32> {
+        let plays = drain_plays(app, cursor);
+        let state = |play: &KeyPlay| match play {
+            KeyPlay::Defense(d) => Some(d.victim_state),
+            _ => None,
+        };
+        plays.iter().filter_map(state).collect()
+    }
+
+    fn drain_slows(app: &mut App, cursor: &mut MessageCursor<KeyPlay>) -> usize {
+        let plays = drain_plays(app, cursor);
+        let slow = |play: &&KeyPlay| matches!(play, KeyPlay::Slow(_));
+        plays.iter().filter(slow).count()
     }
 
     /// `UNIT_DYNAMIC_FLAGS`'s UpdateField index; bit `0x1` is LOOTABLE.
@@ -478,7 +502,7 @@ mod tests {
         let (attacker, victim) = (unit(&mut app), unit(&mut app));
         dynamic_flags(&mut app, victim, 0x1);
         let mut impacts = MessageCursor::<SwingImpact>::default();
-        let mut slows = MessageCursor::<SwingSlowdown>::default();
+        let mut slows = MessageCursor::<KeyPlay>::default();
         send(&mut app, swing(attacker, Some(victim), 2)); // dodged
         app.update();
         drain(&mut app, &mut impacts);
@@ -522,7 +546,7 @@ mod tests {
     fn cpp_defends_clears_flinch_then_impact_texts() {
         let mut app = app();
         let mut cursor = MessageCursor::<SwingImpact>::default();
-        let mut d_cursor = MessageCursor::<DefenseAnim>::default();
+        let mut d_cursor = MessageCursor::<KeyPlay>::default();
         let a = unit(&mut app);
         let v = unit(&mut app);
         send(&mut app, swing(a, Some(v), 3));
@@ -564,7 +588,7 @@ mod tests {
         }
         app.insert_resource(names);
         let mut impacts = MessageCursor::<SwingImpact>::default();
-        let mut defenses = MessageCursor::<DefenseAnim>::default();
+        let mut defenses = MessageCursor::<KeyPlay>::default();
         // A partly blocked hit is state 1 with a blocked amount.
         for (state, blocked, clip) in [(2, 0, 2), (3, 0, 3), (5, 30, 5), (8, 0, 8), (1, 30, 5)] {
             for (entry, clips) in [(FLAGGED, vec![]), (PLAIN, vec![clip])] {
@@ -605,7 +629,7 @@ mod tests {
     fn a_blocked_amount_defends_whatever_the_state() {
         let mut app = app();
         let mut impacts = MessageCursor::<SwingImpact>::default();
-        let mut defenses = MessageCursor::<DefenseAnim>::default();
+        let mut defenses = MessageCursor::<KeyPlay>::default();
         for (state, blocked, clips, hit_info) in [
             (5, 30, vec![5], 0x0),
             (1, 30, vec![5], 0x0),
@@ -635,7 +659,7 @@ mod tests {
     fn impact_first_consumes_no_late_defense() {
         let mut app = app();
         let mut cursor = MessageCursor::<SwingImpact>::default();
-        let mut d_cursor = MessageCursor::<DefenseAnim>::default();
+        let mut d_cursor = MessageCursor::<KeyPlay>::default();
         let a = unit(&mut app);
         let v = unit(&mut app);
         send(&mut app, swing(a, Some(v), 5));
@@ -653,7 +677,7 @@ mod tests {
     #[test]
     fn whiff_slows_on_impact_tag() {
         let mut app = app();
-        let mut s_cursor = MessageCursor::<SwingSlowdown>::default();
+        let mut s_cursor = MessageCursor::<KeyPlay>::default();
         let a = unit(&mut app);
         let v = unit(&mut app);
         send(&mut app, swing(a, Some(v), 2));

@@ -522,15 +522,6 @@ impl Plugin for TerrainPlugin {
                     .after(stream_terrain)
                     .before(spawn_loaded_placements),
             )
-            // Leaving the world releases it; the gate above only stops it being maintained.
-            .add_systems(
-                Update,
-                release_world
-                    .run_if(crate::schedule::world_left)
-                    // On the frame the world went away: the session publishes its edge before
-                    // `Net`, and the release lands before the stream stage.
-                    .in_set(crate::schedule::WorldWork::Net),
-            )
             // Ungated, so the last world's art drains at character select too.
             .add_systems(
                 Update,
@@ -1148,9 +1139,19 @@ fn scope_placement_art(mut scope: crate::art_scope::ArtScope, mut placements: Re
     );
 }
 
+/// The map's unload as the world is left ([`crate::schedule::leave_world`]).
+pub(crate) fn release_world(world: &mut World) {
+    if !world.contains_resource::<TerrainStreamer>() {
+        return;
+    }
+    if let Err(e) = world.run_system_cached(release_map) {
+        error!("terrain: the left world was not released: {e}");
+    }
+}
+
 /// Release the world on leaving it; `map_dir` and `wdt` clear too, so re-entering the same map
 /// streams afresh.
-fn release_world(
+fn release_map(
     mut commands: Commands,
     mut state: ResMut<TerrainStreamer>,
     mut placements: ResMut<Placements>,

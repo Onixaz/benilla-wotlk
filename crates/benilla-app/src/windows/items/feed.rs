@@ -19,7 +19,7 @@ use benilla_ui::frames::items::{BAGS, BAG_SLOT_FIRST, BANK_BAG_SLOT_FIRST};
 /// the first byte and on zero skips the trigger block, so an undescribed spell such as a key's
 /// `Opening` prints no line.
 fn spell_desc_text(
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<crate::windows::action::SpellsAt>,
     id: u32,
     // The player's spell level (`TokenContext::level`).
     level: &dyn Fn(&benilla_formats::SpellDisplay) -> u32,
@@ -120,7 +120,7 @@ type TooltipStrings<'a> = (
 /// trigger-spell text and the skill, spell and reputation requirements.
 fn template_view(
     t: &ItemInfo,
-    spells: Option<&crate::windows::action::Spells>,
+    spells: Option<crate::windows::action::SpellsAt>,
     mods: Option<&crate::spell::SpellModifiers>,
     level: &dyn Fn(&benilla_formats::SpellDisplay) -> u32,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
@@ -141,6 +141,7 @@ fn template_view(
 ) -> benilla_ui::script::ItemTemplateView {
     let spell_name = |id: u32| -> Option<String> {
         spells
+            .as_ref()
             .and_then(|s| s.catalog.get(id))
             .map(|sd| sd.name.clone())
     };
@@ -234,7 +235,7 @@ fn template_view(
                 .filter(|s| s.spell_id != 0)
                 .filter_map(|s| {
                     let text = spell_text(s.spell_id, strings)?;
-                    let row = spells.and_then(|sp| sp.catalog.get(s.spell_id));
+                    let row = spells.as_ref().and_then(|sp| sp.catalog.get(s.spell_id));
                     Some(benilla_ui::script::ItemSpellLine {
                         trigger: s.trigger,
                         spell: s.spell_id,
@@ -257,8 +258,8 @@ fn template_view(
         item_set: t.item_set,
         random_property: t.random_property,
         random_suffix: t.random_suffix,
-        recipe_creates: recipe_creates(t, spells),
-        taught: taught_spell(t, spells),
+        recipe_creates: recipe_creates(t, spells.as_deref()),
+        taught: taught_spell(t, spells.as_deref()),
         item_spells: t
             .spells
             .iter()
@@ -360,6 +361,7 @@ pub(crate) struct ItemSetLive<'w, 's> {
     spell_mods: Res<'w, crate::spell::SpellModifiers>,
     skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
     auras: Query<'w, 's, &'static crate::units::unit_auras::UnitAuras, With<SelfPlayer>>,
+    difficulty: crate::windows::party::SpellDifficulty<'w>,
 }
 
 impl ItemSetLive<'_, '_> {
@@ -407,6 +409,7 @@ impl ItemSetLive<'_, '_> {
         let caster = text_caster
             .as_ref()
             .map(|c| c as &dyn benilla_formats::Caster);
+        let spells = spells.map(|s| s.at(self.difficulty.index()));
         let mut pending = Vec::new();
         let members = row
             .items
@@ -463,14 +466,21 @@ pub(crate) struct ItemTablesLive {
     pub(crate) tables: benilla_ui::script::ItemTables,
 }
 
-/// Builds [`ItemTablesLive`] once the catalogs load: the roll tables need the enchant catalog (without it every row would build empty), the two scaling tables stand alone.
+/// Builds [`ItemTablesLive`] once the catalogs load: the roll tables need the enchant catalog (without it every row would build empty), the scaling, race and class tables stand alone.
 pub(super) fn build_item_tables(
     mut commands: Commands,
     props: Option<Res<crate::items::RandomProperties>>,
     enchants: Option<Res<crate::items::Enchants>>,
     scaling: Option<Res<super::ScalingStats>>,
+    create: Option<Res<crate::units::entities::CharCreate>>,
+    classes: Option<Res<crate::host::chr_classes::ChrClassTable>>,
 ) {
     let mut tables = benilla_ui::script::ItemTables::default();
+    build_chr_rows(
+        &mut tables,
+        create.as_ref().map(|c| &c.0),
+        classes.as_ref().map(|c| &c.0),
+    );
     if let (Some(props), Some(enchants)) = (props, enchants) {
         build_random_properties(&mut tables, &props, &enchants);
     }
@@ -478,6 +488,31 @@ pub(super) fn build_item_tables(
         tables.scaling = scaling_tables(&scaling);
     }
     commands.insert_resource(ItemTablesLive { tables });
+}
+
+/// `ChrRaces` and `ChrClasses` in record order, as the tooltip's race and class lines walk them.
+fn build_chr_rows(
+    out: &mut benilla_ui::script::ItemTables,
+    races: Option<&benilla_formats::CharCreateCatalog>,
+    classes: Option<&benilla_formats::ChrClasses>,
+) {
+    out.races = races
+        .map_or(&[][..], |c| c.race_rows())
+        .iter()
+        .map(|r| benilla_ui::script::ChrRaceRow {
+            id: r.id.into(),
+            flags: r.flags,
+            name: r.name.clone(),
+        })
+        .collect();
+    out.classes = classes
+        .map_or(&[][..], |c| c.names())
+        .iter()
+        .map(|c| benilla_ui::script::ChrClassRow {
+            id: c.id,
+            name: c.name.clone(),
+        })
+        .collect();
 }
 
 fn build_random_properties(
@@ -567,6 +602,7 @@ pub(crate) struct ItemRecordLive<'w, 's> {
     enchants: Option<Res<'w, crate::items::Enchants>>,
     limits: Option<Res<'w, crate::windows::trade::ItemLimitCategories>>,
     auras: Query<'w, 's, &'static crate::units::unit_auras::UnitAuras, With<SelfPlayer>>,
+    difficulty: crate::windows::party::SpellDifficulty<'w>,
 }
 
 impl ItemRecordLive<'_, '_> {
@@ -592,7 +628,7 @@ impl ItemRecordLive<'_, '_> {
         let build = |reads: Reads<'_>| {
             template_view(
                 t,
-                spells,
+                spells.map(|s| s.at(self.difficulty.index())),
                 reads.mods,
                 reads.level,
                 reads.skill_catalog,
@@ -624,7 +660,7 @@ impl ItemRecordLive<'_, '_> {
         let row = spells?.catalog.get(spell_id)?;
         self.with_reads(me, spells, known, true, cost_ctx, |reads| {
             let text = spell_desc_text(
-                spells,
+                spells.map(|s| s.at(self.difficulty.index())),
                 spell_id,
                 reads.level,
                 reads.home_area,
@@ -1102,7 +1138,7 @@ pub(super) fn bag_family_name(
 
 #[cfg(test)]
 mod tests {
-    use super::use_cooldown_ms;
+    use super::{build_chr_rows, use_cooldown_ms};
     use crate::windows::action::real_spells;
     use benilla_protocol::messages::ItemSpellEntry;
 
@@ -1166,7 +1202,7 @@ mod tests {
             );
             assert_eq!(
                 super::spell_desc_text(
-                    Some(&spells),
+                    Some(spells.at(None)),
                     id,
                     &|_| 0,
                     None,
@@ -1183,7 +1219,7 @@ mod tests {
 
         // The control: Fireball (133), described, still yields its line.
         let fireball = super::spell_desc_text(
-            Some(&spells),
+            Some(spells.at(None)),
             133,
             &|_| 0,
             None,
@@ -1208,7 +1244,7 @@ mod tests {
         let no_strings = |_: &str| None;
         let line = |gender: u8| {
             super::spell_desc_text(
-                Some(&spells),
+                Some(spells.at(None)),
                 587,
                 &|_| 0,
                 None,
@@ -1320,5 +1356,28 @@ mod tests {
         // No first spell: a later block's charges are not read.
         assert!(!used_charges_of(&[], Some(2)));
         assert!(!used_charges_of(&[(1, 433, 0, 3)], Some(2)));
+    }
+
+    /// The install's rows under the race and class lines: the races with flag bit `0x1` clear are
+    /// 1 to 8, Blood Elf and Draenei, and `ChrClasses` holds 1 to 9 and 11.
+    #[test]
+    fn the_installs_chr_rows_reach_the_item_tables() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let races = benilla_formats::CharCreateCatalog::load(&mut chain).expect("ChrRaces.dbc");
+        let classes = benilla_formats::load_chr_classes(&mut chain).expect("ChrClasses.dbc");
+        let mut tables = benilla_ui::script::ItemTables::default();
+        build_chr_rows(&mut tables, Some(&races), Some(&classes));
+        let listed: Vec<u32> = tables
+            .races
+            .iter()
+            .filter(|r| r.flags & 0x1 == 0)
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(listed, [1, 2, 3, 4, 5, 6, 7, 8, 10, 11]);
+        assert!(tables.races.iter().any(|r| r.name == "Blood Elf"));
+        let ids: Vec<u32> = tables.classes.iter().map(|c| c.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6, 7, 8, 9, 11]);
+        assert_eq!(tables.classes[5].name, "Death Knight");
     }
 }

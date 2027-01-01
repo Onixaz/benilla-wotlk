@@ -880,6 +880,16 @@ mod tests {
     /// An item guid (`HIGHGUID_ITEM` 0x4000 in the high word): a lockbox.
     const LOCKBOX: u64 = 0x4000_0000_0000_0007;
 
+    /// What a clear of the selection reads and writes.
+    fn init_selection(world: &mut World) {
+        world.init_resource::<crate::target::Selection>();
+        world.init_resource::<crate::target::AssistAttack>();
+        world.init_resource::<benilla_session::net::Reputations>();
+        world.init_resource::<crate::spell::QueuedMeleeSpell>();
+        world.init_resource::<crate::spell::AutoRepeatActive>();
+        world.init_resource::<bevy::ecs::message::Messages<crate::units::creature_anim::SheathRequest>>();
+    }
+
     /// A world with the lockbox at bag 0 slot 3 locked, as its `CMSG_OPEN_ITEM` send leaves it.
     fn opened_lockbox_world() -> World {
         let mut world = World::new();
@@ -888,7 +898,7 @@ mod tests {
         world.insert_resource(LootLatch(Some(LOCKBOX)));
         world.init_resource::<UiEvents>();
         world.init_resource::<benilla_session::net::GuidIndex>();
-        world.init_resource::<bevy::ecs::message::Messages<crate::target::DeselectGuid>>();
+        init_selection(&mut world);
         let mut pending = PendingItemOps::default();
         pending.lock(LOCKBOX);
         world.insert_resource(pending);
@@ -954,27 +964,26 @@ mod tests {
             .resource_mut::<LootState>()
             .open_for_test(CORPSE, 1, 0, Vec::new());
         world.resource_mut::<LootLatch>().0 = Some(CORPSE);
+        let selected = |world: &World| world.resource::<crate::target::Selection>().guid;
+        world.resource_mut::<crate::target::Selection>().guid = Some(CORPSE);
 
         release(&mut world, CORPSE, 1);
         assert_eq!(world.resource::<LootState>().source(), None);
         assert_eq!(world.resource::<LootLatch>().0, None);
         assert!(rx.try_recv().is_err(), "the server's release is not echoed");
         crate::ui_host::script::live::fire_handler_events(&mut world);
-        let asked: Vec<u64> = world
-            .resource_mut::<bevy::ecs::message::Messages<crate::target::DeselectGuid>>()
-            .drain()
-            .map(|d| d.0)
-            .collect();
-        assert_eq!(asked, [CORPSE]);
+        assert_eq!(selected(&world), None);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ClientCommand::SetSelection { guid: 0 })
+        ));
 
-        // A second release finds nothing open and asks nothing.
+        // A second release finds nothing open and clears nothing.
+        world.resource_mut::<crate::target::Selection>().guid = Some(CORPSE);
         release(&mut world, CORPSE, 1);
         crate::ui_host::script::live::fire_handler_events(&mut world);
-        assert!(world
-            .resource_mut::<bevy::ecs::message::Messages<crate::target::DeselectGuid>>()
-            .drain()
-            .next()
-            .is_none());
+        assert_eq!(selected(&world), Some(CORPSE));
+        assert!(rx.try_recv().is_err());
     }
 
     /// Each loot handler that clears the latch re-picks our base in its turn (`0x6d55a8`, `0x6d5a39`,
@@ -1082,18 +1091,12 @@ mod tests {
         world.insert_resource(net);
         world.init_resource::<LootState>();
         world.init_resource::<LootLatch>();
-        world.init_resource::<crate::spell::QueuedMeleeSpell>();
-        world.init_resource::<crate::spell::AutoRepeatActive>();
-        world.init_resource::<bevy::ecs::message::Messages<crate::units::creature_anim::SheathRequest>>();
+        init_selection(world);
         world.init_resource::<GuidIndex>();
-        world.init_resource::<benilla_session::net::Reputations>();
-        world.init_resource::<crate::target::AssistAttack>();
-        world.init_resource::<crate::target::Selection>();
         world.init_resource::<PendingItemOps>();
         world.init_resource::<UiEvents>();
         world.init_resource::<crate::items::Items>();
         world.insert_non_send_resource(crate::items::RecordWaits::default());
-        world.init_resource::<bevy::ecs::message::Messages<crate::target::DeselectGuid>>();
         world.init_resource::<bevy::ecs::message::Messages<crate::player::StandStateRequest>>();
         world.init_resource::<crate::player::Player>();
         world.spawn((
@@ -1447,35 +1450,22 @@ mod tests {
         assert_eq!(target_frame_name(&app), "Kobold Worker", "the looted body");
     }
 
-    /// What [`super::super::drain_loot`] reads beside [`seat_tabbed`]'s, with our body's movement
-    /// word at `player`'s.
-    fn seat_drain(world: &mut World, player: crate::player::Player) {
+    /// What a response's set reads beside [`seat_tabbed`]'s, with our body's movement word at
+    /// `player`'s.
+    fn seat_mover(world: &mut World, player: crate::player::Player) {
         world.insert_resource(player);
         world.init_resource::<crate::windows::party::GroupState>();
         world.init_resource::<crate::items::Items>();
-        world.init_resource::<bevy::ecs::message::Messages<crate::sound::LootPickupSound>>();
     }
 
-    /// The deselects asked for since the last call.
-    fn deselects(world: &mut World) -> Vec<u64> {
-        world
-            .resource_mut::<bevy::ecs::message::Messages<crate::target::DeselectGuid>>()
-            .drain()
-            .map(|d| d.0)
-            .collect()
-    }
-
-    /// A response on the corpse with `player` seated, then one drain.
+    /// A response on the corpse with `player` seated.
     fn open_while(
         player: crate::player::Player,
     ) -> (World, crossbeam_channel::Receiver<ClientCommand>) {
         let (mut world, rx) = tabbed_world();
-        seat_drain(&mut world, player);
+        seat_mover(&mut world, player);
         world.resource_mut::<LootLatch>().0 = Some(CORPSE);
         respond(&mut world, CORPSE, 1);
-        world
-            .run_system_once(super::super::drain_loot)
-            .expect("the drain runs as a one-shot system");
         (world, rx)
     }
 
@@ -1486,7 +1476,7 @@ mod tests {
     #[test]
     fn a_window_that_opens_while_moving_closes_as_a_movement_start_does() {
         for bit in (0..8).map(|b| 1u32 << b) {
-            let (mut world, rx) = open_while(crate::player::Player::with_move_flags(
+            let (world, rx) = open_while(crate::player::Player::with_move_flags(
                 crate::units::creature_anim::move_flags::MoveFlags::from_bits(bit),
             ));
             assert_eq!(world.resource::<LootState>().source(), None, "{bit:#x}");
@@ -1502,10 +1492,6 @@ mod tests {
                     ] if a == CORPSE && b == CORPSE
                 ),
                 "{bit:#x}: {sent:?}"
-            );
-            assert!(
-                deselects(&mut world).is_empty(),
-                "{bit:#x}: applied, not asked"
             );
         }
     }
@@ -1525,7 +1511,7 @@ mod tests {
             ("swimming", Player::with_move_flags(f::SWIMMING)),
             ("possessing", possessing),
         ] {
-            let (mut world, rx) = open_while(player);
+            let (world, rx) = open_while(player);
             assert_eq!(
                 world.resource::<LootState>().source(),
                 Some(CORPSE),
@@ -1536,7 +1522,6 @@ mod tests {
                 matches!(sent[..], [ClientCommand::SetSelection { guid }] if guid == CORPSE),
                 "{what}: {sent:?}"
             );
-            assert!(deselects(&mut world).is_empty(), "{what}");
         }
     }
 
@@ -1548,7 +1533,7 @@ mod tests {
         const TOUGH_JERKY: u32 = 117;
         let mut app = App::new();
         let rx = seat_tabbed(app.world_mut());
-        seat_drain(
+        seat_mover(
             app.world_mut(),
             crate::player::Player::with_move_flags(
                 crate::units::creature_anim::move_flags::FORWARD,
@@ -1566,7 +1551,7 @@ mod tests {
             .init_resource::<crate::units::names::NameCache>()
             .init_resource::<ButtonInput<KeyCode>>()
             .insert_non_send_resource(benilla_ui::script::UiScript::new().expect("VM"))
-            .add_systems(Update, super::super::drain_loot);
+            .add_systems(Update, crate::ui_host::script::live::fire_handler_events);
 
         app.world_mut().resource_mut::<LootLatch>().0 = Some(CORPSE);
         app.world_mut()
@@ -1619,21 +1604,13 @@ mod tests {
             let mut app = stock_app();
             let (tx, rx) = crossbeam_channel::unbounded();
             app.insert_resource(benilla_session::net::NetCommands(tx));
-            seat_drain(
+            seat_mover(
                 app.world_mut(),
                 crate::player::Player::with_move_flags(flags),
             );
-            app.add_message::<crate::target::click::ArrivalAttack>()
-                .init_resource::<super::super::LootConfig>()
+            app.init_resource::<super::super::LootConfig>()
                 .init_resource::<ButtonInput<KeyCode>>()
-                .add_systems(
-                    Update,
-                    (
-                        super::super::drain_loot,
-                        crate::target::click::clear_target_requests,
-                    )
-                        .chain(),
-                );
+                .add_systems(Update, crate::ui_host::script::live::fire_handler_events);
             app.world()
                 .non_send_resource::<UiScript>()
                 .run(
