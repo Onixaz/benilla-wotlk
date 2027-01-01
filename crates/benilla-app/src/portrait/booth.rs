@@ -1161,11 +1161,13 @@ pub(super) fn push_booth_mat_alpha(
             Option<&mut bevy::prelude::MeshMaterial3d<WowModelMaterial>>,
             Option<&benilla_world::model_fade::AlphaTwin>,
             Option<&super::frame_units::FrameRelit>,
+            Option<&benilla_world::billboard::BillboardCard>,
         ),
         With<BoothMatAlpha>,
     >,
+    models: Query<(Option<&Visibility>, Option<&ChildOf>), Without<BoothMatAlpha>>,
 ) {
-    for (marker, anim, mut tag, mut vis, fm, mat, own, relit) in &mut parts {
+    for (marker, anim, mut tag, mut vis, fm, mat, own, relit, card) in &mut parts {
         if relit.is_some_and(|r| !r.0) {
             continue; // a frame's batch its frame's light has not reached: `frame_lights` holds it
         }
@@ -1175,8 +1177,20 @@ pub(super) fn push_booth_mat_alpha(
             .and_then(|s| alphas.0.get(&s).copied())
             .unwrap_or(1.0);
         let alpha = marker.base * anim_alpha * pane_alpha;
+        // A card is a root, so its model's hide does not reach it: a detached model's batches go
+        // with it (`0x827560` at `0x4e3d1c`).
+        let model_shown = card.and_then(|c| c.follows()).is_none_or(|model| {
+            benilla_world::scene_list::frame_reached(model, |e| {
+                let (vis, parent) = models.get(e).ok()?;
+                Some(benilla_world::scene_list::FrameNode {
+                    vis: vis.copied(),
+                    unloaded: false,
+                    parent: parent.map(ChildOf::parent),
+                })
+            })
+        });
         // `Inherited`, so a hidden bake root still hides its parts.
-        let want = if benilla_formats::batch_draws(alpha) {
+        let want = if model_shown && benilla_formats::batch_draws(alpha) {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -1403,6 +1417,45 @@ mod tests {
             Visibility::Inherited,
             "the cull tracks the sample; it does not latch"
         );
+    }
+
+    /// A card follows a joint of its model and is no child of it (a night elf's eye glow): with the
+    /// model hidden, as a select record another one replaced (`0x827560` at `0x4e3d1c`), its alpha
+    /// write leaves it hidden, and it shows again with the model.
+    #[test]
+    fn a_hidden_models_card_is_not_shown_by_its_alpha() {
+        let mut app = App::new();
+        app.init_resource::<crate::model_frame::ModelFrameAlphas>();
+        app.add_systems(Update, push_booth_mat_alpha);
+        let unit = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let joint = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(unit)))
+            .id();
+        let card = app
+            .world_mut()
+            .spawn((
+                benilla_world::billboard::BillboardCard::frame_following(
+                    BillboardKind::Spherical,
+                    Vec3::ZERO,
+                    joint,
+                ),
+                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0)),
+                booth_marker(None),
+            ))
+            .id();
+        for shown in [
+            Visibility::Inherited,
+            Visibility::Hidden,
+            Visibility::Inherited,
+        ] {
+            app.world_mut().entity_mut(unit).insert(shown);
+            app.update();
+            assert_eq!(*app.world().get::<Visibility>(card).unwrap(), shown);
+        }
     }
 
     /// `LShoulder_Mail_PVPAlliance_C_01`'s billboard bone 1 pivot and sparkle emitter (raw WoW
