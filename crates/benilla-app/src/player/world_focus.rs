@@ -103,7 +103,7 @@ pub(super) fn publish_view_focus(
 
 /// Ends the settle hold when the destination's world has arrived, and with it starts the
 /// teleport's fall the hold deferred ([`Player::end_settle`]). Runs after the stream stage, so
-/// `colliders_pending` is this frame's count.
+/// `facets_pending` is this frame's count.
 pub(super) fn release_post_snap_hold(
     mut player: ResMut<Player>,
     progress: Option<Res<WorldLoadProgress>>,
@@ -130,7 +130,7 @@ pub(super) fn release_post_snap_hold(
     let counters = [
         p.ready,
         p.total,
-        p.colliders_pending,
+        p.facets_pending,
         p.merge_pending,
         p.placements_pending,
         p.gx_pending,
@@ -139,7 +139,7 @@ pub(super) fn release_post_snap_hold(
     if !player.settling {
         return;
     }
-    // The release needs scene and colliders, never ground contact. The timeout is a stall budget:
+    // The release needs the scene and its ground in, never ground contact. The timeout is a stall budget:
     // the deadline is pushed while the resident world is still the map we left and while the
     // stream advances, so only a stream with no progress for the whole budget times out.
     let now = time.elapsed_secs();
@@ -412,7 +412,7 @@ mod tests {
             step(&mut app, 1.0, |p| {
                 p.total = 2000;
                 p.ready = i; // tiles/placements landing one at a time
-                p.colliders_pending = 300 + i % 7;
+                p.facets_pending = 1 + i % 7;
                 p.scene_ready = false;
             });
             assert!(
@@ -431,7 +431,7 @@ mod tests {
             step(&mut app, 1.0, |p| {
                 p.total = 2000;
                 p.ready = 500;
-                p.colliders_pending = 300;
+                p.facets_pending = 9;
                 p.scene_ready = false;
             });
         }
@@ -460,7 +460,7 @@ mod tests {
             step(&mut app, 1.0, |p| {
                 p.total = 2000;
                 p.ready = 500;
-                p.colliders_pending = 300;
+                p.facets_pending = 9;
                 p.scene_ready = false;
                 p.focus_resident = true;
             });
@@ -478,19 +478,19 @@ mod tests {
         step(&mut app, 1.0, |p| {
             p.total = 2000;
             p.ready = 1999;
-            p.colliders_pending = 3;
+            p.facets_pending = 3;
             p.scene_ready = false;
         });
         assert!(settling(&mut app));
         step(&mut app, 0.1, |p| {
             p.ready = 2000;
-            p.colliders_pending = 0;
+            p.facets_pending = 0;
             p.scene_ready = true;
         });
         assert!(!settling(&mut app), "presentable world, hold still on");
     }
 
-    /// Spawned but unbaked geometry is a hole like an unattached collider, so it holds the settle.
+    /// Spawned but unbaked geometry is a hole like ground still loading, so it holds the settle.
     #[test]
     fn an_unbaked_region_holds_the_settle() {
         let mut app = app();
@@ -498,7 +498,7 @@ mod tests {
         step(&mut app, 1.0, |p| {
             p.total = 2000;
             p.ready = 2000;
-            p.colliders_pending = 0;
+            p.facets_pending = 0;
             p.scene_ready = true;
             p.gx_pending = 4;
         });
@@ -522,7 +522,7 @@ mod tests {
                 p.focus_tile = elsewhere;
                 p.total = 2000;
                 p.ready = 2000;
-                p.colliders_pending = 0;
+                p.facets_pending = 0;
                 p.scene_ready = true;
                 p.focus_resident = true;
             });
@@ -552,7 +552,7 @@ mod tests {
         step(&mut app, 0.1, |p| {
             p.total = 2000;
             p.ready = 1500;
-            p.colliders_pending = 5;
+            p.facets_pending = 5;
             p.scene_ready = false;
         });
         assert!(settling(&mut app));
@@ -563,7 +563,7 @@ mod tests {
         // Residency lands: the hold ends and the ack goes out.
         step(&mut app, 0.1, |p| {
             p.ready = 2000;
-            p.colliders_pending = 0;
+            p.facets_pending = 0;
             p.scene_ready = true;
         });
         assert!(!settling(&mut app));
@@ -593,7 +593,7 @@ mod tests {
             step(&mut app, 1.0, |p| {
                 p.total = 2000;
                 p.ready = 500;
-                p.colliders_pending = 300;
+                p.facets_pending = 9;
                 p.scene_ready = false;
             });
         }

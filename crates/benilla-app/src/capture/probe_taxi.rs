@@ -146,7 +146,7 @@ fn taxi_probe(
     units: Query<(&Guid, &NetEntity, &ObjectStore, &Transform), Without<SelfPlayer>>,
     drivers: Query<&crate::creature_anim::AnimDriver>,
     net: Res<crate::net::NetCommands>,
-    spatial: avian3d::prelude::SpatialQuery,
+    collision: benilla_world::collision::WorldCollision,
 ) {
     let Ok((self_entity, self_guid, self_store, self_tf, mount_child)) = self_player.single()
     else {
@@ -394,15 +394,8 @@ fn taxi_probe(
                 let wow = bevy_to_wow(player.pos);
                 // Ground probe: from 2 yd above the feet, 50 yd down.
                 let origin = player.pos + Vec3::Y * 2.0;
-                let ground = spatial
-                    .cast_ray_predicate(
-                        origin,
-                        Dir3::NEG_Y,
-                        52.0,
-                        true,
-                        &benilla_world::collision::WorldCollision::body_filter(),
-                        &|_| true,
-                    )
+                let ground = collision
+                    .ray(origin, Dir3::NEG_Y, 52.0, benilla_world::collision::GROUND)
                     .map(|hit| origin.y - hit.distance);
                 let height = ground.map(|g| player.pos.y - g);
                 info!(

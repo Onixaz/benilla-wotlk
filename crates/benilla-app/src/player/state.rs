@@ -38,7 +38,7 @@ pub(super) const STATIONARY_CHASE_GAP_SECS: f32 = 0.0017;
 /// The movement constructor's collision height, before the reference sets the model's: the depth
 /// lines' fallback for a unit whose display id has no `CreatureModelData` row.
 pub(crate) const DEFAULT_COLLISION_HEIGHT: f32 = 2.027_777_7;
-/// Gravity (yd/s²), the reference's and vmangos's `Movement::gravity`; also avian's `Gravity`, and
+/// Gravity (yd/s²), the reference's and vmangos's `Movement::gravity`;
 /// [`crate::net`] replays relayed jump arcs under it so an observer's arc matches the mover's.
 pub(crate) const GRAVITY: f32 = 19.291_105;
 /// Terminal fall speed (yd/s), and vmangos's `terminalVelocity`; [`crate::net`]'s arc replay caps
@@ -373,7 +373,7 @@ pub(crate) struct Player {
     /// `UNIT_FIELD_BYTES_1` has not landed: the reference's predicted cache `[player+0x1920]`.
     pub(super) stand_pending: Option<u8>,
     /// Holding the body still, gravity off, after a teleport, summon or login until the
-    /// destination's colliders stream in. Released by the terrain streamer on residency or at
+    /// destination's ground streams in. Released by the terrain streamer on residency or at
     /// [`SETTLE_TIMEOUT`], never by ground contact, which a flyer or a swimmer never makes.
     pub(crate) settling: bool,
     /// When to give up settling (`Time::elapsed_secs`), pushed on while the world is stale or
@@ -381,7 +381,7 @@ pub(crate) struct Player {
     pub(crate) settle_deadline: f32,
     /// When the current settle hold began (`Time::elapsed_secs`), which the `sett` trace reports.
     pub(crate) settle_since: f32,
-    /// The colliders under us may still be the map we left: the snap runs a whole `WorldStage`
+    /// The ground under us may still be the map we left: the snap runs a whole `WorldStage`
     /// before the streamer swaps maps. Set at every snap, cleared once the destination is resident;
     /// while set, the streamer judges no release and pushes [`Player::settle_deadline`] on.
     pub(crate) world_stale: bool,
@@ -536,7 +536,7 @@ impl SeatHold {
 /// The player's attachment to a transport's frame ([`Player::ride`]).
 #[derive(PartialEq)]
 pub(super) struct PlayerRide {
-    /// The transport's entity, whose collider is the support that attached us.
+    /// The transport's entity, whose faces are the support that attached us.
     pub(super) entity: Entity,
     /// The transport's guid, which the wire's transport tail carries.
     pub(super) guid: u64,

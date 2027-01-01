@@ -130,13 +130,6 @@ pub fn parse_m2_lift_decal_faces(model: &M2Model) -> CollisionMesh {
 const MOPY_DETAIL: u8 = 0x04;
 /// MOPY `NOCAMCOLLIDE`, the face bit the camera and line-of-sight gather skips.
 const MOPY_NOCAMCOLLIDE: u8 = 0x02;
-/// The face bits the mouse pick's world trace skips. The WMO ignore-mask builder (`0x7ae140`)
-/// turns the trace's class word `0x100_0124` into the ignore mask `0x188`; the segment query's
-/// face test (`0x7c6c30`) checks its low byte against the face's MOPY flag byte: MOPY `0x08`
-/// (the collision-only faces, such as the blockers along a bank counter) and `0x80`, which the
-/// query also ORs in as its visited bit. `DETAIL` is not in it, so a detail face occludes the pick.
-const MOPY_PICK_SKIP: u8 = 0x88;
-
 /// A WMO's walking-collidable triangles across every group file, in raw WMO-local coordinates: a
 /// face collides unless it is `DETAIL` ([`MOPY_DETAIL`]). Wider than the vmangos vmap rule
 /// `COLLISION || (RENDER && !DETAIL)`: faces with flags `0x00` or only `0x40` collide too. Every
@@ -219,24 +212,6 @@ pub fn accumulate_wmo_group_link_faces(
     }
 }
 
-/// Append one WMO group file's faces past MOPY `0x88` ([`MOPY_PICK_SKIP`]) in one walk, split by
-/// material class: the opaque ones are the mouse pick's occluders, the blended ones go apart. The
-/// pick trace's segment test (`0x7c6c30`) classes a face opaque (`0x200`) when its material id is
-/// `0xFF` or its MOMT `blendMode` is 0, else blended (`0x100`), and its mask `0x188` carries only
-/// `0x100`. The ground-decal gather's box and frustum tests (`0x7c9b10`, `0x7c7660`) read the flag
-/// byte alone under the mask `0x88`, so a decal drapes both halves. `blended` is
-/// [`super::WmoRoot::material_blended`], by MOPY material id; an id past it counts as opaque.
-pub fn accumulate_wmo_group_pick_collision(
-    group_bytes: &[u8],
-    blended: &[bool],
-    opaque: (&mut Vec<[f32; 3]>, &mut Vec<u32>),
-    blended_out: (&mut Vec<[f32; 3]>, &mut Vec<u32>),
-) {
-    if let Some(f) = WmoGroupFile::parse(group_bytes) {
-        f.accumulate_pick_collision(blended, opaque, blended_out);
-    }
-}
-
 /// Append every triangle whose MOPY flags miss `skip_mask` and carry all of `require_mask`, its
 /// vertices remapped per group (the same index in two groups is two vertices).
 fn accumulate_wmo_group_faces(
@@ -246,33 +221,18 @@ fn accumulate_wmo_group_faces(
     positions: &mut Vec<[f32; 3]>,
     indices: &mut Vec<u32>,
 ) {
-    accumulate_wmo_group_faces_where(
-        group,
-        |flags, _| flags & skip_mask == 0 && flags & require_mask == require_mask,
-        positions,
-        indices,
-    );
-}
-
-/// Append every triangle `keep(flags, material_id)` accepts, its vertices remapped per group.
-fn accumulate_wmo_group_faces_where(
-    group: &WmoGroup,
-    keep: impl Fn(u8, u8) -> bool,
-    positions: &mut Vec<[f32; 3]>,
-    indices: &mut Vec<u32>,
-) {
     accumulate_wmo_group_faces_routed(
         group,
-        |flags, material| keep(flags, material).then_some(0),
+        |flags| (flags & skip_mask == 0 && flags & require_mask == require_mask).then_some(0),
         [(positions, indices)],
     );
 }
 
-/// Append each triangle to the output `route(flags, material_id)` names (`None` drops it), in one
-/// walk of the parsed group, its vertices remapped per group and per output.
+/// Append each triangle to the output `route(flags)` names (`None` drops it), in one walk of the
+/// parsed group, its vertices remapped per group and per output.
 fn accumulate_wmo_group_faces_routed<const N: usize>(
     group: &WmoGroup,
-    route: impl Fn(u8, u8) -> Option<usize>,
+    route: impl Fn(u8) -> Option<usize>,
     mut outs: [(&mut Vec<[f32; 3]>, &mut Vec<u32>); N],
 ) {
     let n_tri = group.vertex_indices.len() / 3;
@@ -281,7 +241,7 @@ fn accumulate_wmo_group_faces_routed<const N: usize>(
         let Some(mopy) = group.material_info.get(t) else {
             continue;
         };
-        let Some(o) = route(mopy.flags, mopy.material_id) else {
+        let Some(o) = route(mopy.flags) else {
             continue;
         };
         let ((positions, indices), map) = (&mut outs[o], &mut maps[o]);
@@ -330,7 +290,7 @@ impl WmoGroupFile<'_> {
     ) {
         accumulate_wmo_group_faces_routed(
             &self.group,
-            |flags, _| {
+            |flags| {
                 if flags & MOPY_LINK_SKIP != 0 {
                     None
                 } else if flags & MOPY_LINK_INTERIOR != 0 {
@@ -342,26 +302,6 @@ impl WmoGroupFile<'_> {
                 }
             },
             [interior, ground],
-        );
-    }
-
-    /// [`accumulate_wmo_group_pick_collision`] of the parsed file.
-    pub fn accumulate_pick_collision(
-        &self,
-        blended: &[bool],
-        (positions, indices): (&mut Vec<[f32; 3]>, &mut Vec<u32>),
-        (blended_positions, blended_indices): (&mut Vec<[f32; 3]>, &mut Vec<u32>),
-    ) {
-        accumulate_wmo_group_faces_routed(
-            &self.group,
-            |flags, material| {
-                (flags & MOPY_PICK_SKIP == 0).then(|| {
-                    let is_blended = material != 0xFF
-                        && blended.get(usize::from(material)).copied().unwrap_or(false);
-                    usize::from(is_blended)
-                })
-            },
-            [(positions, indices), (blended_positions, blended_indices)],
         );
     }
 }
@@ -395,66 +335,8 @@ mod tests {
         chunk(b"PGOM", &mogp)
     }
 
-    /// The (pick occluder, blended decal-only) triangle counts for `faces`.
-    fn pick_split(faces: &[(u8, u8)], blended: &[bool]) -> (usize, usize) {
-        let (mut pos, mut idx) = (Vec::new(), Vec::new());
-        let (mut bpos, mut bidx) = (Vec::new(), Vec::new());
-        accumulate_wmo_group_pick_collision(
-            &group(faces),
-            blended,
-            (&mut pos, &mut idx),
-            (&mut bpos, &mut bidx),
-        );
-        (idx.len() / 3, bidx.len() / 3)
-    }
-
-    fn pick_faces(faces: &[(u8, u8)], blended: &[bool]) -> usize {
-        pick_split(faces, blended).0
-    }
-
-    /// The pick passes Dalaran's counter blockers (MOPY `0x48`, no material) and a blended pane,
-    /// and stops on an opaque render face and on a DETAIL face, which the walking gather drops.
     #[test]
-    fn the_pick_set_drops_collision_only_and_blended_faces_and_keeps_detail() {
-        let blended = [false, true];
-        assert_eq!(
-            pick_faces(&[(0x48, 0xFF)], &blended),
-            0,
-            "collision-only blocker"
-        );
-        assert_eq!(pick_faces(&[(0x80, 0)], &blended), 0, "MOPY 0x80");
-        assert_eq!(pick_faces(&[(0x20, 1)], &blended), 0, "blended material");
-        assert_eq!(pick_faces(&[(0x20, 0)], &blended), 1, "opaque render face");
-        assert_eq!(
-            pick_faces(&[(0x24, 0)], &blended),
-            1,
-            "DETAIL occludes the pick"
-        );
-        assert_eq!(
-            pick_faces(&[(0x20, 0xFF)], &blended),
-            1,
-            "no material is opaque"
-        );
-        assert_eq!(
-            pick_faces(&[(0x20, 7)], &blended),
-            1,
-            "an id past MOMT is opaque"
-        );
-
-        // The decal half: a blended face past `0x88` goes apart, a collision-only one nowhere.
-        assert_eq!(pick_split(&[(0x20, 1)], &blended), (0, 1), "blended");
-        assert_eq!(pick_split(&[(0x24, 1)], &blended), (0, 1), "blended DETAIL");
-        assert_eq!(
-            pick_split(&[(0x48, 1)], &blended),
-            (0, 0),
-            "blended blocker"
-        );
-        assert_eq!(
-            pick_split(&[(0x20, 0), (0x20, 1), (0x24, 0)], &blended),
-            (2, 1),
-            "one walk splits a mixed group"
-        );
-
+    fn the_walking_gather_keeps_a_blocker_and_drops_detail() {
         let (mut pos, mut idx) = (Vec::new(), Vec::new());
         accumulate_wmo_group_collision(&group(&[(0x24, 0), (0x48, 0xFF)]), &mut pos, &mut idx);
         assert_eq!(

@@ -463,7 +463,9 @@ fn change_room(app: &mut App, change: impl Fn(&mut WmoModel)) {
     let mut wmos = app.world_mut().resource_mut::<Assets<WmoModel>>();
     let id = wmos.ids().next().unwrap();
     change(wmos.get_mut(id).unwrap());
-    app.world_mut().resource_mut::<WmoResidency>().update([id]);
+    app.world_mut()
+        .resource_mut::<WmoResidency>()
+        .update([(1, id)]);
 }
 
 /// Nothing of a body is lit from the probe table.
@@ -843,7 +845,9 @@ fn a_still_parked_body_rays_only_when_a_building_streams() {
         frame(&mut app, LONG);
         assert_eq!(standing(&app, body), Standing::Indoors, "moved {moved}");
 
-        app.world_mut().resource_mut::<WmoResidency>().update([id]);
+        app.world_mut()
+            .resource_mut::<WmoResidency>()
+            .update([(1, id)]);
         frame(&mut app, LONG);
         assert_eq!(standing(&app, body), Standing::Outdoors, "moved {moved}");
     }

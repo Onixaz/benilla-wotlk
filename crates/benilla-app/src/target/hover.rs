@@ -17,32 +17,30 @@ use crate::player::CameraControl;
 use crate::ui_script::PointerOverUi;
 use benilla_world::billboard::BillboardCard;
 use benilla_world::camera_step::{pick_camera, WorldViewRect};
-use benilla_world::collision::PickOccluder;
+use benilla_world::collision::{WorldCollision, WorldTrace};
 use benilla_world::interact::{
     ray_mesh_bounds, ray_posed_mesh, CreaturePickPart, DoodadOccluders, GoPickPart, PickMesh,
     PickParts,
 };
-use benilla_world::view::WorldCamera;
+use benilla_world::view::{ViewDistance, WorldCamera};
 
 use super::{Hovered, HoveredObject, PickOcclusion};
 
-/// Trace this frame's world hit, the world leg of the world frame's hit test (flags `0x1000124`):
-/// the [`PickOccluder`] colliders (terrain, WMO faces), then the drawn doodads nearer than that
-/// ([`DoodadOccluders`]). Net entities are the object trace, not occluders, so a chest never
-/// occludes itself. The object pick ends its segment there. Aimed as the pick is:
-/// the OS pointer, else the hover probe's aim. While a location is wanted, the ground leg also
-/// traces GameObject hulls ([`super::ObjectGround`]).
+/// Trace this frame's world hit, the world leg of the world frame's hit test ([`WORLD_LEG`]): the
+/// terrain and the buildings, then the drawn doodads nearer than that ([`DoodadOccluders`]). Net
+/// entities drawn from an M2 are the object trace, not occluders, so a chest never occludes itself.
+/// The object pick ends its segment there. Aimed as the pick is: the OS pointer, else the hover
+/// probe's aim. While a location is wanted, the ground leg follows ([`super::ObjectGround`]).
 #[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn update_pick_occlusion(
     camera: Query<(&Camera, &Projection, &GlobalTransform), With<WorldCamera>>,
     window: Query<&Window, With<PrimaryWindow>>,
     view: Res<WorldViewRect>,
-    spatial: avian3d::prelude::SpatialQuery,
-    occluders: Query<(), With<PickOccluder>>,
+    distances: Res<ViewDistance>,
+    collision: WorldCollision,
     doodads: DoodadOccluders,
     targeting: Option<Res<crate::spell::SpellTargeting>>,
-    parents: Query<&ChildOf>,
-    objects: PickObjects,
+    index: Res<crate::net::GuidIndex>,
     transforms: Query<&GlobalTransform>,
     mut occlusion: ResMut<PickOcclusion>,
 ) {
@@ -74,55 +72,44 @@ pub(super) fn update_pick_occlusion(
         t.spell_for(crate::spell::targeting::TargetingWants::Location)
             .is_some()
     });
+    // The segment ends on the far plane.
+    let ahead = ray.direction.dot(*cam_tf.forward()).max(f32::EPSILON);
     *occlusion = trace_occlusion(
         ray,
-        &spatial,
-        &occluders,
+        distances.farclip / ahead,
+        collision.trace(),
         &doodads,
         wants_location,
-        &parents,
-        &objects,
+        |guid| transforms.get(*index.0.get(&guid)?).ok().copied(),
     );
 }
 
-/// The GameObjects a hull's collider resolves to, for the ground leg.
-type PickObjects<'w, 's> = Query<
-    'w,
-    's,
-    (
-        &'static Guid,
-        &'static NetEntity,
-        &'static GlobalTransform,
-        Has<crate::transport::Transport>,
-    ),
->;
+/// The kinds the world leg stops at (`0x4f9964`): the terrain and the faces a building draws, but
+/// blended ones; its drawn doodads are [`DoodadOccluders`]'.
+const WORLD_LEG: u32 = 0x100_0124;
 
-/// The world hit along `ray`, and while a location is wanted the GameObject hull nearer than it.
+/// The kinds the ground leg stops at (`0x4f9b5c`): the terrain, the buildings' camera faces less
+/// their details, and the hulls of doodads and game objects.
+const GROUND_LEG: u32 = 0x10_0151;
+
+/// The world hit within `reach` along `ray`, and while a location is wanted what the ground leg
+/// meets on the way there. `placed` gives a transport's pose by its guid.
 fn trace_occlusion(
     ray: Ray3d,
-    spatial: &avian3d::prelude::SpatialQuery,
-    occluders: &Query<(), With<PickOccluder>>,
+    reach: f32,
+    world: WorldTrace,
     doodads: &DoodadOccluders,
     wants_location: bool,
-    parents: &Query<&ChildOf>,
-    objects: &PickObjects,
+    placed: impl Fn(u64) -> Option<GlobalTransform>,
 ) -> PickOcclusion {
     let mut occlusion = PickOcclusion {
         ray: Some(ray.direction),
         ..default()
     };
-    let world = spatial
-        .cast_ray_predicate(
-            ray.origin,
-            ray.direction,
-            f32::MAX,
-            true,
-            // The mask that reaches every `PickOccluder` collider; the marker picks the set within.
-            &benilla_world::collision::WorldCollision::pick_filter(),
-            &|e| occluders.contains(e),
-        )
-        .map_or(f32::INFINITY, |hit| hit.distance);
-    let distance = doodads.cast(ray, world).unwrap_or(world);
+    let mut met = world.ray(ray.origin, ray.direction, reach, WORLD_LEG);
+    let nearest = met.map_or(f32::INFINITY, |hit| hit.distance);
+    let drawn = doodads.cast(ray, nearest.min(reach));
+    let distance = drawn.unwrap_or(nearest);
     if distance.is_finite() {
         occlusion.distance = distance;
         occlusion.point = Some(ray.origin + *ray.direction * distance);
@@ -130,35 +117,19 @@ fn trace_occlusion(
     if !wants_location {
         return occlusion;
     }
-    // A hull's owning GameObject: the collider's own entity or a parent of it (a deck prop).
-    let owner = |mut e: Entity| {
-        for _ in 0..4 {
-            if let Ok((guid, net, tf, transport)) = objects.get(e) {
-                return matches!(net.kind, EntityKind::GameObject)
-                    .then_some((guid.0, tf, transport));
-            }
-            e = parents.get(e).ok()?.parent();
-        }
-        None
-    };
-    let Some(hit) = spatial.cast_ray_predicate(
-        ray.origin,
-        ray.direction,
-        distance.min(f32::MAX),
-        true,
-        &benilla_world::collision::WorldCollision::body_filter(),
-        &|e| !occluders.contains(e) && owner(e).is_some(),
-    ) else {
+    if drawn.is_some() {
+        met = None;
+    }
+    let ground = world.ray(ray.origin, ray.direction, distance.min(reach), GROUND_LEG);
+    // Without a hit of its own the ground leg leaves the world leg's guid (`0x4f9a5c`).
+    let Some(hit) = ground.or(met.filter(|hit| super::is_ship_guid(hit.id))) else {
         return occlusion;
     };
-    let Some((guid, deck, transport)) = owner(hit.entity) else {
-        return occlusion;
-    };
-    let point = ray.origin + *ray.direction * hit.distance;
     occlusion.object_ground = Some(super::ObjectGround {
-        point,
-        deck: (transport && super::is_ship_guid(guid))
-            .then(|| (guid, crate::entities::deck_local(point, deck))),
+        point: hit.point,
+        deck: Some(hit.id)
+            .filter(|&id| super::is_ship_guid(id))
+            .and_then(|id| Some((id, crate::entities::deck_local(hit.point, &placed(id)?)))),
     });
     occlusion
 }
@@ -1506,85 +1477,55 @@ mod tests {
     use crate::spell::targeting::corpse_fixture as fx;
     use bevy::ecs::system::RunSystemOnce;
 
-    /// The ground leg stops on a GameObject hull above the terrain, and a zeppelin's hull gives its
-    /// guid and the point in its frame (`0x4f9b5c`, `0x4f9d19`); a plain hull names no guid, and
-    /// with no location wanted the trace is the world's alone.
+    /// The ground leg stops on a hull above the ground, and a zeppelin's gives its guid and the point
+    /// in its frame (`0x4f9b5c`, `0x4f9d19`), whichever leg met it; another names no guid. A face that
+    /// only collides stops the ground leg alone, and with no location wanted there is none.
     #[test]
     fn the_ground_leg_stops_on_a_hull_above_the_terrain() {
-        use avian3d::prelude::{Collider, RigidBody};
-        #[derive(Resource)]
-        struct Aim(bool);
-        #[derive(Resource, Default)]
-        struct Out(PickOcclusion);
-        fn trace(
-            aim: Res<Aim>,
-            spatial: avian3d::prelude::SpatialQuery,
-            occluders: Query<(), With<PickOccluder>>,
-            doodads: DoodadOccluders,
-            parents: Query<&ChildOf>,
-            objects: PickObjects,
-            mut out: ResMut<Out>,
-        ) {
-            let ray = Ray3d::new(Vec3::new(1.0, 50.0, 2.0), Dir3::NEG_Y);
-            out.0 = trace_occlusion(
-                ray, &spatial, &occluders, &doodads, aim.0, &parents, &objects,
-            );
-        }
+        use benilla_world::terrain_stream::{FacetMap, FacetWmoObject};
         const ZEPPELIN: u64 = 0x1FC0_0000_0000_0010;
-        let run = |wants_location: bool, guid: u64, transport: bool| {
-            let mut app = App::new();
-            app.add_plugins((
-                MinimalPlugins,
-                bevy::transform::TransformPlugin,
-                bevy::asset::AssetPlugin::default(),
-                avian3d::prelude::PhysicsPlugins::new(bevy::app::PostUpdate),
-            ));
-            app.init_asset::<Mesh>();
-            app.finish();
-            app.cleanup();
-            app.insert_resource(Aim(wants_location))
-                .init_resource::<Out>()
-                .add_systems(Update, trace);
-            // The terrain, a world occluder at y 0.
-            app.world_mut().spawn((
-                PickOccluder,
-                RigidBody::Static,
-                Collider::cuboid(40.0, 1.0, 40.0),
-                Transform::from_xyz(0.0, -0.5, 0.0),
-            ));
-            // A deck turned a quarter, its hull a child collider 10 above the terrain.
-            let deck = Transform::from_xyz(0.0, 10.0, 0.0)
-                .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
-            let mut object = app.world_mut().spawn((
-                Guid(guid),
-                NetEntity {
-                    kind: EntityKind::GameObject,
-                    display_id: None,
-                    scale: 1.0,
-                },
-                deck,
-                RigidBody::Kinematic,
-            ));
-            if transport {
-                object.insert(crate::transport::Transport::parked());
+        let deck = Transform::from_xyz(0.0, 10.0, 0.0)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let run = |wants_location: bool, id: u64, ledge: bool| {
+            let mut map = FacetMap::default();
+            map.add_floor(Vec3::ZERO, 20.0);
+            if ledge {
+                let at = |x: f32, z: f32| Vec3::new(x, 5.0, z);
+                map.add_faces(&[[at(-9.0, -9.0), at(0.0, 9.0), at(9.0, -9.0)]], 0x08);
+            } else {
+                map.set_wmo_objects(
+                    &[FacetWmoObject {
+                        guid: 1,
+                        part: 0,
+                        model: "deck.wmo".into(),
+                        matrix: crate::facet_objects::world_object_matrix(&deck),
+                        id,
+                        hidden: false,
+                        solid: true,
+                        moved: true,
+                    }],
+                    &crate::sound::footsteps::tests::hull(0),
+                );
             }
-            let object = object.id();
-            app.world_mut().spawn((
-                Collider::cuboid(8.0, 1.0, 8.0),
-                Transform::from_xyz(0.0, -0.5, 0.0),
-                ChildOf(object),
-            ));
-            for _ in 0..3 {
-                app.update();
-            }
-            (app.world().resource::<Out>().0, deck)
+            let mut world = World::new();
+            world.insert_resource(map);
+            world.init_resource::<Assets<Mesh>>();
+            world
+                .run_system_once(move |collision: WorldCollision, doodads: DoodadOccluders| {
+                    let ray = Ray3d::new(Vec3::new(1.0, 50.0, 2.0), Dir3::NEG_Y);
+                    let placed = |guid| (guid == ZEPPELIN).then(|| GlobalTransform::from(deck));
+                    trace_occlusion(
+                        ray,
+                        777.0,
+                        collision.trace(),
+                        &doodads,
+                        wants_location,
+                        placed,
+                    )
+                })
+                .expect("the trace runs")
         };
-        let (on_deck, deck) = run(true, ZEPPELIN, true);
-        assert_eq!(
-            on_deck.point,
-            Some(Vec3::new(1.0, 0.0, 2.0)),
-            "the world hit"
-        );
+        let on_deck = run(true, ZEPPELIN, false);
         let ground = on_deck
             .object_ground
             .expect("the hull stops the ground leg");
@@ -1593,23 +1534,20 @@ mod tests {
         assert_eq!(guid, ZEPPELIN);
         let want = deck.rotation.inverse() * (ground.point - deck.translation);
         assert!(local.distance(want) < 1e-3, "{local} vs {want}");
+        let plain = run(true, 0, false);
+        assert_eq!(plain.object_ground.and_then(|g| g.deck), None);
+        assert!(plain
+            .ground_point()
+            .is_some_and(|p| (p.y - 10.0).abs() < 1e-3));
+        let ledge = run(true, 0, true);
         assert!(
-            on_deck.ground_point().unwrap().distance(ground.point) < 1e-3,
-            "the reticle rides the deck"
+            ledge.point.is_some_and(|p| p.y.abs() < 1e-3),
+            "the world leg passes it"
         );
-        let (plain, _) = run(true, 0xF110_0000_0000_0020, false);
-        assert_eq!(
-            plain.object_ground.and_then(|g| g.deck),
-            None,
-            "no guid for a plain hull"
-        );
-        assert!(
-            plain.object_ground.is_some(),
-            "a plain hull still stops the ground leg"
-        );
-        let (hover, _) = run(false, ZEPPELIN, true);
-        assert_eq!(hover.object_ground, None, "the world leg passes the hull");
-        assert_eq!(hover.point, Some(Vec3::new(1.0, 0.0, 2.0)));
+        assert!(ledge
+            .ground_point()
+            .is_some_and(|p| (p.y - 5.0).abs() < 1e-3));
+        assert_eq!(run(false, ZEPPELIN, false).object_ground, None);
     }
 
     /// The pick's sphere gate reads the sequence the clock plays: a state GameObject's armed bone-0

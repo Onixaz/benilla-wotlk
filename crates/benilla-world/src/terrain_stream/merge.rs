@@ -96,7 +96,7 @@ struct BlobSource<'a> {
 
 /// Where a diverted batch belongs, built once per placement by the spawn driver.
 pub enum MergeSite<'a> {
-    /// An ADT map doodad: owned by its first-registering tile (the weld's ownership).
+    /// An ADT map doodad: owned by its first-registering tile.
     Doodad { owner: (i32, i32) },
     /// WMO group geometry: `groups` is the asset's per-submesh group index table.
     Wmo {
@@ -301,7 +301,7 @@ impl StaticMerge {
 
 /// Closes ready accumulators into blobs owned by their tile (`TileState::merged`) or placement,
 /// re-consolidates quiet cells and retires replaced fragments; a dead owner's accumulator is
-/// discarded. Runs in the Stream chain right after `flush_hull_welds`.
+/// discarded.
 pub(super) fn flush_static_merge(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -608,9 +608,7 @@ mod tests {
             furnished: false,
             placements: Vec::new(),
             liquid: Vec::new(),
-            wall: None,
             clutter: Vec::new(),
-            welds: Vec::new(),
             merged: Vec::new(),
         }
     }

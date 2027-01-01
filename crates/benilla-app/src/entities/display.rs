@@ -2,13 +2,11 @@
 //! [`DisplayModel`] whose spawn parts are built once, when its M2 or WMO loads, and shared by every
 //! entity of that display; [`super::attach`] gives each entity its visual from them.
 
-use avian3d::prelude::Collider;
-use benilla_assets::coords::wow_to_bevy;
 use benilla_assets::{
     M2Model, ModelAnimations, ModelEmitter, ModelSkeleton, ModelSubmesh, WmoModel,
 };
 use benilla_formats::{
-    CharSkinSlot, CollisionMesh, CreatureCatalog, GameObjectCatalog, ModelBlend, NpcAppearance,
+    CharSkinSlot, CreatureCatalog, GameObjectCatalog, ModelBlend, NpcAppearance,
 };
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::prelude::*;
@@ -143,12 +141,6 @@ pub(crate) struct DisplayModel {
     /// The model's M2 lights, the dynamic light an entity carries: a held torch
     /// (`Club_1H_Torch_A_01.m2`, one `type == 1` point light) lights the ground around its bearer.
     pub(super) lights: Vec<benilla_assets::ModelLight>,
-    /// The model-local collider from the collision hull, GameObjects only; a hull-less model does
-    /// not collide, so a herb is walk-through while a chest, vein or door is solid.
-    pub(super) collider: Option<Collider>,
-    /// The model-local faces that take the ground-targeting reticle, a GameObject's world model
-    /// only: every face but MOPY `0x88`, as on the map's.
-    pub(super) decal_surface: Option<Collider>,
     pub(super) skeleton: ModelSkeleton,
     /// Attachment points (id → bone and Bevy-space offset) for each instance's `BoneAttach`.
     pub(super) attachments: Vec<benilla_assets::ModelAttachment>,
@@ -301,8 +293,6 @@ pub(crate) fn empty_shell() -> DisplayModel {
         emitters: Vec::new(),
         ribbons: Vec::new(),
         lights: Vec::new(),
-        collider: None,
-        decal_surface: None,
         skeleton: ModelSkeleton::default(),
         attachments: Vec::new(),
         markers: Vec::new(),
@@ -365,8 +355,6 @@ pub(super) fn build_parts(
     mats: &mut benilla_world::model_render::M2BatchMaterials,
     // Where the display's animated texture transforms go as its materials are built.
     uv: &mut benilla_world::model_render::EntityUvLane<'_>,
-    // Only a GameObject builds the hull collider.
-    gameobject: bool,
 ) {
     if !mats.ready() {
         return; // no shared light buffer yet; retry next frame
@@ -374,8 +362,6 @@ pub(super) fn build_parts(
     let mut emitters = Vec::new();
     let mut ribbons = Vec::new();
     let mut lights = Vec::new();
-    let mut collider = None;
-    let mut decal_surface = None;
     let mut terrain_tilt = 0u8;
     let mut sequence_tilt: std::sync::Arc<[(usize, u8)]> = std::sync::Arc::from([]);
     let mut skeleton = ModelSkeleton::default();
@@ -471,9 +457,6 @@ pub(super) fn build_parts(
             portrait_camera = model.portrait_camera;
             portrait_camera_rejected = model.portrait_camera_rejected;
             pane_camera = model.pane_camera;
-            if gameobject {
-                collider = model_local_collider(model.collision.as_ref());
-            }
             let built = forms.slices(h);
             let (stat_forms, skin_forms) = (built.stat, built.skin.unwrap_or(&[]));
             model
@@ -546,15 +529,6 @@ pub(super) fn build_parts(
             if !forms.require_static(h, 0) {
                 return;
             }
-            if gameobject {
-                collider = model_local_collider(model.collision.as_ref());
-                decal_surface = model_local_collider(
-                    model
-                        .collision_pick
-                        .iter()
-                        .chain(&model.collision_decal_blended),
-                );
-            }
             let stat_forms = forms.slices(h).stat;
             model
                 .submeshes
@@ -602,8 +576,6 @@ pub(super) fn build_parts(
     dm.emitters = emitters;
     dm.ribbons = ribbons;
     dm.lights = lights;
-    dm.collider = collider;
-    dm.decal_surface = decal_surface;
     dm.skeleton = skeleton;
     dm.attachments = attachments;
     dm.markers = markers;
@@ -626,27 +598,6 @@ pub(super) fn build_parts(
     dm.sphere_radius_local = sphere_radius_local;
     dm.terrain_tilt = terrain_tilt;
     dm.sequence_tilt = sequence_tilt;
-}
-
-/// A model-local trimesh collider from raw collision hulls, through `wow_to_bevy` like the
-/// rendered submeshes; `None` for a hull-less or degenerate model, which does not collide.
-fn model_local_collider<'a>(
-    hulls: impl IntoIterator<Item = &'a CollisionMesh>,
-) -> Option<Collider> {
-    let mut verts: Vec<Vec3> = Vec::new();
-    let mut tris: Vec<[u32; 3]> = Vec::new();
-    for hull in hulls {
-        let base = verts.len() as u32;
-        verts.extend(hull.positions.iter().map(|p| wow_to_bevy(*p)));
-        tris.extend(
-            hull.indices
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|c| c.map(|i| base + i)),
-        );
-    }
-    (!tris.is_empty()).then(|| Collider::trimesh(verts, tris))
 }
 
 /// A submesh's texture: the display's creature variation (`<dir>\<name>.blp`) for a skin slot the
@@ -722,21 +673,6 @@ mod tests {
     fn the_own_look_is_global_flag_4() {
         assert!(has_own_look(0x4) && has_own_look(0x17));
         assert!(!has_own_look(0x13));
-    }
-
-    /// A world model's decal faces come in two hulls, the pick's and the blended, and land in one
-    /// surface with each hull's own vertices.
-    #[test]
-    fn two_hulls_build_one_surface() {
-        let hull = |z: f32| CollisionMesh {
-            positions: vec![[0.0, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]],
-            indices: vec![0, 1, 2],
-        };
-        let both = model_local_collider(&[hull(1.0), hull(5.0)]).expect("two faces");
-        let mesh = both.shape().as_trimesh().expect("a trimesh");
-        let heights: Vec<f32> = mesh.triangles().map(|t| t.a.y).collect();
-        assert_eq!(heights, [1.0, 5.0]);
-        assert!(model_local_collider(None).is_none());
     }
 
     /// A combiner whose stage 1 is a creature skin slot (Svala's Val'kyr body, `Mod_Add` on the

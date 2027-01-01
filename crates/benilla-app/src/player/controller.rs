@@ -1601,62 +1601,59 @@ mod tests {
         depth: f32,
         pitch: f32,
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
-        use avian3d::prelude::PhysicsPlugins;
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.init_resource::<benilla_world::collision::MoverTraceExclusions>()
-            .add_plugins((
-                MinimalPlugins,
-                bevy::transform::TransformPlugin,
-                bevy::asset::AssetPlugin::default(),
-                PhysicsPlugins::new(PostUpdate),
-            ))
-            .init_asset::<Mesh>()
-            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-                std::time::Duration::from_micros(16_667),
-            ))
-            .insert_resource(NetCommands(tx))
-            .insert_resource(crate::net::SelfGuid(Some(ME)))
-            .insert_resource(MoveSpeed {
-                value: 7.0,
-                env_override: false,
-            })
-            .insert_resource(camera::FollowConfig {
-                style: camera::FollowStyle::Never,
-                tracking_style: camera::FollowStyle::Never,
-                ..default()
-            })
-            .insert_resource(camera_dynamics::CameraOptions {
-                water_collision: true,
-                terrain_tilt: false,
-                ..default()
-            })
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<AccumulatedMouseMotion>()
-            .init_resource::<camera_zoom::ZoomLimit>()
-            .init_resource::<camera_zoom::VehicleSeatZoom>()
-            .init_resource::<benilla_world::camera_step::WorldViewRect>()
-            .init_resource::<crate::ui_script::UiKeyboardCapture>()
-            .init_resource::<crate::bindings::BindingsState>()
-            .init_resource::<scoped_view::ScopedView>()
-            .init_resource::<view_subject::ViewSubject>()
-            .init_resource::<CameraSeat>()
-            .init_resource::<camera_view::CameraViews>()
-            .init_resource::<Player>()
-            .add_message::<crate::net::TeleportMessage>()
-            .add_message::<crate::net::SpeedChangeMessage>()
-            .add_message::<crate::net::MoveModeMessage>()
-            .add_message::<crate::net::KnockBackMessage>()
-            .add_message::<crate::net::SelfMoveMessage>()
-            .add_message::<crate::net::SelfCreateMover>()
-            .add_message::<crate::net::DrivenMove>()
-            .add_message::<crate::net::DrivenCreate>()
-            .add_message::<WorldportMessage>()
-            .add_message::<StandStateRequest>()
-            .add_message::<super::super::ServerStandState>()
-            .add_message::<crate::creature_anim::SheathRequest>()
-            .add_message::<crate::creature_anim::HardLanding>();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<Mesh>()
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_micros(16_667),
+        ))
+        .insert_resource(NetCommands(tx))
+        .insert_resource(crate::net::SelfGuid(Some(ME)))
+        .insert_resource(MoveSpeed {
+            value: 7.0,
+            env_override: false,
+        })
+        .insert_resource(camera::FollowConfig {
+            style: camera::FollowStyle::Never,
+            tracking_style: camera::FollowStyle::Never,
+            ..default()
+        })
+        .insert_resource(camera_dynamics::CameraOptions {
+            water_collision: true,
+            terrain_tilt: false,
+            ..default()
+        })
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<AccumulatedMouseMotion>()
+        .init_resource::<camera_zoom::ZoomLimit>()
+        .init_resource::<camera_zoom::VehicleSeatZoom>()
+        .init_resource::<benilla_world::camera_step::WorldViewRect>()
+        .init_resource::<crate::ui_script::UiKeyboardCapture>()
+        .init_resource::<crate::bindings::BindingsState>()
+        .init_resource::<scoped_view::ScopedView>()
+        .init_resource::<view_subject::ViewSubject>()
+        .init_resource::<CameraSeat>()
+        .init_resource::<camera_view::CameraViews>()
+        .init_resource::<Player>()
+        .add_message::<crate::net::TeleportMessage>()
+        .add_message::<crate::net::SpeedChangeMessage>()
+        .add_message::<crate::net::MoveModeMessage>()
+        .add_message::<crate::net::KnockBackMessage>()
+        .add_message::<crate::net::SelfMoveMessage>()
+        .add_message::<crate::net::SelfCreateMover>()
+        .add_message::<crate::net::DrivenMove>()
+        .add_message::<crate::net::DrivenCreate>()
+        .add_message::<WorldportMessage>()
+        .add_message::<StandStateRequest>()
+        .add_message::<super::super::ServerStandState>()
+        .add_message::<crate::creature_anim::SheathRequest>()
+        .add_message::<crate::creature_anim::HardLanding>();
         app.finish();
         app.cleanup();
         app.update();
@@ -2845,19 +2842,16 @@ mod tests {
     /// (`0x6f147f` -> `0x6f0bba` -> `0x73ab20` -> `0x73a890`): a still flyer off the movers list
     /// (FLYING is not in `0xc010ff`), over ground within its clearance, does not land when its
     /// landing hold runs out, only at the end of the update that the next event lists it for.
-    /// The lake's world has no ground, where the probe reads 2 yd, over the clearance: a slab is
-    /// laid with its top at the feet, so that the probe reads 1 yd.
+    /// The lake's world has no ground, where the probe reads 2 yd, over the clearance: a floor is
+    /// laid at the feet, so that the probe reads 1 yd.
     #[test]
     fn a_still_flyer_lands_only_once_an_event_lists_it() {
         use super::super::move_queue::{MoveEvent, Queued};
-        use avian3d::prelude::{Collider, RigidBody};
         let (mut app, _rx) = world_with_a_lake(LAND, 0.0, 0.0);
         let feet = benilla_assets::coords::wow_to_bevy([LAND, 0.0, SURFACE]);
-        app.world_mut().spawn((
-            RigidBody::Static,
-            Collider::cuboid(20.0, 2.0, 20.0),
-            Transform::from_translation(feet - Vec3::Y),
-        ));
+        app.world_mut()
+            .resource_mut::<benilla_world::terrain_stream::FacetMap>()
+            .add_floor(feet, 10.0);
         frames(&mut app, 10);
         {
             let mut p = app.world_mut().resource_mut::<Player>();

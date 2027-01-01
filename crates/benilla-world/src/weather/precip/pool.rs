@@ -152,10 +152,9 @@ impl Pool {
     }
 }
 
-/// A lazy cache of the weather ground oracle, the max of terrain and the chunk's WMO and doodad
-/// hits (the map object's segment test), so drops land on roofs. Here one downward ray per cell
-/// from the spawn plane; cleared when that plane moves a story (the ray start decides which roofs
-/// it sees) or the cache outgrows its bound.
+/// A lazy cache of the weather ground oracle, the highest of terrain, liquid, buildings and
+/// doodads ([`WorldTrace::weather_height`]), so drops land on roofs. Here one query per cell from
+/// the spawn plane; cleared when that plane moves a story or the cache outgrows its bound.
 #[derive(Resource, Default)]
 pub(in crate::weather) struct HeightCache {
     cells: HashMap<(i32, i32), f32>,
@@ -164,8 +163,9 @@ pub(in crate::weather) struct HeightCache {
 
 /// The reference's cell stride (1.0416666).
 pub(super) const CELL: f32 = 1.041_666_6;
-/// A probe that hits nothing reports ground 200 below the query (`refZ − 200`).
-const MISS_DEPTH: f32 = 200.0;
+/// How far over and under itself a query looks (`0x783d6a`); one that meets nothing reports the
+/// ground that far under it (`0x783da0`).
+const REACH: f32 = 200.0;
 
 impl HeightCache {
     #[cfg(test)]
@@ -181,14 +181,7 @@ impl HeightCache {
         self.cells.len()
     }
 
-    pub(super) fn ground_y(
-        &mut self,
-        x: f32,
-        z: f32,
-        cast_from_y: f32,
-        spatial: &SpatialQuery,
-        filter: &SpatialQueryFilter,
-    ) -> f32 {
+    pub(super) fn ground_y(&mut self, x: f32, z: f32, cast_from_y: f32, world: WorldTrace) -> f32 {
         if self.stale(cast_from_y) {
             self.cells.clear();
             self.cast_y = cast_from_y;
@@ -197,41 +190,24 @@ impl HeightCache {
         if let Some(&y) = self.cells.get(&key) {
             return y;
         }
-        let y = Self::cast(key, cast_from_y, spatial, filter);
+        let y = Self::cast(key, cast_from_y, world);
         self.cells.insert(key, y);
         y
     }
 
-    /// One cell's downward ray from the cast plane, through the cell's centre.
-    fn cast(
-        key: (i32, i32),
-        cast_from_y: f32,
-        spatial: &SpatialQuery,
-        filter: &SpatialQueryFilter,
-    ) -> f32 {
+    /// One cell's height as asked from the cast plane, at the cell's centre.
+    fn cast(key: (i32, i32), cast_from_y: f32, world: WorldTrace) -> f32 {
         let cx = (key.0 as f32 + 0.5) * CELL;
         let cz = (key.1 as f32 + 0.5) * CELL;
-        spatial
-            .cast_ray(
-                Vec3::new(cx, cast_from_y, cz),
-                Dir3::NEG_Y,
-                MISS_DEPTH + 50.0,
-                true,
-                filter,
-            )
-            .map_or(cast_from_y - MISS_DEPTH, |hit| cast_from_y - hit.distance)
+        world
+            .weather_height(Vec3::new(cx, cast_from_y, cz), REACH)
+            .unwrap_or(cast_from_y - REACH)
     }
 
     /// Caches every cell of `keys` it lacks, casting their rays in parallel chunks: a cell's
     /// height depends only on the cell and the plane, so the answers are [`Self::ground_y`]'s.
     /// Read them back with [`Self::cached`]; `keys` is left holding the cells that were cast.
-    fn fill(
-        &mut self,
-        keys: &mut Vec<(i32, i32)>,
-        cast_from_y: f32,
-        spatial: &SpatialQuery,
-        filter: &SpatialQueryFilter,
-    ) {
+    fn fill(&mut self, keys: &mut Vec<(i32, i32)>, cast_from_y: f32, world: WorldTrace) {
         if self.stale(cast_from_y) {
             self.cells.clear();
             self.cast_y = cast_from_y;
@@ -244,7 +220,7 @@ impl HeightCache {
         }
         let heights: Vec<f32> = if keys.len() <= RAY_CHUNK {
             keys.iter()
-                .map(|&k| Self::cast(k, cast_from_y, spatial, filter))
+                .map(|&k| Self::cast(k, cast_from_y, world))
                 .collect()
         } else {
             bevy::tasks::ComputeTaskPool::get()
@@ -253,7 +229,7 @@ impl HeightCache {
                         s.spawn(async move {
                             chunk
                                 .iter()
-                                .map(|&k| Self::cast(k, cast_from_y, spatial, filter))
+                                .map(|&k| Self::cast(k, cast_from_y, world))
                                 .collect::<Vec<f32>>()
                         });
                     }
@@ -363,8 +339,7 @@ pub(super) fn run_kind(
     weather: &WeatherState,
     wind: &WeatherWind,
     heights: &mut HeightCache,
-    spatial: &SpatialQuery,
-    filter: &SpatialQueryFilter,
+    world: WorldTrace,
     rng: &mut u32,
     now: f32,
     dt: f32,
@@ -413,7 +388,7 @@ pub(super) fn run_kind(
             .iter()
             .map(|(p, _)| HeightCache::key(p.x, p.z))
             .collect();
-        heights.fill(&mut keys, cast_plane, spatial, filter);
+        heights.fill(&mut keys, cast_plane, world);
         for (spawn, vel) in spawns {
             let cell = HeightCache::key(spawn.x, spawn.z);
             let land_y = heights.cached(cell);
@@ -463,7 +438,7 @@ pub(super) fn run_kind(
     }
     pool.sealed.retain(|pk| !pk.records.is_empty());
     let mut keys: Vec<_> = due.iter().filter(|d| d.1).map(|d| d.0.cell).collect();
-    heights.fill(&mut keys, cast_plane, spatial, filter);
+    heights.fill(&mut keys, cast_plane, world);
     let drops = &mut pool.drops;
     for (mut drop, moved) in due {
         if moved {
@@ -513,7 +488,7 @@ pub(super) fn run_kind(
     };
     let misses: Vec<usize> = misses.into_iter().flatten().collect();
     let mut keys: Vec<_> = misses.iter().map(|&i| pool.drops[i].cell).collect();
-    heights.fill(&mut keys, cast_plane, spatial, filter);
+    heights.fill(&mut keys, cast_plane, world);
     for i in misses {
         let d = &mut pool.drops[i];
         d.land_y = heights.cached(d.cell);
