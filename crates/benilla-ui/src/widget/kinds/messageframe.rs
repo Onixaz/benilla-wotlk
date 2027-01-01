@@ -68,7 +68,7 @@ pub struct ScrollingMessageState {
     /// (`0x9699c0`), what an uninteractable chat window sets.
     pub hyperlinks_enabled: bool,
     /// The ring slot of the newest line (`+0x2c4`), -1 from the constructor and after a clear: a
-    /// line added at the bottom steps it, a back-filled one leaves it.
+    /// line added at the bottom steps it, a back-filled one leaves it but sets -1 to 0.
     pub head: i64,
     /// `SetInsertMode`, `+0x344`, BOTTOM from the constructor: which edge the newest line hangs
     /// off.
@@ -164,9 +164,13 @@ impl ScrollingMessageState {
 
     /// `AddMessage` with `backFill` (`0x96a9f0`): the line goes into the ring slot before the
     /// oldest line and the head stays, so the view does not move; on a full ring that slot is the
-    /// oldest line's, which the new line overwrites.
+    /// oldest line's, which the new line overwrites. Into an empty ring the line takes slot 0,
+    /// which becomes the newest slot (`0x96aa38`).
     pub fn add_back_fill(&mut self, text: String, r: f32, g: f32, b: f32, tags: LineTags) {
         let line = self.new_line(text, r, g, b, tags);
+        if self.head == -1 {
+            self.head = 0;
+        }
         if self.lines.len() >= self.max_lines {
             if let Some(oldest) = self.lines.front_mut() {
                 *oldest = line;

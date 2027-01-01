@@ -654,6 +654,30 @@ mod tests {
         }
     }
 
+    /// A line back-filled into an empty frame takes slot 0 as the newest (`0x96aa38`), so the
+    /// frame scrolls as a filled one: three back-filled lines, offset 1 is scroll 1 (slot 2), and a
+    /// line added at the bottom then steps the head to 1.
+    #[test]
+    fn back_fill_into_an_empty_frame_sets_the_head_to_slot_0() {
+        let mut s = ScrollingMessageState {
+            max_lines: 8,
+            ..Default::default()
+        };
+        for n in 0..3 {
+            s.add_back_fill(format!("b{n}"), 1.0, 1.0, 1.0, Default::default());
+        }
+        assert_eq!(s.head, 0);
+        s.set_scroll_offset(1, 4);
+        assert_eq!(s.scroll_offset, 1);
+        s.set_scroll_offset(2, 4);
+        assert_eq!(s.scroll_offset, 2);
+        s.set_scroll_offset(4, 4);
+        assert_eq!(s.scroll_offset, 0, "a remainder below 1 is slot 0");
+        s.set_scroll_offset(0, 4);
+        s.add("l".into(), 1.0, 1.0, 1.0);
+        assert_eq!((s.lines.len(), s.head), (4, 1));
+    }
+
     /// The binding casts with `_ftol2` (`0x9734b5`): truncation, and 0x8000_0000 past the i32
     /// range, where a 64-bit cast saturated; a non-number leaves the view.
     #[test]
