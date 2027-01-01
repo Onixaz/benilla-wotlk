@@ -13,93 +13,93 @@
 use bevy::app::PluginGroupBuilder;
 use bevy::prelude::*;
 
-use crate::blob_shadow::BlobShadowPlugin;
-use crate::bowstring::BowstringPlugin;
-use crate::camera_shake::CameraShakePlugin;
-use crate::chr_classes::ChrClassesPlugin;
-use crate::cinematic::CinematicPlugin;
-use crate::creature_anim::CreatureAnimPlugin;
-use crate::cursor::CursorPlugin;
-use crate::entities::EntitiesPlugin;
-use crate::fishing_line::FishingLinePlugin;
-use crate::footprints::FootprintsPlugin;
-use crate::loading_screen::LoadingScreenPlugin;
+use crate::game_world::cinematic::CinematicPlugin;
+use crate::game_world::transport::TransportPlugin;
+use crate::glue::loading_screen::LoadingScreenPlugin;
+use crate::host::chr_classes::ChrClassesPlugin;
 use crate::net::NetPlugin;
+use crate::player::camera_shake::CameraShakePlugin;
 use crate::player::PlayerPlugin;
-use crate::portrait::PortraitPlugin;
-use crate::quest_markers::QuestMarkersPlugin;
 use crate::sound::SoundPlugin;
 use crate::target::TargetPlugin;
-use crate::textinput::TextInputPlugin;
-use crate::transport::TransportPlugin;
-use crate::tutorial::TutorialPlugin;
-use crate::ui_achievement::UiAchievementPlugin;
-use crate::ui_action::UiActionPlugin;
-use crate::ui_auction::UiAuctionPlugin;
-use crate::ui_bank::UiBankPlugin;
-use crate::ui_battlefield::BattlefieldPlugin;
-use crate::ui_battlefield_positions::BattlefieldPositionsPlugin;
-use crate::ui_battlefield_score::BattlefieldScorePlugin;
-use crate::ui_binder::UiBinderPlugin;
-use crate::ui_calendar::UiCalendarPlugin;
-use crate::ui_cast::UiCastPlugin;
-use crate::ui_char::UiCharPlugin;
-use crate::ui_chat::UiChatPlugin;
-use crate::ui_currency::UiCurrencyPlugin;
-use crate::ui_dialog_verbs::UiDialogVerbsPlugin;
-use crate::ui_duel::UiDuelPlugin;
-use crate::ui_focus::UiFocusPlugin;
-use crate::ui_glyph::UiGlyphPlugin;
-use crate::ui_gm_ticket::UiGmTicketPlugin;
-use crate::ui_gossip::UiGossipPlugin;
-use crate::ui_guild::UiGuildPlugin;
-use crate::ui_guild_bank::UiGuildBankPlugin;
-use crate::ui_instance::UiInstancePlugin;
-use crate::ui_item_text::UiItemTextPlugin;
-use crate::ui_items::UiItemsPlugin;
-use crate::ui_layout::UiLayoutPlugin;
-use crate::ui_logout::UiLogoutPlugin;
-use crate::ui_loot::UiLootPlugin;
-use crate::ui_loot_roll::UiLootRollPlugin;
-use crate::ui_mail::UiMailPlugin;
-use crate::ui_merchant::UiMerchantPlugin;
-use crate::ui_mirror::UiMirrorPlugin;
-use crate::ui_party::UiPartyPlugin;
-use crate::ui_pass::PlayerUiPlugin;
-use crate::ui_pet::UiPetPlugin;
-use crate::ui_pet_doll::UiPetDollPlugin;
-use crate::ui_petition::UiPetitionPlugin;
-use crate::ui_quest::UiQuestPlugin;
-use crate::ui_quest_log::UiQuestLogPlugin;
-use crate::ui_quest_share::QuestSharePlugin;
-use crate::ui_quest_watch::UiQuestWatchPlugin;
-use crate::ui_saved::UiSavedPlugin;
-use crate::ui_script::UiScriptPlugin;
-use crate::ui_social::UiSocialPlugin;
-use crate::ui_socket::UiSocketPlugin;
-use crate::ui_spellbook::UiSpellbookPlugin;
-use crate::ui_stable::UiStablePlugin;
-use crate::ui_summon::UiSummonPlugin;
-use crate::ui_tabard::TabardUiPlugin;
-use crate::ui_talent::UiTalentPlugin;
-use crate::ui_talent_wipe::UiTalentWipePlugin;
-use crate::ui_taxi::UiTaxiPlugin;
-use crate::ui_text::UiTextPlugin;
-use crate::ui_title::UiTitlePlugin;
-use crate::ui_tooltip::UiTooltipPlugin;
-use crate::ui_totem::UiTotemPlugin;
-use crate::ui_trade::UiTradePlugin;
-use crate::ui_tradeskill::UiTradeSkillPlugin;
-use crate::ui_trainer::UiTrainerPlugin;
-use crate::ui_unit::UiUnitPlugin;
-use crate::world_backdrop::WorldBackdropPlugin;
+use crate::ui_host::cursor::CursorPlugin;
+use crate::ui_host::layout::UiLayoutPlugin;
+use crate::ui_host::pass::PlayerUiPlugin;
+use crate::ui_host::portrait::PortraitPlugin;
+use crate::ui_host::saved::UiSavedPlugin;
+use crate::ui_host::script::UiScriptPlugin;
+use crate::ui_host::text::UiTextPlugin;
+use crate::ui_host::textinput::TextInputPlugin;
+use crate::ui_host::world_backdrop::WorldBackdropPlugin;
+use crate::units::blob_shadow::BlobShadowPlugin;
+use crate::units::bowstring::BowstringPlugin;
+use crate::units::creature_anim::CreatureAnimPlugin;
+use crate::units::entities::EntitiesPlugin;
+use crate::units::fishing_line::FishingLinePlugin;
+use crate::units::footprints::FootprintsPlugin;
+use crate::units::quest_markers::QuestMarkersPlugin;
+use crate::windows::achievement::UiAchievementPlugin;
+use crate::windows::action::UiActionPlugin;
+use crate::windows::auction::UiAuctionPlugin;
+use crate::windows::bank::UiBankPlugin;
+use crate::windows::battlefield::BattlefieldPlugin;
+use crate::windows::battlefield_positions::BattlefieldPositionsPlugin;
+use crate::windows::battlefield_score::BattlefieldScorePlugin;
+use crate::windows::binder::UiBinderPlugin;
+use crate::windows::calendar::UiCalendarPlugin;
+use crate::windows::cast::UiCastPlugin;
+use crate::windows::char::UiCharPlugin;
+use crate::windows::chat::UiChatPlugin;
+use crate::windows::currency::UiCurrencyPlugin;
+use crate::windows::dialog_verbs::UiDialogVerbsPlugin;
+use crate::windows::duel::UiDuelPlugin;
+use crate::windows::focus::UiFocusPlugin;
+use crate::windows::glyph::UiGlyphPlugin;
+use crate::windows::gm_ticket::UiGmTicketPlugin;
+use crate::windows::gossip::UiGossipPlugin;
+use crate::windows::guild::UiGuildPlugin;
+use crate::windows::guild_bank::UiGuildBankPlugin;
+use crate::windows::instance::UiInstancePlugin;
+use crate::windows::item_text::UiItemTextPlugin;
+use crate::windows::items::UiItemsPlugin;
+use crate::windows::logout::UiLogoutPlugin;
+use crate::windows::loot::UiLootPlugin;
+use crate::windows::loot_roll::UiLootRollPlugin;
+use crate::windows::mail::UiMailPlugin;
+use crate::windows::merchant::UiMerchantPlugin;
+use crate::windows::mirror::UiMirrorPlugin;
+use crate::windows::party::UiPartyPlugin;
+use crate::windows::pet::UiPetPlugin;
+use crate::windows::pet_doll::UiPetDollPlugin;
+use crate::windows::petition::UiPetitionPlugin;
+use crate::windows::quest::UiQuestPlugin;
+use crate::windows::quest_log::UiQuestLogPlugin;
+use crate::windows::quest_share::QuestSharePlugin;
+use crate::windows::quest_watch::UiQuestWatchPlugin;
+use crate::windows::social::UiSocialPlugin;
+use crate::windows::socket::UiSocketPlugin;
+use crate::windows::spellbook::UiSpellbookPlugin;
+use crate::windows::stable::UiStablePlugin;
+use crate::windows::summon::UiSummonPlugin;
+use crate::windows::tabard::TabardUiPlugin;
+use crate::windows::talent::UiTalentPlugin;
+use crate::windows::talent_wipe::UiTalentWipePlugin;
+use crate::windows::taxi::UiTaxiPlugin;
+use crate::windows::title::UiTitlePlugin;
+use crate::windows::tooltip::UiTooltipPlugin;
+use crate::windows::totem::UiTotemPlugin;
+use crate::windows::trade::UiTradePlugin;
+use crate::windows::tradeskill::UiTradeSkillPlugin;
+use crate::windows::trainer::UiTrainerPlugin;
+use crate::windows::tutorial::TutorialPlugin;
+use crate::windows::unit::UiUnitPlugin;
 
 /// The game, as one plugin group. The two fields are the two plugins `run()` parameterises.
 pub(crate) struct GamePlugins {
     /// [`NetPlugin::connect`]: `false` in capture mode, where no IO thread runs, so captures are
     /// deterministic whether or not a server is up.
     pub(crate) connect: bool,
-    /// [`crate::char_select::CharSelectPlugin::start`]: the screen this session opens on.
+    /// [`crate::glue::char_select::CharSelectPlugin::start`]: the screen this session opens on.
     pub(crate) start: benilla_session::char_select::ClientState,
 }
 
@@ -111,37 +111,37 @@ impl PluginGroup for GamePlugins {
             // The game's own WGSL, compiled in, before anything that could ask for one.
             .add(crate::shaders::plugin)
             .add(BowstringPlugin)
-            .add(crate::weapon_trail::WeaponTrailPlugin)
+            .add(crate::units::weapon_trail::WeaponTrailPlugin)
             .add(FishingLinePlugin)
             .add(QuestMarkersPlugin)
-            .add(crate::pipe_warm::plugin)
+            .add(crate::host::pipe_warm::plugin)
             .add(EntitiesPlugin)
             // The combat log, ahead of the animation layer, whose two shared kinds run second.
-            .add(crate::combat_log::CombatLogPlugin)
+            .add(crate::spell::combat_log::CombatLogPlugin)
             .add(CreatureAnimPlugin)
             // The blob shadow, sized from the Stand box (`playableAnimationLookup[0]`, fixed per
             // model), never the playing sequence.
             .add(BlobShadowPlugin)
             .add(CameraShakePlugin)
             .add(FootprintsPlugin)
-            .add(crate::footstep_spray::plugin)
-            .add(crate::unit_liquid::plugin)
-            .add(crate::go_difficulty::plugin)
-            .add(crate::scene_keys::plugin)
+            .add(crate::units::footstep_spray::plugin)
+            .add(crate::units::unit_liquid::plugin)
+            .add(crate::game_world::go_difficulty::plugin)
+            .add(crate::units::scene_keys::plugin)
             .add(PlayerPlugin)
-            .add(crate::screen_fade::ScreenFadePlugin)
+            .add(crate::ui_host::screen_fade::ScreenFadePlugin)
             // After PlayerPlugin, whose `control` it overrides in the same stage.
             .add(CinematicPlugin)
             .add(CursorPlugin)
             .add(NetPlugin {
                 connect: self.connect,
             })
-            .add(crate::death::DeathPlugin)
-            .add(crate::ui_notices::NoticesPlugin)
-            .add(crate::ui_movie::MoviePlugin)
-            .add(crate::ui_movie::player::MoviePlayerPlugin)
-            .add(crate::char_select::CharSelectPlugin { start: self.start })
-            .add(crate::login::LoginPlugin)
+            .add(crate::player::death::DeathPlugin)
+            .add(crate::windows::notices::NoticesPlugin)
+            .add(crate::windows::movie::MoviePlugin)
+            .add(crate::windows::movie::player::MoviePlayerPlugin)
+            .add(crate::glue::char_select::CharSelectPlugin { start: self.start })
+            .add(crate::glue::login::LoginPlugin)
             .add(benilla_session::realm_select::RealmSelectPlugin)
             .add(SoundPlugin)
             .add(TargetPlugin)
@@ -151,51 +151,51 @@ impl PluginGroup for GamePlugins {
             .add(PlayerUiPlugin)
             // After the UI pass: it points that plugin's camera at the world camera.
             .add(WorldBackdropPlugin)
-            .add(crate::minimap::MinimapPlugin)
-            .add(crate::ui_models::UiModelsPlugin)
-            .add(crate::area::AreaPlugin)
-            .add(crate::area_poi::AreaPoiPlugin)
-            .add(crate::world_state_ui::WorldStateUiPlugin)
-            .add(crate::area_trigger::AreaTriggerPlugin)
-            .add(crate::facet_objects::FacetObjectsPlugin)
-            .add(crate::ui_world_map::WorldMapUiPlugin)
-            .add(crate::poi_marker::PoiMarkerPlugin)
+            .add(crate::windows::minimap::MinimapPlugin)
+            .add(crate::ui_host::models::UiModelsPlugin)
+            .add(crate::game_world::area::AreaPlugin)
+            .add(crate::game_world::area_poi::AreaPoiPlugin)
+            .add(crate::windows::world_state::WorldStateUiPlugin)
+            .add(crate::game_world::area_trigger::AreaTriggerPlugin)
+            .add(crate::game_world::facet_objects::FacetObjectsPlugin)
+            .add(crate::windows::world_map::WorldMapUiPlugin)
+            .add(crate::game_world::poi_marker::PoiMarkerPlugin)
             .add(UiTextPlugin)
             // Ahead of the portrait booth and the interaction face-me, which both read it.
-            .add(crate::ui_session::UiSessionPlugin)
+            .add(crate::windows::session::UiSessionPlugin)
             .add(PortraitPlugin)
             .add(TextInputPlugin)
             .add(UiScriptPlugin)
             // Before CvarPlugin, so the resource exists when `load_config` applies the saved value.
-            .add(crate::video::VideoPlugin)
+            .add(crate::host::video::VideoPlugin)
             // A CVar knob too, so before CvarPlugin for the same reason.
-            .add(crate::realmlist::RealmlistPlugin)
-            .add(crate::client_logs::ClientLogsPlugin)
-            .add(crate::fps_limit::FpsLimitPlugin)
-            .add(crate::cvars::CvarPlugin)
-            .add(crate::console::ConsolePlugin)
-            .add(crate::bindings::BindingsPlugin)
+            .add(crate::glue::realmlist::RealmlistPlugin)
+            .add(crate::host::client_logs::ClientLogsPlugin)
+            .add(crate::host::fps_limit::FpsLimitPlugin)
+            .add(crate::host::cvars::CvarPlugin)
+            .add(crate::host::console::ConsolePlugin)
+            .add(crate::host::bindings::BindingsPlugin)
             .add(UiUnitPlugin)
             .add(UiPartyPlugin)
             // After the party plugin, so its group-list handler reads the list the party applied.
-            .add(crate::ui_lfg::UiLfgPlugin)
+            .add(crate::windows::lfg::UiLfgPlugin)
             .add(UiDuelPlugin)
             .add(UiFocusPlugin)
             .add(UiBinderPlugin)
             .add(UiDialogVerbsPlugin)
             .add(BattlefieldScorePlugin)
             .add(BattlefieldPlugin)
-            .add(crate::ui_arena::UiArenaPlugin)
+            .add(crate::windows::arena::UiArenaPlugin)
             .add(BattlefieldPositionsPlugin)
-            .add(crate::game_tip::GameTipPlugin)
-            .add(crate::text_filter::TextFilterPlugin)
+            .add(crate::glue::game_tip::GameTipPlugin)
+            .add(crate::ui_host::text_filter::TextFilterPlugin)
             .add(TutorialPlugin)
-            .add(crate::swing_refusal::SwingRefusalPlugin)
-            .add(crate::auto_combat::AutoCombatPlugin)
+            .add(crate::spell::swing_refusal::SwingRefusalPlugin)
+            .add(crate::spell::auto_combat::AutoCombatPlugin)
             .add(UiSummonPlugin)
             .add(UiGmTicketPlugin)
             .add(UiInstancePlugin)
-            .add(crate::ui_transfer::UiTransferPlugin)
+            .add(crate::windows::transfer::UiTransferPlugin)
             .add(UiLogoutPlugin)
             .add(UiSocialPlugin)
             // After the social session, whose FriendsFrame and ignore list it uses.
@@ -204,24 +204,24 @@ impl PluginGroup for GamePlugins {
             .add(UiPetitionPlugin)
             .add(UiTooltipPlugin)
             .add(UiCharPlugin)
-            .add(crate::ui_reputation::UiReputationPlugin)
-            .add(crate::ui_inspect::InspectUiPlugin)
+            .add(crate::windows::reputation::UiReputationPlugin)
+            .add(crate::windows::inspect::InspectUiPlugin)
             // After the inspect feed, whose target it asks about.
-            .add(crate::ui_honor::UiHonorPlugin)
-            .add(crate::ui_arena_team::UiArenaTeamPlugin)
-            .add(crate::ui_dressup::DressUpUiPlugin)
+            .add(crate::windows::honor::UiHonorPlugin)
+            .add(crate::windows::arena_team::UiArenaTeamPlugin)
+            .add(crate::windows::dressup::DressUpUiPlugin)
             .add(UiActionPlugin)
             // The cast lifecycle; after UiActionPlugin, whose feeds and cast ladder read it.
             .add(crate::spell::SpellPlugin)
             // After NetPlugin and SpellPlugin: the GameObject state legs run on a packet behind the
             // object layer's merge, whose edges they read, and the spell go's own handler.
-            .add(crate::go_anim::plugin)
+            .add(crate::game_world::go_anim::plugin)
             // The aura feed every aura reader reads.
-            .add(crate::unit_auras::UnitAurasPlugin)
+            .add(crate::units::unit_auras::UnitAurasPlugin)
             // After UiActionPlugin, whose `Spells` and `send_spell_cast` it shares.
             .add(UiSpellbookPlugin)
             // After UiSpellbookPlugin: a macro's spell resolves against the book it pushes.
-            .add(crate::ui_macro::UiMacroPlugin)
+            .add(crate::windows::macros::UiMacroPlugin)
             // After UiActionPlugin, whose `Spells` catalog it shares.
             .add(UiTalentPlugin)
             .add(UiGlyphPlugin)
@@ -233,15 +233,15 @@ impl PluginGroup for GamePlugins {
             // The form list by the reference's admission and order; after UiActionPlugin (`Spells`)
             // and SpellPlugin (the cast tail).
             // The companion lists; after UiSpellbookPlugin, whose feed it follows.
-            .add(crate::ui_companion::UiCompanionPlugin)
+            .add(crate::windows::companion::UiCompanionPlugin)
             // The totem slots; after UiActionPlugin, whose `Spells` names each totem's icon.
             .add(UiTotemPlugin)
             // The threat lists; after UiUnitPlugin, whose feed sets it runs in.
-            .add(crate::ui_threat::UiThreatPlugin)
+            .add(crate::windows::threat::UiThreatPlugin)
             // Vehicles; after the net plugin, whose object handlers spawn the unit it reads.
-            .add(crate::vehicle::VehiclePlugin)
+            .add(crate::units::vehicle::VehiclePlugin)
             // The rune table; after UiActionPlugin, whose `Spells` names each rune spell's power.
-            .add(crate::ui_rune::UiRunePlugin)
+            .add(crate::windows::rune::UiRunePlugin)
             // After UiActionPlugin, whose `Spells` and cooldown clock it shares.
             .add(UiPetPlugin)
             .add(ChrClassesPlugin)
@@ -249,11 +249,11 @@ impl PluginGroup for GamePlugins {
             .add(UiCastPlugin)
             .add(UiMirrorPlugin)
             .add(UiCalendarPlugin)
-            .add(crate::combat_text::CombatTextPlugin)
-            .add(crate::nameplates::NameplatesPlugin)
-            .add(crate::raid_marks::RaidMarksPlugin)
-            .add(crate::vplates::VPlatesPlugin)
-            .add(crate::chat_bubble::ChatBubblePlugin)
+            .add(crate::units::combat_text::CombatTextPlugin)
+            .add(crate::units::nameplates::NameplatesPlugin)
+            .add(crate::units::raid_marks::RaidMarksPlugin)
+            .add(crate::units::vplates::VPlatesPlugin)
+            .add(crate::units::chat_bubble::ChatBubblePlugin)
             .add(UiItemsPlugin)
             .add(UiGossipPlugin)
             .add(UiMerchantPlugin)
@@ -264,13 +264,13 @@ impl PluginGroup for GamePlugins {
             .add(UiTradePlugin)
             .add(UiItemTextPlugin)
             .add(UiSavedPlugin)
-            .add(crate::wdb::WdbPlugin)
-            .add(crate::warden::WardenPlugin)
-            .add(crate::ui_warden::UiWardenPlugin)
-            .add(crate::account_data::AccountDataPlugin)
+            .add(crate::host::wdb::WdbPlugin)
+            .add(crate::net::warden::WardenPlugin)
+            .add(crate::ui_host::warden::UiWardenPlugin)
+            .add(crate::host::account_data::AccountDataPlugin)
             .add(UiStablePlugin)
             .add(TabardUiPlugin)
-            .add(crate::ui_barber::BarberUiPlugin)
+            .add(crate::windows::barber::BarberUiPlugin)
             .add(UiTrainerPlugin)
             .add(UiTaxiPlugin)
             .add(UiTradeSkillPlugin)
@@ -282,7 +282,7 @@ impl PluginGroup for GamePlugins {
             .add(QuestSharePlugin)
             .add(UiChatPlugin)
             .add(UiLayoutPlugin)
-            .add(crate::screenshot::ScreenshotPlugin)
+            .add(crate::host::screenshot::ScreenshotPlugin)
     }
 }
 
@@ -666,7 +666,7 @@ pub(crate) mod schedule_tests {
     #[test]
     fn the_glue_preview_has_one_feeder() {
         let mut app = headless_client();
-        let writers = resource_writers::<crate::portrait::GluePreview>(&mut app, Update);
+        let writers = resource_writers::<crate::ui_host::portrait::GluePreview>(&mut app, Update);
         if !writers.iter().any(|(n, _)| n.contains("benilla_app::")) {
             eprintln!(
                 "skipped: this build carries no type names (bevy/debug rides with the dev feature)"
@@ -680,7 +680,7 @@ pub(crate) mod schedule_tests {
             .collect();
         assert_eq!(
             names,
-            ["benilla_app::ui_script::glue_scene::feed_stock_glue_preview"],
+            ["benilla_app::ui_host::script::glue_scene::feed_stock_glue_preview"],
             "the stock screens' one feeder"
         );
     }
@@ -690,9 +690,9 @@ pub(crate) mod schedule_tests {
     #[test]
     fn every_kit_node_writer_runs_before_the_dress_resolve() {
         let mut app = headless_client();
-        let writers = resource_writers::<bevy::ecs::message::Messages<crate::aura_visual::AuraProc>>(
-            &mut app, Update,
-        );
+        let writers = resource_writers::<
+            bevy::ecs::message::Messages<crate::spell::aura_visual::AuraProc>,
+        >(&mut app, Update);
         let c = census(&mut app, Update, SyncPoints::Declared);
         if !type_names_available(&c) {
             eprintln!("skipped: this build carries no system names");
@@ -779,15 +779,21 @@ pub(crate) mod schedule_tests {
 
     impl Classes {
         const LENT: &[ClassRow] = &[
-            ("StableOpen", TypeId::of::<crate::ui_stable::StableOpen>),
+            (
+                "StableOpen",
+                TypeId::of::<crate::windows::stable::StableOpen>,
+            ),
             ("Cooldowns", TypeId::of::<crate::spell::Cooldowns>),
-            ("PetBar", TypeId::of::<crate::ui_pet::PetBar>),
+            ("PetBar", TypeId::of::<crate::windows::pet::PetBar>),
             // What every loan owns besides the pet's words: the bar's slots and their usable
             // bytes, and the player's cast state, which the verbs write inside their call.
-            ("ActionSlots", TypeId::of::<crate::ui_action::ActionSlots>),
+            (
+                "ActionSlots",
+                TypeId::of::<crate::windows::action::ActionSlots>,
+            ),
             (
                 "UsableCaches",
-                TypeId::of::<crate::ui_action::usable_cache::UsableCaches>,
+                TypeId::of::<crate::windows::action::usable_cache::UsableCaches>,
             ),
             ("PendingCast", TypeId::of::<crate::spell::PendingCast>),
             (
@@ -799,81 +805,114 @@ pub(crate) mod schedule_tests {
                 TypeId::of::<crate::spell::AutoRepeatActive>,
             ),
             ("SpellTargeting", TypeId::of::<crate::spell::SpellTargeting>),
-            ("UnitCasts", TypeId::of::<crate::ui_cast::UnitCasts>),
+            ("UnitCasts", TypeId::of::<crate::windows::cast::UnitCasts>),
             // `DestroyTotem` clears a slot through the lent view.
-            ("Totems", TypeId::of::<crate::ui_totem::Totems>),
+            ("Totems", TypeId::of::<crate::windows::totem::Totems>),
             // The loan's slots a system owns by its `Owns`, as `Cooldowns`.
             ("Selection", TypeId::of::<crate::target::Selection>),
-            ("PlayerPlace", TypeId::of::<crate::area::PlayerPlace>),
+            (
+                "PlayerPlace",
+                TypeId::of::<crate::game_world::area::PlayerPlace>,
+            ),
             (
                 "TradeSkillOpen",
-                TypeId::of::<crate::ui_tradeskill::TradeSkillOpen>,
+                TypeId::of::<crate::windows::tradeskill::TradeSkillOpen>,
             ),
             (
                 "MacroBoundSpells",
-                TypeId::of::<crate::ui_macro::MacroBoundSpells>,
+                TypeId::of::<crate::windows::macros::MacroBoundSpells>,
             ),
             (
                 "PlayerActions",
-                TypeId::of::<crate::ui_action::PlayerActions>,
+                TypeId::of::<crate::windows::action::PlayerActions>,
             ),
             // The item locks and charter records a bag slot reads at the call.
             (
                 "PendingItemOps",
-                TypeId::of::<crate::pending_item_ops::PendingItemOps>,
+                TypeId::of::<crate::items::pending_item_ops::PendingItemOps>,
             ),
             // The charter windows, which their verbs read and write at the call.
             (
                 "PetitionState",
-                TypeId::of::<crate::ui_petition::PetitionState>,
+                TypeId::of::<crate::windows::petition::PetitionState>,
             ),
             (
                 "GuildRegistrarState",
-                TypeId::of::<crate::ui_petition::GuildRegistrarState>,
+                TypeId::of::<crate::windows::petition::GuildRegistrarState>,
             ),
             (
                 "PetitionVendorState",
-                TypeId::of::<crate::ui_petition::PetitionVendorState>,
+                TypeId::of::<crate::windows::petition::PetitionVendorState>,
             ),
             // The NPC service windows and the one interact target, which their verbs read and write at the call.
-            ("GossipState", TypeId::of::<crate::ui_gossip::GossipState>),
+            (
+                "GossipState",
+                TypeId::of::<crate::windows::gossip::GossipState>,
+            ),
             (
                 "MerchantOpen",
-                TypeId::of::<crate::ui_merchant::MerchantOpen>,
+                TypeId::of::<crate::windows::merchant::MerchantOpen>,
             ),
-            ("TrainerOpen", TypeId::of::<crate::ui_trainer::TrainerOpen>),
-            ("TaxiState", TypeId::of::<crate::ui_taxi::TaxiState>),
-            ("TabardOpen", TypeId::of::<crate::ui_tabard::TabardOpen>),
-            ("TabardDesign", TypeId::of::<crate::ui_tabard::TabardDesign>),
-            ("BarberShop", TypeId::of::<crate::ui_barber::BarberShop>),
-            ("BarberBody", TypeId::of::<crate::ui_barber::BarberBody>),
-            ("ItemText", TypeId::of::<crate::ui_item_text::ItemText>),
+            (
+                "TrainerOpen",
+                TypeId::of::<crate::windows::trainer::TrainerOpen>,
+            ),
+            ("TaxiState", TypeId::of::<crate::windows::taxi::TaxiState>),
+            (
+                "TabardOpen",
+                TypeId::of::<crate::windows::tabard::TabardOpen>,
+            ),
+            (
+                "TabardDesign",
+                TypeId::of::<crate::windows::tabard::TabardDesign>,
+            ),
+            (
+                "BarberShop",
+                TypeId::of::<crate::windows::barber::BarberShop>,
+            ),
+            (
+                "BarberBody",
+                TypeId::of::<crate::windows::barber::BarberBody>,
+            ),
+            (
+                "ItemText",
+                TypeId::of::<crate::windows::item_text::ItemText>,
+            ),
             (
                 "InteractTarget",
-                TypeId::of::<crate::ui_session::InteractTarget>,
+                TypeId::of::<crate::windows::session::InteractTarget>,
             ),
         ];
         const CACHES: &[ClassRow] = &[
-            ("NameCache", TypeId::of::<crate::names::NameCache>),
+            ("NameCache", TypeId::of::<crate::units::names::NameCache>),
             (
                 "GameObjectTemplates",
-                TypeId::of::<crate::go_templates::GameObjectTemplates>,
+                TypeId::of::<crate::game_world::go_templates::GameObjectTemplates>,
             ),
-            ("PageTexts", TypeId::of::<crate::ui_item_text::PageTexts>),
+            (
+                "PageTexts",
+                TypeId::of::<crate::windows::item_text::PageTexts>,
+            ),
             ("WorldAssets", TypeId::of::<benilla_assets::WorldAssets>),
-            ("Creatures", TypeId::of::<crate::entities::Creatures>),
-            ("ItemDisplays", TypeId::of::<crate::entities::ItemDisplays>),
+            ("Creatures", TypeId::of::<crate::units::entities::Creatures>),
+            (
+                "ItemDisplays",
+                TypeId::of::<crate::units::entities::ItemDisplays>,
+            ),
             // Glyphs rasterize on first use and a reset waits for the frame boundary, so the
             // order only places cells.
-            ("UiFontAtlas", TypeId::of::<crate::ui_text::UiFontAtlas>),
+            (
+                "UiFontAtlas",
+                TypeId::of::<crate::ui_host::text::UiFontAtlas>,
+            ),
         ];
 
         const SINKS: &[ClassRow] = &[
-            ("ChatLog", TypeId::of::<crate::ui_chat::ChatLog>),
+            ("ChatLog", TypeId::of::<crate::windows::chat::ChatLog>),
             // The cast send appends; the vehicle's aim drains it once, after the frame's casts.
             (
                 "TrajectoryCasts",
-                TypeId::of::<crate::vehicle::TrajectoryCasts>,
+                TypeId::of::<crate::units::vehicle::TrajectoryCasts>,
             ),
             // The effect families append draws; the queue sorts each by its anchor's view depth and rung.
             (
@@ -1332,7 +1371,7 @@ pub(crate) mod schedule_tests {
         ];
         // The combat log's miss lines, which 12340 writes too, and the props' light probes.
         const GAME: &[&str] = &[
-            "benilla_app::combat_log::log_missile_misses",
+            "benilla_app::spell::combat_log::log_missile_misses",
             "benilla_world::lighting::prop_probes::publish_prop_probes",
         ];
         let mut app = headless_client();
@@ -1543,7 +1582,7 @@ pub(crate) mod schedule_tests {
     }
 
     /// Why a VM holder in `Update` ordered before the tick may stay out of
-    /// [`crate::ui_script::UiFeed`], keyed by a suffix of the system's full name, with the
+    /// [`crate::ui_host::script::UiFeed`], keyed by a suffix of the system's full name, with the
     /// reason.
     const OUTSIDE_THE_FEED_PHASE: &[(&str, &str)] = &[];
 
@@ -1680,7 +1719,7 @@ pub(crate) mod schedule_tests {
         assert!(stale.is_empty(), "stale rows:\n  {}", stale.join("\n  "));
     }
 
-    /// The UI chain's sets, in the frame order [`crate::ui_script`] declares.
+    /// The UI chain's sets, in the frame order [`crate::ui_host::script`] declares.
     const UI_SETS: &[&str] = &["UiPress", "UiFeed", "UiInput", "UiDrain", "UiPaint"];
 
     /// 12340 stores the frame time in the world update its render reaches (`0x7831bc`), after the
@@ -1864,39 +1903,39 @@ pub(crate) mod schedule_tests {
     /// Every one-shot VM consumer not gated on `ingame_ui_up` (read off the schedule) and not a
     /// memo-diffed `fire_event`, keyed `(path under src/, fn)`, with the reason it is safe.
     const EXEMPT: &[(&str, &str, Because, &str)] = &[
-        ("ui_chat/input/mod.rs", "run_parsed", Because::FilledByVm,
+        ("windows/chat/input/mod.rs", "run_parsed", Because::FilledByVm,
          "it runs inside a chat verb's call or a submitted line's, which exist only once the interface runs"),
-        ("bindings.rs", "run_input_pass", Because::Deliberate,
+        ("host/bindings.rs", "run_input_pass", Because::Deliberate,
          "raises `MODIFIER_STATE_CHANGED` in the key's own turn, as 12340's world frame does (`0x4f6b15`); a key before the interface loads has no listener in 12340 either"),
-        ("ui_duel.rs", "on_requested", Because::Deliberate,
+        ("windows/duel.rs", "on_requested", Because::Deliberate,
          "runs in the challenge packet's handler turn, as 12340's handler fires `DUEL_REQUESTED` (`0x5cfd8b`); a packet before the interface loads has no listener in 12340 either"),
-        ("ui_unit.rs", "target_set_tail", Because::Deliberate,
+        ("windows/unit.rs", "target_set_tail", Because::Deliberate,
          "the selection setter's tail (`0x524f54`), run at the step of every writer that moved the selection"),
-        ("ui_chat.rs", "end_session", Because::Deliberate,
+        ("windows/chat.rs", "end_session", Because::Deliberate,
          "the chat's step of the game's destroy: it empties the chat log and clears the game VM's windows, publishing nothing a VM waits for"),
-        ("ui_chat/recruitment.rs", "signal_chat_windows", Because::Deliberate,
+        ("windows/chat/recruitment.rs", "signal_chat_windows", Because::Deliberate,
          "never scheduled: it ends the cascade or the mode setter inside its caller's step (a handler, the walk, a `SetCVar` call), as 12340 signals `UPDATE_CHAT_WINDOWS` there (`0x507db3`, `0x507df6`, `0x5082ab`)"),
-        ("ui_items/watch.rs", "lock_now", Because::FilledByVm,
+        ("windows/items/watch.rs", "lock_now", Because::FilledByVm,
          "not a system: the lock steps of the item drains here hand it the locks their VM queues filled"),
-        ("ui_quest/lines.rs", "turn_in_lines", Because::Deliberate,
+        ("windows/quest/lines.rs", "turn_in_lines", Because::Deliberate,
          "never scheduled: the turn-in's step (`net::handlers::step`) inside the completion handler or its template's answer, whose combat text fires in turn with its lines as 12340's callback raises them (`0x6d0e10`)"),
-        ("ui_quest_log/progress.rs", "announce_notices", Because::Deliberate,
+        ("windows/quest_log/progress.rs", "announce_notices", Because::Deliberate,
          "runs in the progress packet's handler turn, as 12340's handler shows its line (`0x6d82e9`); a packet before the interface loads has no listener in 12340 either"),
-        ("ui_unit.rs", "world_entry", Because::Deliberate,
+        ("windows/unit.rs", "world_entry", Because::Deliberate,
          "never scheduled: our create's step and the UI init's end run it with the in-game UI up (`0x6e8186`, `0x52ae84`), as 12340's UI init always precedes the create"),
-        ("train.rs", "drive", Because::Deliberate,
+        ("dev/train.rs", "drive", Because::Deliberate,
          "gated on `ingame_ui_up` where `WOW_TRAIN` registers it, which this test's client does not: what it takes is the session file's own text, run once"),
-        ("ui_script/extract/mod.rs", "paint_extract", Because::Deliberate,
+        ("ui_host/script/extract/mod.rs", "paint_extract", Because::Deliberate,
          "per-frame paint and cost state, not a queue; run by `paint_script`"),
-        ("ui_script/glue_mgr.rs", "fire", Because::Deliberate,
+        ("ui_host/script/glue_mgr.rs", "fire", Because::Deliberate,
          "a step of the glue idle, a glue verb's call or a glue packet's handler (`0x4dab40`): one outbox entry raised into the seated glue VM"),
-        ("ui_script/glue_mgr.rs", "head", Because::Deliberate,
+        ("ui_host/script/glue_mgr.rs", "head", Because::Deliberate,
          "the glue idle's head, run by `drive_glue_mgr`: it seats the glue VM and takes the manager's own flags"),
-        ("ui_script/glue_mgr.rs", "scripted_pick", Because::Deliberate,
+        ("ui_host/script/glue_mgr.rs", "scripted_pick", Because::Deliberate,
          "the glue idle's tail, run by `drive_glue_mgr` once the roster loaded into the seated glue VM"),
     ];
 
-    /// `ui_chat/feed.rs` → `ui_chat::feed`; `target/mod.rs` → `target`; `lib.rs` → ``.
+    /// `windows/chat/feed.rs` → `windows::chat::feed`; `target/mod.rs` → `target`; `lib.rs` → ``.
     fn module_of(rel: &str) -> String {
         let no_ext = rel.trim_end_matches(".rs");
         let no_mod = no_ext.trim_end_matches("/mod");

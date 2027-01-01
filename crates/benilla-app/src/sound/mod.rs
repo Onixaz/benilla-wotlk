@@ -230,11 +230,11 @@ impl Default for SoundConfig {
 /// The one-frame lag behind the raise is what keeps the enter-world click audible.
 fn feed_world_hold(
     mut config: ResMut<SoundConfig>,
-    screen: Res<crate::loading_screen::LoadingScreen>,
+    screen: Res<crate::glue::loading_screen::LoadingScreen>,
     zone: Option<NonSendMut<crate::sound::zone::ZoneAudio>>,
     slots: Option<ResMut<crate::sound::zone_slots::ZoneSoundSlots>>,
     time: Res<Time>,
-    movie: Option<Res<crate::ui_movie::MoviePlaying>>,
+    movie: Option<Res<crate::windows::movie::MoviePlaying>>,
 ) {
     let hold = screen.covering();
     if config.world_hold != hold {
@@ -280,12 +280,12 @@ fn apply_focus_gate(
 /// (and consumes the zone's intro fanfare) on the cinematic's first frame.
 fn feed_music_suppression(
     mut config: ResMut<SoundConfig>,
-    cinematic: Option<Res<crate::cinematic::Cinematic>>,
+    cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
 ) {
     let cine = cinematic.as_deref();
-    let in_progress = cine.is_some_and(crate::cinematic::Cinematic::in_progress);
+    let in_progress = cine.is_some_and(crate::game_world::cinematic::Cinematic::in_progress);
     let shot = cine
-        .and_then(crate::cinematic::Cinematic::playing_shot)
+        .and_then(crate::game_world::cinematic::Cinematic::playing_shot)
         .map(|(run, index, _)| (run, index));
     if config.music_suppressed != in_progress {
         config.music_suppressed = in_progress;
@@ -358,7 +358,7 @@ impl SoundOutput {
 fn load_voice_filters(
     mut out: NonSendMut<SoundOutput>,
     assets: Option<Res<benilla_assets::WorldAssets>>,
-    races: Option<Res<crate::entities::CharCreate>>,
+    races: Option<Res<crate::units::entities::CharCreate>>,
 ) {
     use benilla_assets::LockRecover;
     let (Some(assets), Some(races)) = (assets, races) else {
@@ -420,7 +420,7 @@ pub(super) fn worn_chest_material(
 pub(super) fn visible_chest_material(
     store: Option<&benilla_session::net::ObjectStore>,
     items: &crate::items::Items,
-    displays: Option<&crate::entities::ItemDisplays>,
+    displays: Option<&crate::units::entities::ItemDisplays>,
     net: &benilla_session::net::NetCommands,
 ) -> Option<u32> {
     const EQUIPMENT_SLOT_CHEST: u8 = 4;
@@ -462,7 +462,7 @@ pub(crate) struct SoundPlugin;
 
 /// The sound CVars' change callback: volumes clamp to `[0, 1]`, enables are `!= 0` as the reference
 /// parses them (`setne al`).
-pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut sound: ResMut<SoundConfig>) {
+pub(crate) fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut sound: ResMut<SoundConfig>) {
     let v = ev.num();
     match ev.key().as_str() {
         "sound_mastervolume" => sound.master = v.clamp(0.0, 1.0),
@@ -501,7 +501,7 @@ impl Plugin for SoundPlugin {
         let (drivers, settings) = engine::boot_settings();
         let mixer = if let Some(why) = silent {
             info!("{why} — audio disabled");
-            crate::client_logs::log_sound_init(&format!("Audio disabled ({why})"));
+            crate::host::client_logs::log_sound_init(&format!("Audio disabled ({why})"));
             None
         } else {
             match Mixer::new(probe_dir.as_deref(), drivers.device(settings.driver)) {
@@ -509,7 +509,7 @@ impl Plugin for SoundPlugin {
                     let rate = m
                         .sample_rate()
                         .map_or_else(|| "unknown".to_owned(), |r| format!("{r} Hz"));
-                    crate::client_logs::log_sound_init(&format!(
+                    crate::host::client_logs::log_sound_init(&format!(
                         "Output initialized (driver={}, rate={rate})",
                         drivers
                             .name(settings.driver)
@@ -519,7 +519,7 @@ impl Plugin for SoundPlugin {
                 }
                 Err(e) => {
                     warn!("no audio device — running silent: {e:#}");
-                    crate::client_logs::log_sound_init(&format!("Output init failed: {e:#}"));
+                    crate::host::client_logs::log_sound_init(&format!("Output init failed: {e:#}"));
                     None
                 }
             }
@@ -554,9 +554,9 @@ impl Plugin for SoundPlugin {
             Startup,
             (
                 load_materials.after(benilla_assets::AssetSet::Open),
-                engine::write_back_driver.after(crate::cvars::CvarLoad),
+                engine::write_back_driver.after(crate::host::cvars::CvarLoad),
                 // `ChrRaces` arrives with the entity tables.
-                load_voice_filters.after(crate::entities::setup_entities),
+                load_voice_filters.after(crate::units::entities::setup_entities),
             ),
         )
         // The device-change handler runs on the poll's event (`0x4c66b0`, the poll at `0x47f149`).
@@ -622,7 +622,7 @@ fn update_audio_listener(
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
     player: Res<Player>,
-    cinematic: Option<Res<crate::cinematic::Cinematic>>,
+    cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
     self_av: Query<(&Transform, Option<&CameraPivot>), With<Embodied>>,
     cam: Query<&Transform, (With<WorldCamera>, Without<Embodied>)>,
 ) {
@@ -630,7 +630,7 @@ fn update_audio_listener(
     // cinematic start).
     let flying = cinematic
         .as_deref()
-        .is_some_and(crate::cinematic::Cinematic::is_playing);
+        .is_some_and(crate::game_world::cinematic::Cinematic::is_playing);
     // `player.pos` is the feet; the facing is the yaw about world +Y.
     if config.listener_at_character && player.active && !player.detached && !flying {
         if let Ok((t, pivot)) = self_av.single() {
@@ -661,7 +661,7 @@ pub(crate) fn dev_systems(app: &mut App) {
         // Read with the frame's raw keys ahead of their dispatch, as the last-input stamp is.
         toggle_mute
             .in_set(crate::game_loop::GameLoop::Input)
-            .before(crate::ui_script::UiPress),
+            .before(crate::ui_host::script::UiPress),
     );
     kit::debug_systems(app);
 }

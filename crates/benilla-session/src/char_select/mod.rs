@@ -26,7 +26,7 @@ pub struct InWorldGated;
 /// Enter World's commit (glue state 10, `0x4d9bd0`): the loading screen goes up and the app enters
 /// the world on the char-enum record, its UI loading behind the cover before the login goes out
 /// (`0x4db8f5`, then `0x4db95a` on the next pass, `benilla-app`'s
-/// `ui_script::LoginOwed`).
+/// `ui::script::LoginOwed`).
 #[derive(Message, Clone, Copy, Debug)]
 pub struct WorldEntryCommitted {
     pub guid: u64,

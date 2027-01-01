@@ -1,7 +1,7 @@
 //! The reference surface as a gate: every global the engine puts in a bare VM is one the 3.3.5a
 //! client has (`reference/3.3.5a-globals.tsv`) or a commented entry on [`BEYOND_REFERENCE`], since
 //! addons branch on a global's presence; no prefix excuses an engine name, as a host seam belongs
-//! in Rust. The production load, core and layer, is `benilla-app`'s `ui_script::surface_gate`;
+//! in Rust. The production load, core and layer, is `benilla-app`'s `ui::script::surface_gate`;
 //! what the reference has and benilla lacks is `scripts/api-coverage.sh`'s count.
 
 use std::collections::HashSet;

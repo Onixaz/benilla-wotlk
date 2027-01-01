@@ -8,7 +8,7 @@ use benilla_formats::{RangeTargets, RangeUnit, SpellDisplay, SpellRange};
 
 use crate::spell::SpellModifiers;
 use crate::target::{CursorKind, PickOcclusion, WorldCursor};
-use crate::ui_action::Spells;
+use crate::windows::action::Spells;
 use benilla_session::net::SelfPlayer;
 
 use super::{SpellTargeting, TargetingWants};
@@ -125,8 +125,8 @@ pub(crate) struct GroundTrack(pub(crate) Option<(Vec3, bool)>);
 /// While targeting, runs after the world classifier and overwrites its verdict. It runs every
 /// frame, even over a UI frame, where a frame naming a unit still takes the targeting test's mode
 /// (`0x4f81de`); the reference's hover gate (WorldFrame has mouse focus) lives in
-/// [`crate::cursor`], and the reticle's cell is lowered only with the world frame holding the mouse
-/// focus (`0x4fa094`).
+/// [`crate::ui_host::cursor`], and the reticle's cell is lowered only with the world frame holding
+/// the mouse focus (`0x4fa094`).
 ///
 /// The pick flags come from the word alone, so the word picks the handler:
 ///
@@ -156,7 +156,7 @@ pub(crate) fn drive_targeting_cursor(
     go_tf: Query<&Transform>,
     stores: Query<(
         &benilla_session::net::ObjectStore,
-        Option<&crate::go_anim::GoAnim>,
+        Option<&crate::game_world::go_anim::GoAnim>,
         &Transform,
     )>,
     // Read-only: the template request is made at stream-in (`net::objects`), so a cold cache
@@ -257,7 +257,7 @@ fn object_arm(
     hovered_object: &crate::target::HoveredObject,
     stores: &Query<(
         &benilla_session::net::ObjectStore,
-        Option<&crate::go_anim::GoAnim>,
+        Option<&crate::game_world::go_anim::GoAnim>,
         &Transform,
     )>,
     go_tf: &Query<&Transform>,
@@ -290,7 +290,7 @@ fn object_arm(
         stores
             .get(entity)
             .ok()
-            .map(|(s, anim, _)| (s, crate::go_anim::go_state(anim, s))),
+            .map(|(s, anim, _)| (s, crate::game_world::go_anim::go_state(anim, s))),
     );
     if !crate::target::lock::spell_opens_lock(slots, spell, facts) {
         return false;
@@ -530,7 +530,7 @@ mod tests {
     fn ground_cast_radius_mirrors_get_current_cast_radius() {
         use benilla_formats::{SpellDisplay, SpellRadius};
         use std::collections::HashMap;
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         let display = |idx: [u32; 3]| SpellDisplay {
             effect_radius_index: idx,
             spell_family: 3,
@@ -617,7 +617,7 @@ mod tests {
             world.init_resource::<SpellTargeting>();
             world.init_resource::<crate::target::Hovered>();
             world.init_resource::<crate::target::HoveredObject>();
-            world.init_resource::<crate::go_templates::GameObjectTemplates>();
+            world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
             world.init_resource::<crate::items::Items>();
             world.init_resource::<benilla_session::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();
@@ -682,7 +682,7 @@ mod tests {
     #[test]
     fn the_terrain_verdict_reads_the_range_talent_and_the_casters_reaches() {
         use super::super::corpse_fixture as fx;
-        use crate::creature_anim::Engaged;
+        use crate::units::creature_anim::Engaged;
         use bevy::ecs::system::RunSystemOnce;
         use std::collections::HashMap;
 
@@ -699,7 +699,7 @@ mod tests {
                 world.init_resource::<SpellTargeting>();
                 world.init_resource::<crate::target::Hovered>();
                 world.init_resource::<crate::target::HoveredObject>();
-                world.init_resource::<crate::go_templates::GameObjectTemplates>();
+                world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
                 world.init_resource::<crate::items::Items>();
                 world.insert_resource(benilla_session::net::Reputations::default());
                 world.insert_resource(PickOcclusion {
@@ -854,10 +854,10 @@ mod tests {
                 skill: 0,
                 action: 5,
             };
-            world.insert_resource(crate::go_templates::Locks(LockCatalog::from_rows([(
-                LOCK, slots,
-            )])));
-            let mut templates = crate::go_templates::GameObjectTemplates::default();
+            world.insert_resource(crate::game_world::go_templates::Locks(
+                LockCatalog::from_rows([(LOCK, slots)]),
+            ));
+            let mut templates = crate::game_world::go_templates::GameObjectTemplates::default();
             let mut data = [0; 24];
             data[0] = LOCK as i32;
             templates.insert(7, 3, 0, "Chest".into(), &data);
@@ -904,7 +904,7 @@ mod tests {
             world.init_resource::<WorldCursor>();
             world.init_resource::<SpellTargeting>();
             world.init_resource::<crate::target::HoveredObject>();
-            world.init_resource::<crate::go_templates::GameObjectTemplates>();
+            world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
             world.init_resource::<crate::items::Items>();
             world.init_resource::<benilla_session::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();
@@ -1002,16 +1002,16 @@ mod tests {
             world.init_resource::<WorldCursor>();
             world.init_resource::<SpellTargeting>();
             world.init_resource::<crate::target::HoveredObject>();
-            world.init_resource::<crate::go_templates::GameObjectTemplates>();
+            world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
             world.init_resource::<crate::items::Items>();
             world.init_resource::<benilla_session::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();
             world.insert_resource(benilla_session::net::Reputations::default());
             world.init_resource::<PickOcclusion>();
             world.insert_resource(crate::player::Player::with_move_flags(if caster_runs {
-                crate::creature_anim::move_flags::FORWARD
+                crate::units::creature_anim::move_flags::FORWARD
             } else {
-                crate::creature_anim::move_flags::MoveFlags::empty()
+                crate::units::creature_anim::move_flags::MoveFlags::empty()
             }));
             let mut spells = Spells::empty_for_tests();
             spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
@@ -1115,7 +1115,7 @@ mod tests {
             world.init_resource::<WorldCursor>();
             world.init_resource::<SpellTargeting>();
             world.init_resource::<crate::target::HoveredObject>();
-            world.init_resource::<crate::go_templates::GameObjectTemplates>();
+            world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
             world.init_resource::<crate::items::Items>();
             world.init_resource::<benilla_session::net::GuidIndex>();
             world.init_resource::<crate::spell::SpellModifiers>();

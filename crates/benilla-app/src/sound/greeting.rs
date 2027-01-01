@@ -277,7 +277,7 @@ pub(crate) fn play_window_greeting(world: &mut World, guid: u64, hello: bool) {
     if !world.contains_resource::<NpcGreetings>() {
         return;
     }
-    crate::script_calls::step_ran(
+    crate::ui_host::script_calls::step_ran(
         world.run_system_cached_with(window_greeting_step, (guid, hello)),
     );
 }
@@ -481,7 +481,7 @@ mod tests {
     #[test]
     fn a_gone_areas_loop_fades_from_the_packet() {
         use super::super::test_rig::{kit as row, Rig};
-        use crate::creature_anim::LoopHold;
+        use crate::units::creature_anim::LoopHold;
         use benilla_protocol::SessionEvent;
         for packet in [
             SessionEvent::ObjectDestroyed(9),

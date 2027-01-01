@@ -16,9 +16,9 @@
 use bevy::prelude::*;
 
 use super::state::Player;
-use crate::creature_anim::MovementState;
+use crate::game_world::transport::TransportRider;
 use crate::net::{DisplayFacing, RemoteMotion};
-use crate::transport::TransportRider;
+use crate::units::creature_anim::MovementState;
 use benilla_session::net::{ActiveMover, Embodied, GuidIndex, SelfGuid, SelfPlayer};
 
 /// Keeps [`Embodied`] on the attached body (the possessed unit, else our own, else nobody) and
@@ -103,8 +103,8 @@ mod tests {
     use super::super::approach::Approach;
     use super::super::follow::FollowState;
     use super::*;
-    use crate::creature_anim::move_flags::MoveFlags;
     use crate::net::RemoteMotion;
+    use crate::units::creature_anim::move_flags::MoveFlags;
 
     fn harness() -> (App, Entity) {
         let mut app = App::new();

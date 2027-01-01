@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::game_loop::{GameLoop, GameLoopPlugin, PaintStep};
-use crate::loading_screen::LoadingScreen;
+use crate::glue::loading_screen::LoadingScreen;
 use crate::net::NetHandlerApp;
 use benilla_session::net::{NetEvents, SelfPlayer};
 use benilla_ui::script::UiScript;
@@ -13,7 +13,7 @@ use crossbeam_channel::Sender;
 fn on_cover(
     In(ev): In<SessionEvent>,
     mut pending: ResMut<PendingTransfer>,
-    mut cover: crate::loading_screen::TransferRaise,
+    mut cover: crate::glue::loading_screen::TransferRaise,
 ) {
     match ev {
         SessionEvent::TransferPending {
@@ -63,7 +63,7 @@ fn in_world() -> (App, Sender<SessionEvent>) {
 
 /// The layer update's gate and clock, over the VM alone.
 fn tick(world: &mut World) {
-    let painted = crate::ui_script::extract::ui_layer_painted(world, &mut None);
+    let painted = crate::ui_host::script::extract::ui_layer_painted(world, &mut None);
     world.non_send_resource_mut::<UiScript>().tick_layer(
         0.25,
         std::time::Instant::now(),
@@ -109,7 +109,7 @@ fn no_on_update_runs_from_a_transfers_packet_to_our_create() {
     assert_eq!(n, 1, "the new world loads");
     assert!((t - t0 - 0.75).abs() < 1e-6, "{t0} -> {t}");
     app.world_mut().spawn(SelfPlayer);
-    crate::loading_screen::see_through_at_create(app.world_mut());
+    crate::glue::loading_screen::see_through_at_create(app.world_mut());
     assert!(app.world().resource::<LoadingScreen>().covering());
     assert_eq!(pass(&mut app).0, 2, "our create");
 }

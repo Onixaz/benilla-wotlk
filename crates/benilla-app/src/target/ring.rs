@@ -8,7 +8,7 @@ use benilla_formats::{load_faction_catalog, reputation_rank, FactionCatalog, Rea
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
-use crate::ui_party::GroupState;
+use crate::windows::party::GroupState;
 use benilla_assets::{LockRecover, WorldAssets};
 use benilla_session::net::{Guid, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use benilla_world::decal::{DecalFrame, ReceiverStamp, WorldDecal};
@@ -16,7 +16,7 @@ use benilla_world::particles::buffer::EffectVertex;
 
 use super::click::clear;
 use super::{CombatFlash, Selection};
-use crate::creature_anim::Engaged;
+use crate::units::creature_anim::Engaged;
 use benilla_world::view::WorldCamera;
 
 /// The ring record: `verts` is rebuilt when the [`RingKey`] changes, `color` every frame.
@@ -191,7 +191,7 @@ pub(super) fn load_factions(mut commands: Commands, world_assets: Option<Res<Wor
 /// setter steps.
 pub(crate) fn update_ring(world: &mut World) {
     super::setter_step(world, |world| {
-        crate::script_calls::step_ran(world.run_system_cached(ring_step));
+        crate::ui_host::script_calls::step_ran(world.run_system_cached(ring_step));
     });
 }
 
@@ -210,8 +210,8 @@ fn ring_step(
     mut logged_guid: Local<Option<u64>>,
     // The clears' seam, and the queue their raises join, fired as the step's one-shot returns.
     (mut seam, mut signals): (
-        crate::creature_anim::AttackSeam,
-        crate::ui_action::signals::QueuedSignals,
+        crate::units::creature_anim::AttackSeam,
+        crate::windows::action::signals::QueuedSignals,
     ),
     // Net entities are roots, so `Transform` is this frame's world position. `.0` filters on
     // `Guid`, which a torn-down unit sheds at the teardown while its model fades on. `.1` gives a
@@ -222,20 +222,20 @@ fn ring_step(
                 &Transform,
                 Option<&ObjectStore>,
                 Option<&NetEntity>,
-                Option<&crate::entities::mount::MountChild>,
+                Option<&crate::units::entities::mount::MountChild>,
             ),
             With<Guid>,
         >,
-        Query<&NetEntity, With<crate::entities::mount::MountBody>>,
+        Query<&NetEntity, With<crate::units::entities::mount::MountBody>>,
         // The group roster: the reaction's party rung and the highlight's party colour.
-        Res<crate::ui_party::GroupState>,
+        Res<crate::windows::party::GroupState>,
         // The friend list: the highlight's friend colour.
-        Res<crate::ui_social::SocialState>,
+        Res<crate::windows::social::SocialState>,
         // The active battlefield's arena test, which drops the highlight's PvP flag.
-        crate::ui_arena::ArenaInstance,
+        crate::windows::arena::ArenaInstance,
         // The highlight's viewer: the possessed unit or the flagged seat's vehicle (`0x521ded`).
-        crate::far_sight::Viewer,
-        Option<Res<crate::entities::Creatures>>,
+        crate::player::far_sight::Viewer,
+        Option<Res<crate::units::entities::Creatures>>,
     ),
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     // Our auto-attack; both clear paths end it, as the reference's death and teardown edges do.
@@ -360,7 +360,7 @@ fn ring_step(
 /// by `UNIT_FIELD_MOUNTDISPLAYID` (`0x71eddc`), and by its true scale, which carries the mount's
 /// (`0x71c0e0`).
 fn unit_ring_radius(
-    creatures: Option<&crate::entities::Creatures>,
+    creatures: Option<&crate::units::entities::Creatures>,
     display: Option<u32>,
     store: Option<&ObjectStore>,
     scale: f32,
@@ -475,7 +475,7 @@ pub(super) fn push_ring(
     state: Option<Res<RingState>>,
     move_ring: Option<Res<MoveRingState>>,
     pet_ring: Option<Res<PetRingState>>,
-    world_ui: Res<crate::ui_script::WorldUiShown>,
+    world_ui: Res<crate::ui_host::script::WorldUiShown>,
     (circle, selection, me): (
         Res<super::SelectionCircle>,
         Res<Selection>,
@@ -599,7 +599,7 @@ fn pet_ring_frame(feet: Vec3, radius: f32, fade_angle: f32) -> DecalFrame {
 /// own character (`0x743f17`-`0x743f42`), for a second after our pet's target moved.
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 pub(super) fn update_pet_ring(
-    pets: Res<crate::ui_pet::PetList>,
+    pets: Res<crate::windows::pet::PetList>,
     (index, me): (
         Res<benilla_session::net::GuidIndex>,
         Res<benilla_session::net::SelfGuid>,
@@ -610,13 +610,13 @@ pub(super) fn update_pet_ring(
             &Transform,
             Option<&ObjectStore>,
             Option<&NetEntity>,
-            Option<&crate::entities::mount::MountChild>,
+            Option<&crate::units::entities::mount::MountChild>,
             Option<&TargetMovedAt>,
         ),
         With<Guid>,
     >,
-    mounts: Query<&NetEntity, With<crate::entities::mount::MountBody>>,
-    creatures: Option<Res<crate::entities::Creatures>>,
+    mounts: Query<&NetEntity, With<crate::units::entities::mount::MountBody>>,
+    creatures: Option<Res<crate::units::entities::Creatures>>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
     camera: Query<&GlobalTransform, With<WorldCamera>>,
     decals: WorldDecal,
@@ -1486,7 +1486,7 @@ mod tests {
         }
         world.insert_resource(index);
         world.insert_resource(SelfGuid(Some(ME)));
-        world.insert_resource(crate::ui_pet::PetList(vec![HEAD]));
+        world.insert_resource(crate::windows::pet::PetList(vec![HEAD]));
         world.run_system_once(super::update_pet_ring).unwrap();
         let ring = world.resource::<super::PetRingState>();
         ring.shown.then_some(ring.feet)
@@ -1547,7 +1547,7 @@ mod tests {
         };
         let drawn = |ui: bool, circle: bool, shown: bool| {
             rings_drawn(false, false, |world| {
-                world.insert_resource(crate::ui_script::WorldUiShown(ui));
+                world.insert_resource(crate::ui_host::script::WorldUiShown(ui));
                 world.insert_resource(super::super::SelectionCircle(circle));
                 world.insert_resource(super::PetRingState {
                     verts: vec![corner; 3],
@@ -1756,7 +1756,7 @@ mod tests {
         use benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
         const RIDER: u32 = 7;
         const MOUNT: u32 = 9;
-        let creatures = crate::entities::Creatures::from_catalog(
+        let creatures = crate::units::entities::Creatures::from_catalog(
             benilla_formats::CreatureCatalog::from_geo_boxes([
                 (RIDER, 0.0, [[-0.4, -2.0, 0.0], [0.4, 2.0, 2.0]]),
                 (MOUNT, 1.5, [[-2.0, -0.5, 0.0], [1.0, 0.5, 1.8]]),
@@ -2369,7 +2369,7 @@ mod tests {
             let world = app.world_mut();
             world.resource_mut::<benilla_session::net::SelfGuid>().0 = Some(ME);
             {
-                let mut bar = world.resource_mut::<crate::ui_pet::PetBar>();
+                let mut bar = world.resource_mut::<crate::windows::pet::PetBar>();
                 bar.spells.pet_guid = MOB;
                 bar.attacking = true;
             }
@@ -2399,7 +2399,7 @@ mod tests {
                 ),
                 "{sent:?}"
             );
-            assert!(!world.resource::<crate::ui_pet::PetBar>().attacking);
+            assert!(!world.resource::<crate::windows::pet::PetBar>().attacking);
         }
 
         #[test]
@@ -2423,7 +2423,7 @@ mod tests {
                     .run_system_once(
                         |mut pick: AttackPick,
                          mut sel: ResMut<Selection>,
-                         mut seam: crate::creature_anim::AttackSeam| {
+                         mut seam: crate::units::creature_anim::AttackSeam| {
                             pick.target(None, &mut sel, &mut seam, false, true, &mut Vec::new())
                         },
                     )
@@ -2448,7 +2448,7 @@ mod tests {
                 .run_system_once(
                     |mut pick: AttackPick,
                      mut sel: ResMut<Selection>,
-                     mut seam: crate::creature_anim::AttackSeam| {
+                     mut seam: crate::units::creature_anim::AttackSeam| {
                         pick.target(Some(MOB), &mut sel, &mut seam, false, true, &mut Vec::new())
                     },
                 )
@@ -2496,7 +2496,7 @@ mod tests {
         };
         let mut app = App::new();
         app.init_resource::<EffectQuads>()
-            .init_resource::<crate::ui_script::WorldUiShown>()
+            .init_resource::<crate::ui_host::script::WorldUiShown>()
             .init_resource::<super::super::SelectionCircle>()
             .insert_resource(benilla_session::net::SelfGuid(Some(1)))
             .insert_resource(super::Selection {
@@ -2538,7 +2538,7 @@ mod tests {
         let drawn = |shown: bool, target: bool, walk: bool| {
             rings_drawn(target, walk, |world| {
                 kept_mover(world);
-                world.insert_resource(crate::ui_script::WorldUiShown(shown));
+                world.insert_resource(crate::ui_host::script::WorldUiShown(shown));
             })
         };
         assert_eq!(drawn(true, true, false), 3);
@@ -2554,7 +2554,7 @@ mod tests {
             let drawn = |target: bool, walk: bool| {
                 rings_drawn(target, walk, |world| {
                     kept_mover(world);
-                    world.insert_resource(crate::ui_script::WorldUiShown(ui));
+                    world.insert_resource(crate::ui_host::script::WorldUiShown(ui));
                     world.insert_resource(super::super::SelectionCircle(circle));
                     let guid = if other { 2 } else { 1 };
                     world.resource_mut::<super::Selection>().guid = Some(guid);

@@ -8,7 +8,7 @@ use benilla_protocol::{EntityKind, ObjectFields, SessionEnd, SessionEvent, Sessi
 use benilla_ui::script::UiScript;
 use crossbeam_channel::Receiver;
 
-use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
+use crate::host::local_state::test_env::{EnvGuard, ENV_LOCK};
 use crate::net::handlers::{dispatch, NetHandlerApp};
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid};
 
@@ -57,9 +57,9 @@ pub(crate) fn in_world() -> (App, Receiver<ClientCommand>) {
         .entity_mut(us)
         .insert(benilla_session::net::SelfPlayer);
     world
-        .resource_mut::<crate::ui_script::LeavingWorldArmed>()
+        .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
         .arm();
-    crate::ui_script::live::with_live_world(world, |s| {
+    crate::ui_host::script::live::with_live_world(world, |s| {
         s.run(
             "RegisterCVar('destroyLog', '') local f = CreateFrame('Frame') \
              f:RegisterEvent('PLAYER_LEAVING_WORLD') f:RegisterEvent('PLAYER_LOGOUT') \
@@ -99,7 +99,7 @@ fn create(guid: u64, kind: EntityKind) -> SessionEvent {
 
 fn logged(world: &World) -> String {
     world
-        .resource::<crate::cvars::Cvars>()
+        .resource::<crate::host::cvars::Cvars>()
         .get("destroyLog")
         .unwrap_or_default()
         .to_string()
@@ -264,7 +264,7 @@ fn a_reconnecting_run_keeps_its_game() {
     assert_eq!(logged(world), "PLAYER_LEAVING_WORLD PLAYER_LOGOUT ");
     assert_eq!(world.resource::<SelfGuid>().0, None);
     assert!(
-        world.contains_resource::<crate::ui_script::PendingEntryUiLoad>(),
+        world.contains_resource::<crate::ui_host::script::PendingEntryUiLoad>(),
         "and its own UI load is armed behind it"
     );
     let _ = std::fs::remove_dir_all(&tmp);

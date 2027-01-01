@@ -23,7 +23,7 @@
 //! The anim driver writes `anim` lines into the same file on the same clock, and
 //! [`super::ride`] writes the transport carry's `ride`.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 
 use benilla_assets::trace;
 
@@ -254,7 +254,7 @@ pub(super) fn posture(what: &str, state: u8, from: u8, flags: MoveFlags) {
     if !trace::enabled() {
         return;
     }
-    use crate::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags as f;
     trace::line(
         "sit",
         &format!(

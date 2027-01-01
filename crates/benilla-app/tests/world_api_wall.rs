@@ -69,12 +69,20 @@ const INSTRUMENT_ROOTS: &[&str] = &["art_scope", "debug_panel", "perf", "pipe_wa
 /// The `benilla-app` instruments (probes, the crash hook, the dev panels) that consume
 /// `benilla-world` like any caller. An API shaped by what a debugger wanted to poke is not the
 /// designed API, so what only they name is counted separately, outside the gate.
-const INSTRUMENT_CONSUMERS: &[&str] = &["capture", "crash", "debug_panel", "perf", "pipe_warm"];
+const INSTRUMENT_CONSUMERS: &[&str] = &[
+    "dev/capture",
+    "crash",
+    "dev/debug_panel",
+    "host/perf",
+    "host/pipe_warm",
+];
 
 /// Is this file one of the app-side instruments?
 fn is_instrument_consumer(rel: &str) -> bool {
-    let root = rel.split(['/', '.']).next().unwrap_or("");
-    INSTRUMENT_CONSUMERS.contains(&root)
+    INSTRUMENT_CONSUMERS.iter().any(|c| {
+        rel.strip_prefix(c)
+            .is_some_and(|rest| rest.starts_with(['/', '.']))
+    })
 }
 
 /// The designed API: every engine item game code may name, with the record that published it

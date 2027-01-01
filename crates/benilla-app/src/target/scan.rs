@@ -9,14 +9,14 @@
 //! Kept from 1.12: the validity filters ([`can_attack`], critters), the [`commit`] through
 //! `SetSelection`, the attack acquire, the ATTACKERSTATEUPDATE acquire and the 41 yd range.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_formats::CreatureTypeFlags;
 use benilla_protocol::{guid, EntityKind};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use crate::creature_anim::Engaged;
-use crate::names::NameCache;
+use crate::units::creature_anim::Engaged;
+use crate::units::names::NameCache;
 use benilla_assets::{LockRecover, WorldAssets};
 use benilla_session::net::{
     ClientCommand, Guid, GuidIndex, NetEntity, ObjectStore, Reputations, SelfPlayer,
@@ -229,17 +229,17 @@ pub(crate) struct TargetScan<'w, 's> {
     /// The owner chase's guid → entity map; `Option` because a UI-only harness has no net stack.
     index: Option<Res<'w, GuidIndex>>,
     /// The party slots and raid roster modes 3 and 4 test; `Option` for the same harnesses.
-    group: Option<Res<'w, crate::ui_party::GroupState>>,
+    group: Option<Res<'w, crate::windows::party::GroupState>>,
     /// The setter's head, which the pick's commit reads.
     pub(super) setter: SetterInputs<'w, 's>,
     /// The last scene cull's verdict, which the directional walk's culled skip reads (`0x77f0b0`).
     scene: benilla_world::scene_draw::SceneShown<'w, 's>,
     /// The current map's arena test, for the directional walk's commentator skip.
-    arena: crate::ui_items::ArenaMap<'w>,
+    arena: crate::windows::items::ArenaMap<'w>,
     /// The modal auto-ranged spell and its range inputs, for `0x6e49e3`'s mounted reach check.
     modal_range: (
-        crate::auto_combat::ModalNextSpell<'w>,
-        Option<Res<'w, crate::ui_action::Spells>>,
+        crate::spell::auto_combat::ModalNextSpell<'w>,
+        Option<Res<'w, crate::windows::action::Spells>>,
         Option<Res<'w, crate::spell::SpellModifiers>>,
         crate::spell::RangeUnits<'w, 's>,
     ),
@@ -406,7 +406,7 @@ impl TargetScan<'_, '_> {
             if guid::is_creature_or_pet(guid_c.0) {
                 if let (Some(types), Some(ty)) = (
                     self.creature_types.as_deref(),
-                    crate::ui_unit::record_entry(guid_c.0, store)
+                    crate::windows::unit::record_entry(guid_c.0, store)
                         .and_then(|e| self.names.creature_type(e)),
                 ) {
                     if types.0.no_tab_target(ty) {
@@ -538,7 +538,7 @@ fn run_setter_rest(world: &mut World, rest: Option<SetterRest>) {
         return;
     };
     let ran = world.run_system_cached_with(setter_rest_step, rest);
-    crate::script_calls::step_ran(ran);
+    crate::ui_host::script_calls::step_ran(ran);
 }
 
 /// A selection writer's step, the one path every writer takes: the write through the setter
@@ -557,11 +557,11 @@ pub(crate) fn setter_tail(world: &mut World, rest: Option<SetterRest>) {
     let assist = world
         .get_resource_mut::<SetterRestHold>()
         .and_then(|mut h| h.assist.take());
-    crate::ui_unit::target_set_tail(world);
+    crate::windows::unit::target_set_tail(world);
     run_setter_rest(world, rest);
     if let Some(guid) = assist {
         let ran = world.run_system_cached_with(assist_attack_step, guid);
-        crate::script_calls::step_ran(ran);
+        crate::ui_host::script_calls::step_ran(ran);
     }
 }
 
@@ -571,7 +571,7 @@ where
     S: IntoSystem<(), bool, M> + 'static,
 {
     setter_step(world, |world| {
-        crate::script_calls::step_ran(world.run_system_cached(system)).unwrap_or(false)
+        crate::ui_host::script_calls::step_ran(world.run_system_cached(system)).unwrap_or(false)
     })
 }
 
@@ -579,7 +579,7 @@ where
 type GateTables<'w> = (
     Option<Res<'w, Factions>>,
     Option<Res<'w, Reputations>>,
-    Option<Res<'w, crate::ui_party::GroupState>>,
+    Option<Res<'w, crate::windows::party::GroupState>>,
 );
 
 /// The attack check (`0x729a70`) on `entity` at `guid`: never ourselves, the unit alive or
@@ -612,8 +612,8 @@ fn assist_attack_step(
     stores: Query<&ObjectStore>,
     me: Query<&ObjectStore, With<SelfPlayer>>,
     tables: GateTables,
-    mut seam: crate::creature_anim::AttackSeam,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut seam: crate::units::creature_anim::AttackSeam,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if !assist_attack.is_some_and(|a| a.0) {
         return;
@@ -634,8 +634,8 @@ fn setter_rest_step(
     stores: Query<&ObjectStore>,
     me: Query<&ObjectStore, With<SelfPlayer>>,
     tables: GateTables,
-    mut seam: crate::creature_anim::AttackSeam,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut seam: crate::units::creature_anim::AttackSeam,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let self_guid = self_guid.and_then(|g| g.0);
     // The combat enter's object at the selection now (`0x6e4982`), none entering nothing, with its
@@ -690,14 +690,14 @@ impl SetterHead {
 /// What a selection writer reads for [`SetterHead`], each read as its commit runs.
 #[derive(SystemParam)]
 pub(crate) struct SetterInputs<'w, 's> {
-    pets: Option<Res<'w, crate::ui_pet::PetList>>,
-    reload: Option<Res<'w, crate::ui_script::ReloadEntry>>,
+    pets: Option<Res<'w, crate::windows::pet::PetList>>,
+    reload: Option<Res<'w, crate::ui_host::script::ReloadEntry>>,
     own: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     targeting: Option<Res<'w, crate::spell::SpellTargeting>>,
     factions: Option<Res<'w, Factions>>,
     reputations: Option<Res<'w, Reputations>>,
-    group: Option<Res<'w, crate::ui_party::GroupState>>,
-    names: Option<Res<'w, crate::names::NameCache>>,
+    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    names: Option<Res<'w, crate::units::names::NameCache>>,
     player: Option<Res<'w, crate::player::Player>>,
     auto_dismount: Option<Res<'w, crate::spell::cast_target::AutoDismount>>,
 }
@@ -710,7 +710,10 @@ impl SetterInputs<'_, '_> {
         let memory = self.classify_memory(me_store, target);
         SetterHead {
             me,
-            pet: self.pets.as_deref().and_then(crate::ui_pet::PetList::head),
+            pet: self
+                .pets
+                .as_deref()
+                .and_then(crate::windows::pet::PetList::head),
             reloading: self.reload.as_deref().is_some_and(|r| r.0),
             charmed: me_store.is_some_and(|s| s.0.unit_charmed_by().is_some()),
             targeting: self
@@ -733,7 +736,7 @@ impl SetterInputs<'_, '_> {
             return TargetMemory::None;
         };
         // `0x524d45`-`0x524d47`: a non-unit never stamps target memory (an absent mask in minimal
-        // unit tests is treated as a unit, matching `ui_action::drop_item`).
+        // unit tests is treated as a unit, matching `windows::action::drop_item`).
         let mask = target.0.type_mask();
         if mask != 0 && mask & 0x8 == 0 {
             return TargetMemory::None;
@@ -787,14 +790,14 @@ pub(super) struct CommitOutcome {
 /// Commit a target through the setter (`0x524bf0`): StopAttack on a held target, `CMSG_SET_SELECTION`, then its rest ([`SetterRest`]).
 pub(super) fn commit(
     selection: &mut Selection,
-    seam: &mut crate::creature_anim::AttackSeam,
+    seam: &mut crate::units::creature_anim::AttackSeam,
     entity: Entity,
     guid: u64,
     target_store: Option<&ObjectStore>,
     engaged: bool,
     head: SetterHead,
     new_attackable: bool,
-    sink: &mut dyn crate::ui_action::signals::SignalSink,
+    sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) -> CommitOutcome {
     commit_at(
         selection,
@@ -813,14 +816,14 @@ pub(super) fn commit(
 /// selected by guid alone (`0x524bf0`'s unheld branch at `0x524ed2`).
 pub(super) fn commit_at(
     selection: &mut Selection,
-    seam: &mut crate::creature_anim::AttackSeam,
+    seam: &mut crate::units::creature_anim::AttackSeam,
     entity: Option<Entity>,
     guid: u64,
     target_store: Option<&ObjectStore>,
     engaged: bool,
     head: SetterHead,
     new_attackable: bool,
-    sink: &mut dyn crate::ui_action::signals::SignalSink,
+    sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) -> CommitOutcome {
     let self_guid = head.me;
     // The reload byte's return (`0x524c62`-`0x524c69`) and the charmed one's (`0x524c8a`-`0x524cbb`): no
@@ -894,9 +897,9 @@ pub(super) fn cycle(
     scan: &TargetScan,
     history: &mut TabHistory,
     selection: &mut Selection,
-    seam: &mut crate::creature_anim::AttackSeam,
+    seam: &mut crate::units::creature_anim::AttackSeam,
     engaged: bool,
-    sink: &mut dyn crate::ui_action::signals::SignalSink,
+    sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) {
     history.enter(side);
     history.prune(now);
@@ -1038,10 +1041,10 @@ impl AttackPick<'_, '_> {
         &mut self,
         passed: Option<u64>,
         selection: &mut Selection,
-        seam: &mut crate::creature_anim::AttackSeam,
+        seam: &mut crate::units::creature_anim::AttackSeam,
         check_range: bool,
         messages: bool,
-        sink: &mut dyn crate::ui_action::signals::SignalSink,
+        sink: &mut dyn crate::windows::action::signals::SignalSink,
     ) -> Option<u64> {
         self.target_as(
             None,
@@ -1064,10 +1067,10 @@ impl AttackPick<'_, '_> {
         search: bool,
         passed: Option<u64>,
         selection: &mut Selection,
-        seam: &mut crate::creature_anim::AttackSeam,
+        seam: &mut crate::units::creature_anim::AttackSeam,
         check_range: bool,
         messages: bool,
-        sink: &mut dyn crate::ui_action::signals::SignalSink,
+        sink: &mut dyn crate::windows::action::signals::SignalSink,
     ) -> Option<u64> {
         if !passed
             .or(selection.guid)
@@ -1098,8 +1101,8 @@ impl AttackPick<'_, '_> {
         &self,
         guid: u64,
         selection: &mut Selection,
-        seam: &mut crate::creature_anim::AttackSeam,
-        sink: &mut dyn crate::ui_action::signals::SignalSink,
+        seam: &mut crate::units::creature_anim::AttackSeam,
+        sink: &mut dyn crate::windows::action::signals::SignalSink,
     ) {
         let entity = self
             .scan
@@ -1132,7 +1135,7 @@ impl AttackPick<'_, '_> {
         selection: &Selection,
         check_range: bool,
         messages: bool,
-        sink: &mut dyn crate::ui_action::signals::SignalSink,
+        sink: &mut dyn crate::windows::action::signals::SignalSink,
     ) -> Option<u64> {
         let mut refuse = |key| {
             if messages {
@@ -1288,7 +1291,7 @@ fn project_direction_screen(
     let rect = view.on(camera);
     let (x, y) = match rect {
         Some(rect) => {
-            let p = crate::ui_pass::project_overlay(camera, &cam_tf, world, &rect)?;
+            let p = crate::ui_host::pass::project_overlay(camera, &cam_tf, world, &rect)?;
             let (window, corner) = (rect.window(), rect.corner());
             let from_corner = Vec2::new(p.x - corner.x, window.y - p.y - corner.y) / window;
             (from_corner.x, from_corner.y)
@@ -1324,9 +1327,9 @@ pub(super) fn target_direction(
     scan: &TargetScan,
     directional: Option<&mut DirectionalTarget>,
     selection: &mut Selection,
-    seam: &mut crate::creature_anim::AttackSeam,
+    seam: &mut crate::units::creature_anim::AttackSeam,
     engaged: bool,
-    sink: &mut dyn crate::ui_action::signals::SignalSink,
+    sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) {
     // Latch (`0x5252f2`-`0x5252fd`): hold one pick until `TargetDirectionFinished` or a break.
     if directional.as_deref().is_some_and(|d| d.0.is_some()) {
@@ -1417,7 +1420,8 @@ pub(super) fn target_direction(
         if guid::is_creature_or_pet(guid) {
             if let (Some(types), Some(ty)) = (
                 scan.creature_types.as_deref(),
-                crate::ui_unit::record_entry(guid, store).and_then(|e| scan.names.creature_type(e)),
+                crate::windows::unit::record_entry(guid, store)
+                    .and_then(|e| scan.names.creature_type(e)),
             ) {
                 if types.0.no_tab_target(ty) {
                     return;
@@ -1514,15 +1518,15 @@ pub(super) fn target_direction(
 /// counter-attack, the whole setter inside the step: write and send, the tail and
 /// `PLAYER_TARGET_CHANGED` (`0x524f38`-`0x524f54`), then its rest (`0x524f59`-`0x524f98`).
 pub(crate) fn select_round_attacker(world: &mut World, attacker: u64) {
-    use crate::ui_script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     let earlier = world.get_resource_or_init::<UiEvents>().set_aside();
     setter_step(world, |world| {
-        crate::script_calls::step_ran(
+        crate::ui_host::script_calls::step_ran(
             world.run_system_cached_with(select_round_attacker_step, attacker),
         )
     });
     // `PLAYER_TARGET_CHANGED` fired in the tail; the commit's and the rest's queued raises fire here, after its listeners.
-    crate::ui_script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     world.resource_mut::<UiEvents>().put_back(earlier);
 }
 
@@ -1533,14 +1537,14 @@ fn select_round_attacker_step(
     self_guid: Res<benilla_session::net::SelfGuid>,
     stores: Query<&ObjectStore>,
     mut selection: ResMut<Selection>,
-    mut seam: crate::creature_anim::AttackSeam,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut seam: crate::units::creature_anim::AttackSeam,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
     setter: SetterInputs,
     (factions, reputations, group): (
         Option<Res<Factions>>,
         Res<Reputations>,
-        Option<Res<crate::ui_party::GroupState>>,
+        Option<Res<crate::windows::party::GroupState>>,
     ),
 ) -> bool {
     if selection.guid.is_some() {
@@ -1701,7 +1705,7 @@ mod tests {
         world
             .run_system_once(
                 move |mut selection: ResMut<Selection>,
-                      mut seam: crate::creature_anim::AttackSeam| {
+                      mut seam: crate::units::creature_anim::AttackSeam| {
                     commit(
                         &mut selection,
                         &mut seam,
@@ -1725,12 +1729,12 @@ mod tests {
         world.insert_resource(NetCommands(tx));
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
-        world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
+        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
         world.init_resource::<Selection>();
-        world.init_resource::<crate::ui_loot::LootState>();
-        world.init_resource::<crate::ui_loot::LootLatch>();
-        world.init_resource::<crate::creature_anim::SwingFlags>();
+        world.init_resource::<crate::windows::loot::LootState>();
+        world.init_resource::<crate::windows::loot::LootLatch>();
+        world.init_resource::<crate::units::creature_anim::SwingFlags>();
         world.spawn(SelfPlayer);
         (world, rx)
     }
@@ -1760,7 +1764,7 @@ mod tests {
             ));
         }
         world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
-        world.insert_resource(crate::ui_pet::PetBar {
+        world.insert_resource(crate::windows::pet::PetBar {
             spells: benilla_protocol::messages::PetSpells {
                 pet_guid: 0xF14,
                 ..Default::default()
@@ -1785,7 +1789,9 @@ mod tests {
         assert_eq!(wire(&rx), ["select"]);
         go(&mut world, 0xB, true, Some(1), true);
         assert_eq!(wire(&rx), ["stop", "pet stop", "select", "swing"]);
-        world.resource_mut::<crate::ui_pet::PetBar>().attacking = true;
+        world
+            .resource_mut::<crate::windows::pet::PetBar>()
+            .attacking = true;
         go(&mut world, 0xA, true, Some(1), true);
         assert_eq!(
             wire(&rx),
@@ -1806,7 +1812,7 @@ mod tests {
         go(&mut world, 0xA, false, Some(1), true);
         go(&mut world, 0xB, false, Some(1), true);
         assert_eq!(wire(&rx), ["select", "select"]);
-        assert!(world.resource::<crate::ui_pet::PetBar>().attacking);
+        assert!(world.resource::<crate::windows::pet::PetBar>().attacking);
     }
 
     /// The auto-ranged mode's bit (`0x6e4b3f`) is half the setter's melee test (`0x5140e0`): with
@@ -1817,12 +1823,16 @@ mod tests {
         assert!(!go(&mut world, 0xA, false, Some(1), true).swung);
         assert_eq!(wire(&rx), ["select"]);
         *world.resource_mut::<Selection>() = Selection::default();
-        world.insert_resource(crate::auto_combat::CombatModeFlags(
-            crate::auto_combat::MODE_AUTO,
+        world.insert_resource(crate::spell::auto_combat::CombatModeFlags(
+            crate::spell::auto_combat::MODE_AUTO,
         ));
         assert!(go(&mut world, 0xB, false, Some(1), true).swung);
         assert_eq!(wire(&rx), ["select", "swing"]);
-        assert!(world.resource::<crate::creature_anim::SwingFlags>().sent);
+        assert!(
+            world
+                .resource::<crate::units::creature_anim::SwingFlags>()
+                .sent
+        );
     }
 
     /// The swing send's gate (`0x6e27b5`-`0x6e27d2`): attacking with no stop since the last
@@ -1834,7 +1844,7 @@ mod tests {
         assert_eq!(wire(&rx), ["select"], "attacking, no stop: no second swing");
         *world.resource_mut::<Selection>() = Selection::default();
         world
-            .resource_mut::<crate::creature_anim::SwingFlags>()
+            .resource_mut::<crate::units::creature_anim::SwingFlags>()
             .stop = true;
         assert!(go(&mut world, 0xB, true, Some(1), true).swung);
         assert_eq!(
@@ -1851,12 +1861,16 @@ mod tests {
         let (mut world, rx) = commit_world();
         assert!(!go(&mut world, 0xD, true, Some(1), false).swung);
         assert_eq!(wire(&rx), ["select", "stop"]);
-        assert!(world.resource::<crate::creature_anim::SwingFlags>().stop);
+        assert!(
+            world
+                .resource::<crate::units::creature_anim::SwingFlags>()
+                .stop
+        );
         *world.resource_mut::<Selection>() = Selection::default();
         assert!(!go(&mut world, 0x1, true, Some(1), true).swung);
         assert_eq!(wire(&rx), ["select", "stop"], "ourselves");
         *world.resource_mut::<Selection>() = Selection::default();
-        *world.resource_mut::<crate::creature_anim::SwingFlags>() = Default::default();
+        *world.resource_mut::<crate::units::creature_anim::SwingFlags>() = Default::default();
         assert!(!go(&mut world, 0xE, false, Some(1), false).swung);
         assert_eq!(wire(&rx), ["select"], "not in melee");
     }
@@ -1868,7 +1882,7 @@ mod tests {
         let (mut world, rx) = commit_world();
         assert!(go(&mut world, 0xA, false, Some(1), true).changed);
         world
-            .resource_mut::<crate::creature_anim::SwingFlags>()
+            .resource_mut::<crate::units::creature_anim::SwingFlags>()
             .sent = true;
         let _ = wire(&rx);
         assert!(go(&mut world, 0xB, false, Some(1), true).swung);
@@ -1895,11 +1909,11 @@ mod tests {
         };
         let open = |world: &mut World, guid: u64| {
             world
-                .resource_mut::<crate::ui_loot::LootState>()
+                .resource_mut::<crate::windows::loot::LootState>()
                 .open_for_test(guid, 1, 0, Vec::new());
-            world.resource_mut::<crate::ui_loot::LootLatch>().0 = Some(guid);
+            world.resource_mut::<crate::windows::loot::LootLatch>().0 = Some(guid);
         };
-        let source = |world: &World| world.resource::<crate::ui_loot::LootState>().source();
+        let source = |world: &World| world.resource::<crate::windows::loot::LootState>().source();
 
         // Tab from the looted corpse to the next mob: release, then select.
         assert!(go(&mut world, CORPSE, false, Some(1), false).changed);
@@ -1911,7 +1925,7 @@ mod tests {
             ["release 0xf130000000000042", "select 0xf130000000000043"]
         );
         assert_eq!(source(&world), None);
-        assert_eq!(world.resource::<crate::ui_loot::LootLatch>().0, None);
+        assert_eq!(world.resource::<crate::windows::loot::LootLatch>().0, None);
 
         // A chest's window is not the selection's: a change leaves it open.
         open(&mut world, CHEST);
@@ -1923,7 +1937,8 @@ mod tests {
         open(&mut world, CORPSE);
         world
             .run_system_once(
-                |mut selection: ResMut<Selection>, mut seam: crate::creature_anim::AttackSeam| {
+                |mut selection: ResMut<Selection>,
+                 mut seam: crate::units::creature_anim::AttackSeam| {
                     super::super::click::clear(
                         &mut selection,
                         &mut seam,
@@ -2556,7 +2571,7 @@ mod tests {
         };
         // A raid: our subgroup 0 holds PARTY and PARTY_DEAD; RAID is in subgroup 1.
         world.insert_resource(
-            crate::ui_party::GroupState {
+            crate::windows::party::GroupState {
                 in_group: true,
                 group_type: 1,
                 members: vec![member(PARTY, 0), member(PARTY_DEAD, 0), member(RAID, 1)],
@@ -2575,7 +2590,7 @@ mod tests {
         assert_eq!(pool(&mut world, ScanSide::Raid), [PARTY, PARTY_DEAD, RAID]);
         // Out of a raid, mode 4's raid half has no roster: it is the party test.
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .group_type = 0;
         assert_eq!(pool(&mut world, ScanSide::Raid), [PARTY, PARTY_DEAD]);
     }
@@ -2641,9 +2656,9 @@ mod tests {
         world.init_resource::<LastFriend>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
-        world.init_resource::<crate::ui_loot::LootState>();
-        world.init_resource::<crate::ui_loot::LootLatch>();
-        world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
+        world.init_resource::<crate::windows::loot::LootState>();
+        world.init_resource::<crate::windows::loot::LootLatch>();
+        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         world.spawn((
             SelfPlayer,
             Guid(ME_GUID),
@@ -2683,7 +2698,7 @@ mod tests {
                         .run_system_once_with(
                             |In((entity, guid)): In<(Entity, u64)>,
                              mut selection: ResMut<Selection>,
-                             mut seam: crate::creature_anim::AttackSeam,
+                             mut seam: crate::units::creature_anim::AttackSeam,
                              stores: Query<&ObjectStore>,
                              setter: SetterInputs| {
                                 let target_store = stores.get(entity).ok();
@@ -2777,7 +2792,7 @@ mod tests {
         let c = mob(&mut world);
         with_self(&mut world, &[(F_MOUNTDISPLAYID, 1234)]);
         world.insert_resource(crate::player::Player::with_move_flags(
-            crate::creature_anim::move_flags::FLYING,
+            crate::units::creature_anim::move_flags::FLYING,
         ));
         assert_eq!(
             select(&mut world, Some((c, 0xC))).0,

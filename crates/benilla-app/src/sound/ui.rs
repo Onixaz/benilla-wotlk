@@ -14,8 +14,8 @@ use bevy::prelude::*;
 use benilla_formats::{ItemGesture, ItemGroupSoundsCatalog};
 use benilla_ui::script::SoundRequest;
 
-use crate::entities::ItemDisplays;
 use crate::items::Items;
+use crate::units::entities::ItemDisplays;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_session::net::NetCommands;
 

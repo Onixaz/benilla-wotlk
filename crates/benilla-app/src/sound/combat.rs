@@ -24,11 +24,11 @@ use bevy::prelude::*;
 
 use benilla_formats::{impact_slot, WeaponImpactCatalog};
 
-use crate::creature_anim::{
+use crate::units::creature_anim::{
     refuses_wound_anim, AnimDriver, AnimSoundEvent, SpellClang, StrikeSounds, SwingImpact,
     SwingMessage, UnansweredHit, Wielded,
 };
-use crate::entities::HeldAttached;
+use crate::units::entities::HeldAttached;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
 use benilla_session::net::{ActiveMover, NetEntity, SelfPlayer};
@@ -335,7 +335,7 @@ struct MeleeTables<'w, 's> {
     swing_sounds: Option<Res<'w, WeaponSwings>>,
     materials: Option<Res<'w, super::Materials>>,
     /// Owned by the tooltip; the whoosh reads the same rows' weight column.
-    sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
+    sub_classes: Option<Res<'w, crate::windows::items::ItemSubClasses>>,
     voices: Voices<'w, 's>,
     strikes: StrikeSounds<'w, 's>,
 }
@@ -353,7 +353,7 @@ fn combat_sounds(
     (time, mut wound_clock, names): (
         Res<Time>,
         Local<Option<Duration>>,
-        Option<Res<crate::names::NameCache>>,
+        Option<Res<crate::units::names::NameCache>>,
     ),
     (units, drivers, held): (Query<CombatUnit>, Query<&AnimDriver>, Query<&HeldAttached>),
     tables: MeleeTables,
@@ -823,14 +823,14 @@ fn combat_sounds(
 fn more_audible(
     net: &NetEntity,
     store: Option<&benilla_session::net::ObjectStore>,
-    names: Option<&crate::names::NameCache>,
+    names: Option<&crate::units::names::NameCache>,
 ) -> bool {
     store
         .filter(|_| net.kind == EntityKind::Unit)
         .and_then(|s| s.0.object_entry())
         .zip(names)
         .and_then(|(entry, n)| n.creature_record(entry))
-        .is_some_and(|r| r.type_flags & crate::names::type_flags::MORE_AUDIBLE != 0)
+        .is_some_and(|r| r.type_flags & crate::units::names::type_flags::MORE_AUDIBLE != 0)
 }
 
 /// A player's exertion (classes 0/1) and wound (2/3/9) vocals take a Death Knight's voice chain:
@@ -863,9 +863,9 @@ pub(super) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entities::mount::{MountBody, MountChild};
     use crate::sound::creature::CreatureVoices;
     use crate::sound::test_rig::{kit, Rig};
+    use crate::units::entities::mount::{MountBody, MountChild};
     use benilla_formats::{CreatureVoice, CreatureVoiceCatalog};
     use benilla_session::net::Embodied;
     use std::collections::HashMap;
@@ -1323,16 +1323,16 @@ mod tests {
                 ..Default::default()
             };
             let visuals = [(93, visual)].into();
-            world.insert_resource(crate::creature_anim::SpellVisuals(
+            world.insert_resource(crate::units::creature_anim::SpellVisuals(
                 benilla_formats::SpellVisualCatalog::from_tables(visuals, Default::default()),
             ));
             let display = benilla_formats::SpellDisplay {
                 visual: 93,
                 ..Default::default()
             };
-            world.insert_resource(crate::ui_action::Spells {
+            world.insert_resource(crate::windows::action::Spells {
                 catalog: benilla_formats::SpellCatalog::from_displays([(MINING, display)].into()),
-                ..crate::ui_action::Spells::empty_for_tests()
+                ..crate::windows::action::Spells::empty_for_tests()
             });
             world.init_resource::<Messages<SwingMessage>>();
             world.init_resource::<Messages<SwingImpact>>();
@@ -1353,7 +1353,7 @@ mod tests {
             if casts {
                 world
                     .entity_mut(unit)
-                    .insert(crate::creature_anim::Casting {
+                    .insert(crate::units::creature_anim::Casting {
                         spell_id: MINING,
                         cast_count: 1,
                         until: None,
@@ -1848,7 +1848,7 @@ mod tests {
             let kit = swings.kit(0, false).expect("a light swing");
             rig.world.insert_resource(WeaponSwings(swings));
             rig.world
-                .insert_resource(crate::ui_items::ItemSubClasses(subs));
+                .insert_resource(crate::windows::items::ItemSubClasses(subs));
             rig.world.write_message(landed(rig.swing, text_only));
             rig.swing_key();
             let heard = rig.world.resource::<SoundKits>().opened(kit);
@@ -1949,17 +1949,17 @@ mod tests {
             world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
             world.insert_resource(benilla_session::net::NetCommands(tx));
-            let mut names = crate::names::NameCache::default();
+            let mut names = crate::units::names::NameCache::default();
             for (entry, type_flags) in [
                 (
                     NEVER_FLINCHES,
-                    crate::names::type_flags::DO_NOT_PLAY_WOUND_ANIM,
+                    crate::units::names::type_flags::DO_NOT_PLAY_WOUND_ANIM,
                 ),
                 (FLINCHES, 0),
             ] {
                 names.insert_creature(
                     entry,
-                    Some(crate::names::CreatureRecord {
+                    Some(crate::units::names::CreatureRecord {
                         type_flags,
                         ..Default::default()
                     }),
@@ -2158,10 +2158,12 @@ mod tests {
             world.init_resource::<benilla_session::net::GuidIndex>();
             let (tx, _rx) = crossbeam_channel::unbounded();
             world.insert_resource(benilla_session::net::NetCommands(tx));
-            let mut names = crate::names::NameCache::default();
-            for (entry, type_flags) in [(LOUD, crate::names::type_flags::MORE_AUDIBLE), (PLAIN, 0)]
-            {
-                let record = crate::names::CreatureRecord {
+            let mut names = crate::units::names::NameCache::default();
+            for (entry, type_flags) in [
+                (LOUD, crate::units::names::type_flags::MORE_AUDIBLE),
+                (PLAIN, 0),
+            ] {
+                let record = crate::units::names::CreatureRecord {
                     type_flags,
                     ..Default::default()
                 };

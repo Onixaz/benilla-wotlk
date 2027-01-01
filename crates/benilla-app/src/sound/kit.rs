@@ -15,7 +15,7 @@ use kira::sound::PlaybackState;
 
 use benilla_formats::{sound_kit_flags, SoundAdvancedCatalog, SoundAdvancedRow, SoundKitCatalog};
 
-use crate::creature_anim::LoopHold;
+use crate::units::creature_anim::LoopHold;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::dev_state::DebugState;
 
@@ -777,7 +777,7 @@ const OWN_VOLUME: f32 = 0.65;
 /// `0x7631a0`), the emote voice (`0x746f66`), a pushed object sound (`0x746a0e`), the dismount
 /// (`0x7470d0`), a spell kit's sound (`0x6f9b7c`) and its model's `$SND` key (`0x6f7b69`) among
 /// them. Which unit is our own differs: the active mover, our character or either, and for a kit's
-/// sound [`crate::far_sight::Viewer::our_unit`].
+/// sound [`crate::player::far_sight::Viewer::our_unit`].
 pub(super) fn placement(
     own: bool,
     listener_at_character: bool,

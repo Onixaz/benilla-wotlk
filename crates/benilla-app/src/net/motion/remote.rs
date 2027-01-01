@@ -2,8 +2,10 @@
 //! by its fire time, taken at that time inside the frame's update (`0x6f09f0`), which moves the
 //! body between statuses as the flags say and blends it toward the next.
 
-use crate::creature_anim::move_event::{flushed_relay_repicks, queued_relay_repicks, Repicks};
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_event::{
+    flushed_relay_repicks, queued_relay_repicks, Repicks,
+};
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_movement::blend::{Status, RELAYED};
 use benilla_movement::block::MoveBlock;
@@ -19,8 +21,8 @@ use bevy::prelude::*;
 use bevy::time::Real;
 use std::collections::VecDeque;
 
-use crate::creature_anim::{move_flags, FallStart};
 use crate::player::{GRAVITY, TERMINAL_VELOCITY};
+use crate::units::creature_anim::{move_flags, FallStart};
 
 use super::body::{hover_keeps_listed, spline_verb, UnitBody};
 use super::relay::{PendingMove, RelayChain, RelayMove};
@@ -46,7 +48,7 @@ pub(crate) struct RemoteMotion {
     /// Yd/s, +Z up, while falling; `0` otherwise.
     pub(crate) vertical_velocity: f32,
     /// What its block says of the air; `None` before its first update.
-    pub(crate) air: Option<crate::creature_anim::AirState>,
+    pub(crate) air: Option<crate::units::creature_anim::AirState>,
     /// The fall's `(cos, sin) * xyspeed`; `[0; 2]` otherwise.
     pub(crate) jump_xy_vel: [f32; 2],
     /// The takeoff Z of the relayed arc, `None` if the mover entered view airborne.
@@ -116,7 +118,7 @@ impl RemoteMotion {
         } else {
             [0.0; 2]
         };
-        self.air = Some(crate::creature_anim::AirState::of(b));
+        self.air = Some(crate::units::creature_anim::AirState::of(b));
     }
 
     #[cfg(test)]
@@ -658,7 +660,7 @@ const REMOTE_TRACE_MS: f64 = 500.0;
 
 /// The body tilt the swim-pitch render law presents for this mover, traced beside the pitch.
 fn rendered_pitch(rm: &RemoteMotion) -> f32 {
-    let (_, x, _) = crate::creature_anim::swim_body_rotation(0.0, rm.flags, rm.pitch)
+    let (_, x, _) = crate::units::creature_anim::swim_body_rotation(0.0, rm.flags, rm.pitch)
         .to_euler(bevy::math::EulerRot::YXZ);
     x
 }
@@ -696,17 +698,17 @@ pub(in crate::net) fn apply_move(
     rm: &mut RemoteMotion,
     now_ms: f64,
     commands: &mut Commands,
-    rider: Option<&crate::transport::TransportRider>,
+    rider: Option<&crate::game_world::transport::TransportRider>,
     ran: bool,
 ) {
-    use crate::creature_anim::move_flags::FALLING;
+    use crate::units::creature_anim::move_flags::FALLING;
     // A transport-local pose and seat (`0x9872c0`), re-anchored each frame by `compose_riders`; no
     // tail means off. A rider staying on its deck and seat keeps its tail, which its moving body
     // writes ([`move_remote_units`]).
     let ride = ev
         .transport
         .as_ref()
-        .map(|t| crate::transport::TransportRider {
+        .map(|t| crate::game_world::transport::TransportRider {
             transport_guid: t.guid,
             local_pos: [t.pos.x, t.pos.y, t.pos.z],
             local_orientation: t.orientation,
@@ -719,7 +721,7 @@ pub(in crate::net) fn apply_move(
         let (at, cue) = (ev.position, cues(ev, ran));
         commands.queue(move |world: &mut World| {
             let on = world
-                .get::<crate::transport::TransportRider>(e)
+                .get::<crate::game_world::transport::TransportRider>(e)
                 .map(|r| r.transport_guid);
             if ride.is_none() && on.is_none() {
                 return;
@@ -742,7 +744,7 @@ pub(in crate::net) fn apply_move(
                 leave_transport(world, e, on, cue);
                 return;
             }
-            crate::vehicle::set_ride(world, e, ride, cue);
+            crate::units::vehicle::set_ride(world, e, ride, cue);
             // Off its transport it stands where the status puts it, written after (`0x6ea9f0`).
             if ride.is_none() {
                 place_body(world, e, at);
@@ -805,13 +807,13 @@ fn stand(world: &mut World, e: Entity) {
     };
     rm.mirror(&block, deck.as_ref());
     let own = wow_to_bevy(rm.wow_pos);
-    if let Some(mut r) = world.get_mut::<crate::transport::TransportRider>(e) {
+    if let Some(mut r) = world.get_mut::<crate::game_world::transport::TransportRider>(e) {
         ride_with(&mut r, &block);
     }
     let at = if block.transport == 0 || deck.is_some() {
         Some(own)
     } else {
-        crate::vehicle::world_frame(world, e).map(|(at, _)| at)
+        crate::units::vehicle::world_frame(world, e).map(|(at, _)| at)
     };
     if let (Some(at), Some(mut t)) = (at, world.get_mut::<Transform>(e)) {
         t.translation = at;
@@ -829,13 +831,13 @@ pub(crate) fn leave_transport(world: &mut World, e: Entity, on: Option<Entity>, 
         let t = world.get::<Transform>(on)?;
         world.get::<RemoteMotion>(e)?;
         let b = world.get::<RemoteBody>(e)?.block;
-        let ride = world.get::<crate::transport::TransportRider>(e)?;
+        let ride = world.get::<crate::game_world::transport::TransportRider>(e)?;
         let (_, m, yaw) = deck_frame(b.transport, t);
         let at = benilla_movement::matrix::transform(b.position, &m);
         (b.transport == ride.transport_guid)
             .then_some((wow_to_bevy([at.x, at.y, at.z]), yaw + b.facing))
     });
-    crate::vehicle::set_ride(world, e, None, cue);
+    crate::units::vehicle::set_ride(world, e, None, cue);
     let (Some((at, yaw)), Some(mut b)) = (left, world.get_mut::<RemoteBody>(e)) else {
         return;
     };
@@ -849,7 +851,7 @@ pub(crate) fn leave_transport(world: &mut World, e: Entity, on: Option<Entity>, 
 }
 
 /// The rider tail of a body on that transport: its place and facing there.
-fn ride_with(r: &mut crate::transport::TransportRider, b: &MoveBlock) {
+fn ride_with(r: &mut crate::game_world::transport::TransportRider, b: &MoveBlock) {
     if r.transport_guid == b.transport {
         r.local_pos = [b.position.x, b.position.y, b.position.z];
         r.local_orientation = b.facing;
@@ -969,7 +971,7 @@ fn flush_status(
     mut units: Query<(
         &mut RemoteMotion,
         &mut RemoteBody,
-        Option<&crate::transport::TransportRider>,
+        Option<&crate::game_world::transport::TransportRider>,
         &mut MoveEventCue,
         Option<&mut UnitSpeeds>,
     )>,
@@ -1027,7 +1029,7 @@ fn deck_of(world: &World, guid: u64) -> Option<Deck> {
         .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
-    world.get::<crate::transport::Transport>(e)?;
+    world.get::<crate::game_world::transport::Transport>(e)?;
     Some(deck_frame(guid, world.get::<Transform>(e)?))
 }
 
@@ -1280,7 +1282,7 @@ pub(in crate::net) fn move_remote_units(
     facets: benilla_world::terrain_stream::WorldFacets,
     // The liquid over a body and its room, for its swim decision.
     point: benilla_world::world_point::WorldPoint,
-    mut landings: MessageWriter<crate::creature_anim::HardLanding>,
+    mut landings: MessageWriter<crate::units::creature_anim::HardLanding>,
     // The runaway watch's last reported silent second per mover.
     mut warned: Local<bevy::platform::collections::HashMap<Entity, u32>>,
     // When each mover last wrote a `rem` line.
@@ -1292,14 +1294,14 @@ pub(in crate::net) fn move_remote_units(
             &mut RemoteMotion,
             &mut RemoteBody,
             Option<&mut UnitSpeeds>,
-            Option<&mut crate::creature_anim::BodyTwist>,
+            Option<&mut crate::units::creature_anim::BodyTwist>,
             Has<super::FacingStep>,
-            Option<&mut crate::transport::TransportRider>,
+            Option<&mut crate::game_world::transport::TransportRider>,
             // Trace-only: joins a `rem` line to its `rly` lines.
             Option<&benilla_session::net::Guid>,
             // The body's box (`+0xcc`, `+0xc8`) and its descriptors' scale and hover height.
-            Option<&crate::entities::CollisionHeight>,
-            Option<&crate::entities::CollisionRadius>,
+            Option<&crate::units::entities::CollisionHeight>,
+            Option<&crate::units::entities::CollisionRadius>,
             Option<&benilla_session::net::ObjectStore>,
             &mut super::MoveEventCue,
             Option<Mut<'static, super::UnitMoveModes>>,
@@ -1307,13 +1309,16 @@ pub(in crate::net) fn move_remote_units(
         (
             Without<Spline>,
             Without<ActiveMover>,
-            Without<crate::transport::Transport>,
+            Without<crate::game_world::transport::Transport>,
         ),
     >,
-    transports: Query<(&benilla_session::net::Guid, &Transform), With<crate::transport::Transport>>,
+    transports: Query<
+        (&benilla_session::net::Guid, &Transform),
+        With<crate::game_world::transport::Transport>,
+    >,
     index: Res<benilla_session::net::GuidIndex>,
 ) {
-    use crate::creature_anim::{ease_strafe_yaw, strafe_body_offset, wrap_pi};
+    use crate::units::creature_anim::{ease_strafe_yaw, strafe_body_offset, wrap_pi};
     let dt = time.delta_secs();
     let now_ms = time.elapsed_secs_f64() * 1000.0;
     let now = now_ms as u32;
@@ -1425,9 +1430,9 @@ pub(in crate::net) fn move_remote_units(
         }
         if let Some(descent) = landed
             .map(|d| d as f32)
-            .filter(|&d| d > crate::creature_anim::HARD_LANDING_DESCENT)
+            .filter(|&d| d > crate::units::creature_anim::HARD_LANDING_DESCENT)
         {
-            landings.write(crate::creature_anim::HardLanding {
+            landings.write(crate::units::creature_anim::HardLanding {
                 entity: e,
                 descent,
                 voiced: true,
@@ -1500,7 +1505,7 @@ pub(in crate::net) fn move_remote_units(
             orientation
         };
         // The swim body pitch from the pitch, as for our own avatar.
-        let rotation = crate::creature_anim::swim_body_rotation(yaw, rm.flags, rm.pitch);
+        let rotation = crate::units::creature_anim::swim_body_rotation(yaw, rm.flags, rm.pitch);
         if t.rotation != rotation {
             t.rotation = rotation;
         }

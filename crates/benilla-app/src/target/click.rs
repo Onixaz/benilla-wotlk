@@ -4,7 +4,7 @@
 use super::lock::GoLockInputs;
 use super::use_range;
 use super::*;
-use crate::vehicle::UnitGate;
+use crate::units::vehicle::UnitGate;
 
 /// A clean right click, whole inside the Stop that settles it (`0x5fa68d` -> `0x4f7880`), so its
 /// select, its interact's packets and its `CURSOR_UPDATE` land before the frame's `OnUpdate`. The
@@ -28,33 +28,39 @@ pub(crate) fn act_on_right_click(world: &mut World) {
     };
     let (over_object, on_terrain) = (press.over_object(), press.occlusion.point.is_some());
     if self_charmed(world) {
-        crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
+        crate::ui_host::script::safe_world::lend(world, |script| script.clear_cursor_payload());
     } else if let Some(entity) = focused_plate_entity(world) {
         // The default action reads the plate focus ahead of the press pick (`0x4f78be` ->
         // `0x4f78ea` -> `0x5277b0`), running the unit's right click on the plate's own guid.
         plate_click(world, entity, true);
     } else if over_object {
-        crate::ui_script::safe_world::lend(world, |script| script.clear_virtual_item_cursor());
+        crate::ui_host::script::safe_world::lend(world, |script| {
+            script.clear_virtual_item_cursor()
+        });
         super::setter_system(world, right_click_step);
     } else if on_terrain {
-        crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
+        crate::ui_host::script::safe_world::lend(world, |script| script.clear_cursor_payload());
         super::setter_system(world, walk_to_ground_step);
     } else {
         // The walk only with an empty cursor (`0x5278d5`, `0x52791b`), read live at the click.
-        let held =
-            crate::ui_script::safe_world::lend(world, |script| script.cursor_payload().is_some())
-                .unwrap_or(false);
+        let held = crate::ui_host::script::safe_world::lend(world, |script| {
+            script.cursor_payload().is_some()
+        })
+        .unwrap_or(false);
         // The sky arm (`0x72f040`): past its gates, the pitch set along the ray, then the arm.
         let gate = if held {
             None
         } else {
-            crate::script_calls::step_ran(world.run_system_cached(sky_arm_gate_step)).flatten()
+            crate::ui_host::script_calls::step_ran(world.run_system_cached(sky_arm_gate_step))
+                .flatten()
         };
         if let Some(Some(pitch)) = gate {
-            crate::script_calls::in_call_step(world, |w| crate::player::sky_arm_pitch(w, pitch));
+            crate::ui_host::script_calls::in_call_step(world, |w| {
+                crate::player::sky_arm_pitch(w, pitch)
+            });
         }
         if gate.is_none() || !super::setter_system(world, walk_toward_sky_step) {
-            crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
+            crate::ui_host::script::safe_world::lend(world, |script| script.clear_cursor_payload());
         }
     }
 }
@@ -69,13 +75,14 @@ pub(crate) fn clear_virtual_item_on_left_click(world: &mut World) {
     if !self_charmed(world) && focused_plate_entity(world).is_some() {
         return;
     }
-    crate::ui_script::safe_world::lend(world, |script| script.clear_virtual_item_cursor());
+    crate::ui_host::script::safe_world::lend(world, |script| script.clear_virtual_item_cursor());
 }
 
 /// The focused plate's unit entity (`[0xca1204]`, read at `0x4f78be`), `None` with no plate
 /// focused or no held unit for its guid.
 fn focused_plate_entity(world: &mut World) -> Option<Entity> {
-    let guid = crate::ui_script::safe_world::lend(world, |s| s.nameplate_focus()).flatten()?;
+    let guid =
+        crate::ui_host::script::safe_world::lend(world, |s| s.nameplate_focus()).flatten()?;
     world
         .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|index| index.0.get(&guid).copied())
@@ -101,21 +108,21 @@ pub(crate) fn plate_click(world: &mut World, entity: Entity, right: bool) {
     }
     if right {
         let charmed = super::setter_step(world, |world| {
-            crate::script_calls::step_ran(
+            crate::ui_host::script_calls::step_ran(
                 world.run_system_cached_with(plate_right_click_step, entity),
             )
             .unwrap_or(false)
         });
         if charmed {
-            crate::ui_script::safe_world::lend(world, |script| script.clear_cursor_payload());
+            crate::ui_host::script::safe_world::lend(world, |script| script.clear_cursor_payload());
         }
     } else {
         super::setter_step(world, |world| {
-            let attack = crate::script_calls::step_ran(
+            let attack = crate::ui_host::script_calls::step_ran(
                 world.run_system_cached_with(plate_attack_step, entity),
             )
             .unwrap_or(false);
-            crate::script_calls::step_ran(
+            crate::ui_host::script_calls::step_ran(
                 world.run_system_cached_with(plate_click_step, (entity, attack)),
             );
         });
@@ -158,9 +165,9 @@ fn self_charmed(world: &mut World) -> bool {
 /// pick is read on the way.
 fn charmed_plate_left_click(world: &mut World) {
     // The cursor as the sky leg finds it (`0x5278d5`), read before its clear.
-    let held = crate::ui_script::safe_world::lend(world, |s| s.cursor_payload().is_some())
+    let held = crate::ui_host::script::safe_world::lend(world, |s| s.cursor_payload().is_some())
         .unwrap_or(false);
-    crate::ui_script::safe_world::lend(world, |s| {
+    crate::ui_host::script::safe_world::lend(world, |s| {
         s.world_drop_click(benilla_ui::script::WorldPick::Nothing);
     });
     if !held {
@@ -172,9 +179,9 @@ fn charmed_plate_left_click(world: &mut World) {
 fn sky_deselect_step(
     click_cfg: Res<ClickConfig>,
     mut selection: ResMut<Selection>,
-    mut seam: crate::creature_anim::AttackSeam,
+    mut seam: crate::units::creature_anim::AttackSeam,
     self_q: Query<Has<Engaged>, With<SelfPlayer>>,
-    mut signals: crate::ui_action::signals::QueuedSignals,
+    mut signals: crate::windows::action::signals::QueuedSignals,
 ) -> bool {
     if !click_cfg.deselect_on_click {
         return false;
@@ -190,12 +197,12 @@ fn sky_deselect_step(
 fn plate_click_step(
     In((entity, attack)): In<(Entity, bool)>,
     mut selection: ResMut<Selection>,
-    mut seam: crate::creature_anim::AttackSeam,
+    mut seam: crate::units::creature_anim::AttackSeam,
     self_q: Query<(&Guid, Has<Engaged>), With<SelfPlayer>>,
     mut greeting: MessageWriter<crate::sound::NpcGreetingRequest>,
     units: Query<(&Guid, Option<&ObjectStore>)>,
     setter: scan::SetterInputs,
-    mut signals: crate::ui_action::signals::QueuedSignals,
+    mut signals: crate::windows::action::signals::QueuedSignals,
 ) {
     let (self_guid, engaged) = self_q
         .single()
@@ -270,10 +277,10 @@ pub(crate) fn select_on_click(world: &mut World) {
         return;
     }
     // The cursor as the sky leg finds it on entry (`0x5278d5`), read live at the click.
-    let held = crate::ui_script::safe_world::lend(world, |s| s.cursor_payload().is_some())
+    let held = crate::ui_host::script::safe_world::lend(world, |s| s.cursor_payload().is_some())
         .unwrap_or(false);
     super::setter_step(world, |world| {
-        crate::script_calls::step_ran(world.run_system_cached_with(world_click_step, held))
+        crate::ui_host::script_calls::step_ran(world.run_system_cached_with(world_click_step, held))
             .unwrap_or(false)
     });
 }
@@ -284,14 +291,14 @@ fn world_click_step(
     In(held): In<bool>,
     press: Res<PressPick>,
     mut selection: ResMut<Selection>,
-    mut seam: crate::creature_anim::AttackSeam,
+    mut seam: crate::units::creature_anim::AttackSeam,
     self_q: Query<(&Guid, Has<Engaged>), With<SelfPlayer>>,
     mut greeting: MessageWriter<crate::sound::NpcGreetingRequest>,
     click_cfg: Res<ClickConfig>,
     // Read at the commit, where the reference resolves it for its selectable gate.
     stores: Query<&ObjectStore>,
     setter: scan::SetterInputs,
-    mut signals: crate::ui_action::signals::QueuedSignals,
+    mut signals: crate::windows::action::signals::QueuedSignals,
 ) -> bool {
     let (hovered, occlusion) = (press.hovered, press.occlusion);
     let (self_guid, engaged) = self_q
@@ -338,23 +345,23 @@ fn world_click_step(
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ServiceArms<'w, 's> {
     /// The last `SMSG_QUESTGIVER_STATUS` per guid (`[unit+0xcb8]`), read by bit 1's.
-    pub(crate) quest: Res<'w, crate::ui_quest::QuestStatuses>,
+    pub(crate) quest: Res<'w, crate::windows::quest::QuestStatuses>,
     /// Bit 5's talk runs as a command, its `CONFIRM_XP_LOSS` fired in turn (`0x6db010`).
     pub(crate) talk: Commands<'w, 's>,
     /// The cursor, for the vendor arm's sell fork; `None` when no VM is mounted.
     pub(crate) script: Option<NonSendMut<'w, benilla_ui::script::UiScript>>,
     /// The guild bank, whose talk the vault and the banker send (`0x6d23c0`).
-    pub(crate) guild_bank: Option<NonSendMut<'w, crate::ui_guild_bank::GuildBankState>>,
+    pub(crate) guild_bank: Option<NonSendMut<'w, crate::windows::guild_bank::GuildBankState>>,
     /// The interact target (`0xbd07a8`), the re-click gate's.
-    pub(crate) interact: Option<Res<'w, crate::ui_session::InteractTarget>>,
+    pub(crate) interact: Option<Res<'w, crate::windows::session::InteractTarget>>,
     /// `autoLootDefault`, which a loot interact arms the auto-loot flag from.
-    pub(crate) loot_cfg: Res<'w, crate::ui_loot::LootConfig>,
+    pub(crate) loot_cfg: Res<'w, crate::windows::loot::LootConfig>,
     /// The trainer arm's ask, which its list must answer.
-    pub(crate) trainer_asked: ResMut<'w, crate::ui_trainer::TrainerAsked>,
+    pub(crate) trainer_asked: ResMut<'w, crate::windows::trainer::TrainerAsked>,
     /// The ride arm under the ladder's last rungs (`0x723050`).
-    pub(crate) player_vehicles: crate::vehicle::PlayerVehicles<'w, 's>,
+    pub(crate) player_vehicles: crate::units::vehicle::PlayerVehicles<'w, 's>,
     /// A flight master's answer on its node (`[unit+0x94]`).
-    pub(crate) taxi: Query<'w, 's, &'static crate::ui_taxi::FlightMasterStatus>,
+    pub(crate) taxi: Query<'w, 's, &'static crate::windows::taxi::FlightMasterStatus>,
 }
 
 /// The re-click gate, before the ladder: a right-click on the interact target does nothing, no
@@ -367,7 +374,7 @@ fn interaction_already_open_on(target: u64, interact: Option<u64>) -> bool {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Feedback<'w, 's> {
     /// A cast refusal's or a refusal's line, shown in the click's turn (`0x808200`, `0x5216f0`).
-    ui: ResMut<'w, crate::ui_script::live::UiEvents>,
+    ui: ResMut<'w, crate::ui_host::script::live::UiEvents>,
     /// The read call's queue, which runs it with the world once the click returns.
     queue: Commands<'w, 's>,
     /// The unit click's last leg (`0x7315eb`).
@@ -377,13 +384,13 @@ pub(crate) struct Feedback<'w, 's> {
 impl Feedback<'_, '_> {
     /// Show `line` at the display (`0x5216f0`) in the click's turn, once its commands apply.
     fn line(&mut self, line: benilla_ui::frames::action::errors::UiError) {
-        crate::ui_action::show_in_turn(&mut self.ui, "click", line);
+        crate::windows::action::show_in_turn(&mut self.ui, "click", line);
         self.fire_raised();
     }
 
     /// Our base takes the armed loot's kneel, in the click's turn.
     fn loot_repicks(&mut self) {
-        crate::ui_action::signals::SignalSink::loot_repicks(&mut *self.ui);
+        crate::windows::action::signals::SignalSink::loot_repicks(&mut *self.ui);
         self.fire_raised();
     }
 
@@ -391,7 +398,7 @@ impl Feedback<'_, '_> {
     fn fire_raised(&mut self) {
         if !self.ui.is_empty() {
             self.queue
-                .queue(crate::ui_script::live::fire_handler_events);
+                .queue(crate::ui_host::script::live::fire_handler_events);
         }
     }
 
@@ -420,7 +427,7 @@ fn skin_cast_step(
     In((spell_id, guid)): In<(u32, u64)>,
     targeting: crate::spell::cast_target::CastTargeting,
     mut ladder: crate::spell::CastLadder,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let aim = crate::spell::cast_target::Aim::Unit(Some(guid));
     ladder.send_spell(spell_id, &targeting.context_at(aim), aim.passed());
@@ -429,16 +436,16 @@ fn skin_cast_step(
 
 /// `0x6d6ff9`-`0x6d701d`: a skin's tail sets the auto-loot flag from the auto-loot test and sweeps a latched target.
 fn skin_arm_loot_step(
-    mut loot: ResMut<crate::ui_loot::LootState>,
-    mut latch: ResMut<crate::ui_loot::LootLatch>,
+    mut loot: ResMut<crate::windows::loot::LootState>,
+    mut latch: ResMut<crate::windows::loot::LootLatch>,
     net: Res<benilla_session::net::NetCommands>,
-    cfg: Res<crate::ui_loot::LootConfig>,
+    cfg: Res<crate::windows::loot::LootConfig>,
     script: Option<NonSend<benilla_ui::script::UiScript>>,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
-    let on = crate::ui_loot::is_auto_looting(&cfg, script.as_deref());
+    let on = crate::windows::loot::is_auto_looting(&cfg, script.as_deref());
     let closed = loot.set_auto_loot(on, &mut latch, &net, &mut *ui);
-    crate::ui_loot::deselect_dead_in_turn(&mut ui, closed);
+    crate::windows::loot::deselect_dead_in_turn(&mut ui, closed);
 }
 
 /// The dispatchers, which take the object: a right-click reaches them through
@@ -447,13 +454,13 @@ fn skin_arm_loot_step(
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Dispatch<'w, 's> {
     selection: ResMut<'w, Selection>,
-    seam: crate::creature_anim::AttackSeam<'w, 's>,
+    seam: crate::units::creature_anim::AttackSeam<'w, 's>,
     self_player: Query<'w, 's, (Entity, &'static Guid, Has<Engaged>), With<SelfPlayer>>,
     // Through `creature_anim::gesture`, the chat path's entry, as the reference's dispatcher does.
-    gestures: ResMut<'w, crate::creature_anim::GestureQueue>,
+    gestures: ResMut<'w, crate::units::creature_anim::GestureQueue>,
     go_inputs: GoLockInputs<'w, 's>,
     go_range: use_range::GoUseRange<'w, 's>,
-    player_actions: Res<'w, crate::ui_action::PlayerActions>,
+    player_actions: Res<'w, crate::windows::action::PlayerActions>,
     skin: SkinInputs<'w, 's>,
     // The GameObject leg also reads the object's anim state (the Action gate).
     stores: Query<
@@ -461,7 +468,7 @@ pub(crate) struct Dispatch<'w, 's> {
         's,
         (
             &'static ObjectStore,
-            Option<&'static crate::go_anim::GoAnim>,
+            Option<&'static crate::game_world::go_anim::GoAnim>,
         ),
     >,
     places: Query<'w, 's, &'static Transform>,
@@ -473,29 +480,29 @@ pub(crate) struct Dispatch<'w, 's> {
     auto_dismount: Option<Res<'w, crate::spell::cast_target::AutoDismount>>,
     // The auto-stand and auto-unshift checks (`0x71b090`, `0x71b130`), and the form's auras.
     checks: crate::spell::AutoChecks<'w>,
-    self_auras: Query<'w, 's, &'static crate::unit_auras::UnitAuras, With<SelfPlayer>>,
+    self_auras: Query<'w, 's, &'static crate::units::unit_auras::UnitAuras, With<SelfPlayer>>,
     ritual: cursor_mode::RitualCheck<'w, 's>,
     // `SpellShapeshiftForm.dbc`'s flags, the barber chair's shapeshift test.
-    sheet: Option<Res<'w, crate::ui_char::SheetTables>>,
+    sheet: Option<Res<'w, crate::windows::char::SheetTables>>,
     setter: scan::SetterInputs<'w, 's>,
     /// What our seat and view leave of a unit's click (`0x731260`).
-    interaction: crate::vehicle::UnitInteraction<'w, 's>,
+    interaction: crate::units::vehicle::UnitInteraction<'w, 's>,
 }
 
 /// What the skin legs read: the learned slots, the assist check's inputs and the range lookup.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SkinInputs<'w, 's> {
-    learned: Res<'w, crate::ui_action::LearnedAbilities>,
-    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    learned: Res<'w, crate::windows::action::LearnedAbilities>,
+    spells: Option<Res<'w, crate::windows::action::Spells>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     range_units: crate::spell::RangeUnits<'w, 's>,
     factions: Option<Res<'w, super::ring::Factions>>,
     reputations: Res<'w, benilla_session::net::Reputations>,
     /// The group, for the reaction's party rung; none without the party plugin.
-    group: Option<Res<'w, crate::ui_party::GroupState>>,
-    names: Option<Res<'w, crate::names::NameCache>>,
+    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    names: Option<Res<'w, crate::units::names::NameCache>>,
     /// `SkillLineAbility`/`SkillLine`, for the skinning spell's skill value.
-    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
     /// The worn weapons' templates, for the rank's weapon-skill swap (`0x6d4920`).
     items: Option<Res<'w, crate::items::Items>>,
 }
@@ -589,8 +596,10 @@ impl Dispatch<'_, '_> {
     /// The auto-loot flag, set from the auto-loot test at a loot interact (`0x731260`, `0x706010`,
     /// `0x711140`).
     fn arm_auto_loot(&mut self) {
-        let on =
-            crate::ui_loot::is_auto_looting(&self.service.loot_cfg, self.service.script.as_deref());
+        let on = crate::windows::loot::is_auto_looting(
+            &self.service.loot_cfg,
+            self.service.script.as_deref(),
+        );
         let closed = self.seam.loot.set_auto_loot(
             on,
             &mut self.seam.loot_latch,
@@ -604,7 +613,7 @@ impl Dispatch<'_, '_> {
     /// `CloseLoot(1, 0, 0)` ahead of a loot send (`0x6daec5`, `0x6dacf4`, `0x71115b`), its raises
     /// in the click's step.
     fn close_open_loot(&mut self) {
-        let closed = crate::ui_loot::close_interaction(
+        let closed = crate::windows::loot::close_interaction(
             &mut self.seam.loot,
             &mut self.seam.loot_latch,
             &self.seam.net,
@@ -643,7 +652,8 @@ impl Dispatch<'_, '_> {
     fn deselect_dead(&mut self, closed: Option<u64>) {
         let selected = self.selection.guid;
         let Some(_) = closed.filter(|&g| {
-            selected == Some(g) && crate::ui_loot::dead_unit_source(&self.go_inputs.objects, g)
+            selected == Some(g)
+                && crate::windows::loot::dead_unit_source(&self.go_inputs.objects, g)
         }) else {
             return;
         };
@@ -679,7 +689,7 @@ impl Dispatch<'_, '_> {
     /// click shows it (`0x73151c`, message switch 1); the walk's end says nothing, its combat enter
     /// (`0x71b1e0`) never reaching the validator.
     fn actor_refusal(&self) -> Option<&'static str> {
-        crate::ui_action::attack_actor_blocked(
+        crate::windows::action::attack_actor_blocked(
             self.self_store(),
             self.me().map(|(_, g, _)| g),
             self.mounted_gate(),
@@ -726,8 +736,8 @@ impl Dispatch<'_, '_> {
             }
             return false;
         }
-        if crate::creature_anim::dismount_first(own, &self.seam.net) {
-            crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
+        if crate::units::creature_anim::dismount_first(own, &self.seam.net) {
+            crate::units::entities::queue_drop_own_mount(&mut self.seam.ecs);
         }
         true
     }
@@ -752,7 +762,7 @@ impl Dispatch<'_, '_> {
             falling: self
                 .player
                 .move_flags()
-                .intersects(crate::creature_anim::move_flags::FALLING),
+                .intersects(crate::units::creature_anim::move_flags::FALLING),
             stunned: me.0.unit_flags() & crate::player::UNIT_FLAG_STUNNED != 0,
             not_in_control: self.player.control_lost,
         }
@@ -763,7 +773,7 @@ impl Dispatch<'_, '_> {
     fn moving(&self) -> bool {
         self.player
             .move_flags()
-            .intersects(crate::creature_anim::move_flags::INTEGRATED)
+            .intersects(crate::units::creature_anim::move_flags::INTEGRATED)
     }
 
     /// The player's form byte and its `SpellShapeshiftForm.dbc` flags.
@@ -791,7 +801,7 @@ impl Dispatch<'_, '_> {
             self.self_auras.iter().next(),
         ) {
             (Some(spells), Some(auras)) => {
-                crate::ui_shapeshift::form_auras(form, auras, &spells.catalog)
+                crate::windows::shapeshift::form_auras(form, auras, &spells.catalog)
             }
             _ => Vec::new(),
         }
@@ -809,12 +819,12 @@ impl Dispatch<'_, '_> {
         debug!("leaves the form first ({cancels:?})");
         self.feedback.queue.queue(move |w: &mut World| {
             for spell_id in cancels {
-                crate::ui_shapeshift::cancel_aura_step(w, spell_id);
+                crate::windows::shapeshift::cancel_aura_step(w, spell_id);
             }
             if let Some(then) = then {
-                crate::ui_shapeshift::send_after_raises(w, then);
+                crate::windows::shapeshift::send_after_raises(w, then);
             }
-            crate::ui_script::live::fire_handler_events(w);
+            crate::ui_host::script::live::fire_handler_events(w);
         });
     }
 
@@ -870,8 +880,8 @@ impl Dispatch<'_, '_> {
                 ));
             return false;
         }
-        if crate::creature_anim::dismount_first(own, &self.seam.net) {
-            crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
+        if crate::units::creature_anim::dismount_first(own, &self.seam.net) {
+            crate::units::entities::queue_drop_own_mount(&mut self.seam.ecs);
         }
         true
     }
@@ -1008,7 +1018,7 @@ impl Dispatch<'_, '_> {
             .stores
             .get(entity)
             .ok()
-            .map(|(s, anim)| (s, crate::go_anim::go_state(anim, s)));
+            .map(|(s, anim)| (s, crate::game_world::go_anim::go_state(anim, s)));
         // The GameObject's own mounted gate (`0x711470`) returns before the opener: no packet, no
         // cast. It applies only without a Lock.dbc row (a pointer test, so an all-empty row counts,
         // unlike `LockCatalog::is_locked`); a locked object is refused by its opener cast.
@@ -1064,8 +1074,8 @@ impl Dispatch<'_, '_> {
             if in_reach {
                 debug!("right-click mailbox: open mail window {guid:#x}");
                 self.feedback.queue.queue(move |w: &mut World| {
-                    crate::ui_mail::talk_to_mailbox(w, guid);
-                    crate::ui_script::live::fire_handler_events(w);
+                    crate::windows::mail::talk_to_mailbox(w, guid);
+                    crate::ui_host::script::live::fire_handler_events(w);
                 });
             } else {
                 self.walk_to_object(entity, guid, go_type, walk);
@@ -1092,7 +1102,7 @@ impl Dispatch<'_, '_> {
                 self.walk_to_object(entity, guid, go_type, walk);
             } else {
                 debug!("right-click text gameobject: read {guid:#x}");
-                crate::ui_item_text::read_from_click(&mut self.feedback.queue, guid);
+                crate::windows::item_text::read_from_click(&mut self.feedback.queue, guid);
             }
             return;
         }
@@ -1153,11 +1163,10 @@ impl Dispatch<'_, '_> {
                     );
                 }
                 // The use's dismount (`0x71190c`) leads the send.
-                if self_store
-                    .filter(|_| !usable_mounted)
-                    .is_some_and(|own| crate::creature_anim::dismount_first(own, &self.seam.net))
-                {
-                    crate::entities::queue_drop_own_mount(&mut self.seam.ecs);
+                if self_store.filter(|_| !usable_mounted).is_some_and(|own| {
+                    crate::units::creature_anim::dismount_first(own, &self.seam.net)
+                }) {
+                    crate::units::entities::queue_drop_own_mount(&mut self.seam.ecs);
                 }
                 let use_go = ClientCommand::GameObjUse { guid };
                 if leaves_form {
@@ -1171,23 +1180,23 @@ impl Dispatch<'_, '_> {
             // click (`0x5277b0` at `0x4f78ea`, then `0x711140`), whose use casts (`0x7118c8`).
             GoAction::OpenLock(spell_id) => {
                 debug!("right-click gameobject open-lock: cast {spell_id} at {guid:#x}");
-                let opener = crate::ui_action::GoOpener::Spell {
+                let opener = crate::windows::action::GoOpener::Spell {
                     spell_id,
                     go_guid: guid,
                 };
                 self.feedback
                     .queue
-                    .queue(move |w: &mut World| crate::ui_action::cast_go_opener(w, opener));
+                    .queue(move |w: &mut World| crate::windows::action::cast_go_opener(w, opener));
             }
             GoAction::OpenByKey(it) => {
                 debug!(
                     "right-click gameobject open-by-key: use item ({},{}) at {guid:#x}",
                     it.bag_index, it.slot
                 );
-                let opener = crate::ui_action::GoOpener::Key(it);
+                let opener = crate::windows::action::GoOpener::Key(it);
                 self.feedback
                     .queue
-                    .queue(move |w: &mut World| crate::ui_action::cast_go_opener(w, opener));
+                    .queue(move |w: &mut World| crate::windows::action::cast_go_opener(w, opener));
             }
             GoAction::Refuse(err) => {
                 debug!("right-click gameobject {guid:#x}: locked, refused ({err:?})");
@@ -1271,8 +1280,8 @@ impl Dispatch<'_, '_> {
         let creature = !matches!(subject, crate::player::Subject::Corpse)
             && self.stores.get(entity).ok().is_some_and(|(store, _)| {
                 matches!(
-                    crate::ui_action::SkinSubject::of(store, self.skin.names.as_deref()),
-                    crate::ui_action::SkinSubject::Creature { .. }
+                    crate::windows::action::SkinSubject::of(store, self.skin.names.as_deref()),
+                    crate::windows::action::SkinSubject::Creature { .. }
                 )
             });
         if creature {
@@ -1343,7 +1352,7 @@ impl Dispatch<'_, '_> {
             );
             if arm_loot {
                 self.feedback.queue.queue(|w: &mut World| {
-                    crate::script_calls::raising_step(w, skin_arm_loot_step);
+                    crate::ui_host::script_calls::raising_step(w, skin_arm_loot_step);
                 });
             }
             return;
@@ -1351,12 +1360,12 @@ impl Dispatch<'_, '_> {
         debug!("right-click skin: {guid:#x} (spell {spell_id})");
         // The skin is an ordinary cast attempt at the body (`0x6d6feb` -> `0x80da40` -> `0x80cce0`), through the shared ladder.
         self.feedback.queue.queue(move |w: &mut World| {
-            crate::script_calls::press_step(w, skin_cast_step, (spell_id, guid));
+            crate::ui_host::script_calls::press_step(w, skin_cast_step, (spell_id, guid));
         });
         if arm_loot {
             // `0x6d6ff9`-`0x6d701d`: after the cast step, the auto-loot arm and its sweep.
             self.feedback.queue.queue(|w: &mut World| {
-                crate::script_calls::raising_step(w, skin_arm_loot_step);
+                crate::ui_host::script_calls::raising_step(w, skin_arm_loot_step);
             });
         }
     }
@@ -1375,13 +1384,13 @@ impl Dispatch<'_, '_> {
         // Each aura cancel drops the form and sends after the drop's listeners (`0x726dca` -> `0x802f80`); the ladder goes on after them.
         self.feedback.queue.queue(move |w: &mut World| {
             for spell_id in cancels {
-                crate::ui_shapeshift::cancel_aura_step(w, spell_id);
+                crate::windows::shapeshift::cancel_aura_step(w, spell_id);
             }
-            crate::ui_script::live::in_turn(w, move |w: &mut World| {
+            crate::ui_host::script::live::in_turn(w, move |w: &mut World| {
                 let ran = w.run_system_cached_with(talk_step, (entity, guid, walk));
-                crate::ui_cast::step_ran(ran, "an NPC talk past its form leave");
+                crate::windows::cast::step_ran(ran, "an NPC talk past its form leave");
             });
-            crate::ui_script::live::fire_handler_events(w);
+            crate::ui_host::script::live::fire_handler_events(w);
         });
     }
 
@@ -1447,7 +1456,7 @@ impl Dispatch<'_, '_> {
             .and_then(|item| {
                 let slot0 = u8::try_from(item.slot.saturating_sub(1)).unwrap_or(0);
                 self_store.and_then(|s| {
-                    crate::ui_items::slot_guid(&s.0, item.bag, slot0, &self.go_inputs.objects)
+                    crate::windows::items::slot_guid(&s.0, item.bag, slot0, &self.go_inputs.objects)
                 })
             });
         let ghost = self_store.is_some_and(|s| s.0.player_is_ghost());
@@ -1490,8 +1499,8 @@ impl Dispatch<'_, '_> {
                 if let ClientCommand::TrainerList { trainer } = cmd {
                     self.service.trainer_asked.0 = Some(trainer);
                     self.feedback.queue.queue(|world: &mut World| {
-                        crate::ui_trainer::set_none(world);
-                        crate::ui_script::live::fire_handler_events(world);
+                        crate::windows::trainer::set_none(world);
+                        crate::ui_host::script::live::fire_handler_events(world);
                     });
                 }
                 let _ = self.seam.net.0.send(cmd);
@@ -1506,27 +1515,27 @@ impl Dispatch<'_, '_> {
             }
             ServiceAction::AskBinder => {
                 debug!("right-click interact: {guid:#x} (innkeeper — CONFIRM_BINDER, no packet)");
-                crate::ui_binder::queue_binder_talk(&mut self.service.talk, guid);
+                crate::windows::binder::queue_binder_talk(&mut self.service.talk, guid);
             }
             ServiceAction::AskSpiritHealer => {
                 debug!(
                     "right-click interact: {guid:#x} (spirit healer — CONFIRM_XP_LOSS, no packet)"
                 );
-                crate::death::queue_spirit_healer_talk(&mut self.service.talk, guid);
+                crate::player::death::queue_spirit_healer_talk(&mut self.service.talk, guid);
             }
             ServiceAction::AcquireSpiritGuide => {
                 debug!("right-click interact: {guid:#x} (spirit guide — adopting, 0x2E2)");
                 // A step with the `World`: each set's cancel fires its event with the deadline
                 // still set (`0x523eea`).
                 self.feedback.queue.queue(move |w: &mut World| {
-                    crate::ui_dialog_verbs::click_guide(w, guid);
+                    crate::windows::dialog_verbs::click_guide(w, guid);
                 });
             }
             ServiceAction::OpenMailbox => {
                 debug!("right-click interact: {guid:#x} (mailbox NPC — mail window, no packet)");
                 self.feedback.queue.queue(move |w: &mut World| {
-                    crate::ui_mail::talk_to_mailbox(w, guid);
-                    crate::ui_script::live::fire_handler_events(w);
+                    crate::windows::mail::talk_to_mailbox(w, guid);
+                    crate::ui_host::script::live::fire_handler_events(w);
                 });
             }
             ServiceAction::TalkToGuildBanker => {
@@ -1544,7 +1553,7 @@ impl Dispatch<'_, '_> {
         // drawn weapon for good.
         if let Some((_, my_guid, _)) = me.filter(|_| arm.talks()) {
             self.gestures
-                .push(my_guid, crate::creature_anim::Gesture::Talk);
+                .push(my_guid, crate::units::creature_anim::Gesture::Talk);
         }
     }
 }
@@ -1748,9 +1757,9 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
     // that does not select leaves the change tick alone.
     // A seam write's signal fires into the VM this system holds, in turn.
     let mut unheld: Vec<&'static str> = Vec::new();
-    let commit = |seam: &mut crate::creature_anim::AttackSeam,
+    let commit = |seam: &mut crate::units::creature_anim::AttackSeam,
                   selection: &mut ResMut<Selection>,
-                  sink: &mut dyn crate::ui_action::signals::SignalSink| {
+                  sink: &mut dyn crate::windows::action::signals::SignalSink| {
         scan::commit(
             selection.as_mut(),
             seam,
@@ -1765,7 +1774,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
     };
     let mut outcome = match select {
         Select::First => {
-            let sink: &mut dyn crate::ui_action::signals::SignalSink =
+            let sink: &mut dyn crate::windows::action::signals::SignalSink =
                 match dispatch.service.script.as_deref_mut() {
                     Some(script) => script,
                     None => &mut unheld,
@@ -1803,7 +1812,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
         if possessed_attacks {
             debug!("right-click unit {guid:#x}: the possessed unit attacks");
             dispatch.feedback.queue.queue(move |world: &mut World| {
-                crate::script_calls::order_pet_attack(world, guid);
+                crate::ui_host::script_calls::order_pet_attack(world, guid);
             });
         }
     };
@@ -1868,7 +1877,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
                 // StartAttack's own select, past its gates and before the swing: the click's
                 // commit, with its stop and re-swing mid-combat.
                 if select == Select::OnAttack {
-                    let sink: &mut dyn crate::ui_action::signals::SignalSink =
+                    let sink: &mut dyn crate::windows::action::signals::SignalSink =
                         match dispatch.service.script.as_deref_mut() {
                             Some(script) => script,
                             None => &mut unheld,
@@ -1882,7 +1891,7 @@ fn interact(dispatch: &mut Dispatch, press: &PressPick, select: Select) {
                     // The reference's body through the seam; `swung` means the commit's re-swing
                     // already went out, which the reference keeps from sending twice.
                     let engaged = me.is_some_and(|(_, _, e)| e);
-                    let sink: &mut dyn crate::ui_action::signals::SignalSink =
+                    let sink: &mut dyn crate::windows::action::signals::SignalSink =
                         match dispatch.service.script.as_deref_mut() {
                             Some(script) => script,
                             None => &mut unheld,
@@ -1943,7 +1952,7 @@ pub(crate) fn act_on_interact(world: &mut World) {
     let asked = world.run_system_cached(|mut asks: MessageReader<Interact>| {
         asks.read().map(|&Interact(e)| e).collect::<Vec<_>>()
     });
-    for entity in crate::script_calls::step_ran(asked).unwrap_or_default() {
+    for entity in crate::ui_host::script_calls::step_ran(asked).unwrap_or_default() {
         interact_in_call(world, entity);
     }
 }
@@ -1952,7 +1961,7 @@ pub(crate) fn act_on_interact(world: &mut World) {
 /// `DeclineQuest` (`0x58ceb2` -> `0x711140`), or an [`Interact`]'s.
 pub(crate) fn interact_in_call(world: &mut World, entity: Entity) {
     super::setter_step(world, |world| {
-        crate::script_calls::step_ran(world.run_system_cached_with(interact_step, entity));
+        crate::ui_host::script_calls::step_ran(world.run_system_cached_with(interact_step, entity));
     });
 }
 
@@ -1988,10 +1997,12 @@ fn interact_step(
 pub(crate) fn right_click_entity_in_call(world: &mut World, entity: Entity) {
     // The setter offers a GameObject or corpse to a targeting cursor first (`0x524ce9`, `0x52780c`).
     let takes = world.run_system_cached(setter_takes_step);
-    if crate::script_calls::step_ran(takes).unwrap_or(false) {
+    if crate::ui_host::script_calls::step_ran(takes).unwrap_or(false) {
         crate::spell::targeting::click_object_in_world(world, entity);
     }
-    crate::script_calls::step_ran(world.run_system_cached_with(right_click_entity_step, entity));
+    crate::ui_host::script_calls::step_ran(
+        world.run_system_cached_with(right_click_entity_step, entity),
+    );
 }
 
 /// A targeting cursor up, past the setter's reload and charmed returns (`0x524c62`, `0x524cbb`).
@@ -2038,7 +2049,7 @@ pub(super) fn act_on_arrival(world: &mut World) {
         return;
     }
     super::setter_step(world, |world| {
-        crate::script_calls::raising_step(world, act_on_arrival_body);
+        crate::ui_host::script_calls::raising_step(world, act_on_arrival_body);
     });
 }
 
@@ -2103,7 +2114,7 @@ fn act_on_arrival_body(
             } else {
                 dispatch.stores.get(entity).ok().and_then(|(s, _)| {
                     let names = dispatch.skin.names.as_deref();
-                    let subject = crate::ui_action::SkinSubject::of(s, names);
+                    let subject = crate::windows::action::SkinSubject::of(s, names);
                     dispatch.skin.learned.skinning_spell(subject)
                 })
             };
@@ -2221,7 +2232,7 @@ pub(crate) fn resolve_go_action(
     let Some(store) = me_store else {
         return GoAction::Refuse(None);
     };
-    let Some((bag_index, slot, key_guid)) = crate::ui_items::find_item(
+    let Some((bag_index, slot, key_guid)) = crate::windows::items::find_item(
         &store.0,
         &inputs.objects,
         key_entry,
@@ -2563,12 +2574,12 @@ pub(crate) fn deselect_guid_now(world: &mut World, guid: u64) {
         return;
     }
     super::setter_step(world, |world| {
-        crate::script_calls::step_ran(world.run_system_cached_with(
+        crate::ui_host::script_calls::step_ran(world.run_system_cached_with(
             |In(guid): In<u64>,
              mut selection: ResMut<Selection>,
-             mut seam: crate::creature_anim::AttackSeam,
+             mut seam: crate::units::creature_anim::AttackSeam,
              engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
-             mut signals: crate::ui_action::signals::QueuedSignals| {
+             mut signals: crate::windows::action::signals::QueuedSignals| {
                 if guid == 0 || selection.guid == Some(guid) {
                     clear(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
                     signals.flush(&mut seam.ecs);
@@ -2601,9 +2612,9 @@ fn on_clear_target(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World
 /// selected, the setter's dedup.
 pub(super) fn deselect(
     selection: &mut Selection,
-    seam: &mut crate::creature_anim::AttackSeam,
+    seam: &mut crate::units::creature_anim::AttackSeam,
     engaged: bool,
-    sink: &mut dyn crate::ui_action::signals::SignalSink,
+    sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) {
     if selection.guid.is_some() {
         selection.last = selection.guid;
@@ -2617,9 +2628,9 @@ pub(super) fn deselect(
 /// stay drawn.
 pub(super) fn clear(
     selection: &mut Selection,
-    seam: &mut crate::creature_anim::AttackSeam,
+    seam: &mut crate::units::creature_anim::AttackSeam,
     engaged: bool,
-    sink: &mut dyn crate::ui_action::signals::SignalSink,
+    sink: &mut dyn crate::windows::action::signals::SignalSink,
 ) {
     // Keyed on the guid: a group member's selection may hold no entity (`0x5241b0`).
     selection.target = None;
@@ -2634,7 +2645,7 @@ pub(super) fn clear(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::creature_anim::move_flags::MoveFlags;
+    use crate::units::creature_anim::move_flags::MoveFlags;
 
     /// The toast routing on real data: Peacebloom (lock 29: skill slot, LockType 2, Skill 0), a
     /// rank-155 vein (lock 42: LockType 3), a keyed door, a padlocked chest.
@@ -3061,14 +3072,14 @@ mod tests {
     /// sets it (`0x51fce0`), the set arms its own NPC, and the clear disarms it (`0x518d50`).
     #[test]
     fn the_reclick_gate_fires_only_while_that_npc_s_window_is_open() {
-        use crate::ui_session::InteractTarget;
+        use crate::windows::session::InteractTarget;
 
         const NPC: u64 = 0xF130_0000_0000_0042;
         const OTHER: u64 = 0xF130_0000_0000_0043;
 
         let mut world = World::new();
         world.init_resource::<InteractTarget>();
-        world.init_resource::<crate::ui_session::InteractRange>();
+        world.init_resource::<crate::windows::session::InteractRange>();
 
         // Nothing open: a first click on any NPC reaches the ladder.
         assert!(!interaction_already_open_on(
@@ -3081,7 +3092,7 @@ mod tests {
         ));
 
         // A window's open arms its own NPC: a re-click on it is eaten, one on another is not.
-        crate::ui_session::set_interact_target(&mut world, NPC);
+        crate::windows::session::set_interact_target(&mut world, NPC);
         assert!(interaction_already_open_on(
             NPC,
             world.resource::<InteractTarget>().0
@@ -3092,7 +3103,7 @@ mod tests {
         ));
 
         // The close's clear disarms it.
-        crate::ui_session::clear_interact_target(&mut world, NPC);
+        crate::windows::session::clear_interact_target(&mut world, NPC);
         assert!(!interaction_already_open_on(
             NPC,
             world.resource::<InteractTarget>().0
@@ -3117,11 +3128,11 @@ mod tests {
             world.init_resource::<InspectMode>();
             world.init_resource::<crate::spell::QueuedMeleeSpell>();
             world.init_resource::<crate::spell::AutoRepeatActive>();
-            world.init_resource::<crate::ui_loot::LootState>();
-            world.init_resource::<crate::ui_loot::LootLatch>();
+            world.init_resource::<crate::windows::loot::LootState>();
+            world.init_resource::<crate::windows::loot::LootLatch>();
             world.init_resource::<crate::spell::SpellTargeting>();
             world.insert_resource(ClickConfig { deselect_on_click });
-            world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
+            world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
             world.init_resource::<Messages<crate::player::StandStateRequest>>();
             world.init_resource::<Messages<crate::sound::NpcGreetingRequest>>();
             world.init_resource::<Messages<WorldClick>>();
@@ -3192,35 +3203,35 @@ mod tests {
         world.init_resource::<Selection>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
-        world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
+        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         world.init_resource::<Messages<crate::player::StandStateRequest>>();
-        world.init_resource::<crate::creature_anim::GestureQueue>();
-        world.init_resource::<crate::go_templates::GameObjectTemplates>();
+        world.init_resource::<crate::units::creature_anim::GestureQueue>();
+        world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
         world.init_resource::<crate::items::Items>();
         world.init_resource::<benilla_session::net::GuidIndex>();
-        world.init_resource::<crate::ui_action::PlayerActions>();
-        world.init_resource::<crate::ui_action::LearnedAbilities>();
-        world.init_non_send_resource::<crate::ui_quest::QuestGiver>();
-        world.init_resource::<crate::ui_quest::QuestStatuses>();
-        world.init_resource::<crate::ui_binder::BinderState>();
-        world.init_resource::<crate::death::DeathNet>();
-        world.init_non_send_resource::<crate::ui_dialog_verbs::AreaSpiritHealer>();
-        world.init_resource::<crate::ui_session::InteractTarget>();
-        world.init_resource::<crate::ui_script::live::UiEvents>();
-        world.init_resource::<crate::ui_loot::LootState>();
-        world.init_resource::<crate::ui_loot::LootLatch>();
-        world.init_resource::<crate::ui_mail::MailOpen>();
-        world.init_non_send_resource::<crate::ui_guild_bank::GuildBankState>();
-        world.init_resource::<crate::ui_item_text::ItemText>();
+        world.init_resource::<crate::windows::action::PlayerActions>();
+        world.init_resource::<crate::windows::action::LearnedAbilities>();
+        world.init_non_send_resource::<crate::windows::quest::QuestGiver>();
+        world.init_resource::<crate::windows::quest::QuestStatuses>();
+        world.init_resource::<crate::windows::binder::BinderState>();
+        world.init_resource::<crate::player::death::DeathNet>();
+        world.init_non_send_resource::<crate::windows::dialog_verbs::AreaSpiritHealer>();
+        world.init_resource::<crate::windows::session::InteractTarget>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
+        world.init_resource::<crate::windows::loot::LootState>();
+        world.init_resource::<crate::windows::loot::LootLatch>();
+        world.init_resource::<crate::windows::mail::MailOpen>();
+        world.init_non_send_resource::<crate::windows::guild_bank::GuildBankState>();
+        world.init_resource::<crate::windows::item_text::ItemText>();
         world.init_resource::<crate::player::Approach>();
         world.init_resource::<crate::player::FollowState>();
         world.init_resource::<Time>();
         world.init_resource::<crate::player::Player>();
         world.init_resource::<Messages<Interact>>();
         world.init_resource::<benilla_session::net::Reputations>();
-        world.init_resource::<crate::ui_loot::LootConfig>();
-        world.init_resource::<crate::ui_trainer::TrainerAsked>();
-        world.init_resource::<crate::creature_anim::SwingFlags>();
+        world.init_resource::<crate::windows::loot::LootConfig>();
+        world.init_resource::<crate::windows::trainer::TrainerAsked>();
+        world.init_resource::<crate::units::creature_anim::SwingFlags>();
         world.init_resource::<ButtonInput<KeyCode>>();
         world.spawn((SelfPlayer, Guid(ME)));
         let boar = world
@@ -3275,11 +3286,11 @@ mod tests {
             if let Some(known) = known {
                 world
                     .entity_mut(fm)
-                    .insert(crate::ui_taxi::FlightMasterStatus { known });
+                    .insert(crate::windows::taxi::FlightMasterStatus { known });
             }
             if quest {
                 world
-                    .resource_mut::<crate::ui_quest::QuestStatuses>()
+                    .resource_mut::<crate::windows::quest::QuestStatuses>()
                     .set_status(FM, benilla_protocol::messages::dialog_status::AVAILABLE);
             }
             world
@@ -3327,7 +3338,7 @@ mod tests {
     const VEHICLE: u64 = 0xF150_0000_6E00_0001;
     /// A ship's guid, no vehicle transport (`0x74b8b0`).
     const SHIP: u64 = 0x1FC0_0000_0000_0001;
-    const SEAT_OPEN: u32 = crate::vehicle::SEAT_FLAG_CAN_INTERACT;
+    const SEAT_OPEN: u32 = crate::units::vehicle::SEAT_FLAG_CAN_INTERACT;
 
     /// What the unit under test offers.
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -3394,7 +3405,7 @@ mod tests {
         };
         world
             .entity_mut(me)
-            .insert(crate::transport::TransportRider {
+            .insert(crate::game_world::transport::TransportRider {
                 transport_guid,
                 local_pos: [0.0; 3],
                 local_orientation: 0.0,
@@ -3420,16 +3431,18 @@ mod tests {
                 ..Default::default()
             },
         );
-        world.insert_resource(crate::vehicle::VehicleTables::of_catalog(catalog));
+        world.insert_resource(crate::units::vehicle::VehicleTables::of_catalog(catalog));
         if ride != Ride::Unheld && ride != Ride::Ship {
             let vehicle = world
                 .spawn((Guid(VEHICLE), store(&[(FIELD_OBJECT_TYPE, 0x9)])))
                 .id();
             if ride != Ride::NoVehicle {
-                world.entity_mut(vehicle).insert(crate::vehicle::Vehicle {
-                    id: 7,
-                    raw_facing: 0.0,
-                });
+                world
+                    .entity_mut(vehicle)
+                    .insert(crate::units::vehicle::Vehicle {
+                        id: 7,
+                        raw_facing: 0.0,
+                    });
             }
             world
                 .resource_mut::<benilla_session::net::GuidIndex>()
@@ -3626,16 +3639,16 @@ mod tests {
                     .insert(viewed, e);
             }
         }
-        world.insert_resource(crate::auto_combat::CombatModeFlags(
-            crate::auto_combat::MODE_FAR_SIGHT,
+        world.insert_resource(crate::spell::auto_combat::CombatModeFlags(
+            crate::spell::auto_combat::MODE_FAR_SIGHT,
         ));
-        world.init_resource::<crate::ui_pet::PetBar>();
+        world.init_resource::<crate::windows::pet::PetBar>();
         world.init_resource::<crate::spell::SpellModifiers>();
         world.init_resource::<benilla_world::camera_step::WorldViewRect>();
-        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::units::names::NameCache>();
         world.init_resource::<scan::TabHistory>();
         world
-            .resource_mut::<crate::ui_pet::PetBar>()
+            .resource_mut::<crate::windows::pet::PetBar>()
             .spells
             .pet_guid = viewed;
     }
@@ -3843,7 +3856,7 @@ mod tests {
                 "{label}: {sent:?}"
             );
             assert!(
-                crate::ui_action::take_lines_in_turn().is_empty(),
+                crate::windows::action::take_lines_in_turn().is_empty(),
                 "{label}: the arm says nothing"
             );
         }
@@ -3859,7 +3872,7 @@ mod tests {
             .unwrap();
         world.entity_mut(me).insert(store(own));
         if flying {
-            mount_me(&mut world, crate::creature_anim::move_flags::FLYING);
+            mount_me(&mut world, crate::units::creature_anim::move_flags::FLYING);
         }
         let wolf = world
             .spawn((
@@ -3878,12 +3891,12 @@ mod tests {
             attack_fork: cursor_mode::AttackFork(true, None),
             ..PressPick::default()
         };
-        crate::ui_action::take_lines_in_turn();
+        crate::windows::action::take_lines_in_turn();
         world
             .resource_mut::<Messages<WorldRightClick>>()
             .write(WorldRightClick);
         world.run_system_once(act_on_right_click).unwrap();
-        let lines = crate::ui_action::take_lines_in_turn();
+        let lines = crate::windows::action::take_lines_in_turn();
         (
             lines.iter().map(|e| e.key).collect(),
             rx.try_iter()
@@ -3931,9 +3944,9 @@ mod tests {
             (FIELD_UNIT_FLAGS, 0x8),
             (FIELD_UNIT_CHARMEDBY, 0x77),
         ]));
-        crate::ui_action::take_lines_in_turn();
+        crate::windows::action::take_lines_in_turn();
         interact_with(&mut world, wolf);
-        let lines = crate::ui_action::take_lines_in_turn();
+        let lines = crate::windows::action::take_lines_in_turn();
         let keys: Vec<_> = lines.iter().map(|e| e.key).collect();
         assert_eq!(keys, ["ERR_ATTACK_CHARMED"]);
         let sent: Vec<ClientCommand> = rx.try_iter().collect();
@@ -4001,10 +4014,10 @@ mod tests {
             let mut data = [0; 24];
             (data[0], data[1]) = (15, 60);
             world
-                .resource_mut::<crate::go_templates::GameObjectTemplates>()
+                .resource_mut::<crate::game_world::go_templates::GameObjectTemplates>()
                 .insert(entry, 23, 0, "Meeting Stone".into(), &data);
             if grouped {
-                world.insert_resource(crate::ui_party::GroupState {
+                world.insert_resource(crate::windows::party::GroupState {
                     in_group: true,
                     members: vec![benilla_protocol::messages::GroupMemberEntry {
                         name: "Mate".into(),
@@ -4036,7 +4049,7 @@ mod tests {
                 .write(WorldRightClick);
             world.run_system_once(act_on_right_click).unwrap();
 
-            let lines: Vec<&str> = crate::ui_action::take_lines_in_turn()
+            let lines: Vec<&str> = crate::windows::action::take_lines_in_turn()
                 .iter()
                 .map(|e| e.key)
                 .collect();
@@ -4056,8 +4069,10 @@ mod tests {
     /// An arrival's refusal shows inside the arrival's step, before any later system.
     #[test]
     fn an_arrivals_refusal_shows_inside_its_step() {
-        let mut rig =
-            crate::script_calls::raise_step_tests::RaiseRig::new(&["UI_ERROR_MESSAGE"], "(...)");
+        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+            &["UI_ERROR_MESSAGE"],
+            "(...)",
+        );
         rig.lua("ERR_USE_TOO_FAR = 'too far'");
         let world = rig.world();
         spawn_chest(world, Vec3::new(0.0, 0.0, -50.0));
@@ -4175,7 +4190,7 @@ mod tests {
     }
 
     fn lines() -> Vec<&'static str> {
-        crate::ui_action::take_lines_in_turn()
+        crate::windows::action::take_lines_in_turn()
             .iter()
             .map(|e| e.key)
             .collect()
@@ -4317,7 +4332,7 @@ mod tests {
             (10, 0, true, false),
         ] {
             let (mut world, _vendor, _rx) = walking_world(Vec3::ZERO, false);
-            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            let mut spells = crate::windows::action::Spells::empty_for_tests();
             let barred = benilla_formats::SpellDisplay {
                 attributes: benilla_formats::ATTR_NOT_IN_COMBAT,
                 ..Default::default()
@@ -4327,7 +4342,7 @@ mod tests {
             let mut data = [0i32; 24];
             data[1] = SPELL as i32;
             world
-                .resource_mut::<crate::go_templates::GameObjectTemplates>()
+                .resource_mut::<crate::game_world::go_templates::GameObjectTemplates>()
                 .insert(ENTRY, go_type, 0, "Portal".into(), &data);
             if swung {
                 let me = world
@@ -4336,7 +4351,7 @@ mod tests {
                     .unwrap();
                 world
                     .entity_mut(me)
-                    .insert(crate::creature_anim::AttackSent);
+                    .insert(crate::units::creature_anim::AttackSent);
             }
             // A guid whose entry names the template.
             let guid = 0xF110_0000_0000_0077 | u64::from(ENTRY) << 24;
@@ -4411,7 +4426,7 @@ mod tests {
             .resource_mut::<Messages<WorldRightClick>>()
             .write(WorldRightClick);
         world.run_system_once(act_on_right_click).unwrap();
-        crate::ui_action::take_lines_in_turn()
+        crate::windows::action::take_lines_in_turn()
             .iter()
             .map(|e| e.key)
             .collect()
@@ -4474,7 +4489,7 @@ mod tests {
                 used,
                 "{x} yd: {sent:?}"
             );
-            let keys: Vec<&str> = crate::ui_action::take_lines_in_turn()
+            let keys: Vec<&str> = crate::windows::action::take_lines_in_turn()
                 .iter()
                 .map(|e| e.key)
                 .collect();
@@ -4711,7 +4726,7 @@ mod tests {
         let (mut world, vendor, _rx) = walking_world(Vec3::new(80.0, 0.0, 0.0), true);
         click_vendor(&mut world, vendor);
         assert!(!world.resource::<crate::player::Approach>().active());
-        let keys: Vec<&str> = crate::ui_action::take_lines_in_turn()
+        let keys: Vec<&str> = crate::windows::action::take_lines_in_turn()
             .iter()
             .map(|e| e.key)
             .collect();
@@ -4746,7 +4761,7 @@ mod tests {
             .write(WorldRightClick);
         world.run_system_once(act_on_right_click).unwrap();
         assert!(rx.try_iter().next().is_none());
-        let keys: Vec<&str> = crate::ui_action::take_lines_in_turn()
+        let keys: Vec<&str> = crate::windows::action::take_lines_in_turn()
             .iter()
             .map(|e| e.key)
             .collect();
@@ -4965,8 +4980,9 @@ mod tests {
             } else {
                 world
                     .entity_mut(me)
-                    .remove::<(Engaged, crate::creature_anim::AttackSent)>();
-                *world.resource_mut::<crate::creature_anim::SwingFlags>() = Default::default();
+                    .remove::<(Engaged, crate::units::creature_anim::AttackSent)>();
+                *world.resource_mut::<crate::units::creature_anim::SwingFlags>() =
+                    Default::default();
             }
             rx.try_iter().count();
             world.resource_mut::<crate::player::Approach>().arrived =
@@ -4999,7 +5015,7 @@ mod tests {
         const F_MOUNT: u16 = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
         let (mut world, _vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), true);
         *world.resource_mut::<crate::player::Player>() =
-            crate::player::Player::with_move_flags(crate::creature_anim::move_flags::FLYING);
+            crate::player::Player::with_move_flags(crate::units::creature_anim::move_flags::FLYING);
         let me = world
             .query_filtered::<Entity, With<SelfPlayer>>()
             .single(&world)
@@ -5115,7 +5131,7 @@ mod tests {
         let (world, sent, _) = mounted_click(12.0, true);
         assert!(dismounts_or_swings(&sent).is_empty());
         assert!(world.resource::<crate::player::Approach>().active());
-        assert!(crate::ui_action::take_lines_in_turn().is_empty());
+        assert!(crate::windows::action::take_lines_in_turn().is_empty());
     }
 
     /// With no walk to come, the combat enter says why it stopped (`0x6e4950`).
@@ -5123,7 +5139,7 @@ mod tests {
     fn a_grounded_mount_out_of_melee_with_no_walk_is_out_of_range() {
         let (_world, sent, _) = mounted_click(12.0, false);
         assert!(dismounts_or_swings(&sent).is_empty());
-        let errors = &crate::ui_action::take_lines_in_turn();
+        let errors = &crate::windows::action::take_lines_in_turn();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].key, "ERR_OUT_OF_RANGE");
     }
@@ -5147,8 +5163,8 @@ mod tests {
         ]));
         world
             .entity_mut(me)
-            .remove::<(Engaged, crate::creature_anim::AttackSent)>();
-        *world.resource_mut::<crate::creature_anim::SwingFlags>() = Default::default();
+            .remove::<(Engaged, crate::units::creature_anim::AttackSent)>();
+        *world.resource_mut::<crate::units::creature_anim::SwingFlags>() = Default::default();
         world.resource_mut::<crate::player::Approach>().arrived =
             Some((crate::player::ApproachVerb::Attack, WOLF));
         world.run_system_once(act_on_arrival).unwrap();
@@ -5171,7 +5187,7 @@ mod tests {
         let (world, rx) = attack_wolf_at(Vec3::new(0.0, 0.0, -85.0), 1.5);
         assert!(!world.resource::<crate::player::Approach>().active());
         assert_eq!(
-            crate::ui_action::take_lines_in_turn(),
+            crate::windows::action::take_lines_in_turn(),
             vec![benilla_ui::frames::action::errors::UiError::key(
                 "ERR_AUTOFOLLOW_TOO_FAR"
             )]
@@ -5479,7 +5495,7 @@ mod tests {
     /// swimming and walk mode are outside the mask.
     #[test]
     fn a_loot_click_while_moving_sends_nothing() {
-        use crate::creature_anim::move_flags as f;
+        use crate::units::creature_anim::move_flags as f;
         for (flags, loots) in [
             (MoveFlags::empty(), true),
             (f::FORWARD, false),
@@ -5497,10 +5513,16 @@ mod tests {
                 let looted = rx
                     .try_iter()
                     .any(|c| matches!(c, ClientCommand::Loot { .. }));
-                let latched = world.resource::<crate::ui_loot::LootLatch>().0.is_some();
+                let latched = world
+                    .resource::<crate::windows::loot::LootLatch>()
+                    .0
+                    .is_some();
                 // The arm kneels our base in the click's turn (`0x6dad5d`, `0x6daf2e`).
                 let told = world
-                    .query_filtered::<(), (With<SelfPlayer>, With<crate::creature_anim::RepickCue>)>()
+                    .query_filtered::<(), (
+                        With<SelfPlayer>,
+                        With<crate::units::creature_anim::RepickCue>,
+                    )>()
                     .iter(&world)
                     .count()
                     == 1;
@@ -5519,7 +5541,9 @@ mod tests {
         const CHEST: u64 = 0xF110_0000_0000_0077;
         for (on_corpse, auto) in [(false, false), (false, true), (true, true)] {
             let (mut world, body, corpse, rx) = loot_world(2.0, MoveFlags::empty(), false);
-            world.resource_mut::<crate::ui_loot::LootConfig>().auto_loot = auto;
+            world
+                .resource_mut::<crate::windows::loot::LootConfig>()
+                .auto_loot = auto;
             // A window still waiting on a row's record, so the arm's sweep (`0x6cde75`) has
             // nothing to take yet (`0x588f99`).
             let row = benilla_protocol::messages::LootItem {
@@ -5532,9 +5556,9 @@ mod tests {
                 slot_type: 0,
             };
             world
-                .resource_mut::<crate::ui_loot::LootState>()
+                .resource_mut::<crate::windows::loot::LootState>()
                 .open_for_test(CHEST, 3, 0, vec![row]);
-            world.resource_mut::<crate::ui_loot::LootLatch>().0 = Some(CHEST);
+            world.resource_mut::<crate::windows::loot::LootLatch>().0 = Some(CHEST);
             right_click_loot(&mut world, loot_hover(on_corpse, body, corpse, 2.0));
             assert!(
                 !rx.try_iter().any(|c| matches!(
@@ -5543,17 +5567,20 @@ mod tests {
                 )),
                 "corpse {on_corpse}"
             );
-            let loot = world.resource::<crate::ui_loot::LootState>();
+            let loot = world.resource::<crate::windows::loot::LootState>();
             assert_eq!(loot.source(), Some(CHEST), "the window stays");
             assert_eq!(loot.auto_loot_armed(), auto, "corpse {on_corpse}");
-            assert_eq!(world.resource::<crate::ui_loot::LootLatch>().0, Some(CHEST));
+            assert_eq!(
+                world.resource::<crate::windows::loot::LootLatch>().0,
+                Some(CHEST)
+            );
         }
     }
 
     /// The unit sender walks before its moving test (`0x6dae46`), the corpse sender after it.
     #[test]
     fn a_far_loot_click_while_moving_walks_to_a_body_but_not_a_corpse() {
-        use crate::creature_anim::move_flags as f;
+        use crate::units::creature_anim::move_flags as f;
         for (flags, on_corpse, walks) in [
             (MoveFlags::empty(), false, true),
             (MoveFlags::empty(), true, true),
@@ -5578,7 +5605,7 @@ mod tests {
     /// A body in reach under a moving word starts no walk and sends nothing, with the option on.
     #[test]
     fn a_body_in_reach_while_moving_sends_nothing() {
-        use crate::creature_anim::move_flags as f;
+        use crate::units::creature_anim::move_flags as f;
         let (mut world, body, corpse, rx) = loot_world(2.0, f::FORWARD, true);
         right_click_loot(&mut world, loot_hover(false, body, corpse, 2.0));
         assert!(!world.resource::<crate::player::Approach>().active());
@@ -5653,7 +5680,10 @@ mod tests {
             assert!(!rx
                 .try_iter()
                 .any(|c| matches!(c, ClientCommand::Loot { .. })));
-            assert!(world.resource::<crate::ui_loot::LootLatch>().0.is_none());
+            assert!(world
+                .resource::<crate::windows::loot::LootLatch>()
+                .0
+                .is_none());
         }
     }
 
@@ -5688,7 +5718,10 @@ mod tests {
         assert!(!rx
             .try_iter()
             .any(|c| matches!(c, ClientCommand::Loot { .. })));
-        assert!(world.resource::<crate::ui_loot::LootLatch>().0.is_none());
+        assert!(world
+            .resource::<crate::windows::loot::LootLatch>()
+            .0
+            .is_none());
         // Possessing a unit, the same vendor click runs the service ladder.
         let (mut world, vendor, rx) = walking_world(Vec3::new(2.0, 0.0, 0.0), false);
         let me = world
@@ -5716,11 +5749,13 @@ mod tests {
             (3, 2.0),
         ] {
             let (mut world, _vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), false);
-            world.resource_mut::<crate::ui_loot::LootConfig>().auto_loot = true;
             world
-                .resource_mut::<crate::ui_loot::LootState>()
+                .resource_mut::<crate::windows::loot::LootConfig>()
+                .auto_loot = true;
+            world
+                .resource_mut::<crate::windows::loot::LootState>()
                 .open_for_test(LOOTED, 3, 0, Vec::new());
-            world.resource_mut::<crate::ui_loot::LootLatch>().0 = Some(LOOTED);
+            world.resource_mut::<crate::windows::loot::LootLatch>().0 = Some(LOOTED);
             let object = spawn_object(&mut world, go_type, Vec3::new(0.0, 0.0, -distance));
             *world.resource_mut::<PressPick>() = PressPick {
                 object: HoveredObject {
@@ -5738,7 +5773,7 @@ mod tests {
                 .resource_mut::<Messages<WorldRightClick>>()
                 .write(WorldRightClick);
             world.run_system_once(act_on_right_click).unwrap();
-            let loot = world.resource::<crate::ui_loot::LootState>();
+            let loot = world.resource::<crate::windows::loot::LootState>();
             assert_eq!(loot.source(), None, "type {go_type}: the window closed");
             assert!(loot.auto_loot_armed(), "type {go_type}");
             assert!(
@@ -5782,9 +5817,9 @@ mod tests {
                 selection.target = Some(body);
             }
             world
-                .resource_mut::<crate::ui_loot::LootState>()
+                .resource_mut::<crate::windows::loot::LootState>()
                 .open_for_test(BODY, 1, 0, Vec::new());
-            world.resource_mut::<crate::ui_loot::LootLatch>().0 = Some(BODY);
+            world.resource_mut::<crate::windows::loot::LootLatch>().0 = Some(BODY);
             let chest = spawn_chest(&mut world, Vec3::new(2.0, 0.0, 0.0));
             interact_in_call(&mut world, chest);
             let sent: Vec<_> = rx
@@ -5921,14 +5956,14 @@ mod tests {
     }
 
     fn error_keys(_: &World) -> Vec<&'static str> {
-        let errors = &crate::ui_action::take_lines_in_turn();
+        let errors = &crate::windows::action::take_lines_in_turn();
         errors.iter().map(|e| e.key).collect()
     }
 
     /// A rider's loot send (`0x6dae89`): grounded the dismount leads it, airborne it is refused.
     #[test]
     fn a_mounted_loot_dismounts_or_says_why_not() {
-        use crate::creature_anim::move_flags::FLYING;
+        use crate::units::creature_anim::move_flags::FLYING;
         for flags in [MoveFlags::empty(), FLYING] {
             let (mut world, body, _corpse, rx) = loot_world(2.0, flags, true);
             mount_me(&mut world, flags);
@@ -5967,7 +6002,7 @@ mod tests {
     /// A rider's use of a lock-less object (`0x711470`, `0x71190c`), grounded and airborne.
     #[test]
     fn a_mounted_object_use_dismounts_or_says_why_not() {
-        use crate::creature_anim::move_flags::FLYING;
+        use crate::units::creature_anim::move_flags::FLYING;
         for flags in [MoveFlags::empty(), FLYING] {
             let (mut world, _vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), false);
             mount_me(&mut world, flags);
@@ -6007,7 +6042,7 @@ mod tests {
     /// A mounted skin click refuses `0x39` through `0x808200` (`0x80af31`): the line, the record's end (`0x7fecc0`) and the finish (`0x8054f0`) releasing it.
     #[test]
     fn a_mounted_skin_click_refuses_through_the_cast_failure_path() {
-        use crate::creature_anim::move_flags::FLYING;
+        use crate::units::creature_anim::move_flags::FLYING;
         use benilla_protocol::field::FIELD_OBJECT_TYPE;
         use benilla_session::net::NetEntity;
         use benilla_ui::script::UiScript;
@@ -6031,23 +6066,23 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         world.insert_resource(NetCommands(tx));
         world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
-        world.init_resource::<crate::names::NameCache>();
-        world.init_resource::<crate::ui_script::UiClock>();
-        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::units::names::NameCache>();
+        world.init_resource::<crate::ui_host::script::UiClock>();
+        world.init_resource::<crate::windows::cast::UnitCasts>();
         world.init_resource::<crate::spell::PendingCast>();
         world.init_resource::<crate::spell::Cooldowns>();
         world.init_resource::<crate::spell::SpellModifiers>();
         world.init_resource::<crate::spell::SpellTargeting>();
         world.init_resource::<crate::spell::HeldForPick>();
-        world.init_resource::<crate::ui_cast::PressEdges>();
+        world.init_resource::<crate::windows::cast::PressEdges>();
         world.init_resource::<crate::spell::cast_target::AutoSelfCast>();
-        world.init_resource::<crate::ui_action::RefusalsSeen>();
+        world.init_resource::<crate::windows::action::RefusalsSeen>();
         world
             .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
         world
-            .resource_mut::<crate::ui_action::LearnedAbilities>()
+            .resource_mut::<crate::windows::action::LearnedAbilities>()
             .skinning[0] = Some(SKIN);
         let key = benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS[0x39];
         let vm = UiScript::new().unwrap();
@@ -6188,26 +6223,26 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         world.insert_resource(NetCommands(tx));
         world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
-        world.init_resource::<crate::names::NameCache>();
-        world.init_resource::<crate::ui_script::UiClock>();
-        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::units::names::NameCache>();
+        world.init_resource::<crate::ui_host::script::UiClock>();
+        world.init_resource::<crate::windows::cast::UnitCasts>();
         world.init_resource::<crate::spell::PendingCast>();
         world.init_resource::<crate::spell::Cooldowns>();
         world.init_resource::<crate::spell::SpellModifiers>();
         world.init_resource::<crate::spell::SpellTargeting>();
         world.init_resource::<crate::spell::HeldForPick>();
-        world.init_resource::<crate::ui_cast::PressEdges>();
+        world.init_resource::<crate::windows::cast::PressEdges>();
         world.init_resource::<crate::spell::cast_target::AutoSelfCast>();
         world.init_resource::<crate::spell::cast_target::AutoDismount>();
-        world.init_resource::<crate::ui_action::RefusalsSeen>();
+        world.init_resource::<crate::windows::action::RefusalsSeen>();
         world
             .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
         world
-            .resource_mut::<crate::ui_action::LearnedAbilities>()
+            .resource_mut::<crate::windows::action::LearnedAbilities>()
             .skinning[0] = Some(skin);
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
             skin,
             SpellDisplay {
@@ -6333,7 +6368,9 @@ mod tests {
             "the sent skin files its record at the body"
         );
         assert!(
-            world.get::<crate::creature_anim::Casting>(me).is_some(),
+            world
+                .get::<crate::units::creature_anim::Casting>(me)
+                .is_some(),
             "the start visuals take the hidden cast state"
         );
     }
@@ -6460,7 +6497,11 @@ mod tests {
         };
         for (shift, want) in [(false, false), (true, true)] {
             let (mut world, rx, _me, _dead) = skin_click_world(0x8, SKIN);
-            assert!(!world.resource::<crate::ui_loot::LootConfig>().auto_loot);
+            assert!(
+                !world
+                    .resource::<crate::windows::loot::LootConfig>()
+                    .auto_loot
+            );
             register(&mut world, shift);
             world
                 .resource_mut::<Messages<WorldRightClick>>()
@@ -6473,7 +6514,7 @@ mod tests {
                 .any(|c| matches!(c, ClientCommand::CastSpell { .. })));
             assert_eq!(
                 world
-                    .resource::<crate::ui_loot::LootState>()
+                    .resource::<crate::windows::loot::LootState>()
                     .auto_loot_armed(),
                 want,
                 "shift {shift}: the tail sets the flag from the auto-loot test"
@@ -6500,7 +6541,7 @@ mod tests {
             .all(|c| !matches!(c, ClientCommand::CastSpell { .. })));
         assert!(
             world
-                .resource::<crate::ui_loot::LootState>()
+                .resource::<crate::windows::loot::LootState>()
                 .auto_loot_armed(),
             "the tail after the walk arms"
         );
@@ -6517,7 +6558,7 @@ mod tests {
             .any(|c| matches!(c, ClientCommand::CastSpell { .. })));
         assert!(
             !world
-                .resource::<crate::ui_loot::LootState>()
+                .resource::<crate::windows::loot::LootState>()
                 .auto_loot_armed(),
             "the arrival's skin runs no tail"
         );
@@ -6547,25 +6588,26 @@ mod tests {
             (FIELD_UNIT_FLAGS, cursor_mode::UNIT_FLAG_SKINNABLE),
             (FIELD_UNIT_LEVEL, level),
         ]));
-        world.resource_mut::<crate::ui_action::Spells>().catalog =
-            benilla_formats::SpellCatalog::from_displays(
-                [(
-                    SKIN,
-                    SpellDisplay {
-                        name: "Skinning".into(),
-                        targets: 0x402,
-                        range_index: u32::from(range_max.is_some()) * 4,
-                        attributes_ex2: 1,
-                        start_recovery_category: 133,
-                        start_recovery_ms: 1500,
-                        effects: [benilla_formats::SPELL_EFFECT_SKINNING, 0, 0],
-                        effect_base_points: [base, 0, 0],
-                        ..Default::default()
-                    },
-                )]
-                .into_iter()
-                .collect(),
-            );
+        world
+            .resource_mut::<crate::windows::action::Spells>()
+            .catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                SKIN,
+                SpellDisplay {
+                    name: "Skinning".into(),
+                    targets: 0x402,
+                    range_index: u32::from(range_max.is_some()) * 4,
+                    attributes_ex2: 1,
+                    start_recovery_category: 133,
+                    start_recovery_ms: 1500,
+                    effects: [benilla_formats::SPELL_EFFECT_SKINNING, 0, 0],
+                    effect_base_points: [base, 0, 0],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
         (world, rx, me, dead)
     }
 
@@ -6609,11 +6651,11 @@ mod tests {
         );
         assert!(
             !world
-                .resource::<crate::ui_loot::LootState>()
+                .resource::<crate::windows::loot::LootState>()
                 .auto_loot_armed(),
             "no auto-loot arm"
         );
-        let lines = crate::ui_action::take_lines_in_turn();
+        let lines = crate::windows::action::take_lines_in_turn();
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].key, "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI");
         assert_eq!(lines[0].arg_s(), Some("Skinning"));
@@ -6636,24 +6678,25 @@ mod tests {
             (FIELD_UNIT_LEVEL, 30),
         ]));
         world
-            .resource_mut::<crate::ui_action::LearnedAbilities>()
+            .resource_mut::<crate::windows::action::LearnedAbilities>()
             .skin_player_corpse = Some(SKIN);
-        world.resource_mut::<crate::ui_action::Spells>().catalog =
-            benilla_formats::SpellCatalog::from_displays(
-                [(
-                    SKIN,
-                    SpellDisplay {
-                        name: "Remove Insignia".into(),
-                        targets: 0x200,
-                        attributes_ex2: 1,
-                        effects: [benilla_formats::SPELL_EFFECT_SKINNING, 0, 0],
-                        effect_base_points: [-1, 0, 0],
-                        ..Default::default()
-                    },
-                )]
-                .into_iter()
-                .collect(),
-            );
+        world
+            .resource_mut::<crate::windows::action::Spells>()
+            .catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                SKIN,
+                SpellDisplay {
+                    name: "Remove Insignia".into(),
+                    targets: 0x200,
+                    attributes_ex2: 1,
+                    effects: [benilla_formats::SPELL_EFFECT_SKINNING, 0, 0],
+                    effect_base_points: [-1, 0, 0],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
         click_skin(&mut world);
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
@@ -6662,7 +6705,7 @@ mod tests {
             "the player body casts: {sent:?}"
         );
         assert!(
-            crate::ui_action::take_lines_in_turn().is_empty(),
+            crate::windows::action::take_lines_in_turn().is_empty(),
             "no skill message for a player body"
         );
     }
@@ -6726,26 +6769,26 @@ mod tests {
         world.insert_resource(NetCommands(tx));
         world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         world.insert_resource(fx::factions());
-        world.init_resource::<crate::names::NameCache>();
-        world.init_resource::<crate::ui_script::UiClock>();
-        world.init_resource::<crate::ui_cast::UnitCasts>();
+        world.init_resource::<crate::units::names::NameCache>();
+        world.init_resource::<crate::ui_host::script::UiClock>();
+        world.init_resource::<crate::windows::cast::UnitCasts>();
         world.init_resource::<crate::spell::PendingCast>();
         world.init_resource::<crate::spell::Cooldowns>();
         world.init_resource::<crate::spell::SpellModifiers>();
         world.init_resource::<crate::spell::SpellTargeting>();
         world.init_resource::<crate::spell::HeldForPick>();
-        world.init_resource::<crate::ui_cast::PressEdges>();
+        world.init_resource::<crate::windows::cast::PressEdges>();
         world.init_resource::<crate::spell::cast_target::AutoSelfCast>();
         world.init_resource::<crate::spell::cast_target::AutoDismount>();
-        world.init_resource::<crate::ui_action::RefusalsSeen>();
+        world.init_resource::<crate::windows::action::RefusalsSeen>();
         world
             .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
         world
-            .resource_mut::<crate::ui_action::LearnedAbilities>()
+            .resource_mut::<crate::windows::action::LearnedAbilities>()
             .skin_player_corpse = Some(REMOVE_INSIGNIA);
-        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        let mut spells = crate::windows::action::Spells::empty_for_tests();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
             REMOVE_INSIGNIA,
             SpellDisplay {
@@ -6937,14 +6980,14 @@ mod tests {
         let (mut world, _vendor, rx) = walking_world(Vec3::new(14.0, 0.0, 0.0), true);
         spawn_chest(&mut world, Vec3::new(0.0, 0.0, -2.0));
         world
-            .resource_mut::<crate::ui_loot::LootState>()
+            .resource_mut::<crate::windows::loot::LootState>()
             .open_for_test(LOOTED, 3, 0, Vec::new());
-        world.resource_mut::<crate::ui_loot::LootLatch>().0 = Some(LOOTED);
+        world.resource_mut::<crate::windows::loot::LootLatch>().0 = Some(LOOTED);
         world.resource_mut::<crate::player::Approach>().arrived =
             Some((crate::player::ApproachVerb::Use, CHEST));
         world.run_system_once(act_on_arrival).unwrap();
         assert_eq!(
-            world.resource::<crate::ui_loot::LootState>().source(),
+            world.resource::<crate::windows::loot::LootState>().source(),
             Some(LOOTED)
         );
         assert!(rx
@@ -6955,8 +6998,8 @@ mod tests {
     /// The owed verb runs only once no `0x20ff` bit is left, and the cell stays armed until then.
     #[test]
     fn a_verb_owed_on_arrival_waits_for_a_word_with_no_move_bit() {
-        use crate::creature_anim::move_flags as f;
         use crate::player::ApproachVerb;
+        use crate::units::creature_anim::move_flags as f;
         for (verb, guid) in [(ApproachVerb::Loot, BODY), (ApproachVerb::Talk, VENDOR)] {
             let (mut world, _body, _corpse, rx) = loot_world(2.0, f::FALLING, true);
             world.resource_mut::<crate::player::Approach>().arrived = Some((verb, guid));
@@ -7022,8 +7065,8 @@ mod tests {
         ));
         let (tx, rx) = crossbeam_channel::unbounded::<ClientCommand>();
         world.insert_resource(NetCommands(tx));
-        world.init_resource::<crate::names::NameCache>();
-        world.init_resource::<crate::ui_party::GroupState>();
+        world.init_resource::<crate::units::names::NameCache>();
+        world.init_resource::<crate::windows::party::GroupState>();
         world.init_resource::<MouseoverGuid>();
 
         let vm = UiScript::new().unwrap();
@@ -7105,28 +7148,28 @@ mod tests {
             index.insert(CORPSE_GUID, corpse);
         }
         {
-            let mut names = world.resource_mut::<crate::names::NameCache>();
+            let mut names = world.resource_mut::<crate::units::names::NameCache>();
             names.insert_creature(
                 1,
-                Some(crate::names::CreatureRecord {
+                Some(crate::units::names::CreatureRecord {
                     name: "Brother Danil".into(),
                     ..Default::default()
                 }),
             );
             names.insert_creature(
                 2,
-                Some(crate::names::CreatureRecord {
+                Some(crate::units::names::CreatureRecord {
                     name: "Marshal McBride".into(),
                     ..Default::default()
                 }),
             );
         }
         world
-            .resource_mut::<crate::go_templates::GameObjectTemplates>()
+            .resource_mut::<crate::game_world::go_templates::GameObjectTemplates>()
             .insert(3, 3, 0, "Battered Chest".into(), &[0; 24]);
 
         let eval_opt = |world: &mut World, code: &str| -> Option<i64> {
-            crate::ui_script::safe_world::lend(world, |s| s.eval(code).unwrap()).unwrap()
+            crate::ui_host::script::safe_world::lend(world, |s| s.eval(code).unwrap()).unwrap()
         };
 
         // 1. Token `"target"` interacts with the selected vendor and returns 1.
@@ -7239,7 +7282,7 @@ mod tests {
         assert!(rx.try_iter().next().is_none());
 
         // 6. Tainted caller fires blocked feedback and sends nothing.
-        let tainted_count: i64 = crate::ui_script::safe_world::lend(&mut world, |s| {
+        let tainted_count: i64 = crate::ui_host::script::safe_world::lend(&mut world, |s| {
             s.with_addon_owner("EvilAddon", || {
                 s.eval(r##"return select("#", InteractUnit("Marshal McBride"))"##)
             })
@@ -7295,8 +7338,8 @@ mod tests {
             world.init_resource::<crate::spell::SpellModifiers>();
             world.init_resource::<crate::spell::HeldForPick>();
             world.init_resource::<crate::spell::SpellTargeting>();
-            world.init_resource::<crate::ui_action::RefusalsSeen>();
-            world.init_resource::<crate::ui_cast::PressEdges>();
+            world.init_resource::<crate::windows::action::RefusalsSeen>();
+            world.init_resource::<crate::windows::cast::PressEdges>();
 
             let (kind, guid, fields) = if on_corpse {
                 (
@@ -7402,7 +7445,7 @@ mod tests {
                 let cast = rx
                     .try_iter()
                     .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
-                let shown: Vec<_> = crate::ui_action::take_lines_in_turn()
+                let shown: Vec<_> = crate::windows::action::take_lines_in_turn()
                     .iter()
                     .map(|l| (l.key, l.arg_d()))
                     .collect();
@@ -7425,13 +7468,15 @@ mod tests {
     fn a_skin_click_without_a_spell_row_refuses() {
         let (mut world, rx, _me, _dead) =
             skin_level_world_at(30, 200, Vec3::new(2.0, 0.0, 0.0), None);
-        world.resource_mut::<crate::ui_action::Spells>().catalog =
+        world
+            .resource_mut::<crate::windows::action::Spells>()
+            .catalog =
             benilla_formats::SpellCatalog::from_displays(std::collections::HashMap::new());
         click_skin(&mut world);
         let cast = rx
             .try_iter()
             .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
-        let lines = crate::ui_action::take_lines_in_turn();
+        let lines = crate::windows::action::take_lines_in_turn();
         assert!(!cast, "no cast without a spell row");
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0].key, "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI");
@@ -7452,26 +7497,27 @@ mod tests {
         ] {
             let (mut world, rx, _me, _dead) =
                 skin_level_world_at(30, 0, Vec3::new(2.0, 0.0, 0.0), None);
-            world.resource_mut::<crate::ui_action::Spells>().catalog =
-                benilla_formats::SpellCatalog::from_displays(
-                    [(
-                        SKIN,
-                        benilla_formats::SpellDisplay {
-                            name: "Skinning".into(),
-                            targets: 0x402,
-                            effects,
-                            effect_base_points: points,
-                            ..Default::default()
-                        },
-                    )]
-                    .into_iter()
-                    .collect(),
-                );
+            world
+                .resource_mut::<crate::windows::action::Spells>()
+                .catalog = benilla_formats::SpellCatalog::from_displays(
+                [(
+                    SKIN,
+                    benilla_formats::SpellDisplay {
+                        name: "Skinning".into(),
+                        targets: 0x402,
+                        effects,
+                        effect_base_points: points,
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            );
             click_skin(&mut world);
             let cast = rx
                 .try_iter()
                 .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
-            let lines = crate::ui_action::take_lines_in_turn().len();
+            let lines = crate::windows::action::take_lines_in_turn().len();
             assert_eq!(
                 (cast, lines),
                 (passes, usize::from(!passes)),
@@ -7494,9 +7540,10 @@ mod tests {
         for (skill, passes) in [(150u32, true), (145, false)] {
             let (mut world, rx, me, _dead) =
                 skin_level_world_at(30, 0, Vec3::new(2.0, 0.0, 0.0), None);
-            world.resource_mut::<crate::ui_action::Spells>().catalog =
-                benilla_formats::load_spell_catalog(&mut chain).expect("spells");
-            world.insert_resource(crate::ui_spellbook::SkillLines {
+            world
+                .resource_mut::<crate::windows::action::Spells>()
+                .catalog = benilla_formats::load_spell_catalog(&mut chain).expect("spells");
+            world.insert_resource(crate::windows::spellbook::SkillLines {
                 catalog: lines.clone(),
             });
             world.entity_mut(me).insert(store(&[
@@ -7518,7 +7565,7 @@ mod tests {
             ]));
             click_skin(&mut world);
             let _ = rx.try_iter().count();
-            let shown: Vec<_> = crate::ui_action::take_lines_in_turn()
+            let shown: Vec<_> = crate::windows::action::take_lines_in_turn()
                 .iter()
                 .filter(|l| l.key == "ERR_USE_LOCKED_WITH_SPELL_KNOWN_SI")
                 .map(|l| l.arg_d())
@@ -7552,7 +7599,7 @@ mod tests {
         for (def, walks) in [(helpful, false), (harmful(), true)] {
             let at = Vec3::new(11.5, 0.0, 0.0);
             let (mut world, _rx, _) = corpse_insignia_world_at(fx::ORC, 1, false, at, Some(10.0));
-            let mut spells = world.resource_mut::<crate::ui_action::Spells>();
+            let mut spells = world.resource_mut::<crate::windows::action::Spells>();
             spells.catalog = benilla_formats::SpellCatalog::from_displays(
                 [(REMOVE_INSIGNIA, def)].into_iter().collect(),
             );

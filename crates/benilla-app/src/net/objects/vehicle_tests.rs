@@ -2,7 +2,7 @@
 //! the voluntary-exit byte, our own unit taken off, a whole move held for the vehicle's anim, and a
 //! vehicle gone from under its passenger.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_formats::{VehicleRec, VehicleSeatRec};
 use benilla_protocol::field::{FIELD_OBJECT_TYPE, FIELD_UNIT_HEALTH};
 use benilla_protocol::wire::Vector3d;
@@ -13,9 +13,9 @@ use benilla_protocol::{
 use bevy::prelude::*;
 use std::sync::Arc;
 
+use crate::game_world::transport::TransportRider;
 use crate::net::Spline;
-use crate::transport::TransportRider;
-use crate::vehicle::{Passenger, TransitWait, VehicleTables, SEATED};
+use crate::units::vehicle::{Passenger, TransitWait, VehicleTables, SEATED};
 use benilla_session::net::{GuidIndex, SelfGuid};
 
 const ME: u64 = 0x0000_0000_0000_0007;
@@ -105,7 +105,7 @@ fn relayed(guid: u64, x: f32, time: u32) -> SessionEvent {
         guid,
         position: [x, 0.0, 0.0],
         orientation: 0.0,
-        flags: crate::creature_anim::move_flags::FORWARD,
+        flags: crate::units::creature_anim::move_flags::FORWARD,
         pitch: 0.0,
         time,
         verb: RelayVerb::Pose,
@@ -297,7 +297,7 @@ fn a_monster_move_is_held_whole_and_the_next_replaces_it() {
     assert!(w.get::<Spline>(mob).is_none(), "so does the path");
     send(w, vec![path(MOB, true, 2.0, false)]);
     assert!(w.get::<TransitWait>(mob).is_some(), "held afresh");
-    crate::vehicle::flush_transit_wait(w, mob);
+    crate::units::vehicle::flush_transit_wait(w, mob);
     assert!(w.get::<TransitWait>(mob).is_none());
     assert_eq!(state(w, MOB), SEATED);
     assert_eq!(spline_start(w, MOB), Some(2.0), "the second move ran");
@@ -468,7 +468,9 @@ fn a_vehicle_losing_its_data_puts_its_passengers_off() {
     );
     assert!(!aboard(w, MOB));
     assert_eq!(state(w, MOB), 5, "its exit from the row it kept");
-    assert!(w.get::<crate::vehicle::Vehicle>(entity(w, CART)).is_none());
+    assert!(w
+        .get::<crate::units::vehicle::Vehicle>(entity(w, CART))
+        .is_none());
 }
 
 /// A monster move flushes its unit's queue ahead of itself (`0x73c90b`): a move relayed before it,
@@ -533,7 +535,7 @@ fn a_held_move_runs_the_moves_relayed_before_it() {
         assert_eq!(block.flags & benilla_movement::flags::MOVING, 0);
         assert_eq!((block.position.x, drawn_x(w, e)), (4.0, 4.0));
         let shown = w.get::<RemoteMotion>(e).expect("kept").flags;
-        assert!(!shown.intersects(crate::creature_anim::move_flags::ANY_MOVE));
+        assert!(!shown.intersects(crate::units::creature_anim::move_flags::ANY_MOVE));
         assert!(!aboard(w, MOB));
     };
     stands(w);
@@ -598,7 +600,7 @@ fn drawn(w: &World, e: Entity) -> (f32, f32) {
 /// no more.
 #[test]
 fn a_move_that_runs_at_once_starts_from_the_moves_relayed_before_it() {
-    use crate::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags as f;
     for aboard_first in [false, true] {
         let mut app = world(exit_seat(0));
         let w = app.world_mut();
@@ -638,7 +640,7 @@ fn a_move_that_runs_at_once_starts_from_the_moves_relayed_before_it() {
 /// reads it where either left it.
 #[test]
 fn a_status_on_a_path_is_taken_as_it_arrives() {
-    use crate::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags as f;
     for (stepped, at) in [(false, 40.0), (true, 3.0)] {
         let mut app = world(exit_seat(0));
         let w = app.world_mut();
@@ -702,7 +704,7 @@ fn a_move_off_a_deck_starts_from_the_moves_relayed_on_it() {
     let boat = w
         .spawn((
             Transform::from_translation(at),
-            crate::transport::Transport::parked(),
+            crate::game_world::transport::Transport::parked(),
         ))
         .id();
     w.resource_mut::<GuidIndex>().0.insert(BOAT, boat);
@@ -941,7 +943,7 @@ fn a_stale_body_does_not_place_a_unit_its_vehicle_leaves() {
 /// stays so, and no frame shows it at its aim, nor does a flush.
 #[test]
 fn a_status_leaves_a_strafing_body_turned() {
-    use crate::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags as f;
     let mut app = world(exit_seat(0));
     let w = app.world_mut();
     let e = entity(w, MOB);
@@ -1020,13 +1022,13 @@ fn a_boarding_from_a_deck_starts_from_the_facing_drawn() {
         local_orientation: 0.3,
         seat,
     };
-    crate::vehicle::set_ride(w, e, Some(ride(BOAT, -1)), false);
+    crate::units::vehicle::set_ride(w, e, Some(ride(BOAT, -1)), false);
     let deck = w.get::<DisplayFacing>(e).and_then(DisplayFacing::deck);
     assert!((deck.expect("on it") - 1.5).abs() < 1.0e-5, "{deck:?}");
-    crate::vehicle::set_ride(w, e, Some(ride(CART, 0)), true);
+    crate::units::vehicle::set_ride(w, e, Some(ride(CART, 0)), true);
     assert_eq!(state(w, MOB), 2);
     let from = w
-        .get::<crate::vehicle::Transit>(e)
+        .get::<crate::units::vehicle::Transit>(e)
         .expect("animated")
         .facing;
     assert!((from - 2.0).abs() < 1.0e-5, "{from}");
@@ -1037,7 +1039,7 @@ fn a_boarding_from_a_deck_starts_from_the_facing_drawn() {
 /// it arrives on a path.
 #[test]
 fn a_status_off_a_seat_stands_its_unit_where_it_says() {
-    use crate::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags as f;
     for (flushed, on_path) in [(true, false), (false, false), (false, true)] {
         let mut app = world(exit_seat(0));
         let w = app.world_mut();
@@ -1077,7 +1079,7 @@ fn a_status_off_a_seat_stands_its_unit_where_it_says() {
 /// leaves standing (`0x6eb680`).
 #[test]
 fn a_relayed_flyer_left_with_no_path_still_flies() {
-    use crate::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags as f;
     let mut app = world(exit_seat(0));
     let w = app.world_mut();
     let e = entity(w, MOB);
@@ -1237,7 +1239,9 @@ fn a_unit_boarding_and_leaving_turns_to_its_moves_facing() {
     );
     let own = w.get::<Transform>(e).expect("held").rotation;
     near(own.to_euler(EulerRot::YXZ).0, 2.0);
-    let exit = w.get::<crate::vehicle::Transit>(e).expect("animated");
+    let exit = w
+        .get::<crate::units::vehicle::Transit>(e)
+        .expect("animated");
     near(exit.facing, 2.0);
     near(exit.seat_facing, 1.5);
     // Left with no facing of its own, it turns to the one it had on its seat (`0x98c730`), walking
@@ -1336,7 +1340,7 @@ fn a_first_status_naming_a_transport_not_held_is_not_written() {
         send(
             w,
             vec![status_on(
-                crate::creature_anim::move_flags::FORWARD,
+                crate::units::creature_anim::move_flags::FORWARD,
                 if on_cart { 50.0 } else { 3.0 },
                 1.0,
                 Some(UNHELD),
@@ -1361,7 +1365,7 @@ fn a_first_status_naming_a_transport_not_held_is_not_written() {
 /// the change of transport (`0x6eb8fa`, `0x6eb939`).
 #[test]
 fn a_status_naming_a_transport_not_held_takes_its_unit_off_and_stays_put() {
-    use crate::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags as f;
     use benilla_movement::flags as mf;
     for (due, verb) in [
         (false, RelayVerb::Pose),
@@ -1415,7 +1419,7 @@ fn a_status_naming_a_transport_not_held_takes_its_unit_off_and_stays_put() {
 /// (`0x6ec447`).
 #[test]
 fn a_teleport_naming_a_transport_not_held_waits_or_takes_its_unit_off() {
-    use crate::creature_anim::move_flags as f;
+    use crate::units::creature_anim::move_flags as f;
     for due in [false, true] {
         let mut app = world(exit_seat(0));
         let w = app.world_mut();
