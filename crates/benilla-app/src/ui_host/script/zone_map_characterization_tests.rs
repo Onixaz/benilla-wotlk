@@ -2018,7 +2018,7 @@ fn the_departure_zones_sounds_play_until_the_loading_screen_drops() {
     assert!(slots.next_track_at.is_some(), "its first start is due");
 }
 
-/// A new world's load clears slots 8 and 10 (`0x403be9`, `0x403bb7`), its batch's weather included.
+/// A new world's load clears slots 8 and 10 (`0x403be9`, `0x403bb7`), its batch's weather included: it runs at the next pass's timers (`0x481100`).
 #[test]
 fn a_new_world_load_clears_the_weather_and_screen_effect_sounds() {
     use crate::sound::zone_slots::{ZoneSoundSlots, SLOT_AREA, SLOT_SCREEN_EFFECT, SLOT_WEATHER};
@@ -2061,7 +2061,7 @@ fn a_new_world_load_clears_the_weather_and_screen_effect_sounds() {
         slots.slots[SLOT_SCREEN_EFFECT].ambience = [5, 5];
         slots.slots[SLOT_AREA].ambience = [6, 6];
     }
-    rig.packets(vec![port(), weather()], 1);
+    rig.packets(vec![port(), weather()], 2);
     assert_eq!(
         bed(&rig, SLOT_WEATHER),
         [-1, -1],

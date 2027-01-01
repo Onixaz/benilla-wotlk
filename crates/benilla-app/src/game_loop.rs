@@ -107,14 +107,11 @@ pub(crate) enum PaintStep {
     WorldUpdate,
 }
 
-/// The drains after the layer update's walk, inside [`crate::ui_host::script::UiDrain`], each
-/// standing in for work 12340 runs in a call, each step with the open issue that moves it there:
-/// the movement idle's, then the frames above it, then the present's.
+/// The drains after the layer update's walk, inside [`crate::ui_host::script::UiDrain`], each standing
+/// in for work 12340 runs in a call, each step with the open issue that moves it there: the
+/// frames', then the present's.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LayerDrain {
-    /// The pickup sounds of the loot takes made outside a window step (`0x58907f` in
-    /// `0x588f90`).
-    Idle,
     /// The cursor's park on the arrow under the loading cover and with no VM (the glue screens),
     /// where 12340 writes the mode only inside calls: the glue's arrow from the cursor init
     /// (`0x6163c3`, art `0x616499`) (#1929). Every other cursor write and payload change rebuilds
@@ -538,14 +535,18 @@ pub(crate) enum ClientTimer {
     /// `0x6b9340`, a slot's account-data save, armed 30 s out by each save (`0x6b94a1`); the
     /// earliest slot's stands for the slot timers.
     AccountData,
+    /// `0x403b70`, the load of the map `SMSG_NEW_WORLD` named, armed on 0 ms by its handler
+    /// (`0x403dcb`).
+    NewWorldLoad,
 }
 
 impl ClientTimer {
-    const ALL: [ClientTimer; 4] = [
+    const ALL: [ClientTimer; 5] = [
         ClientTimer::ReadyCheck,
         ClientTimer::DuelCountdown,
         ClientTimer::AreaTrigger,
         ClientTimer::AccountData,
+        ClientTimer::NewWorldLoad,
     ];
 
     /// When it comes due on the timer clock, `None` while it is not armed.
@@ -559,6 +560,7 @@ impl ClientTimer {
                 crate::game_world::area_trigger::area_trigger_timer_due(world)
             }
             ClientTimer::AccountData => crate::host::account_data::save_timer_due(world),
+            ClientTimer::NewWorldLoad => crate::net::new_world_load_due(world),
         }
     }
 
@@ -569,6 +571,7 @@ impl ClientTimer {
             ClientTimer::DuelCountdown => crate::windows::duel::tick_countdown(world),
             ClientTimer::AreaTrigger => crate::game_world::area_trigger::check_area_triggers(world),
             ClientTimer::AccountData => crate::host::account_data::run_save_timer(world),
+            ClientTimer::NewWorldLoad => crate::net::run_new_world_load(world),
         }
     }
 }
@@ -587,7 +590,7 @@ pub(crate) fn timer_clock_now(world: &World) -> f64 {
 
 /// The queue's head (`0x481163`): the armed timer due first, the earlier in [`ClientTimer::ALL`]
 /// on a tie.
-fn earliest(timers: [(ClientTimer, Option<f64>); 4]) -> Option<(f64, ClientTimer)> {
+fn earliest(timers: [(ClientTimer, Option<f64>); 5]) -> Option<(f64, ClientTimer)> {
     timers
         .into_iter()
         .filter_map(|(t, due)| due.map(|due| (due, t)))
@@ -1055,19 +1058,20 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
                 });
             }
         }
-        // Bevy's PostUpdate systems that conflict with the swing impacts' exclusive step run ahead
-        // of it, so the scene's handlers see the engine's updates first.
-        let impacts = graph
+        // Bevy's PostUpdate systems that conflict with the key handlers' exclusive steps run ahead
+        // of them, so the scene's handlers see the engine's updates first.
+        let handlers: Vec<SystemKey> = graph
             .systems
             .iter()
-            .find(|(_, system, _)| {
-                system
-                    .name()
-                    .to_string()
-                    .ends_with("::units::creature_anim::impact::route_swing_impacts")
+            .filter(|(_, system, _)| {
+                let name = system.name().to_string();
+                name.ends_with("::units::creature_anim::impact::route_swing_impacts")
+                    || name.ends_with("::units::vehicle::passenger::answer_vehicle_keys")
+                    || name.ends_with("::spell::swing_refusal::show_swing_refusal")
             })
-            .map(|(key, _, _)| key);
-        if let Some(impacts) = impacts {
+            .map(|(key, _, _)| key)
+            .collect();
+        for handler in handlers {
             for suffix in [
                 "bevy_sprite_render::texture_slice::computed_slices::compute_slices_on_asset_event",
                 "bevy_light::directional_light::validate_shadow_map_size",
@@ -1079,7 +1083,7 @@ impl bevy::ecs::schedule::ScheduleBuildPass for EngineAroundRender {
                     .find(|(_, system, _)| system.name().to_string().ends_with(suffix))
                     .map(|(key, _, _)| key);
                 if let Some(engine_key) = engine_key {
-                    add.push((engine_key, impacts));
+                    add.push((engine_key, handler));
                 }
             }
         }
@@ -1136,10 +1140,11 @@ pub(crate) fn map_post_sets(app: &mut App) {
             // A model's completion callback, queued behind its keys (`0x8323dc` after `0x8323bf`)
             // and called inside the advance (`0x832415`), so ahead of the animate. A unit's and a
             // GameObject's are called each at its model's place in the walk, on disjoint models;
-            // the impacts' raise lends the whole World, so the GameObject's take theirs after it.
+            // a unit's combat key lends the whole World, so the GameObject's take theirs after
+            // what the units' keys start.
             crate::game_world::go_anim::GoCompletion
                 .after(crate::game_world::go_anim::AnimKeyFire)
-                .after(crate::units::creature_anim::route_swing_impacts)
+                .after(crate::units::creature_anim::KeyRounds)
                 .before(benilla_world::rig_anim::step_anim_players)
                 .in_set(WorldWork::Scene),
             // The world render's readers of the keys, the sounds and shakes the scene's keys play,
@@ -1213,15 +1218,13 @@ fn map_sets(app: &mut App) {
             WorldStage::Net.in_set(NetStep::Packets),
             (
                 benilla_session::char_select::RealmEntrySet,
-                // What follows the stream into entities: a world left released (the game's
-                // destroy at `0x406510`), a map change announced and its far clip validated
-                // (`0x781430`).
+                // What follows the stream into entities: a map change announced and its far clip
+                // validated (`0x781430`).
                 WorldWork::Net,
             )
                 .in_set(NetStep::Handlers),
             (crate::windows::action::ActionRanks, UiFeed).in_set(NetStep::Raise),
-            // A world left is released, and a map change validated, once the stream into entities
-            // published the edge and named the map.
+            // A map change is validated once the stream into entities named the map.
             WorldWork::Net.after(WorldStage::Net),
             // The layer update: the `OnUpdate` tick, the drains of what its calls asked, the target
             // clicks and selection writers. `CvarSync` is no 12340 step: it fires
@@ -1236,7 +1239,6 @@ fn map_sets(app: &mut App) {
                 .in_set(PaintStep::LayerUpdate),
             (
                 (
-                    LayerDrain::Idle,
                     LayerDrain::Cursor,
                     LayerDrain::Cvars,
                     LayerDrain::Barber,
@@ -1263,6 +1265,20 @@ fn map_sets(app: &mut App) {
             )
                 .chain()
                 .in_set(PaintStep::WorldUpdate),
+            // A minimized window's paint has no world update (`0x4a875f`), so these steps stop with
+            // it. The others keep running hidden, where benilla's own work hangs on them: the
+            // objects, lists, stream and scene build and stream in what the packets announce, which
+            // 12340 does in its handlers and its next update's blocking load; and the passengers,
+            // the camera and the weather take messages the handlers wrote, which a stopped step
+            // would lose after two frames.
+            (
+                WorldStep::Listener,
+                WorldStep::DayNight,
+                WorldStep::Tail,
+                WorldStep::Facing,
+                WorldStep::StateTimers,
+            )
+                .distributive_run_if(crate::host::video::window_shown),
             // The camera's update (`0x607b00` at `0x4fa7bc`) seats it, then the world's lens and view
             // are set (`0x5fe880` at `0x4fa812`).
             (crate::player::CameraSeatSet, view::CameraPoseSet)

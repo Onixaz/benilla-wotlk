@@ -136,12 +136,19 @@ pub(crate) fn run_bag_request(world: &mut World, request: BagRequest) {
         BagRequest::Destroy { bag, slot, count } => step(world, destroy_step, (bag, slot, count)),
         BagRequest::AutoEquip { bag, slot, ask } => step(world, auto_equip_step, (bag, slot, ask)),
         BagRequest::AutoStore(store) => step(world, auto_store_step, store),
+        BagRequest::SetAmmo { entry } => step(world, set_ammo_step, entry),
         BagRequest::Repair { bag, slot } => step(world, repair_step, (bag, slot)),
         BagRequest::RepairWorn(id) => step(world, repair_step, (EQUIPMENT_BAG, id)),
         BagRequest::Wrap { gift, item } => step(world, wrap_step, (gift, item)),
         BagRequest::EquipAnswer(answer) => run_equip_answer(world, answer),
         BagRequest::ConfirmBindOnUse => step(world, bind_on_use_step, ()),
     }
+}
+
+/// The ammo slot's send: the server answers by moving `PLAYER_AMMO_ID`.
+fn set_ammo_step(In(entry): In<u32>, commands: Res<NetCommands>) {
+    debug!("ui_items: set ammo entry {entry}");
+    let _ = commands.0.send(ClientCommand::SetAmmo { entry });
 }
 
 /// The held item's auto-equip (`0x6dfc40`) through [`send_auto_equip`], which locks the item before
@@ -279,7 +286,6 @@ pub(crate) struct ScriptItemUse<'w, 's> {
     targeting: crate::spell::cast_target::CastTargeting<'w, 's>,
     // The open arm's `CloseLoot(1, 0, 0)` (`0x6dcd9c`).
     loot: ResMut<'w, crate::windows::loot::LootState>,
-    deselect: MessageWriter<'w, crate::target::DeselectGuid>,
     ladder: crate::spell::CastLadder<'w, 's>,
     gate: crate::windows::bind_confirm::BindGate<'w, 's>,
     /// The banker, the bank flag's (`0xbeb9a0`).
@@ -477,7 +483,6 @@ impl ScriptItemUse<'_, '_> {
             queue,
             targeting,
             loot,
-            deselect,
             ladder,
             gate,
             bank,
@@ -675,11 +680,8 @@ impl ScriptItemUse<'_, '_> {
                 true,
                 &mut *ui,
             );
-            if let Some(g) =
-                closed.filter(|&g| crate::windows::loot::dead_unit_source(&ladder.objects, g))
-            {
-                deselect.write(crate::target::DeselectGuid(g));
-            }
+            // Inside the close (`0x5237ae`), ahead of the lock and the send below.
+            crate::windows::loot::deselect_dead_in_turn(ui, closed);
             let (guid, _) = self_q
                 .iter()
                 .next()
@@ -1181,7 +1183,6 @@ mod tests {
             .init_resource::<crate::windows::loot::LootLatch>()
             .init_resource::<crate::windows::loot::LootState>()
             .init_resource::<crate::windows::loot::LootConfig>()
-            .add_message::<crate::target::DeselectGuid>()
             .init_resource::<crate::target::Selection>()
             .init_resource::<benilla_session::net::SelfGuid>()
             .init_resource::<crate::spell::cast_target::AutoSelfCast>()
@@ -2954,7 +2955,6 @@ mod bind_confirm_tests {
             .init_resource::<crate::windows::loot::LootLatch>()
             .init_resource::<crate::windows::loot::LootState>()
             .init_resource::<crate::windows::loot::LootConfig>()
-            .add_message::<crate::target::DeselectGuid>()
             .init_resource::<crate::target::Selection>()
             .init_resource::<benilla_session::net::SelfGuid>()
             .init_resource::<crate::spell::cast_target::AutoSelfCast>()

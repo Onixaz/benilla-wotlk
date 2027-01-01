@@ -438,6 +438,7 @@ pub(crate) struct TrainerLive<'w, 's> {
     area_names: Option<Res<'w, crate::windows::quest_log::QuestHeaderNamesRes>>,
     asked: Option<ResMut<'w, TrainerAsked>>,
     self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
+    difficulty: crate::windows::party::SpellDifficulty<'w>,
 }
 
 impl TrainerLive<'_, '_> {
@@ -541,13 +542,14 @@ impl TrainerLive<'_, '_> {
                 .and_then(|b| b.0)
                 .and_then(|id| self.area_names.as_deref()?.0.resolve(id as i32))
                 .map(str::to_string);
+            let here = spells.at(self.difficulty.index());
             let ctx = benilla_formats::TokenContext {
                 durations: &spells.durations,
                 radii: &spells.radii,
                 ranges: Some(&spells.ranges),
                 variables: Some(spells.catalog.description_variables()),
                 level: &level,
-                lookup: &|id| spells.catalog.get(spells.for_difficulty(id)),
+                lookup: &|id| spells.catalog.get(here.for_difficulty(id)),
                 mods: Some(mods as &dyn benilla_formats::SpellMods),
                 unmodified_points: false,
                 gender: &|| store.0.unit_gender().unwrap_or(0),

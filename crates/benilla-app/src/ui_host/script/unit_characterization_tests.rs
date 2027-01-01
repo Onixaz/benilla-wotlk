@@ -1528,10 +1528,7 @@ fn a_unit_only_npc_names_hears_no_watch_but_its_player_flags() {
     };
     rig.app
         .world_mut()
-        .insert_resource(crate::windows::session::InteractTarget(
-            Some(OTHER),
-            Vec::new(),
-        ));
+        .insert_resource(crate::windows::session::InteractTarget::holding(OTHER));
     let seen = rig.packets(
         vec![
             values(MOB, &[(FIELD_UNIT_HEALTH, 400)]),
@@ -2243,25 +2240,14 @@ fn a_right_click_fires_player_target_changed_inside_its_step() {
     );
 }
 
-/// A loot close's queued deselect clears through the targeted clear and its tail (`0x5241b0`,
-/// `0x524321`) inside the drain's step, and the targeted clear at a caller's step fires there.
+/// The targeted clear at a caller's step fires its tail there (`0x5241b0`, `0x524321`).
 #[test]
-fn the_targeted_clears_fire_player_target_changed_inside_their_step() {
+fn the_targeted_clear_fires_player_target_changed_inside_its_step() {
     let Some(mut rig) = focused() else {
         return;
     };
     let log = at_the_write(&mut rig, |world| {
-        world.write_message(crate::target::DeselectGuid(MOB));
-        crate::target::click::clear_target_requests(world);
-    });
-    assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
-    // One rig at a time holds the process.
-    drop(rig);
-    let Some(mut rig) = focused() else {
-        return;
-    };
-    let log = at_the_write(&mut rig, |world| {
-        assert!(crate::target::deselect_guid_now(world, MOB));
+        crate::target::deselect_guid_now(world, MOB);
     });
     assert_eq!(log, vec!["PLAYER_TARGET_CHANGED nil"]);
 }
@@ -2491,7 +2477,7 @@ fn a_logout_zeroes_a_group_members_target_silently() {
         .expect("a VM")
         .expect("the spy loads");
     rx.try_iter().count();
-    super::lifecycle::end_ui_session(rig.app.world_mut());
+    crate::game_destroy::destroy_game(rig.app.world_mut(), crate::game_destroy::GameEnd::Logout);
     let selection = rig.app.world().resource::<crate::target::Selection>();
     assert_eq!((selection.guid, selection.last), (None, Some(OTHER)));
     assert!(!rx

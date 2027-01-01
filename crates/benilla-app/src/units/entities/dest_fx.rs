@@ -3,6 +3,7 @@
 //! model (`0x704b30`) and a shard emitter (`0x704f60`), outside the unit kit pipeline, and the area
 //! kits play their models once at a point ([`GroundBurst`]).
 
+use bevy::ecs::entity::EntityHashSet;
 use bevy::prelude::*;
 
 use crate::units::creature_anim::{
@@ -14,8 +15,8 @@ use benilla_session::net::{NetEntity, ObjectStore};
 use benilla_world::scene_list::{MapLinkOrder, MapModel, ModelReach, SceneAnimLinked, SceneBounds};
 
 use super::spell_fx::{
-    attach_effect_visuals, burst_decay, end_root, ensure_model, keeps_full_rate, release_root,
-    FxAnimLife, FxMaterials, FxRelive, SpellFx, ANIM_HOLD,
+    attach_effect_visuals, burst_decay, end_root, ensure_model, keeps_full_rate, key_clock,
+    release_root, update_clock, FxAnimLife, FxMaterials, FxRelive, SpellFx, ANIM_HOLD,
 };
 use super::MapLinks;
 
@@ -583,32 +584,67 @@ pub(super) fn spawn_ground_bursts(
 ) {
     let Some(mut fx) = fx else { return };
     for burst in bursts.read() {
-        ensure_model(&mut fx, &asset_server, &burst.path);
-        // Deviation: the reference turns a row's offset by the caster's facing (`0x6f8c31`); a
-        // point play carries no facing, so it lands unturned.
-        let (shift, turn) = burst.attach.as_ref().map_or(
-            (Vec3::ZERO, Quat::IDENTITY),
-            super::spell_fx::model_attach_local,
-        );
-        let mut ground = GroundFx::new(burst.path.clone(), burst.looping);
-        ground.owner = burst.owner;
-        ground.spell_id = burst.spell_id;
-        ground.kit_id = burst.kit_id;
-        ground.decays = !burst.looping;
-        let at = Transform::from_translation(burst.pos + shift)
-            .with_rotation(burst.turn * turn)
-            .with_scale(Vec3::splat(burst.scale));
-        let mut e = commands.spawn((ground, at, GlobalTransform::from(at), Visibility::default()));
-        if let Some(ride) = burst.ride {
-            e.insert(crate::game_world::transport::DeckEffect { ride, shift });
-        }
-        if let Some(kit_sound) = burst.voice {
-            e.insert(BurstVoice {
-                kit_sound,
-                at: burst.pos,
-            });
-        }
+        spawn_burst(&mut commands, &mut fx, &asset_server, burst);
     }
+}
+
+/// An effect a unit's key handler plays at a point, placed and given its model in that same step
+/// ([`spawn_key_bursts`], [`attach_key_bursts`]).
+#[derive(Message, Clone)]
+pub(crate) struct KeyBurst(pub(crate) GroundBurst);
+
+/// The point effects the units' key handlers made this frame.
+#[derive(Resource, Default)]
+pub(super) struct KeyPoints(EntityHashSet);
+
+/// The key handlers' point effects, in the keys' order.
+pub(super) fn spawn_key_bursts(
+    mut commands: Commands,
+    mut bursts: MessageReader<KeyBurst>,
+    fx: Option<ResMut<SpellFx>>,
+    asset_server: Res<AssetServer>,
+    mut born: ResMut<KeyPoints>,
+) {
+    born.0.clear();
+    let Some(mut fx) = fx else { return };
+    for burst in bursts.read() {
+        let made = spawn_burst(&mut commands, &mut fx, &asset_server, &burst.0);
+        born.0.insert(made);
+    }
+}
+
+fn spawn_burst(
+    commands: &mut Commands,
+    fx: &mut SpellFx,
+    asset_server: &AssetServer,
+    burst: &GroundBurst,
+) -> Entity {
+    ensure_model(fx, asset_server, &burst.path);
+    // Deviation: the reference turns a row's offset by the caster's facing (`0x6f8c31`); a
+    // point play carries no facing, so it lands unturned.
+    let (shift, turn) = burst.attach.as_ref().map_or(
+        (Vec3::ZERO, Quat::IDENTITY),
+        super::spell_fx::model_attach_local,
+    );
+    let mut ground = GroundFx::new(burst.path.clone(), burst.looping);
+    ground.owner = burst.owner;
+    ground.spell_id = burst.spell_id;
+    ground.kit_id = burst.kit_id;
+    ground.decays = !burst.looping;
+    let at = Transform::from_translation(burst.pos + shift)
+        .with_rotation(burst.turn * turn)
+        .with_scale(Vec3::splat(burst.scale));
+    let mut e = commands.spawn((ground, at, GlobalTransform::from(at), Visibility::default()));
+    if let Some(ride) = burst.ride {
+        e.insert(crate::game_world::transport::DeckEffect { ride, shift });
+    }
+    if let Some(kit_sound) = burst.voice {
+        e.insert(BurstVoice {
+            kit_sound,
+            at: burst.pos,
+        });
+    }
+    e.id()
 }
 
 /// A living object, neither an emitter nor one of its shards: its disable stops its emitter
@@ -717,36 +753,77 @@ type PointModel = (
     Option<&'static RadiusFit>,
 );
 
+/// What gives a point effect its model and ends it.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct PointFx<'w, 's> {
+    commands: Commands<'w, 's>,
+    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    time: Res<'w, Time>,
+    anim_clock: Option<Res<'w, benilla_world::rig_anim::AnimClock>>,
+    instances: Query<'w, 's, PointModel>,
+    emitters: Query<'w, 's, &'static mut benilla_world::particles::ParticleEmitter>,
+    orders: Query<'w, 's, &'static MapLinkOrder>,
+    links: ResMut<'w, MapLinks>,
+    fx: Option<ResMut<'w, SpellFx>>,
+    asset_server: Res<'w, AssetServer>,
+    wow_materials: ResMut<'w, Assets<benilla_assets::materials::WowModelMaterial>>,
+    tint_reg: ResMut<'w, super::spell_fx::FxTintAnims>,
+    uv_reg: ResMut<'w, benilla_world::doodad_anim::UvAnimMaterials>,
+    anim_table: ResMut<'w, benilla_world::mat_anim_table::MatAnimTable>,
+    ibps: Res<'w, Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
+    palettes: ResMut<'w, benilla_world::rig_palette::RigPalettes>,
+}
+
 /// Attach each pending instance's parts once its M2 builds and its start has come, start the
 /// one-shot clocks, arm the loops and despawn expired one-shots (`0x6f8970`).
-#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
 pub(super) fn attach_ground_fx_models(
-    mut commands: Commands,
-    (mut list_clears, spells): (
-        MessageReader<crate::units::creature_anim::UnitEffectClear>,
-        Option<Res<crate::windows::action::Spells>>,
-    ),
-    time: Res<Time>,
-    mut instances: Query<PointModel>,
-    mut emitters: Query<&mut benilla_world::particles::ParticleEmitter>,
-    orders: Query<&MapLinkOrder>,
-    mut links: ResMut<MapLinks>,
-    fx: Option<ResMut<SpellFx>>,
-    asset_server: Res<AssetServer>,
-    mut wow_materials: ResMut<Assets<benilla_assets::materials::WowModelMaterial>>,
-    mut tint_reg: ResMut<super::spell_fx::FxTintAnims>,
-    mut uv_reg: ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
-    mut anim_table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
-    ibps: Res<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>,
-    mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
+    mut list_clears: MessageReader<crate::units::creature_anim::UnitEffectClear>,
+    points: PointFx,
 ) {
-    let Some(mut fx) = fx else {
-        list_clears.clear();
-        return;
+    let cleared: Vec<_> = list_clears.read().copied().collect();
+    tend_points(points, &cleared, None);
+}
+
+/// The models at the points of the units' key handlers, in the walk that fired the keys: each
+/// starts on the walk's clock, and the animate that follows (`0x79ac13`) poses it.
+pub(super) fn attach_key_bursts(points: PointFx, born: Res<KeyPoints>) {
+    tend_points(points, &[], Some(&born));
+}
+
+/// [`attach_ground_fx_models`] over every point, or over those `born` in the scene's key walk alone.
+fn tend_points(
+    points: PointFx,
+    cleared: &[crate::units::creature_anim::UnitEffectClear],
+    born: Option<&KeyPoints>,
+) {
+    let PointFx {
+        mut commands,
+        spells,
+        time,
+        anim_clock,
+        mut instances,
+        mut emitters,
+        orders,
+        mut links,
+        fx,
+        asset_server,
+        mut wow_materials,
+        mut tint_reg,
+        mut uv_reg,
+        mut anim_table,
+        ibps,
+        mut palettes,
+    } = points;
+    let Some(mut fx) = fx else { return };
+    let arm_clock = match born {
+        Some(_) => key_clock(&time, anim_clock.as_deref()),
+        None => update_clock(&time, None),
     };
     let now = time.elapsed_secs();
-    let cleared: Vec<_> = list_clears.read().copied().collect();
     for (entity, mut inst, mut player_at_end, (shard, area), parent, fit) in &mut instances {
+        if born.is_some_and(|b| !b.0.contains(&entity)) {
+            continue;
+        }
         let end = inst.owner.and_then(|(o, spell_id)| {
             let ends = |mode: EffectListClear| {
                 cleared.iter().any(|c| c.entity == o && c.mode == mode)
@@ -798,9 +875,7 @@ pub(super) fn attach_ground_fx_models(
                 super::spell_fx::EffectHost {
                     full_rate: keeps_full_rate(spells.as_deref(), inst.spell_id),
                     shadowless: shard,
-                    arm_clock_ms: Some(
-                        time.elapsed().saturating_sub(time.delta()).as_millis() as i64
-                    ),
+                    arm_clock: Some(arm_clock),
                     ..default()
                 },
                 // Not a kit effect on a unit: its own span clock, the plain single-clip arm.

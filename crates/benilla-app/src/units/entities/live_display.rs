@@ -403,6 +403,8 @@ pub(crate) fn rebuild_visual(commands: &mut Commands, entity: Entity) {
             benilla_world::rig_anim::AnimPlayer,
             benilla_assets::ModelAnimations,
             crate::units::creature_anim::AnimDriver,
+            // What the old model had queued goes with it.
+            crate::units::creature_anim::LoadSeat,
             (
                 super::IdleSeqBounds,
                 // A model starts with its clock running.

@@ -24,6 +24,7 @@ use super::{ItemRecordWait, ItemTemplateView};
 
 mod names;
 mod render;
+mod restrictions;
 mod set_count;
 mod socket_tips;
 mod sockets;

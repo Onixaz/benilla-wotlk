@@ -917,10 +917,11 @@ impl Plugin for UiItemsPlugin {
                 Startup,
                 (
                     load_item_dbcs.after(benilla_assets::AssetSet::Open),
-                    // The roll and scaling tables, once their catalogs are in.
+                    // The roll, scaling, race and class tables, once their catalogs are in.
                     build_item_tables
                         .after(load_item_dbcs)
-                        .after(crate::units::entities::setup_entities),
+                        .after(crate::units::entities::setup_entities)
+                        .after(crate::host::chr_classes::load_chr_classes),
                 ),
             )
             .add_systems(

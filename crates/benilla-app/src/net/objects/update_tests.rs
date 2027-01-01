@@ -423,6 +423,95 @@ fn a_reviving_update_runs_no_script_watch() {
     assert_eq!(run(w, 70), live, "registered again");
 }
 
+/// The coinage's watch sounds the coin (`0x6da07b`), then fires `PLAYER_MONEY` (`0x6da091`), for
+/// each packet that moves the purse, up or down, two in one drain included; a packet that leaves
+/// it sounds nothing.
+#[test]
+fn each_change_of_the_purse_sounds_its_coin_ahead_of_player_money() {
+    let mut app = world();
+    let w = app.world_mut();
+    let script = benilla_ui::script::UiScript::new().unwrap();
+    script
+        .run(
+            "local f = CreateFrame('Frame') f:RegisterEvent('PLAYER_MONEY') \
+             f:SetScript('OnEvent', function() PlaySound('heard') end)",
+        )
+        .unwrap();
+    w.insert_non_send_resource(script);
+    let purse = |money: u32| SessionEvent::ObjectValues {
+        guid: ME,
+        fields: ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_PLAYER_FIELD_COINAGE,
+            money,
+        )]),
+    };
+    dispatch(w, vec![purse(500)]);
+    crate::sound::ui::played::take();
+    let (coin, heard) = ("KitName(\"LOOTWINDOWCOINSOUND\")", "KitName(\"heard\")");
+    dispatch(w, vec![purse(700), purse(200)]);
+    assert_eq!(
+        crate::sound::ui::played::take(),
+        [coin, heard, coin, heard],
+        "one coin a packet"
+    );
+    dispatch(w, vec![purse(200)]);
+    assert!(crate::sound::ui::played::take().is_empty(), "unmoved");
+}
+
+/// The socketing window follows its items' own updates, in each packet's turn: the socketed item's
+/// enchants re-signal it (`0x708007`), a placed gem's removal empties its socket (`0x70b109`) and
+/// the item's own closes it; another item's enchants signal nothing.
+#[test]
+fn the_socketing_window_follows_its_items_updates_in_the_packets_turn() {
+    use benilla_protocol::field::{
+        FIELD_ITEM_ENCHANTMENT_1_1, FIELD_ITEM_OWNER, FIELD_OBJECT_ENTRY,
+    };
+    const CHEST: u64 = 0x4000_0000_0000_0042;
+    const GEM: u64 = 0x4000_0000_0000_0043;
+    const RING: u64 = 0x4000_0000_0000_0044;
+    let mut app = world();
+    let w = app.world_mut();
+    let create = |guid: u64| SessionEvent::ItemCreate {
+        guid,
+        container: false,
+        fields: ObjectFields::from_pairs(&[
+            (FIELD_OBJECT_ENTRY, 117),
+            (FIELD_ITEM_OWNER, ME as u32),
+        ])
+        .into_created(benilla_protocol::messages::ObjectType::Item),
+    };
+    let enchant = |guid: u64| SessionEvent::ObjectValues {
+        guid,
+        fields: ObjectFields::from_pairs(&[(FIELD_ITEM_ENCHANTMENT_1_1 + 6, 3000)]),
+    };
+    dispatch(w, vec![create(CHEST), create(GEM), create(RING)]);
+    let mut script = benilla_ui::script::UiScript::new().unwrap();
+    script
+        .run(
+            "LOG = {} local f = CreateFrame('Frame') f:RegisterEvent('SOCKET_INFO_UPDATE') \
+             f:RegisterEvent('SOCKET_INFO_CLOSE') \
+             f:SetScript('OnEvent', function(_, e) LOG[#LOG + 1] = e end)",
+        )
+        .unwrap();
+    script.seat_socketing(CHEST, [0, GEM, 0]);
+    w.insert_non_send_resource(script);
+    let heard = |w: &mut World| -> Vec<String> {
+        w.non_send_resource::<benilla_ui::script::UiScript>()
+            .eval("local l = LOG LOG = {} return l")
+            .unwrap()
+    };
+    dispatch(w, vec![enchant(RING)]);
+    assert!(heard(w).is_empty(), "another item's enchants");
+    dispatch(w, vec![enchant(CHEST)]);
+    assert_eq!(heard(w), ["SOCKET_INFO_UPDATE"]);
+    dispatch(w, vec![SessionEvent::ObjectDestroyed(GEM)]);
+    assert_eq!(heard(w), ["SOCKET_INFO_UPDATE"]);
+    dispatch(w, vec![SessionEvent::ObjectDestroyed(CHEST)]);
+    assert_eq!(heard(w), ["SOCKET_INFO_CLOSE"]);
+    dispatch(w, vec![SessionEvent::ObjectDestroyed(RING)]);
+    assert!(heard(w).is_empty(), "nothing is socketed");
+}
+
 /// An item its update revived runs its post-init at the update's end (`0x4d7202` -> `0x70afb0`), by
 /// a create or a values block alike: its record asked with the callback linked (`0x70af17`).
 #[test]

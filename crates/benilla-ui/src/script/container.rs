@@ -540,7 +540,7 @@ fn take_slot_item(model: &mut crate::script::ModelGuard<'_>, bag: i64, slot: u32
 ///   the cursor with its item still locked; a swap lands the displaced item in the source slot,
 ///   never on the cursor (no cursor set);
 /// - a split carry queues its split onto whatever the slot holds and clears the same way;
-/// - a vendor row buys into the slot and a guild bank item withdraws into it; a bar slot's item only clears;
+/// - a vendor row buys into the slot and a guild bank item withdraws into it; a bar slot's item or ammo off its slot only clears;
 /// - anything else held carries no item (`0x5d80ff`, `0x5d8108`): the slot's item is taken as on an empty cursor, the setter's clear dropping what was held.
 pub(super) fn pickup_container_item(
     model: &mut crate::script::ModelGuard<'_>,
@@ -601,10 +601,11 @@ pub(super) fn pickup_container_item(
         Some(CursorPayload::GuildBankItem(held)) => {
             super::guild_bank::drop_on_bag_slot(model, held, bag, slot);
         }
-        // A bar slot's item is a virtual one no arm here takes: the cursor clears (`0x5d8477`).
+        // A bar slot's item and ammo off its slot are virtual ones no arm here takes: the cursor clears (`0x5d8477`).
         Some(CursorPayload::Action(a)) if a.kind & 0xf0 == super::action::ACTION_KIND_ITEM => {
             cursor::clear_cursor(model);
         }
+        Some(CursorPayload::Ammo(_)) => cursor::clear_cursor(model),
         _ => take_slot_item(model, bag, slot),
     }
 }

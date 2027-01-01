@@ -320,15 +320,33 @@ LUA_API lua_Number lua_tonumber (lua_State *L, int idx) {
 }
 
 
+/*
+** 3.3.5a's conversion (0x84e070): a fistp into 32 bits under the default
+** control word, so the number rounds half to even (2.5 is 2, 3.5 is 4) and
+** NaN or anything past the 32-bit range is -2147483648. Stock 5.1 truncates
+** into a ptrdiff_t on a 64-bit build. Below 2^52, adding and taking away 2^52
+** rounds the magnitude under the default rounding, ties to even; above it
+** the double is whole already.
+*/
+static lua_Integer tointeger32 (lua_Number n) {
+  const lua_Number two52 = 4503599627370496.0;
+  volatile lua_Number r = n;
+  if (n > -two52 && n < two52) {
+    volatile lua_Number m = (n < 0 ? -n : n) + two52;
+    m -= two52;
+    r = (n < 0) ? -m : m;
+  }
+  if (r >= -2147483648.0 && r <= 2147483647.0)
+    return (lua_Integer)(int)r;
+  return (lua_Integer)(-2147483647 - 1);
+}
+
+
 LUA_API lua_Integer lua_tointeger (lua_State *L, int idx) {
   TValue n;
   const TValue *o = index2adr(L, idx);
-  if (tonumber(o, &n)) {
-    lua_Integer res;
-    lua_Number num = nvalue(o);
-    lua_number2integer(res, num);
-    return res;
-  }
+  if (tonumber(o, &n))
+    return tointeger32(nvalue(o));
   else
     return 0;
 }

@@ -1474,11 +1474,13 @@ fn a_cinematic_begins_after_the_frames_on_update() {
         _ => None,
     };
     // The rig streams no terrain, so its cover never finishes its load on its own: the load is in
-    // where the fading screen's paint reads it, as a live login's is by now.
+    // where the fading screen's paint reads it, as a live login's is by now, and our create has
+    // dropped the client's screen (`0x6e81d3`), so the UI paints.
     rig.app.add_systems(
         PostUpdate,
         (|mut screen: ResMut<crate::glue::loading_screen::LoadingScreen>| {
             *screen = crate::glue::loading_screen::LoadingScreen::test_loaded();
+            screen.see_through();
         })
         .after(crate::glue::loading_screen::LoadingCoverLayer)
         .before(crate::game_world::cinematic::FadeLayer),

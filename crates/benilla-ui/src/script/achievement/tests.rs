@@ -753,3 +753,90 @@ fn the_same_uncached_owner_set_twice_rebuilds_once_and_a_zero_guid_waits_on_noth
     assert_eq!(s.eval::<i64>("return set").unwrap(), 2);
     assert!(s.s.model_mut().achievement.name_waits.is_empty());
 }
+
+/// The id casts (2c-3): `_ftol2` for every verb but two, so NaN and anything past the i32 range are
+/// `0x8000_0000`, matching no row (`GetNextAchievement` `0x5b3f26`, the supersedes compare at
+/// `0x5b3f4c`; `RemoveTrackedAchievement` `0x5b48e2`, whose raise tests only 0). `GetCategoryInfo`
+/// (`0x5b1601`) and `GetAchievementComparisonInfo` (`0x5b47b7`) chop to a qword and keep its low
+/// dword, so 2^32 more is the same id.
+#[test]
+fn the_ids_take_12340s_casts_past_the_i32_range() {
+    let mut s = script();
+    let count = |s: &mut Rig, call: &str| {
+        s.eval::<i64>(&format!("return select('#', {call})"))
+            .unwrap()
+    };
+    // Row 6 supersedes none, so id 0 finds it; NaN is not 0.
+    assert_eq!(s.eval::<i64>("return GetNextAchievement(0)").unwrap(), 6);
+    assert_eq!(s.eval::<i64>("return GetNextAchievement(6.9)").unwrap(), 7);
+    assert_eq!(count(&mut s, "GetNextAchievement(0/0)"), 0);
+    assert_eq!(count(&mut s, "GetNextAchievement(2^32 + 6)"), 0);
+    assert_eq!(count(&mut s, "GetNextAchievement(-2^31 - 1)"), 0);
+    // Only an id of 0 raises; NaN removes nothing.
+    assert!(s.run("RemoveTrackedAchievement(0.5)").is_err());
+    s.run("RemoveTrackedAchievement(0/0)").unwrap();
+    s.run("RemoveTrackedAchievement(2^32)").unwrap();
+    assert!(s.run("AddTrackedAchievement(0/0)").is_err());
+    assert!(s.run("AddTrackedAchievement(2^32 + 9)").is_err());
+    s.run("AddTrackedAchievement(9.7)").unwrap();
+    assert!(!s
+        .eval::<bool>("return IsTrackedAchievement(2^32 + 9)")
+        .unwrap());
+    assert!(s.eval::<bool>("return IsTrackedAchievement('9')").unwrap());
+    // The other `_ftol2` verbs miss past the range.
+    for call in [
+        "GetAchievementInfo(2^32 + 6)",
+        "GetAchievementInfo(92, 2^32 + 1)",
+        "GetAchievementLink(2^32 + 6)",
+        "GetAchievementCategory(2^32 + 6)",
+        "GetPreviousAchievement(2^32 + 7)",
+        "GetAchievementNumCriteria(2^32 + 9)",
+        "GetAchievementCriteriaInfo(2^32 + 9, 1)",
+        "GetAchievementCriteriaInfo(9, 2^32 + 1)",
+        "GetAchievementCriteriaInfo(2^32 + 100)",
+        "GetAchievementInfoFromCriteria(2^32 + 100)",
+        "GetStatistic(2^32 + 10)",
+    ] {
+        assert_eq!(count(&mut s, call), 0, "{call}");
+    }
+    assert_eq!(
+        s.eval::<Option<i64>>("return GetAchievementNumRewards(2^32 + 6)")
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        s.eval::<i64>("return GetAchievementCategory(7.9)").unwrap(),
+        92
+    );
+    // The two chops wrap.
+    assert_eq!(
+        s.eval::<String>("return (GetCategoryInfo(2^32 + 130))")
+            .unwrap(),
+        "C130"
+    );
+    assert_eq!(
+        s.eval::<String>("return (GetCategoryInfo(-2^32 + 92))")
+            .unwrap(),
+        "C92"
+    );
+    assert_eq!(count(&mut s, "GetCategoryInfo(0/0)"), 0);
+    assert_eq!(count(&mut s, "GetCategoryInfo(2^63 + 2^53 * 130)"), 0);
+    s.s.set_unit_guids(&crate::script::UnitGuids {
+        target: 0x77,
+        ..Default::default()
+    });
+    s.run("SetAchievementComparisonUnit('target')").unwrap();
+    s.apply(AchievementUpdate::Inspect {
+        guid: 0x77,
+        achievements: vec![(6, date(2, 3, 9))],
+        criteria: Vec::new(),
+        now: 0,
+    });
+    assert!(s
+        .eval::<bool>("return (GetAchievementComparisonInfo(2^32 + 6))")
+        .unwrap());
+    assert!(s
+        .eval::<bool>("return (GetAchievementComparisonInfo(6.5))")
+        .unwrap());
+    assert_eq!(count(&mut s, "GetAchievementComparisonInfo(2^31 + 6)"), 0);
+}

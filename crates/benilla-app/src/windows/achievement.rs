@@ -20,7 +20,6 @@ use benilla_ui::script::{
 
 use crate::net::NetHandlerApp;
 use crate::units::names::NameCache;
-use benilla_session::char_select::ClientState;
 use benilla_session::net::{ClientCommand, NetCommands, SelfGuid};
 
 /// The achievement tables, absent when the client data failed to load.
@@ -38,11 +37,6 @@ impl Plugin for UiAchievementPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PlayerAchievements>()
             .add_systems(Startup, load_achievements.after(AssetSet::Open))
-            // After the UI shutdown's tracked-list save (`0x529160`: `0x528f00`, then `0x5b4f00`).
-            .add_systems(
-                OnExit(ClientState::InWorld),
-                end_session.after(crate::ui_host::script::end_ui_session),
-            )
             .net_handler(SessionEventKind::AllAchievementData, on_achievement_packet)
             .net_handler(SessionEventKind::AchievementEarned, on_achievement_packet)
             .net_handler(SessionEventKind::CriteriaUpdate, on_achievement_packet)
@@ -216,8 +210,10 @@ impl AchievementHost for WorldHost<'_> {
 }
 
 /// The game shutdown's clear (`0x5b4f00`), after the UI shutdown has saved the tracked list.
-fn end_session(mut held: ResMut<PlayerAchievements>) {
-    *held = PlayerAchievements::default();
+pub(crate) fn end_session(world: &mut World) {
+    if let Some(mut held) = world.get_resource_mut::<PlayerAchievements>() {
+        *held = PlayerAchievements::default();
+    }
 }
 
 /// An achievement tooltip's callback at its turn on the name record's list, which rebuilds only

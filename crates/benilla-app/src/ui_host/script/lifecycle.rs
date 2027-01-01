@@ -57,7 +57,7 @@ fn install_glue_side_vm(world: &mut World, screen: super::glue::GlueScreen) {
 /// Build and install a boot VM, the one the world holds outside an in-game UI session: the
 /// strings the feeds resolve lines from and the emote tokens `/`-commands are built from
 /// (`windows::chat::commands`), no frames and no font objects. Installed at `Startup` and at every
-/// [`end_ui_session`], unless the stock glue screens stand there instead ([`install_glue_vm`]).
+/// [`resume_glue`], unless the stock glue screens stand there instead ([`install_glue_vm`]).
 pub(crate) fn install_boot_vm(world: &mut World) {
     if let Some(script) = strings_vm(world) {
         world.insert_non_send_resource(script);
@@ -992,6 +992,7 @@ pub(crate) fn run_leave_world_sweep(world: &mut World) -> bool {
         chat.leave_world();
     }
     // The modules' parts, inspect to the interaction close (`0x528cd3`-`0x528dce`).
+    crate::net::clear_forced_reactions(world);
     crate::windows::battlefield::leave_world(world);
     super::live::fire_handler_events(world);
     // The focus outside the group cleared (`0x528e44`).
@@ -1051,27 +1052,21 @@ pub(crate) fn shutdown_ui_state(script: &mut UiScript, identity: Option<&(String
     addons::save_enable_state(script, identity);
 }
 
-/// `OnExit(InWorld)`, a `/logout` or a disconnect (two of the reference's five roots): run the
-/// shutdown tail, then end this session's Lua state, so no frame, global or addon upvalue reaches
-/// the next login. The reference's state outlives the UI shutdown and is replaced twice, in the
-/// game shutdown and then in the glue build, so the character screen runs on a state of its own.
-/// Ours is a fresh boot VM, or the stock glue's ([`install_glue_side_vm`]).
+/// The UI's end with the game (`0x529163`): the shutdown, then this session's Lua state dropped, so
+/// no frame, global or addon upvalue reaches the next login. The glue's own follows
+/// ([`resume_glue`]).
 pub(crate) fn end_ui_session(world: &mut World) {
-    // A world-entry load still in flight is dropped unfinished: its VM never saw the world.
+    // A world-entry load still in flight is dropped unfinished: its VM never saw the world. Nor
+    // does the login it owes go.
     world.remove_non_send_resource::<EntryUiLoad>();
+    world.remove_resource::<LoginOwed>();
     close_ui_session(world, ShutdownRoot::GameDestroy);
-    crate::host::account_data::release_character(world);
-    // The reference's exit to the glue: `"charselect"` after a logout, `"login"` after a
-    // disconnect; the state this exit enters says which.
-    let screen = match world
-        .get_resource::<State<benilla_session::char_select::ClientState>>()
-        .map(|s| *s.get())
-    {
-        Some(benilla_session::char_select::ClientState::CharSelect) => {
-            super::glue::GlueScreen::CharSelect
-        }
-        _ => super::glue::GlueScreen::Login,
-    };
+    world.remove_non_send_resource::<UiScript>();
+}
+
+/// The glue back up behind the game's destroy (`0x4066a0`), on `screen`: a Lua state of its own.
+/// Ours is the stock glue's, or a fresh boot VM ([`install_glue_side_vm`]).
+pub(crate) fn resume_glue(world: &mut World, screen: super::glue::GlueScreen) {
     install_glue_side_vm(world, screen);
 }
 
@@ -1084,29 +1079,8 @@ pub(crate) enum ShutdownRoot {
     GameDestroy,
 }
 
-/// The game's destroy ahead of the UI shutdown (`0x406510`), every object still held: the rolls dropped silently (`0x4065eb` -> `0x6fafb0`), the targeting stop (`0x4065fc`), then the object manager's teardown destroying our player (`0x406601` -> `0x6e5090`); the bridge's purge follows it.
-pub(crate) fn destroy_game_head(world: &mut World) {
-    // The client idle leaves the list first (`0x40652f`).
-    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Client);
-    crate::windows::loot_roll::shutdown(world);
-    // The movement idle leaves after the rolls (`0x4065f7`).
-    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::Movement);
-    // The sound idles' shutdown unregisters the zone sounds' (`0x4c9bf6`), then the water
-    // sounds' (`0x4d276f`).
-    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::ZoneSounds);
-    crate::game_loop::unregister_idle(world, crate::game_loop::IdleHandler::WaterSounds);
-    crate::spell::targeting::stop_targeting_in_world(world);
-    crate::windows::unit::destroy_active_player(world);
-}
-
-/// The UI shutdown's steps up to `PLAYER_LOGOUT` (`0x528f00`), on `root`; a UI never loaded runs only the player's destroy.
-fn shutdown_head(world: &mut World, root: ShutdownRoot, ui_loaded: bool) {
-    if root == ShutdownRoot::GameDestroy {
-        destroy_game_head(world);
-    }
-    if !ui_loaded {
-        return;
-    }
+/// The UI shutdown's steps up to `PLAYER_LOGOUT` (`0x528f00`), on `root`.
+fn shutdown_head(world: &mut World, root: ShutdownRoot) {
     // The target clear and the auto-repeat cancel (`0x528f3b`-`0x528f76`); the game's destroy has no object manager left (`0x406601`).
     crate::windows::focus::shutdown_clear_target(world, root == ShutdownRoot::Reload);
     // The focus clear (`0x528f89` -> `0x51ff20`), then the trade cancel (`0x528f91` -> `0x704040`).
@@ -1137,7 +1111,15 @@ fn shutdown_head(world: &mut World, root: ShutdownRoot, ui_loaded: bool) {
     run_leave_world_sweep(world);
 }
 
-/// [`end_ui_session`] up to the new VM: the shutdown tail, the folds and the host values reset.
+/// The UI shutdown's steps past the VM's own: the frame's unique signals emptied (`0x52902f`), then the flagged tutorials saved (`0x530300`), ahead of the CVar files.
+pub(super) fn shutdown_tail(world: &mut World) {
+    if let Some(mut signals) = world.get_non_send_resource_mut::<super::live::UniqueSignals>() {
+        signals.clear();
+    }
+    crate::windows::tutorial::save_flagged(world);
+}
+
+/// The UI shutdown (`0x528f00`), on `root`, up to the new VM: the shutdown tail, the folds and the host values reset.
 fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     // A VM still parked (the load never ran) goes back into the world first.
     unpark_boot_vm(world);
@@ -1152,16 +1134,12 @@ fn close_ui_session(world: &mut World, root: ShutdownRoot) {
     let identity = world
         .get_resource::<AddOnIdentity>()
         .and_then(|id| id.0.clone());
-    shutdown_head(world, root, !ui_never_loaded);
     if !ui_never_loaded {
+        shutdown_head(world, root);
         super::live::with_live_world(world, |script| {
             shutdown_ui_state(script, identity.as_ref());
         });
-    }
-    // The game shutdown clears the zone and area ids and the zone text cache (`0x52928a`); a
-    // `/reload` keeps them (`0x52b03e`).
-    if root == ShutdownRoot::GameDestroy {
-        crate::game_world::area::shutdown_zone_state(world);
+        shutdown_tail(world);
     }
     // The UI shutdown unregisters the UI idle (`0x529112`), and the world frame's goes with the
     // frame (`0x4fa3b3`).
@@ -1392,6 +1370,11 @@ fn reload_done(world: &mut World, kept: ReloadKept, started: std::time::Instant,
         // With no world entry to run, the UI init clears the byte at once (`0x52ae91`).
         world.get_resource_or_init::<ReloadEntry>().0 = false;
     }
+    // The reload drops its screen here (`0x52b04d`); ours may stand a few frames more.
+    if let Some(mut screen) = world.get_resource_mut::<crate::glue::loading_screen::LoadingScreen>()
+    {
+        screen.see_through();
+    }
     info!(
         "ui_script: ReloadUI — in-game UI up in {:.0} ms over {slices} frame(s)",
         started.elapsed().as_secs_f32() * 1000.0
@@ -1406,10 +1389,12 @@ pub(crate) fn shutdown_on_exit(world: &mut World) {
         return;
     };
     // The game's destroy: our player's destroy, then the UI shutdown (`0x406601`, `0x406641` -> `0x529163` -> `0x528f00`).
-    shutdown_head(world, ShutdownRoot::GameDestroy, true);
+    crate::game_destroy::destroy_game_head(world);
+    shutdown_head(world, ShutdownRoot::GameDestroy);
     super::safe_world::lend(world, |script| {
         shutdown_ui_state(script, identity.as_ref());
     });
+    shutdown_tail(world);
     crate::game_world::area::shutdown_zone_state(world);
 }
 
@@ -1675,6 +1660,7 @@ mod tests {
                 )
                 .unwrap();
             world.insert_non_send_resource(script);
+            crate::game_destroy::destroy_game_head(&mut world);
             close_ui_session(&mut world, ShutdownRoot::GameDestroy);
             let seen = world
                 .non_send_resource::<UiScript>()
@@ -1731,6 +1717,9 @@ mod tests {
             world.insert_resource(PossessSpell(42, false));
             world.insert_resource(benilla_session::net::SelfGuid(Some(7)));
             world.insert_resource(crate::units::vehicle::MoverGlobal(7));
+            let mut reputations = benilla_session::net::Reputations::default();
+            reputations.1.push((54, 4));
+            world.insert_resource(reputations);
             let mut follow = crate::player::FollowState::default();
             follow.start(42, 0);
             world.insert_resource(follow);
@@ -1769,6 +1758,12 @@ mod tests {
         let mut world = world_at();
         crate::windows::unit::destroy_active_player(&mut world);
         assert_eq!(seen(&world), format!("PLAYER_REGEN_ENABLED {leave}"));
+        // The reputation's part of the leave (`0x528d1e` -> `0x5d24c0`).
+        let forced = |world: &World| {
+            let reputations = world.resource::<benilla_session::net::Reputations>();
+            reputations.forced_reaction(54)
+        };
+        assert_eq!(forced(&world), None, "the forced reactions clear");
         assert!(!run_leave_world_sweep(&mut world), "once per world");
 
         // The quit and the logout: the player's destroy, then the shutdown with no player.
@@ -1778,6 +1773,7 @@ mod tests {
         shutdown_on_exit(&mut world);
         assert_eq!(seen(&world), game_destroy, "the quit");
         let mut world = world_at();
+        crate::game_destroy::destroy_game_head(&mut world);
         close_ui_session(&mut world, ShutdownRoot::GameDestroy);
         assert_eq!(seen(&world), game_destroy, "the logout");
         assert!(
@@ -1798,6 +1794,7 @@ mod tests {
                  {leave_unfocused} PLAYER_LOGOUT"
             )
         );
+        assert_eq!(forced(&world), None, "at a `/reload` too");
 
         // The leave's gate passes the active player (`0x52d321`-`0x52d333`) and its summon
         // (`0x52d33b`-`0x52d376`), so a focus on either is kept (`0x528e4e`).
@@ -1899,6 +1896,7 @@ mod tests {
             let script = UiScript::new().unwrap();
             script.run(spy).unwrap();
             world.insert_non_send_resource(script);
+            crate::game_destroy::destroy_game_head(&mut world);
             close_ui_session(&mut world, ShutdownRoot::GameDestroy);
             let seen = world
                 .non_send_resource::<UiScript>()
@@ -1962,6 +1960,9 @@ mod tests {
             let script = UiScript::new().unwrap();
             script.run(spy).unwrap();
             world.insert_non_send_resource(script);
+            if root == ShutdownRoot::GameDestroy {
+                crate::game_destroy::destroy_game_head(&mut world);
+            }
             close_ui_session(&mut world, root);
             let seen = world
                 .non_send_resource::<UiScript>()
@@ -2176,9 +2177,9 @@ mod tests {
         );
         assert!(shown(&world, "AccountLogin"), "the boot screen is login");
 
-        world.insert_resource(State::new(ClientState::CharSelect));
+        world.insert_resource(State::new(ClientState::InWorld));
         world.init_resource::<PendingEntryUiLoad>();
-        end_ui_session(&mut world);
+        crate::game_destroy::destroy_game(&mut world, crate::game_destroy::GameEnd::Logout);
         assert_eq!(
             world.non_send_resource::<UiScript>().vm_kind(),
             VmKind::Glue
@@ -2398,7 +2399,7 @@ mod tests {
         // No in-game UI was loaded, so the shutdown tail and its file writes are skipped.
         world.init_resource::<PendingEntryUiLoad>();
 
-        end_ui_session(&mut world);
+        crate::game_destroy::destroy_game(&mut world, crate::game_destroy::GameEnd::Logout);
 
         let vm = world
             .get_non_send_resource::<UiScript>()
