@@ -278,6 +278,10 @@ pub(crate) struct Model {
     /// The UI scale last written to `UIParent` ([`crate::script::UiScript::set_ui_scale`]), so an
     /// addon's own `UIParent:SetScale` stands until the dial moves.
     pub(crate) ui_scale: Option<f32>,
+    /// The window's size in px and `$WOW_UI_SCALE`, as the host last said
+    /// ([`crate::script::UiScript::set_ui_scale_inputs`]).
+    pub(crate) ui_scale_window: Option<(f32, f32)>,
+    pub(crate) ui_scale_env: Option<f32>,
 
     /// Each unit token's state as pushed this frame, keyed by its ASCII fold as the resolver's compares fold (`0x60abf0`): read it only through `unit`, where the fold lives.
     pub(crate) units_by_lower: HashMap<String, UnitState>,
@@ -1412,6 +1416,8 @@ impl Model {
             // 1024x768 until the host calls `set_screen_size`; y-up `[bottom, left, top, right]`.
             screen: Rect::new(0.0, 0.0, 768.0, 1024.0),
             ui_scale: None,
+            ui_scale_window: None,
+            ui_scale_env: None,
             units_by_lower: HashMap::new(),
             #[cfg(any(test, feature = "fixtures"))]
             units_by_guid: HashMap::new(),

@@ -507,8 +507,18 @@ pub(crate) struct TickLocals {
 }
 
 /// One frame's window and clock reads: width, height, DPI, physical size, delta, anchor, cost
-/// wanted, UI scale.
-type TickRead = (f32, f32, f32, UVec2, f32, std::time::Instant, bool, f32);
+/// wanted, UI scale, `$WOW_UI_SCALE`.
+type TickRead = (
+    f32,
+    f32,
+    f32,
+    UVec2,
+    f32,
+    std::time::Instant,
+    bool,
+    f32,
+    Option<f32>,
+);
 
 /// The UI pass's first half, the paint's layer update (`0x495320`): screen size, `tick` (whose walk
 /// runs the world frame's work in its slot, [`crate::game_loop::WorldFrameWork`]), the measure
@@ -553,6 +563,7 @@ pub(crate) fn tick_script(
                     i.time.last_update().unwrap_or_else(std::time::Instant::now),
                     i.ui_cost_wanted.0,
                     ui_scale,
+                    i.ui_scale_setting.as_deref().and_then(|s| s.env),
                 );
                 // The tile renderer sizes its cells in device pixels off this.
                 i.booths.tiles.dpi = dpi;
@@ -613,7 +624,7 @@ fn tick_lent(
     mut font_atlas: Option<&mut UiFontAtlas>,
     ui_cost: &mut super::UiFrameCost,
     locals: &mut TickLocals,
-    (w, h, dpi, physical, delta, anchor, cost_wanted, ui_scale): TickRead,
+    (w, h, dpi, physical, delta, anchor, cost_wanted, ui_scale, ui_scale_env): TickRead,
 ) -> Option<(super::UiPassState, f64)> {
     let painted = ui_layer_painted(world, &mut locals.me);
     crate::ui_script::safe_world::lend(world, |script| {
@@ -662,6 +673,9 @@ fn tick_lent(
             // The glue lays out on the root alone; only the in-game state has a `UIParent` to
             // scale and re-runs what the interface computed from the old screen size.
             if script.vm_kind() == benilla_ui::script::VmKind::InGame {
+                // What a `SetCVar` in this frame's Lua resolves the scale from.
+                let (width, height) = (physical.x as f32, physical.y as f32);
+                script.set_ui_scale_inputs(width, height, ui_scale_env);
                 let rescaled = script.set_ui_scale(ui_scale);
                 if resized || rescaled {
                     super::manifest::on_screen_resized(script);
