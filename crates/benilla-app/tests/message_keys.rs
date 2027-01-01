@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-/// Fixtures for the unknown-key fallback (`ui_action::errors` and `benilla_ui::messages`'
+/// Fixtures for the unknown-key fallback (`windows::action::errors` and `benilla_ui::messages`'
 /// `kind_of`), which need a key the client does not have.
 const NOT_A_MESSAGE: &[&str] = &["ERR_NOT_A_REAL_MESSAGE"];
 
@@ -69,10 +69,11 @@ fn every_error_key_in_the_source_is_a_catalog_row() {
 #[test]
 fn every_error_key_in_the_source_resolves_to_real_text() {
     /// Keys 12340's `GlobalStrings.lua` has no string for, so the reference shows nothing:
-    /// raised by `ui_items::equip_error` (errorId 362), `ui_action::cast_fail` (pet happiness),
-    /// `ui_pet::net` (errorId 337), `ui_battlefield` (join result -9, row 668), the meeting
-    /// stone's kick (row 458) and the PvP queue removal's reason 2 (row 0x2a3, `0x522195`). `PET_SPELL_NOPATH` exists but is not row 337's key and nothing in
-    /// the client raises it.
+    /// raised by `windows::items::equip_error` (errorId 362), `windows::action::cast_fail` (pet
+    /// happiness), `windows::pet::net` (errorId 337), `windows::battlefield` (join result -9, row
+    /// 668), the meeting stone's kick (row 458) and the PvP queue removal's reason 2 (row 0x2a3,
+    /// `0x522195`). `PET_SPELL_NOPATH` exists but is not row 337's key and nothing in the client
+    /// raises it.
     const SILENT_IN_12340: &[&str] = &[
         "ERR_BATTLEGROUND_JOIN_XP_GAIN",
         "ERR_CANT_BE_DISENCHANTED",

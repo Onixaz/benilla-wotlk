@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use benilla_formats::{LockSlot, LOCK_KEY_ITEM, LOCK_KEY_SKILL, LOCK_KEY_SPELL};
 use bevy::prelude::*;
 
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 /// The lock chain's data as one [`SystemParam`]: the ask-once GameObject and item template caches
 /// (the item's for a key's name and ON_USE spell), `Lock.dbc`, `LockType.dbc` and the spell
@@ -27,13 +27,13 @@ use crate::net::ObjectStore;
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct GoLockInputs<'w, 's> {
     // `Res`: a miss's ask-once template request marks itself through `&self`.
-    pub(crate) templates: Res<'w, crate::go_templates::GameObjectTemplates>,
-    pub(crate) locks: Option<Res<'w, crate::go_templates::Locks>>,
-    pub(crate) lock_types: Option<Res<'w, crate::go_templates::LockTypes>>,
-    pub(crate) spells: Option<Res<'w, crate::ui_action::Spells>>,
+    pub(crate) templates: Res<'w, crate::game_world::go_templates::GameObjectTemplates>,
+    pub(crate) locks: Option<Res<'w, crate::game_world::go_templates::Locks>>,
+    pub(crate) lock_types: Option<Res<'w, crate::game_world::go_templates::LockTypes>>,
+    pub(crate) spells: Option<Res<'w, crate::windows::action::Spells>>,
     /// The spell to skill-line hop of [`crate::spell::spell_skill_value`]; absent, the skill reads
     /// 0.
-    pub(crate) skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    pub(crate) skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
     pub(crate) items: Res<'w, crate::items::Items>,
     /// The object index the key-item scan walks the bags through.
     pub(crate) objects: crate::net::Objects<'w, 's>,
@@ -42,7 +42,7 @@ pub(crate) struct GoLockInputs<'w, 's> {
 /// The wire facts the Action gate and the requirement fallback read, gathered by the caller.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GoFacts {
-    /// The stored `GAMEOBJECT_STATE` (`go+0x27c`), from [`crate::go_anim::go_state`].
+    /// The stored `GAMEOBJECT_STATE` (`go+0x27c`), from [`crate::game_world::go_anim::go_state`].
     pub(crate) state: u32,
     /// `GAMEOBJECT_FLAGS & GO_FLAG_LOCKED (0x2)`.
     pub(crate) flag_locked: bool,
@@ -117,7 +117,7 @@ pub(crate) const GO_FLAG_LOCKED: u32 = 0x2;
 pub(crate) fn resolve_lock(
     slots: &[LockSlot],
     known: &BTreeSet<u32>,
-    spells: Option<&crate::ui_action::Spells>,
+    spells: Option<&crate::windows::action::Spells>,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
     me: Option<&ObjectStore>,
     objects: &crate::net::Objects,
@@ -152,7 +152,7 @@ pub(crate) struct LockMatch {
 pub(crate) fn resolve_lock_detail(
     slots: &[LockSlot],
     known: &BTreeSet<u32>,
-    spells: Option<&crate::ui_action::Spells>,
+    spells: Option<&crate::windows::action::Spells>,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
     me: Option<&ObjectStore>,
     objects: &crate::net::Objects,
@@ -253,18 +253,18 @@ pub(crate) fn required_skill(slot: &LockSlot, go_level: u32) -> i32 {
     }
 }
 
-/// Whether we carry item `entry`, by the reference's own walker, [`crate::ui_items::find_item`]
-/// (mode 0: equipment, bags, backpack and keyring).
+/// Whether we carry item `entry`, by the reference's own walker,
+/// [`crate::windows::items::find_item`] (mode 0: equipment, bags, backpack and keyring).
 fn holds_item(
     store: &benilla_protocol::messages::ObjectFields,
     objects: &crate::net::Objects,
     entry: u32,
 ) -> bool {
-    crate::ui_items::find_item(
+    crate::windows::items::find_item(
         store,
         objects,
         entry,
-        crate::ui_items::ItemSearch::default(),
+        benilla_ui::frames::items::ItemSearch::default(),
     )
     .is_some()
 }
@@ -385,14 +385,14 @@ mod tests {
             effect_real_points_per_level: [5.0, 0.0, 0.0],
             ..Default::default()
         };
-        let spells = crate::ui_action::Spells {
+        let spells = crate::windows::action::Spells {
             catalog: SpellCatalog::from_displays([(2575, mining)].into_iter().collect()),
-            ..crate::ui_action::Spells::empty_for_tests()
+            ..crate::windows::action::Spells::empty_for_tests()
         };
         // Spell → line: Mining is SkillLine 186.
         let lines = SkillLineCatalog::from_spell_lines([(2575, 186)]);
         let known = BTreeSet::from([2575]);
-        let mut objs = crate::ui_items::TestObjects::new();
+        let mut objs = crate::windows::items::TestObjects::new();
         let objects = objs.get();
         // A 250-skill vein, available (Action 0, READY, not flagged).
         let mut vein = [LockSlot::default(); 8];
@@ -458,15 +458,15 @@ mod tests {
             }),
             ..Default::default()
         };
-        let spells = crate::ui_action::Spells {
+        let spells = crate::windows::action::Spells {
             catalog: SpellCatalog::from_displays(
                 [(1843, disarm), (133, SpellDisplay::default())]
                     .into_iter()
                     .collect(),
             ),
-            ..crate::ui_action::Spells::empty_for_tests()
+            ..crate::windows::action::Spells::empty_for_tests()
         };
-        let mut objs = crate::ui_items::TestObjects::new();
+        let mut objs = crate::windows::items::TestObjects::new();
         let objects = objs.get();
         let spell_slot = |index, action| LockSlot {
             key_type: LOCK_KEY_SPELL,
@@ -515,7 +515,7 @@ mod tests {
             skill_slot(10, 0, 0), // Quick Open: Action 0, gated out on a flagged-locked door
             LockSlot::default(),
         ];
-        let mut objs = crate::ui_items::TestObjects::new();
+        let mut objs = crate::windows::items::TestObjects::new();
         let objects = objs.get();
         let mut matched = None;
         let out = resolve_lock(
@@ -584,13 +584,13 @@ mod tests {
             base_level: 1,
             ..Default::default()
         };
-        let spells = crate::ui_action::Spells {
+        let spells = crate::windows::action::Spells {
             catalog: SpellCatalog::from_displays(
                 [(6247, opening), (1804, pick_lock)].into_iter().collect(),
             ),
-            ..crate::ui_action::Spells::empty_for_tests()
+            ..crate::windows::action::Spells::empty_for_tests()
         };
-        let mut objs = crate::ui_items::TestObjects::new();
+        let mut objs = crate::windows::items::TestObjects::new();
         let objects = objs.get();
         let locked_shut = GoFacts {
             state: GO_STATE_READY,
@@ -694,9 +694,9 @@ mod tests {
             effect_real_points_per_level: [5.0, 0.0, 0.0],
             ..Default::default()
         };
-        let with_mining = crate::ui_action::Spells {
+        let with_mining = crate::windows::action::Spells {
             catalog: SpellCatalog::from_displays([(2575, mining)].into_iter().collect()),
-            ..crate::ui_action::Spells::empty_for_tests()
+            ..crate::windows::action::Spells::empty_for_tests()
         };
         let mut vein = [LockSlot::default(); 8];
         vein[0] = skill_slot(3, 0, 0);
@@ -741,15 +741,15 @@ mod tests {
             effect_base_dice: [1, 0, 0],
             ..Default::default()
         };
-        let spells = crate::ui_action::Spells {
+        let spells = crate::windows::action::Spells {
             catalog: SpellCatalog::from_displays(
                 [(6478, kneeling_opener()), (22810, kneeling_opener())]
                     .into_iter()
                     .collect(),
             ),
-            ..crate::ui_action::Spells::empty_for_tests()
+            ..crate::windows::action::Spells::empty_for_tests()
         };
-        let mut objs = crate::ui_items::TestObjects::new();
+        let mut objs = crate::windows::items::TestObjects::new();
         let objects = objs.get();
         let unlocked = GoFacts {
             state: GO_STATE_READY,
@@ -794,7 +794,7 @@ mod tests {
     #[test]
     fn an_empty_row_is_unlocked() {
         let slots = [LockSlot::default(); 8];
-        let mut objs = crate::ui_items::TestObjects::new();
+        let mut objs = crate::windows::items::TestObjects::new();
         let objects = objs.get();
         let mut matched = None;
         assert_eq!(

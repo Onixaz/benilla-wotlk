@@ -306,7 +306,7 @@ fn requirement_and_reagent_lines_render_in_law_order() {
     });
     assert!(red, "an unmet equipped-item requirement is red");
     // The reagent's `|cffff2020` escape reaches the region verbatim over a white base colour; the
-    // app's text layer (`ui_text::markup`) turns it into colour runs.
+    // text layer (`crate::text::markup`) turns it into colour runs.
     let verbatim = quads.iter().any(|q| {
         matches!(&q.content, QuadContent::Text { text: Some(t), color: Some(c), .. }
             if t == "Reagents: |cffff2020Light Feather|r" && *c == [1.0, 1.0, 1.0, 1.0])

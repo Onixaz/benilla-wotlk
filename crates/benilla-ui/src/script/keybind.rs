@@ -594,13 +594,6 @@ impl super::UiScript {
         self.model_mut().keybinds.current_set
     }
 
-    /// Stored set 1 (account) or 2 (character) (mode 0), what its `bindings-cache.wtf` holds;
-    /// `None` for a character with no set of its own.
-    pub fn stored_binding_set(&self, set: u32) -> Option<Vec<KeyBinding>> {
-        self.stored_binding_set_modes(set)
-            .map(|mut m| std::mem::take(&mut m[0]))
-    }
-
     /// Stored set 1 (account) or 2 (character), all four binding modes (`0..=3`).
     pub fn stored_binding_set_modes(&self, set: u32) -> Option<ModeBindings> {
         let model = self.model_ref();

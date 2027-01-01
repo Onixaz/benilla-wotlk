@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use benilla_ui::script::ViewMotion;
 use benilla_world::view::WorldCamera;
 
-use crate::async_clock::{AsyncClock, InputEventTime};
+use crate::host::async_clock::{AsyncClock, InputEventTime};
 use crate::player::camera::{CameraControl, FlyCam, LookConfig, CAM_PITCH_LIMIT};
 use crate::player::camera_zoom::{VehicleSeatZoom, ZoomLimit};
 

@@ -227,8 +227,8 @@ pub(crate) struct CooldownInfo {
 
 impl CooldownInfo {
     /// `(start_ms on the GetTime clock, duration_ms, enabled)`, or `None` when cold. `anchor` and
-    /// `ui_now` must be the frame's one clock pair ([`crate::ui_script::UiClock`]), so one arm
-    /// derives the same start every frame; a fresh `Instant::now()` here would jitter it.
+    /// `ui_now` must be the frame's one clock pair ([`crate::ui_host::script::UiClock`]), so one
+    /// arm derives the same start every frame; a fresh `Instant::now()` here would jitter it.
     /// The start is capped at this frame's `GetTime()` ms: 12340 stamps and reads one live clock
     /// (`0x6081f0`), and a later start wraps the widget's unsigned `now − start` (`0x5ec91b`).
     pub(crate) fn ui_triple(&self, anchor: Instant, ui_now: f64) -> Option<(i64, u32, bool)> {
@@ -247,9 +247,9 @@ impl CooldownInfo {
 }
 
 /// One cooldown list, the client's spell history: the player's is this resource, the pet's is
-/// [`crate::ui_pet::PetBar::cooldowns`], which the pet bar, the pet book and the pet's
+/// [`crate::windows::pet::PetBar::cooldowns`], which the pet bar, the pet book and the pet's
 /// `SMSG_SPELL_GO` leg read and write. Each site that writes a list signals it
-/// ([`crate::ui_action::signals`]).
+/// ([`crate::windows::action::signals`]).
 #[derive(Resource, Default, Clone)]
 pub(crate) struct Cooldowns {
     records: Vec<Record>,
