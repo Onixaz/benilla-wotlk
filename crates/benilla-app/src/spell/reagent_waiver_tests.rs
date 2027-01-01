@@ -48,7 +48,9 @@ fn rig(spell: SpellDisplay, fields: &[(u16, u32)]) -> Rig {
 /// The tooltip's reagents line, for ours or the pet's view.
 fn reagents_line(rig: &mut Rig, pet: bool) -> Option<String> {
     with_world_view(rig.app.world_mut(), |l| {
-        l.spell_tooltip(ASKED, pet, false, &|_| None)
+        l.spell_tooltip(ASKED, pet, false, &|key| {
+            (key == "SPELL_REAGENTS").then(|| "Reagents: ".to_string())
+        })
     })
     .expect("the view")
     .reagents
