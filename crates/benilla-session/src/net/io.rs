@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The inbound census: every packet off the world socket, and the unix ms of the latest, which
-/// tell a silent server from a dead socket for the runaway watch ([`crate::net::motion`]).
+/// tell a silent server from a dead socket for the runaway watch (`benilla-app`'s
+/// `net::motion`).
 pub(crate) static INBOUND_PACKETS: AtomicU64 = AtomicU64::new(0);
 
 static LAST_INBOUND_UNIX_MS: AtomicU64 = AtomicU64::new(0);

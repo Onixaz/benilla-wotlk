@@ -94,13 +94,6 @@ pub(crate) fn turn_in(world: &mut World, c: QuestComplete) {
     }
 }
 
-/// The VM's handle for a step that shows lines; `None` with no VM.
-fn vm_of(world: &World) -> Option<UiScript> {
-    world
-        .get_non_send_resource::<UiScript>()
-        .map(UiScript::share)
-}
-
 /// Show one line at this step, the `World` lent around its listeners (`0x5216f0`).
 fn say(world: &mut World, vm: &mut UiScript, msg: UiError) {
     crate::ui_action::show_line_with_vm(world, vm, "ui_quest", msg);
@@ -132,7 +125,7 @@ fn turn_in_lines(world: &mut World, c: QuestComplete) -> Option<bool> {
         log.template(c.quest_id, commands)?.clone()
     };
     let chained = t.next_quest_in_chain != 0;
-    let Some(mut vm) = vm_of(world) else {
+    let Some(mut vm) = crate::ui_chat::input::world_vm(world) else {
         return Some(chained);
     };
     say(
@@ -251,7 +244,7 @@ struct AcceptCount(u32);
 
 /// The accept's line and tutorials at their steps, its template cached (`0x6df440`-`0x6df481`, the answer's `0x6df2f9`-`0x6df343`): each tutorial is triggered after the line's listeners ran.
 pub(crate) fn accept_line(world: &mut World, quest_id: u32) {
-    let Some(mut vm) = vm_of(world) else {
+    let Some(mut vm) = crate::ui_chat::input::world_vm(world) else {
         return;
     };
     let cached = world

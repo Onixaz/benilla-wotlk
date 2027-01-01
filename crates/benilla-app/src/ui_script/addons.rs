@@ -313,7 +313,7 @@ impl Addon {
 
 /// Whether a manifest entry is a Lua chunk: by extension, case-insensitively, with `\` a
 /// separator like `/` (a `.toc` is written for a Windows client).
-fn is_lua(entry: &str) -> bool {
+pub(crate) fn is_lua(entry: &str) -> bool {
     entry
         .rsplit(['/', '\\'])
         .next()

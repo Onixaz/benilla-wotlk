@@ -227,7 +227,7 @@ fn on_log(
             &mut state,
             (&mut waits, name_waits.as_deref_mut()),
             log,
-            super::unix_now(),
+            benilla_ui::civil::unix_seconds() as u32,
             &mut asks,
         );
         if state.banker.is_some() && state.log_waits == 0 {

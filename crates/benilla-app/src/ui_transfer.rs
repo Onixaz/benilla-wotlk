@@ -85,9 +85,7 @@ fn on_difficulty_change(
             group.difficulties.dynamic = dynamic;
         }
         DifficultyChangeResult::Started(cooldown_secs) => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64);
+            let now = benilla_ui::civil::unix_seconds();
             group.difficulty_cooldown_until = Some(now + i64::from(cooldown_secs));
             // The game UI's map (`0x52c573`).
             let map = instance.as_deref().and_then(|i| i.ui_map());

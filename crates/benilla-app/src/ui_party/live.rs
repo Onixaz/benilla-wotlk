@@ -38,9 +38,7 @@ pub(crate) struct PartyLive<'w, 's> {
 impl PartyLive<'_, '_> {
     /// Remaining seconds on the dynamic raid difficulty cooldown (`[0xbd1984]`), `None` when clear.
     pub(crate) fn difficulty_cooldown_remaining(&self) -> Option<u32> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+        let now = benilla_ui::civil::unix_seconds();
         self.group.as_deref()?.difficulty_cooldown_remaining_at(now)
     }
 

@@ -627,7 +627,7 @@ struct SeenShipLeg(Option<(Entity, u32)>);
 
 /// A type-15 that changes leg on the current map with the camera's target aboard raises the screen
 /// over the leg it left (`0x7134a0` → `0x40ae30`; the passenger test is `0x7132e0`'s, against the
-/// camera's `+0x88` target, our [`crate::net::Embodied`]): Undercity to Grom'gol's mid-route
+/// camera's `+0x88` target, our [`benilla_session::net::Embodied`]): Undercity to Grom'gol's mid-route
 /// teleport and its wrap. The leg only updates while the transport samples this map.
 ///
 /// Deviation: the reference stays silent until the transport's model has loaded (its first

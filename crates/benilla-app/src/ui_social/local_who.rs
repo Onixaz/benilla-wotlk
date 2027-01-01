@@ -204,7 +204,7 @@ impl LocalWho<'_, '_> {
                     gender: fields.unit_gender()?,
                     level: fields.unit_level()?,
                     guilded: fields.player_guild_id() != 0,
-                    guild: crate::ui_guild::player_guild_name(fields, &self.guild, &self.commands),
+                    guild: crate::ui_guild::unit_guild_name(fields, &self.guild, &self.commands),
                 })
             })
             .collect::<Vec<_>>();

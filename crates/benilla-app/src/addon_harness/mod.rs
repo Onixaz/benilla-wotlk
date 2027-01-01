@@ -1444,7 +1444,7 @@ fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> Fi
             }
             continue;
         };
-        if is_lua(file) {
+        if crate::ui_script::addons::is_lua(file) {
             // Named as the reference names it (`@Interface\AddOns\<Folder>\<File>`, from the
             // resolved path, as the loader names `<Script file=>`): the FuBar family parses
             // tracebacks for its own folder.
@@ -1505,15 +1505,6 @@ fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> Fi
         absent,
         raised,
     }
-}
-
-fn is_lua(entry: &str) -> bool {
-    entry
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(entry)
-        .rsplit_once('.')
-        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("lua"))
 }
 
 /// One addon file as bytes, through the client's own reader: the loose AddOns tree, then the
@@ -1719,7 +1710,7 @@ fn strip_lua(text: &str, keep_strings: bool) -> String {
 /// bodies are Lua) after its `<!-- … -->` comments are blanked; its attribute values are `"…"`,
 /// which the Lua string rule blanks.
 fn scan_source(path: &str, text: &str, scan: &mut Scan) {
-    let text: std::borrow::Cow<'_, str> = if is_lua(path) {
+    let text: std::borrow::Cow<'_, str> = if crate::ui_script::addons::is_lua(path) {
         std::borrow::Cow::Borrowed(text)
     } else {
         std::borrow::Cow::Owned(strip_xml_comments(text))

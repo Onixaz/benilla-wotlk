@@ -15,7 +15,7 @@
 
 use mlua::{Lua, Table, Value};
 
-use super::object::as_f32;
+use super::binding_abi::as_f32;
 use super::{FontShadow, Outline};
 use crate::widget::RegionHandle;
 
@@ -228,9 +228,9 @@ pub(super) fn install(
         lua.create_function(
             move |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<f32>)| {
                 let (r, g, b) = (
-                    super::object::as_f32(&r),
-                    super::object::as_f32(&g),
-                    super::object::as_f32(&b),
+                    super::binding_abi::as_f32(&r),
+                    super::binding_abi::as_f32(&g),
+                    super::binding_abi::as_f32(&b),
                 );
                 let rh = resolve(lua, &this)?;
                 let mut model = crate::script::model_mut_of(lua);
@@ -268,9 +268,9 @@ pub(super) fn install(
             // r, g and b are a bare `lua_tonumber`, as in `SetTextColor`.
             move |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<f32>)| {
                 let (r, g, b) = (
-                    super::object::as_f32(&r),
-                    super::object::as_f32(&g),
-                    super::object::as_f32(&b),
+                    super::binding_abi::as_f32(&r),
+                    super::binding_abi::as_f32(&g),
+                    super::binding_abi::as_f32(&b),
                 );
                 let rh = resolve(lua, &this)?;
                 let mut model = crate::script::model_mut_of(lua);

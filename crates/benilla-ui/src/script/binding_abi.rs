@@ -395,6 +395,57 @@ pub(crate) fn flag(b: bool) -> Value {
     }
 }
 
+/// A Lua number as f32, 0 for anything else: offset, colour and value arguments.
+pub(crate) fn as_f32(v: &Value) -> f32 {
+    match v {
+        Value::Number(n) => *n as f32,
+        Value::Integer(i) => *i as f32,
+        _ => 0.0,
+    }
+}
+
+/// Argument `i` of a variadic call, nil past the end.
+pub(crate) fn nth_arg(args: &mlua::MultiValue, i: usize) -> Value {
+    args.get(i).cloned().unwrap_or(Value::Nil)
+}
+
+/// `lua_isstring`: a string, or a number, which `lua_tostring` would print.
+pub(crate) fn is_string(v: &Value) -> bool {
+    matches!(v, Value::String(_) | Value::Integer(_) | Value::Number(_))
+}
+
+/// `(u32)lua_tonumber(L, n) - 1`: the 0-based row of a 1-based Lua index; 0 and a negative wrap past
+/// every list.
+pub(crate) fn zero_based(index: i32) -> u32 {
+    (index as u32).wrapping_sub(1)
+}
+
+/// A number return.
+pub(crate) fn num(v: impl Into<f64>) -> Value {
+    Value::Number(v.into())
+}
+
+/// A string return.
+pub(crate) fn string(lua: &Lua, s: &str) -> mlua::Result<Value> {
+    Ok(Value::String(lua.create_string(s)?))
+}
+
+/// A string return, nil when absent.
+pub(crate) fn opt_string(lua: &Lua, s: Option<&str>) -> mlua::Result<Value> {
+    s.map_or(Ok(Value::Nil), |s| string(lua, s))
+}
+
+/// The script-name argument as the verbs' `lua_isstring` takes it: a string, or a number in its
+/// string form; `None` for anything else.
+pub(crate) fn text_of(lua: &Lua, v: Option<&Value>) -> mlua::Result<Option<String>> {
+    match v {
+        Some(v @ (Value::String(_) | Value::Integer(_) | Value::Number(_))) => {
+            Ok(lua.coerce_string(v.clone())?.map(|s| s.to_string_lossy()))
+        }
+        _ => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
