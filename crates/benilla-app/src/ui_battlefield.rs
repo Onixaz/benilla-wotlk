@@ -26,11 +26,11 @@ use benilla_ui::script::{
 
 use crate::names::NameCache;
 use crate::player::Player;
-use crate::ui_action::UiError;
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
 use crate::world_state::WorldStates;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
+use benilla_ui::frames::action::errors::UiError;
 
 /// `BattlemasterList.dbc` and `PvpDifficulty.dbc`, loaded once.
 #[derive(Resource)]
@@ -943,9 +943,10 @@ mod net {
     };
     use crate::names::NameCache;
     use crate::net::NetHandlerApp;
-    use crate::ui_action::{show_in_turn, UiError};
+    use crate::ui_action::show_in_turn;
     use crate::ui_script::live::UiEvents;
     use benilla_session::net::{NetCommands, SelfPlayer};
+    use benilla_ui::frames::action::errors::UiError;
 
     pub(super) fn register(app: &mut App) {
         use SessionEventKind as K;

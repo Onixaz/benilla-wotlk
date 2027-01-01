@@ -11,7 +11,8 @@ use benilla_world::interact::WorldClick;
 
 use crate::spell::{CastCommit, TargetedBind};
 use crate::target::WorldDropClick;
-use crate::ui_action::{show_in_turn, UiError};
+use crate::ui_action::show_in_turn;
+use benilla_ui::frames::action::errors::UiError;
 
 /// The feed validator's three gates (`0x80dcf0`), in order: is this a pet I can feed? The food is
 /// not checked here; the server judges the diet (`SPELL_FAILED_WRONG_PET_FOOD`).

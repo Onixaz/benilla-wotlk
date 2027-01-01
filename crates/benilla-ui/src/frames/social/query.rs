@@ -10,44 +10,48 @@
 //! N..100, `-M` keeps the low bound and sets M, `N-M` N..M. Anything else is a search word, and the
 //! parse stops at the fourth.
 
+use crate::script::{contains_utf8i, starts_with_utf8i};
 use benilla_formats::{AreaTableCatalog, ChrClassNames, CreateRaceRow};
 use benilla_protocol::messages::WhoRequest;
-use benilla_ui::script::{contains_utf8i, starts_with_utf8i};
 
 /// `SStrCopy`'s cap on the filter copy (`0x6b564e`), less its terminator.
 const FILTER_MAX_BYTES: usize = 127;
+
 /// `SStrCopy`'s cap on the name and guild values (`0x6b578c`, `0x6b57cc`), less the terminator.
 const VALUE_MAX_BYTES: usize = 47;
+
 /// The search words the parse keeps before it stops (`0x6b5a52`).
 const MAX_WORDS: usize = 4;
+
 /// The zones a `z-` word adds (`0x6b5811`).
 const MAX_ZONES: usize = 10;
+
 /// The high bound an open range `N-` sends (`0x6b59f8`).
 const OPEN_LEVEL_MAX: u32 = 100;
 
 /// The five tags as the player's `GlobalStrings.lua` spells them (`WHO_TAG_NAME` ... `_CLASS`),
 /// tried in the reference's order: name, guild, zone, race, class.
 #[derive(Clone, Debug)]
-pub(crate) struct WhoTags {
-    pub(crate) name: String,
-    pub(crate) guild: String,
-    pub(crate) zone: String,
-    pub(crate) race: String,
-    pub(crate) class: String,
+pub struct WhoTags {
+    pub name: String,
+    pub guild: String,
+    pub zone: String,
+    pub race: String,
+    pub class: String,
 }
 
 /// The tables a `z-`, `r-` or `c-` word searches, in record order.
 #[derive(Clone, Copy, Default)]
-pub(crate) struct WhoTables<'a> {
-    pub(crate) areas: Option<&'a AreaTableCatalog>,
-    pub(crate) races: &'a [CreateRaceRow],
-    pub(crate) classes: &'a [ChrClassNames],
+pub struct WhoTables<'a> {
+    pub areas: Option<&'a AreaTableCatalog>,
+    pub races: &'a [CreateRaceRow],
+    pub classes: &'a [ChrClassNames],
 }
 
 /// Parse a `/who` filter into the wire request, as `SendWho` builds it.
-pub(crate) fn parse(filter: &str, tags: &WhoTags, tables: WhoTables) -> WhoRequest {
+pub fn parse(filter: &str, tags: &WhoTags, tables: WhoTables) -> WhoRequest {
     let mut request = WhoRequest::default();
-    let text = benilla_ui::script::truncate_bytes(filter, FILTER_MAX_BYTES);
+    let text = crate::script::truncate_bytes(filter, FILTER_MAX_BYTES);
     // The copy gets a trailing space, so the last word ends like any other.
     let mut chars = text.chars().chain(std::iter::once(' ')).peekable();
     while chars.next_if(|c| c.is_whitespace()).is_some() {}
@@ -72,10 +76,9 @@ pub(crate) fn parse(filter: &str, tags: &WhoTags, tables: WhoTables) -> WhoReque
 /// One finished word into its field.
 fn take_word(word: &str, tags: &WhoTags, tables: WhoTables, request: &mut WhoRequest) {
     if let Some(value) = strip_tag(word, &tags.name) {
-        request.player_name =
-            benilla_ui::script::truncate_bytes(value, VALUE_MAX_BYTES).to_string();
+        request.player_name = crate::script::truncate_bytes(value, VALUE_MAX_BYTES).to_string();
     } else if let Some(value) = strip_tag(word, &tags.guild) {
-        request.guild_name = benilla_ui::script::truncate_bytes(value, VALUE_MAX_BYTES).to_string();
+        request.guild_name = crate::script::truncate_bytes(value, VALUE_MAX_BYTES).to_string();
     } else if let Some(value) = strip_tag(word, &tags.zone) {
         if request.zones.len() < MAX_ZONES {
             let zones = tables.areas.into_iter().flat_map(|a| a.rows_in_order());

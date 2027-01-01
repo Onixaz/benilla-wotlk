@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::ui_text::engine::test_engine;
+use benilla_ui::script::TextWrap;
 
 const FACE: &str = "Fonts\\FRIZQT__.TTF";
 

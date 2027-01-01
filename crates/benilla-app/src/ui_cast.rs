@@ -149,7 +149,7 @@ pub(crate) enum CastBarEdge {
     },
     /// A line the press raised through the message display (`0x5216f0`), such as an attack
     /// refusal.
-    Line(crate::ui_action::UiError),
+    Line(benilla_ui::frames::action::errors::UiError),
     /// The cast send's rest after its `SENT` (`0x80b573`, `0x80b583`), run at its step.
     SendTail(crate::spell::SendTail),
     /// A refused cast's finish (`0x8054f0`): the `modalNextSpell` chain, the record's release and
@@ -170,7 +170,7 @@ pub(crate) enum CastBarEdge {
     /// Our aura cancel whole: its form drop, then `CMSG_CANCEL_AURA` after the drop's listeners (`0x80324d`, `0x803458`).
     AuraCancel(u32),
     /// The item use's rest after its form leave (`0x709338` -> `0x726ce0`): the bind deferral and the cast (`0x70933d`), after the drop's listeners.
-    ItemUseRest(crate::ui_items::ItemUseRest),
+    ItemUseRest(benilla_ui::frames::items::ItemUseRest),
     /// A profession opener's open of the crafting list (`0x80d0ab` -> `0x5de120`), at the press's step.
     TradeSkillOpen(u32),
     /// A cancel's repeat stop, its caller passing it on (`0x806375` -> `0x5d9ff0`): a waiting craft repeat cleared with `UPDATE_TRADESKILL_RECAST`.
@@ -246,7 +246,7 @@ impl crate::ui_action::signals::SignalSink for PressSignals<'_> {
         }
     }
 
-    fn line(&mut self, line: crate::ui_action::UiError) {
+    fn line(&mut self, line: benilla_ui::frames::action::errors::UiError) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::Line(line));
         }
@@ -534,7 +534,7 @@ impl PressSignals<'_> {
     }
 
     /// The item use's rest after its form leave (`0x709338`), run after the drop's listeners.
-    pub(crate) fn item_use_rest(&mut self, rest: crate::ui_items::ItemUseRest) {
+    pub(crate) fn item_use_rest(&mut self, rest: benilla_ui::frames::items::ItemUseRest) {
         if let Some(edges) = self.edges.as_mut() {
             edges.0.push(CastBarEdge::ItemUseRest(rest));
         }
@@ -913,7 +913,7 @@ pub(crate) fn raises_events(d: &SpellDisplay, is_self: bool, channel: bool) -> b
 /// `SPELL_IN_PROGRESS` and `CHARMED` are quiet, the two interrupts are `INTERRUPTED`, the rest
 /// `FAILED`.
 fn end_event(reason: u8) -> &'static str {
-    match crate::ui_action::cast_fail::CAST_FAIL_KEYS
+    match benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS
         .get(usize::from(reason))
         .copied()
         .unwrap_or("")
@@ -2128,7 +2128,7 @@ mod tests {
             0
         );
 
-        let interrupted = crate::ui_action::cast_fail::CAST_FAIL_KEYS
+        let interrupted = benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS
             .iter()
             .position(|k| *k == "SPELL_FAILED_INTERRUPTED")
             .unwrap() as u8;
@@ -2201,7 +2201,7 @@ mod tests {
     #[test]
     fn the_reason_picks_the_ending_event() {
         let shared = |key: &str| {
-            crate::ui_action::cast_fail::CAST_FAIL_KEYS
+            benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS
                 .iter()
                 .position(|k| *k == key)
                 .unwrap() as u8
@@ -2884,7 +2884,9 @@ mod tests {
         app.world_mut()
             .run_system_once(|mut press: PressSignals, mut ui: ResMut<UiEvents>| {
                 press.signal("SPELLS_CHANGED");
-                press.line(crate::ui_action::UiError::key("ERR_NO_ATTACK_TARGET"));
+                press.line(benilla_ui::frames::action::errors::UiError::key(
+                    "ERR_NO_ATTACK_TARGET",
+                ));
                 press.signal("ACTIONBAR_UPDATE_STATE");
                 press.defer(&mut ui);
             })

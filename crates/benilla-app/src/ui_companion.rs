@@ -7,10 +7,11 @@ use benilla_ui::script::{CompanionType, CompanionView, ScriptValue, UiScript};
 
 use crate::names::{NameCache, NameKey};
 use crate::spell::SummonSlots;
-use crate::ui_action::{Spells, UiError};
+use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
 use crate::unit_auras::UnitAuras;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
+use benilla_ui::frames::action::errors::UiError;
 
 /// `SkillLine.dbc` "Companion Pets": `SummonRandomCritter`'s pool (`0x6e7bc4`).
 pub(crate) const SKILL_LINE_COMPANIONS: u32 = 778;

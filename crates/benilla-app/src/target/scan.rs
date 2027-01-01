@@ -1138,7 +1138,7 @@ impl AttackPick<'_, '_> {
     ) -> Option<u64> {
         let mut refuse = |key| {
             if messages {
-                sink.line(crate::ui_action::UiError::key(key));
+                sink.line(benilla_ui::frames::action::errors::UiError::key(key));
             }
         };
         let Some(guid) = selection.guid else {

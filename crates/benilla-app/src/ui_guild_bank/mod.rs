@@ -382,7 +382,7 @@ impl BankCatalogs<'_> {
             item_id: s.item_id,
             texture: self.texture(s.item_id),
             count: s.count,
-            link: Some(crate::ui_items::item_link_full(
+            link: Some(benilla_ui::frames::items::item_link_full(
                 s.item_id,
                 &benilla_ui::script::ItemLinkFields {
                     enchant: s.enchant as i32,
@@ -408,7 +408,7 @@ impl BankCatalogs<'_> {
         let link = (e.item_id != 0)
             .then(|| self.items.template(e.item_id, 0, commands))
             .flatten()
-            .map(|t| crate::ui_items::item_link(e.item_id, &t.name, t.quality))
+            .map(|t| benilla_ui::frames::items::item_link(e.item_id, &t.name, t.quality))
             .unwrap_or_default();
         GuildBankLogView {
             kind: e.kind,
@@ -635,7 +635,7 @@ fn deposit_item(
     if item_flags & 0x8 != 0 {
         return GuildBankVerdict::Refused("ERR_GUILD_BANK_WRAPPED_ITEM");
     }
-    let Some((wire_bag, wire_slot)) = crate::ui_items::wire_pos(bag, bag_slot) else {
+    let Some((wire_bag, wire_slot)) = benilla_ui::frames::items::wire_pos(bag, bag_slot) else {
         return GuildBankVerdict::Nothing;
     };
     if wire_bag == BAG_PLAYER_INVENTORY && wire_slot < 23 {
@@ -758,7 +758,7 @@ fn withdraw_item(
     let Some(banker) = state.banker else {
         return GuildBankVerdict::Nothing;
     };
-    let Some((wire_bag, wire_slot)) = crate::ui_items::wire_pos(bag, bag_slot) else {
+    let Some((wire_bag, wire_slot)) = benilla_ui::frames::items::wire_pos(bag, bag_slot) else {
         return GuildBankVerdict::Nothing;
     };
     let dest = inputs.self_q.iter().next().and_then(|store| {

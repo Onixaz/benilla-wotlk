@@ -19,9 +19,10 @@ use super::{SpellModifiers, OP_COST};
 use crate::items::Items;
 use crate::ui_action::usable_cache::{Pass, UsableRun};
 use crate::ui_action::ACTION_KIND_PET;
-use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+use crate::ui_macro::MacroBoundSpells;
 use crate::ui_script::live::with_world_view;
 use crate::ui_spellbook::SkillLines;
+use benilla_ui::frames::macros::run::BoundSpell;
 
 /// The cast-failure reason a press short of power is refused with.
 const NO_POWER: u8 = 0x4d;

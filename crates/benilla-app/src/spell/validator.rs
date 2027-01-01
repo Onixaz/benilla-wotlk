@@ -599,7 +599,7 @@ mod tests {
         use crate::spell::usable::UsablePlace;
         // The shared reason the failure display keys each line on: a flying mount in a no-fly zone reads "You can't do that here", not a cooldown line (`0x73a42c` passes 3.3.5a's `0x3c`).
         let key = |name: &str| {
-            crate::ui_action::cast_fail::CAST_FAIL_KEYS
+            benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS
                 .iter()
                 .position(|k| *k == name)
                 .expect("a shared key") as u8

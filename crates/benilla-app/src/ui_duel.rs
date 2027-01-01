@@ -10,9 +10,10 @@ use bevy::prelude::*;
 
 use crate::names::NameCache;
 use crate::target::{NameMatch, PlayerLookup};
-use crate::ui_action::{show_in_turn, Spells, UiError};
+use crate::ui_action::{show_in_turn, Spells};
 use crate::ui_script::live::{LineArg, UiEvents};
 use benilla_session::net::{ClientCommand, NetCommands};
+use benilla_ui::frames::action::errors::UiError;
 
 /// The `Effect[0]` that marks the duel spell: the spell-learned walk keeps such a spell in
 /// `[0xbe7d90]` (`0x5420ac`), which `StartDuel` casts (`0x5cf9a1`).

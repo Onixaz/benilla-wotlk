@@ -72,10 +72,10 @@ pub(super) fn emit(
     } else {
         TextSeat::UiGrid
     };
-    let spec = crate::ui_text::FontSpec {
+    let spec = benilla_ui::text::layout::FontSpec {
         path: style.font.as_deref(),
         // One-to-one text caps at 32 frame units, then scales; a `SetTextHeight` size is uncapped.
-        height: crate::ui_text::drawn_px(
+        height: benilla_ui::text::drawn_px(
             style.font_height,
             style.text_height,
             host.scale * host.font_scale,
@@ -208,7 +208,7 @@ pub(super) fn emit(
             draw_rect.max.x + dx,
             draw_rect.max.y + dy,
         );
-        let shadow_spec = crate::ui_text::FontSpec { ..spec };
+        let shadow_spec = benilla_ui::text::layout::FontSpec { ..spec };
         let mut sq = layout_text_quads(
             &mut atlas.lock(),
             draw_text,

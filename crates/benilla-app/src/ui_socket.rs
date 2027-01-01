@@ -14,11 +14,11 @@ use benilla_ui::strings::Arg;
 
 use crate::items::Items;
 use crate::net::{NetHandlerApp, Objects};
-use crate::ui_action::UiError;
 use crate::ui_script::live::UiEvents;
 use benilla_session::net::{
     merge_store_fields, ClientCommand, FieldChanged, GuidIndex, NetCommands, ObjectStore,
 };
+use benilla_ui::frames::action::errors::UiError;
 
 /// The template flag that marks a purchase with a refund record (`template+0x18 & 0x1000`).
 pub(crate) const ITEM_FLAG_REFUNDABLE: u32 = 0x1000;

@@ -7,13 +7,15 @@ use benilla_protocol::messages::ChatMessage;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
-use super::{Broadcast, ChatEvent, ChatLog};
+use super::{Broadcast, ChatLog};
 use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
-use crate::ui_action::{TextSink, UiError};
+use crate::ui_action::TextSink;
 use crate::ui_script::live::UiEvents;
 use crate::ui_social::SocialState;
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid, ServerSaidMessage};
+use benilla_ui::frames::action::errors::UiError;
+use benilla_ui::frames::chat::event::ChatEvent;
 use benilla_ui::messages::MsgKind;
 
 /// Register the chat window's handlers and its session-end listener.
@@ -268,7 +270,8 @@ pub(super) fn on_channel_notify(
         // A member's join or leave shows only on a record in state 0, found by name; any other
         // ends the handler before the name is asked (`0x50e1b0` -> `0x4fdee0`, `0x4fdf19`).
         if matches!(notice, n::JOINED | n::LEFT)
-            && channels.slot_state(&channel) != Some(super::edit::SlotState::Joined)
+            && channels.slot_state(&channel)
+                != Some(benilla_ui::frames::chat::edit::SlotState::Joined)
         {
             return;
         }
@@ -541,7 +544,7 @@ fn notification(text: &str, errors: &mut dyn TextSink) -> Option<ChatEvent> {
         .chat
         .and_then(|t| u8::try_from(t).ok())
         .and_then(benilla_protocol::messages::wotlk_chat_type_shared)
-        .and_then(super::event::kind_of_wire);
+        .and_then(benilla_ui::frames::chat::event::kind_of_wire);
     kind.map(|kind| ChatEvent::text_only(kind, route.text.to_string()))
 }
 

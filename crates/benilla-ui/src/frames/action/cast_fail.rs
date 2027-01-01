@@ -12,19 +12,17 @@
 //! `0x30`'s arm fills nothing in the reference. `0x0a`'s item-target line
 //! (`ERR_INVALID_ITEM_TARGET`) is not built.
 
-use std::collections::HashMap;
-
+use crate::frames::action::errors::Caster;
 use benilla_formats::{
     AreaTableCatalog, ShapeshiftForm, SpellDisplay, SpellFocusCatalog, SpellMechanicCatalog,
     TotemCategoryCatalog,
 };
-
-use super::Caster;
+use std::collections::HashMap;
 
 /// A shared reason to its `SPELL_FAILED_*` GlobalStrings key: 1.12.1's numbering, then the reasons
 /// only 3.3.5a has. A 3.3.5a wire reason reaches this numbering through
 /// `benilla_protocol::messages::wotlk_cast_fail_shared`.
-pub(crate) const CAST_FAIL_KEYS: [&str; 193] = [
+pub const CAST_FAIL_KEYS: [&str; 193] = [
     "SPELL_FAILED_AFFECTING_COMBAT",             // 0x00
     "SPELL_FAILED_ALREADY_AT_FULL_HEALTH",       // 0x01
     "SPELL_FAILED_ALREADY_AT_FULL_POWER",        // 0x02
@@ -241,31 +239,32 @@ fn power_keys(power_type: u32) -> (&'static str, &'static str) {
 fn is_potion(spell: Option<&SpellDisplay>) -> bool {
     spell.is_some_and(|d| matches!(d.category, 4 | 9))
 }
+
 fn is_food(spell: Option<&SpellDisplay>) -> bool {
     spell.is_some_and(|d| matches!(d.category, 0xA | 0xB))
 }
 
-/// The argument arms' inputs: the wire's argument word ([`super::CastFail::arg`]) and the DBC
-/// name tables; an arm whose table is missing declines.
+/// The argument arms' inputs: the wire's argument word (`benilla-app`'s `CastFail::arg`) and the
+/// DBC name tables; an arm whose table is missing declines.
 #[derive(Default, Clone, Copy)]
-pub(super) struct FailArgs<'a> {
-    pub(super) arg: Option<u32>,
+pub struct FailArgs<'a> {
+    pub arg: Option<u32>,
     /// `SpellFocusObject.dbc`, for `0x5e`.
-    pub(super) focus: Option<&'a SpellFocusCatalog>,
+    pub focus: Option<&'a SpellFocusCatalog>,
     /// `AreaTable.dbc`, for `0x5d`.
-    pub(super) areas: Option<&'a AreaTableCatalog>,
+    pub areas: Option<&'a AreaTableCatalog>,
     /// `SpellMechanic.dbc`, for `0x8d`.
-    pub(super) mechanics: Option<&'a SpellMechanicCatalog>,
+    pub mechanics: Option<&'a SpellMechanicCatalog>,
     /// `SpellShapeshiftForm.dbc`, for `0x56`, keyed by form id.
-    pub(super) forms: Option<&'a HashMap<u32, ShapeshiftForm>>,
+    pub forms: Option<&'a HashMap<u32, ShapeshiftForm>>,
     /// `TotemCategory.dbc`, for `0x9c`.
-    pub(super) totems: Option<&'a TotemCategoryCatalog>,
+    pub totems: Option<&'a TotemCategoryCatalog>,
     /// `PowerDisplay.dbc`, for `0x4d`.
-    pub(super) power_displays: Option<&'a benilla_formats::PowerDisplayCatalog>,
+    pub power_displays: Option<&'a benilla_formats::PowerDisplayCatalog>,
     /// Our own power type (`UNIT_FIELD_BYTES_0` byte 3, `0x808990`), for `0x02`; `None` with no player.
-    pub(super) own_power: Option<u8>,
+    pub own_power: Option<u8>,
     /// The casting item's name, else the spell's (`0x808a0a`-`0x808a66`), for `0xb6`.
-    pub(super) item_name: Option<&'a str>,
+    pub item_name: Option<&'a str>,
 }
 
 /// The power tokens by power type (`0x7fe4b0`); a type past 6 has none.
@@ -283,7 +282,7 @@ const POWER_TOKENS: [&str; 7] = [
 /// `0x56` declines to the shared default, which still displays the template, while `0x56` spends
 /// `edi` as its loop counter and exits to the epilogue, past the display, the log and the cast
 /// abort.
-pub(super) enum Fill {
+pub enum Fill {
     /// The name for the template's `%s`.
     Filled(String),
     /// Declined; the reference displays the unfilled template.
@@ -357,13 +356,13 @@ impl FailArgs<'_> {
 
 /// The default errorId `0x2c`, a bare `"%s"`: the line is the first layer's string, and this
 /// id's record decides the surface.
-pub(super) const PASSTHROUGH: &str = "ERR_SPELL_FAILED_S";
+pub(crate) const PASSTHROUGH: &str = "ERR_SPELL_FAILED_S";
 
 /// One resolved cast-failure line: the text, and the errorId's key, whose catalog record picks
 /// the surface (the error display reads its kind); `ERR_SPELL_FAILED_NOTUNSHEATHED` is the one
 /// yellow override.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CastFailLine {
+pub struct CastFailLine {
     pub key: &'static str,
     pub text: String,
     /// The argText buffer the combat log reads (`edi`): the first-layer string, since an override
@@ -377,7 +376,7 @@ pub(super) struct CastFailLine {
 
 impl CastFailLine {
     /// A line on the default errorId, both buffers holding the same text, as after a filled arm.
-    pub(super) fn passthrough(text: String) -> Self {
+    pub fn passthrough(text: String) -> Self {
         Self {
             key: PASSTHROUGH,
             arg_text: text.clone(),
@@ -388,7 +387,7 @@ impl CastFailLine {
 
     /// What the combat log prints: the argText buffer, or when it is empty the last-error cell,
     /// which holds the displayed text.
-    pub(super) fn logged(&self) -> &str {
+    pub fn logged(&self) -> &str {
         if self.arg_text.is_empty() {
             &self.text
         } else {
@@ -416,7 +415,7 @@ impl CastFailLine {
 /// The line for a failed cast, `None` where the reference shows nothing; `get` is the VM's
 /// GlobalStrings lookup, and an absent or empty key shows nothing. Deviation: a reason past the
 /// table prints its hex code, so an unknown reason is visible.
-pub(super) fn cast_fail_text(
+pub fn cast_fail_text(
     caster: Caster,
     reason: u8,
     spell: Option<&SpellDisplay>,
@@ -552,9 +551,9 @@ pub(super) fn cast_fail_text(
             }
             FISHING_TOO_LOW => {
                 let word = args.arg.map_or(-1, |w| w as i32);
-                return Some(line(benilla_ui::strings::fill(
+                return Some(line(crate::strings::fill(
                     &text,
-                    &[benilla_ui::strings::Arg::D(i64::from(word))],
+                    &[crate::strings::Arg::D(i64::from(word))],
                 )));
             }
             _ => {}
@@ -571,7 +570,7 @@ pub(super) fn cast_fail_text(
 }
 
 /// Whether the player's display takes its silent exit (`0x8086ff`): no line and no log, and the cast ends as `DONT_REPORT` (`0x808705` -> `0x8055c0`); arms 4 (`0x808984`, `0x808997`, `0x8089b5`), 94 (`0x80885b`, `0x8088d9`) and 130 (`0x808723`).
-pub(super) fn exits_quietly(
+pub fn exits_quietly(
     reason: u8,
     spell: Option<&SpellDisplay>,
     args: FailArgs<'_>,
@@ -591,9 +590,10 @@ fn full_power_noun(own_power: Option<u8>, get: &dyn Fn(&str) -> Option<String>) 
 }
 
 /// 12340's `SPELL_FAILED_CUSTOM_ERROR` (wire 172) in the shared numbering.
-pub(crate) const CUSTOM_ERROR: u8 = 0xB2;
+pub const CUSTOM_ERROR: u8 = 0xB2;
+
 /// 12340's `SPELL_FAILED_DONT_REPORT` (wire 27) in the shared numbering.
-pub(crate) const DONT_REPORT: u8 = 0x17;
+pub const DONT_REPORT: u8 = 0x17;
 
 /// 12340's `SPELL_FAILED_UNIQUE_GLYPH` (wire 176) in the shared numbering.
 const UNIQUE_GLYPH: u8 = 0xB6;
@@ -641,6 +641,8 @@ fn strip_tokens(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frames::action::errors::Caster;
+    use std::collections::HashMap;
 
     /// Every 12340 wire reason, through the shared numbering, shows the key the reference's
     /// switch `0x7fcca0` names for it.
@@ -660,7 +662,6 @@ mod tests {
             "SPELL_FAILED_UNKNOWN"
         );
     }
-    use std::collections::HashMap;
 
     /// Shipped 1.12 `GlobalStrings.lua` values.
     fn gs() -> HashMap<&'static str, &'static str> {
@@ -779,7 +780,7 @@ mod tests {
     /// `0x41` also changes surface: the player's override is yellow, the pet's passthrough red.
     #[test]
     fn the_pet_does_not_take_the_players_overrides() {
-        use benilla_ui::messages::{kind_of, MsgKind};
+        use crate::messages::{kind_of, MsgKind};
         let m = gs();
         let g = getter(&m);
         let line = |caster, reason| {
@@ -863,7 +864,7 @@ mod tests {
     /// `ERR_SPELL_FAILED_NOTUNSHEATHED` (id 320) has kind 1, the yellow `UI_INFO_MESSAGE`.
     #[test]
     fn the_unsheathed_refusal_is_yellow_and_its_neighbours_are_red() {
-        use benilla_ui::messages::{kind_of, MsgKind};
+        use crate::messages::{kind_of, MsgKind};
         let m = gs();
         let g = getter(&m);
 
@@ -1334,7 +1335,7 @@ mod tests {
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");
-        let s = benilla_ui::script::UiScript::new().expect("VM");
+        let s = crate::script::UiScript::new().expect("VM");
         s.run(&String::from_utf8_lossy(&src)).expect("runs clean");
         let g = |key: &str| s.lua().globals().get::<String>(key).ok();
 

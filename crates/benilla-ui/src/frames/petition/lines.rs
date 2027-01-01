@@ -1,20 +1,19 @@
 //! The charter session's system lines, by message-catalog key. The catalog (in
-//! [`benilla_ui::messages`]) sends the success ids `0x141`-`0x144` to chat as `CHAT_MSG_SYSTEM` and
+//! [`crate::messages`]) sends the success ids `0x141`-`0x144` to chat as `CHAT_MSG_SYSTEM` and
 //! the refusals `0x145`-`0x149` and `0x7c` to the red `UI_ERROR_MESSAGE` line, a split the key
 //! names do not predict. The sink also plays the sound a row names (`0x142`-`0x149` do).
 
+use crate::frames::action::errors::UiError;
 use benilla_protocol::messages::petition_result;
-
-use crate::ui_action::UiError;
 
 /// One composed line: a catalog key and the arguments the reference pushes with it, resolved at
 /// the sink against the player's own `GlobalStrings.lua`. The key rides, not a resolved kind,
 /// because the sink reads the row's sound too.
-pub(super) type Line = UiError;
+pub type Line = UiError;
 
 /// The line `SMSG_PETITION_SIGN_RESULTS` prints when we signed; the owner's copy never reads the
 /// result ([`signed_by_other`]).
-pub(super) fn my_sign_line(result: u32) -> Option<Line> {
+pub fn my_sign_line(result: u32) -> Option<Line> {
     Some(UiError::key(match result {
         petition_result::OK => "ERR_PETITION_SIGNED",
         petition_result::ALREADY_SIGNED => "ERR_PETITION_ALREADY_SIGNED",
@@ -31,12 +30,12 @@ pub(super) fn my_sign_line(result: u32) -> Option<Line> {
 
 /// The owner's chat line when another player signs, only when the signer's name is already cached;
 /// on a miss the client bumps its pending-name counter and says nothing.
-pub(super) fn signed_by_other(name: &str) -> Line {
+pub fn signed_by_other(name: &str) -> Line {
     UiError::s("ERR_PETITION_SIGNED_S", name)
 }
 
 /// The line `SMSG_TURN_IN_PETITION_RESULTS` prints; success prints nothing (`0x6cf1a0`).
-pub(super) fn turn_in_line(result: u32) -> Option<Line> {
+pub fn turn_in_line(result: u32) -> Option<Line> {
     Some(UiError::key(match result {
         petition_result::ALREADY_IN_GUILD => "ERR_PETITION_IN_GUILD",
         petition_result::NEED_MORE => "ERR_PETITION_NOT_ENOUGH_SIGNATURES",
@@ -47,49 +46,49 @@ pub(super) fn turn_in_line(result: u32) -> Option<Line> {
 
 /// The owner's chat line for an inbound `MSG_PETITION_DECLINE`, only if the decliner's name is
 /// already cached, with no query or retry.
-pub(super) fn declined_line(name: &str) -> Line {
+pub fn declined_line(name: &str) -> Line {
     UiError::s("ERR_PETITION_DECLINED_S", name)
 }
 
 /// The echo for a charter we offered, printed on the send without confirmation; the server answers
 /// only the target.
-pub(super) fn offered_line(name: &str) -> Line {
+pub fn offered_line(name: &str) -> Line {
     UiError::s("ERR_PETITION_OFFERED_S", name)
 }
 
 /// Offering a charter to yourself: guard 6 of `OfferPetition`'s eight, the same red line signing
 /// your own charter gets.
-pub(super) fn self_offer_line() -> Line {
+pub fn self_offer_line() -> Line {
     UiError::key("ERR_PETITION_CREATOR")
 }
 
 /// `TurnInGuildCharter()` found no charter in the bags: a red line and no packet (emits id `0x7c`,
 /// kind 2).
-pub(super) fn no_charter_line() -> Line {
+pub fn no_charter_line() -> Line {
     UiError::key("ERR_NO_GUILD_CHARTER")
 }
 
 /// `TurnInArenaPetition` found no arena charter of that size in the bags (`0x6dd680`).
-pub(super) fn no_arena_charter_line() -> Line {
+pub fn no_arena_charter_line() -> Line {
     UiError::key("ERR_NO_ARENA_CHARTER")
 }
 
-/// A name the client's own validator refused ([`benilla_ui::script::validate_guild_name`]): the
+/// A name the client's own validator refused ([`crate::script::validate_guild_name`]): the
 /// `ERR_NAME_*` row the name-error display (`0x5218c0`) picked, a red line.
-pub(super) fn name_refused_line(key: &'static str) -> Line {
+pub fn name_refused_line(key: &'static str) -> Line {
     UiError::key(key)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use benilla_ui::messages::MsgKind;
-    use benilla_ui::names::NameError;
+    use crate::messages::MsgKind;
+    use crate::names::NameError;
 
     /// A line's key and the surface its catalog row names, the join the sink makes. Asserting the
     /// key rather than the enUS text holds where two rows read alike in one locale only.
     fn shown(line: Line) -> (&'static str, MsgKind) {
-        (line.key, benilla_ui::messages::kind_of(line.key))
+        (line.key, crate::messages::kind_of(line.key))
     }
 
     #[test]
@@ -176,7 +175,7 @@ mod tests {
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");
-        let s = benilla_ui::script::UiScript::new().expect("VM");
+        let s = crate::script::UiScript::new().expect("VM");
         s.run(&String::from_utf8_lossy(&src)).expect("runs clean");
 
         let mut lines: Vec<Line> = vec![
@@ -198,7 +197,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{} missing from GlobalStrings: {e}", line.key));
             assert!(!text.is_empty(), "{} resolves empty", line.key);
             assert!(
-                benilla_ui::messages::by_key(line.key).is_some(),
+                crate::messages::by_key(line.key).is_some(),
                 "{} is not a catalog row, so its surface and sound would be a guess",
                 line.key
             );

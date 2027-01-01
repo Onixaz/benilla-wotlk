@@ -15,10 +15,10 @@ use crate::names::{NameCache, NameKey};
 use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
 use super::edit::ChannelState;
-use super::event::{flag_of_tag, kind_of_wire, ChatEvent, ChatEventKind};
 #[cfg(test)]
 use super::frames::route;
 use super::frames::ChatWindows;
+use benilla_ui::frames::chat::event::{flag_of_tag, kind_of_wire, ChatEvent, ChatEventKind};
 use benilla_ui::script::UiScript;
 
 /// The text-emote sentence tables, read once off the patch chain.
@@ -348,7 +348,12 @@ impl ChatLog {
 
     /// The kind and text of every held event line, in order.
     #[cfg(test)]
-    pub(crate) fn pending_events(&self) -> Vec<(Option<super::ChatEventKind>, String)> {
+    pub(crate) fn pending_events(
+        &self,
+    ) -> Vec<(
+        Option<benilla_ui::frames::chat::event::ChatEventKind>,
+        String,
+    )> {
         self.pending
             .iter()
             .filter_map(|(p, _)| match p {
@@ -1769,7 +1774,10 @@ fn composed_passes(
     viewer_is_gm: bool,
     commands: &NetCommands,
 ) -> bool {
-    let Some(add_type) = event.kind.and_then(super::event::wotlk_type_of_kind) else {
+    let Some(add_type) = event
+        .kind
+        .and_then(benilla_ui::frames::chat::event::wotlk_type_of_kind)
+    else {
         return true;
     };
     event.text = recolor_quest_links(std::mem::take(&mut event.text), player_level);
@@ -1922,7 +1930,9 @@ fn run_step(world: &mut World, script: &mut UiScript, step: Step) {
 /// caller's type, name, channel and guid, with no sender word (a defense line pushes 0 for each but
 /// the channel, `0x50c4a3`-`0x50c4c6`); the record keeps only its listed types (`0x4fb1a0`).
 fn composed_record(event: &ChatEvent) -> Option<benilla_ui::script::ChatRecord> {
-    let chat_type = event.kind.and_then(super::event::wotlk_type_of_kind)?;
+    let chat_type = event
+        .kind
+        .and_then(benilla_ui::frames::chat::event::wotlk_type_of_kind)?;
     Some(benilla_ui::script::ChatRecord {
         chat_type: u32::from(chat_type),
         sender_guid: event.sender_guid,
@@ -1985,7 +1995,7 @@ fn route_raise(
         record.line_id = line_id;
         script.record_chat(record, player);
     }
-    let name = super::event::event_name(kind);
+    let name = benilla_ui::frames::chat::event::event_name(kind);
     if !name.is_empty() {
         let args = event.script_args_with_line(line_id);
         crate::ui_script::safe_world::raise(world, name, args);

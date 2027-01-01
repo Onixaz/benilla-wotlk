@@ -1,14 +1,14 @@
 //! The pure word side of the wrap: [`WrapWord`] tokenizing, the greedy packer and the run rejoin.
 //! [`super::wrap_line`] binds the real measure and states the break law; the tests run on stubs.
 
-use crate::ui_text::markup::ColorRun;
+use crate::text::markup::ColorRun;
 
 /// Slack on the wrap width: `max_width` can arrive a few ulps under the content it was sized to,
 /// which must not force-break; far below a glyph step (≥ 3 px), far above that dust (≤ 1e-3).
 const WIDTH_EPS: f32 = 0.25;
 
 /// A hyperlink handle, shared by every run or piece the link's visible text splits into.
-type Link = Option<std::sync::Arc<crate::ui_text::markup::LinkInfo>>;
+type Link = Option<std::sync::Arc<crate::text::markup::LinkInfo>>;
 
 /// Two handles name the same link by pointer identity: markup shares one `Arc` per link.
 fn same_link(a: &Link, b: &Link) -> bool {
@@ -22,7 +22,7 @@ fn same_link(a: &Link, b: &Link) -> bool {
 /// One break unit and the verbatim whitespace before it (`lead`, empty first on a line), so a
 /// double space survives the wrap. A colour or link boundary can fall inside a word
 /// (`[Chipped Claw]x2.`), so a word carries styled pieces, not one colour.
-pub(super) struct WrapWord {
+pub struct WrapWord {
     /// The styled pieces in source order: never empty, and never an empty piece.
     pieces: Vec<ColorRun>,
     lead: String,
@@ -79,7 +79,7 @@ fn split_pieces(pieces: &[ColorRun], at: usize) -> (Vec<ColorRun>, Vec<ColorRun>
 /// Split a markup line's runs into [`WrapWord`]s; whitespace leading the line rides the first
 /// word's `lead` and drops at emit. Only whitespace ends a word: a colour or link boundary splits
 /// [pieces](WrapWord::pieces), never words, so `[Chipped Claw]x2.` never wraps before the `x`.
-pub(super) fn tokenize_words(line: &[ColorRun]) -> Vec<WrapWord> {
+pub fn tokenize_words(line: &[ColorRun]) -> Vec<WrapWord> {
     let mut words: Vec<WrapWord> = Vec::new();
     let mut cur: Vec<ColorRun> = Vec::new();
     let mut lead = String::new();
@@ -103,6 +103,7 @@ pub(super) fn tokenize_words(line: &[ColorRun]) -> Vec<WrapWord> {
     }
     words
 }
+
 /// The greedy packer: fill each line left to right, breaking before the first word that would pass
 /// `max_width`; `measure` also prices each separator. Assumes `words` is non-empty.
 ///
@@ -110,7 +111,7 @@ pub(super) fn tokenize_words(line: &[ColorRun]) -> Vec<WrapWord> {
 /// exceeding glyph and ends a line with no opportunity (`fcomp`, `je`); when not one glyph fits,
 /// its builder bails and the rest of the source line drops.
 #[cfg(test)]
-pub(super) fn greedy_pack<F: FnMut(&str) -> f32>(
+fn greedy_pack<F: FnMut(&str) -> f32>(
     words: Vec<WrapWord>,
     max_width: f32,
     measure: F,
@@ -120,7 +121,7 @@ pub(super) fn greedy_pack<F: FnMut(&str) -> f32>(
 
 /// [`greedy_pack`] with the first row `first_width` wide and every later one `rest_width`, the
 /// indented word wrap's narrower continuation rows (`0x6c7ca6`).
-pub(super) fn greedy_pack_rows<F: FnMut(&str) -> f32>(
+pub fn greedy_pack_rows<F: FnMut(&str) -> f32>(
     words: Vec<WrapWord>,
     first_width: f32,
     rest_width: f32,
@@ -179,7 +180,7 @@ pub(super) fn greedy_pack_rows<F: FnMut(&str) -> f32>(
 /// (`0x6c2103`): whitespace is a character like any other, and no word boundary is sought. Returns
 /// the kept runs and the kept byte count of the line's visible text; nothing kept when not one
 /// character fits.
-pub(super) fn cut_line<F: FnMut(&str) -> f32>(
+pub fn cut_line<F: FnMut(&str) -> f32>(
     line: &[ColorRun],
     max_width: f32,
     mut measure: F,
@@ -195,11 +196,7 @@ pub(super) fn cut_line<F: FnMut(&str) -> f32>(
 }
 
 /// The byte length of the longest prefix of `text` within `max_width`, as [`cut_line`] cuts it.
-pub(super) fn fitting_prefix<F: FnMut(&str) -> f32>(
-    text: &str,
-    max_width: f32,
-    mut measure: F,
-) -> usize {
+pub fn fitting_prefix<F: FnMut(&str) -> f32>(text: &str, max_width: f32, mut measure: F) -> usize {
     let max_width = max_width + WIDTH_EPS;
     if measure(text) <= max_width {
         return text.len();
@@ -258,8 +255,10 @@ fn words_to_runs(words: &[WrapWord]) -> Vec<ColorRun> {
 #[cfg(test)]
 mod wrap_tests {
     use super::*;
+    use crate::text::markup::ColorRun;
 
     const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
+
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
     /// A stub measure: every char, space included, is one unit wide.
@@ -412,7 +411,7 @@ mod wrap_tests {
     /// one break unit in two pieces, and the typed text keeps its own colour, outside the link.
     #[test]
     fn a_word_straddling_a_color_boundary_keeps_both_colors() {
-        let link = std::sync::Arc::new(crate::ui_text::markup::LinkInfo {
+        let link = std::sync::Arc::new(crate::text::markup::LinkInfo {
             link: "item:13984:0:0:0".into(),
             markup: "|Hitem:13984:0:0:0|h[The Plague Bearer]|h".into(),
         });

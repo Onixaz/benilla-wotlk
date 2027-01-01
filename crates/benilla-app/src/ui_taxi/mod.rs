@@ -5,6 +5,7 @@
 //! the call (`0x591350`), and activate or close inside it (`0x5914b0`, `0x590ba0`).
 
 use benilla_protocol::messages::TaxiMask;
+use benilla_ui::frames::taxi::routing::ResolvedTaxiNode;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
@@ -15,8 +16,9 @@ use crate::ui_session::NpcSession;
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 
 mod routing;
-pub(crate) use routing::ResolvedTaxiNode;
-use routing::{build_nodes, load_taxi_catalogs, TaxiCatalogs, TaxiFares};
+
+use benilla_ui::frames::taxi::routing::TaxiFares;
+use routing::{build_nodes, load_taxi_catalogs, TaxiCatalogs};
 
 /// What the last setup listed: the current node, the mask it kept, the Lua face of each listed
 /// node and what its fare and activate read; it stays until the next setup or the world leave.

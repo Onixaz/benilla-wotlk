@@ -2,11 +2,11 @@
 //! the wire and the client-composed lines alike, produces one, and [`super::frames::route`] fires
 //! it at the VM, where the stock `ChatFrame_OnEvent` prints it.
 
-use benilla_ui::script::ScriptValue;
+use crate::script::ScriptValue;
 
 /// The chat-event kinds: the `ChatTypeInfo` keys benilla produces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ChatEventKind {
+pub enum ChatEventKind {
     Say,
     Party,
     /// 3.3.5a's party line from the group's leader, a lane of its own (`0x33`).
@@ -81,9 +81,9 @@ pub(crate) enum ChatEventKind {
 impl ChatEventKind {
     /// Every kind, for the exhaustive sweeps; `ui_chat::tests::every_kind_is_in_all` fails when one
     /// is missing.
-    #[cfg(test)]
-    pub(crate) const ALL: &'static [ChatEventKind] = {
-        use ChatEventKind as K;
+    #[cfg(any(test, feature = "fixtures"))]
+    pub const ALL: &'static [ChatEventKind] = {
+        use crate::frames::chat::event::ChatEventKind as K;
         &[
             K::Say,
             K::Party,
@@ -161,7 +161,7 @@ impl ChatEventKind {
 /// the garbled text: the reference fills one buffer that the line, arg1 and the bubble share
 /// ([`super::language`]).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ChatEvent {
+pub struct ChatEvent {
     pub kind: Option<ChatEventKind>,
     pub text: String,
     pub sender: String,
@@ -198,7 +198,7 @@ pub(crate) struct ChatEvent {
 
 impl ChatEvent {
     /// A bare kind+text event (SYSTEM lines, loot receive lines, TEXT_EMOTE sentences).
-    pub(crate) fn text_only(kind: ChatEventKind, text: String) -> Self {
+    pub fn text_only(kind: ChatEventKind, text: String) -> Self {
         ChatEvent {
             kind: Some(kind),
             text,
@@ -207,12 +207,12 @@ impl ChatEvent {
     }
 
     /// The `SMSG_CHANNEL_NOTIFY` byte behind a channel notice, which `notice` holds in decimal.
-    pub(crate) fn notice_byte(&self) -> Option<u8> {
+    pub fn notice_byte(&self) -> Option<u8> {
         self.notice.parse().ok()
     }
 
     /// The channel string as the line shows it.
-    pub(crate) fn arg4(&self) -> &str {
+    pub fn arg4(&self) -> &str {
         self.channel_masked.as_deref().unwrap_or(&self.channel)
     }
 
@@ -246,7 +246,7 @@ impl ChatEvent {
     /// 3.3.5a's thirteen: [`Self::script_args`], then arg11 the line id, arg12 the sender's guid as
     /// `0x` and sixteen upper-case hex digits when it is a player's (high nibble clear) and else
     /// empty, and arg13 the Battle.net presence id, 0 for a realm line.
-    pub(crate) fn script_args_with_line(&self, line_id: u32) -> Vec<ScriptValue> {
+    pub fn script_args_with_line(&self, line_id: u32) -> Vec<ScriptValue> {
         let guid = self.sender_guid;
         let player = guid >> 60 == 0 && guid & 0xf07f_ffff_ffff_ffff != 0;
         let mut args = self.script_args();
@@ -263,8 +263,8 @@ impl ChatEvent {
 
 /// The reference's event name for a kind, `CHAT_MSG_` and its `ChatTypeInfo` key, which
 /// `ChatFrame_OnEvent` recovers with `strsub(event, 10)`.
-pub(crate) fn event_name(kind: ChatEventKind) -> &'static str {
-    use ChatEventKind as K;
+pub fn event_name(kind: ChatEventKind) -> &'static str {
+    use crate::frames::chat::event::ChatEventKind as K;
     match kind {
         K::Say => "CHAT_MSG_SAY",
         K::Party => "CHAT_MSG_PARTY",
@@ -326,12 +326,12 @@ pub(crate) fn event_name(kind: ChatEventKind) -> &'static str {
 /// `0x00`/`0x01`, MODE_CHANGE `0x0C`, whose lines carry their own tokens, and anything past
 /// `0x1F`. `0x02` answers `YOU_CHANGED` in state 2; `0x03` answers `SUSPENDED` when `suspended`,
 /// where `YOU_LEFT` would delete the window's channel.
-pub(crate) fn notice_token(
+pub fn notice_token(
     byte: u8,
     state: Option<super::edit::SlotState>,
     suspended: bool,
 ) -> Option<&'static str> {
-    use super::edit::SlotState;
+    use crate::frames::chat::edit::SlotState;
     use benilla_protocol::messages::channel_notice as n;
     Some(match byte {
         // A border crossing prints "Changed Channel: [1. General - Westfall]".
@@ -378,7 +378,7 @@ pub(crate) fn notice_token(
 
 /// The kind's name in the chat type table (`0x9fb430` for `0x32`), which its event carries after
 /// `CHAT_MSG_` where it has one.
-pub(crate) fn type_name(kind: ChatEventKind) -> &'static str {
+pub fn type_name(kind: ChatEventKind) -> &'static str {
     match kind {
         ChatEventKind::ArenaPoints => "ARENA_POINTS",
         _ => event_name(kind)
@@ -389,26 +389,23 @@ pub(crate) fn type_name(kind: ChatEventKind) -> &'static str {
 
 /// The kind's colour as the player has it (`0x4fb9c0`): the live table (`0xb746e8`)
 /// `ChangeChatColor` writes, which the chat bubble tints with; its shipped one with no VM.
-pub(crate) fn type_color(
-    vm: Option<&benilla_ui::script::UiScript>,
-    kind: ChatEventKind,
-) -> [u8; 3] {
+pub fn type_color(vm: Option<&crate::script::UiScript>, kind: ChatEventKind) -> [u8; 3] {
     vm.and_then(|vm| vm.chat_color(type_name(kind)))
         .unwrap_or_else(|| default_color(kind))
 }
 
 /// The kind's row in the shipped default colour table (`0x9fa558`).
-pub(crate) fn default_color(kind: ChatEventKind) -> [u8; 3] {
+pub fn default_color(kind: ChatEventKind) -> [u8; 3] {
     let key = type_name(kind);
-    benilla_ui::script::default_chat_color(key)
+    crate::script::default_chat_color(key)
         .unwrap_or_else(|| panic!("{key} is a fixed row of the reference's chat type table"))
 }
 
 /// Map a wire `ChatMsg` byte to its kind; `None` for a type vmangos never sends as wire chat (the
 /// combat log) or one not modelled, which the router drops loudly.
-pub(crate) fn kind_of_wire(chat_type: u8) -> Option<ChatEventKind> {
+pub fn kind_of_wire(chat_type: u8) -> Option<ChatEventKind> {
+    use crate::frames::chat::event::ChatEventKind as K;
     use benilla_protocol::messages as m;
-    use ChatEventKind as K;
     Some(match chat_type {
         m::CHAT_MSG_SAY => K::Say,
         m::CHAT_MSG_PARTY => K::Party,
@@ -467,7 +464,7 @@ pub(crate) fn kind_of_wire(chat_type: u8) -> Option<ChatEventKind> {
 /// The 3.3.5a type a composed line of `kind` hands the add (`0x509dd0`'s second argument): the lane
 /// whose event is the kind's, the arena-points line its unnamed `0x32` (`0x6d0ff4`); a whisper is 7,
 /// ahead of the foreign whisper's 8 the handler rewrites to it (`0x50bfc7`).
-pub(crate) fn wotlk_type_of_kind(kind: ChatEventKind) -> Option<u8> {
+pub fn wotlk_type_of_kind(kind: ChatEventKind) -> Option<u8> {
     use benilla_protocol::messages::{wotlk_chat_type as w, wotlk_chat_type_shared};
     if kind == ChatEventKind::ArenaPoints {
         return Some(w::ARENA_POINTS);
@@ -478,7 +475,7 @@ pub(crate) fn wotlk_type_of_kind(kind: ChatEventKind) -> Option<u8> {
 
 /// The arg6 flag token for a wire chat-tag byte (vmangos `Player::GetChatTag`), read as
 /// `CHAT_FLAG_<flag>`.
-pub(crate) fn flag_of_tag(chat_tag: u8) -> &'static str {
+pub fn flag_of_tag(chat_tag: u8) -> &'static str {
     use benilla_protocol::messages::chat_tag as t;
     // The first bit set in the handler's order (`0x50c070`-`0x50c09a`).
     [

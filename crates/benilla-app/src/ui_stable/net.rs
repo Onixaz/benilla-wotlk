@@ -7,11 +7,12 @@ use bevy::prelude::*;
 use super::{StableOpen, SPELL_AURA_OPEN_STABLE};
 use crate::names::NameCache;
 use crate::net::NetHandlerApp;
-use crate::ui_action::{Spells, UiError};
+use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
 use crate::unit_auras::UnitAuras;
 use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
+use benilla_ui::frames::action::errors::UiError;
 
 /// Register the stable handlers and the session-end listener.
 pub(super) fn register(app: &mut App) {

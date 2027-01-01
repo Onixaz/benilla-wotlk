@@ -11,8 +11,8 @@ use bevy::prelude::*;
 use benilla_ui::script::ScriptValue;
 
 use crate::target::FollowGate;
-use crate::ui_action::UiError;
 use crate::ui_script::live::UiEvents;
+use benilla_ui::frames::action::errors::UiError;
 
 /// `FollowUnit(name, exact)`'s arm and its lines and events, in 12340's order: a miss or the gate's
 /// refusal shows its line; past the gate the arm's cancel runs ([`cancel_for_arm`]), then the

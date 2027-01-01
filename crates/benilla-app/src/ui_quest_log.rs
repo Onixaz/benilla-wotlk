@@ -6,7 +6,7 @@ pub(crate) mod rows;
 pub(crate) mod tooltip;
 pub(crate) mod tracked;
 
-use crate::ui_items::{count_of, InventoryScope};
+use benilla_ui::frames::items::{count_of, InventoryScope};
 #[cfg(test)]
 use benilla_ui::script::UiScript;
 use std::collections::HashSet;
@@ -231,7 +231,7 @@ mod net {
                 crate::ui_action::show_in_turn(
                     &mut ui,
                     "ui_quest_log",
-                    crate::ui_action::UiError::s("ERR_QUEST_FAILED_S", title),
+                    benilla_ui::frames::action::errors::UiError::s("ERR_QUEST_FAILED_S", title),
                 );
             }
         }
@@ -463,7 +463,7 @@ fn resolve_template_item(
     // `GetQuestLogItemLink`'s payload; `None` until the template gives the name and quality.
     let link = name
         .as_ref()
-        .map(|n| crate::ui_items::item_link(entry, n, quality));
+        .map(|n| benilla_ui::frames::items::item_link(entry, n, quality));
     QuestItemView {
         name,
         texture,

@@ -4552,8 +4552,8 @@ mod tests {
 
     #[test]
     fn macro_and_item_slots_resolve_their_bound_or_use_spell() {
-        use crate::ui_macro::BoundSpell;
         use benilla_protocol::messages::{ItemUseSpell, ACTION_KIND_ITEM, ACTION_KIND_MACRO};
+        use benilla_ui::frames::macros::run::BoundSpell;
         // Rows the skips must refuse: an unresolved macro's -1 (`0x8015ca`) and an empty slot's 0 (`0x8015c6`).
         let mut bar = TotemBar::new(vec![
             totem_spell(101, 40, true),

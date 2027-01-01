@@ -53,14 +53,14 @@ pub(crate) fn run_request(world: &mut World, request: SocialRequest) {
 /// battlefield pass (`0x6b5b12` on), and sent.
 fn who(world: &mut World, filter: &str, tags: [String; 5]) {
     let [name, guild, zone, race, class] = tags;
-    let tags = super::query::WhoTags {
+    let tags = benilla_ui::frames::social::query::WhoTags {
         name,
         guild,
         zone,
         race,
         class,
     };
-    let tables = super::query::WhoTables {
+    let tables = benilla_ui::frames::social::query::WhoTables {
         areas: world
             .get_resource::<crate::area::AreaTableRes>()
             .map(|a| &a.0),
@@ -71,7 +71,7 @@ fn who(world: &mut World, filter: &str, tags: [String; 5]) {
             .get_resource::<crate::chr_classes::ChrClassTable>()
             .map_or(&[], |c| c.0.names()),
     };
-    let request = super::query::parse(filter, &tags, tables);
+    let request = benilla_ui::frames::social::query::parse(filter, &tags, tables);
     debug!(
         "who {filter:?}: levels {}-{} name {:?} guild {:?} races {:#x} classes {:#x} zones {:?} words {:?}",
         request.level_min,

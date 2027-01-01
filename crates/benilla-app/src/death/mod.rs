@@ -436,7 +436,7 @@ pub(crate) fn own_fields_changed(
                     };
                     crate::ui_action::signals::SignalSink::line(
                         cx.ui,
-                        crate::ui_action::UiError::key(error),
+                        benilla_ui::frames::action::errors::UiError::key(error),
                     );
                     cx.ui.system_line(verbose, Vec::new());
                 }
@@ -647,7 +647,7 @@ pub(crate) fn party_member_died(world: &mut World, guid: u64) {
     crate::ui_action::show_line_in_world(
         world,
         "death",
-        crate::ui_action::UiError::s("ERR_PLAYER_DIED_S", name),
+        benilla_ui::frames::action::errors::UiError::s("ERR_PLAYER_DIED_S", name),
     );
 }
 
@@ -1167,7 +1167,7 @@ fn self_res_to_spend(
     let slots = crate::ui_items::collect_inventory(
         store,
         objects,
-        crate::ui_items::InventoryScope::DEFAULT,
+        benilla_ui::frames::items::InventoryScope::DEFAULT,
     );
     slots.into_iter().find_map(|(bag_index, slot, guid)| {
         let entry = objects.object(guid)?.object_entry()?;
@@ -1384,7 +1384,7 @@ fn soulstone_press(
                 .items
                 .template(entry, guid, &ladder.commands)
                 .cloned();
-            let it = crate::ui_items::ItemUse {
+            let it = benilla_ui::frames::items::ItemUse {
                 guid: Some(guid),
                 start_quest: t.as_ref().map_or(0, |t| t.start_quest),
                 bag_index,

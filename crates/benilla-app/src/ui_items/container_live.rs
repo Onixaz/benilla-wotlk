@@ -13,9 +13,10 @@ use crate::net::Objects;
 use crate::pending_item_ops::PendingItemOps;
 use benilla_session::net::NetCommands;
 
-use super::{
-    has_key, BAG_SLOT_FIRST, BANK_BAG_ID_FIRST, BANK_BAG_ID_LAST, BANK_CONTAINER, BANK_SLOTS,
-    KEYRING_CONTAINER, KEYRING_SLOTS, PACK_SLOTS,
+use super::{has_key, BANK_SLOTS, KEYRING_SLOTS};
+use benilla_ui::frames::items::{
+    BAG_SLOT_FIRST, BANK_BAG_ID_FIRST, BANK_BAG_ID_LAST, BANK_CONTAINER, KEYRING_CONTAINER,
+    PACK_SLOTS,
 };
 
 /// The token container, `-4` (`0x5d7529`).
@@ -48,7 +49,9 @@ impl<'w, 's> ContainerLive<'w, 's> {
 
     /// Whether item object `guid` is a container holding at least one item, read at the call (`0x6d4a5b`-`0x6d4a66`); `None` for an object not held.
     pub(crate) fn item_container_has_items(&self, guid: u64) -> Option<bool> {
-        Some(super::container_has_items(self.objects.object(guid)?))
+        Some(benilla_ui::frames::items::container_has_items(
+            self.objects.object(guid)?,
+        ))
     }
 
     /// `ItemDisplayInfo.dbc`'s icons, `None` before it loads.

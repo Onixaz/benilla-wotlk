@@ -3,8 +3,8 @@
 
 use crate::items::RecordWait;
 use crate::ui_chat::combat::{self, Fills, Named, PendingCombat};
-use crate::ui_chat::ChatEventKind;
 use crate::ui_chat::ChatSink as _;
+use benilla_ui::frames::chat::event::ChatEventKind;
 use benilla_ui::script::ScriptValue;
 
 /// A line whose subject is `subject`, keyed on it being the player.

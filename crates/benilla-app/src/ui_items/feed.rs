@@ -11,7 +11,8 @@ use crate::items::Items;
 use crate::net::Objects;
 use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
-use super::{BAGS, BAG_SLOT_FIRST, BANK_BAGS, BANK_BAG_SLOT_FIRST};
+use super::BANK_BAGS;
+use benilla_ui::frames::items::{BAGS, BAG_SLOT_FIRST, BANK_BAG_SLOT_FIRST};
 
 /// A spell's `$`-substituted description, for item trigger and set-bonus lines. An empty one yields
 /// `None` and the caller drops the whole line, prefix included: the item builder expands it, tests
@@ -689,7 +690,7 @@ impl UseReqs<'_, '_> {
     }
 }
 
-impl super::UseRefusal for UseReqs<'_, '_> {
+impl benilla_ui::frames::items::UseRefusal for UseReqs<'_, '_> {
     /// Item `entry`'s refusal key (`0x6dc3f0`); entry 0, a record not yet cached and no player
     /// refuse nothing.
     fn refusal(&self, entry: u32) -> Option<&'static str> {
@@ -909,9 +910,9 @@ pub(super) fn resolve_slot(
             ..Default::default()
         });
     };
-    let link_fields = objects
-        .object(guid)
-        .map_or_else(Default::default, |o| super::object_link_fields(o, t.flags));
+    let link_fields = objects.object(guid).map_or_else(Default::default, |o| {
+        benilla_ui::frames::items::object_link_fields(o, t.flags)
+    });
     Some(ContainerSlot {
         guid,
         gems,
@@ -938,7 +939,7 @@ pub(super) fn resolve_slot(
         item_id: entry,
         // The link carries the roll in `randomPropertyId` and in the suffixed name; the tooltip
         // reads its name back off it.
-        link: Some(crate::ui_items::item_link_full(
+        link: Some(benilla_ui::frames::items::item_link_full(
             entry,
             &link_fields,
             &rolls.name(&t.name, roll),
@@ -951,8 +952,15 @@ pub(super) fn resolve_slot(
         already_bound,
         enchants: enchant_lines,
         duration_ms,
-        equip: super::equip_facts(Some(t.flags), icons.and_then(|i| i.item_dbc.get(&entry)))
-            .container_with_items(objects.object(guid).is_some_and(super::container_has_items)),
+        equip: benilla_ui::frames::items::equip_facts(
+            Some(t.flags),
+            icons.and_then(|i| i.item_dbc.get(&entry)),
+        )
+        .container_with_items(
+            objects
+                .object(guid)
+                .is_some_and(benilla_ui::frames::items::container_has_items),
+        ),
         bar_placeable: t.placeable_on_action_bar(),
         // The slot item's own use spell (`0x8090c0` -> `0x707c60`): the template's first on-use
         // spell, else its use enchant's; with neither the read answers cold.
