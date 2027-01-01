@@ -142,6 +142,13 @@ pub(crate) struct EquippedHands {
     pub(crate) slot15: Option<u64>,
 }
 
+impl EquippedHands {
+    /// Whether `guid` is slot 15's item with a streamed object, the one a fallback can bind (`0x80cb54`).
+    fn streamed(&self, guid: u64) -> bool {
+        self.main.is_some_and(|h| h.guid == guid)
+    }
+}
+
 /// What the equipped-item pick yielded: a chosen hand, the slot-15 fallback, or no slot-15 guid (`0x80d771`-`0x80d7a2`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EquippedPick {
@@ -895,6 +902,11 @@ pub(crate) fn resolve_cast_target(
         let (item, picked) = match cand.hands {
             Some(hands) => match pick_equipped_item(def, &hands) {
                 EquippedPick::Picked(guid) => (Some(guid), true),
+                // `0x80cb54`-`0x80cbbb`: a slot-15 item with no streamed object has nothing to
+                // bind, and the tail (`0x80d78b`-`0x80d7a6`) enters the item cursor instead.
+                EquippedPick::Fallback(guid) if !hands.streamed(guid) => {
+                    return CastWireTarget::Targeting(word)
+                }
                 EquippedPick::Fallback(guid) => (Some(guid), false),
                 EquippedPick::Empty => (None, false),
             },
@@ -1335,6 +1347,21 @@ mod tests {
             },
             "the fallback is slot 15's raw guid, marked not picked"
         );
+        // A slot-15 guid with no streamed object: the cast begin cannot bind it and the tail
+        // (`0x80d78b`-`0x80d7a6`) brings up the item cursor instead of refusing.
+        let unseen_fallback = CastCandidates {
+            hands: Some(EquippedHands {
+                main: None,
+                off: None,
+                slot15: Some(WEAPON),
+            }),
+            ..armed
+        };
+        assert_eq!(
+            resolve_cast_target(Some(&rockbiter), &unseen_fallback, true, &rel_none()),
+            CastWireTarget::Targeting(0x10),
+            "an unstreamed slot-15 fallback waits at the item cursor"
+        );
         // Unarmed: the cast tail's second test of the bit refuses, skipping the cursor arm.
         assert_eq!(
             resolve_cast_target(
@@ -1433,23 +1460,21 @@ mod tests {
             EquippedPick::Picked(O),
             "this enchant on off alone"
         );
-        // A mask filters both hands; mask 0 keeps whatever the class.
-        let filtered = def([temp, 0, 0], [0, 0, 0], 1 << 0);
-        assert_eq!(
-            pick_equipped_item(
-                &filtered,
-                &hands(
-                    Some(hand(M, 0, 0)),
-                    Some(PickHand {
-                        class: 4,
-                        subclass: 6,
-                        ..hand(O, 0, 0)
-                    })
-                )
-            ),
-            EquippedPick::Picked(M),
-            "a shield off the weapon mask drops"
-        );
+        // A mask filters both hands by class and subclass bit; mask 0 keeps whatever the class.
+        // The main is enchanted, so a kept bare off hand would win the pick.
+        let filtered = def([temp, 0, 0], [5, 0, 0], 1 << 0);
+        for (class, subclass) in [(4u32, 6u32), (4, 0), (2, 15)] {
+            let off_hand = PickHand {
+                class,
+                subclass,
+                ..hand(O, 0, 0)
+            };
+            assert_eq!(
+                pick_equipped_item(&filtered, &hands(Some(hand(M, 5, 0)), Some(off_hand))),
+                EquippedPick::Picked(M),
+                "an off hand the mask drops (class {class}, subclass {subclass}) leaves the enchanted main"
+            );
+        }
         let mask_zero = SpellDisplay {
             equipped_item_class: 4,
             ..def([temp, 0, 0], [0, 0, 0], 0)
@@ -1459,12 +1484,13 @@ mod tests {
             EquippedPick::Picked(M),
             "mask 0 drops nothing, whatever the class"
         );
-        // Effect 54 in the second slot reads that slot's misc value; a non-matching first 54 continues.
-        let second = def([1, temp, 0], [99, 5, 0], 0);
+        // Effect 54 in the second slot reads that slot's misc value; a non-54 first slot that
+        // would match the main hand is passed over.
+        let second = def([1, temp, 0], [6, 5, 0], 0);
         assert_eq!(
             pick_equipped_item(&second, &hands(Some(hand(M, 6, 0)), Some(hand(O, 5, 0)))),
             EquippedPick::Picked(O),
-            "the second slot's misc value selects the off hand"
+            "the second slot's misc value selects the off hand; the first slot is no effect 54"
         );
         let two = def([temp, temp, 0], [99, 5, 0], 0);
         assert_eq!(
@@ -1481,6 +1507,61 @@ mod tests {
         assert_eq!(
             pick_equipped_item(&d, &hands(None, None)),
             EquippedPick::Empty
+        );
+        // Slot 15's raw guid is the fallback even with no streamed object behind it.
+        assert_eq!(
+            pick_equipped_item(
+                &d,
+                &EquippedHands {
+                    main: None,
+                    off: None,
+                    slot15: Some(M),
+                }
+            ),
+            EquippedPick::Fallback(M)
+        );
+    }
+
+    /// The pick runs for a player caster only (`0x80c966`): a unit's store yields no hands, and
+    /// a player's raw slot-15 guid is read with no streamed item (`0x80cae2`-`0x80cb40`).
+    #[test]
+    fn a_non_player_caster_has_no_equipped_hands() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = bevy::prelude::World::new();
+        world.init_resource::<GuidIndex>();
+        world.init_resource::<crate::items::Items>();
+        let store = |type_bits| {
+            Box::leak(Box::new(ObjectStore(
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, type_bits),
+                    (benilla_protocol::field::player_inv_slot_field(15), 1),
+                ]),
+            ))) as &'static ObjectStore
+        };
+        let unit = store(0x09);
+        let player = store(0x19);
+        let (unit_hands, player_hands) = world
+            .run_system_once(
+                move |objects: Objects, items: bevy::prelude::Res<crate::items::Items>| {
+                    (
+                        equipped_hands(Some(unit), &objects, &items, None),
+                        equipped_hands(Some(player), &objects, &items, None),
+                    )
+                },
+            )
+            .expect("the objects system runs");
+        assert!(
+            unit_hands.is_none(),
+            "a caster that is not a player takes no hand of ours"
+        );
+        assert_eq!(
+            player_hands,
+            Some(EquippedHands {
+                main: None,
+                off: None,
+                slot15: Some(1),
+            }),
+            "a player's raw slot-15 guid is read even with no streamed item"
         );
     }
 

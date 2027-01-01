@@ -89,20 +89,26 @@ pub(crate) fn bound_tradeable(
         && trade_stamp(fields, me, enchants).is_some_and(|s| window_open(s, played_now))
 }
 
-/// The cast begin's spell-enchant popup gate (`0x80ca9f`-`0x80cab8`): bound (`0x708520`: flag 1 or a binding enchant) and not permanently bound for trade (`0x708b40`: flag 0x100, ours, window open).
+/// The cast begin's spell-enchant popup gate (`0x80ca9f`-`0x80cab8`): bound (`0x708520`: flag 1 or a binding enchant not on a `0x2000` template, `0x7073e0`-`0x7073fe`) and not permanently bound for trade (`0x708b40`: flag 0x100, ours, window open).
 pub(crate) fn bound_for_spell_enchant(
     fields: &ObjectFields,
     me: Option<u64>,
     enchants: Option<&crate::items::Enchants>,
+    items: &Items,
     played_now: i64,
 ) -> bool {
     let Some(flags) = fields.item_flags() else {
         return false;
     };
-    let soulbound = (0..12u8).any(|slot| {
-        crate::items::live_enchant(fields, slot, enchants)
-            .is_some_and(|id| crate::items::binds(id, enchants))
-    });
+    let petition = fields
+        .object_entry()
+        .and_then(|entry| items.template_cached(entry))
+        .is_some_and(|t| t.flags & benilla_protocol::messages::ITEM_FLAG_PETITION != 0);
+    let soulbound = !petition
+        && (0..12u8).any(|slot| {
+            crate::items::live_enchant(fields, slot, enchants)
+                .is_some_and(|id| crate::items::binds(id, enchants))
+        });
     (flags & 1 != 0 || soulbound)
         && flags & ITEM_FIELD_FLAG_BOP_TRADEABLE != 0
         && me.is_some_and(|me| fields.item_owner() == Some(me))

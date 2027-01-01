@@ -492,6 +492,45 @@ fn an_imbue_passes_over_an_item_not_streamed_yet() {
     assert_eq!(h.cast(Some(unseen), Some(with(OTHER, 1))), at(OFF));
 }
 
+/// Slot 15 holds a guid with no streamed item object: the cast begin cannot bind it (`0x80cb54`)
+/// and the attempt tail brings up the item cursor instead of refusing (`0x80d78b`-`0x80d7a6`).
+#[test]
+fn an_imbue_over_a_main_hand_not_streamed_yet_waits_at_the_cursor() {
+    let mut h = hands_or_skip!();
+    h.spell(imbue());
+    let unseen = Worn {
+        streamed: false,
+        ..BARE
+    };
+    h.wear(Some(unseen), None);
+    h.0.settle();
+    h.0.sent();
+    crate::ui_action::take_refusals(h.0.app.world_mut());
+    h.0.lua("CastSpellByName('Bolt')");
+    let sent = h.0.sent();
+    let world = h.0.app.world_mut();
+    let (active, spell) = {
+        let targeting = world.resource::<crate::spell::SpellTargeting>();
+        (targeting.active(), targeting.spell())
+    };
+    let refused = crate::ui_action::take_refusals(world);
+    assert!(
+        !sent.iter().any(|c| matches!(
+            c,
+            ClientCommand::CastSpellItem { .. }
+                | ClientCommand::CastSpell { .. }
+                | ClientCommand::UseItem { .. }
+        )),
+        "no cast packet before the click: {sent:?}, active {active}, spell {spell:?}, refused {refused:?}"
+    );
+    assert!(
+        refused.is_empty(),
+        "no refusal: the cursor is up instead: {refused:?}"
+    );
+    assert!(active, "the item cursor is up");
+    assert_eq!(spell, Some(BOLT));
+}
+
 /// An item whose template has flag `0x2000` reads no enchant id and no duration (`0x518b45`, `0x5e82a5`).
 #[test]
 fn a_hand_that_reads_no_enchants_counts_as_bare() {
