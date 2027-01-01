@@ -14,9 +14,14 @@ use super::{clear_cursor, set_cursor, set_item_lock, CursorItem, CursorPayload, 
 /// (`0x5e89f3`), one off a worn slot going back instead (`0x5e89e5`); a split stays held. Returns
 /// whether to repaint.
 pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, id: u32) -> bool {
-    // Head 1 to Tabard 19, the bag slots 20-23, and the bank bag slots, which only `PutItemInBag`
-    // reaches. Ammo (0) is refused; its leg is not built.
-    if !(1..=23).contains(&id) && !super::bag_verbs::BANK_BAG_INV_SLOTS.contains(&id) {
+    // Head 1 to Tabard 19, the bag slots 20-23, the bank vault 40-67, the bank bag slots 68-74
+    // and the keyring 87-118; the bank ranges need a banker open (`0x5e8623`-`0x5e8640`). Ammo
+    // (0) is refused; its leg is not built.
+    let bank_slots = (40..=67).contains(&id) || super::bag_verbs::BANK_BAG_INV_SLOTS.contains(&id);
+    if !(1..=23).contains(&id) && !bank_slots && !(87..=118).contains(&id) {
+        return false;
+    }
+    if bank_slots && crate::script::read_live(|l| l.banker()) == Some(None) {
         return false;
     }
     // Only a held item or vendor row takes the click first. Past them an empty slot or a locked
@@ -1007,6 +1012,59 @@ mod tests {
         assert!(s.waiting_moves().is_empty(), "never placed");
         assert_eq!(s.waiting_worn_repairs(), vec![19]);
         assert!(s.take_inventory_uses().is_empty(), "no use either");
+    }
+
+    /// The bank vault (40-67) and bank bag (68-74) slots answer only with a banker open; the
+    /// keyring (87-118) needs none (`0x5e8623`-`0x5e8640`).
+    #[test]
+    fn pickup_inventory_item_takes_bank_slots_with_a_banker_and_keyring_always() {
+        fn bag_with_helm() -> ContainerState {
+            let mut slots = std::collections::HashMap::new();
+            slots.insert(
+                1,
+                ContainerSlot {
+                    guid: 0x77,
+                    item_id: 4242,
+                    count: 1,
+                    equip: EquipFacts::inventory(1),
+                    ..Default::default()
+                },
+            );
+            ContainerState {
+                bag_family: 0,
+                name: None,
+                num_slots: 28,
+                slots,
+            }
+        }
+        let mut s = UiScript::new().unwrap();
+        s.set_container(-1, Some(bag_with_helm()));
+        s.set_container(-2, Some(bag_with_helm()));
+        let mut open = crate::script::live::TestView {
+            banker: Some(0x42),
+            ..Default::default()
+        };
+        crate::script::live::lending(&mut open, || {
+            assert!(s.eval::<bool>("return PickupInventoryItem(40)").unwrap());
+            assert_eq!(s.cursor_item().map(|i| i.item_id), Some(4242));
+            s.run("ClearCursor()").unwrap();
+        });
+        let mut closed = crate::script::live::TestView::default();
+        crate::script::live::lending(&mut closed, || {
+            assert!(
+                !s.eval::<bool>("return PickupInventoryItem(40)").unwrap(),
+                "the bank vault needs a banker"
+            );
+            assert!(
+                !s.eval::<bool>("return PickupInventoryItem(68)").unwrap(),
+                "the bank bag slot too"
+            );
+            assert!(
+                s.eval::<bool>("return PickupInventoryItem(87)").unwrap(),
+                "the keyring needs none"
+            );
+            assert_eq!(s.cursor_item().map(|i| i.item_id), Some(4242));
+        });
     }
 
     #[test]
