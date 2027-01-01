@@ -1016,18 +1016,8 @@ impl CastLadder<'_, '_> {
                 pending_word = Some(word);
                 None
             }
+            // The resolve's refusal is below the range and inhibit checks and the click (`0x80d727`).
             cast_target::CastWireTarget::Refused(reason) => {
-                // 12340's resolve refuses below the click (`0x80d727`).
-                self.press.cast_sound(Some(CastSound::of_spell(d)));
-                attempt.refuse(
-                    &mut self.press,
-                    self.pending.as_mut(),
-                    CastFail::local(spell_id, reason),
-                    0,
-                );
-                return;
-            }
-            cast_target::CastWireTarget::RefusedAtArm(reason) => {
                 deferred_refusal = Some(reason);
                 None
             }
@@ -2147,47 +2137,15 @@ fn send_spell_cast(
                     pending_word = Some(word);
                     None
                 }
+                // The resolve (`0x80d727`) and its refusals run below the range and inhibit checks (`0x80d6ad`,
+                // `0x80d6d1`), so this parks until they pass: a stunned press with no target reads the stun.
                 cast_target::CastWireTarget::Refused(reason) => {
-                    debug!(
-                    "ui_action: cast {spell_id} refused locally — unbindable target ({reason:#x})"
-                );
-                    // 12340's resolve refuses below the click (`0x80d727`).
-                    press.cast_sound(CastSound::of_attempt(def, commit, objects, items));
-                    attempt.refuse(
-                        &mut *press,
-                        &mut *pending,
-                        CastFail::local(spell_id, reason),
-                        0,
-                    );
-                    return;
-                }
-                // The cast attempt's tail after the target resolve returns false runs below the
-                // validator, so this parks and fires where the cursor would come up: a mounted
-                // press with an empty weapon hand reads "You are mounted" first.
-                cast_target::CastWireTarget::RefusedAtArm(reason) => {
                     deferred_refusal = Some(reason);
                     None
                 }
             }
         }
     };
-    // A weapon imbue whose item is bound but still in its trade window asks first and the cast is
-    // released (`0x80cb23`); the Yes casts it at that item (`EndBoundTradeable("spellenchant")`).
-    if let (Some(item), (Some(confirm), bound_trade)) = (item_target, trade_confirm) {
-        if bound_trade(item) {
-            debug!("ui_action: cast {spell_id} on {item:#x} ends its trade window — confirm first");
-            confirm.parked = Some((spell_id, item));
-            // The click is above the confirm (`0x80d6de`, then `0x80cb23`).
-            press.cast_sound(CastSound::of_attempt(def, commit, objects, items));
-            // Its signal inside the cast, after the pending cast's release (`0x80cb0f`, `0x80cb23`).
-            crate::ui_action::signals::SignalSink::fire(
-                press,
-                "END_BOUND_TRADEABLE",
-                vec![benilla_ui::script::ScriptValue::Str("spellenchant".into())],
-            );
-            return;
-        }
-    }
     // The range gate (the unit-target check → the range check, before the commit): a too-close shot
     // never reaches the sheath snap. Only the selection is tested; a self-bind is distance 0.
     if let Some(d) = def {
@@ -2357,6 +2315,21 @@ fn send_spell_cast(
     }
     // The attempt's click, past the range and crowd-control rungs and above the target resolve, the cursor and the send (`0x80d6de`-`0x80d70f`).
     press.cast_sound(CastSound::of_attempt(def, commit, objects, items));
+    // A weapon imbue whose item is bound but still in its trade window asks first and the cast is
+    // released (`0x80cb23`); the Yes casts it at that item (`EndBoundTradeable("spellenchant")`).
+    if let (Some(item), (Some(confirm), bound_trade)) = (item_target, trade_confirm) {
+        if bound_trade(item) {
+            debug!("ui_action: cast {spell_id} on {item:#x} ends its trade window — confirm first");
+            confirm.parked = Some((spell_id, item));
+            // Its signal inside the cast, after the pending cast's release (`0x80cb0f`, `0x80cb23`).
+            crate::ui_action::signals::SignalSink::fire(
+                press,
+                "END_BOUND_TRADEABLE",
+                vec![benilla_ui::script::ScriptValue::Str("spellenchant".into())],
+            );
+            return;
+        }
+    }
     // The deferred no-bind refusal: every rung passed and nothing bound.
     if let Some(reason) = deferred_refusal {
         debug!("ui_action: cast {spell_id} refused locally — the cast-arm tail ({reason:#x})");

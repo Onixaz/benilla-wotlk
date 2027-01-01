@@ -468,6 +468,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if slot.wrapping_sub(1) > 10 {
                 return Err(mlua::Error::runtime("Invalid slot in CastPetAction"));
             }
+            // A pet action held drops on the slot instead, past the pickup gate (`0x5d6854`-`0x5d688c`).
+            if live_bar().pickup_allowed && crate::script::cursor::drop_held_on(lua, slot) {
+                return Ok(());
+            }
             // No pet, or slot 11 (`0x5d6890`-`0x5d68a9`): no press and no click.
             let Some(held) = live_slot(lua, slot) else {
                 return Ok(());
@@ -494,7 +498,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             if index > 10 {
                 return Err(mlua::Error::runtime("Invalid slot in TogglePetAutocast"));
             }
-            if crate::script::cursor::toggle_cursor_fork(lua, i as u32) {
+            if crate::script::cursor::drop_held_on(lua, i as u32) {
                 return Ok(());
             }
             if crate::script::live::write_live(|l| l.pet_toggle_autocast(index)) == Some(true) {

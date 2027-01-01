@@ -7170,11 +7170,23 @@ mod tests {
     }
 
     /// A refusal above the click's step is silent, here crowd control (`0x80d6d1`), the rung just
-    /// above it.
+    /// above it, also for an enemy word with nothing selected, which the resolve below refuses.
     #[test]
     fn a_cast_refused_above_the_step_is_silent() {
-        let mut f = frame(true);
-        with_clicked(&mut f, Default::default());
+        for (selected, word) in [(true, 0), (false, 6)] {
+            refused_above_the_step(selected, word);
+        }
+    }
+
+    fn refused_above_the_step(selected: bool, implicit_target_a1: u32) {
+        let mut f = frame(selected);
+        with_clicked(
+            &mut f,
+            benilla_formats::SpellDisplay {
+                implicit_target_a1,
+                ..Default::default()
+            },
+        );
         let world = f.app.world_mut();
         let me = world
             .query_filtered::<Entity, With<SelfPlayer>>()
