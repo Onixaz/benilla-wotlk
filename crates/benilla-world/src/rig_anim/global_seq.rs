@@ -229,11 +229,17 @@ mod tests {
         at(&mut app, 12_000);
         assert!((s(&app) - 2.0).abs() < 1e-3, "{}", s(&app));
         crate::rig_anim::stop_scene(app.world_mut(), &[host]);
+        app.world_mut().get_mut::<RigPose>(host).unwrap().pose_dirty = false;
         at(&mut app, 20_000);
         assert!(
             (s(&app) - 2.0).abs() < 1e-3,
             "held while it stands: {}",
             s(&app)
+        );
+        // Nothing of it is animated while it stands, as a hidden frame's models get no update.
+        assert!(
+            !app.world().get::<RigPose>(host).unwrap().pose_dirty,
+            "not written while it stands"
         );
         crate::rig_anim::resume_scene(app.world_mut(), &[host]);
         at(&mut app, 21_000);

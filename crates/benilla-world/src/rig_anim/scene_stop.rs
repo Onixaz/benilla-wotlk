@@ -284,8 +284,11 @@ mod tests {
             near(current(&app, joined), 0.0),
             "opened at the standing time"
         );
+        // Shown again at 15.5 s, after a stand of 4.5 s, off the 2 s period, so a clock that
+        // did not move on would read 0.85 and 0.35 below.
+        at(&mut app, 15_500);
         resume_scene(app.world_mut(), &[pane, joined]);
-        at(&mut app, 15_200);
+        at(&mut app, 15_700);
         assert!(near(current(&app, pane), 0.6), "{}", current(&app, pane));
         assert!(
             near(current(&app, joined), 0.1),

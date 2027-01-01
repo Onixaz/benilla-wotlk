@@ -1158,14 +1158,21 @@ mod delta_tests {
             15.0,
             "attached while it stood: it opens now"
         );
-        // The effect's tint on the same clock.
+        // The effect's tint on the same clock, standing 3 s, off its 2 s loop, so an unmoved
+        // tint reads another colour.
         let mut tint = FxTint::new(Some(&rgb_loop()), None, host, None, 10.0).unwrap();
-        tint.resume_clock(11.0, 15.0);
-        let moved = FxTint::new(Some(&rgb_loop()), None, host, None, 14.0).unwrap();
+        tint.resume_clock(11.0, 14.0);
+        let moved = FxTint::new(Some(&rgb_loop()), None, host, None, 13.0).unwrap();
+        let unmoved = FxTint::new(Some(&rgb_loop()), None, host, None, 10.0).unwrap();
         assert_eq!(
             tint.at(15.5, None),
             moved.at(15.5, None),
-            "moved on by the 4 s it stood"
+            "moved on by the 3 s it stood"
+        );
+        assert_ne!(
+            tint.at(15.5, None),
+            unmoved.at(15.5, None),
+            "not where it was"
         );
         assert_eq!(tint.host(), host);
     }
@@ -1387,6 +1394,19 @@ mod delta_tests {
             tints(&mut app, secs(16_350), &pane_tint, &fx_tint),
             tints_at(11_350),
             "the effect tints go on one frame",
+        );
+        // The pane's resume leaves the world's unit's lane on the world's time.
+        near(
+            &[app
+                .world()
+                .resource::<crate::mat_anim_table::MatAnimTable>()
+                .row(5)],
+            &[instance(world_unit, secs(10_000), 5).delta(
+                secs(16_350),
+                f64::from(secs(16_350)),
+                Some((0, secs(16_350 - 10_001) % 4.0)),
+            )],
+            "the world's unit after the resume",
         );
         // An effect attached while its scene stands (a round portrait's) opens at age 0.
         let still = app.world_mut().spawn_empty().id();
