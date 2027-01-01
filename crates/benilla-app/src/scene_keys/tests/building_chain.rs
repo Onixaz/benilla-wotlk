@@ -188,6 +188,26 @@ fn a_set_that_ended_undrawn_moves_on_the_frame_it_is_drawn() {
     assert_eq!(slot(&app, prop).start_ms, now(&app));
 }
 
+/// The impact handler asks for Stand again as Stand ends (`0x70b861`), so a Stand that stops plays
+/// over; the destruction handler asks for nothing (`0x70b809`) and holds its last pose.
+#[test]
+fn an_impact_sets_stand_plays_over_at_its_end() {
+    for (role, chain, replays) in [(SetRole::Impact, 2, true), (SetRole::Destruction, 1, false)] {
+        let (mut app, building) = chain_app();
+        let (prop, _) = spawn_prop(&mut app, building, role, false);
+        app.update();
+        for _ in 0..chain {
+            run_to_end(&mut app, prop);
+        }
+        let stand = slot(&app, prop);
+        assert_eq!(stand.anim_id, STAND, "{role:?}");
+        run_to_end(&mut app, prop);
+        assert_eq!(slot(&app, prop).anim_id, STAND, "{role:?}");
+        let start = if replays { now(&app) } else { stand.start_ms };
+        assert_eq!(slot(&app, prop).start_ms, start, "{role:?}");
+    }
+}
+
 #[test]
 fn a_doodad_of_no_building_still_rolls_its_variation_at_each_pass_end() {
     let (mut app, building) = chain_app();

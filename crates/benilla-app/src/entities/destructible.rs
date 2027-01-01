@@ -186,12 +186,8 @@ impl SetRole {
             SetRole::Ambient => (finished != CUSTOM1).then_some(CUSTOM1),
             // `0x70b800`: anything but Stand settles to Stand.
             SetRole::Destruction => (finished != STAND).then_some(STAND),
-            // `0x70b830`: Custom0 moves on to Custom1, the rest settle to Stand.
-            SetRole::Impact => match finished {
-                CUSTOM0 => Some(CUSTOM1),
-                STAND => None,
-                _ => Some(STAND),
-            },
+            // `0x70b830`: Custom0 moves on to Custom1, the rest to Stand, a Stand that ended too.
+            SetRole::Impact => Some(if finished == CUSTOM0 { CUSTOM1 } else { STAND }),
             // `0x70b8b0`: Custom0 and Custom1 move on to Custom2, which settles to Stand.
             SetRole::Moved => match finished {
                 CUSTOM0 | CUSTOM1 => Some(CUSTOM2),
@@ -884,7 +880,7 @@ pub(crate) mod tests {
             (Ambient, CUSTOM1, None),
             (Impact, CUSTOM0, Some(CUSTOM1)),
             (Impact, CUSTOM1, Some(STAND)),
-            (Impact, STAND, None),
+            (Impact, STAND, Some(STAND)),
             (Moved, CUSTOM0, Some(CUSTOM2)),
             (Moved, CUSTOM1, Some(CUSTOM2)),
             (Moved, CUSTOM2, Some(STAND)),
@@ -1055,7 +1051,11 @@ pub(crate) mod tests {
     fn each_role_plays_the_reference_chain() {
         let chain = |role: SetRole| {
             let mut seq = vec![role.first()];
-            while let Some(n) = role.next(*seq.last().unwrap()) {
+            // Settled where nothing follows, or a Stand follows itself.
+            while let Some(n) = role.next(seq[seq.len() - 1]) {
+                if n == seq[seq.len() - 1] {
+                    break;
+                }
                 seq.push(n);
                 assert!(seq.len() < 8, "{role:?} never settles: {seq:?}");
             }
