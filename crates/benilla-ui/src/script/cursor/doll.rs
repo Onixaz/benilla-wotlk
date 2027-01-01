@@ -88,14 +88,14 @@ pub(super) fn pickup_inventory_item(model: &mut crate::script::ModelGuard<'_>, i
             if held.count.is_some() {
                 return false;
             }
+            // A locked item in the slot refuses the swap first, the cursor as it was (`0x5e8976`).
+            if is_inventory_item_locked(model, id) {
+                return false;
+            }
             // A misfit takes the auto-equip path, the server picking the slot (`0x5e89f3`); every
             // item fits a bank bag slot.
             if !super::bag_verbs::fits_slot(model, &held, id) {
                 return auto_equip_cursor_item(model);
-            }
-            // A locked item in the slot refuses the swap, the cursor as it was (`0x5e8976`).
-            if is_inventory_item_locked(model, id) {
-                return false;
             }
             // The swap runs (`0x5e89c0`), then the slot's item locks whatever it did (`0x5e89c7`).
             crate::script::container::swap_held(model, &held, EQUIPMENT_BAG, id);
@@ -179,9 +179,9 @@ pub(super) fn cursor_can_go_in_slot(model: &Model, id: u32) -> bool {
 }
 
 /// `AutoEquipCursorItem()`, a click or drop on the doll's model (`PaperDollFrame.lua:31-35`): a
-/// whole stack from a bag becomes `CMSG_AUTOEQUIP_ITEM`: the server picks the slot and swaps
-/// the displaced piece back (`ItemHandler.cpp:138-228`); an item off the doll's 23 slots goes back
-/// with nothing sent (`0x6dfcf3`); a split stays held. Returns whether to repaint.
+/// whole stack from a bag becomes `CMSG_AUTOEQUIP_ITEM` (`0x6dfc40`, `0x6dfe89`); an item off the
+/// doll's 23 slots goes back with nothing sent (`0x6dfcf3`); a split stays held. Returns whether
+/// to repaint.
 pub(crate) fn auto_equip_cursor_item(model: &mut crate::script::ModelGuard<'_>) -> bool {
     auto_equip_held(model, false)
 }
@@ -189,13 +189,17 @@ pub(crate) fn auto_equip_cursor_item(model: &mut crate::script::ModelGuard<'_>) 
 /// [`auto_equip_cursor_item`], `suppress` skipping the record's bind arm (`0x6dfd7c`).
 fn auto_equip_held(model: &mut crate::script::ModelGuard<'_>, suppress: bool) -> bool {
     match model.cursor.clone() {
+        // An item off the doll's 23 worn/bag slots goes back (`0x6dfcf3`); the vault and keyring
+        // slots (40-67, 87-118) take the auto-equip arm below.
         Some(CursorPayload::Item(item))
             if item.bag == EQUIPMENT_BAG && (1..=23).contains(&item.slot) =>
         {
             clear_cursor(model);
             true
         }
-        Some(CursorPayload::Item(item)) if item.bag >= 0 && item.count.is_none() => {
+        Some(CursorPayload::Item(item))
+            if (item.bag >= 0 || item.bag == EQUIPMENT_BAG) && item.count.is_none() =>
+        {
             let gate =
                 crate::script::read_live(|l| l.auto_equip_gate(item.bag, item.slot)).flatten();
             #[cfg(any(test, feature = "fixtures"))]
@@ -606,6 +610,30 @@ mod tests {
         assert!(s.cursor_item().is_none());
         assert!(s.waiting_moves().is_empty());
         assert_eq!(s.waiting_autoequips(), vec![(0, 1)]);
+    }
+
+    /// A locked target refuses before the slot check (`0x5e8976` before `0x5e8991`): a misfit on
+    /// a locked slot does nothing and keeps the cursor, sending no auto-equip.
+    #[test]
+    fn a_misfit_on_a_locked_slot_is_refused_before_its_fit_is_asked() {
+        let mut s = UiScript::new().unwrap();
+        let mut slots = doll_slots();
+        let mut neck = slots[1].clone().unwrap();
+        neck.item_id = 986;
+        neck.locked = true;
+        neck.equip = crate::script::EquipFacts::inventory(2);
+        slots[2] = Some(neck);
+        s.set_inventory_slots(slots);
+        s.set_container(0, Some(one_fitting_bag_item()));
+        s.run("PickupContainerItem(0, 1)").unwrap();
+
+        assert!(
+            !s.eval::<bool>("return PickupInventoryItem(2)").unwrap(),
+            "the locked slot refuses the drop"
+        );
+        assert!(s.cursor_item().is_some(), "the cursor stays held");
+        assert!(s.waiting_moves().is_empty());
+        assert!(s.waiting_autoequips().is_empty());
     }
 
     /// A worn item dropped on a slot it does not fit goes back, with nothing sent.

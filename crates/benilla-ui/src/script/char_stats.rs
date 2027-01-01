@@ -796,6 +796,7 @@ impl InvSlotView {
             // `INVTYPE_BAG` marks a container. The bank vault is past the `0x16` short-circuit, so
             // only `Some` versus `None` matters.
             contents_count: (slot.equip.inventory_type == 18).then_some(0),
+            equip: slot.equip,
             ..Default::default()
         }
     }

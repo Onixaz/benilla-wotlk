@@ -452,7 +452,8 @@ pub use inspect::{InspectView, UnitReach};
 pub use instance::{InstanceLock, MapRecordView};
 pub use item_scaling::{ScalingDistributionView, ScalingTables, ScalingValuesView};
 pub use item_slot::{
-    can_go_in_slot, equip_bypass_matches, EquipBypass, EquipFacts, INVENTORY_TYPE_SLOTS,
+    can_equip_in_slot, can_go_in_slot, class_mask_admits, equip_bypass_matches, race_mask_admits,
+    EquipBypass, EquipFacts, INVENTORY_TYPE_SLOTS,
 };
 pub use item_stats::equip_loc_token;
 pub use item_stats::{

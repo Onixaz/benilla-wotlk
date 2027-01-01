@@ -1,7 +1,7 @@
 //! The client's equip slot check (`0x7082b0`) and the inventory-type slot table it reads
 //! (`0xa2d288`).
 
-use super::item_stats::{player_req, ReqFields};
+use super::item_stats::{player_req, ItemTemplateView, ReqFields};
 
 /// Inventory type to 0-based slot bits (`0xa2d288`): bit `slot` is set for each slot the type
 /// fits.
@@ -10,15 +10,16 @@ pub const INVENTORY_TYPE_SLOTS: [u32; 29] = [
     7864320, 262144, 16, 98304, 98304, 65536, 0, 131072, 131072, 0, 131072,
 ];
 
-/// One item's equip-check facts from its template: class, subclass, `InventoryType` and template
-/// flags, the four values the slot check (`0x7082b0`) reads.
+/// One item's slot-check facts (`0x7082b0`): class, subclass and `InventoryType` off its
+/// `Item.dbc` row (`0x7082dc`-`0x7082f6`), flags off its cached record (`0x708364`, `0x70838e`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EquipFacts {
     pub class: u32,
     pub subclass: u32,
     pub inventory_type: u32,
     pub flags: u32,
-    /// The item's template is known; a missing record answers no slot (`0x7082d8`, `0x70832e`).
+    /// Both the `Item.dbc` row and the cached record are present; either missing answers no slot
+    /// (`0x7082d8`, `0x7082e4`, `0x7082ec`, `0x7082fe`).
     pub known: bool,
     /// The item object is a container holding at least one item (`0x6d4a2f`-`0x6d4a64`).
     pub container_items: bool,
@@ -38,7 +39,8 @@ impl EquipFacts {
         }
     }
 
-    /// Facts from an item template's fields.
+    /// Facts a test or fixture states directly: the `Item.dbc` row's three values and the cached
+    /// record's flags.
     pub const fn new(class: u32, subclass: u32, inventory_type: u32, flags: u32) -> Self {
         Self {
             class,
@@ -79,6 +81,83 @@ pub fn equip_bypass_matches(spell: EquipBypass, class: u32, subclass: u32, slot:
         spell.inventory_type_mask & 1u32.wrapping_shl(inv as u32) != 0
             && INVENTORY_TYPE_SLOTS[inv] & 1u32.wrapping_shl(slot) != 0
     })
+}
+
+/// `0x5e9250`'s race and class mask walk: `rows` are `(id, considered)` in table order, a race row
+/// with flags bit 0 skipped (`0x5e9320`); a zero or one-bit mask names one row and the player must
+/// be it, else a mask naming every row passes and any other needs the player's row named.
+fn mask_admits(mask: u32, player: u32, rows: impl Iterator<Item = (u32, bool)>) -> bool {
+    let single = mask & mask.wrapping_sub(1) == 0;
+    let (mut all_named, mut matched, mut mismatched) = (true, false, false);
+    for (id, considered) in rows {
+        if !considered {
+            continue;
+        }
+        let named = mask & 1u32.wrapping_shl(id.wrapping_sub(1)) != 0;
+        if single {
+            if named && id != player {
+                mismatched = true;
+            }
+        } else if !named {
+            all_named = false;
+        } else if id == player {
+            matched = true;
+        }
+    }
+    if single {
+        !mismatched
+    } else {
+        all_named || matched
+    }
+}
+
+/// [`mask_admits`] over `ChrRaces.dbc` rows `(id, flags)` (`0x5e9303`, `0x5e9463`).
+pub fn race_mask_admits(mask: u32, player: u32, rows: impl Iterator<Item = (u32, u32)>) -> bool {
+    mask_admits(mask, player, rows.map(|(id, flags)| (id, flags & 1 == 0)))
+}
+
+/// [`mask_admits`] over `ChrClasses.dbc` row ids (`0x5e935c`, `0x5e94db`).
+pub fn class_mask_admits(mask: u32, player: u32, classes: impl Iterator<Item = u32>) -> bool {
+    mask_admits(mask, player, classes.map(|id| (id, true)))
+}
+
+/// The equip-slot usability check (`0x5e9250`) for the cached record `v` in 0-based `slot`: the
+/// active player, level, proficiency, the off-hand dual-wield test for types 13 and 22, the race
+/// and class masks and reputation; required skill, spell, honor rank and city rank are not read.
+pub fn can_equip_in_slot(v: &ItemTemplateView, slot: u32, req: &impl ReqFields) -> bool {
+    if !req.has_player() {
+        return false;
+    }
+    // `0x5e9284`-`0x5e9298`: a required level of 2 or more over the player's refuses.
+    if v.required_level > 1 && v.required_level > req.level() {
+        return false;
+    }
+    // `0x5e929a`-`0x5e92b7`: a class below 17's known proficiency must carry the subclass bit.
+    if v.class < 17 {
+        if let Some(mask) = req.proficiency(v.class) {
+            if mask != 0 && mask & 1u32.wrapping_shl(v.subclass) == 0 {
+                return false;
+            }
+        }
+    }
+    // `0x5e92b9`-`0x5e92d5`: one-handers and off-hand weapons need Dual Wield in the off hand.
+    if slot == 0x10 && matches!(v.inventory_type, 13 | 22) && !req.can_dual_wield() {
+        return false;
+    }
+    // `0x5e92df`-`0x5e9539`: the allowable race and class masks over their DBC rows.
+    if !req.race_admits(v.allowable_race as u32, req.race_id()) {
+        return false;
+    }
+    if !req.class_admits(v.allowable_class as u32, req.class_id()) {
+        return false;
+    }
+    // `0x5e953b`-`0x5e9555`: reputation alone; no required-skill, spell, honor or city-rank leg.
+    if v.required_rep_faction != 0
+        && u32::from(req.rep_rank(v.required_rep_faction)) < v.required_rep_rank
+    {
+        return false;
+    }
+    true
 }
 
 /// The equip slot check (`0x7082b0`): 0-based `slot` (-1 is the ammo slot), `has_relic_slot` the
@@ -144,9 +223,9 @@ pub(crate) fn item_fits_slot(facts: EquipFacts, slot: i32) -> bool {
     item_can_go_in_slot(facts, slot)
 }
 
-/// A cursor item's facts for the slot validation: the record's fields read by entry at the call
-/// (`0x7082d3`) and its object's contents counted at the call (`0x6d4a54`); with no view lent the
-/// item's carried facts stand.
+/// A cursor item's facts for the slot validation: the `Item.dbc` row and cached record read by
+/// entry at the call (`0x7082d3`, `0x7082dc`-`0x7082f6`) and its object's contents counted at the
+/// call (`0x6d4a54`, `0x6d4a25`); with no view lent the item's carried facts stand.
 fn cursor_facts(model: &super::Model, item: &super::CursorItem) -> EquipFacts {
     let stored = item.equip;
     let mut facts = match super::read_live(|l| l.item_equip_facts(item.item_id)) {
@@ -159,7 +238,8 @@ fn cursor_facts(model: &super::Model, item: &super::CursorItem) -> EquipFacts {
     } else {
         match super::read_live(|l| l.item_object_container_items(item.guid)) {
             Some(Some(Some(has))) => has,
-            Some(Some(None)) => false,
+            // The held item's object is not in the world: no slot validation (`0x6d4a25`-`0x6d4a2c`).
+            Some(Some(None)) => return EquipFacts::default(),
             _ => stored.container_items,
         }
     };
@@ -188,6 +268,7 @@ pub(crate) fn cursor_fits_slot(model: &super::Model, item: &super::CursorItem, s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::script::PlayerReqState;
 
     /// Titan's Grip (`0x7082b0` bypass list): class 2, subclass mask `0xa1b3`, inventory types
     /// 21 and 22 whose table rows carry both hands.
@@ -301,6 +382,131 @@ mod tests {
         ] {
             assert!(!fits(two_hand, 0x10, Some(spell)), "{name} opens nothing");
         }
+    }
+
+    /// `0x5e9250`'s dual-wield leg: one-handers (type 13) and off-hand weapons (type 22) need a
+    /// dual-wield spell in the off-hand slot alone (`0x5e92b9`-`0x5e92d5`).
+    #[test]
+    fn the_equip_usable_check_gates_one_and_off_hand_weapons_on_dual_wield() {
+        let item = |inv| ItemTemplateView {
+            class: 2,
+            subclass: 7,
+            inventory_type: inv,
+            allowable_class: -1,
+            allowable_race: -1,
+            ..Default::default()
+        };
+        let req = |dual| PlayerReqState {
+            level: 60,
+            class_id: 1,
+            race_id: 1,
+            can_dual_wield: dual,
+            ..Default::default()
+        };
+        for inv in [13u32, 22] {
+            assert!(
+                !can_equip_in_slot(&item(inv), 0x10, &req(false)),
+                "type {inv} off hand without Dual Wield"
+            );
+            assert!(
+                can_equip_in_slot(&item(inv), 0x10, &req(true)),
+                "type {inv} off hand with Dual Wield"
+            );
+            assert!(
+                can_equip_in_slot(&item(inv), 0x0f, &req(false)),
+                "type {inv} main hand needs no spell"
+            );
+        }
+        for inv in [14u32, 17, 21, 23] {
+            assert!(
+                can_equip_in_slot(&item(inv), 0x10, &req(false)),
+                "type {inv} takes no dual-wield gate"
+            );
+        }
+    }
+
+    /// `0x5e9250` reads level, proficiency, race/class masks and reputation; required skill,
+    /// spell, honor rank and city rank are not among its legs (`0x5e956b` ends it).
+    #[test]
+    fn the_equip_usable_check_ignores_skill_spell_and_rank_requirements() {
+        let item = ItemTemplateView {
+            class: 2,
+            subclass: 7,
+            inventory_type: 13,
+            allowable_class: -1,
+            allowable_race: -1,
+            required_level: 60,
+            required_skill: 197,
+            required_skill_rank: 300,
+            required_spell: 1234,
+            required_honor_rank: 5,
+            required_city_rank: 3,
+            ..Default::default()
+        };
+        let req = PlayerReqState {
+            level: 60,
+            class_id: 1,
+            race_id: 1,
+            can_dual_wield: true,
+            ..Default::default()
+        };
+        assert!(
+            can_equip_in_slot(&item, 0x10, &req),
+            "the four unused legs do not refuse"
+        );
+        assert!(
+            !can_equip_in_slot(
+                &ItemTemplateView {
+                    required_level: 61,
+                    ..item.clone()
+                },
+                0x0f,
+                &req
+            ),
+            "level"
+        );
+        assert!(
+            !can_equip_in_slot(
+                &ItemTemplateView {
+                    required_rep_faction: 72,
+                    required_rep_rank: 5,
+                    ..item.clone()
+                },
+                0x0f,
+                &req
+            ),
+            "reputation"
+        );
+        let mut low_prof = req.clone();
+        low_prof.proficiency.insert(2, 1 << 6);
+        assert!(
+            !can_equip_in_slot(&item, 0x0f, &low_prof),
+            "proficiency subclass bit"
+        );
+        let mut wrong_race = req.clone();
+        wrong_race.race_rows = vec![(1, 0), (2, 0)];
+        wrong_race.race_id = 2;
+        assert!(
+            !can_equip_in_slot(
+                &ItemTemplateView {
+                    allowable_race: 1,
+                    ..item.clone()
+                },
+                0x0f,
+                &wrong_race
+            ),
+            "race mask"
+        );
+        // A race row with flags bit 0 set is skipped (`0x5e9320`), so its bit refuses nothing.
+        wrong_race.race_rows = vec![(1, 1), (2, 0)];
+        assert!(can_equip_in_slot(
+            &ItemTemplateView {
+                allowable_race: 1,
+                ..item
+            },
+            0x0f,
+            &wrong_race
+        ));
     }
 
     /// The slot table and the relic equality answer as the client's fixed masks do.

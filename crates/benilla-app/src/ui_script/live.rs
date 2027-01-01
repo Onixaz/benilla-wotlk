@@ -154,6 +154,8 @@ pub(crate) struct LiveView<'w, 's> {
     mover: Query<'w, 's, &'static crate::net::Guid, With<crate::net::ActiveMover>>,
     /// `ChrClasses.dbc`, the pet book's token and the requirement state's class flags.
     classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
+    /// `ChrRaces.dbc`, the equip usability mask walk's race rows (`0x5e9250`).
+    races: Option<Res<'w, crate::entities::CharCreate>>,
     /// The rune table, which only the handlers and the regen tick write.
     runes: Option<Res<'w, crate::ui_rune::Runes>>,
     /// The rune costs and cost modifiers the cooldown read's rune leg takes (`0x807c37`).
@@ -2972,9 +2974,11 @@ impl LiveState for LiveView<'_, '_> {
 
     fn item_equip_facts(&self, entry: u32) -> Option<Option<benilla_ui::script::EquipFacts>> {
         let items = self.items.as_deref()?;
-        Some(items.template_cached(entry).map(|t| {
-            benilla_ui::script::EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags)
-        }))
+        let icons = self.containers.as_ref()?.icons()?;
+        Some(Some(crate::ui_items::equip_facts(
+            items.template_cached(entry).map(|t| t.flags),
+            icons.item_dbc.get(&entry),
+        )))
     }
 
     fn item_object_container_items(&self, guid: u64) -> Option<Option<bool>> {
@@ -3148,6 +3152,28 @@ impl LiveState for LiveView<'_, '_> {
             class,
             subclass,
             slot,
+        ))
+    }
+
+    fn equip_race_admits(&self, mask: u32, race: u32) -> Option<bool> {
+        let races = self.races.as_deref()?;
+        Some(benilla_ui::script::race_mask_admits(
+            mask,
+            race,
+            races
+                .0
+                .race_rows()
+                .iter()
+                .map(|r| (u32::from(r.id), r.flags)),
+        ))
+    }
+
+    fn equip_class_admits(&self, mask: u32, class: u32) -> Option<bool> {
+        let classes = self.classes.as_deref()?;
+        Some(benilla_ui::script::class_mask_admits(
+            mask,
+            class,
+            classes.0.names().iter().map(|n| n.id),
         ))
     }
 

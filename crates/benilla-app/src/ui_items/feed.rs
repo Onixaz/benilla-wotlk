@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use benilla_protocol::ItemInfo;
-use benilla_ui::script::{ContainerSlot, EquipFacts};
+use benilla_ui::script::ContainerSlot;
 
 use crate::entities::{ItemDisplays, FALLBACK_ITEM_ICON};
 use crate::items::Items;
@@ -931,7 +931,7 @@ pub(super) fn resolve_slot(
         already_bound,
         enchants: enchant_lines,
         duration_ms,
-        equip: EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags)
+        equip: super::equip_facts(Some(t.flags), icons.and_then(|i| i.item_dbc.get(&entry)))
             .container_with_items(objects.object(guid).is_some_and(super::container_has_items)),
         bar_placeable: t.placeable_on_action_bar(),
         cooldown: t.use_spell.and_then(|u| {

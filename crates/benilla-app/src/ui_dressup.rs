@@ -224,7 +224,10 @@ impl DressUpRoom {
             }
             return None;
         }
-        let facts = EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags);
+        let facts = crate::ui_items::equip_facts(
+            Some(t.flags),
+            cat.icons.and_then(|i| i.item_dbc.get(&entry)),
+        );
         let (display_id, inventory_type) = (t.display_info_id, t.inventory_type as u8);
         let item = CharEnumItem {
             display_id,
@@ -249,7 +252,8 @@ impl DressUpRoom {
         facts: EquipFacts,
         cat: &DressUpCatalogs<'_>,
     ) -> usize {
-        let inv = facts.inventory_type;
+        // The hand switch reads the cached record's `InventoryType` (`0x59850d`), not `Item.dbc`'s.
+        let inv = u32::from(item.inventory_type);
         let off_fits = |f: EquipFacts| can_go_in_slot(f, 0x10, false, cat.equip_bypass);
         let hand = if inv == 13 {
             let blocked = match self.main_hand {
@@ -315,7 +319,7 @@ impl DressUpRoom {
         if hand == 15 {
             if let Some(off) = self.off_hand {
                 if !hands_pair(
-                    facts.inventory_type as u8,
+                    item.inventory_type,
                     off.item.inventory_type,
                     dual,
                     true,
@@ -340,7 +344,7 @@ impl DressUpRoom {
             if let Some(main) = self.main_hand {
                 if !hands_pair(
                     main.item.inventory_type,
-                    facts.inventory_type as u8,
+                    item.inventory_type,
                     dual,
                     main.id != 0,
                     main.facts,
@@ -380,7 +384,10 @@ impl DressUpRoom {
             if !is_hand_item(t.inventory_type) || t.display_info_id == 0 {
                 continue;
             }
-            let facts = EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags);
+            let facts = crate::ui_items::equip_facts(
+                Some(t.flags),
+                cat.icons.and_then(|i| i.item_dbc.get(&entry)),
+            );
             self.place_hand(hand, entry, own.equipment[slot as usize], facts, cat);
         }
         // `0x598be9`-`0x598c4d`: the hand structs come from the visible main and off hand, or
@@ -399,7 +406,10 @@ impl DressUpRoom {
                     let t = items.template_cached(entry)?;
                     (t.class != 0).then(|| HandItem {
                         item: own.equipment[slot as usize],
-                        facts: EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags),
+                        facts: crate::ui_items::equip_facts(
+                            Some(t.flags),
+                            cat.icons.and_then(|i| i.item_dbc.get(&entry)),
+                        ),
                         id: if kept { entry } else { 0 },
                     })
                 });
@@ -1361,6 +1371,20 @@ mod tests {
         items.insert_template(1550, Some(worn("First Greatsword", 5550, 17)));
         items.insert_template(1551, Some(worn("Second Greatsword", 5551, 17)));
         let store = player(&[]);
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
+        );
+        for entry in [1550u32, 1551] {
+            displays.item_dbc.insert(
+                entry,
+                benilla_formats::ItemDbcRow {
+                    class: 2,
+                    subclass: 8,
+                    inventory_type: 17,
+                    ..Default::default()
+                },
+            );
+        }
         let tg = |class: u32, subclass: u32, slot: u32| class == 2 && subclass == 8 && slot == 16;
         let none = |_: u32, _: u32, _: u32| false;
         for (bypass, keep_both) in [
@@ -1372,7 +1396,7 @@ mod tests {
                 commands: &cmds,
                 spells: None,
                 enchants: None,
-                icons: None,
+                icons: Some(&displays),
                 glows: None,
                 can_dual_wield: false,
                 equip_bypass: bypass,

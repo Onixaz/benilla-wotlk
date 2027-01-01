@@ -1847,6 +1847,18 @@ pub trait LiveState {
         None
     }
 
+    /// Whether `0x5e9250`'s `ChrRaces.dbc` mask walk admits `race` under `mask`; `None` where no
+    /// view lends the table.
+    fn equip_race_admits(&self, _mask: u32, _race: u32) -> Option<bool> {
+        None
+    }
+
+    /// Whether `0x5e9250`'s `ChrClasses.dbc` mask walk admits `class` under `mask`; `None` where
+    /// no view lends the table.
+    fn equip_class_admits(&self, _mask: u32, _class: u32) -> Option<bool> {
+        None
+    }
+
     /// `CurrencyTypes.dbc` and `CurrencyCategory.dbc`, `None` before they load.
     fn currency_catalog(&self) -> Option<&super::CurrencyCatalogView> {
         None

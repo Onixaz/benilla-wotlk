@@ -6,8 +6,9 @@ use std::collections::{BTreeSet, HashMap};
 use benilla_formats::{SpellCatalog, SpellDisplay};
 use benilla_protocol::field::{
     player_visible_item_entry_field, FIELD_CONTAINER_NUM_SLOTS, FIELD_CONTAINER_SLOT_1,
-    FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_PLAYER_BYTES, FIELD_PLAYER_INV_SLOT_HEAD,
-    FIELD_UNIT_BYTES_0, FIELD_UNIT_DISPLAYID, FIELD_UNIT_LEVEL, FIELD_UNIT_NATIVEDISPLAYID,
+    FIELD_OBJECT_ENTRY, FIELD_OBJECT_TYPE, FIELD_PLAYER_BANK_SLOT_1, FIELD_PLAYER_BYTES,
+    FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_KEYRING_SLOT_1, FIELD_UNIT_BYTES_0,
+    FIELD_UNIT_DISPLAYID, FIELD_UNIT_LEVEL, FIELD_UNIT_NATIVEDISPLAYID,
 };
 use benilla_protocol::messages::{ItemInfo, ObjectFields};
 use benilla_ui::script::{DressUpIntent, LiveState, UiScript};
@@ -51,6 +52,33 @@ fn record(entry: u32, kind: Kind) -> ItemInfo {
         display_info_id: entry * 10,
         ..test_template(&format!("Item {entry}"))
     }
+}
+
+/// The `Item.dbc` row `kind` names: class, subclass and `InventoryType`.
+fn dbc_row(kind: Kind) -> benilla_formats::ItemDbcRow {
+    benilla_formats::ItemDbcRow {
+        class: kind.0 as u8,
+        subclass: kind.1 as u8,
+        inventory_type: kind.2 as u8,
+        ..Default::default()
+    }
+}
+
+/// Put `entry`'s `Item.dbc` row in the world, as the loaded catalog holds it.
+fn add_row(app: &mut App, entry: u32, kind: Kind) {
+    if app
+        .world()
+        .get_resource::<crate::entities::ItemDisplays>()
+        .is_none()
+    {
+        app.insert_resource(crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(HashMap::new()),
+        ));
+    }
+    app.world_mut()
+        .resource_mut::<crate::entities::ItemDisplays>()
+        .item_dbc
+        .insert(entry, dbc_row(kind));
 }
 
 /// A spell's `(effects, item class, subclass mask, inventory-type mask)`.
@@ -127,6 +155,7 @@ impl Hands {
             app.world_mut()
                 .resource_mut::<Items>()
                 .insert_template(entry, Some(record(entry, kind)));
+            add_row(&mut app, entry, kind);
         }
         app.insert_non_send_resource(UiScript::new().unwrap());
         Self { app, rx }
@@ -143,6 +172,14 @@ impl Hands {
 
     fn eval(&mut self, chunk: &str) -> String {
         with_live_world(self.app.world_mut(), |s| s.eval::<String>(chunk).unwrap()).unwrap()
+    }
+
+    /// The held item's entry and equip facts.
+    fn cursor_item(&self) -> Option<benilla_ui::script::CursorItem> {
+        self.app
+            .world()
+            .non_send_resource::<UiScript>()
+            .cursor_item()
     }
 
     /// `CursorCanGoInSlot` of the main and the off hand for the held item.
@@ -307,8 +344,18 @@ fn the_flyout_lists_the_other_hands_weapons_only_with_the_spell() {
              out[#out + 1] = format('%x=%d', at, id) end table.sort(out) return table.concat(out, ' ')"
         ))
     };
-    let plain = ["100010=301 300001=300 300003=303", "300002=302 300004=304"];
+    let plain = ["100010=301 300001=300 300003=303", "300004=304"];
     assert_eq!([list(&mut h, 16), list(&mut h, 17)], plain);
+    // Titan's Grip opens the off hand to two-handers; the off-hand sword still needs Dual Wield
+    // (`0x5e92b9`-`0x5e92d5`).
+    h.know(&[TITANS_GRIP]);
+    assert_eq!(
+        [list(&mut h, 16), list(&mut h, 17)],
+        [
+            "100010=301 300001=300 300002=302 300003=303",
+            "100010=301 300001=300 300004=304",
+        ]
+    );
     h.know(&[TITANS_GRIP, DUAL_WIELD]);
     assert_eq!(
         [list(&mut h, 16), list(&mut h, 17)],
@@ -348,8 +395,11 @@ fn dressed(h: &mut Hands, steps: &str) -> (u32, u32) {
 fn room(worn: &[(u8, u32, Kind)], tries: &[(u32, Kind)], spells: &[u32]) -> Hands {
     let mut h = Hands::holding(worn);
     for &(entry, kind) in tries {
-        let mut items = h.app.world_mut().resource_mut::<Items>();
-        items.insert_template(entry, Some(record(entry, kind)));
+        h.app
+            .world_mut()
+            .resource_mut::<Items>()
+            .insert_template(entry, Some(record(entry, kind)));
+        add_row(&mut h.app, entry, kind);
     }
     h.know(spells);
     h
@@ -628,6 +678,15 @@ fn the_shipped_spell_opens_the_off_hand_from_its_learn_to_its_unlearn() {
     let Some((mut rig, rx)) = login else {
         return;
     };
+    if let Some(mut displays) = rig
+        .app
+        .world_mut()
+        .get_resource_mut::<crate::entities::ItemDisplays>()
+    {
+        for &(_, entry, kind) in &held {
+            displays.item_dbc.insert(entry, dbc_row(kind));
+        }
+    }
     let ask = |rig: &mut crate::ui_script::characterization_tests::Rig, chunk: &str| {
         let chunk = format!(
             "{chunk} return (CursorCanGoInSlot(16) and 'M' or '') .. (CursorCanGoInSlot(17) and 'O' or '')"
@@ -685,6 +744,171 @@ fn a_record_landing_while_the_item_is_held_opens_its_slots() {
         "the record landed: the off hand opens"
     );
     assert_eq!(h.eval("return tostring(CursorHasItem())"), "1");
+}
+
+/// The slot check reads class, subclass and `InventoryType` from the `Item.dbc` row
+/// (`0x7082dc`-`0x7082f6`), never the cached record's copy, and the flags from the cached record
+/// (`0x708364`, `0x70838e`).
+#[test]
+fn the_slot_check_reads_item_dbc_for_type_and_the_record_for_flags() {
+    let mut h = Hands::holding(&[(PACK, 300, GREATSWORD)]);
+    h.app
+        .world_mut()
+        .resource_mut::<crate::entities::ItemDisplays>()
+        .item_dbc
+        .insert(300, dbc_row(ONE_HANDER));
+    h.lua("PickupContainerItem(0, 1)");
+    assert_eq!(
+        h.hands(),
+        (true, true),
+        "the Item.dbc type 13 fills both hands with no spell"
+    );
+    h.app
+        .world_mut()
+        .resource_mut::<crate::entities::ItemDisplays>()
+        .item_dbc
+        .insert(300, dbc_row(GREATSWORD));
+    h.know(&[TITANS_GRIP]);
+    assert_eq!(h.hands(), (true, true), "type 17 with the spell");
+    h.app
+        .world_mut()
+        .resource_mut::<Items>()
+        .insert_template(300, Some(record(300, (2, 8, 17, 0x4000_0000))));
+    assert_eq!(
+        h.hands(),
+        (true, false),
+        "0x40000000 on the cached record refuses the off hand"
+    );
+}
+
+/// A missing `Item.dbc` row answers no slot (`0x7082e4`, `0x7082ec`, `0x7082fe`), whatever the
+/// cached record says and however high the slot.
+#[test]
+fn a_missing_item_dbc_row_refuses_every_slot() {
+    let mut h = Hands::holding(&[(PACK, 300, GREATSWORD)]);
+    h.know(&[TITANS_GRIP]);
+    h.lua("PickupContainerItem(0, 1)");
+    assert_eq!(h.hands(), (true, true));
+    h.app
+        .world_mut()
+        .resource_mut::<crate::entities::ItemDisplays>()
+        .item_dbc
+        .remove(&300);
+    assert_eq!(h.hands(), (false, false), "no row: no slot");
+    assert_eq!(
+        h.eval("return CursorCanGoInSlot(40) and 'Y' or 'N'"),
+        "N",
+        "nor the vault slot"
+    );
+}
+
+/// The bank vault and keyring slots picked up through `PickupInventoryItem` send the player-array
+/// slot one below their live id both ways: slot 40 is wire 39, slot 87 is wire 86 (`0x5e89c0`,
+/// `0x6dfb68`-`0x6dfc04`), and a misfit off the vault auto-equips from wire 39 (`0x6dfe89`).
+#[test]
+fn the_vault_and_keyring_send_their_array_slots_both_ways() {
+    const RING: Kind = (4, 0, 11, 0);
+    let mut h = Hands::holding(&[(PACK, 310, RING), (PACK + 3, 311, RING)]);
+    h.app.init_non_send_resource::<crate::ui_bank::BankOpen>();
+    h.app
+        .world_mut()
+        .non_send_resource_mut::<crate::ui_bank::BankOpen>()
+        .banker = Some(0x99);
+    let mut pairs = Vec::new();
+    // Bank vault slots 0..2 are player 39..41 (live ids 40..42); keyring slots 0..1 are 86..87
+    // (live ids 87..88).
+    for (i, entry) in [400u32, 402, 404, 405].into_iter().enumerate() {
+        let g = guid(entry);
+        let at = FIELD_PLAYER_BANK_SLOT_1 + 2 * i as u16;
+        pairs.extend([(at, g as u32), (at + 1, (g >> 32) as u32)]);
+    }
+    for (i, entry) in [401u32, 403].into_iter().enumerate() {
+        let g = guid(entry);
+        let at = FIELD_PLAYER_KEYRING_SLOT_1 + 2 * i as u16;
+        pairs.extend([(at, g as u32), (at + 1, (g >> 32) as u32)]);
+    }
+    let me = {
+        let world = h.app.world_mut();
+        let mut q = world.query_filtered::<Entity, With<SelfPlayer>>();
+        q.single(world).unwrap()
+    };
+    h.app
+        .world_mut()
+        .entity_mut(me)
+        .get_mut::<ObjectStore>()
+        .unwrap()
+        .0
+        .merge(ObjectFields::from_pairs(&pairs));
+    for (entry, kind) in [
+        (400u32, RING),
+        (401, RING),
+        (402, RING),
+        (403, RING),
+        (404, RING),
+        (405, (1, 0, 18, 0)),
+    ] {
+        let fields =
+            ObjectFields::from_pairs(&[(FIELD_OBJECT_TYPE, 0x3), (FIELD_OBJECT_ENTRY, entry)]);
+        test_spawn_item(h.app.world_mut(), guid(entry), fields, false);
+        h.app
+            .world_mut()
+            .resource_mut::<Items>()
+            .insert_template(entry, Some(record(entry, kind)));
+        add_row(&mut h.app, entry, kind);
+    }
+    // Backpack -> bank vault slot 40 (wire 39).
+    h.lua("PickupContainerItem(0, 1) PickupInventoryItem(40)");
+    assert_eq!(h.sent(), ["SwapInvItem { src_slot: 23, dst_slot: 39 }"]);
+    assert_eq!(h.eval("return tostring(CursorHasItem())"), "nil");
+    // Bank vault slot 41 (wire 40) -> ring finger 11 (wire 10).
+    h.lua("PickupInventoryItem(41)");
+    assert_eq!(h.cursor_item().map(|i| i.item_id), Some(402));
+    h.lua("PickupInventoryItem(11)");
+    assert_eq!(h.sent(), ["SwapInvItem { src_slot: 40, dst_slot: 10 }"]);
+    // A misfit off the vault slot 42 auto-equips from wire 41.
+    h.lua("PickupInventoryItem(42) PickupInventoryItem(1)");
+    assert_eq!(h.sent(), ["AutoEquipItem { bag_index: 255, slot: 41 }"]);
+    assert_eq!(h.eval("return tostring(CursorHasItem())"), "nil");
+    // Backpack slot 4 (wire 26) -> keyring slot 87 (wire 86).
+    h.lua("PickupContainerItem(0, 4) PickupInventoryItem(87)");
+    assert_eq!(h.sent(), ["SwapInvItem { src_slot: 26, dst_slot: 86 }"]);
+    // Keyring slot 88 (wire 87) -> ring finger 11 (wire 10).
+    h.lua("PickupInventoryItem(88)");
+    assert_eq!(h.cursor_item().map(|i| i.item_id), Some(403));
+    h.lua("PickupInventoryItem(11)");
+    assert_eq!(h.sent(), ["SwapInvItem { src_slot: 87, dst_slot: 10 }"]);
+    // A bag picked up from vault slot 43 keeps its slot-check facts: inventory type 18.
+    h.lua("PickupInventoryItem(43)");
+    assert_eq!(h.cursor_item().map(|i| i.item_id), Some(405));
+    assert_eq!(
+        h.cursor_item().map(|i| i.equip.inventory_type),
+        Some(18),
+        "the vault view's equip facts reach the cursor"
+    );
+}
+
+/// A held item whose object is no longer in the world passes no slot validation (`0x6d4a25`-
+/// `0x6d4a2c`), whatever its record says.
+#[test]
+fn a_held_item_whose_object_is_gone_fails_every_slot() {
+    let mut h = Hands::holding(&[(PACK, 300, GREATSWORD)]);
+    h.know(&[TITANS_GRIP]);
+    h.lua("PickupContainerItem(0, 1)");
+    assert_eq!(h.hands(), (true, true));
+    let entity = h
+        .app
+        .world_mut()
+        .resource_mut::<crate::net::GuidIndex>()
+        .0
+        .remove(&guid(300))
+        .expect("the item object");
+    h.app.world_mut().despawn(entity);
+    assert_eq!(h.hands(), (false, false), "the object is gone");
+    assert_eq!(
+        h.eval("return tostring(CursorHasItem())"),
+        "1",
+        "the item stays on the cursor"
+    );
 }
 
 /// A held bag's non-empty count is read at the slot validation (`0x6d4a54`-`0x6d4a66`): an empty

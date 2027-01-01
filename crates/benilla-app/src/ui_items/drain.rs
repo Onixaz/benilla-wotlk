@@ -1849,6 +1849,19 @@ mod bind_confirm_tests {
             );
         }
         app.insert_non_send_resource(UiScript::new().unwrap());
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
+        );
+        displays.item_dbc.insert(
+            FLURRY_AXE,
+            benilla_formats::ItemDbcRow {
+                class: 2,
+                subclass: 8,
+                inventory_type: 17,
+                ..Default::default()
+            },
+        );
+        app.insert_resource(displays);
         (app, rx)
     }
 

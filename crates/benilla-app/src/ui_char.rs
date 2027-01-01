@@ -744,8 +744,11 @@ fn slot_view(
                     &name,
                     t.quality,
                 )),
-                EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags)
-                    .container_with_items(crate::ui_items::container_has_items(obj)),
+                crate::ui_items::equip_facts(
+                    Some(t.flags),
+                    icons.and_then(|i| i.item_dbc.get(&entry)),
+                )
+                .container_with_items(crate::ui_items::container_has_items(obj)),
                 (t.class, t.subclass),
                 t.placeable_on_action_bar(),
             )
@@ -851,7 +854,10 @@ fn inventory_slot(
                 t.quality as i32,
                 t.display_info_id,
                 Some(item_link(ammo_id, &t.name, t.quality)),
-                EquipFacts::new(t.class, t.subclass, t.inventory_type, t.flags),
+                crate::ui_items::equip_facts(
+                    Some(t.flags),
+                    r.icons.and_then(|i| i.item_dbc.get(&ammo_id)),
+                ),
             ),
             None => (None, 0, 0, None, EquipFacts::default()),
         };

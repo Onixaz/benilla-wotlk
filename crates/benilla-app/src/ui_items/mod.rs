@@ -96,7 +96,12 @@ pub(crate) fn wire_pos(bag: i64, slot1: u32) -> Option<(u8, u8)> {
         KEYRING_CONTAINER if slot0 < KEYRING_SLOTS => {
             Some((BAG_PLAYER_INVENTORY, KEYRING_SLOT_FIRST + slot0))
         }
-        EQUIPMENT_BAG if (1..=23).contains(&slot1) || BANK_BAG_LIVE.contains(&slot1) => {
+        EQUIPMENT_BAG
+            if (1..=23).contains(&slot1)
+                || (40..=67).contains(&slot1)
+                || BANK_BAG_LIVE.contains(&slot1)
+                || (87..=118).contains(&slot1) =>
+        {
             Some((BAG_PLAYER_INVENTORY, slot0))
         }
         _ => None,
@@ -168,7 +173,7 @@ pub(crate) fn slot_guid(
                 .filter(|g| *g != 0)
         }
         // The doll: the bank-bag buttons (wire 67..73) read their own array, since the INV
-        // array's accessor caps at 23.
+        // array's accessor caps at 23; the vault (39..66) and keyring (86..117) read theirs.
         EQUIPMENT_BAG
             if (BANK_BAG_SLOT_FIRST..BANK_BAG_SLOT_FIRST + BANK_BAGS).contains(&slot0) =>
         {
@@ -176,8 +181,36 @@ pub(crate) fn slot_guid(
                 .player_bank_bag_slot(slot0 - BANK_BAG_SLOT_FIRST)
                 .filter(|g| *g != 0)
         }
+        EQUIPMENT_BAG if (BANK_SLOT_FIRST..BANK_SLOT_FIRST + BANK_SLOTS).contains(&slot0) => store
+            .player_bank_slot(slot0 - BANK_SLOT_FIRST)
+            .filter(|g| *g != 0),
+        EQUIPMENT_BAG
+            if (KEYRING_SLOT_FIRST..KEYRING_SLOT_FIRST + KEYRING_SLOTS).contains(&slot0) =>
+        {
+            store
+                .player_keyring_slot(slot0 - KEYRING_SLOT_FIRST)
+                .filter(|g| *g != 0)
+        }
         EQUIPMENT_BAG => store.player_inv_slot(slot0).filter(|g| *g != 0),
         _ => None,
+    }
+}
+
+/// The slot check's facts (`0x7082b0`): class, subclass and `InventoryType` off the `Item.dbc`
+/// row (`0x7082dc`-`0x7082f6`) and flags off the cached record (`0x708364`, `0x70838e`); neither
+/// present answers the unknown facts (`0x7082d8`, `0x7082e4`, `0x7082ec`, `0x7082fe`).
+pub(crate) fn equip_facts(
+    flags: Option<u32>,
+    row: Option<&benilla_formats::ItemDbcRow>,
+) -> benilla_ui::script::EquipFacts {
+    match (flags, row) {
+        (Some(flags), Some(row)) => benilla_ui::script::EquipFacts::new(
+            u32::from(row.class),
+            u32::from(row.subclass),
+            u32::from(row.inventory_type),
+            flags,
+        ),
+        _ => benilla_ui::script::EquipFacts::default(),
     }
 }
 
@@ -1772,7 +1805,7 @@ mod tests {
         assert_eq!(wire_pos(5, 1), Some((67, 0)));
         assert_eq!(wire_pos(11, 36), Some((73, 35)));
         assert_eq!(wire_pos(12, 1), None, "past the bank bags");
-        // The bank-bag buttons in doll space: live 68..74 → wire 67..73; the gap 24..67 refuses.
+        // The bank-bag buttons in doll space: live 68..74 → wire 67..73.
         assert_eq!(
             wire_pos(EQUIPMENT_BAG, 68),
             Some((255, 67)),
@@ -1783,8 +1816,23 @@ mod tests {
             Some((255, 73)),
             "BankFrameBag7"
         );
-        assert_eq!(wire_pos(EQUIPMENT_BAG, 67), None, "the doll-space gap");
-        assert_eq!(wire_pos(EQUIPMENT_BAG, 75), None, "past the bank bags");
+        // The vault in doll space: live 40..67 → wire 39..66; the keyring 87..118 → 86..117
+        // (`0x5e85d0` takes the 0-based player-array slot).
+        assert_eq!(
+            wire_pos(EQUIPMENT_BAG, 40),
+            Some((255, 39)),
+            "BankVaultSlot1"
+        );
+        assert_eq!(
+            wire_pos(EQUIPMENT_BAG, 67),
+            Some((255, 66)),
+            "BankVaultSlot28"
+        );
+        assert_eq!(wire_pos(EQUIPMENT_BAG, 87), Some((255, 86)), "KeyRing0");
+        assert_eq!(wire_pos(EQUIPMENT_BAG, 118), Some((255, 117)), "KeyRing31");
+        for gap in [24, 39, 75, 86, 119] {
+            assert_eq!(wire_pos(EQUIPMENT_BAG, gap), None, "gap {gap}");
+        }
     }
 }
 
