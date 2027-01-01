@@ -15,6 +15,7 @@ use crate::windows::action::Spells;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 pub(crate) mod net;
+pub(crate) mod screen_effect;
 pub(crate) use net::resurrect_name_callback;
 
 /// Where our corpse is, the `MSG_CORPSE_QUERY` answer, in raw WoW coordinates.
@@ -1224,32 +1225,6 @@ fn res_sickness_ms(
     (ms > 999).then_some(ms as u32)
 }
 
-/// Drive the FFXDeath screen pass off `PLAYER_FLAGS_GHOST`, instant both ways; in the reference the
-/// flag's watcher also drives the death light and ambience.
-fn drive_death_look(
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    mut ffx: ResMut<benilla_world::ffx_glow::FfxDeathFade>,
-) {
-    let ghost = ghost_probe()
-        .unwrap_or_else(|| self_q.single().is_ok_and(|store| store.0.player_is_ghost()));
-    let target = if ghost { 1.0 } else { 0.0 };
-    if ffx.0 != target {
-        ffx.0 = target;
-    }
-}
-
-/// `WOW_GHOST_PROBE=1|0`: pin the ghost-world look on or off without dying: the screen pass,
-/// the death light (`LightParams` slot 4) and the DeathClouds sky. The death events still follow
-/// the wire.
-pub(crate) fn ghost_probe() -> Option<bool> {
-    static PROBE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    *PROBE.get_or_init(|| match std::env::var("WOW_GHOST_PROBE").ok()?.trim() {
-        "1" | "true" => Some(true),
-        "0" | "false" => Some(false),
-        _ => None,
-    })
-}
-
 /// One death verb inside its call, each press its own step whose raises fire before the verb returns.
 pub(crate) fn run_verb(world: &mut World, action: DeathAction) {
     match action {
@@ -1427,17 +1402,12 @@ pub(crate) struct DeathPlugin;
 impl Plugin for DeathPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
+        screen_effect::plugin(app);
         app.init_resource::<DeathNet>()
             .init_resource::<DeathGlobals>()
             .init_resource::<ActivePlayerInit>()
             .init_resource::<ReleasePoi>()
             .init_resource::<CorpsePoi>()
-            .add_systems(
-                PostUpdate,
-                // The ghost's screen effect, a parameter of the render's screen pass (`0x4f8f3d` ->
-                // `0x4f8770`).
-                drive_death_look.in_set(crate::game_loop::RenderStep::World),
-            )
             // The world frame's update, after the interact target (`0x4fa34a`): the corpse
             // distance (`0x4fa34f` -> `0x51f5c0`) places the corpse first (`0x51f606` ->
             // `0x51f430`), on the deck pose this frame's movement idle set.

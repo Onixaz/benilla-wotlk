@@ -9,7 +9,7 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use super::camera_channel::{Arm, SmoothChannel};
 use super::camera_dynamics::{DynamicsInput, HeadBob, SmartPivot, TerrainTilt};
 use super::camera_water::DiveTilt;
-use super::camera_zoom::{ZoomLimit, CAM_DISTANCE_MAX_RANGE};
+use super::camera_zoom::ZoomLimit;
 use crate::host::cvars::camera_tuning::SmoothRows;
 use crate::target::WorldDropClick;
 use crate::units::creature_anim::{move_flags as mf, wrap_pi};
@@ -82,51 +82,27 @@ pub(crate) fn on_cvar(
     mut zoom: ResMut<ZoomLimit>,
     mut follow: ResMut<FollowConfig>,
 ) {
-    let v = ev.num();
+    // The record's number (`0x76fb80`); its range was checked before it was stored.
+    let v = benilla_ui::script::cvar_number(&ev.new) as f32;
     match ev.key().as_str() {
         "mouseinvertpitch" => look.invert_pitch = v != 0.0,
         "mouseinvertyaw" => look.invert_yaw = v != 0.0,
         "mousespeed" => {
             look.sensitivity = v.clamp(*MOUSE_SPEED_RANGE.start(), *MOUSE_SPEED_RANGE.end());
         }
-        "camerayawmovespeed" | "camerapitchmovespeed" => {
-            if !CAMERA_SPEED_RANGE.contains(&v) {
-                warn!(
-                    "cvar {}: value out of range ({} - {}) — ignored",
-                    ev.name,
-                    CAMERA_SPEED_RANGE.start(),
-                    CAMERA_SPEED_RANGE.end()
-                );
-                return;
-            }
-            if ev.is("cameraYawMoveSpeed") {
-                look.yaw_speed = v;
-            } else {
-                look.pitch_speed = v;
-            }
-        }
+        "camerayawmovespeed" => look.yaw_speed = v,
+        "camerapitchmovespeed" => look.pitch_speed = v,
         "cameradistancemax" => {
-            if !zoom.set_distance_max(v) {
-                warn!(
-                    "cvar {}: value out of range ({} - {}) — ignored",
-                    ev.name,
-                    CAM_DISTANCE_MAX_RANGE.start(),
-                    CAM_DISTANCE_MAX_RANGE.end()
-                );
-            }
+            zoom.set_distance_max(v);
         }
-        "cameradistancemaxfactor" => zoom.set_factor(v),
+        "cameradistancemaxfactor" => zoom.set_factor(ev.num()),
         "cameradistancemovespeed" => {
-            if !zoom.set_move_speed(v) {
-                warn!("cvar {}: value out of range — ignored", ev.name);
-            }
+            zoom.set_move_speed(v);
         }
         // The stock dropdown writes 1 Smart, 4 Smarter, 2 Always, 0 Never.
         "camerasmoothstyle" => follow.style = FollowStyle::from_cvar(v),
         "camerasmoothtrackingstyle" => follow.tracking_style = FollowStyle::from_cvar(v),
-        "camerayawsmoothspeed" => {
-            follow.yaw_speed = v.clamp(*FOLLOW_SPEED_RANGE.start(), *FOLLOW_SPEED_RANGE.end());
-        }
+        "camerayawsmoothspeed" => follow.yaw_speed = v,
         "cameracustomviewsmoothing" => follow.custom_view_smoothing = ev.flag(),
         "camerasmoothpitch" => follow.smooth_pitch = ev.flag(),
         "camerasmoothyaw" => follow.smooth_yaw = ev.flag(),
@@ -147,10 +123,6 @@ pub(crate) fn on_cvar(
 /// with no acceleration.
 const LOOK_YAW_PER_SPEED: f32 = std::f32::consts::PI / 180.0 / 800.0;
 const LOOK_PITCH_PER_SPEED: f32 = std::f32::consts::PI / 180.0 / 600.0;
-
-/// The reference's validator range for the `camera*MoveSpeed`/`SmoothSpeed` CVars: an out-of-range
-/// value prints "Value out of range" and the old one stands.
-pub(crate) const CAMERA_SPEED_RANGE: std::ops::RangeInclusive<f32> = 0.1..=360.0;
 
 /// The mouse-look knobs. `invert_pitch` is 1.12's `mouseInvertPitch` checkbox
 /// (`UIOptionsFrame.lua:4`); `sensitivity` is `mousespeed`, scaling both the rotation and the click
@@ -195,8 +167,6 @@ impl LookConfig {
 /// `cameraYawSmoothSpeed`, default 180°/s: a duration divisor, as a return lasts
 /// `|Δyaw| / rate × factor`. The AUTO_FOLLOW_SPEED slider, greyed under Never.
 pub(crate) const FOLLOW_SPEED_DEFAULT: f32 = 180.0;
-/// The 1.12 slider's own range for [`FollowConfig::yaw_speed`].
-pub(crate) const FOLLOW_SPEED_RANGE: std::ops::RangeInclusive<f32> = 90.0..=270.0;
 /// The reference's 0.001 already-there and same-arm epsilon.
 const FOLLOW_EPS: f32 = 1.0e-3;
 

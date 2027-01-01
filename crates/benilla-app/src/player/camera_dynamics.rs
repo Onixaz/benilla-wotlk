@@ -74,30 +74,19 @@ pub(crate) struct CameraOptions {
     pub(crate) submerge_pitch: f32,
 }
 
-/// The final pitches the reference's validator takes, degrees (`0x5fd6d0`); at another the old one
-/// stands.
-const FINAL_PITCH_RANGE: std::ops::RangeInclusive<f32> = -89.0..=89.0;
-
-/// Applies a camera option CVar change. The other numeric rows take any value, where the reference's
-/// validator refuses an out-of-range smooth speed, tilt time or bob frequency.
+/// Applies a camera option CVar change; a range was checked before the value was stored.
 pub(crate) fn on_cvar(ev: On<crate::host::cvars::CvarChanged>, mut opts: ResMut<CameraOptions>) {
-    let v = ev.num();
+    let v = benilla_ui::script::cvar_number(&ev.new) as f32;
     match ev.key().as_str() {
         "camerapivot" => opts.pivot = v != 0.0,
         "camerawatercollision" => opts.water_collision = v != 0.0,
         "cameraheightignorestandstate" => opts.ignore_stand_state = v != 0.0,
-        "camerasurfacefinalpitch" if FINAL_PITCH_RANGE.contains(&v) => {
-            opts.surface_final_pitch = v;
-        }
-        "camerasubmergefinalpitch" if FINAL_PITCH_RANGE.contains(&v) => {
-            opts.submerge_final_pitch = v;
-        }
+        "camerasurfacefinalpitch" => opts.surface_final_pitch = v,
+        "camerasubmergefinalpitch" => opts.submerge_final_pitch = v,
         "cameradive" => opts.dive = v != 0.0,
-        "camerasurfacepitch" if FINAL_PITCH_RANGE.contains(&v) => opts.surface_pitch = v,
-        "camerasubmergepitch" if FINAL_PITCH_RANGE.contains(&v) => opts.submerge_pitch = v,
-        "camerapitchsmoothspeed" if super::camera::CAMERA_SPEED_RANGE.contains(&v) => {
-            opts.pitch_smooth_speed = v
-        }
+        "camerasurfacepitch" => opts.surface_pitch = v,
+        "camerasubmergepitch" => opts.submerge_pitch = v,
+        "camerapitchsmoothspeed" => opts.pitch_smooth_speed = v,
         "camerapivotdxmax" => opts.pivot_dx_max = v,
         "camerapivotdymin" => opts.pivot_dy_min = v,
         "cameratargetsmoothspeed" => opts.target_smooth_speed = v,

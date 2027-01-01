@@ -27,7 +27,7 @@ fn at(cat: &LightCatalog, pos: [f32; 3], overrides: &[LightOverride]) -> [f32; 3
         NOON,
         false,
         Submersion::Dry,
-        false,
+        None,
         777.0,
         overrides,
         0,

@@ -134,6 +134,7 @@ pub mod addon_gate;
 pub(crate) mod anim;
 mod client;
 mod clock;
+mod cvar_range;
 mod cvars;
 mod debug_verbs;
 mod dressup;
@@ -383,6 +384,7 @@ pub use cursor::{
     CursorMerchantItem, CursorMoney, CursorPayload, CursorPetAction, CursorSpell, CursorStablePet,
     EnchantConfirm, WorldPick, EQUIPMENT_BAG,
 };
+pub use cvar_range::{cvar_number, cvar_refusal};
 pub use cvars::{shadow_device_max, shadow_mode_runs, sstr_to_int, SHADOW_MODE_MAX};
 pub use cvars::{
     MultisampleFormat, ScreenMode, ScreenResolution, SeededCvar, VideoCaps, CVAR_GAMMA,
@@ -1018,13 +1020,13 @@ impl Drop for ModelGuard<'_> {
     }
 }
 
-/// [`ModelGuard`] for a caller holding `&Lua` (a binding): the model's mutable borrow.
-#[track_caller]
 /// The model, read-only, for a verb that reaches the lent view too.
 pub(crate) fn model_ref_of(lua: &mlua::Lua) -> mlua::AppDataRef<'_, ModelCell> {
     lua.app_data_ref::<ModelCell>().expect("model app_data")
 }
 
+/// [`ModelGuard`] for a caller holding `&Lua` (a binding): the model's mutable borrow.
+#[track_caller]
 pub(crate) fn model_mut_of(lua: &mlua::Lua) -> ModelGuard<'_> {
     ModelGuard::borrow(lua, std::panic::Location::caller())
 }

@@ -23,8 +23,11 @@ pub struct Viewer {
     pub self_fade: f32,
     /// Drunkenness, `0.0..=1.0`: `PLAYER_BYTES_3` byte 1, clamped at 100; the full-screen haze.
     pub drunk: f32,
-    /// A ghost: the active `LightParams` slot is 4, the death profile, applied instantly.
+    /// A ghost, which no WMO interior's fog reaches (`0x77fb90`).
     pub ghost: bool,
+    /// The screen effect's `Light.dbc` slot, 0 to 7, which lights the world in the blend's place at
+    /// once (`0x7ecec0`, `0x7f345a`); `None` is no override.
+    pub light_slot: Option<usize>,
     /// A loading cover is over the world. The appear ramp arms on its falling edge, since the
     /// reference's trigger is the player seeing the entity.
     pub world_covered: bool,
@@ -41,6 +44,7 @@ impl Default for Viewer {
             self_fade: 1.0,
             drunk: 0.0,
             ghost: false,
+            light_slot: None,
             world_covered: false,
         }
     }

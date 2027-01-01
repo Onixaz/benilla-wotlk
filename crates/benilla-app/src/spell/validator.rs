@@ -353,11 +353,102 @@ fn place_refusal_wire(
     None
 }
 
+fn shared(wire: u8) -> u8 {
+    benilla_protocol::messages::wotlk_cast_fail_shared(wire)
+}
+
+/// The effect loop's control leg (`0x739892`-`0x7398c6`): an effect that summons or tames a pet
+/// (56, 55) or applies charm or possess (auras 6, 2) refuses `ALREADY_HAVE_CHARM` while the caster
+/// holds a charm, else `ALREADY_HAVE_SUMMON` while it holds a summon, unless `AttributesEx & 0x1`.
+pub(super) fn cast_control_refusal(
+    spell: &SpellDisplay,
+    effect: usize,
+    charm: Option<u64>,
+    summon: Option<u64>,
+) -> Option<u8> {
+    let takes_control = matches!(spell.effects[effect], 55 | 56)
+        || matches!(spell.effect_apply_aura[effect], 2 | 6);
+    if !takes_control || spell.attributes_ex & 0x1 != 0 {
+        return None;
+    }
+    match (charm, summon) {
+        (Some(_), _) => Some(shared(0x06)),
+        (None, Some(_)) => Some(shared(0x07)),
+        (None, None) => None,
+    }
+}
+
+/// Whether either implicit target of `effect` is the caster's pet, 5 (`0x7398cc`-`0x7398d9`).
+pub(super) fn targets_pet(spell: &SpellDisplay, effect: usize) -> bool {
+    spell.effect_implicit_target_a[effect] == 5 || spell.effect_implicit_target_b[effect] == 5
+}
+
+/// The sheath legs (`0x739d86`-`0x739df6`): with the weapons put away (`[unit+0xb5c]` 0), a spell
+/// that sheathing interrupts (`0x200` in the aura column, or in the channel column for a channeled
+/// spell) refuses `NOT_UNSHEATHED`.
+pub(super) fn cast_sheath_refusal(spell: &SpellDisplay, sheathed: bool) -> Option<u8> {
+    let channeled = spell.attributes_ex & 0x44 != 0;
+    (sheathed
+        && (spell.aura_interrupt_flags & 0x200 != 0
+            || (channeled && spell.channel_interrupt_flags & 0x200 != 0)))
+        .then(|| shared(0x48))
+}
+
+/// The mount-required legs (`0x739df9`-`0x739e67`): unmounted (`0x51a230`), a spell that
+/// dismounting interrupts (`0x40`, in the same two columns) refuses `ONLY_MOUNTED`.
+pub(super) fn cast_unmounted_refusal(spell: &SpellDisplay, mounted: bool) -> Option<u8> {
+    let channeled = spell.attributes_ex & 0x44 != 0;
+    (!mounted
+        && (spell.aura_interrupt_flags & 0x40 != 0
+            || (channeled && spell.channel_interrupt_flags & 0x40 != 0)))
+        .then(|| shared(0x5b))
+}
+
+/// The time-of-day legs (`0x739efc`-`0x739f67`) on the game clock: day is 05:30 up to 21:00
+/// (`0x4c9850`). `Attributes & 0x1000` refuses `ONLY_DAYTIME` by night, `0x2000`
+/// `ONLY_NIGHTTIME` by day.
+pub(super) fn cast_daytime_refusal(spell: &SpellDisplay, hour: i32, minute: i32) -> Option<u8> {
+    let day = (5 * 60 + 30..21 * 60).contains(&(hour * 60 + minute));
+    if spell.attributes & 0x1000 != 0 && !day {
+        Some(shared(0x59))
+    } else if spell.attributes & 0x2000 != 0 && day {
+        Some(shared(0x5c))
+    } else {
+        None
+    }
+}
+
+/// The reputation leg (`0x73a2a4`-`0x73a2e6`): our standing with `MinFactionID` below the floor of
+/// rank `MinReputation` (`0xa2d2fc`) refuses `REPUTATION`, whoever casts.
+pub(super) fn cast_reputation_refusal(
+    spell: &SpellDisplay,
+    standing: impl Fn(u32) -> i32,
+) -> Option<u8> {
+    if spell.min_faction_id == 0 {
+        return None;
+    }
+    let floor = *crate::windows::reputation::RANK_BOUNDS.get(spell.min_reputation as usize)?;
+    (standing(spell.min_faction_id) < floor).then(|| shared(0x95))
+}
+
+/// The map legs (`0x73a443`-`0x73a4c8`) on the current map row's `InstanceType`:
+/// `AttributesEx3 & 0x800` refuses `ONLY_BATTLEGROUNDS` off a battleground (3), and
+/// `AttributesEx6 & 0x800` `NOT_IN_RAID_INSTANCE` in a raid (2). No row passes both.
+pub(super) fn cast_map_refusal(spell: &SpellDisplay, instance_type: Option<u32>) -> Option<u8> {
+    let kind = instance_type?;
+    if spell.attributes_ex3 & 0x800 != 0 && kind != 3 {
+        Some(shared(0x8e))
+    } else if spell.attributes_ex6 & 0x800 != 0 && kind == 2 {
+        Some(shared(0xa7))
+    } else {
+        None
+    }
+}
+
 /// The mounted block of the inhibit check (`0x739e8f`): a live `UNIT_FIELD_MOUNTDISPLAYID` meets it
 /// unless Attributes bit 24 (`0x01000000`, `SPELL_ATTR_ALLOW_WHILE_MOUNTED`) is set; a spell with
 /// no record has no exemption. A caster [`can_auto_dismount`] refuses is told `0x39` "You are
-/// mounted", any other dismounts at the send (the pending send, `0x80af40`). The mount-required
-/// gate (`0x53`) is not built.
+/// mounted", any other dismounts at the send (the pending send, `0x80af40`).
 pub(crate) fn cast_mounted_refusal(mounted: bool, spell: Option<&SpellDisplay>) -> bool {
     mounted && spell.is_none_or(|d| d.attributes & 0x0100_0000 == 0)
 }
