@@ -53,6 +53,8 @@ const EDGES_KEPT: &[(&str, &str, &str)] = &[
     ("Last", "benilla_app::drawn_frame::frame_check::check_frame", "a check of the drawn frame, dev builds only"),
     ("Last", "benilla_app::fps_limit::limit_frame", "the frame limiter (`0x6836d0`), after the present"),
     ("Last", "benilla_app::perf::main_split::stamp_last", "an instrument: the frame's clock"),
+    #[cfg(target_os = "macos")]
+    ("Last", "benilla_app::perf::stall::beat", "an instrument: the stall watchdog's heartbeat"),
     ("Last", "benilla_app::perf::trace::trace_stream", "an instrument"),
     ("Last", "benilla_app::pipe_warm::census_view_classes", "the renderer's own, no 12340 step: the warmed pipelines' check"),
     ("Last", "benilla_app::pipe_warm::publish_compile_burst", "the renderer's own, no 12340 step: the pipeline warm"),
@@ -84,11 +86,15 @@ const EDGES_KEPT: &[(&str, &str, &str)] = &[
     ("PreUpdate", "benilla_app::capture::probes::stretch::press_keys", "an instrument: a probe's key"),
     ("PreUpdate", "benilla_app::debug_panel::strip_egui_tab_focus", "an instrument: the dev panel's input"),
     ("PreUpdate", "benilla_app::loading_screen::input::swallow_input_under_the_cover", "the window's messages made ready, ahead of the input pass that reads them: none gets past the loading screen, whose handlers stand above every other"),
+    #[cfg(target_os = "macos")]
+    ("PreUpdate", "benilla_app::player::camera::poll_macos_mouse_delta", "the window's messages made ready, ahead of the input pass that reads them: the mouse's travel, which macOS gives by a poll"),
     ("PreUpdate", "benilla_app::sound::feed_world_hold", "the cover's hold on the sounds, a frame behind its raise so the click that raised it is heard, with the drop's stop (`0x409550`) ahead of the frame's own plays"),
     ("PreUpdate", "benilla_app::train::press_keys", "an instrument: a probe's key"),
     #[cfg(not(target_os = "macos"))]
     ("PreUpdate", "benilla_world::layout_keys::remap", "the window's messages made ready, ahead of the input pass that reads them: a remapped key's code"),
     ("PreUpdate", "benilla_world::liquid::spatial::maintain_water_index", "the water surfaces' index, off the loaded tiles, ahead of every step that reads it"),
+    #[cfg(target_os = "macos")]
+    ("PreUpdate", "benilla_world::modkeys::mac::reconcile_modifiers", "the window's messages made ready, ahead of the input pass that reads them: a modifier whose release macOS never sent"),
 ];
 
 /// The schedules another census reads, by their labels: the loop's own, its handlers' and the world
