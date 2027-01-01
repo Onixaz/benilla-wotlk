@@ -109,6 +109,40 @@ fn listen(rig: &mut Rig, event: &str, text: &str) {
         .unwrap();
 }
 
+/// A selection whose template is not cached shows its point at the answer (`0x5de97b`), and the
+/// quest leaving its slot takes it down (`0x6df51c`).
+#[test]
+fn a_pending_selection_shows_its_point_at_the_answer_until_the_quest_leaves() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let pointed = || QuestTemplate {
+        point_x: -8900.0,
+        point_y: 600.0,
+        ..template(0)
+    };
+    rig.packets(vec![answer(pointed()), accept()], 3);
+    let point = |rig: &Rig| {
+        let slots = rig.app.world().resource::<crate::poi_marker::PoiMarker>();
+        slots.quest_on_map(0).map(|p| (p.name.clone(), p.pos))
+    };
+    let rx = tap(&mut rig);
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::ui_quest_log::QuestLog>()
+        .clear_session();
+    call(&mut rig, "SelectQuestLogEntry(2)");
+    assert_eq!(point(&rig), None, "nothing to show yet");
+    assert_eq!(sent(&rx, &["QuestQuery"]).len(), 1);
+    rig.packets(vec![answer(pointed())], 2);
+    assert_eq!(
+        point(&rig),
+        Some(("Charz".to_string(), [-8900.0, 600.0, 0.0]))
+    );
+    rig.packets(vec![self_values(&[(FIELD_PLAYER_QUEST_LOG_1_1, 0)])], 2);
+    assert_eq!(point(&rig), None);
+}
+
 /// `AbandonQuest` (`0x5e4060` -> `0x5e0cc0`) sends the marked quest's slot inside its call
 /// (`0x5e0d19` -> `0x6d4f80`) and keeps the mark, which only `SetAbandonQuest` (`0x5df0d5`) and the
 /// log's init (`0x5e71b8`) write: a second call sends again while the row stands.

@@ -947,6 +947,7 @@ fn emit_minimap(
                 .into_iter()
                 .flat_map(|c| c.rows().map(|(_, p)| p)),
             blips::StaticPois {
+                quest: poi_marker.quest_on_map(map.0),
                 marker: poi_marker.on_map(map.0),
                 // Same map only: a dungeon corpse's display coords are the entrance.
                 corpse: corpse_poi.on_map(map.0),

@@ -10,8 +10,10 @@
 //!   nothing.
 //! - Out of range within 694.444 yd: the first 3 by (`Importance` signed ascending, distance),
 //!   on the 0.8 rim, each rotated to point at its POI in its source's art ([`RimArrow`]).
-//!   Indoors only the gossip POI's, the corpse's and `Flags & 0x100` rows' arrows draw; the
-//!   others keep their ranked slots hidden (`0x57d860`, `0x7f4b60`).
+//!   Indoors only the quest point's, the gossip POI's, the corpse's and `Flags & 0x100` rows'
+//!   arrows draw; the others keep their ranked slots hidden (`0x57d860`, `0x7f4b60`).
+//! - Static slot 0 is the selected quest's template point ([`crate::ui_quest_log`]): no `Flags`,
+//!   so it shows only as a gold rim arrow, named by the quest's title.
 //!
 //! The object blips are [`dots`]': the town tracking type, quest status, an unlearned flight
 //! master and the tracking masks each give a cell of `ObjectIcons.blp`, culled at 0.8 of the view
@@ -21,8 +23,7 @@
 //! Blip sizes are frozen once by the minimap frame's constructor against a 140.8-px basis.
 //!
 //! Not built: the per-source rim-arrow z-order (bottom to top landmark, party, quest, gossip,
-//! corpse, from `+0x48` as a frame-level offset), which is unsettled; and static blip slot 0,
-//! `SelectQuestLogEntry()`'s gold guide arrow at the quest's POI.
+//! corpse, from `+0x48` as a frame-level offset), which is unsettled.
 //!
 //! Deviation: blips re-project every frame, where the reference rebuilds them about once a second
 //! (`0x581e80`), because that staleness is a throttle quirk.
@@ -90,8 +91,8 @@ pub(crate) enum RimArrow {
     Group,
     /// Your own corpse, dynamic slot 2: sequence `0xa7`.
     Corpse,
-    /// The guard's directions ([`crate::poi_marker`]) and the release graveyard, dynamic slots 1
-    /// and 3: sequence `0xa8`, gold.
+    /// The selected quest's point, the guard's directions ([`crate::poi_marker`]) and the release
+    /// graveyard, static slots 0, 1 and 3: sequence `0xa8`, gold.
     Guide,
 }
 
@@ -466,8 +467,8 @@ pub(super) struct LandmarkSelection<'a> {
     /// drawn at their position.
     pub(super) icons: Vec<(&'a AreaPoi, u32)>,
     /// The rim arrows `(dist, poi, art, always_shown)` in rank order. An always-shown arrow
-    /// still draws indoors: the gossip POI's and the corpse's (dynamic slots 1 and 2; slot 0's
-    /// quest point is not built), or a row with [`FLAG_ALWAYS_SHOWN`] (`0x7f4b60`).
+    /// still draws indoors: the quest point's, the gossip POI's and the corpse's (static slots 0,
+    /// 1 and 2), or a row with [`FLAG_ALWAYS_SHOWN`] (`0x7f4b60`).
     pub(super) arrows: Vec<(f32, &'a AreaPoi, RimArrow, bool)>,
     /// Each candidate's `(state, world state)`, DBC rows then the static slots: `0` neither,
     /// `1` in range with an icon, `2` past the edge (`0x7f44a0`); a change re-icons the draw.
@@ -477,6 +478,8 @@ pub(super) struct LandmarkSelection<'a> {
 /// The static POI slots appended after the DBC scan, each placed on the shown map by its caller.
 #[derive(Clone, Copy, Default)]
 pub(super) struct StaticPois<'a> {
+    /// The selected quest's template point (`0x7f4930`), slot `0xd39490`.
+    pub(super) quest: Option<&'a AreaPoi>,
     /// The guard-directions POI, the reference's gossip slot 1 (`0x7f4870`).
     pub(super) marker: Option<&'a AreaPoi>,
     /// The corpse's POI (`0x7f4990`), slot `0xd39540`.
@@ -505,6 +508,7 @@ pub(super) fn select_landmarks<'a>(
         .filter(|p| p.continent_id == map_id && p.flags & FLAG_CANDIDATE != 0)
         .map(|p| Some((p, RimArrow::Landmark, false, false)))
         .chain([
+            statics.quest.map(|q| (q, RimArrow::Guide, false, true)),
             statics.marker.map(|m| (m, RimArrow::Guide, false, true)),
             statics.corpse.map(|c| (c, RimArrow::Corpse, true, true)),
             statics.release.map(|r| (r, RimArrow::Guide, false, false)),
@@ -1843,6 +1847,28 @@ mod tests {
         emit_landmark_icons(&ctx, &sel, Some(&atlas), &mut quads, &mut lists);
         emit_landmark_arrows(&ctx, &sel, &arrows, false, &mut quads, &mut lists);
         lists.hovered(cursor - ctx.center, |_| None, |_| None)
+    }
+
+    /// The quest point's slot has no `Flags`: nothing in range, past the 0.8 rim a guide arrow that
+    /// draws indoors too, cut at 694.444 yd, and nothing at (0, 0) (`0x7f44a0`, `0x7f4c6f`).
+    #[test]
+    fn the_quest_point_is_a_rim_arrow_only() {
+        let select = |x: f32| {
+            let mut slots = crate::poi_marker::PoiMarker::default();
+            slots.set_quest([x, 0.0], 0, "Charz", 0);
+            let quest = slots.quest_on_map(0).expect("the slot");
+            let statics = StaticPois {
+                quest: Some(quest),
+                ..Default::default()
+            };
+            let sel = select_landmarks(std::iter::empty(), statics, 0, 0.0, 0.0, 100.0, |_| 0);
+            let arrows: Vec<_> = sel.arrows.iter().map(|a| (a.2, a.3)).collect();
+            (sel.icons.len(), arrows)
+        };
+        assert_eq!(select(40.0), (0, vec![]), "in range");
+        assert_eq!(select(500.0), (0, vec![(RimArrow::Guide, true)]));
+        assert_eq!(select(700.0), (0, vec![]), "past the rank cut");
+        assert_eq!(select(0.0), (0, vec![]), "a template without a point");
     }
 
     /// The release graveyard's arrow is the guide arrow: only dynamic slot 2, the corpse's,
