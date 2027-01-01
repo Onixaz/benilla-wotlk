@@ -259,14 +259,14 @@ fn on_notice(In(ev): In<SessionEvent>, world: &mut World) {
             );
         }
         WorldNotice::ReportPvpAfkResult { result } => {
-            let Some(mut cvars) = world.get_resource_mut::<crate::host::cvars::Cvars>() else {
+            let Some(cvars) = world.get_resource::<crate::host::cvars::Cvars>() else {
                 return;
             };
             let enabled = cvars.flag("enablePVPNotifyAFK") == Some(true);
             let Some((value, key)) = afk_report(result, enabled) else {
                 return;
             };
-            cvars.set("enablePVPNotifyAFK", value);
+            crate::host::cvars::set(world, "enablePVPNotifyAFK", value);
             // The VM's text lookup shows a missing key as itself (`0x819d40`).
             let text = crate::ui_host::script::live::with_live_world(world, |s| {
                 crate::windows::chat::combat::global_string(s, key)

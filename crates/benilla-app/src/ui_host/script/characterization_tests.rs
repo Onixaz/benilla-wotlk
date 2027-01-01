@@ -20805,10 +20805,7 @@ fn a_group_list_and_a_host_set_signal_the_threat_warning() {
     super::live::with_live_world(rig.app.world_mut(), |s| s.run("SetCVar('charzThreat', '')"))
         .expect("a VM")
         .expect("the record clears");
-    rig.app
-        .world_mut()
-        .resource_mut::<crate::host::cvars::Cvars>()
-        .set("threatWarning", "0");
+    crate::host::cvars::set(rig.app.world_mut(), "threatWarning", "0");
     rig.packets(Vec::new(), 3);
     assert_eq!(
         recorded(&rig, "charzThreat"),

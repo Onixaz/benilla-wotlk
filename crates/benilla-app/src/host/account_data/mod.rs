@@ -250,18 +250,7 @@ fn config_slot_loaded(world: &mut World, script: &mut UiScript, slot: usize, byt
     } else {
         Scope::Character
     };
-    let events = world.get_resource_mut::<Cvars>().map(|mut cvars| {
-        if !bytes.is_empty() {
-            cvars.load_scope(scope, &String::from_utf8_lossy(bytes));
-        }
-        for (name, value) in cvars.take_outbox() {
-            script.set_cvar_host(&name, &value);
-        }
-        cvars.take_events()
-    });
-    for event in events.into_iter().flatten() {
-        world.trigger(event);
-    }
+    crate::host::cvars::load_scope(world, script, scope, &String::from_utf8_lossy(bytes));
     let owed = {
         let mut owed = world.get_resource_or_init::<ConfigSlotsOwed>();
         owed.0 &= !(1 << slot);
@@ -365,8 +354,8 @@ pub(crate) fn release_character(world: &mut World) {
     }
 }
 
-/// The exit edge from the world: the dying VM's last writes folded, then [`shutdown`]; from the
-/// glue only `Config.wtf`, which the CVar plugin's own exit save writes.
+/// The exit edge from the world: [`shutdown`]; from the glue only `Config.wtf`, which the CVar
+/// plugin's own exit save writes.
 fn save_on_exit(world: &mut World) {
     let in_ui = world
         .get_resource::<crate::ui_host::script::AddOnIdentity>()
@@ -374,7 +363,6 @@ fn save_on_exit(world: &mut World) {
     if !in_ui {
         return;
     }
-    crate::host::cvars::fold_dying_vm_cvars(world);
     // The uploads the flush sent reach the socket before the process ends: its threads are not
     // joined, so the exit waits on a barrier behind them, bounded for a link that is gone.
     if !save_ui(world) {

@@ -1,6 +1,6 @@
 //! `UIParent`'s scale from the `uiScale` and `useUiScale` rows: their callbacks write it inside the
-//! set (`0x518b60`, `0x5237e0`), and the host's tick writes it for a new window size or a row the
-//! host moved itself.
+//! set (`0x518b60`, `0x5237e0`), a script's and the engine's own alike, and the host's tick writes
+//! it for a new window size.
 
 use super::{sstr_to_int, Model, ModelCell, UiScript};
 

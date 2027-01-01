@@ -160,19 +160,11 @@ fn print_cvar(world: &World, name: &str) -> String {
 
 /// A write through the registry with its observers run, and the outcome as a line.
 fn set_cvar(world: &mut World, name: &str, value: &str) -> Vec<String> {
-    let (outcome, events) = {
-        let mut cvars = world.resource_mut::<Cvars>();
-        let outcome = cvars.set(name, value);
-        (outcome, cvars.take_events())
-    };
     // The callbacks' own lines come first, as they print inside the CVar set.
     if let Some(mut echo) = world.get_resource_mut::<ConsoleEcho>() {
         echo.capture = Some(Vec::new());
     }
-    crate::host::cvars::echo_refusals(world);
-    for event in events {
-        world.trigger(event);
-    }
+    let outcome = crate::host::cvars::set(world, name, value);
     let mut lines = world
         .get_resource_mut::<ConsoleEcho>()
         .and_then(|mut echo| echo.capture.take())
@@ -448,7 +440,7 @@ mod tests {
         let mut app = console_app();
         {
             let mut cvars = app.world_mut().resource_mut::<Cvars>();
-            cvars.set("farclip", "500");
+            cvars.set_for_test("farclip", "500");
             cvars.own_for_session("uiScale", Some("1.2"));
             cvars.learn_addon_row("myAddonKnob", "7");
         }

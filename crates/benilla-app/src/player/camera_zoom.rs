@@ -159,20 +159,27 @@ const VEHICLE_ZOOM_MIN_DURATION: f32 = 0.5;
 /// Turn the vehicle zoom on or off (`0x600590`): the camera's settings are saved first, into
 /// the vehicle's row while the zoom is on, then the distance glides over `duration` (at least
 /// 0.5 s) to `cameraSavedVehicleDistance` (50 when below 0) on the enable, or to
-/// `cameraSavedDistance` within 0..50 on the disable, if `animate`. `cam`'s pitch goes into the
-/// save.
+/// `cameraSavedDistance` within 0..50 on the disable, if `animate`. The camera's `pitch` goes into
+/// the save.
 pub(crate) fn set_vehicle_zoom(
-    rig: &mut CameraControl,
+    world: &mut World,
     (enabled, duration, animate): (bool, f32, bool),
-    cam: Option<&super::camera::FlyCam>,
-    cvars: &mut crate::host::cvars::Cvars,
+    pitch: Option<f32>,
 ) {
-    if rig.vehicle_zoom == enabled {
+    if world
+        .get_resource::<CameraControl>()
+        .is_none_or(|rig| rig.vehicle_zoom == enabled)
+    {
         return;
     }
     let duration = duration.max(VEHICLE_ZOOM_MIN_DURATION);
-    super::camera_saved::save_settings(rig, cam.map(|c| c.pitch), cvars);
-    let saved = |name: &str| cvars.num(name).filter(|v| v.is_finite());
+    super::camera_saved::save_settings(world, pitch);
+    let saved = |name: &str| {
+        world
+            .get_resource::<crate::host::cvars::Cvars>()
+            .and_then(|cvars| cvars.num(name))
+            .filter(|v| v.is_finite())
+    };
     let distance = if enabled {
         saved(CVAR_VEHICLE_DISTANCE)
             .filter(|&d| d >= 0.0)
@@ -182,6 +189,7 @@ pub(crate) fn set_vehicle_zoom(
             .unwrap_or(CAM_DIST_DEFAULT)
             .clamp(CAM_DIST_MIN, CAM_DIST_MAX)
     };
+    let mut rig = world.resource_mut::<CameraControl>();
     if animate && (distance - rig.distance).abs() >= 0.001 {
         rig.target_distance = distance;
         rig.zoom_glide = Some((distance - rig.distance).abs() / duration);
@@ -390,21 +398,36 @@ mod tests {
         assert_eq!(rig.target_distance, 1.5);
     }
 
+    /// A camera rig beside the CVar table.
+    fn zoom_world(rig: CameraControl) -> World {
+        let mut world = World::new();
+        world.insert_resource(rig);
+        world.init_resource::<crate::host::cvars::Cvars>();
+        world
+    }
+
+    fn rig(world: &mut World) -> Mut<'_, CameraControl> {
+        world.resource_mut::<CameraControl>()
+    }
+
+    fn saved(world: &World, name: &str) -> Option<f32> {
+        world.resource::<crate::host::cvars::Cvars>().num(name)
+    }
+
     #[test]
     fn the_vehicle_zoom_glides_out_to_its_saved_distance_and_back() {
-        let mut cvars = crate::host::cvars::Cvars::default();
-        let mut rig = CameraControl {
+        let mut world = zoom_world(CameraControl {
             target_distance: 12.0,
             distance: 12.0,
             ..default()
-        };
+        });
         // Unset (-1), the vehicle distance is 50; the 12 yd before is saved for the way back.
-        set_vehicle_zoom(&mut rig, (true, 0.0, true), None, &mut cvars);
+        set_vehicle_zoom(&mut world, (true, 0.0, true), None);
         assert_eq!(
-            cvars.num(super::super::camera_saved::CVAR_DISTANCE),
+            saved(&world, super::super::camera_saved::CVAR_DISTANCE),
             Some(12.0)
         );
-        assert_eq!(rig.target_distance, CAM_DIST_MAX);
+        assert_eq!(rig(&mut world).target_distance, CAM_DIST_MAX);
         // The glide spans the 0.5 s floor, not the wheel's 8.33 yd/s.
         let seat = VehicleSeatZoom {
             vehicle: true,
@@ -417,45 +440,45 @@ mod tests {
             "the max is 50, not 15"
         );
         for _ in 0..6 {
-            apply_zoom_scroll(0.0, 0.1, &mut rig, bounds, None, CAM_MOVE_SPEED);
+            apply_zoom_scroll(0.0, 0.1, &mut rig(&mut world), bounds, None, CAM_MOVE_SPEED);
         }
         assert!(
-            (rig.distance - CAM_DIST_MAX).abs() < 1e-3,
+            (rig(&mut world).distance - CAM_DIST_MAX).abs() < 1e-3,
             "{}",
-            rig.distance
+            rig(&mut world).distance
         );
-        assert_eq!(rig.zoom_glide, None, "landed");
+        assert_eq!(rig(&mut world).zoom_glide, None, "landed");
         // The wheel picks 40 in the vehicle; leaving saves it and glides back to the 12.
-        rig.target_distance = 40.0;
-        rig.distance = 40.0;
-        set_vehicle_zoom(&mut rig, (false, 2.0, true), None, &mut cvars);
-        assert_eq!(cvars.num(CVAR_VEHICLE_DISTANCE), Some(40.0));
-        assert_eq!(rig.target_distance, 12.0);
+        rig(&mut world).target_distance = 40.0;
+        rig(&mut world).distance = 40.0;
+        set_vehicle_zoom(&mut world, (false, 2.0, true), None);
+        assert_eq!(saved(&world, CVAR_VEHICLE_DISTANCE), Some(40.0));
+        assert_eq!(rig(&mut world).target_distance, 12.0);
         assert!(
-            (rig.zoom_glide.unwrap() - 14.0).abs() < 1e-4,
+            (rig(&mut world).zoom_glide.unwrap() - 14.0).abs() < 1e-4,
             "28 yd over 2 s"
         );
-        rig.distance = 12.0;
+        rig(&mut world).distance = 12.0;
         // The next vehicle opens at the 40 the wheel left.
-        set_vehicle_zoom(&mut rig, (true, 0.0, true), None, &mut cvars);
-        assert_eq!(rig.target_distance, 40.0);
+        set_vehicle_zoom(&mut world, (true, 0.0, true), None);
+        assert_eq!(rig(&mut world).target_distance, 40.0);
         // A second enable is no change.
-        rig.target_distance = 30.0;
-        set_vehicle_zoom(&mut rig, (true, 0.0, true), None, &mut cvars);
-        assert_eq!(rig.target_distance, 30.0);
+        rig(&mut world).target_distance = 30.0;
+        set_vehicle_zoom(&mut world, (true, 0.0, true), None);
+        assert_eq!(rig(&mut world).target_distance, 30.0);
     }
 
     #[test]
     fn an_unanimated_toggle_saves_and_keeps_the_distance() {
-        let mut cvars = crate::host::cvars::Cvars::default();
-        let mut rig = CameraControl {
+        let mut world = zoom_world(CameraControl {
             target_distance: 20.0,
             distance: 20.0,
             vehicle_zoom: true,
             ..default()
-        };
-        set_vehicle_zoom(&mut rig, (false, 0.0, false), None, &mut cvars);
-        assert_eq!(cvars.num(CVAR_VEHICLE_DISTANCE), Some(20.0));
+        });
+        set_vehicle_zoom(&mut world, (false, 0.0, false), None);
+        assert_eq!(saved(&world, CVAR_VEHICLE_DISTANCE), Some(20.0));
+        let rig = rig(&mut world);
         assert_eq!((rig.target_distance, rig.vehicle_zoom), (20.0, false));
     }
 
