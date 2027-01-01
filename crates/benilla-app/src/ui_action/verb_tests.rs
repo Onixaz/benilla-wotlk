@@ -1931,6 +1931,28 @@ fn use_enchant_answers(
     rocket: SpellDisplay,
     instance_type: Option<u32>,
 ) -> Vec<String> {
+    let mut app = use_enchant_app(copy, in_combat, rocket, instance_type);
+    live_eval::<Vec<String>>(
+        &mut app,
+        "local out = {} \
+         local function pair(u, oom) out[#out + 1] = tostring(u) .. ',' .. tostring(oom) end \
+         local function cd(s, d, e) out[#out + 1] = (s == 0 and '0' or 'armed') .. ',' \
+           .. string.format('%d', d) .. ',' .. e end \
+         pair(IsUsableAction(1)) pair(IsUsableAction(2)) pair(IsUsableItem(1487)) \
+         cd(GetActionCooldown(1)) cd(GetActionCooldown(2)) \
+         out[#out + 1] = tostring(ActionHasRange(1) == 1) \
+         out[#out + 1] = tostring(ActionHasRange(2) == 1) \
+         return out",
+    )
+}
+
+/// The app of [`use_enchant_answers`], after the bar's full pass.
+fn use_enchant_app(
+    copy: EnchantedCopy,
+    in_combat: bool,
+    rocket: SpellDisplay,
+    instance_type: Option<u32>,
+) -> App {
     use benilla_formats::{EnchantCatalog, EnchantEffect, GemPropertiesCatalog};
     use benilla_protocol::field::{
         FIELD_ITEM_ENCHANTMENT_1_1, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
@@ -2050,13 +2072,22 @@ fn use_enchant_answers(
         attributes: 0x1800_0100,
         ..Default::default()
     };
+    // The template's own on-use spell has the rocket's cooldowns and arena exemption, so that a
+    // worn copy read for it (its row's `RecoveryTime`, `0x707e90`) answers apart from the
+    // template's block (cooldown -1, `0x706c50`).
+    let plain = SpellDisplay {
+        recovery_ms: rocket.recovery_ms,
+        category_recovery_ms: rocket.category_recovery_ms,
+        attributes_ex4: rocket.attributes_ex4,
+        ..Default::default()
+    };
     {
         let mut spells = app.world_mut().resource_mut::<Spells>();
         spells.catalog = benilla_formats::SpellCatalog::from_displays(
             [
                 (FOOD_SPELL, food),
                 (USE_ENCHANT_SPELL, rocket),
-                (PLAIN, SpellDisplay::default()),
+                (PLAIN, plain),
             ]
             .into_iter()
             .collect(),
@@ -2086,18 +2117,11 @@ fn use_enchant_answers(
         .resource_mut::<Cooldowns>()
         .apply_wire_item_cooldown(FOOD_ITEM, USE_ENCHANT_SPELL, Instant::now());
     full_pass(&mut app);
-    live_eval::<Vec<String>>(
-        &mut app,
-        "local out = {} \
-         local function pair(u, oom) out[#out + 1] = tostring(u) .. ',' .. tostring(oom) end \
-         local function cd(s, d, e) out[#out + 1] = (s == 0 and '0' or 'armed') .. ',' \
-           .. string.format('%d', d) .. ',' .. e end \
-         pair(IsUsableAction(1)) pair(IsUsableAction(2)) pair(IsUsableItem(1487)) \
-         cd(GetActionCooldown(1)) cd(GetActionCooldown(2)) \
-         out[#out + 1] = tostring(ActionHasRange(1) == 1) \
-         out[#out + 1] = tostring(ActionHasRange(2) == 1) \
-         return out",
-    )
+    // The clock past 0, so that a running cooldown's start reads non-zero.
+    app.world_mut()
+        .non_send_resource_mut::<UiScript>()
+        .set_now(100.0);
+    app
 }
 
 /// The use spell of the use enchant in [`use_enchant_answers`].
@@ -2198,6 +2222,89 @@ fn the_arena_leg_reads_a_worn_copys_use_enchant() {
     assert_eq!(
         usable(WornTemplateSpell, 900_001, 0, ARENA),
         LIT,
-        "a template's on-use spell: the template's reads, no worn copy"
+        "a template's on-use spell: the template's reads (cooldown -1), no worn copy, though that \
+         spell's own row is past the cap"
     );
+}
+
+/// The bar's other readers of an item slot's spell (`0x5a8c30` -> `0x5a89b0`) see a worn copy's use
+/// enchant's spell as the usable walk and the range do: `IsConsumableAction`'s reagent leg
+/// (`0x5a9403`: the spell takes reagents), `IsAttackAction` (`0x5a96d0`: its first effect is the
+/// auto-attack) and `IsAutoRepeatAction` (`0x5a9470`: it is the auto-repeat spell). A carried copy
+/// lends no spell, and a template's own on-use spell comes first. The answers, for bar slot 1:
+/// `IsConsumableAction`, `IsAttackAction`, `IsAutoRepeatAction`.
+#[test]
+fn the_bars_other_spell_readers_see_a_worn_copys_use_enchant() {
+    use EnchantedCopy::*;
+    const EFFECT_ATTACK: u32 = 78;
+    let reagent = || SpellDisplay {
+        reagents: [
+            (FOOD_ITEM, 1),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+        ],
+        ..rocket()
+    };
+    let attack = || SpellDisplay {
+        effects: [EFFECT_ATTACK, 0, 0],
+        ..rocket()
+    };
+    let answers = |copy, rocket, repeating: bool| {
+        let mut app = use_enchant_app(copy, false, rocket, None);
+        if repeating {
+            app.insert_resource(AutoRepeatActive(Some(USE_ENCHANT_SPELL), None, None));
+        }
+        live_eval::<String>(
+            &mut app,
+            "return tostring(IsConsumableAction(1) and true or false) .. ' ' \
+               .. tostring(IsAttackAction(1) and true or false) .. ' ' \
+               .. tostring(IsAutoRepeatAction(1) and true or false)",
+        )
+    };
+
+    assert_eq!(
+        answers(Worn, rocket(), false),
+        "false false false",
+        "a plain spell"
+    );
+    assert_eq!(
+        answers(Worn, reagent(), false),
+        "true false false",
+        "worn: the enchant's spell takes reagents"
+    );
+    assert_eq!(
+        answers(Worn, attack(), false),
+        "false true false",
+        "worn: the enchant's spell is the auto-attack"
+    );
+    assert_eq!(
+        answers(Worn, rocket(), true),
+        "false false true",
+        "worn: the enchant's spell repeats"
+    );
+    for (copy, why) in [
+        (Carried, "carried only: no spell"),
+        (WornTemplateSpell, "the template's on-use spell first"),
+    ] {
+        assert_eq!(
+            answers(copy, reagent(), false),
+            "false false false",
+            "{why}, reagents"
+        );
+        assert_eq!(
+            answers(copy, attack(), false),
+            "false false false",
+            "{why}, attack"
+        );
+        assert_eq!(
+            answers(copy, rocket(), true),
+            "false false false",
+            "{why}, repeating"
+        );
+    }
 }
