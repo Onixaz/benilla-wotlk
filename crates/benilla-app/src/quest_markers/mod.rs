@@ -40,10 +40,10 @@ use benilla_formats::BoneScaleAnim;
 
 use crate::entities::BoneAttach;
 use crate::nameplates::Nameplates;
-use crate::net::GuidIndex;
 use crate::ui_quest::QuestStatuses;
 use benilla_assets::m2_url;
 use benilla_assets::WorldAssets;
+use benilla_session::net::GuidIndex;
 use benilla_world::billboard::BillboardCard;
 use benilla_world::mesh_tag::spawn_tag;
 use benilla_world::model_render::{M2BatchSort, SortOrigin};
@@ -177,7 +177,10 @@ fn despawn_marker(commands: &mut Commands, roots: &Query<&QuestMarkerRoot>, root
 fn sync_markers(
     mut commands: Commands,
     quest: Res<QuestStatuses>,
-    fm_status: Query<(&crate::net::Guid, &crate::ui_taxi::FlightMasterStatus)>,
+    fm_status: Query<(
+        &benilla_session::net::Guid,
+        &crate::ui_taxi::FlightMasterStatus,
+    )>,
     index: Res<GuidIndex>,
     asset_server: Res<AssetServer>,
     assets: Option<Res<WorldAssets>>,
@@ -589,7 +592,7 @@ fn bake_seat_scale(
     mut seats: Query<(Entity, &mut MarkerSeat, &ChildOf, &Transform), Without<object::UprightSeat>>,
     placed: Query<&GlobalTransform, Without<MarkerSeat>>,
     units: Query<(
-        &crate::net::NetEntity,
+        &benilla_session::net::NetEntity,
         Option<&crate::entities::model_scale::ModelScale>,
     )>,
     creatures: Option<Res<crate::entities::Creatures>>,
@@ -832,7 +835,7 @@ mod tests {
             let (unit, _, seat) = hung(&mut app, 2.0, Transform::IDENTITY);
             app.world_mut()
                 .entity_mut(unit)
-                .insert(crate::net::NetEntity {
+                .insert(benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: Some(display),
                     scale: 2.0,

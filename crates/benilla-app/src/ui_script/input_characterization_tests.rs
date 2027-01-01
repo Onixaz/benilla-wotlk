@@ -8,8 +8,8 @@ use bevy::prelude::{Entity, With};
 use crossbeam_channel::Receiver;
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, ME, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
 use crate::player::move_queue::MoveEvent;
+use benilla_session::net::ClientCommand;
 
 /// The move events the mover's queue holds, in their order.
 pub(super) fn queued(rig: &Rig) -> Vec<MoveEvent> {
@@ -180,7 +180,7 @@ fn a_sit_during_a_cast_sits_only_where_it_cancels_the_cast() {
         stands(&rx);
         let world = rig.app.world_mut();
         let me = world
-            .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+            .query_filtered::<Entity, With<benilla_session::net::SelfPlayer>>()
             .single(world)
             .expect("our body");
         world.entity_mut(me).insert((
@@ -442,7 +442,7 @@ fn a_right_click_on_a_locked_chest_casts_its_opener_against_the_frames_on_update
     world.insert_resource(crate::go_templates::Locks(
         benilla_formats::LockCatalog::from_rows([(LOCK, slots)]),
     ));
-    let entity = world.resource::<crate::net::GuidIndex>().0[&CHEST];
+    let entity = world.resource::<benilla_session::net::GuidIndex>().0[&CHEST];
     lua(
         &mut rig,
         r#"local f = CreateFrame("Frame")
@@ -558,7 +558,7 @@ fn a_click_to_move_right_click_on_the_sky_walks_only_with_an_empty_cursor() {
 /// [`HELD`] made the target, its event behind us.
 fn target_held(rig: &mut Rig) {
     let world = rig.app.world_mut();
-    let target = world.resource::<crate::net::GuidIndex>().0[&HELD];
+    let target = world.resource::<benilla_session::net::GuidIndex>().0[&HELD];
     *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
         target: Some(target),
         guid: Some(HELD),
@@ -611,7 +611,12 @@ fn two_units() -> Option<Rig> {
 fn on_unit(rig: &Rig) -> crate::target::PressPick {
     crate::target::PressPick {
         hovered: crate::target::Hovered {
-            target: Some(rig.app.world().resource::<crate::net::GuidIndex>().0[&CLICKED]),
+            target: Some(
+                rig.app
+                    .world()
+                    .resource::<benilla_session::net::GuidIndex>()
+                    .0[&CLICKED],
+            ),
             guid: Some(CLICKED),
             distance: 6.0,
             ..Default::default()
@@ -757,12 +762,12 @@ fn a_charmed_players_left_click_clears_the_cursor_and_keeps_the_target() {
     let me = rig
         .app
         .world_mut()
-        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+        .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<benilla_session::net::SelfPlayer>>()
         .single(rig.app.world())
         .unwrap();
     rig.app
         .world_mut()
-        .get_mut::<crate::net::ObjectStore>(me)
+        .get_mut::<benilla_session::net::ObjectStore>(me)
         .unwrap()
         .0
         .merge(benilla_protocol::messages::ObjectFields::from_pairs(&[(
@@ -816,7 +821,7 @@ fn a_click_to_move_walk_after_a_feign_walks_at_once() {
     assert_eq!(
         (
             among(&seen, &["LOOT_CLOSED"]),
-            moves(&rx).contains(&crate::net::MoveKind::StartForward)
+            moves(&rx).contains(&benilla_session::net::MoveKind::StartForward)
         ),
         (vec!["LOOT_CLOSED"], true)
     );
@@ -840,7 +845,7 @@ fn the_ui_shutdown_ends_a_click_to_move_walk_inside_its_call() {
     right_click(&mut rig, sky());
     rig.run(4);
     assert!(
-        moves(&rx).contains(&crate::net::MoveKind::StartForward),
+        moves(&rx).contains(&benilla_session::net::MoveKind::StartForward),
         "the walk is under way"
     );
     crate::ui_follow::cancel_at_shutdown(rig.app.world_mut());
@@ -1069,7 +1074,7 @@ fn armed(rig: &mut Rig) -> bevy::prelude::Entity {
     use bevy::prelude::{Entity, With};
     let world = rig.app.world_mut();
     let body = world
-        .query_filtered::<Entity, With<crate::net::Embodied>>()
+        .query_filtered::<Entity, With<benilla_session::net::Embodied>>()
         .single(world)
         .expect("our body");
     world.entity_mut(body).insert((
@@ -1094,7 +1099,7 @@ fn sheaths(rx: &Receiver<ClientCommand>) -> Vec<u32> {
 }
 
 /// The move packets' kinds the tap saw.
-pub(super) fn moves(rx: &Receiver<ClientCommand>) -> Vec<crate::net::MoveKind> {
+pub(super) fn moves(rx: &Receiver<ClientCommand>) -> Vec<benilla_session::net::MoveKind> {
     rx.try_iter()
         .filter_map(|c| match c {
             ClientCommand::Move { kind, .. } => Some(kind),
@@ -1133,8 +1138,8 @@ fn a_wheel_notch_on_move_forward_sends_its_start_then_its_stop() {
     assert_eq!(
         moves(&rx),
         [
-            crate::net::MoveKind::StartForward,
-            crate::net::MoveKind::Stop
+            benilla_session::net::MoveKind::StartForward,
+            benilla_session::net::MoveKind::Stop
         ]
     );
 }
@@ -1244,7 +1249,7 @@ fn two_starts_in_one_pass_go_out_in_call_order_at_their_keys_stamps() {
             _ => None,
         })
         .collect();
-    use crate::net::MoveKind::{StartForward, StartStrafeLeft};
+    use benilla_session::net::MoveKind::{StartForward, StartStrafeLeft};
     assert_eq!(
         sent.iter().map(|s| s.0).collect::<Vec<_>>(),
         [StartStrafeLeft, StartForward],
@@ -1306,7 +1311,7 @@ fn a_relic_class_never_toggles_to_the_ranged_state() {
                 ..Default::default()
             });
         world
-            .get_mut::<crate::net::ObjectStore>(body)
+            .get_mut::<benilla_session::net::ObjectStore>(body)
             .expect("our fields")
             .0
             .merge(benilla_protocol::ObjectFields::from_pairs(&[(
@@ -1491,8 +1496,8 @@ fn a_stuns_end_with_a_key_held_closes_the_loot_inside_the_flags_handler() {
 /// syncs nothing (`0x73c5f7`). Flown, so the rig's body has no ground to wait for.
 #[test]
 fn feign_death_stops_a_held_move_in_its_handler() {
-    use crate::net::MoveKind;
     use benilla_protocol::field::FIELD_UNIT_FLAGS_2;
+    use benilla_session::net::MoveKind;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -1667,8 +1672,8 @@ fn an_unroot_acks_loot_close_fires_inside_the_movement_idle() {
 /// `CMSG_LOOT_RELEASE` goes out between the unroot's ack and the speed ack of the packet after it.
 #[test]
 fn an_unroot_acks_loot_close_goes_out_ahead_of_the_next_ack() {
-    use crate::net::ClientCommand;
     use benilla_protocol::messages::{MoveMode, SpeedKind};
+    use benilla_session::net::ClientCommand;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -1815,7 +1820,7 @@ fn a_take_off_starts_the_held_ascent_at_its_report() {
     assert_eq!(
         (
             grounded,
-            moves(&rx).contains(&crate::net::MoveKind::SetFly),
+            moves(&rx).contains(&benilla_session::net::MoveKind::SetFly),
             started(&rig)[2]
         ),
         (0, true, 1)
@@ -1852,7 +1857,7 @@ fn a_teleport_ack_starts_a_held_key() {
 /// (`0x6ed686`).
 #[test]
 fn a_teleport_closes_the_loot_at_its_receipt_ahead_of_its_ack() {
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -1884,7 +1889,7 @@ fn a_teleport_closes_the_loot_at_its_receipt_ahead_of_its_ack() {
 /// out after, from the launch the movement idle flies.
 #[test]
 fn a_knockback_closes_the_loot_at_its_receipt_ahead_of_its_ack() {
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -2594,7 +2599,7 @@ fn each_relative_move_is_handled_at_its_own_read_in_the_windows_order() {
             _ => None,
         })
         .collect();
-    use crate::net::MoveKind::{SetFacing, StartForward};
+    use benilla_session::net::MoveKind::{SetFacing, StartForward};
     assert_eq!(
         sent.iter().map(|s| s.0).collect::<Vec<_>>(),
         [SetFacing, StartForward, SetFacing],
@@ -2703,7 +2708,7 @@ fn looking(rig: &mut Rig, rx: &Receiver<ClientCommand>) {
 }
 
 /// The move messages the tap saw, by kind, in their order.
-fn move_kinds(rx: &Receiver<ClientCommand>) -> Vec<crate::net::MoveKind> {
+fn move_kinds(rx: &Receiver<ClientCommand>) -> Vec<benilla_session::net::MoveKind> {
     rx.try_iter()
         .filter_map(|c| match c {
             ClientCommand::Move { kind, .. } => Some(kind),
@@ -2765,7 +2770,7 @@ fn a_button_press_ahead_of_a_relative_move_starts_its_move_first() {
     looking(&mut rig, &rx);
     rig.app.world_mut().resource_mut::<Burst>().0 = true;
     rig.run(1);
-    use crate::net::MoveKind::{SetFacing, StartForward};
+    use benilla_session::net::MoveKind::{SetFacing, StartForward};
     assert_eq!(move_kinds(&rx), [StartForward, SetFacing]);
 }
 

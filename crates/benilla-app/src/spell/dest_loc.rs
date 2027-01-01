@@ -47,7 +47,7 @@ fn on_dest_loc_spell_cast(
     In(ev): In<SessionEvent>,
     mut processed: ResMut<ProcessedDestLocCasts>,
     time: Res<Time<Real>>,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     decks: Query<&GlobalTransform>,
     mut out: MessageWriter<DestLocCast>,
 ) {

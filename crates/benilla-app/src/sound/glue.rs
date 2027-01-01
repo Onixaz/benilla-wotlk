@@ -6,8 +6,8 @@
 
 use bevy::prelude::*;
 
-use crate::char_select::ClientState;
 use benilla_assets::{LockRecover, WorldAssets};
+use benilla_session::char_select::ClientState;
 
 use super::kit::{SoundCategory, SoundKits};
 use super::{mixer, SoundConfig, SoundOutput};

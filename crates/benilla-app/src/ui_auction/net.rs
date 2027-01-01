@@ -15,11 +15,12 @@ use super::{
     BID_EMOTE, BID_EXTENSION_SECS,
 };
 use crate::items::{RecordWait, RecordWaits};
-use crate::net::{ClientCommand, NetHandlerApp};
+use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::UiError;
 use crate::ui_mail::MailArrival;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::ClientCommand;
 
 /// One handler per `SMSG_AUCTION_*` kind, the name answers and the session-end listener.
 pub(super) fn register(app: &mut App) {
@@ -726,7 +727,7 @@ mod tests {
             .init_resource::<UiEvents>()
             .init_resource::<crate::ui_mail::MailOpen>()
             .init_resource::<crate::ui_mail::MailPending>()
-            .insert_resource(crate::net::NetCommands(tx));
+            .insert_resource(benilla_session::net::NetCommands(tx));
         app.world_mut()
             .insert_non_send_resource(RecordWaits::default());
         app.world_mut()

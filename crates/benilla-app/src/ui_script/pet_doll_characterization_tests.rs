@@ -21,7 +21,7 @@ fn booth(rig: &Rig) -> (f32, Option<bevy::prelude::Entity>) {
 fn pet_entity(rig: &Rig) -> Option<bevy::prelude::Entity> {
     rig.app
         .world()
-        .resource::<crate::net::GuidIndex>()
+        .resource::<benilla_session::net::GuidIndex>()
         .0
         .get(&PET)
         .copied()

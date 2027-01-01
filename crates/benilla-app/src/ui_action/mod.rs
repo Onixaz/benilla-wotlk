@@ -153,7 +153,7 @@ impl ActionSlots {
         &mut self,
         slot: u8,
         packed: u32,
-        net: &crate::net::NetCommands,
+        net: &benilla_session::net::NetCommands,
     ) -> bool {
         if self.locked {
             debug!("ui_action: bar locked — slot {slot} write refused");
@@ -172,10 +172,12 @@ impl ActionSlots {
             );
         }
         self.dirty = true;
-        let _ = net.0.send(crate::net::ClientCommand::SetActionButton {
-            button: slot,
-            packed,
-        });
+        let _ = net
+            .0
+            .send(benilla_session::net::ClientCommand::SetActionButton {
+                button: slot,
+                packed,
+            });
         true
     }
 }
@@ -401,7 +403,7 @@ pub(crate) enum SkinSubject {
 impl SkinSubject {
     /// The subject `store` is; a creature without a cached template reads no type flags.
     pub(crate) fn of(
-        store: &crate::net::ObjectStore,
+        store: &benilla_session::net::ObjectStore,
         names: Option<&crate::names::NameCache>,
     ) -> Self {
         use benilla_protocol::messages::ObjectType;

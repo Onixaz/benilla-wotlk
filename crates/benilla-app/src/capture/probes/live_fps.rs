@@ -156,11 +156,11 @@ struct SamplePin<'w, 's> {
 fn drive_live_fps(
     mut probe: ResMut<LiveFps>,
     time: Res<Time<bevy::time::Real>>,
-    self_player: Query<(), With<crate::net::SelfPlayer>>,
+    self_player: Query<(), With<benilla_session::net::SelfPlayer>>,
     mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
     // What the engine drew this frame and what it holds.
     mut census: WorldCensus,
-    streamed: Query<(), With<crate::net::NetEntity>>,
+    streamed: Query<(), With<benilla_session::net::NetEntity>>,
     // Rigs the animation-LOD gate parked, at sample end.
     parked: Query<(), With<benilla_world::rig_anim::AnimParked>>,
     entities: Query<()>,

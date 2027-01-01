@@ -11,7 +11,7 @@ use benilla_protocol::messages::ObjectType;
 use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 
 use super::characterization_tests::{pin, self_values, Rig, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 /// A held creature, our focus and target.
 const MOB: u64 = 0xF130_0000_0A00_0001;
@@ -87,7 +87,11 @@ fn focused_tapped() -> Option<(Rig, crossbeam_channel::Receiver<ClientCommand>)>
             ),
         ],
     )?;
-    let mob = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
+    let mob = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&MOB];
     *rig.app
         .world_mut()
         .resource_mut::<crate::target::Selection>() = crate::target::Selection {
@@ -224,7 +228,11 @@ fn a_break_drops_the_mouseover_between_the_target_and_the_focus() {
     let Some(mut rig) = focused() else {
         return;
     };
-    let mob = rig.app.world().resource::<crate::net::GuidIndex>().0[&MOB];
+    let mob = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&MOB];
     hold_pick(
         &mut rig,
         Some(crate::target::Hovered {
@@ -699,7 +707,11 @@ fn the_guild_answer_rebuilds_the_held_guid_no_token_names() {
         else {
             return;
         };
-        let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+        let other = rig
+            .app
+            .world()
+            .resource::<benilla_session::net::GuidIndex>()
+            .0[&OTHER];
         *rig.app
             .world_mut()
             .resource_mut::<crate::target::Selection>() = crate::target::Selection {
@@ -761,7 +773,11 @@ fn a_hovered_units_health_moves_its_plate_bar_at_the_values_step() {
         )],
     );
     rig.run(1);
-    let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
+    let wolf = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&WOLF];
     hold_pick(
         &mut rig,
         Some(crate::target::Hovered {
@@ -867,7 +883,11 @@ fn the_world_frames_on_update_reads_the_mouseover_before_its_track() {
     };
     rig.run(1);
     assert_eq!(log(&mut rig), ["OnUpdate nil"], "nothing hovered");
-    let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
+    let wolf = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&WOLF];
     hold_pick(
         &mut rig,
         Some(crate::target::Hovered {
@@ -916,7 +936,11 @@ fn the_plates_health_watcher_uses_the_bars_own_setters_and_shows_nothing() {
         )],
     );
     rig.run(1);
-    let wolf = rig.app.world().resource::<crate::net::GuidIndex>().0[&WOLF];
+    let wolf = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&WOLF];
     hold_pick(
         &mut rig,
         Some(crate::target::Hovered {
@@ -1003,7 +1027,11 @@ fn a_hovered_pets_health_watch_runs_before_its_flags_callback() {
         ],
     );
     rig.run(1);
-    let pet = rig.app.world().resource::<crate::net::GuidIndex>().0[&PET];
+    let pet = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&PET];
     hold_pick(
         &mut rig,
         Some(crate::target::Hovered {
@@ -1080,7 +1108,11 @@ fn a_hovered_buildings_health_moves_its_plate_bar_at_the_values_step() {
         }],
     );
     rig.run(1);
-    let wall = rig.app.world().resource::<crate::net::GuidIndex>().0[&WALL];
+    let wall = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&WALL];
     hold_pick(
         &mut rig,
         None,
@@ -1148,7 +1180,11 @@ fn a_feigning_units_plate_shows_an_empty_bar() {
         )],
     );
     rig.run(1);
-    let unit = rig.app.world().resource::<crate::net::GuidIndex>().0[&FEIGN];
+    let unit = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&FEIGN];
     hold_pick(
         &mut rig,
         Some(crate::target::Hovered {
@@ -1189,7 +1225,11 @@ fn a_hovered_units_death_logs_before_its_plate_bar_moves() {
         .world_mut()
         .resource_mut::<crate::names::NameCache>()
         .insert_player(OTHER, "Other".into(), None);
-    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let other = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&OTHER];
     hold_pick(
         &mut rig,
         Some(crate::target::Hovered {
@@ -1316,7 +1356,11 @@ fn another_players_flags_and_quest_log_watches_fire_per_token() {
     let Some(mut rig) = focused() else {
         return;
     };
-    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let other = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&OTHER];
     *rig.app
         .world_mut()
         .resource_mut::<crate::target::Selection>() = crate::target::Selection {
@@ -1655,7 +1699,7 @@ fn the_billing_and_xp_flag_verbs_read_at_the_call() {
     assert_eq!(ask(&mut rig), "0/false");
     rig.app
         .world_mut()
-        .insert_resource(crate::net::BillingTimeRested(90));
+        .insert_resource(benilla_session::net::BillingTimeRested(90));
     rig.packets(vec![self_values(&[(FIELD_PLAYER_FLAGS, 0x0200_0000)])], 2);
     assert_eq!(ask(&mut rig), "90/true");
 }
@@ -1832,7 +1876,11 @@ fn a_world_click_fires_player_target_changed_inside_its_step() {
     let Some(mut rig) = focused() else {
         return;
     };
-    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let other = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&OTHER];
     let log = at_the_write(&mut rig, |world| {
         press_on(world, Some(other), Some(OTHER));
         world.write_message(benilla_world::interact::WorldClick);
@@ -1856,7 +1904,11 @@ fn a_plate_click_fires_player_target_changed_inside_its_step() {
     let Some(mut rig) = focused() else {
         return;
     };
-    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let other = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&OTHER];
     let log = at_the_write(&mut rig, |world| {
         crate::target::click::plate_click(world, other, false);
     });
@@ -2064,7 +2116,7 @@ fn a_units_plate_holds_its_new_level_when_unit_level_fires() {
 /// A world camera 12 yards off the held units, looking at them, so the plate driver walks both.
 fn aim_plate_camera(world: &mut bevy::prelude::World) {
     use bevy::prelude::*;
-    let other = world.resource::<crate::net::GuidIndex>().0[&OTHER];
+    let other = world.resource::<benilla_session::net::GuidIndex>().0[&OTHER];
     let at = world.get::<Transform>(other).expect("placed").translation;
     let mut camera = Camera::default();
     camera.computed.clip_from_view = Mat4::perspective_infinite_reverse_rh(1.0, 800.0 / 600.0, 0.1);
@@ -2136,7 +2188,7 @@ fn the_plate_driver_runs_a_plates_handlers_with_the_world_lent() {
         None,
         "OnHide cleared the target in its call"
     );
-    let mob = world.resource::<crate::net::GuidIndex>().0[&MOB];
+    let mob = world.resource::<benilla_session::net::GuidIndex>().0[&MOB];
     *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
         target: Some(mob),
         guid: Some(MOB),
@@ -2168,7 +2220,11 @@ fn a_right_click_fires_player_target_changed_inside_its_step() {
     let Some(mut rig) = focused() else {
         return;
     };
-    let other = rig.app.world().resource::<crate::net::GuidIndex>().0[&OTHER];
+    let other = rig
+        .app
+        .world()
+        .resource::<benilla_session::net::GuidIndex>()
+        .0[&OTHER];
     let log = at_the_write(&mut rig, |world| {
         press_on(world, Some(other), Some(OTHER));
         world.write_message(benilla_world::interact::WorldRightClick);
@@ -2287,7 +2343,8 @@ fn a_reload_clears_the_target_ahead_of_the_focus() {
                 .expect("a VM")
                 .expect("the clear runs");
         }
-        let me = world.resource::<crate::net::GuidIndex>().0[&super::characterization_tests::ME];
+        let me = world.resource::<benilla_session::net::GuidIndex>().0
+            [&super::characterization_tests::ME];
         if targeted {
             world
                 .entity_mut(me)
@@ -2408,8 +2465,8 @@ fn a_logout_zeroes_a_group_members_target_silently() {
     };
     let world = rig.app.world_mut();
     let (tx, rx) = crossbeam_channel::unbounded();
-    world.insert_resource(crate::net::NetCommands(tx));
-    let other = world.resource::<crate::net::GuidIndex>().0[&OTHER];
+    world.insert_resource(benilla_session::net::NetCommands(tx));
+    let other = world.resource::<benilla_session::net::GuidIndex>().0[&OTHER];
     *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
         target: Some(other),
         guid: Some(OTHER),

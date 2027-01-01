@@ -16,7 +16,7 @@ use benilla_assets::coords::wow_to_bevy;
 use benilla_protocol::EntityKind;
 
 use super::FxViewState;
-use crate::net::NetEntity;
+use benilla_session::net::NetEntity;
 use benilla_world::liquid::{FoamPatch, WaterChunkInfo};
 
 /// Which foam behaviour the viewer exercises.

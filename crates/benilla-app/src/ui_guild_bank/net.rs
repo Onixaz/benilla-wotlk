@@ -11,8 +11,9 @@ use super::{set_guild_banker_none, BankSlot, Callback, GuildBankState, LogRow};
 use crate::items::Items;
 use crate::items::{RecordWait, RecordWaits};
 use crate::names::{NameCache, NameKey, NameWait};
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp, SelfPlayer};
+use crate::net::NetHandlerApp;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
 use benilla_ui::script::GUILD_BANK_TABS;
 
 pub(super) fn register(app: &mut App) {
@@ -226,7 +227,7 @@ fn on_log(
             &mut state,
             (&mut waits, name_waits.as_deref_mut()),
             log,
-            super::unix_now(),
+            benilla_ui::civil::unix_seconds() as u32,
             &mut asks,
         );
         if state.banker.is_some() && state.log_waits == 0 {

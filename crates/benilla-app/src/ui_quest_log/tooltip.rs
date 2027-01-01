@@ -13,7 +13,7 @@ use super::{QuestLog, GO_OBJECTIVE_BIT, NAME_PLACEHOLDER};
 use crate::go_templates::GameObjectTemplates;
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::NetCommands;
+use benilla_session::net::NetCommands;
 
 /// The standing a required amount reaches (`0x5e1460`), `FACTION_STANDING_LABEL`'s index.
 fn standing_rank(amount: i32) -> u32 {

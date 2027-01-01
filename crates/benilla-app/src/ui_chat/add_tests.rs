@@ -14,7 +14,7 @@ const ANN: u64 = 0x11;
 /// A world holding everything the add reads, with a VM whose spy records each chat event.
 fn world() -> (
     World,
-    crossbeam_channel::Receiver<crate::net::ClientCommand>,
+    crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
 ) {
     let s = UiScript::new().unwrap();
     s.run(
@@ -66,7 +66,7 @@ fn lines_before_the_world_entry_are_added_at_it_and_an_unnamed_one_at_its_answer
     assert!(
         matches!(
             sent.try_recv(),
-            Ok(crate::net::ClientCommand::NameQuery { guid: ANN })
+            Ok(benilla_session::net::ClientCommand::NameQuery { guid: ANN })
         ),
         "the add asks the name ahead of its queue test"
     );
@@ -184,7 +184,7 @@ fn an_xp_line_with_an_uncached_victim_is_added_in_the_call() {
     );
     assert!(matches!(
         sent.try_recv(),
-        Ok(crate::net::ClientCommand::NameQuery { guid: ANN })
+        Ok(benilla_session::net::ClientCommand::NameQuery { guid: ANN })
     ));
     assert_eq!(world.resource::<super::ChatLog>().pending_len(), 0);
 }
@@ -301,7 +301,7 @@ fn a_monster_line_holds_only_on_an_unnamed_player_or_pet_receiver() {
     assert_eq!(seen(&world).len(), 1, "held on the player's name");
     assert!(matches!(
         sent.try_recv(),
-        Ok(crate::net::ClientCommand::NameQuery { guid: ANN })
+        Ok(benilla_session::net::ClientCommand::NameQuery { guid: ANN })
     ));
     // No receiver at all: every person token fails, and the wire text shows whole.
     add(&mut world, monster_say(0, None, "$n, die!"));
@@ -389,7 +389,7 @@ fn a_wire_line_waits_on_a_player_sender_whatever_its_type() {
     assert!(heard(&world).is_empty(), "held on Ann's name");
     assert!(matches!(
         sent.try_recv(),
-        Ok(crate::net::ClientCommand::NameQuery { guid: ANN })
+        Ok(benilla_session::net::ClientCommand::NameQuery { guid: ANN })
     ));
     add(
         &mut world,
@@ -495,7 +495,7 @@ fn a_line_from_a_denied_name_asks_again_and_drops_on_the_next_denial() {
     add(&mut world, addon_line());
     assert!(matches!(
         sent.try_recv(),
-        Ok(crate::net::ClientCommand::NameQuery { guid: ANN })
+        Ok(benilla_session::net::ClientCommand::NameQuery { guid: ANN })
     ));
     world
         .resource_mut::<crate::names::NameCache>()
@@ -508,7 +508,7 @@ fn a_line_from_a_denied_name_asks_again_and_drops_on_the_next_denial() {
     assert!(
         matches!(
             sent.try_recv(),
-            Ok(crate::net::ClientCommand::NameQuery { guid: ANN })
+            Ok(benilla_session::net::ClientCommand::NameQuery { guid: ANN })
         ),
         "the denied guid is asked again"
     );
@@ -693,8 +693,8 @@ fn a_spam_filtered_whisper_is_reported_and_a_system_line_never_filtered() {
         matches!(
             sent.as_slice(),
             [
-                crate::net::ClientCommand::ChatFiltered { guid: ANN },
-                crate::net::ClientCommand::ChatFiltered { guid: 0x22 }
+                benilla_session::net::ClientCommand::ChatFiltered { guid: ANN },
+                benilla_session::net::ClientCommand::ChatFiltered { guid: 0x22 }
             ]
         ),
         "{}",
@@ -714,7 +714,7 @@ fn a_composed_line_takes_the_quest_colour_the_spam_filter_and_the_mask() {
     let (mut world, sent) = world();
     hear(&world, &["CHAT_MSG_SYSTEM", "CHAT_MSG_LOOT"]);
     let me = world
-        .spawn(crate::net::ObjectStore(
+        .spawn(benilla_session::net::ObjectStore(
             benilla_protocol::ObjectFields::from_pairs(&[
                 (FIELD_OBJECT_TYPE, 0x19),
                 (FIELD_UNIT_LEVEL, 10),
@@ -722,9 +722,9 @@ fn a_composed_line_takes_the_quest_colour_the_spam_filter_and_the_mask() {
             .into_created(benilla_protocol::messages::ObjectType::Player),
         ))
         .id();
-    world.resource_mut::<crate::net::SelfGuid>().0 = Some(ANN);
+    world.resource_mut::<benilla_session::net::SelfGuid>().0 = Some(ANN);
     world
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(ANN, me);
     world.insert_resource(crate::text_filter::TextFilter::new(
@@ -962,12 +962,14 @@ fn emote_world() -> World {
     world.insert_resource(crate::ui_unit::LanguagesRes(
         benilla_formats::Languages::from_rows(&[(0, "Universal"), (7, "Common")]),
     ));
-    let me = world.spawn(crate::net::ObjectStore::default()).id();
+    let me = world
+        .spawn(benilla_session::net::ObjectStore::default())
+        .id();
     world
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(ME, me);
-    world.resource_mut::<crate::net::SelfGuid>().0 = Some(ME);
+    world.resource_mut::<benilla_session::net::SelfGuid>().0 = Some(ME);
     world
         .resource_mut::<crate::names::NameCache>()
         .insert_player(ANN, "Ann".into(), None);
@@ -1031,7 +1033,10 @@ fn a_text_emote_never_waits_on_our_own_name() {
 #[test]
 fn a_text_emote_with_no_active_player_shows_nothing() {
     let mut world = emote_world();
-    world.resource_mut::<crate::net::GuidIndex>().0.clear();
+    world
+        .resource_mut::<benilla_session::net::GuidIndex>()
+        .0
+        .clear();
     enter_world(&mut world);
     add(&mut world, wave(""));
     assert!(lines(&world).is_empty());
@@ -1102,8 +1107,8 @@ fn the_add_reads_the_gm_bit_at_its_call() {
     enter_world(&mut world);
     add(&mut world, player_line(CHAT_MSG_SAY, ANN, 7, "hi"));
     world.spawn((
-        crate::net::SelfPlayer,
-        crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+        benilla_session::net::SelfPlayer,
+        benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
             benilla_protocol::field::FIELD_PLAYER_FLAGS,
             0x8,
         )])),
@@ -1121,7 +1126,7 @@ fn the_add_reads_the_gm_bit_at_its_call() {
 /// A world for the combat lines: their sentences, a spy on their events, and the record waits.
 fn combat_world() -> (
     World,
-    crossbeam_channel::Receiver<crate::net::ClientCommand>,
+    crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
 ) {
     let (mut world, sent) = world();
     world
@@ -1143,7 +1148,7 @@ fn combat_world() -> (
         )
         .unwrap();
     world.insert_non_send_resource(crate::items::RecordWaits::default());
-    world.resource_mut::<crate::net::SelfGuid>().0 = Some(ANN);
+    world.resource_mut::<benilla_session::net::SelfGuid>().0 = Some(ANN);
     enter_world(&mut world);
     (world, sent)
 }
@@ -1157,10 +1162,12 @@ fn add_combat(world: &mut World, build: impl FnOnce(&mut crate::ui_script::live:
     }
 }
 
-fn item_queries(sent: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> Vec<u32> {
+fn item_queries(
+    sent: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+) -> Vec<u32> {
     sent.try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::ItemQuery { entry, .. } => Some(entry),
+            benilla_session::net::ClientCommand::ItemQuery { entry, .. } => Some(entry),
             _ => None,
         })
         .collect()
@@ -1245,7 +1252,7 @@ fn a_feed_pet_line_needs_its_casters_name_record() {
     assert!(
         !sent
             .try_iter()
-            .any(|c| matches!(c, crate::net::ClientCommand::NameQuery { .. })),
+            .any(|c| matches!(c, benilla_session::net::ClientCommand::NameQuery { .. })),
         "the record is read with no ask"
     );
     world
@@ -1410,7 +1417,7 @@ fn honor_gain_forks_on_signed_rank_and_resolves_title_from_victim_faction_templa
         ),
     ));
 
-    world.resource_mut::<crate::net::SelfGuid>().0 = Some(ANN);
+    world.resource_mut::<benilla_session::net::SelfGuid>().0 = Some(ANN);
     {
         let mut names = world.resource_mut::<crate::names::NameCache>();
         // Local player is female (gender 1); titles gender against the local player (`0x50b7ab`).
@@ -1420,7 +1427,7 @@ fn honor_gain_forks_on_signed_rank_and_resolves_title_from_victim_faction_templa
     }
     let spawn_victim = |world: &mut World, guid: u64, faction_template: u32| {
         let entity = world
-            .spawn(crate::net::ObjectStore(
+            .spawn(benilla_session::net::ObjectStore(
                 benilla_protocol::ObjectFields::from_pairs(&[
                     (FIELD_OBJECT_TYPE, 0x19),
                     (FIELD_UNIT_FACTIONTEMPLATE, faction_template),
@@ -1429,7 +1436,7 @@ fn honor_gain_forks_on_signed_rank_and_resolves_title_from_victim_faction_templa
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(guid, entity);
     };
@@ -1512,7 +1519,7 @@ fn honor_gain_forks_on_signed_rank_and_resolves_title_from_victim_faction_templa
 /// A world past its entry whose VM records each `CHAT_MSG_CHANNEL_LIST` as `channel:text`.
 fn roster_world() -> (
     World,
-    crossbeam_channel::Receiver<crate::net::ClientCommand>,
+    crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
 ) {
     let (mut world, sent) = world();
     world
@@ -1552,7 +1559,7 @@ fn chatlist_waits_for_every_name_and_prefixes_the_flags() {
     super::feed::list_channel(&mut world, "General".into(), members);
     assert_eq!(
         sent.try_iter()
-            .filter(|c| matches!(c, crate::net::ClientCommand::NameQuery { .. }))
+            .filter(|c| matches!(c, benilla_session::net::ClientCommand::NameQuery { .. }))
             .count(),
         3
     );
@@ -1652,7 +1659,7 @@ const IMAGE: u64 = 0xF130_0000_0000_0088;
 /// names the mage and loads the image spell's row.
 fn hold_image(world: &mut World, guid: u64, object_type: u32, aura: bool) {
     use benilla_protocol::field::FIELD_OBJECT_TYPE;
-    let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+    let store = benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
         FIELD_OBJECT_TYPE,
         object_type,
     )]));
@@ -1665,7 +1672,7 @@ fn hold_image(world: &mut World, guid: u64, object_type: u32, aura: bool) {
     }
     let entity = entity.id();
     world
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(guid, entity);
     world
@@ -1826,7 +1833,7 @@ fn an_images_out_of_view_caster_is_named_by_guid_in_the_xp_and_combat_lines() {
         .set_player_realm(MAGE, "Stormrage".into());
     enter_world(&mut world);
     add(&mut world, xp(IMAGE));
-    let held = world.resource::<crate::net::GuidIndex>().0[&IMAGE];
+    let held = world.resource::<benilla_session::net::GuidIndex>().0[&IMAGE];
     world
         .entity_mut(held)
         .insert(crate::unit_auras::UnitAuras::of(
@@ -1861,7 +1868,7 @@ fn an_images_out_of_view_caster_is_named_by_guid_in_the_xp_and_combat_lines() {
         .non_send_resource::<UiScript>()
         .run(r#"UNKNOWNOBJECT = """#)
         .unwrap();
-    let held = world.resource::<crate::net::GuidIndex>().0[&IMAGE];
+    let held = world.resource::<benilla_session::net::GuidIndex>().0[&IMAGE];
     world
         .entity_mut(held)
         .insert(crate::unit_auras::UnitAuras::of(
@@ -1988,13 +1995,14 @@ fn a_monster_line_reads_its_receiver_in_view_or_off_the_record() {
 
     add(&mut world, line(ANN, None));
     for (guid, object_type) in [(GNOLL, 0x9), (ANN, 0x19)] {
-        let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
-            (FIELD_OBJECT_TYPE, object_type),
-            (FIELD_UNIT_BYTES_0, NIGHT_ELF),
-        ]));
+        let store =
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_TYPE, object_type),
+                (FIELD_UNIT_BYTES_0, NIGHT_ELF),
+            ]));
         let entity = world.spawn(store).id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(guid, entity);
     }
@@ -2125,13 +2133,13 @@ fn a_combat_line_reads_an_empty_name_as_none() {
         .non_send_resource::<UiScript>()
         .run(r#"UNKNOWNOBJECT = "Unknown""#)
         .unwrap();
-    let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+    let store = benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
         (FIELD_OBJECT_TYPE, 0x9),
         (3, ENTRY),
     ]));
     let e = world.spawn(store).id();
     world
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(CREATURE, e);
     world

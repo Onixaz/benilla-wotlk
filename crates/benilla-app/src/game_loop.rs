@@ -639,8 +639,8 @@ impl Plugin for GameLoopPlugin {
         for handler in [IdleHandler::Movement, IdleHandler::WorldFrame] {
             app.configure_sets(
                 IdleWork(handler),
-                crate::char_select::InWorldGated
-                    .run_if(in_state(crate::char_select::ClientState::InWorld)),
+                benilla_session::char_select::InWorldGated
+                    .run_if(in_state(benilla_session::char_select::ClientState::InWorld)),
             );
         }
         let mut schedule = Schedule::new(WorldFrameWork);
@@ -1214,7 +1214,7 @@ fn map_sets(app: &mut App) {
                 .in_set(GameLoop::Net),
             WorldStage::Net.in_set(NetStep::Packets),
             (
-                crate::char_select::RealmEntrySet,
+                benilla_session::char_select::RealmEntrySet,
                 // What follows the stream into entities: a map change announced and its far clip
                 // validated (`0x781430`).
                 WorldWork::Net,

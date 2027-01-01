@@ -12,9 +12,9 @@ use bevy::prelude::*;
 use benilla_formats::VehicleRec;
 use benilla_ui::script::ScriptValue;
 
-use crate::net::{GuidIndex, ObjectStore, SelfGuid};
 use crate::player::Player;
 use crate::ui_script::safe_world;
+use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid};
 
 use crate::transport::TransportRider;
 

@@ -325,7 +325,9 @@ mod tests {
     fn each_outcome_raises_its_event() {
         let mut world = World::new();
         world.init_resource::<ScreenshotState>();
-        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+        world.insert_resource(State::new(
+            benilla_session::char_select::ClientState::InWorld,
+        ));
         let script = benilla_ui::script::UiScript::new().unwrap();
         script
             .run(
@@ -353,7 +355,9 @@ mod tests {
     fn no_outcome_fires_without_the_game_ui() {
         let mut world = World::new();
         world.init_resource::<ScreenshotState>();
-        world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+        world.insert_resource(State::new(
+            benilla_session::char_select::ClientState::CharSelect,
+        ));
         let script = benilla_ui::script::UiScript::new().unwrap();
         script
             .run(
@@ -364,7 +368,9 @@ mod tests {
         let tx = world.resource::<ScreenshotState>().tx.clone();
         tx.send(Outcome::Saved("a.jpg".into())).unwrap();
         report_captures(&mut world);
-        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+        world.insert_resource(State::new(
+            benilla_session::char_select::ClientState::InWorld,
+        ));
         report_captures(&mut world);
         assert_eq!(
             world

@@ -25,7 +25,7 @@ use benilla_formats::AreaPoi;
 use bevy::prelude::*;
 use bevy::time::Real;
 
-use crate::net::WorldportMessage;
+use benilla_session::net::WorldportMessage;
 
 /// The arrival radius squared, 100 yd^2, compared strictly.
 const ARRIVE_CLEAR_YD_SQ: f32 = 100.0;

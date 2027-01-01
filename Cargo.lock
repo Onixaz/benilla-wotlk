@@ -441,6 +441,7 @@ dependencies = [
  "benilla-movement",
  "benilla-protocol",
  "benilla-scene",
+ "benilla-session",
  "benilla-srp",
  "benilla-ui",
  "benilla-world",
@@ -594,6 +595,20 @@ dependencies = [
  "bevy",
  "bytemuck",
  "wgpu",
+]
+
+[[package]]
+name = "benilla-session"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "benilla-assets",
+ "benilla-formats",
+ "benilla-protocol",
+ "benilla-ui",
+ "benilla-world",
+ "bevy",
+ "crossbeam-channel",
 ]
 
 [[package]]

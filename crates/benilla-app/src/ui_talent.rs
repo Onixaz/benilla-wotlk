@@ -277,7 +277,7 @@ pub(crate) fn enter_world(world: &mut World) {
         return;
     }
     let race_class = world
-        .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+        .query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .and_then(|s| Some((s.0.unit_race()?, s.0.unit_class()?)));

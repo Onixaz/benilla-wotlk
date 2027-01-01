@@ -25,8 +25,8 @@ use bevy::prelude::*;
 use crate::area::AreaTableRes;
 use crate::entities::spell_fx::{KeyKitFx, SpellFx};
 use crate::entities::{BoneAttach, Creatures};
-use crate::net::{NetEntity, ObjectStore, SelfPlayer};
 use crate::unit_liquid::UnitLiquids;
+use benilla_session::net::{NetEntity, ObjectStore, SelfPlayer};
 
 use super::events::AnimSoundEvent;
 use super::spell_visual::{FxClass, FxSlot, FxStage, SpellKitFx, SpellVisuals};

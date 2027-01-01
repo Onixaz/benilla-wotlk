@@ -5,7 +5,8 @@
 use super::*;
 use crate::game_loop::{GameLoop, GameLoopPlugin, PaintStep};
 use crate::loading_screen::LoadingScreen;
-use crate::net::{NetEvents, NetHandlerApp, SelfPlayer};
+use crate::net::NetHandlerApp;
+use benilla_session::net::{NetEvents, SelfPlayer};
 use benilla_ui::script::UiScript;
 use crossbeam_channel::Sender;
 
@@ -41,7 +42,9 @@ fn in_world() -> (App, Sender<SessionEvent>) {
     app.add_plugins(GameLoopPlugin)
         .insert_non_send_resource(script)
         .insert_resource(NetEvents(rx))
-        .insert_resource(State::new(crate::char_select::ClientState::InWorld))
+        .insert_resource(State::new(
+            benilla_session::char_select::ClientState::InWorld,
+        ))
         .init_resource::<PendingTransfer>()
         .init_resource::<LoadingScreen>()
         .init_resource::<Time<Real>>()

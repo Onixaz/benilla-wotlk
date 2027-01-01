@@ -124,7 +124,7 @@ fn list_icons(chain: &mut benilla_formats::Chain) -> Vec<String> {
 }
 
 /// `(realm, character)` off the roster's login pick, keying the per-character files.
-pub(crate) fn identity(roster: &crate::char_select::Roster) -> Option<(String, String)> {
+pub(crate) fn identity(roster: &benilla_session::char_select::Roster) -> Option<(String, String)> {
     let guid = roster.pending_pick?;
     let name = roster.chars.iter().find(|c| c.guid == guid)?.name.clone();
     let realm = roster

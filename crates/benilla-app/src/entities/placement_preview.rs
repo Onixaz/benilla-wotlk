@@ -14,9 +14,9 @@ use benilla_world::world_unit::ObjectHidden;
 use super::spell_fx::{attach_effect_visuals, release_root, update_clock, EffectHost, FxMaterials};
 use super::{GameObjects, MapLinks};
 use crate::go_templates::GameObjectTemplates;
-use crate::net::{GuidIndex, NetCommands};
 use crate::player::Player;
 use crate::spell::{GroundTrack, SpellTargeting};
+use benilla_session::net::{GuidIndex, NetCommands};
 
 /// The effects whose misc value is the GameObject to place (`0x80d847`-`0x80d868`).
 const PLACING_EFFECTS: [u32; 7] = [0x32, 0x4c, 0x51, 0x68, 0x69, 0x6a, 0x6b];
@@ -263,8 +263,8 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use super::*;
-    use crate::net::ClientCommand;
     use crate::spell::CastCommit;
+    use benilla_session::net::ClientCommand;
     use benilla_world::scene_list::MapLinkOrder;
 
     /// Toy Train Set (spell 61031, effect `0x32`), its GameObject and that one's display.

@@ -6,7 +6,7 @@ use benilla_assets::{ModelJoint, ModelSkeleton};
 use benilla_protocol::ObjectFields;
 
 use crate::entities::{BoneAttach, VisualAttached};
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 /// `UNIT_FIELD_MOUNTDISPLAYID` (index 133), the wire's one mounted signal.
 const FIELD_MOUNTDISPLAYID: u16 = benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
@@ -326,7 +326,7 @@ fn a_dismount_with_passengers_holds_the_mount() {
     use bevy::ecs::system::RunSystemOnce;
     const HOST: u64 = 0x0000_0000_0000_0011;
     let mut world = World::new();
-    world.init_resource::<crate::net::GuidIndex>();
+    world.init_resource::<benilla_session::net::GuidIndex>();
     world.init_resource::<Messages<MountDropped>>();
     let host = world
         .spawn(ObjectStore(
@@ -335,7 +335,7 @@ fn a_dismount_with_passengers_holds_the_mount() {
         ))
         .id();
     world
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(HOST, host);
     let rider = world
@@ -379,11 +379,14 @@ fn the_local_dismount_drops_or_holds_the_copy_in_its_call() {
     };
     let mut world = World::new();
     let (tx, rx) = crossbeam_channel::unbounded();
-    world.insert_resource(crate::net::NetCommands(tx));
-    world.insert_resource(crate::net::SelfGuid(Some(ME)));
+    world.insert_resource(benilla_session::net::NetCommands(tx));
+    world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
     world.init_resource::<Messages<MountDropped>>();
     let me = world
-        .spawn((crate::net::SelfPlayer, ObjectStore(ObjectFields::default())))
+        .spawn((
+            benilla_session::net::SelfPlayer,
+            ObjectStore(ObjectFields::default()),
+        ))
         .id();
     fresh(&mut world, me);
     crate::ui_shapeshift::dismount(&mut world);
@@ -397,7 +400,7 @@ fn the_local_dismount_drops_or_holds_the_copy_in_its_call() {
     );
     assert!(matches!(
         rx.try_iter().collect::<Vec<_>>().as_slice(),
-        [crate::net::ClientCommand::CancelMountAura]
+        [benilla_session::net::ClientCommand::CancelMountAura]
     ));
     fresh(&mut world, me);
     let rider = world
@@ -424,7 +427,7 @@ fn a_queued_dismount_tail_drops_the_copy() {
     world.init_resource::<Messages<MountDropped>>();
     let me = world
         .spawn((
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             ObjectStore(
                 ObjectFields::from_pairs(&[(FIELD_MOUNTDISPLAYID, 25_871)])
                     .into_created(benilla_protocol::messages::ObjectType::Player),

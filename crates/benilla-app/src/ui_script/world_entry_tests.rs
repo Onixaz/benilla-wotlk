@@ -4,8 +4,8 @@
 
 use bevy::prelude::*;
 
-use crate::char_select::Roster;
 use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
+use benilla_session::char_select::Roster;
 
 /// The corpus idiom: the character's name read once at file scope. `SwitchProbeLoads` counts
 /// file-scope runs within one VM, so a fresh VM reads 1 and a load stacked on the same state 2.
@@ -98,7 +98,7 @@ fn booted_world() -> World {
 
 /// Queue and run a `ReloadUI()` as the app does; [`super::run_pending_reload`] checks the client
 /// state, so the caller gives it.
-fn reload(world: &mut World, state: crate::char_select::ClientState) {
+fn reload(world: &mut World, state: benilla_session::char_select::ClientState) {
     world.insert_resource(State::new(state));
     world.resource_mut::<super::ReloadUiPending>().0 = true;
     super::run_pending_reload(world);
@@ -248,7 +248,9 @@ fn quitting_from_the_character_screen_does_not_blank_the_session_it_wrote() {
     );
 
     // Quit from the character screen, against the VM the logout left.
-    world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::CharSelect,
+    ));
     world.init_resource::<super::LeavingWorldArmed>();
     world.init_resource::<Messages<super::WorldLeaveSweepMessage>>();
     world.init_resource::<Messages<AppExit>>();
@@ -285,7 +287,7 @@ fn quitting_from_the_character_screen_does_not_blank_the_session_it_wrote() {
 /// writes the held list.
 #[test]
 fn only_a_quit_from_the_world_saves_the_tracked_achievements() {
-    use crate::char_select::ClientState;
+    use benilla_session::char_select::ClientState;
     let _l = ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -347,8 +349,8 @@ fn the_login_arms_the_world_latch_and_the_logout_spends_it() {
     );
 
     world.spawn((
-        crate::net::SelfPlayer,
-        crate::net::ObjectStore(benilla_protocol::ObjectFields::default()),
+        benilla_session::net::SelfPlayer,
+        benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::default()),
     ));
     world
         .run_system_once(super::lifecycle::arm_leaving_world_on_self_create)
@@ -401,7 +403,10 @@ fn the_realm_cvars_are_read_only_to_lua_only_in_the_world() {
     }
     assert_eq!(set(&mut world, "SetCVar(\"MusicVolume\", 0.5)"), Ok(()));
 
-    reload(&mut world, crate::char_select::ClientState::InWorld);
+    reload(
+        &mut world,
+        benilla_session::char_select::ClientState::InWorld,
+    );
     assert!(
         set(&mut world, "SetCVar(\"realmList\", \"x\")").is_err(),
         "a reload keeps the flag, as the reference's rows keep theirs"
@@ -471,7 +476,10 @@ fn reload_ui_is_a_fresh_login_in_place() {
         .expect("in-world VM")
         .session();
 
-    reload(&mut world, crate::char_select::ClientState::InWorld);
+    reload(
+        &mut world,
+        benilla_session::char_select::ClientState::InWorld,
+    );
 
     assert_eq!(
         probe_saw(&world).as_deref(),
@@ -529,7 +537,10 @@ fn a_disable_staged_in_the_session_applies_at_the_reload() {
         "disabling alone changes nothing in the live session — there is no unload"
     );
 
-    reload(&mut world, crate::char_select::ClientState::InWorld);
+    reload(
+        &mut world,
+        benilla_session::char_select::ClientState::InWorld,
+    );
 
     assert_eq!(
         probe_saw(&world),
@@ -565,7 +576,10 @@ fn saved_variables_round_trip_through_a_reload() {
         .run("SwitchProbeDB.mark = 41")
         .expect("mutate the saved table");
 
-    reload(&mut world, crate::char_select::ClientState::InWorld);
+    reload(
+        &mut world,
+        benilla_session::char_select::ClientState::InWorld,
+    );
 
     let mark = world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
@@ -594,7 +608,10 @@ fn reload_outside_the_world_is_dropped() {
     log_in_as(&mut world, "Onehunter", 1);
     log_out(&mut world);
 
-    reload(&mut world, crate::char_select::ClientState::CharSelect);
+    reload(
+        &mut world,
+        benilla_session::char_select::ClientState::CharSelect,
+    );
 
     assert_eq!(
         probe_saw(&world),
@@ -714,7 +731,9 @@ fn the_entry_load_waits_for_the_cover_to_present() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_probe("defer");
     let mut world = booted_world();
-    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     world.insert_resource(crate::loading_screen::LoadingScreen::test_covering());
     world.insert_resource(crate::loading_screen::EntryCover::default());
     world.insert_resource(roster_named("Onehunter", 1));
@@ -760,7 +779,9 @@ fn no_cover_means_the_entry_load_runs_at_once() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_probe("nocover");
     let mut world = booted_world();
-    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     world.insert_resource(crate::loading_screen::LoadingScreen::default());
     world.insert_resource(roster_named("Onehunter", 1));
     world.insert_resource(super::PendingEntryUiLoad);
@@ -789,10 +810,12 @@ fn the_entry_load_owes_the_login_to_the_next_pass() {
     for stay in [true, false] {
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut world = booted_world();
-        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+        world.insert_resource(State::new(
+            benilla_session::char_select::ClientState::InWorld,
+        ));
         world.insert_resource(crate::loading_screen::LoadingScreen::default());
         world.insert_resource(roster_named("Onehunter", 7));
-        world.insert_resource(crate::net::CharPick(tx.into()));
+        world.insert_resource(benilla_session::net::CharPick(tx.into()));
         world.init_resource::<crate::account_data::AccountData>();
         world.init_resource::<crate::account_data::ActiveCharacter>();
         world.insert_resource(super::PendingEntryUiLoad);
@@ -812,14 +835,16 @@ fn the_entry_load_owes_the_login_to_the_next_pass() {
             "the character's scope opened ahead of the UI"
         );
         if !stay {
-            world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+            world.insert_resource(State::new(
+                benilla_session::char_select::ClientState::CharSelect,
+            ));
         }
         // The next pass.
         super::lifecycle::send_owed_login(&mut world);
         let sent: Vec<_> = rx
             .try_iter()
-            .map(|r: crate::net::CharRequest| match r {
-                crate::net::CharRequest::Enter(g) => g,
+            .map(|r: benilla_session::net::CharRequest| match r {
+                benilla_session::net::CharRequest::Enter(g) => g,
                 _ => 0,
             })
             .collect();
@@ -839,7 +864,9 @@ fn leaving_inside_the_deferral_window_drops_the_load_and_writes_nothing() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_probe("dropped");
     let mut world = booted_world();
-    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     world.insert_resource(crate::loading_screen::LoadingScreen::test_covering());
     world.insert_resource(roster_named("Onehunter", 1));
     world.insert_resource(crate::loading_screen::EntryCover::default());
@@ -887,15 +914,17 @@ fn player_login_fires_once_at_the_first_world_entry_ahead_of_entering_world() {
     app.init_resource::<crate::target::Selection>();
     app.init_resource::<crate::names::NameCache>();
     let (tx, _rx) = crossbeam_channel::unbounded();
-    app.insert_resource(crate::net::NetCommands(tx));
-    app.init_resource::<crate::net::Reputations>();
+    app.insert_resource(benilla_session::net::NetCommands(tx));
+    app.init_resource::<benilla_session::net::Reputations>();
     app.init_resource::<crate::ui_party::GroupState>();
     app.init_resource::<crate::ui_chat::ChatLog>();
     app.init_resource::<crate::ui_guild::GuildState>();
     app.init_resource::<crate::ui_guild::GuildCache>();
     app.add_message::<crate::creature_anim::SwingImpact>();
     app.add_message::<crate::creature_anim::UnansweredHit>();
-    app.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    app.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     super::setup_script(app.world_mut());
     super::install_boot_vm(app.world_mut());
     {
@@ -930,9 +959,9 @@ fn player_login_fires_once_at_the_first_world_entry_ahead_of_entering_world() {
     let spawn = |app: &mut App| {
         app.world_mut()
             .spawn((
-                crate::net::SelfPlayer,
-                crate::net::Guid(1),
-                crate::net::ObjectStore(
+                benilla_session::net::SelfPlayer,
+                benilla_session::net::Guid(1),
+                benilla_session::net::ObjectStore(
                     benilla_protocol::messages::ObjectFields::from_pairs(&[])
                         .into_created(benilla_protocol::messages::ObjectType::Player),
                 ),
@@ -991,8 +1020,8 @@ fn the_login_one_shots_wait_for_the_in_game_ui() {
     app.init_resource::<crate::target::Selection>();
     app.init_resource::<crate::names::NameCache>();
     let (tx, _rx) = crossbeam_channel::unbounded();
-    app.insert_resource(crate::net::NetCommands(tx));
-    app.init_resource::<crate::net::Reputations>();
+    app.insert_resource(benilla_session::net::NetCommands(tx));
+    app.init_resource::<benilla_session::net::Reputations>();
     app.init_resource::<crate::ui_party::GroupState>();
     app.init_resource::<crate::ui_chat::ChatLog>();
     app.init_resource::<crate::ui_guild::GuildState>();
@@ -1017,15 +1046,15 @@ fn the_login_one_shots_wait_for_the_in_game_ui() {
     let me = app
         .world_mut()
         .spawn((
-            crate::net::Guid(1),
-            crate::net::ObjectStore(
+            benilla_session::net::Guid(1),
+            benilla_session::net::ObjectStore(
                 benilla_protocol::messages::ObjectFields::from_pairs(&[])
                     .into_created(benilla_protocol::messages::ObjectType::Player),
             ),
         ))
         .id();
     app.world_mut()
-        .get_resource_or_init::<crate::net::GuidIndex>()
+        .get_resource_or_init::<benilla_session::net::GuidIndex>()
         .0
         .insert(1, me);
     let seen = |app: &App| -> i64 {
@@ -1036,7 +1065,9 @@ fn the_login_one_shots_wait_for_the_in_game_ui() {
     };
 
     // The create while the entry load is owed: no entry.
-    app.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    app.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     app.insert_resource(super::PendingEntryUiLoad);
     crate::net::enter_world_at_create(app.world_mut(), 1);
     app.update();
@@ -1280,7 +1311,10 @@ fn a_placed_window_is_written_at_reload() {
 
     log_in_as(&mut world, "Onehunter", 1);
     place_a_window(&mut world);
-    reload(&mut world, crate::char_select::ClientState::InWorld);
+    reload(
+        &mut world,
+        benilla_session::char_select::ClientState::InWorld,
+    );
 
     assert_probe_row(&layout_cache("Onehunter").expect(
         "the reload wrote the layout cache — it runs the shutdown tail without a state edge",
@@ -1374,7 +1408,10 @@ fn a_placed_window_comes_back_after_a_reload() {
         "the placed window differs from the authored one — otherwise this proves nothing"
     );
 
-    reload(&mut world, crate::char_select::ClientState::InWorld);
+    reload(
+        &mut world,
+        benilla_session::char_select::ClientState::InWorld,
+    );
     assert_eq!(
         window_geometry(&world),
         placed,
@@ -1429,14 +1466,18 @@ fn the_ui_is_not_up_in_the_frame_between_the_wire_and_the_state() {
     let mut world = World::new();
 
     // The drain's frame: no load owed, and the state still says glue until next frame's transition.
-    world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::CharSelect,
+    ));
     assert!(
         !run_ingame_ui_up(&mut world),
         "the wire is in-world a frame before the state is — the boot VM must stay out of reach"
     );
 
     // The transition ran: `OnEnter` parked the VM and armed the latch.
-    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     world.insert_resource(super::PendingEntryUiLoad);
     assert!(
         !run_ingame_ui_up(&mut world),
@@ -1451,7 +1492,9 @@ fn the_ui_is_not_up_in_the_frame_between_the_wire_and_the_state() {
     );
 
     // Leaving drops it again, before the glue's fresh boot VM can be fed anything.
-    world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::CharSelect,
+    ));
     assert!(!run_ingame_ui_up(&mut world), "the world is gone with it");
 }
 
@@ -1637,7 +1680,7 @@ end)
     let mut world = booted_world();
     world.init_resource::<crate::ui_chat::ChannelState>();
     let (tx, rx) = crossbeam_channel::unbounded();
-    world.insert_resource(crate::net::NetCommands(tx));
+    world.insert_resource(benilla_session::net::NetCommands(tx));
 
     log_in_as(&mut world, "Onewarrior", 1);
 
@@ -1657,7 +1700,7 @@ end)
     assert!(
         rx.try_iter().any(|c| matches!(
             c,
-            crate::net::ClientCommand::JoinChannel { ref name, .. } if name == "LoadProbe"
+            benilla_session::net::ClientCommand::JoinChannel { ref name, .. } if name == "LoadProbe"
         )),
         "the join went out inside the call"
     );
@@ -1832,7 +1875,10 @@ fn a_login_and_a_reload_load_without_the_lost_target_sound() {
         "the login load must be silent — the lost-target click was queued: {at_login:?}"
     );
 
-    reload(&mut world, crate::char_select::ClientState::InWorld);
+    reload(
+        &mut world,
+        benilla_session::char_select::ClientState::InWorld,
+    );
     let at_reload = taken_kit_names(&mut world);
     assert!(
         !at_reload
@@ -1857,10 +1903,12 @@ fn a_sliced_entry_load_spreads_over_frames_under_its_latch() {
     let (tmp, _c, _h) = hermetic_probe("slices");
     let (tx, rx) = crossbeam_channel::unbounded();
     let mut world = booted_world();
-    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     world.insert_resource(crate::loading_screen::LoadingScreen::default());
     world.insert_resource(roster_named("Onehunter", 7));
-    world.insert_resource(crate::net::CharPick(tx.into()));
+    world.insert_resource(benilla_session::net::CharPick(tx.into()));
     world.init_resource::<crate::account_data::ActiveCharacter>();
     world.insert_resource(super::PendingEntryUiLoad);
     // A zero budget: one step a frame.
@@ -1934,7 +1982,9 @@ fn leaving_the_world_mid_load_drops_the_load() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_probe("slices-left");
     let mut world = booted_world();
-    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     world.insert_resource(crate::loading_screen::LoadingScreen::default());
     world.insert_resource(roster_named("Onehunter", 7));
     world.init_resource::<crate::account_data::ActiveCharacter>();
@@ -1946,7 +1996,9 @@ fn leaving_the_world_mid_load_drops_the_load() {
         world.get_resource::<super::UiLoadProgress>().is_some(),
         "the load is between slices"
     );
-    world.insert_resource(State::new(crate::char_select::ClientState::CharSelect));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::CharSelect,
+    ));
     super::lifecycle::run_pending_entry_load(&mut world);
     assert!(world.get_resource::<super::PendingEntryUiLoad>().is_none());
     assert!(world.get_resource::<super::UiLoadProgress>().is_none());
@@ -1976,7 +2028,9 @@ fn a_sliced_reload_raises_the_screen_and_holds_the_loop_until_its_ui_is_up() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_probe("reload-slices");
     let mut world = booted_world();
-    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     log_in_as(&mut world, "Onehunter", 1);
     let first_session = world
         .non_send_resource::<benilla_ui::script::UiScript>()
@@ -1988,7 +2042,10 @@ fn a_sliced_reload_raises_the_screen_and_holds_the_loop_until_its_ui_is_up() {
     world.insert_resource(benilla_world::world_map::CurrentMap(530));
     world.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::ZERO));
 
-    reload(&mut world, crate::char_select::ClientState::InWorld);
+    reload(
+        &mut world,
+        benilla_session::char_select::ClientState::InWorld,
+    );
     let screen = world.resource::<crate::loading_screen::LoadingScreen>();
     assert!(screen.covering(), "the screen is up over the reload");
     assert_eq!(screen.map(), Some(530), "over the current map");
@@ -2045,10 +2102,15 @@ fn a_session_ending_mid_reload_drops_the_load_and_releases_the_loop() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (tmp, _c, _h) = hermetic_probe("reload-left");
     let mut world = booted_world();
-    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     log_in_as(&mut world, "Onehunter", 1);
     world.insert_resource(super::lifecycle::EntryLoadSlice(std::time::Duration::ZERO));
-    reload(&mut world, crate::char_select::ClientState::InWorld);
+    reload(
+        &mut world,
+        benilla_session::char_select::ClientState::InWorld,
+    );
     super::lifecycle::continue_reload_load(&mut world);
     assert!(world
         .get_resource::<crate::game_loop::UiInitInFlight>()

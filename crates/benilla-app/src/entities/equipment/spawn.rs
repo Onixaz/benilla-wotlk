@@ -1262,7 +1262,7 @@ mod tests {
             if frame {
                 app.world_mut().entity_mut(wearer).insert(
                     crate::entities::frame_scene::FrameBody {
-                        net: crate::net::NetEntity {
+                        net: benilla_session::net::NetEntity {
                             kind: benilla_protocol::EntityKind::Player,
                             display_id: Some(49),
                             scale: 1.0,
@@ -1389,7 +1389,7 @@ mod tests {
                     Transform::default(),
                     clock,
                     FrameBody {
-                        net: crate::net::NetEntity {
+                        net: benilla_session::net::NetEntity {
                             kind: benilla_protocol::EntityKind::Player,
                             display_id: Some(49),
                             scale: 1.0,
@@ -2133,7 +2133,7 @@ mod tests {
             app.world_mut().entity_mut(wearer).insert((
                 clock,
                 FrameBody {
-                    net: crate::net::NetEntity {
+                    net: benilla_session::net::NetEntity {
                         kind: benilla_protocol::EntityKind::Player,
                         display_id: Some(49),
                         scale: 1.0,

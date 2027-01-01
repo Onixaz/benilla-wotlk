@@ -14,10 +14,10 @@ use crate::ui_quest_log::QuestExpiries;
 /// index is optional, so an app without the net plugin still lends a view that holds nobody.
 #[derive(SystemParam)]
 pub(crate) struct LiveView<'w, 's> {
-    index: Option<Res<'w, crate::net::GuidIndex>>,
-    stores: Query<'w, 's, &'static crate::net::ObjectStore>,
-    control: Option<Res<'w, crate::net::ControlFlag>>,
-    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
+    stores: Query<'w, 's, &'static benilla_session::net::ObjectStore>,
+    control: Option<Res<'w, benilla_session::net::ControlFlag>>,
+    self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
     /// The far-sight bit's word (`[player+0x1858]`).
     combat_mode: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
     sound_out: Option<NonSend<'w, crate::sound::SoundOutput>>,
@@ -33,15 +33,15 @@ pub(crate) struct LiveView<'w, 's> {
     positions: crate::ui_battlefield_positions::PositionsView<'w, 's>,
     inspect: crate::ui_inspect::InspectLive<'w, 's>,
     quest: crate::ui_quest_watch::QuestView<'w, 's>,
-    clock: Option<Res<'w, crate::net::ServerWallClock>>,
-    billing_time_rested: Option<Res<'w, crate::net::BillingTimeRested>>,
+    clock: Option<Res<'w, benilla_session::net::ServerWallClock>>,
+    billing_time_rested: Option<Res<'w, benilla_session::net::BillingTimeRested>>,
     world_state_ui: crate::world_state_ui::WorldStateUiLive<'w>,
     item_range: crate::ui_quest_watch::ItemRangeLive<'w, 's>,
     quest_tooltip: crate::ui_quest_log::tooltip::QuestTooltipLive<'w, 's>,
     quest_rows: crate::ui_quest_log::rows::QuestRowLive<'w, 's>,
-    net: Option<Res<'w, crate::net::NetCommands>>,
+    net: Option<Res<'w, benilla_session::net::NetCommands>>,
     /// The played clock's seed (`0x6cf470`), the refund and trade windows' base.
-    played: Option<Res<'w, crate::net::PlayedClock>>,
+    played: Option<Res<'w, benilla_session::net::PlayedClock>>,
     bank_prices: Option<Res<'w, crate::ui_bank::BankPrices>>,
     /// The achievement tables and lists, and the name cache the criteria and links read.
     achievements: crate::ui_achievement::AchievementLive<'w>,
@@ -126,7 +126,7 @@ pub(crate) struct LiveView<'w, 's> {
         's,
         (),
         (
-            With<crate::net::SelfPlayer>,
+            With<benilla_session::net::SelfPlayer>,
             With<crate::creature_anim::Engaged>,
         ),
     >,
@@ -136,7 +136,7 @@ pub(crate) struct LiveView<'w, 's> {
     /// The minimap's tracking spell (`0xbeba68`).
     tracking: Option<ResMut<'w, crate::unit_auras::TrackingSpell>>,
     /// The wire, for the sends a verb makes inside its call.
-    commands: Option<Res<'w, crate::net::NetCommands>>,
+    commands: Option<Res<'w, benilla_session::net::NetCommands>>,
     /// The usability walk's other inputs, for `GetPetActionSlotUsable` (`0x5d5400`).
     walk: Option<crate::ui_pet::PetSlotWalk<'w, 's>>,
     /// The bar's pet, our seat and the pet's auras, for the bar's usability and active reads.
@@ -151,7 +151,8 @@ pub(crate) struct LiveView<'w, 's> {
     /// `Lock.dbc`, for `UnitCastingInfo`'s lock-cast text (`0x611df0`).
     locks: Option<Res<'w, crate::go_templates::Locks>>,
     /// The active mover (`[0xca1238]`), the dismiss's controlled-vehicle test (`0x5d4744`).
-    mover: Query<'w, 's, &'static crate::net::Guid, With<crate::net::ActiveMover>>,
+    mover:
+        Query<'w, 's, &'static benilla_session::net::Guid, With<benilla_session::net::ActiveMover>>,
     /// `ChrClasses.dbc`, the pet book's token and the requirement state's class flags.
     classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
     /// `ChrRaces.dbc`, the equip usability mask walk's race rows (`0x5e9250`).
@@ -179,8 +180,8 @@ pub(crate) struct LiveView<'w, 's> {
     /// Each unit's cast state on the unit, the in-flight test's started spell.
     casting: Query<'w, 's, &'static crate::creature_anim::Casting>,
     /// The requirement state's proficiency masks, standings and faction table.
-    proficiencies: Option<Res<'w, crate::net::Proficiencies>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    proficiencies: Option<Res<'w, benilla_session::net::Proficiencies>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     factions: Option<Res<'w, crate::target::Factions>>,
     /// The currency tables, the item cache and the bag icons.
     currency: crate::ui_currency::CurrencyLive<'w>,
@@ -247,7 +248,7 @@ pub(crate) struct LiveView<'w, 's> {
     /// The units' seats and vehicles, the active mover, the aim and the launch power.
     vehicles: crate::vehicle::VehicleLive<'w, 's>,
     /// The world connection's counters and round trips, `GetNetStats`' (`0x6320d0`).
-    ping: Option<Res<'w, crate::net::PingShared>>,
+    ping: Option<Res<'w, benilla_session::net::PingShared>>,
     /// The world update's frame-time ring, `GetFramerate`'s (`0x77f440`).
     frame_times: Option<Res<'w, super::FrameTimeRing>>,
     /// The held units' threat lists and the bodies their range reads (`0x7374c0`).
@@ -265,7 +266,7 @@ pub(crate) struct LiveView<'w, 's> {
     spell_difficulty: crate::ui_party::SpellDifficulty<'w>,
     zone_ids: Option<Res<'w, crate::area::ZoneIds>>,
     areas: Option<Res<'w, crate::area::AreaTableRes>>,
-    unit_pose: Query<'w, 's, &'static Transform, With<crate::net::NetEntity>>,
+    unit_pose: Query<'w, 's, &'static Transform, With<benilla_session::net::NetEntity>>,
     death_net: Option<Res<'w, crate::death::DeathNet>>,
     poi_marker: Option<Res<'w, crate::poi_marker::PoiMarker>>,
 }
@@ -410,7 +411,7 @@ impl LiveView<'_, '_> {
     }
 
     /// Our player's entity and store.
-    fn me(&self) -> Option<(Entity, &crate::net::ObjectStore)> {
+    fn me(&self) -> Option<(Entity, &benilla_session::net::ObjectStore)> {
         let entity = self.player_entity(self.self_guid.as_ref()?.0?)?;
         Some((entity, self.stores.get(entity).ok()?))
     }
@@ -867,7 +868,9 @@ impl LiveState for LiveView<'_, '_> {
 
     fn minimap_ping_send(&mut self, x: f32, y: f32) {
         if let Some(net) = self.net.as_ref() {
-            let _ = net.0.send(crate::net::ClientCommand::MinimapPing { x, y });
+            let _ = net
+                .0
+                .send(benilla_session::net::ClientCommand::MinimapPing { x, y });
         }
     }
 
@@ -918,7 +921,7 @@ impl LiveState for LiveView<'_, '_> {
         if let Some(net) = self.net.as_deref() {
             let _ = net
                 .0
-                .send(crate::net::ClientCommand::GrantLevel { friend: guid });
+                .send(benilla_session::net::ClientCommand::GrantLevel { friend: guid });
         }
     }
 
@@ -934,7 +937,9 @@ impl LiveState for LiveView<'_, '_> {
 
     fn report_pvp_afk_send(&mut self, guid: u64) {
         if let Some(net) = self.net.as_deref() {
-            let _ = net.0.send(crate::net::ClientCommand::ReportPvpAfk { guid });
+            let _ = net
+                .0
+                .send(benilla_session::net::ClientCommand::ReportPvpAfk { guid });
         }
     }
 
@@ -1001,7 +1006,9 @@ impl LiveState for LiveView<'_, '_> {
 
     fn reset_instances_send(&mut self) {
         if let Some(net) = self.net.as_ref() {
-            let _ = net.0.send(crate::net::ClientCommand::ResetInstances);
+            let _ = net
+                .0
+                .send(benilla_session::net::ClientCommand::ResetInstances);
         }
     }
 
@@ -1009,7 +1016,7 @@ impl LiveState for LiveView<'_, '_> {
         if let Some(net) = self.net.as_ref() {
             let _ = net
                 .0
-                .send(crate::net::ClientCommand::InstanceLockResponse { accept });
+                .send(benilla_session::net::ClientCommand::InstanceLockResponse { accept });
         }
     }
 
@@ -1026,12 +1033,12 @@ impl LiveState for LiveView<'_, '_> {
         if let Some(net) = self.net.as_ref() {
             let _ = net
                 .0
-                .send(crate::net::ClientCommand::SetTaxiBenchmarkMode { on });
+                .send(benilla_session::net::ClientCommand::SetTaxiBenchmarkMode { on });
         }
     }
 
     fn verb_send(&mut self, send: benilla_ui::script::VerbSend) -> bool {
-        use crate::net::ClientCommand as C;
+        use benilla_session::net::ClientCommand as C;
         use benilla_ui::script::VerbSend as V;
         if let Some(net) = self.net.as_ref() {
             let _ = net.0.send(match send {
@@ -1387,12 +1394,14 @@ impl LiveState for LiveView<'_, '_> {
         };
         if !pois.is_empty() {
             debug!("ui_quest_log: asking POI for {pois:?}");
-            let _ = net.0.send(crate::net::ClientCommand::QuestPoiQuery {
-                quests: pois.to_vec(),
-            });
+            let _ = net
+                .0
+                .send(benilla_session::net::ClientCommand::QuestPoiQuery {
+                    quests: pois.to_vec(),
+                });
         }
         if query_time {
-            let _ = net.0.send(crate::net::ClientCommand::QueryTime);
+            let _ = net.0.send(benilla_session::net::ClientCommand::QueryTime);
         }
     }
 
@@ -2139,7 +2148,7 @@ impl LiveState for LiveView<'_, '_> {
             }
         }
         if let Some(c) = &self.commands {
-            let _ = c.0.send(crate::net::ClientCommand::PetSetAction {
+            let _ = c.0.send(benilla_session::net::ClientCommand::PetSetAction {
                 pet_guid: bar.spells.pet_guid,
                 entries: entries.to_vec(),
             });
@@ -2204,7 +2213,7 @@ impl LiveState for LiveView<'_, '_> {
         let pet_guid = bar.spells.pet_guid;
         if let Some(flipped) = crate::ui_pet::toggle_slot_autocast(bar, index + 1) {
             if let Some(c) = &self.commands {
-                let _ = c.0.send(crate::net::ClientCommand::PetSetAction {
+                let _ = c.0.send(benilla_session::net::ClientCommand::PetSetAction {
                     pet_guid,
                     entries: vec![(index, flipped.packed)],
                 });
@@ -2228,11 +2237,12 @@ impl LiveState for LiveView<'_, '_> {
             return false;
         };
         if let Some(c) = &self.commands {
-            let _ = c.0.send(crate::net::ClientCommand::PetSpellAutocast {
-                pet_guid: bar.spells.pet_guid,
-                spell_id,
-                enabled,
-            });
+            let _ =
+                c.0.send(benilla_session::net::ClientCommand::PetSpellAutocast {
+                    pet_guid: bar.spells.pet_guid,
+                    spell_id,
+                    enabled,
+                });
         }
         true
     }
@@ -2983,7 +2993,7 @@ impl LiveState for LiveView<'_, '_> {
             .net
             .as_deref()?
             .0
-            .send(crate::net::ClientCommand::BuyBankSlot { guid });
+            .send(benilla_session::net::ClientCommand::BuyBankSlot { guid });
         None
     }
 
@@ -3377,7 +3387,7 @@ impl LiveState for LiveView<'_, '_> {
         if let Some(net) = self.net.as_deref() {
             let _ = net
                 .0
-                .send(crate::net::ClientCommand::PlayedTime { show: true });
+                .send(benilla_session::net::ClientCommand::PlayedTime { show: true });
         }
     }
 
@@ -3564,12 +3574,12 @@ impl LiveState for LiveView<'_, '_> {
             return;
         };
         let _ = commands.0.send(match pet {
-            Some(pet_guid) => crate::net::ClientCommand::PetLearnTalent {
+            Some(pet_guid) => benilla_session::net::ClientCommand::PetLearnTalent {
                 pet_guid,
                 talent_id,
                 rank,
             },
-            None => crate::net::ClientCommand::LearnTalent { talent_id, rank },
+            None => benilla_session::net::ClientCommand::LearnTalent { talent_id, rank },
         });
     }
 
@@ -3580,9 +3590,9 @@ impl LiveState for LiveView<'_, '_> {
         };
         let _ = commands.0.send(match pet {
             Some(pet_guid) => {
-                crate::net::ClientCommand::LearnPreviewTalentsPet { pet_guid, talents }
+                benilla_session::net::ClientCommand::LearnPreviewTalentsPet { pet_guid, talents }
             }
-            None => crate::net::ClientCommand::LearnPreviewTalents { talents },
+            None => benilla_session::net::ClientCommand::LearnPreviewTalents { talents },
         });
     }
 
@@ -3623,7 +3633,7 @@ impl LiveState for LiveView<'_, '_> {
         if let Some(commands) = self.commands.as_deref() {
             let _ = commands
                 .0
-                .send(crate::net::ClientCommand::RemoveGlyph { socket });
+                .send(benilla_session::net::ClientCommand::RemoveGlyph { socket });
         }
     }
 
@@ -3632,7 +3642,7 @@ impl LiveState for LiveView<'_, '_> {
         if let Some(commands) = self.commands.as_deref() {
             let _ = commands
                 .0
-                .send(crate::net::ClientCommand::SetTitle { mask_id: mask });
+                .send(benilla_session::net::ClientCommand::SetTitle { mask_id: mask });
         }
     }
 
@@ -3800,7 +3810,7 @@ impl LiveState for LiveView<'_, '_> {
         if let Some(commands) = self.commands.as_deref() {
             let _ = commands
                 .0
-                .send(crate::net::ClientCommand::UnlearnSkill { skill_id });
+                .send(benilla_session::net::ClientCommand::UnlearnSkill { skill_id });
         }
     }
 
@@ -3810,10 +3820,10 @@ impl LiveState for LiveView<'_, '_> {
         };
         let _ = commands.0.send(match request {
             benilla_ui::script::SkillRequest::BuyRanks(lines) => {
-                crate::net::ClientCommand::SkillBuyRank { lines }
+                benilla_session::net::ClientCommand::SkillBuyRank { lines }
             }
             benilla_ui::script::SkillRequest::BuyTier(line) => {
-                crate::net::ClientCommand::SkillBuyStep { line }
+                benilla_session::net::ClientCommand::SkillBuyStep { line }
             }
         });
     }

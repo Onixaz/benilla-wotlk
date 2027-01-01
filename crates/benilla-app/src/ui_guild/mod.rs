@@ -13,9 +13,9 @@ use benilla_protocol::ObjectFields;
 use benilla_ui::script::{GuildRank, ScriptValue, UnitGuild, GUILD_RANK_SLOTS};
 use bevy::prelude::*;
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
-use crate::query_cache::QueryCache;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
+use benilla_session::query_cache::QueryCache;
 
 mod event_log;
 mod lines;
@@ -165,7 +165,7 @@ pub(crate) struct GuildCache {
     stamps: Vec<(u32, u32)>,
 }
 
-impl crate::query_cache::AskOnce for GuildCache {
+impl benilla_session::query_cache::AskOnce for GuildCache {
     fn clear_pending(&mut self) {
         self.identities.clear_pending();
     }
@@ -543,22 +543,11 @@ pub(crate) fn unit_guild_cached(fields: &ObjectFields, guild: &GuildCache) -> Op
     })
 }
 
-/// A unit's guild name alone: the overhead name stack's guild line (`"\n<%s>"`), shown under
-/// `UnitNamePlayerGuild`'s mask bit `0x10` and read. [`unit_guild`] without its clones:
-/// [`crate::nameplates::drive_nameplates`] reads it per frame.
+/// A unit's guild name alone off its `PLAYER_GUILDID`, asking on a miss (`0x6db6a0`): `None` for no
+/// guild or a query in flight. The overhead name stack's guild line (`"\n<%s>"`), shown under
+/// `UnitNamePlayerGuild`'s mask bit `0x10`, and `/who`'s local row. [`unit_guild`] without its
+/// clones: [`crate::nameplates::drive_nameplates`] reads it per frame.
 pub(crate) fn unit_guild_name<'a>(
-    fields: &ObjectFields,
-    guild: &'a GuildCache,
-    commands: &NetCommands,
-) -> Option<&'a str> {
-    guild
-        .resolve(fields.player_guild_id(), commands)
-        .map(|identity| identity.name.as_str())
-}
-
-/// A player's guild name off its `PLAYER_GUILDID`, asking on a miss: the reference's
-/// `GetPlayerGuildNameText` (`0x6db6a0`), `None` for no guild or a query in flight.
-pub(crate) fn player_guild_name<'a>(
     fields: &ObjectFields,
     guild: &'a GuildCache,
     commands: &NetCommands,
@@ -650,7 +639,10 @@ pub(crate) mod net {
         In(ev): In<SessionEvent>,
         mut cache: ResMut<GuildCache>,
         mut waits: ResMut<GuildWaits>,
-        players: Query<(&ObjectStore, &crate::net::Guid), With<crate::net::NetEntity>>,
+        players: Query<
+            (&ObjectStore, &benilla_session::net::Guid),
+            With<benilla_session::net::NetEntity>,
+        >,
         mut ui: ResMut<UiEvents>,
     ) {
         let SessionEvent::GuildQueryResponse(response) = ev else {
@@ -726,7 +718,7 @@ pub(crate) mod net {
         mut ui: ResMut<UiEvents>,
         social: Res<SocialState>,
         notify: Res<GuildMemberNotify>,
-        self_guid: Res<crate::net::SelfGuid>,
+        self_guid: Res<benilla_session::net::SelfGuid>,
         me: Query<&ObjectStore, With<SelfPlayer>>,
         commands: Res<NetCommands>,
     ) {

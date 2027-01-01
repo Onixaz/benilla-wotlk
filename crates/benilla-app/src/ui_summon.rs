@@ -23,8 +23,8 @@
 use bevy::prelude::*;
 
 use crate::area::AreaTableRes;
-use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
 /// The latched question, the reference's four globals: written by [`net::request`], read by the
 /// getters through [`SummonView`] and by [`answer`].
@@ -187,8 +187,8 @@ pub(crate) mod net {
     use benilla_protocol::{SessionEvent, SessionEventKind};
 
     use crate::net::NetHandlerApp;
-    use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
     use crate::ui_script::live::UiEvents;
+    use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
     pub(super) fn register(app: &mut App) {
         app.net_handler(SessionEventKind::SummonRequest, on_request)

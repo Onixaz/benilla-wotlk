@@ -3,8 +3,8 @@
 use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
-use crate::net::{GuidIndex, ObjectStore, SelfPlayer};
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{GuidIndex, ObjectStore, SelfPlayer};
 
 /// The latched trainer and cost (`0xc9eb18`, `0xc9eb0c`), set by the talk and never cleared.
 #[derive(Resource, Default)]

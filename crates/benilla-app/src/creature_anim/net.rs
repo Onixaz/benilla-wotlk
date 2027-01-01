@@ -11,9 +11,10 @@ use super::{
     Engaged, EnvDamageTable, KitPush, MountFlourish, PendingImpacts, PlaySeq, RangedHold,
     SheathRequest, SwingImpact, SwingMessage,
 };
-use crate::net::{AiReactionMessage, EmoteKind, EmoteMessage, GuidIndex, NetHandlerApp, SelfGuid};
+use crate::net::NetHandlerApp;
 use crate::swing_refusal::SwingRefusal;
 use crate::ui_action::UiError;
+use benilla_session::net::{AiReactionMessage, EmoteKind, EmoteMessage, GuidIndex, SelfGuid};
 
 /// Register the layer's handlers, from [`super::CreatureAnimPlugin`].
 pub(super) fn register(app: &mut App) {
@@ -96,7 +97,7 @@ fn on_attack_stop(
 pub(super) struct SwingFlushes<'w, 's> {
     pending: ResMut<'w, PendingImpacts>,
     impacts: MessageWriter<'w, SwingImpact>,
-    guids: Query<'w, 's, &'static crate::net::Guid>,
+    guids: Query<'w, 's, &'static benilla_session::net::Guid>,
 }
 
 impl SwingFlushes<'_, '_> {
@@ -140,7 +141,7 @@ fn on_swing_refusal(
     mut refusal: ResMut<SwingRefusal>,
     time: Res<Time>,
     mut seam: super::AttackSeam,
-    engaged: Query<(), (With<crate::net::SelfPlayer>, With<Engaged>)>,
+    engaged: Query<(), (With<benilla_session::net::SelfPlayer>, With<Engaged>)>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
     let tears_down = match ev {
@@ -244,7 +245,7 @@ fn on_attacker_state(
     mut flush: SwingFlushes,
     mut sheaths: MessageWriter<SheathRequest>,
     mut refusal: ResMut<SwingRefusal>,
-    stores: Query<&mut crate::net::ObjectStore>,
+    stores: Query<&mut benilla_session::net::ObjectStore>,
     mut play_seq: ResMut<PlaySeq>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
 ) {
@@ -287,7 +288,7 @@ fn own_round(world: &mut World, me: u64, victim: u64) {
         let world = &*world;
         let of = |guid: u64| {
             let e = *world.get_resource::<GuidIndex>()?.0.get(&guid)?;
-            let store = world.get::<crate::net::ObjectStore>(e)?;
+            let store = world.get::<benilla_session::net::ObjectStore>(e)?;
             Some((world.get::<Transform>(e)?.translation, store))
         };
         of(me)
@@ -302,8 +303,8 @@ fn own_round(world: &mut World, me: u64, victim: u64) {
         swing.stop |= far;
     }
     if far {
-        if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
-            let _ = net.0.send(crate::net::ClientCommand::AttackStop);
+        if let Some(net) = world.get_resource::<benilla_session::net::NetCommands>() {
+            let _ = net.0.send(benilla_session::net::ClientCommand::AttackStop);
         }
     }
 }
@@ -478,7 +479,7 @@ fn attacker_state(
     flush: &mut SwingFlushes,
     sheaths: &mut MessageWriter<SheathRequest>,
     refusal: &mut SwingRefusal,
-    stores: &Query<&mut crate::net::ObjectStore>,
+    stores: &Query<&mut benilla_session::net::ObjectStore>,
     seq: u64,
     ui: &mut crate::ui_script::live::UiEvents,
 ) {
@@ -701,7 +702,7 @@ pub(super) fn on_achievement_earned(
 /// `SMSG_TITLE_EARNED`'s effect on our player, for an earned title only (`0x50c63c`).
 pub(super) fn on_title_earned(
     In(ev): In<SessionEvent>,
-    me: Query<Entity, With<crate::net::SelfPlayer>>,
+    me: Query<Entity, With<benilla_session::net::SelfPlayer>>,
     visuals: Option<Res<super::spell_visual::SpellVisuals>>,
     mut fx: MessageWriter<super::spell_visual::SpellKitFx>,
 ) {
@@ -896,8 +897,8 @@ mod tests {
     #[test]
     fn our_round_on_a_victim_out_of_all_reach_stops_the_attack() {
         use super::super::SwingFlags;
-        use crate::net::{ClientCommand, NetCommands, ObjectStore};
         use benilla_protocol::{field::FIELD_UNIT_COMBATREACH, ObjectFields};
+        use benilla_session::net::{ClientCommand, NetCommands, ObjectStore};
         const ME: u64 = 10;
         const MOB: u64 = 0x42;
         for (reach, yards, victim, stops) in [
@@ -996,10 +997,10 @@ mod tests {
         world.init_resource::<PlaySeq>();
         world.resource_mut::<SelfGuid>().0 = Some(ME);
         let me = world
-            .spawn((Transform::default(), crate::net::Guid(ME)))
+            .spawn((Transform::default(), benilla_session::net::Guid(ME)))
             .id();
         let mob = world
-            .spawn((Transform::default(), crate::net::Guid(MOB)))
+            .spawn((Transform::default(), benilla_session::net::Guid(MOB)))
             .id();
         for (g, e) in [(ME, me), (MOB, mob)] {
             world.resource_mut::<GuidIndex>().0.insert(g, e);

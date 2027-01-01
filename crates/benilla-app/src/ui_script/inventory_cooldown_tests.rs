@@ -17,9 +17,9 @@ use benilla_protocol::{ItemInfo, ObjectFields};
 use benilla_ui::script::UiScript;
 
 use crate::items::{Enchants, Items};
-use crate::net::{Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 use crate::spell::Cooldowns;
 use crate::ui_action::Spells;
+use benilla_session::net::{Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 /// Our player.
 pub(super) const ME: u64 = 0x10;

@@ -4,7 +4,7 @@ use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 
 use super::super::test_rig::{kit, Rig};
 use super::*;
-use crate::net::{ObjectStore, SelfGuid};
+use benilla_session::net::{ObjectStore, SelfGuid};
 
 const ME: u64 = 0x0000_0000_0000_0007;
 const OTHER: u64 = 0x0000_0000_0000_0009;

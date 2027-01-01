@@ -111,7 +111,7 @@ impl Plugin for UiChatPlugin {
                 idle::idle_handler
                     .in_set(crate::game_loop::UiIdleStep::Rest)
                     .after(crate::ui_script::live::flush_unique_signals)
-                    .run_if(in_state(crate::char_select::ClientState::InWorld)),
+                    .run_if(in_state(benilla_session::char_select::ClientState::InWorld)),
             )
             // The held chat lines' pass, between the power regen's tick (`0x52b21a`) and the
             // dynamic macros (`0x52b22e`), at `0x52b224`.

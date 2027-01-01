@@ -31,8 +31,8 @@ use benilla_ui::script::{unit_is_grey, PlateGeometry, PlateLevel, PlateState, Pl
 
 use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::names::NameCache;
-use crate::net::{Guid, NetCommands, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use crate::target::{ring_reaction, Factions, Hovered, Selection};
+use benilla_session::net::{Guid, NetCommands, NetEntity, ObjectStore, Reputations, SelfPlayer};
 use benilla_world::view::WorldCamera;
 
 /// The plate border, sharp-resampled so its 128x32 art stays crisp when magnified.
@@ -295,7 +295,7 @@ pub(crate) fn level_watch(world: &mut World, guid: u64) {
         return;
     };
     let Some((net, store)) = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|index| index.0.get(&guid))
         .and_then(|&entity| {
             Some((
@@ -353,7 +353,7 @@ pub(crate) fn colour_watch(world: &mut World, guid: u64) {
         return;
     };
     let Some((net, store)) = world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .and_then(|index| index.0.get(&guid))
         .and_then(|&entity| {
             Some((
@@ -542,7 +542,7 @@ pub(crate) struct PlateWorld<'w, 's> {
     rect: Res<'w, benilla_world::camera_step::WorldViewRect>,
     window: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
     // An owner guid to its unit, for the owned-unit categories.
-    index: Res<'w, crate::net::GuidIndex>,
+    index: Res<'w, benilla_session::net::GuidIndex>,
     // The current map's instance type, for the arena range skip.
     maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,

@@ -156,10 +156,10 @@ impl EntryCover {
 /// `First`: advance or reset the covered-frame count.
 fn count_entry_cover(
     screen: Res<LoadingScreen>,
-    state: Res<State<crate::char_select::ClientState>>,
+    state: Res<State<benilla_session::char_select::ClientState>>,
     mut cover: ResMut<EntryCover>,
 ) {
-    let in_world = *state.get() == crate::char_select::ClientState::InWorld;
+    let in_world = *state.get() == benilla_session::char_select::ClientState::InWorld;
     cover.tick(screen.covering() && in_world);
 }
 
@@ -590,8 +590,8 @@ pub(crate) struct TransferRaise<'w, 's> {
         'w,
         's,
         (
-            &'static crate::net::Guid,
-            Option<&'static crate::net::ObjectStore>,
+            &'static benilla_session::net::Guid,
+            Option<&'static benilla_session::net::ObjectStore>,
         ),
     >,
     templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
@@ -602,7 +602,7 @@ pub(crate) struct TransferRaise<'w, 's> {
 impl TransferRaise<'_, '_> {
     /// `SMSG_TRANSFER_PENDING`: cover now, before the server unloads us, as both arms of the
     /// handler do (`0x4014ef`, `0x401509`), so this pass's paint already leaves the UI out.
-    pub(crate) fn raise(&mut self, info: crate::net::PendingTransferInfo) {
+    pub(crate) fn raise(&mut self, info: benilla_session::net::PendingTransferInfo) {
         let pick = self.pick(info);
         let now = self.time.as_deref().map_or(0.0, Time::elapsed_secs);
         if let Some(screen) = self.screen.as_mut() {
@@ -620,7 +620,7 @@ impl TransferRaise<'_, '_> {
     /// Settle a transport raise (`0x40ad50`): it draws the route when we ride the transport the
     /// packet names and the route builds, from the leg that departs the map the packet says we
     /// leave.
-    fn pick(&self, info: crate::net::PendingTransferInfo) -> ShipPick {
+    fn pick(&self, info: benilla_session::net::PendingTransferInfo) -> ShipPick {
         // No entry, or no map after it, is the plain raise (`0x401480`).
         let (Some(entry), Some(from_map)) = (info.transport_entry, info.transport_map) else {
             return ShipPick::NotAboard;
@@ -665,7 +665,7 @@ impl TransferRaise<'_, '_> {
 pub(crate) fn raise_for_entry(world: &mut World) {
     crate::game_tip::pick_for_entry(world);
     let map = world
-        .get_resource::<crate::char_select::Roster>()
+        .get_resource::<benilla_session::char_select::Roster>()
         .and_then(|r| r.pending_map());
     let now = world
         .get_resource::<Time<Real>>()
@@ -710,7 +710,7 @@ struct SeenShipLeg(Option<(Entity, u32)>);
 
 /// A type-15 that changes leg on the current map with the camera's target aboard raises the screen
 /// over the leg it left (`0x7134a0` → `0x40ae30`; the passenger test is `0x7132e0`'s, against the
-/// camera's `+0x88` target, our [`crate::net::Embodied`]): Undercity to Grom'gol's mid-route
+/// camera's `+0x88` target, our [`benilla_session::net::Embodied`]): Undercity to Grom'gol's mid-route
 /// teleport and its wrap. The leg only updates while the transport samples this map.
 ///
 /// Deviation: the reference stays silent until the transport's model has loaded (its first
@@ -721,19 +721,19 @@ fn follow_ship_leg(
     player: Option<Res<crate::player::Player>>,
     embodied: Query<
         (
-            Has<crate::net::SelfPlayer>,
+            Has<benilla_session::net::SelfPlayer>,
             Option<&crate::transport::TransportRider>,
         ),
-        With<crate::net::Embodied>,
+        With<benilla_session::net::Embodied>,
     >,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     current_map: Option<Res<CurrentMap>>,
     transports: Query<(
-        &crate::net::Guid,
+        &benilla_session::net::Guid,
         &crate::transport::Transport,
         &crate::transport::TransportAnchor,
     )>,
-    mut worldports: MessageReader<crate::net::WorldportMessage>,
+    mut worldports: MessageReader<benilla_session::net::WorldportMessage>,
     templates: Res<crate::go_templates::GameObjectTemplates>,
     data: Option<Res<ShipRouteData>>,
     time: Res<Time<Real>>,
@@ -898,13 +898,13 @@ pub(crate) fn drive_loading_screen(
         Option<Res<crate::ui_script::UiLoadProgress>>,
     ),
     edges: (
-        Res<State<crate::char_select::ClientState>>,
-        MessageReader<crate::net::WorldportMessage>,
-        MessageReader<crate::net::TeleportMessage>,
+        Res<State<benilla_session::char_select::ClientState>>,
+        MessageReader<benilla_session::net::WorldportMessage>,
+        MessageReader<benilla_session::net::TeleportMessage>,
     ),
 ) {
     let (state, mut worldports, mut teleports) = edges;
-    let in_world = *state.get() == crate::char_select::ClientState::InWorld;
+    let in_world = *state.get() == benilla_session::char_select::ClientState::InWorld;
     let (progress, focus) = (&stream.0, &stream.1);
     let (entry_ui_pending, ui_in_flight, entry_ui_progress) = entry_ui;
     let ui_loading = entry_ui_pending.is_some() || ui_in_flight.is_some();

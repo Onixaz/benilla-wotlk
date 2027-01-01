@@ -492,13 +492,13 @@ impl Plugin for UiScriptPlugin {
             // The in-game UI loads on world entry, as the reference's does, once the loading cover
             // has presented, so its ~0.5 s never stalls the cover's first frame.
             .add_systems(
-                OnEnter(crate::char_select::ClientState::InWorld),
+                OnEnter(benilla_session::char_select::ClientState::InWorld),
                 lifecycle::arm_entry_ui_load,
             )
             .add_systems(
                 OnTransition {
-                    exited: crate::char_select::ClientState::InWorld,
-                    entered: crate::char_select::ClientState::InWorld,
+                    exited: benilla_session::char_select::ClientState::InWorld,
+                    entered: benilla_session::char_select::ClientState::InWorld,
                 },
                 crate::game_destroy::destroy_kept_game,
             )

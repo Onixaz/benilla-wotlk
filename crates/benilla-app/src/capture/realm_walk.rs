@@ -11,7 +11,7 @@ use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
 use super::glue_press::{self as press, glue};
-use crate::net::CharListMessage;
+use benilla_session::net::CharListMessage;
 
 /// How long each leg may take before the walk names the one that stalled.
 const LEG_TIMEOUT: f32 = 25.0;

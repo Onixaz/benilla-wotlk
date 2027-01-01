@@ -9,7 +9,7 @@ use benilla_protocol::messages::{
 use benilla_protocol::SessionEvent;
 
 use super::characterization_tests::{pin, Rig, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 const GALAS: u64 = 0x21;
 const ERDRIN: u64 = 0x22;
@@ -44,7 +44,8 @@ fn status(result: u8, guid: u64) -> FriendStatusUpdate {
 /// The commands sent from here on.
 fn tap(rig: &mut Rig) -> crossbeam_channel::Receiver<ClientCommand> {
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rx
 }
 

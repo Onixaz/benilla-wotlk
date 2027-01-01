@@ -12,7 +12,7 @@
 use bevy::prelude::*;
 
 use crate::auto_combat::{CombatModeFlags, MODE_FAR_SIGHT};
-use crate::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
 /// The object the toggle's engage made the camera's target (`0x6e2a01`, `0x6e2a4b`), until a
 /// release or the unheld leg resets the camera onto our player (`0x6e2913`, `0x6e2ab4`): what the

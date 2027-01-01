@@ -24,8 +24,10 @@ use benilla_protocol::messages::{
 use benilla_ui::script::{SpellBookState, SpellSlotView, SpellTabView, UiScript};
 
 use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
-use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 use crate::target::Selection;
+use benilla_session::net::{
+    ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer,
+};
 
 const ME: u64 = 0x10;
 /// The unit selected when the frame starts.
@@ -431,7 +433,9 @@ impl Rig {
         world.insert_non_send_resource(script);
         world.insert_resource(crate::ui_script::UiClock { ui_now: NOW });
         // In the world, where the input pass's world half runs.
-        world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+        world.insert_resource(State::new(
+            benilla_session::char_select::ClientState::InWorld,
+        ));
         let mut frame = Schedule::default();
         frame.set_executor_kind(ExecutorKind::SingleThreaded);
         for &step in &order {
@@ -3978,7 +3982,7 @@ fn an_npc_talks_form_drop_listener_sends_before_the_cancel_and_the_service() {
                 (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
                 (benilla_protocol::field::FIELD_UNIT_NPC_FLAGS, 0x80),
             ])),
-            crate::net::NetEntity {
+            benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Unit,
                 display_id: None,
                 scale: 1.0,

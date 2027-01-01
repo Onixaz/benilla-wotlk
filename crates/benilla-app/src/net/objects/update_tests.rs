@@ -11,7 +11,8 @@ use benilla_protocol::{
 };
 use bevy::prelude::*;
 
-use crate::net::{FreshSpawn, Guid, GuidIndex, ObjectStore, ParkedObjects, SelfGuid, Spline};
+use crate::net::{ParkedObjects, Spline};
+use benilla_session::net::{FreshSpawn, Guid, GuidIndex, ObjectStore, SelfGuid};
 
 const ME: u64 = 0x0000_0000_0000_0007;
 const MOB: u64 = 0xF130_0000_1234_0001;
@@ -309,8 +310,8 @@ fn a_unit_revived_at_no_health_dies_once() {
 /// for a channel that moved while it was parked, and not at all for one that did not.
 #[test]
 fn a_unit_revived_on_another_channel_reports_it_once() {
-    use crate::net::ChannelChanged;
     use benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL;
+    use benilla_session::net::ChannelChanged;
     for (by_create, now) in [(true, 6), (false, 6), (true, 5), (false, 5)] {
         let mut app = world();
         let w = app.world_mut();
@@ -734,7 +735,13 @@ fn a_movement_block_moves_a_unit_but_never_our_own_mover() {
     dispatch(w, vec![movement(MOB), movement(ME)]);
     let mob = entity(w, MOB).unwrap();
     assert_eq!(wow_pos(w, MOB), [12.0, 3.0, 1.0]);
-    assert_eq!(w.get::<crate::net::UnitSpeeds>(mob).unwrap().0.run, 9.0);
+    assert_eq!(
+        w.get::<benilla_session::net::UnitSpeeds>(mob)
+            .unwrap()
+            .0
+            .run,
+        9.0
+    );
     assert!(w.get::<Spline>(mob).is_some(), "the spline rides with it");
     assert_eq!(wow_pos(w, ME), [0.0; 3], "our own mover ignores it");
     let me = entity(w, ME).unwrap();
@@ -996,7 +1003,7 @@ fn a_values_update_that_re_picks_takes_its_turn_among_the_emotes() {
         (FIELD_UNIT_FLAGS, 0x408),
     ] {
         dispatch(w, vec![wave(), values(field, value), wave()]);
-        let emotes = w.resource::<Messages<crate::net::EmoteMessage>>();
+        let emotes = w.resource::<Messages<benilla_session::net::EmoteMessage>>();
         let seqs: Vec<u64> = emotes
             .iter_current_update_messages()
             .map(|m| m.seq)

@@ -10,8 +10,8 @@ use std::collections::HashSet;
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
-use crate::net::{ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer};
 use crate::player::Player;
+use benilla_session::net::{ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer};
 
 /// Let the world stream before the first scan.
 const SETTLE_SECS: f64 = 3.0;

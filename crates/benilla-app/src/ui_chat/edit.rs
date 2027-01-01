@@ -5,7 +5,7 @@ use bevy::prelude::*;
 
 use benilla_ui::script::sstr_to_int;
 
-use crate::net::ChatKind;
+use benilla_session::net::ChatKind;
 
 /// The sendable chat types, `SendChatMessage`'s name table (`0x4fbb20`), as the wire kind each
 /// token maps to; the leader lanes are the verb's own pick, never a token.
@@ -231,8 +231,8 @@ impl ChannelState {
         password: String,
         auto_joined: bool,
         voice: bool,
-    ) -> crate::net::ClientCommand {
-        crate::net::ClientCommand::JoinChannel {
+    ) -> benilla_session::net::ClientCommand {
+        benilla_session::net::ClientCommand::JoinChannel {
             channel_id: id,
             name,
             password,
@@ -243,8 +243,8 @@ impl ChannelState {
 
     /// The `CMSG_LEAVE_CHANNEL` ask for the record holding `name`, with the record's ChannelID
     /// (`0x5095f1`); no record sends id 0.
-    pub(crate) fn leave_command(&self, name: String) -> crate::net::ClientCommand {
-        crate::net::ClientCommand::LeaveChannel {
+    pub(crate) fn leave_command(&self, name: String) -> benilla_session::net::ClientCommand {
+        benilla_session::net::ClientCommand::LeaveChannel {
             channel_id: self.slot_id(&name),
             name,
         }

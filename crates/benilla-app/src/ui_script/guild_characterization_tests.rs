@@ -10,7 +10,7 @@ use benilla_protocol::messages::{
 use benilla_protocol::SessionEvent;
 
 use super::characterization_tests::{pin, self_values, Rig, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 
 const GUILD: u32 = 7;
 const TIGOLE: u64 = 0x21;
@@ -85,7 +85,8 @@ fn name_answer(guid: u64, name: &str) -> SessionEvent {
 /// The commands sent from here on.
 fn tap(rig: &mut Rig) -> crossbeam_channel::Receiver<ClientCommand> {
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rx
 }
 

@@ -305,7 +305,7 @@ fn move_in_idle_plugin(rig: &mut Rig) {
         IdleWork(IdleHandler::Movement),
         |mut to: ResMut<MoveInIdle>,
          mut player: ResMut<crate::player::Player>,
-         mut bodies: Query<&mut Transform, With<crate::net::ActiveMover>>| {
+         mut bodies: Query<&mut Transform, With<benilla_session::net::ActiveMover>>| {
             if let Some(pos) = to.0.take() {
                 player.pos = pos;
                 for mut t in &mut bodies {
@@ -1150,7 +1150,7 @@ fn a_held_party_members_object_position_reads_at_the_call() {
     let entity = {
         let world = rig.app.world();
         *world
-            .resource::<crate::net::GuidIndex>()
+            .resource::<benilla_session::net::GuidIndex>()
             .0
             .get(&0x21)
             .expect("the held player")
@@ -1499,7 +1499,7 @@ fn the_zone_update_reads_the_active_movers_position_then_the_players() {
     let me = {
         let world = rig.app.world_mut();
         world
-            .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+            .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<benilla_session::net::SelfPlayer>>()
             .iter(world)
             .next()
             .expect("our player entity")
@@ -1515,14 +1515,14 @@ fn the_zone_update_reads_the_active_movers_position_then_the_players() {
         .app
         .world_mut()
         .spawn((
-            crate::net::Guid(0xBB),
+            benilla_session::net::Guid(0xBB),
             bevy::prelude::Transform::from_translation(there_bevy),
             crate::net::RemoteMotion::for_test(0.0, 0.0),
         ))
         .id();
     rig.app
         .world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(0xBB, boar);
     rig.app
@@ -1535,14 +1535,14 @@ fn the_zone_update_reads_the_active_movers_position_then_the_players() {
         rig.app
             .world()
             .entity(boar)
-            .contains::<crate::net::ActiveMover>(),
+            .contains::<benilla_session::net::ActiveMover>(),
         "the possessed unit is the active mover"
     );
     assert!(
         !rig.app
             .world()
             .entity(me)
-            .contains::<crate::net::ActiveMover>(),
+            .contains::<benilla_session::net::ActiveMover>(),
         "our own body is not"
     );
     // The mover's own pose is what the update reads.
@@ -1567,14 +1567,14 @@ fn the_zone_update_reads_the_active_movers_position_then_the_players() {
         !rig.app
             .world()
             .entity(boar)
-            .contains::<crate::net::ActiveMover>(),
+            .contains::<benilla_session::net::ActiveMover>(),
         "the control update dropped the active mover"
     );
     assert!(
         rig.app
             .world()
             .entity(boar)
-            .contains::<crate::net::Embodied>(),
+            .contains::<benilla_session::net::Embodied>(),
         "the possessed unit stays driven"
     );
     assert_eq!(
@@ -2839,7 +2839,7 @@ fn the_water_sounds_read_the_active_player_not_the_possessed_unit() {
     let me = {
         let world = rig.app.world_mut();
         let me = world
-            .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+            .query_filtered::<bevy::prelude::Entity, bevy::prelude::With<benilla_session::net::SelfPlayer>>()
             .iter(world)
             .next()
             .expect("our player entity");
@@ -2856,14 +2856,14 @@ fn the_water_sounds_read_the_active_player_not_the_possessed_unit() {
         .app
         .world_mut()
         .spawn((
-            crate::net::Guid(0xBB),
+            benilla_session::net::Guid(0xBB),
             bevy::prelude::Transform::from_translation(b),
             crate::net::RemoteMotion::for_test(0.0, 0.0),
         ))
         .id();
     rig.app
         .world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(0xBB, boar);
     rig.app
@@ -2875,14 +2875,14 @@ fn the_water_sounds_read_the_active_player_not_the_possessed_unit() {
         rig.app
             .world()
             .entity(boar)
-            .contains::<crate::net::Embodied>(),
+            .contains::<benilla_session::net::Embodied>(),
         "the possessed unit is the driven body"
     );
     assert!(
         !rig.app
             .world()
             .entity(me)
-            .contains::<crate::net::Embodied>(),
+            .contains::<benilla_session::net::Embodied>(),
         "our own body is not"
     );
     rig.app
@@ -2907,7 +2907,7 @@ fn the_water_sounds_read_the_active_player_not_the_possessed_unit() {
 /// zero zone id (`0x78ee3b`), and the WMO step `0x78ec70` never sends it.
 #[test]
 fn the_no_wmo_zone_step_reports_the_zone_to_the_server() {
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -3127,7 +3127,7 @@ fn an_indoor_area_change_in_the_same_wmo_group_runs_the_zone_step() {
 /// no-WMO step `0x78eeb0` would have reported the leaf change.
 #[test]
 fn an_exterior_group_takes_the_wmo_step_and_sends_no_zone_report() {
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };

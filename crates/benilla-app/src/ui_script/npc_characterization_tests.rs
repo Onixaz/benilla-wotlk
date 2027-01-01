@@ -5,7 +5,7 @@ use benilla_protocol::messages::ObjectType;
 use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, OBJECT_TYPE_PLAYER};
-use crate::net::ClientCommand;
+use benilla_session::net::ClientCommand;
 use bevy::prelude::{Entity, Transform};
 
 /// The NPC's guid.
@@ -55,7 +55,8 @@ const FAR: [f32; 3] = [-8929.0, -132.0, 83.5];
 /// The commands sent from here on.
 fn tap(rig: &mut Rig) -> crossbeam_channel::Receiver<ClientCommand> {
     let (tx, rx) = crossbeam_channel::unbounded();
-    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.app
+        .insert_resource(benilla_session::net::NetCommands(tx));
     rx
 }
 
@@ -373,7 +374,7 @@ fn accept_area_spirit_heal_drops_a_far_guide_inside_its_call_with_the_wave_read(
     // The guide steps off between frames, so only the verb's own poll sees it.
     let world = rig.app.world_mut();
     let guide = world
-        .query::<(Entity, &crate::net::Guid)>()
+        .query::<(Entity, &benilla_session::net::Guid)>()
         .iter(world)
         .find(|(_, g)| g.0 == NPC)
         .map(|(e, _)| e)
@@ -798,7 +799,11 @@ fn the_player_flags_watch_writes_the_afk_mirror_at_its_step() {
             _ => None,
         })
         .collect();
-    assert_eq!(kinds, [crate::net::ChatKind::Say], "no auto clear");
+    assert_eq!(
+        kinds,
+        [benilla_session::net::ChatKind::Say],
+        "no auto clear"
+    );
     // A refused `/afk`: the mirror set with the bit clear; `0x8000` moving alone resyncs it.
     rig.app.world_mut().resource_mut::<AfkMirror>().0 = 1;
     rig.packets(vec![self_values(&[(FIELD_PLAYER_FLAGS, 0x20)])], 2);
@@ -2172,11 +2177,11 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
         use bevy::prelude::DetectChangesMut;
         let world = rig.app.world_mut();
         let me = world
-            .query_filtered::<Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+            .query_filtered::<Entity, bevy::prelude::With<benilla_session::net::SelfPlayer>>()
             .single(world)
             .expect("our player");
         world
-            .get_mut::<crate::net::NetEntity>(me)
+            .get_mut::<benilla_session::net::NetEntity>(me)
             .expect("our player's net entity")
             .bypass_change_detection()
             .display_id = display;
@@ -2185,11 +2190,11 @@ fn dressup_verbs_edit_the_pane_in_their_call_and_a_miss_lands_by_its_callback() 
     let net_display = |rig: &mut Rig| {
         let world = rig.app.world_mut();
         let me = world
-            .query_filtered::<Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+            .query_filtered::<Entity, bevy::prelude::With<benilla_session::net::SelfPlayer>>()
             .single(world)
             .expect("our player");
         world
-            .get::<crate::net::NetEntity>(me)
+            .get::<benilla_session::net::NetEntity>(me)
             .expect("our player's net entity")
             .display_id
     };
@@ -2428,11 +2433,11 @@ fn a_dressing_room_keeps_the_gear_its_last_rebuild_read() {
         use bevy::prelude::DetectChangesMut;
         let world = rig.app.world_mut();
         let me = world
-            .query_filtered::<Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+            .query_filtered::<Entity, bevy::prelude::With<benilla_session::net::SelfPlayer>>()
             .single(world)
             .expect("our player");
         world
-            .get_mut::<crate::net::NetEntity>(me)
+            .get_mut::<benilla_session::net::NetEntity>(me)
             .expect("our player's net entity")
             .bypass_change_detection()
             .display_id = Some(49);
@@ -2529,11 +2534,11 @@ fn give_self_a_world_model(rig: &mut Rig, display: u32) {
     use bevy::prelude::DetectChangesMut;
     let world = rig.app.world_mut();
     let me = world
-        .query_filtered::<Entity, bevy::prelude::With<crate::net::SelfPlayer>>()
+        .query_filtered::<Entity, bevy::prelude::With<benilla_session::net::SelfPlayer>>()
         .single(world)
         .expect("our player");
     world
-        .get_mut::<crate::net::NetEntity>(me)
+        .get_mut::<benilla_session::net::NetEntity>(me)
         .expect("our player's net entity")
         .bypass_change_detection()
         .display_id = Some(display);

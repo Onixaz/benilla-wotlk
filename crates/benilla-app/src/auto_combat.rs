@@ -12,8 +12,8 @@ use bevy::prelude::*;
 use crate::creature_anim::move_flags;
 use crate::creature_anim::{AttackSent, Engaged};
 use crate::game_loop::IdleHandler;
-use crate::net::{ObjectStore, SelfPlayer};
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 /// `autoRangedCombat` (`[0xbd091c]`, stored at `0x51dbf3`, registered "1").
 #[derive(Resource, Debug)]
@@ -92,7 +92,7 @@ pub(crate) fn leave_mode(
     entity: Option<Entity>,
     auto_repeat: &mut crate::spell::AutoRepeatActive,
     ecs: &mut Commands,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
     if auto_repeat.ranged().is_some() {
@@ -149,7 +149,7 @@ type Us = (
 struct Sight<'w, 's> {
     me: Query<'w, 's, Us, With<SelfPlayer>>,
     units: Query<'w, 's, (&'static Transform, &'static ObjectStore)>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
     selection: Option<Res<'w, crate::target::Selection>>,
     modal: ModalNextSpell<'w>,
     mode: Option<Res<'w, CombatModeFlags>>,
@@ -157,7 +157,7 @@ struct Sight<'w, 's> {
     player: Option<Res<'w, crate::player::Player>>,
     auto_dismount: Option<Res<'w, crate::spell::cast_target::AutoDismount>>,
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
@@ -233,7 +233,7 @@ fn look(In(target): In<Option<u64>>, sight: Sight) -> Option<Look> {
     let move_word = player.map_or(MoveFlags::empty(), crate::player::Player::move_flags);
     let mounted =
         crate::spell::validator::MountedGate::player(move_word, sight.auto_dismount.as_deref());
-    let none = crate::net::Reputations::default();
+    let none = benilla_session::net::Reputations::default();
     // `0x729a70`: alive, not refused for being mounted, the unit alive or feigning, attackable.
     let can_attack = !fields.is_dead_or_ghost()
         && !mounted.refuses(own)

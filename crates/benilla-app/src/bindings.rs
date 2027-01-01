@@ -326,10 +326,10 @@ pub(crate) fn save_to_account_data(world: &mut World) {
 /// in melee (`0x71af90`). No-op without an active player object.
 pub(crate) fn refresh_combat_binding_layer(world: &mut World) {
     let mut me = world.query_filtered::<(
-        &crate::net::ObjectStore,
+        &benilla_session::net::ObjectStore,
         Has<crate::creature_anim::Engaged>,
         Has<crate::creature_anim::AttackSent>,
-    ), With<crate::net::SelfPlayer>>();
+    ), With<benilla_session::net::SelfPlayer>>();
     let Some((store, engaged, sent)) = me.iter(world).next() else {
         return;
     };
@@ -660,8 +660,8 @@ pub(crate) fn run_input_pass(
     };
     let mut ui = UiWalk::begin(world, ui_inputs, &mut ui_locals, mods, &events);
     let in_world = world
-        .get_resource::<State<crate::char_select::ClientState>>()
-        .is_some_and(|s| *s.get() == crate::char_select::ClientState::InWorld);
+        .get_resource::<State<benilla_session::char_select::ClientState>>()
+        .is_some_and(|s| *s.get() == benilla_session::char_select::ClientState::InWorld);
     let mut script = world
         .get_non_send_resource::<UiScript>()
         .map(UiScript::share);
@@ -1232,21 +1232,23 @@ mod tests {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::input::InputPlugin));
         crate::ui_script::init_ui_half(&mut app);
-        app.insert_resource(State::new(crate::char_select::ClientState::InWorld))
-            .init_resource::<BindingsState>()
-            .init_resource::<BindingDispatch>()
-            .init_resource::<crate::async_clock::InputEventTime>()
-            .init_resource::<FrameEdges>()
-            // The frame's edges, read off the word and the one-shot verbs' calls by the tests.
-            .add_systems(
-                Update,
-                (
-                    run_input_pass,
-                    apply_waiting_binding_calls,
-                    observe_frame_edges,
-                )
-                    .chain(),
-            );
+        app.insert_resource(State::new(
+            benilla_session::char_select::ClientState::InWorld,
+        ))
+        .init_resource::<BindingsState>()
+        .init_resource::<BindingDispatch>()
+        .init_resource::<crate::async_clock::InputEventTime>()
+        .init_resource::<FrameEdges>()
+        // The frame's edges, read off the word and the one-shot verbs' calls by the tests.
+        .add_systems(
+            Update,
+            (
+                run_input_pass,
+                apply_waiting_binding_calls,
+                observe_frame_edges,
+            )
+                .chain(),
+        );
         script
             .run(
                 "SEEN = {} \
@@ -3396,8 +3398,8 @@ mod tests {
     fn refresh_combat_binding_layer_tracks_combat_auto_ranged_and_melee() {
         use crate::auto_combat::{CombatModeFlags, MODE_AUTO};
         use crate::creature_anim::{AttackSent, Engaged};
-        use crate::net::{ObjectStore, SelfPlayer};
         use benilla_protocol::{field, ObjectFields};
+        use benilla_session::net::{ObjectStore, SelfPlayer};
 
         let mut world = World::new();
         let script = UiScript::new().unwrap();

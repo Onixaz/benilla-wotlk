@@ -5,9 +5,9 @@ use benilla_ui::messages::MessageRecord;
 use benilla_ui::script::{ScriptValue, UiScript};
 use bevy::prelude::*;
 
-use crate::net::ObjectStore;
 use crate::spell::validator::MountedGate;
 use crate::ui_items::{count_of, InventoryScope};
+use benilla_session::net::ObjectStore;
 
 /// One cast failure. `arg` fills the message's `%s`; the reference raises its local refusals
 /// with none, except the crowd-control `0x8d`, which names the blocking aura's `SpellMechanic.dbc`
@@ -461,7 +461,7 @@ pub(crate) fn attack_actor_blocked(
 pub(crate) struct ToolCheck<'a> {
     pub(crate) categories: &'a benilla_formats::TotemCategoryCatalog,
     pub(crate) items: &'a crate::items::Items,
-    pub(crate) commands: &'a crate::net::NetCommands,
+    pub(crate) commands: &'a benilla_session::net::NetCommands,
 }
 
 /// The reference's pre-send token check (`0x8091d0`), run on every cast path before any packet: the
@@ -1012,7 +1012,7 @@ mod totem_reagent_tests {
             }]);
         let items = crate::items::Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
-        let commands = crate::net::NetCommands(tx);
+        let commands = benilla_session::net::NetCommands(tx);
         let tools = ToolCheck {
             categories: &categories,
             items: &items,

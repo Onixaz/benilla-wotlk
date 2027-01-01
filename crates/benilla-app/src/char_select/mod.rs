@@ -2,59 +2,17 @@
 //! the parked IO thread emits the roster ([`CharListMessage`]), which a reconnect answers with
 //! the pending pick; the first pick is the stock screen's ([`crate::ui_script::glue_mgr`]).
 
-use benilla_protocol::Character;
+use benilla_session::char_select::{
+    enter_on_commit, publish_world_live, ClientState, InWorldGated, RealmEntrySet, Roster,
+    WorldEntryCommitted,
+};
+use benilla_session::net::CharListMessage;
 use bevy::prelude::*;
-
-use crate::net::CharListMessage;
-
-/// The app's lifecycle: which screen owns the session.
-#[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub(crate) enum ClientState {
-    /// Parked pre-logon at the login screen, the IO thread waiting for credentials. The realm list
-    /// is no state: `GlueParent.lua`'s `GlueScreenInfo` omits it, a `DIALOG` frame over any
-    /// screen.
-    #[default]
-    Login,
-    /// Parked at the character screens, select and create, the IO thread waiting for a pick.
-    CharSelect,
-    /// A character is in (or entering) the world.
-    InWorld,
-}
-
-/// The one "only while in the world" gate; a member's own `run_if` ANDs with it. Configured for
-/// `Update` only: a set's conditions are per schedule, so a member elsewhere needs the set
-/// configured there too.
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct InWorldGated;
-
-/// Enter World's commit (glue state 10, `0x4d9bd0`): the loading screen goes up and the app enters
-/// the world on the char-enum record, its UI loading behind the cover before the login goes out
-/// (`0x4db8f5`, then `0x4db95a` on the next pass, [`crate::ui_script::LoginOwed`]).
-#[derive(Message, Clone, Copy, Debug)]
-pub(crate) struct WorldEntryCommitted {
-    pub(crate) guid: u64,
-}
-
-/// The selected realm's PvP flag is latched before zone and quest UI reads it.
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct RealmEntrySet;
 
 /// The lifecycle state and the roster.
 pub(crate) struct CharSelectPlugin {
     /// The screen this session opens on: `Login` when connected, `InWorld` for a world capture.
     pub(crate) start: ClientState,
-}
-
-/// Mirror the session's screen onto the engine's one-bit "is there a world" fact, in one place so
-/// no transition can forget it.
-pub(crate) fn publish_world_live(
-    state: Res<State<ClientState>>,
-    mut live: ResMut<benilla_world::schedule::WorldLive>,
-) {
-    let now = benilla_world::schedule::WorldLive(*state.get() == ClientState::InWorld);
-    if *live != now {
-        *live = now;
-    }
 }
 
 impl Plugin for CharSelectPlugin {
@@ -99,83 +57,6 @@ fn session_edges() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::Sc
         .into_configs()
 }
 
-// ── The roster ─────────────────────────────────────────────────────────────────────────────────
-
-/// The account roster and the pick in flight.
-#[derive(Resource, Default)]
-pub(crate) struct Roster {
-    pub(super) chars: Vec<Character>,
-    /// The guid picked; kept in-world so a reconnect's roster is answered with it, cleared by a
-    /// logout so the roster is shown.
-    pub(crate) pending_pick: Option<u64>,
-    /// The realm-list entry this session connected to, refreshed with each roster.
-    pub(super) realm: Option<benilla_protocol::RealmInfo>,
-    /// `Cfg_Configs.dbc`'s selected realm PvP flag, latched on each world entry.
-    pvp_realm: bool,
-}
-
-impl Roster {
-    /// The connected realm's type, `Cfg_Configs.dbc`'s `RealmType` key.
-    pub(crate) fn realm_type(&self) -> Option<u32> {
-        self.realm.as_ref().map(|r| r.realm_type)
-    }
-
-    pub(crate) fn realm_is_pvp(&self) -> bool {
-        self.pvp_realm
-    }
-
-    /// A roster with a pick in flight, for tests outside this module.
-    #[cfg(test)]
-    pub(crate) fn with_pending_pick(chars: Vec<Character>, guid: u64) -> Self {
-        Self {
-            chars,
-            pending_pick: Some(guid),
-            ..Self::default()
-        }
-    }
-
-    /// The pending pick's map, for the loading screen's art before `SMSG_LOGIN_VERIFY_WORLD`.
-    pub(crate) fn pending_map(&self) -> Option<u32> {
-        self.pending_row().map(|c| c.map)
-    }
-
-    /// The pending pick's level: the reference suppresses the loading tip when it arrived as 0 in
-    /// `SMSG_CHAR_ENUM` (it sets `[selChar+0x10a]`); vmangos always sends a real level.
-    pub(crate) fn pending_level(&self) -> Option<u8> {
-        self.pending_row().map(|c| c.level)
-    }
-
-    /// The picked character's `(map, wow xyz)`, a round trip before `SMSG_LOGIN_VERIFY_WORLD`; the
-    /// streamers aim at it during world entry.
-    pub(crate) fn pending_entry(&self) -> Option<(u32, [f32; 3])> {
-        self.pending_row()
-            .map(|c| (c.map, [c.position.x, c.position.y, c.position.z]))
-    }
-
-    /// The roster row for the pick in flight: the only description of the character until the
-    /// self descriptor streams in, so the in-game UI seats `UnitName("player")` from it.
-    pub(crate) fn pending_row(&self) -> Option<&Character> {
-        self.pending_pick
-            .and_then(|g| self.chars.iter().find(|c| c.guid == g))
-    }
-
-    /// A character service's answer applied to its row, matched by guid: the name and look the
-    /// in-game UI seats from [`Self::pending_row`].
-    pub(crate) fn replace_row(&mut self, row: Character) {
-        if let Some(c) = self.chars.iter_mut().find(|c| c.guid == row.guid) {
-            *c = row;
-        }
-    }
-}
-
-// ── The remembered character (`lastCharacterIndex`) ───────────────────────────────
-
-/// The CVar the select screen remembers by: registered with default `"0"`, written by the engine's
-/// Enter World (`0x4d9d82`), named by no GlueXML. Its index is 0-based, `"0"` the first character:
-/// the engine's selection cell printed with `"%d"` (the Lua's 1-based row less one). The config save
-/// skips a value equal to the default, so row 0 writes no line.
-pub(crate) const CVAR_LAST_CHARACTER: &str = "lastCharacterIndex";
-
 /// Drain each [`CharListMessage`] into the roster, then answer it with the pending pick: an
 /// unattended reconnect, or a pick that raced a dying socket, enters the world again without the
 /// screen, over the game still up ([`crate::game_destroy::destroy_kept_game`]). An entry whose UI
@@ -207,23 +88,6 @@ fn apply_roster_policy(
     }
 }
 
-/// Enter World's commit ([`WorldEntryCommitted`]): the world owns the session, its UI loading
-/// before the login. The game init selects the first matching `Cfg_Configs` row (`0x405540`).
-fn enter_on_commit(
-    mut msgs: MessageReader<WorldEntryCommitted>,
-    mut roster: ResMut<Roster>,
-    realms: Res<crate::realm_select::Realms>,
-    mut next: ResMut<NextState<ClientState>>,
-) {
-    if let Some(commit) = msgs.read().last() {
-        roster.pending_pick = Some(commit.guid);
-        roster.pvp_realm = roster
-            .realm_type()
-            .is_some_and(|realm_type| realms.pvp_rp(realm_type).0);
-        next.set(ClientState::InWorld);
-    }
-}
-
 /// The character's end, in the game's destroy ([`crate::game_destroy`]): the pick goes, or the next
 /// roster is answered with it and the character just left, or refused, enters again; and so does an
 /// Enter World the state has not followed yet, which a session lost in the same pass revokes.
@@ -245,7 +109,7 @@ pub(crate) fn leave_character(world: &mut World) {
 pub(crate) fn debug_logout_smoke(
     state: Res<State<ClientState>>,
     player: Res<crate::player::Player>,
-    commands: Res<crate::net::NetCommands>,
+    commands: Res<benilla_session::net::NetCommands>,
     mut ecs: Commands,
     mut roster: ResMut<Roster>,
     mut commits: MessageWriter<WorldEntryCommitted>,
@@ -288,7 +152,7 @@ pub(crate) fn debug_logout_smoke(
         }
         1 if now - *mark > 3.0 => {
             info!("logout-smoke: requesting logout");
-            let _ = commands.0.send(crate::net::ClientCommand::Logout);
+            let _ = commands.0.send(benilla_session::net::ClientCommand::Logout);
             *phase = 2;
         }
         2 if *state.get() == ClientState::CharSelect => {
@@ -347,8 +211,8 @@ pub(crate) fn debug_logout_smoke(
 
 /// A `Character` with only its identity filled in.
 #[cfg(test)]
-pub(crate) fn test_character(guid: u64, name: &str) -> Character {
-    Character {
+pub(crate) fn test_character(guid: u64, name: &str) -> benilla_protocol::Character {
+    benilla_protocol::Character {
         guid,
         name: name.to_string(),
         race: 1,
@@ -402,7 +266,7 @@ mod tests {
         app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
             .insert_state(ClientState::CharSelect)
             .insert_resource(Roster::with_pending_pick(vec![character(7, "Seven")], 7))
-            .insert_resource(crate::realm_select::Realms::us_client())
+            .insert_resource(benilla_session::realm_select::Realms::us_client())
             .init_resource::<crate::cvars::Cvars>()
             .add_message::<CharListMessage>()
             .add_message::<WorldEntryCommitted>()
@@ -446,7 +310,7 @@ mod tests {
             app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
                 .insert_state(ClientState::InWorld)
                 .insert_resource(Roster::with_pending_pick(vec![character(7, "Seven")], 7))
-                .insert_resource(crate::realm_select::Realms::us_client())
+                .insert_resource(benilla_session::realm_select::Realms::us_client())
                 .init_resource::<crate::cvars::Cvars>()
                 .init_resource::<Entries>()
                 .add_message::<CharListMessage>()
@@ -481,35 +345,6 @@ mod tests {
                 "loading: {loading}, owed: {owed}"
             );
             assert_eq!(app.world().resource::<Roster>().pending_pick, Some(7));
-        }
-    }
-
-    /// The selected realm's DBC flag is sampled on each world entry, including a realm change.
-    #[test]
-    fn world_entry_latches_the_selected_realm_pvp_flag() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
-            .insert_state(ClientState::CharSelect)
-            .init_resource::<Roster>()
-            .insert_resource(crate::realm_select::Realms::us_client())
-            .add_message::<WorldEntryCommitted>()
-            .add_systems(Update, enter_on_commit);
-
-        for (realm_type, expected) in [(0, false), (1, true), (10, true), (77, false)] {
-            app.world_mut().resource_mut::<Roster>().realm = Some(benilla_protocol::RealmInfo {
-                name: "Probe".into(),
-                address: "127.0.0.1:8085".into(),
-                population: 1.0,
-                characters: 1,
-                realm_type,
-                flags: 0,
-                category: 1,
-                id: 1,
-            });
-            app.world_mut()
-                .write_message(WorldEntryCommitted { guid: 7 });
-            app.update();
-            assert_eq!(app.world().resource::<Roster>().realm_is_pvp(), expected);
         }
     }
 }

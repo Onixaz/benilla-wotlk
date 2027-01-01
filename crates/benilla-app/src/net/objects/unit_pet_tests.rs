@@ -10,7 +10,7 @@ use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
 use crate::net::handlers::dispatch;
-use crate::net::SelfGuid;
+use benilla_session::net::SelfGuid;
 
 const ME: u64 = 0x7;
 const MEMBER: u64 = 0x8;

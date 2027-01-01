@@ -6,10 +6,11 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
 use super::EquipError;
-use crate::net::{NetHandlerApp, ObjectStore, SelfPlayer};
+use crate::net::NetHandlerApp;
 use crate::pending_item_ops::PendingItemOps;
 use crate::ui_loot::LootLatch;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 pub(super) fn register(app: &mut App) {
     app.net_handler(SessionEventKind::InventoryFailure, on_inventory_failure)
@@ -86,7 +87,7 @@ fn close_loot(world: &mut World, item: u64) {
         |In(item): In<u64>,
          loot: Option<ResMut<crate::ui_loot::LootState>>,
          latch: Option<ResMut<LootLatch>>,
-         net: Res<crate::net::NetCommands>,
+         net: Res<benilla_session::net::NetCommands>,
          mut ui: ResMut<UiEvents>| {
             if let (Some(mut loot), Some(mut latch)) = (loot, latch) {
                 let closed = loot.inventory_failed(item, &mut latch, &net, &mut *ui);
@@ -109,7 +110,7 @@ pub(crate) fn show_equip_error(world: &mut World, e: EquipError) {
                      objects: crate::net::Objects,
                      items: Res<crate::items::Items>,
                      families: Option<Res<super::ItemBagFamilies>>,
-                     commands: Res<crate::net::NetCommands>| {
+                     commands: Res<benilla_session::net::NetCommands>| {
                         super::feed::bag_family_name(
                             me.iter().next(),
                             slot,
@@ -254,7 +255,7 @@ mod tests {
     fn an_inventory_failure_on_the_looted_object_closes_its_loot() {
         const LOCKBOX: u64 = 0x4000_0000_0000_0007;
         let (tx, rx) = crossbeam_channel::unbounded();
-        let net = crate::net::NetCommands(tx);
+        let net = benilla_session::net::NetCommands(tx);
         let mut loot = crate::ui_loot::LootState::default();
         loot.open_for_test(LOCKBOX, 1, 5, Vec::new());
         let mut latch = LootLatch(Some(LOCKBOX));
@@ -271,7 +272,7 @@ mod tests {
         assert_eq!(loot.source(), None);
         assert!(matches!(
             rx.try_recv(),
-            Ok(crate::net::ClientCommand::LootRelease { guid }) if guid == LOCKBOX
+            Ok(benilla_session::net::ClientCommand::LootRelease { guid }) if guid == LOCKBOX
         ));
         assert_eq!(
             raised,
@@ -318,7 +319,7 @@ mod open_container_tests {
         let bank_bag_3 = 0x4000_0000_0000_0b44;
         let mut world = World::new();
         world.init_resource::<UiEvents>();
-        world.insert_resource(crate::net::SelfGuid(Some(me)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(me)));
         let mut watched = WatchedBags::default();
         watched.0[1] = bag_2;
         watched.0[7] = bank_bag_3;

@@ -16,8 +16,8 @@ use benilla_ui::script::SoundRequest;
 
 use crate::entities::ItemDisplays;
 use crate::items::Items;
-use crate::net::NetCommands;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::NetCommands;
 
 use super::kit::{self, KitRef, SoundKits};
 use super::{SoundConfig, SoundOutput};
@@ -253,7 +253,7 @@ pub(crate) mod played {
         static WIRE: std::cell::RefCell<Option<Wire>> = const { std::cell::RefCell::new(None) };
     }
 
-    type Wire = crossbeam_channel::Receiver<crate::net::ClientCommand>;
+    type Wire = crossbeam_channel::Receiver<benilla_session::net::ClientCommand>;
 
     /// From now on each take also notes how many packets wait on `wire`.
     pub(crate) fn watch(wire: &Wire) {

@@ -317,7 +317,7 @@ fn a_creator_arriving_reclassifies_its_still_gameobject() {
     fx.me = creature(1);
     let mut world = World::new();
     world.spawn((
-        crate::net::Guid(1),
+        benilla_session::net::Guid(1),
         NetEntity {
             kind: EntityKind::GameObject,
             display_id: None,

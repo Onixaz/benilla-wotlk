@@ -5,7 +5,7 @@ use std::time::Instant;
 use bevy::ecs::system::NonSendMut;
 use bevy::prelude::*;
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 /// The instance boot deadline, which `GetInstanceBootTimeRemaining` counts down at the call (`0x5162e0`).
 #[derive(Resource, Default)]
@@ -188,15 +188,15 @@ pub(crate) struct SpiritPollInputs<'w, 's> {
         'w,
         's,
         (
-            &'static crate::net::Guid,
-            &'static crate::net::NetEntity,
+            &'static benilla_session::net::Guid,
+            &'static benilla_session::net::NetEntity,
             &'static ObjectStore,
             &'static Transform,
         ),
         Without<SelfPlayer>,
     >,
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     names: Option<Res<'w, crate::names::NameCache>>,
 }
@@ -695,8 +695,8 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(NetCommands(tx));
         world.init_non_send_resource::<AreaSpiritHealer>();
-        world.init_resource::<crate::net::Reputations>();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::Reputations>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         if let Some(catalog) = factions {
             world.insert_resource(crate::target::Factions::from_catalog(catalog));
         }
@@ -709,8 +709,8 @@ mod tests {
             Transform::from_xyz(0.0, 0.0, 0.0),
         ));
         world.spawn((
-            crate::net::Guid(GUIDE),
-            crate::net::NetEntity {
+            benilla_session::net::Guid(GUIDE),
+            benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Unit,
                 display_id: None,
                 scale: 1.0,
@@ -807,7 +807,7 @@ mod tests {
         let _ = queries(&rx);
 
         let guide = world
-            .query_filtered::<Entity, With<crate::net::Guid>>()
+            .query_filtered::<Entity, With<benilla_session::net::Guid>>()
             .iter(&world)
             .next()
             .expect("the guide entity");
@@ -838,8 +838,8 @@ mod tests {
         let catalog = catalog_or_skip!();
         let (mut world, rx) = poll_world(true, true, 5.0, Some(catalog));
         world.spawn((
-            crate::net::Guid(GUIDE2),
-            crate::net::NetEntity {
+            benilla_session::net::Guid(GUIDE2),
+            benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Unit,
                 display_id: None,
                 scale: 1.0,
@@ -852,7 +852,7 @@ mod tests {
             Transform::from_xyz(6.0, 0.0, 0.0),
         ));
         let walk: Vec<u64> = world
-            .query_filtered::<&crate::net::Guid, Without<SelfPlayer>>()
+            .query_filtered::<&benilla_session::net::Guid, Without<SelfPlayer>>()
             .iter(&world)
             .map(|g| g.0)
             .collect();

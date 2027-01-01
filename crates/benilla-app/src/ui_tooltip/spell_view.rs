@@ -6,16 +6,17 @@ use benilla_ui::strings::Arg;
 
 use super::keyed;
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, Objects};
+use crate::net::Objects;
 use crate::spell::usable;
 use crate::ui_action::Spells;
 use crate::ui_items::{count_of, InventoryScope};
+use benilla_session::net::{NetCommands, ObjectStore};
 
 /// What a view reads beyond the live view's own state: the bind point `$z` names and the
 /// required-item line's subclass names.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct TooltipTables<'w> {
-    home_bind: Option<bevy::prelude::Res<'w, crate::net::HomeBind>>,
+    home_bind: Option<bevy::prelude::Res<'w, benilla_session::net::HomeBind>>,
     area_names: Option<bevy::prelude::Res<'w, crate::ui_quest_log::QuestHeaderNamesRes>>,
     sub_classes: Option<bevy::prelude::Res<'w, crate::ui_items::ItemSubClasses>>,
     displays: Option<bevy::prelude::Res<'w, crate::entities::ItemDisplays>>,

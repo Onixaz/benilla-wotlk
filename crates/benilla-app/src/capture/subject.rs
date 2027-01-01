@@ -42,13 +42,13 @@ pub(super) fn seed_subject(
     match kind {
         SubjectKind::Creature => {
             commands.spawn((
-                crate::net::Guid(WOLF_GUID),
-                crate::net::NetEntity {
+                benilla_session::net::Guid(WOLF_GUID),
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::Unit,
                     display_id: Some(WOLF_DISPLAY),
                     scale: 1.0,
                 },
-                crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                     (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
                     (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
                     (benilla_protocol::field::FIELD_UNIT_LEVEL, 2),
@@ -63,13 +63,13 @@ pub(super) fn seed_subject(
         }
         SubjectKind::Chest => {
             commands.spawn((
-                crate::net::Guid(CHEST_GUID),
-                crate::net::NetEntity {
+                benilla_session::net::Guid(CHEST_GUID),
+                benilla_session::net::NetEntity {
                     kind: benilla_protocol::EntityKind::GameObject,
                     display_id: Some(CHEST_DISPLAY),
                     scale: 1.0,
                 },
-                crate::net::ObjectStore(ObjectFields::default()),
+                benilla_session::net::ObjectStore(ObjectFields::default()),
                 transform,
                 Visibility::default(),
             ));

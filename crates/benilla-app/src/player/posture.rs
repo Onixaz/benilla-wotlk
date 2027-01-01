@@ -7,9 +7,10 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use super::{move_trace, state, BodyQuery, ClientCommand, NetCommands, Player, StandStateRequest};
+use super::{move_trace, state, BodyQuery, Player, StandStateRequest};
 use crate::creature_anim::Casting;
-use crate::net::{ObjectStore, SelfPlayer};
+use benilla_session::net::{ClientCommand, NetCommands};
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 /// `SPELL_ATTR0_ALLOW_WHILE_SITTING`: a channel that leaves the setter open (`0x6dcc11`).
 const ATTR_ALLOW_WHILE_SITTING: u32 = 0x0800_0000;
@@ -371,7 +372,7 @@ pub(super) fn server_stand_state(player: &mut Player, s: u8, echoed: u8) -> bool
 /// apply, a state still dead (`0x73f0e1`) drops us as our own target (`0x73f127`).
 pub(crate) fn changed_tail(world: &mut World, s: u8) {
     let me = world
-        .query_filtered::<Entity, With<crate::net::SelfPlayer>>()
+        .query_filtered::<Entity, With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next();
     // Our body reads the client copy, set ahead of the tail (`0x6e2b5a`, read by `0x6d64fa`).
@@ -412,7 +413,7 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
         .is_some_and(|p| p.stand_pending == Some(dead));
     if s == dead && still {
         if let Some(me) = world
-            .get_resource::<crate::net::SelfGuid>()
+            .get_resource::<benilla_session::net::SelfGuid>()
             .and_then(|g| g.0)
         {
             crate::ui_focus::stand_state_died(world, me);
@@ -444,7 +445,7 @@ mod setter_tests {
     fn our_own_change_stamps_its_re_pick() {
         use bevy::prelude::*;
         let mut w = World::new();
-        let me = w.spawn(crate::net::SelfPlayer).id();
+        let me = w.spawn(benilla_session::net::SelfPlayer).id();
         w.init_resource::<crate::creature_anim::PlaySeq>();
         let before = w.resource_mut::<crate::creature_anim::PlaySeq>().next();
         super::changed_tail(&mut w, 1);
@@ -463,7 +464,7 @@ mod setter_tests {
             stand_state: 1,
             ..Default::default()
         };
-        let me = w.spawn((crate::net::SelfPlayer, seated)).id();
+        let me = w.spawn((benilla_session::net::SelfPlayer, seated)).id();
         super::changed_tail(&mut w, 0);
         let body = w.get::<crate::creature_anim::MovementState>(me).unwrap();
         assert_eq!(body.stand_state, 0);
@@ -492,13 +493,13 @@ mod refusal_tests {
     use crossbeam_channel::Receiver;
 
     use super::*;
-    use crate::net::Embodied;
     use crate::player::wire_in::LocalControl;
     use benilla_protocol::field::{
         FIELD_UNIT_BYTES_1, FIELD_UNIT_CHANNEL_SPELL, FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH,
         FIELD_UNIT_MOUNTDISPLAYID,
     };
     use benilla_protocol::ObjectFields;
+    use benilla_session::net::Embodied;
 
     const CHANNEL: u32 = 100;
     const SITTABLE_CHANNEL: u32 = 101;

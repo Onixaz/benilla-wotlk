@@ -5,10 +5,10 @@ use bevy::prelude::*;
 use benilla_formats::SpellCatalog;
 use benilla_protocol::messages::{PET_ACT_COMMAND, PET_ACT_REACTION};
 
-use crate::net::{GuidIndex, ObjectStore, SelfPlayer};
 use crate::ui_action::{
     ActionSlots, TempActionBar, ACTION_KIND_PET, TEMP_BAR_FIRST_SLOT, TEMP_BAR_PET,
 };
+use benilla_session::net::{GuidIndex, ObjectStore, SelfPlayer};
 
 use super::{bar, PetBar};
 

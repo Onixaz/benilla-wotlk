@@ -363,7 +363,7 @@ type MoverRow<'a> = (
     Option<&'a super::Vehicle>,
     Option<&'a crate::entities::CollisionHeight>,
     Option<&'a crate::creature_anim::Casting>,
-    Option<&'a crate::net::ObjectStore>,
+    Option<&'a benilla_session::net::ObjectStore>,
     Option<&'a Passenger>,
 );
 
@@ -379,9 +379,9 @@ pub(super) fn update_trajectory_targeting(
         Res<Assets<M2Model>>,
         Option<Res<crate::entities::PendingMissiles>>,
     ),
-    mover: Query<MoverRow, With<crate::net::ActiveMover>>,
+    mover: Query<MoverRow, With<benilla_session::net::ActiveMover>>,
     vehicles: Query<&super::Vehicle>,
-    index: Option<Res<crate::net::GuidIndex>>,
+    index: Option<Res<benilla_session::net::GuidIndex>>,
     (tables, mut aim): (Res<super::VehicleTables>, ResMut<super::aim::VehicleAim>),
     (spells, visuals, pet_bar): (
         Option<Res<crate::ui_action::Spells>>,
@@ -546,9 +546,9 @@ pub(super) fn update_trajectory_targeting(
 /// The free-look test's mover terms (`0x5fa110`): alive, not stunned, standing, and not seated
 /// where the vehicle prevents turning (a seat without `0x400`, `0x74b900`).
 pub(super) fn may_sync_facing(
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
     seat: Option<&Passenger>,
-    index: Option<&crate::net::GuidIndex>,
+    index: Option<&benilla_session::net::GuidIndex>,
     vehicles: &Query<&super::Vehicle>,
     tables: &super::VehicleTables,
 ) -> bool {
@@ -634,7 +634,13 @@ pub(super) fn held_until_release(
 /// The preview runs while a vehicle mover could aim or a preview is up, to stop it.
 pub(super) fn preview_may_run(
     state: Res<TrajectoryTargeting>,
-    movers: Query<(), (With<crate::net::ActiveMover>, With<super::Vehicle>)>,
+    movers: Query<
+        (),
+        (
+            With<benilla_session::net::ActiveMover>,
+            With<super::Vehicle>,
+        ),
+    >,
 ) -> bool {
     state.target.is_some() || !movers.is_empty()
 }

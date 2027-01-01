@@ -29,11 +29,11 @@ use bevy::prelude::*;
 use benilla_formats::{NpcGreetingCatalog, Reaction};
 use benilla_protocol::EntityKind;
 
-use crate::net::{ActiveMover, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use crate::target::{reaction_from_player, ring_reaction, ReactionInputs};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::field::UNIT_DYNFLAG_DEAD;
 use benilla_protocol::ObjectFields;
+use benilla_session::net::{ActiveMover, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;

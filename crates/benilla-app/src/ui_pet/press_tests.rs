@@ -16,9 +16,11 @@ use benilla_protocol::messages::{
     PET_COMMAND_FOLLOW, PET_COMMAND_STAY, PET_REACT_AGGRESSIVE,
 };
 
-use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 use crate::spell::Cooldowns;
 use crate::ui_action::Spells;
+use benilla_session::net::{
+    ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer,
+};
 
 use super::drain::PetPress;
 use super::PetBar;

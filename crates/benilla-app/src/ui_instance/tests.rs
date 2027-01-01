@@ -61,7 +61,9 @@ fn world() -> World {
     world.insert_resource(crate::ui_chat::ChatLog::default());
     crate::ui_chat::feed::enter_world(&mut world);
     world.init_resource::<InstanceState>();
-    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     world
 }
 

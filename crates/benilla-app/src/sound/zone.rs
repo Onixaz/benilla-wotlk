@@ -14,9 +14,9 @@ use kira::sound::FromFileError;
 
 use benilla_formats::{AreaSoundCatalog, Chain};
 
-use crate::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
+use benilla_session::net::{ServerSoundKind, ServerSoundMessage};
 use benilla_world::lighting::GameClock;
 
 use super::advanced::AdvancedSounds;
@@ -1546,8 +1546,8 @@ fn server_sounds(
     config: Res<SoundConfig>,
     listener: Res<AudioListener>,
     transforms: Query<&Transform, Without<Camera3d>>,
-    movers: Query<(), With<crate::net::ActiveMover>>,
-    net_objects: Query<&crate::net::NetEntity>,
+    movers: Query<(), With<benilla_session::net::ActiveMover>>,
+    net_objects: Query<&benilla_session::net::NetEntity>,
 ) {
     if msgs.is_empty() {
         return;
@@ -1891,7 +1891,7 @@ pub(super) fn plugin(app: &mut App) {
                 .in_set(crate::game_loop::NetStep::Startup),
         )
         .add_systems(
-            OnEnter(crate::char_select::ClientState::InWorld),
+            OnEnter(benilla_session::char_select::ClientState::InWorld),
             reset_intro_cooldowns,
         );
 }
@@ -1975,10 +1975,10 @@ mod tests {
         reap_stopped_bed, server_sound_extras, slot_holds, start_bed, stop_lua_music,
         stop_world_soundscape, OpenedBed, ZoneAudio,
     };
-    use crate::net::{ServerSoundKind, ServerSoundMessage};
     use crate::sound::kit::{placement, SoundKits};
     use crate::sound::mixer;
     use crate::sound::zone_slots::{DesiredMusic, ZoneSoundSlots};
+    use benilla_session::net::{ServerSoundKind, ServerSoundMessage};
     use bevy::prelude::{Vec3, World};
     use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
     use kira::sound::{FromFileError, PlaybackState};

@@ -23,7 +23,7 @@ use bevy::prelude::*;
 use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
 use benilla_world::scene_list::FrameSceneMember;
 
-use crate::net::NetEntity;
+use benilla_session::net::NetEntity;
 
 /// A unit of a model frame's scene: its kind, display and scale, as a world unit's [`NetEntity`]
 /// gives them, and the frame's layer. Its rig is a stage's ([`crate::portrait::StageRig`]): the

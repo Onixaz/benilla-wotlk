@@ -2,9 +2,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use super::*;
-use crate::char_select::ClientState;
-use crate::net::{LoginAbandon, LoginRequest, LoginSubmit, RosterFailedMessage, WorldAuthMessage};
 use benilla_protocol::{RealmInfo, SessionEnd};
+use benilla_session::char_select::ClientState;
+use benilla_session::net::io::LoginRequest;
+use benilla_session::net::{LoginAbandon, LoginSubmit, RosterFailedMessage, WorldAuthMessage};
 
 /// The manager with both agreements accepted, the way a returning player's CVars seed it.
 pub(super) fn accepted() -> GlueMgr {
@@ -991,8 +992,8 @@ pub(super) fn stock_app() -> (
     app.init_resource::<Time>()
         .init_resource::<GlueMgr>()
         .init_resource::<crate::login::LoginIntent>()
-        .insert_resource(crate::realmlist::Realmlist::unpinned(
-            crate::realmlist::DEFAULT_REALMLIST,
+        .insert_resource(benilla_session::realmlist::Realmlist::unpinned(
+            benilla_session::realmlist::DEFAULT_REALMLIST,
         ))
         .insert_resource(LoginSubmit(tx))
         .insert_resource(LoginAbandon(abandon.clone()))
@@ -1006,7 +1007,7 @@ pub(super) fn stock_app() -> (
         .add_message::<RosterFailedMessage>()
         .add_message::<RealmListMessage>()
         .add_message::<DisconnectedMessage>()
-        .add_message::<crate::net::CharActionResultMessage>()
+        .add_message::<benilla_session::net::CharActionResultMessage>()
         .add_message::<GlueLogin>()
         .init_resource::<crate::ui_script::server_alert::Launched>()
         .add_message::<AppExit>()
@@ -1323,12 +1324,14 @@ fn live_app_with(
     app.init_resource::<Time>()
         .init_resource::<GlueMgr>()
         .init_resource::<crate::login::LoginIntent>()
-        .insert_resource(crate::realmlist::Realmlist::unpinned(&realmd.addr))
+        .insert_resource(benilla_session::realmlist::Realmlist::unpinned(
+            &realmd.addr,
+        ))
         .insert_resource(LoginSubmit(cycles.login.clone()))
         .insert_resource(LoginAbandon(cycles.abandon.clone()))
-        .insert_resource(crate::net::RealmChoice(cycles.realm.clone()))
-        .insert_resource(crate::net::CharPick(cycles.pick.clone()))
-        .insert_resource(crate::realm_select::Realms::us_client())
+        .insert_resource(benilla_session::net::RealmChoice(cycles.realm.clone()))
+        .insert_resource(benilla_session::net::CharPick(cycles.pick.clone()))
+        .insert_resource(benilla_session::realm_select::Realms::us_client())
         .insert_resource(crate::entities::CharCreate(
             benilla_formats::CharCreateCatalog::load(&mut chain).expect("ChrRaces"),
         ))
@@ -1356,7 +1359,7 @@ fn live_app_with(
         .add_message::<RosterFailedMessage>()
         .add_message::<RealmListMessage>()
         .add_message::<DisconnectedMessage>()
-        .add_message::<crate::net::CharActionResultMessage>()
+        .add_message::<benilla_session::net::CharActionResultMessage>()
         .add_message::<GlueLogin>()
         .init_resource::<crate::ui_script::server_alert::Launched>()
         .add_message::<AppExit>()
@@ -1375,7 +1378,7 @@ fn live_app_with(
     let mut s = UiScript::new_glue().unwrap();
     s.set_screen_size(1024.0, 768.0);
     s.register_cvars(crate::cvars::registered_pairs());
-    s.set_cvar_host(crate::realm_select::CVAR_REALM_NAME, realm_name);
+    s.set_cvar_host(benilla_session::realm_select::CVAR_REALM_NAME, realm_name);
     let _ = super::super::glue::load_glue(&mut s);
     super::super::glue::set_glue_screen(&mut s, super::super::glue::GlueScreen::Login);
     s.run("AcceptEULA() AcceptTOS() AccountLogin_ShowUserAgreements()")
@@ -1496,7 +1499,7 @@ fn a_fresh_account_is_asked_for_a_realm_and_suggested_one() {
     until(&mut app, "the character screen", screen_up);
     assert_eq!(
         vm(&app)
-            .cvar(crate::realm_select::CVAR_REALM_NAME)
+            .cvar(benilla_session::realm_select::CVAR_REALM_NAME)
             .as_deref(),
         Some("Bravo"),
         "ChangeRealm sets realmName"
@@ -1569,7 +1572,7 @@ fn closing_the_realm_list_lets_the_next_login_through() {
     until(&mut app, "the character screen", screen_up);
     assert_eq!(
         vm(&app)
-            .cvar(crate::realm_select::CVAR_REALM_NAME)
+            .cvar(benilla_session::realm_select::CVAR_REALM_NAME)
             .as_deref(),
         Some("Alpha")
     );
@@ -2078,7 +2081,7 @@ fn showing_the_screen_then_changing_realm_asks_the_old_link_once() {
         assert_eq!(vm(&app).errors(), Vec::<String>::new(), "round {round}");
         assert_eq!(
             vm(&app)
-                .cvar(crate::realm_select::CVAR_REALM_NAME)
+                .cvar(benilla_session::realm_select::CVAR_REALM_NAME)
                 .as_deref(),
             Some("Bravo")
         );
@@ -2443,10 +2446,9 @@ fn a_reconnect_under_the_game_dials_its_realm_and_asks_for_the_roster() {
     });
     world.insert_resource(State::new(ClientState::InWorld));
     world.insert_resource(LoginAbandon(abandon.clone()));
-    world.insert_resource(crate::net::RealmChoice(crate::net::ParkSender::Park(
-        tx,
-        std::marker::PhantomData,
-    )));
+    world.insert_resource(benilla_session::net::RealmChoice(
+        benilla_session::net::ParkSender::Park(tx, std::marker::PhantomData),
+    ));
     world.init_resource::<Messages<LoginStageMessage>>();
     world.init_resource::<Messages<LoginFailedMessage>>();
     world.init_resource::<Messages<LoginQueuedMessage>>();
@@ -2455,7 +2457,7 @@ fn a_reconnect_under_the_game_dials_its_realm_and_asks_for_the_roster() {
     world.init_resource::<Messages<RosterFailedMessage>>();
     world.init_resource::<Messages<RealmListMessage>>();
     world.init_resource::<Messages<DisconnectedMessage>>();
-    world.init_resource::<Messages<crate::net::CharActionResultMessage>>();
+    world.init_resource::<Messages<benilla_session::net::CharActionResultMessage>>();
 
     world.write_message(RealmListMessage {
         realms: vec![realm("Beta"), realm("Alpha")],

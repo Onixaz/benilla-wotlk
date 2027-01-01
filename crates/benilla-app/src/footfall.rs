@@ -8,8 +8,8 @@ use bevy::prelude::*;
 use benilla_world::view::WorldCamera;
 
 use crate::creature_anim::{footfall_culls, footfall_spray_culls, move_flags, MovementState};
-use crate::net::{Embodied, ObjectStore};
 use crate::transport::TransportRider;
+use benilla_session::net::{Embodied, ObjectStore};
 
 /// The CVars the handler reads.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]

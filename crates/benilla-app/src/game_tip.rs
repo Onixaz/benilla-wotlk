@@ -268,7 +268,7 @@ impl Plugin for GameTipPlugin {
 /// screen's paint draws it every frame ([`GameTips::quads`]).
 pub(crate) fn pick_for_entry(world: &mut World) {
     let fresh = world
-        .get_resource::<crate::char_select::Roster>()
+        .get_resource::<benilla_session::char_select::Roster>()
         .is_some_and(|r| r.pending_level() == Some(0));
     let Some(setting) = world.get_resource::<GameTipSetting>().copied() else {
         return;

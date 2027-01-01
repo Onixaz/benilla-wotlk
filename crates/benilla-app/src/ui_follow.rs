@@ -93,7 +93,7 @@ fn clear_auto_move(world: &mut World) {
 /// The UI shutdown's tracking clear with its stop leg on the active player (`0x528f00` -> `0x7272c0(0, 1)` at `0x528fdf`), ahead of the world leave and `PLAYER_LOGOUT`; it acts only while that player is the mover (`0x7272ce`).
 pub(crate) fn cancel_at_shutdown(world: &mut World) {
     let me = world
-        .get_resource::<crate::net::SelfGuid>()
+        .get_resource::<benilla_session::net::SelfGuid>()
         .and_then(|g| g.0);
     let mover = world
         .get_resource::<crate::vehicle::MoverGlobal>()
@@ -120,7 +120,7 @@ mod tests {
         let mut follow = crate::player::FollowState::default();
         follow.start(42, 0);
         world.insert_resource(follow);
-        world.insert_resource(crate::net::SelfGuid(Some(7)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(7)));
         world.insert_resource(crate::vehicle::MoverGlobal(7));
         let script = benilla_ui::script::UiScript::new().unwrap();
         let lua = script.lua().clone();

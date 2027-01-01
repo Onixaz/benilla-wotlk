@@ -9,9 +9,10 @@ use benilla_protocol::messages::BAG_PLAYER_INVENTORY;
 use benilla_ui::script::{item_lock_args, BagRequest, UiScript, EQUIPMENT_BAG};
 
 use crate::items::Items;
-use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
 use crate::pending_item_ops::PendingItemOps;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 use super::watch::LockStep;
 use super::{slot_guid, slot_guid_count, wire_pos, INVTYPE_AMMO};
@@ -1159,9 +1160,9 @@ mod tests {
             .init_resource::<crate::ui_loot::LootState>()
             .init_resource::<crate::ui_loot::LootConfig>()
             .init_resource::<crate::target::Selection>()
-            .init_resource::<crate::net::SelfGuid>()
+            .init_resource::<benilla_session::net::SelfGuid>()
             .init_resource::<crate::spell::cast_target::AutoSelfCast>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<crate::player::Player>()
             .init_resource::<crate::spell::PendingCast>()
             .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -1173,7 +1174,7 @@ mod tests {
             .init_resource::<crate::spell::targeting::SpellTargeting>()
             .init_resource::<crate::spell::HeldForPick>()
             .init_resource::<Items>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .insert_resource(NetCommands(tx));
 
         app.world_mut().spawn((
@@ -1806,8 +1807,8 @@ mod bind_confirm_tests {
             .init_resource::<crate::ui_bind_confirm::PendingBindOnUse>()
             .init_resource::<Items>()
             .init_resource::<crate::names::NameCache>()
-            .init_resource::<crate::net::GuidIndex>()
-            .insert_resource(crate::net::SelfGuid(Some(0x42)))
+            .init_resource::<benilla_session::net::GuidIndex>()
+            .insert_resource(benilla_session::net::SelfGuid(Some(0x42)))
             .insert_resource(NetCommands(tx));
         let me = app
             .world_mut()
@@ -1820,7 +1821,7 @@ mod bind_confirm_tests {
             ))
             .id();
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(0x42, me);
         crate::items::test_spawn_item(
@@ -2496,7 +2497,7 @@ mod bind_confirm_tests {
             .init_resource::<crate::ui_bind_confirm::PendingEquips>()
             .init_resource::<crate::ui_bind_confirm::PendingBindOnUse>()
             .init_resource::<Items>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .insert_resource(NetCommands(tx));
 
         app.world_mut().spawn((
@@ -2749,7 +2750,7 @@ mod bind_confirm_tests {
             .init_resource::<crate::ui_bind_confirm::PendingEquips>()
             .init_resource::<crate::ui_bind_confirm::PendingBindOnUse>()
             .init_resource::<Items>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .insert_resource(NetCommands(tx));
         app.world_mut().spawn((
             SelfPlayer,
@@ -2925,9 +2926,9 @@ mod bind_confirm_tests {
             .init_resource::<crate::ui_loot::LootState>()
             .init_resource::<crate::ui_loot::LootConfig>()
             .init_resource::<crate::target::Selection>()
-            .init_resource::<crate::net::SelfGuid>()
+            .init_resource::<benilla_session::net::SelfGuid>()
             .init_resource::<crate::spell::cast_target::AutoSelfCast>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<crate::player::Player>()
             .init_resource::<crate::spell::PendingCast>()
             .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -2939,7 +2940,7 @@ mod bind_confirm_tests {
             .init_resource::<crate::spell::targeting::SpellTargeting>()
             .init_resource::<crate::spell::HeldForPick>()
             .init_resource::<Items>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .insert_resource(NetCommands(tx));
         app.world_mut().spawn((
             SelfPlayer,
@@ -3268,7 +3269,7 @@ mod cancel_tests {
     #[test]
     fn a_cancel_names_the_records_occupants() {
         let mut world = World::new();
-        world.init_resource::<crate::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
         let pair = |f: u16, g: u64| [(f, g as u32), (f + 1, (g >> 32) as u32)];
         let mut fields = pair(FIELD_PLAYER_PACK_SLOT_1, ITEM).to_vec();
         fields.extend(pair(FIELD_PLAYER_INV_SLOT_HEAD + 2 * 15, SWORD));

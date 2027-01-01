@@ -122,7 +122,7 @@ pub(crate) fn flags_watch(world: &mut World, old: u32, new: u32) {
 /// (`0x50dfa7`), else 0, also with no active player (`0x50dfb7`).
 pub(crate) fn seed_on_enter_world(world: &mut World) {
     let afk = world
-        .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+        .query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .is_some_and(|store| store.0.player_flags() & 0x2 != 0);
@@ -162,8 +162,8 @@ mod tests {
         assert_eq!(world.resource::<AfkMirror>().0, 0, "no active player");
         let me = world
             .spawn((
-                crate::net::SelfPlayer,
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::SelfPlayer,
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     FIELD_PLAYER_FLAGS,
                     0x22,
                 )])),

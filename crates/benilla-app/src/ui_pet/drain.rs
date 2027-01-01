@@ -11,9 +11,9 @@ use benilla_protocol::messages::{
     PetActionEntry, PET_COMMAND_ATTACK, PET_COMMAND_FOLLOW, PET_COMMAND_STAY,
 };
 
-use crate::net::{ClientCommand, NetCommands, ObjectStore};
 use crate::target::{is_possessed_by, Selection};
 use crate::ui_action::Spells;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore};
 
 use super::bar::active_aura_press;
 use super::{PetBar, PetUnit};
@@ -421,14 +421,14 @@ pub(crate) fn stop_pet_attack(bar: &mut PetBar, commands: &NetCommands) -> bool 
 pub(crate) struct ClearedPet<'w, 's> {
     /// Absent without the pet plugin, where nothing is called off.
     bar: Option<ResMut<'w, PetBar>>,
-    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
     movers: Query<
         'w,
         's,
         &'static ObjectStore,
         (
-            With<crate::net::ActiveMover>,
-            Without<crate::net::SelfPlayer>,
+            With<benilla_session::net::ActiveMover>,
+            Without<benilla_session::net::SelfPlayer>,
         ),
     >,
 }

@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use benilla_formats::{LockSlot, LOCK_KEY_ITEM, LOCK_KEY_SKILL, LOCK_KEY_SPELL};
 use bevy::prelude::*;
 
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 /// The lock chain's data as one [`SystemParam`]: the ask-once GameObject and item template caches
 /// (the item's for a key's name and ON_USE spell), `Lock.dbc`, `LockType.dbc` and the spell

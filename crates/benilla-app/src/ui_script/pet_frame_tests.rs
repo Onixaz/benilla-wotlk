@@ -83,7 +83,7 @@ fn pet(name: &str, health: u32, power: u32, max_power: u32, power_type: u8) -> U
     const LEVEL: u16 = benilla_protocol::field::FIELD_UNIT_LEVEL;
     const BYTES_0: u16 = benilla_protocol::field::FIELD_UNIT_BYTES_0;
     let slot = u16::from(power_type);
-    let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+    let store = benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
         (HEALTH, health),
         (MAXHEALTH, 100),
         (LEVEL, 60),

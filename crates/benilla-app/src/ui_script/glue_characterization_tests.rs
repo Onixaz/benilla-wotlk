@@ -268,14 +268,14 @@ fn the_connect_raises_the_character_screen_and_its_roster() {
 fn enter_world_commits_the_pick() {
     let _ = benilla_formats::wow_data_or_skip!();
     let (mut app, _realmd, _world) = char_select_app(&roster3(), "1", true);
-    app.init_resource::<Messages<crate::char_select::WorldEntryCommitted>>();
+    app.init_resource::<Messages<benilla_session::char_select::WorldEntryCommitted>>();
     until(&mut app, "the roster", |app| {
         seen(app, "CHARACTER_LIST_UPDATE") >= 2
             && app.world().resource::<GlueMgr>().state == ScreenState::Idle
     });
     let committed = |app: &App| {
         app.world()
-            .resource::<Messages<crate::char_select::WorldEntryCommitted>>()
+            .resource::<Messages<benilla_session::char_select::WorldEntryCommitted>>()
             .iter_current_update_messages()
             .map(|m| m.guid)
             .collect::<Vec<_>>()
@@ -316,10 +316,9 @@ fn park(rx: &crossbeam_channel::Receiver<ParkRequest>) -> Vec<String> {
 /// A park channel the test reads itself, in place of the IO thread.
 fn park_channel(world: &mut World) -> crossbeam_channel::Receiver<ParkRequest> {
     let (tx, rx) = crossbeam_channel::unbounded();
-    world.insert_resource(crate::net::RealmChoice(crate::net::ParkSender::Park(
-        tx,
-        std::marker::PhantomData,
-    )));
+    world.insert_resource(benilla_session::net::RealmChoice(
+        benilla_session::net::ParkSender::Park(tx, std::marker::PhantomData),
+    ));
     rx
 }
 
@@ -506,7 +505,9 @@ fn a_verb_called_while_the_glue_vm_installs_acts_in_its_call() {
         ..super::tests::accepted()
     });
     world.init_resource::<Messages<GlueLogin>>();
-    world.insert_resource(State::new(crate::char_select::ClientState::InWorld));
+    world.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ));
     crate::sound::glue_music_rig(&mut world);
     crate::game_destroy::destroy_game(&mut world, crate::game_destroy::GameEnd::Logout);
     let script = world.non_send_resource::<UiScript>();
@@ -549,7 +550,7 @@ fn a_rename_answer_closes_its_dialog_before_it_enters_the_world() {
     use bevy::ecs::system::RunSystemOnce;
     let _ = benilla_formats::wow_data_or_skip!();
     let (mut app, _rx, _) = stock_app();
-    app.init_resource::<Messages<crate::char_select::WorldEntryCommitted>>();
+    app.init_resource::<Messages<benilla_session::char_select::WorldEntryCommitted>>();
     let mut renamed = crate::char_select::test_character(0x2A, "Oldname");
     renamed.flags = benilla_protocol::CHARACTER_FLAG_RENAME;
     step(app.world_mut(), |_, mgr, _| {
@@ -603,7 +604,7 @@ fn a_rename_answer_closes_its_dialog_before_it_enters_the_world() {
     );
     let committed: Vec<u64> = app
         .world()
-        .resource::<Messages<crate::char_select::WorldEntryCommitted>>()
+        .resource::<Messages<benilla_session::char_select::WorldEntryCommitted>>()
         .iter_current_update_messages()
         .map(|m| m.guid)
         .collect();
@@ -616,7 +617,7 @@ fn a_rename_answer_closes_its_dialog_before_it_enters_the_world() {
 /// authentication has the move to character select pending when its tick starts.
 #[test]
 fn the_glue_idles_status_poll_moves_to_character_select_ahead_of_the_on_updates() {
-    use crate::char_select::ClientState;
+    use benilla_session::char_select::ClientState;
     #[derive(Resource, Default)]
     struct AtTheTick(Vec<bool>);
     let Some(mut rig) = crate::ui_script::characterization_tests::Rig::headless(None) else {
@@ -637,22 +638,25 @@ fn the_glue_idles_status_poll_moves_to_character_select_ahead_of_the_on_updates(
         *app.world().resource::<State<ClientState>>(),
         ClientState::Login
     );
-    let generation =
-        crate::net::LoginAbandon::now(app.world().get_resource::<crate::net::LoginAbandon>());
-    app.world_mut().write_message(crate::net::WorldAuthMessage {
-        realm: benilla_protocol::RealmInfo {
-            name: "Realm".into(),
-            address: "127.0.0.1:8085".into(),
-            population: 0.0,
-            characters: 0,
-            realm_type: 0,
-            flags: 0,
-            category: 1,
-            id: 1,
-        },
-        epoch: 1,
-        generation,
-    });
+    let generation = benilla_session::net::LoginAbandon::now(
+        app.world()
+            .get_resource::<benilla_session::net::LoginAbandon>(),
+    );
+    app.world_mut()
+        .write_message(benilla_session::net::WorldAuthMessage {
+            realm: benilla_protocol::RealmInfo {
+                name: "Realm".into(),
+                address: "127.0.0.1:8085".into(),
+                population: 0.0,
+                characters: 0,
+                realm_type: 0,
+                flags: 0,
+                category: 1,
+                id: 1,
+            },
+            epoch: 1,
+            generation,
+        });
     app.update();
     assert_eq!(
         app.world().resource::<AtTheTick>().0,

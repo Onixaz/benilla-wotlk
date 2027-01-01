@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use benilla_assets::ModelAnimations;
 use bevy::prelude::*;
 
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 use super::select::{FLY_TO_GROUND, TO_FLY, TO_GROUND};
 use super::sheath::AnimData;

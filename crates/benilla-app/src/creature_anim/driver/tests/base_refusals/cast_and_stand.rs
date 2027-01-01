@@ -62,8 +62,8 @@ fn caster(more: &[(u16, f32, bool)]) -> Rig {
         .add_message::<crate::weapon_trail::TrailArm>()
         .add_message::<crate::aura_visual::BodyProcPlay>()
         .add_message::<crate::aura_visual::AuraProc>()
-        .add_message::<crate::net::FieldChanged>()
-        .add_message::<crate::net::ChannelChanged>()
+        .add_message::<benilla_session::net::FieldChanged>()
+        .add_message::<benilla_session::net::ChannelChanged>()
         .add_message::<crate::entities::dest_fx::GroundBurst>()
         .add_message::<crate::entities::DisplaySwapped>();
     let kit = |id: u32, start_anim: Option<u16>, anim_id: Option<u16>| {
@@ -201,7 +201,7 @@ impl Rig {
     fn channels(&mut self, spell_id: u32) {
         let (world, unit) = (self.app.world_mut(), self.unit);
         // The fixture's store has no create block, and only a created one notifies.
-        if let Some(mut store) = world.get_mut::<crate::net::ObjectStore>(unit) {
+        if let Some(mut store) = world.get_mut::<benilla_session::net::ObjectStore>(unit) {
             if store.0.created_as().is_none() {
                 let kind = benilla_protocol::messages::ObjectType::Unit;
                 store.0 = std::mem::take(&mut store.0).into_created(kind);
@@ -209,7 +209,7 @@ impl Rig {
         }
         let field = benilla_protocol::field::FIELD_UNIT_CHANNEL_SPELL;
         let update = ObjectFields::from_pairs(&[(field, spell_id)]);
-        crate::net::apply_fields_for_test(world, unit, update);
+        benilla_session::net::apply_fields_for_test(world, unit, update);
         self.app.update();
     }
 }
@@ -656,7 +656,7 @@ fn an_instant_from_a_pose_shows_the_way_up_and_no_precast() {
         for (stand, held, up) in WAYS_UP {
             let mut rig = caster(&POSES);
             if own {
-                rig.insert(crate::net::SelfPlayer);
+                rig.insert(benilla_session::net::SelfPlayer);
             } else {
                 rig.remove::<MovementState>();
             }
@@ -699,7 +699,7 @@ fn an_instant_from_a_pose_shows_the_way_up_and_no_precast() {
 fn a_timed_cast_from_a_pose_takes_the_standing_body() {
     for (stand, _, _) in WAYS_UP {
         let mut rig = caster(&POSES);
-        rig.insert(crate::net::SelfPlayer);
+        rig.insert(benilla_session::net::SelfPlayer);
         rig.stands(stand);
         rig.run(1500);
         rig.packet(RepickBy::STAND, MovementState::default());

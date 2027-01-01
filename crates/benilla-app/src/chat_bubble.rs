@@ -32,13 +32,13 @@ use benilla_ui::script::{JustifyH, JustifyV, Outline, UiScript};
 
 use crate::entities::mount::MountChild;
 use crate::entities::{AttachPoints, VisualAttached, ATTACH_OVERHEAD, ATTACH_OVERHEAD_MOUNTED};
-use crate::net::{Guid, NetEntity, SelfGuid, SelfPlayer};
 use crate::ui_chat::{type_color, ChatEventKind};
 use crate::ui_pass::{overlay_z, UiQuad, UiQuadAppend, UiQuads, UvRect};
 use crate::ui_text::{layout_text_quads, measure_text, FontSpec, Justify, TextSeat, UiFontAtlas};
 use crate::vehicle::{Passenger, UnitPlaces};
 use crate::vplates::{device_snap, gx_px, plate_basis, text_px, VPlates};
 use benilla_assets::{AssetSet, WorldAssets};
+use benilla_session::net::{Guid, NetEntity, SelfGuid, SelfPlayer};
 use benilla_world::view::WorldCamera;
 
 /// The two bubble CVars (`0x51e16a`, `0x51e192`), booting at the reference's defaults, both on.
@@ -1083,7 +1083,7 @@ mod tests {
             .init_resource::<VPlates>()
             .init_resource::<crate::ui_script::WorldUiShown>()
             .init_resource::<UiQuads>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<crate::vehicle::VehicleTables>()
             .init_resource::<Time<Real>>()
             .insert_resource(SelfGuid(Some(1)))

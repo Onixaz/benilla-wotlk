@@ -25,8 +25,8 @@ use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 use std::sync::Arc;
 
-use crate::net::NetEntity;
 use benilla_assets::m2_url;
+use benilla_session::net::NetEntity;
 use benilla_world::lighting::{PropProbeSlot, PropProbes};
 use benilla_world::model_render::ShadeSel;
 use benilla_world::particles;
@@ -98,8 +98,8 @@ pub(super) fn resolve_wmo_gameobject_props(
         (
             Entity,
             &NetEntity,
-            Option<&crate::net::ObjectStore>,
-            Option<&crate::net::Guid>,
+            Option<&benilla_session::net::ObjectStore>,
+            Option<&benilla_session::net::Guid>,
             Option<&super::destructible::BuildingTransition>,
         ),
         (With<VisualAttached>, Without<WmoPropsResolved>),

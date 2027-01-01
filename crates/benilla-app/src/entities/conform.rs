@@ -244,7 +244,7 @@ pub(super) fn conform_units(
             (
                 Option<&crate::net::UnitBody>,
                 Option<&crate::net::RemoteBody>,
-                Has<crate::net::Embodied>,
+                Has<benilla_session::net::Embodied>,
             ),
         ),
         (Without<ConformNode>, Without<bevy::light::DirectionalLight>),

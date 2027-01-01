@@ -24,7 +24,7 @@ use benilla_protocol::EntityKind;
 use benilla_world::vis_chain::VisChainOnly;
 use bevy::prelude::*;
 
-use crate::net::{NetEntity, ObjectStore};
+use benilla_session::net::{NetEntity, ObjectStore};
 
 use super::spell_fx::{attach_effect_visuals, EffectHost, FxMaterials, FxTintAnims};
 use super::{BoneAttach, DisplayModel, GameObjects, ModelHandle, VisualAttached};

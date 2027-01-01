@@ -5,9 +5,9 @@
 use bevy::prelude::*;
 use bevy::state::state::StateTransition;
 
-use crate::char_select::ClientState;
 use crate::game_loop::{unregister_idle, IdleHandler};
 use crate::ui_script::glue::GlueScreen;
+use benilla_session::char_select::ClientState;
 
 /// What ended the character, which says the screen the glue comes back on (`0x4066a0`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

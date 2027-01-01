@@ -4,7 +4,8 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
 use super::BankOpen;
-use crate::net::{GuidIndex, NetHandlerApp, ObjectStore};
+use crate::net::NetHandlerApp;
+use benilla_session::net::{GuidIndex, ObjectStore};
 
 /// Register the bank handlers and the session-end listener.
 pub(super) fn register(app: &mut App) {

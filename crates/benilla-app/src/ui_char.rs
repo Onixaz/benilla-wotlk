@@ -18,10 +18,11 @@ use benilla_ui::script::{
 use crate::entities::ItemDisplays;
 use crate::game_loop::RenderStep;
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
 use crate::pending_item_ops::PendingItemOps;
 use crate::portrait::PaperDollBooth;
 use crate::ui_items::item_link;
+use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 /// Equipment slots, 0-based (`EQUIPMENT_SLOT_*`): main hand, off hand, ranged.
 const SLOT_MAIN_HAND: u8 = 15;
@@ -1195,7 +1196,7 @@ mod tests {
         let mut app = App::new();
         let (tx, _rx) = crossbeam_channel::unbounded();
         app.init_resource::<Items>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .insert_resource(NetCommands(tx));
         let inv = |slot: u8| F_INV_SLOT_HEAD + 2 * u16::from(slot);
         let world = app.world_mut();
@@ -1257,7 +1258,7 @@ mod tests {
             .init_resource::<PendingItemOps>()
             .init_resource::<Items>()
             .init_resource::<crate::names::NameCache>()
-            .insert_resource(crate::net::SelfGuid(Some(ME)))
+            .insert_resource(benilla_session::net::SelfGuid(Some(ME)))
             .insert_resource(NetCommands(tx));
         // `OBJECT_FIELD_TYPE` with the player bit, as the live view's player lookup reads it.
         let mut fields = match bag {
@@ -1273,9 +1274,13 @@ mod tests {
         fields = fields.into_created(benilla_protocol::messages::ObjectType::Player);
         let me = app
             .world_mut()
-            .spawn((SelfPlayer, crate::net::Guid(ME), ObjectStore(fields)))
+            .spawn((
+                SelfPlayer,
+                benilla_session::net::Guid(ME),
+                ObjectStore(fields),
+            ))
             .id();
-        let mut index = crate::net::GuidIndex::default();
+        let mut index = benilla_session::net::GuidIndex::default();
         index.0.insert(ME, me);
         app.insert_resource(index);
         if let Some(g) = bag {
@@ -1369,10 +1374,10 @@ mod tests {
     /// dual-wield (`0x610ade`), and zero swing fields stay zero (`0x610a00`, `0x610550`).
     #[test]
     fn combat_stats_ranged_school_dual_wield_and_zero_swing() {
-        use crate::net::GuidIndex;
         use benilla_protocol::field;
         use benilla_protocol::messages::{ItemDamage, ItemInfo};
         use benilla_protocol::ObjectFields;
+        use benilla_session::net::GuidIndex;
         use bevy::ecs::system::RunSystemOnce;
 
         const WAND_ENTRY: u32 = 5075;

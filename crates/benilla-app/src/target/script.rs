@@ -29,7 +29,7 @@ pub(crate) struct ScriptSelect<'w, 's> {
     scan: scan::TargetScan<'w, 's>,
     history: ResMut<'w, scan::TabHistory>,
     time: Res<'w, Time>,
-    index: Res<'w, crate::net::GuidIndex>,
+    index: Res<'w, benilla_session::net::GuidIndex>,
 }
 
 /// `AssistUnit`'s and `FollowUnit`'s line for a unit they cannot use: an empty or `"target"` token
@@ -362,7 +362,7 @@ mod tests {
 
     /// A world holding what [`ScriptSelect`] reads, with a bare VM and no units.
     fn script_world() -> World {
-        use crate::net::NetCommands;
+        use benilla_session::net::NetCommands;
         use benilla_ui::script::UiScript;
 
         let (tx, _rx) = crossbeam_channel::unbounded();
@@ -374,8 +374,8 @@ mod tests {
         world.init_resource::<crate::ui_loot::LootLatch>();
         world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
         world.init_resource::<crate::ui_party::GroupState>();
-        world.init_resource::<crate::net::GuidIndex>();
-        world.init_resource::<crate::net::Reputations>();
+        world.init_resource::<benilla_session::net::GuidIndex>();
+        world.init_resource::<benilla_session::net::Reputations>();
         world.init_resource::<super::super::AssistAttack>();
         world.init_resource::<super::super::Selection>();
         world.init_resource::<scan::LastEnemy>();
@@ -396,7 +396,7 @@ mod tests {
     /// rest's combat enter and then the assist's follow at the tail, one packet each.
     #[test]
     fn assist_unit_attacks_after_the_setter_rest() {
-        use crate::net::{ClientCommand, Guid, ObjectStore, SelfPlayer};
+        use benilla_session::net::{ClientCommand, Guid, ObjectStore, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
         const ME: u64 = 1;
         const BASIS: u64 = 0xB0A2;
@@ -409,7 +409,7 @@ mod tests {
         ];
         let mut world = script_world();
         let (tx, rx) = crossbeam_channel::unbounded();
-        world.insert_resource(crate::net::NetCommands(tx));
+        world.insert_resource(benilla_session::net::NetCommands(tx));
         world.insert_resource(super::super::AssistAttack(true));
         world.init_resource::<super::super::SetterRestHold>();
         world.init_resource::<crate::creature_anim::SwingFlags>();
@@ -430,7 +430,7 @@ mod tests {
             ))
             .id();
         let victim = world.spawn((Guid(VICTIM), store(&live))).id();
-        let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
+        let index = &mut world.resource_mut::<benilla_session::net::GuidIndex>().0;
         index.insert(BASIS, basis);
         index.insert(VICTIM, victim);
         {
@@ -488,7 +488,7 @@ mod tests {
     /// are each a no-op (the reference's bare `ret`), never a deselect or a panic.
     #[test]
     fn the_selection_calls_run_assist_and_last_enemy_without_ever_deselecting() {
-        use crate::net::{Guid, ObjectStore, SelfPlayer};
+        use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
@@ -530,7 +530,7 @@ mod tests {
                 ]),
             ))
             .id();
-        let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
+        let index = &mut world.resource_mut::<benilla_session::net::GuidIndex>().0;
         index.insert(BASIS, basis);
         index.insert(VICTIM, victim);
 
@@ -588,8 +588,8 @@ mod tests {
     /// one whose pet is not held, is a no-op, never a deselect.
     #[test]
     fn target_unit_selects_a_party_pet() {
-        use crate::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_protocol::messages::{member_status, GroupMemberEntry};
+        use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
@@ -629,7 +629,7 @@ mod tests {
                 ]),
             ))
             .id();
-        let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
+        let index = &mut world.resource_mut::<benilla_session::net::GuidIndex>().0;
         index.insert(PET, pet);
         index.insert(MEMBER, member);
         world
@@ -682,7 +682,10 @@ mod tests {
         }
         // Out of view, the pet is named by its held owner's descriptor: selected by guid alone
         // (`0x5259e0`'s group leg).
-        world.resource_mut::<crate::net::GuidIndex>().0.remove(&PET);
+        world
+            .resource_mut::<benilla_session::net::GuidIndex>()
+            .0
+            .remove(&PET);
         assert_eq!(run(&mut world, r#"TargetUnit("party1")"#), Some(MEMBER));
         assert_eq!(run(&mut world, r#"TargetUnit("partypet1")"#), Some(PET));
         assert_eq!(world.resource::<super::super::Selection>().target, None);
@@ -774,8 +777,8 @@ mod tests {
     /// `TargetLastTarget` swaps back to the unheld member through the same helper.
     #[test]
     fn target_unit_selects_an_unstreamed_party_member_by_guid() {
-        use crate::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_protocol::messages::{member_status, GroupMemberEntry};
+        use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
@@ -805,7 +808,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(MOB, mob);
         world
@@ -897,8 +900,8 @@ mod tests {
     /// token `ERR_GENERIC_NO_TARGET`, any other `ERR_UNIT_NOT_FOUND`.
     #[test]
     fn assist_unit_selects_an_unheld_member_and_names_a_missing_basis() {
-        use crate::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_protocol::messages::{member_status, GroupMemberEntry};
+        use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
@@ -929,7 +932,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(BASIS, basis);
         world
@@ -1031,7 +1034,7 @@ mod tests {
 
         // A stranger out of view: a no-op, silent.
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .remove(&BASIS);
         world.despawn(basis);
@@ -1046,7 +1049,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(BASIS, basis);
         select(&mut world, Some((basis, BASIS)));
@@ -1064,8 +1067,8 @@ mod tests {
     /// is a no-op, never a deselect.
     #[test]
     fn target_and_assist_unit_follow_a_target_chain() {
-        use crate::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_protocol::messages::{member_status, GroupMemberEntry};
+        use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
@@ -1102,7 +1105,7 @@ mod tests {
         let victim = world.spawn((Guid(VICTIM), unit(CREATURE, 0, THIRD))).id();
         let third = world.spawn((Guid(THIRD), unit(CREATURE, 0, 0))).id();
         let pet = world.spawn((Guid(PET), unit(CREATURE, 0, THIRD))).id();
-        let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
+        let index = &mut world.resource_mut::<benilla_session::net::GuidIndex>().0;
         index.insert(MEMBER, member);
         index.insert(VICTIM, victim);
         index.insert(THIRD, third);
@@ -1211,8 +1214,8 @@ mod tests {
     /// selection stays.
     #[test]
     fn target_and_assist_unit_name_the_interaction_npc() {
-        use crate::net::{Guid, ObjectStore, SelfPlayer};
         use crate::ui_session::InteractTarget;
+        use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
@@ -1235,7 +1238,7 @@ mod tests {
         world.spawn((SelfPlayer, Guid(ME), unit(0)));
         let vendor = world.spawn((Guid(VENDOR), unit(GUARD))).id();
         let guard = world.spawn((Guid(GUARD), unit(0))).id();
-        let index = &mut world.resource_mut::<crate::net::GuidIndex>().0;
+        let index = &mut world.resource_mut::<benilla_session::net::GuidIndex>().0;
         index.insert(VENDOR, vendor);
         index.insert(GUARD, guard);
         world.insert_resource(InteractTarget::holding(VENDOR));
@@ -1273,14 +1276,14 @@ mod tests {
 
         // The NPC streamed out with its window still up: the object manager holds no unit.
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .remove(&VENDOR);
         assert_eq!(run(&mut world, r#"TargetUnit("npc")"#), Some(GUARD));
 
         // The window closed: nobody, and the selection stays.
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(VENDOR, vendor);
         world.insert_resource(InteractTarget::default());
@@ -1294,8 +1297,8 @@ mod tests {
     #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
     fn typing_target_unit_npc_in_the_stock_chat_box_selects_the_vendor() {
         benilla_formats::wow_data_or_skip!();
-        use crate::net::{Guid, ObjectStore, SelfPlayer};
         use crate::ui_session::InteractTarget;
+        use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
@@ -1313,7 +1316,7 @@ mod tests {
         world.spawn((SelfPlayer, Guid(ME), unit()));
         let vendor = world.spawn((Guid(VENDOR), unit())).id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(VENDOR, vendor);
         world.insert_resource(InteractTarget::holding(VENDOR));
@@ -1346,8 +1349,8 @@ mod tests {
     /// record, or `StartAttack`'s name.
     #[test]
     fn target_by_name_selects_a_party_member_out_of_view() {
-        use crate::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_protocol::messages::{member_status, GroupMemberEntry};
+        use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
@@ -1371,7 +1374,7 @@ mod tests {
             .spawn((SelfPlayer, Guid(ME), Transform::default(), live()))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
         let member = |name: &str, guid| GroupMemberEntry {
@@ -1482,7 +1485,7 @@ mod tests {
             .spawn((Guid(NEAR), Transform::from_xyz(10.0, 0.0, 0.0), live()))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(NEAR, near);
         sounds(&mut world);
@@ -1527,11 +1530,11 @@ mod tests {
     /// reverse `1`), while `TargetNearest` picks any unit.
     #[test]
     fn target_nearest_player_modes_skip_creatures_and_target_nearest_picks_any() {
-        use crate::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
         use benilla_formats::{FactionCatalog, FactionTemplate};
         use benilla_protocol::field::{
             FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
         };
+        use benilla_session::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
         use std::collections::HashMap;
@@ -1583,7 +1586,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
 
@@ -1607,7 +1610,7 @@ mod tests {
                     ))
                     .id();
                 world
-                    .resource_mut::<crate::net::GuidIndex>()
+                    .resource_mut::<benilla_session::net::GuidIndex>()
                     .0
                     .insert(guid, e);
                 e
@@ -1675,12 +1678,12 @@ mod tests {
     /// `leave_world` (`0x528e86`), and possessed unit as origin (`0x52532c`).
     #[test]
     fn target_direction_cone_latch_zero_legs_and_possessed_origin() {
-        use crate::net::{Guid, NetEntity, ObjectStore, SelfGuid, SelfPlayer};
         use benilla_formats::{FactionCatalog, FactionTemplate};
         use benilla_protocol::field::{
             FIELD_OBJECT_TYPE, FIELD_PLAYER_FARSIGHT, FIELD_UNIT_CHARMEDBY,
             FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_FLAGS, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
         };
+        use benilla_session::net::{Guid, NetEntity, ObjectStore, SelfGuid, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
         use std::collections::HashMap;
@@ -1746,7 +1749,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
 
@@ -1764,7 +1767,7 @@ mod tests {
                 ))
                 .id();
             world
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(guid, e);
             e
@@ -1898,11 +1901,11 @@ mod tests {
     /// again once a cull keeps it.
     #[test]
     fn target_direction_skips_a_body_the_scene_cull_left_out() {
-        use crate::net::{Guid, NetEntity, ObjectStore, SelfGuid, SelfPlayer};
         use benilla_formats::{FactionCatalog, FactionTemplate};
         use benilla_protocol::field::{
             FIELD_OBJECT_TYPE, FIELD_UNIT_FACTIONTEMPLATE, FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH,
         };
+        use benilla_session::net::{Guid, NetEntity, ObjectStore, SelfGuid, SelfPlayer};
         use benilla_world::scene_list::{SceneAnimLinked, SceneBounds, SceneKept};
         use bevy::ecs::system::RunSystemOnce;
 
@@ -1963,7 +1966,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(MOB, mob);
         let pick = |world: &mut World, farclip: f32| {
@@ -1995,8 +1998,8 @@ mod tests {
     /// is empty.
     #[test]
     fn target_totem_selects_held_and_unheld_totems_and_ignores_empty_slot() {
-        use crate::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
         use benilla_protocol::field::{FIELD_UNIT_HEALTH, FIELD_UNIT_MAXHEALTH};
+        use benilla_session::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
 
@@ -2021,7 +2024,7 @@ mod tests {
             ))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(TOTEM, totem_e);
 

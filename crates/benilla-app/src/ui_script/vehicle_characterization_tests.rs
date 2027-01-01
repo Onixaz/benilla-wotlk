@@ -14,8 +14,8 @@ use bevy::prelude::*;
 
 use super::characterization_tests::{pin, self_values, Rig, Seen, ME, OBJECT_TYPE_PLAYER};
 use super::input_characterization_tests as input;
-use crate::net::MoveKind;
 use crate::player::move_queue::MoveEvent;
+use benilla_session::net::MoveKind;
 
 /// A Wintergrasp Demolisher (`Vehicle.dbc` 106).
 const DEMOLISHER: u64 = 0xF150_0000_0000_0106;
@@ -188,7 +188,7 @@ fn sections(parts: &[(&str, Vec<String>)]) -> Vec<String> {
 fn entity(rig: &Rig, guid: u64) -> Entity {
     *rig.app
         .world()
-        .resource::<crate::net::GuidIndex>()
+        .resource::<benilla_session::net::GuidIndex>()
         .0
         .get(&guid)
         .expect("held")
@@ -512,10 +512,10 @@ fn leaving_the_vehicle_we_drive_halts_it_and_holds_it() {
     input::key_body(&mut rig, "MOVEFORWARD");
     rig.run(2);
     assert_eq!(input::started(&rig), [1, 0, 0, 0], "it drives");
-    let told = |rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>| {
+    let told = |rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>| {
         rx.try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::Move { kind, flags, .. } => Some((
+                benilla_session::net::ClientCommand::Move { kind, flags, .. } => Some((
                     kind,
                     flags.intersects(crate::creature_anim::move_flags::FORWARD),
                 )),
@@ -871,8 +871,8 @@ fn a_seat_change_that_runs_out_posts_after_the_frames_on_update() {
 #[test]
 fn a_root_left_on_our_body_at_a_skipped_flush_stays_our_bodys() {
     use crate::creature_anim::move_flags::ROOT;
-    use crate::net::ClientCommand;
     use benilla_protocol::messages::MoveMode;
+    use benilla_session::net::ClientCommand;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -988,8 +988,8 @@ fn a_root_left_on_our_body_at_a_skipped_flush_stays_our_bodys() {
 /// hold the queue until it would have run out (`0x6f1421`).
 #[test]
 fn a_stop_on_our_body_off_the_mover_flushes_its_queue() {
-    use crate::net::ClientCommand;
     use benilla_protocol::messages::MoveMode;
+    use benilla_session::net::ClientCommand;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -1071,8 +1071,8 @@ fn a_stop_on_our_body_off_the_mover_flushes_its_queue() {
 /// so it refuses that path (`0x6eb6a1`), whose done our body, the mover, sends at once (`0x6eaecb`).
 #[test]
 fn a_root_ahead_of_a_path_on_our_body_refuses_it() {
-    use crate::net::ClientCommand;
     use benilla_protocol::messages::MoveMode;
+    use benilla_session::net::ClientCommand;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -1130,8 +1130,8 @@ fn a_root_ahead_of_a_path_on_our_body_refuses_it() {
 /// there, and owes no done off the mover (`0x6eaecb`).
 #[test]
 fn a_path_our_rooted_body_refuses_off_the_mover_puts_it_at_the_end() {
-    use crate::net::ClientCommand;
     use benilla_protocol::messages::MoveMode;
+    use benilla_session::net::ClientCommand;
     let Some((mut rig, rx)) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER]) else {
         return;
     };
@@ -1185,7 +1185,7 @@ fn a_path_our_rooted_body_refuses_off_the_mover_puts_it_at_the_end() {
         .count();
     let world = rig.app.world_mut();
     let mut q = world
-        .query_filtered::<(&Transform, Option<&crate::net::Spline>), With<crate::net::SelfPlayer>>(
+        .query_filtered::<(&Transform, Option<&crate::net::Spline>), With<benilla_session::net::SelfPlayer>>(
         );
     let (t, spline) = q.single(world).expect("our body");
     let at = benilla_assets::coords::bevy_to_wow(t.translation);
@@ -2019,7 +2019,10 @@ fn the_new_map_s_create_ends_the_wait_for_our_body_under_any_mover() {
 fn driven_demolisher(
     flags2: u16,
     row: u32,
-) -> Option<(Rig, crossbeam_channel::Receiver<crate::net::ClientCommand>)> {
+) -> Option<(
+    Rig,
+    crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+)> {
     let (mut rig, rx) = Rig::login_tapped(Vec::new(), &[OBJECT_TYPE_PLAYER])?;
     input::uncovered(&mut rig);
     let mut create = vehicle_create(DEMOLISHER, DEMOLISHER_ID, ME);
@@ -2056,7 +2059,7 @@ fn driven_demolisher(
 /// bits.
 fn drove(
     rig: &mut Rig,
-    rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>,
+    rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
     frames: usize,
 ) -> Vec<(MoveKind, u32)> {
     use benilla_movement::flags as mf;
@@ -2071,7 +2074,7 @@ fn drove(
     rig.run(frames);
     rx.try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::Move { kind, flags, .. }
+            benilla_session::net::ClientCommand::Move { kind, flags, .. }
                 if !matches!(kind, MoveKind::Heartbeat) =>
             {
                 Some((kind, flags.bits() & bits))

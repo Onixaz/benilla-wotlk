@@ -7,8 +7,9 @@ use bevy::prelude::*;
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
 
-use crate::net::{ClientCommand, NetCommands, NetHandlerApp};
-use crate::query_cache::QueryCache;
+use crate::net::NetHandlerApp;
+use benilla_session::net::{ClientCommand, NetCommands};
+use benilla_session::query_cache::QueryCache;
 
 /// One entry's answer.
 pub(crate) struct ItemName {
@@ -28,7 +29,7 @@ impl crate::wdb::Persisted for ItemNames {
     }
 }
 
-impl crate::query_cache::AskOnce for ItemNames {
+impl benilla_session::query_cache::AskOnce for ItemNames {
     fn clear_pending(&mut self) {
         self.names.clear_pending();
     }

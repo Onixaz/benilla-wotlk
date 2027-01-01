@@ -77,11 +77,14 @@ fn a_player_is_silent_and_a_gameobject_starts_and_closes_inside_the_call() {
     set_interact_target(&mut world, PARTNER);
     clear_interact_target(&mut world, PARTNER);
     assert!(legs(&mut world).is_empty());
-    let store = crate::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[(
-        benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
-        // `GAMEOBJECT_TYPE_TEXT` in byte 1, the state READY in byte 0.
-        (9 << 8) | crate::go_anim::GO_STATE_READY,
-    )]));
+    let store =
+        benilla_session::net::ObjectStore(benilla_protocol::messages::ObjectFields::from_pairs(&[
+            (
+                benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
+                // `GAMEOBJECT_TYPE_TEXT` in byte 1, the state READY in byte 0.
+                (9 << 8) | crate::go_anim::GO_STATE_READY,
+            ),
+        ]));
     let sign = world
         .spawn((
             store,
@@ -93,7 +96,7 @@ fn a_player_is_silent_and_a_gameobject_starts_and_closes_inside_the_call() {
         let e = world.entity(sign);
         crate::go_anim::go_state(
             e.get::<crate::go_anim::GoAnim>(),
-            e.get::<crate::net::ObjectStore>().unwrap(),
+            e.get::<benilla_session::net::ObjectStore>().unwrap(),
         )
     };
     set_interact_target(&mut world, SIGN);

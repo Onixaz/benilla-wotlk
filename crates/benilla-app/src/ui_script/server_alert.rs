@@ -136,16 +136,12 @@ struct Url {
     target: String,
 }
 
-fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    s.get(..prefix.len())
-        .filter(|head| head.eq_ignore_ascii_case(prefix))
-        .map(|_| &s[prefix.len()..])
-}
-
 fn parse_url(url: &str) -> Result<Url, FetchError> {
-    let rest = match strip_prefix_ci(url, "http://") {
+    let rest = match benilla_session::realmlist::strip_prefix_ci(url, "http://") {
         Some(rest) => rest,
-        None if strip_prefix_ci(url, "https://").is_some() => return Err(FetchError::Https),
+        None if benilla_session::realmlist::strip_prefix_ci(url, "https://").is_some() => {
+            return Err(FetchError::Https)
+        }
         None => return Err(FetchError::BadUrl),
     };
     let rest = rest.split('#').next().unwrap_or_default();
@@ -186,8 +182,8 @@ fn parse_url(url: &str) -> Result<Url, FetchError> {
 /// or a path relative to the request's directory.
 fn resolve(base: &Url, location: &str) -> Result<Url, FetchError> {
     let location = location.trim();
-    if strip_prefix_ci(location, "http://").is_some()
-        || strip_prefix_ci(location, "https://").is_some()
+    if benilla_session::realmlist::strip_prefix_ci(location, "http://").is_some()
+        || benilla_session::realmlist::strip_prefix_ci(location, "https://").is_some()
     {
         return parse_url(location);
     }

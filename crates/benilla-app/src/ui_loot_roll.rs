@@ -26,11 +26,11 @@ use benilla_ui::strings::{fill, Arg};
 use crate::entities::ItemDisplays;
 use crate::items::{Items, RecordWait, RecordWaits};
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 use crate::ui_action::signals::SignalSink;
 #[cfg(test)]
 use crate::ui_chat::ChatLog;
 use crate::ui_chat::{ChatEvent, ChatEventKind};
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 /// The frames up at once (`0x6fb180`, `0x6fb2c0`: `[0xca0694] < 4`).
 const MAX_SHOWN_ROLLS: u32 = 4;
@@ -277,8 +277,9 @@ mod net {
 
     use super::{LootRolls, RollLine};
     use crate::items::{Items, RecordWait, RecordWaits};
-    use crate::net::{NetCommands, NetHandlerApp, ObjectStore, SelfPlayer};
+    use crate::net::NetHandlerApp;
     use crate::ui_script::live::UiEvents;
+    use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
     /// Register the roll handlers, called from [`super::UiLootRollPlugin`].
     pub(super) fn register(app: &mut App) {
@@ -1155,7 +1156,7 @@ mod tests {
             .init_resource::<ChatLog>()
             .init_resource::<crate::ui_loot::LootConfig>()
             .init_resource::<crate::ui_loot::LootState>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<crate::ui_script::live::UiEvents>()
             .init_resource::<Time<bevy::time::Real>>()
             .insert_resource(NetCommands(tx));

@@ -19,7 +19,7 @@ use crate::creature_anim::LoopHold;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::dev_state::DebugState;
 
-use crate::net::ServerTime;
+use benilla_session::net::ServerTime;
 
 use super::advanced::{self, AdvancedSounds, Mix, Take};
 use super::math;
@@ -795,7 +795,7 @@ pub(super) fn placement(
 /// init).
 pub(super) fn voice_filter(
     out: &SoundOutput,
-    store: Option<&crate::net::ObjectStore>,
+    store: Option<&benilla_session::net::ObjectStore>,
 ) -> Option<super::dsp::VoiceFilter> {
     if !out.engine.dsp {
         return None;

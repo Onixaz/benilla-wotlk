@@ -15,10 +15,10 @@ use bevy::prelude::*;
 
 use crate::transport::TransportRider;
 
-use super::super::{ActiveMover, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use super::{yaw_of, RemoteMotion, Spline};
 use crate::creature_anim::Casting;
 use crate::target::UNIT_FLAG_POSSESSED;
+use benilla_session::net::{ActiveMover, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 
 /// The turn-shuffle latch's sign band, +1e-5 and -1e-5, tested on the yaw the pump applied: above
 /// it latches bit `0x800` (ShuffleLeft 11), below it `0x1000` (ShuffleRight 12). Shared with the

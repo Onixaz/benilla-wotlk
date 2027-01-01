@@ -438,7 +438,7 @@ mod tests {
         if let Some(clock) = clock {
             app.world_mut().entity_mut(wearer).insert((
                 super::super::frame_scene::FrameBody {
-                    net: crate::net::NetEntity {
+                    net: benilla_session::net::NetEntity {
                         kind: benilla_protocol::EntityKind::Player,
                         display_id: Some(49),
                         scale: 1.0,

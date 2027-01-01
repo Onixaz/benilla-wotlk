@@ -33,7 +33,7 @@
 use benilla_protocol::{messages, CharAction, CharCreateReq};
 use bevy::prelude::*;
 
-use crate::net::{CharActionResultMessage, EnteredWorldMessage, ObjectStore, SelfPlayer};
+use benilla_session::net::{CharActionResultMessage, EnteredWorldMessage, ObjectStore, SelfPlayer};
 
 /// Grace after world entry before the first GM line, while the descriptor and the UI VM come up;
 /// a command sent into a half-built session is dropped.

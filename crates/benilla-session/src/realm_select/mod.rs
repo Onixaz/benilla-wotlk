@@ -1,19 +1,17 @@
 //! What the stock realm list reads off the install: the client Region's realm categories and the
 //! realm types. Not [`crate::realmlist`], which is the logon server's address (the `realmList`
-//! CVar). The list itself, its choice and Change Realm are the stock `RealmList` and its verbs
-//! ([`crate::ui_script::glue_mgr`]).
-
-use bevy::prelude::*;
+//! CVar). The list itself, its choice and Change Realm are the stock `RealmList` and its verbs.
 
 use benilla_formats::{RealmCategory, RealmConfig};
+use bevy::prelude::*;
 
 /// The persisted CVar naming the last realm connected to; the SavedVariables path is built from it.
-pub(crate) const CVAR_REALM_NAME: &str = "realmName";
+pub const CVAR_REALM_NAME: &str = "realmName";
 
 /// The install's realm categories, read once at startup; `None` until then, and every realm lists
 /// untabbed.
 #[derive(Resource, Default)]
-pub(crate) struct Realms {
+pub struct Realms {
     categories: Option<Vec<RealmCategory>>,
     configs: Option<Vec<RealmConfig>>,
 }
@@ -21,7 +19,7 @@ pub(crate) struct Realms {
 impl Realms {
     /// The client Region's categories and the realm types, as the stock glue's realm verbs read
     /// them; no categories until the DBC is read.
-    pub(crate) fn glue_setup(
+    pub fn glue_setup(
         &self,
     ) -> (
         Vec<benilla_ui::script::GlueRealmCategory>,
@@ -52,7 +50,7 @@ impl Realms {
     }
 
     /// The first matching row's PvP and RP flags, false when the type has no row.
-    pub(crate) fn pvp_rp(&self, realm_type: u32) -> (bool, bool) {
+    pub fn pvp_rp(&self, realm_type: u32) -> (bool, bool) {
         self.configs
             .iter()
             .flatten()
@@ -61,10 +59,10 @@ impl Realms {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Realms {
     /// A US client's state at startup, read without an install: Region 1's two categories.
-    pub(crate) fn us_client() -> Realms {
+    pub fn us_client() -> Realms {
         let cat = |id: u32, name: &str| RealmCategory {
             locale_mask: 0,
             flags: 0,
@@ -105,7 +103,7 @@ impl Realms {
 }
 
 /// The install's realm categories and type configurations, read once.
-pub(crate) struct RealmSelectPlugin;
+pub struct RealmSelectPlugin;
 
 /// The realm-table load, for a reader of [`Realms`] to order itself after.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]

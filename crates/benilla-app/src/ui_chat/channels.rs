@@ -12,7 +12,7 @@ use benilla_assets::LockRecover;
 use benilla_formats::ChatChannelsCatalog;
 
 use crate::area::AreaTableRes;
-use crate::net::NetCommands;
+use benilla_session::net::NetCommands;
 
 use super::edit::{ChannelState, SlotState};
 
@@ -617,7 +617,7 @@ mod tests {
     fn the_walks_packets_carry_the_records_channel_ids() {
         let mut c = state(SEED);
         let (tx, rx) = crossbeam_channel::unbounded();
-        let commands = crate::net::NetCommands(tx);
+        let commands = benilla_session::net::NetCommands(tx);
         apply_walk(
             &plan_walk(&c, "Elwynn Forest", false, CITY),
             &mut c,
@@ -627,10 +627,10 @@ mod tests {
         let wire: Vec<(bool, u32, String)> = rx
             .try_iter()
             .filter_map(|cmd| match cmd {
-                crate::net::ClientCommand::JoinChannel {
+                benilla_session::net::ClientCommand::JoinChannel {
                     channel_id, name, ..
                 } => Some((true, channel_id, name)),
-                crate::net::ClientCommand::LeaveChannel { channel_id, name } => {
+                benilla_session::net::ClientCommand::LeaveChannel { channel_id, name } => {
                     Some((false, channel_id, name))
                 }
                 _ => None,

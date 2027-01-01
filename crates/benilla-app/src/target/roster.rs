@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 
-use crate::net::{Guid, GuidIndex, ObjectStore, SelfPlayer};
+use benilla_session::net::{Guid, GuidIndex, ObjectStore, SelfPlayer};
 
 use super::Selection;
 

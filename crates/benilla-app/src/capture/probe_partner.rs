@@ -5,8 +5,8 @@
 
 use bevy::prelude::*;
 
-use crate::net::SelfPlayer;
 use crate::ui_party::GroupState;
+use benilla_session::net::SelfPlayer;
 
 pub(crate) struct ProbePartnerPlugin;
 
@@ -22,7 +22,7 @@ fn partner_probe(
     self_player: Query<(), With<SelfPlayer>>,
     mut group: ResMut<GroupState>,
     mut duel: ResMut<crate::ui_duel::DuelState>,
-    net: Res<crate::net::NetCommands>,
+    net: Res<benilla_session::net::NetCommands>,
 ) {
     if self_player.is_empty() {
         return;
@@ -31,7 +31,7 @@ fn partner_probe(
         info!("partner probe: accepting {inviter}'s group invite");
         let _ = net
             .0
-            .send(crate::net::ClientCommand::GroupAccept { roles: 0 });
+            .send(benilla_session::net::ClientCommand::GroupAccept { roles: 0 });
     }
     // Accept the stored challenge the frame it lands.
     let arbiter = duel.arbiter;
@@ -39,6 +39,6 @@ fn partner_probe(
         info!("partner probe: accepting duel from {challenger:#018x} (arbiter {arbiter:#018x})");
         let _ = net
             .0
-            .send(crate::net::ClientCommand::DuelAccepted { arbiter });
+            .send(benilla_session::net::ClientCommand::DuelAccepted { arbiter });
     }
 }

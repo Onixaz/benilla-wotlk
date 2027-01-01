@@ -51,8 +51,8 @@ fn drive_reveal_audit(
     census: WorldCensus,
     cam: Query<&GlobalTransform, With<benilla_world::view::WorldCamera>>,
     time: ProbeClock,
-    mut teleports: MessageReader<crate::net::TeleportMessage>,
-    mut worldports: MessageReader<crate::net::WorldportMessage>,
+    mut teleports: MessageReader<benilla_session::net::TeleportMessage>,
+    mut worldports: MessageReader<benilla_session::net::WorldportMessage>,
 ) {
     let now = time.elapsed_secs();
     if teleports.read().next().is_some() || worldports.read().next().is_some() {

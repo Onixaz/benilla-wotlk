@@ -122,7 +122,7 @@ fn drive(world: &mut World) {
         return;
     };
     let in_world = world
-        .query_filtered::<(), With<crate::net::SelfPlayer>>()
+        .query_filtered::<(), With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .is_some();

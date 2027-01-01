@@ -504,7 +504,7 @@ pub(crate) struct TickLocals {
     last_dpi: f32,
     error_tally: super::VmMemo<super::ScriptErrorTally>,
     // The "are we created" query [`ui_layer_painted`] asks each frame, built once.
-    me: Option<QueryState<(), With<crate::net::SelfPlayer>>>,
+    me: Option<QueryState<(), With<benilla_session::net::SelfPlayer>>>,
     // The seconds the next paint of the layer owes its walk, as 12340's layers keep theirs
     // (`0xb49a10`): every frame adds its own (`0x4a8460`), and only a paint that runs empties it
     // (`0x4a8720`).
@@ -622,7 +622,7 @@ pub(crate) fn tick_script(
 /// `me` is the caller's across frames: a fresh query matches every archetype in the world.
 pub(crate) fn ui_layer_painted(
     world: &mut World,
-    me: &mut Option<QueryState<(), With<crate::net::SelfPlayer>>>,
+    me: &mut Option<QueryState<(), With<benilla_session::net::SelfPlayer>>>,
 ) -> bool {
     let hidden = world
         .get_resource::<crate::loading_screen::LoadingScreen>()
@@ -3297,7 +3297,7 @@ mod extract_gate_tests {
 #[cfg(test)]
 mod layer_tests {
     use super::*;
-    use crate::char_select::ClientState;
+    use benilla_session::char_select::ClientState;
 
     /// An opaque screen takes the UI out of the paint with our player still standing: behind a
     /// transfer's until our create, and behind a same-map cover until its drop; and the cover that
@@ -3308,7 +3308,7 @@ mod layer_tests {
         let mut world = World::new();
         let mut held = None;
         world.insert_resource(State::new(ClientState::InWorld));
-        world.spawn(crate::net::SelfPlayer);
+        world.spawn(benilla_session::net::SelfPlayer);
         world.init_resource::<LoadingScreen>();
         assert!(ui_layer_painted(&mut world, &mut held), "no screen");
         world.insert_resource(LoadingScreen::test_covering());
@@ -3339,7 +3339,7 @@ mod layer_tests {
             !ui_layer_painted(&mut world, &mut held),
             "behind the cover, before our create"
         );
-        let me = world.spawn(crate::net::SelfPlayer).id();
+        let me = world.spawn(benilla_session::net::SelfPlayer).id();
         assert!(ui_layer_painted(&mut world, &mut held), "our create");
         world.entity_mut(me).despawn();
         assert!(

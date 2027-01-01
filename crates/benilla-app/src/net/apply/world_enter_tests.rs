@@ -8,7 +8,7 @@
 use bevy::prelude::*;
 use crossbeam_channel::Receiver;
 
-use crate::net::{
+use benilla_session::net::{
     ClientCommand, EnteredWorldMessage, Guid, GuidIndex, NetCommands, NetStatus, SelfGuid,
     ServerWallClock,
 };
@@ -26,10 +26,12 @@ fn app() -> (App, Receiver<ClientCommand>) {
             last_reason: None,
         })
         // The in-game UI not yet up.
-        .insert_resource(State::new(crate::char_select::ClientState::CharSelect))
+        .insert_resource(State::new(
+            benilla_session::char_select::ClientState::CharSelect,
+        ))
         .init_resource::<ServerWallClock>()
         .init_resource::<GuidIndex>()
-        .init_resource::<crate::net::PlayedClock>()
+        .init_resource::<benilla_session::net::PlayedClock>()
         .init_resource::<crate::ui_pet::PetBar>()
         .init_resource::<crate::ui_pet::possess::PossessSpell>()
         .init_resource::<crate::ui_pet::possess::WorldEntryPetStep>()
@@ -52,7 +54,7 @@ fn create_with(app: &mut App, fields: &[(u16, u32)]) -> Entity {
         .world_mut()
         .spawn((
             Guid(ME),
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(fields)),
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(fields)),
         ))
         .id();
     app.world_mut().resource_mut::<GuidIndex>().0.insert(ME, me);
@@ -100,7 +102,10 @@ fn the_self_create_sends_them_in_the_reference_order() {
     app.update();
     let me = self_create(&mut app);
     assert_eq!(sent(&rx), the_sends());
-    assert!(app.world().get::<crate::net::SelfPlayer>(me).is_some());
+    assert!(app
+        .world()
+        .get::<benilla_session::net::SelfPlayer>(me)
+        .is_some());
     app.update();
     app.update();
     assert_eq!(sent(&rx), Vec::<String>::new());
@@ -130,15 +135,23 @@ fn a_create_unseeds_the_played_clock() {
     let (mut app, _rx) = app();
     log_in(&mut app);
     let first = self_create(&mut app);
-    app.world_mut().resource_mut::<crate::net::PlayedClock>().0 =
-        Some((360_000, std::time::Instant::now()));
+    app.world_mut()
+        .resource_mut::<benilla_session::net::PlayedClock>()
+        .0 = Some((360_000, std::time::Instant::now()));
     assert_eq!(
-        app.world().resource::<crate::net::PlayedClock>().now(),
+        app.world()
+            .resource::<benilla_session::net::PlayedClock>()
+            .now(),
         360_000
     );
     app.world_mut().despawn(first);
     self_create(&mut app);
-    assert_eq!(app.world().resource::<crate::net::PlayedClock>().now(), 0);
+    assert_eq!(
+        app.world()
+            .resource::<benilla_session::net::PlayedClock>()
+            .now(),
+        0
+    );
 }
 
 /// A create with no in-game UI up runs the pet step there (`0x5281fe` -> `0x5d6e60`): its clear,
@@ -187,8 +200,8 @@ fn the_entrys_pet_step_asks_after_its_clear() {
         .world_mut()
         .spawn((
             Guid(ME),
-            crate::net::SelfPlayer,
-            crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                 FIELD_UNIT_SUMMON,
                 0x2A,
             )])),
@@ -208,11 +221,13 @@ fn the_entrys_pet_step_asks_after_its_clear() {
 fn a_create_with_the_ui_up_sends_the_entrys_parts_in_their_order() {
     use benilla_protocol::field::FIELD_UNIT_SUMMON;
     let (mut app, rx) = app();
-    app.insert_resource(State::new(crate::char_select::ClientState::InWorld))
-        .init_resource::<crate::ui_mail::MailPending>()
-        .init_resource::<crate::ui_battlefield::Battlefield>()
-        .init_resource::<crate::ui_battlefield::StatusRequestOwed>()
-        .init_resource::<crate::ui_battlefield::BattlefieldQueue>();
+    app.insert_resource(State::new(
+        benilla_session::char_select::ClientState::InWorld,
+    ))
+    .init_resource::<crate::ui_mail::MailPending>()
+    .init_resource::<crate::ui_battlefield::Battlefield>()
+    .init_resource::<crate::ui_battlefield::StatusRequestOwed>()
+    .init_resource::<crate::ui_battlefield::BattlefieldQueue>();
     log_in(&mut app);
     create_with(&mut app, &[(FIELD_UNIT_SUMMON, 0x2A)]);
     let sends = sent(&rx);

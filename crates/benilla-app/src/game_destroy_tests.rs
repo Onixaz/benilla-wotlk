@@ -10,7 +10,7 @@ use crossbeam_channel::Receiver;
 
 use crate::local_state::test_env::{EnvGuard, ENV_LOCK};
 use crate::net::handlers::{dispatch, NetHandlerApp};
-use crate::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid};
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid};
 
 pub(crate) const ME: u64 = 7;
 const MOB: u64 = 0xF130_0000_1234_0001;
@@ -53,7 +53,9 @@ pub(crate) fn in_world() -> (App, Receiver<ClientCommand>) {
         ],
     );
     let us = world.resource::<GuidIndex>().0[&ME];
-    world.entity_mut(us).insert(crate::net::SelfPlayer);
+    world
+        .entity_mut(us)
+        .insert(benilla_session::net::SelfPlayer);
     world
         .resource_mut::<crate::ui_script::LeavingWorldArmed>()
         .arm();
@@ -277,7 +279,7 @@ fn a_link_lost_as_the_entry_commits_wins_over_it() {
     let (mut app, _rx) = in_world();
     let world = app.world_mut();
     world.insert_resource(State::new(ClientState::CharSelect));
-    world.write_message(crate::char_select::WorldEntryCommitted { guid: ME });
+    world.write_message(benilla_session::char_select::WorldEntryCommitted { guid: ME });
     world
         .resource_mut::<NextState<ClientState>>()
         .set(ClientState::InWorld);
@@ -285,7 +287,7 @@ fn a_link_lost_as_the_entry_commits_wins_over_it() {
     destroy_game(world, GameEnd::LinkLost);
     assert_eq!(state(world), ClientState::Login);
     assert!(world
-        .resource::<Messages<crate::char_select::WorldEntryCommitted>>()
+        .resource::<Messages<benilla_session::char_select::WorldEntryCommitted>>()
         .is_empty());
     assert_eq!(logged(world), "", "no in-game UI was there to end");
     assert_eq!(

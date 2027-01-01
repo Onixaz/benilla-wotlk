@@ -6,7 +6,7 @@ use benilla_protocol::ObjectFields;
 use benilla_ui::script::PetStats;
 
 use crate::names::NameCache;
-use crate::net::NetCommands;
+use benilla_session::net::NetCommands;
 
 /// `UNIT_FIELD_BYTES_0` byte 1, Hunter: the class the stat gate tests. The enum is pinned by
 /// `GetComboPoints`, which tests 4 and 0xB, Rogue and Druid, on that byte.
@@ -214,8 +214,8 @@ impl PetView<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::ObjectStore;
     use benilla_protocol::ObjectFields;
+    use benilla_session::net::ObjectStore;
     use benilla_ui::script::UiScript;
 
     const BYTES_0: u16 = benilla_protocol::field::FIELD_UNIT_BYTES_0;
@@ -302,7 +302,7 @@ mod tests {
 
     fn commands() -> (
         NetCommands,
-        crossbeam_channel::Receiver<crate::net::ClientCommand>,
+        crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
     ) {
         let (tx, rx) = crossbeam_channel::unbounded();
         (NetCommands(tx), rx)
@@ -454,7 +454,7 @@ mod tests {
         assert!(
             matches!(
                 rx.try_recv(),
-                Ok(crate::net::ClientCommand::CreatureQuery { entry, .. }) if entry == IMP_ENTRY
+                Ok(benilla_session::net::ClientCommand::CreatureQuery { entry, .. }) if entry == IMP_ENTRY
             ),
             "the pet's DESCRIPTOR entry is what gets queried"
         );
@@ -540,9 +540,9 @@ mod tests {
     /// `UNIT_PET` must reach Lua with `HasPetUI()` already answering, as `PetTab_Update` reads it: the verb reads the pet list's head live, so no feed order decides it.
     #[test]
     fn unit_pet_reaches_lua_with_has_pet_ui_already_true() {
-        use crate::char_select::ClientState;
-        use crate::net::GuidIndex;
         use crate::ui_pet::UiPetPlugin;
+        use benilla_session::char_select::ClientState;
+        use benilla_session::net::GuidIndex;
 
         const PET_GUID: u64 = 0xf140_0000_0000_002a;
 
@@ -553,16 +553,16 @@ mod tests {
             .init_resource::<NameCache>()
             .init_resource::<GuidIndex>()
             .init_resource::<crate::target::Selection>()
-            .init_resource::<crate::net::SelfGuid>()
+            .init_resource::<benilla_session::net::SelfGuid>()
             .init_resource::<crate::ui_script::UiClock>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<crate::spell::SpellModifiers>()
             .init_resource::<crate::spell::QueuedMeleeSpell>()
             .init_resource::<crate::spell::AutoRepeatActive>()
             .init_resource::<crate::ui_loot::LootState>()
             .init_resource::<crate::ui_loot::LootLatch>()
             .add_message::<crate::creature_anim::SheathRequest>()
-            .add_message::<crate::net::FieldChanged>()
+            .add_message::<benilla_session::net::FieldChanged>()
             .insert_resource(NetCommands(tx))
             .add_plugins(UiPetPlugin);
 

@@ -12,11 +12,11 @@ use benilla_ui::script::{LootRow, LootState as LootWindow, LootVerb, ScriptValue
 use crate::entities::ItemDisplays;
 use crate::items::{Items, RecordWait, RecordWaits, RollCatalogs};
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands};
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::UiError;
 use crate::ui_items::KEYRING_CONTAINER;
 use crate::ui_party::{GroupState, GROUPTYPE_RAID, GROUP_MEMBER_SUBGROUP};
+use benilla_session::net::{ClientCommand, NetCommands};
 
 mod looters;
 mod net;
@@ -918,8 +918,11 @@ const GO_TYPE_FISHINGNODE: i32 = 17;
 /// order after it.
 pub(crate) fn resolve_loot_kneel(
     latch: Res<LootLatch>,
-    index: Res<crate::net::GuidIndex>,
-    objects: Query<(&crate::net::NetEntity, &crate::net::ObjectStore)>,
+    index: Res<benilla_session::net::GuidIndex>,
+    objects: Query<(
+        &benilla_session::net::NetEntity,
+        &benilla_session::net::ObjectStore,
+    )>,
     mut kneel: ResMut<LootKneel>,
 ) {
     let allowed = latch
@@ -1181,7 +1184,7 @@ fn source_held(world: &World) -> bool {
         .get_resource::<LootState>()
         .and_then(LootState::source);
     world
-        .get_resource::<crate::net::GuidIndex>()
+        .get_resource::<benilla_session::net::GuidIndex>()
         .zip(source)
         .is_some_and(|(index, guid)| index.0.contains_key(&guid))
 }
@@ -1288,8 +1291,8 @@ pub(crate) fn close_emptied(world: &mut World) {
 /// object we hold.
 #[derive(bevy::ecs::system::SystemParam)]
 struct LootSourceObjects<'w, 's> {
-    index: Option<Res<'w, crate::net::GuidIndex>>,
-    stores: Query<'w, 's, &'static crate::net::ObjectStore>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
+    stores: Query<'w, 's, &'static benilla_session::net::ObjectStore>,
 }
 
 impl LootSourceObjects<'_, '_> {
@@ -1412,11 +1415,11 @@ pub(crate) fn deselect_dead_in_turn(
     };
     ui.world(move |world| {
         let dead = world
-            .get_resource::<crate::net::GuidIndex>()
+            .get_resource::<benilla_session::net::GuidIndex>()
             .and_then(|index| index.0.get(&source).copied())
             .and_then(|e| {
-                let kind = world.get::<crate::net::NetEntity>(e)?.kind;
-                let store = world.get::<crate::net::ObjectStore>(e)?;
+                let kind = world.get::<benilla_session::net::NetEntity>(e)?.kind;
+                let store = world.get::<benilla_session::net::ObjectStore>(e)?;
                 Some(
                     matches!(
                         kind,
@@ -1668,23 +1671,23 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<LootLatch>()
             .init_resource::<LootKneel>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .add_systems(Update, resolve_loot_kneel);
         app.world_mut().resource_mut::<LootLatch>().0 = Some(GUID);
         if let Some((kind, fields)) = object {
             let e = app
                 .world_mut()
                 .spawn((
-                    crate::net::NetEntity {
+                    benilla_session::net::NetEntity {
                         kind,
                         display_id: None,
                         scale: 1.0,
                     },
-                    crate::net::ObjectStore(ObjectFields::from_pairs(fields)),
+                    benilla_session::net::ObjectStore(ObjectFields::from_pairs(fields)),
                 ))
                 .id();
             app.world_mut()
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(GUID, e);
         }
@@ -1720,7 +1723,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<LootLatch>()
             .init_resource::<LootKneel>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .add_systems(Update, resolve_loot_kneel);
         app.update();
         assert!(!app.world().resource::<LootKneel>().0);
@@ -1753,7 +1756,7 @@ mod tests {
             .init_resource::<LootLatch>()
             .init_resource::<GroupState>()
             .init_resource::<Items>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<crate::ui_script::live::UiEvents>()
             .init_resource::<crate::pending_item_ops::PendingItemOps>()
             .insert_resource(NetCommands(tx));
@@ -1786,7 +1789,7 @@ mod tests {
         // The window's object is held, as the window's loot test reads it (`0x588eb0`).
         let held = app.world_mut().spawn_empty().id();
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(0x42, held);
         app.world_mut().resource_mut::<LootLatch>().0 = Some(0x42);
@@ -1880,20 +1883,19 @@ mod tests {
                 .init_resource::<GroupState>()
                 .init_resource::<NameCache>()
                 .init_resource::<Items>()
-                .init_resource::<crate::net::GuidIndex>()
+                .init_resource::<benilla_session::net::GuidIndex>()
                 .insert_resource(NetCommands(tx));
             // OBJECT_FIELD_TYPE (2): TYPEMASK_OBJECT | TYPEMASK_UNIT for a creature, | 0x20 for a
             // game object.
             let kind = if unit { 0x9 } else { 0x21 };
             let e = app
                 .world_mut()
-                .spawn(crate::net::ObjectStore(ObjectFields::from_pairs(&[(
-                    benilla_protocol::field::FIELD_OBJECT_TYPE,
-                    kind,
-                )])))
+                .spawn(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                    &[(benilla_protocol::field::FIELD_OBJECT_TYPE, kind)],
+                )))
                 .id();
             app.world_mut()
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(0x42, e);
             open_window(app.world_mut(), 0x42, loot_type::CORPSE, 5, Vec::new());
@@ -2071,13 +2073,15 @@ mod tests {
             }),
         );
         let me = world
-            .spawn(crate::net::ObjectStore(ObjectFields::from_pairs(&[])))
+            .spawn(benilla_session::net::ObjectStore(ObjectFields::from_pairs(
+                &[],
+            )))
             .id();
         world
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(ME, me);
-        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         let _ = crate::ui_action::take_lines_in_turn();
         run_lua(world, "LootSlot(1)");
         assert_eq!(confirms(&mut app), vec![1], "none held: below the count");
@@ -2094,7 +2098,9 @@ mod tests {
             ]),
             false,
         );
-        let mut store = world.get_mut::<crate::net::ObjectStore>(me).unwrap();
+        let mut store = world
+            .get_mut::<benilla_session::net::ObjectStore>(me)
+            .unwrap();
         store.0 = ObjectFields::from_pairs(&[
             (FIELD_PLAYER_PACK_SLOT_1, 0xF1),
             (FIELD_PLAYER_PACK_SLOT_1 + 1, 0),
@@ -3070,12 +3076,12 @@ mod tests {
             .init_resource::<LootLatch>()
             .init_resource::<GroupState>()
             .init_resource::<Items>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<crate::ui_script::live::UiEvents>()
             .init_resource::<crate::pending_item_ops::PendingItemOps>()
             .init_resource::<crate::target::Selection>()
             .init_resource::<crate::target::AssistAttack>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<crate::spell::QueuedMeleeSpell>()
             .init_resource::<crate::spell::AutoRepeatActive>()
             .add_message::<crate::creature_anim::SheathRequest>()
@@ -3091,16 +3097,19 @@ mod tests {
             let e = app
                 .world_mut()
                 .spawn((
-                    crate::net::NetEntity {
+                    benilla_session::net::NetEntity {
                         kind: EntityKind::Unit,
                         display_id: None,
                         scale: 1.0,
                     },
-                    crate::net::ObjectStore(ObjectFields::from_pairs(&[(F_UNIT_HEALTH, health)])),
+                    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
+                        F_UNIT_HEALTH,
+                        health,
+                    )])),
                 ))
                 .id();
             app.world_mut()
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(guid, e);
         }
@@ -3117,13 +3126,13 @@ mod tests {
     fn open_loot(app: &mut App, guid: u64, kind: u8, gold: u32, rows: Vec<LootItem>) {
         if !app
             .world()
-            .resource::<crate::net::GuidIndex>()
+            .resource::<benilla_session::net::GuidIndex>()
             .0
             .contains_key(&guid)
         {
             let e = app.world_mut().spawn_empty().id();
             app.world_mut()
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(guid, e);
         }
@@ -3607,7 +3616,7 @@ mod tests {
             .init_resource::<GroupState>()
             .init_resource::<NameCache>()
             .init_resource::<Items>()
-            .init_resource::<crate::net::GuidIndex>()
+            .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<crate::ui_script::live::UiEvents>()
             .insert_resource(NetCommands(tx));
         let script = UiScript::new().unwrap();

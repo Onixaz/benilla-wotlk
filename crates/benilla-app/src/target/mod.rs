@@ -6,9 +6,9 @@
 use bevy::prelude::*;
 
 use crate::creature_anim::Engaged;
-use crate::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
 use crate::ui_script::InspectMode;
 use benilla_assets::AssetSet;
+use benilla_session::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
 use benilla_world::interact::{WorldClick, WorldRightClick};
 
 mod by_name;
@@ -52,7 +52,7 @@ pub(crate) use script::ScriptSelect;
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ReactionInputs<'w> {
     pub(crate) factions: Option<Res<'w, Factions>>,
-    pub(crate) reputations: Res<'w, crate::net::Reputations>,
+    pub(crate) reputations: Res<'w, benilla_session::net::Reputations>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
 }
 

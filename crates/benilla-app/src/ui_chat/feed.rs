@@ -12,7 +12,7 @@ use benilla_assets::{LockRecover, WorldAssets};
 use benilla_formats::{EmoteLine, EmoteTextCatalog};
 
 use crate::names::{NameCache, NameKey};
-use crate::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
+use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
 use super::edit::ChannelState;
 use super::event::{flag_of_tag, kind_of_wire, ChatEvent, ChatEventKind};
@@ -1059,7 +1059,7 @@ pub(super) struct AddParams<'w, 's> {
     /// An award line's `$a`: the achievement tables and the game date its link carries.
     award: (
         Option<Res<'w, crate::ui_achievement::Achievements>>,
-        Res<'w, crate::net::ServerTime>,
+        Res<'w, benilla_session::net::ServerTime>,
     ),
     /// The language gate: the word pool, and the active player's GM bit and fluency read at the call.
     langs: super::language::Hearer<'w, 's>,
@@ -1368,9 +1368,11 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                 if wire_type == benilla_protocol::messages::wotlk_chat_type::WHISPER
                     && msg.sender_guid != 0
                 {
-                    let _ = commands.0.send(crate::net::ClientCommand::ChatFiltered {
-                        guid: msg.sender_guid,
-                    });
+                    let _ = commands
+                        .0
+                        .send(benilla_session::net::ClientCommand::ChatFiltered {
+                            guid: msg.sender_guid,
+                        });
                 }
                 debug!("chat: spam filter dropped [{chat_type:#04x}] {text:?}");
                 return Built::Steps(steps);
@@ -1408,9 +1410,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                 zone_channel: event.zone_channel_id,
                 text: text.clone(),
                 line_id: 0,
-                time: std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs() as u32),
+                time: benilla_ui::civil::unix_seconds() as u32,
             };
             // The bubble gets the same text, a monster's say and yell with `%%` read as `%`
             // (`0x50a91a`-`0x50a968`), shown in this path (`0x50a970`).
@@ -1777,9 +1777,11 @@ fn composed_passes(
         if add_type == benilla_protocol::messages::wotlk_chat_type::WHISPER
             && event.sender_guid != 0
         {
-            let _ = commands.0.send(crate::net::ClientCommand::ChatFiltered {
-                guid: event.sender_guid,
-            });
+            let _ = commands
+                .0
+                .send(benilla_session::net::ClientCommand::ChatFiltered {
+                    guid: event.sender_guid,
+                });
         }
         debug!(
             "chat: spam filter dropped [{add_type:#04x}] {:?}",
@@ -1934,9 +1936,7 @@ fn composed_record(event: &ChatEvent) -> Option<benilla_ui::script::ChatRecord> 
         zone_channel: event.zone_channel_id,
         text: event.text.clone(),
         line_id: 0,
-        time: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as u32),
+        time: benilla_ui::civil::unix_seconds() as u32,
     })
 }
 
@@ -2567,7 +2567,7 @@ pub(crate) fn land_cached(world: &mut World) {
 #[cfg(test)]
 pub(crate) fn insert_add_resources(
     world: &mut World,
-) -> crossbeam_channel::Receiver<crate::net::ClientCommand> {
+) -> crossbeam_channel::Receiver<benilla_session::net::ClientCommand> {
     let (tx, sent) = crossbeam_channel::unbounded();
     world.insert_resource(ChatLog {
         queue_chat: false,
@@ -2588,7 +2588,7 @@ pub(crate) fn insert_add_resources(
     world.init_resource::<crate::items::Items>();
     world.init_resource::<crate::text_filter::TextFilter>();
     world.init_resource::<crate::text_filter::TextFilterSwitches>();
-    world.init_resource::<crate::net::ServerTime>();
+    world.init_resource::<benilla_session::net::ServerTime>();
     world.init_resource::<Messages<crate::sound::TextEmoteSound>>();
     sent
 }
@@ -2602,7 +2602,7 @@ fn restore(world: &mut World, kept: Vec<(ChatLine, bool)>) {
 
 /// The game date an award line's link carries, off the client's game clock; zero before the clock
 /// lands.
-fn award_date(time: &crate::net::ServerTime) -> (u32, u32, u32) {
+fn award_date(time: &benilla_session::net::ServerTime) -> (u32, u32, u32) {
     time.0.as_ref().map_or((0, 0, 0), |t| t.date())
 }
 
@@ -2621,7 +2621,7 @@ fn is_pet_guid(guid: u64) -> bool {
 fn macro_subject(
     guid: u64,
     receiver_name: Option<&str>,
-    index: &crate::net::GuidIndex,
+    index: &benilla_session::net::GuidIndex,
     stores: &Query<&ObjectStore>,
     names: &NameCache,
 ) -> crate::npc_text::Subject {

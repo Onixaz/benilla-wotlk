@@ -16,9 +16,9 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{ScriptValue, UiScript, UnitCast};
 
-use crate::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
 use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
 /// The pending record a local refusal ends and finishes (`0x808200`): its caster unit guid
 /// (`[record+0x10]`, `0x808b5e`), cast count (`[record+0x24]`), the chained cast's unit
@@ -1122,7 +1122,7 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
             if let Some(net) = world.get_resource::<NetCommands>() {
                 let _ = net
                     .0
-                    .send(crate::net::ClientCommand::CancelAura { spell_id });
+                    .send(benilla_session::net::ClientCommand::CancelAura { spell_id });
             }
         }
         return;
@@ -1252,7 +1252,10 @@ fn cursor_stop(
     let (spell_id, cast_count) = (record.spell_id(), record.count());
     // Our object, and its pet: `UNIT_FIELD_CHARM`, else `UNIT_FIELD_SUMMON` (`0x7fe8f2`-`0x7fe91e`).
     let me = world
-        .query_filtered::<(&crate::net::Guid, Option<&crate::net::ObjectStore>), With<crate::net::SelfPlayer>>()
+        .query_filtered::<(
+            &benilla_session::net::Guid,
+            Option<&benilla_session::net::ObjectStore>,
+        ), With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .map(|(g, store)| (g.0, store.and_then(crate::ui_arena::pet_of_store)));
@@ -1374,7 +1377,7 @@ fn edge_system(
     last_failure: Option<ResMut<crate::ui_action::LastFailure>>,
     targeting: Option<ResMut<crate::spell::SpellTargeting>>,
 ) {
-    if *crate::net::CAST_TRACE {
+    if *benilla_session::net::CAST_TRACE {
         info!("cast-trace: UNIT_SPELLCAST edge {edge:?}");
     }
     let spells = spells.as_deref();
@@ -2258,16 +2261,15 @@ mod tests {
                 .collect(),
             );
         }
-        let image = app
-            .world_mut()
-            .spawn((
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
-                    benilla_protocol::field::FIELD_OBJECT_TYPE,
-                    0x19,
-                )])),
-                crate::unit_auras::UnitAuras::of(MAGE, &[(0, MIRROR_SPELL, 1)]),
-            ))
-            .id();
+        let image =
+            app.world_mut()
+                .spawn((
+                    benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(
+                        &[(benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19)],
+                    )),
+                    crate::unit_auras::UnitAuras::of(MAGE, &[(0, MIRROR_SPELL, 1)]),
+                ))
+                .id();
         app.world_mut()
             .resource_mut::<GuidIndex>()
             .0

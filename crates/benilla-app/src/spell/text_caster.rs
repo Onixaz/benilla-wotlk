@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use benilla_formats::{PlayerValue, SpellDisplay};
 
 use crate::items::Items;
-use crate::net::ObjectStore;
 use crate::unit_auras::UnitAuras;
+use benilla_session::net::ObjectStore;
 
 const OPERANDS: usize = PlayerValue::ALL.len();
 

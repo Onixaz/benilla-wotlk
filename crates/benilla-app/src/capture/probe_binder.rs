@@ -21,10 +21,10 @@ use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
 use crate::area::AreaTableRes;
-use crate::net::{ChatKind, ClientCommand, HomeBind, NetCommands};
 use crate::player::Player;
 use crate::ui_binder::BinderState;
 use crate::ui_gossip::GossipState;
+use benilla_session::net::{ChatKind, ClientCommand, HomeBind, NetCommands};
 
 /// Innkeeper Keldamyr's spawn (vmangos `creature` guid 46343), the `.go xyz` target.
 const INNKEEPER_AT: [f32; 3] = [9802.21, 982.608, 1313.98];
@@ -144,7 +144,7 @@ fn system_lines(script: &UiScript) -> Vec<String> {
 
 /// How many values the live `GetGossipOptions()` returns: flat `(label, type)` pairs, twice the
 /// row count.
-fn vm_gossip_values(script: &UiScript) -> i64 {
+pub(super) fn vm_gossip_values(script: &UiScript) -> i64 {
     script
         .eval::<i64>("local t = { GetGossipOptions() } return table.getn(t)")
         .unwrap_or(0)
@@ -152,7 +152,7 @@ fn vm_gossip_values(script: &UiScript) -> i64 {
 
 /// The icon type string `GetGossipOptions()` returns for the 1-based menu row `pos`, read where
 /// `GossipFrame.lua` reads it.
-fn vm_icon_type(script: &UiScript, pos: usize) -> String {
+pub(super) fn vm_icon_type(script: &UiScript, pos: usize) -> String {
     script
         .eval::<String>(&format!(
             "local t = {{ GetGossipOptions() }} return t[{}] or \"\"",
@@ -163,7 +163,7 @@ fn vm_icon_type(script: &UiScript, pos: usize) -> String {
 
 /// The icon texture the stock gossip frame drew beside the shown title button reading `label`,
 /// `""` when no button reads it: `GossipFrame.lua` sets it from the row's type string.
-fn vm_row_icon(script: &UiScript, label: &str) -> String {
+pub(super) fn vm_row_icon(script: &UiScript, label: &str) -> String {
     let chunk = format!(
         "for i = 1, NUMGOSSIPBUTTONS or 32 do \
            local b = _G['GossipTitleButton' .. i] \
@@ -178,7 +178,7 @@ fn vm_row_icon(script: &UiScript, label: &str) -> String {
 }
 
 /// Whether `texture` is the stock icon for gossip type `ty`, `Interface\GossipFrame\<Type>GossipIcon`.
-fn is_type_icon(texture: &str, ty: &str) -> bool {
+pub(super) fn is_type_icon(texture: &str, ty: &str) -> bool {
     let want = format!("interface\\gossipframe\\{ty}gossipicon");
     texture.to_ascii_lowercase().replace('/', "\\") == want
 }

@@ -5,6 +5,7 @@
 //! `luaL_argerror`'s text (`0x84f8b0`). It hands each conversion to MSVC's `_vsnprintf`
 //! (`0x88bbd2`, through a printf wrapper, `0x76f070`) inside the binding's 4096-byte buffer.
 
+use crate::script::binding_abi::ftol;
 use mlua::{Lua, MultiValue, Value};
 
 /// The binding's stack buffer (`0x48d864`, `0x9779e5`: `0x1000`), its terminator included.
@@ -78,7 +79,8 @@ pub(crate) fn format(lua: &Lua, args: &MultiValue) -> mlua::Result<String> {
         let conv = at(p);
         p += 1;
         match conv {
-            // The low byte of `_ftol`'s integer, written raw: no width, no padding.
+            // `_ftol` (`0x88b9c0`) at `0x8181da` here and at `0x8181fa` for `%d` and `%i`. The low
+            // byte, written raw: no width, no padding.
             b'c' => put(&mut out, &mut room, &[ftol(stack.number(lua, arg)?) as u8]),
             // `0x84f030` then swaps `.` and `,` between digits under a locale flag, which an
             // integer's text never holds.
@@ -225,18 +227,6 @@ fn raise(lua: &Lua, msg: &str) -> mlua::Error {
         .flatten()
         .unwrap_or_default();
     mlua::Error::runtime(format!("{at}{msg}"))
-}
-
-/// `%c`, `%d` and `%i`'s integer: `_ftol` (`0x88b9c0`, called at `0x8181da` and `0x8181fa`), which
-/// runs `cvttsd2si` on every SSE2 machine: the value truncated toward zero, and the integer
-/// indefinite `0x80000000` for NaN, an infinity or a value whose truncation is outside 32 bits.
-fn ftol(n: f64) -> i32 {
-    // -2^31 - 1 and 2^31, exact as doubles: the open range whose truncations fit.
-    if n > -2_147_483_649.0 && n < 2_147_483_648.0 {
-        n as i32
-    } else {
-        i32::MIN
-    }
 }
 
 /// `%o`, `%u`, `%x` and `%X`'s integer: `fistp qword` under a chop control word (`0x818245`), its low

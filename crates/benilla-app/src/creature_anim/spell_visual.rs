@@ -18,9 +18,9 @@ use crate::aura_visual::AuraProc;
 use crate::entities::mount::MountAnim;
 use crate::entities::ItemDisplays;
 use crate::items::{ItemObject, Items};
-use crate::net::{ChannelChanged, FieldChanged, NetCommands, NetEntity, ObjectStore};
 use crate::unit_auras::UnitAuras;
 use benilla_assets::{LockRecover, WorldAssets};
+use benilla_session::net::{ChannelChanged, FieldChanged, NetCommands, NetEntity, ObjectStore};
 
 use super::select;
 use super::{
@@ -394,7 +394,7 @@ mod list_clear_tests {
         };
         let mut app = App::new();
         app.add_message::<FieldChanged>()
-            .add_message::<crate::net::ChannelChanged>()
+            .add_message::<benilla_session::net::ChannelChanged>()
             .add_message::<SpellKitFx>()
             .add_message::<UnitEffectClear>()
             .add_systems(Update, arm_unit_edge_fx);
@@ -1878,7 +1878,7 @@ pub(super) fn play_dest_loc_casts(
     mut bursts: MessageWriter<crate::entities::dest_fx::GroundBurst>,
     mut delayed: MessageWriter<DelayedAreaKit>,
     mut missiles: MessageWriter<MissileSpawn>,
-    me: Query<Entity, With<crate::net::SelfPlayer>>,
+    me: Query<Entity, With<benilla_session::net::SelfPlayer>>,
 ) {
     let (Some(spells), Some(visuals)) = (spells.as_deref(), visuals.as_deref()) else {
         casts.clear();
@@ -2866,14 +2866,14 @@ type CastUnit = (
     Entity,
     &'static ObjectStore,
     Option<&'static UnitAuras>,
-    Has<crate::net::SelfPlayer>,
+    Has<benilla_session::net::SelfPlayer>,
 );
 
 /// Each update's channel change, and the guid lookup for the old object.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct ChannelEdges<'w, 's> {
     updates: MessageReader<'w, 's, ChannelChanged>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
 }
 
 /// The cast-edge router: wire [`CastEvent`]s and the public channel field → animation intents.
@@ -4043,7 +4043,7 @@ pub(crate) fn arm_aura_state_fx(
     // runs once per DBC-resource arrival.
     units: Query<(Entity, &UnitAuras)>,
     changed: Query<Entity, Changed<UnitAuras>>,
-    self_store: Query<(Entity, &ObjectStore), With<crate::net::SelfPlayer>>,
+    self_store: Query<(Entity, &ObjectStore), With<benilla_session::net::SelfPlayer>>,
     visuals: Option<Res<SpellVisuals>>,
     spells: Option<Res<crate::ui_action::Spells>>,
     mut fx: MessageWriter<SpellKitFx>,
@@ -4054,7 +4054,7 @@ pub(crate) fn arm_aura_state_fx(
     mut sheaths: MessageWriter<super::SheathRequest>,
     mut body: MessageWriter<crate::aura_visual::BodyProcPlay>,
     lanes: AuraArmLanes,
-    index: Res<crate::net::GuidIndex>,
+    index: Res<benilla_session::net::GuidIndex>,
     pending: Option<Res<crate::entities::PendingMissiles>>,
     mut state: Local<AuraArmState>,
 ) {
@@ -4470,7 +4470,7 @@ pub(crate) fn arm_aura_state_fx(
 /// falling edge reaps with no fade.
 pub(super) fn arm_loot_fx(
     // Re-read on an edge of any of the four fields and on first sight (armed at build).
-    units: Query<(Entity, &ObjectStore, &crate::net::NetEntity)>,
+    units: Query<(Entity, &ObjectStore, &benilla_session::net::NetEntity)>,
     arrived: Query<Entity, (Added<ObjectStore>, Without<ItemObject>)>,
     mut edges: MessageReader<FieldChanged>,
     visuals: Option<Res<SpellVisuals>>,
@@ -4576,9 +4576,9 @@ pub(super) struct GoTrackSrc<'w> {
     templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
     locks: Option<Res<'w, crate::go_templates::Locks>>,
     factions: Option<Res<'w, crate::target::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
-    index: Option<Res<'w, crate::net::GuidIndex>>,
-    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
+    index: Option<Res<'w, benilla_session::net::GuidIndex>>,
+    self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
 }
 
@@ -4593,13 +4593,13 @@ pub(super) fn arm_go_loot_fx(
     objects: Query<(
         Entity,
         &ObjectStore,
-        &crate::net::NetEntity,
-        &crate::net::Guid,
+        &benilla_session::net::NetEntity,
+        &benilla_session::net::Guid,
         Option<&crate::entities::OverheadFallback>,
     )>,
     loaded: Query<Entity, Changed<crate::entities::OverheadFallback>>,
     mut edges: MessageReader<FieldChanged>,
-    self_store: Query<&ObjectStore, With<crate::net::SelfPlayer>>,
+    self_store: Query<&ObjectStore, With<benilla_session::net::SelfPlayer>>,
     track: GoTrackSrc,
     visuals: Option<Res<SpellVisuals>>,
     mut fx: MessageWriter<SpellKitFx>,
@@ -4656,7 +4656,7 @@ pub(super) fn arm_go_loot_fx(
                         let &e = track.index.as_deref()?.0.get(&g)?;
                         objects.get(e).ok().map(|(_, s, ..)| s)
                     };
-                    let empty = crate::net::Reputations::default();
+                    let empty = benilla_session::net::Reputations::default();
                     let reaction = Some(crate::target::ring::gameobject_reaction(
                         track.factions.as_deref(),
                         track.reputations.as_deref().unwrap_or(&empty),

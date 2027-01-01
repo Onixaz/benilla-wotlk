@@ -16,9 +16,10 @@ use benilla_ui::script::{
 use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, ObjectStore, Objects, SelfPlayer};
+use crate::net::Objects;
 use crate::ui_guild::GuildState;
 use crate::ui_script::live::UiEvents;
+use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 mod net;
 
@@ -319,12 +320,6 @@ pub(crate) fn guild_bank_leg(world: &mut World) {
     if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
         set_guild_banker_none(&mut ui);
     }
-}
-
-fn unix_now() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as u32)
 }
 
 /// The caches a slot and a log row resolve through at the call.
@@ -832,8 +827,8 @@ mod swap_tests {
             .init_resource::<GuildState>()
             .init_resource::<crate::names::NameCache>()
             .init_resource::<crate::names::NameWaits>()
-            .init_resource::<crate::net::GuidIndex>()
-            .insert_resource(crate::net::SelfGuid(Some(0x42)))
+            .init_resource::<benilla_session::net::GuidIndex>()
+            .insert_resource(benilla_session::net::SelfGuid(Some(0x42)))
             .insert_resource(NetCommands(tx));
         let me = app
             .world_mut()
@@ -846,7 +841,7 @@ mod swap_tests {
             ))
             .id();
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(0x42, me);
         crate::items::test_spawn_item(
@@ -1025,7 +1020,7 @@ mod swap_tests {
             .resource_mut::<Items>()
             .insert_template(ENTRY, Some(zone_bound));
         // Wrapped as well: the zone's line wins.
-        let item = app.world().resource::<crate::net::GuidIndex>().0[&ITEM];
+        let item = app.world().resource::<benilla_session::net::GuidIndex>().0[&ITEM];
         app.world_mut()
             .entity_mut(item)
             .insert(ObjectStore(ObjectFields::from_pairs(&[

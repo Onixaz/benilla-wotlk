@@ -8,13 +8,12 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
 use super::{Broadcast, ChatEvent, ChatLog};
-use crate::net::{
-    ClientCommand, GuidIndex, NetCommands, NetHandlerApp, SelfGuid, ServerSaidMessage,
-};
+use crate::net::NetHandlerApp;
 use crate::ui_action::signals::SignalSink;
 use crate::ui_action::{TextSink, UiError};
 use crate::ui_script::live::UiEvents;
 use crate::ui_social::SocialState;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid, ServerSaidMessage};
 use benilla_ui::messages::MsgKind;
 
 /// Register the chat window's handlers and its session-end listener.
@@ -225,9 +224,9 @@ fn on_toast(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
 /// the handler (`0x401463`), whose stock handler prints the chat lines.
 fn on_played_time(
     In(ev): In<SessionEvent>,
-    mut clock: ResMut<crate::net::PlayedClock>,
+    mut clock: ResMut<benilla_session::net::PlayedClock>,
     mut ui: ResMut<UiEvents>,
-    active: Query<(), With<crate::net::SelfPlayer>>,
+    active: Query<(), With<benilla_session::net::SelfPlayer>>,
 ) {
     if let SessionEvent::PlayedTime { total, level, show } = ev {
         debug!("net: played time {total} s (level {level} s, shown {show})");
@@ -1080,7 +1079,10 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<ChatLog>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
-        world.spawn((crate::net::SelfPlayer, crate::net::Guid(ME)));
+        world.spawn((
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::Guid(ME),
+        ));
         world.insert_resource(crate::ui_chat::ChannelState {
             joined: vec![Some(crate::ui_chat::edit::ChannelSlot::zone(GENERAL, 1))],
             channels: benilla_formats::ChatChannelsCatalog::from_rows(vec![
@@ -1132,7 +1134,10 @@ mod tests {
         world.init_resource::<ChatLog>();
         world.init_resource::<crate::ui_script::live::UiEvents>();
         world.init_resource::<super::super::channels::ZoneChannelWalk>();
-        world.spawn((crate::net::SelfPlayer, crate::net::Guid(0x10)));
+        world.spawn((
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::Guid(0x10),
+        ));
         world.insert_resource(crate::ui_chat::ChannelState {
             joined: vec![
                 Some(crate::ui_chat::edit::ChannelSlot::zone(GENERAL, 1)),
@@ -1198,7 +1203,7 @@ mod tests {
     #[test]
     fn a_played_answer_seeds_only_the_active_players_clock() {
         let mut world = World::new();
-        world.init_resource::<crate::net::PlayedClock>();
+        world.init_resource::<benilla_session::net::PlayedClock>();
         world.init_resource::<UiEvents>();
         let answer = || SessionEvent::PlayedTime {
             total: 3_600,
@@ -1208,11 +1213,17 @@ mod tests {
         world
             .run_system_once_with(on_played_time, answer())
             .unwrap();
-        assert_eq!(world.resource::<crate::net::PlayedClock>().now(), 0);
-        world.spawn(crate::net::SelfPlayer);
+        assert_eq!(
+            world.resource::<benilla_session::net::PlayedClock>().now(),
+            0
+        );
+        world.spawn(benilla_session::net::SelfPlayer);
         world
             .run_system_once_with(on_played_time, answer())
             .unwrap();
-        assert_eq!(world.resource::<crate::net::PlayedClock>().now(), 3_600);
+        assert_eq!(
+            world.resource::<benilla_session::net::PlayedClock>().now(),
+            3_600
+        );
     }
 }

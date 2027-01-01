@@ -681,7 +681,7 @@ mod tests {
         let unit = |app: &mut App, layer: usize, fade: Option<f32>| {
             let mut e = app.world_mut().spawn((
                 FrameBody {
-                    net: crate::net::NetEntity {
+                    net: benilla_session::net::NetEntity {
                         kind: benilla_protocol::EntityKind::Player,
                         display_id: Some(49),
                         scale: 1.0,

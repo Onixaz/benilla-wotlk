@@ -9,9 +9,9 @@
 use benilla_formats::LanguageWords;
 use bevy::prelude::*;
 
-use crate::net::{ObjectStore, SelfPlayer};
 use crate::ui_action::{PlayerActions, Spells};
 use crate::ui_spellbook::SkillLines;
+use benilla_session::net::{ObjectStore, SelfPlayer};
 
 /// The GM bit of `PLAYER_FLAGS` (descriptor 190), as the reference reads it.
 const PLAYER_FLAGS_GM: u32 = 0x8;

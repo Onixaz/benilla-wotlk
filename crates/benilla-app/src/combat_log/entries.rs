@@ -5,9 +5,9 @@ use benilla_ui::script::{CombatLogEvent, CombatLogInfo, CombatLogSpell, Damage, 
 use bevy::prelude::*;
 
 use crate::names::{NameCache, NameKey};
-use crate::net::{NetCommands, ObjectStore, Reputations};
 use crate::target::ring::Factions;
 use crate::ui_party::{member_assignments, GroupState};
+use benilla_session::net::{NetCommands, ObjectStore, Reputations};
 
 /// `time()` and the client clock at world entry, the timestamp base (`0x7538a0`).
 #[derive(Resource, Default, Clone, Copy)]
@@ -19,9 +19,7 @@ pub(crate) struct CombatLogClock {
 impl CombatLogClock {
     /// `time()` now and the client clock `at_ms`, taken at a login (`0x7538ec`-`0x753906`).
     pub(super) fn starting(at_ms: u64) -> Self {
-        let epoch_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+        let epoch_secs = benilla_ui::civil::unix_seconds();
         Self { epoch_secs, at_ms }
     }
 

@@ -26,13 +26,14 @@ use benilla_ui::strings::Arg;
 use crate::creature_anim::{CastEvent, CastEventKind};
 use crate::entities::ItemDisplays;
 use crate::items::{Items, RecordWait, RecordWaits};
-use crate::net::{GuidIndex, NetCommands, ObjectStore, Objects, SelfGuid, SelfPlayer};
+use crate::net::Objects;
 use crate::spell::{cast_target, CastCommit, CastLadder};
 use crate::ui_action::{PlayerActions, Spells};
 use crate::ui_items::{count_of, item_icon, tool_categories, InventoryScope};
 use crate::ui_script::live::UiEvents;
 use crate::ui_spellbook::SkillLines;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 /// `SPELL_EFFECT_CREATE_ITEM`, `_CREATE_RANDOM_ITEM` and `_CREATE_ITEM_2`: the effects a recipe
 /// makes its product with (`0x5dd5a0`).
@@ -1692,7 +1693,7 @@ mod tests {
     /// standard GCD, and a VM in the world.
     fn craft_world() -> (
         App,
-        crossbeam_channel::Receiver<crate::net::ClientCommand>,
+        crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
         Entity,
     ) {
         let mut app = crate::game_plugins::schedule_tests::headless_client();
@@ -1702,7 +1703,7 @@ mod tests {
         let me = world
             .spawn((
                 SelfPlayer,
-                crate::net::Guid(0x10),
+                benilla_session::net::Guid(0x10),
                 ObjectStore(benilla_protocol::ObjectFields::default()),
             ))
             .id();
@@ -1773,7 +1774,7 @@ mod tests {
             .expect("the chunk runs");
         let sent = rx
             .try_iter()
-            .filter(|c| matches!(c, crate::net::ClientCommand::CastSpell { spell_id, .. } if *spell_id == ROD))
+            .filter(|c| matches!(c, benilla_session::net::ClientCommand::CastSpell { spell_id, .. } if *spell_id == ROD))
             .count();
         assert_eq!(sent, 1, "the cast went out inside the call");
         let script = world.non_send_resource::<benilla_ui::script::UiScript>();
@@ -1826,7 +1827,7 @@ mod tests {
             .expect("the chunk runs");
         assert!(
             !rx.try_iter()
-                .any(|c| matches!(c, crate::net::ClientCommand::CastSpell { .. })),
+                .any(|c| matches!(c, benilla_session::net::ClientCommand::CastSpell { .. })),
             "nothing went out"
         );
         let repeat: i64 = world
@@ -1857,7 +1858,7 @@ mod tests {
         let sent = rx
             .try_iter()
             .filter(|c| {
-                matches!(c, crate::net::ClientCommand::CastSpell { spell_id, .. } if *spell_id == ROD)
+                matches!(c, benilla_session::net::ClientCommand::CastSpell { spell_id, .. } if *spell_id == ROD)
             })
             .count();
         assert_eq!(sent, 1, "the second press bailed on the first's GCD");
@@ -2250,7 +2251,7 @@ mod tests {
         .unwrap();
         assert!(
             rx.try_iter()
-                .any(|c| matches!(c, crate::net::ClientCommand::NameQuery { guid } if guid == BOB)),
+                .any(|c| matches!(c, benilla_session::net::ClientCommand::NameQuery { guid } if guid == BOB)),
             "uncached owner sends NameQuery"
         );
         let waits = world

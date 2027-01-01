@@ -31,12 +31,12 @@ use benilla_world::terrain_stream::{CurrentArea, WorldLoadProgress};
 use benilla_world::world_map::CurrentMap;
 
 use super::probes::ProbeClock;
-use crate::net::{ChatKind, ClientCommand, DroppedOpcodes, NetCommands, ObjectStore};
 use crate::player::Player;
 use crate::target::cursor_mode::npc_flags;
 use crate::ui_battlefield::Battlefield;
 use crate::ui_battlefield::BattlefieldQueue;
 use crate::world_state::WorldStates;
+use benilla_session::net::{ChatKind, ClientCommand, DroppedOpcodes, NetCommands, ObjectStore};
 
 /// One battleground's fixtures. The three battlemasters stand within ~35 yd of each other in
 /// Stormwind, so the probe finds its NPC by creature entry, not by nearness.

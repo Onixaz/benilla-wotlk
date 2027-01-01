@@ -12,9 +12,9 @@ use benilla_ui::script::UiScript;
 
 use crate::creature_anim::Engaged;
 use crate::items::Items;
-use crate::net::{NetCommands, ObjectStore, SelfPlayer};
 use crate::spell::{AutoRepeatActive, Cooldowns};
 use crate::target::Selection;
+use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 use super::{PlayerActions, Spells};
 
@@ -48,10 +48,10 @@ fn own_player_fields() -> Vec<(u16, u32)> {
 /// `entity` is our player, as the live view finds it.
 fn register_self(app: &mut App, entity: Entity) {
     app.world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(ME, entity);
-    app.insert_resource(crate::net::SelfGuid(Some(ME)));
+    app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
 }
 
 /// `lua` evaluated with the world lent, as a verb call reads it.
@@ -96,8 +96,8 @@ fn the_full_pass_caches_a_bare_macro_as_usable() {
         .init_resource::<crate::spell::SpellTargeting>()
         .init_resource::<crate::spell::HeldForPick>()
         .init_resource::<Selection>()
-        .init_resource::<crate::net::GuidIndex>()
-        .init_resource::<crate::net::Reputations>()
+        .init_resource::<benilla_session::net::GuidIndex>()
+        .init_resource::<benilla_session::net::Reputations>()
         .init_resource::<Items>()
         .insert_resource(NetCommands(tx));
     full_pass(&mut app);
@@ -188,8 +188,8 @@ fn a_ranged_button_pads_its_range_by_the_selected_target_alone() {
             .init_resource::<crate::spell::ActiveChannel>()
             .init_resource::<crate::spell::SpellTargeting>()
             .init_resource::<crate::spell::HeldForPick>()
-            .init_resource::<crate::net::GuidIndex>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<Items>()
             .insert_resource(NetCommands(tx));
         // The player swings at a 4.0-reach unit, close by.
@@ -224,7 +224,9 @@ fn a_ranged_button_pads_its_range_by_the_selected_target_alone() {
                 )])),
             ))
             .id();
-        let mut index = app.world_mut().resource_mut::<crate::net::GuidIndex>();
+        let mut index = app
+            .world_mut()
+            .resource_mut::<benilla_session::net::GuidIndex>();
         index.0.insert(SWUNG_AT, swung_at);
         index.0.insert(SELECTED, selected);
         app.insert_resource(Selection {
@@ -311,8 +313,8 @@ fn a_melee_button_reaches_the_moving_bonus_while_both_units_run() {
             .init_resource::<crate::spell::ActiveChannel>()
             .init_resource::<crate::spell::SpellTargeting>()
             .init_resource::<crate::spell::HeldForPick>()
-            .init_resource::<crate::net::GuidIndex>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<Items>()
             .insert_resource(crate::player::Player::with_move_flags(if caster_runs {
                 crate::creature_anim::move_flags::FORWARD
@@ -320,7 +322,7 @@ fn a_melee_button_reaches_the_moving_bonus_while_both_units_run() {
                 MoveFlags::empty()
             }))
             .insert_resource(NetCommands(tx));
-        let speeds = crate::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
+        let speeds = benilla_session::net::UnitSpeeds(benilla_protocol::MoveSpeeds {
             walk: 2.5,
             run: 7.0,
             run_back: 4.5,
@@ -333,7 +335,7 @@ fn a_melee_button_reaches_the_moving_bonus_while_both_units_run() {
             .world_mut()
             .spawn((
                 SelfPlayer,
-                crate::net::Embodied,
+                benilla_session::net::Embodied,
                 speeds,
                 Transform::default(),
                 ObjectStore(ObjectFields::from_pairs(&own_player_fields())),
@@ -370,7 +372,7 @@ fn a_melee_button_reaches_the_moving_bonus_while_both_units_run() {
             });
         }
         app.world_mut()
-            .resource_mut::<crate::net::GuidIndex>()
+            .resource_mut::<benilla_session::net::GuidIndex>()
             .0
             .insert(SELECTED, mob);
         app.insert_resource(Selection {
@@ -456,8 +458,8 @@ fn food_app(in_combat: bool) -> App {
         .init_resource::<crate::spell::SpellTargeting>()
         .init_resource::<crate::spell::HeldForPick>()
         .init_resource::<Selection>()
-        .init_resource::<crate::net::GuidIndex>()
-        .init_resource::<crate::net::Reputations>()
+        .init_resource::<benilla_session::net::GuidIndex>()
+        .init_resource::<benilla_session::net::Reputations>()
         .init_resource::<crate::names::NameCache>()
         .insert_resource(items)
         .insert_resource(NetCommands(tx));
@@ -624,8 +626,8 @@ fn a_mid_frame_gcd_sweeps_its_whole_duration() {
         .init_resource::<crate::spell::SpellTargeting>()
         .init_resource::<crate::spell::HeldForPick>()
         .init_resource::<Selection>()
-        .init_resource::<crate::net::GuidIndex>()
-        .init_resource::<crate::net::Reputations>()
+        .init_resource::<benilla_session::net::GuidIndex>()
+        .init_resource::<benilla_session::net::Reputations>()
         .init_resource::<Items>()
         .insert_resource(NetCommands(tx));
     let mut script = UiScript::new().unwrap();
@@ -894,8 +896,8 @@ fn a_pet_action_slot_walks_with_the_pet_as_caster() {
             .init_resource::<crate::spell::SpellTargeting>()
             .init_resource::<crate::spell::HeldForPick>()
             .init_resource::<Selection>()
-            .init_resource::<crate::net::GuidIndex>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<Items>()
             .insert_resource(NetCommands(tx));
         // The player has no mana at all: only the pet's pool may pay.
@@ -919,7 +921,7 @@ fn a_pet_action_slot_walks_with_the_pet_as_caster() {
                 ))
                 .id();
             app.world_mut()
-                .resource_mut::<crate::net::GuidIndex>()
+                .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(PET, pet);
         }
@@ -1042,8 +1044,8 @@ fn a_pet_spell_on_our_bar_is_cast_by_whom_its_record_or_macro_says() {
         .init_resource::<crate::spell::SpellTargeting>()
         .init_resource::<crate::spell::HeldForPick>()
         .init_resource::<Selection>()
-        .init_resource::<crate::net::GuidIndex>()
-        .init_resource::<crate::net::Reputations>()
+        .init_resource::<benilla_session::net::GuidIndex>()
+        .init_resource::<benilla_session::net::Reputations>()
         .init_resource::<Items>()
         .insert_resource(NetCommands(tx));
     let fields = |mana: u32| {
@@ -1062,7 +1064,7 @@ fn a_pet_spell_on_our_bar_is_cast_by_whom_its_record_or_macro_says() {
         .spawn((Transform::default(), ObjectStore(fields(10))))
         .id();
     app.world_mut()
-        .resource_mut::<crate::net::GuidIndex>()
+        .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(PET, pet);
     full_pass(&mut app);
@@ -1247,7 +1249,9 @@ fn a_pickup_writes_the_bar_and_signals_inside_the_call() {
     let sent: Vec<_> = rx
         .try_iter()
         .filter_map(|c| match c {
-            crate::net::ClientCommand::SetActionButton { button, packed } => Some((button, packed)),
+            benilla_session::net::ClientCommand::SetActionButton { button, packed } => {
+                Some((button, packed))
+            }
             _ => None,
         })
         .collect();
@@ -1344,8 +1348,8 @@ fn a_lock_greys_a_set_slot_and_signals_the_bar_inside_the_verb() {
         .init_resource::<crate::spell::SpellTargeting>()
         .init_resource::<crate::spell::HeldForPick>()
         .init_resource::<Selection>()
-        .init_resource::<crate::net::GuidIndex>()
-        .init_resource::<crate::net::Reputations>()
+        .init_resource::<benilla_session::net::GuidIndex>()
+        .init_resource::<benilla_session::net::Reputations>()
         .init_resource::<crate::names::NameCache>()
         .init_resource::<crate::pending_item_ops::PendingItemOps>()
         .init_resource::<Items>()
@@ -1807,8 +1811,8 @@ fn a_totem_call_s_usable_bytes_follow_the_summed_bar_cost() {
         .init_resource::<crate::spell::SpellTargeting>()
         .init_resource::<crate::spell::HeldForPick>()
         .init_resource::<Selection>()
-        .init_resource::<crate::net::GuidIndex>()
-        .init_resource::<crate::net::Reputations>()
+        .init_resource::<benilla_session::net::GuidIndex>()
+        .init_resource::<benilla_session::net::Reputations>()
         .init_resource::<Items>()
         .init_resource::<UiEvents>()
         .insert_resource(NetCommands(tx));
@@ -2717,7 +2721,7 @@ fn the_worn_copy_with_a_charged_enchant_is_picked_over_an_earlier_bare_one() {
         "no charges left: the first worn, which is bare"
     );
 
-    let copy = app.world().resource::<crate::net::GuidIndex>().0[&0xE2];
+    let copy = app.world().resource::<benilla_session::net::GuidIndex>().0[&0xE2];
     app.world_mut()
         .get_mut::<ObjectStore>(copy)
         .expect("the enchanted copy")

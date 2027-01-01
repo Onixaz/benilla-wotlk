@@ -11,8 +11,9 @@ use benilla_protocol::{ItemInfo, ObjectFields};
 
 use bevy::ecs::system::SystemParam;
 
-use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, Objects};
-use crate::query_cache::QueryCache;
+use crate::net::Objects;
+use benilla_session::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore};
+use benilla_session::query_cache::QueryCache;
 
 /// An item or container entity's kind (`TYPEMASK_ITEM` / `TYPEMASK_CONTAINER`), with no model or
 /// pose. Unit readers filter it out (`Without<ItemObject>`): an item block's dwords overlap the
@@ -765,7 +766,7 @@ impl crate::wdb::Persisted for Items {
     }
 }
 
-impl crate::query_cache::AskOnce for Items {
+impl benilla_session::query_cache::AskOnce for Items {
     fn clear_pending(&mut self) {
         Items::clear_pending(self);
     }

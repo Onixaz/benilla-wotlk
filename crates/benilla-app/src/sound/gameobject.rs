@@ -17,8 +17,8 @@ use benilla_formats::GameObjectSounds;
 use benilla_protocol::EntityKind;
 
 use crate::go_anim::GoStateDispatch;
-use crate::net::NetEntity;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::NetEntity;
 
 use super::emitter_pool::{AmbientEmitterPool, Lane};
 use super::kit::{kit_looping, play_kit, KitRef, SoundCategory, SoundKits};

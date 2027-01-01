@@ -20,10 +20,9 @@ use benilla_ui::script::{
     WorldMapTransformView, WorldMapZoneView,
 };
 
-use crate::net::ObjectStore;
-
 use benilla_assets::MapCatalogRes;
 use benilla_assets::{LockRecover, WorldAssets};
+use benilla_session::net::ObjectStore;
 
 /// The map a row is drawn on (`+0x20`, else `+0x4`), which places it on a continent.
 fn shown_map(a: &WorldMapArea) -> u32 {
@@ -374,9 +373,9 @@ fn dev_map_jump(world: &mut World) {
     let wx = top - (top - bottom) * v;
     let text = format!(".go xy {wx:.2} {wy:.2} {map_id}");
     info!("map-jump: {text}");
-    if let Some(net) = world.get_resource::<crate::net::NetCommands>() {
-        let _ = net.0.send(crate::net::ClientCommand::Chat {
-            kind: crate::net::ChatKind::Say,
+    if let Some(net) = world.get_resource::<benilla_session::net::NetCommands>() {
+        let _ = net.0.send(benilla_session::net::ClientCommand::Chat {
+            kind: benilla_session::net::ChatKind::Say,
             target: None,
             text: text.into(),
             language: None,

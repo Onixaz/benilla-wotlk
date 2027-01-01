@@ -7,11 +7,11 @@
 use benilla_formats::SpellDisplay;
 use benilla_protocol::messages::{OwnerFallback, PetActionEntry, PET_UNUSABLE_UNIT_FLAGS};
 
-use crate::net::ObjectStore;
 use crate::spell::usable::{
     ATTR_EX5_USABLE_WHILE_CONFUSED, ATTR_EX5_USABLE_WHILE_FEARED, UNIT_FLAG_CONFUSED,
     UNIT_FLAG_FLEEING,
 };
+use benilla_session::net::ObjectStore;
 
 use super::{PetBar, PetUnit};
 

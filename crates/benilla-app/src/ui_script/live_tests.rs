@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use super::live::UiEvents;
 use crate::net::handlers::{dispatch, NetHandlerApp};
-use crate::net::{GuidIndex, ObjectStore, SelfPlayer};
+use benilla_session::net::{GuidIndex, ObjectStore, SelfPlayer};
 
 const ME: u64 = 0x10;
 const TAXI: u32 = 1 << 20;
@@ -65,7 +65,11 @@ fn app() -> App {
     let store = ObjectFields::from_pairs(&[PLAYER_TYPE]).into_created(ObjectType::Player);
     let me = app
         .world_mut()
-        .spawn((crate::net::Guid(ME), ObjectStore(store), SelfPlayer))
+        .spawn((
+            benilla_session::net::Guid(ME),
+            ObjectStore(store),
+            SelfPlayer,
+        ))
         .id();
     app.insert_resource(GuidIndex([(ME, me)].into()));
     let mut script = UiScript::new().unwrap();
@@ -1054,8 +1058,8 @@ fn the_live_view_has_no_conflicting_access() {
 
 #[test]
 fn batch5_live_verbs_wire_to_world_state_and_commands() {
-    use crate::net::{ClientCommand, NetCommands, SelfGuid};
     use benilla_protocol::field::FIELD_PLAYER_FLAGS;
+    use benilla_session::net::{ClientCommand, NetCommands, SelfGuid};
 
     let mut app = App::new();
     app.add_plugins(MinimalPlugins);
@@ -1077,7 +1081,7 @@ fn batch5_live_verbs_wire_to_world_state_and_commands() {
     let me = app
         .world_mut()
         .spawn((
-            crate::net::Guid(ME),
+            benilla_session::net::Guid(ME),
             ObjectStore(store),
             SelfPlayer,
             crate::creature_anim::MovementState {
@@ -1091,7 +1095,7 @@ fn batch5_live_verbs_wire_to_world_state_and_commands() {
     let other = app
         .world_mut()
         .spawn((
-            crate::net::Guid(other_guid),
+            benilla_session::net::Guid(other_guid),
             ObjectStore(other_store),
             crate::net::RemoteMotion::for_test(4.5, -0.4),
         ))

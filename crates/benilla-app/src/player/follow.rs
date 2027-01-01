@@ -16,7 +16,7 @@ use std::f32::consts::PI;
 
 use bevy::prelude::*;
 
-use crate::net::{Embodied, GuidIndex, ObjectStore, UnitSpeeds};
+use benilla_session::net::{Embodied, GuidIndex, ObjectStore, UnitSpeeds};
 
 use super::approach::{self, Approach};
 use super::camera::CameraControl;
@@ -127,7 +127,12 @@ pub(super) struct FollowInput<'w, 's> {
     /// The world's mouse buttons and the turn channel, current.
     rig: Res<'w, CameraControl>,
     /// The mover's descriptor block, for the cancel terms that are state: health and stun.
-    mover: Query<'w, 's, &'static crate::net::ObjectStore, With<crate::net::Embodied>>,
+    mover: Query<
+        'w,
+        's,
+        &'static benilla_session::net::ObjectStore,
+        With<benilla_session::net::Embodied>,
+    >,
     /// The active player's mode word, for the far-sight term.
     mode: Option<Res<'w, crate::auto_combat::CombatModeFlags>>,
     /// What the mover's vehicle refuses it.
@@ -429,8 +434,8 @@ mod tests {
                 ..Default::default()
             });
             w.spawn((
-                crate::net::Embodied,
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::Embodied,
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_UNIT_HEALTH,
                     100,
                 )])),

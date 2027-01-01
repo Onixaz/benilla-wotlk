@@ -30,14 +30,14 @@ fn feedable_pet(
 
 /// Whether `store` has the unit type mask (`0x8`, `0x51be5e`); absent `FIELD_OBJECT_TYPE` in
 /// minimal fixtures defaults to true.
-fn is_unit_store(store: &crate::net::ObjectStore) -> bool {
+fn is_unit_store(store: &benilla_session::net::ObjectStore) -> bool {
     let mask = store.0.type_mask();
     mask == 0 || mask & 0x8 != 0
 }
 
 /// Whether `store` has the player type mask (`0x10`, `0x51be6a`, `0x52754e`); absent
 /// `FIELD_OBJECT_TYPE` falls back to the guid's player tag.
-fn is_player_store(store: &crate::net::ObjectStore, guid: u64) -> bool {
+fn is_player_store(store: &benilla_session::net::ObjectStore, guid: u64) -> bool {
     let mask = store.0.type_mask();
     if mask != 0 {
         mask & 0x10 != 0
@@ -76,7 +76,7 @@ fn clicked_unit(
 struct TradeDropCtx<'w> {
     trade: Option<Res<'w, crate::ui_trade::TradeSession>>,
     factions: Option<Res<'w, crate::target::ring::Factions>>,
-    reputations: Option<Res<'w, crate::net::Reputations>>,
+    reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     group: Option<Res<'w, crate::ui_party::GroupState>>,
     items: Option<Res<'w, crate::items::Items>>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
@@ -84,7 +84,11 @@ struct TradeDropCtx<'w> {
 }
 
 impl TradeDropCtx<'_> {
-    fn cooperates(&self, target: &crate::net::ObjectStore, own: &crate::net::ObjectStore) -> bool {
+    fn cooperates(
+        &self,
+        target: &benilla_session::net::ObjectStore,
+        own: &benilla_session::net::ObjectStore,
+    ) -> bool {
         let (no_rep, no_group) = Default::default();
         crate::target::ring::cooperates_with_player(
             self.factions.as_deref(),
@@ -100,8 +104,8 @@ impl TradeDropCtx<'_> {
         &self,
         item_guid: u64,
         self_guid: u64,
-        index: &crate::net::GuidIndex,
-        stores: &Query<&crate::net::ObjectStore>,
+        index: &benilla_session::net::GuidIndex,
+        stores: &Query<&benilla_session::net::ObjectStore>,
     ) -> benilla_ui::script::TradeItemFacts {
         let fields = index
             .0
@@ -141,9 +145,15 @@ fn drop_unit_leg(
     In(token): In<String>,
     script: NonSend<benilla_ui::script::UiScript>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
-    self_q: Query<(&crate::net::Guid, &crate::net::ObjectStore), With<crate::net::SelfPlayer>>,
-    stores: Query<&crate::net::ObjectStore>,
-    index: Res<crate::net::GuidIndex>,
+    self_q: Query<
+        (
+            &benilla_session::net::Guid,
+            &benilla_session::net::ObjectStore,
+        ),
+        With<benilla_session::net::SelfPlayer>,
+    >,
+    stores: Query<&benilla_session::net::ObjectStore>,
+    index: Res<benilla_session::net::GuidIndex>,
     pet_bar: Option<Res<crate::ui_pet::PetBar>>,
     learned: Res<super::LearnedAbilities>,
     tokens: crate::ui_unit::UnitTokens,
@@ -231,9 +241,15 @@ fn world_click_unit_leg(
     In(target_guid): In<u64>,
     script: NonSend<benilla_ui::script::UiScript>,
     mut ui: ResMut<crate::ui_script::live::UiEvents>,
-    self_q: Query<(&crate::net::Guid, &crate::net::ObjectStore), With<crate::net::SelfPlayer>>,
-    stores: Query<&crate::net::ObjectStore>,
-    index: Res<crate::net::GuidIndex>,
+    self_q: Query<
+        (
+            &benilla_session::net::Guid,
+            &benilla_session::net::ObjectStore,
+        ),
+        With<benilla_session::net::SelfPlayer>,
+    >,
+    stores: Query<&benilla_session::net::ObjectStore>,
+    index: Res<benilla_session::net::GuidIndex>,
     pet_bar: Option<Res<crate::ui_pet::PetBar>>,
     learned: Res<super::LearnedAbilities>,
     ctx: TradeDropCtx,
@@ -322,7 +338,7 @@ fn world_click_unit_leg(
 
 /// Shared Feed Pet validator and send (`0x80dcf0`).
 fn try_feed_pet(
-    pet_store: &crate::net::ObjectStore,
+    pet_store: &benilla_session::net::ObjectStore,
     self_guid: u64,
     item_guid: u64,
     learned: &super::LearnedAbilities,
@@ -412,7 +428,7 @@ mod tests {
     /// bag items (unbound, bound, non-empty bag, equipped empty bag), and a VM capturing errors.
     struct DropHarness {
         app: App,
-        rx: crossbeam_channel::Receiver<crate::net::ClientCommand>,
+        rx: crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
     }
 
     const ME: u64 = 0x10;
@@ -434,7 +450,7 @@ mod tests {
 
             let mut app = crate::game_plugins::schedule_tests::headless_client();
             let (tx, rx) = crossbeam_channel::unbounded();
-            app.insert_resource(crate::net::NetCommands(tx));
+            app.insert_resource(benilla_session::net::NetCommands(tx));
             let factions = benilla_formats::FactionCatalog::from_rows(
                 HashMap::from([
                     (
@@ -486,16 +502,16 @@ mod tests {
             ];
             let me = world
                 .spawn((
-                    crate::net::SelfPlayer,
-                    crate::net::Guid(ME),
-                    crate::net::ObjectStore(ObjectFields::from_pairs(&pairs)),
+                    benilla_session::net::SelfPlayer,
+                    benilla_session::net::Guid(ME),
+                    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&pairs)),
                 ))
                 .id();
             pairs.clear();
             let ally = world
                 .spawn((
-                    crate::net::Guid(ALLY),
-                    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    benilla_session::net::Guid(ALLY),
+                    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (FIELD_OBJECT_TYPE, 0x19),
                         (FIELD_UNIT_HEALTH, 100),
                         (FIELD_UNIT_FACTIONTEMPLATE, 1),
@@ -504,8 +520,8 @@ mod tests {
                 .id();
             let other = world
                 .spawn((
-                    crate::net::Guid(OTHER),
-                    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    benilla_session::net::Guid(OTHER),
+                    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (FIELD_OBJECT_TYPE, 0x19),
                         (FIELD_UNIT_HEALTH, 100),
                         (FIELD_UNIT_FACTIONTEMPLATE, 1),
@@ -514,8 +530,8 @@ mod tests {
                 .id();
             let enemy = world
                 .spawn((
-                    crate::net::Guid(ENEMY),
-                    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    benilla_session::net::Guid(ENEMY),
+                    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (FIELD_OBJECT_TYPE, 0x19),
                         (FIELD_UNIT_HEALTH, 100),
                         (FIELD_UNIT_FACTIONTEMPLATE, 2),
@@ -524,8 +540,8 @@ mod tests {
                 .id();
             let unbound = world
                 .spawn((
-                    crate::net::Guid(UNBOUND_GUID),
-                    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    benilla_session::net::Guid(UNBOUND_GUID),
+                    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (FIELD_OBJECT_TYPE, 0x3),
                         (FIELD_OBJECT_ENTRY, 5001),
                         (FIELD_ITEM_FLAGS, 0),
@@ -534,8 +550,8 @@ mod tests {
                 .id();
             let bound = world
                 .spawn((
-                    crate::net::Guid(BOUND_GUID),
-                    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    benilla_session::net::Guid(BOUND_GUID),
+                    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (FIELD_OBJECT_TYPE, 0x3),
                         (FIELD_OBJECT_ENTRY, 5002),
                         (FIELD_ITEM_FLAGS, 1),
@@ -544,14 +560,17 @@ mod tests {
                 .id();
             let inner = world
                 .spawn((
-                    crate::net::Guid(INNER_GUID),
-                    crate::net::ObjectStore(ObjectFields::from_pairs(&[(FIELD_OBJECT_TYPE, 0x3)])),
+                    benilla_session::net::Guid(INNER_GUID),
+                    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[(
+                        FIELD_OBJECT_TYPE,
+                        0x3,
+                    )])),
                 ))
                 .id();
             let full_bag = world
                 .spawn((
-                    crate::net::Guid(FULL_BAG_GUID),
-                    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    benilla_session::net::Guid(FULL_BAG_GUID),
+                    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (FIELD_OBJECT_TYPE, 0x7),
                         (FIELD_OBJECT_ENTRY, 5003),
                         (FIELD_CONTAINER_NUM_SLOTS, 4),
@@ -562,8 +581,8 @@ mod tests {
                 .id();
             let worn_bag = world
                 .spawn((
-                    crate::net::Guid(WORN_BAG_GUID),
-                    crate::net::ObjectStore(ObjectFields::from_pairs(&[
+                    benilla_session::net::Guid(WORN_BAG_GUID),
+                    benilla_session::net::ObjectStore(ObjectFields::from_pairs(&[
                         (FIELD_OBJECT_TYPE, 0x7),
                         (FIELD_OBJECT_ENTRY, 5004),
                         (FIELD_CONTAINER_NUM_SLOTS, 4),
@@ -571,9 +590,9 @@ mod tests {
                 ))
                 .id();
 
-            world.resource_mut::<crate::net::SelfGuid>().0 = Some(ME);
+            world.resource_mut::<benilla_session::net::SelfGuid>().0 = Some(ME);
             {
-                let idx = &mut world.resource_mut::<crate::net::GuidIndex>().0;
+                let idx = &mut world.resource_mut::<benilla_session::net::GuidIndex>().0;
                 idx.insert(ME, me);
                 idx.insert(ALLY, ally);
                 idx.insert(OTHER, other);
@@ -680,7 +699,7 @@ mod tests {
 
         fn select(&mut self, guid: u64) {
             let world = self.app.world_mut();
-            let entity = world.resource::<crate::net::GuidIndex>().0[&guid];
+            let entity = world.resource::<benilla_session::net::GuidIndex>().0[&guid];
             *world.resource_mut::<crate::target::Selection>() = crate::target::Selection {
                 target: Some(entity),
                 guid: Some(guid),
@@ -710,13 +729,13 @@ mod tests {
                 .unwrap()
         }
 
-        fn sent(&self) -> Vec<crate::net::ClientCommand> {
+        fn sent(&self) -> Vec<benilla_session::net::ClientCommand> {
             self.rx.try_iter().collect()
         }
 
         fn click_player(&mut self, guid: u64) {
             let world = self.app.world_mut();
-            let entity = world.resource::<crate::net::GuidIndex>().0[&guid];
+            let entity = world.resource::<benilla_session::net::GuidIndex>().0[&guid];
             let mut pick = crate::target::PressPick::default();
             pick.hovered.target = Some(entity);
             pick.hovered.guid = Some(guid);
@@ -772,7 +791,7 @@ mod tests {
         assert!(
             h.sent()
                 .iter()
-                .any(|c| matches!(c, crate::net::ClientCommand::AutoEquipItem { .. })),
+                .any(|c| matches!(c, benilla_session::net::ClientCommand::AutoEquipItem { .. })),
             "CMSG_AUTOEQUIP_ITEM sent inside the call"
         );
         // Unlock bag 0 slot 1 for subsequent legs.
@@ -797,7 +816,7 @@ mod tests {
         h.select(ALLY);
         h.lua(r#"PickupContainerItem(0, 1) DropItemOnUnit("target")"#);
         assert!(h.sent().iter().any(
-            |c| matches!(c, crate::net::ClientCommand::InitiateTrade { target } if *target == ALLY)
+            |c| matches!(c, benilla_session::net::ClientCommand::InitiateTrade { target } if *target == ALLY)
         ));
         assert_eq!(
             crate::ui_action::take_lines_in_turn(),
@@ -818,7 +837,7 @@ mod tests {
         assert!(
             h.sent().iter().any(|c| matches!(
                 c,
-                crate::net::ClientCommand::SetTradeItem { trade_slot: 0, .. }
+                benilla_session::net::ClientCommand::SetTradeItem { trade_slot: 0, .. }
             )),
             "item offered into slot 1 at OPEN_WINDOW"
         );
@@ -846,7 +865,7 @@ mod tests {
         h.lua(r#"DropItemOnUnit("target")"#);
         assert!(h.sent().iter().any(|c| matches!(
             c,
-            crate::net::ClientCommand::SetTradeItem { trade_slot: 6, .. }
+            benilla_session::net::ClientCommand::SetTradeItem { trade_slot: 6, .. }
         )));
         let evs = h.events();
         assert!(evs
@@ -886,9 +905,9 @@ mod tests {
         h.lua("PickupContainerItem(0, 1)");
         {
             let world = h.app.world_mut();
-            let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+            let me = world.resource::<benilla_session::net::GuidIndex>().0[&ME];
             world
-                .get_mut::<crate::net::ObjectStore>(me)
+                .get_mut::<benilla_session::net::ObjectStore>(me)
                 .unwrap()
                 .0
                 .merge(benilla_protocol::ObjectFields::from_pairs(&[(
@@ -901,9 +920,9 @@ mod tests {
         assert!(h.sent().is_empty());
         {
             let world = h.app.world_mut();
-            let me = world.resource::<crate::net::GuidIndex>().0[&ME];
+            let me = world.resource::<benilla_session::net::GuidIndex>().0[&ME];
             world
-                .get_mut::<crate::net::ObjectStore>(me)
+                .get_mut::<benilla_session::net::ObjectStore>(me)
                 .unwrap()
                 .0
                 .merge(benilla_protocol::ObjectFields::from_pairs(&[(
@@ -922,7 +941,7 @@ mod tests {
         h.lua("ClearCursor() PickupPlayerMoney(125)");
         h.click_player(ALLY);
         assert!(h.sent().iter().any(
-            |c| matches!(c, crate::net::ClientCommand::InitiateTrade { target } if *target == ALLY)
+            |c| matches!(c, benilla_session::net::ClientCommand::InitiateTrade { target } if *target == ALLY)
         ));
         assert_eq!(
             crate::ui_action::take_lines_in_turn(),
@@ -930,9 +949,10 @@ mod tests {
         );
         h.open_window();
         assert!(
-            h.sent()
-                .iter()
-                .any(|c| matches!(c, crate::net::ClientCommand::SetTradeGold { copper: 125 })),
+            h.sent().iter().any(|c| matches!(
+                c,
+                benilla_session::net::ClientCommand::SetTradeGold { copper: 125 }
+            )),
             "held coins folded into the new trade offer"
         );
         let evs = h.events();
@@ -949,7 +969,7 @@ mod tests {
         h.click_player(ALLY);
         assert!(h.sent().iter().any(|c| matches!(
             c,
-            crate::net::ClientCommand::SetTradeItem { trade_slot: 0, .. }
+            benilla_session::net::ClientCommand::SetTradeItem { trade_slot: 0, .. }
         )));
         assert!(h
             .app
@@ -970,7 +990,7 @@ mod tests {
         h.advance_time(1000);
         h.click_player(ALLY);
         assert!(h.sent().iter().any(
-            |c| matches!(c, crate::net::ClientCommand::InitiateTrade { target } if *target == ALLY)
+            |c| matches!(c, benilla_session::net::ClientCommand::InitiateTrade { target } if *target == ALLY)
         ));
     }
 }

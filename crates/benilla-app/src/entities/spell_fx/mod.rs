@@ -1266,8 +1266,8 @@ pub(super) fn tend_world_plants(
     mut plants: Query<(Entity, &WorldPlantFx, &mut Transform)>,
     owners: Query<(
         &GlobalTransform,
-        Option<&crate::net::NetEntity>,
-        Option<&crate::net::ObjectStore>,
+        Option<&benilla_session::net::NetEntity>,
+        Option<&benilla_session::net::ObjectStore>,
     )>,
     sizes: crate::entities::effect_size::EffectSizes,
 ) {
@@ -1746,8 +1746,8 @@ pub(super) struct HangFx<'w, 's> {
             Option<&'static mut benilla_world::rig_anim::RigPose>,
             &'static GlobalTransform,
             Has<crate::entities::VisualAttached>,
-            Option<&'static crate::net::NetEntity>,
-            Option<&'static crate::net::ObjectStore>,
+            Option<&'static benilla_session::net::NetEntity>,
+            Option<&'static benilla_session::net::ObjectStore>,
         ),
     >,
     fx: Option<ResMut<'w, SpellFx>>,

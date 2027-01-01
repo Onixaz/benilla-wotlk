@@ -5,7 +5,7 @@
 use super::*;
 use crate::creature_anim::{AnimSoundEvent, KeyEffects, SpellVisuals};
 use crate::entities::spell_fx::{FxAttached, SpellFx};
-use crate::net::NetEntity;
+use benilla_session::net::NetEntity;
 
 const SWING: u16 = 16;
 const DODGE: u16 = 30;

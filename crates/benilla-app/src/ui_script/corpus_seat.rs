@@ -15,7 +15,7 @@ pub(super) fn item_link(color: &str, item_id: u32, name: &str) -> String {
 }
 
 /// A roster with a pending pick, for [`super::seat_from_roster`] itself to seat.
-pub(super) fn roster() -> crate::char_select::Roster {
+pub(super) fn roster() -> benilla_session::char_select::Roster {
     let row = benilla_protocol::Character {
         guid: 7,
         name: "Harness".into(),
@@ -43,7 +43,7 @@ pub(super) fn roster() -> crate::char_select::Roster {
         pet_level: 0,
         pet_family: 0,
     };
-    crate::char_select::Roster::with_pending_pick(vec![row], 7)
+    benilla_session::char_select::Roster::with_pending_pick(vec![row], 7)
 }
 
 /// The `"player"` snapshot the self descriptor builds: the

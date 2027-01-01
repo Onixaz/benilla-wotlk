@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 
 use crate::creature_anim::{CastEvent, CastEventKind, Casting, PlaySeq};
-use crate::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid};
 use crate::ui_action::Spells;
+use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, SelfGuid};
 
 /// The pending-spell list (`[0xaf5254]`): a record per sent attempt keyed by count, spell and caster, released by its answer alone (`0x805180`, `0x809af0`, `0x809c70`, `0x806200`) or the teardown (`0x807526`).
 #[derive(Resource, Default)]
@@ -217,7 +217,7 @@ pub(crate) fn cancel_records(
 ) {
     let active = world.get_resource::<SelfGuid>().and_then(|g| g.0);
     let controlled = world
-        .query_filtered::<&crate::net::ObjectStore, With<crate::net::SelfPlayer>>()
+        .query_filtered::<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>()
         .iter(world)
         .next()
         .and_then(|s| s.0.unit_pet_guid());
@@ -238,8 +238,8 @@ pub(crate) fn cancel_records(
                         let mods = world.get_resource::<crate::spell::SpellModifiers>();
                         let level = crate::spell::unit_spell_level(
                             def,
-                            world.get::<crate::net::ObjectStore>(e),
-                            world.get::<crate::net::SelfPlayer>(e).is_some(),
+                            world.get::<benilla_session::net::ObjectStore>(e),
+                            world.get::<benilla_session::net::SelfPlayer>(e).is_some(),
                             world
                                 .get_resource::<crate::ui_spellbook::SkillLines>()
                                 .map(|s| &*s.catalog),
@@ -853,7 +853,7 @@ pub(crate) struct SelfCancel<'w, 's> {
     // The cast-time test's spell rank: the skill lines and the worn weapons' templates.
     skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
     items: Option<Res<'w, crate::items::Items>>,
-    stores: Query<'w, 's, &'static crate::net::ObjectStore>,
+    stores: Query<'w, 's, &'static benilla_session::net::ObjectStore>,
     net: Res<'w, NetCommands>,
     self_guid: Res<'w, SelfGuid>,
     index: Res<'w, GuidIndex>,
@@ -926,7 +926,7 @@ impl SelfCancel<'_, '_> {
         // Esc stops one thing, auto-repeat first.
         let esc = by == CancelBy::Esc;
         let esc = if esc && auto_repeat.0.is_some() {
-            if *crate::net::CAST_TRACE {
+            if *benilla_session::net::CAST_TRACE {
                 info!("cast-trace: LOCAL auto-repeat self-cancel (esc), CMSG_CANCEL_AUTO_REPEAT_SPELL");
             }
             crate::creature_anim::cancel_auto_repeat_local(
@@ -964,7 +964,7 @@ impl SelfCancel<'_, '_> {
                     spell_id,
                 )
             {
-                if *crate::net::CAST_TRACE {
+                if *benilla_session::net::CAST_TRACE {
                     info!("cast-trace: LOCAL self-cancel — {slot:?} ({by:?}), CMSG_CANCEL_CAST");
                 }
                 // The cancel names the cancelled record's own count (`0x8062de`).
@@ -1093,7 +1093,7 @@ impl SelfCancel<'_, '_> {
                     |d| d.channel_interrupt_flags & CHANNEL_INTERRUPT_MOVING != 0,
                     spell_id,
                 ) {
-                    if *crate::net::CAST_TRACE {
+                    if *benilla_session::net::CAST_TRACE {
                         info!("cast-trace: LOCAL channel self-cancel — spell {spell_id}, CMSG_CANCEL_CHANNELLING");
                     }
                     let _ = net.0.send(ClientCommand::CancelChannelling { spell_id });
@@ -1304,7 +1304,7 @@ mod tests {
                     listed: true,
                     hidden: false,
                 },
-                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
                     benilla_protocol::field::FIELD_OBJECT_TYPE,
                     0x9,
                 )])),
@@ -1499,7 +1499,9 @@ mod tests {
                 benilla_protocol::field::FIELD_UNIT_LEVEL,
                 80,
             )]);
-            world.entity_mut(unit).insert(crate::net::ObjectStore(pet));
+            world
+                .entity_mut(unit)
+                .insert(benilla_session::net::ObjectStore(pet));
             let record = PendingRecord {
                 pet: true,
                 ..PendingRecord::player(CLAW, 4, PET)
@@ -1554,8 +1556,8 @@ mod tests {
     mod local_cancel {
         use super::*;
         use crate::creature_anim::PlaySeq;
-        use crate::net::{Guid, GuidIndex, NetCommands, SelfGuid, SelfPlayer};
         use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_session::net::{Guid, GuidIndex, NetCommands, SelfGuid, SelfPlayer};
         use benilla_ui::script::{ScriptCall, UiScript};
         use bevy::ecs::system::RunSystemOnce;
         use std::collections::HashMap;
@@ -1581,7 +1583,10 @@ mod tests {
 
         fn harness(
             displays: HashMap<u32, SpellDisplay>,
-        ) -> (App, crossbeam_channel::Receiver<crate::net::ClientCommand>) {
+        ) -> (
+            App,
+            crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+        ) {
             let (tx, rx) = crossbeam_channel::unbounded();
             let mut app = App::new();
             app.add_message::<CastEvent>()
@@ -1652,7 +1657,7 @@ mod tests {
                     .unwrap();
                 let sent = rx
                     .try_iter()
-                    .any(|c| matches!(c, crate::net::ClientCommand::CancelCast { .. }));
+                    .any(|c| matches!(c, benilla_session::net::ClientCommand::CancelCast { .. }));
                 assert_eq!(sent, sends, "known {known}");
                 assert!(!app.world().resource::<PendingCast>().in_flight());
             }
@@ -1695,7 +1700,7 @@ mod tests {
                 let me = app.world().resource::<GuidIndex>().0[&10];
                 app.world_mut()
                     .entity_mut(me)
-                    .insert(crate::net::ObjectStore(fields));
+                    .insert(benilla_session::net::ObjectStore(fields));
                 app.world_mut()
                     .resource_mut::<PendingCast>()
                     .arm(FIREBALL, 1);
@@ -1707,7 +1712,7 @@ mod tests {
                     .unwrap();
                 let sent = rx
                     .try_iter()
-                    .any(|c| matches!(c, crate::net::ClientCommand::CancelCast { .. }));
+                    .any(|c| matches!(c, benilla_session::net::ClientCommand::CancelCast { .. }));
                 assert_eq!(sent, sends, "level {level}, rank {rank}");
             }
         }
@@ -1840,7 +1845,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: FIREBALL,
                         ..
                     })
@@ -1904,7 +1909,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: FIREBALL,
                         ..
                     })
@@ -1930,7 +1935,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: FIREBALL,
                         ..
                     })
@@ -2008,7 +2013,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelAutoRepeat)
+                    Ok(benilla_session::net::ClientCommand::CancelAutoRepeat)
                 ),
                 "the auto-repeat cancel ships first — the reference's priority branch"
             );
@@ -2031,7 +2036,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: FIREBALL,
                         ..
                     })
@@ -2168,7 +2173,7 @@ mod tests {
                 .unwrap();
             assert!(matches!(
                 rx.try_recv(),
-                Ok(crate::net::ClientCommand::CancelCast {
+                Ok(benilla_session::net::ClientCommand::CancelCast {
                     spell_id: FIREBALL,
                     ..
                 })
@@ -2211,7 +2216,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: HEROIC_STRIKE,
                         ..
                     })
@@ -2273,7 +2278,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelCast {
+                    Ok(benilla_session::net::ClientCommand::CancelCast {
                         spell_id: FIREBALL,
                         ..
                     })
@@ -2296,7 +2301,7 @@ mod tests {
             apply_stops(&mut app);
             assert!(matches!(
                 rx.try_recv(),
-                Ok(crate::net::ClientCommand::CancelCast {
+                Ok(benilla_session::net::ClientCommand::CancelCast {
                     spell_id: HEROIC_STRIKE,
                     ..
                 })
@@ -2324,7 +2329,7 @@ mod tests {
             assert!(
                 matches!(
                     rx.try_recv(),
-                    Ok(crate::net::ClientCommand::CancelChannelling {
+                    Ok(benilla_session::net::ClientCommand::CancelChannelling {
                         spell_id: ARCANE_MISSILES
                     })
                 ),

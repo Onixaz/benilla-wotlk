@@ -34,9 +34,9 @@ use benilla_formats::{CinematicCatalog, CinematicPath};
 use benilla_world::view::WorldCamera;
 use bevy::prelude::*;
 
-use crate::char_select::ClientState;
 use crate::loading_screen::LoadingScreen;
-use crate::net::{ClientCommand, NetCommands};
+use benilla_session::char_select::ClientState;
+use benilla_session::net::{ClientCommand, NetCommands};
 
 /// Both cinematic DBCs, read once at startup.
 #[derive(Resource, Default)]
@@ -744,7 +744,7 @@ fn ack(net: Option<&NetCommands>) {
 #[cfg(test)]
 mod ack_ledger {
     use super::*;
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
 
     fn wire() -> (NetCommands, crossbeam_channel::Receiver<ClientCommand>) {
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -887,7 +887,7 @@ mod ack_ledger {
 #[cfg(test)]
 mod settling_under_black {
     use super::*;
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
     use benilla_world::terrain_stream::WorldLoadProgress;
 
     fn wire() -> (NetCommands, crossbeam_channel::Receiver<ClientCommand>) {
@@ -1454,7 +1454,10 @@ mod trigger_turn {
             assert_eq!(seen, ["CINEMATIC_START 1", "CINEMATIC_STOP 1"], "{id}");
             let sent: Vec<_> = rx.try_iter().collect();
             assert!(
-                matches!(sent[..], [crate::net::ClientCommand::CompleteCinematic]),
+                matches!(
+                    sent[..],
+                    [benilla_session::net::ClientCommand::CompleteCinematic]
+                ),
                 "{id}: one completion"
             );
             let cine = world.resource::<Cinematic>();

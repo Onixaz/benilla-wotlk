@@ -905,10 +905,10 @@ fn flagged_friendly_player_plate_is_green() {
 /// `UnitSelectionColor` (`TargetFrame.lua:268`), the palette's green for any friendly rank.
 #[test]
 fn an_exalted_npc_target_reads_revered_and_its_plate_is_green() {
-    use crate::net::ObjectStore;
     use crate::target::{human_warrior_fields, stormwind_fixture};
     use benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE;
     use benilla_protocol::ObjectFields;
+    use benilla_session::net::ObjectStore;
 
     let data = benilla_formats::wow_data_or_skip!();
     let mut chain = benilla_formats::open_chain(&data).expect("open chain");

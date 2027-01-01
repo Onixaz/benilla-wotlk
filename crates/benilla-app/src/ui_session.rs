@@ -6,7 +6,7 @@
 
 use bevy::prelude::*;
 
-use crate::net::{GuidIndex, ObjectStore, SelfPlayer};
+use benilla_session::net::{GuidIndex, ObjectStore, SelfPlayer};
 
 /// Owns [`InteractTarget`] and its watchdog.
 pub(crate) struct UiSessionPlugin;
@@ -82,7 +82,7 @@ fn interact_watch_step(
     me: Query<(Entity, &Transform, Option<&ObjectStore>), With<SelfPlayer>>,
     objects: Query<(&Transform, Option<&ObjectStore>)>,
     factions: Option<Res<crate::target::Factions>>,
-    reputations: Option<Res<crate::net::Reputations>>,
+    reputations: Option<Res<benilla_session::net::Reputations>>,
     party: Option<Res<crate::ui_party::GroupState>>,
     go_range: crate::target::use_range::GoUseRange,
 ) -> Option<u64> {
@@ -96,7 +96,7 @@ fn interact_watch_step(
         (Some((tf, store)), Some((me_entity, me_tf, me_store))) => {
             let dist_sq = tf.translation.distance_squared(me_tf.translation);
             if benilla_protocol::guid::is_gameobject(guid) {
-                let empty = crate::net::Reputations::default();
+                let empty = benilla_session::net::Reputations::default();
                 let creator = store
                     .and_then(|s| s.0.gameobject_created_by())
                     .and_then(|g| index.0.get(&g))
@@ -117,7 +117,7 @@ fn interact_watch_step(
             } else {
                 let refused = if benilla_protocol::guid::is_player(guid) {
                     // `0x51feba` -> `0x729b30`: the full cooperation test on the interact target.
-                    let empty = crate::net::Reputations::default();
+                    let empty = benilla_session::net::Reputations::default();
                     Some(me_entity) != object
                         && !crate::target::ring::cooperates_with_player(
                             factions.as_deref(),
@@ -128,7 +128,7 @@ fn interact_watch_step(
                             true,
                         )
                 } else if store.is_some_and(|s| s.0.is_unit()) {
-                    let empty = crate::net::Reputations::default();
+                    let empty = benilla_session::net::Reputations::default();
                     !crate::target::can_interact(
                         store,
                         factions.as_deref(),

@@ -4,6 +4,7 @@
 //! on 9.75 % of colours, as in the reference: in and out use different quantizers (round-half-up,
 //! then floor), so reading back and setting ratchets a channel down; see [`ColorSelectState`].
 
+use crate::script::binding_abi::as_f32;
 use mlua::{Lua, Table, Value};
 
 use super::object::{draw_layer_from_str, frame_handle_of};
@@ -151,12 +152,12 @@ fn install_slot_texture(
                     Value::Number(_) | Value::Integer(_) => {
                         data.texture = None;
                         data.fill = Some([
-                            num_f32(&a1),
-                            num_f32(&a2),
-                            num_f32(&a3),
+                            as_f32(&a1),
+                            as_f32(&a2),
+                            as_f32(&a3),
                             match &a4 {
                                 Value::Nil => 1.0,
-                                v => num_f32(v),
+                                v => as_f32(v),
                             },
                         ]);
                     }
@@ -182,14 +183,6 @@ fn install_slot_texture(
         })?,
     )?;
     Ok(())
-}
-
-fn num_f32(v: &Value) -> f32 {
-    match v {
-        Value::Number(n) => *n as f32,
-        Value::Integer(i) => *i as f32,
-        _ => 0.0,
-    }
 }
 
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {

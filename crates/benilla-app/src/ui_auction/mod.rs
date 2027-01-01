@@ -19,9 +19,9 @@ use benilla_ui::script::{
 use crate::entities::ItemDisplays;
 use crate::items::Items;
 use crate::names::NameCache;
-use crate::net::{ClientCommand, NetCommands, SelfPlayer};
 use crate::ui_script::live::UiEvents;
 use crate::ui_session::NpcSession;
+use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
 
 mod net;
 
@@ -317,7 +317,7 @@ pub(crate) struct AuctionLookups<'w, 's> {
     props: Option<Res<'w, crate::items::RandomProperties>>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
     houses: Option<Res<'w, AuctionHouses>>,
-    self_q: Query<'w, 's, &'static crate::net::Guid, With<SelfPlayer>>,
+    self_q: Query<'w, 's, &'static benilla_session::net::Guid, With<SelfPlayer>>,
 }
 
 impl AuctionLookups<'_, '_> {
@@ -921,7 +921,7 @@ impl Plugin for UiAuctionPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
         app.init_resource::<AuctionOpen>().add_systems(
-            OnEnter(crate::char_select::ClientState::InWorld),
+            OnEnter(benilla_session::char_select::ClientState::InWorld),
             // A game start runs the house's init (`0x52b832` -> `0x5a0ba0`).
             |mut auction: ResMut<AuctionOpen>| auction.initialize_game(),
         );

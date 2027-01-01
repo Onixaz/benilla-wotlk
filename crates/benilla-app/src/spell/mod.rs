@@ -7,7 +7,7 @@
 
 use bevy::prelude::*;
 
-use crate::char_select::ClientState;
+use benilla_session::char_select::ClientState;
 
 #[cfg(test)]
 mod aura_state_waiver_tests;
@@ -168,7 +168,7 @@ impl Plugin for SpellPlugin {
 /// hops spell to SkillLineAbility line, then reads that line's `PLAYER_SKILL_INFO` slot. Every
 /// missing input reads 0, like the reference's null paths.
 pub(crate) fn spell_skill_value(
-    me: Option<&crate::net::ObjectStore>,
+    me: Option<&benilla_session::net::ObjectStore>,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
     spell_id: u32,
 ) -> u32 {
@@ -181,7 +181,7 @@ pub(crate) fn spell_skill_value(
 
 /// The player's race and class bytes, which the ability lookup (`0x812410`) keys on; 0/0 before the
 /// descriptor.
-pub(crate) fn race_class(me: Option<&crate::net::ObjectStore>) -> (u8, u8) {
+pub(crate) fn race_class(me: Option<&benilla_session::net::ObjectStore>) -> (u8, u8) {
     me.map_or((0, 0), |s| {
         (s.0.unit_race().unwrap_or(0), s.0.unit_class().unwrap_or(0))
     })
@@ -189,7 +189,7 @@ pub(crate) fn race_class(me: Option<&crate::net::ObjectStore>) -> (u8, u8) {
 
 /// The player's skill in `line`, [`spell_skill_value`]'s second half: 0 without a player or a
 /// slot for it.
-pub(crate) fn skill_line_value(me: Option<&crate::net::ObjectStore>, line: u32) -> u32 {
+pub(crate) fn skill_line_value(me: Option<&benilla_session::net::ObjectStore>, line: u32) -> u32 {
     let Some(store) = me else { return 0 };
     line_skill_value(
         (0..benilla_protocol::messages::PLAYER_SKILL_SLOTS)
@@ -222,7 +222,7 @@ pub(crate) type SkillSnapshot =
     [(u16, u32); benilla_protocol::messages::PLAYER_SKILL_SLOTS as usize];
 
 /// The [`SkillSnapshot`] of the player; all zeros without one.
-pub(crate) fn skill_snapshot(me: Option<&crate::net::ObjectStore>) -> SkillSnapshot {
+pub(crate) fn skill_snapshot(me: Option<&benilla_session::net::ObjectStore>) -> SkillSnapshot {
     std::array::from_fn(|slot| {
         me.and_then(|s| s.0.player_skill(slot as u8))
             .map_or((0, 0), |s| {
@@ -258,7 +258,7 @@ impl CastTimeCaster {
     pub(crate) fn gather<'a>(
         level: u32,
         is_pet: bool,
-        player: Option<&crate::net::ObjectStore>,
+        player: Option<&benilla_session::net::ObjectStore>,
         lookup: &dyn Fn(u64) -> Option<&'a benilla_protocol::ObjectFields>,
         items: Option<&crate::items::Items>,
     ) -> Self {
@@ -323,7 +323,7 @@ pub(crate) fn ranged_cast_facts<'a>(
 pub(crate) fn rank_spell<'a>(
     def: &'a benilla_formats::SpellDisplay,
     spell_id: u32,
-    player: &crate::net::ObjectStore,
+    player: &benilla_session::net::ObjectStore,
     catalog: &'a benilla_formats::SpellCatalog,
     items: Option<&crate::items::Items>,
 ) -> Option<(u32, &'a benilla_formats::SpellDisplay)> {
@@ -390,7 +390,7 @@ pub(crate) fn rank_spell<'a>(
 pub(crate) fn player_spell_level(
     def: &benilla_formats::SpellDisplay,
     spell_id: u32,
-    player: Option<&crate::net::ObjectStore>,
+    player: Option<&benilla_session::net::ObjectStore>,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
     catalog: Option<&benilla_formats::SpellCatalog>,
     items: Option<&crate::items::Items>,
@@ -412,7 +412,7 @@ pub(crate) fn inspect_spell_level(
     def: &benilla_formats::SpellDisplay,
     spell_id: u32,
     inspect: Option<&benilla_protocol::ObjectFields>,
-    player: Option<&crate::net::ObjectStore>,
+    player: Option<&benilla_session::net::ObjectStore>,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
     catalog: Option<&benilla_formats::SpellCatalog>,
     items: Option<&crate::items::Items>,
@@ -432,7 +432,7 @@ pub(crate) fn inspect_spell_level(
 /// and a unit's level capped at `maxLevel` (`0x71aa70`). `own` is whether `unit` is our player.
 pub(crate) fn unit_spell_level(
     def: &benilla_formats::SpellDisplay,
-    unit: Option<&crate::net::ObjectStore>,
+    unit: Option<&benilla_session::net::ObjectStore>,
     own: bool,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
     catalog: Option<&benilla_formats::SpellCatalog>,
@@ -462,7 +462,7 @@ pub(crate) fn unit_cast_facts<'a>(
     def: &benilla_formats::SpellDisplay,
     spell_id: u32,
     caster_pet_number: u32,
-    player: Option<&crate::net::ObjectStore>,
+    player: Option<&benilla_session::net::ObjectStore>,
     pet_guid: u64,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
     catalog: Option<&benilla_formats::SpellCatalog>,

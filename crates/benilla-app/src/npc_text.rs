@@ -13,7 +13,7 @@
 use bevy::prelude::*;
 
 use crate::names::NameCache;
-use crate::net::{Guid, NetCommands, ObjectStore, SelfPlayer};
+use benilla_session::net::{Guid, NetCommands, ObjectStore, SelfPlayer};
 
 /// What a `$`-macro's person tokens read (`0x579590`): the self player, the speaker at the
 /// reference's chat sites, or a chat line's receiver.

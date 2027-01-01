@@ -26,7 +26,8 @@ use crate::ui_spellbook::LearnedInTab;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::ecs::system::SystemParam;
 
-use crate::net::{GuidIndex, NetCommands, NetHandlerApp, ObjectStore, SelfGuid, SelfPlayer};
+use crate::net::NetHandlerApp;
+use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
 /// Register the spell's handlers; called from [`super::SpellPlugin`].
 pub(super) fn register(app: &mut App) {
@@ -906,7 +907,7 @@ fn next_of(spells: Option<&Spells>, modal: Option<u32>, spell_id: u32) -> Option
 /// not attacking (`0x71af90`), and is not charmed (`UNIT_FIELD_CHARMEDBY == 0`).
 fn chain_attack_icon(world: &mut World) {
     type ChainSelf<'a> = (
-        &'a crate::net::ObjectStore,
+        &'a benilla_session::net::ObjectStore,
         Has<crate::creature_anim::Engaged>,
         Has<crate::creature_anim::AttackSent>,
     );
@@ -1201,7 +1202,7 @@ fn on_spell_failed(
     In(ev): In<SessionEvent>,
     mut l: Lifecycle,
     mut sc: Scene,
-    mut sounds: MessageWriter<crate::net::ServerSoundMessage>,
+    mut sounds: MessageWriter<benilla_session::net::ServerSoundMessage>,
 ) {
     if let SessionEvent::SpellFailed {
         other,
@@ -1549,8 +1550,8 @@ fn spell_failure(
     self_guid: &SelfGuid,
     auto_repeat: &mut AutoRepeatActive,
     commands: &mut Commands,
-    net: &crate::net::NetCommands,
-    sounds: &mut MessageWriter<crate::net::ServerSoundMessage>,
+    net: &benilla_session::net::NetCommands,
+    sounds: &mut MessageWriter<benilla_session::net::ServerSoundMessage>,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) {
     let Some(spells) = spells else {
@@ -1561,8 +1562,8 @@ fn spell_failure(
     };
     if let Some(sound_id) = spells.catalog.fizzle_sound(d) {
         debug!("net: spell failure {spell_id} on {caster:#x} fizzles sound {sound_id}");
-        sounds.write(crate::net::ServerSoundMessage {
-            kind: crate::net::ServerSoundKind::ObjectSound { pushed: false },
+        sounds.write(benilla_session::net::ServerSoundMessage {
+            kind: benilla_session::net::ServerSoundKind::ObjectSound { pushed: false },
             sound_id,
             source: Some(e),
         });
@@ -1623,7 +1624,7 @@ fn pet_or_player_store<'a>(
 struct InitialCooldownInputs<'a> {
     spells: Option<&'a Spells>,
     items: &'a mut crate::items::Items,
-    net: &'a crate::net::NetCommands,
+    net: &'a benilla_session::net::NetCommands,
     mods: &'a crate::spell::SpellModifiers,
     ranged_ms: u32,
 }
@@ -1962,7 +1963,7 @@ fn cast_result(
     cooldowns: &mut Cooldowns,
     auto_repeat: &mut AutoRepeatActive,
     spells: Option<&Spells>,
-    net: &crate::net::NetCommands,
+    net: &benilla_session::net::NetCommands,
     seq: u64,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
     release: bool,
@@ -2017,7 +2018,7 @@ fn cast_result(
                 .get(e)
                 .is_ok_and(|c| c.ended_by(spell_id, cast_count))
         });
-        if *crate::net::CAST_TRACE {
+        if *benilla_session::net::CAST_TRACE {
             info!("cast-trace: RECV CAST_RESULT failure — spell {spell_id} reason={reason:?}; fails_bar={fails_our_cast}");
         }
         // A caller without the finish's step releases here; a queued on-next-swing strike dies with the record (the melee-slot interrupt arrives as a failure).
@@ -2100,7 +2101,7 @@ fn spell_start(
     let ranged_slot = spells
         .and_then(|s| s.catalog.get(spell_id))
         .is_some_and(|d| d.ranged_slot());
-    if *crate::net::CAST_TRACE && self_guid.0 == Some(caster) {
+    if *benilla_session::net::CAST_TRACE && self_guid.0 == Some(caster) {
         info!(
             "cast-trace: RECV SPELL_START — spell {spell_id} cast_time={cast_time_ms}ms \
              (bar {})",
@@ -2254,7 +2255,7 @@ fn select_hostile_cast_starter(world: &mut World, caster: u64) {
              self_guid: Res<SelfGuid>,
              stores: Query<&ObjectStore>,
              factions: Option<Res<crate::target::ring::Factions>>,
-             reputations: Res<crate::net::Reputations>,
+             reputations: Res<benilla_session::net::Reputations>,
              group: Option<Res<crate::ui_party::GroupState>>,
              names: Option<Res<crate::names::NameCache>>| {
                 let Some(me_guid) = self_guid.0.filter(|&g| g != 0 && g != caster) else {
@@ -2401,7 +2402,7 @@ fn spell_go(
         &mut Cooldowns,
         Option<&Spells>,
         ItemTables,
-        &crate::net::NetCommands,
+        &benilla_session::net::NetCommands,
         &mut crate::ui_pet::PetBar,
         &crate::spell::SpellModifiers,
     ),
@@ -2525,7 +2526,7 @@ fn spell_go(
                 .get(e)
                 .is_ok_and(|c| c.ended_by(spell_id, cast_count))
         });
-        if *crate::net::CAST_TRACE {
+        if *benilla_session::net::CAST_TRACE {
             info!("cast-trace: RECV SPELL_GO — spell {spell_id} (self); completes_bar={completes_our_cast}");
         }
 
@@ -2792,7 +2793,7 @@ fn spell_failed_other(
 ) {
     debug!("net: spell failed (other={other}) {spell_id} by {caster:#x}");
     // Only the cast the bar shows turns it red "Interrupted" (keyed to `Casting`).
-    if self_guid.0 == Some(caster) && *crate::net::CAST_TRACE {
+    if self_guid.0 == Some(caster) && *benilla_session::net::CAST_TRACE {
         let interrupts_our_cast = index.0.get(&caster).is_some_and(|&e| {
             casting
                 .get(e)
@@ -2833,7 +2834,7 @@ fn spell_delayed(
 ) {
     debug!("net: spell delayed by {caster:#x} (+{delay_ms}ms pushback)");
     ui.cast_edge(CastBarEdge::Delayed { caster, delay_ms });
-    if self_guid.0 == Some(caster) && *crate::net::CAST_TRACE {
+    if self_guid.0 == Some(caster) && *benilla_session::net::CAST_TRACE {
         info!("cast-trace: RECV SPELL_DELAYED — +{delay_ms}ms pushback (bar extends, does NOT vanish)");
     }
 }
@@ -3096,7 +3097,7 @@ mod tests {
             rx.try_iter().any(|c| {
                 matches!(
                     c,
-                    crate::net::ClientCommand::CastSpell { spell_id: NOVA, .. }
+                    benilla_session::net::ClientCommand::CastSpell { spell_id: NOVA, .. }
                 )
             })
         };
@@ -3185,7 +3186,7 @@ mod tests {
                 });
             crate::net::handlers::dispatch(world, vec![ev]);
             rx.try_iter().find_map(|c| match c {
-                crate::net::ClientCommand::CastSpell {
+                benilla_session::net::ClientCommand::CastSpell {
                     spell_id, target, ..
                 } if spell_id == NOVA => Some(target),
                 _ => None,
@@ -3252,7 +3253,7 @@ mod tests {
                     (charm, VEHICLE as u32),
                     (charm + 1, (VEHICLE >> 32) as u32),
                 ])),
-                crate::net::SelfPlayer,
+                benilla_session::net::SelfPlayer,
             ))
             .id();
         let alive = benilla_protocol::field::FIELD_UNIT_HEALTH;
@@ -3316,7 +3317,7 @@ mod tests {
         assert!(
             sent.iter().any(|c| matches!(
                 c,
-                crate::net::ClientCommand::PetCastSpell {
+                benilla_session::net::ClientCommand::PetCastSpell {
                     pet_guid: VEHICLE,
                     spell_id: NOVA,
                     ..
@@ -3327,7 +3328,7 @@ mod tests {
         assert!(
             !sent.iter().any(|c| matches!(
                 c,
-                crate::net::ClientCommand::CastSpell { spell_id: NOVA, .. }
+                benilla_session::net::ClientCommand::CastSpell { spell_id: NOVA, .. }
             )),
             "the player never casts it: {sent:?}"
         );
@@ -3916,10 +3917,14 @@ mod tests {
     }
 
     /// What the sender saw, as `(wire slot, packed)`.
-    fn sent(rx: &crossbeam_channel::Receiver<crate::net::ClientCommand>) -> Vec<(u8, u32)> {
+    fn sent(
+        rx: &crossbeam_channel::Receiver<benilla_session::net::ClientCommand>,
+    ) -> Vec<(u8, u32)> {
         rx.try_iter()
             .map(|c| match c {
-                crate::net::ClientCommand::SetActionButton { button, packed } => (button, packed),
+                benilla_session::net::ClientCommand::SetActionButton { button, packed } => {
+                    (button, packed)
+                }
                 other => panic!("a learn sends nothing but SetActionButton: {other:?}"),
             })
             .collect()
@@ -4208,7 +4213,7 @@ mod tests {
     fn every_go_reaches_the_unit_cast_feed() {
         use crate::combat_text::CombatTextSpawn;
         use crate::creature_anim::Casting;
-        use crate::net::{Guid, SelfPlayer};
+        use benilla_session::net::{Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
         let mut app = App::new();
@@ -4269,7 +4274,7 @@ mod tests {
                           mut pet_bar: ResMut<crate::ui_pet::PetBar>,
                           mut items: ResMut<crate::items::Items>,
                           mut sheath: MessageWriter<crate::creature_anim::SheathRequest>| {
-                        let net_commands = crate::net::NetCommands(tx.clone());
+                        let net_commands = benilla_session::net::NetCommands(tx.clone());
                         spell_go(
                             10,
                             0,
@@ -4469,7 +4474,10 @@ mod tests {
             .init_resource::<SelfGuid>()
             .init_resource::<crate::ui_script::live::UiEvents>()
             .init_resource::<crate::vehicle::LocalTrajectoryGos>();
-        let vehicle = app.world_mut().spawn(crate::net::Guid(VEHICLE)).id();
+        let vehicle = app
+            .world_mut()
+            .spawn(benilla_session::net::Guid(VEHICLE))
+            .id();
         app.world_mut()
             .resource_mut::<GuidIndex>()
             .0
@@ -4543,7 +4551,7 @@ mod tests {
     #[test]
     fn a_sent_state_gives_way_to_the_servers_start_or_failure() {
         use crate::creature_anim::Casting;
-        use crate::net::{Guid, SelfPlayer};
+        use benilla_session::net::{Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
         let mut app = App::new();
@@ -4633,7 +4641,7 @@ mod tests {
                             &mut cooldowns,
                             &mut auto_repeat,
                             None,
-                            &crate::net::NetCommands(tx.clone()),
+                            &benilla_session::net::NetCommands(tx.clone()),
                             1,
                             &mut Vec::new(),
                             true,
@@ -4748,7 +4756,7 @@ mod tests {
                 .insert_resource(SelfGuid(Some(20)))
                 .init_resource::<crate::ui_script::live::UiEvents>()
                 .insert_resource(spells.clone());
-            let caster = app.world_mut().spawn(crate::net::Guid(20)).id();
+            let caster = app.world_mut().spawn(benilla_session::net::Guid(20)).id();
             app.world_mut()
                 .resource_mut::<GuidIndex>()
                 .0
@@ -4839,7 +4847,7 @@ mod tests {
                 .init_resource::<GuidIndex>()
                 .insert_resource(SelfGuid(Some(20)))
                 .init_resource::<crate::ui_script::live::UiEvents>();
-            let caster = app.world_mut().spawn(crate::net::Guid(20)).id();
+            let caster = app.world_mut().spawn(benilla_session::net::Guid(20)).id();
             app.world_mut()
                 .resource_mut::<GuidIndex>()
                 .0
@@ -4984,7 +4992,7 @@ mod tests {
     ) -> (u32, u32, u32, u64) {
         use crate::combat_text::CombatTextSpawn;
         use crate::creature_anim::Casting;
-        use crate::net::{Guid, SelfPlayer};
+        use benilla_session::net::{Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
         const SPELL: u32 = 2649;
@@ -5060,7 +5068,7 @@ mod tests {
                       mut pet_bar: ResMut<crate::ui_pet::PetBar>,
                       mut items: ResMut<crate::items::Items>,
                       mut sheath: MessageWriter<crate::creature_anim::SheathRequest>| {
-                    let net_commands = crate::net::NetCommands(tx.clone());
+                    let net_commands = benilla_session::net::NetCommands(tx.clone());
                     spell_go(
                         caster,
                         0,
@@ -5354,7 +5362,7 @@ mod tests {
         use crate::combat_text::CombatTextSpawn;
         use crate::creature_anim::Casting;
         use crate::entities::ChainHops;
-        use crate::net::Guid;
+        use benilla_session::net::Guid;
         use bevy::ecs::system::RunSystemOnce;
 
         let mut app = App::new();
@@ -5413,7 +5421,7 @@ mod tests {
                       mut pet_bar: ResMut<crate::ui_pet::PetBar>,
                       mut items: ResMut<crate::items::Items>,
                       mut sheath: MessageWriter<crate::creature_anim::SheathRequest>| {
-                    let net_commands = crate::net::NetCommands(tx.clone());
+                    let net_commands = benilla_session::net::NetCommands(tx.clone());
                     spell_go(
                         10,
                         0,
@@ -5486,7 +5494,7 @@ mod tests {
     #[test]
     fn a_cast_result_fail_of_the_cached_auto_repeat_spell_disarms_the_shooting_idle() {
         use crate::creature_anim::AutoRepeatArmed;
-        use crate::net::{Guid, SelfPlayer};
+        use benilla_session::net::{Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
         let mut app = App::new();
@@ -5532,7 +5540,7 @@ mod tests {
                           mut queued_melee: ResMut<QueuedMeleeSpell>,
                           mut cooldowns: ResMut<Cooldowns>,
                           mut auto_repeat: ResMut<AutoRepeatActive>| {
-                        let net = crate::net::NetCommands(tx.clone());
+                        let net = benilla_session::net::NetCommands(tx.clone());
                         cast_result(
                             (75, 0, wire),
                             false,
@@ -5591,7 +5599,7 @@ mod tests {
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
             sent.iter()
-                .any(|c| matches!(c, crate::net::ClientCommand::CancelAutoRepeat)),
+                .any(|c| matches!(c, benilla_session::net::ClientCommand::CancelAutoRepeat)),
             "the cancel acks the server (CMSG_CANCEL_AUTO_REPEAT_SPELL)"
         );
     }
@@ -5722,7 +5730,7 @@ mod tests {
     fn a_go_deferred_spell_swings_at_its_first_hit_and_the_hunter_shots_do_not() {
         use crate::combat_text::CombatTextSpawn;
         use crate::creature_anim::{Casting, Engaged};
-        use crate::net::{ClientCommand, Guid, SelfPlayer};
+        use benilla_session::net::{ClientCommand, Guid, SelfPlayer};
         use bevy::ecs::system::RunSystemOnce;
 
         const BACKSTAB: u32 = 53;
@@ -5805,7 +5813,7 @@ mod tests {
                           mut pet_bar: ResMut<crate::ui_pet::PetBar>,
                           mut items: ResMut<crate::items::Items>,
                           mut sheath: MessageWriter<crate::creature_anim::SheathRequest>| {
-                        let net_commands = crate::net::NetCommands(tx.clone());
+                        let net_commands = benilla_session::net::NetCommands(tx.clone());
                         spell_go(
                             caster,
                             0,
@@ -6301,7 +6309,7 @@ mod tests {
                             &mut cooldowns,
                             &mut auto_repeat,
                             Some(&spells),
-                            &crate::net::NetCommands(tx.clone()),
+                            &benilla_session::net::NetCommands(tx.clone()),
                             1,
                             &mut Vec::new(),
                             true,
@@ -6325,7 +6333,7 @@ mod tests {
     /// fizzle on the caster, and our own ammo failure cancels Auto Shot with its send.
     #[test]
     fn a_spell_failure_fizzles_and_an_ammo_failure_cancels_auto_shot() {
-        use crate::net::{Guid, SelfPlayer, ServerSoundMessage};
+        use benilla_session::net::{Guid, SelfPlayer, ServerSoundMessage};
         use bevy::ecs::system::RunSystemOnce;
         const SHOT: u32 = 75;
         let spells = crate::ui_action::Spells {
@@ -6385,7 +6393,7 @@ mod tests {
                             &self_guid,
                             &mut auto_repeat,
                             &mut commands,
-                            &crate::net::NetCommands(tx.clone()),
+                            &benilla_session::net::NetCommands(tx.clone()),
                             &mut sounds,
                             &mut Vec::new(),
                         );
@@ -6409,7 +6417,7 @@ mod tests {
         assert_eq!(app.world().resource::<AutoRepeatActive>().0, None);
         assert!(rx
             .try_iter()
-            .any(|c| matches!(c, crate::net::ClientCommand::CancelAutoRepeat)));
+            .any(|c| matches!(c, benilla_session::net::ClientCommand::CancelAutoRepeat)));
         // An unstreamed caster: nothing.
         assert!(fail(&mut app, 0x99, 0x2f).is_empty());
     }
@@ -6419,9 +6427,9 @@ mod tests {
     /// when a target is held, caster is friendly, target is not us, or `TARGET_FLAG_UNIT` is unset.
     #[test]
     fn hostile_spell_start_at_us_auto_targets_caster_when_idle() {
-        use crate::net::{Guid, NetCommands, ObjectStore};
         use crate::target::Selection;
         use benilla_protocol::{field, ObjectFields};
+        use benilla_session::net::{Guid, NetCommands, ObjectStore};
         use bevy::ecs::system::RunSystemOnce;
 
         const SPELL_ID: u32 = 133;
@@ -6439,7 +6447,7 @@ mod tests {
             .init_resource::<crate::ui_loot::LootState>()
             .init_resource::<crate::ui_loot::LootLatch>()
             .init_resource::<crate::ui_script::live::UiEvents>()
-            .init_resource::<crate::net::Reputations>()
+            .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<crate::ui_party::GroupState>()
             .init_resource::<crate::target::SetterRestHold>()
             .init_resource::<crate::creature_anim::SwingFlags>()
@@ -6655,7 +6663,7 @@ mod tests {
                         (field, controlled as u32),
                         (field + 1, (controlled >> 32) as u32),
                     ])),
-                    crate::net::SelfPlayer,
+                    benilla_session::net::SelfPlayer,
                 ))
                 .id();
             let veh_e = world.spawn_empty().id();

@@ -20,13 +20,11 @@ use benilla_assets::coords::bevy_to_wow;
 use crate::creature_anim::select::unify;
 use crate::creature_anim::{move_flags, MovementState};
 use crate::entities::CollisionHeight;
-use crate::net::{
-    ActiveMover, CreatureSwimming, Embodied, NetEntity, ObjectStore, RemoteMotion, Spline,
-    UnitBody, UnitMoveModes,
-};
+use crate::net::{CreatureSwimming, RemoteMotion, Spline, UnitBody, UnitMoveModes};
 use crate::player::{Player, SKIPS_SWIM_DECISION};
 use benilla_assets::WorldAssets;
 use benilla_protocol::EntityKind;
+use benilla_session::net::{ActiveMover, Embodied, NetEntity, ObjectStore};
 use benilla_world::schedule::WorldStage;
 use benilla_world::world_point::{Subject, WorldPoint};
 

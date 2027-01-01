@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::game_loop::{GameLoop, GameLoopPlugin, IdleHandler, IdleWork, PaintStep};
-use crate::net::{NetEvents, NetHandlerApp};
+use crate::net::NetHandlerApp;
+use benilla_session::net::NetEvents;
 
 /// Each step that looked, with the map it saw.
 #[derive(Resource, Default)]
