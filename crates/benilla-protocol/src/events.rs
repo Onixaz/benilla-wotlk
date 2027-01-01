@@ -605,6 +605,8 @@ pub enum SessionEvent {
         type_flags: u32,
         /// `CreatureDisplayInfo.dbc` id, to draw a creature with no world object (a stabled pet).
         display_id: u32,
+        /// The second to fourth display ids, 0 where unset and on a miss.
+        other_display_ids: [u32; 3],
         /// The dishonorable-kill mark; the 3.3.5a record carries none.
         civilian: bool,
         /// The tooltip's white LEADER line.

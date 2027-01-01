@@ -441,6 +441,7 @@ pub(in crate::entities) fn resolve_equipment(
         ),
         Has<crate::net::SelfPlayer>,
         Option<&super::super::mirror_image::MirrorLookOf>,
+        Option<&super::super::seen_as::SeenAsCreature>,
     )>,
     held: Option<ResMut<ItemDisplays>>,
     templates: Res<Items>,
@@ -503,6 +504,7 @@ pub(in crate::entities) fn resolve_equipment(
         (freeze, mut swaps, seen_entries),
         is_self,
         mirror,
+        seen_as,
     ) in &mut units
     {
         if !matches!(net_entity.kind, EntityKind::Unit | EntityKind::Player) {
@@ -569,12 +571,14 @@ pub(in crate::entities) fn resolve_equipment(
             }
         }
         // The form gate (`0x7202c0`), for a player: our own early form cancel standing
-        // (`[unit+0x9f4]`, `0x7202ee`), its native display (`0x720315`), or a display that wears
+        // (`[unit+0x9f4]`, `0x7202ee`), its native display (`0x720315`) unless a creature's stands
+        // in `[unit+0x9d4]` (`0x7202f7`), or a display that wears
         // items (`0x7202ce`). The player's own items dress its body only through it (`0x6e091c`,
         // `0x6e09e3`), and so do the swaps past the head (`0x6f8343`).
         let wears_items = net_entity.kind == EntityKind::Player
             && (s.unit_form_suppressed()
-                || s.unit_displayid() == s.unit_native_displayid()
+                || (!seen_as.is_some_and(|s| s.has_display())
+                    && s.unit_displayid() == s.unit_native_displayid())
                 || net_entity.display_id.is_some_and(|d| {
                     creatures
                         .as_deref()
@@ -1704,6 +1708,24 @@ mod tests {
         let (eq, helm, shoulders, ..) = dress_in(49, 1563, true, None);
         assert_eq!((eq.helm, eq.bodyslots[1]), (900, 700));
         assert!(helm && shoulders);
+    }
+
+    /// A player drawn as a creature (`[unit+0x9d4]` set) wears none of its items in its native
+    /// display: that leg of the gate compares the creature's display (`0x7202f7`-`0x720314`).
+    #[test]
+    fn a_player_drawn_as_a_creature_wears_none_of_its_own_items() {
+        let store = shown_in(1563, 1563, &[(0, 100), (2, 400), (4, 300), (15, 500)]);
+        let (mut app, player, _rx) = dress_app(store, 1563, None);
+        assert_eq!(dressed(&app, player).0.helm, 900);
+        let creature = crate::entities::seen_as::SeenAsCreature::showing(15_880);
+        let mut body = app.world_mut().entity_mut(player);
+        body.insert(creature);
+        body.get_mut::<NetEntity>().unwrap().display_id = Some(15_880);
+        app.update();
+        let (eq, helm, shoulders, sword) = dressed(&app, player);
+        assert_eq!((eq.helm, eq.bodyslots[1]), (0, 0));
+        assert!(!helm && !shoulders);
+        assert_eq!(sword, Some(950), "the weapon stays");
     }
 
     /// The entries `rx` saw asked for, in order.

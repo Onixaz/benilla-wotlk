@@ -245,6 +245,7 @@ const CENSUS: &[(&str, &str)] = &[
     // A game object's state, sequence and door collision change in the values update's field
     // handler (`0x711050` -> `0x70d690` at `0x7110a4`) and the GameObject packets' handlers.
     ("benilla_app::go_anim::", "Net"),
+    ("benilla_app::facet_objects::set_door_solid_bits", "Net"),
     ("benilla_app::nameplates::", "Net"),
     ("benilla_app::net::", "Net"),
     ("benilla_app::poi_marker::", "Net"),
@@ -369,10 +370,6 @@ const CENSUS: &[(&str, &str)] = &[
     ),
     // A game object's model-loaded arm (`0x713f50`): its state at `0x714015`, its deferred one-shot
     // at `0x71407a`, where its model attaches.
-    (
-        "benilla_app::go_anim::arm_loaded_collision",
-        "World/Objects",
-    ),
     ("benilla_app::go_anim::drive_go_anim", "World/Objects"),
     ("benilla_app::go_anim::arm_spawn_anim", "World/Objects"),
     ("benilla_app::go_anim::seed_go_state", "World/Objects"),
@@ -396,6 +393,7 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_world::art_scope::", "World/Stream"),
     ("benilla_world::terrain_stream::", "World/Stream"),
     ("benilla_world::wmo_portal::", "World/Stream"),
+    ("benilla_scene::portal_walk::", "World/Stream"),
     // Its day and night (`0x7816f0`).
     ("benilla_world::clouds::", "World/DayNight"),
     ("benilla_world::ffx_glow::sync_gain", "World/DayNight"),
@@ -454,8 +452,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::capture::waterfx::", "Net"),
     // Engine systems: another crate's system takes no set from outside its plugin, so these run
     // in `Update` unslotted. None is 12340 work.
-    // the physics crate's collider set-up, which benilla's collision does not use.
-    ("avian3d::", "Engine"),
     // the terminal's Ctrl-C exit flag.
     ("bevy_app::", "Engine"),
     // the order-independent transparency's MSAA check.
@@ -515,8 +511,9 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_app::aura_visual::", "Post/Scene"),
     ("benilla_app::creature_anim::", "Post/Scene"),
     ("benilla_app::quest_markers::", "Post/Scene"),
-    ("benilla_world::liquid::", "Post/Scene"),
-    ("benilla_world::wdl::cull_horizon_areas", "Post/Scene"),
+    ("benilla_scene::liquid_cull::", "Post/Scene"),
+    ("benilla_scene::wdl_cull::cull_horizon_areas", "Post/Scene"),
+    ("benilla_scene::model_visibility::", "Post/Scene"),
     ("benilla_world::rig_anim::", "Post/Scene"),
     ("benilla_app::bowstring::", "Post/Scene"),
     ("benilla_app::fishing_line::", "Post/Scene"),
@@ -528,7 +525,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_world::particles::", "Post/Scene"),
     ("benilla_world::ribbons::", "Post/Scene"),
     // The portal lists ahead of the sky (`0x796c10` at `0x79ac78`).
-    ("benilla_world::portal_paint::", "Post/Scene"),
+    ("benilla_scene::portal_paint::", "Post/Scene"),
     ("benilla_world::sky::", "Post/Scene"),
     ("benilla_world::skybox::", "Post/Scene"),
     ("benilla_world::sun::", "Post/Scene"),
@@ -544,7 +541,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Render/World",
     ),
     (
-        "benilla_world::model_render::visibility::trace::trace_model_visibility",
+        "benilla_scene::model_visibility::trace::trace_model_visibility",
         "Render/World",
     ),
     (
@@ -552,7 +549,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Render/World",
     ),
     (
-        "benilla_app::occlusion::trace_occlusion_stats",
+        "benilla_scene::occlusion::trace_occlusion_stats",
         "Render/World",
     ),
     // The shadow's light aimed along the sun (`0x7816f0`), ahead of the scene's animate.
@@ -598,9 +595,9 @@ const POST_CENSUS: &[(&str, &str)] = &[
     ("benilla_world::liquid::drift::", "Render/World"),
     ("benilla_world::rig_rider::", "Render/World"),
     // What each view draws, off the culls' answers.
-    ("benilla_world::scene_draw::", "Render/World"),
+    ("benilla_scene::scene_draw::", "Render/World"),
     (
-        "benilla_world::scene_draw::layers::fill_layer_views",
+        "benilla_scene::scene_draw::layers::fill_layer_views",
         "Render/LayerFill",
     ),
     ("benilla_world::straddle::", "Render/World"),
@@ -624,7 +621,8 @@ const POST_CENSUS: &[(&str, &str)] = &[
     // breath's puff and the swing impacts.
     ("benilla_app::camera_shake::fire_kit_shakes", "Post/Scene"),
     // (Their `creature_anim` and `entities` systems take those modules' rows.)
-    ("benilla_app::occlusion::", "Post/Scene"),
+    ("benilla_scene::occlusion::", "Post/Scene"),
+    ("benilla_scene::scene_cull::", "Post/Scene"),
     ("benilla_app::scene_keys::", "Post/Scene"),
     // A GameObject model's completion callback and its re-arm, called inside the time advance
     // (`0x832415`).
@@ -642,7 +640,7 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Render/World",
     ),
     ("benilla_world::rig_palette::", "Render/World"),
-    ("benilla_world::static_gx::", "Render/World"),
+    ("benilla_scene::static_gx::", "Render/World"),
     ("benilla_world::water_fx::", "Render/World"),
     ("benilla_app::capture::pin_scene", "Render/World"),
     // The UI's batches built (`0x494ee0`): the plates seated, the frames', the panes' and the
@@ -672,6 +670,11 @@ const POST_CENSUS: &[(&str, &str)] = &[
         "Render/UiRender",
     ),
     ("benilla_app::portrait::", "Render/UiRender"),
+    // The glue screens' units, between the glue feed and the booth (`GlueUnitsPublish`).
+    (
+        "benilla_app::entities::attach::preview::build_glue_units",
+        "Render/UiRender",
+    ),
     ("benilla_app::raid_marks::", "Render/UiRender"),
     ("benilla_app::ui_char::", "Render/UiRender"),
     ("benilla_app::ui_companion::", "Render/UiRender"),
@@ -788,10 +791,6 @@ const IDLE_WORK: &[(&str, IdleHandler)] = &[
         IdleHandler::Movement,
     ),
     ("::player::controller::control", IdleHandler::Movement),
-    (
-        "::go_anim::publish_ghost_door_exclusions",
-        IdleHandler::Movement,
-    ),
     ("::player::drunk::wobble_mover", IdleHandler::WorldFrame),
     ("::player::follow::steer_follow", IdleHandler::WorldFrame),
     (
@@ -1077,7 +1076,7 @@ fn the_world_update_runs_in_its_call_order() {
             "benilla_world::terrain_stream::stream_terrain",
             "benilla_world::terrain_stream::queries::update_current_area",
             "benilla_world::art_scope::track_art_scope",
-            "benilla_world::wmo_portal::compute_wmo_pvs",
+            "benilla_scene::portal_walk::compute_wmo_pvs",
         ],
         &[
             "benilla_world::lighting::resolve::update_time_lighting",
@@ -1162,7 +1161,7 @@ fn the_facet_map_follows_the_streamed_terrain_in_the_area_of_interest() {
         objects,
         "benilla_world::terrain_stream::stream_terrain",
         feed,
-        "benilla_world::wmo_portal::compute_wmo_pvs",
+        "benilla_scene::portal_walk::compute_wmo_pvs",
     ];
     let spots: Vec<usize> = order.iter().map(|p| at(p)).collect();
     assert!(
@@ -1264,7 +1263,7 @@ fn the_skys_gates_read_this_frames_portal_walk() {
             .position(|k| f.names[&NodeId::System(*k)] == path)
             .unwrap_or_else(|| panic!("{path} runs"))
     };
-    let walk = at("benilla_world::wmo_portal::compute_wmo_pvs");
+    let walk = at("benilla_scene::portal_walk::compute_wmo_pvs");
     for reader in [
         "benilla_world::lighting::resolve::apply_sky_backdrop",
         "benilla_world::skybox::animate_skyboxes",
@@ -1295,7 +1294,7 @@ fn a_game_objects_state_arms_in_the_poll_ahead_of_the_movement_idle() {
             .unwrap_or_else(|| panic!("{path} runs"))
     };
     let idle = at("benilla_app::game_loop::run_idle");
-    let system = "benilla_app::go_anim::drive_go_collision";
+    let system = "benilla_app::facet_objects::set_door_solid_bits";
     assert!(
         at(system) < idle,
         "{system} runs after the movement idle that reads its door"
@@ -1380,57 +1379,6 @@ fn the_taxi_tables_load_at_the_clients_init() {
         startup.names.values().any(|n| n == load),
         "{load} runs at startup"
     );
-}
-
-/// A door's solid bit is set where its model loads (`0x713f50`): the type's leg at `0x714015`
-/// (`0x70fcd0` -> `0x70d600`, a door's state set `0x70d8d0` writing it at `0x70d8ec`), so a door
-/// that loads open is passable for every collider trace after the objects' display that attached
-/// it, in the same frame.
-#[test]
-fn a_door_loaded_open_is_passable_from_the_objects_display_that_attached_it() {
-    let mut app = census_client();
-    let f = frame(&mut app, Update);
-    if !named(&f) {
-        eprintln!("skipped: this build carries no system names");
-        return;
-    }
-    let at = |path: &str| {
-        f.order
-            .iter()
-            .position(|k| f.names[&NodeId::System(*k)] == path)
-            .unwrap_or_else(|| panic!("{path} runs"))
-    };
-    let arm = at("benilla_app::go_anim::arm_loaded_collision");
-    assert!(
-        at("benilla_app::entities::attach::attach_entity_visuals") < arm,
-        "the collision arm reads the collider the attach inserted"
-    );
-    assert_eq!(
-        f.slot.get(&NodeId::System(f.order[arm])).copied(),
-        Some("World/Objects"),
-        "the collision arm is the model load's"
-    );
-    let later = [
-        "World/Stream",
-        "World/DayNight",
-        "World/Weather",
-        "World/World",
-        "World/Tail",
-        "World/Facing",
-        "World/StateTimers",
-    ];
-    for (i, key) in f.order.iter().enumerate() {
-        let Some(slot) = f.slot.get(&NodeId::System(*key)) else {
-            continue;
-        };
-        if later.contains(slot) {
-            assert!(
-                arm < i,
-                "{} in {slot} runs before the collision arm",
-                f.names[&NodeId::System(*key)]
-            );
-        }
-    }
 }
 
 /// A cinematic begins at its fade's end (`0x527fe0`), called from the fading layer's paint
@@ -1722,7 +1670,7 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         // A unit's keys fire on this frame's room walk (`0x793270` at `0x79a30b`), whose views the
         // world update's locate set.
         (
-            "::wmo_portal::compute_wmo_pvs",
+            "::portal_walk::compute_wmo_pvs",
             "::scene_keys::fire_scene_anim_keys",
         ),
         (
@@ -1787,7 +1735,7 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         ),
         (
             "::wmo_portal::interior::track_current_interior",
-            "::wmo_portal::compute_wmo_pvs",
+            "::portal_walk::compute_wmo_pvs",
         ),
         // The draw commits the words an object's step left on its node (`0x7a1e90`, `0x7c1730`).
         (
@@ -1798,7 +1746,7 @@ fn the_world_and_layer_updates_run_in_their_call_order() {
         // of the scene render's visibility authority.
         (
             "::entity_shade::update_ground_shade",
-            "::model_render::visibility::apply_model_visibility",
+            "::model_visibility::apply_model_visibility",
         ),
         (
             "::entity_shade::update_ground_shade",
@@ -1953,7 +1901,7 @@ fn the_scene_runs_in_its_render_order() {
         // places every part ahead of the draw's walk (`0x79a790`, `0x821a20`, `0x821ea3`).
         (
             "::rig_anim::place::place_movers",
-            "::scene_keys::cull_scene_anim_list",
+            "::scene_cull::cull_scene_anim_list",
         ),
         (
             "::scene_keys::fire_scene_anim_keys",
@@ -1973,7 +1921,7 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::rig_anim::animate::animate_models",
-            "::model_render::visibility::apply_model_visibility",
+            "::model_visibility::apply_model_visibility",
         ),
         (
             "::model_fade::publish_model_alpha",
@@ -2001,7 +1949,7 @@ fn the_scene_runs_in_its_render_order() {
         ),
         // The portal lists (`0x79ac78`), off the frame's group culls, ahead of the sky (`0x79acbc`).
         (
-            "::scene_keys::cull_scene_anim_list",
+            "::scene_cull::cull_scene_anim_list",
             "::portal_paint::paint_portal_views",
         ),
         (
@@ -2055,6 +2003,10 @@ fn the_scene_runs_in_its_render_order() {
             "::doodad_anim::mat_anim::sample_mat_anim",
         ),
         (
+            "::scene_keys::fire_scene_anim_keys",
+            "::doodad_anim::mat_anim::sample_mat_anim",
+        ),
+        (
             "::ranged_flex::flex_ranged_props",
             "::doodad_anim::mat_anim::sample_mat_anim",
         ),
@@ -2064,7 +2016,7 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::doodad_anim::mat_anim::sample_mat_anim",
-            "::model_render::visibility::apply_model_visibility",
+            "::model_visibility::apply_model_visibility",
         ),
         (
             "::model_fade::apply_render_fade",
@@ -2076,7 +2028,7 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::model_render::classify_water_side",
-            "::model_render::visibility::apply_model_visibility",
+            "::model_visibility::apply_model_visibility",
         ),
         (
             "::entities::apply_unit_mat_alpha",
@@ -2088,7 +2040,7 @@ fn the_scene_runs_in_its_render_order() {
         ),
         (
             "::player::camera::apply_self_model_fade",
-            "::model_render::visibility::apply_model_visibility",
+            "::model_visibility::apply_model_visibility",
         ),
     ];
     let mut missing: Vec<String> = order
@@ -2117,7 +2069,7 @@ fn the_effects_tick_on_this_frames_animate_list_verdict() {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let culls = "::scene_keys::cull_scene_anim_list";
+    let culls = "::scene_cull::cull_scene_anim_list";
     for effects in [
         "::particles::sim::simulate_particles",
         "::ribbons::simulate_ribbons",
@@ -2360,9 +2312,9 @@ fn the_scene_cull_is_the_only_visibility_pass() {
     .collect();
     assert!(left.is_empty(), "Bevy's passes still run: {left:?}");
     for path in [
-        "benilla_world::scene_draw::world_view::fill_world_views",
-        "benilla_world::scene_draw::casters::fill_cascade_casters",
-        "benilla_world::scene_draw::layers::fill_layer_views",
+        "benilla_scene::scene_draw::world_view::fill_world_views",
+        "benilla_scene::scene_draw::casters::fill_cascade_casters",
+        "benilla_scene::scene_draw::layers::fill_layer_views",
     ] {
         assert!(runs(path), "{path} fills the views");
     }
@@ -2418,7 +2370,7 @@ fn nothing_shows_or_hides_a_body_between_the_model_walk_and_the_views_fill() {
             .position(|(name, ..)| name.ends_with(path))
             .unwrap_or_else(|| panic!("{path} runs"))
     };
-    let walk = at("::model_render::visibility::apply_model_visibility");
+    let walk = at("::model_visibility::apply_model_visibility");
     let fill = at("::scene_draw::world_view::fill_world_views");
     assert!(walk < fill, "the walk leaves the fill its batches");
     let between: BTreeSet<&str> = order[walk + 1..fill]
@@ -2446,7 +2398,7 @@ fn a_mesh_taken_up_by_the_walk_lands_before_the_views_fill() {
     let post = census(&mut app, PostUpdate, SyncPoints::Declared);
     let (park, walk, taken, fill) = (
         "::model_render::park::park_hidden_parts",
-        "::model_render::visibility::apply_model_visibility",
+        "::model_visibility::apply_model_visibility",
         "::model_render::take_up_shown",
         "::scene_draw::world_view::fill_world_views",
     );
@@ -2475,51 +2427,6 @@ const LATE_SHOWS: &[&str] = &[
     "benilla_app::portrait::frame_units::frame_lights",
     "benilla_app::portrait::booth::push_booth_mat_alpha",
 ];
-
-/// avian's two collider constructors, added to `Update` unordered and sharing the mesh collider
-/// cache, run in the order `EngineAfterLoop` gives them: the single entities' before the
-/// hierarchies', so no frame picks the order.
-#[test]
-fn avians_collider_constructors_run_in_their_tuples_order() {
-    use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
-    let (single, hierarchy) = (
-        "::init_collider_constructors",
-        "::init_collider_constructor_hierarchies",
-    );
-    let mut app = headless_client();
-    let update = census(&mut app, Update, SyncPoints::Declared);
-    let key = |suffix: &str| {
-        let hits: Vec<SystemKey> = update
-            .systems
-            .iter()
-            .filter(|(_, s)| s.name.ends_with(suffix))
-            .map(|(k, _)| *k)
-            .collect();
-        assert_eq!(hits.len(), 1, "one `…{suffix}` in `Update`");
-        hits[0]
-    };
-    let (a, b) = (key(single), key(hierarchy));
-    let unordered = update
-        .conflicts
-        .iter()
-        .any(|(x, y, _)| (*x, *y) == (a, b) || (*x, *y) == (b, a));
-    assert!(
-        !unordered,
-        "the collider constructors run in no declared order"
-    );
-    let order: Vec<SystemKey> =
-        app.world_mut()
-            .schedule_scope(Update.intern(), |world, schedule| {
-                schedule.initialize(world).expect("the schedule builds");
-                schedule
-                    .systems()
-                    .expect("initialized")
-                    .map(|(k, _)| k)
-                    .collect()
-            });
-    let at = |k: SystemKey| order.iter().position(|&o| o == k).expect("built");
-    assert!(at(a) < at(b), "the hierarchies' constructor runs first");
-}
 
 /// One schedule's systems with their slot and their declared access, read off the graph before it
 /// builds, and whether it is exclusive (`&mut World`, no declared access).
@@ -3784,7 +3691,7 @@ fn the_doodad_gate_applies_the_culls_verdict_before_the_advance() {
         eprintln!("skipped: this build carries no system names");
         return;
     }
-    let cull = "::scene_keys::cull_scene_anim_list";
+    let cull = "::scene_cull::cull_scene_anim_list";
     let gate = "::doodad_anim::gate_doodad_anim";
     let order = [
         ("::model_fade::publish_model_alpha", cull),

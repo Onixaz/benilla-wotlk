@@ -109,6 +109,13 @@ pub struct RibbonTrail {
     water_bound: (Vec3, f32),
     /// The model frame's pane alpha ([`Self::set_alpha`]); 1.0 in the world.
     pane_alpha: f32,
+    /// The seconds a frame scene's trail has stood out of its frame's walk
+    /// ([`crate::scene_list::FrameReach`]) while the scene's clock ran on, which its next step
+    /// takes whole (`0x828ccc`-`0x828cfe`).
+    away: f32,
+    /// A frame scene's trail that passed its frame's walk in this frame's step, so it may have
+    /// drawn ([`Self::walked_in_frame`]).
+    walked: bool,
 }
 
 impl RibbonTrail {
@@ -146,6 +153,18 @@ impl RibbonTrail {
     /// The transport this trail's edges are stored against; `None` on the ground.
     pub fn deck(&self) -> Option<Entity> {
         self.ride.source()
+    }
+
+    /// The model a frame scene's walk must reach for this trail to step and draw
+    /// ([`crate::scene_list::FrameReach`]): its alpha source, else its owner.
+    pub fn frame_model(&self) -> Option<Entity> {
+        self.alpha_src.or(self.owner)
+    }
+
+    /// A frame scene's trail that passed its frame's walk in this frame's step (it may have drawn):
+    /// every draw it made this frame carries it as producer.
+    pub fn walked_in_frame(&self) -> bool {
+        self.walked
     }
 
     /// The authored edge lifetime (s); a streak's world length over it gives the host's speed.
@@ -271,6 +290,8 @@ pub fn spawn_ribbon_linked(
                     sort,
                     water_bound: ribbon.water_bound,
                     pane_alpha: 1.0,
+                    away: 0.0,
+                    walked: false,
                 },
             ))
             .id(),
@@ -344,6 +365,7 @@ pub(crate) fn simulate_ribbons(
             Option<&crate::particles::buffer::EffectLightOverride>,
             Option<&crate::particles::EmitterFade>,
             Option<&OwnerLoss>,
+            Has<crate::scene_list::FrameSceneMember>,
         ),
         // Keeps the camera's `&GlobalTransform` read disjoint from these writes, and the
         // particles' emitters and draws, which the sim beside it writes.
@@ -358,6 +380,8 @@ pub(crate) fn simulate_ribbons(
     // The owner mesh's far-clip axis, so a trail crosses the wall with its model.
     let cam_fwd = Vec3::from(cam_tf.forward());
     let dt = time.delta_secs().min(0.1);
+    // A frame scene's clock runs on whole while one of its models is out of its walk.
+    let raw_dt = time.delta_secs();
     let now = time.elapsed_secs();
     let shared_now = time.elapsed_secs_f64();
     for (
@@ -369,6 +393,7 @@ pub(crate) fn simulate_ribbons(
         light_override,
         fade,
         owner_loss,
+        frame_member,
     ) in &mut trails
     {
         let booth = layers
@@ -392,7 +417,11 @@ pub(crate) fn simulate_ribbons(
             sort,
             water_bound,
             pane_alpha,
+            away,
+            walked,
         } = &mut *trail;
+        // Set again below once it may draw this frame.
+        *walked = false;
 
         if owner.is_some_and(|o| !transforms.contains(o)) {
             *owner = None;
@@ -469,6 +498,29 @@ pub(crate) fn simulate_ribbons(
             }
             continue;
         }
+        // A frame scene's model out of its frame's walk (a select record another replaced, one
+        // under a stage still loading; [`crate::scene_list::FrameReach`]): the walk never reaches
+        // it (`0x828a12`, `0x828f30`-`0x828f5e`), so its trails neither step nor draw while the
+        // scene's clock runs on. Their edges' ages (`now - born`) take the time away, and the next
+        // step takes it whole (scene time less `model+0x8c`, `0x828ccc`-`0x828cfe`), held to the
+        // edge lifetime as the ribbon step holds its dt (`0x9800d3`-`0x980101`).
+        if frame_member
+            && head.is_some()
+            && alpha_src
+                .or(*owner)
+                .is_some_and(|m| !links.frame.reached(m))
+        {
+            *away += raw_dt;
+            continue;
+        }
+        // A frame scene's trail past the walk may draw this frame: the click's frame may still
+        // withdraw it (`retract_unreached_frame_effects` in the app).
+        *walked = frame_member;
+        let dt = if *away > 0.0 {
+            (std::mem::take(away) + raw_dt).min(def.edge_lifetime)
+        } else {
+            dt
+        };
         // A linked trail ticks whether the culls kept its model or not, and one they left out draws
         // nothing: the effect pass updates it (`0x828e8a`) and then tests the model's draw bits
         // (`0x828eda`, `0x828f05`).

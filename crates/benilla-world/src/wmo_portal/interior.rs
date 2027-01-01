@@ -107,19 +107,19 @@ impl UnitWmoRoom {
     }
 
     /// The fixed placement's group under a moved one's room.
-    pub(crate) fn under(&self) -> Option<WmoRoom> {
+    pub fn under(&self) -> Option<WmoRoom> {
         self.under
     }
 
     /// The moved placements' exterior groups the body is linked into. On one its links' first is
     /// exterior, so the body is no room's to draw or light (map entity flag `0x1`, from `0x7c2a48`);
     /// an interior under the deck ([`Self::room`]) only names where it is.
-    pub(crate) fn decks(&self) -> &[WmoRoom] {
+    pub fn decks(&self) -> &[WmoRoom] {
         &self.decks
     }
 
     /// The claim's place in its room group's entity link list, for the room walk's object lane.
-    pub(crate) fn link_order(&self) -> GroupLinkOrder {
+    pub fn link_order(&self) -> GroupLinkOrder {
         self.order
     }
 
@@ -133,8 +133,8 @@ impl UnitWmoRoom {
     }
 
     /// A synthetic claim also linked into `also` groups, for the first-visited group pick's tests.
-    #[cfg(test)]
-    pub(crate) fn claimed_with(room: WmoRoom, also: &[u16]) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn claimed_with(room: WmoRoom, also: &[u16]) -> Self {
         Self {
             room: Some(room),
             also: also.to_vec(),
@@ -143,8 +143,8 @@ impl UnitWmoRoom {
     }
 
     /// A synthetic claim of a body in a moved placement's room over a fixed one's group.
-    #[cfg(test)]
-    pub(crate) fn claimed_over(room: WmoRoom, under: WmoRoom) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn claimed_over(room: WmoRoom, under: WmoRoom) -> Self {
         Self {
             room: Some(room),
             under: Some(under),
@@ -153,8 +153,8 @@ impl UnitWmoRoom {
     }
 
     /// A synthetic claim of a body on moved exterior groups, for tests of their own cull.
-    #[cfg(test)]
-    pub(crate) fn on_decks(decks: Vec<WmoRoom>, room: Option<WmoRoom>) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn on_decks(decks: Vec<WmoRoom>, room: Option<WmoRoom>) -> Self {
         Self {
             room,
             decks,
@@ -163,8 +163,8 @@ impl UnitWmoRoom {
     }
 
     /// A synthetic claim carrying a link order, for tests of the room object lane.
-    #[cfg(test)]
-    pub(crate) fn with_order(mut self, order: GroupLinkOrder) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_order(mut self, order: GroupLinkOrder) -> Self {
         self.order = order;
         self
     }
@@ -180,7 +180,7 @@ pub struct WmoInteriorKeys {
 
 /// Float-safety lift (yd) for the position-cast legs: feet rest on the floor plane, and a coplanar
 /// `z <= eye.z` test must not lose the floor to rounding.
-pub(crate) const POSITION_PROBE_LIFT: f32 = 0.1;
+pub const POSITION_PROBE_LIFT: f32 = 0.1;
 
 /// The room the player is in, by name: the keys of the interior group their links stop at
 /// (`0x7a1480`, `0x7a1640`), or `None` outdoors.
@@ -1050,7 +1050,7 @@ pub fn mirror_link_defs(world: &mut World) {
 }
 
 /// A placement's frame in the map's, as a def's matrix: `p·M` is where the local point `p` stands.
-pub(crate) fn matrix_of(world_from_local: &Affine3A) -> benilla_movement::math::Matrix {
+pub fn matrix_of(world_from_local: &Affine3A) -> benilla_movement::math::Matrix {
     let map = |p: [f32; 3]| bevy_to_wow(world_from_local.transform_point3(wow_to_bevy(p)));
     let o = map([0.0; 3]);
     let row = |e: [f32; 3]| {
@@ -1136,6 +1136,7 @@ fn link_def(
             .collect(),
         group_flags: model.group_nav.iter().map(|n| n.flags).collect(),
         ground_types: Vec::new(),
+        blended: Vec::new(),
         portals: Portals {
             all: model
                 .portal_infos
@@ -1437,7 +1438,7 @@ pub fn indoor_verdict_among<K: Copy>(
 /// reference takes a byte colour) and its outdoor share, the MOCV's alpha where the face's MOPY has
 /// `0x1` (`0x7c833f`) and `None` elsewhere. An exact tie keeps
 /// the later face, in face order rather than BSP order; no floor was seen with one.
-pub(super) fn footprint_sample(
+pub fn footprint_sample(
     model: &WmoModel,
     probe_local: [f32; 3],
 ) -> Option<(usize, [u8; 3], Option<u8>)> {
@@ -1603,11 +1604,7 @@ mod tests {
             group_collision_bounds: Vec::new(),
             group_collision_grids: Vec::new(),
             collision_bounds: None,
-            collision: None,
-            collision_camera: None,
             link_faces: Default::default(),
-            collision_pick: None,
-            collision_decal_blended: None,
             doodads: Vec::new(),
             doodad_sets: Vec::new(),
             group_bounds: Vec::new(),
@@ -2763,7 +2760,7 @@ mod tests {
             .id();
         world
             .resource_mut::<crate::interior::WmoResidency>()
-            .update([handle]);
+            .update([(1, handle)]);
         world
             .synced()
             .run_system_once(track_unit_interiors)

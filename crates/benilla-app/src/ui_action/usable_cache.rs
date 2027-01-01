@@ -224,6 +224,9 @@ pub(crate) struct UsableWorld<'w> {
     displays: Option<Res<'w, crate::entities::ItemDisplays>>,
     /// Our own body's swim status ([`crate::player::Player::swim_status`]), the water legs' read.
     player: Option<Res<'w, crate::player::Player>>,
+    /// `SpellItemEnchantment.dbc`, whose use enchants stand in for an item's missing use spell
+    /// (`0x707c60`) and its arena reads (`0x706f40`, `0x707e90`).
+    enchants: Option<Res<'w, crate::items::Enchants>>,
 }
 
 /// The tables beside them, one parameter.
@@ -318,6 +321,8 @@ pub(crate) struct Reads<'a, 'w, 's> {
     /// `autoSelfCast`, for the target leg's fallback to the player.
     auto_self_cast: bool,
     names: Option<&'a crate::names::NameCache>,
+    /// `SpellItemEnchantment.dbc`, for the item slots' use enchants.
+    enchants: Option<&'a crate::items::Enchants>,
 }
 
 impl UsableWorld<'_> {
@@ -426,6 +431,7 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             instance_type: self.world.instance_type(),
             auto_self_cast: self.world.auto.self_cast(),
             names: self.world.names.as_deref(),
+            enchants: self.world.enchants.as_deref(),
         })
     }
 }
@@ -683,8 +689,20 @@ impl Reads<'_, '_, '_> {
             ACTION_KIND_ITEM => {
                 let template = self.items.template(id, 0, self.commands);
                 let use_spell = template.and_then(|t| t.use_spell);
+                // A template with no on-use spell reads through a worn copy (`0x5a86b0`), its use
+                // enchant's spell standing in (`0x5a89b0`, `0x707c60`).
+                let worn_copy = crate::ui_items::worn_use_copy(
+                    &store.0,
+                    self.objects,
+                    self.items,
+                    self.enchants,
+                    id,
+                );
+                let worn_spell = worn_copy.map_or(0, |f| {
+                    crate::items::object_use_spell(f, self.items.template_cached(id), self.enchants)
+                });
                 // An item with no use spell is a slot with no spell: it needs our control (`0x5aa063`, `0x5aa0a7`).
-                if use_spell.is_none() && !self.control {
+                if use_spell.is_none() && worn_spell == 0 && !self.control {
                     return Usable::default();
                 }
                 let count = self.carried.get(&id).copied().unwrap_or(0);
@@ -699,7 +717,14 @@ impl Reads<'_, '_, '_> {
                 // The arena leg (`0x5a9f03`-`0x5a9f8d`), as `IsUsableItem`'s. It runs after the
                 // held count and the on-hold test in the reference; each refusal reads the same.
                 if self.instance_type == Some(INSTANCE_TYPE_ARENA)
-                    && template.is_some_and(usable::arena_refuses)
+                    && template.is_some_and(|t| {
+                        usable::arena_refuses(
+                            t,
+                            worn_copy,
+                            self.enchants,
+                            Some(&self.spells.catalog),
+                        )
+                    })
                 {
                     return Usable::default();
                 }
@@ -707,6 +732,7 @@ impl Reads<'_, '_, '_> {
                 Usable::of_walk(usable::item_usable(
                     id,
                     use_spell.as_ref(),
+                    worn_spell,
                     count > 0 || worn,
                     &ctx,
                     Some(self.spells),

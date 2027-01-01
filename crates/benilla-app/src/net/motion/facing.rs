@@ -1467,6 +1467,7 @@ mod tests {
             jump: None,
             transport: None,
             verb: Default::default(),
+            speed: None,
             flags2: 0,
             spline_elevation: 0.0,
         };
@@ -1609,6 +1610,7 @@ mod tests {
                         jump: None,
                         transport: None,
                         verb: Default::default(),
+                        speed: None,
                         flags2: 0,
                         spline_elevation: 0.0,
                     },

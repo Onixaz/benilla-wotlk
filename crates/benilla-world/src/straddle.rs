@@ -105,7 +105,7 @@ pub struct ModelWaterBand {
 
 /// On a transparent batch of a straddling instance: it draws on both lists, with a far twin.
 #[derive(Component)]
-pub(crate) struct StraddlesWater;
+pub struct StraddlesWater;
 
 /// On a straddling batch: its live far-side twin. [`sync_straddle_twins`] is the only writer.
 #[derive(Component)]
@@ -113,7 +113,7 @@ pub(crate) struct StraddleTwin(Entity);
 
 /// On a twin: the batch it doubles, which also keeps it out of the classifier's walk.
 #[derive(Component)]
-pub(crate) struct StraddleTwinOf(pub(crate) Entity);
+pub struct StraddleTwinOf(pub(crate) Entity);
 
 /// The reference's side booleans for a bound centre `d` yd over its plane with slack `r`,
 /// `(d ≥ −r, d ≤ r)`, both ties inclusive; NaN keeps neither.

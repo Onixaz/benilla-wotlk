@@ -82,7 +82,7 @@ fn inventory_with_head_item() -> InventorySlots {
         name: Some("Test Helm".into()),
         link: Some("|cff1eff00|Hitem:1234:0:0:0:0:0:0:0:0|h[Test Helm]|h|r".into()),
         locked: false,
-        equip_slots: vec![1],
+        equip: benilla_ui::script::EquipFacts::inventory(1),
         creator: None,
         enchants: Vec::new(),
     });
@@ -111,7 +111,7 @@ fn backpack_with_fitting_helm() -> benilla_ui::script::ContainerState {
             item_id: 2000,
             link: Some("|cff0070dd|Hitem:2000:0:0:0:0:0:0:0:0|h[Another Helm]|h|r".into()),
             locked: false,
-            equip_slots: vec![1],
+            equip: benilla_ui::script::EquipFacts::inventory(1),
             cooldown: None,
             readable: false,
             creator: None,

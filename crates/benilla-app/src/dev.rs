@@ -391,8 +391,9 @@ fn add_probes(app: &mut App, every: bool) {
             if every || std::env::var("WOW_LIVE_FPS").is_ok() {
                 app.add_plugins(crate::capture::LiveFpsPlugin);
             }
-            // The engine's own instruments, each gated by its variable.
+            // The engine's and scene's own instruments, each gated by its variable.
             app.add_plugins(benilla_world::instruments::InstrumentsPlugin { every });
+            app.add_plugins(benilla_scene::instruments::SceneInstrumentsPlugin { every });
             // `WOW_PORTRAIT_TEST`, `WOW_CREATE_TEST`, `WOW_BOOTH_DUMP`, `WOW_BOOTH_LOG`: the model
             // booths' instruments.
             crate::portrait::instruments(app, every);
@@ -403,10 +404,6 @@ fn add_probes(app: &mut App, every: bool) {
             // `WOW_MM_PROBE=x,y,z`: a synthetic minimap slot for a server-less capture.
             if every || std::env::var_os("WOW_MM_PROBE").is_some() {
                 app.add_plugins(crate::minimap::probe_widget_systems);
-            }
-            // `WOW_OCCLUSION_STATS=1`: per frame, the occlusion build's counts.
-            if every || std::env::var_os("WOW_OCCLUSION_STATS").is_some() {
-                app.add_plugins(crate::occlusion::stats_systems);
             }
             // `WOW_UI_COST=1`: the frame's UI material events.
             if every || crate::ui_script::extract::ui_cost_enabled() {

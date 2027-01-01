@@ -10,7 +10,7 @@
 use bevy::prelude::*;
 
 use super::ProbeClock;
-use benilla_world::static_gx::StaticGx;
+use benilla_world::static_gx::StaticGxHandle;
 use benilla_world::terrain_stream::WorldLoadProgress;
 use benilla_world::world_census::WorldCensus;
 
@@ -45,7 +45,7 @@ impl Plugin for RevealAuditPlugin {
 fn drive_reveal_audit(
     mut audit: ResMut<RevealAudit>,
     progress: Res<WorldLoadProgress>,
-    gx: Option<Res<StaticGx>>,
+    gx: Option<Res<StaticGxHandle>>,
     screen: Res<crate::loading_screen::LoadingScreen>,
     player: Option<Res<crate::player::Player>>,
     census: WorldCensus,
@@ -68,12 +68,10 @@ fn drive_reveal_audit(
     }
     audit.n = Some(n + 1);
 
-    let (collected, published, selected) = gx
-        .as_deref()
-        .map_or((0, 0, 0), benilla_world::static_gx::StaticGx::wmo_census);
-    let (cells_drawn, wmo_drawn, groups_drawn) = gx
-        .as_deref()
-        .map_or((0, 0, 0), benilla_world::static_gx::StaticGx::draw_census);
+    let (collected, published, selected) =
+        gx.as_deref().map_or((0, 0, 0), StaticGxHandle::wmo_census);
+    let (cells_drawn, wmo_drawn, groups_drawn) =
+        gx.as_deref().map_or((0, 0, 0), StaticGxHandle::draw_census);
     let seen = census.take();
     // Distance from the visibility authority's eye to the drawn camera: ~0 in steady play.
     let pvs_lag = match (seen.pvs_eye, cam.iter().next()) {
@@ -81,7 +79,7 @@ fn drive_reveal_audit(
         _ => f32::NAN,
     };
     info!(
-        "REVEAL n={n} t={:.0}ms cover={} res={}/{} focus={} scene={} place={} coll={} merge={} \
+        "REVEAL n={n} t={:.0}ms cover={} res={}/{} focus={} scene={} place={} facets={} merge={} \
          gx={} wmo={collected}/{published}/{selected} settling={} | drawn={}/{} hid={}/{} \
          sel={cells_drawn}/{wmo_drawn}/{groups_drawn} room={} win={} pvslag={pvs_lag:.0}",
         (now - audit.since) * 1000.0,
@@ -91,7 +89,7 @@ fn drive_reveal_audit(
         u8::from(progress.focus_resident),
         u8::from(progress.scene_ready),
         progress.placements_pending,
-        progress.colliders_pending,
+        progress.facets_pending,
         progress.merge_pending,
         progress.gx_pending,
         u8::from(player.is_some_and(|p| p.settling)),

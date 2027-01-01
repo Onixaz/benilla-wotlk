@@ -18,15 +18,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use avian3d::prelude::{Position, RigidBody, Rotation};
 use benilla_formats::{
     elevator_period_ms, elevator_rotation, elevator_sample, load_elevator_paths,
     load_rotation_paths, load_taxi_path_nodes, load_transport_physics, ElevatorKeyframe,
     ElevatorPaths, LiftStops, RotationKey, RotationPaths, TaxiPathNodes, TransportPhysics,
     TransportPhysicsTable, TransportSample, TransportTimetable,
 };
-// The collider AABB and collider-tree refresh, run a second time each frame in the chain below.
-use benilla_world::collision::refit_changed_collider_aabbs;
+use benilla_movement::math::Bounds;
+use benilla_protocol::{TransportPose, TransportTime};
 use bevy::prelude::*;
 
 use crate::go_templates::GameObjectTemplates;
@@ -53,11 +52,7 @@ impl Plugin for TransportPlugin {
             .add_systems(
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
                 // In the movement idle ahead of our control, so the deck is posed before the mover
-                // reads the world. avian refreshes collider AABBs in `FixedPostUpdate`, before
-                // `Update`, so without this second refit the mover's casts see the deck's
-                // previous-frame box, above its rider after one long frame. It writes no tick
-                // resource, and it visits only the decks: `FixedPostUpdate` keeps every other
-                // collider's box current.
+                // reads the world.
                 (
                     arm_transports,
                     stamp_transport_hulls,
@@ -68,7 +63,6 @@ impl Plugin for TransportPlugin {
                     car_sequence::drive_car_sequences,
                     watch_ridden_transport_map,
                     move_world_object_defs,
-                    refit_changed_collider_aabbs::<With<Transport>>,
                     compose_riders,
                     compose_deck_passengers,
                     ground_deck_riders,
@@ -122,44 +116,130 @@ pub(crate) struct ElevatorSeed {
     pub(crate) parent: [f32; 4],
 }
 
+fn drop_keyed_transport(
+    mut world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    if world.get::<crate::go_anim::GoAnim>(ctx.entity).is_none() {
+        world
+            .commands()
+            .entity(ctx.entity)
+            .try_remove::<benilla_scene::scene_cull::SceneKeyedObject>();
+    }
+}
+
 /// A ticking transport, armed by [`arm_transports`].
 #[derive(Component)]
-#[component(storage = "SparseSet")]
+#[require(benilla_scene::scene_cull::SceneKeyedObject)]
+#[component(storage = "SparseSet", on_remove = drop_keyed_transport)]
 pub(crate) struct Transport {
     drive: Drive,
     /// Last frame's `moving`, for the dock and depart log lines.
     was_moving: bool,
 }
 
-/// A transport's hull volume, the root WMO's `MCVP` planes in WoW model axes, stamped once its
-/// visual lands: while a passenger's deck-local position is inside it, leaving the deck (a fall, a
-/// take-off, a swim) keeps them aboard (`0x6ec7b0` refuses the clear through `0x74b5e0`).
-/// `planes: None` is a transport whose hull is not read (an M2 car), which keeps the old rule.
-#[derive(Component, Clone, Debug)]
-#[component(storage = "SparseSet")]
-pub(crate) struct TransportHull {
-    planes: Option<Arc<[[f32; 4]]>>,
+/// 12340's movement global for the transport block's times (`0x74b330`, `+0x130`..`+0x138`), one
+/// kept across worlds. Every movement report is filled from it (`0x987140`).
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct TransportClock {
+    now: u32,
+    previous: u32,
+    /// The next report also carries `previous` (`+0x134`).
+    second: bool,
+    /// The transport of our mover's last report, `0` for none.
+    rides: u64,
+    /// Each transport's path clock as its last update computed it (`[transport+0x3c]`).
+    decks: HashMap<u64, u32>,
 }
 
-impl TransportHull {
-    /// A hull of these planes, or an unread one (`None`), for the ride tests.
-    #[cfg(test)]
-    pub(crate) fn of(planes: Option<Vec<[f32; 4]>>) -> Self {
-        Self {
-            planes: planes.map(Arc::from),
+impl TransportClock {
+    /// `0x6e8f70`.
+    fn set(&mut self, now: u32) {
+        self.previous = std::mem::replace(&mut self.now, now);
+    }
+
+    /// The transport `guid` updated to `ms`: the global follows the one our mover rides
+    /// (`0x71355a`, `0x71348b`).
+    pub(crate) fn transport_updated(&mut self, guid: u64, ms: u32) {
+        self.decks.insert(guid, ms);
+        if guid == self.rides {
+            self.set(ms);
         }
     }
 
-    /// Whether a deck-local point (WoW model axes) is inside the hull: outside when any plane
-    /// gives `n·p + d > 0`, and a WMO with no planes holds everything, as `0x7aea10` reads.
-    /// `None` when the hull is unknown.
-    pub(crate) fn contains(&self, p: [f32; 3]) -> Option<bool> {
-        let planes = self.planes.as_ref()?;
-        Some(
-            planes
+    /// Our mover is on `guid`, `0` for none. Boarding takes that transport's clock (`0x711b3b`),
+    /// and only a change from one transport to another asks for the second time, when the two
+    /// differ (`0x6ec727`-`0x6ec754`: the test is of the old guid). A vehicle has no path clock,
+    /// so the last value stays.
+    pub(crate) fn ride(&mut self, guid: u64) {
+        if guid == self.rides {
+            return;
+        }
+        if let Some(&ms) = self.decks.get(&guid) {
+            self.set(ms);
+        }
+        if self.rides != 0 && guid != 0 {
+            self.second = self.now != self.previous;
+        }
+        self.rides = guid;
+    }
+
+    /// The next mover's transport is taken as it stands, with no second time (`0x6ee870`).
+    pub(crate) fn hand_over(&mut self) {
+        self.rides = 0;
+    }
+
+    /// A report's transport block filled: the first one filled takes the second time.
+    pub(crate) fn fill(&mut self, pose: Option<TransportPose>) -> Option<TransportPose> {
+        pose.map(|mut pose| {
+            let second = std::mem::take(&mut self.second);
+            pose.time = TransportTime {
+                now: self.now,
+                previous: second.then_some(self.previous),
+            };
+            pose
+        })
+    }
+
+    /// [`Self::fill`] for a report of our mover, which is on `pose`'s transport.
+    pub(crate) fn fill_mover(&mut self, pose: Option<TransportPose>) -> Option<TransportPose> {
+        self.ride(pose.map_or(0, |p| p.guid));
+        self.fill(pose)
+    }
+}
+
+/// A transport's hull, stamped once its visual lands: while a passenger's deck-local position is
+/// inside it, leaving the deck (a fall, a take-off, a swim) keeps them aboard (`0x6ec7b0` refuses
+/// the clear through `0x74b5e0`).
+#[derive(Component, Clone, Debug)]
+#[component(storage = "SparseSet")]
+pub(crate) enum TransportHull {
+    /// The root WMO's `MCVP` planes in WoW model axes. One with no planes holds everything
+    /// (`0x7aea10`), as a transport that shows no model does (`0x70b360`).
+    Planes(Arc<[[f32; 4]]>),
+    /// An M2 car's collision box (`header+0xbc`).
+    Car(Bounds),
+}
+
+/// How far over its collision box an M2 car still holds a passenger (yd, `0xa3e6f0` and `0xa3e6ec`
+/// at `0x78009b`).
+const CAR_HEADROOM: f32 = 1.640_412_3 + 0.013_888_889;
+
+impl TransportHull {
+    /// Whether a deck-local point (WoW model axes) is inside the hull (`0x77ffb0`): outside once it
+    /// is over any plane.
+    pub(crate) fn contains(&self, p: [f32; 3]) -> bool {
+        match self {
+            Self::Planes(planes) => planes
                 .iter()
                 .all(|n| n[0] * p[0] + n[1] * p[1] + n[2] * p[2] + n[3] <= 0.0),
-        )
+            Self::Car(b) => {
+                let [x, y, z] = p;
+                (b.min.x..=b.max.x).contains(&x)
+                    && (b.min.y..=b.max.y).contains(&y)
+                    && (b.min.z..=b.max.z + CAR_HEADROOM).contains(&z)
+            }
+        }
     }
 }
 
@@ -169,6 +249,7 @@ fn stamp_transport_hulls(
     mut commands: Commands,
     gameobjects: Option<Res<crate::entities::GameObjects>>,
     wmos: Res<Assets<benilla_assets::WmoModel>>,
+    m2s: Res<Assets<benilla_assets::M2Model>>,
     pending: Query<
         (Entity, &crate::net::NetEntity),
         (
@@ -182,11 +263,13 @@ fn stamp_transport_hulls(
         return;
     };
     for (entity, net) in &pending {
-        let planes = net
-            .display_id
-            .and_then(|d| gameobjects.wmo(d, &wmos))
-            .map(|w| Arc::from(w.convex_volume.as_slice()));
-        commands.entity(entity).insert(TransportHull { planes });
+        let wmo = net.display_id.and_then(|d| gameobjects.wmo(d, &wmos));
+        let car = net.display_id.and_then(|d| gameobjects.m2(d, &m2s));
+        commands.entity(entity).insert(match (wmo, car) {
+            (Some(w), _) => TransportHull::Planes(Arc::from(w.convex_volume.as_slice())),
+            (None, Some(m)) => TransportHull::Car(m.hull.collision_box),
+            (None, None) => TransportHull::Planes(Arc::from([])),
+        });
     }
 }
 
@@ -524,8 +607,10 @@ fn arm_transports(
                  {state} (guid {:#x})",
                 seed.entry, guid.0
             );
-            commands.entity(entity).remove::<ElevatorSeed>().insert((
-                Transport {
+            commands
+                .entity(entity)
+                .remove::<ElevatorSeed>()
+                .insert(Transport {
                     drive: Drive::Lift(Lift {
                         frames,
                         rotations: keys,
@@ -538,10 +623,7 @@ fn arm_transports(
                         state,
                     }),
                     was_moving: false,
-                },
-                // Kinematic for the same reason as the boats below.
-                RigidBody::Kinematic,
-            ));
+                });
             continue;
         }
 
@@ -585,15 +667,10 @@ fn arm_transports(
             })
             .clone();
         if let Some(timetable) = timetable {
-            // Kinematic, not the GO default of Static: it moves every frame, and avian's static
-            // tree is tuned for immobile geometry.
-            commands.entity(entity).insert((
-                Transport {
-                    drive: Drive::Taxi(timetable, physics),
-                    was_moving: false,
-                },
-                RigidBody::Kinematic,
-            ));
+            commands.entity(entity).insert(Transport {
+                drive: Drive::Taxi(timetable, physics),
+                was_moving: false,
+            });
         }
     }
 }
@@ -641,23 +718,23 @@ fn follow_lift_states(
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn tick_transports(
     current_map: Option<Res<CurrentMap>>,
+    mut player: Option<ResMut<crate::player::Player>>,
     mut transports: Query<(
         &Guid,
         &mut Transport,
         &TransportAnchor,
         &mut Transform,
         &mut Visibility,
-        Option<&mut Position>,
-        Option<&mut Rotation>,
     )>,
 ) {
     let Some(current_map) = current_map else {
         return;
     };
-    for (guid, mut transport, anchor, mut transform, mut visibility, position, rotation) in
-        &mut transports
-    {
+    for (guid, mut transport, anchor, mut transform, mut visibility) in &mut transports {
         let cycle = transport.step_cycle_ms(anchor);
+        if let Some(player) = player.as_mut() {
+            player.transport_clock.transport_updated(guid.0, cycle);
+        }
         let sample = transport.sample(cycle, current_map.0);
         if sample.moving != transport.was_moving {
             transport.was_moving = sample.moving;
@@ -678,7 +755,7 @@ fn tick_transports(
             continue;
         }
         visibility.set_if_neq(Visibility::Inherited);
-        write_deck_pose(&sample, &mut transform, position, rotation);
+        write_deck_pose(&sample, &mut transform);
     }
 }
 
@@ -812,16 +889,9 @@ fn drive_ship_props(
     }
 }
 
-/// Write a sampled pose into the transform and avian's `Position`/`Rotation`: avian syncs
-/// `Transform` before `Update`, so without the mirror this frame's casts see last frame's deck.
-/// Takes `&mut Mut<Transform>` so the change flag is set only on a real change; a plain
+/// Write a sampled pose into the transform. Takes `&mut Mut<Transform>` so the change flag is set only on a real change; a plain
 /// `&mut Transform` would re-dirty the deck's whole subtree every frame.
-fn write_deck_pose(
-    sample: &TransportSample,
-    transform: &mut Mut<Transform>,
-    position: Option<Mut<Position>>,
-    rotation: Option<Mut<Rotation>>,
-) {
+fn write_deck_pose(sample: &TransportSample, transform: &mut Mut<Transform>) {
     let translation = benilla_assets::coords::wow_to_bevy(sample.pos);
     let heading = sample.rotation.map_or_else(
         || Quat::from_rotation_y(sample.heading),
@@ -831,16 +901,6 @@ fn write_deck_pose(
     if transform.translation != translation || transform.rotation != heading {
         transform.translation = translation;
         transform.rotation = heading;
-    }
-    if let Some(mut p) = position {
-        if p.0 != transform.translation {
-            p.0 = transform.translation;
-        }
-    }
-    if let Some(mut r) = rotation {
-        if r.0 != transform.rotation {
-            r.0 = transform.rotation;
-        }
     }
 }
 
@@ -865,8 +925,6 @@ fn reseek_ridden_transport_at_worldport(
         &mut TransportAnchor,
         &mut Transform,
         &mut Visibility,
-        Option<&mut Position>,
-        Option<&mut Rotation>,
     )>,
 ) {
     for w in worldports.read() {
@@ -877,7 +935,7 @@ fn reseek_ridden_transport_at_worldport(
         let Some(deck) = player.ride_entity() else {
             continue;
         };
-        let Ok((guid, transport, mut anchor, mut transform, mut visibility, position, rotation)) =
+        let Ok((guid, transport, mut anchor, mut transform, mut visibility)) =
             transports.get_mut(deck)
         else {
             continue;
@@ -906,7 +964,7 @@ fn reseek_ridden_transport_at_worldport(
             );
         }
         visibility.set_if_neq(Visibility::Inherited);
-        write_deck_pose(&sample, &mut transform, position, rotation);
+        write_deck_pose(&sample, &mut transform);
     }
 }
 
@@ -1122,8 +1180,8 @@ fn place_deck_passengers(
 /// re-derives Z from a world trace at the composed position, whose class mask has the `0x100000`
 /// bit that admits GameObject meshes, the deck among them.
 ///
-/// It runs after the riders compose, because only after [`compose_riders`] and the deck's own collider refit are the rider's position and
-/// the deck's box this frame's. The height goes to the `Transform`, not `local_pos`, which
+/// It runs after the riders compose, because only after [`compose_riders`] is the rider's position
+/// this frame's; [`move_world_object_defs`] has moved the ships in the map before that. The height goes to the `Transform`, not `local_pos`, which
 /// [`compose_riders`] recomposes from every frame.
 ///
 /// Not modelled: the reference's anti-warp guard takes the wire Z verbatim, skipping the re-ground,
@@ -1151,7 +1209,12 @@ pub(crate) fn ground_deck_riders(
             continue;
         }
         let origin = transform.translation + Vec3::Y * UP;
-        let Some(hit) = world.ray_body(origin, Dir3::NEG_Y, UP + DOWN) else {
+        let Some(hit) = world.ray(
+            origin,
+            Dir3::NEG_Y,
+            UP + DOWN,
+            benilla_world::collision::GROUND,
+        ) else {
             continue; // nothing under the rider: keep the composed pose
         };
         let y = origin.y - hit.distance;
@@ -1525,15 +1588,10 @@ mod tests {
         .insert_resource(crate::entities::GameObjects::of(displays))
         .insert_resource(Footsteps(steps))
         .init_resource::<Time>()
+        .init_resource::<Assets<benilla_assets::M2Model>>()
         .init_resource::<GameObjectTemplates>()
         .init_resource::<crate::player::Player>()
         .init_resource::<crate::net::GuidIndex>()
-        // What the colliders' refit and the riders' ground cast read, with no collider in the world.
-        .init_resource::<avian3d::prelude::NarrowPhaseConfig>()
-        .init_resource::<avian3d::prelude::PhysicsLengthUnit>()
-        .init_resource::<avian3d::collider_tree::ColliderTrees>()
-        .init_resource::<avian3d::collider_tree::MovedProxies>()
-        .init_resource::<benilla_world::collision::MoverTraceExclusions>()
         .init_resource::<Stand>()
         .init_resource::<Published>()
         .add_message::<crate::net::FieldChanged>()
@@ -2020,5 +2078,98 @@ mod tests {
             app.world().get::<Transform>(lift).map(|t| t.translation),
             Some(benilla_assets::coords::wow_to_bevy([10.0, 20.0, 30.0])),
         );
+    }
+
+    fn deck_pose(guid: u64) -> Option<TransportPose> {
+        Some(TransportPose {
+            guid,
+            pos: benilla_protocol::wire::Vector3d {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            orientation: 0.0,
+            seat: -1,
+            time: TransportTime::default(),
+        })
+    }
+
+    fn filled(clock: &mut TransportClock, on: u64) -> (u32, Option<u32>) {
+        let t = clock.fill_mover(deck_pose(on)).expect("a block").time;
+        (t.now, t.previous)
+    }
+
+    /// Only a change from one transport to another carries the previous value, once
+    /// (`0x6ec727`-`0x6ec754`, `0x9871a2`-`0x9871c3`).
+    #[test]
+    fn the_second_time_follows_a_change_of_transport_once() {
+        let (a, b, vehicle) = (0x10, 0x20, 0x30);
+        let mut clock = TransportClock::default();
+        clock.transport_updated(a, 1_000);
+        clock.transport_updated(b, 7_000);
+        assert_eq!(
+            filled(&mut clock, a),
+            (1_000, None),
+            "boarded from the ground"
+        );
+        clock.transport_updated(a, 1_016);
+        clock.transport_updated(b, 7_016);
+        assert_eq!(filled(&mut clock, a), (1_016, None), "the ridden one's");
+        assert_eq!(filled(&mut clock, b), (7_016, Some(1_016)), "deck to deck");
+        assert_eq!(filled(&mut clock, b), (7_016, None));
+        // A seat has no path clock: the last value, and the value before it after a deck.
+        clock.transport_updated(b, 7_032);
+        assert_eq!(filled(&mut clock, vehicle), (7_032, Some(7_016)));
+        assert_eq!(filled(&mut clock, vehicle), (7_032, None));
+        // Off it all and back aboard: no second time.
+        assert_eq!(clock.fill_mover(None), None);
+        assert_eq!(filled(&mut clock, a), (1_016, None));
+    }
+
+    #[test]
+    fn a_report_off_a_transport_leaves_the_second_time_owed() {
+        let mut clock = TransportClock::default();
+        clock.transport_updated(0x10, 1_000);
+        clock.transport_updated(0x20, 7_000);
+        clock.ride(0x10);
+        clock.ride(0x20);
+        clock.ride(0);
+        assert_eq!(clock.fill(None), None);
+        let t = clock.fill(deck_pose(0x20)).expect("a block").time;
+        assert_eq!((t.now, t.previous), (7_000, Some(1_000)));
+    }
+
+    #[test]
+    fn the_tick_gives_the_clock_the_ridden_decks_cycle_time() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.insert_resource(CurrentMap(0));
+        world.insert_resource(crate::player::Player::default());
+        let deck = world
+            .spawn((
+                Guid(0x1F),
+                Transport::rising(),
+                TransportAnchor {
+                    progress_ms: 400,
+                    at: Instant::now(),
+                },
+                Transform::default(),
+                Visibility::default(),
+            ))
+            .id();
+        let cycle = |world: &World| {
+            let anchor = world.get::<TransportAnchor>(deck).unwrap();
+            world.get::<Transport>(deck).unwrap().cycle_ms(anchor)
+        };
+        let before = cycle(&world);
+        world.run_system_once(tick_transports).expect("ticks");
+        let after = cycle(&world);
+        let mut player = world.resource_mut::<crate::player::Player>();
+        let (now, previous) = filled(&mut player.transport_clock, 0x1F);
+        assert!(
+            (before..=after).contains(&now),
+            "{before} <= {now} <= {after}"
+        );
+        assert_eq!(previous, None);
     }
 }

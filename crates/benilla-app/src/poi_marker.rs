@@ -1,4 +1,6 @@
-//! The guard's directions: the marker `SMSG_GOSSIP_POI` drops on the minimap and world map.
+//! The static POI slots a handler or verb writes: the selected quest's template point (slot 0,
+//! minimap only, written by [`crate::ui_quest_log`]) and the guard's directions, the marker
+//! `SMSG_GOSSIP_POI` drops on the minimap and world map (slot 1).
 //!
 //! The server volunteers `{flags, x, y, icon, data, name}` for a gossip option with an
 //! `action_poi_id` (vmangos `PlayerMenu::SendPointOfInterest`, `GossipDef.cpp:253`); every
@@ -38,6 +40,8 @@ pub(crate) struct PoiMarker {
     pub(crate) poi: Option<AreaPoi>,
     /// `Time<Real>` seconds at which the marker expires.
     expires_at: f64,
+    /// The selected quest's point (`0x7f4930`); `None` is the zeroed slot.
+    quest: Option<AreaPoi>,
 }
 
 impl PoiMarker {
@@ -97,13 +101,51 @@ impl PoiMarker {
         true
     }
 
+    /// The quest point's write (`0x7f4930`): icon 6, the current map, no `Flags`, so no in-range
+    /// icon, only a rim arrow ranked by the template's point option; (0, 0) draws nothing.
+    pub(crate) fn set_quest(&mut self, pos: [f32; 2], option: u32, title: &str, map_id: u32) {
+        // The slot's name buffer holds 0x40 bytes with its terminator.
+        let name = &title[..title.floor_char_boundary(0x3f)];
+        self.quest = Some(AreaPoi {
+            importance: option,
+            icon: 6,
+            icons: [6; 9],
+            faction_id: 0,
+            pos: [pos[0], pos[1], 0.0],
+            continent_id: map_id,
+            flags: 0,
+            area_id: 0,
+            name: name.into(),
+            description: String::new(),
+            world_state_id: 0,
+            map_link: 0,
+        });
+    }
+
+    pub(crate) fn clear_quest(&mut self) {
+        self.quest = None;
+    }
+
+    /// The quest point, if it is on `map_id`.
+    pub(crate) fn quest_on_map(&self, map_id: u32) -> Option<&AreaPoi> {
+        self.quest.as_ref().filter(|p| p.continent_id == map_id)
+    }
+
     /// The marker, if it is on `map_id`.
     pub(crate) fn on_map(&self, map_id: u32) -> Option<&AreaPoi> {
         self.poi.as_ref().filter(|p| p.continent_id == map_id)
     }
 }
 
-/// World entry clears the slot: a worldport or a logout.
+/// The UI's world entry rebuilds the POI list with its static slots zeroed, after
+/// `PLAYER_ENTERING_WORLD` (`0x5831d5` -> `0x7f6730`): the quest point goes.
+pub(crate) fn enter_world(world: &mut World) {
+    if let Some(mut slots) = world.get_resource_mut::<PoiMarker>() {
+        slots.clear_quest();
+    }
+}
+
+/// World entry clears the marker: a worldport or a logout.
 fn clear_on_world_entry(
     mut marker: ResMut<PoiMarker>,
     mut worldports: MessageReader<WorldportMessage>,

@@ -1,5 +1,6 @@
-//! The model batches between the model walk ([`crate::model_render`]) and the views' fill: what the
-//! walk left to the draws, each with the verdict it read, so none is judged twice.
+//! The model batches between the model walk (`benilla-scene::model_visibility`) and the views'
+//! fill (`benilla-scene::scene_draw`): what the walk left to the draws, each with the verdict it
+//! read, so none is judged twice.
 
 use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::world::DeferredWorld;
@@ -8,7 +9,7 @@ use bevy::utils::Parallel;
 
 /// One batch left to the draws.
 #[derive(Clone, Copy)]
-pub(super) struct LeftPart {
+pub struct LeftPart {
     pub entity: Entity,
     /// Whether the culls kept its model, as the model walk read it, or left it to the shadow maps
     /// alone; `None` for one that landed after the walk, which the fill judges.
@@ -18,7 +19,7 @@ pub(super) struct LeftPart {
 /// One batch the parallel walk kept as a candidate: whether its box is in each of the first 32
 /// views, and its building group when it has one.
 #[derive(Clone, Copy)]
-pub(super) struct Judged {
+pub struct Judged {
     pub entity: Entity,
     pub views: u32,
     pub building: bool,
@@ -27,7 +28,7 @@ pub(super) struct Judged {
 
 /// What one thread's share of the model walk leaves.
 #[derive(Default)]
-pub(crate) struct WalkQueue {
+pub struct WalkQueue {
     parts: Vec<LeftPart>,
     /// The parked ones among them, which take their mesh up ahead of the fill.
     parked: Vec<Entity>,
@@ -36,7 +37,7 @@ pub(crate) struct WalkQueue {
 
 /// What the model walk did with its batches.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub(crate) struct WalkCounts {
+pub struct WalkCounts {
     /// The batches the walk went over.
     pub walked: usize,
     /// Those whose range, fade and window it judged: the rest were left out by their cull.
@@ -47,7 +48,7 @@ pub(crate) struct WalkCounts {
 
 /// What the model walk made of one batch.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Walked {
+pub enum Walked {
     /// Left out by its model's cull, and judged no further.
     LeftOut,
     /// Judged, and nothing draws it.
@@ -81,14 +82,14 @@ pub struct ShownParts {
     owed: Vec<Entity>,
     walked: Parallel<WalkQueue>,
     late: Vec<Entity>,
-    pub(super) all: Vec<LeftPart>,
+    pub all: Vec<LeftPart>,
     /// The fill's verdict on each of `all`; the buffer is kept between frames.
-    pub(super) judged: Vec<Option<Judged>>,
+    pub judged: Vec<Option<Judged>>,
 }
 
 impl ShownParts {
     /// Starts the model walk's frame. What landed since the last fill is walked with the rest.
-    pub(crate) fn begin(&mut self) {
+    pub fn begin(&mut self) {
         self.late.clear();
         self.all.clear();
         for queue in self.walked.iter_mut() {
@@ -99,27 +100,27 @@ impl ShownParts {
     }
 
     /// Has the next walk judge the parked `batch` again.
-    pub(crate) fn owe(&mut self, batch: Entity) {
+    pub fn owe(&mut self, batch: Entity) {
         self.owed.push(batch);
     }
 
     /// The parked batches owed a judgement, taken off.
-    pub(crate) fn owed(&mut self) -> Vec<Entity> {
+    pub fn owed(&mut self) -> Vec<Entity> {
         std::mem::take(&mut self.owed)
     }
 
     /// The parked batches the walk left to the draws.
-    pub(crate) fn unparked(&mut self) -> impl Iterator<Item = Entity> + '_ {
+    pub fn unparked(&mut self) -> impl Iterator<Item = Entity> + '_ {
         self.walked.iter_mut().flat_map(|q| q.parked.drain(..))
     }
 
     /// The calling thread's share of the walk.
-    pub(crate) fn queue(&self) -> impl std::ops::DerefMut<Target = WalkQueue> + '_ {
+    pub fn queue(&self) -> impl std::ops::DerefMut<Target = WalkQueue> + '_ {
         self.walked.borrow_local_mut()
     }
 
     /// What the walk did, over every thread.
-    pub(crate) fn counts(&mut self) -> WalkCounts {
+    pub fn counts(&mut self) -> WalkCounts {
         self.walked
             .iter_mut()
             .fold(WalkCounts::default(), |sum, q| WalkCounts {
@@ -130,7 +131,7 @@ impl ShownParts {
     }
 
     /// Gathers the threads' shares and what landed since into `all`.
-    pub(super) fn gather(&mut self) {
+    pub fn gather(&mut self) {
         for queue in self.walked.iter_mut() {
             self.all.append(&mut queue.parts);
         }
@@ -140,8 +141,8 @@ impl ShownParts {
     }
 
     /// What the model walk left to the draws, and whether to a view, for tests.
-    #[cfg(test)]
-    pub(crate) fn left(&mut self) -> Vec<(Entity, bool)> {
+    #[cfg(feature = "test-support")]
+    pub fn left(&mut self) -> Vec<(Entity, bool)> {
         self.walked
             .iter_mut()
             .flat_map(|q| q.parts.iter().map(|p| (p.entity, p.kept == Some(true))))
@@ -150,7 +151,7 @@ impl ShownParts {
 }
 
 /// A batch spawned after the model walk draws this frame too.
-pub(crate) fn part_lands(mut world: DeferredWorld, ctx: HookContext) {
+pub fn part_lands(mut world: DeferredWorld, ctx: HookContext) {
     if let Some(mut parts) = world.get_resource_mut::<ShownParts>() {
         parts.late.push(ctx.entity);
     }

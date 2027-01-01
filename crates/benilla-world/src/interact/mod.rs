@@ -1,6 +1,6 @@
 //! What the player is pointing at: the identity of every pickable world thing ([`WorldObject`]),
 //! the world click gestures, and the ray caster ([`pick`]), which casts against resident geometry
-//! so colliderless props that a physics ray misses still pick.
+//! so props that nothing collides with still pick.
 //!
 //! The consolidated render lanes draw many placements with no entity per placement, so a pick
 //! declaration takes three shapes: [`PickMesh`] or [`PickBox`] on an entity, [`PickBlob`] members
@@ -64,7 +64,7 @@ pub struct WorldPick<'w, 's> {
     objects: Query<'w, 's, &'static WorldObject>,
     /// The retained static pass; `None` when `WOW_STATIC_GX=0` keeps every placement on the entity
     /// path. The static merge's blobs are entities and answer through [`PickBlob`].
-    gx: Option<Res<'w, crate::static_gx::StaticGx>>,
+    gx: Option<Res<'w, crate::static_gx::StaticGxHandle>>,
 }
 
 impl WorldPick<'_, '_> {
@@ -140,7 +140,7 @@ pub struct DoodadOccluders<'w, 's> {
             Option<&'static bevy::camera::primitives::Aabb>,
         ),
     >,
-    gx: Option<Res<'w, crate::static_gx::StaticGx>>,
+    gx: Option<Res<'w, crate::static_gx::StaticGxHandle>>,
 }
 
 impl DoodadOccluders<'_, '_> {

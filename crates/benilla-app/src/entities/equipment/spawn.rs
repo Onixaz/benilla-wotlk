@@ -317,21 +317,6 @@ fn item_animates(dm: &super::super::DisplayModel) -> bool {
             .is_some_and(|a| a.idle_moves_bones(&dm.skeleton) || !a.global_bones.is_empty())
 }
 
-/// The rig a booth poses an item model with ([`crate::portrait::RiderPose`]), one for all its
-/// parts; `None` for an item whose bones rest, which a booth seats at its bind pose.
-pub(in crate::entities) fn booth_rider_rig(
-    dm: &super::super::DisplayModel,
-) -> Option<std::sync::Arc<crate::portrait::RiderPose>> {
-    if !item_animates(dm) {
-        return None;
-    }
-    Some(std::sync::Arc::new(crate::portrait::RiderPose {
-        skeleton: dm.skeleton.clone(),
-        inverse_bindposes: dm.inverse_bindposes.clone()?,
-        animations: dm.animations.clone()?,
-    }))
-}
-
 /// Spawn one slot's item model and everything riding it, if its parts and attach point exist.
 fn spawn_slot(
     commands: &mut Commands,

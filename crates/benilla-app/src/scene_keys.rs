@@ -57,29 +57,30 @@
 //! crossed while unlinked are lost, its sequence runs on, and on its first walk back any model scans
 //! this frame's step alone ([`benilla_world::rig_anim::AnimPlayer::walk_callbacks`]).
 
-use bevy::app::AnimationSystems;
 use bevy::camera::Projection;
 use bevy::prelude::*;
 
-use benilla_world::doodad_anim::{
-    DoodadAnimHost, DoodadGateSet, HostSequence, MoverGate, ObjectProp,
+use benilla_scene::occlusion::{WorldCulling, WorldLowDetail};
+pub(crate) use benilla_scene::scene_cull::{
+    cull_scene_anim_list, AnimateList, AttachedGateSet, BareStalkers, Model, SceneCullPlugin,
+    SceneCullSet, SeatHidden,
 };
-use benilla_world::ext_shadow::EntityCasts;
-use benilla_world::interact::WorldObject;
-use benilla_world::model_fade::{DespawnFade, ParentModel};
+use benilla_world::doodad_anim::{DoodadAnimHost, DoodadGateSet, HostSequence, MoverGate};
+use benilla_world::model_fade::DespawnFade;
 #[cfg(test)]
 use benilla_world::rig_anim::ArmParams;
-use benilla_world::rig_anim::{AnimClock, AnimParked, AnimPlayer, RigPose, WalkedCompletion};
-use benilla_world::scene_doodads::{DoodadPlace, SceneDoodads};
-use benilla_world::scene_list::{
-    self, AttachedSlot, AttachmentPose, AttachmentVisibility, DetachedModel, DoodadOrder,
-    MapLinkOrder, MapModel, ModelReach, ModelStep, Placed, SceneAnimLinked, SceneBounds, SceneCast,
-    SceneCull, SceneKept, SceneRooms, SetStep, SortView,
-};
-use benilla_world::schedule::{SceneModels, WorldWork};
-use benilla_world::view::{ViewDistance, WorldCamera};
-use benilla_world::wmo_portal::{UnitWmoRoom, WmoPortalInstance};
-use benilla_world::world_unit::{MovedObject, ObjectHidden};
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, RigPose, WalkedCompletion};
+use benilla_world::scene_list::{self, SceneBounds, SetStep};
+#[cfg(test)]
+use benilla_world::scene_list::{MapLinkOrder, SceneKept};
+use benilla_world::schedule::{SceneModels, SceneQueries, WorldWork};
+#[cfg(test)]
+use benilla_world::view::ViewDistance;
+use benilla_world::view::WorldCamera;
+use benilla_world::wmo_portal::UnitWmoRoom;
+use benilla_world::world_unit::ObjectHidden;
+#[cfg(test)]
+use bevy::app::AnimationSystems;
 
 use crate::creature_anim::events::{fire_clip_event, KeyOut, ScannedUnit};
 use crate::creature_anim::{AnimDriver, AnimSoundEvent, EventFrame};
@@ -104,28 +105,8 @@ type ScannedDoodad = (
     Option<&'static RigPose>,
 );
 
-/// Per doodad host the culls judge: its sphere and the map placement id its chunks' MCRF lists
-/// name.
-type CullDoodad = (
-    Entity,
-    &'static mut DoodadAnimHost,
-    Option<&'static DoodadOrder>,
-    Option<&'static WorldObject>,
-    Option<&'static ObjectProp>,
-);
-
 /// Per GameObject: its model box and sphere and its room, which place it in the scene's culls.
 type PlacedGo = (Option<&'static SceneBounds>, Option<&'static UnitWmoRoom>);
-
-/// What the cull reads of a GameObject: its marks say whether it is hidden, and moved from its spot.
-type CullGo = (
-    Entity,
-    &'static GlobalTransform,
-    PlacedGo,
-    (Has<ObjectHidden>, Has<MovedObject>),
-);
-/// What the cull reads of a unit.
-type CullUnit = (Entity, &'static GlobalTransform, PlacedGo);
 /// The objects whose model keys fire: the animated types, and the transports (`0x7bd5a0`).
 pub(crate) type KeyedGo = Or<(With<GoAnim>, With<Transport>)>;
 /// The keyed objects whose keys still find an object; a transport's go to the map's callback.
@@ -135,19 +116,6 @@ type HeardGo = (KeyedGo, Or<(Without<DespawnFade>, With<Transport>)>);
 type HeardUnit = (
     Without<DespawnFade>,
     Without<benilla_world::scene_list::FrameSceneMember>,
-);
-/// A visual the keyed walks do not cover (a static GameObject, a transport's WMO hull): its box,
-/// room and frame for the membership test its emitters and ribbons read.
-type UnkeyedModel = (
-    Entity,
-    Option<&'static SceneBounds>,
-    Option<&'static UnitWmoRoom>,
-    Has<ObjectHidden>,
-    &'static GlobalTransform,
-    Option<&'static MapLinkOrder>,
-    Has<WmoPortalInstance>,
-    MapModelKind,
-    Has<MovedObject>,
 );
 /// What hangs on a body showing the stalker model.
 type StalkerModels = (
@@ -160,37 +128,32 @@ type StalkerModels = (
 /// attached list that `0x831630` links each into).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Stalkers<'w, 's> {
-    models: Query<'w, 's, StalkerModels, With<StalkerModel>>,
+    models: Query<'w, 's, (Entity, StalkerModels), With<StalkerModel>>,
     riders: Query<'w, 's, &'static SeatRide>,
     marks: Query<'w, 's, &'static QuestMarkerRoot>,
     index: Option<Res<'w, GuidIndex>>,
 }
 
-impl Stalkers<'_, '_> {
-    /// Whether `entity` shows the stalker model, and then whether no model hangs on it.
-    fn bare(&self, entity: Entity) -> Option<bool> {
-        let (held, fx, kit) = self.models.get(entity).ok()?;
+/// Populates [`BareStalkers`] ahead of [`cull_scene_anim_list`] so `benilla-scene` knows which
+/// stalker-model entities have no attached model hanging on them (`0x792e79`).
+pub(crate) fn sync_bare_stalkers(stalkers: Stalkers, mut out: ResMut<BareStalkers>) {
+    out.0.clear();
+    for (entity, (held, fx, kit)) in &stalkers.models {
         let hung = held.is_some_and(HeldAttached::any_attached)
             || fx.is_some_and(FxAttached::any_attached)
             || kit.is_some_and(AppliedArtKit::any_attached)
-            || self.riders.iter().any(|r| r.hung_on() == Some(entity))
-            || self.index.as_ref().is_some_and(|index| {
+            || stalkers.riders.iter().any(|r| r.hung_on() == Some(entity))
+            || stalkers.index.as_ref().is_some_and(|index| {
                 let marked = |guid: u64| index.0.get(&guid) == Some(&entity);
-                self.marks.iter().any(|m| m.hung_on().is_some_and(marked))
+                stalkers
+                    .marks
+                    .iter()
+                    .any(|m| m.hung_on().is_some_and(marked))
             });
-        Some(!hung)
+        out.0.insert(entity, !hung);
     }
 }
 
-/// A map model's cull facts, and the two kinds whose keys play: a shard emitter's shards and a
-/// dynamic object's own model. A missile sets no event callback, and an effect placed by position
-/// has no target for its own to play at (`0x6f7b2c`), so neither has a key to fire.
-type MapModelKind = (
-    Option<&'static MapModel>,
-    Option<&'static Children>,
-    Has<ShardEmitter>,
-    Has<AreaModel>,
-);
 /// A shard or a dynamic object's own model, whose keys play.
 type KeyedMapModel = Or<(With<Shard>, With<AreaModel>)>;
 
@@ -200,43 +163,10 @@ pub(crate) struct KeyedMapModels<'w, 's> {
     emitters: Query<'w, 's, &'static Children, With<ShardEmitter>>,
     parents: Query<'w, 's, &'static ChildOf>,
 }
-/// The unkeyed visuals are those the two keyed walks skip: no animations or player, or a
-/// GameObject neither keyed nor driven and a unit without a driver. A shard takes its emitter's
-/// step.
-pub(crate) type UnkeyedFilter = (
-    With<SceneAnimLinked>,
-    Without<Shard>,
-    Or<(
-        Without<ModelAnimations>,
-        Without<AnimPlayer>,
-        (Without<GoAnim>, Without<Transport>, Without<AnimDriver>),
-    )>,
-);
 
-/// Which model one animate-list link is.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Model {
-    Doodad,
-    Object,
-    Unit,
-    /// A shard emitter: its shards' links, at its own step.
-    Shards,
-    /// A dynamic object's own model.
-    Area,
-}
-
-/// The scene's animate list (`[scene+0x28]`, walked from its head at `0x81c9f1`-`0x81c9fd`):
-/// rebuilt by each frame's culls, which head-link every model they set (`0x823f10` at
-/// `0x823f3b`-`0x823f4b`) and unlink a stopped one (`0x823f5c`-`0x823f7c`), and drained by the
-/// animate at the frame's end (`0x821c09`-`0x821c28`), each drained model's lighting set up there
-/// (`0x831af0` at `0x821c20`; not ported: the material lights the parts).
-/// The vector holds this frame's linked
-/// models as the culls set them; the walk orders the ones whose keys fire ([`walk_key`]). The next
-/// frame's culls clear and rebuild it.
+/// The key walk's own per-frame scratch and shard counter, beside `benilla-scene`'s [`AnimateList`].
 #[derive(Resource, Default)]
-pub(crate) struct AnimateList {
-    /// This frame's linked models, each with its set step.
-    linked: Vec<(SetStep, Entity, Model)>,
+pub(crate) struct KeyWalkState {
     /// The shards' keys so far, of which every fourth may play (`0x7f9d8d`).
     shard_keys: u32,
     /// The keys the walk fired this frame, and each firing model's run of them.
@@ -247,15 +177,7 @@ pub(crate) struct AnimateList {
     walked_last: bevy::ecs::entity::EntityHashSet,
 }
 
-impl AnimateList {
-    /// The entities in walk order from the head, for tests.
-    #[cfg(test)]
-    fn walked(&self) -> Vec<Entity> {
-        let mut linked = self.linked.clone();
-        linked.sort_unstable_by_key(|&(step, entity, _)| walk_key(step, entity));
-        linked.into_iter().map(|(_, entity, _)| entity).collect()
-    }
-
+impl KeyWalkState {
     /// Whether `entity` was walked on the last frame, for tests.
     #[cfg(test)]
     pub(crate) fn remembers(&self, entity: Entity) -> bool {
@@ -266,354 +188,6 @@ impl AnimateList {
     #[cfg(test)]
     pub(crate) fn reset_shard_keys(&mut self) {
         self.shard_keys = 0;
-    }
-}
-
-/// A linked model's place in the walk from the head: the reverse of set order (`0x823f10` links at
-/// the head), ties carried by [`SetStep`] and entity.
-fn walk_key(step: SetStep, entity: Entity) -> std::cmp::Reverse<(SetStep, Entity)> {
-    scene_list::walk_key(step, entity)
-}
-
-/// The verdicts a cull leaves on a model: kept for the draw, and reaching a shadow map.
-type CullVerdict = (&'static mut SceneKept, Option<&'static mut SceneCast>);
-
-/// The marks the culls write on a model, and the models a mark of their own judges.
-type CullMarks<'w, 's> = (
-    Query<'w, 's, &'static mut SceneAnimLinked>,
-    Query<'w, 's, CullVerdict>,
-    Query<'w, 's, (), With<MoverGate>>,
-    Stalkers<'w, 's>,
-);
-
-/// What the culls keep from frame to frame, and the list's steps for the readers outside the key
-/// walk (the lamp grid's filing order).
-type CullState<'w> = (
-    ResMut<'w, AnimateList>,
-    ResMut<'w, scene_list::GroupCulls>,
-    ResMut<'w, SceneDoodads>,
-    Res<'w, EntityCasts>,
-    Option<ResMut<'w, scene_list::AnimateSteps>>,
-);
-
-/// The culls' half of the scene render's animate list: sets, stops and links the models this
-/// frame's culls reach (`0x823f10`), writing each doodad's linked verdict for the gate. In 12340
-/// the sort-table cull (`0x79a790` at `0x79aa56`) and the room walk (`0x79a260` at `0x79ab2a`)
-/// run before the sorted models (`0x793450` at `0x79ab2f`); this half runs after benilla's
-/// `SceneModels` and stamps every set with its [`SetStep`], ahead of the animation advance, and the
-/// key walk runs over the list it leaves. What it keeps for the draw it leaves as [`SceneKept`].
-#[allow(clippy::too_many_arguments, clippy::type_complexity)] // one Bevy system's full input set
-pub(crate) fn cull_scene_anim_list(
-    camera: Query<(&GlobalTransform, &Projection), With<WorldCamera>>,
-    distance: Res<ViewDistance>,
-    occlusion: Res<benilla_world::occlusion::OcclusionQueries>,
-    sort_portal: Res<benilla_world::wmo_portal::SortPortalView>,
-    rooms: SceneRooms,
-    mut doodads: Query<CullDoodad>,
-    gos: Query<CullGo, (With<ModelAnimations>, With<AnimPlayer>, KeyedGo)>,
-    // A model frame's units are on its own scene's list, never the world's.
-    units: Query<
-        CullUnit,
-        (
-            With<ModelAnimations>,
-            With<AnimPlayer>,
-            With<AnimDriver>,
-            Without<benilla_world::scene_list::FrameSceneMember>,
-        ),
-    >,
-    unkeyed: Query<UnkeyedModel, UnkeyedFilter>,
-    (mut links, mut kept_marks, movers, stalkers): CullMarks<'_, '_>,
-    map_orders: Query<&'static MapLinkOrder>,
-    placed: benilla_world::rig_anim::AskedPlace,
-    mut commands: Commands,
-    (mut list, mut groups, mut scene_doodads, casts, mut steps): CullState<'_>,
-) {
-    // The animate drained the list at the last frame's end (`0x821c09`-`0x821c28`).
-    if let Some(steps) = steps.as_deref_mut() {
-        steps.clear();
-    }
-    // The stalker model with no model hung on it goes to the left-out list ahead of every test
-    // (`0x792e6e`, `0x792e79`, `0x792edb`), and that list's pass stops one whatever hangs on it
-    // (`0x7934d8` -> `0x79354d`). Indoors 12340 draws a bare one once (`docs/DEVIATIONS.md`).
-    let as_stalker = |entity: Entity, step: ModelStep| {
-        let Some(bare) = stalkers.bare(entity) else {
-            return step;
-        };
-        if bare || matches!(step, ModelStep::Set(SetStep::LeftOut(..))) {
-            ModelStep::Stop
-        } else {
-            step
-        }
-    };
-    // No world camera, no world scene render and no animate list: a rig harness's units fire in
-    // the key walk while their park lets them animate.
-    let Ok((camera, projection)) = camera.single() else {
-        return;
-    };
-    let view = SortView::of_camera(camera);
-    // The culls' sphere tests, through the clip matrix the frame's room walk flooded with; the
-    // sort table's cull uses the portal-view rect or is cleared when indoors with no view.
-    let cull = SceneCull::of_camera_with_sort(camera, projection, distance.farclip, &sort_portal);
-    // The resident areas' distance order (`0x7b5950`), once for the frame's chunk-lane ties.
-    let areas = rooms.area_order(&view);
-    let list = &mut *list;
-    let (mut stopped, mut reached) = (0usize, 0usize);
-
-    // `0x821a20` drains the list after the frame's advance (`0x821c09`-`0x821c28`), so this
-    // frame's culls start from an empty list and link every model they set anew. A model keeps its
-    // track memory until the cull below judges whether it stays linked.
-    list.linked.clear();
-    groups.begin(|placement| rooms.stands(placement));
-    let mut keep = |entity: Entity, kept: bool, cast: bool| {
-        if let Ok((mut k, c)) = kept_marks.get_mut(entity) {
-            k.set_if_neq(SceneKept(kept));
-            if let Some(mut c) = c {
-                c.set_if_neq(SceneCast(cast));
-            }
-        }
-    };
-    let eye = camera.translation();
-    let mut write_link = |entity: Entity, linked: bool| {
-        if let Ok(mut l) = links.get_mut(entity) {
-            if l.0 != linked {
-                l.0 = linked;
-            }
-        } else {
-            commands.entity(entity).try_insert(SceneAnimLinked(linked));
-        }
-    };
-
-    // The culls' 10 yd rule (`0x799a79`, `0x7988fc`, `0x799c18`) is the doodad gate's verdict: a
-    // linked host animates and fires, an unlinked one stops, and one no cull reaches is unlinked.
-    // Only the doodads of the chunks and groups the culls kept are visited (`0x799e3f`, `0x79a242`,
-    // `0x799b70`).
-    scene_doodads.reach(
-        |entity| {
-            let (_, host, _, object, ..) = doodads.get(entity).ok()?;
-            Some(DoodadPlace {
-                host,
-                // A map doodad's host carries its MDDF unique id as its WorldObject id, the id its
-                // chunks' MCRF lists name.
-                map_id: object.map(|o| o.id),
-                rides: movers.contains(entity),
-            })
-        },
-        &rooms,
-        &view,
-        &cull,
-        &occlusion,
-        &mut groups,
-    );
-    for i in 0..scene_doodads.reached().len() {
-        let entity = scene_doodads.reached()[i];
-        let Ok((_, mut host, order, object, prop)) = doodads.get_mut(entity) else {
-            continue;
-        };
-        if let Some((prop, root)) = prop.and_then(|p| Some((p, placed.of(entity)?))) {
-            prop.place(&mut host, &root);
-        }
-        let map_id = object.map(|o| o.id);
-        let in_reach = scene_list::doodad_in_reach(&host, &cull);
-        let step = if in_reach {
-            reached += 1;
-            scene_list::doodad_step(
-                &host,
-                order,
-                map_id,
-                &view,
-                &cull,
-                &areas,
-                &rooms,
-                &occlusion,
-                &mut groups,
-            )
-        } else {
-            ModelStep::Stop
-        };
-        // `0x799c2f` stops and `0x791e33` sets again in one frame: the list carries only the set
-        // at its step, and the gate sees no stop edge (`0x823f10` links and unlinks).
-        let linked = if let Some(step) = step.set() {
-            list.linked.push((step, entity, Model::Doodad));
-            true
-        } else {
-            stopped += 1;
-            false
-        };
-        let kept = step.kept() || (in_reach && !scene_list::doodad_has_lane(&host, map_id, &rooms));
-        leave_doodad(&mut host, linked, kept, &mut keep);
-        if linked || kept {
-            scene_doodads.hold(entity);
-        }
-    }
-    // What the last cull left linked or kept and this one does not reach: the animate drained its
-    // link at the last frame's end (`0x821c09`-`0x821c28`).
-    for &entity in scene_doodads.end() {
-        stopped += 1;
-        if let Ok((_, mut host, ..)) = doodads.get_mut(entity) {
-            leave_doodad(&mut host, false, false, &mut keep);
-        }
-    }
-    for (entity, world, (bounds, room), (hidden, moved)) in &gos {
-        let at = Placed::of(bounds, world);
-        let link = map_orders.get(entity).copied().unwrap_or_default();
-        let step = scene_list::object_step(
-            &view,
-            &cull,
-            &at,
-            link,
-            room,
-            hidden,
-            &rooms,
-            &occlusion,
-            &mut groups,
-        );
-        let step = as_stalker(entity, step);
-        let linked_now = if let Some(step) = step.set() {
-            list.linked.push((step, entity, Model::Object));
-            true
-        } else {
-            stopped += 1;
-            false
-        };
-        write_link(entity, linked_now);
-        keep(
-            entity,
-            bounds.is_none() || step.kept(),
-            !hidden && casts.takes_object(eye, at.centre, at.radius, moved),
-        );
-    }
-    // A unit is a map entity on the GameObjects' cull path: the culls' sphere tests (`0x793060`,
-    // `0x793270`) or the sorted-models pass within 33.3 yd (`0x793450`), on this frame's room walk.
-    for (entity, world, (bounds, room)) in &units {
-        // A mount hangs under its rider, whose place alone the pre-animate sets (`0x71fed0`).
-        let world = placed.of(entity).unwrap_or(*world);
-        let at = Placed::of(bounds, &world);
-        let link = map_orders.get(entity).copied().unwrap_or_default();
-        // A unit never carries the hidden flag: the two 12340 writers hide GameObjects or the spell cursor object.
-        let step = scene_list::object_step(
-            &view,
-            &cull,
-            &at,
-            link,
-            room,
-            false,
-            &rooms,
-            &occlusion,
-            &mut groups,
-        );
-        let step = as_stalker(entity, step);
-        let linked_now = if let Some(step) = step.set() {
-            list.linked.push((step, entity, Model::Unit));
-            true
-        } else {
-            stopped += 1;
-            false
-        };
-        write_link(entity, linked_now);
-        keep(
-            entity,
-            bounds.is_none() || step.kept(),
-            casts.takes(eye, at.centre, at.radius),
-        );
-    }
-    // The remaining attached visuals and the map models: their effects follow the same membership.
-    for (entity, bounds, room, hidden, world, link, building, kind, moved) in &unkeyed {
-        let (model, shards, emits, area) = kind;
-        // One hung on a bone stands where its parents do this frame.
-        let world = placed.of(entity).unwrap_or(*world);
-        let at = Placed::of(bounds, &world);
-        // A WMO object is a placement, no map entity (`0x711a10`): the culls judge its groups.
-        if building {
-            write_link(entity, !hidden);
-            keep(
-                entity,
-                !hidden,
-                !hidden && casts.takes_object(eye, at.centre, at.radius, true),
-            );
-            continue;
-        }
-        let link = link.copied().unwrap_or_default();
-        let reach = model.map_or(ModelReach::Near, |m| m.reach);
-        let step = scene_list::reach_step(
-            &view,
-            &cull,
-            &at,
-            link,
-            room,
-            hidden,
-            &rooms,
-            &occlusion,
-            &mut groups,
-            reach,
-        );
-        let step = as_stalker(entity, step);
-        // A missile is set in its own step already, whatever the culls say (`0x701ed7`).
-        write_link(entity, step.set().is_some() || reach == ModelReach::SelfSet);
-        // Its lights are filed at its place in the list, keyed or not.
-        if let (Some(steps), Some(step)) = (steps.as_deref_mut(), step.set()) {
-            steps.link(entity, step);
-        }
-        if area {
-            if let Some(step) = step.set() {
-                list.linked.push((step, entity, Model::Area));
-            }
-        }
-        if emits {
-            // Its callback sets each shard in turn (`0x7fb375`), at the emitter's step.
-            for &shard in shards.into_iter().flatten() {
-                write_link(shard, step.set().is_some());
-            }
-            if let Some(step) = step.set() {
-                list.linked.push((step, entity, Model::Shards));
-            }
-        }
-        // The shadow gather skips an entity with no model, the emitter's (`0x7bba55`).
-        keep(
-            entity,
-            bounds.is_none() || step.kept(),
-            !hidden && !emits && casts.takes_object(eye, at.centre, at.radius, moved),
-        );
-    }
-    // The keyed models' steps for the readers outside the key walk.
-    if let Some(steps) = steps.as_deref_mut() {
-        for &(step, entity, _) in &list.linked {
-            steps.link(entity, step);
-        }
-    }
-    let (queries, volume_hits, buffer_hits) = occlusion.query_counts();
-    trace!(
-        "scene keys: {} models judged, of {} resident doodads {} visited and {} walked for their lane, {} linked, {} stopped, occlusion queries {} calls, {} volume, {} buffer, {} building groups judged",
-        scene_doodads.reached().len()
-            + gos.iter().len()
-            + units.iter().len()
-            + unkeyed.iter().len(),
-        scene_doodads.resident(),
-        scene_doodads.reached().len(),
-        reached,
-        list.linked.len(),
-        stopped,
-        queries,
-        volume_hits,
-        buffer_hits,
-        groups.computed(),
-    );
-}
-
-/// Leaves the frame's verdict on a placed doodad's host and its batches.
-fn leave_doodad(
-    host: &mut Mut<DoodadAnimHost>,
-    linked: bool,
-    kept: bool,
-    keep: &mut impl FnMut(Entity, bool, bool),
-) {
-    if host.kept != kept {
-        host.kept = kept;
-        for &batch in host.batches() {
-            keep(batch, kept, false);
-        }
-    }
-    if host.linked != linked {
-        host.linked = linked;
     }
 }
 
@@ -659,7 +233,8 @@ pub(crate) fn fire_scene_anim_keys(
     gone: Query<(), With<DespawnFade>>,
     map_models: KeyedMapModels,
     placed: benilla_world::rig_anim::KeyPlace,
-    mut list: ResMut<AnimateList>,
+    list: Res<AnimateList>,
+    mut walk_state: Option<ResMut<KeyWalkState>>,
     mut out: MessageWriter<AnimSoundEvent>,
     mut go_dispatch: Option<MessageWriter<GoStateDispatch>>,
     mut rng: Option<ResMut<benilla_assets::AnimRng>>,
@@ -675,7 +250,8 @@ pub(crate) fn fire_scene_anim_keys(
     let (now_ms, dt_ms) = (clock.now_ms, clock.dt_ms);
     let mut fallback_rng = benilla_assets::AnimRng::default();
     let rng: &mut benilla_assets::AnimRng = rng.as_deref_mut().unwrap_or(&mut fallback_rng);
-    let list = &mut *list;
+    let mut local_state = KeyWalkState::default();
+    let state = walk_state.as_deref_mut().unwrap_or(&mut local_state);
     // No world camera, no world scene render and no animate list: a rig harness's units fire
     // while their park lets them animate.
     if camera.single().is_err() {
@@ -703,19 +279,18 @@ pub(crate) fn fire_scene_anim_keys(
         }
         return;
     }
-    let AnimateList {
-        linked,
+    let KeyWalkState {
         shard_keys,
         fired,
         runs,
         #[cfg(test)]
         walked_last,
-    } = list;
+    } = state;
     fired.clear();
     runs.clear();
     #[cfg(test)]
     walked_last.clear();
-    for &(step, entity, model) in linked.iter() {
+    for &(step, entity, model) in &list.linked {
         let from = fired.len();
         match model {
             Model::Doodad => {
@@ -901,7 +476,7 @@ pub(crate) fn fire_scene_anim_keys(
             );
         }
     }
-    runs.sort_unstable_by_key(|(step, entity, ..)| walk_key(*step, *entity));
+    runs.sort_unstable_by_key(|(step, entity, ..)| scene_list::walk_key(*step, *entity));
     for (_, _, model, run) in runs.iter() {
         for key in &fired[run.clone()] {
             // The shards' count runs on inside the walk, over every emitter's (`0x7f9d83`).
@@ -1032,198 +607,98 @@ impl KeyOut for AreaKeys<'_> {
     }
 }
 
-/// The ammo root's body-seat hide (the `$BWP` latch), composed with the parent link and the
-/// attachment record byte by [`gate_attached_children`].
-#[derive(Component)]
-#[component(storage = "SparseSet")]
-pub(crate) struct SeatHidden;
-
-/// Holds an attached child model's pose, keys and draw while its parent reads outside the scene
-/// animate list or the parent's attachment record byte is zero: the top walk skips a child whose
-/// `+0x48` parent is set (`0x821b75`/`0x821b79`), only the parent's attachment pass advances it
-/// (`0x82e550` -> `0x82e5f4` -> `0x82e608` -> `0x82e680`), and its sequence time is the scene clock
-/// minus the start (`0x82f467`, `0x82f47c`-`0x82f4ab`), so the clip clock keeps running while
-/// `AnimParked` holds the pose and keys. On re-link the pose samples the current phase; a hidden
-/// record byte also keeps the child out of the draw pass (`0x828f50` -> `0x828f5e` -> `0x828a00`).
-#[allow(clippy::type_complexity)] // one Bevy system's full input set
-fn gate_attached_children(
-    mut commands: Commands,
-    time: Res<Time>,
-    anim_clock: Option<Res<AnimClock>>,
-    mut children: Query<
-        (
-            Entity,
-            Option<&mut Visibility>,
-            // A model with no sequence still has a pose to hold: an item welded to a billboard bone.
-            (Has<AnimPlayer>, Has<RigPose>),
-            Has<AnimParked>,
-            Option<&SeatHidden>,
-        ),
-        (
-            With<ParentModel>,
-            Without<DetachedModel>,
-            Or<(With<Visibility>, With<AnimPlayer>, With<RigPose>)>,
-        ),
-    >,
-    links: Query<&SceneAnimLinked>,
-    hosts: Query<&DoodadAnimHost>,
-    parents: Query<&ParentModel>,
-    slots: Query<&AttachedSlot>,
-    detached: Query<&DetachedModel>,
-    tracks: Query<(
-        &AttachmentVisibility,
-        Option<&AnimPlayer>,
-        Option<&ModelAnimations>,
-    )>,
-) {
-    let now = time.elapsed_secs_f64();
-    let now_ms = anim_clock.as_deref().map(|c| c.now_ms);
-    for (entity, vis, (player, pose), parked, seat) in &mut children {
-        // Membership is the first verdict up the parent chain; every edge's slot byte must read
-        // nonzero (0x82e608) for the parent's attachment pass to reach the child.
-        let mut at = entity;
-        let mut linked = true;
-        let mut shown = true;
-        for _ in 0..benilla_world::model_fade::MAX_MODEL_CHAIN {
-            if let Ok(host) = hosts.get(at) {
-                linked = host.linked;
-                break;
-            }
-            if let Ok(link) = links.get(at) {
-                linked = link.0;
-                break;
-            }
-            if detached.get(at).is_ok() {
-                linked = true;
-                break;
-            }
-            let Ok(parent) = parents.get(at) else {
-                break;
-            };
-            let edge = if shown {
-                slots.get(at).ok().zip(tracks.get(parent.0).ok())
-            } else {
-                None
-            };
-            if let Some((slot, (track, p_player, p_anims))) = edge {
-                shown = slot_shown(
-                    track,
-                    AttachmentPose {
-                        player: p_player,
-                        animations: p_anims,
-                    },
-                    slot.0,
-                    now_ms,
-                    now,
-                );
-            }
-            at = parent.0;
-        }
-        let live = linked && shown;
-        if let Some(mut vis) = vis {
-            let want = if live && seat.is_none() {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            };
-            if *vis != want {
-                *vis = want;
-            }
-        }
-        if player || pose {
-            match (live, parked) {
-                (true, true) => {
-                    commands.entity(entity).remove::<AnimParked>();
-                }
-                (false, false) => {
-                    commands.entity(entity).insert(AnimParked);
-                }
-                _ => {}
-            }
-        }
-    }
+/// `/console showCull`: toggles terrain culling (the world's enable word `0x00cd774c` bit `0x20`,
+/// `0x0077f650`), which gates the occlusion buffer and its queries.
+fn show_cull(world: &mut World, _args: &str) -> Vec<String> {
+    let Some(mut culling) = world.get_resource_mut::<WorldCulling>() else {
+        return vec!["showCull: no world culling state".to_string()];
+    };
+    culling.0 = !culling.0;
+    vec![if culling.0 {
+        "terrain culling enabled".to_string()
+    } else {
+        "terrain culling disabled".to_string()
+    }]
 }
 
-/// Whether a parent's attachment record byte for `slot` reads nonzero at the record bone's sequence
-/// and clip time (`0x82e5a1`-`0x82e5ab` indexes the bone state by the record's bone; `0x82e550`
-/// samples the track at `0x82e5b8`; the child walk reads the byte at `0x82e608`).
-fn slot_shown(
-    tracks: &AttachmentVisibility,
-    pose: AttachmentPose<'_>,
-    slot: u16,
-    now_ms: Option<i64>,
-    shared_now: f64,
-) -> bool {
-    if tracks.0.is_empty() {
-        return true;
-    }
-    let clock = pose.bone_play_at(tracks.0.bone(slot), now_ms, shared_now);
-    tracks.0.shown(slot, clock.seq, clock.time, shared_now)
+/// `/console showLowDetail`: toggles terrain low detail (the world's enable word `0x00cd774c` bit
+/// `0x4000000`, `0x0077f820`), which gates the far horizon (`0x00791989`).
+fn show_low_detail(world: &mut World, _args: &str) -> Vec<String> {
+    let Some(mut low_detail) = world.get_resource_mut::<WorldLowDetail>() else {
+        return vec!["showLowDetail: no low detail state".to_string()];
+    };
+    low_detail.0 = !low_detail.0;
+    vec![if low_detail.0 {
+        "Terrain low detail enabled.".to_string()
+    } else {
+        "Terrain low detail disabled.".to_string()
+    }]
 }
 
 pub(crate) fn plugin(app: &mut App) {
-    app.init_resource::<AnimateList>();
-    app.init_resource::<EndedUnits>();
-    app.init_resource::<scene_list::AnimateSteps>();
-    app.init_resource::<benilla_world::rig_anim::MovedModels>();
-    app.init_resource::<scene_list::GroupCulls>();
-    app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
-    app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
-    app.init_resource::<SceneDoodads>();
-    app.init_resource::<EntityCasts>();
-    // The scene render's culls (`0x79a790` at `0x79aa56`, the room walk `0x79a260` at `0x79ab2a`)
-    // set or stop the animate list ahead of the time advance (`0x81c9c0` at `0x79ac08`).
-    app.add_systems(
+    use crate::console::ConsoleCommandApp;
+    app.init_resource::<KeyWalkState>()
+        .init_resource::<EndedUnits>()
+        .init_resource::<BareStalkers>()
+        .init_resource::<WorldCulling>()
+        .init_resource::<WorldLowDetail>();
+    if !app.is_plugin_added::<SceneCullPlugin>() {
+        app.add_plugins(SceneCullPlugin);
+    }
+    app.configure_sets(
         PostUpdate,
-        cull_scene_anim_list
+        (
+            SceneQueries.before(crate::go_anim::AnimKeyFire),
+            SceneCullSet
+                .before(crate::creature_anim::UnitPreAnimate)
+                .before(crate::go_anim::AnimKeyFire),
+            AttachedGateSet.after(crate::creature_anim::UnitPreAnimate),
+        ),
+    )
+    .add_systems(
+        PostUpdate,
+        sync_bare_stalkers
             .in_set(WorldWork::Scene)
             .after(SceneModels)
-            // The world render sets the viewport (`0x681f60` at `0x4f905a`) before the scene (`0x4f909f`).
-            .after(bevy::camera::CameraUpdateSystems)
-            .before(crate::creature_anim::UnitPreAnimate)
-            .before(AnimationSystems)
-            .before(crate::go_anim::AnimKeyFire)
-            .before(DoodadGateSet),
-    );
-    // The attached children's pose, keys and draw follow that list and the parent's attachment
-    // record byte ahead of the time advance, so a child of a stopped model holds on the same frame.
-    app.add_systems(
-        PostUpdate,
-        gate_attached_children
-            .in_set(WorldWork::Scene)
-            .after(crate::creature_anim::UnitPreAnimate)
-            .after(DoodadGateSet)
-            .before(AnimationSystems),
-    );
+            .before(SceneCullSet),
+    )
     // The scene's time advance (`0x81c9c0` at `0x79ac08`, inside `0x79a870`) fires the keys.
-    app.add_systems(
+    .add_systems(
         PostUpdate,
         fire_scene_anim_keys
             .after(DoodadGateSet)
+            .before(benilla_world::rig_anim::step_anim_players)
             .in_set(crate::go_anim::AnimKeyFire),
+    )
+    .console_command(
+        "showCull",
+        "Toggle terrain culling (the occlusion buffer).",
+        show_cull,
+    )
+    .console_command(
+        "showLowDetail",
+        "Toggle terrain low detail (the far horizon).",
+        show_low_detail,
     );
 }
 
 /// What the scene cull reads besides the camera and the models, for a harness that runs it.
 #[cfg(test)]
 pub(crate) fn init_cull(world: &mut World) {
-    world.init_resource::<Assets<benilla_assets::WmoModel>>();
-    world.init_resource::<ViewDistance>();
-    world.init_resource::<AnimateList>();
-    world.init_resource::<scene_list::GroupCulls>();
-    world.init_resource::<benilla_world::occlusion::OcclusionQueries>();
-    world.init_resource::<benilla_world::wmo_portal::SortPortalView>();
-    world.init_resource::<SceneDoodads>();
-    world.init_resource::<EntityCasts>();
+    benilla_scene::scene_cull::init_cull(world);
+    world.init_resource::<KeyWalkState>();
+    world.init_resource::<BareStalkers>();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use benilla_scene::scene_doodads::SceneDoodads;
+    use benilla_world::ext_shadow::EntityCasts;
     use benilla_world::rig_anim::AnimParked;
     use benilla_world::scene_list::{
-        ExteriorRoot, GroupLinkOrder, LeftOut, LeftOutTie, MapLinkOrder, RoomLane, RoomPlace,
-        RoomTie, SortLane, SortTie,
+        DoodadOrder, ExteriorRoot, GroupLinkOrder, LeftOut, LeftOutTie, RoomLane, RoomPlace,
+        RoomTie, SceneAnimLinked, SceneCast, SortLane, SortTie,
     };
 
     fn e(n: u32) -> Entity {
@@ -1232,8 +707,41 @@ mod tests {
 
     /// The walk order of `list`, as the entities it fires.
     fn walked(mut list: Vec<(SetStep, Entity, Model)>) -> Vec<Entity> {
-        list.sort_unstable_by_key(|&(step, entity, _)| walk_key(step, entity));
+        list.sort_unstable_by_key(|&(step, entity, _)| scene_list::walk_key(step, entity));
         list.into_iter().map(|(_, entity, _)| entity).collect()
+    }
+
+    /// `showCull` (`0x77f650`) clears the buffer's enable bit, which the occlusion build reads
+    /// (`benilla_scene::occlusion`).
+    #[test]
+    fn show_cull_toggles_world_culling() {
+        let mut world = World::new();
+        world.init_resource::<WorldCulling>();
+        assert!(world.resource::<WorldCulling>().0);
+        assert_eq!(show_cull(&mut world, ""), vec!["terrain culling disabled"]);
+        assert!(!world.resource::<WorldCulling>().0);
+        assert_eq!(show_cull(&mut world, ""), vec!["terrain culling enabled"]);
+        assert!(world.resource::<WorldCulling>().0);
+    }
+
+    /// `showLowDetail` (`0x77f820`) toggles the low-detail enable bit (`0xcd774c` bit `0x4000000`,
+    /// set at boot by `0x780f5b`): the command clears it, says so with the reference's strings
+    /// (`0xa3e690`, `0xa3e674`), and sets it again; the far horizon cull reads it (`0x791989`).
+    #[test]
+    fn show_low_detail_toggles_the_low_detail_bit() {
+        let mut world = World::new();
+        world.init_resource::<WorldLowDetail>();
+        assert!(world.resource::<WorldLowDetail>().0);
+        assert_eq!(
+            show_low_detail(&mut world, ""),
+            vec!["Terrain low detail disabled."]
+        );
+        assert!(!world.resource::<WorldLowDetail>().0);
+        assert_eq!(
+            show_low_detail(&mut world, ""),
+            vec!["Terrain low detail enabled."]
+        );
+        assert!(world.resource::<WorldLowDetail>().0);
     }
 
     /// Two buckets: the sort table sets the nearer first, so the farther fires first.
@@ -1534,16 +1042,10 @@ mod tests {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         app.init_asset::<benilla_assets::WmoModel>();
         app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
-        app.init_resource::<ViewDistance>();
-        app.init_resource::<AnimateList>();
-        app.init_resource::<scene_list::GroupCulls>();
-        app.init_resource::<benilla_world::scene_doodads::SceneDoodads>();
-        app.init_resource::<benilla_world::ext_shadow::EntityCasts>();
-        app.init_resource::<benilla_world::occlusion::OcclusionQueries>();
-        app.init_resource::<benilla_world::occlusion::WorldCulling>();
+        init_cull(app.world_mut());
+        app.init_resource::<WorldCulling>();
         app.init_resource::<benilla_world::schedule::WorldLive>();
         app.insert_resource(benilla_world::world_map::CurrentMap(0));
-        app.init_resource::<benilla_world::wmo_portal::SortPortalView>();
         app.init_resource::<benilla_world::wmo_portal::ExteriorWindows>();
         app.init_resource::<benilla_world::wmo_portal::CameraInteriorClaim>();
         app.init_resource::<benilla_world::rig_palette::RigPalettes>();
@@ -1561,7 +1063,10 @@ mod tests {
         // The frame's occlusion queries are built ahead of the scene cull, as in the client.
         app.add_systems(
             PostUpdate,
-            crate::occlusion::build_occlusion_queries.before(cull_scene_anim_list),
+            (
+                benilla_scene::occlusion::build_occlusion_queries.before(cull_scene_anim_list),
+                sync_bare_stalkers.before(cull_scene_anim_list),
+            ),
         );
         app.add_systems(
             PostUpdate,
@@ -1576,7 +1081,11 @@ mod tests {
         );
         app.add_systems(
             PostUpdate,
-            fire_scene_anim_keys.after(benilla_world::doodad_anim::DoodadGateSet),
+            // The keys ahead of the animate's batch-alpha sample (`0x81c9c0` at `0x79ac08`,
+            // `0x821a20` at `0x79ac13`), as in the client.
+            fire_scene_anim_keys
+                .after(benilla_world::doodad_anim::DoodadGateSet)
+                .before(benilla_world::schedule::ModelAlphaSet),
         );
         let looking = Transform::from_translation(Vec3::ZERO).looking_to(
             benilla_assets::coords::wow_to_bevy([1.0, 0.0, 0.0]),
@@ -2195,7 +1704,7 @@ mod tests {
                 let list = app.world().resource::<AnimateList>().walked().len();
                 assert_eq!(list, doodads, "every doodad is kept");
                 app.world()
-                    .resource::<benilla_world::occlusion::OcclusionQueries>()
+                    .resource::<benilla_scene::occlusion::OcclusionQueries>()
                     .query_counts()
                     .0
             };
@@ -3186,6 +2695,7 @@ mod tests {
                 group_bounds: vec![group_box],
                 group_flags: vec![0x8],
                 ground_types: Vec::new(),
+                blended: Vec::new(),
                 portals: Default::default(),
                 loaded: true,
                 groups: vec![None],

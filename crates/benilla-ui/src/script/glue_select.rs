@@ -124,7 +124,13 @@ pub(crate) struct GlueRoster {
     model_frame: Option<String>,
     /// The stage for an index off the roster: race 2's file string.
     pub(super) default_background: String,
+    /// The number of the last free of every record ([`Self::clear`]), unique in the process
+    /// ([`ROSTER_FREES`]), so a new glue VM's never repeats an old one's.
+    freed: u64,
 }
+
+/// Counts the frees of every record, for [`GlueRoster::freed`].
+static ROSTER_FREES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// `rad = deg · 0.017453292` (a float).
 const DEG_TO_RAD: f32 = f32::from_bits(0x3c8e_fa35);
@@ -137,9 +143,12 @@ impl GlueRoster {
         self.records.iter().map(|r| r.character.clone()).collect()
     }
 
-    /// Every record freed and the count set to 0.
+    /// Every record freed and the count set to 0 (`0x4e37e0(0)`, from the list ask `0x4e4530`, the
+    /// teardown `0x4e47f0` and the load `0x4e4610`): each record's model goes with it (`0x824ed0`
+    /// at `0x4e38a0`, `0x4f16c0` at `0x4e38b0`), so the next select builds it again.
     fn clear(&mut self) {
         self.records.clear();
+        self.freed = ROSTER_FREES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     }
 
     /// The select: a negative index reads 0, so does one past the end, then the cell is stored and
@@ -210,6 +219,13 @@ impl super::UiScript {
             .and_then(|i| roster.records.get(i))
             .filter(|r| r.built)
             .map(|r| r.character.guid)
+    }
+
+    /// The number of the roster's last free of every record: it changes with each list ask, teardown
+    /// and load, whose free takes every record's model with it (`0x4e37e0(0)` at `0x4e4537`,
+    /// `0x4e47f7`, `0x4e4622`), so a host keeping the records' models frees them all when it does.
+    pub fn glue_roster_freed(&self) -> u64 {
+        self.model_ref().glue.roster.freed
     }
 
     /// The scene of the shown `ModelFFX` pane, the topmost by (strata, level) if more than one is
@@ -313,6 +329,7 @@ impl super::UiScript {
         let count = roster.len();
         {
             let mut model = self.model_mut();
+            model.glue.roster.clear();
             model.glue.roster.records = roster
                 .into_iter()
                 .map(|character| Record {
@@ -1154,6 +1171,32 @@ mod tests {
         assert_eq!(s.glue_standing_guid(), Some(1));
         s.teardown_glue_roster();
         assert_eq!(s.glue_standing_guid(), None);
+    }
+
+    /// Each free of every record takes a new number, an identical roster's load included, so the
+    /// host frees the records' models with it (`0x4e37e0(0)` at `0x4e4537`, `0x4e47f7`,
+    /// `0x4e4622`); a select alone frees nothing.
+    #[test]
+    fn every_free_of_the_records_takes_a_new_number() {
+        let mut s = vm(three());
+        let loaded = s.glue_roster_freed();
+        assert_ne!(loaded, 0, "the load frees the records it replaces");
+        s.run("SelectCharacter(2)").unwrap();
+        assert_eq!(s.glue_roster_freed(), loaded, "a select frees nothing");
+        let _ = s.load_glue_roster(three());
+        let reloaded = s.glue_roster_freed();
+        assert_ne!(reloaded, loaded, "the same list, loaded again");
+        s.run("GetCharacterListUpdate()").unwrap();
+        let asked = s.glue_roster_freed();
+        assert_ne!(asked, reloaded, "the list ask");
+        s.teardown_glue_roster();
+        assert_ne!(s.glue_roster_freed(), asked, "the teardown");
+        let other = vm(three());
+        assert_ne!(
+            other.glue_roster_freed(),
+            loaded,
+            "another VM's never repeats"
+        );
     }
 
     /// The roster teardown ends with the model frame's `SetCamera(0)`.

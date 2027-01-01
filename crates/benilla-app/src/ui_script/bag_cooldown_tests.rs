@@ -147,3 +147,27 @@ fn a_bag_items_use_enchant_charges_gate_the_read() {
     rig.arm(ENCHANT_SPELL);
     assert_eq!(rig.bag(0, 1), (0.0, 0), "no template, the enchant spent");
 }
+
+/// With no on-use spell in its template, the slot item's own use enchant names the spell of the
+/// history read (`0x8090c0` -> `0x707c60`); a template's on-use spell comes first.
+#[test]
+fn a_bag_items_use_enchant_stands_in_for_a_missing_use_spell() {
+    let mut rig = Rig::new(
+        ME,
+        PACK_SLOT,
+        Some(template(0, 0, 0, 0)),
+        item_fields(&[], &[(0, ENCHANT, 1)]),
+    );
+    assert_eq!(rig.bag(0, 1), (0.0, 1), "the enchant's spell, cold");
+    rig.arm(ENCHANT_SPELL);
+    assert_eq!(rig.bag(0, 1), (30.0, 1), "the enchant's spell's cooldown");
+
+    let mut rig = Rig::new(
+        ME,
+        PACK_SLOT,
+        Some(template(0, SPELL, 0, 0)),
+        item_fields(&[], &[(0, ENCHANT, 1)]),
+    );
+    rig.arm(ENCHANT_SPELL);
+    assert_eq!(rig.bag(0, 1), (0.0, 1), "the template's on-use spell first");
+}

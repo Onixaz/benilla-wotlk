@@ -17,7 +17,6 @@ impl Plugin for InstrumentsPlugin {
         for instrument in [
             crate::doodad_anim::mat_anim::probe::plugin,
             crate::entity_shade::census::plugin,
-            crate::model_render::visibility::trace::plugin,
             crate::rig_palette::census::plugin,
             crate::terrain_stream::merge::blob_vis::plugin,
         ] {

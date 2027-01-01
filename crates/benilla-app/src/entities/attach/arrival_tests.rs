@@ -88,7 +88,6 @@ fn app() -> Option<App> {
         .init_resource::<benilla_world::doodad_anim::TintAnimMaterials>()
         .init_resource::<benilla_world::mat_anim_table::MatAnimTable>()
         .init_resource::<benilla_world::rig_palette::RigPalettes>()
-        .init_resource::<benilla_world::collision::ColliderEpoch>()
         .insert_resource(CubeAssets {
             mesh: Handle::default(),
             player_mesh: Handle::default(),

@@ -188,6 +188,7 @@ mod tests {
             group_bounds: vec![b, b, b, far],
             group_flags: vec![flags, 0, flags | 0x80, flags],
             ground_types: Vec::new(),
+            blended: Vec::new(),
             portals: Default::default(),
             loaded: true,
             groups: vec![Some(Arc::default()); 4],

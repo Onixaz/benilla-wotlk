@@ -149,6 +149,7 @@ pub(crate) struct Scene<'w, 's> {
     swing: Option<Res<'w, crate::creature_anim::SwingFlags>>,
     stores: Query<'w, 's, &'static mut ObjectStore>,
     items: ResMut<'w, crate::items::Items>,
+    enchants: Option<Res<'w, crate::items::Enchants>>,
     loot_latch: ResMut<'w, crate::ui_loot::LootLatch>,
     cast_events: MessageWriter<'w, CastEvent>,
     go_targets: MessageWriter<'w, SpellGoTargets>,
@@ -1160,7 +1161,7 @@ fn on_spell_go_inner(ev: SessionEvent, l: &mut Lifecycle, sc: &mut Scene, arm: &
             (
                 &mut l.cooldowns,
                 l.spells.as_deref(),
-                &mut sc.items,
+                (&mut sc.items, sc.enchants.as_deref()),
                 &l.net,
                 &mut l.pet_bar,
                 &l.spell_mods,
@@ -2309,6 +2310,12 @@ fn arm_chest_loot(
 /// A target point's world place and, on a transport, the transport and the point in its frame.
 type PlacedPoint = (Vec3, Option<(Entity, Vec3)>);
 
+/// The item templates, and the enchants a worn copy may carry.
+type ItemTables<'a> = (
+    &'a mut crate::items::Items,
+    Option<&'a crate::items::Enchants>,
+);
+
 /// The targets' mask, source and dest points, extra points, and whether every transport the
 /// source and dest name is here.
 type GoPoints = (
@@ -2332,6 +2339,29 @@ fn resolve_point(
     }
     let (e, g) = deck(transport)?;
     Some((crate::entities::deck_place(at, &g), Some((e, at))))
+}
+
+/// What an item's launched use `spell_id` records (`0x80fa8b`-`0x80fadc`): nothing unless it is the
+/// item's own use spell; a use enchant's as its Spell row has it, else the template's on-use block.
+fn item_go_cooldown(
+    spell_id: u32,
+    fields: &benilla_protocol::ObjectFields,
+    template: &benilla_protocol::messages::ItemInfo,
+    enchants: Option<&crate::items::Enchants>,
+    display: Option<&benilla_formats::SpellDisplay>,
+) -> Option<benilla_protocol::messages::ItemUseSpell> {
+    if crate::items::object_use_spell(fields, Some(template), enchants) != spell_id {
+        return None;
+    }
+    let enchanted = crate::items::use_enchant(fields, enchants).and(display);
+    enchanted.map_or(template.use_spell, |d| {
+        Some(benilla_protocol::messages::ItemUseSpell {
+            spell_id,
+            cooldown_ms: d.recovery_ms as i32,
+            category: d.category,
+            category_cooldown_ms: d.category_recovery_ms as i32,
+        })
+    })
 }
 
 /// `SMSG_SPELL_GO`: the cast launched. The server schedules damage off `Spell.dbc` Speed; the
@@ -2370,7 +2400,7 @@ fn spell_go(
     cooldown_ctx: (
         &mut Cooldowns,
         Option<&Spells>,
-        &mut crate::items::Items,
+        ItemTables,
         &crate::net::NetCommands,
         &mut crate::ui_pet::PetBar,
         &crate::spell::SpellModifiers,
@@ -2393,7 +2423,7 @@ fn spell_go(
     );
     // A source or dest on a transport not here ends the GO at the pending cast's release: no
     // feed edge, cooldown, swing, latch or visual (`0x80e647`-`0x80e686`).
-    let (cooldowns, spells, items, net_commands, pet_bar, spell_mods) = cooldown_ctx;
+    let (cooldowns, spells, (items, enchants), net_commands, pet_bar, spell_mods) = cooldown_ctx;
     // Ours or our controlled pet/vehicle (`0x7fe8d0`) ends in the finish (chain, release,
     // selection), a hidden go in the release alone (`0x80e650`-`0x80e686`, `0x80fe86`-`0x80fea9`).
     // Any other caster's go releases that caster's own record there too (`0x8055a2`, `0x805100`).
@@ -2552,16 +2582,20 @@ fn spell_go(
             })
             .unwrap_or(0);
         // The item's entry, off its own store.
-        match item_caster.and_then(|g| stores.get(*index.0.get(&g)?).ok()?.0.object_entry()) {
-            Some(entry) => {
-                let use_spell = items
-                    .template(entry, 0, net_commands)
-                    .and_then(|t| t.use_spell)
-                    .filter(|u| u.spell_id == spell_id);
-                match use_spell {
-                    Some(u) => cooldowns.start_item(entry, &u, display, now),
-                    // Template not streamed, or naming another spell: the spell-keyed record,
-                    // unmodified, as the item leg never applies op 11.
+        let item = item_caster
+            .and_then(|g| stores.get(*index.0.get(&g)?).ok())
+            .and_then(|s| Some((s.0.object_entry()?, &s.0)));
+        match item {
+            Some((entry, fields)) => {
+                match items.template(entry, 0, net_commands) {
+                    // A spell that is not the item's own use spell inserts nothing (`0x80fa93`).
+                    Some(t) => {
+                        if let Some(u) = item_go_cooldown(spell_id, fields, t, enchants, display) {
+                            cooldowns.start_item(entry, &u, display, now);
+                        }
+                    }
+                    // Template not streamed: the spell-keyed record, unmodified, as the item leg
+                    // never applies op 11.
                     None => {
                         if let Some(d) = display {
                             cooldowns.start_spell(spell_id, d, ranged_ms, now, None);
@@ -4265,7 +4299,7 @@ mod tests {
                             (
                                 &mut cooldowns,
                                 None,
-                                &mut items,
+                                (&mut items, None),
                                 &net_commands,
                                 &mut pet_bar,
                                 &crate::spell::SpellModifiers::default(),
@@ -5057,7 +5091,7 @@ mod tests {
                         (
                             &mut cooldowns,
                             Some(&spells),
-                            &mut items,
+                            (&mut items, None),
                             &net_commands,
                             &mut pet_bar,
                             &mods,
@@ -5262,6 +5296,58 @@ mod tests {
         assert_eq!(used.0, 5000, "the item leg applies no modifier");
     }
 
+    /// A worn item's use enchant records its spell under the item with the row's cooldowns
+    /// (`0x80fa8b`-`0x80fc27`); another spell the item casts records nothing (`0x80fa93`).
+    #[test]
+    fn a_use_enchants_go_records_its_rows_cooldowns_under_the_item() {
+        use benilla_protocol::messages::ItemUseSpell;
+        const ROCKET: u32 = 54757;
+        let gloves = crate::items::test_template("Gloves");
+        let on_use = ItemUseSpell {
+            spell_id: 100,
+            cooldown_ms: 120_000,
+            category: 0,
+            category_cooldown_ms: 0,
+        };
+        let trinket = benilla_protocol::messages::ItemInfo {
+            use_spell: Some(on_use),
+            ..crate::items::test_template("Trinket")
+        };
+        let mut effects = [benilla_formats::EnchantEffect::default(); 3];
+        effects[0].kind = 7;
+        effects[0].arg = ROCKET;
+        let rows = benilla_formats::EnchantCatalog::from_rows(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        let enchants = crate::items::Enchants(rows.with_row(3603, 0, effects), Default::default());
+        let row = benilla_formats::SpellDisplay {
+            category: 1141,
+            recovery_ms: 45_000,
+            category_recovery_ms: 10_000,
+            ..Default::default()
+        };
+        let plain = benilla_protocol::ObjectFields::default();
+        let tinkered = benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_ITEM_ENCHANTMENT_1_1,
+            3603,
+        )]);
+        let go = |spell, fields, t| item_go_cooldown(spell, fields, t, Some(&enchants), Some(&row));
+        assert_eq!(
+            go(ROCKET, &tinkered, &gloves),
+            Some(ItemUseSpell {
+                spell_id: ROCKET,
+                cooldown_ms: 45_000,
+                category: 1141,
+                category_cooldown_ms: 10_000,
+            })
+        );
+        assert_eq!(go(ROCKET, &plain, &gloves), None, "no enchant");
+        assert_eq!(go(100, &plain, &trinket), Some(on_use), "the template's");
+        assert_eq!(go(ROCKET, &plain, &trinket), None, "another spell");
+    }
+
     /// The GO hands its whole target list to the beam spawner and parks no hops itself; the 816
     /// packet parks its list on the caster under its spell, less the caster's own guid.
     #[test]
@@ -5358,7 +5444,7 @@ mod tests {
                         (
                             &mut cooldowns,
                             None,
-                            &mut items,
+                            (&mut items, None),
                             &net_commands,
                             &mut pet_bar,
                             &crate::spell::SpellModifiers::default(),
@@ -5752,7 +5838,7 @@ mod tests {
                             (
                                 &mut cooldowns,
                                 Some(&spells),
-                                &mut items,
+                                (&mut items, None),
                                 &net_commands,
                                 &mut pet_bar,
                                 &crate::spell::SpellModifiers::default(),

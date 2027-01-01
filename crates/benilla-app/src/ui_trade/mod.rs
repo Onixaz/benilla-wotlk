@@ -417,8 +417,10 @@ pub(crate) fn update_player_item(world: &mut World, item_guid: u64) {
 }
 
 /// A line whose `%s` is a unit's name as its live object reads it (`0x72a000`, follow on): walks
-/// aura 279 to the creator, else reads the name cache (asked on a miss) and meanwhile the unit
-/// name's text for a unit it cannot name (`0x72a24d`-`0x72a267`), so the line shows at its step.
+/// aura 279 to the creator (out of view by guid, `0x72a18a` -> `0x74d750`, with the by-guid
+/// name's text for one it cannot name), else reads the name cache (asked on a miss) and meanwhile
+/// the unit name's text for a unit it cannot name (`0x72a24d`-`0x72a267`), so the line shows at
+/// its step.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn unit_name_line(
     key: &'static str,
@@ -428,10 +430,12 @@ pub(crate) fn unit_name_line(
     auras: &Query<&crate::unit_auras::UnitAuras>,
     spells: Option<&crate::ui_action::Spells>,
     names: Option<&NameCache>,
+    go_templates: Option<&crate::go_templates::GameObjectTemplates>,
     commands: &NetCommands,
 ) -> crate::ui_action::UiError {
+    use crate::nameplates::UnitName;
     use crate::ui_action::{FillArg, UiError};
-    let name = names.and_then(|n| {
+    let name = names.map_or(UnitName::Own(None), |n| {
         crate::nameplates::resolve_unit_name(
             who,
             true,
@@ -451,12 +455,17 @@ pub(crate) fn unit_name_line(
                     .map(|d| d.effect_apply_aura)
             },
             n,
+            go_templates,
             commands,
         )
     });
     match name {
-        Some(name) => UiError::s(key, name.to_string()),
-        None => UiError::args(key, vec![FillArg::UnknownBeing]),
+        UnitName::Own(Some(name)) => UiError::s(key, name),
+        UnitName::Own(None) => UiError::args(key, vec![FillArg::UnknownBeing]),
+        UnitName::ByGuid(who) => match who.text_or_none() {
+            Some(name) => UiError::s(key, name),
+            None => UiError::args(key, vec![FillArg::UnknownObject]),
+        },
     }
 }
 
@@ -590,7 +599,10 @@ pub(super) fn answer_trade_request_ladder(
     index: Res<GuidIndex>,
     stores: Query<&ObjectStore>,
     auras: Query<&crate::unit_auras::UnitAuras>,
-    spells: Option<Res<crate::ui_action::Spells>>,
+    (spells, go_templates): (
+        Option<Res<crate::ui_action::Spells>>,
+        Option<Res<crate::go_templates::GameObjectTemplates>>,
+    ),
 ) {
     // Under our own initiate's latch the window's leg returns at once (`0x5873f9` -> `0x703c20`).
     if trade.answers_busy() {
@@ -635,6 +647,7 @@ pub(super) fn answer_trade_request_ladder(
             &auras,
             spells.as_deref(),
             Some(&names),
+            go_templates.as_deref(),
             &commands,
         ));
         return;
@@ -1777,6 +1790,56 @@ mod tests {
             set_block_trades(&mut app);
             asked(&mut app, &rx);
             assert_eq!(chat(&app), [line], "{globals}");
+        }
+    }
+
+    /// The line's unit name (`0x587496` -> `0x72a000`) names an initiator whose image caster is
+    /// out of view by guid (`0x72a18a` -> `0x74d750`): a player's name joined with its realm
+    /// (`0x4fd220`), and an uncached one the by-guid name's text, "UKNOWNOBJECT" when
+    /// `UNKNOWNOBJECT` is empty (`0x74d90b`), not the unit name's "Unknown Being".
+    #[test]
+    fn block_trades_names_an_out_of_view_image_caster_by_guid() {
+        const MAGE: u64 = 0x0000_0000_0000_0B3E;
+        const IMAGE_SPELL: u32 = 58836;
+        for (cached, line) in [
+            (true, "Jaina-Dalaran is blocking trades."),
+            (false, "UKNOWNOBJECT is blocking trades."),
+        ] {
+            let (mut app, rx) = asked_app(false);
+            app.world()
+                .non_send_resource::<UiScript>()
+                .run("UNKNOWNOBJECT = ''")
+                .unwrap();
+            if cached {
+                let mut names = app.world_mut().resource_mut::<NameCache>();
+                names.insert_player(MAGE, "Jaina".into(), None);
+                names.set_player_realm(MAGE, "Dalaran".into());
+            }
+            let world = app.world_mut();
+            let held = world.resource::<GuidIndex>().0[&ASKER];
+            world
+                .entity_mut(held)
+                .insert(crate::unit_auras::UnitAuras::of(
+                    MAGE,
+                    &[(0, IMAGE_SPELL, 0x1)],
+                ));
+            world.insert_resource(crate::ui_action::Spells {
+                catalog: benilla_formats::SpellCatalog::from_displays(
+                    [(
+                        IMAGE_SPELL,
+                        benilla_formats::SpellDisplay {
+                            effect_apply_aura: [279, 0, 0],
+                            ..Default::default()
+                        },
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..crate::ui_action::Spells::empty_for_tests()
+            });
+            set_block_trades(&mut app);
+            asked(&mut app, &rx);
+            assert_eq!(chat(&app), [line], "cached {cached}");
         }
     }
 

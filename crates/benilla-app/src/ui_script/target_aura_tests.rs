@@ -178,6 +178,26 @@ fn a_hostile_target_draws_debuffs_first_with_tint_and_count() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
+/// `TargetFrame_UpdateAuras` makes each slot a Button off a `<Frame>` template, which a Button
+/// derives from: no kind warning.
+#[test]
+fn the_stock_aura_slots_are_made_without_a_kind_warning() {
+    benilla_formats::wow_data_or_skip!();
+    let mut s = harness();
+    s.take_warnings();
+    target(
+        &mut s,
+        2,
+        vec![debuff(772, "Rend", 1, None), buff(1126, "Mark of the Wild")],
+    );
+    assert!(shown(&s, "TargetFrameDebuff1") && shown(&s, "TargetFrameBuff1"));
+    let warnings = s.take_warnings();
+    assert!(
+        !warnings.iter().any(|w| w.contains("was created")),
+        "{warnings:?}"
+    );
+}
+
 #[test]
 fn a_friendly_target_puts_the_buff_row_first() {
     benilla_formats::wow_data_or_skip!();

@@ -207,16 +207,6 @@ impl BoothBillboard {
     }
 }
 
-/// One effect-bearing model headed into a booth bake (an equipped item's emitters or an
-/// `ItemVisuals` glow): its emitters, the body bone it rides and its offset in that bone's frame.
-/// Its geometry rides the [`BoothRider`] and [`BoothBillboardSpec`] lists at the same seat.
-pub(super) struct BoothEffects {
-    pub(super) bone: u16,
-    pub(super) offset: Vec3,
-    pub(super) scale: f32,
-    pub(super) emitters: Vec<benilla_assets::ModelEmitter>,
-}
-
 /// The in-flight bake's rig: the booth root and its pending [`RigPose`] buffer (`None` for a
 /// boneless bake). The caller must [`Self::finish`] once every consumer is seated: the anchors
 /// live in the buffer, which reaches the ECS only then.
@@ -224,9 +214,6 @@ pub(super) struct BoothEffects {
 pub(super) struct BoothRig {
     root: Entity,
     rig: Option<benilla_world::rig_anim::RigPose>,
-    /// The palette slot this bake allocated (0 for a boneless bake or a full pool), also its index
-    /// into the per-instance tint table ([`benilla_world::instance_tint`]).
-    slot: u16,
     /// The posed items' roots and palette slots ([`spawn_booth_item`]), parked with the stage.
     items: Vec<(Entity, u16)>,
 }
@@ -237,22 +224,6 @@ impl BoothRig {
     pub(super) fn anchor(&mut self, commands: &mut Commands, bone: u16) -> Option<Entity> {
         let root = self.root;
         self.rig.as_mut()?.anchor_for(commands, root, bone)
-    }
-
-    /// Whether a rig stands at all, the park gate's test.
-    pub(super) fn rigged(&self) -> bool {
-        self.rig.is_some()
-    }
-
-    /// This bake's palette and tint slot; 0 is the no-rig sentinel, so the bake cannot be tinted.
-    pub(super) fn slot(&self) -> u16 {
-        self.slot
-    }
-
-    /// The posed items' own palette and tint slots, which take the whole-model tint with
-    /// [`Self::slot`].
-    pub(super) fn item_slots(&self) -> impl Iterator<Item = u16> + '_ {
-        self.items.iter().map(|&(_, slot)| slot)
     }
 
     /// Commits the pose buffer onto the booth root with `StageRig`, together, so the world-view
@@ -294,104 +265,6 @@ pub(super) fn clear_booth_rig(commands: &mut Commands, root: Entity) {
         benilla_world::rig_palette::RigSkin,
         StageItems,
     )>();
-}
-
-/// Spawns `effects` into a bake, one host per effect model on its bone's anchor, and returns
-/// `(emitters, billboard frames)`. `light` is the booth's own light buffer, so the world's time of
-/// day never shades a pane.
-///
-/// Only live booths call this. A `<PlayerModel>` pane renders every frame, while
-/// `SetPortraitTexture` bakes a round portrait in one draw and caches it, where a newborn particle
-/// pool draws nothing.
-pub(super) fn spawn_booth_effects(
-    commands: &mut Commands,
-    rig: &mut BoothRig,
-    layer: &RenderLayers,
-    light: Option<&bevy::render::render_resource::Buffer>,
-    effects: &[BoothEffects],
-    // An effect model attached to a translucent instance composes onto its alpha.
-    instance: BoothInstance,
-) -> (usize, usize) {
-    let slot = super::booth_slot_of_layer(layer);
-    let mut spawned = 0usize;
-    let mut frames = 0usize;
-    for fx in effects {
-        let Some(joint) = rig.anchor(commands, fx.bone) else {
-            continue; // bad bone index: bake the body without this model's effects
-        };
-        // The host stands for the attached model: the reference composes an attached model's alpha
-        // into the model's `+0x19c`/`+0x198` each frame (`0x82f288`, `0x82f26e`), and the emitter
-        // takes the model's `+0x198` clamped into `emitter+0x130` (`0x830c05`, `0x830c29`);
-        // `ModelAlphas` walks that chain. `ModelFade`, not `ModelAlpha`: a bake has no ramps, so
-        // the declared value is read as is.
-        let mut host = commands.spawn((
-            Transform::from_translation(fx.offset).with_scale(Vec3::splat(fx.scale)),
-            Visibility::default(),
-            ChildOf(joint),
-            layer.clone(),
-        ));
-        if instance.feathering() {
-            host.insert(benilla_world::model_fade::ModelFade(instance.alpha));
-        }
-        let host = host.id();
-        for em in &fx.emitters {
-            // A billboard bone in the chain puts the origin at
-            // `pivot + camBasis·(position − pivot)`, so a mesh-less `BoothBillboard` at the pivot
-            // carries the booth camera's basis. With none (every shipped glow model, most items)
-            // the host owns the emitter.
-            let owner = match em.billboard {
-                Some(bb) => {
-                    let frame = commands
-                        .spawn((
-                            Transform::from_translation(benilla_assets::coords::wow_to_bevy(
-                                bb.pivot,
-                            )),
-                            layer.clone(),
-                            ChildOf(host),
-                            BoothBillboard::frame(bb.kind),
-                        ))
-                        .id();
-                    frames += 1;
-                    (frame, bb.pivot)
-                }
-                None => (host, [0.0; 3]),
-            };
-            let Some(e) = benilla_world::particles::spawn_emitter(
-                commands,
-                em,
-                Transform::IDENTITY,
-                benilla_world::particles::EmitterFrames {
-                    owner: Some(owner),
-                    anchor: Some(host), // the cloud anchors at the model; bones compose births only
-                    // A booth rider's host is torn down with the bake it belongs to.
-                    on_owner_loss: benilla_world::particles::OwnerLoss::Free,
-                    // The host carries the bake's instance alpha; an opaque bake reads 1.0.
-                    alpha: Some(host),
-                    // The booth's own light buffer is bound below, never a world light node.
-                    light_node: None,
-                    sort_group: Some(rig.root.to_bits()),
-                    sort_host: Some(rig.root),
-                    // A booth model is not in the world's scene animate list.
-                    link_root: None,
-                },
-                benilla_world::particles::EmitClock::Pinned, // an item's effects loop forever
-            ) else {
-                continue;
-            };
-            commands
-                .entity(e)
-                .insert((layer.clone(), ChildOf(host), BoothEmitter { slot }));
-            if let Some(buf) = light {
-                commands
-                    .entity(e)
-                    .insert(benilla_world::particles::buffer::EffectLightOverride(
-                        buf.clone(),
-                    ));
-            }
-            spawned += 1;
-        }
-    }
-    (spawned, frames)
 }
 
 /// Spawns a booth model's own emitters, on its own joints (a scene's braziers, a pet's flames),
@@ -739,7 +612,6 @@ pub(super) fn spawn_booth_model(
         return BoothRig {
             root,
             rig: None,
-            slot: 0,
             items: Vec::new(),
         };
     };
@@ -835,7 +707,6 @@ pub(super) fn spawn_booth_model(
     let mut booth_rig = BoothRig {
         root,
         rig: Some(pose),
-        slot: rig_slot,
         items: Vec::new(),
     };
     // The posed items met so far, by model and seat: a model's parts share its one rig.
@@ -1290,11 +1161,13 @@ pub(super) fn push_booth_mat_alpha(
             Option<&mut bevy::prelude::MeshMaterial3d<WowModelMaterial>>,
             Option<&benilla_world::model_fade::AlphaTwin>,
             Option<&super::frame_units::FrameRelit>,
+            Option<&benilla_world::billboard::BillboardCard>,
         ),
         With<BoothMatAlpha>,
     >,
+    models: Query<(Option<&Visibility>, Option<&ChildOf>), Without<BoothMatAlpha>>,
 ) {
-    for (marker, anim, mut tag, mut vis, fm, mat, own, relit) in &mut parts {
+    for (marker, anim, mut tag, mut vis, fm, mat, own, relit, card) in &mut parts {
         if relit.is_some_and(|r| !r.0) {
             continue; // a frame's batch its frame's light has not reached: `frame_lights` holds it
         }
@@ -1304,8 +1177,20 @@ pub(super) fn push_booth_mat_alpha(
             .and_then(|s| alphas.0.get(&s).copied())
             .unwrap_or(1.0);
         let alpha = marker.base * anim_alpha * pane_alpha;
+        // A card is a root, so its model's hide does not reach it: a detached model's batches go
+        // with it (`0x827560` at `0x4e3d1c`).
+        let model_shown = card.and_then(|c| c.follows()).is_none_or(|model| {
+            benilla_world::scene_list::frame_reached(model, |e| {
+                let (vis, parent) = models.get(e).ok()?;
+                Some(benilla_world::scene_list::FrameNode {
+                    vis: vis.copied(),
+                    unloaded: false,
+                    parent: parent.map(ChildOf::parent),
+                })
+            })
+        });
         // `Inherited`, so a hidden bake root still hides its parts.
-        let want = if benilla_formats::batch_draws(alpha) {
+        let want = if model_shown && benilla_formats::batch_draws(alpha) {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -1532,6 +1417,45 @@ mod tests {
             Visibility::Inherited,
             "the cull tracks the sample; it does not latch"
         );
+    }
+
+    /// A card follows a joint of its model and is no child of it (a night elf's eye glow): with the
+    /// model hidden, as a select record another one replaced (`0x827560` at `0x4e3d1c`), its alpha
+    /// write leaves it hidden, and it shows again with the model.
+    #[test]
+    fn a_hidden_models_card_is_not_shown_by_its_alpha() {
+        let mut app = App::new();
+        app.init_resource::<crate::model_frame::ModelFrameAlphas>();
+        app.add_systems(Update, push_booth_mat_alpha);
+        let unit = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let joint = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(unit)))
+            .id();
+        let card = app
+            .world_mut()
+            .spawn((
+                benilla_world::billboard::BillboardCard::frame_following(
+                    BillboardKind::Spherical,
+                    Vec3::ZERO,
+                    joint,
+                ),
+                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0)),
+                booth_marker(None),
+            ))
+            .id();
+        for shown in [
+            Visibility::Inherited,
+            Visibility::Hidden,
+            Visibility::Inherited,
+        ] {
+            app.world_mut().entity_mut(unit).insert(shown);
+            app.update();
+            assert_eq!(*app.world().get::<Visibility>(card).unwrap(), shown);
+        }
     }
 
     /// `LShoulder_Mail_PVPAlliance_C_01`'s billboard bone 1 pivot and sparkle emitter (raw WoW
@@ -1821,7 +1745,6 @@ mod tests {
                 palettes.free(taken.pop().expect("a fresh palette has slots"));
             }
             let mut queue = bevy::ecs::world::CommandQueue::default();
-            let body_slot;
             {
                 let mut commands = Commands::new(&mut queue, app.world());
                 // Two parts of the posed helm and one resting item at the same seat.
@@ -1839,16 +1762,20 @@ mod tests {
                     &[],
                     BoothInstance::default(),
                 );
-                body_slot = rig.slot();
-                assert_eq!(
-                    rig.item_slots().count(),
-                    usize::from(!full),
-                    "one rig for the helm's two parts, none from a full palette"
-                );
                 rig.finish(&mut commands);
             }
             app.world_mut().insert_resource(palettes);
             queue.apply(app.world_mut());
+            let body_slot = app
+                .world()
+                .get::<benilla_world::rig_palette::RigSkin>(root)
+                .map_or(0, |skin| skin.slot);
+            let items = app.world().get::<StageItems>(root).map_or(0, |i| i.0.len());
+            assert_eq!(
+                items,
+                usize::from(!full),
+                "one rig for the helm's two parts, none from a full palette"
+            );
             (app, root, body_slot)
         };
 
@@ -2127,8 +2054,8 @@ mod tests {
     }
 
     /// Every see-through batch reaches the sort with its key (`0x81ef30`): the body's and a worn
-    /// item's mesh, card and emitters alike by the booth root (`0x82e371`), or a helm's glow and
-    /// the hair would rank at two depths and never by plane.
+    /// item's mesh and card alike by the booth root (`0x82e371`), or a helm and the hair would
+    /// rank at two depths and never by plane.
     #[test]
     fn a_booth_batch_ranks_at_its_top_models_origin() {
         use benilla_world::model_render::M2BatchSort;
@@ -2191,7 +2118,7 @@ mod tests {
         let mut queue = bevy::ecs::world::CommandQueue::default();
         {
             let mut commands = Commands::new(&mut queue, app.world());
-            let mut rig = spawn_booth_model(
+            let rig = spawn_booth_model(
                 &mut commands,
                 &mut palettes,
                 root,
@@ -2203,30 +2130,6 @@ mod tests {
                 BoothMotion::Loop,
                 [false, false],
                 &[card(false, 3), card(true, 4)],
-                BoothInstance::default(),
-            );
-            let glow = BoothEffects {
-                bone: 0,
-                offset: helm,
-                scale: 1.0,
-                emitters: vec![benilla_assets::ModelEmitter {
-                    def: benilla_world::testing::plain_particle_def(),
-                    texture: Some(Handle::default()),
-                    bone_pivot: [0.0; 3],
-                    billboard: None,
-                    recursion: None,
-                    geometry: None,
-                    owner_reach: 0.0,
-                    water_bound: (Vec3::ZERO, 0.0),
-                    idle_seq: 0,
-                }],
-            };
-            spawn_booth_effects(
-                &mut commands,
-                &mut rig,
-                &RenderLayers::layer(9),
-                None,
-                &[glow],
                 BoothInstance::default(),
             );
             rig.finish(&mut commands);
@@ -2250,14 +2153,6 @@ mod tests {
             .collect();
         found.sort_by_key(|(plane, _)| *plane);
         assert_eq!(found, [1, 2, 3, 4].map(|plane| (plane, Vec3::ZERO)));
-        let mut clouds = app
-            .world_mut()
-            .query::<&benilla_world::particles::ParticleEmitter>();
-        let cloud = clouds.single(app.world()).expect("the glow's emitter");
-        assert_eq!(
-            (cloud.sort_group(), cloud.sort_host()),
-            (Some(root.to_bits()), Some(root))
-        );
     }
 
     /// A scene spawned late (a return to the login screen) fades its batches on its own Stand clock,
@@ -3116,7 +3011,7 @@ mod tests {
             Update,
             (
                 push_booth_mat_alpha,
-                benilla_world::scene_draw::fill_layer_views,
+                benilla_scene::scene_draw::fill_layer_views,
             )
                 .chain(),
         );

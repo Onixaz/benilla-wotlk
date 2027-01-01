@@ -53,14 +53,6 @@ fn granted_modes(modes: Option<&crate::net::UnitMoveModes>) -> Option<String> {
     (!named.is_empty()).then(|| format!("granted {}", named.join("+")))
 }
 
-/// A GameObject's collision readout: hull present, hull disabled, and the stored state the
-/// passability gate sees.
-type GoCollisionReadout = (
-    Has<avian3d::prelude::Collider>,
-    Has<avian3d::prelude::ColliderDisabled>,
-    Option<&'static crate::go_anim::GoAnim>,
-);
-
 /// A unit's motion readout: its server path ([`crate::net::Spline`]), its dead-reckoned remote
 /// motion ([`crate::net::RemoteMotion`]) and the modes the server granted it
 /// ([`crate::net::UnitMoveModes`]), which explain a hovering, water-walking or rooted body.
@@ -104,7 +96,8 @@ pub(super) struct InspectStores<'w, 's> {
     /// texture is resident.
     model_mats: Res<'w, Assets<benilla_assets::materials::WowModelMaterial>>,
     images: Res<'w, Assets<bevy::image::Image>>,
-    collision: Query<'w, 's, GoCollisionReadout>,
+    /// The map, for whether the hovered object stops a body.
+    facets: benilla_world::terrain_stream::WorldFacets<'w>,
     lit: Query<'w, 's, EntityLightReadout>,
     motion: Query<'w, 's, MotionReadout>,
     /// The MCNK height under the hovered unit, the `ground` line's `terrain`.
@@ -285,10 +278,10 @@ pub(super) fn inspect_ui(
             )
         }
     };
-    let (stores, kinds, collision, lit, motion, points, go_anims) = (
+    let (stores, kinds, facets, lit, motion, points, go_anims) = (
         &stores.stores,
         &stores.kinds,
-        &stores.collision,
+        &stores.facets,
         &stores.lit,
         &stores.motion,
         &stores.points,
@@ -312,9 +305,12 @@ pub(super) fn inspect_ui(
     let go_line = store
         .filter(|_| kind == Some(benilla_protocol::EntityKind::GameObject))
         .map(|s| {
-            let (has_hull, disabled, anim) = net_entity
-                .and_then(|p| collision.get(p).ok())
-                .unwrap_or((false, false, None));
+            let anim = net_entity
+                .and_then(|p| go_anims.get(p).ok())
+                .map(|(anim, ..)| anim);
+            let solid = net_entity
+                .and_then(|p| guids.get(p).ok())
+                .and_then(|g| facets.map().object_solid(g.0));
             let state = crate::go_anim::go_state(anim, s);
             let word = match state {
                 0 => "open(ACTIVE)",
@@ -322,10 +318,10 @@ pub(super) fn inspect_ui(
                 2 => "alt(DESTROYED)",
                 _ => "?",
             };
-            let solidity = match (has_hull, disabled) {
-                (false, _) => "no hull",
-                (true, true) => "passable",
-                (true, false) => "SOLID",
+            let solidity = match solid {
+                None => "no hull",
+                Some(false) => "passable",
+                Some(true) => "SOLID",
             };
             let flags = s.0.gameobject_flags();
             let mut named = Vec::new();

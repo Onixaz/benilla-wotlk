@@ -449,9 +449,7 @@ pub fn seed_test_area(
             furnished: true,
             placements: Vec::new(),
             liquid: Vec::new(),
-            wall: None,
             clutter: Vec::new(),
-            welds: Vec::new(),
             merged: Vec::new(),
         },
     );
@@ -923,9 +921,7 @@ mod tests {
                 furnished: true,
                 placements: Vec::new(),
                 liquid: Vec::new(),
-                wall: None,
                 clutter: Vec::new(),
-                welds: Vec::new(),
                 merged: Vec::new(),
             },
         );
@@ -1478,9 +1474,7 @@ mod tests {
                     furnished: false,
                     placements: Vec::new(),
                     liquid: Vec::new(),
-                    wall: None,
                     clutter: Vec::new(),
-                    welds: Vec::new(),
                     merged: Vec::new(),
                 },
             );

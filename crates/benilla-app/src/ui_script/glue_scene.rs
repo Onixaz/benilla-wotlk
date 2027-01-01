@@ -136,6 +136,12 @@ pub(crate) fn feed_stock_glue_preview(
         preview.shown = preview.shown.wrapping_add(1);
     }
     feed.shown = shown;
+    // A free of every record frees their models with them.
+    if let Some(freed) = script.map(|s| s.glue_roster_freed()) {
+        if preview.roster != freed {
+            preview.roster = freed;
+        }
+    }
     // A new instance, or another pane's, is another scene.
     let instance = pane.as_ref().map(|p| (p.handle, p.instance));
     if instance.is_some() && instance != feed.instance {

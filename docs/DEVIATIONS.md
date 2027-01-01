@@ -289,12 +289,12 @@ set animating.
 
 | Where | 12340 | benilla |
 |---|---|---|
-| Static doodads (`crates/benilla-world/src/static_gx/cull.rs`) | tests each placement's sphere (`0x799980`) | bakes a 133 yd cell into one draw and tests the cell's box, so a kept cell draws the placements 12340 would have culled |
-| Terrain (`crates/benilla-world/src/scene_draw/terrain.rs`) | draws each chunk of the render-chunk list by itself (`0x799e80`-`0x799ee2`) | draws a cell of 4 by 4 chunks as one mesh when the list names any of them |
-| A kept model's batches (`crates/benilla-world/src/scene_draw/views.rs`) | draws them all (`0x821c7f`) | drops the ones whose own box is off screen |
+| Static doodads (`crates/benilla-scene/src/static_gx/cull.rs`) | tests each placement's sphere (`0x799980`) | bakes a 133 yd cell into one draw and tests the cell's box, so a kept cell draws the placements 12340 would have culled |
+| Terrain (`crates/benilla-scene/src/scene_draw/terrain.rs`) | draws each chunk of the render-chunk list by itself (`0x799e80`-`0x799ee2`) | draws a cell of 4 by 4 chunks as one mesh when the list names any of them |
+| A kept model's batches (`crates/benilla-scene/src/scene_draw/views.rs`) | draws them all (`0x821c7f`) | drops the ones whose own box is off screen |
 | A culled rig (`crates/benilla-app/src/creature_anim/lod.rs`) | unlinks the model at once (`0x823f10`) | stops posing it after half a second out of the list, so a camera swing costs no table moves |
 | A hidden batch, or one of a unit or GameObject the culls left out (`crates/benilla-world/src/model_render/park.rs`) | leaves it in place (`0x793205` moves the model alone) | puts its mesh down after 30 frames undrawn, which takes it out of every per-mesh pass, and takes it up on the frame it is drawn again |
-| A left-out doodad's batches (`crates/benilla-world/src/model_render/visibility.rs`) | not reached at all (`0x821a20` walks the linked models) | one walk in 32 tests each for range, fade and window, so the hidden ones put their meshes down |
+| A left-out doodad's batches (`crates/benilla-scene/src/model_visibility/mod.rs`) | not reached at all (`0x821a20` walks the linked models) | one walk in 32 tests each for range, fade and window, so the hidden ones put their meshes down |
 | A culled body's shade (`crates/benilla-world/src/entity_shade.rs`) | samples it in every world object update (`0x7a06a0` at `0x7a1e44`) | keeps the sample running and writes the parts on the frame a cull keeps the body |
 | A hidden body's room (`crates/benilla-world/src/interior.rs`) | links the body again on its every move, in view or not (`0x7804e9`, `0x7a1bde`) | tests one out of view only while a shadow map takes it, and then each half yard, so its shadow can change maps up to half a yard past a door, or a frame after it comes into a map's reach |
 
@@ -874,6 +874,22 @@ means and records the difference here.
   differences are negative, so a point between the sides passes and picks through a mirrored view.
   Neither rect draws a world (`0x4f8f0d`, `0x4f8f1e`).
 - **benilla:** casts no ray through a rect that draws no world.
+
+### World ray: a doodad that was never drawn
+
+- **12340:** The ray's test of a list of models (`0x81d040`) skips one whose last posed frame is
+  still unset (`0x81d043`-`0x81d046`). So a doodad stops neither the camera, the pick nor the rain
+  until the camera has looked at it once, and stops them from then on, on screen or not.
+- **benilla:** a doodad stops a ray as soon as it is loaded.
+
+### Water in a building: a slanted ray over its tiles
+
+- **12340:** The ray's walk over a group's liquid tiles (`0x7c9230`, `0x7c9370`) lists, for each
+  column, the tile in the row the ray enters it by. Where the row changed inside the column before,
+  that column's tile in the new row is due too, but the walk lists the new column's in the old row
+  (`0x7c92e8`, `0x7c9428`); only the last column is put right, after the loop (`0x7c933a`,
+  `0x7c947b`). A slanted ray that meets the water in a tile left out passes through it.
+- **benilla:** tests every tile the ray passes over.
 
 ### Chat bubble: a speaker behind the camera
 

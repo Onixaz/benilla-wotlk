@@ -223,7 +223,7 @@ fn bag_buttons_tint_by_purchase_count_and_texture_from_the_bank_bag_band() {
             item_id: 4500,
             icon: Some("Interface\\Icons\\INV_Misc_Bag_08".into()),
             count: 1,
-            equip_slots: vec![20, 21, 22, 23],
+            equip: benilla_ui::script::EquipFacts::inventory(18),
             ..Default::default()
         });
         s.set_bank_bag_slots(bags);

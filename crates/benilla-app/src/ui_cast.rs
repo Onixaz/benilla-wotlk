@@ -2273,6 +2273,12 @@ mod tests {
             .run("UNKNOWNOBJECT_P1 = 'Someone'")
             .unwrap();
         assert_eq!(sent(&mut app, Some(CORPSE)), "Someone");
+        // The image's caster is out of view, so the unit name names it by guid (`0x72a18a` ->
+        // `0x74d750`): its name joined with its realm (`0x4fd220`).
+        app.world_mut()
+            .resource_mut::<crate::names::NameCache>()
+            .set_player_realm(MAGE, "Dalaran".into());
+        assert_eq!(sent(&mut app, Some(IMAGE)), "Jaina-Dalaran");
     }
 
     /// Kick: an interrupt (effect 68) of the physical school.

@@ -8,7 +8,7 @@ use benilla_world::rig_anim::AnimParked;
 use benilla_world::scene_list::{AttachedSlot, AttachmentVisibility, SceneAnimLinked};
 
 /// [`clip_app`] with the pose evaluator.
-fn chain_app() -> App {
+pub(super) fn chain_app() -> App {
     let mut app = clip_app();
     app.add_systems(
         PostUpdate,
