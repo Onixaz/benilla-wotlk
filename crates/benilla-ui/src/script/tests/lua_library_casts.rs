@@ -117,7 +117,10 @@ fn the_base_library_reads_integers_through_12340s_tointeger() {
 /// `unpack` counts `e - i + 1` in 32 bits that wrap (`0x8548a3`): a count of 0 or below returns
 /// nothing, a count the stack cannot hold raises "stack overflow (table too big to unpack)"
 /// (`0x8548bb`), and only then is `i > e` an empty range. A start past the 32-bit range, infinity
-/// or NaN is -2147483648, whose count from there wraps below 0.
+/// or NaN is -2147483648, whose count from there wraps below 0. 12340's stack check adds the count
+/// to the frame's slots in 32 bits (`0x84dac5`), so a count above 2147483647 less the number of
+/// arguments wraps, passes, and runs off its stack; Benilla raises there instead, as the row that
+/// says so shows.
 #[test]
 fn unpack_takes_12340s_wrapped_count() {
     check(&[
@@ -142,6 +145,8 @@ fn unpack_takes_12340s_wrapped_count() {
             "return select(2, pcall(unpack, {}, 1, 1e6))",
             "stack overflow (table too big to unpack)",
         ),
+        // Benilla's guard, not 12340's answer: 2147483647 elements plus 3 arguments wrap 12340's
+        // stack check (`0x84dac5`), which passes, and its loop runs off the stack.
         (
             "return select(2, pcall(unpack, {}, 1, 2^31 - 1))",
             "stack overflow (table too big to unpack)",

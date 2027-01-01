@@ -65,7 +65,10 @@ may drop a test that relies on a wrap. Three hunks give the reference's answers 
   unsigned arithmetic, returns nothing for a count of 0 or below, raises `stack overflow (table too
   big to unpack)` for a count the stack cannot hold, and tests `i > e` only after that, returning
   the top slots of its frame for a wrapped count that fits. Stock 5.1.5's overflow test is a
-  signed one that gcc drops, so a start of -2147483648 ran off the stack.
+  signed one that gcc drops, so a start of -2147483648 ran off the stack. One answer stays
+  Benilla's: the reference's stack check adds the count to the frame's slots in 32 bits
+  (`0x84dac5`), so a count above 2147483647 less the number of arguments wraps and runs off its
+  stack, where 5.1.5's check raises.
 
 ## The command that proves it
 

@@ -350,7 +350,10 @@ static int luaB_assert (lua_State *L) {
 ** with i > e fits the stack, 3.3.5a pushes nothing and returns that many of
 ** the stack's top slots: its own last arguments, as here, or, past them,
 ** slots under its frame, where this returns nothing. The loop stops at
-** e = 2147483647, where 3.3.5a's i <= e runs on.
+** e = 2147483647, where 3.3.5a's i <= e runs on. 3.3.5a's lua_checkstack
+** adds the count to the frame's slots in 32 bits (0x84dac5), so a count above
+** 2147483647 less the number of arguments wraps, passes, and 3.3.5a runs off
+** its stack; here 5.1.5's lua_checkstack tests the count first and raises.
 */
 static int luaB_unpack (lua_State *L) {
   int i, e, n;
