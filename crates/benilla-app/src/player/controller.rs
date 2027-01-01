@@ -1844,6 +1844,46 @@ mod tests {
         );
     }
 
+    /// The camera update returns a pitch from past 30 degrees down when the character runs, with
+    /// the settings at their defaults.
+    #[test]
+    fn the_seat_returns_a_steep_camera_to_thirty_degrees() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let (mut app, _rx) = world_with_a_lake(LAND, 2.0, 0.0);
+        let world = app.world_mut();
+        // The rig's world has the follow off.
+        world.insert_resource(camera::FollowConfig::default());
+        let camera = world
+            .query_filtered::<Entity, With<FlyCam>>()
+            .single(world)
+            .expect("one camera");
+        world.get_mut::<FlyCam>(camera).expect("the camera").pitch = -60.0_f32.to_radians();
+
+        let seat_for = |world: &mut World, command: u32, secs: f32| {
+            for _ in 0..(secs * 100.0).round() as u32 {
+                world.resource_mut::<CameraSeat>().0 = Some(SeatInput {
+                    dt: 0.01,
+                    turn_delta: 0.0,
+                    swimming: false,
+                    face_yaw: 0.0,
+                    follow_command: command,
+                    subject: default(),
+                    moved: false,
+                });
+                world.run_system_once(seat).unwrap();
+            }
+            let cam = world.get::<FlyCam>(camera).expect("the camera");
+            -cam.pitch.to_degrees()
+        };
+        assert!((seat_for(world, 0, 1.0) - 60.0).abs() < 1e-3, "standing");
+        // 30 degrees at 45 a second, on the cosine step: 45 degrees after a third of a second.
+        let midway = seat_for(world, camera::follow_cmd::FORWARD, 0.33);
+        assert!((midway - 45.0).abs() < 1.0, "{midway}");
+        let landed = seat_for(world, camera::follow_cmd::FORWARD, 1.0);
+        assert!((landed - 30.0).abs() < 1e-3, "{landed}");
+    }
+
     /// A map with no terrain tiles, so the mover's gather (`0x75ff90`) finds the world empty and
     /// the fall step (`0x7618b0`) runs its clock. The default map has every tile and none loaded:
     /// the active mover inside a tile not loaded meets the pending wall round its own chunk

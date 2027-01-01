@@ -8,8 +8,10 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
 use super::camera_channel::{Arm, SmoothChannel};
 use super::camera_dynamics::{DynamicsInput, HeadBob, SmartPivot, TerrainTilt};
+use super::camera_water::DiveTilt;
 use super::camera_zoom::{ZoomLimit, CAM_DISTANCE_MAX_RANGE};
-use crate::creature_anim::wrap_pi;
+use crate::creature_anim::{move_flags as mf, wrap_pi};
+use crate::cvars::camera_tuning::SmoothRows;
 use crate::net::Embodied;
 use crate::target::WorldDropClick;
 use benilla_assets::materials::WowModelMaterial;
@@ -119,14 +121,20 @@ pub(crate) fn on_cvar(
                 warn!("cvar {}: value out of range — ignored", ev.name);
             }
         }
-        // The stock dropdown writes 1 Smart, 2 Always, 0 Never (`UIOptionsFrame.lua:518`).
+        // The stock dropdown writes 1 Smart, 4 Smarter, 2 Always, 0 Never.
         "camerasmoothstyle" => follow.style = FollowStyle::from_cvar(v),
         "camerasmoothtrackingstyle" => follow.tracking_style = FollowStyle::from_cvar(v),
         "camerayawsmoothspeed" => {
             follow.yaw_speed = v.clamp(*FOLLOW_SPEED_RANGE.start(), *FOLLOW_SPEED_RANGE.end());
         }
         "cameracustomviewsmoothing" => follow.custom_view_smoothing = ev.flag(),
-        _ => {}
+        "camerasmoothpitch" => follow.smooth_pitch = ev.flag(),
+        "camerasmoothyaw" => follow.smooth_yaw = ev.flag(),
+        "camerapitchsmoothmin" => follow.pitch_min = v,
+        "camerapitchsmoothmax" => follow.pitch_max = v,
+        "camerasmoothtimemin" => follow.time_min = v,
+        "camerasmoothtimemax" => follow.time_max = v,
+        key => follow.rows.set(key, v),
     }
 }
 
@@ -189,66 +197,60 @@ impl LookConfig {
 pub(crate) const FOLLOW_SPEED_DEFAULT: f32 = 180.0;
 /// The 1.12 slider's own range for [`FollowConfig::yaw_speed`].
 pub(crate) const FOLLOW_SPEED_RANGE: std::ops::RangeInclusive<f32> = 90.0..=270.0;
-/// `cameraSmoothTimeMin`/`Max`: 0.1 s and 2.0 s.
-const FOLLOW_TIME_MIN: f32 = 0.1;
-const FOLLOW_TIME_MAX: f32 = 2.0;
 /// The reference's 0.001 already-there and same-arm epsilon.
 const FOLLOW_EPS: f32 = 1.0e-3;
 
-/// Camera Following Style, 1.12's `cameraSmoothStyle`: whether the camera returns behind the
-/// character on its own. The engine's enum is 0 Never, 1 Smart, 2 Always (the reference registers
-/// them in that order and the consumers index by `style × stride`), the values the stock dropdown
-/// writes (`UIOptionsFrame.lua:518`). The validator also accepts 3 (its range is `[0, 3]`), which
-/// arms nothing and reads past the terrain-tilt table; ours reads Never.
+/// Camera Following Style, `cameraSmoothStyle`: which rows of the smoothing tables the auto-return
+/// arms with. The values are the reference's row indices (`0xad1b94`); the stock dropdown writes 0,
+/// 1, 2 and 4.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum FollowStyle {
-    /// The offset stays put. The keyboard-turn carry is a separate mechanism (the reference's
-    /// camera yaw is relative to the unit's facing) and keeps running.
-    Never,
-    /// Stays where placed except while the character is being driven; the reference's default.
+    /// Nothing returns. The keyboard-turn carry is a separate mechanism (the reference's camera yaw
+    /// is relative to the unit's facing) and keeps running.
+    Never = 0,
+    /// The yaw returns while the character is driven; the pitch stays.
+    Smart = 1,
+    /// Yaw and pitch return on every input edge, standing still included.
+    Always = 2,
+    /// As Always, slower when standing; only `/console` picks it.
+    Spline = 3,
+    /// Yaw and pitch return while the character is driven; the reference's default.
     #[default]
-    Smart,
-    /// Every input edge arms a return, standing still included.
-    Always,
+    Smarter = 4,
 }
 
 impl FollowStyle {
-    /// From the CVar: 3 reads as Never (see the type doc), anything else off the ladder as Smart.
+    /// From the CVar. The validator takes `[0, 5]` (`0x5fd8c0`); 5 is past the tables and reads as
+    /// Never, anything it refuses as the default.
     pub(crate) fn from_cvar(v: f32) -> Self {
         match v as i32 {
-            0 => Self::Never,
+            0 | 5 => Self::Never,
+            1 => Self::Smart,
             2 => Self::Always,
-            3 => Self::Never,
-            _ => Self::Smart,
+            3 => Self::Spline,
+            _ => Self::Smarter,
         }
     }
 
     /// The CVar string, the inverse of [`Self::from_cvar`], for the round-trip test.
     #[cfg(test)]
-    pub(crate) fn cvar(self) -> &'static str {
-        match self {
-            Self::Never => "0",
-            Self::Smart => "1",
-            Self::Always => "2",
-        }
+    pub(crate) fn cvar(self) -> String {
+        (self as u8).to_string()
     }
+}
 
-    /// The `cameraSmooth<Style><State>{Delay,Factor}` row (family A) at its defaults; factor 0
-    /// cancels. Family B, `cameraSmoothViewData<Style>Yaw{Delay,Factor}`, is delay 0 and factor 1
-    /// (0 under Never), the identity on yaw.
-    fn row(self, state: FollowState) -> (f32, f32) {
-        match self {
-            // Every row is 0/0, and family B's Never factor is 0 as well.
-            Self::Never => (0.0, 0.0),
-            Self::Smart => match state {
-                // Nothing returns while standing or stopping.
-                FollowState::Idle | FollowState::Stop => (0.0, 0.0),
-                // Driven from outside (a taxi, a spline, a fear): 18°/s on average, 2 s at most.
-                FollowState::Track | FollowState::Fear => (0.4, 10.0),
-                FollowState::Move | FollowState::Strafe | FollowState::Turn => (0.0, 1.0),
-            },
-            Self::Always => (0.0, 1.0),
-        }
+/// The pitch and yaw rows of `cameraSmoothViewData<Style>`.
+const VIEW_PITCH: usize = 1;
+const VIEW_YAW: usize = 2;
+
+impl SmoothRows {
+    /// The `(delay, factor)` a channel arms with: the state's row, its delay plus the view field's,
+    /// its factor times the view field's (`0x6028e6`-`0x6029ee`); factor 0 cancels.
+    fn armed(&self, style: FollowStyle, state: FollowState, field: usize) -> (f32, f32) {
+        let clamp = |v: f32| v.clamp(0.0, 100.0);
+        let [delay, factor] = self.state[style as usize][state.row()].map(clamp);
+        let [view_delay, view_factor] = self.view[style as usize][field].map(clamp);
+        (delay + view_delay, factor * view_factor)
     }
 }
 
@@ -267,6 +269,21 @@ pub(super) enum FollowState {
     /// `Idle`'s at every style; the reference's matrix keeps the two apart.
     Stop,
     Idle,
+}
+
+impl FollowState {
+    /// The state's row in the smoothing table (`0xad1c10`).
+    fn row(self) -> usize {
+        match self {
+            Self::Idle => 0,
+            Self::Stop => 1,
+            Self::Track => 2,
+            Self::Move => 3,
+            Self::Strafe => 4,
+            Self::Turn => 5,
+            Self::Fear => 6,
+        }
+    }
 }
 
 /// The camera's input command word, 1.12's input-control `[input+0x4]` bit for bit.
@@ -298,19 +315,38 @@ pub(super) mod follow_cmd {
     pub(in crate::player) const TURN_BITS: u32 = TURN_LEFT | TURN_RIGHT;
 }
 
-/// The auto-follow's knobs: three 1.12 CVars at the reference's defaults.
+/// The auto-follow's knobs: its CVars at the reference's defaults.
 #[derive(Resource, Clone, Copy, PartialEq, Debug)]
 pub(crate) struct FollowConfig {
     /// `cameraSmoothStyle`.
     pub(crate) style: FollowStyle,
     /// `cameraSmoothTrackingStyle`: the style the reference uses whenever the mask contains `Track`
-    /// or `Fear`, even when another state wins; default Smart.
+    /// or `Fear`, even when another state wins.
     pub(crate) tracking_style: FollowStyle,
     /// `cameraYawSmoothSpeed`, °/s.
     pub(crate) yaw_speed: f32,
     /// `cameraCustomViewSmoothing`, default 0: whether a return arms on a view saved off its
     /// default (`0x5fff50`).
     pub(crate) custom_view_smoothing: bool,
+    /// `cameraSmoothPitch` and `cameraSmoothYaw`: off, no return arms on that channel (`0x5ffee5`,
+    /// `0x6026c1`).
+    pub(crate) smooth_pitch: bool,
+    pub(crate) smooth_yaw: bool,
+    /// `cameraPitchSmoothMin` and `Max`, degrees down: a pitch between them stays (`0x5fff00`).
+    pub(crate) pitch_min: f32,
+    pub(crate) pitch_max: f32,
+    /// `cameraSmoothTimeMin` and `Max`, seconds: what a return takes at least and at most
+    /// (`0x602bb5`-`0x602d80`).
+    pub(crate) time_min: f32,
+    pub(crate) time_max: f32,
+    pub(crate) rows: SmoothRows,
+}
+
+impl FollowConfig {
+    /// `secs` within the two limits; the maximum wins where they cross.
+    fn time(&self, secs: f32) -> f32 {
+        secs.max(self.time_min).min(self.time_max)
+    }
 }
 
 impl Default for FollowConfig {
@@ -320,6 +356,13 @@ impl Default for FollowConfig {
             tracking_style: FollowStyle::default(),
             yaw_speed: FOLLOW_SPEED_DEFAULT,
             custom_view_smoothing: false,
+            smooth_pitch: true,
+            smooth_yaw: true,
+            pitch_min: 0.0,
+            pitch_max: 30.0,
+            time_min: 0.1,
+            time_max: 2.0,
+            rows: SmoothRows::default(),
         }
     }
 }
@@ -383,13 +426,58 @@ struct FollowArm {
     /// The target offset: 0, directly behind, at the defaults, since `cameraYawSmoothMin`/`Max`
     /// are both 0 and the reference substitutes the crossed bound when the offset is outside them.
     to: f32,
-    /// Seconds the move takes, already clamped to `[FOLLOW_TIME_MIN, FOLLOW_TIME_MAX]`.
+    /// Seconds the move takes, already within `cameraSmoothTimeMin`/`Max`.
     dur: f32,
     /// Seconds of dead time before it starts (`Track`/`Fear` under Smart: 0.4).
     delay: f32,
     elapsed: f32,
     /// The `(delay, factor)` it was armed with, the reference's re-arm memo (`[+0x218, +0x21c]`).
     armed_with: (f32, f32),
+}
+
+/// The camera's pitch as the auto-return takes it. It eases on the channel of the dive's turn, as
+/// both write the reference's one pitch tween (`[cam+0x228..0x23c]`).
+pub(super) struct PitchReturn<'a> {
+    pub(super) turn: &'a mut DiveTilt,
+    /// [`FlyCam::pitch`], up-positive.
+    pub(super) pitch: &'a mut f32,
+    /// `cameraPitchSmoothSpeed`, radians a second (`0x60125a`).
+    pub(super) rate: f32,
+    /// The followed unit swims or flies (move flags `0x2200000`, `0x5ffef7`).
+    pub(super) afloat: bool,
+}
+
+impl PitchReturn<'_> {
+    /// `0x5ffeb0` and `0x602ac7`-`0x602b3d`: a pitch outside the limits eases to the one it crossed,
+    /// or with factor 0 stops where it is. The duration of the ease it armed, and whether that one
+    /// is new.
+    fn arm(&mut self, cfg: &FollowConfig, (delay, factor): (f32, f32)) -> Option<(f32, bool)> {
+        if !cfg.smooth_pitch || self.afloat {
+            return None;
+        }
+        let (low, high) = (-cfg.pitch_max.to_radians(), -cfg.pitch_min.to_radians());
+        let target = if *self.pitch < low {
+            low
+        } else if *self.pitch > high {
+            high
+        } else {
+            return None;
+        };
+        if factor == 0.0 {
+            self.turn.stop();
+            return None;
+        }
+        self.turn.ease(
+            *self.pitch,
+            &Arm {
+                target,
+                delay,
+                factor,
+                rate: self.rate,
+                bound: None,
+            },
+        )
+    }
 }
 
 /// The auto-follow's state: the last input word (edges arm a return) and the transition in flight.
@@ -408,11 +496,13 @@ pub(super) struct FollowRig {
 impl FollowRig {
     /// Run the auto-follow for a frame; returns the camera yaw it wants, if any. As in the
     /// reference, a return is armed on an input edge from a snapshot and then plays out unattended,
-    /// not a per-frame chase: holding W changes nothing.
+    /// not a per-frame chase: holding W changes nothing. A `pitch` return arms with it; the dive
+    /// channel steps that one on the later frames.
     fn advance(
         &mut self,
         input: &FollowInput,
         cam_yaw: f32,
+        pitch: Option<PitchReturn>,
         dt: f32,
         look_held: bool,
     ) -> Option<f32> {
@@ -431,7 +521,7 @@ impl FollowRig {
             let stopping = (p & !word)
                 & (follow_cmd::MOVE_BITS | follow_cmd::STRAFE_BITS | follow_cmd::TURN_BITS)
                 != 0;
-            self.arm(input, cam_yaw, stopping);
+            self.arm(input, cam_yaw, pitch, stopping, dt);
         }
         let arm = self.arm.as_mut()?;
         arm.elapsed += dt;
@@ -484,34 +574,72 @@ impl FollowRig {
         self.arm.map(|a| (a.elapsed, a.delay, a.dur))
     }
 
-    /// The arming half: pick the row, then cancel or snapshot a return.
-    fn arm(&mut self, input: &FollowInput, cam_yaw: f32, stopping: bool) {
+    /// The arming half: cancel or snapshot a return on each channel. The channels armed then share
+    /// the longest duration, within `cameraSmoothTimeMin`/`Max` (`0x602bb5`-`0x602d9d`).
+    fn arm(
+        &mut self,
+        input: &FollowInput,
+        cam_yaw: f32,
+        mut pitch: Option<PitchReturn>,
+        stopping: bool,
+        dt: f32,
+    ) {
         if self.sticky || self.holds_view {
             return;
         }
-        let (delay, factor) = input.style().row(input.state(stopping));
+        let (style, state) = (input.style(), input.state(stopping));
+        let rows = &input.cfg.rows;
+        let pitched = pitch
+            .as_mut()
+            .and_then(|p| p.arm(&input.cfg, rows.armed(style, state, VIEW_PITCH)));
+        let yawed = input
+            .cfg
+            .smooth_yaw
+            .then(|| self.arm_yaw(input, cam_yaw, rows.armed(style, state, VIEW_YAW)))
+            .flatten();
+        let longest = pitched.map_or(0.0, |p| p.0).max(yawed.unwrap_or(0.0));
+        let shared = input.cfg.time(longest);
+        if let Some(arm) = self.arm.as_mut().filter(|_| yawed.is_some()) {
+            arm.dur = shared;
+        }
+        if let (Some(p), Some((_, started))) = (pitch, pitched) {
+            p.turn.lasting(shared);
+            // A new ease takes this frame's step, as the yaw's does.
+            if started {
+                *p.pitch = p.turn.step(dt);
+            }
+        }
+    }
+
+    /// The yaw's half (`0x602680`, `0x601410`): the duration of the return it armed or left running.
+    fn arm_yaw(
+        &mut self,
+        input: &FollowInput,
+        cam_yaw: f32,
+        (delay, factor): (f32, f32),
+    ) -> Option<f32> {
         if factor == 0.0 {
-            // Factor 0 cancels, keeping the offset (Smart standing still, and all of Never).
+            // Factor 0 cancels, keeping the offset (standing still, and all of Never).
             self.arm = None;
-            return;
+            return None;
         }
         // Directly behind, at the defaults ([`FollowArm::to`]).
         let to = 0.0;
         let from = wrap_pi(cam_yaw - input.face_yaw);
         let gap = (to - from).abs();
         if gap < FOLLOW_EPS {
-            return; // already there: the reference does not arm
+            return None; // already there: the reference does not arm
         }
         // The re-arm memo: an edge asking for the transition in flight does not restart it.
-        if self.arm.is_some_and(|a| {
+        if let Some(a) = self.arm.filter(|a| {
             a.to == to
                 && (a.armed_with.0 - delay).abs() < FOLLOW_EPS
                 && (a.armed_with.1 - factor).abs() < FOLLOW_EPS
         }) {
-            return;
+            return Some(a.dur);
         }
         let rate = input.cfg.yaw_speed.to_radians().max(FOLLOW_EPS);
-        let dur = (gap / rate * factor).clamp(FOLLOW_TIME_MIN, FOLLOW_TIME_MAX);
+        let dur = input.cfg.time(gap / rate * factor);
         self.arm = Some(FollowArm {
             from,
             to,
@@ -520,6 +648,7 @@ impl FollowRig {
             elapsed: 0.0,
             armed_with: (delay, factor),
         });
+        Some(dur)
     }
 }
 
@@ -1952,7 +2081,19 @@ pub(super) fn seat_camera(
     if !look_held {
         cam.yaw = wrap_pi(cam.yaw + turn_delta);
     }
-    if let Some(yaw) = rig.follow.advance(follow, cam.yaw, dt, look_held) {
+    let pitch = PitchReturn {
+        turn: &mut rig.dive_tilt,
+        pitch: &mut cam.pitch,
+        rate: dynamics.options.pitch_smooth_speed.to_radians(),
+        afloat: dynamics
+            .subject
+            .move_flags
+            .intersects(mf::SWIMMING | mf::FLYING),
+    };
+    if let Some(yaw) = rig
+        .follow
+        .advance(follow, cam.yaw, Some(pitch), dt, look_held)
+    {
         cam.yaw = yaw;
     }
     // The framing pivot is `feet + cam_pivot_height`; at zoom 0 the camera sits on it. One sweep
@@ -3096,7 +3237,7 @@ mod tests {
                     face_yaw: 0.0,
                     command,
                 };
-                if let Some(y) = rig.advance(&input, yaw, 1.0 / 120.0, false) {
+                if let Some(y) = rig.advance(&input, yaw, None, 1.0 / 120.0, false) {
                     yaw = y;
                 }
             }
@@ -3143,7 +3284,7 @@ mod tests {
                     face_yaw: 0.0,
                     command: word,
                 };
-                if let Some(y) = rig.advance(&input, yaw, DT, false) {
+                if let Some(y) = rig.advance(&input, yaw, None, DT, false) {
                     yaw = y;
                 }
             }
@@ -3231,8 +3372,8 @@ mod tests {
             face_yaw: 0.0,
             command: follow_cmd::FORWARD,
         };
-        assert!(rig.advance(&input, OFFSET, DT, true).is_none());
-        assert!(rig.advance(&input, OFFSET, DT, true).is_none());
+        assert!(rig.advance(&input, OFFSET, None, DT, true).is_none());
+        assert!(rig.advance(&input, OFFSET, None, DT, true).is_none());
 
         // ── Entering the drag cancels the swing in flight until the next edge.
         let mut rig = FollowRig::default();
@@ -3244,7 +3385,7 @@ mod tests {
             face_yaw: 0.0,
             command: follow_cmd::FORWARD | follow_cmd::LEFT_MOUSE,
         };
-        assert!(rig.advance(&dragging, mid, DT, true).is_none());
+        assert!(rig.advance(&dragging, mid, None, DT, true).is_none());
         // The word is unchanged from the drag frame's, so nothing re-arms on its own…
         let parked = {
             let mut yaw = mid;
@@ -3254,7 +3395,7 @@ mod tests {
                     face_yaw: 0.0,
                     command: follow_cmd::FORWARD | follow_cmd::LEFT_MOUSE,
                 };
-                if let Some(y) = rig.advance(&input, yaw, DT, false) {
+                if let Some(y) = rig.advance(&input, yaw, None, DT, false) {
                     yaw = y;
                 }
             }
@@ -3265,6 +3406,227 @@ mod tests {
             run(&mut rig, c, follow_cmd::FORWARD, parked, 1.0).abs() < 1.0e-4,
             "the release edge arms a fresh return"
         );
+    }
+
+    /// A camera with the pitch return, stepped as the seat does it: the turn's channel, then the
+    /// arm. Degrees are the reference's, down-positive; the yaw is the offset from the facing.
+    struct Returning {
+        rig: CameraControl,
+        cfg: FollowConfig,
+        pitch: f32,
+        yaw: f32,
+        flags: crate::creature_anim::move_flags::MoveFlags,
+        looking: bool,
+        rate: f32,
+    }
+
+    impl Returning {
+        const DT: f32 = 0.001;
+
+        fn new(style: FollowStyle, down: f32) -> Self {
+            Self {
+                rig: CameraControl::default(),
+                cfg: FollowConfig {
+                    style,
+                    tracking_style: style,
+                    ..default()
+                },
+                pitch: -down.to_radians(),
+                yaw: 0.0,
+                flags: default(),
+                looking: false,
+                rate: 45.0_f32.to_radians(),
+            }
+        }
+
+        fn run(&mut self, command: u32, secs: f32) -> &mut Self {
+            for _ in 0..(secs / Self::DT).round() as u32 {
+                let options = super::super::camera_dynamics::CameraOptions::default();
+                self.pitch = self.rig.turned_pitch(
+                    super::super::camera_water::WaterBand::Clear,
+                    &options,
+                    self.pitch,
+                    Self::DT,
+                );
+                let input = FollowInput {
+                    cfg: self.cfg,
+                    face_yaw: 0.0,
+                    command,
+                };
+                let pitch = PitchReturn {
+                    turn: &mut self.rig.dive_tilt,
+                    pitch: &mut self.pitch,
+                    rate: self.rate,
+                    afloat: self.flags.intersects(mf::SWIMMING | mf::FLYING),
+                };
+                if let Some(yaw) =
+                    self.rig
+                        .follow
+                        .advance(&input, self.yaw, Some(pitch), Self::DT, self.looking)
+                {
+                    self.yaw = yaw;
+                }
+            }
+            self
+        }
+
+        /// A standing frame, then `secs` of running forward.
+        fn go(&mut self, secs: f32) -> &mut Self {
+            self.run(0, Self::DT).run(follow_cmd::FORWARD, secs)
+        }
+
+        fn down(&self) -> f32 {
+            -self.pitch.to_degrees()
+        }
+    }
+
+    fn degrees_near(got: f32, want: f32) {
+        assert!((got - want).abs() < 0.15, "{got} for {want}");
+    }
+
+    /// `0x602a8c`-`0x602b3d`: a pitch past 0 or 30 degrees down eases to the limit it crossed, at
+    /// 45 degrees a second on the cosine step.
+    #[test]
+    fn a_steep_or_raised_camera_returns_to_the_limit_it_crossed() {
+        for (from, to) in [(60.0, 30.0), (-20.0, 0.0), (89.0, 30.0)] {
+            let secs = f32::abs(from - to) / 45.0;
+            let mut cam = Returning::new(FollowStyle::Smarter, from);
+            degrees_near(cam.go(secs / 2.0).down(), (from + to) / 2.0);
+            degrees_near(cam.run(follow_cmd::FORWARD, secs / 2.0 + 0.01).down(), to);
+            let landed = cam.pitch;
+            cam.run(0, 0.5).run(follow_cmd::FORWARD, 0.5);
+            assert_eq!(cam.pitch, landed, "on the limit is inside it");
+        }
+        // The limits are the CVars', and the speed `cameraPitchSmoothSpeed`'s.
+        let mut cam = Returning::new(FollowStyle::Smarter, 60.0);
+        (cam.cfg.pitch_min, cam.cfg.pitch_max) = (-5.0, 45.0);
+        cam.rate = 15.0_f32.to_radians();
+        degrees_near(cam.go(0.5).down(), 52.5);
+        degrees_near(cam.run(follow_cmd::FORWARD, 0.51).down(), 45.0);
+    }
+
+    #[test]
+    fn a_pitch_inside_the_limits_never_moves() {
+        for style in [
+            FollowStyle::Never,
+            FollowStyle::Smart,
+            FollowStyle::Always,
+            FollowStyle::Spline,
+            FollowStyle::Smarter,
+        ] {
+            for down in [0.0, 10.0, 20.0, 30.0] {
+                let mut cam = Returning::new(style, down);
+                cam.yaw = 1.0;
+                let at = cam.pitch;
+                cam.go(1.0).run(0, 1.0).run(follow_cmd::TURN_LEFT, 1.0);
+                cam.run(follow_cmd::TRACK, 3.0);
+                assert_eq!(cam.pitch, at, "{style:?} at {down}");
+            }
+        }
+    }
+
+    /// `0x5ffeb0`: no pitch return in mouse-look, swimming or flying, or with `cameraSmoothPitch`
+    /// off; `0x5fff40` arms none after a sticky stop or on a saved view.
+    #[test]
+    fn the_pitch_return_has_its_own_gates() {
+        type Gate = fn(&mut Returning);
+        let gates: [(&str, Gate); 6] = [
+            ("mouse-look", |c| c.looking = true),
+            ("swimming", |c| c.flags = mf::SWIMMING),
+            ("flying", |c| c.flags = mf::FLYING),
+            ("cameraSmoothPitch 0", |c| c.cfg.smooth_pitch = false),
+            ("sticky", |c| c.rig.follow.sticky = true),
+            ("a saved view", |c| c.rig.follow.holds_view = true),
+        ];
+        for (name, gate) in gates {
+            let mut cam = Returning::new(FollowStyle::Smarter, 60.0);
+            gate(&mut cam);
+            let at = cam.pitch;
+            cam.go(2.0);
+            assert_eq!(cam.pitch, at, "{name}");
+        }
+        // Right mouse held while running: the word's bit with the look.
+        let mut cam = Returning::new(FollowStyle::Smarter, 60.0);
+        cam.looking = true;
+        let at = cam.pitch;
+        cam.go(1.0)
+            .run(follow_cmd::FORWARD | follow_cmd::RIGHT_MOUSE, 1.0)
+            .run(follow_cmd::RIGHT_MOUSE, 1.0);
+        assert_eq!(cam.pitch, at);
+    }
+
+    /// The styles' factors: Smart keeps the pitch and returns the yaw, Always returns both from a
+    /// standstill too, Smarter only while driven, and stopping ends its ease where it is.
+    #[test]
+    fn each_style_returns_its_own_channels() {
+        let release = |style| {
+            let mut cam = Returning::new(style, 60.0);
+            cam.yaw = 1.0;
+            cam.run(follow_cmd::LEFT_MOUSE, 0.01).run(0, 2.0);
+            (cam.down(), cam.yaw)
+        };
+        for style in [FollowStyle::Smarter, FollowStyle::Smart, FollowStyle::Never] {
+            let (down, yaw) = release(style);
+            degrees_near(down, 60.0);
+            assert_eq!(yaw, 1.0, "{style:?} standing");
+        }
+        for style in [FollowStyle::Always, FollowStyle::Spline] {
+            let (down, yaw) = release(style);
+            degrees_near(down, 30.0);
+            assert!(yaw.abs() < 1e-4, "{style:?} standing");
+        }
+
+        let mut smart = Returning::new(FollowStyle::Smart, 60.0);
+        smart.yaw = 1.0;
+        degrees_near(smart.go(2.0).down(), 60.0);
+        assert!(smart.yaw.abs() < 1e-4);
+
+        let mut cam = Returning::new(FollowStyle::Smarter, 60.0);
+        degrees_near(cam.go(0.333).down(), 45.0);
+        let stopped = cam.run(0, 0.001).pitch;
+        assert_eq!(cam.run(0, 1.0).pitch, stopped, "stopped midway");
+        // A new run arms again, and a look's start ends it (`0x601ff0`).
+        cam.run(follow_cmd::FORWARD, 0.1);
+        assert!(cam.pitch > stopped);
+        cam.rig.dive_tilt.stop();
+        cam.looking = true;
+        let parked = cam.pitch;
+        assert_eq!(cam.run(follow_cmd::FORWARD, 1.0).pitch, parked);
+    }
+
+    /// `0x602bb5`-`0x602d9d`: the channels armed together take the longer duration, held within
+    /// 0.1 and 2 s, and end together.
+    #[test]
+    fn pitch_and_yaw_armed_together_end_together() {
+        // `(pitch down, yaw degrees, seconds)`: the yaw's is longer, then the pitch's.
+        for (down, yaw, secs) in [(45.0, 90.0, 0.5_f32), (60.0, 9.0, 30.0 / 45.0)] {
+            let mut cam = Returning::new(FollowStyle::Smarter, down);
+            cam.yaw = f32::to_radians(yaw);
+            cam.go(secs - 0.05);
+            assert!(cam.down() > 30.05, "pitch early: {}", cam.down());
+            assert!(cam.yaw > 0.0005, "yaw early: {}", cam.yaw);
+            cam.run(follow_cmd::FORWARD, 0.052);
+            assert_eq!(cam.yaw, 0.0);
+            degrees_near(cam.down(), 30.0);
+        }
+        // With `cameraSmoothYaw` 0 the yaw stays and the pitch takes its own time.
+        let mut cam = Returning::new(FollowStyle::Smarter, 45.0);
+        cam.cfg.smooth_yaw = false;
+        cam.yaw = 1.5;
+        degrees_near(cam.go(0.335).down(), 30.0);
+        assert_eq!(cam.yaw, 1.5);
+        // The limits are the CVars': 15 degrees in the least time, 59 in the most.
+        for (down, min, max, secs) in [(45.0, 1.0, 2.0, 1.0), (89.0, 0.1, 0.4, 0.4)] {
+            let mut cam = Returning::new(FollowStyle::Smarter, down);
+            (cam.cfg.time_min, cam.cfg.time_max) = (min, max);
+            degrees_near(cam.go(secs / 2.0).down(), (down + 30.0) / 2.0);
+            degrees_near(cam.run(follow_cmd::FORWARD, secs / 2.0 + 0.01).down(), 30.0);
+        }
+        // Under tracking, the ceiling: 59 degrees at a factor of 10 lasts 2 s.
+        let mut cam = Returning::new(FollowStyle::Smarter, 89.0);
+        cam.run(0, 0.001).run(follow_cmd::TRACK, 1.4);
+        degrees_near(cam.down(), 59.5);
+        degrees_near(cam.run(follow_cmd::TRACK, 1.01).down(), 30.0);
     }
 
     /// A right-click the UI took (a Who-list row) sets no mouse bit in the camera's command word,
@@ -3296,7 +3658,7 @@ mod tests {
         assert_eq!(word(false), 0, "a captured press sets no mouse bit");
         assert_eq!(classify(word(false)), FollowState::Idle);
         assert_eq!(
-            FollowStyle::Smart.row(FollowState::Idle),
+            SmoothRows::default().armed(FollowStyle::Smart, FollowState::Idle, VIEW_YAW),
             (0.0, 0.0),
             "and Idle is the row that arms nothing — the swing has no source"
         );
@@ -3304,7 +3666,10 @@ mod tests {
         // The control that must not change: the same press in the world still turns.
         assert_eq!(word(true), follow_cmd::RIGHT_MOUSE);
         assert_eq!(classify(word(true)), FollowState::Turn);
-        assert_eq!(FollowStyle::Smart.row(FollowState::Turn), (0.0, 1.0));
+        assert_eq!(
+            SmoothRows::default().armed(FollowStyle::Smart, FollowState::Turn, VIEW_YAW),
+            (0.0, 1.0)
+        );
     }
 
     /// A button is claimed at its down edge and held to its own release, so the UI arriving under
@@ -3483,24 +3848,25 @@ mod tests {
         assert_eq!(mixed.state(false), FollowState::Move);
     }
 
-    /// The engine's 0/1/2, which the stock dropdown writes; the validator's 3 reads as Never.
+    /// The CVar is the tables' row index (`0xad1b94`); past them nothing returns.
     #[test]
-    fn the_follow_style_enum_is_the_engines_and_tolerates_the_dropdowns_stray() {
-        assert_eq!(FollowStyle::from_cvar(0.0), FollowStyle::Never);
-        assert_eq!(FollowStyle::from_cvar(1.0), FollowStyle::Smart);
-        assert_eq!(FollowStyle::from_cvar(2.0), FollowStyle::Always);
-        assert_eq!(FollowStyle::from_cvar(3.0), FollowStyle::Never);
-        // Off the ladder: the default, Smart.
-        assert_eq!(FollowStyle::from_cvar(-1.0), FollowStyle::Smart);
-        assert_eq!(FollowStyle::from_cvar(9.0), FollowStyle::Smart);
-        for style in [FollowStyle::Never, FollowStyle::Smart, FollowStyle::Always] {
-            assert_eq!(
-                FollowStyle::from_cvar(style.cvar().parse::<f32>().unwrap()),
-                style,
-                "the string round-trips"
-            );
+    fn the_follow_style_is_the_tables_row_index() {
+        for (v, style) in [
+            (0.0, FollowStyle::Never),
+            (1.0, FollowStyle::Smart),
+            (2.0, FollowStyle::Always),
+            (3.0, FollowStyle::Spline),
+            (4.0, FollowStyle::Smarter),
+            // The validator's upper bound, past the tables.
+            (5.0, FollowStyle::Never),
+            // What it refuses: the default.
+            (-1.0, FollowStyle::Smarter),
+            (9.0, FollowStyle::Smarter),
+        ] {
+            assert_eq!(FollowStyle::from_cvar(v), style, "{v}");
         }
-        assert_eq!(FollowStyle::default(), FollowStyle::Smart);
+        assert_eq!(FollowStyle::default(), FollowStyle::Smarter);
+        assert_eq!(FollowStyle::default().cvar(), "4");
     }
 
     /// Between 200 and 800 ms the travel gate applies per axis ([`CLICK_TRAVEL`]).

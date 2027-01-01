@@ -58,6 +58,7 @@ pub(crate) use emote::EmoteSounds;
 pub(crate) fn kit_decodes() -> u32 {
     kit::DECODES.load(std::sync::atomic::Ordering::Relaxed)
 }
+pub(crate) use emote::TextEmoteSound;
 pub(crate) use glue::{run_request as glue_music, GlueMusicRequest};
 #[cfg(test)]
 pub(crate) use glue::{test_rig as glue_music_rig, test_taken as glue_music_taken};
