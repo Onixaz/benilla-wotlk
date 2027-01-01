@@ -186,6 +186,29 @@ pub(super) fn update_fire(lua: &Lua) -> mlua::Result<mlua::Function> {
 /// The wrapper's chunk name; its frames, and the `xpcall` between them, end a handler's traceback.
 const PCALL_CHUNK: &str = "=handler_pcall";
 
+/// The chunk name of the base library functions written in Lua, C functions in the reference.
+const STDLIB_CHUNK: &str = "=[benilla wow stdlib]";
+
+/// The chunks Benilla loads in Lua to stand in for the reference's C code: the script handlers'
+/// protected call, the base library additions, `securecall` and the hook wrappers, autocomplete.
+const HOST_CHUNKS: [&str; 5] = [
+    PCALL_CHUNK,
+    STDLIB_CHUNK,
+    super::secure_call::SECURECALL_CHUNK,
+    super::secure_call::HOOK_CHUNK,
+    super::autocomplete::CHUNK,
+];
+
+/// Whether the function running at stack `level` is C to the reference: a C function, or one of
+/// Benilla's own Lua stand-ins for its C code ([`HOST_CHUNKS`]). `false` past the stack's top.
+pub(crate) fn runs_as_c(lua: &Lua, level: usize) -> bool {
+    lua.inspect_stack(level, |d| {
+        let src = d.source();
+        src.what == "C" || src.source.is_some_and(|s| HOST_CHUNKS.contains(&&*s))
+    })
+    .unwrap_or(false)
+}
+
 /// Call a script handler protected, its error carrying a traceback as `Function::call`'s does.
 /// mlua's own handler names each frame by searching `_G` for the function (5.3's
 /// `pushglobalfuncname`), which stock 5.1 never does; under FrameXML's tens of thousands of
@@ -319,7 +342,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     install_profile(lua)?;
     install_extras(lua)?;
     lua.load(WOW_STDLIB)
-        .set_name("=[benilla wow stdlib]")
+        .set_name(STDLIB_CHUNK)
         .set_mode(mlua::ChunkMode::Text)
         .exec()?;
     install_format(lua)?;

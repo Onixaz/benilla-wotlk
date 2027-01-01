@@ -4079,6 +4079,8 @@ fn a_mid_volley_fire_clip_re_pulls_and_the_pull_promotes_to_the_hold() {
     );
 }
 
+mod load_to_hold;
+
 /// Every shot of a volley arms AttackBow(46): it is not in the combat set, so the fast path never
 /// parks it, and the same-id dedup finds it finished.
 #[test]
@@ -8628,6 +8630,7 @@ fn aura_kit_messages(app: &mut App) {
     app.add_message::<crate::creature_anim::spell_visual::StateDoneKit>()
         .add_message::<crate::creature_anim::SpellKitFx>()
         .add_message::<crate::net::FieldChanged>()
+        .add_message::<crate::net::ChannelChanged>()
         .add_message::<crate::aura_visual::AuraProc>()
         .add_message::<crate::creature_anim::ChainProcPlay>()
         .add_message::<crate::creature_anim::ChannelSpellLeft>()

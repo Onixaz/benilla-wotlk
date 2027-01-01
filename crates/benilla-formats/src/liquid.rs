@@ -402,6 +402,7 @@ mod tests {
             flags: 0,
             class,
             sound_id: 1,
+            light_id: 0,
             vertex_format: Some(lvf),
             depth_ramp: (lvf != VertexFormat::HeightUv).then_some(ramp),
             sheet: None,

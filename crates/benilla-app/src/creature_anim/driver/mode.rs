@@ -1246,6 +1246,12 @@ pub(super) fn run(
                         wielded.and_then(|w| w.armed_off()),
                     )
                 });
+                // A load on the base that has played out, whoever asked for it: its end arms the
+                // Hold.
+                let loaded = |load: u16| {
+                    drv.gait == Some(load)
+                        && oneshot_finished(player, anims, load, catalog, clock.now_ms)
+                };
                 // The ranged idle, entered on the drawn ranged sheath and the local auto-repeat bit
                 // `0x200` (`select::ranged_idle_gate`): the Load plays once and its completion arms
                 // the Hold, 105/106/112 → 109/110/111.
@@ -1255,9 +1261,7 @@ pub(super) fn run(
                         let hold = select::ranged_hold_anim(load);
                         // The Load's completion arms the Hold unconditionally (slots 11/12/15); a
                         // candidate, not a latch, it re-selects itself until the volley ends.
-                        let holding = drv.gait == Some(hold)
-                            || (drv.gait == Some(load)
-                                && oneshot_finished(player, anims, load, catalog, clock.now_ms));
+                        let holding = drv.gait == Some(hold) || loaded(load);
                         if holding {
                             hold
                         } else {
@@ -1299,7 +1303,15 @@ pub(super) fn run(
                     {
                         // The hold id takes the play's Special remap unless the kit skips it.
                         let hold = h.play.special(h.anim_id, wielded);
-                        hold_cands = [cast_start.unwrap_or(hold), STAND];
+                        let asked = cast_start.unwrap_or(hold);
+                        // LoadBow's and LoadRifle's ends test nothing (`0x73b7a6`, `0x73b86d`);
+                        // the other loads' arm does (`0x73b885`).
+                        let asked = if matches!(asked, 105 | 106) && loaded(asked) {
+                            select::ranged_hold_anim(asked)
+                        } else {
+                            asked
+                        };
+                        hold_cands = [asked, STAND];
                         &hold_cands
                     }
                     _ => cands,

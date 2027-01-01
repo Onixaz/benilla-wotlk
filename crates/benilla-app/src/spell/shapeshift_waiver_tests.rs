@@ -649,7 +649,7 @@ fn the_tooltips_form_line_reads_its_own_units_auras() {
     rig.pet(0);
     let met = |rig: &mut Rig, pet: bool| {
         with_world_view(rig.app.world_mut(), |l| {
-            l.spell_tooltip(ASKED, pet, &|_| None)
+            l.spell_tooltip(ASKED, pet, false, &|_| None)
         })
         .expect("the view")
         .form_met

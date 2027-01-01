@@ -1364,8 +1364,13 @@ mod tests {
         // Off the deck, a quarter turn left of the rider in the world.
         let victim = app
             .world_mut()
-            .spawn(Transform::from_translation(
-                benilla_assets::coords::wow_to_bevy([0.0, 5.0, 0.0]),
+            .spawn((
+                crate::net::NetEntity {
+                    kind: EntityKind::Unit,
+                    display_id: None,
+                    scale: 1.0,
+                },
+                Transform::from_translation(benilla_assets::coords::wow_to_bevy([0.0, 5.0, 0.0])),
             ))
             .id();
         // UNIT_FIELD_TARGET, a guid pair.

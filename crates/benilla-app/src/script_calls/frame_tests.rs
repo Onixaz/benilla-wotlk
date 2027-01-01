@@ -2773,7 +2773,14 @@ fn cast_attack_with_no_valid_target_sends_nothing_and_fires_no_event() {
 /// binds the worn item to the record still set (`0x5e8ac9` -> `0x5e8ade` -> `0x5210d0`).
 #[test]
 fn a_worn_items_use_inside_a_stops_end_casts_the_held_record_at_it() {
-    let Some((order, up, sent)) = verb_in_the_end(0x10, worn_head, "UseInventoryItem(1)") else {
+    // The worn item's object, which the send's level test looks up (`0x7ffb9f`).
+    let worn = |world: &mut World| {
+        worn_head(world);
+        let entry = (benilla_protocol::field::FIELD_OBJECT_ENTRY, WATER);
+        let fields = benilla_protocol::ObjectFields::from_pairs(&[entry]);
+        crate::items::test_spawn_item(world, WATER_GUID, fields, false);
+    };
+    let Some((order, up, sent)) = verb_in_the_end(0x10, worn, "UseInventoryItem(1)") else {
         eprintln!("skipped: this build carries no system names");
         return;
     };

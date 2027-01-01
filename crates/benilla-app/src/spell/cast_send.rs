@@ -26,7 +26,7 @@ use crate::net::{ClientCommand, NetCommands, Objects, SelfPlayer};
 use crate::unit_auras::UnitAuras;
 
 use super::dispel_leg::Stance;
-use super::{cast_target, rank_pick, validator, AutoRepeatActive};
+use super::{cast_target, item_level, rank_pick, validator, AutoRepeatActive};
 use crate::ui_action::{reagent_totem_refusal, CastFail, CastRefusals, Spells};
 
 /// What the commit sends: the cast send branches on whether the pending-cast guid (the item's when
@@ -132,10 +132,15 @@ pub(crate) fn casts_as_pet(
     }
 }
 
+/// `0x80d636`-`0x80d645`: `AttributesEx6 & 0x10000000` turns the attack pick's nearest-enemy search off.
+fn pick_searches(def: &benilla_formats::SpellDisplay) -> bool {
+    def.attributes_ex6 & 0x1000_0000 == 0
+}
+
 /// The class byte the finisher rung tests (`0x80d57d`).
 const CLASS_WARRIOR: u8 = 1;
 
-/// A player's spell press held at the cast attempt's attack pick in a harness without the press's step queue; with it, the pick is a step of its own ([`attack_pick_step`]).
+/// A spell press held at the cast attempt's attack pick in a harness without the press's step queue; with it, the pick is a step of its own ([`attack_pick_step`]).
 #[derive(Resource, Default)]
 pub(crate) struct HeldForPick(Option<HeldCast>);
 
@@ -147,6 +152,19 @@ pub(crate) struct HeldCast {
     pub(crate) passed: Option<u64>,
     /// The attempt's record count, taken at its top (`0x80cda8`), which its rest keeps.
     pub(crate) count: u8,
+    /// The pet or vehicle whose press this is; `None` for the player's.
+    pub(crate) pet: Option<u64>,
+    /// An owner cast (`0x80cd3e`): the player casts the pet's press.
+    pub(crate) owner_casts: bool,
+    /// Whether the pick may select the nearest enemy ([`pick_searches`]).
+    pub(crate) search: bool,
+}
+
+impl HeldCast {
+    /// The unit the validator runs on (`0x80d65f`); `None` for the player.
+    pub(crate) fn actor(&self) -> Option<u64> {
+        self.pet.filter(|_| !self.owner_casts)
+    }
 }
 
 /// Where a cast attempt enters its ladder: its top, below the targeting cursor's stop (`0x80d3ce`), or below the attack pick (`0x80d661`).
@@ -199,6 +217,9 @@ pub(crate) struct CastLadder<'w, 's> {
     pub(crate) cooldowns: ResMut<'w, crate::spell::Cooldowns>,
     /// The talent spell modifiers the power gate's cost goes through.
     pub(crate) spell_mods: Res<'w, crate::spell::SpellModifiers>,
+    /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the cast-time level's spell-to-line hop
+    /// (`0x6dc330`); absent in a walker without spell lines, where the skill reads 0.
+    pub(crate) skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
     /// `predictedHealth` and `predictedPower`, which the power gate reads.
     pub(crate) cvars: Option<Res<'w, crate::cvars::Cvars>>,
     pub(crate) auto_repeat: ResMut<'w, AutoRepeatActive>,
@@ -221,6 +242,8 @@ pub(crate) struct CastLadder<'w, 's> {
         Option<Res<'w, crate::net::PlayedClock>>,
         Option<Res<'w, crate::items::Enchants>>,
     ),
+    /// The units attacking (`[unit+0xa20]`), which skips a pet's attack pick (`0x80d648`).
+    attacking: Query<'w, 's, (), With<crate::creature_anim::Engaged>>,
     /// The critter arm of the active-spell test; absent in a harness without the spell plugin.
     pub(crate) summons: Option<Res<'w, super::SummonSlots>>,
     /// The area leg of the player's cast.
@@ -543,8 +566,21 @@ impl CastLadder<'_, '_> {
             | TargetedBind::Corpse(guid, _) => Some(guid),
             _ => None,
         };
-        if let Some(reason) = self.target_refusal(spell_id, commit, target) {
-            debug!("spell: {spell_id} refused at the send — the send's target check ({reason:#x})");
+        // Then the levels of a bound item, the trade slot skipped (`0x80ae60`-`0x80ae84`).
+        let level_refusal = || match bound {
+            TargetedBind::Item(item) => {
+                let def = self.spells.as_deref().and_then(|s| s.catalog.get(spell_id));
+                item_level::refusal(def, item, commit.is_item(), &self.objects, &self.items)
+            }
+            _ => None,
+        };
+        if let Some(reason) = self
+            .target_refusal(spell_id, commit, target)
+            .or_else(level_refusal)
+        {
+            debug!(
+                "spell: {spell_id} refused at the send — its target or item check ({reason:#x})"
+            );
             self.refuse_targeted_at(
                 spell_id,
                 commit,
@@ -600,6 +636,17 @@ impl CastLadder<'_, '_> {
                 )
             };
             let flying = def.zip(store).is_some_and(|(d, store)| {
+                let caster = crate::spell::unit_cast_facts(
+                    d,
+                    spell_id,
+                    store.0.unit_pet_number(),
+                    self.objects.player_store(),
+                    self.pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
+                    self.skill_lines.as_deref().map(|s| &*s.catalog),
+                    self.spells.as_deref().map(|s| &s.catalog),
+                    &|g| self.objects.object(g),
+                    Some(&self.items),
+                );
                 flying_refusal(
                     d,
                     store,
@@ -608,7 +655,7 @@ impl CastLadder<'_, '_> {
                     false,
                     self.spells.as_deref(),
                     &self.spell_mods,
-                    owner,
+                    &caster,
                 )
             });
             if flying {
@@ -654,6 +701,17 @@ impl CastLadder<'_, '_> {
                 .as_deref()
                 .and_then(|s| s.catalog.get(spell_id))
                 .is_some_and(|d| {
+                    let caster = crate::spell::unit_cast_facts(
+                        d,
+                        spell_id,
+                        store.0.unit_pet_number(),
+                        self.objects.player_store(),
+                        self.pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
+                        self.skill_lines.as_deref().map(|s| &*s.catalog),
+                        self.spells.as_deref().map(|s| &s.catalog),
+                        &|g| self.objects.object(g),
+                        Some(&self.items),
+                    );
                     flying_refusal(
                         d,
                         store,
@@ -662,7 +720,7 @@ impl CastLadder<'_, '_> {
                         !prelude.cancel_form.is_empty(),
                         self.spells.as_deref(),
                         &self.spell_mods,
-                        true,
+                        &caster,
                     )
                 })
         });
@@ -782,13 +840,13 @@ impl CastLadder<'_, '_> {
         self.send_pet_from(spell_id, ctx, pet, None);
     }
 
-    /// [`Self::send_pet`], or with `rest` (the record's count) its rungs below the targeting cursor's stop alone.
+    /// [`Self::send_pet`], or with `rest` (the rung and the record's count) its rungs below that rung alone.
     fn send_pet_from(
         &mut self,
         spell_id: u32,
         ctx: &cast_target::CastContext,
         pet: u64,
-        rest: Option<u8>,
+        rest: Option<(Rung, u8)>,
     ) {
         let now = Instant::now();
         let Some(d) = self.spells.as_ref().and_then(|s| s.catalog.get(spell_id)) else {
@@ -798,8 +856,9 @@ impl CastLadder<'_, '_> {
             return;
         }
         // The attempt files its record with the next count (`0x80cda8`).
-        let count = rest.unwrap_or_else(|| self.pending.take_count());
-        let rest = rest.is_some();
+        let count = rest.map_or_else(|| self.pending.take_count(), |(_, count)| count);
+        let from = rest.map_or(Rung::Top, |(from, _)| from);
+        let rest = from > Rung::Top;
         let commit = CastCommit::Pet { caster: pet };
         let gate = self.finishes(ctx.self_guid);
         let attempt = Attempt {
@@ -850,9 +909,10 @@ impl CastLadder<'_, '_> {
                 return;
             }
         }
+        let above_pick = from < Rung::AttackPick;
         // A ranged-slot spell on another caster needs its ranged virtual item (`0x80d47f` ->
         // `0x80d5af` -> `0x71f440`), else refusal `0x1c`.
-        if d.attributes & 0x2 != 0 {
+        if above_pick && d.attributes & 0x2 != 0 {
             let usable = ctx.rel.self_store.is_some_and(|store| {
                 let entry = store.0.unit_virtual_item_entry(2).unwrap_or(0);
                 let display = entry != 0
@@ -876,7 +936,7 @@ impl CastLadder<'_, '_> {
             }
         }
         // The finisher rung (`0x80d4e7`-`0x80d5fd`) on the pet: no combo points refuses unless the caster's aura 262 waives it (`0x80d56a`).
-        if d.needs_combo_points() && ctx.combo_points == 0 {
+        if above_pick && d.needs_combo_points() && ctx.combo_points == 0 {
             let waived = self.spells.as_deref().is_some_and(|sp| {
                 super::aura_waiver::aura_state_waived(ctx.self_owner_auras, &sp.catalog, d)
             });
@@ -898,6 +958,37 @@ impl CastLadder<'_, '_> {
                 );
                 return;
             }
+        }
+        // The attack pick on the casting unit, unless it is attacking (`0x80d623`-`0x80d67c`).
+        let attacking = ctx
+            .self_guid
+            .and_then(|guid| self.objects.entity(guid))
+            .is_some_and(|e| self.attacking.contains(e));
+        if above_pick && d.initiates_combat() && !attacking {
+            debug!("ui_pet: pet cast {spell_id} holds for the attack pick");
+            let held = HeldCast {
+                spell_id,
+                passed: ctx.selection_guid,
+                count,
+                pet: Some(pet),
+                owner_casts: ctx.self_guid != Some(pet),
+                search: pick_searches(d),
+            };
+            if self.press.raises_at_step() {
+                self.press.attack_pick(LadderRest {
+                    spell_id,
+                    commit,
+                    bound_object: None,
+                    hold: Some(held),
+                    candidate: ctx.selection_guid,
+                    owner_casts: held.owner_casts,
+                    count,
+                    from: Rung::AttackPick,
+                });
+            } else {
+                self.held_for_pick.0 = Some(held);
+            }
+            return;
         }
         let candidates = cast_target::CastCandidates {
             selection: ctx.selection_guid,
@@ -1039,6 +1130,17 @@ impl CastLadder<'_, '_> {
         }
         // The legs after crowd control, on the pet, which no auto-stand, -dismount or -unshift
         // spares (`0x71b090`, `0x71b0c0`, `0x71b130` answer for the active player alone).
+        let cast_caster = crate::spell::unit_cast_facts(
+            d,
+            spell_id,
+            ctx.rel.self_store.map_or(0, |s| s.0.unit_pet_number()),
+            self.objects.player_store(),
+            self.pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
+            self.skill_lines.as_deref().map(|s| &*s.catalog),
+            self.spells.as_deref().map(|s| &s.catalog),
+            &|g| self.objects.object(g),
+            Some(&self.items),
+        );
         if let Err((reason, arg)) = inhibit_legs(
             spell_id,
             Some(d),
@@ -1049,6 +1151,7 @@ impl CastLadder<'_, '_> {
             ctx.rel
                 .self_store
                 .is_some_and(|store| self.range_units.fights_mounted(store)),
+            Some(&cast_caster),
         ) {
             let fail = match arg {
                 Some(arg) => CastFail {
@@ -1146,7 +1249,17 @@ impl CastLadder<'_, '_> {
         }
         // The send's flying leg (`0x80afe3`-`0x80b0ae`), on the pet's own store and flags.
         if let (Some(d), Some(store)) = (send_def, ctx.rel.self_store) {
-            let is_player = ctx.self_guid != Some(pet);
+            let caster = crate::spell::unit_cast_facts(
+                d,
+                spell_id,
+                store.0.unit_pet_number(),
+                self.objects.player_store(),
+                self.pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
+                self.skill_lines.as_deref().map(|s| &*s.catalog),
+                self.spells.as_deref().map(|s| &s.catalog),
+                &|g| self.objects.object(g),
+                Some(&self.items),
+            );
             if flying_refusal(
                 d,
                 store,
@@ -1155,7 +1268,7 @@ impl CastLadder<'_, '_> {
                 false,
                 self.spells.as_deref(),
                 &self.spell_mods,
-                is_player,
+                &caster,
             ) {
                 debug!("ui_pet: pet cast {spell_id} refused locally — flying (0x2e)");
                 send_attempt.refuse(
@@ -1348,6 +1461,9 @@ impl CastLadder<'_, '_> {
             spell_id,
             passed,
             count: 0,
+            pet: None,
+            owner_casts: false,
+            search: true,
         };
         self.send_bound(
             spell_id,
@@ -1368,6 +1484,10 @@ impl CastLadder<'_, '_> {
     /// A held press after its pick, at the unit the pick left selected: the rungs below the pick, with the attempt's own count (`0x80d661`, `0x80d6ad`).
     pub(crate) fn resume_after_pick(&mut self, held: HeldCast, ctx: &cast_target::CastContext) {
         let from = Some((Rung::AttackPick, held.count));
+        if let Some(pet) = held.pet {
+            self.send_pet_from(held.spell_id, ctx, pet, from);
+            return;
+        }
         self.send_bound(
             held.spell_id,
             ctx,
@@ -1467,6 +1587,8 @@ impl CastLadder<'_, '_> {
                 self.mode_flags.as_deref().is_some_and(|m| m.auto()),
             ),
             self.spells.as_deref(),
+            self.skill_lines.as_deref().map(|s| &*s.catalog),
+            self.pet_bar.as_deref().map_or(0, |b| b.spells.pet_guid),
             &self.objects,
             &self.items,
             self.totem_categories.as_deref().map(|t| &t.0),
@@ -1573,6 +1695,8 @@ fn send_spell_cast(
         bool,
     ),
     spells: Option<&Spells>,
+    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    pet_guid: u64,
     objects: &Objects,
     items: &Items,
     totem_categories: Option<&benilla_formats::TotemCategoryCatalog>,
@@ -1893,9 +2017,13 @@ fn send_spell_cast(
     // range.".
     if let Some(held) = hold.filter(|_| above_pick) {
         let engaged = self_player.single().is_ok_and(|(_, engaged, _)| engaged);
-        if def.is_some_and(|d| d.initiates_combat()) && !engaged {
+        if let Some(d) = def.filter(|d| d.initiates_combat() && !engaged) {
             debug!("ui_action: cast {spell_id} holds for the attack pick");
-            let held = HeldCast { count, ..held };
+            let held = HeldCast {
+                count,
+                search: pick_searches(d),
+                ..held
+            };
             // The pick runs the target setter, whose signals its listeners hear before the rungs below it run (`0x80d661` -> `0x72bdb0` -> `0x524bf0`, then `0x80d6ad`).
             if press.raises_at_step() {
                 press.attack_pick(LadderRest {
@@ -2112,7 +2240,31 @@ fn send_spell_cast(
         attempt.refuse(&mut *press, &mut *pending, fail, 0);
         return;
     }
-    let prelude = match inhibit_legs(spell_id, def, ctx, spells, spell_mods, area_gate, false) {
+    // The cast-time getter's caster facts (`0x7ff180`): the casting unit's pet number, the active
+    // player's spell skill and ranged slot.
+    let cast_caster = def.map(|d| {
+        crate::spell::unit_cast_facts(
+            d,
+            spell_id,
+            ctx.rel.self_store.map_or(0, |s| s.0.unit_pet_number()),
+            objects.player_store(),
+            pet_guid,
+            skill_lines,
+            spells.map(|s| &s.catalog),
+            &|g| objects.object(g),
+            Some(items),
+        )
+    });
+    let prelude = match inhibit_legs(
+        spell_id,
+        def,
+        ctx,
+        spells,
+        spell_mods,
+        area_gate,
+        false,
+        cast_caster.as_ref(),
+    ) {
         Ok(prelude) => prelude,
         Err((reason, arg)) => {
             let fail = match arg {
@@ -2216,9 +2368,16 @@ fn send_spell_cast(
     let object_target = explicit_object.or(target);
     let send_def = spells.and_then(|s| s.catalog.get(spell_id));
     let send_attempt = attempt.with(send_def, spell_id);
-    if let Some(reason) = send_target_refusal(send_def, spells, ctx, object_target) {
+    // Then the levels of a bound item (`0x80ae84`).
+    let level_refusal = || {
+        let item = item_target?;
+        item_level::refusal(send_def, item, commit.is_item(), objects, items)
+    };
+    if let Some(reason) =
+        send_target_refusal(send_def, spells, ctx, object_target).or_else(level_refusal)
+    {
         debug!(
-            "ui_action: cast {spell_id} refused locally — the send's target check ({reason:#x})"
+            "ui_action: cast {spell_id} refused locally — the send's target or item check ({reason:#x})"
         );
         send_attempt.refuse(
             &mut *press,
@@ -2264,6 +2423,17 @@ fn send_spell_cast(
     let cancel_auras = prelude.send(commands, ecs, press);
     // The send's flying leg (`0x80afe3`-`0x80b0ae`), after the mount and form steps.
     if let (Some(d), Some(store)) = (send_def, ctx.rel.self_store) {
+        let caster = crate::spell::unit_cast_facts(
+            d,
+            spell_id,
+            store.0.unit_pet_number(),
+            objects.player_store(),
+            pet_guid,
+            skill_lines,
+            spells.map(|s| &s.catalog),
+            &|g| objects.object(g),
+            Some(items),
+        );
         if flying_refusal(
             d,
             store,
@@ -2272,7 +2442,7 @@ fn send_spell_cast(
             !prelude.cancel_form.is_empty(),
             spells,
             spell_mods,
-            true,
+            &caster,
         ) {
             debug!("ui_action: cast {spell_id} refused locally — flying (0x2e)");
             // The form's cancel (`0x80af88`) goes out before the flying refusal (`0x80afe3`).
@@ -2802,7 +2972,8 @@ pub(crate) fn run_ladder_rest(
     match rest.commit {
         CastCommit::Pet { caster } => {
             let ctx = targeting.pet_context(caster, rest.candidate, rest.owner_casts);
-            ladder.send_pet_from(rest.spell_id, &ctx, caster, Some(rest.count));
+            let from = Some((rest.from, rest.count));
+            ladder.send_pet_from(rest.spell_id, &ctx, caster, from);
         }
         commit => {
             let ctx = targeting.context_at(cast_target::Aim::Unit(rest.candidate));
@@ -3186,7 +3357,7 @@ fn flying_refusal(
     suppressed: bool,
     spells: Option<&Spells>,
     spell_mods: &crate::spell::SpellModifiers,
-    is_player: bool,
+    cast_caster: &crate::spell::CastTimeCaster,
 ) -> bool {
     use crate::creature_anim::move_flags;
     if !move_flags.intersects(move_flags::FLYING) {
@@ -3203,8 +3374,7 @@ fn flying_refusal(
     if d.interrupt_flags & 0x1 == 0 || d.auto_repeat() {
         return false;
     }
-    let level = store.0.unit_level().unwrap_or(0);
-    let has_time = spells.is_some_and(|s| s.has_cast_time(d, level, is_player, Some(spell_mods)));
+    let has_time = spells.is_some_and(|s| s.cast_time(d, spell_mods, cast_caster, false) > 0);
     has_time || d.aura_interrupt_flags & 0x18 != 0
 }
 
@@ -3220,6 +3390,7 @@ fn inhibit_legs(
     spell_mods: &crate::spell::SpellModifiers,
     area_gate: &crate::area::CastAreaGate,
     fights_mounted: bool,
+    cast_caster: Option<&crate::spell::CastTimeCaster>,
 ) -> Result<CastPrelude, Refusal> {
     let dismount = mounted_leg(
         spell_id,
@@ -3239,13 +3410,11 @@ fn inhibit_legs(
     }
     // The moving leg (`0x73a042`): a cast-time press while moving refuses 0x2e.
     if let Some(d) = def {
-        let caster_level = ctx
-            .rel
-            .self_store
-            .and_then(|s| s.0.unit_level())
-            .unwrap_or(0);
-        let cast_time_ms = spells.map_or(0, |s| s.cast_time_ms(d, caster_level, spell_mods));
-        if validator::cast_moving_refusal(ctx.self_move_flags, cast_time_ms, def) {
+        let cast_time = match (spells, cast_caster) {
+            (Some(s), Some(c)) => s.cast_time(d, spell_mods, c, false),
+            _ => 0,
+        };
+        if validator::cast_moving_refusal(ctx.self_move_flags, cast_time as u32, def) {
             debug!("ui_action: cast {spell_id} refused locally — moving (0x2e)");
             return Err((0x2e, None));
         }
@@ -3480,7 +3649,8 @@ pub(crate) fn start_sent_cast(
 }
 
 /// The trajectory mark of a flown aim (`0x80a09a`): an instant cast whose visual has a missile
-/// (`0x809fdf`, `0x80a065`).
+/// (`0x809fdf`, `0x80a065`); `0x7ff180` is called unclamped with is-pet the caster's pet number
+/// (`0x809fcc`), so at or below zero is instant.
 fn sends_trajectory(world: &World, caster: Entity, spell_id: u32) -> bool {
     let Some(spells) = world.get_resource::<Spells>() else {
         return false;
@@ -3488,14 +3658,30 @@ fn sends_trajectory(world: &World, caster: Entity, spell_id: u32) -> bool {
     let Some(def) = spells.catalog.get(spell_id) else {
         return false;
     };
-    let level = world
+    let pet_number = world
         .get::<crate::net::ObjectStore>(caster)
-        .and_then(|s| s.0.unit_level())
-        .unwrap_or(0);
-    let cast_ms = match world.get_resource::<crate::spell::SpellModifiers>() {
-        Some(mods) => spells.cast_time_unclamped_ms(def, level, mods),
-        None => spells.cast_time_unclamped_ms(def, level, &Default::default()),
-    };
+        .map_or(0, |s| s.0.unit_pet_number());
+    let lookup = |guid: u64| world_object(world, guid);
+    let cast_caster = crate::spell::unit_cast_facts(
+        def,
+        spell_id,
+        pet_number,
+        world_player_store(world),
+        world
+            .get_resource::<crate::ui_pet::PetBar>()
+            .map_or(0, |b| b.spells.pet_guid),
+        world
+            .get_resource::<crate::ui_spellbook::SkillLines>()
+            .map(|s| &*s.catalog),
+        Some(&spells.catalog),
+        &lookup,
+        world.get_resource::<Items>(),
+    );
+    let no_mods = crate::spell::SpellModifiers::default();
+    let mods = world
+        .get_resource::<crate::spell::SpellModifiers>()
+        .unwrap_or(&no_mods);
+    let cast_ms = spells.cast_time(def, mods, &cast_caster, true);
     let missile = world
         .get_resource::<crate::creature_anim::SpellVisuals>()
         .and_then(|v| {
@@ -3504,6 +3690,29 @@ fn sends_trajectory(world: &World, caster: Entity, spell_id: u32) -> bool {
         })
         .unwrap_or(false);
     cast_ms <= 0 && missile
+}
+
+/// Our active player's descriptor store in a bare world, the active-player lookup (`0x4d3790`,
+/// type mask 0x10).
+fn world_player_store(world: &World) -> Option<&crate::net::ObjectStore> {
+    let guid = world.get_resource::<crate::net::SelfGuid>()?.0?;
+    let &entity = world
+        .get_resource::<crate::net::GuidIndex>()?
+        .0
+        .get(&guid)?;
+    let store = world.get::<crate::net::ObjectStore>(entity)?;
+    (store.0.object_type() == Some(benilla_protocol::messages::ObjectType::Player)).then_some(store)
+}
+
+/// A streamed object's fields by guid in a bare world, the object-pointer lookup (`0x4d4db0`).
+fn world_object(world: &World, guid: u64) -> Option<&benilla_protocol::ObjectFields> {
+    let &entity = world
+        .get_resource::<crate::net::GuidIndex>()?
+        .0
+        .get(&guid)?;
+    world
+        .get::<crate::net::ObjectStore>(entity)
+        .map(|store| &store.0)
 }
 
 #[cfg(test)]
@@ -5038,6 +5247,9 @@ mod tests {
                 spell_id: RAPTOR_STRIKE,
                 passed: None,
                 count,
+                pet: None,
+                owner_casts: false,
+                search: true,
             })
         );
         assert!(rx.try_recv().is_err(), "a held press sends nothing");
@@ -5555,7 +5767,9 @@ mod tests {
                         rel,
                         ..ctx()
                     };
-                    ladder.send_pet(spell, &ctx, PET);
+                    // Past the attack pick, which needs the target scan.
+                    let count = ladder.pending.take_count();
+                    ladder.send_pet_from(spell, &ctx, PET, Some((Rung::AttackPick, count)));
                 })
                 .expect("the ladder runs as a one-shot system");
             let waiting = world
@@ -6783,6 +6997,217 @@ mod tests {
         ));
     }
 
+    const ENCHANTED_ITEM: u64 = 0x4000_0000_0000_0099;
+    const ENCHANTED_ENTRY: u32 = 2361;
+
+    /// A spell book or item cast of `def` clicked on an item of `(item level, required level)`,
+    /// `None` for an uncached record: the refusal's key, or `None` for a send.
+    fn click_on_item(
+        def: benilla_formats::SpellDisplay,
+        levels: Option<(u32, u32)>,
+        commit: CastCommit,
+        bound: TargetedBind,
+        has_object: bool,
+    ) -> Option<&'static str> {
+        const SPELL: u32 = 7418;
+        let (mut world, rx) = world();
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog =
+            benilla_formats::SpellCatalog::from_displays([(SPELL, def)].into_iter().collect());
+        world.insert_resource(spells);
+        world.insert_resource(crate::net::SelfGuid(ctx().self_guid));
+        // The finish ends the cursor for a caster the world holds.
+        let store = crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+            benilla_protocol::field::FIELD_OBJECT_TYPE,
+            0x19,
+        )]));
+        let body = world.spawn((SelfPlayer, store)).id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(ctx().self_guid.expect("a self guid"), body);
+        if has_object {
+            crate::items::test_spawn_item(
+                &mut world,
+                ENCHANTED_ITEM,
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x3),
+                    (benilla_protocol::field::FIELD_OBJECT_ENTRY, ENCHANTED_ENTRY),
+                ]),
+                false,
+            );
+        }
+        if let Some((item_level, required_level)) = levels {
+            let mut t = crate::items::test_template("Gear");
+            t.item_level = item_level;
+            t.required_level = required_level;
+            world
+                .resource_mut::<Items>()
+                .insert_template(ENCHANTED_ENTRY, Some(t));
+        }
+        world
+            .resource_mut::<crate::spell::SpellTargeting>()
+            .enter(SPELL, commit, 0x10);
+        world
+            .resource_mut::<crate::spell::SpellTargeting>()
+            .count_at_commit(1);
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                ladder.commit_targeted(SPELL, commit, bound);
+            })
+            .expect("one-shot");
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        apply_refusals(&mut world);
+        let sent: Vec<ClientCommand> = rx.try_iter().collect();
+        let refused = crate::ui_action::take_refusals(&mut world);
+        assert_eq!(sent.len() + refused.len(), 1, "{sent:?} {refused:?}");
+        assert!(!world.resource::<crate::spell::SpellTargeting>().active());
+        refused
+            .first()
+            .map(|fail| crate::ui_action::cast_fail::CAST_FAIL_KEYS[usize::from(fail.reason)])
+    }
+
+    /// An enchant of `effect` for items of level `base` to `max`.
+    fn enchant(effect: u32, base: u32, max: u32) -> benilla_formats::SpellDisplay {
+        benilla_formats::SpellDisplay {
+            effects: [0, effect, 0],
+            base_level: base,
+            max_level: max,
+            ..Default::default()
+        }
+    }
+
+    const LOW: Option<&str> = Some("SPELL_FAILED_LOWLEVEL");
+    const HIGH: Option<&str> = Some("SPELL_FAILED_HIGHLEVEL");
+
+    fn on_bag_item(
+        def: benilla_formats::SpellDisplay,
+        levels: (u32, u32),
+        commit: CastCommit,
+    ) -> Option<&'static str> {
+        let bound = TargetedBind::Item(ENCHANTED_ITEM);
+        click_on_item(def, Some(levels), commit, bound, true)
+    }
+
+    /// `0x7ffac0`: the required level, else the item level, against `BaseLevel`.
+    #[test]
+    fn an_item_under_the_enchants_base_level_is_refused_before_the_send() {
+        let spell = CastCommit::Spell;
+        for effect in [53, 54, 156] {
+            let def = || enchant(effect, 35, 0);
+            assert_eq!(on_bag_item(def(), (34, 0), spell), LOW, "{effect}");
+            assert_eq!(on_bag_item(def(), (35, 0), spell), None, "{effect}");
+        }
+        assert_eq!(on_bag_item(enchant(24, 35, 0), (1, 0), spell), None);
+        // The required level takes the item level's place, either way.
+        assert_eq!(on_bag_item(enchant(53, 35, 0), (60, 34), spell), LOW);
+        assert_eq!(on_bag_item(enchant(53, 35, 0), (1, 35), spell), None);
+    }
+
+    /// `0x7ffb45`: `MaxLevel` above 0, against the item level, for an item's cast alone.
+    #[test]
+    fn an_items_cast_on_an_item_over_the_max_level_is_refused() {
+        let def = |max| enchant(54, 1, max);
+        assert_eq!(on_bag_item(def(30), (31, 0), HEARTH_COMMIT), HIGH);
+        assert_eq!(on_bag_item(def(30), (30, 0), HEARTH_COMMIT), None);
+        assert_eq!(on_bag_item(def(30), (31, 1), HEARTH_COMMIT), HIGH);
+        assert_eq!(on_bag_item(def(30), (30, 40), HEARTH_COMMIT), None);
+        assert_eq!(on_bag_item(def(0), (80, 0), HEARTH_COMMIT), None);
+        assert_eq!(on_bag_item(def(30), (31, 0), CastCommit::Spell), None);
+    }
+
+    /// `0x7ffb32`: the attribute passes a low item and skips the `MaxLevel` test with it.
+    #[test]
+    fn attributes_ex_b_8_passes_a_low_item_and_skips_the_max_level() {
+        let def = || benilla_formats::SpellDisplay {
+            attributes_ex2: 0x8,
+            ..enchant(54, 35, 30)
+        };
+        assert_eq!(on_bag_item(def(), (34, 0), HEARTH_COMMIT), None);
+        // Past the base level the attribute says nothing about the max.
+        assert_eq!(on_bag_item(def(), (36, 0), HEARTH_COMMIT), HIGH);
+        // A required level under the base takes that exit even with the item level over the max.
+        assert_eq!(on_bag_item(def(), (50, 1), HEARTH_COMMIT), None);
+    }
+
+    /// `0x7ffb9f`, `0x7ffbcf`, `0x80ae71`: no object refuses whatever the effect; an uncached
+    /// record and the trade slot pass.
+    #[test]
+    fn a_bound_item_without_object_or_record_and_the_trade_slot() {
+        let spell = CastCommit::Spell;
+        let bound = TargetedBind::Item(ENCHANTED_ITEM);
+        for effect in [53, 24] {
+            assert_eq!(
+                click_on_item(enchant(effect, 35, 0), None, spell, bound, false),
+                Some("SPELL_FAILED_NO_VALID_TARGETS"),
+            );
+        }
+        assert_eq!(
+            click_on_item(enchant(53, 35, 0), None, spell, bound, true),
+            None
+        );
+        let traded = TargetedBind::TradeItem;
+        assert_eq!(
+            click_on_item(enchant(53, 35, 0), Some((1, 0)), spell, traded, false),
+            None
+        );
+    }
+
+    /// The press's own bind, the main-hand imbue, runs the same tests (`0x80ae84`).
+    #[test]
+    fn a_main_hand_imbue_is_refused_on_a_low_weapon() {
+        const IMBUE: u32 = 8017;
+        for (item_level, refusal) in [(1, LOW), (10, None)] {
+            let (mut world, rx) = world();
+            let def = benilla_formats::SpellDisplay {
+                targets: 0x10,
+                attributes: 0x0005_0200,
+                ..enchant(54, 10, 0)
+            };
+            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            spells.catalog =
+                benilla_formats::SpellCatalog::from_displays([(IMBUE, def)].into_iter().collect());
+            world.insert_resource(spells);
+            crate::items::test_spawn_item(
+                &mut world,
+                ENCHANTED_ITEM,
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x3),
+                    (benilla_protocol::field::FIELD_OBJECT_ENTRY, ENCHANTED_ENTRY),
+                ]),
+                false,
+            );
+            let mut t = crate::items::test_template("Mace");
+            t.item_level = item_level;
+            world
+                .resource_mut::<Items>()
+                .insert_template(ENCHANTED_ENTRY, Some(t));
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    let ctx = cast_target::CastContext {
+                        main_hand_item: Some(ENCHANTED_ITEM),
+                        ..ctx()
+                    };
+                    ladder.send(IMBUE, &ctx, CastCommit::Spell);
+                })
+                .expect("one-shot");
+            crate::ui_cast::PressEdges::run_tails(&mut world);
+            apply_refusals(&mut world);
+            let sent: Vec<ClientCommand> = rx.try_iter().collect();
+            let refused = crate::ui_action::take_refusals(&mut world);
+            let keys: Vec<_> = refused
+                .iter()
+                .map(|f| crate::ui_action::cast_fail::CAST_FAIL_KEYS[usize::from(f.reason)])
+                .collect();
+            assert_eq!(
+                keys,
+                refusal.into_iter().collect::<Vec<_>>(),
+                "{item_level}"
+            );
+            assert_eq!(sent.len(), usize::from(refusal.is_none()), "{sent:?}");
+        }
+    }
+
     /// Renew's ranks 2 and 3 (`Spell.dbc`): spell levels 14 and 20, aura 8, implicit target 21.
     const RENEW_2: u32 = 6074;
     const RENEW_3: u32 = 6075;
@@ -7611,7 +8036,14 @@ mod tests {
                      flags: MoveFlags,
                      copy_gone,
                      suppressed,
-                     player| {
+                     player: bool| {
+            let caster = crate::spell::CastTimeCaster {
+                level: 0,
+                cast_speed: 1.0,
+                ranged_attack_time: 0,
+                ranged_item_delay: 0,
+                is_pet: !player,
+            };
             flying_refusal(
                 def,
                 store,
@@ -7620,7 +8052,7 @@ mod tests {
                 suppressed,
                 Some(&spells),
                 &mods,
-                player,
+                &caster,
             )
         };
         let channel = SpellDisplay {
@@ -8736,6 +9168,506 @@ mod tests {
                 (vec![], 1)
             };
             assert_eq!((reasons, casts), expect, "{name}");
+        }
+    }
+
+    /// The caster and the time facts of one [`timed_cast`].
+    #[derive(Clone, Copy)]
+    struct Timed {
+        attributes: u32,
+        base_ms: i32,
+        per_level_ms: i32,
+        /// Our cast speed, then the pet's.
+        speeds: (f32, f32),
+        /// Our ranged attack time, over a worn delay of 3000.
+        attack_ms: u32,
+        /// Our skill in the spell's line.
+        skill: u32,
+        /// The pet's `UNIT_FIELD_PETNUMBER`.
+        pet_number: u32,
+        /// The worn sword's weapon subclass for the `0x6d4920` skill swap, `None` for no sword.
+        weapon: Option<u32>,
+    }
+
+    const TIMED: Timed = Timed {
+        attributes: 0,
+        base_ms: 1500,
+        per_level_ms: 0,
+        speeds: (1.0, 1.0),
+        attack_ms: 0,
+        skill: 0,
+        pet_number: 7,
+        weapon: None,
+    };
+
+    /// Where a cast reads its time: the attempt's moving leg or the send's flying leg.
+    #[derive(Clone, Copy, Debug)]
+    enum TimedLeg {
+        Running,
+        Flying,
+        FlyingClick,
+    }
+
+    const TIMED_LEGS: [TimedLeg; 3] = [TimedLeg::Running, TimedLeg::Flying, TimedLeg::FlyingClick];
+
+    /// Whether our cast, or with `by_pet` our pet's, is refused `0x2e` on `leg`; anything but that or one sent cast fails.
+    fn timed_cast(t: Timed, leg: TimedLeg, by_pet: bool) -> bool {
+        use crate::creature_anim::move_flags::{FLYING, FORWARD};
+        use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellDisplay};
+        use benilla_protocol::field as f;
+        const SPELL: u32 = 5310;
+        const LINE: u32 = 200;
+        const PET: u64 = 0xF140_0000_0000_0020;
+        const BOW: u64 = 0x4000_0000_0000_0042;
+        const BOW_ENTRY: u32 = 3000;
+        const WEAPON_SKILL: u32 = 900_090;
+        const WEAPON_LINE: u32 = 201;
+        const SWORD: u64 = 0x4000_0000_0000_0043;
+        const SWORD_ENTRY: u32 = 3001;
+        let (mut world, rx, me) = sender_world();
+        let mut spells = Spells::empty_for_tests();
+        let mut defs = std::collections::HashMap::from([(
+            SPELL,
+            SpellDisplay {
+                attributes: t.attributes,
+                interrupt_flags: 0x1,
+                casting_time_index: 7,
+                equipped_item_class: if t.weapon.is_some() { 2 } else { -1 },
+                equipped_item_subclass_mask: t.weapon.map_or(0, |sub| 1 << sub),
+                ..Default::default()
+            },
+        )]);
+        if let Some(sub) = t.weapon {
+            defs.insert(
+                WEAPON_SKILL,
+                SpellDisplay {
+                    attributes: 0x40,
+                    equipped_item_class: 2,
+                    equipped_item_subclass_mask: 1 << sub,
+                    max_level: 60,
+                    ..Default::default()
+                },
+            );
+        }
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(defs);
+        spells.cast_times = SpellCastTimeCatalog::from_rows([(
+            7,
+            SpellCastTime {
+                base_ms: t.base_ms,
+                per_level_ms: t.per_level_ms,
+                minimum_ms: -10_000,
+            },
+        )]);
+        world.insert_resource(spells);
+        let mut lines = vec![(SPELL, LINE)];
+        if t.weapon.is_some() {
+            lines.push((WEAPON_SKILL, WEAPON_LINE));
+        }
+        world.insert_resource(crate::ui_spellbook::SkillLines {
+            catalog: std::sync::Arc::new(benilla_formats::SkillLineCatalog::from_spell_lines(
+                lines,
+            )),
+        });
+        world.init_resource::<crate::ui_pet::PetBar>();
+        world
+            .resource_mut::<crate::ui_pet::PetBar>()
+            .spells
+            .pet_guid = PET;
+        world.insert_resource(cast_target::AutoDismount {
+            ground: true,
+            flying: true,
+        });
+        let mut bow = crate::items::test_template("Bow");
+        bow.delay_ms = 3000;
+        world
+            .resource_mut::<Items>()
+            .insert_template(BOW_ENTRY, Some(bow));
+        crate::items::test_spawn_item(
+            &mut world,
+            BOW,
+            benilla_protocol::ObjectFields::from_pairs(&[
+                (f::FIELD_OBJECT_TYPE, 0x3),
+                (f::FIELD_OBJECT_ENTRY, BOW_ENTRY),
+            ]),
+            false,
+        );
+        if let Some(sub) = t.weapon {
+            let mut sword = crate::items::test_template("Sword");
+            sword.class = 2;
+            sword.subclass = sub;
+            world
+                .resource_mut::<Items>()
+                .insert_template(SWORD_ENTRY, Some(sword));
+            crate::items::test_spawn_item(
+                &mut world,
+                SWORD,
+                benilla_protocol::ObjectFields::from_pairs(&[
+                    (f::FIELD_OBJECT_TYPE, 0x3),
+                    (f::FIELD_OBJECT_ENTRY, SWORD_ENTRY),
+                ]),
+                false,
+            );
+        }
+        let mut displays = crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
+        );
+        displays.item_dbc.insert(
+            BOW_ENTRY,
+            benilla_formats::ItemDbcRow {
+                display: 8106,
+                ..Default::default()
+            },
+        );
+        if let Some(sub) = t.weapon {
+            displays.item_dbc.insert(
+                SWORD_ENTRY,
+                benilla_formats::ItemDbcRow {
+                    class: 2,
+                    subclass: sub as u8,
+                    ..Default::default()
+                },
+            );
+        }
+        world.insert_resource(displays);
+        let flying = !matches!(leg, TimedLeg::Running);
+        let slot =
+            f::FIELD_PLAYER_INV_SLOT_HEAD + 2 * u16::from(crate::items::EQUIPMENT_SLOT_RANGED);
+        // A flown caster keeps a dropped mount, which the flying leg takes and the mounted one passes.
+        let body = |type_mask: u32, speed: f32, more: &[(u16, u32)]| {
+            let mut fields = vec![
+                (f::FIELD_OBJECT_TYPE, type_mask),
+                (f::FIELD_UNIT_HEALTH, 100),
+                (f::FIELD_UNIT_LEVEL, 80),
+                (f::FIELD_UNIT_MOD_CAST_SPEED, speed.to_bits()),
+                (f::FIELD_UNIT_MOUNTDISPLAYID, if flying { 2404 } else { 0 }),
+            ];
+            fields.extend(more);
+            let mut fields = benilla_protocol::ObjectFields::from_pairs(&fields);
+            if flying {
+                fields.drop_mount();
+            }
+            crate::net::ObjectStore(fields)
+        };
+        let mut own = vec![
+            (f::FIELD_UNIT_SUMMON, PET as u32),
+            (f::FIELD_UNIT_SUMMON + 1, (PET >> 32) as u32),
+            (f::FIELD_UNIT_RANGEDATTACKTIME, t.attack_ms),
+            (slot, BOW as u32),
+            (slot + 1, (BOW >> 32) as u32),
+            (f::FIELD_PLAYER_SKILL_INFO_1_1, LINE),
+            (f::FIELD_PLAYER_SKILL_INFO_1_1 + 1, t.skill | 400 << 16),
+        ];
+        if t.weapon.is_some() {
+            let main = f::FIELD_PLAYER_INV_SLOT_HEAD
+                + 2 * u16::from(crate::items::EQUIPMENT_SLOT_MAINHAND);
+            own.push((main, SWORD as u32));
+            own.push((main + 1, (SWORD >> 32) as u32));
+            own.push((f::FIELD_PLAYER_SKILL_INFO_1_1 + 3, WEAPON_LINE));
+            own.push((f::FIELD_PLAYER_SKILL_INFO_1_1 + 4, 400 | 400 << 16));
+            own.push((
+                benilla_protocol::field::player_visible_item_entry_field(15),
+                SWORD_ENTRY,
+            ));
+        }
+        let ours = body(0x19, t.speeds.0, &own);
+        let pets = body(
+            0x9,
+            t.speeds.1,
+            &[
+                (f::FIELD_UNIT_PETNUMBER, t.pet_number),
+                // A pet's ranged attempt needs its virtual ranged item (`0x80d5af`).
+                (f::FIELD_UNIT_VIRTUAL_ITEM_SLOT_ID + 2, BOW_ENTRY),
+            ],
+        );
+        let flags = if flying { FLYING } else { FORWARD };
+        world.insert_resource(crate::player::Player::with_move_flags(flags));
+        world.entity_mut(me).insert(ours.clone());
+        let pet = world
+            .spawn((
+                pets.clone(),
+                crate::net::RemoteMotion {
+                    wow_pos: [0.0; 3],
+                    orientation: 0.0,
+                    flags,
+                    pitch: 0.0,
+                    speed: 0.0,
+                    base_speed: None,
+                    vertical_velocity: 0.0,
+                    air: None,
+                    jump_xy_vel: [0.0; 2],
+                    fall_start_z: None,
+                    fall: None,
+                    pending: Default::default(),
+                    relay: Default::default(),
+                    last_apply_ms: 0.0,
+                    last_apply_pos: [0.0; 3],
+                },
+            ))
+            .id();
+        world
+            .resource_mut::<crate::net::GuidIndex>()
+            .0
+            .insert(PET, pet);
+        let caster: &'static _ = Box::leak(Box::new(if by_pet { pets } else { ours }));
+        world
+            .run_system_once(move |mut ladder: CastLadder| {
+                let mut c = ctx();
+                c.self_guid = Some(if by_pet { PET } else { SENDER });
+                c.rel.self_store = Some(caster);
+                c.self_move_flags = flags;
+                let commit = if by_pet {
+                    CastCommit::Pet { caster: PET }
+                } else {
+                    CastCommit::Spell
+                };
+                match (leg, by_pet) {
+                    (TimedLeg::FlyingClick, _) => {
+                        ladder.commit_targeted(SPELL, commit, TargetedBind::Unit(0x99));
+                    }
+                    (_, true) => ladder.send_pet(SPELL, &c, PET),
+                    (_, false) => ladder.send(SPELL, &c, commit),
+                }
+            })
+            .expect("the ladder runs as a one-shot system");
+        let reasons: Vec<u8> = crate::ui_action::take_refusals(&mut world)
+            .iter()
+            .map(|r| r.reason)
+            .collect();
+        crate::ui_cast::PressEdges::run_tails(&mut world);
+        let sent = rx
+            .try_iter()
+            .filter(|c| {
+                matches!(
+                    c,
+                    ClientCommand::CastSpell { .. } | ClientCommand::PetCastSpell { .. }
+                )
+            })
+            .count();
+        match (reasons.as_slice(), sent) {
+            ([0x2e], 0) => true,
+            ([], 1) => false,
+            other => panic!("{leg:?}, by the pet {by_pet}: {other:?}"),
+        }
+    }
+
+    /// `0x73a0bb`, `0x80b081`: our cast on the move refuses by the whole cast time, its haste, skill level, ranged 500 ms and weapon scale read, and one at or below zero goes.
+    #[test]
+    fn our_cast_on_the_move_is_refused_by_its_live_cast_time() {
+        for (name, t, refused) in [
+            ("a cast time", TIMED, true),
+            (
+                "one hasted to nothing",
+                Timed {
+                    base_ms: 1,
+                    speeds: (0.3, 1.0),
+                    ..TIMED
+                },
+                false,
+            ),
+            (
+                "the same exempt from haste",
+                Timed {
+                    base_ms: 1,
+                    speeds: (0.3, 1.0),
+                    attributes: 0x10,
+                    ..TIMED
+                },
+                true,
+            ),
+            (
+                "below zero",
+                Timed {
+                    base_ms: -100,
+                    ..TIMED
+                },
+                false,
+            ),
+            (
+                "a ranged instant",
+                Timed {
+                    base_ms: 0,
+                    attributes: 0x2,
+                    ..TIMED
+                },
+                true,
+            ),
+            (
+                "a ranged instant its weapon scales to nothing",
+                Timed {
+                    base_ms: 0,
+                    attributes: 0x2,
+                    attack_ms: 1,
+                    ..TIMED
+                },
+                false,
+            ),
+            (
+                "a per-level time at skill 0",
+                Timed {
+                    base_ms: 0,
+                    per_level_ms: 100,
+                    ..TIMED
+                },
+                false,
+            ),
+            (
+                "a per-level time at skill 5",
+                Timed {
+                    base_ms: 0,
+                    per_level_ms: 100,
+                    skill: 5,
+                    ..TIMED
+                },
+                true,
+            ),
+        ] {
+            for leg in TIMED_LEGS {
+                assert_eq!(timed_cast(t, leg, false), refused, "{name}, {leg:?}");
+            }
+        }
+    }
+
+    /// `0x6d4920`, `0x6dc34f`-`0x6dc386`: a moving press reads the worn sword's proficiency line at 400 over the row's maxLevel, not the spell's own line at 0.
+    #[test]
+    fn a_moving_press_of_a_weapon_spell_reads_the_worn_weapons_skill_line() {
+        let sword = Timed {
+            base_ms: 0,
+            per_level_ms: 100,
+            skill: 0,
+            weapon: Some(7),
+            ..TIMED
+        };
+        let bare = Timed {
+            weapon: None,
+            ..sword
+        };
+        for leg in TIMED_LEGS {
+            assert!(timed_cast(sword, leg, false), "{leg:?}");
+            assert!(!timed_cast(bare, leg, false), "{leg:?}");
+        }
+    }
+
+    /// `0x73a0b2`, `0x80b072`: a pet's cast on the move reads its own speed and level and no weapon while its pet number is set, and ours without one.
+    #[test]
+    fn a_pets_cast_on_the_move_reads_its_own_facts_by_its_pet_number() {
+        let hasted_pet = Timed {
+            base_ms: 1,
+            speeds: (1.0, 0.3),
+            ..TIMED
+        };
+        let hasted_player = Timed {
+            speeds: (0.3, 1.0),
+            ..hasted_pet
+        };
+        let ranged = Timed {
+            base_ms: 0,
+            attributes: 0x2,
+            attack_ms: 1,
+            ..TIMED
+        };
+        let by_level = Timed {
+            base_ms: 0,
+            per_level_ms: 100,
+            ..TIMED
+        };
+        let unnumbered = |t: Timed| Timed { pet_number: 0, ..t };
+        for (name, t, refused) in [
+            ("its haste", hasted_pet, false),
+            ("not our haste", hasted_player, true),
+            ("not our weapon", ranged, true),
+            ("its level", by_level, true),
+            ("unnumbered, not its haste", unnumbered(hasted_pet), true),
+            ("unnumbered, our haste", unnumbered(hasted_player), false),
+            ("unnumbered, our weapon", unnumbered(ranged), false),
+            ("unnumbered, our skill", unnumbered(by_level), false),
+        ] {
+            for leg in TIMED_LEGS {
+                assert_eq!(timed_cast(t, leg, true), refused, "{name}, {leg:?}");
+            }
+        }
+    }
+
+    /// `0x809fcc`-`0x809fe1`: a flown aim with a missile takes the trajectory mark, and so no cast state, when its unclamped cast time is at or below zero.
+    #[test]
+    fn a_flown_aim_is_a_trajectory_by_its_live_cast_time() {
+        use benilla_formats::{SpellCastTime, SpellCastTimeCatalog, SpellDisplay};
+        use benilla_protocol::field as f;
+        use std::collections::HashMap;
+        const AIM: u32 = 901;
+        const VISUAL: u32 = 77;
+        const PET: u64 = 0xF140_0000_0000_0020;
+        // Our speed, the pet's, and the caster's pet number.
+        for (name, base_ms, attributes, speeds, pet_number, trajectory) in [
+            ("a cast time", 1500, 0, (1.0f32, 1.0f32), 0, false),
+            ("below zero", -100, 0, (1.0, 1.0), 0, true),
+            ("hasted to nothing", 1, 0, (0.3, 1.0), 0, true),
+            ("a ranged instant", 0, 0x2, (1.0, 1.0), 0, false),
+            ("a numbered caster, our haste", 1, 0, (0.3, 1.0), 7, false),
+            ("a numbered caster, its haste", 1, 0, (1.0, 0.3), 7, true),
+        ] {
+            let (mut world, _rx, me) = sender_world();
+            world.insert_resource(crate::creature_anim::SpellVisuals(
+                benilla_formats::SpellVisualCatalog::from_tables(
+                    HashMap::from([(
+                        VISUAL,
+                        benilla_formats::VisualStages {
+                            missile_gate: 1,
+                            ..Default::default()
+                        },
+                    )]),
+                    HashMap::new(),
+                ),
+            ));
+            let mut spells = Spells::empty_for_tests();
+            spells.catalog = benilla_formats::SpellCatalog::from_displays(HashMap::from([(
+                AIM,
+                SpellDisplay {
+                    visual: VISUAL,
+                    flies_aim: true,
+                    casting_time_index: 7,
+                    attributes,
+                    ..Default::default()
+                },
+            )]));
+            spells.cast_times = SpellCastTimeCatalog::from_rows([(
+                7,
+                SpellCastTime {
+                    base_ms,
+                    per_level_ms: 0,
+                    minimum_ms: -1000,
+                },
+            )]);
+            world.insert_resource(spells);
+            let store = |pairs: &[(u16, u32)]| {
+                crate::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(pairs))
+            };
+            world.entity_mut(me).insert(store(&[
+                (f::FIELD_OBJECT_TYPE, 0x19),
+                (f::FIELD_UNIT_PETNUMBER, pet_number),
+                (f::FIELD_UNIT_MOD_CAST_SPEED, speeds.0.to_bits()),
+                (f::FIELD_UNIT_SUMMON, PET as u32),
+                (f::FIELD_UNIT_SUMMON + 1, (PET >> 32) as u32),
+            ]));
+            let pet = world
+                .spawn(store(&[
+                    (f::FIELD_OBJECT_TYPE, 0x9),
+                    (f::FIELD_UNIT_MOD_CAST_SPEED, speeds.1.to_bits()),
+                ]))
+                .id();
+            world
+                .resource_mut::<crate::net::GuidIndex>()
+                .0
+                .insert(PET, pet);
+            world
+                .run_system_once(move |mut ecs: Commands| {
+                    start_sent_cast(&mut ecs, None, AIM, 1, true);
+                })
+                .expect("one-shot");
+            assert_eq!(
+                world.get::<crate::creature_anim::Casting>(me).is_none(),
+                trajectory,
+                "{name}"
+            );
         }
     }
 

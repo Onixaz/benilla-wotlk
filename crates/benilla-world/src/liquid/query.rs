@@ -60,8 +60,7 @@ pub fn unit_claim(room: Option<&UnitWmoRoom>, placements: &RoomPlacements) -> Li
 }
 
 /// Which liquid the camera eye is in, set by [`detect_submersion`]. Lighting selects the whole
-/// submerged atmosphere from it, with no overlay quad: water and ocean take the zone's underwater
-/// `LightParams` slot, magma and slime fixed global rows.
+/// submerged atmosphere from it and [`SubmergedEye::light`], with no overlay quad.
 #[derive(Resource, Default)]
 pub struct Underwater(pub(crate) benilla_formats::Submersion);
 
@@ -172,6 +171,8 @@ pub struct WaterChunkInfo {
     /// appends each); 0 for a pool.
     layer: u8,
     kind: LiquidKind,
+    /// The `LiquidType` row's `LightID`, 0 for none.
+    pub(crate) light_id: u32,
     grid: LiquidGrid,
 }
 
@@ -285,6 +286,7 @@ impl WaterChunkInfo {
                 source,
                 layer: 0,
                 kind,
+                light_id: 0,
                 grid: LiquidGrid {
                     cols: 0,
                     rows: 0,
@@ -331,6 +333,7 @@ impl WaterChunkInfo {
             source,
             layer: 0,
             kind,
+            light_id: 0,
             grid: LiquidGrid {
                 cols,
                 rows,
@@ -629,9 +632,7 @@ const SUBMERSION_EPS: f32 = 0.01;
 fn submersion_of(kind: LiquidKind) -> benilla_formats::Submersion {
     use benilla_formats::Submersion;
     match kind {
-        LiquidKind::Still | LiquidKind::Rapids => Submersion::Water,
-        // Ocean alone runs the depth ramp; only ADT MCLQ authors it (`(b & 0x0f) & 3 == 1`).
-        LiquidKind::Ocean => Submersion::Ocean,
+        LiquidKind::Still | LiquidKind::Rapids | LiquidKind::Ocean => Submersion::Water,
         LiquidKind::Magma => Submersion::Magma,
         LiquidKind::Slime => Submersion::Slime,
     }
@@ -644,18 +645,18 @@ pub(super) fn submersion_at<'a>(
     wow: [f32; 3],
     claim: LiquidClaim,
 ) -> benilla_formats::Submersion {
-    submersion_claim_at(liquids, wow, claim).map_or_else(Default::default, |(s, _)| s)
+    submersion_claim_at(liquids, wow, claim).map_or_else(Default::default, |(s, ..)| s)
 }
 
-/// The liquid a WoW position is submerged in and that surface's height, one pass for both, as the
-/// reference's probe writes the pair. Every admitted kind counts; the position must be under a wet
-/// cell's bilinear surface, as the reference samples its 9×9 grid, and where surfaces stack the
-/// lowest one over the position wins.
+/// The liquid a WoW position is submerged in, that surface's height and its row's `LightID`, one
+/// pass for all, as the reference's probe writes its liquid and depth. Every admitted kind counts;
+/// the position must be under a wet cell's bilinear surface, as the reference samples its 9×9 grid,
+/// and where surfaces stack the lowest one over the position wins.
 pub(super) fn submersion_claim_at<'a>(
     liquids: impl Iterator<Item = &'a WaterChunkInfo>,
     wow: [f32; 3],
     claim: LiquidClaim,
-) -> Option<(benilla_formats::Submersion, f32)> {
+) -> Option<(benilla_formats::Submersion, f32, u32)> {
     liquids
         .filter(|w| w.answers(claim, wow[2]))
         .filter_map(|w| {
@@ -665,10 +666,10 @@ pub(super) fn submersion_claim_at<'a>(
             } else {
                 SUBMERSION_EPS
             };
-            (wow[2] < z + eps).then_some((z, submersion_of(w.kind)))
+            (wow[2] < z + eps).then_some((z, submersion_of(w.kind), w.light_id))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(z, s)| (s, z))
+        .map(|(z, s, light)| (s, z, light))
 }
 
 /// The camera eye's liquid state as one system parameter: the verdict and its two scalars, written
@@ -685,9 +686,9 @@ impl EyeLiquid<'_> {
         self.verdict.as_ref().map_or_else(Default::default, |v| v.0)
     }
 
-    /// The eye's absolute world Z, the ocean ramp's input.
-    pub fn eye_z(&self) -> f32 {
-        self.eye.as_ref().map_or(0.0, |e| e.eye_z)
+    /// The eye liquid's `LightID`; 0 when dry or without one.
+    pub fn light(&self) -> u32 {
+        self.eye.as_ref().map_or(0, |e| e.light)
     }
 
     /// How far the probe sits below the liquid surface, in yards; `0.0` when dry.
@@ -696,18 +697,17 @@ impl EyeLiquid<'_> {
     }
 }
 
-/// The submerged camera's two scalars, published beside [`Underwater`].
+/// The submerged camera's depth and light row, published beside [`Underwater`].
 #[derive(bevy::prelude::Resource, Default, Clone, Copy)]
 pub struct SubmergedEye {
     /// `liquidSurfaceHeight − probeZ` in yards, positive when submerged and `0.0` when dry, as the
     /// reference writes it; drives the glare's 10 yd fade.
     pub depth: f32,
-    /// The eye's absolute world Z. The ocean ramp clamps it raw, `clamp(eye.z, −30, 0)`, since
-    /// ocean surfaces are pinned to z = 0 by a branch, not by data.
-    pub eye_z: f32,
+    /// The eye liquid's `LiquidType.LightID` (`0x7f32e0`); 0 when dry or without one.
+    pub light: u32,
 }
 
-/// How far the near rectangle's lowest corner sits below the eye, `≤ 0` yd: `eye_z + drop` is the
+/// How far the near rectangle's lowest corner sits below the eye, `≤ 0` yd: `eye.z + drop` is the
 /// reference's probe height `min(eye.z, corner[0..3].z)`, its corners built from NDC z = −1.
 pub(super) fn lowest_near_corner_drop(rotation: Quat, fov: f32, aspect: f32, near: f32) -> f32 {
     let half_h = (fov * 0.5).tan() * near;
@@ -724,7 +724,7 @@ pub(super) fn lowest_near_corner_drop(rotation: Quat, fov: f32, aspect: f32, nea
 // The reference's camera probe: it reads the render eye, samples one source, the current group's
 // MLIQ when a containing map-object is claimed, else the ADT liquid, and writes the eye's liquid
 // type. `CameraInteriorClaim` comes off the down-ray that writes the claim.
-pub(super) fn detect_submersion(
+pub(crate) fn detect_submersion(
     mut underwater: ResMut<Underwater>,
     camera: Query<(&Transform, &Projection), With<WorldCamera>>,
     water: Query<&WaterChunkInfo>,
@@ -760,15 +760,16 @@ pub(super) fn detect_submersion(
         ),
         None => submersion_claim_at(water.iter(), [eye[0], eye[1], probe_z], claim),
     };
-    let next_underwater = verdict.map(|(s, _)| s).unwrap_or_default();
+    let next_underwater = verdict.map(|(s, ..)| s).unwrap_or_default();
     if underwater.0 != next_underwater {
         underwater.0 = next_underwater;
     }
     // Depth from the probe, not the eye, so the fade agrees with the verdict.
-    let next_depth = verdict.map_or(0.0, |(_, z)| (z - probe_z).max(0.0));
-    if submerged_eye.depth != next_depth || submerged_eye.eye_z != eye[2] {
+    let next_depth = verdict.map_or(0.0, |(_, z, _)| (z - probe_z).max(0.0));
+    let next_light = verdict.map_or(0, |(.., light)| light);
+    if submerged_eye.depth != next_depth || submerged_eye.light != next_light {
         submerged_eye.depth = next_depth;
-        submerged_eye.eye_z = eye[2];
+        submerged_eye.light = next_light;
     }
     // `WOW_FOG_DUMP`: once a second, the eye, the verdict and every surface over the eye's XY.
     static FOG_DUMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

@@ -1438,3 +1438,80 @@ fn a_teleport_naming_a_transport_not_held_waits_or_takes_its_unit_off() {
         assert_eq!(queued, usize::from(!due));
     }
 }
+
+/// Puts the creature on a deck turned a quarter to the left, at its (0, 0, 0) and facing 0.25 there.
+fn on_a_deck(w: &mut World) -> Entity {
+    let turned = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let boat = w.spawn(Transform::from_rotation(turned)).id();
+    w.resource_mut::<GuidIndex>().0.insert(BOAT, boat);
+    let e = entity(w, MOB);
+    w.entity_mut(e).insert((
+        TransportRider {
+            transport_guid: BOAT,
+            local_pos: [0.0; 3],
+            local_orientation: 0.25,
+            seat: -1,
+        },
+        Transform::default(),
+    ));
+    e
+}
+
+/// A path of the creature on the deck from its (0, 0, 0) to `end` yd along x, facing as `facing`.
+fn deck_path(end: f32, facing: MonsterMoveFacing) -> SessionEvent {
+    let mut ev = path(MOB, true, 0.0, false);
+    if let SessionEvent::MonsterMove {
+        transport,
+        seat,
+        facing: f,
+        path,
+        waypoints,
+        ..
+    } = &mut ev
+    {
+        (*transport, *seat, *f) = (Some(BOAT), -1, facing);
+        path[1] = [end, 0.0, 0.0];
+        *waypoints = vec![[end, 0.0, 0.0]];
+    }
+    ev
+}
+
+/// A rooted unit takes no deck path (`0x6eb6a1`): it faces as the move says (`0x73d218`), an angle
+/// and a spot read in the deck's frame (`0x4f42a0`, `0x4f4460`), and is put at the path's end from
+/// 3 yd or more off (`0x73d233`, `0x6e9470`). An unrooted one walks the path.
+#[test]
+fn a_rooted_unit_s_deck_path_puts_it_at_the_end_facing_as_the_move_says() {
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+    for (facing, faces) in [
+        (MonsterMoveFacing::None, 0.25),
+        (MonsterMoveFacing::Angle(1.5), 1.5),
+        (MonsterMoveFacing::Spot([4.0, 4.0, 0.0]), FRAC_PI_4),
+        // The cart, 5 yd along the world's x, seen from the deck's frame.
+        (MonsterMoveFacing::Target(CART), -FRAC_PI_2),
+    ] {
+        for (rooted, end, at) in [(true, 10.0, 10.0), (true, 2.0, 0.0), (false, 10.0, 0.0)] {
+            let mut app = world(exit_seat(0));
+            let w = app.world_mut();
+            let e = on_a_deck(w);
+            send(
+                w,
+                vec![
+                    SessionEvent::SplineMoveMode {
+                        guid: MOB,
+                        mode: benilla_protocol::SplineMode::Root,
+                        apply: rooted,
+                    },
+                    deck_path(end, facing),
+                ],
+            );
+            let r = w.get::<TransportRider>(e).expect("aboard");
+            assert_eq!(r.local_pos, [at, 0.0, 0.0], "{facing:?} rooted={rooted}");
+            assert!(
+                (r.local_orientation - faces).abs() < 1.0e-5,
+                "{facing:?} rooted={rooted}: {}",
+                r.local_orientation
+            );
+            assert_eq!(w.get::<Spline>(e).is_some(), !rooted, "{facing:?}");
+        }
+    }
+}
