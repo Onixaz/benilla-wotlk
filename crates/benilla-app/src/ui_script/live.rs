@@ -2104,6 +2104,7 @@ impl LiveState for LiveView<'_, '_> {
         let lent = crate::ui_pet::WalkLent {
             selection: self.selection.as_deref(),
             place: self.place.as_deref(),
+            cost: self.cost_ctx(),
         };
         crate::ui_pet::action_live(
             self.pet_bar.as_deref()?,

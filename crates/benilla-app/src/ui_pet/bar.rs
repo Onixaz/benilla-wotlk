@@ -44,6 +44,9 @@ pub(crate) struct WalkLent<'a> {
     pub(crate) selection: Option<&'a crate::target::Selection>,
     /// Where the player stands, for the walk's place legs.
     pub(crate) place: Option<&'a crate::area::PlayerPlace>,
+    /// The power cost's live inputs (`0x8012f0`): the totem branch tests the caster's player type
+    /// bit (`0x801553`), so a pet that is a player object sums the bar too.
+    pub(crate) cost: crate::spell::usable::PowerCostCtx<'a>,
 }
 
 impl crate::spell::usable::UnitStoreLookup for PetUnit<'_, '_> {
@@ -103,8 +106,7 @@ impl PetSlotWalk<'_, '_> {
             party: crate::target::party_of(self.group.as_deref()),
             cooldowns,
             spell_mods,
-            // The pet is not the active player: no totem branch runs for its costs.
-            cost: crate::spell::usable::PowerCostCtx::NONE,
+            cost: lent.cost,
             predicted: crate::spell::usable::Predicted::read(self.cvars.as_deref()),
             carried: &std::collections::HashMap::new(),
             tool_categories: None,

@@ -3,10 +3,12 @@
 use benilla_formats::{SkillLineCatalog, SpellDisplay};
 use benilla_protocol::field::{
     player_visible_item_entry_field, FIELD_OBJECT_GUID, FIELD_OBJECT_TYPE,
-    FIELD_PLAYER_SKILL_INFO_1_1, FIELD_UNIT_BASE_MANA, FIELD_UNIT_LEVEL, FIELD_UNIT_POWER1,
+    FIELD_PLAYER_SKILL_INFO_1_1, FIELD_UNIT_BASE_MANA, FIELD_UNIT_CHARMEDBY, FIELD_UNIT_LEVEL,
+    FIELD_UNIT_POWER1,
 };
 use benilla_protocol::messages::{
     ItemSpellEntry, ItemUseSpell, ACTION_KIND_ITEM, ACTION_KIND_MACRO, ACTION_KIND_SPELL,
+    PET_ACT_ENABLED,
 };
 use benilla_ui::script::LiveState;
 use bevy::ecs::system::RunSystemOnce;
@@ -304,6 +306,34 @@ fn a_pet_s_call_costs_no_totems() {
     assert_eq!(bar.cell(true, false).as_deref(), Some("10 Mana"));
     assert_eq!(bar.usable(true), (true, false), "the pet's 10 mana pays");
     assert_eq!(bar.info(false), (40, false), "the player's own");
+}
+
+/// The gate tests the caster's player type bit `0x10` (`0x801553`), not the active player: a pet
+/// that is a player object sums our bar's totems in the pet slot's usable walk (`0x5d413b`), at
+/// rank 0 for another player's object (`0x6dc1e9`).
+#[test]
+fn a_pet_that_is_a_player_object_s_call_sums_our_bar_in_its_slot_walk() {
+    let mut bar = Bar::new(one(0, 1), vec![(1, totem(30))]);
+    bar.totem(0, 1);
+    let word = ASKED | (u32::from(PET_ACT_ENABLED) << 24);
+    let slot_usable = |bar: &mut Bar, mana: u32| {
+        bar.unit(
+            PET,
+            0x19,
+            &[
+                (FIELD_UNIT_CHARMEDBY, ME as u32),
+                (FIELD_UNIT_CHARMEDBY + 1, 0),
+                (FIELD_UNIT_LEVEL, 80),
+                (FIELD_UNIT_POWER1, mana),
+            ],
+        );
+        bar.pet_bar(&[word]);
+        bar.view(|l| l.pet_action(0, std::time::Instant::now(), 0.0))
+            .expect("the pet bar")
+            .slot_usable
+    };
+    assert!(!slot_usable(&mut bar, 39), "10 + 30 to pay, 39 to pay it");
+    assert!(slot_usable(&mut bar, 40));
 }
 
 /// Each effect is tested on its own (`0x801580`): another effect's misc values name no slot, and the cast-button effect counts in any of the three places (`0x80155f`).
