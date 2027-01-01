@@ -1111,6 +1111,7 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
                 jump,
                 transport,
                 verb,
+                speed: None,
                 flags2,
                 spline_elevation,
             },
@@ -1890,7 +1891,10 @@ fn on_speed(
             speed,
             from_spline,
         } => {
-            speed_changed(guid, kind, speed, &sc.index, &mut sc.speeds);
+            // A move speed whose relay is queued waits there with it (`0x6eda3a`).
+            if from_spline || !queue_speed(guid, kind, speed, &sc.index, &mut sc.remote) {
+                speed_changed(guid, kind, speed, &sc.index, &mut sc.speeds);
+            }
             // A spline speed re-picks any unit (`0x740b73`); a move speed's relay raises its own.
             if from_spline {
                 if let Some(&e) = sc.index.0.get(&guid) {
@@ -4968,7 +4972,12 @@ fn set_speed(
     let Some(mut s) = index.0.get(&guid).and_then(|&e| speeds.get_mut(e).ok()) else {
         return false;
     };
-    let s = &mut s.0;
+    put_speed(&mut s.0, kind, speed);
+    true
+}
+
+/// One slot of a speed set.
+pub(in crate::net) fn put_speed(s: &mut MoveSpeeds, kind: SpeedKind, speed: f32) {
     match kind {
         // `0x98a550` (forced `0x6edd10`, relayed `0x6eddc0`)
         SpeedKind::Walk => s.walk = speed,
@@ -4989,6 +4998,26 @@ fn set_speed(
         // `0x989e80` (forced `0x6ee2b0`, relayed `0x6ee360`)
         SpeedKind::PitchRate => s.pitch_rate = speed,
     }
+}
+
+/// Hands a move speed to its relay, just queued ahead of it; `false` with none queued, which
+/// leaves the speed to be written at receipt.
+fn queue_speed(
+    guid: u64,
+    kind: SpeedKind,
+    speed: f32,
+    index: &GuidIndex,
+    remote: &mut Query<&mut RemoteMotion>,
+) -> bool {
+    let Some(mut rm) = index.0.get(&guid).and_then(|&e| remote.get_mut(e).ok()) else {
+        return false;
+    };
+    let verb = benilla_protocol::RelayVerb::Value(Some(kind));
+    let queued = rm.pending.back_mut().map(|p| &mut p.mv);
+    let Some(mv) = queued.filter(|mv| mv.verb == verb && mv.speed.is_none()) else {
+        return false;
+    };
+    mv.speed = Some(speed);
     true
 }
 

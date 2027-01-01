@@ -24,6 +24,9 @@ pub(crate) struct RelayMove {
     pub(crate) transport: Option<TransportPose>,
     /// What the opcode means on top of the pose.
     pub(crate) verb: RelayVerb,
+    /// A speed relay's speed, which its queued move writes as it runs (`0x6f00b8`); `None` once
+    /// written at receipt.
+    pub(crate) speed: Option<f32>,
     /// The second flags word, raw.
     pub(crate) flags2: u16,
     /// The spline elevation, the status's climb start (`+0x88`).
