@@ -3474,15 +3474,18 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
     if merged.pvp_byte_set {
         crate::tutorial::queue_trigger(&mut sc.ui, crate::tutorial::id::PVP_COMBAT);
     }
-    if let Some(form) = merged.form {
+    if let Some((old_form, form)) = merged.form {
         sc.ui
             .world(move |world| crate::ui_bank::form_entered(world, form));
         // The form watch (`0x6da130`): a form entered with nothing tracked casts the first tracking
-        // spell the form admits, then the usable update, the selection update (`0x6da389`), the
-        // form's preset bar and the bonus update (`0x6da38e`) and `UPDATE_SHAPESHIFT_FORM`.
+        // spell the form admits, or a druid form left sounds (`0x6da377`), then the usable update,
+        // the selection update (`0x6da389`), the form's preset bar and the bonus update
+        // (`0x6da38e`) and `UPDATE_SHAPESHIFT_FORM`.
         if form != 0 {
             sc.ui.world(move |world| track_in_form(world, form));
         }
+        sc.ui
+            .world(move |world| crate::sound::form_moved(world, old_form, form));
         sc.ui.world(crate::ui_action::usable_cache::step(
             crate::ui_action::usable_cache::Pass::Full,
         ));
@@ -4471,7 +4474,7 @@ fn merge_into(
             && e.unit_field(benilla_protocol::field::FIELD_UNIT_BYTES_2)
             && (e.old ^ e.new) >> 24 != 0
         {
-            merged.form = Some((e.new >> 24) as u8);
+            merged.form = Some(((e.old >> 24) as u8, (e.new >> 24) as u8));
         }
         merged.usable_updates += usable_updates(&e, own);
         merged.override_moved |= own
@@ -4679,7 +4682,7 @@ struct Merged {
     /// Our own PvP byte (`UNIT_FIELD_BYTES_2` byte 1) moved with its `0x1` bit set (`0x724dcd`).
     pvp_byte_set: bool,
     /// Our own shapeshift form byte, when it moved.
-    form: Option<u8>,
+    form: Option<(u8, u8)>,
     /// Our own unit watches' events, by field (`0x60c240`).
     signals: Vec<(u16, &'static str)>,
     /// The first field of each script watch that fired, so a ranged watch fires once.

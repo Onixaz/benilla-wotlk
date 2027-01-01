@@ -3538,6 +3538,39 @@ fn form_leave_wire(rig: &Rig) -> Vec<&'static str> {
         .collect()
 }
 
+/// The form watch's sound (`0x6da377`) comes ahead of its usable update (`0x6da384`).
+#[test]
+fn a_left_druid_forms_sound_comes_ahead_of_the_usable_update() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    in_bear_form(&mut rig);
+    // The kind a create gives our store, which the field watches ask.
+    let world = rig.app.world_mut();
+    let me = world.resource::<GuidIndex>().0[&ME];
+    let mut store = world.get_mut::<ObjectStore>(me).expect("our store");
+    store.0 =
+        std::mem::take(&mut store.0).into_created(benilla_protocol::messages::ObjectType::Player);
+    rig.lua(
+        r#"local f = CreateFrame("Frame")
+        f:RegisterEvent("ACTIONBAR_UPDATE_USABLE")
+        f:SetScript("OnEvent", function() PlaySound("USABLE") end)"#,
+    );
+    crate::sound::ui::played::take();
+    let fields = benilla_protocol::ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_UNIT_BYTES_2,
+        0,
+    )]);
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![benilla_protocol::SessionEvent::ObjectValues { guid: ME, fields }],
+    );
+    let played = crate::sound::ui::played::take();
+    assert_eq!(
+        played[..2],
+        ["FormLeft(5)", "KitName(\"USABLE\")"],
+        "{played:?}"
+    );
+}
+
 /// `CancelShapeshiftForm` (`0x726ce0` -> `0x802f80`): the drop's listeners run before `CMSG_CANCEL_AURA` (`0x80324d` before `0x803458`), so a select a listener makes goes out first.
 #[test]
 fn a_form_cancels_drop_listener_sends_before_the_cancel() {
