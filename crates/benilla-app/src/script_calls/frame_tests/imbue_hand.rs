@@ -562,7 +562,7 @@ fn an_imbue_asks_only_about_an_open_trade_window() {
     );
     for (why, worn) in [
         (
-            "not bound",
+            "unbound",
             Worn {
                 flags: 0x100,
                 ..open
