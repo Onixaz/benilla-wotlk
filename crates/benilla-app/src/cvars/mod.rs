@@ -2306,10 +2306,9 @@ mod tests {
         };
 
         // ── Launch 1: the roster lands, and the player enters the world as the third row. ────
-        let (tx, _rx) = crossbeam_channel::unbounded();
         let mut app = cvar_app();
         app.add_plugins(bevy::state::app::StatesPlugin);
-        crate::char_select::add_test_systems(&mut app, tx);
+        crate::char_select::add_test_systems(&mut app);
         app.update(); // Startup loads the (absent) file; the first Update seeds the VM table
         app.world_mut().write_message(crate::net::CharListMessage {
             characters: roster(),
@@ -2335,10 +2334,9 @@ mod tests {
         );
 
         // ── Launch 2: a fresh client over the same folder, and the roster arrives. ───────────
-        let (tx, _rx2) = crossbeam_channel::unbounded();
         let mut app = cvar_app();
         app.add_plugins(bevy::state::app::StatesPlugin);
-        crate::char_select::add_test_systems(&mut app, tx);
+        crate::char_select::add_test_systems(&mut app);
         app.update();
         app.world_mut().write_message(crate::net::CharListMessage {
             characters: roster(),

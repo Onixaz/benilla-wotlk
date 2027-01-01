@@ -5,7 +5,7 @@
 use benilla_protocol::Character;
 use bevy::prelude::*;
 
-use crate::net::{CharListMessage, CharPick, CharRequest};
+use crate::net::CharListMessage;
 
 /// The app's lifecycle: which screen owns the session.
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -176,25 +176,23 @@ impl Roster {
 /// skips a value equal to the default, so row 0 writes no line.
 pub(crate) const CVAR_LAST_CHARACTER: &str = "lastCharacterIndex";
 
-/// Ask the parked IO thread to log in as `guid` and remember it as pending; the probe rig picks
-/// through here too, so a reconnect re-answers with its character.
-pub(crate) fn send_pick(roster: &mut Roster, pick: &CharPick, guid: u64) {
-    roster.pending_pick = Some(guid);
-    let _ = pick.0.send(CharRequest::Enter(guid));
-}
-
-/// Drain each [`CharListMessage`] into the roster, then answer it with the pending pick: a
-/// reconnect, or a pick that raced a dying socket, re-answers without the screen. An entry whose
-/// UI is still loading, or whose login is owed, is left to send its own.
+/// Drain each [`CharListMessage`] into the roster, then answer it with the pending pick: an
+/// unattended reconnect, or a pick that raced a dying socket, enters the world again without the
+/// screen, over the game still up ([`crate::game_destroy::destroy_kept_game`]). An entry whose UI
+/// is still loading, or whose login is owed, is left to send its own.
 fn apply_roster_policy(
     mut msgs: MessageReader<CharListMessage>,
     mut roster: ResMut<Roster>,
-    pick: Res<CharPick>,
     entry_load: Option<Res<crate::ui_script::PendingEntryUiLoad>>,
     login_owed: Option<Res<crate::ui_script::LoginOwed>>,
-    mut commits: MessageReader<WorldEntryCommitted>,
+    mut commits: ParamSet<(
+        MessageReader<WorldEntryCommitted>,
+        MessageWriter<WorldEntryCommitted>,
+    )>,
+    mut commands: Commands,
 ) {
-    let entering = entry_load.is_some() || login_owed.is_some() || commits.read().next().is_some();
+    let mut entering =
+        entry_load.is_some() || login_owed.is_some() || commits.p0().read().next().is_some();
     for msg in msgs.read() {
         roster.chars = msg.characters.clone();
         roster.realm = msg.realm.clone();
@@ -202,7 +200,9 @@ fn apply_roster_policy(
             continue;
         }
         if let Some(guid) = roster.pending_pick {
-            send_pick(&mut roster, &pick, guid);
+            commands.queue(crate::loading_screen::raise_for_entry);
+            commits.p1().write(WorldEntryCommitted { guid });
+            entering = true;
         }
     }
 }
@@ -379,10 +379,9 @@ pub(crate) fn test_character(guid: u64, name: &str) -> Character {
 
 /// The roster policy without the screen, for tests over a real CVar host.
 #[cfg(test)]
-pub(crate) fn add_test_systems(app: &mut App, pick: crossbeam_channel::Sender<CharRequest>) {
+pub(crate) fn add_test_systems(app: &mut App) {
     app.insert_state(ClientState::CharSelect)
         .init_resource::<Roster>()
-        .insert_resource(CharPick(pick.into()))
         .add_message::<CharListMessage>()
         .add_message::<WorldEntryCommitted>()
         .add_systems(Update, apply_roster_policy);
@@ -399,13 +398,11 @@ mod tests {
     /// the character just left or refused, and the world is not entered.
     #[test]
     fn a_return_and_its_roster_in_one_drain_show_the_roster() {
-        let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
             .insert_state(ClientState::CharSelect)
             .insert_resource(Roster::with_pending_pick(vec![character(7, "Seven")], 7))
             .insert_resource(crate::realm_select::Realms::us_client())
-            .insert_resource(CharPick(tx.into()))
             .init_resource::<crate::cvars::Cvars>()
             .add_message::<CharListMessage>()
             .add_message::<WorldEntryCommitted>()
@@ -429,29 +426,40 @@ mod tests {
             "the entry went with the character"
         );
         assert!(
-            rx.try_recv().is_err(),
+            app.world()
+                .resource::<Messages<WorldEntryCommitted>>()
+                .is_empty(),
             "the roster was answered with the pick just left"
         );
         assert_eq!(app.world().resource::<Roster>().pending_pick, None);
     }
 
-    /// A roster that lands while the entry's UI loads, or its login is owed, is not answered with
-    /// the pick: the load sends the login itself, once (`0x4db95a`).
+    /// A reconnect's roster enters the world again with the kept pick, over the world still up. One
+    /// that lands while the entry's UI loads, or its login is owed, is not answered: the load sends
+    /// the login itself, once (`0x4db95a`).
     #[test]
-    fn a_roster_during_the_entry_load_is_not_answered() {
-        for (loading, owed) in [(true, false), (false, true)] {
-            let (tx, rx) = crossbeam_channel::unbounded();
+    fn a_reconnects_roster_enters_again_and_one_during_the_entry_load_does_not() {
+        #[derive(Resource, Default)]
+        struct Entries(u32);
+        for (loading, owed, entries) in [(false, false, 1), (true, false, 0), (false, true, 0)] {
             let mut app = App::new();
             app.add_plugins((MinimalPlugins, bevy::state::app::StatesPlugin))
                 .insert_state(ClientState::InWorld)
                 .insert_resource(Roster::with_pending_pick(vec![character(7, "Seven")], 7))
                 .insert_resource(crate::realm_select::Realms::us_client())
-                .insert_resource(CharPick(tx.into()))
                 .init_resource::<crate::cvars::Cvars>()
+                .init_resource::<Entries>()
                 .add_message::<CharListMessage>()
                 .add_message::<WorldEntryCommitted>()
                 .add_message::<crate::net::DisconnectedMessage>()
-                .add_systems(Update, session_edges());
+                .add_systems(Update, session_edges())
+                .add_systems(
+                    OnTransition {
+                        exited: ClientState::InWorld,
+                        entered: ClientState::InWorld,
+                    },
+                    |mut entries: ResMut<Entries>| entries.0 += 1,
+                );
             if loading {
                 app.insert_resource(crate::ui_script::PendingEntryUiLoad);
             }
@@ -465,7 +473,13 @@ mod tests {
                 epoch: 1,
             });
             app.update();
-            assert!(rx.try_recv().is_err(), "loading: {loading}, owed: {owed}");
+            app.update();
+            app.update();
+            assert_eq!(
+                app.world().resource::<Entries>().0,
+                entries,
+                "loading: {loading}, owed: {owed}"
+            );
             assert_eq!(app.world().resource::<Roster>().pending_pick, Some(7));
         }
     }

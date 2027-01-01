@@ -1180,6 +1180,22 @@ impl GlueMgr {
         }
     }
 
+    /// An unattended run's reconnect, its game still up, has no glue screens to press the realm or
+    /// ask for the roster the kept pick answers: the list dials the realm last connected to.
+    fn redial(&mut self) {
+        let Some(realm) = self.selected.clone() else {
+            return;
+        };
+        info!("glue: the reconnect dials {:?}", realm.name);
+        self.park_out.push(
+            RealmRequest::Enter {
+                realm,
+                generation: 0,
+            }
+            .into(),
+        );
+    }
+
     /// A login stage off the IO thread. `glue_up` is whether the stock screens stand: a stage of
     /// an attempt the native policy made on its own (the `WOW_USER` fast path, a resubmit) shows
     /// as a login only there.
@@ -2268,9 +2284,17 @@ pub(crate) fn drive_glue_mgr(world: &mut World) {
                     .and_then(|s| s.cvar(crate::realm_select::CVAR_REALM_NAME))
                     .unwrap_or_default();
                 mgr.on_realm_list(realms, failed, &name);
+                if !glue_up && !failed {
+                    mgr.redial();
+                }
             }
             News::Failed(msg) => mgr.on_failed(&msg),
-            News::WorldAuth(realm, epoch) => mgr.on_world_authenticated(realm, epoch),
+            News::WorldAuth(realm, epoch) => {
+                mgr.on_world_authenticated(realm, epoch);
+                if !glue_up {
+                    mgr.park_out.push(CharRequest::Enumerate.into());
+                }
+            }
             News::RosterFailed(epoch) => mgr.on_roster_failed(epoch),
             News::Roster(characters, cause, epoch) => mgr.on_roster(characters, cause, epoch),
             News::Disconnected(msg) => {
