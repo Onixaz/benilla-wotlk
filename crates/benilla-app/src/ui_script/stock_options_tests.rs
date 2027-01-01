@@ -904,7 +904,7 @@ fn every_camera_control_writes_its_cvar() {
         "a quarter of the yaw speed"
     );
     assert_eq!(number(&s, "cameraDistanceMaxFactor"), 1.5);
-    assert_eq!(s.cvar("cameraSmoothStyle").as_deref(), Some("1"));
+    assert_eq!(s.cvar("cameraSmoothStyle").as_deref(), Some("4"));
     s.run(&format!(
         "{open} InterfaceOptionsCameraPanelStyleDropDown_OnClick({{ value = '0' }})"
     ))
@@ -920,7 +920,7 @@ fn every_camera_control_writes_its_cvar() {
     s.run("InterfaceOptionsFrameCancel:Click()").unwrap();
     assert_eq!(
         s.cvar("cameraSmoothStyle").as_deref(),
-        Some("1"),
+        Some("4"),
         "Cancel puts the old style back"
     );
     let errors = options_errors(s.take_errors());

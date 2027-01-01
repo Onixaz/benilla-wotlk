@@ -172,6 +172,18 @@ impl SmoothChannel {
         Armed::Started
     }
 
+    /// The seconds the tween in flight takes from its start.
+    pub(super) fn duration(&self) -> Option<f32> {
+        self.flight.map(|f| f.duration)
+    }
+
+    /// Give the tween in flight `duration` seconds from its start.
+    pub(super) fn set_duration(&mut self, duration: f32) {
+        if let Some(f) = self.flight.as_mut() {
+            f.duration = duration;
+        }
+    }
+
     /// Moves the target of a tween in flight, which eases on to it; `false` with none in flight.
     pub(super) fn move_goal(&mut self, goal: impl FnOnce(f32) -> f32) -> bool {
         if self.flight.is_some() {
