@@ -70,7 +70,7 @@ fn interact_range_sq(store: &ObjectStore, guid: u64) -> Option<f32> {
 pub(crate) fn update_interact_target(world: &mut World) {
     let guid = match world.run_system_cached(interact_watch_step) {
         Err(bevy::ecs::system::RegisteredSystemError::Skipped(_)) => None,
-        ran => crate::ui::script_calls::step_ran(ran).flatten(),
+        ran => crate::ui_host::script_calls::step_ran(ran).flatten(),
     };
     let Some(guid) = guid else {
         return;
@@ -78,7 +78,7 @@ pub(crate) fn update_interact_target(world: &mut World) {
     debug!("ui_session: interact target {guid:#x} out of reach or gone — clearing it");
     // The goodbye (`0x51ff05`) and its raises run inside the watchdog's step.
     clear_interact_target(world, guid);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// [`update_interact_target`]'s test: the held target's guid when it is to be cleared.
@@ -177,7 +177,7 @@ impl InteractTarget {
     /// The clear's own legs on a held `guid` (`0x518d50`): a non-player unit plays the goodbye
     /// unless a new target follows (`0x518d9b`-`0x518da5`) and re-picks its base (`0x518db0`); then
     /// the zero (`0x512e89`); a GameObject's close follows the walk
-    /// ([`crate::world::go_anim::interact_go`], `0x5130c4`). Whether `guid` was held.
+    /// ([`crate::game_world::go_anim::interact_go`], `0x5130c4`). Whether `guid` was held.
     fn clear_held(&mut self, guid: u64, replaced: bool) -> bool {
         if self.0 != Some(guid) {
             return false;
@@ -237,7 +237,7 @@ pub(crate) fn set_interact_target(world: &mut World, guid: u64) {
     }
     let same = held == Some(guid);
     // Stored once the close's events have fired (`0x51fd24`).
-    crate::ui::script::live::in_turn(world, move |w| {
+    crate::ui_host::script::live::in_turn(world, move |w| {
         if let Some(mut t) = w.get_resource_mut::<InteractTarget>() {
             t.0 = Some(guid);
             if benilla_protocol::guid::is_creature_or_pet(guid) && !same {
@@ -246,7 +246,7 @@ pub(crate) fn set_interact_target(world: &mut World, guid: u64) {
             }
         }
         // A GameObject starts its interaction inside the set (`0x51fdc2` -> `0x70bab0`).
-        crate::world::go_anim::interact_go(w, guid, true);
+        crate::game_world::go_anim::interact_go(w, guid, true);
         flush_cues(w);
         let reach = w
             .get_resource::<GuidIndex>()
@@ -272,7 +272,7 @@ fn clear_with(world: &mut World, guid: u64, replaced: bool) {
     if cleared {
         close_window_on(world, guid);
         // The close's GameObject leg, past the walk (`0x5130b5`-`0x5130c4` -> `0x70bac0`).
-        crate::world::go_anim::interact_go(world, guid, false);
+        crate::game_world::go_anim::interact_go(world, guid, false);
         flush_cues(world);
     }
 }

@@ -7,10 +7,10 @@ use bevy::prelude::*;
 
 use benilla_world::view::WorldCamera;
 
+use crate::game_world::transport::TransportRider;
 use crate::units::creature_anim::{
     footfall_culls, footfall_spray_culls, move_flags, MovementState,
 };
-use crate::world::transport::TransportRider;
 use benilla_session::net::{Embodied, ObjectStore};
 
 /// The CVars the handler reads.

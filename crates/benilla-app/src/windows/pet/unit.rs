@@ -15,7 +15,7 @@ pub(super) const UNIT_FLAG_PET_IN_COMBAT: u32 = 0x0000_0800;
 pub(crate) fn pet_renamed(
     pet_guid: u64,
     owner_is_us: bool,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
 ) {
     if let Some(pet_number) = benilla_protocol::guid::pet_number(pet_guid) {
         debug!("ui_pet: pet {pet_guid:#x} was renamed — re-asking its name");

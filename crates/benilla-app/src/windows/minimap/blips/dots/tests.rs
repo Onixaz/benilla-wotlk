@@ -1,5 +1,5 @@
 use super::*;
-use crate::world::go_templates::tracked_resource;
+use crate::game_world::go_templates::tracked_resource;
 
 use benilla_formats::{LockSlot, LOCK_KEY_ITEM, LOCK_KEY_SKILL, MAX_LOCK_SLOTS};
 use benilla_protocol::field::{

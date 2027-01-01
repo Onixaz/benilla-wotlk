@@ -54,7 +54,7 @@ impl ItemNames {
 fn on_item_name(
     In(ev): In<SessionEvent>,
     mut names: ResMut<ItemNames>,
-    ui: Option<ResMut<crate::ui::script::live::UiEvents>>,
+    ui: Option<ResMut<crate::ui_host::script::live::UiEvents>>,
 ) {
     if let SessionEvent::ItemName { entry, name } = ev {
         debug!("item names: {entry} answered: {name:?}");

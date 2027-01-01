@@ -13,7 +13,7 @@ use benilla_protocol::ObjectFields;
 use benilla_ui::script::{GuildRank, ScriptValue, UnitGuild, GUILD_RANK_SLOTS};
 use bevy::prelude::*;
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use benilla_session::query_cache::QueryCache;
 
@@ -485,7 +485,7 @@ fn update_roster(ui: &mut UiEvents) {
 /// token naming the player, the token as arg1, in turn with the handler's other steps.
 pub(crate) fn player_guild_signal(ui: &mut UiEvents, guid: u64) {
     ui.world(move |world| {
-        crate::ui::script::safe_world::lend(world, |s| {
+        crate::ui_host::script::safe_world::lend(world, |s| {
             s.fire_unit_event(guid, "PLAYER_GUILD_UPDATE", Vec::new());
         });
     });
@@ -587,9 +587,9 @@ fn guild_emblem(guild_id: u32, guild: &GuildCache, commands: &NetCommands) -> Op
 /// order, which fire at the handler's step.
 pub(crate) mod net {
     use super::*;
+    use crate::game_world::area::AreaTableRes;
     use crate::windows::action::signals::SignalSink;
     use crate::windows::social::SocialState;
-    use crate::world::area::AreaTableRes;
     use benilla_protocol::{SessionEvent, SessionEventKind};
     use benilla_ui::frames::action::errors::UiError;
 
@@ -996,7 +996,7 @@ pub(crate) fn on_cvar(
     ev: On<crate::host::cvars::CvarChanged>,
     mut notify: ResMut<GuildMemberNotify>,
     guild: Option<ResMut<GuildState>>,
-    areas: Option<Res<crate::world::area::AreaTableRes>>,
+    areas: Option<Res<crate::game_world::area::AreaTableRes>>,
     ui: Option<ResMut<UiEvents>>,
 ) {
     if ev.is("guildMemberNotify") {
@@ -1023,7 +1023,7 @@ pub(crate) fn show_offline_from_cvar(world: &mut World) {
         .get_resource::<crate::host::cvars::Cvars>()
         .and_then(|c| c.flag("guildShowOffline"))
         .unwrap_or(true);
-    let areas = world.remove_resource::<crate::world::area::AreaTableRes>();
+    let areas = world.remove_resource::<crate::game_world::area::AreaTableRes>();
     if let Some(mut guild) = world.get_resource_mut::<GuildState>() {
         guild.set_show_offline(on, areas.as_ref().map(|a| &a.0));
     }

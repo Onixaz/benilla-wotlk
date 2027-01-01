@@ -49,9 +49,9 @@ use benilla_assets::coords::bevy_to_wow;
 use benilla_formats::AreaPoi;
 use benilla_ui::script::{MinimapTrackAsk, UiScript};
 
-use crate::ui::pass::{UiQuad, UiQuads, UvRect};
+use crate::game_world::go_templates::GameObjectTemplates;
+use crate::ui_host::pass::{UiQuad, UiQuads, UvRect};
 use crate::units::names::NameCache;
-use crate::world::go_templates::GameObjectTemplates;
 use benilla_session::net::{
     Embodied, Guid, GuidIndex, NetCommands, NetEntity, ObjectStore, SelfPlayer,
 };
@@ -93,8 +93,8 @@ pub(crate) enum RimArrow {
     Group,
     /// Your own corpse, dynamic slot 2: sequence `0xa7`.
     Corpse,
-    /// The selected quest's point, the guard's directions ([`crate::world::poi_marker`]) and the
-    /// release graveyard, static slots 0, 1 and 3: sequence `0xa8`, gold.
+    /// The selected quest's point, the guard's directions ([`crate::game_world::poi_marker`]) and
+    /// the release graveyard, static slots 0, 1 and 3: sequence `0xa8`, gold.
     Guide,
 }
 
@@ -371,16 +371,16 @@ pub(super) type BlipInputs<'w, 's> = (
     (
         Res<'w, NameCache>,
         Res<'w, GameObjectTemplates>,
-        Option<Res<'w, crate::world::go_templates::Locks>>,
+        Option<Res<'w, crate::game_world::go_templates::Locks>>,
         Option<Res<'w, crate::target::Factions>>,
         Res<'w, benilla_session::net::Reputations>,
     ),
     // Mutable: the update expires and clears it (`0x7f5bdc`, `0x7f64f3`).
-    ResMut<'w, crate::world::poi_marker::PoiMarker>,
+    ResMut<'w, crate::game_world::poi_marker::PoiMarker>,
     // The landmark rows and the world states that gate them.
     (
-        Option<Res<'w, crate::world::area_poi::AreaPoiRes>>,
-        Option<Res<'w, crate::world::world_state::WorldStates>>,
+        Option<Res<'w, crate::game_world::area_poi::AreaPoiRes>>,
+        Option<Res<'w, crate::game_world::world_state::WorldStates>>,
     ),
     Option<NonSend<'w, UiScript>>,
     VehicleInputs<'w, 's>,
@@ -810,7 +810,7 @@ enum Plate {
 /// tooltip's handlers run with no borrow held.
 pub(crate) fn track_update(lua: &mlua::Lua, ask: MinimapTrackAsk) {
     let script = UiScript::in_call(lua);
-    let plate = crate::ui::script::safe_world::with_world(|w| track_plate(w, &script, ask))
+    let plate = crate::ui_host::script::safe_world::with_world(|w| track_plate(w, &script, ask))
         .unwrap_or(Plate::Keep);
     // `WOW_MM_BLIP_PROBE`: each show and hide the track update makes, timestamped by the log.
     static TRACK_PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -842,7 +842,7 @@ fn track_plate(world: &mut World, script: &UiScript, ask: MinimapTrackAsk) -> Pl
         } => {
             let mut windows = world.query_filtered::<&Window, With<PrimaryWindow>>();
             let height = windows.iter(world).next().map_or(0.0, Window::height);
-            let seam = crate::ui::script::seam_scale(height);
+            let seam = crate::ui_host::script::seam_scale(height);
             let (cx, cy) = (
                 (rect.left + rect.right) * 0.5,
                 (rect.top + rect.bottom) * 0.5,
@@ -1031,7 +1031,7 @@ mod tests {
             let mut w = World::new();
             w.init_resource::<NameCache>();
             w.init_resource::<GameObjectTemplates>();
-            w.init_resource::<crate::ui::script::live::UiEvents>();
+            w.init_resource::<crate::ui_host::script::live::UiEvents>();
             w.init_resource::<MinimapBlipLists>();
             w.init_resource::<MinimapHoverSet>();
             w.insert_resource(NetCommands(tx));
@@ -1069,7 +1069,7 @@ mod tests {
         /// The pointer feed's move to root `(x, y)`, y up, with the `World` lent; the name of the
         /// frame the walk stopped on.
         fn point(&mut self, at: Vec2) -> Option<String> {
-            crate::ui::script::safe_world::lend(&mut self.w, |s| {
+            crate::ui_host::script::safe_world::lend(&mut self.w, |s| {
                 s.mouse_move(at.x, at.y);
                 s.hit_test_name(at.x, at.y)
             })
@@ -1078,11 +1078,11 @@ mod tests {
 
         /// One UI tick with the `World` lent: the layer update's repick walk when one is due.
         fn tick(&mut self) {
-            crate::ui::script::safe_world::lend(&mut self.w, |s| s.tick(0.016));
+            crate::ui_host::script::safe_world::lend(&mut self.w, |s| s.tick(0.016));
         }
 
         fn run(&mut self, lua: &str) {
-            crate::ui::script::safe_world::lend(&mut self.w, |s| s.run(lua))
+            crate::ui_host::script::safe_world::lend(&mut self.w, |s| s.run(lua))
                 .unwrap()
                 .unwrap();
         }
@@ -1254,7 +1254,7 @@ mod tests {
         assert_eq!(seen(&rig), "show", "the show runs inside the move");
         assert!(rig
             .w
-            .resource::<crate::ui::script::live::UiEvents>()
+            .resource::<crate::ui_host::script::live::UiEvents>()
             .is_empty());
         rig.point(on + Vec2::new(1.0, 0.0));
         assert_eq!(seen(&rig), "show", "the same blips rebuild nothing");
@@ -1516,7 +1516,7 @@ mod tests {
             rig.point(Vec2::new(70.0, 70.0));
             assert_eq!(rig.plate(), "1:1:Wolf");
             if pressed {
-                crate::ui::script::safe_world::lend(&mut rig.w, |s| {
+                crate::ui_host::script::safe_world::lend(&mut rig.w, |s| {
                     s.mouse_button(70.0, 70.0, "LeftButton", true)
                 });
             }
@@ -1604,13 +1604,13 @@ mod tests {
         rig.point(on);
         assert!(
             rig.w
-                .resource::<crate::ui::script::live::UiEvents>()
+                .resource::<crate::ui_host::script::live::UiEvents>()
                 .is_empty(),
             "the track update queues nothing"
         );
         assert_eq!(rig.plate(), "1:1:Stormwind");
         // Frame N: the world hover's loss fades the tooltip.
-        crate::ui::script::safe_world::lend(&mut rig.w, |s| s.world_tooltip_fade());
+        crate::ui_host::script::safe_world::lend(&mut rig.w, |s| s.world_tooltip_fade());
         assert_eq!(
             rig.plate(),
             "1:nil:nil",
@@ -1648,10 +1648,10 @@ mod tests {
         };
         let mut world = World::new();
         world.insert_resource(lists.clone());
-        let mut armed = crate::ui::script::LeavingWorldArmed::default();
+        let mut armed = crate::ui_host::script::LeavingWorldArmed::default();
         armed.arm();
         world.insert_resource(armed);
-        assert!(crate::ui::script::run_leave_world_sweep(&mut world));
+        assert!(crate::ui_host::script::run_leave_world_sweep(&mut world));
         assert_eq!(
             *world.resource::<MinimapBlipLists>(),
             MinimapBlipLists {
@@ -1858,7 +1858,7 @@ mod tests {
     #[test]
     fn the_quest_point_is_a_rim_arrow_only() {
         let select = |x: f32| {
-            let mut slots = crate::world::poi_marker::PoiMarker::default();
+            let mut slots = crate::game_world::poi_marker::PoiMarker::default();
             slots.set_quest([x, 0.0], 0, "Charz", 0);
             let quest = slots.quest_on_map(0).expect("the slot");
             let statics = StaticPois {
@@ -2264,7 +2264,8 @@ mod tests {
         assert_eq!(sel.icons[0].1, 6);
     }
 
-    /// The caller ([`crate::world::poi_marker::PoiMarker`]'s `on_map`) decides the marker's map.
+    /// The caller ([`crate::game_world::poi_marker::PoiMarker`]'s `on_map`) decides the marker's
+    /// map.
     #[test]
     fn the_guard_marker_skips_the_candidacy_filter() {
         let mut marker = poi(0, 0, 300.0, "The Inn"); // Flags bit 0 clear: a DBC row would drop

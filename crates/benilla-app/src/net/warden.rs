@@ -1,6 +1,6 @@
 //! Warden's client side in the app: the handler that sends the replies; a check's script runs in
-//! [`crate::ui::warden`]. The host its checks read is [`benilla_session::warden`]'s, the exchange
-//! `benilla-warden`'s.
+//! [`crate::ui_host::warden`]. The host its checks read is [`benilla_session::warden`]'s, the
+//! exchange `benilla-warden`'s.
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;

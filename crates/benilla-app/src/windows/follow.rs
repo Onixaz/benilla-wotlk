@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use benilla_ui::script::ScriptValue;
 
 use crate::target::FollowGate;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_ui::frames::action::errors::UiError;
 
 /// `FollowUnit(name, exact)`'s arm and its lines and events, in 12340's order: a miss or the gate's
@@ -35,7 +35,7 @@ pub(crate) fn follow_unit(world: &mut World, name: String, exact: bool) {
         }
         FollowGate::Pass { guid, name } => {
             cancel_for_arm(world);
-            crate::ui::script_calls::step_ran(
+            crate::ui_host::script_calls::step_ran(
                 world.run_system_cached_with(crate::target::start_follow, guid),
             );
             world
@@ -53,7 +53,7 @@ pub(crate) fn follow_unit(world: &mut World, name: String, exact: bool) {
 pub(crate) fn follow_from_chat(commands: &mut Commands, name: String) {
     commands.queue(move |world: &mut World| {
         follow_unit(world, name, false);
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     });
 }
 
@@ -74,7 +74,7 @@ pub(crate) fn end_follow(world: &mut World) -> bool {
         .get_resource::<crate::player::FollowState>()
         .is_some_and(|f| f.guid.is_some());
     if armed {
-        crate::ui::script::safe_world::raise(world, "AUTOFOLLOW_END", Vec::new());
+        crate::ui_host::script::safe_world::raise(world, "AUTOFOLLOW_END", Vec::new());
         clear_auto_move(world);
     }
     armed
@@ -126,7 +126,7 @@ mod tests {
         let lua = script.lua().clone();
         let read = lua
             .create_function(|_, ()| {
-                Ok(crate::ui::script::safe_world::with_world(|w| {
+                Ok(crate::ui_host::script::safe_world::with_world(|w| {
                     w.resource::<crate::player::FollowState>().guid
                 })
                 .flatten())

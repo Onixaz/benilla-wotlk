@@ -17,7 +17,7 @@ use benilla_ui::script::{
 };
 
 use crate::items::Items;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::entities::ItemDisplays;
 use crate::units::names::NameCache;
 use crate::windows::session::NpcSession;
@@ -789,7 +789,7 @@ fn pending_sales_ask(auction: &mut AuctionOpen, look: &AuctionLookups) {
 /// clears (`0x59f10b`) and `AUCTION_HOUSE_SHOW` fires (`0x59f142`).
 pub(crate) fn set_auctioneer(world: &mut World, auctioneer: u64, house_id: u32) {
     crate::windows::session::set_interact_target(world, auctioneer);
-    crate::ui::script::live::in_turn(world, move |w| {
+    crate::ui_host::script::live::in_turn(world, move |w| {
         if let Some(mut auction) = w.get_resource_mut::<AuctionOpen>() {
             auction.open(auctioneer, house_id);
         }

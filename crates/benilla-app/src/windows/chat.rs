@@ -17,7 +17,8 @@ mod channels;
 pub(crate) mod combat;
 pub(crate) mod commands;
 /// The edit box's send path: the chat-type token passed to `SendChatMessage` and its wire kind.
-/// `pub(crate)` for `ui::script::chat_tests`, which joins the stock file's token to this resolve.
+/// `pub(crate)` for `ui_host::script::chat_tests`, which joins the stock file's token to this
+/// resolve.
 pub(crate) mod edit;
 pub(crate) mod feed;
 mod frames;
@@ -106,7 +107,7 @@ impl Plugin for UiChatPlugin {
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
                 idle::idle_handler
                     .in_set(crate::game_loop::UiIdleStep::Rest)
-                    .after(crate::ui::script::live::flush_unique_signals)
+                    .after(crate::ui_host::script::live::flush_unique_signals)
                     .run_if(in_state(benilla_session::char_select::ClientState::InWorld)),
             )
             // The held chat lines' pass, between the power regen's tick (`0x52b21a`) and the
@@ -116,7 +117,7 @@ impl Plugin for UiChatPlugin {
                 input::drain_queued_lines
                     .in_set(crate::game_loop::UiIdleStep::Rest)
                     .after(crate::windows::rune::tick_runes)
-                    .before(crate::ui::script::live::flush_unique_signals),
+                    .before(crate::ui_host::script::live::flush_unique_signals),
             )
             // The last-input stamp, ungated and ahead of the UI pass: the reference stamps raw
             // input before dispatch, so a key the chat box swallows still counts.
@@ -124,14 +125,14 @@ impl Plugin for UiChatPlugin {
                 Update,
                 idle::stamp_input
                     .in_set(crate::game_loop::GameLoop::Input)
-                    .before(crate::ui::script::UiPress),
+                    .before(crate::ui_host::script::UiPress),
             )
             // After the UI shutdown (`0x529163`), whose leave-world raises PLAYER_LEAVING_WORLD
             // (`0x528edc`) with the channels still held; the chat shutdown follows (`0x529172`).
             .add_systems(
                 OnExit(benilla_session::char_select::ClientState::InWorld),
                 (channels::end_session_channels, end_session_chat)
-                    .after(crate::ui::script::end_ui_session),
+                    .after(crate::ui_host::script::end_ui_session),
             );
         settings::plugin(app);
         logging::plugin(app);
@@ -155,8 +156,10 @@ fn end_session_chat(world: &mut World) {
     }
     let mut log = std::mem::take(&mut *world.resource_mut::<ChatLog>());
     // The windows' `Clear` runs Lua: the `World` is lent for it.
-    crate::ui::script::safe_world::lend(world, |script| end_chat_session(Some(script), &mut log))
-        .unwrap_or_else(|| end_chat_session(None, &mut log));
+    crate::ui_host::script::safe_world::lend(world, |script| {
+        end_chat_session(Some(script), &mut log)
+    })
+    .unwrap_or_else(|| end_chat_session(None, &mut log));
     *world.resource_mut::<ChatLog>() = log;
 }
 
@@ -170,7 +173,7 @@ pub(crate) fn end_chat_session(
     let script = script.filter(|s| s.vm_kind() == benilla_ui::script::VmKind::InGame);
     if let Some(script) = script {
         for frame in ["ChatFrame1", "ChatFrame2"] {
-            crate::ui::script::run_or_warn(script, &format!("{frame}:Clear()"));
+            crate::ui_host::script::run_or_warn(script, &format!("{frame}:Clear()"));
         }
     }
 }

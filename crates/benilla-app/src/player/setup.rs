@@ -18,7 +18,7 @@ const DEFAULT_MOVE_SPEED: f32 = 7.0;
 
 /// The world camera's `Camera`, output mode `Skip` ([`benilla_world::final_pass`]): no upscaling
 /// blit, as the player-UI camera's first draw, the FFXGlow combine, reads this view's main texture.
-/// The target only carries the size ([`crate::ui::world_backdrop`]).
+/// The target only carries the size ([`crate::ui_host::world_backdrop`]).
 fn world_camera_output() -> Camera {
     Camera {
         output_mode: CameraOutputMode::Skip,

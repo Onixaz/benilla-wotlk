@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use benilla_assets::{LockRecover, WorldAssets};
 use benilla_formats::{chat_channel_flags as chan_flags, ServerMessagesCatalog};
 
-use crate::world::area::AreaTableRes;
+use crate::game_world::area::AreaTableRes;
 
 use super::edit::ChannelState;
 use benilla_ui::frames::chat::event::{ChatEvent, ChatEventKind};

@@ -409,7 +409,7 @@ fn auction_step(
         } => {
             if !sent {
                 if can_query(script) {
-                    crate::ui::script::run_or_warn(script, "AuctionFrameBrowse_Search()");
+                    crate::ui_host::script::run_or_warn(script, "AuctionFrameBrowse_Search()");
                     probe.phase = Phase::Browse {
                         since: now,
                         sent: true,
@@ -461,7 +461,7 @@ fn auction_step(
             if !sent {
                 if can_query(script) {
                     // The Level header: a new column opens reversed, and the search re-asks.
-                    crate::ui::script::run_or_warn(
+                    crate::ui_host::script::run_or_warn(
                         script,
                         "AuctionFrame_OnClickSortColumn('list', 'level')",
                     );
@@ -561,7 +561,7 @@ fn auction_step(
                         &format!("(6b filter-query) — wire filters {filter:?}"),
                     );
                 }
-                crate::ui::script::run_or_warn(
+                crate::ui_host::script::run_or_warn(
                     script,
                     "AuctionFrameBrowse_Reset(BrowseResetButton)",
                 );
@@ -775,7 +775,7 @@ fn auction_step(
             } else if now - probe.last_ask > 5.0 {
                 // A revisit of the tab: the stock pane asks once per opening, the gate decides.
                 probe.last_ask = now;
-                crate::ui::script::run_or_warn(script, "GetOwnerAuctionItems()");
+                crate::ui_host::script::run_or_warn(script, "GetOwnerAuctionItems()");
             }
         }
         Phase::BidSearch {
@@ -785,7 +785,7 @@ fn auction_step(
         } => {
             if !sent {
                 if can_query(script) {
-                    crate::ui::script::run_or_warn(
+                    crate::ui_host::script::run_or_warn(
                         script,
                         "AuctionFrameTab_OnClick(AuctionFrameTab1) AuctionFrameBrowse_Search()",
                     );
@@ -925,7 +925,10 @@ fn auction_step(
                 return;
             }
             if !sent {
-                crate::ui::script::run_or_warn(script, "AuctionFrameTab_OnClick(AuctionFrameTab3)");
+                crate::ui_host::script::run_or_warn(
+                    script,
+                    "AuctionFrameTab_OnClick(AuctionFrameTab3)",
+                );
                 // The Lua indexes the house's rows in their sorted order.
                 let indices: Vec<usize> = auction.lists[OWNER]
                     .entries
@@ -935,7 +938,7 @@ fn auction_step(
                     .map(|(i, _)| i + 1)
                     .collect();
                 for i in indices.iter().rev() {
-                    crate::ui::script::run_or_warn(script, &format!("CancelAuction({i})"));
+                    crate::ui_host::script::run_or_warn(script, &format!("CancelAuction({i})"));
                 }
                 probe.results_seen = auction.wire.results.len();
                 probe.phase = Phase::Cancel {

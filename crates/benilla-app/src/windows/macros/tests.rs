@@ -68,7 +68,7 @@ fn a_saved_macro_table_round_trips_through_the_account_data() {
 /// The real UI, so the whole route is under test: `run_macro` fires `EXECUTE_CHAT_LINE`, and the
 /// stock `ChatFrame1` sends the line through its edit box.
 fn ui() -> UiScript {
-    crate::ui::script::test_ui::stock_ui(1024.0, 768.0)
+    crate::ui_host::script::test_ui::stock_ui(1024.0, 768.0)
 }
 
 /// One `EXECUTE_CHAT_LINE` per non-empty line, in order, which `ChatFrame_OnEvent` sends through
@@ -363,7 +363,7 @@ fn macro_world(macros: MacroState) -> bevy::prelude::World {
         ..Default::default()
     }));
     world.init_resource::<super::MacroBoundSpells>();
-    world.init_resource::<crate::ui::script::live::UiEvents>();
+    world.init_resource::<crate::ui_host::script::live::UiEvents>();
     let mut bar = crate::windows::action::ActionSlots::default();
     for (slot, action) in [(4, 1), (7, 2)] {
         bar.buttons.insert(
@@ -403,14 +403,14 @@ fn the_book_updates_macro_pass_resolves_only_the_unresolved() {
     );
     assert!(
         world
-            .resource::<crate::ui::script::live::UiEvents>()
+            .resource::<crate::ui_host::script::live::UiEvents>()
             .is_empty(),
         "the walk and its slot signal run inside the call (`0x566172`-`0x5661ae`)"
     );
     // Nothing left unresolved: the pass changes nothing.
     super::book_rebind(&mut world);
     assert!(world
-        .resource::<crate::ui::script::live::UiEvents>()
+        .resource::<crate::ui_host::script::live::UiEvents>()
         .is_empty());
 }
 
@@ -443,7 +443,7 @@ fn the_book_updates_macro_pass_signals_each_macro_before_the_next_lookup() {
         [(1, BoundSpell::Spell(133)), (2, BoundSpell::Spell(133))].into()
     );
     assert!(world
-        .resource::<crate::ui::script::live::UiEvents>()
+        .resource::<crate::ui_host::script::live::UiEvents>()
         .is_empty());
     let seen = world
         .non_send_resource::<UiScript>()
@@ -469,7 +469,7 @@ fn a_rename_binds_nothing() {
     let stale: std::collections::HashMap<u32, BoundSpell> =
         [(1, BoundSpell::Spell(999)), (2, BoundSpell::Spell(999))].into();
     world.resource_mut::<super::MacroBoundSpells>().0 = stale.clone();
-    crate::ui::script::live::with_live_world(&mut world, |s| {
+    crate::ui_host::script::live::with_live_world(&mut world, |s| {
         s.run("EditMacro(2, 'Renamed', 1)").unwrap();
     })
     .expect("a VM");
@@ -489,7 +489,7 @@ fn a_body_edit_binds_only_its_macro() {
     });
     world.resource_mut::<super::MacroBoundSpells>().0 =
         [(1, BoundSpell::Spell(999)), (2, BoundSpell::None)].into();
-    crate::ui::script::live::with_live_world(&mut world, |s| {
+    crate::ui_host::script::live::with_live_world(&mut world, |s| {
         s.run("EditMacro(2, nil, nil, '/cast Fireball')").unwrap();
     })
     .expect("a VM");
@@ -518,7 +518,7 @@ fn a_delete_shifts_the_later_bindings() {
         (37, BoundSpell::Spell(998)),
     ]
     .into();
-    crate::ui::script::live::with_live_world(&mut world, |s| {
+    crate::ui_host::script::live::with_live_world(&mut world, |s| {
         s.run("DeleteMacro(1)").unwrap();
     })
     .expect("a VM");
@@ -541,7 +541,7 @@ fn an_edit_binds_its_macro_inside_the_call() {
         account: vec![macro_view("Fire", "/say hi")],
         character: Vec::new(),
     });
-    crate::ui::script::live::with_live_world(&mut world, |s| {
+    crate::ui_host::script::live::with_live_world(&mut world, |s| {
         s.run("EditMacro(1, nil, nil, '/cast Fireball')").unwrap();
     })
     .expect("a VM");
@@ -562,7 +562,7 @@ fn a_macro_tooltip_reads_the_showtooltip_mark_and_the_binding() {
         character: Vec::new(),
     });
     let mut read = |body: &str| {
-        crate::ui::script::live::with_live_world(&mut world, |s| {
+        crate::ui_host::script::live::with_live_world(&mut world, |s| {
             s.run(&format!("EditMacro(1, nil, nil, '{body}')")).unwrap();
         })
         .expect("a VM");
@@ -600,7 +600,7 @@ fn a_macro_file_binds_then_sorts_and_signals_the_bar_only_in_the_world() {
     use crate::host::account_data::store::{MACROS_ACCOUNT, MACROS_CHARACTER};
     use benilla_ui::frames::macros::run::BoundSpell;
     let mut world = macro_world(MacroState::default());
-    world.init_resource::<crate::ui::script::LeavingWorldArmed>();
+    world.init_resource::<crate::ui_host::script::LeavingWorldArmed>();
     let mut script = world.remove_non_send_resource::<UiScript>().unwrap();
     script
         .run(
@@ -626,7 +626,7 @@ fn a_macro_file_binds_then_sorts_and_signals_the_bar_only_in_the_world() {
     );
 
     world
-        .resource_mut::<crate::ui::script::LeavingWorldArmed>()
+        .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
         .arm();
     super::slot_loaded(&mut world, &mut script, MACROS_CHARACTER, b"");
     assert_eq!(

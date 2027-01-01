@@ -10,7 +10,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::game_loop::IdleHandler;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::creature_anim::move_flags;
 use crate::units::creature_anim::{AttackSent, Engaged};
 use benilla_session::net::{ObjectStore, SelfPlayer};
@@ -308,7 +308,7 @@ where
     O: 'static,
     S: IntoSystem<I, O, M> + 'static,
 {
-    crate::ui::script_calls::press_step(world, system, input)
+    crate::ui_host::script_calls::press_step(world, system, input)
 }
 
 /// Look at us and the unit, `None` without either.

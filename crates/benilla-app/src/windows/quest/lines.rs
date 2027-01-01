@@ -10,7 +10,7 @@ use benilla_ui::script::{ScriptValue, UiScript};
 use super::QuestGiver;
 use crate::items::Items;
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::action::{show_in_turn, ui_error_text};
 use crate::windows::quest_log::QuestLog;
 use benilla_session::net::NetCommands;
@@ -89,7 +89,7 @@ pub(crate) fn quest_landed(world: &mut World, quest_id: u32) {
 /// The turn-in (`0x6d0e10`): its lines, each shown as the handler reaches it (`0x6d0e66`-`0x6d10b4`), then the window closes unless the quest chains on (`0x6d10ca`, `0x6d10d4`).
 pub(crate) fn turn_in(world: &mut World, c: QuestComplete) {
     // What the handler queued so far fires ahead of the lines.
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     if let Some(chained) = turn_in_lines(world, c) {
         super::giver_finished(world, chained, c.quest_id, false);
     }
@@ -162,7 +162,7 @@ fn turn_in_lines(world: &mut World, c: QuestComplete) -> Option<bool> {
     let text = |world: &mut World, vm: &mut UiScript, message_type: &'static str, n: u32| {
         let args = vec![ScriptValue::Int(i64::from(n))];
         let text = crate::windows::unit::CombatText { message_type, args };
-        crate::ui::script::safe_world::lend_to(world, vm, |s| {
+        crate::ui_host::script::safe_world::lend_to(world, vm, |s| {
             s.fire_event("COMBAT_TEXT_UPDATE", text.into_args());
         });
     };
@@ -405,7 +405,7 @@ mod tests {
                 reward_landed(&mut ui, entry, info.as_ref(), count);
             }
         }
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
 
     fn reward_waits(app: &App) -> Vec<(u32, crate::items::RecordWait)> {

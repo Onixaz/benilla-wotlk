@@ -16,7 +16,7 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{ScriptValue, UiScript, UnitCast};
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::action::Spells;
 use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
@@ -633,7 +633,7 @@ impl PressSignals<'_> {
                     ui.cast_edge(edge);
                 }
             }
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
         });
     }
 
@@ -841,8 +841,8 @@ fn not_interruptible_bit<'a>(
 pub(crate) struct LockTextSources<'a, 's> {
     pub(crate) index: Option<&'a GuidIndex>,
     pub(crate) stores: &'a Query<'a, 's, &'static ObjectStore>,
-    pub(crate) go_templates: Option<&'a crate::world::go_templates::GameObjectTemplates>,
-    pub(crate) locks: Option<&'a crate::world::go_templates::Locks>,
+    pub(crate) go_templates: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
+    pub(crate) locks: Option<&'a crate::game_world::go_templates::Locks>,
 }
 
 impl LockTextSources<'_, '_> {
@@ -1005,7 +1005,7 @@ pub(crate) struct SentTarget<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     auras: Query<'w, 's, &'static crate::units::unit_auras::UnitAuras>,
     spells: Option<Res<'w, Spells>>,
-    go_templates: Option<Res<'w, crate::world::go_templates::GameObjectTemplates>>,
+    go_templates: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
     script: Option<NonSend<'w, UiScript>>,
 }
 
@@ -1083,7 +1083,7 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         return;
     }
     if let CastBarEdge::GameObjectReady(guid) = edge {
-        crate::world::go_anim::ready_looted_go(world, guid);
+        crate::game_world::go_anim::ready_looted_go(world, guid);
         return;
     }
     if matches!(edge, CastBarEdge::LootRepick) {
@@ -1132,7 +1132,7 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         return;
     }
     if let CastBarEdge::CastItemCancelled(item) = edge {
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
             ui.write(move |script| script.cast_item_cancelled(item));
         }
         return;
@@ -1194,7 +1194,7 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
         return;
     }
     if let CastBarEdge::CooldownStart { on_hold } = edge {
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
             crate::windows::action::signals::cooldown_site(
                 &mut ui,
                 on_hold,
@@ -1376,7 +1376,7 @@ fn edge_system(
     index: Res<GuidIndex>,
     sent: SentTarget,
     shield: ShieldInputs,
-    clock: Res<crate::ui::script::UiClock>,
+    clock: Res<crate::ui_host::script::UiClock>,
     mut ui: ResMut<UiEvents>,
     last_failure: Option<ResMut<crate::windows::action::LastFailure>>,
     targeting: Option<ResMut<crate::spell::SpellTargeting>>,
@@ -2032,7 +2032,7 @@ mod tests {
             .init_resource::<UiEvents>()
             .init_resource::<UnitCasts>()
             .init_resource::<InterruptSchools>()
-            .insert_resource(crate::ui::script::UiClock { ui_now: 100.0 })
+            .insert_resource(crate::ui_host::script::UiClock { ui_now: 100.0 })
             .init_resource::<SelfGuid>()
             .init_resource::<GuidIndex>()
             .init_resource::<crate::units::names::NameCache>()
@@ -2079,7 +2079,7 @@ mod tests {
         for edge in edges {
             ui.cast_edge(edge);
         }
-        crate::ui::script::live::fire_handler_events(app.world_mut());
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
         app.world_mut()
             .non_send_resource::<UiScript>()
             .eval::<String>("local s = table.concat(SEEN, ' ') SEEN = {} return s")
@@ -2088,7 +2088,7 @@ mod tests {
 
     /// `chunk`'s answer with the `World` lent, as a verb reads it.
     fn live<R: mlua::FromLuaMulti>(app: &mut App, chunk: &str) -> R {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.eval::<R>(chunk))
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.eval::<R>(chunk))
             .expect("a VM")
             .unwrap()
     }
@@ -2235,7 +2235,7 @@ mod tests {
         const MIRROR_SPELL: u32 = 58836;
         let mut app = feed_app();
         let go = (u64::from(guid::HIGH_GAMEOBJECT) << 48) | (7u64 << 24) | 1;
-        let mut templates = crate::world::go_templates::GameObjectTemplates::default();
+        let mut templates = crate::game_world::go_templates::GameObjectTemplates::default();
         templates.insert(7, 5, 0, "Chest".into(), &[0; 24]);
         app.insert_resource(templates);
         app.world_mut()
@@ -2295,7 +2295,7 @@ mod tests {
                 spell_id: HEAL,
                 target,
             });
-            crate::ui::script::live::fire_handler_events(app.world_mut());
+            crate::ui_host::script::live::fire_handler_events(app.world_mut());
             app.world_mut()
                 .non_send_resource::<UiScript>()
                 .eval::<String>("local t = SENT_TARGETS[#SENT_TARGETS] SENT_TARGETS = {} return t")
@@ -2763,7 +2763,7 @@ mod tests {
         };
         assert_eq!(run(&mut app, vec![channel]), "CHANNEL_START=100000|108000");
         app.world_mut()
-            .resource_mut::<crate::ui::script::UiClock>()
+            .resource_mut::<crate::ui_host::script::UiClock>()
             .ui_now = 102.0;
         let update = CastBarEdge::ChannelUpdate {
             caster: ME,
@@ -2827,7 +2827,7 @@ mod tests {
                 press.defer(&mut ui);
             })
             .unwrap();
-        crate::ui::script::live::fire_handler_events(app.world_mut());
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
         let after = app
             .world()
             .non_send_resource::<UiScript>()
@@ -2869,7 +2869,7 @@ mod tests {
                 press.defer(&mut ui);
             })
             .unwrap();
-        crate::ui::script::live::fire_handler_events(app.world_mut());
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
         let seen = app
             .world()
             .non_send_resource::<UiScript>()
@@ -2904,7 +2904,7 @@ mod tests {
                 press.defer(&mut ui);
             })
             .unwrap();
-        crate::ui::script::live::fire_handler_events(app.world_mut());
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
         let seen = app
             .world()
             .non_send_resource::<UiScript>()
@@ -2929,14 +2929,14 @@ mod tests {
             .run(RECORDER)
             .unwrap();
         let world = app.world_mut();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         {
-            let mut ui = world.resource_mut::<crate::ui::script::live::UiEvents>();
+            let mut ui = world.resource_mut::<crate::ui_host::script::live::UiEvents>();
             ui.fire("SPELLS_CHANGED", Vec::new());
             ui.push_local(HEAL, 0x5f);
             ui.fire("ACTIONBAR_UPDATE_STATE", Vec::new());
         }
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
         let seen = world
             .non_send_resource::<UiScript>()
             .eval::<String>("return table.concat(SEEN, ' ')")
@@ -2990,14 +2990,13 @@ mod tests {
                 skill: 0,
                 action: 2,
             };
-            app.insert_resource(crate::world::go_templates::Locks(LockCatalog::from_rows([
-                (LOCK_OPEN, open_slots),
-                (LOCK_CLOSE, close_slots),
-            ])));
+            app.insert_resource(crate::game_world::go_templates::Locks(
+                LockCatalog::from_rows([(LOCK_OPEN, open_slots), (LOCK_CLOSE, close_slots)]),
+            ));
 
             let mut data = [0i32; 24];
             data[0] = lock_id as i32; // CHEST (type 3) lockId at data[0]
-            let mut templates = crate::world::go_templates::GameObjectTemplates::default();
+            let mut templates = crate::game_world::go_templates::GameObjectTemplates::default();
             templates.insert_with_texts(
                 0x7B,
                 3,

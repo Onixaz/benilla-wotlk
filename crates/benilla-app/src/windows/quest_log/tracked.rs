@@ -6,9 +6,9 @@ use benilla_ui::script::TrackedQuest;
 
 use super::rows::QuestAsk;
 use super::{creature_line, item_line, objective_name, GO_OBJECTIVE_BIT};
+use crate::game_world::go_templates::GameObjectTemplates;
 use crate::items::Items;
 use crate::units::names::NameCache;
-use crate::world::go_templates::GameObjectTemplates;
 use benilla_session::net::NetCommands;
 
 /// What a held creature or GameObject is looked up by in each quest.

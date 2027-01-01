@@ -30,7 +30,7 @@ fn line(
 /// The tradeskill-create line (`0x50bd90`): the created item, `CHAT_MSG_TRADESKILLS`. An uncached
 /// item asks its record with `0x4fb970`, which composes the line again on a found answer.
 pub(crate) fn tradeskill_create(
-    log: &mut crate::ui::script::live::UiEvents,
+    log: &mut crate::ui_host::script::live::UiEvents,
     me: Option<u64>,
     caster: u64,
     item: u32,
@@ -48,7 +48,7 @@ pub(crate) fn tradeskill_create(
 /// The feed-pet line (`0x50baf0`): the food, `CHAT_MSG_PET_INFO`. An uncached item asks its
 /// record with `0x4fb950`, which composes the line again on a found answer.
 pub(crate) fn feed_pet(
-    log: &mut crate::ui::script::live::UiEvents,
+    log: &mut crate::ui_host::script::live::UiEvents,
     me: Option<u64>,
     caster: u64,
     item: u32,
@@ -65,7 +65,7 @@ pub(crate) fn feed_pet(
 
 /// The dismiss-pet line (`0x50bcc0`): the pet, `CHAT_MSG_PET_INFO`.
 pub(crate) fn dismiss_pet(
-    log: &mut crate::ui::script::live::UiEvents,
+    log: &mut crate::ui_host::script::live::UiEvents,
     me: Option<u64>,
     caster: u64,
     pet: u64,
@@ -83,7 +83,7 @@ pub(crate) fn dismiss_pet(
 /// The pet-happiness line (`0x50bbf0`), the happiness drain in place of its entry: the pet and
 /// the shown amount, `CHAT_MSG_PET_INFO`.
 pub(crate) fn happiness_drain(
-    log: &mut crate::ui::script::live::UiEvents,
+    log: &mut crate::ui_host::script::live::UiEvents,
     me: Option<u64>,
     caster: u64,
     pet: u64,
@@ -112,7 +112,7 @@ pub(crate) enum Opened {
 
 /// The open-lock line (`0x50dde0`, `0x50deb0`): the spell and what it opened, `CHAT_MSG_OPENING`.
 pub(crate) fn open_lock(
-    log: &mut crate::ui::script::live::UiEvents,
+    log: &mut crate::ui_host::script::live::UiEvents,
     me: Option<u64>,
     caster: u64,
     spell: String,

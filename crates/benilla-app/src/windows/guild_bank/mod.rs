@@ -1,7 +1,7 @@
 //! The guild bank's app side, after 12340's guild bank info: the banker, the six tabs' names,
 //! slots and locks, the money, the logs and texts, the wire, and the item gates and stack
 //! arithmetic of the swap senders. Main-thread state the verbs read and write at the call
-//! ([`crate::ui::script::live::MainState`]); its handlers fire their events in turn.
+//! ([`crate::ui_host::script::live::MainState`]); its handlers fire their events in turn.
 
 use benilla_protocol::messages::{
     GuildBankLogEntry, GuildBankSend, GuildBankSlot, GuildBankSwap, BAG_PLAYER_INVENTORY,
@@ -15,7 +15,7 @@ use benilla_ui::script::{
 
 use crate::items::Items;
 use crate::net::Objects;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::entities::ItemDisplays;
 use crate::units::names::NameCache;
 use crate::windows::guild::GuildState;
@@ -291,7 +291,7 @@ pub(crate) fn set_guild_banker_none(ui: &mut UiEvents) {
         if let Some(banker) = banker(world) {
             crate::windows::session::clear_interact_target(world, banker);
         }
-        crate::ui::script::live::in_turn(world, |world| {
+        crate::ui_host::script::live::in_turn(world, |world| {
             if let Some(mut bank) = world.get_non_send_resource_mut::<GuildBankState>() {
                 bank.clear_banker();
             }
@@ -884,7 +884,7 @@ mod swap_tests {
 
     /// The chunk's log, with the `World` lent as the click and the tick lend it.
     fn run(app: &mut App, src: &str) -> Vec<String> {
-        crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script.run("Log = {}").unwrap();
             script.run(src).unwrap();
             script

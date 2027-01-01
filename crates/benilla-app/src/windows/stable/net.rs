@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use super::{StableOpen, SPELL_AURA_OPEN_STABLE};
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::NameCache;
 use crate::units::unit_auras::UnitAuras;
 use crate::windows::action::Spells;
@@ -58,7 +58,7 @@ pub(crate) fn creature_callback(
     found: bool,
 ) {
     if found {
-        crate::ui::script::safe_world::raise(world, callback.event(), vec![]);
+        crate::ui_host::script::safe_world::raise(world, callback.event(), vec![]);
     }
 }
 
@@ -240,7 +240,7 @@ mod tests {
             world.resource::<UiEvents>().names(),
             ["PET_STABLE_CLOSED", "PET_STABLE_CLOSED", "<world>"]
         );
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert!(world.resource::<StableOpen>().pets.is_empty());
     }
 

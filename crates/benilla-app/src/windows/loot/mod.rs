@@ -810,7 +810,7 @@ impl LootState {
         self.gold > 0
     }
 
-    /// The open loot's guid; the chest lid watcher in [`crate::world::go_anim`] reads it too.
+    /// The open loot's guid; the chest lid watcher in [`crate::game_world::go_anim`] reads it too.
     pub(crate) fn source(&self) -> Option<u64> {
         self.source
     }
@@ -1155,7 +1155,7 @@ pub(crate) fn with_window(
     world: &mut World,
     f: impl FnOnce(&mut LootState, &mut LootStep) -> Option<u64>,
 ) {
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     if !world.contains_resource::<Items>() || !world.contains_resource::<NetCommands>() {
         return;
     }
@@ -1218,7 +1218,7 @@ fn source_held(world: &World) -> bool {
 /// A loot verb inside its call, with the `World` lent: it acts on the window at its step and
 /// raises there, so the code after it in the same call reads what it did.
 pub(crate) fn run_verb(world: &mut World, verb: LootVerb) {
-    use crate::ui::script::live::in_turn;
+    use crate::ui_host::script::live::in_turn;
     match verb {
         LootVerb::Slot(index) => {
             let held = source_held(world);
@@ -1296,7 +1296,7 @@ pub(crate) fn set_window(
         loot.open(source, loot_type, gold, rows, step)
     });
     if moving {
-        crate::ui::script::live::in_turn(world, |world| {
+        crate::ui_host::script::live::in_turn(world, |world| {
             with_window(world, |loot, step| {
                 close_on_move_start(loot, step.latch, step.net, step.sink)
             });
@@ -1435,7 +1435,7 @@ pub(crate) fn dead_unit_source(objects: &crate::net::Objects, guid: u64) -> bool
 /// player included, with `UNIT_FIELD_HEALTH` at or below 0 is deselected if it is still the
 /// selection (`(guid, 1)`).
 pub(crate) fn deselect_dead_in_turn(
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     closed: Option<u64>,
 ) {
     let Some(source) = closed else {
@@ -1468,11 +1468,11 @@ pub(crate) fn deselect_dead_in_turn(
 /// the item's place (`0x707020`), then the bar's usable update runs (`0x51379b`).
 pub(crate) fn unlock_item_now(world: &mut World, guid: u64) {
     if let Some(args) = unlock_item_args(world, guid) {
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
             crate::windows::items::watch::fire_lock_edge(&mut ui, false, args);
         }
     }
-    crate::ui::script::live::in_turn(
+    crate::ui_host::script::live::in_turn(
         world,
         crate::windows::action::usable_cache::step(crate::windows::action::usable_cache::Pass::Bar),
     );
@@ -1565,7 +1565,7 @@ pub(crate) fn drain_loot(world: &mut World) {
         .map(|mut l| l.take_pickups())
         .unwrap_or_default();
     play_pickups(world, pickups);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 #[cfg(test)]
@@ -1681,19 +1681,19 @@ mod tests {
         world: &mut World,
         f: impl FnOnce(&mut LootState, &mut LootStep) -> Option<u64>,
     ) {
-        if !world.contains_resource::<crate::ui::script::live::UiEvents>() {
-            world.init_resource::<crate::ui::script::live::UiEvents>();
+        if !world.contains_resource::<crate::ui_host::script::live::UiEvents>() {
+            world.init_resource::<crate::ui_host::script::live::UiEvents>();
         }
         super::with_window(world, f);
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
 
     /// `src` run with the `World` lent, as every call into Lua runs: the loot verbs act inside it.
     fn run_lua(world: &mut World, src: &str) {
-        if !world.contains_resource::<crate::ui::script::live::UiEvents>() {
-            world.init_resource::<crate::ui::script::live::UiEvents>();
+        if !world.contains_resource::<crate::ui_host::script::live::UiEvents>() {
+            world.init_resource::<crate::ui_host::script::live::UiEvents>();
         }
-        crate::ui::script::safe_world::lend(world, |s| s.run(src))
+        crate::ui_host::script::safe_world::lend(world, |s| s.run(src))
             .expect("a VM")
             .expect("the chunk runs");
     }
@@ -1804,7 +1804,7 @@ mod tests {
             .init_resource::<GroupState>()
             .init_resource::<Items>()
             .init_resource::<benilla_session::net::GuidIndex>()
-            .init_resource::<crate::ui::script::live::UiEvents>()
+            .init_resource::<crate::ui_host::script::live::UiEvents>()
             .init_resource::<crate::items::pending_item_ops::PendingItemOps>()
             .insert_resource(NetCommands(tx));
 
@@ -1895,7 +1895,7 @@ mod tests {
                 .run(r#"CreateFrame("Frame", "LootHost"):CreateTexture("LootTex")"#)
                 .unwrap();
             app.insert_non_send_resource(script);
-            let answered = crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            let answered = crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.eval::<bool>("return SetLootPortrait(LootTex) == 1")
             })
             .expect("a VM")
@@ -2132,7 +2132,7 @@ mod tests {
                 0,
                 vec![item(5, FELSTRIKER, 1)],
             );
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
         }
         assert!(
             sent(&rx).is_empty(),
@@ -3069,7 +3069,7 @@ mod tests {
             .init_resource::<GroupState>()
             .init_resource::<Items>()
             .init_resource::<benilla_session::net::GuidIndex>()
-            .init_resource::<crate::ui::script::live::UiEvents>()
+            .init_resource::<crate::ui_host::script::live::UiEvents>()
             .init_resource::<crate::items::pending_item_ops::PendingItemOps>()
             .insert_resource(NetCommands(tx))
             .add_systems(Update, drain_loot);
@@ -3607,7 +3607,7 @@ mod tests {
             .init_resource::<NameCache>()
             .init_resource::<Items>()
             .init_resource::<benilla_session::net::GuidIndex>()
-            .init_resource::<crate::ui::script::live::UiEvents>()
+            .init_resource::<crate::ui_host::script::live::UiEvents>()
             .insert_resource(NetCommands(tx));
         let script = UiScript::new().unwrap();
         script
@@ -3619,7 +3619,7 @@ mod tests {
         app.insert_non_send_resource(script);
         open_window(app.world_mut(), 0x42, loot_type::CORPSE, 5, Vec::new());
         let shown = |app: &mut App| -> i64 {
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.eval("return GetNumLootItems()")
             })
             .expect("a VM")
@@ -3629,12 +3629,12 @@ mod tests {
         // The response handler's legs: the let-go in its turn, then the set.
         let world = app.world_mut();
         world.resource_scope(|w, mut loot: Mut<LootState>| {
-            loot.let_go(&mut *w.resource_mut::<crate::ui::script::live::UiEvents>());
+            loot.let_go(&mut *w.resource_mut::<crate::ui_host::script::live::UiEvents>());
         });
         world
-            .resource_mut::<crate::ui::script::live::UiEvents>()
+            .resource_mut::<crate::ui_host::script::live::UiEvents>()
             .world(|w| set_window(w, 0x43, loot_type::CORPSE, 9, Vec::new(), false));
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
         let seen: String = app
             .world()
             .non_send_resource::<UiScript>()

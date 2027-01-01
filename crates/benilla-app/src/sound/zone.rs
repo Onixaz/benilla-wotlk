@@ -380,7 +380,7 @@ pub(super) fn zone_audio(
     mut slots: ResMut<ZoneSoundSlots>,
     screen_effect: ScreenEffectInput,
     movie: Option<Res<crate::windows::movie::MoviePlaying>>,
-    ids: Option<Res<crate::world::area::ZoneIds>>,
+    ids: Option<Res<crate::game_world::area::ZoneIds>>,
 ) {
     let (Some(areas), Some(mut kits), Some(assets)) = (areas, kits, assets) else {
         return;
@@ -408,7 +408,7 @@ pub(super) fn zone_audio(
     // The area the zone update resolved at its step (`0x78f020`), never the per-frame world state.
     zone.area = ids
         .as_deref()
-        .and_then(crate::world::area::ZoneIds::sound_area);
+        .and_then(crate::game_world::area::ZoneIds::sound_area);
 
     // The idle writes the time of day when it moved (`0x4c9933`), then selects.
     if slots.time_of_day != phase {

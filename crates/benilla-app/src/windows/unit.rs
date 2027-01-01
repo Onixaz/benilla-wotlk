@@ -36,7 +36,7 @@ pub(crate) struct CombatText {
 
 impl CombatText {
     /// `COMBAT_TEXT_UPDATE(messageType, ...)`, fired at the caller's step.
-    pub(crate) fn fire(self, ui: &mut crate::ui::script::live::UiEvents) {
+    pub(crate) fn fire(self, ui: &mut crate::ui_host::script::live::UiEvents) {
         ui.fire("COMBAT_TEXT_UPDATE", self.into_args());
     }
 
@@ -63,7 +63,7 @@ pub(crate) fn regain_regen_in_combat(world: &mut World) -> Option<()> {
     if self_unit_flags(world)? & UNIT_FLAG_IN_COMBAT == 0 {
         return Some(());
     }
-    crate::ui::script::safe_world::lend(world, |script| script.set_regen_enabled(true));
+    crate::ui_host::script::safe_world::lend(world, |script| script.set_regen_enabled(true));
     crate::host::bindings::refresh_combat_binding_layer(world);
     Some(())
 }
@@ -73,7 +73,7 @@ pub(crate) fn destroy_active_player(world: &mut World) {
     if regain_regen_in_combat(world).is_none() {
         return;
     }
-    crate::ui::script::run_leave_world_sweep(world);
+    crate::ui_host::script::run_leave_world_sweep(world);
     // Then the auto-ranged mode's state (`0x6e5133`-`0x6e5147`).
     crate::spell::auto_combat::at_destroy(world);
     // Our next unit's constructor zeroes the swing-sent and stop flags (`0x73f876`, `0x73f87c`).
@@ -92,16 +92,16 @@ impl Plugin for UiUnitPlugin {
         app.configure_sets(
             Update,
             UnitFeed
-                .in_set(crate::ui::script::UiFeed)
+                .in_set(crate::ui_host::script::UiFeed)
                 // The whole set: a login one-shot or a per-VM memo spent on the boot VM is lost.
-                .run_if(crate::ui::script::ingame_ui_up),
+                .run_if(crate::ui_host::script::ingame_ui_up),
         )
         .init_resource::<RestStates>()
         // A UI-only harness has no sound or net stack, and a missing resource or message is a
         // system-validation panic; declaring twice is idempotent.
         .add_message::<benilla_session::net::WorldportMessage>()
         .add_message::<benilla_session::net::FieldChanged>()
-        .init_resource::<crate::ui::script::LeavingWorldArmed>()
+        .init_resource::<crate::ui_host::script::LeavingWorldArmed>()
         .net_handler(
             benilla_protocol::SessionEventKind::PowerUpdate,
             on_power_update,
@@ -115,7 +115,7 @@ impl Plugin for UiUnitPlugin {
             Startup,
             load_exhaustion_rows
                 .after(benilla_assets::AssetSet::Open)
-                .before(crate::ui::script::setup_script),
+                .before(crate::ui_host::script::setup_script),
         )
         .add_systems(PostStartup, (load_default_languages, load_languages));
     }
@@ -275,7 +275,7 @@ pub(crate) fn seed_exhaustion_for_vm(world: &World, script: &mut UiScript) {
 /// (`0x20000`); `UNIT_COMBAT` fires once for each token naming the unit (`0x60bb70`), with no CVar
 /// gate, at the caller's step.
 pub(crate) fn signal_unit_combat(
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     guid: u64,
     action: &'static str,
     amount: i32,
@@ -331,7 +331,7 @@ const VICTIM_STATE_WORDS: [&str; 9] = [
 /// (`0x755a60`'s first test), else `UNIT_COMBAT` with the victim state's word, the swing's damage,
 /// its first school and its hit info as the flags (`0x5133b0`).
 pub(crate) fn melee_unit_combat(
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     victim: u64,
     swing: &crate::units::creature_anim::SwingMessage,
 ) {
@@ -804,7 +804,7 @@ fn npc_state(
     store: &ObjectStore,
     guid: u64,
     in_group: bool,
-    go_templates: Option<&crate::world::go_templates::GameObjectTemplates>,
+    go_templates: Option<&crate::game_world::go_templates::GameObjectTemplates>,
     items: Option<&crate::items::Items>,
 ) -> UnitState {
     use benilla_protocol::guid::{is_gameobject, is_item};
@@ -925,15 +925,15 @@ fn target_tail_writes(
 /// (`0x52ae84`): `PLAYER_LOGIN` if the UI load armed it (`0x528193`), `PLAYER_ENTERING_WORLD`
 /// (`0x5281a6`), then each part in the entry's order, ahead of every later packet.
 pub(crate) fn world_entry(world: &mut World) {
-    crate::ui::script::live::fire_handler_events(world);
-    crate::ui::script::safe_world::lend(world, |script| {
-        crate::ui::script::fire_armed_player_login(script);
+    crate::ui_host::script::live::fire_handler_events(world);
+    crate::ui_host::script::safe_world::lend(world, |script| {
+        crate::ui_host::script::fire_armed_player_login(script);
         script.fire_event("PLAYER_ENTERING_WORLD", vec![]);
     });
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     // The parts in the entry's call order (`0x5281ae`-`0x5282b2`).
     crate::windows::minimap::enter_world(world);
-    crate::world::poi_marker::enter_world(world);
+    crate::game_world::poi_marker::enter_world(world);
     crate::windows::chat::enter_world(world);
     crate::windows::action::bonus::enter_world(world);
     crate::windows::char::enter_world(world);
@@ -945,13 +945,13 @@ pub(crate) fn world_entry(world: &mut World) {
     crate::windows::trade::enter_world(world);
     // The pet step (`0x5281fe`), then the faction list's (`0x528208` -> `0x5d2bc0`): its fold's and its sort's `UPDATE_FACTION` (`0x5d1bfa`) with the player seated.
     crate::windows::pet::possess::world_entry_step(world);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     crate::windows::reputation::enter_world(world);
     crate::windows::tabard::enter_world(world);
     // The registrar's, the petition window's and the vendor's (`0x528217`, `0x528221`, `0x528258`).
     crate::windows::petition::enter_world(world);
     // The skill list's rebuild and `SKILL_LINES_CHANGED` (`0x528226`).
-    crate::ui::script::live::in_turn(world, crate::windows::char::rebuild_skills);
+    crate::ui_host::script::live::in_turn(world, crate::windows::char::rebuild_skills);
     if world.contains_resource::<benilla_session::net::NetCommands>()
         && world.contains_resource::<crate::windows::mail::MailPending>()
     {
@@ -960,7 +960,7 @@ pub(crate) fn world_entry(world: &mut World) {
         {
             warn!("ui_mail: the world entry's mail part did not run: {e}");
         }
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
     crate::windows::battlefield::world_entry_part(world);
     crate::windows::talent::enter_world(world);
@@ -976,16 +976,16 @@ pub(crate) fn world_entry(world: &mut World) {
     crate::units::vehicle::enter_world(world);
     crate::windows::gm_ticket::enter_world(world);
     crate::windows::instance::encounter_enter_world(world);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     // In combat at the entry, `PLAYER_REGEN_DISABLED` and protected actions barred (`0x52834a`),
     // then combat binding mode 1 (`0x52835d`), ahead of the corpse step (`0x528362`).
     if self_unit_flags(world).is_some_and(|f| f & UNIT_FLAG_IN_COMBAT != 0) {
-        crate::ui::script::safe_world::lend(world, |s| s.set_regen_enabled(false));
+        crate::ui_host::script::safe_world::lend(world, |s| s.set_regen_enabled(false));
         crate::host::bindings::refresh_combat_binding_layer(world);
     }
     crate::player::death::world_entry_part(world);
     // The UI init clears the reload byte once its world entry returns (`0x52ae91`).
-    if let Some(mut reload) = world.get_resource_mut::<crate::ui::script::ReloadEntry>() {
+    if let Some(mut reload) = world.get_resource_mut::<crate::ui_host::script::ReloadEntry>() {
         reload.0 = false;
     }
 }
@@ -1009,7 +1009,7 @@ pub(crate) fn target_set_tail(world: &mut World) {
             .ok()
             .flatten()
     });
-    crate::ui::script::safe_world::lend(world, |script| {
+    crate::ui_host::script::safe_world::lend(world, |script| {
         // The clear stops the old target's plate (`0x524278`) before `PLAYER_TARGET_CHANGED`.
         if let Some(old) = old {
             script.feed_nameplate_cast(old, None);
@@ -1036,7 +1036,7 @@ fn on_power_update(
     index: Res<benilla_session::net::GuidIndex>,
     mut stores: Query<&mut ObjectStore>,
     self_guid: Option<Res<benilla_session::net::SelfGuid>>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let benilla_protocol::SessionEvent::PowerUpdate {
         guid,
@@ -1067,7 +1067,7 @@ pub(crate) fn apply_predicted_power(
     index: &benilla_session::net::GuidIndex,
     stores: &mut Query<&mut ObjectStore>,
     me: Option<u64>,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
 ) {
     let Some(mut store) = index.0.get(&guid).and_then(|&e| stores.get_mut(e).ok()) else {
         return;
@@ -1148,7 +1148,7 @@ pub(crate) fn apply_cast_power(
     index: &benilla_session::net::GuidIndex,
     stores: &mut Query<&mut ObjectStore>,
     me: Option<u64>,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
 ) {
     const POWER_HEALTH: u32 = 0xFFFF_FFFE;
     const POWER_RUNES: u32 = 5;
@@ -1273,7 +1273,7 @@ mod tests {
                 school: 0x20,
                 seq: 0,
             };
-            let mut ui = crate::ui::script::live::UiEvents::default();
+            let mut ui = crate::ui_host::script::live::UiEvents::default();
             melee_unit_combat(&mut ui, 0x42, &swing);
             ui.lines()
         };
@@ -1704,7 +1704,7 @@ mod tests {
                 });
             app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
             let answer = |app: &mut App, expr: &str| {
-                crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+                crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                     s.eval::<bool>(expr).unwrap()
                 })
                 .expect("a VM")
@@ -2136,7 +2136,7 @@ mod tests {
 
         // The tokens resolve against the world at the call, which the verbs read lent.
         let answers = |app: &mut App, expr: &str| {
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.eval::<bool>(&format!("return {expr} ~= nil")).unwrap()
             })
             .expect("a VM")
@@ -2350,7 +2350,7 @@ mod tests {
                 });
 
             app.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.eval::<bool>(expr).unwrap()
             })
             .expect("a VM")
@@ -2814,7 +2814,7 @@ mod tests {
         index.0.insert(DOBBINS, dobbins);
         // Read at the call, through the lent view (`0x60c1c0`).
         let eval = |app: &mut App, expr: &str| -> i64 {
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.eval::<i64>(expr).unwrap()
             })
             .expect("a VM")
@@ -2940,7 +2940,7 @@ mod tests {
         index.0.insert(DRUID, druid);
         // Read at the call, through the lent view (`0x60c1c0`).
         let creature_type = |app: &mut App, token: &str| -> Option<String> {
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.eval::<Option<String>>(&format!(r#"return UnitCreatureType("{token}")"#))
                     .unwrap()
             })
@@ -3010,10 +3010,10 @@ mod tests {
     /// A world with the latch armed, our player's store carrying `flags`, a follow state and a spy on the destructor's events; what [`destroy_active_player`] fired, each call.
     fn destroyer(flags: u32) -> (World, impl Fn(&mut World) -> String) {
         let mut world = World::new();
-        world.init_resource::<crate::ui::script::LeavingWorldArmed>();
+        world.init_resource::<crate::ui_host::script::LeavingWorldArmed>();
         world.init_resource::<crate::player::FollowState>();
         world
-            .resource_mut::<crate::ui::script::LeavingWorldArmed>()
+            .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
             .arm();
         world.spawn((
             SelfPlayer,
@@ -3067,7 +3067,7 @@ mod tests {
         assert!(!following(&world));
         // Re-armed, as the next world's create does: its departure is its own.
         world
-            .resource_mut::<crate::ui::script::LeavingWorldArmed>()
+            .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
             .arm();
         assert_eq!(destroy(&mut world), format!("{stops},PLAYER_LEAVING_WORLD"));
     }
@@ -3187,7 +3187,7 @@ mod tests {
             let mut idx = benilla_session::net::GuidIndex::default();
             idx.0.insert(ME, e);
             world.insert_resource(idx);
-            world.insert_resource(crate::ui::script::live::UiEvents::default());
+            world.insert_resource(crate::ui_host::script::live::UiEvents::default());
             (world, e)
         };
         let mk_world = |flags2: u32| mk_typed(0x19, flags2);
@@ -3200,7 +3200,7 @@ mod tests {
                 .run_system_once(
                     move |index: Res<benilla_session::net::GuidIndex>,
                           mut stores: Query<&mut ObjectStore>,
-                          mut ui: ResMut<crate::ui::script::live::UiEvents>| {
+                          mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
                         apply_cast_power(
                             ME,
                             &spell,

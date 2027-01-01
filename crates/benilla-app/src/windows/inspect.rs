@@ -568,7 +568,7 @@ mod leave_tests {
                 );
         };
         let view = |world: &mut World, f: &dyn Fn(&mut dyn LiveState) -> bool| {
-            crate::ui::script::live::with_world_view(world, |l| f(l))
+            crate::ui_host::script::live::with_world_view(world, |l| f(l))
         };
         seed(&mut world);
         assert!(view(&mut world, &|l| l.notify_inspect(0x56)));
@@ -616,9 +616,9 @@ mod leave_tests {
                 ..Default::default()
             },
         );
-        crate::ui::script::live::with_world_view(&mut world, |l| l.notify_inspect(0x56));
+        crate::ui_host::script::live::with_world_view(&mut world, |l| l.notify_inspect(0x56));
         assert!(world.resource::<InspectHonor>().latch, "the same target");
-        crate::ui::script::live::with_world_view(&mut world, |l| l.notify_inspect(0x57));
+        crate::ui_host::script::live::with_world_view(&mut world, |l| l.notify_inspect(0x57));
         let h = world.resource::<InspectHonor>();
         assert!(!h.latch && !h.pending);
         assert_eq!(h.cells.today_hk, 7, "the cells stand");

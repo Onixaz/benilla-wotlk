@@ -19,7 +19,7 @@ use bevy::prelude::*;
 
 use benilla_ui::script::ScriptValue;
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::char_select::ClientState;
 use benilla_session::net::{ClientCommand, EnteredWorldMessage, NetCommands};
 
@@ -380,7 +380,9 @@ fn publish(world: &mut World, id: u32) {
     let cue = benilla_ui::script::SoundRequest::KitName(TUTORIAL_POPUP_SOUND.to_string());
     crate::sound::ui::play_request(world, cue);
     let args = vec![ScriptValue::Int(i64::from(id) + 1)];
-    crate::ui::script::live::with_live_world(world, |s| s.fire_event("TUTORIAL_TRIGGER", args));
+    crate::ui_host::script::live::with_live_world(world, |s| {
+        s.fire_event("TUTORIAL_TRIGGER", args)
+    });
 }
 
 /// The flag setter (`0x530450`) at an exclusive step: no event, so at once.
@@ -401,7 +403,7 @@ pub(crate) fn queue_trigger(ui: &mut UiEvents, id: u32) {
 /// The trigger at its caller's step (`0x530840`): in turn after the events queued so far, or now
 /// with no event queue.
 pub(crate) fn trigger_at_step(world: &mut World, id: u32) {
-    crate::ui::script::live::in_turn(world, move |w| trigger_now(w, id));
+    crate::ui_host::script::live::in_turn(world, move |w| trigger_now(w, id));
 }
 
 const PLAYER_FLAGS_RESTING: u32 = 0x20;
@@ -426,7 +428,7 @@ pub(crate) fn rest_state_tutorial(state: u8) -> Option<u32> {
 pub(crate) fn swim_start(commands: &mut Commands) {
     commands.queue(|world: &mut World| {
         trigger_now(world, id::SWIMMING);
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     });
 }
 
@@ -589,7 +591,7 @@ mod tests {
             let mut ui = w.resource_mut::<UiEvents>();
             player_flags_watch(old, new, &mut ui);
         }
-        crate::ui::script::live::fire_handler_events(&mut w);
+        crate::ui_host::script::live::fire_handler_events(&mut w);
         assert_eq!(
             seen(&w),
             "30:nil:nil,31:1:nil",
@@ -710,7 +712,7 @@ mod tests {
         let (mut w, _rx) = world_with_vm(id::CHATTING);
         flag_now(&mut w, id::CHATTING);
         let read = |w: &mut World| {
-            crate::ui::script::live::with_live_world(w, |s| {
+            crate::ui_host::script::live::with_live_world(w, |s| {
                 s.eval::<String>(&format!(
                     "return tostring(IsTutorialFlagged({})) .. tostring(CanResetTutorials())",
                     id::CHATTING + 1
@@ -754,14 +756,14 @@ mod tests {
         let (mut w, _rx) = world_with_vm(id::WELCOME);
         w.init_resource::<UiEvents>();
         queue_world_enter(&mut w.resource_mut::<UiEvents>());
-        crate::ui::script::live::fire_handler_events(&mut w);
+        crate::ui_host::script::live::fire_handler_events(&mut w);
         let ids: Vec<String> = seen(&w)
             .split(',')
             .map(|e| e.split(':').next().unwrap_or_default().to_string())
             .collect();
         assert_eq!(ids, ["42", "2", "3", "1"]);
         queue_world_enter(&mut w.resource_mut::<UiEvents>());
-        crate::ui::script::live::fire_handler_events(&mut w);
+        crate::ui_host::script::live::fire_handler_events(&mut w);
         assert_eq!(
             seen(&w).split(',').count(),
             4,

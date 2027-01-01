@@ -5,7 +5,7 @@ use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
 use super::{dispatch, step, NetHandlerApp};
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{ControlFlag, GuidIndex, ObjectStore, SelfGuid};
 
 const ME: u64 = 0x7;

@@ -84,7 +84,7 @@ fn on_equipment_set_list(In(ev): In<SessionEvent>, world: &mut World) {
         actions.equipment_sets_listed = true;
     }
     let views: Vec<EquipmentSetView> = sets.iter().map(view).collect();
-    let held = crate::ui::script::live::with_live_world(world, move |script| {
+    let held = crate::ui_host::script::live::with_live_world(world, move |script| {
         script.set_equipment_set_list(views);
         held_sets(script)
     });
@@ -97,7 +97,7 @@ fn on_equipment_set_saved(In(ev): In<SessionEvent>, world: &mut World) {
         return;
     };
     debug!("net: equipment set {id} saved as {guid:#x}");
-    let held = crate::ui::script::live::with_live_world(world, |script| {
+    let held = crate::ui_host::script::live::with_live_world(world, |script| {
         script.equipment_set_saved(id, guid);
         held_sets(script)
     });
@@ -112,7 +112,7 @@ fn on_equipment_set_use_result(In(ev): In<SessionEvent>, world: &mut World) {
         return;
     };
     debug!("net: equipment set swap result {result}");
-    crate::ui::script::live::with_live_world(world, |script| {
+    crate::ui_host::script::live::with_live_world(world, |script| {
         script.equipment_set_use_result(result)
     });
 }

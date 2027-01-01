@@ -277,7 +277,7 @@ pub(crate) fn send(world: &mut World) {
         if let Some(unknown) = unknown {
             // `0x74e290`'s values, the filter read at the push (`0x74f95e`).
             let (args, passes) = (e.event_args(&unknown), log.store.passes(e));
-            crate::ui::script::live::with_live_world(world, |script| {
+            crate::ui_host::script::live::with_live_world(world, |script| {
                 if passes {
                     script.fire_event("COMBAT_LOG_EVENT", args.clone());
                 }

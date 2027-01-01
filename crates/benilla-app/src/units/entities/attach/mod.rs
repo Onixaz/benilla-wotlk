@@ -151,10 +151,10 @@ fn setup_skinned_instance(
 }
 
 /// Arm this instance's sequence clock: the [`benilla_world::rig_anim::AnimPlayer`] and
-/// [`ModelAnimations`], and the driver that picks the sequence ([`crate::world::go_anim::GoAnim`]
-/// for a state GameObject, `AnimDriver` for a unit). Armed with or without a rig: emitters,
-/// material loops and the GameObject state arm read the playing sequence even on a model whose
-/// bones never move.
+/// [`ModelAnimations`], and the driver that picks the sequence
+/// ([`crate::game_world::go_anim::GoAnim`] for a state GameObject, `AnimDriver` for a unit). Armed
+/// with or without a rig: emitters, material loops and the GameObject state arm read the playing
+/// sequence even on a model whose bones never move.
 fn arm_sequence_clock(
     commands: &mut Commands,
     entity: Entity,
@@ -190,7 +190,7 @@ fn arm_sequence_clock(
         EntityKind::GameObject if go_state_machine => {
             commands
                 .entity(entity)
-                .insert(crate::world::go_anim::GoAnim::default());
+                .insert(crate::game_world::go_anim::GoAnim::default());
         }
         // A loader-idle GameObject needs no driver: the idle is its whole animation.
         EntityKind::GameObject => {}
@@ -627,9 +627,9 @@ pub(super) fn attach_entity_visuals(
             // Whether a GameObject runs the open/close state machine; read once, so the rig and the
             // clock's driver agree.
             let go_state_machine = net.kind == EntityKind::GameObject
-                && stores
-                    .get(entity)
-                    .is_ok_and(|s| crate::world::go_anim::go_animates(s.0.gameobject_type_id()));
+                && stores.get(entity).is_ok_and(|s| {
+                    crate::game_world::go_anim::go_animates(s.0.gameobject_type_id())
+                });
             // Whether anything skins through the palette slot: not for a body that draws nothing.
             let skins = parts.iter().any(|p| p.skinned_mesh.is_some());
             let mut skin: Option<RigBuild> = match (net.kind, dm) {
@@ -1722,8 +1722,8 @@ pub(super) mod tests {
                     || e.contains::<benilla_world::interior::InteriorLit>()
                     || e.contains::<PendingAppearFade>()
                     || e.contains::<RenderFade>()
-                    || e.contains::<crate::ui::portrait::PortraitPart>()
-                    || e.contains::<crate::ui::portrait::PortraitBillboard>()),
+                    || e.contains::<crate::ui_host::portrait::PortraitPart>()
+                    || e.contains::<crate::ui_host::portrait::PortraitBillboard>()),
                 "no world scene's mark on a frame's part"
             );
         }
@@ -1748,10 +1748,10 @@ pub(super) mod tests {
             }),
             ("RenderFade", &world_parts, |e| e.contains::<RenderFade>()),
             ("PortraitPart", &world_parts, |e| {
-                e.contains::<crate::ui::portrait::PortraitPart>()
+                e.contains::<crate::ui_host::portrait::PortraitPart>()
             }),
             ("PortraitBillboard", &world_parts, |e| {
-                e.contains::<crate::ui::portrait::PortraitBillboard>()
+                e.contains::<crate::ui_host::portrait::PortraitBillboard>()
             }),
         ];
         for (mark, parts, has) in marks {
@@ -1763,7 +1763,7 @@ pub(super) mod tests {
         let root = world.entity(framed);
         assert!(root.contains::<VisualAttached>(), "built");
         assert!(
-            root.contains::<crate::ui::portrait::StageRig>(),
+            root.contains::<crate::ui_host::portrait::StageRig>(),
             "a stage's rig"
         );
         assert!(

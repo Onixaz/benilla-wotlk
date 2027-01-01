@@ -111,8 +111,8 @@ pub(crate) fn free_fly_hint() -> String {
 
 /// This crate's source directory on a dev build, `None` in a player build. The `cfg` must be real,
 /// not a runtime check: `env!("CARGO_MANIFEST_DIR")` names the build machine, and the literal must
-/// be absent from a player binary. Read by [`crate::ui::script`] for the live `assets/ui`, which
-/// are benilla's own files whoever the launcher is; the launcher's folder is
+/// be absent from a player binary. Read by [`crate::ui_host::script`] for the live `assets/ui`,
+/// which are benilla's own files whoever the launcher is; the launcher's folder is
 /// [`benilla_formats::project_folder`]. Held by [`tests::the_dev_plane_has_exactly_one_door`].
 pub(crate) fn dev_source_dir() -> Option<&'static std::path::Path> {
     #[cfg(feature = "dev")]

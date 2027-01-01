@@ -62,7 +62,7 @@ pub(super) struct Deck {
     pub(super) yaw: f32,
     pub(super) matrix: Matrix,
     /// Its hull, deck-local, which `0x74b5e0` tests; `None` for one whose model is not read.
-    pub(super) hull: Option<crate::world::transport::TransportHull>,
+    pub(super) hull: Option<crate::game_world::transport::TransportHull>,
 }
 
 /// The transports in the world this frame: the objects flagged one (`0x712f20`).
@@ -1426,7 +1426,7 @@ mod tests {
         deck_matrix, Asked, Deck, Driven, FallStart, Intent, MVec3, MoveBlock, PlayerUnit, Repicks,
         Unit,
     };
-    use crate::world::transport::TransportHull;
+    use crate::game_world::transport::TransportHull;
     use benilla_movement::flags as mf;
     use bevy::prelude::*;
 

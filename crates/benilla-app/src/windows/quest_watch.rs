@@ -10,7 +10,7 @@ use benilla_ui::script::{
 
 use crate::items::Items;
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::{UiEvents, UniqueSignals};
+use crate::ui_host::script::live::{UiEvents, UniqueSignals};
 use crate::windows::quest_log::QuestLog;
 use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
@@ -243,7 +243,7 @@ pub(crate) struct QuestView<'w, 's> {
     net: Option<Res<'w, NetCommands>>,
     /// The objectives' creature and GameObject names, and the header zones' top areas.
     names: Option<Res<'w, crate::units::names::NameCache>>,
-    gos: Option<Res<'w, crate::world::go_templates::GameObjectTemplates>>,
+    gos: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
     areas: Option<Res<'w, crate::sound::AreaSounds>>,
     /// The special item's inventory art (`0x70aa00`) and its link's suffix name (`0x61e3a0`).
     icons: Option<Res<'w, crate::units::entities::ItemDisplays>>,

@@ -107,9 +107,9 @@ pub(crate) enum PaintStep {
     WorldUpdate,
 }
 
-/// The drains after the layer update's walk, inside [`crate::ui::script::UiDrain`], each standing
-/// in for work 12340 runs in a call, each step with the open issue that moves it there: the
-/// movement idle's, then the frames above it, then the present's.
+/// The drains after the layer update's walk, inside [`crate::ui_host::script::UiDrain`], each
+/// standing in for work 12340 runs in a call, each step with the open issue that moves it there:
+/// the movement idle's, then the frames above it, then the present's.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LayerDrain {
     /// The pickup sounds of the loot takes made outside a window step (`0x58907f` in
@@ -195,8 +195,8 @@ pub(crate) enum StreamStep {
 /// frame's, the lowest, renders its callback (`0x4fb080` queues `0x4faf90` at `0x4fb0a1`), the
 /// world update and the world render under every other frame, whose strata build after it; then
 /// the loading screen's layer (z 9.0, `0x40aa83`) and the fading screen's (z 10.0, `0x5ed53e`),
-/// every layer drawn through the one quad pass ([`crate::ui::screen_layer`]). A step that moves a
-/// view or a node after the scene's animate sets what follows from it for its own entities
+/// every layer drawn through the one quad pass ([`crate::ui_host::screen_layer`]). A step that
+/// moves a view or a node after the scene's animate sets what follows from it for its own entities
 /// (`benilla_world::camera_step`, `benilla_world::rig_anim`), so each strata's writes draw in its
 /// paint as 12340's do.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -283,7 +283,7 @@ pub(crate) struct WorldFrameWork;
 /// slot. Its systems lend the `World` again around their own raises. A harness with no camera rig
 /// (a headless client ticking the stock UI) has no world view to hit-test, and skips it.
 pub(crate) fn run_world_frame_work(_: &mlua::Lua) {
-    crate::ui::script::safe_world::with_world(|world| {
+    crate::ui_host::script::safe_world::with_world(|world| {
         if world.contains_resource::<crate::player::CameraControl>() {
             let _ = world.try_run_schedule(WorldFrameWork);
         }
@@ -555,7 +555,9 @@ impl ClientTimer {
                 .get_non_send_resource::<benilla_ui::script::UiScript>()?
                 .ready_check_timer_due(),
             ClientTimer::DuelCountdown => crate::windows::duel::countdown_due(world),
-            ClientTimer::AreaTrigger => crate::world::area_trigger::area_trigger_timer_due(world),
+            ClientTimer::AreaTrigger => {
+                crate::game_world::area_trigger::area_trigger_timer_due(world)
+            }
             ClientTimer::AccountData => crate::host::account_data::save_timer_due(world),
         }
     }
@@ -565,7 +567,7 @@ impl ClientTimer {
         match self {
             ClientTimer::ReadyCheck => crate::windows::party::ready_check_timer(world),
             ClientTimer::DuelCountdown => crate::windows::duel::tick_countdown(world),
-            ClientTimer::AreaTrigger => crate::world::area_trigger::check_area_triggers(world),
+            ClientTimer::AreaTrigger => crate::game_world::area_trigger::check_area_triggers(world),
             ClientTimer::AccountData => crate::host::account_data::run_save_timer(world),
         }
     }
@@ -763,7 +765,7 @@ pub(crate) fn paint_tail_assets(app: &mut App, each: &impl PerAsset) {
     each.add::<benilla_world::clouds::CloudMaterial>(app);
     each.add::<benilla_world::sun::CelestialMaterial>(app);
     each.add::<benilla_world::sun::StarMaterial>(app);
-    each.add::<crate::ui::pass::UiQuadMaterial>(app);
+    each.add::<crate::ui_host::pass::UiQuadMaterial>(app);
 }
 
 /// Bevy's asset flush again at the present ([`flush_after_render`]).
@@ -1124,7 +1126,7 @@ pub(crate) fn map_post_sets(app: &mut App) {
                 crate::units::creature_anim::UnitPreAnimate
                     .after(benilla_world::schedule::SceneModels)
                     .before(bevy::app::AnimationSystems),
-                crate::world::go_anim::AnimKeyFire
+                crate::game_world::go_anim::AnimKeyFire
                     .after(benilla_world::rig_anim::advance_anim_clock),
                 crate::units::creature_anim::UnitKeyHandlers
                     .before(benilla_world::rig_anim::step_anim_players),
@@ -1135,8 +1137,8 @@ pub(crate) fn map_post_sets(app: &mut App) {
             // and called inside the advance (`0x832415`), so ahead of the animate. A unit's and a
             // GameObject's are called each at its model's place in the walk, on disjoint models;
             // the impacts' raise lends the whole World, so the GameObject's take theirs after it.
-            crate::world::go_anim::GoCompletion
-                .after(crate::world::go_anim::AnimKeyFire)
+            crate::game_world::go_anim::GoCompletion
+                .after(crate::game_world::go_anim::AnimKeyFire)
                 .after(crate::units::creature_anim::route_swing_impacts)
                 .before(benilla_world::rig_anim::step_anim_players)
                 .in_set(WorldWork::Scene),
@@ -1150,28 +1152,28 @@ pub(crate) fn map_post_sets(app: &mut App) {
             )
                 .in_set(RenderStep::World),
             // The panels' model frames after the world frame's world text and bubbles (`0x495461`).
-            crate::ui::portrait::ModelFrames
-                .after(crate::ui::pass::UiQuadAppend)
+            crate::ui_host::portrait::ModelFrames
+                .after(crate::ui_host::pass::UiQuadAppend)
                 .after(crate::units::chat_bubble::BubbleSet),
             crate::units::vplates::VPlateSet.in_set(RenderStep::UiBatches),
             (
-                crate::ui::pass::UiQuadAppend,
+                crate::ui_host::pass::UiQuadAppend,
                 crate::units::chat_bubble::BubbleSet,
-                crate::ui::portrait::GluePreviewFeed,
-                crate::ui::portrait::GlueUnitsPublish,
+                crate::ui_host::portrait::GluePreviewFeed,
+                crate::ui_host::portrait::GlueUnitsPublish,
             )
                 .in_set(RenderStep::UiRender),
             // The layers over the UI's, by z: the loading screen's (9.0), the fading screen's (10.0).
             (
                 crate::glue::loading_screen::LoadingCoverLayer,
-                crate::world::cinematic::FadeLayer,
+                crate::game_world::cinematic::FadeLayer,
             )
                 .chain()
                 .in_set(RenderStep::Layers),
             Probe::Read.in_set(RenderStep::Read),
             // The present: the glyph sheet's cells and its first insert, then the asset flush
             // that hands what the render changed to this frame's draw.
-            (crate::ui::text::GlyphSheetPublish, PresentFlush)
+            (crate::ui_host::text::GlyphSheetPublish, PresentFlush)
                 .chain()
                 .in_set(PostPaint::Present),
         ),
@@ -1181,7 +1183,7 @@ pub(crate) fn map_post_sets(app: &mut App) {
 /// Every set of `Update` into its slot. A set nested in another takes its parent's slot and is
 /// listed with it; `InWorldGated` is a run condition across slots, not a place.
 fn map_sets(app: &mut App) {
-    use crate::ui::script::{UiDrain, UiFeed, UiInput, UiPress};
+    use crate::ui_host::script::{UiDrain, UiFeed, UiInput, UiPress};
     use benilla_world::{lighting, liquid, skybox, view, weather};
     app.configure_sets(
         Update,
@@ -1192,7 +1194,7 @@ fn map_sets(app: &mut App) {
             (
                 UiPress,
                 crate::host::bindings::BindingSet,
-                crate::ui::script::PointerArbiter,
+                crate::ui_host::script::PointerArbiter,
                 Probe::Act,
             )
                 .in_set(GameLoop::Input),

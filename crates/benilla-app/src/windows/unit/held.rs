@@ -239,7 +239,7 @@ pub(crate) struct UnitLive<'w, 's> {
         crate::windows::arena::ArenaInstance<'w>,
         Option<Res<'w, crate::windows::arena::ArenaOpponents>>,
     ),
-    go_templates: Option<Res<'w, crate::world::go_templates::GameObjectTemplates>>,
+    go_templates: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
     items: Option<Res<'w, crate::items::Items>>,
     /// The active player's guid (`0x4d3790`).
     active: Option<Res<'w, benilla_session::net::SelfGuid>>,
@@ -794,7 +794,7 @@ mod tests {
     /// `src` evaluated with the world lent, as every call into Lua runs: the tokens resolve
     /// against it at the call.
     fn eval<T: mlua::FromLua>(app: &mut App, src: &str) -> T {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.eval(src).unwrap())
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.eval(src).unwrap())
             .expect("a VM")
     }
 
@@ -982,7 +982,7 @@ mod tests {
             guid: Some(A),
             ..Default::default()
         });
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.set_focus_guid(A));
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.set_focus_guid(A));
         app.update();
         for token in ["target", "focus"] {
             assert_eq!(name(&mut app, token).as_deref(), Some("Alia"), "{token}");
@@ -2045,7 +2045,7 @@ mod tests {
         // The colour table is `ReputationFrame.lua`'s; each row here answers its own index in `r`:
         // 2 is the stock red, 4 the stock yellow.
         let rows = "FACTION_BAR_COLORS = {} for i = 1, 8 do FACTION_BAR_COLORS[i] = { r = i } end";
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.run(&lua).expect("GameTooltip.lua");
             s.run(rows).expect("the colour rows");
         });

@@ -41,7 +41,7 @@ pub(super) fn seed_realm_list(world: &mut World, mut step: Local<u8>) {
     }
     match *step {
         0 => {
-            let asked = crate::ui::script::safe_world::lend(world, |s| {
+            let asked = crate::ui_host::script::safe_world::lend(world, |s| {
                 let s = super::glue_press::glue(Some(s))?;
                 if let Err(e) = s.run("RequestRealmList(1)") {
                     warn!("glue-realmlist: RequestRealmList raised: {e}");

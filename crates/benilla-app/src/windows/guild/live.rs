@@ -9,8 +9,8 @@ use bevy::prelude::*;
 
 use super::event_log::GuildEventLog;
 use super::{GuildCache, GuildState, GuildWaits, RecordWait};
+use crate::game_world::area::AreaTableRes;
 use crate::units::names::NameCache;
-use crate::world::area::AreaTableRes;
 use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 #[derive(SystemParam)]

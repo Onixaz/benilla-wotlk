@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use super::shapeshift_waiver_tests::{cast, refused, Rig, ASKED, ME, PET};
 use super::{SpellModifiers, OP_COST};
 use crate::items::Items;
-use crate::ui::script::live::with_world_view;
+use crate::ui_host::script::live::with_world_view;
 use crate::windows::action::usable_cache::{Pass, UsableRun};
 use crate::windows::action::ACTION_KIND_PET;
 use crate::windows::macros::MacroBoundSpells;
@@ -183,7 +183,7 @@ impl Bar {
         mods.set(false, MASKED, OP_COST, pct);
     }
 
-    fn view<R>(&mut self, f: impl FnOnce(&mut crate::ui::script::live::LiveView) -> R) -> R {
+    fn view<R>(&mut self, f: impl FnOnce(&mut crate::ui_host::script::live::LiveView) -> R) -> R {
         with_world_view(self.0.app.world_mut(), f)
     }
 

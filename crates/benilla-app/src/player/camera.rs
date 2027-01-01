@@ -875,7 +875,7 @@ pub(crate) fn vehicle_fade_alpha(fade: &VehicleFade, eye: Vec3, near_clip: f32) 
 }
 
 /// The camera rig's state: the zoom, the collided arm, the mouse-look session and the pose
-/// channels. `pub(crate)` so [`crate::ui::cursor`] can hide the cursor while looking.
+/// channels. `pub(crate)` so [`crate::ui_host::cursor`] can hide the cursor while looking.
 #[derive(Resource, Default)]
 pub(crate) struct CameraControl {
     /// Third-person orbit distance (yd), gliding toward `target_distance`.
@@ -1310,7 +1310,7 @@ fn publish_turn_or_action(world: &mut World) {
     else {
         return;
     };
-    crate::ui::script::safe_world::lend(world, |script| script.set_turn_or_action_held(turn));
+    crate::ui_host::script::safe_world::lend(world, |script| script.set_turn_or_action_held(turn));
 }
 
 /// A mouse button message as the world frame takes it, in the input pass as the message is taken
@@ -1350,11 +1350,11 @@ pub(crate) fn world_button(world: &mut World, button: MouseButton, down: bool, o
 /// the cursor (`0x519280` at `0x51fb37`), and repair mode returns to Point (`0x616270` at
 /// `0x51fb4b`). It sends nothing and consumes nothing (`0x51fb5a`): the press still turns the
 /// camera. A held payload or wrap reaches it only while the world frame holds the capture, as the
-/// game UI's filter takes such a press first ([`crate::ui::script::UiWalk::filter_mouse`]); a press
-/// another frame takes never reaches it.
+/// game UI's filter takes such a press first ([`crate::ui_host::script::UiWalk::filter_mouse`]); a
+/// press another frame takes never reaches it.
 pub(crate) fn world_right_press(world: &mut World) {
     crate::spell::targeting::cancel_targeting_on_right_press(world);
-    crate::ui::script::safe_world::lend(world, |s| {
+    crate::ui_host::script::safe_world::lend(world, |s| {
         if s.gift_wrap_armed().is_some() {
             s.clear_cursor_payload();
         }
@@ -1388,13 +1388,13 @@ pub(crate) fn arm_click_in_call(world: &mut World, right: bool) {
         return;
     }
     let inspecting = world
-        .get_resource::<crate::ui::script::InspectMode>()
+        .get_resource::<crate::ui_host::script::InspectMode>()
         .is_some_and(|i| i.enabled);
     if !right && inspecting {
         return;
     }
     let drop = world
-        .get_resource::<crate::ui::script::PlayerUiClickConsumed>()
+        .get_resource::<crate::ui_host::script::PlayerUiClickConsumed>()
         .is_some_and(|c| c.0);
     let now = world
         .get_resource::<crate::host::async_clock::InputEventTime>()
@@ -1461,7 +1461,7 @@ pub(crate) fn cursor_to_normal_in_call(world: &mut World) {
 /// [`cursor_to_normal_in_call`]'s system: a cursor the window already handed back stays put.
 fn cursor_to_normal(
     mut rig: ResMut<CameraControl>,
-    cinematic: Option<Res<crate::world::cinematic::Cinematic>>,
+    cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
     movie: Option<Res<crate::windows::movie::MoviePlaying>>,
     window: Single<(&mut Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
@@ -1554,8 +1554,9 @@ pub(crate) fn default_action_at(world: &mut World, now: u32) {
                 press.as_sky();
             }
             // The sky's click with a payload on entry (`0x5278d5`) never deselects (`0x5279c9`).
-            drop |= crate::ui::script::safe_world::lend(world, |s| s.cursor_payload().is_some())
-                .unwrap_or(false);
+            drop |=
+                crate::ui_host::script::safe_world::lend(world, |s| s.cursor_payload().is_some())
+                    .unwrap_or(false);
         }
         if drop {
             world.write_message(WorldDropClick);
@@ -1696,7 +1697,7 @@ pub(crate) fn engage_look_in_call(world: &mut World, turn: bool) {
 fn engage_in_call(
     In(turn): In<bool>,
     mut rig: ResMut<CameraControl>,
-    inspect: Option<Res<crate::ui::script::InspectMode>>,
+    inspect: Option<Res<crate::ui_host::script::InspectMode>>,
     window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
     if rig.look.is_some() {

@@ -43,7 +43,7 @@ fn on_left_world(
     In(ev): In<SessionEvent>,
     mut possess: ResMut<super::possess::PossessSpell>,
     owed: Option<ResMut<super::possess::WorldEntryPetStep>>,
-    ui: Option<ResMut<crate::ui::script::live::UiEvents>>,
+    ui: Option<ResMut<crate::ui_host::script::live::UiEvents>>,
 ) {
     if let SessionEvent::LoggedOut = ev {
         // The owed entry step is benilla's latch, dropped before the possess zero raises (`0x5d3360`).
@@ -61,7 +61,7 @@ fn on_session_end(
     mut list: ResMut<super::PetList>,
     mut possess: ResMut<super::possess::PossessSpell>,
     owed: Option<ResMut<super::possess::WorldEntryPetStep>>,
-    ui: Option<ResMut<crate::ui::script::live::UiEvents>>,
+    ui: Option<ResMut<crate::ui_host::script::live::UiEvents>>,
 ) {
     bar.clear();
     list.0.clear();
@@ -74,7 +74,7 @@ fn on_session_end(
 /// The world leave's possess zero (`0x5d3360`), firing `UPDATE_BONUS_ACTIONBAR` when one was held.
 fn drop_possess(
     possess: &mut super::possess::PossessSpell,
-    ui: Option<ResMut<crate::ui::script::live::UiEvents>>,
+    ui: Option<ResMut<crate::ui_host::script::live::UiEvents>>,
 ) {
     match ui {
         Some(mut ui) => super::possess::set_possess_spell(possess, 0, &mut ui),
@@ -90,7 +90,7 @@ fn on_spells(
     mut possess: ResMut<super::possess::PossessSpell>,
     combat: PetCombat,
     player: Query<&benilla_session::net::ObjectStore, With<benilla_session::net::SelfPlayer>>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     mods: Res<crate::spell::SpellModifiers>,
 ) {
     if let SessionEvent::PetSpells(spells) = ev {
@@ -159,7 +159,7 @@ pub(crate) fn set_pet_tail(
     possess: &mut super::possess::PossessSpell,
     held: Option<HeldPet>,
     dead: bool,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
 ) {
     let head = bar.spells.pet_guid != 0;
     if changed {
@@ -209,7 +209,7 @@ fn zero_pet_combo(world: &mut World) {
         .get_resource::<PetBar>()
         .map_or(0, crate::spell::combo::pet_info_pet);
     world.try_resource_scope(|world, mut combo: Mut<crate::spell::ComboPoints>| {
-        let mut ui = world.resource_mut::<crate::ui::script::live::UiEvents>();
+        let mut ui = world.resource_mut::<crate::ui_host::script::live::UiEvents>();
         crate::spell::combo::set_pet_combo(&mut combo, Default::default(), pet, &mut ui);
     });
 }
@@ -218,7 +218,7 @@ fn on_mode(
     In(ev): In<SessionEvent>,
     mut bar: ResMut<PetBar>,
     list: Res<super::PetList>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::PetMode(mode) = ev {
         if pet_mode(mode, list.head().unwrap_or(0), &mut bar) {
@@ -232,7 +232,7 @@ fn on_action_feedback(
     In(ev): In<SessionEvent>,
     catalog: Option<Res<Spells>>,
     mut bar: ResMut<PetBar>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::PetActionFeedback { reason, spell } = ev {
         let helpful = catalog
@@ -254,7 +254,7 @@ fn on_action_feedback(
                 let ran = world.run_system_cached_with(
                     |In(spell): In<u32>,
                      mut bar: ResMut<PetBar>,
-                     mut ui: ResMut<crate::ui::script::live::UiEvents>| {
+                     mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
                         pet_refund_start(&mut bar, spell, &mut ui);
                     },
                     spell,
@@ -266,7 +266,7 @@ fn on_action_feedback(
 }
 
 /// The pet history's start-cooldown refund (`0x804780`): the spellbook's flush when a record matched (`0x80476d`), then the pet bar's (`0x804792`).
-fn pet_refund_start(bar: &mut PetBar, spell: u32, ui: &mut crate::ui::script::live::UiEvents) {
+fn pet_refund_start(bar: &mut PetBar, spell: u32, ui: &mut crate::ui_host::script::live::UiEvents) {
     if bar.cooldowns.clear_gcd(spell, Instant::now()) {
         crate::windows::action::signals::spellbook(ui);
     }
@@ -277,7 +277,7 @@ fn pet_refund_start(bar: &mut PetBar, spell: u32, ui: &mut crate::ui::script::li
 fn on_cast_failed(
     In(ev): In<SessionEvent>,
     mut bar: ResMut<super::PetBar>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::PetCastFailed {
         cast_count,
@@ -303,10 +303,10 @@ fn pet_cast_end(world: &mut World, spell_id: u32, cast_count: u8, reason: u8, wi
         },
         (spell_id, cast_count, wire_reason),
     );
-    let Some(pet) = crate::ui::script_calls::step_ran(ran).flatten() else {
+    let Some(pet) = crate::ui_host::script_calls::step_ran(ran).flatten() else {
         return;
     };
-    let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() else {
+    let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() else {
         return;
     };
     ui.cast_edge(crate::windows::cast::CastBarEdge::Failed {
@@ -337,7 +337,8 @@ fn pet_cast_end(world: &mut World, spell_id: u32, cast_count: u8, reason: u8, wi
             pending.release(spell_id, cast_count);
         }
         if owned && cast_count != 0 {
-            if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+            if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>()
+            {
                 crate::windows::action::signals::selection(&mut ui);
             }
         }
@@ -400,14 +401,20 @@ impl PetCastEnd<'_, '_> {
     }
 }
 
-fn on_tame_failure(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::live::UiEvents>) {
+fn on_tame_failure(
+    In(ev): In<SessionEvent>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
+) {
     if let SessionEvent::PetTameFailure { reason } = ev {
         crate::windows::action::show_in_turn(&mut ui, "ui_pet", tame_failure_line(reason));
     }
 }
 
 /// `SMSG_PET_NAME_INVALID` (`0x6e2fb1`): the name error (`0x6e2fc0`), then with declined forms `PET_FORCE_NAME_DECLENSION` (`0x6e303d`); `SMSG_PET_BROKEN`'s line.
-fn on_refusal_line(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::live::UiEvents>) {
+fn on_refusal_line(
+    In(ev): In<SessionEvent>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
+) {
     use benilla_ui::script::ScriptValue;
     match ev {
         SessionEvent::PetNameInvalid {
@@ -457,7 +464,7 @@ fn on_dismiss_sound(In(ev): In<SessionEvent>, mut sounds: MessageWriter<PetDismi
 fn on_spell_line(
     In(ev): In<SessionEvent>,
     catalog: Option<Res<Spells>>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let line = match ev {
         SessionEvent::PetLearnedSpell { spell_id } => {
@@ -474,7 +481,7 @@ fn on_spell_line(
 }
 
 /// `SMSG_PET_RENAMEABLE` (`0x5d3140`): `PET_RENAMEABLE`, which the stock `PetFrame` answers with the `RENAME_PET` popup (`0x5d3147`).
-fn on_renameable(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::live::UiEvents>) {
+fn on_renameable(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_host::script::live::UiEvents>) {
     if let SessionEvent::PetRenameable = ev {
         debug!("net: pet renameable");
         ui.fire("PET_RENAMEABLE", Vec::new());
@@ -806,7 +813,7 @@ mod tests {
         let mut bar = PetBar::default();
         let mut list = super::super::PetList::default();
         let mut possess = super::super::possess::PossessSpell::default();
-        let mut ui = crate::ui::script::live::UiEvents::default();
+        let mut ui = crate::ui_host::script::live::UiEvents::default();
         let mut set = |bar: &mut PetBar, guid, in_combat: Option<bool>| {
             let changed = pet_spells(a_bar(guid), None, &Default::default(), bar, &mut list);
             let held = in_combat.map(|in_combat| HeldPet {
@@ -1005,7 +1012,7 @@ mod tests {
         let mut bar = PetBar::default();
         let mut list = super::super::PetList::default();
         let mut possess = super::super::possess::PossessSpell::default();
-        let mut ui = crate::ui::script::live::UiEvents::default();
+        let mut ui = crate::ui_host::script::live::UiEvents::default();
         let changed = pet_spells(a_bar(0x2A), None, &Default::default(), &mut bar, &mut list);
         set_pet_tail(changed, &mut bar, &mut possess, None, false, &mut ui);
         bar.attacking = true;
@@ -1039,7 +1046,7 @@ mod tests {
         let mut bar = PetBar::default();
         let mut list = super::super::PetList::default();
         let mut possess = super::super::possess::PossessSpell::default();
-        let mut ui = crate::ui::script::live::UiEvents::default();
+        let mut ui = crate::ui_host::script::live::UiEvents::default();
         let changed = pet_spells(a_bar(0x2A), None, &Default::default(), &mut bar, &mut list);
         set_pet_tail(changed, &mut bar, &mut possess, None, true, &mut ui);
         // The pet's talent tabs follow its family between the combat tests and `UNIT_PET` (`0x5d6aa0`).
@@ -1047,7 +1054,7 @@ mod tests {
             ui.names(),
             ["<world>", "UNIT_PET", "<world>", "RAISED_AS_GHOUL"]
         );
-        let mut ui = crate::ui::script::live::UiEvents::default();
+        let mut ui = crate::ui_host::script::live::UiEvents::default();
         let changed = pet_spells(
             PetSpells::default(),
             None,
@@ -1068,7 +1075,7 @@ mod tests {
                 "<clear cursor>"
             ]
         );
-        let mut ui = crate::ui::script::live::UiEvents::default();
+        let mut ui = crate::ui_host::script::live::UiEvents::default();
         let changed = pet_spells(a_bar(0x2B), None, &Default::default(), &mut bar, &mut list);
         set_pet_tail(changed, &mut bar, &mut possess, None, false, &mut ui);
         assert_eq!(ui.names(), ["<world>", "UNIT_PET", "<world>"]);
@@ -1082,7 +1089,7 @@ mod tests {
         const GROWL: u32 = 2649;
         let mut world = World::new();
         world.init_resource::<PetBar>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<GuidIndex>();
         world.init_resource::<crate::units::creature_anim::PlaySeq>();
         world.init_resource::<Messages<crate::units::creature_anim::CastEvent>>();
@@ -1116,18 +1123,18 @@ mod tests {
         world.run_system_once_with(on_cast_failed, failed).unwrap();
         assert_eq!(
             world
-                .resource::<crate::ui::script::live::UiEvents>()
+                .resource::<crate::ui_host::script::live::UiEvents>()
                 .names(),
             ["PET_BAR_UPDATE_COOLDOWN", "<cast edge>", "<world>"],
             "the refund, the line, then the display's tail after the line's listeners"
         );
         // The tail: the pet's end edge, then the release, the record standing until then.
         world
-            .resource_mut::<crate::ui::script::live::UiEvents>()
+            .resource_mut::<crate::ui_host::script::live::UiEvents>()
             .set_aside();
         pet_cast_end(&mut world, GROWL, 3, 0x5F, 0x5F);
         let edges = world
-            .resource::<crate::ui::script::live::UiEvents>()
+            .resource::<crate::ui_host::script::live::UiEvents>()
             .cast_edges();
         assert!(
             matches!(
@@ -1147,7 +1154,7 @@ mod tests {
                 .is_some(),
             "the record stands while the line's and the end's listeners run"
         );
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert!(world
             .resource::<crate::spell::PendingCast>()
             .find(GROWL, 3)
@@ -1161,7 +1168,7 @@ mod tests {
         const CHARMED: u64 = 0xF130_0000_0000_0077;
         const GROWL: u32 = 2649;
         let mut world = World::new();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<GuidIndex>();
         world.init_resource::<crate::units::creature_anim::PlaySeq>();
         world.init_resource::<Messages<crate::units::creature_anim::CastEvent>>();
@@ -1188,7 +1195,7 @@ mod tests {
         world.insert_resource(pending);
         pet_cast_end(&mut world, GROWL, 3, 0x5F, 0x5F);
         let edges = world
-            .resource::<crate::ui::script::live::UiEvents>()
+            .resource::<crate::ui_host::script::live::UiEvents>()
             .cast_edges();
         assert!(
             matches!(
@@ -1293,7 +1300,7 @@ mod tests {
 
         let run = |caster: u64, cast_count: u8| {
             let mut world = World::new();
-            world.init_resource::<crate::ui::script::live::UiEvents>();
+            world.init_resource::<crate::ui_host::script::live::UiEvents>();
             world.init_resource::<GuidIndex>();
             world.init_resource::<crate::units::creature_anim::PlaySeq>();
             world.init_resource::<Messages<crate::units::creature_anim::CastEvent>>();
@@ -1319,13 +1326,13 @@ mod tests {
             });
             world.insert_resource(pending);
             pet_cast_end(&mut world, GROWL, cast_count, 0x5F, 0x5F);
-            crate::ui::script::live::UiEvents::run_steps(&mut world);
+            crate::ui_host::script::live::UiEvents::run_steps(&mut world);
             let released = world
                 .resource::<crate::spell::PendingCast>()
                 .find(GROWL, cast_count)
                 .is_none();
             let names = world
-                .resource::<crate::ui::script::live::UiEvents>()
+                .resource::<crate::ui_host::script::live::UiEvents>()
                 .names();
             (released, names)
         };

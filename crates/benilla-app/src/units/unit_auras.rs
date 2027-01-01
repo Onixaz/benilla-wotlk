@@ -327,7 +327,7 @@ type OwnAuraWatch<'w> = (
     Option<Res<'w, crate::windows::action::usable_cache::UsableCaches>>,
     Option<Res<'w, crate::windows::spellbook::SpellBook>>,
     Option<ResMut<'w, TrackingSpell>>,
-    Option<ResMut<'w, crate::ui::script::live::UiEvents>>,
+    Option<ResMut<'w, crate::ui_host::script::live::UiEvents>>,
     Option<ResMut<'w, crate::units::entities::seen_as::CreatureVision>>,
     Option<ResMut<'w, Messages<crate::units::entities::seen_as::VisionMoved>>>,
 );
@@ -516,7 +516,7 @@ fn on_aura_update(
     // frame's flush (`0x72fde8` -> `0x6143f0`).
     if let Some(ui) = ui.as_mut() {
         ui.world(move |world| {
-            crate::ui::script::live::queue_unit_signal(world, unit, "UNIT_AURA");
+            crate::ui_host::script::live::queue_unit_signal(world, unit, "UNIT_AURA");
         });
     }
 }

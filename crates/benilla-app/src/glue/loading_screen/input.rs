@@ -16,8 +16,8 @@
 //! Taken: the button planes ([`swallow`]), the raw message queues, the mouse accumulators, and the
 //! window's cursor position, blanked so every hit-test takes its pointer-outside-the-window path
 //! ([`CoveredPointer`]). Not taken: synthetic probe input, written in `Update` or ordered after
-//! [`CoverInput`]. The cursor art (the plain arrow) lives in [`crate::ui::cursor`]. There is no dev
-//! exemption; a stuck load is diagnosed by [`super::WAIT_LOG_AFTER`].
+//! [`CoverInput`]. The cursor art (the plain arrow) lives in [`crate::ui_host::cursor`]. There is
+//! no dev exemption; a stuck load is diagnosed by [`super::WAIT_LOG_AFTER`].
 
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::{

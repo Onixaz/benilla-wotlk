@@ -10,7 +10,7 @@ use super::{LootLatch, LootState};
 use crate::items::pending_item_ops::PendingItemOps;
 use crate::items::RecordWaits;
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::action::signals::SignalSink;
 use benilla_session::net::{ClientCommand, NetCommands};
 use benilla_ui::frames::action::errors::UiError;
@@ -50,7 +50,7 @@ fn on_response(In(ev): In<SessionEvent>, world: &mut World) {
         return;
     }
     crate::target::setter_step(world, |world| {
-        crate::ui::script_calls::step_ran(world.run_system_cached_with(response_step, ev));
+        crate::ui_host::script_calls::step_ran(world.run_system_cached_with(response_step, ev));
     });
 }
 
@@ -172,7 +172,7 @@ fn on_slot_changed(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
 fn on_money_notify(
     In(ev): In<SessionEvent>,
     script: Option<NonSend<benilla_ui::script::UiScript>>,
-    mut chat: ResMut<crate::ui::script::live::UiEvents>,
+    mut chat: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::LootMoneyNotify { amount, solo } = ev {
         let get = |key: &str| {
@@ -503,7 +503,7 @@ mod tests {
         );
     }
 
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
 
     #[test]
     fn fish_verdict_keys_resolve_in_the_real_global_strings() {
@@ -812,7 +812,7 @@ mod tests {
                 },
             )
             .expect("the handler runs as a one-shot system");
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert_eq!(world.resource::<LootState>().items.len(), 18);
     }
 
@@ -904,7 +904,7 @@ mod tests {
             .resource_mut::<LootState>()
             .open_for_test(LOCKBOX, 1, 0, Vec::new());
         release(&mut world, LOCKBOX, 1);
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert!(
             !world.resource::<PendingItemOps>().is_locked(LOCKBOX),
             "the lockbox is no longer grey and locked"
@@ -918,7 +918,7 @@ mod tests {
             .resource_mut::<LootState>()
             .open_for_test(LOCKBOX, 1, 0, Vec::new());
         release(&mut world, CORPSE, 1);
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert!(world.resource::<PendingItemOps>().is_locked(LOCKBOX));
         assert!(world.resource::<UiEvents>().is_empty());
     }
@@ -959,7 +959,7 @@ mod tests {
         assert_eq!(world.resource::<LootState>().source(), None);
         assert_eq!(world.resource::<LootLatch>().0, None);
         assert!(rx.try_recv().is_err(), "the server's release is not echoed");
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         let asked: Vec<u64> = world
             .resource_mut::<bevy::ecs::message::Messages<crate::target::DeselectGuid>>()
             .drain()
@@ -969,7 +969,7 @@ mod tests {
 
         // A second release finds nothing open and asks nothing.
         release(&mut world, CORPSE, 1);
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert!(world
             .resource_mut::<bevy::ecs::message::Messages<crate::target::DeselectGuid>>()
             .drain()
@@ -1014,7 +1014,7 @@ mod tests {
                     open(&mut world);
                 }
                 step(&mut world);
-                crate::ui::script::live::fire_handler_events(&mut world);
+                crate::ui_host::script::live::fire_handler_events(&mut world);
                 let told = world.get::<RepickCue>(me).is_some();
                 let cleared = world.resource::<LootLatch>().0.is_none();
                 // The inventory failure's own re-pick asks for no window (`0x6e3240`).
@@ -1157,7 +1157,7 @@ mod tests {
                 },
             )
             .expect("the handler runs as a one-shot system");
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
 
     /// The selection set on the looted unit's guid.
@@ -1341,7 +1341,7 @@ mod tests {
 
     /// [`tabbed_world`] under the stock UI, with the unit feed and both creatures named.
     fn stock_app() -> App {
-        let s = crate::ui::script::test_ui::stock_ui(1024.0, 768.0);
+        let s = crate::ui_host::script::test_ui::stock_ui(1024.0, 768.0);
 
         let mut app = App::new();
         seat_tabbed(app.world_mut());
@@ -1374,9 +1374,9 @@ mod tests {
             .init_resource::<crate::windows::guild::GuildState>()
             .init_resource::<crate::windows::guild::GuildCache>()
             .insert_non_send_resource(s);
-        app.init_resource::<crate::ui::script::live::UiEvents>()
+        app.init_resource::<crate::ui_host::script::live::UiEvents>()
             .add_message::<benilla_session::net::FieldChanged>()
-            .add_systems(Update, crate::ui::script::live::fire_handler_events);
+            .add_systems(Update, crate::ui_host::script::live::fire_handler_events);
         app
     }
 
@@ -1588,7 +1588,7 @@ mod tests {
                 },
             )
             .expect("the handler runs as a one-shot system");
-        crate::ui::script::live::fire_handler_events(app.world_mut());
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
         app.update();
         let sent: Vec<_> = rx.try_iter().collect();
         assert!(
@@ -1745,7 +1745,7 @@ mod tests {
             world.resource::<UiEvents>().names(),
             ["<world>", "<world>", "<world>", "<world>"]
         );
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert!(!world.resource::<PendingItemOps>().is_locked(LOCKBOX));
     }
 

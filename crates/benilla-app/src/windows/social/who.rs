@@ -8,10 +8,10 @@ use benilla_ui::frames::social::who::{gendered, WhoNames};
 use bevy::prelude::*;
 
 use super::Friend;
+use crate::game_world::area::AreaTableRes;
 use crate::host::chr_classes::ChrClassTable;
 use crate::units::entities::CharCreate;
 use crate::units::names::NameCache;
-use crate::world::area::AreaTableRes;
 
 /// The three tables out of the `World`.
 pub(super) fn with_names<R>(world: &World, unknown: String, f: impl FnOnce(&WhoNames) -> R) -> R {

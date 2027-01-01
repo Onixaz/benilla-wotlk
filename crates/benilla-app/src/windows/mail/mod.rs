@@ -22,7 +22,7 @@ use benilla_ui::script::{
 
 use crate::items::{Items, RecordWait, RecordWaits};
 use crate::net::Objects;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::entities::ItemDisplays;
 use crate::units::names::NameCache;
 use crate::windows::session::NpcSession;
@@ -238,7 +238,7 @@ impl NpcSession for MailOpen {
 /// The mailbox open (`0x56da60`, `0x56dbc0`): the interact target set on the mailbox first (`0x56da67`, `0x56dbe2`), whose interaction close takes the window bound to the old one, then in its turn the mailbox stored, the form reset and `MAIL_SHOW`.
 pub(crate) fn talk_to_mailbox(world: &mut World, mailbox: u64) {
     crate::windows::session::set_interact_target(world, mailbox);
-    crate::ui::script::live::in_turn(world, move |w| {
+    crate::ui_host::script::live::in_turn(world, move |w| {
         if let Some(mut mail) = w.get_resource_mut::<MailOpen>() {
             mail.mailbox = Some(mailbox);
         }
@@ -310,7 +310,7 @@ pub(crate) fn send_query_next_mail_time_on_enter(
         mail.enter_world();
         if let Some(mut ui) = ui {
             ui.write(UiScript::mail_enter_world);
-            ecs.queue(crate::ui::script::live::fire_handler_events);
+            ecs.queue(crate::ui_host::script::live::fire_handler_events);
         }
         if let (Some(catalog), Some(items)) = (catalog.as_deref(), items.as_deref()) {
             for row in catalog.0.rows() {
@@ -366,7 +366,7 @@ fn update_pending_mail(world: &mut World) {
     let delta_secs = world.resource::<Time>().delta_secs();
     for part in 0..pending::STEP_PARTS {
         if world.resource_mut::<MailPending>().step(part, delta_secs) {
-            crate::ui::script::safe_world::raise(world, "UPDATE_PENDING_MAIL", Vec::new());
+            crate::ui_host::script::safe_world::raise(world, "UPDATE_PENDING_MAIL", Vec::new());
         }
     }
 }
@@ -454,11 +454,11 @@ pub(crate) struct MailLookups<'w, 's> {
     packages: Option<Res<'w, Packages>>,
     templates: Option<Res<'w, MailTemplates>>,
     names: Res<'w, NameCache>,
-    go_templates: Res<'w, crate::world::go_templates::GameObjectTemplates>,
+    go_templates: Res<'w, crate::game_world::go_templates::GameObjectTemplates>,
     houses: Option<Res<'w, crate::windows::auction::AuctionHouses>>,
     props: Option<Res<'w, crate::items::RandomProperties>>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
-    states: Res<'w, crate::world::world_state::WorldStates>,
+    states: Res<'w, crate::game_world::world_state::WorldStates>,
     commands: Res<'w, NetCommands>,
     objects: Objects<'w, 's>,
     self_q: Query<
@@ -603,7 +603,7 @@ impl MailLookups<'_, '_> {
         &self,
         row: &mut MailRow,
         get_text: &dyn Fn(&str) -> Option<String>,
-        filter: &mut crate::ui::text_filter::ChatTextFilter,
+        filter: &mut crate::ui_host::text_filter::ChatTextFilter,
     ) {
         if row.entry.message_type == mail_message_type::CALENDAR {
             if let Some((head, title)) = row.entry.subject.split_once(':') {
@@ -629,7 +629,7 @@ impl MailLookups<'_, '_> {
     fn resolve_row(
         &self,
         row: &MailRow,
-        macros: &crate::ui::npc_text::MacroContext,
+        macros: &crate::ui_host::npc_text::MacroContext,
         get_text: &dyn Fn(&str) -> Option<String>,
         military: bool,
         social: Option<&crate::windows::social::SocialState>,
@@ -700,7 +700,7 @@ impl MailLookups<'_, '_> {
         let has_letter = !e.body.is_empty() || e.mail_template_id != 0;
         let body_filtered = !e.body.is_empty() && e.message_type == mail_message_type::NORMAL;
         let body = if e.body.is_empty() {
-            template.map(|t| crate::ui::npc_text::substitute(&t.body, macros))
+            template.map(|t| crate::ui_host::npc_text::substitute(&t.body, macros))
         } else {
             match e.message_type {
                 mail_message_type::AUCTION => None,
@@ -733,7 +733,7 @@ impl MailLookups<'_, '_> {
                         )
                     }))
                 }
-                _ => Some(crate::ui::npc_text::substitute(&e.body, macros)),
+                _ => Some(crate::ui_host::npc_text::substitute(&e.body, macros)),
             }
         };
         let takeable = !(!has_letter
@@ -1016,12 +1016,12 @@ impl MailLive<'_, '_> {
         let (resolved, misses) = {
             let row = self.mail.rows.get(index)?;
             // `None` until the player is named; a letter body re-substitutes when it lands.
-            let subject = crate::ui::npc_text::player_identity(
+            let subject = crate::ui_host::npc_text::player_identity(
                 &self.look.self_q,
                 &self.look.names,
                 &self.look.commands,
             );
-            let macros = crate::ui::npc_text::MacroContext {
+            let macros = crate::ui_host::npc_text::MacroContext {
                 subject: subject.as_ref(),
                 states: &self.look.states,
                 achievement: None,

@@ -8,7 +8,7 @@ use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
 use crate::game_loop::RenderStep;
-use crate::ui::portrait::PetDollBooth;
+use crate::ui_host::portrait::PetDollBooth;
 use crate::windows::pet::PetUnit;
 
 pub(crate) struct UiPetDollPlugin;
@@ -20,7 +20,7 @@ impl Plugin for UiPetDollPlugin {
             PostUpdate,
             sync_pet_booth
                 .in_set(RenderStep::UiRender)
-                .run_if(crate::ui::script::ingame_ui_up),
+                .run_if(crate::ui_host::script::ingame_ui_up),
         );
     }
 }

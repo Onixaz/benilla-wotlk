@@ -6,7 +6,7 @@ use benilla_formats::{SpellCatalog, SummonPropertiesCatalog, SUMMON_CONTROL_POSS
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::PossessView;
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::unit_auras::UnitAuras;
 
 /// The aura types that make an aura's spell the possess spell (`0x5d63a7`-`0x5d63c4`):
@@ -104,7 +104,7 @@ fn run_step(world: &mut World, me: Option<Entity>) {
         warn!("ui_pet: the world entry's pet setter did not run: {e}");
     }
     // The setter's events fire before the ask's lookup runs (`0x5d6e6d` before `0x5d6ede`).
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     let gated = me.is_some_and(|me| {
         world
             .get::<benilla_session::net::ObjectStore>(me)
@@ -124,7 +124,7 @@ fn run_step(world: &mut World, me: Option<Entity>) {
             warn!("ui_pet: the world entry's possess lookup did not run: {e}");
         }
     }
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// The setter with no pet (`0x5d6e6d`), ahead of the ask's gate: the cached guid, the list and the expiry empty (`0x5d6932`, `0x5d6943`, `0x5d6a29`) and the tail runs; the words and cooldowns stay for the next `SMSG_PET_SPELLS` (`0x5d6ba0`).
@@ -149,7 +149,7 @@ pub(super) fn world_entry_clear(
 type OurPossessRead = (
     &'static benilla_session::net::ObjectStore,
     Option<&'static UnitAuras>,
-    Option<&'static crate::world::transport::TransportRider>,
+    Option<&'static crate::game_world::transport::TransportRider>,
 );
 
 fn world_entry_lookup(

@@ -538,13 +538,13 @@ impl SpellTargeting {
 /// The rotate-placement arm, for a targeting spell with effect 81 (`0x80d865`, read by `0x7fd7f0`
 /// at `0x51fb15`), is not built.
 pub(crate) fn cancel_targeting_on_right_press(world: &mut World) {
-    crate::ui::script_calls::raising_step(world, cancel_targeting_on_right_press_body);
+    crate::ui_host::script_calls::raising_step(world, cancel_targeting_on_right_press_body);
 }
 
 /// [`cancel_targeting_on_right_press`]'s body: what it raises fires as the step returns.
 fn cancel_targeting_on_right_press_body(
     targeting: Option<ResMut<SpellTargeting>>,
-    ui: Option<ResMut<crate::ui::script::live::UiEvents>>,
+    ui: Option<ResMut<crate::ui_host::script::live::UiEvents>>,
 ) {
     let Some(mut targeting) = targeting.filter(|t| t.active()) else {
         return;
@@ -567,12 +567,12 @@ pub(crate) fn stop_targeting_in_world(world: &mut World) {
     if edges.is_empty() {
         return;
     }
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         for edge in edges {
             ui.cast_edge(edge);
         }
     }
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// Run `call`, a verb that acts on `[0xd3f4e4]`, on a stopped cursor's record when it is made inside that cursor's end, as 12340's record is still set there (`0x7fee2c` before `0x7fee85`): `SpellTargetUnit` (`0x80dc43`), `SpellTargetItem` (`0x8007f5`) and `UseInventoryItem` (`0x5e8ab2`, `0x5e8ac9`).
@@ -622,13 +622,13 @@ pub(crate) fn publish_picks_self(
 /// The cursor's click on a unit (`0x80bc80` with the unit, 0) as the selection setter makes it in
 /// place of its write (`0x524ce9`): the target bind's unit arm, its edges fired at its step.
 pub(crate) fn click_unit_in_world(world: &mut World, entity: Entity, guid: u64) {
-    crate::ui::script_calls::press_step(world, click_unit_step, (entity, guid));
+    crate::ui_host::script_calls::press_step(world, click_unit_step, (entity, guid));
 }
 
 fn click_unit_step(
     In((entity, guid)): In<(Entity, u64)>,
     checks: BindChecks,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     mut ladder: crate::spell::CastLadder,
 ) {
     if !ladder.ground.active() {
@@ -640,7 +640,7 @@ fn click_unit_step(
 
 /// [`click_unit_in_world`] for a GameObject or corpse (`0x80bc80`); other kinds are left alone.
 pub(crate) fn click_object_in_world(world: &mut World, entity: Entity) {
-    crate::ui::script_calls::press_step(world, click_object_step, entity);
+    crate::ui_host::script_calls::press_step(world, click_object_step, entity);
 }
 
 fn click_object_step(
@@ -650,7 +650,7 @@ fn click_object_step(
         &benilla_session::net::NetEntity,
     )>,
     checks: BindChecks,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     mut ladder: crate::spell::CastLadder,
 ) {
     let Ok((guid, net)) = kinds.get(entity) else {
@@ -741,7 +741,7 @@ fn merge(
     ladder.commit_targeted(spell_id, commit, bound);
 }
 
-/// The targeting cursor's script calls, applied in call order by [`crate::ui::script_calls`].
+/// The targeting cursor's script calls, applied in call order by [`crate::ui_host::script_calls`].
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ScriptCursor<'w, 's> {
     tokens: crate::windows::unit::UnitTokens<'w, 's>,
@@ -917,8 +917,8 @@ mod tests {
         // The refusal's end (`0x808200` -> `0x7fecc0`) runs its cast edge against these.
         world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
         world.init_resource::<crate::windows::cast::UnitCasts>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
-        world.init_resource::<crate::ui::script::UiClock>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::UiClock>();
         world.init_resource::<crate::units::names::NameCache>();
         let mut spells = crate::windows::action::Spells::empty_for_tests();
         let row5 = |attributes_ex| benilla_formats::SpellDisplay {
@@ -1017,7 +1017,7 @@ mod tests {
 
     /// Queue `SpellTargetUnit(token)` in the VM, then apply it.
     fn spell_target_unit(world: &mut World, token: &str) {
-        crate::ui::script::live::with_live_world(world, |s| {
+        crate::ui_host::script::live::with_live_world(world, |s| {
             s.run(&format!("SpellTargetUnit({token:?})"))
         })
         .expect("a VM")
@@ -1041,7 +1041,7 @@ mod tests {
         for edge in refused {
             crate::windows::cast::apply_edge(world, edge);
         }
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
         crate::windows::action::take_refusals(world)
     }
 
@@ -1454,7 +1454,7 @@ mod tests {
                     ..Default::default()
                 },
             );
-            crate::ui::script::live::with_live_world(&mut world, |s| {
+            crate::ui_host::script::live::with_live_world(&mut world, |s| {
                 s.eval::<bool>(&format!("return SpellCanTargetUnit({token:?}) == 1"))
             })
             .expect("a VM")
@@ -1643,7 +1643,7 @@ mod tests {
 
             // The hover verdict.
             publish_guids(&mut world);
-            let hover = crate::ui::script::live::with_live_world(&mut world, |s| {
+            let hover = crate::ui_host::script::live::with_live_world(&mut world, |s| {
                 s.eval::<bool>(&format!("return SpellCanTargetUnit({token:?}) == 1"))
             })
             .expect("a VM")
@@ -1884,7 +1884,7 @@ mod tests {
 
                 // The hover verdict.
                 publish_guids(&mut world);
-                let hover = crate::ui::script::live::with_live_world(&mut world, |s| {
+                let hover = crate::ui_host::script::live::with_live_world(&mut world, |s| {
                     s.eval::<bool>(&format!("return SpellCanTargetUnit({token:?}) == 1"))
                 })
                 .expect("a VM")
@@ -1936,7 +1936,7 @@ mod tests {
             let (mut world, _rx, _) = unit_world(distance);
             arm(&mut world, spell, 0x0002);
             publish_guids(&mut world);
-            crate::ui::script::live::with_live_world(&mut world, |s| {
+            crate::ui_host::script::live::with_live_world(&mut world, |s| {
                 s.eval::<bool>(&format!("return SpellCanTargetUnit({token:?}) == 1"))
             })
             .expect("a VM")
@@ -2054,7 +2054,7 @@ mod tests {
     /// The right press stops the cursor and signals inside its step, before any later system.
     #[test]
     fn the_right_press_signals_the_stop_inside_its_step() {
-        let mut rig = crate::ui::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
             &["CURRENT_SPELL_CAST_CHANGED"],
             "SpellIsTargeting()",
         );

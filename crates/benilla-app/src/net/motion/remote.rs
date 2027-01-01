@@ -698,7 +698,7 @@ pub(in crate::net) fn apply_move(
     rm: &mut RemoteMotion,
     now_ms: f64,
     commands: &mut Commands,
-    rider: Option<&crate::world::transport::TransportRider>,
+    rider: Option<&crate::game_world::transport::TransportRider>,
     ran: bool,
 ) {
     use crate::units::creature_anim::move_flags::FALLING;
@@ -708,7 +708,7 @@ pub(in crate::net) fn apply_move(
     let ride = ev
         .transport
         .as_ref()
-        .map(|t| crate::world::transport::TransportRider {
+        .map(|t| crate::game_world::transport::TransportRider {
             transport_guid: t.guid,
             local_pos: [t.pos.x, t.pos.y, t.pos.z],
             local_orientation: t.orientation,
@@ -721,7 +721,7 @@ pub(in crate::net) fn apply_move(
         let (at, cue) = (ev.position, cues(ev, ran));
         commands.queue(move |world: &mut World| {
             let on = world
-                .get::<crate::world::transport::TransportRider>(e)
+                .get::<crate::game_world::transport::TransportRider>(e)
                 .map(|r| r.transport_guid);
             if ride.is_none() && on.is_none() {
                 return;
@@ -807,7 +807,7 @@ fn stand(world: &mut World, e: Entity) {
     };
     rm.mirror(&block, deck.as_ref());
     let own = wow_to_bevy(rm.wow_pos);
-    if let Some(mut r) = world.get_mut::<crate::world::transport::TransportRider>(e) {
+    if let Some(mut r) = world.get_mut::<crate::game_world::transport::TransportRider>(e) {
         ride_with(&mut r, &block);
     }
     let at = if block.transport == 0 || deck.is_some() {
@@ -831,7 +831,7 @@ pub(crate) fn leave_transport(world: &mut World, e: Entity, on: Option<Entity>, 
         let t = world.get::<Transform>(on)?;
         world.get::<RemoteMotion>(e)?;
         let b = world.get::<RemoteBody>(e)?.block;
-        let ride = world.get::<crate::world::transport::TransportRider>(e)?;
+        let ride = world.get::<crate::game_world::transport::TransportRider>(e)?;
         let (_, m, yaw) = deck_frame(b.transport, t);
         let at = benilla_movement::matrix::transform(b.position, &m);
         (b.transport == ride.transport_guid)
@@ -851,7 +851,7 @@ pub(crate) fn leave_transport(world: &mut World, e: Entity, on: Option<Entity>, 
 }
 
 /// The rider tail of a body on that transport: its place and facing there.
-fn ride_with(r: &mut crate::world::transport::TransportRider, b: &MoveBlock) {
+fn ride_with(r: &mut crate::game_world::transport::TransportRider, b: &MoveBlock) {
     if r.transport_guid == b.transport {
         r.local_pos = [b.position.x, b.position.y, b.position.z];
         r.local_orientation = b.facing;
@@ -903,7 +903,7 @@ fn flush_status(
     mut units: Query<(
         &mut RemoteMotion,
         &mut RemoteBody,
-        Option<&crate::world::transport::TransportRider>,
+        Option<&crate::game_world::transport::TransportRider>,
         &mut MoveEventCue,
         Option<&mut UnitSpeeds>,
     )>,
@@ -961,7 +961,7 @@ fn deck_of(world: &World, guid: u64) -> Option<Deck> {
         .get_resource::<benilla_session::net::GuidIndex>()?
         .0
         .get(&guid)?;
-    world.get::<crate::world::transport::Transport>(e)?;
+    world.get::<crate::game_world::transport::Transport>(e)?;
     Some(deck_frame(guid, world.get::<Transform>(e)?))
 }
 
@@ -1228,7 +1228,7 @@ pub(in crate::net) fn move_remote_units(
             Option<&mut UnitSpeeds>,
             Option<&mut crate::units::creature_anim::BodyTwist>,
             Has<super::FacingStep>,
-            Option<&mut crate::world::transport::TransportRider>,
+            Option<&mut crate::game_world::transport::TransportRider>,
             // Trace-only: joins a `rem` line to its `rly` lines.
             Option<&benilla_session::net::Guid>,
             // The body's box (`+0xcc`, `+0xc8`) and its descriptors' scale and hover height.
@@ -1241,12 +1241,12 @@ pub(in crate::net) fn move_remote_units(
         (
             Without<Spline>,
             Without<ActiveMover>,
-            Without<crate::world::transport::Transport>,
+            Without<crate::game_world::transport::Transport>,
         ),
     >,
     transports: Query<
         (&benilla_session::net::Guid, &Transform),
-        With<crate::world::transport::Transport>,
+        With<crate::game_world::transport::Transport>,
     >,
     index: Res<benilla_session::net::GuidIndex>,
 ) {

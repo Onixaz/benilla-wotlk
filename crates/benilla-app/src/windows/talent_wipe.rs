@@ -6,7 +6,7 @@
 use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{GuidIndex, ObjectStore, SelfPlayer};
 
 /// The latched trainer and cost (`0xc9eb18`, `0xc9eb0c`), set by the talk and never cleared.
@@ -66,7 +66,8 @@ mod net {
             return;
         };
         if trainer == 0 {
-            if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+            if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>()
+            {
                 crate::windows::action::show_in_turn(
                     &mut ui,
                     "ui_talent_wipe",

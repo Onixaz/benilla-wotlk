@@ -7,9 +7,9 @@
 //!   `Minimap:GetPingPosition()` measures the point against the player at its call (`0x57efe0`).
 //!
 //! The stock `Minimap.lua` owns everything visible: it shows the `MiniMapPing` `<Model>`
-//! (`Interface\MiniMap\Ping\MinimapPing.mdx`, rendered by `crate::ui::models`), holds it 5 s and
-//! fades it 0.5 s (`MINIMAPPING_TIMER`, `MINIMAPPING_FADE_TIMER`). Reaching a ping does not clear
-//! it: the reference's 10-yd `d² < 100` auto-clear belongs to the `SMSG_GOSSIP_POI` marker.
+//! (`Interface\MiniMap\Ping\MinimapPing.mdx`, rendered by `crate::ui_host::models`), holds it 5 s
+//! and fades it 0.5 s (`MINIMAPPING_TIMER`, `MINIMAPPING_FADE_TIMER`). Reaching a ping does not
+//! clear it: the reference's 10-yd `d² < 100` auto-clear belongs to the `SMSG_GOSSIP_POI` marker.
 
 use bevy::prelude::*;
 
@@ -34,6 +34,6 @@ pub(super) fn register(app: &mut App) {
 /// runs `0x57eb80`), which fires `MINIMAP_PING` with the `World` lent.
 fn on_minimap_ping(In(ev): In<benilla_protocol::SessionEvent>, world: &mut World) {
     if let benilla_protocol::SessionEvent::MinimapPing { guid, x, y } = ev {
-        crate::ui::script::safe_world::lend(world, |s| s.minimap_seat_ping(guid, (x, y)));
+        crate::ui_host::script::safe_world::lend(world, |s| s.minimap_seat_ping(guid, (x, y)));
     }
 }

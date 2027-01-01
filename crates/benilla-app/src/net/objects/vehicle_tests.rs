@@ -13,9 +13,9 @@ use benilla_protocol::{
 use bevy::prelude::*;
 use std::sync::Arc;
 
+use crate::game_world::transport::TransportRider;
 use crate::net::Spline;
 use crate::units::vehicle::{Passenger, TransitWait, VehicleTables, SEATED};
-use crate::world::transport::TransportRider;
 use benilla_session::net::{GuidIndex, SelfGuid};
 
 const ME: u64 = 0x0000_0000_0000_0007;
@@ -704,7 +704,7 @@ fn a_move_off_a_deck_starts_from_the_moves_relayed_on_it() {
     let boat = w
         .spawn((
             Transform::from_translation(at),
-            crate::world::transport::Transport::parked(),
+            crate::game_world::transport::Transport::parked(),
         ))
         .id();
     w.resource_mut::<GuidIndex>().0.insert(BOAT, boat);

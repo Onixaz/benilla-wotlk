@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use super::{TrainerAsked, TrainerOpen};
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::gossip::GossipState;
 
 /// Register the trainer handlers, one per kind, plus the session-end listener.

@@ -227,8 +227,8 @@ pub(crate) struct CooldownInfo {
 
 impl CooldownInfo {
     /// `(start_ms on the GetTime clock, duration_ms, enabled)`, or `None` when cold. `anchor` and
-    /// `ui_now` must be the frame's one clock pair ([`crate::ui::script::UiClock`]), so one arm
-    /// derives the same start every frame; a fresh `Instant::now()` here would jitter it.
+    /// `ui_now` must be the frame's one clock pair ([`crate::ui_host::script::UiClock`]), so one
+    /// arm derives the same start every frame; a fresh `Instant::now()` here would jitter it.
     /// The start is capped at this frame's `GetTime()` ms: 12340 stamps and reads one live clock
     /// (`0x6081f0`), and a later start wraps the widget's unsigned `now − start` (`0x5ec91b`).
     pub(crate) fn ui_triple(&self, anchor: Instant, ui_now: f64) -> Option<(i64, u32, bool)> {

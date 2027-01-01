@@ -5,7 +5,7 @@
 use bevy::prelude::*;
 
 use super::{QuestLog, QuestLogMarks};
-use crate::world::poi_marker::PoiMarker;
+use crate::game_world::poi_marker::PoiMarker;
 use benilla_session::net::NetCommands;
 
 /// The selection setter's point half: the shown point cleared (`0x5dffbf`), then `quest`'s shown.
@@ -64,6 +64,6 @@ fn take_down(world: &mut World) {
 
 /// The selection word, 0 with no VM.
 fn selected(world: &mut World) -> u32 {
-    crate::ui::script::live::with_live_world(world, |script| script.quest_log_point_quest())
+    crate::ui_host::script::live::with_live_world(world, |script| script.quest_log_point_quest())
         .unwrap_or(0)
 }

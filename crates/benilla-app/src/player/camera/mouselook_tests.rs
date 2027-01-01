@@ -77,10 +77,10 @@ fn world(over_ui: bool) -> World {
     let mut world = World::new();
     world.init_resource::<ButtonInput<MouseButton>>();
     world.init_resource::<AccumulatedMouseMotion>();
-    world.insert_resource(crate::ui::script::PointerOverUi(over_ui));
+    world.insert_resource(crate::ui_host::script::PointerOverUi(over_ui));
     world.init_resource::<CameraControl>();
     world.init_resource::<Hand>();
-    world.init_resource::<crate::ui::script::PlayerUiClickConsumed>();
+    world.init_resource::<crate::ui_host::script::PlayerUiClickConsumed>();
     world.init_resource::<LookConfig>();
     world.init_resource::<WorldClickTests>();
     world.init_resource::<crate::target::WorldFrameRelative>();
@@ -141,7 +141,7 @@ fn pointer(world: &mut World) -> Option<Vec2> {
 
 /// Run `chunk` with the `World` lent, so its calls act inside it.
 fn lua(world: &mut World, chunk: &str) {
-    crate::ui::script::safe_world::lend(world, |s| s.run(chunk))
+    crate::ui_host::script::safe_world::lend(world, |s| s.run(chunk))
         .expect("a VM")
         .unwrap();
 }
@@ -171,7 +171,7 @@ fn cursor(world: &mut World) -> CursorOptions {
 fn binding(world: &mut World, b: MouseButton, down: bool) {
     use benilla_ui::script::{BindingInput, HeldInput};
     let owned = crate::player::mover_sync::mouse_bits(world)
-        || !world.resource::<crate::ui::script::PointerOverUi>().0;
+        || !world.resource::<crate::ui_host::script::PointerOverUi>().0;
     world_button(world, b, down, owned);
     let held = match b {
         MouseButton::Right => HeldInput::TurnOrAction,
@@ -197,7 +197,7 @@ fn release(world: &mut World, b: MouseButton) {
 /// The UI claims the next left press for a cursor-payload drop, or not.
 fn claimed(world: &mut World, consumed: bool) {
     world
-        .resource_mut::<crate::ui::script::PlayerUiClickConsumed>()
+        .resource_mut::<crate::ui_host::script::PlayerUiClickConsumed>()
         .0 = consumed;
 }
 
@@ -614,7 +614,7 @@ fn a_look_ending_under_a_cinematic_leaves_the_cursor_hidden() {
     let mut w = world(false);
     lua(&mut w, "MouselookStart()");
     frame(&mut w, 0.0);
-    w.insert_resource(crate::world::cinematic::Cinematic::playing_for_test());
+    w.insert_resource(crate::game_world::cinematic::Cinematic::playing_for_test());
     lua(&mut w, "MouselookStop()");
     let c = cursor(&mut w);
     assert_eq!(c.grab_mode, CursorGrabMode::None);
@@ -628,7 +628,7 @@ fn a_look_ending_in_a_cinematics_fade_leaves_the_cursor_hidden() {
     let mut w = world(false);
     lua(&mut w, "MouselookStart()");
     frame(&mut w, 0.0);
-    w.insert_resource(crate::world::cinematic::Cinematic::started_for_test());
+    w.insert_resource(crate::game_world::cinematic::Cinematic::started_for_test());
     lua(&mut w, "MouselookStop()");
     let c = cursor(&mut w);
     assert_eq!(c.grab_mode, CursorGrabMode::None);
@@ -661,10 +661,10 @@ fn the_cinematic_end_shows_the_cursor_a_look_left_hidden() {
     let mut w = world(false);
     lua(&mut w, "MouselookStart()");
     frame(&mut w, 0.0);
-    w.insert_resource(crate::world::cinematic::Cinematic::playing_for_test());
+    w.insert_resource(crate::game_world::cinematic::Cinematic::playing_for_test());
     lua(&mut w, "MouselookStop()");
     assert!(!cursor(&mut w).visible);
-    w.insert_resource(crate::world::cinematic::Cinematic::default());
+    w.insert_resource(crate::game_world::cinematic::Cinematic::default());
     cursor_bit_returned_in_call(&mut w);
     let c = cursor(&mut w);
     assert_eq!(c.grab_mode, CursorGrabMode::None);

@@ -1,6 +1,6 @@
 //! The social verbs' app-side steps, run inside the Lua call that made them
-//! ([`crate::ui::script_calls::apply_in_call`]): each send goes out before the verb returns, as
-//! 12340 sends from the verb's own body (`0x6b44f0`, `0x6b5400`, `0x6b5630`, `0x50dfd0`).
+//! ([`crate::ui_host::script_calls::apply_in_call`]): each send goes out before the verb returns,
+//! as 12340 sends from the verb's own body (`0x6b44f0`, `0x6b5400`, `0x6b5630`, `0x50dfd0`).
 
 use benilla_protocol::messages::contact_flag;
 use benilla_ui::script::SocialRequest;
@@ -62,7 +62,7 @@ fn who(world: &mut World, filter: &str, tags: [String; 5]) {
     };
     let tables = benilla_ui::frames::social::query::WhoTables {
         areas: world
-            .get_resource::<crate::world::area::AreaTableRes>()
+            .get_resource::<crate::game_world::area::AreaTableRes>()
             .map(|a| &a.0),
         races: world
             .get_resource::<crate::units::entities::CharCreate>()

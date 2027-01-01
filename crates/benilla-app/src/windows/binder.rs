@@ -3,8 +3,8 @@
 use benilla_ui::script::{ScriptValue, UiScript};
 use bevy::prelude::*;
 
-use crate::ui::script::live::UiEvents;
-use crate::world::area::AreaTableRes;
+use crate::game_world::area::AreaTableRes;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 
 /// The latched innkeeper (`0xc9eb20`), set by the binder talk and never cleared.
@@ -108,7 +108,7 @@ pub(crate) fn talk_to_binder(
     me: Query<&Transform, With<SelfPlayer>>,
     index: Option<Res<GuidIndex>>,
     units: Query<(&ObjectStore, &Transform)>,
-    ids: Option<Res<crate::world::area::ZoneIds>>,
+    ids: Option<Res<crate::game_world::area::ZoneIds>>,
     areas: Option<Res<AreaTableRes>>,
     net: Option<Res<NetCommands>>,
     mut ui: ResMut<UiEvents>,
@@ -145,7 +145,7 @@ pub(crate) fn queue_binder_talk(commands: &mut Commands, npc: u64) {
         if let Err(e) = world.run_system_cached_with(talk_to_binder, npc) {
             warn!("ui_binder: the binder talk did not run: {e}");
         }
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     });
 }
 
@@ -159,7 +159,10 @@ fn home_inn(script: &UiScript) -> String {
 }
 
 /// The client's area row, else its zone's row when the area has none (`0x519ca0`), by name, an empty one included (`0x6d21e0`); `None` for neither.
-fn area_row_name(ids: crate::world::area::ZoneIds, areas: Option<&AreaTableRes>) -> Option<String> {
+fn area_row_name(
+    ids: crate::game_world::area::ZoneIds,
+    areas: Option<&AreaTableRes>,
+) -> Option<String> {
     let areas = areas?;
     areas
         .0
@@ -200,7 +203,7 @@ pub(crate) mod net {
 
     fn on_bound(
         In(ev): In<SessionEvent>,
-        mut ui: ResMut<crate::ui::script::live::UiEvents>,
+        mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
         areas: Option<Res<AreaTableRes>>,
         mut sounds: MessageWriter<ServerSoundMessage>,
     ) {
@@ -251,7 +254,7 @@ mod tests {
     /// `0x6d21e0` passes the row's name as it is. Area 186 is Dolanaar in Teldrassil (141).
     #[test]
     fn the_dialogs_name_is_the_area_row_else_the_zone_row() {
-        use crate::world::area::ZoneIds;
+        use crate::game_world::area::ZoneIds;
         let row = |id, zone_id, name: &str| {
             (
                 id,

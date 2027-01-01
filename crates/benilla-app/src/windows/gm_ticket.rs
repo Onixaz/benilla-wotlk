@@ -251,7 +251,7 @@ pub(crate) mod net {
     use bevy::prelude::*;
 
     use crate::net::NetHandlerApp;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use crate::windows::action::signals::SignalSink;
     use benilla_session::net::{ClientCommand, NetCommands};
     use benilla_ui::frames::action::errors::UiError;
@@ -426,7 +426,7 @@ mod tests {
     use benilla_protocol::SessionEvent;
     use bevy::ecs::system::RunSystemOnce;
 
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
 
     fn ticket(id: u32) -> Box<GmTicket> {
         Box::new(GmTicket {

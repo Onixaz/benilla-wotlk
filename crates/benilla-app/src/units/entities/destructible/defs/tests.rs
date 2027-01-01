@@ -16,10 +16,10 @@ use benilla_world::terrain_stream::{FacetModels, FacetObject, FacetWmoObjects, W
 use super::super::Destructibles;
 use super::*;
 use crate::game_loop::{IdleHandler, IdleWork};
+use crate::game_world::go_templates::GameObjectTemplates;
 use crate::player::{idle_update, stand_at};
 use crate::sound::footsteps::tests::{hull_at, Hull};
 use crate::units::entities::GameObjects;
-use crate::world::go_templates::GameObjectTemplates;
 use benilla_session::char_select::{ClientState, InWorldGated};
 use benilla_session::net::MoveKind;
 
@@ -112,7 +112,7 @@ fn client(row: Option<DestructibleModel>) -> App {
     app.add_plugins((
         bevy::state::app::StatesPlugin,
         crate::game_loop::GameLoopPlugin,
-        crate::world::facet_objects::FacetObjectsPlugin,
+        crate::game_world::facet_objects::FacetObjectsPlugin,
     ))
     .insert_state(ClientState::InWorld)
     .insert_resource(GameObjects::of(GameObjectCatalog::from_models(catalog)))

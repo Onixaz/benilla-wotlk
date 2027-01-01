@@ -1,7 +1,7 @@
-//! The guard-directions live probe (`WOW_PROBE=guardpoi`) for [`crate::world::poi_marker`]: hops to
-//! a Stormwind City Guard, opens his gossip (`CMSG_GOSSIP_HELLO`, `SMSG_GOSSIP_MESSAGE`), clicks
-//! the "Weapons Trainer" option and checks the `SMSG_GOSSIP_POI` marker field by field against
-//! `points_of_interest` row 808, then logs which minimap draw it gets from here.
+//! The guard-directions live probe (`WOW_PROBE=guardpoi`) for [`crate::game_world::poi_marker`]:
+//! hops to a Stormwind City Guard, opens his gossip (`CMSG_GOSSIP_HELLO`, `SMSG_GOSSIP_MESSAGE`),
+//! clicks the "Weapons Trainer" option and checks the `SMSG_GOSSIP_POI` marker field by field
+//! against `points_of_interest` row 808, then logs which minimap draw it gets from here.
 //!
 //! Non-combat; grep `PROBE guardpoi:`. The switches are `docs/CONTRIBUTING.md`, "Running it
 //! unattended".
@@ -9,9 +9,9 @@
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
+use crate::game_world::poi_marker::PoiMarker;
 use crate::player::Player;
 use crate::windows::gossip::GossipState;
-use crate::world::poi_marker::PoiMarker;
 use benilla_session::net::{ClientCommand, Guid, NetEntity, ObjectStore, SelfPlayer};
 
 /// A Stormwind City Guard's spawn (vmangos `creature` guid 79664, entry 68, map 0); the guard is

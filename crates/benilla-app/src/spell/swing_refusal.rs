@@ -119,7 +119,7 @@ fn apply_swing_refusals(
 /// ([`Engaged`] is `[+0xa20]`), the cooldown, then the code; it re-arms only when a line shows. It
 /// runs once per rendered frame, as an `Update` system does.
 fn show_swing_refusal(world: &mut World) {
-    crate::ui::script_calls::raising_step(world, show_swing_refusal_body);
+    crate::ui_host::script_calls::raising_step(world, show_swing_refusal_body);
 }
 
 /// [`show_swing_refusal`]'s body: what it raises fires as the step returns.
@@ -164,7 +164,7 @@ impl Plugin for SwingRefusalPlugin {
                     .chain()
                     .in_set(crate::game_loop::NetStep::Raise)
                     .after(crate::windows::action::ActionRanks)
-                    .before(crate::ui::script::UiFeed),
+                    .before(crate::ui_host::script::UiFeed),
             )
             .add_systems(
                 OnEnter(benilla_session::char_select::ClientState::InWorld),
@@ -231,7 +231,7 @@ mod tests {
     /// is silent.
     #[test]
     fn the_line_shows_inside_the_tick() {
-        let mut rig = crate::ui::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
             &["UI_ERROR_MESSAGE"],
             "(...)",
         );

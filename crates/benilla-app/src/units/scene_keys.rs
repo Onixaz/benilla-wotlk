@@ -82,6 +82,8 @@ use benilla_world::world_unit::ObjectHidden;
 #[cfg(test)]
 use bevy::app::AnimationSystems;
 
+use crate::game_world::go_anim::{GoAnim, GoStateDispatch, ScannedGo};
+use crate::game_world::transport::Transport;
 use crate::units::creature_anim::events::{fire_clip_event, KeyOut, ScannedUnit};
 use crate::units::creature_anim::{AnimDriver, AnimSoundEvent, EventFrame};
 use crate::units::entities::dest_fx::{AreaModel, Shard, ShardEmitter};
@@ -91,8 +93,6 @@ use crate::units::entities::spell_fx::FxAttached;
 use crate::units::entities::{AppliedArtKit, HeldAttached, StalkerModel};
 use crate::units::quest_markers::QuestMarkerRoot;
 use crate::units::vehicle::SeatRide;
-use crate::world::go_anim::{GoAnim, GoStateDispatch, ScannedGo};
-use crate::world::transport::Transport;
 use benilla_assets::ModelAnimations;
 use benilla_session::net::GuidIndex;
 
@@ -351,7 +351,7 @@ pub(crate) fn fire_scene_anim_keys(
                             if let (Some(go), Some(dispatch)) =
                                 (go.as_deref_mut(), go_dispatch.as_mut())
                             {
-                                crate::world::go_anim::on_go_completion(
+                                crate::game_world::go_anim::on_go_completion(
                                     entity, comp, go, p, anims, rng, catalog, cb_clock, dispatch,
                                 );
                             } else {
@@ -649,10 +649,10 @@ pub(crate) fn plugin(app: &mut App) {
     app.configure_sets(
         PostUpdate,
         (
-            SceneQueries.before(crate::world::go_anim::AnimKeyFire),
+            SceneQueries.before(crate::game_world::go_anim::AnimKeyFire),
             SceneCullSet
                 .before(crate::units::creature_anim::UnitPreAnimate)
-                .before(crate::world::go_anim::AnimKeyFire),
+                .before(crate::game_world::go_anim::AnimKeyFire),
             AttachedGateSet.after(crate::units::creature_anim::UnitPreAnimate),
         ),
     )
@@ -669,7 +669,7 @@ pub(crate) fn plugin(app: &mut App) {
         fire_scene_anim_keys
             .after(DoodadGateSet)
             .before(benilla_world::rig_anim::step_anim_players)
-            .in_set(crate::world::go_anim::AnimKeyFire),
+            .in_set(crate::game_world::go_anim::AnimKeyFire),
     )
     .console_command(
         "showCull",
@@ -1197,7 +1197,9 @@ mod tests {
         let _object = app
             .world_mut()
             .spawn((
-                crate::world::go_anim::GoAnim::seen_in(crate::world::go_anim::GO_STATE_READY),
+                crate::game_world::go_anim::GoAnim::seen_in(
+                    crate::game_world::go_anim::GO_STATE_READY,
+                ),
                 anims,
                 player,
                 GlobalTransform::from_translation(ahead),
@@ -1267,7 +1269,7 @@ mod tests {
             let _object = app
                 .world_mut()
                 .spawn((
-                    crate::world::go_anim::GoAnim::test_closing(0),
+                    crate::game_world::go_anim::GoAnim::test_closing(0),
                     anims,
                     player,
                     GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy([
@@ -1582,7 +1584,9 @@ mod tests {
         player.arm_bone(0, 0, &anims.clips[0], ArmParams::default(), &clock);
         app.world_mut()
             .spawn((
-                crate::world::go_anim::GoAnim::seen_in(crate::world::go_anim::GO_STATE_READY),
+                crate::game_world::go_anim::GoAnim::seen_in(
+                    crate::game_world::go_anim::GO_STATE_READY,
+                ),
                 anims,
                 player,
                 GlobalTransform::from_translation(benilla_assets::coords::wow_to_bevy(at)),
@@ -1793,7 +1797,7 @@ mod tests {
         if unit {
             app.world_mut()
                 .entity_mut(walker)
-                .remove::<crate::world::go_anim::GoAnim>()
+                .remove::<crate::game_world::go_anim::GoAnim>()
                 .insert(AnimDriver::playing_gait(7));
         }
         walker

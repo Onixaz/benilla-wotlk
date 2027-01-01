@@ -32,8 +32,8 @@ pub(super) enum Parked {
         store: ObjectFields,
         transform: Transform,
         speeds: Option<UnitSpeeds>,
-        rider: Option<crate::world::transport::TransportRider>,
-        deck: Option<crate::world::transport::DeckPassenger>,
+        rider: Option<crate::game_world::transport::TransportRider>,
+        deck: Option<crate::game_world::transport::DeckPassenger>,
     },
     Item {
         store: ObjectFields,
@@ -166,9 +166,11 @@ pub(super) fn park_entity(world: &mut World, guid: u64, e: Entity, now: Instant)
             transform: *transform,
             speeds: ent.get::<UnitSpeeds>().copied(),
             rider: ent
-                .get::<crate::world::transport::TransportRider>()
+                .get::<crate::game_world::transport::TransportRider>()
                 .copied(),
-            deck: ent.get::<crate::world::transport::DeckPassenger>().copied(),
+            deck: ent
+                .get::<crate::game_world::transport::DeckPassenger>()
+                .copied(),
         }
     } else {
         return;
@@ -215,7 +217,7 @@ pub(super) fn respawn(
                 Visibility::default(),
             ));
             entity.vis_chain_only();
-            crate::world::go_difficulty::tag(
+            crate::game_world::go_difficulty::tag(
                 &mut entity,
                 kind,
                 store.gameobject_type_id(),

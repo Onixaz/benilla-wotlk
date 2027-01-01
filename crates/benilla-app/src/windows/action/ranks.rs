@@ -19,11 +19,11 @@ use benilla_session::net::{ClientCommand, NetCommands};
 /// server's stored copy is fixed too; each slot signals before the next is written, as the
 /// supersede's walk does (`0x5aafd0`). Runs on `dirty`.
 pub(super) fn normalize_action_ranks(world: &mut World) {
-    let fixes = crate::ui::script_calls::step_ran(world.run_system_cached(rank_fixes));
+    let fixes = crate::ui_host::script_calls::step_ran(world.run_system_cached(rank_fixes));
     for fix in fixes.unwrap_or_default() {
         if move_slot(world, fix) {
             super::slots::slot_changed(world, fix.slot);
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
         }
     }
 }
@@ -231,7 +231,7 @@ mod tests {
         assert!(sent.is_empty());
     }
 
-    use crate::ui::script_calls::raise_step_tests::RaiseRig;
+    use crate::ui_host::script_calls::raise_step_tests::RaiseRig;
 
     /// Two chains, 101 to 102 and 201 to 202, whose top ranks alone are known, their first ranks on
     /// slots 0 and 1; each event's listener reads both slots' spells.

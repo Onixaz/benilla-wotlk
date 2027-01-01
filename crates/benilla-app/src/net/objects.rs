@@ -11,9 +11,9 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
+use crate::game_world::go_templates::GameObjectTemplates;
 use crate::items::Items;
 use crate::units::names::NameCache;
-use crate::world::go_templates::GameObjectTemplates;
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::vis_chain::VisChainOnly;
 
@@ -43,7 +43,7 @@ fn gameobject_despawn_anim(guid: u64, commands: &mut Commands, index: &GuidIndex
     if let Some(&e) = index.0.get(&guid).filter(|_| gameobject) {
         commands
             .entity(e)
-            .insert(crate::world::go_anim::DespawnAnimAnnounced);
+            .insert(crate::game_world::go_anim::DespawnAnimAnnounced);
     }
 }
 
@@ -92,7 +92,7 @@ pub(crate) struct Scene<'w, 's> {
     countdowns: Query<'w, 's, &'static mut crate::items::Countdowns>,
     remote: Query<'w, 's, &'static mut RemoteMotion>,
     modes: Query<'w, 's, &'static mut UnitMoveModes>,
-    riders: Query<'w, 's, &'static mut crate::world::transport::TransportRider>,
+    riders: Query<'w, 's, &'static mut crate::game_world::transport::TransportRider>,
     /// The seated passengers, whose vehicle holds its mount through a dismount (`0x74046f`).
     seated: Query<'w, 's, &'static crate::units::vehicle::Passenger>,
     speeds: Query<'w, 's, &'static mut UnitSpeeds>,
@@ -116,11 +116,11 @@ pub(crate) struct Scene<'w, 's> {
     /// The units whose move waits for their vehicle's anim, off a path (`0x6eb741`-`0x6eb75f`).
     waits: Query<'w, 's, (), (With<crate::units::vehicle::TransitWait>, Without<Spline>)>,
     /// The transports whose decks a body may ride in their frame.
-    decks: Query<'w, 's, (), With<crate::world::transport::Transport>>,
+    decks: Query<'w, 's, (), With<crate::game_world::transport::Transport>>,
     self_creates: MessageWriter<'w, benilla_session::net::SelfCreateMover>,
     control: ResMut<'w, benilla_session::net::ControlFlag>,
-    ui: ResMut<'w, crate::ui::script::live::UiEvents>,
-    signals: NonSendMut<'w, crate::ui::script::live::UniqueSignals>,
+    ui: ResMut<'w, crate::ui_host::script::live::UiEvents>,
+    signals: NonSendMut<'w, crate::ui_host::script::live::UniqueSignals>,
     /// The current target, whose aura state the usable update watches (`0x716810`).
     selection: Option<Res<'w, crate::target::Selection>>,
     names: Res<'w, NameCache>,
@@ -285,7 +285,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
             sc.ui
                 .world(|world| crate::windows::logout::set_in_game(world, true));
             // Then the cinematic trigger that waited on the init starts (`0x6e819e`, `0x6e81aa`).
-            sc.ui.world(crate::world::cinematic::start_waiting);
+            sc.ui.world(crate::game_world::cinematic::start_waiting);
             // The init's PvP cooldown stamp, after the in-game set (`0x6e8378` -> `0x6e81f2`).
             sc.pvp
                 .enter(fields.player_flags(), std::time::Instant::now());
@@ -413,7 +413,7 @@ fn on_object_create(In(ev): In<SessionEvent>, mut sc: Scene) {
         };
         if kind == EntityKind::GameObject {
             sc.commands.queue(move |world: &mut World| {
-                crate::world::outdoor_pvp::object_enabled(world, guid)
+                crate::game_world::outdoor_pvp::object_enabled(world, guid)
             });
         }
         if matches!(kind, EntityKind::Unit | EntityKind::Player) {
@@ -478,8 +478,9 @@ fn revive(
     let mut store = parked.store().clone();
     let e = parked::respawn(guid, parked, pose, &mut sc.commands, &mut sc.index);
     // A re-enabled capture point is listed again (`0x70ed50`).
-    sc.commands
-        .queue(move |world: &mut World| crate::world::outdoor_pvp::object_enabled(world, guid));
+    sc.commands.queue(move |world: &mut World| {
+        crate::game_world::outdoor_pvp::object_enabled(world, guid)
+    });
     if let Some(delta) = delta {
         // Our own guid never parks (`0x4d7278`), and a vehicle parks with no passengers.
         let merged = merge_into(
@@ -760,11 +761,11 @@ fn created_body(
 fn unit_rider(
     kind: EntityKind,
     transport: Option<TransportPose>,
-) -> Option<crate::world::transport::TransportRider> {
+) -> Option<crate::game_world::transport::TransportRider> {
     matches!(kind, EntityKind::Unit | EntityKind::Player)
         .then_some(transport)
         .flatten()
-        .map(|t| crate::world::transport::TransportRider {
+        .map(|t| crate::game_world::transport::TransportRider {
             transport_guid: t.guid,
             local_pos: [t.pos.x, t.pos.y, t.pos.z],
             local_orientation: t.orientation,
@@ -1307,7 +1308,10 @@ fn object_left_range(world: &mut bevy::ecs::world::World, guid: u64) {
     else {
         return;
     };
-    if world.get::<crate::world::transport::Transport>(e).is_none() {
+    if world
+        .get::<crate::game_world::transport::Transport>(e)
+        .is_none()
+    {
         parked::park_entity(world, guid, e, std::time::Instant::now());
     }
     if let Ok(ent) = world.get_entity_mut(e) {
@@ -1387,7 +1391,7 @@ pub(crate) fn run_monster_move(world: &mut World, ev: SessionEvent, cue: bool) {
     if let Err(e) = world.run_system_cached_with(take_monster_move, (ev, cue)) {
         error!("net: a monster move did not run: {e}");
     }
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 fn take_monster_move(
@@ -1830,7 +1834,7 @@ fn on_gameobject_info(In(ev): In<SessionEvent>, mut sc: Scene) {
             &mut sc.go_templates,
         );
         sc.commands.queue(move |world: &mut World| {
-            crate::world::outdoor_pvp::template_landed(world, entry)
+            crate::game_world::outdoor_pvp::template_landed(world, entry)
         });
         sc.ui
             .world(move |world| crate::windows::item_text::go_template_landed(world, entry));
@@ -1971,10 +1975,12 @@ fn object_create(
     let transport_anchor = matches!(go_type, Some(11 | 15))
         .then_some(transport_progress)
         .flatten()
-        .map(|progress_ms| crate::world::transport::TransportAnchor {
-            progress_ms,
-            at: std::time::Instant::now(),
-        });
+        .map(
+            |progress_ms| crate::game_world::transport::TransportAnchor {
+                progress_ms,
+                at: std::time::Instant::now(),
+            },
+        );
     // The placement, and on a type-11 lift the basis its keyframe offsets rotate through.
     let go_quat = (kind == EntityKind::GameObject)
         .then(|| fields.gameobject_rotation())
@@ -1984,7 +1990,7 @@ fn object_create(
     let elevator_seed = (matches!(go_type, Some(11)) && transport_anchor.is_some())
         .then(|| fields.object_entry())
         .flatten()
-        .map(|entry| crate::world::transport::ElevatorSeed {
+        .map(|entry| crate::game_world::transport::ElevatorSeed {
             entry,
             base_pos: position,
             yaw: orientation,
@@ -2003,17 +2009,16 @@ fn object_create(
     let rider = unit_rider(kind, transport);
     // Any other object created on a transport rides it from its `POSITION` block's local pose; a
     // GameObject keeps its own rotation in the deck's frame (`0x714250`).
-    let deck =
-        transport
-            .filter(|_| rider.is_none())
-            .map(|t| crate::world::transport::DeckPassenger {
-                transport_guid: t.guid,
-                local_pos: [t.pos.x, t.pos.y, t.pos.z],
-                local_rotation: match kind {
-                    EntityKind::GameObject => gameobject_rotation(go_quat, t.orientation),
-                    _ => wire_yaw(t.orientation),
-                },
-            });
+    let deck = transport.filter(|_| rider.is_none()).map(|t| {
+        crate::game_world::transport::DeckPassenger {
+            transport_guid: t.guid,
+            local_pos: [t.pos.x, t.pos.y, t.pos.z],
+            local_rotation: match kind {
+                EntityKind::GameObject => gameobject_rotation(go_quat, t.orientation),
+                _ => wire_yaw(t.orientation),
+            },
+        }
+    });
     // Warm the name cache as a unit streams in, the reference's timing: its create path queries
     // every creature, whose name is the record's field 0. Its `CreatureCache.wdb` answers without
     // the wire; ours lasts a session.
@@ -2063,14 +2068,14 @@ fn object_create(
         // The unit's mount animation starts at Mount (91) (`0x73f660`).
         entity.insert(crate::units::entities::mount::MountAnim::default());
     }
-    crate::world::go_difficulty::tag(
+    crate::game_world::go_difficulty::tag(
         &mut entity,
         kind,
         fields.gameobject_type_id(),
         fields.gameobject_dynamic_flags(),
     );
     crate::units::entities::destructible::tag(&mut entity, kind, fields.gameobject_type_id());
-    crate::world::facet_objects::tag_moved(&mut entity, kind, fields.gameobject_type_id());
+    crate::game_world::facet_objects::tag_moved(&mut entity, kind, fields.gameobject_type_id());
     if let Some(s) = speeds {
         entity.insert(UnitSpeeds(s));
     }
@@ -2089,7 +2094,7 @@ fn object_create(
     // The create position and facing, where the facet query places a static GameObject
     // (`0x70cbe0`, `0x7bf120`).
     if kind == EntityKind::GameObject {
-        entity.insert(crate::world::facet_objects::WirePosition::next(
+        entity.insert(crate::game_world::facet_objects::WirePosition::next(
             position,
             orientation,
         ));
@@ -2273,7 +2278,7 @@ fn object_destroyed(guid: u64, commands: &mut Commands, index: &mut GuidIndex) {
     //
     // A pinned object only gets its pending-destroy bit and is freed when the last pin drops. Our
     // one pin is an announced `SMSG_GAMEOBJECT_DESPAWN_ANIM`, whose end runs the deferred teardown
-    // ([`crate::world::go_anim::release_despawn_pin`]).
+    // ([`crate::game_world::go_anim::release_despawn_pin`]).
     if let Some(e) = index.0.remove(&guid) {
         // An item has no model to fade, so it goes now with its countdown cells.
         if guid::is_item(guid) {
@@ -2282,11 +2287,11 @@ fn object_destroyed(guid: u64, commands: &mut Commands, index: &mut GuidIndex) {
         }
         commands.queue(move |world: &mut bevy::ecs::world::World| {
             if world
-                .get::<crate::world::go_anim::DespawnAnimAnnounced>(e)
+                .get::<crate::game_world::go_anim::DespawnAnimAnnounced>(e)
                 .is_some()
             {
                 if let Ok(mut ent) = world.get_entity_mut(e) {
-                    ent.insert(crate::world::go_anim::PendingDestroy);
+                    ent.insert(crate::game_world::go_anim::PendingDestroy);
                 }
             } else if !crate::units::entities::dest_fx::hold_for_decay(world, e) {
                 if let Ok(ent) = world.get_entity_mut(e) {
@@ -2305,7 +2310,10 @@ fn objects_removed(guids: Vec<u64>, commands: &mut Commands, index: &mut GuidInd
     for g in guids {
         if let Some(e) = index.0.remove(&g) {
             commands.queue(move |world: &mut bevy::ecs::world::World| {
-                if world.get::<crate::world::transport::Transport>(e).is_none() {
+                if world
+                    .get::<crate::game_world::transport::Transport>(e)
+                    .is_none()
+                {
                     parked::park_entity(world, g, e, now);
                 }
                 if let Ok(ent) = world.get_entity_mut(e) {
@@ -2329,7 +2337,7 @@ pub(crate) fn tear_down(mut ent: EntityWorldMut) {
     if let Some(&Guid(guid)) = ent.get::<Guid>() {
         ent.world_scope(|world| crate::windows::totem::unit_disabled(world, guid));
         // A capture point's disable unlists it and clears its world state (`0x70ca30`).
-        ent.world_scope(|world| crate::world::outdoor_pvp::object_disabled(world, guid));
+        ent.world_scope(|world| crate::game_world::outdoor_pvp::object_disabled(world, guid));
         // The disable removes the unit's chat bubble (`0x7350e3`).
         ent.world_scope(|world| crate::units::chat_bubble::unit_disabled(world, guid));
         // The active mover's disable zeroes the mover global, and runs no tail (`0x7351c8`).
@@ -2402,7 +2410,7 @@ fn monster_move(
     commands: &mut Commands,
     index: &GuidIndex,
     transforms: &mut Query<&mut Transform>,
-    riders: &Query<&mut crate::world::transport::TransportRider>,
+    riders: &Query<&mut crate::game_world::transport::TransportRider>,
 ) {
     if let Some(&e) = index.0.get(&guid) {
         // Where we draw the unit, in the packet's frame: a deck packet's `start` is deck-local.
@@ -2491,7 +2499,7 @@ fn monster_move(
                 (false, true) => stood().filter(near).unwrap_or(end),
                 (false, false) => start,
             };
-            let ride = crate::world::transport::TransportRider {
+            let ride = crate::game_world::transport::TransportRider {
                 transport_guid: t,
                 local_pos,
                 local_orientation: local_facing.unwrap_or(held),
@@ -3341,7 +3349,7 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
                     .is_some_and(|b| b.banker() == Some(guid));
                 if let (true, Some(mut ui)) = (
                     open,
-                    world.get_resource_mut::<crate::ui::script::live::UiEvents>(),
+                    world.get_resource_mut::<crate::ui_host::script::live::UiEvents>(),
                 ) {
                     crate::windows::guild_bank::set_guild_banker_none(&mut ui);
                 }
@@ -4805,7 +4813,7 @@ fn track_in_form(world: &mut World, form: u8) {
             })
             .collect()
     };
-    crate::ui::script::live::with_live_world(world, |script| {
+    crate::ui_host::script::live::with_live_world(world, |script| {
         script.track_in_form(|id| allowed.contains(&id));
     });
 }
@@ -5701,7 +5709,7 @@ mod tests {
                     move |mut commands: Commands,
                           index: Res<GuidIndex>,
                           mut transforms: Query<&mut Transform>,
-                          riders: Query<&mut crate::world::transport::TransportRider>| {
+                          riders: Query<&mut crate::game_world::transport::TransportRider>| {
                         monster_move(
                             MOB,
                             None,
@@ -5781,7 +5789,7 @@ mod tests {
                 move |mut commands: Commands,
                       index: Res<GuidIndex>,
                       mut transforms: Query<&mut Transform>,
-                      riders: Query<&mut crate::world::transport::TransportRider>| {
+                      riders: Query<&mut crate::game_world::transport::TransportRider>| {
                     monster_move(
                         MOB,
                         Some(BOAT),
@@ -5813,7 +5821,7 @@ mod tests {
             .unwrap();
             let rider = w
                 .entity(e)
-                .get::<crate::world::transport::TransportRider>()
+                .get::<crate::game_world::transport::TransportRider>()
                 .expect("a transport path attaches its rider");
             assert_eq!(rider.transport_guid, BOAT);
             assert_eq!(rider.local_pos, [1.5, -2.5, 0.75], "seeded deck-local");
@@ -5837,7 +5845,7 @@ mod tests {
                 move |mut commands: Commands,
                       index: Res<GuidIndex>,
                       mut transforms: Query<&mut Transform>,
-                      riders: Query<&mut crate::world::transport::TransportRider>| {
+                      riders: Query<&mut crate::game_world::transport::TransportRider>| {
                     monster_move(
                         MOB,
                         None,
@@ -5869,7 +5877,7 @@ mod tests {
             .unwrap();
             assert!(
                 w.entity(e)
-                    .get::<crate::world::transport::TransportRider>()
+                    .get::<crate::game_world::transport::TransportRider>()
                     .is_none(),
                 "a plain path takes the unit off the deck"
             );

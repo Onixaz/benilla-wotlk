@@ -84,13 +84,13 @@ fn a_player_is_silent_and_a_gameobject_starts_and_closes_inside_the_call() {
             (
                 benilla_protocol::field::FIELD_GAMEOBJECT_BYTES_1,
                 // `GAMEOBJECT_TYPE_TEXT` in byte 1, the state READY in byte 0.
-                (9 << 8) | crate::world::go_anim::GO_STATE_READY,
+                (9 << 8) | crate::game_world::go_anim::GO_STATE_READY,
             ),
         ]));
     let sign = world
         .spawn((
             store,
-            crate::world::go_anim::GoAnim::seen_in(crate::world::go_anim::GO_STATE_READY),
+            crate::game_world::go_anim::GoAnim::seen_in(crate::game_world::go_anim::GO_STATE_READY),
         ))
         .id();
     let mut index = GuidIndex::default();
@@ -98,27 +98,27 @@ fn a_player_is_silent_and_a_gameobject_starts_and_closes_inside_the_call() {
     world.insert_resource(index);
     let state = |world: &World| {
         let e = world.entity(sign);
-        crate::world::go_anim::go_state(
-            e.get::<crate::world::go_anim::GoAnim>(),
+        crate::game_world::go_anim::go_state(
+            e.get::<crate::game_world::go_anim::GoAnim>(),
             e.get::<benilla_session::net::ObjectStore>().unwrap(),
         )
     };
     set_interact_target(&mut world, SIGN);
     assert_eq!(
         state(&world),
-        crate::world::go_anim::GO_STATE_ACTIVE,
+        crate::game_world::go_anim::GO_STATE_ACTIVE,
         "open as the set returns"
     );
     set_interact_target(&mut world, SIGN);
     assert_eq!(
         state(&world),
-        crate::world::go_anim::GO_STATE_ACTIVE,
+        crate::game_world::go_anim::GO_STATE_ACTIVE,
         "the re-set closes and opens"
     );
     clear_held_interact_target(&mut world);
     assert_eq!(
         state(&world),
-        crate::world::go_anim::GO_STATE_READY,
+        crate::game_world::go_anim::GO_STATE_READY,
         "ready as the clear returns"
     );
     assert!(
@@ -389,6 +389,6 @@ fn the_watchdog_runs_after_our_create_is_tagged() {
     assert!(crate::test_support::runs_before(
         &mut app,
         crate::net::tag_self_player,
-        crate::ui::script::extract::tick_script
+        crate::ui_host::script::extract::tick_script
     ));
 }

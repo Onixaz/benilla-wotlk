@@ -3,7 +3,7 @@ use benilla_protocol::messages::ObjectType;
 
 use super::rep_view::RepView;
 use super::*;
-use crate::ui::script::live::UniqueSignals;
+use crate::ui_host::script::live::UniqueSignals;
 use benilla_session::net::{FactionSlots, GuidIndex, SelfGuid};
 
 /// The pane's bar reads [`RANK_BOUNDS`], the nameplate the rank function: they must agree.

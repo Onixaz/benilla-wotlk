@@ -14,8 +14,8 @@ use bevy::camera::{ClearColorConfig, RenderTarget, ScalingMode};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 
-use crate::ui::pass::UiQuadMaterial;
-use crate::ui::portrait::MINIMAP_COMPOSITE_LAYER;
+use crate::ui_host::pass::UiQuadMaterial;
+use crate::ui_host::portrait::MINIMAP_COMPOSITE_LAYER;
 
 /// The target's edge in texels. A fidelity constant, not a quality knob: a larger target samples
 /// the bake's one-texel gaps and draws them as hairlines.
@@ -97,8 +97,8 @@ pub(super) struct CompositeRig {
 ///
 /// The target is float and un-encoded, like the portrait booths': the UI pass does its one sRGB
 /// encode at the end, and un-encoded 8-bit values band. The tile draw writes the texel un-encoded
-/// (the [`UiQuad::alpha_test`](crate::ui::pass::UiQuad::alpha_test) arm in `ui_quad.wgsl`) and the
-/// blit quad encodes it like any other UI texture.
+/// (the [`UiQuad::alpha_test`](crate::ui_host::pass::UiQuad::alpha_test) arm in `ui_quad.wgsl`) and
+/// the blit quad encodes it like any other UI texture.
 pub(super) fn setup_composite(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
@@ -121,7 +121,7 @@ pub(super) fn setup_composite(
 
     // A 1×1 quad at the origin, every tile a Transform of it. `pipe_warm` warms this same mesh (its
     // layout is a pipeline key axis), so both take it from one builder.
-    let quad = meshes.add(crate::ui::pass::tile_quad_mesh());
+    let quad = meshes.add(crate::ui_host::pass::tile_quad_mesh());
 
     let camera = commands
         .spawn((
@@ -177,7 +177,7 @@ pub(super) fn drive_composite(
         &mut Camera,
         (
             Without<benilla_world::view::WorldCamera>,
-            Without<crate::ui::portrait::BoothCam>,
+            Without<crate::ui_host::portrait::BoothCam>,
         ),
     >,
     mut image_events: MessageReader<AssetEvent<Image>>,

@@ -41,7 +41,7 @@ impl Plugin for UiAchievementPlugin {
             // After the UI shutdown's tracked-list save (`0x529160`: `0x528f00`, then `0x5b4f00`).
             .add_systems(
                 OnExit(ClientState::InWorld),
-                end_session.after(crate::ui::script::end_ui_session),
+                end_session.after(crate::ui_host::script::end_ui_session),
             )
             .net_handler(SessionEventKind::AllAchievementData, on_achievement_packet)
             .net_handler(SessionEventKind::AchievementEarned, on_achievement_packet)
@@ -211,7 +211,7 @@ impl AchievementHost for WorldHost<'_> {
     }
 
     fn raise(&mut self, (event, args): AchievementEvent) {
-        crate::ui::script::live::with_live_world(self.world, |s| s.fire_event(event, args));
+        crate::ui_host::script::live::with_live_world(self.world, |s| s.fire_event(event, args));
     }
 }
 
@@ -227,7 +227,7 @@ pub(crate) fn name_callback(
     tooltip: benilla_ui::widget::FrameHandle,
     named: bool,
 ) {
-    crate::ui::script::live::with_live_world(world, |s| {
+    crate::ui_host::script::live::with_live_world(world, |s| {
         s.achievement_name_callback(tooltip, named)
     });
 }

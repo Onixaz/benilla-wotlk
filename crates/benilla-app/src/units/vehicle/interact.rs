@@ -4,8 +4,8 @@
 
 use bevy::prelude::*;
 
+use crate::game_world::transport::TransportRider;
 use crate::spell::auto_combat::{CombatModeFlags, MODE_FAR_SIGHT};
-use crate::world::transport::TransportRider;
 use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid};
 
 use super::passenger::is_vehicle_transport;

@@ -7,12 +7,12 @@ use benilla_ui::strings::{fill, Arg};
 use bevy::prelude::*;
 
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 
 use super::{QuestLog, GO_OBJECTIVE_BIT, NAME_PLACEHOLDER};
+use crate::game_world::go_templates::GameObjectTemplates;
 use crate::items::Items;
 use crate::units::names::NameCache;
-use crate::world::go_templates::GameObjectTemplates;
 use benilla_session::net::NetCommands;
 
 /// The standing a required amount reaches (`0x5e1460`), `FACTION_STANDING_LABEL`'s index.
@@ -133,7 +133,7 @@ pub(crate) struct QuestTooltipLive<'w, 's> {
     gos: Option<Res<'w, GameObjectTemplates>>,
     factions: Option<Res<'w, crate::target::Factions>>,
     commands: Option<Res<'w, NetCommands>>,
-    states: Option<Res<'w, crate::world::world_state::WorldStates>>,
+    states: Option<Res<'w, crate::game_world::world_state::WorldStates>>,
     me: super::OwnPlayer<'w, 's>,
 }
 
@@ -159,7 +159,7 @@ impl QuestTooltipLive<'_, '_> {
             return Some(QuestTooltipRead { view: None, waits });
         };
         let player = self.me.identity(names, commands);
-        let macros = crate::ui::npc_text::MacroContext {
+        let macros = crate::ui_host::npc_text::MacroContext {
             subject: player.as_ref(),
             states,
             achievement: None,
@@ -175,7 +175,7 @@ impl QuestTooltipLive<'_, '_> {
         Some(QuestTooltipRead {
             view: Some(QuestTooltipView {
                 title: t.title.clone(),
-                objectives_text: crate::ui::npc_text::substitute(&t.objectives_text, &macros),
+                objectives_text: crate::ui_host::npc_text::substitute(&t.objectives_text, &macros),
                 requirements,
             }),
             waits,
@@ -256,7 +256,7 @@ mod tests {
             .init_resource::<NameCache>()
             .init_resource::<crate::units::names::NameWaits>()
             .init_resource::<Items>()
-            .init_resource::<crate::world::world_state::WorldStates>()
+            .init_resource::<crate::game_world::world_state::WorldStates>()
             .insert_resource(NetCommands(tx));
         crate::units::names::net::register(&mut app);
         register(&mut app);
@@ -322,7 +322,7 @@ mod tests {
     fn the_tooltip_reads_the_caches_at_the_call_and_a_name_answer_rebuilds_it() {
         use crate::net::handlers::dispatch;
         let mut app = tooltip_app();
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.run(r#"T:SetHyperlink("quest:176:1")"#).unwrap();
         });
         assert_eq!(line(&app, 1), "Wanted: Hogger");

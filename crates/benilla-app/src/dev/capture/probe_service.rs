@@ -262,7 +262,7 @@ fn flag_names(flags: u32) -> String {
 /// A stale trainer from the previous leg closes through the setter's zero leg.
 fn close_trainer(world: &mut World) {
     crate::windows::trainer::set_none(world);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// Which window is open on `guid`, if any.
@@ -668,7 +668,7 @@ fn service_step(
             queue.queue(close_trainer);
             queue.queue(|w: &mut World| {
                 crate::windows::merchant::close_merchant(w);
-                crate::ui::script::live::fire_handler_events(w);
+                crate::ui_host::script::live::fire_handler_events(w);
             });
 
             // The empty-cursor leg. The arm is asserted: a vendor with a GOSSIP bit takes the
@@ -718,7 +718,7 @@ fn service_step(
                 // way its own close button does (no packet) before the held-cursor leg.
                 queue.queue(|w: &mut World| {
                     crate::windows::merchant::close_merchant(w);
-                    crate::ui::script::live::fire_handler_events(w);
+                    crate::ui_host::script::live::fire_handler_events(w);
                 });
                 let _ = net.0.send(ClientCommand::Chat {
                     kind: ChatKind::Say,

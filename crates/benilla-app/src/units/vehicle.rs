@@ -67,9 +67,9 @@ use benilla_ui::script::{
     VehicleRequest, VehicleSeatView, VehicleTree, VehicleUnitView,
 };
 
+use crate::game_world::transport::TransportRider;
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
-use crate::world::transport::TransportRider;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{ClientCommand, GuidIndex, ObjectStore, SelfGuid, VehicleCommand};
 
 /// The vehicle tables, and the `SoundEntries` names the seats' enter and exit sounds have;
@@ -440,7 +440,7 @@ pub(crate) fn enter_world(world: &mut World) {
         Some((me, rec.ui_indicator_id))
     })();
     if let Some((me, indicator)) = held {
-        crate::ui::script::safe_world::lend(world, |s| {
+        crate::ui_host::script::safe_world::lend(world, |s| {
             s.fire_unit_event(
                 me,
                 "PLAYER_GAINS_VEHICLE_DATA",
@@ -986,7 +986,11 @@ fn refresh_vehicle_rig(
 /// `VEHICLE_ANGLE_UPDATE` for a pitch set's own angle report (`0x5fa910`), raised where the set
 /// ran (`0x5fb494`).
 pub(crate) fn raise_angle(world: &mut World, angle: [f32; 2]) {
-    crate::ui::script::safe_world::raise(world, "VEHICLE_ANGLE_UPDATE", control::angle_args(angle));
+    crate::ui_host::script::safe_world::raise(
+        world,
+        "VEHICLE_ANGLE_UPDATE",
+        control::angle_args(angle),
+    );
 }
 
 /// The input control's per-frame step's angle report (`0x4fa33c` -> `0x5fab70`): a mover whose
@@ -994,7 +998,7 @@ pub(crate) fn raise_angle(world: &mut World, angle: [f32; 2]) {
 /// mover's pitch through `+0x14c`, with `0x5fa910` needing only a vehicle record.
 fn report_vehicle_aim_angle(world: &mut World) {
     let ran = world.run_system_cached(pitching_angle);
-    if let Some(angle) = crate::ui::script_calls::step_ran(ran).flatten() {
+    if let Some(angle) = crate::ui_host::script_calls::step_ran(ran).flatten() {
         raise_angle(world, angle);
     }
 }
@@ -1146,7 +1150,7 @@ mod tests {
 
     /// The events the VM heard since the last look, the handlers' queue fired first.
     fn heard(w: &mut World) -> Vec<String> {
-        crate::ui::script::live::fire_handler_events(w);
+        crate::ui_host::script::live::fire_handler_events(w);
         w.non_send_resource::<benilla_ui::script::UiScript>()
             .eval::<Vec<String>>("local t = LOG LOG = {} return t")
             .unwrap()
@@ -1426,7 +1430,7 @@ mod tests {
     /// later system.
     #[test]
     fn a_pitching_movers_angle_fires_inside_its_step() {
-        let mut rig = crate::ui::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
             &["VEHICLE_ANGLE_UPDATE"],
             "select('#', ...)",
         );

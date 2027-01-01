@@ -14,7 +14,7 @@ use benilla_ui::strings::Arg;
 
 use crate::items::Items;
 use crate::net::{NetHandlerApp, Objects};
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{
     merge_store_fields, ClientCommand, FieldChanged, GuidIndex, NetCommands, ObjectStore,
 };
@@ -29,7 +29,7 @@ const HONOR_CAP: u32 = 75_000;
 const ARENA_CAP: u32 = 10_000;
 
 /// The refund records on the held items (`item+0x3d4`) and their asks; main-thread state the
-/// handlers write and a verb's call asks through ([`crate::ui::script::Lent`]).
+/// handlers write and a verb's call asks through ([`crate::ui_host::script::Lent`]).
 #[derive(Default)]
 pub(crate) struct RefundRecords {
     records: HashMap<u64, RefundRecord>,
@@ -296,7 +296,7 @@ fn refund_result(world: &mut World, result: u32, cost: Option<PurchaseCost>) {
                 .collect()
         })
         .unwrap_or_default();
-    crate::ui::script::live::with_live_world(world, |script| {
+    crate::ui_host::script::live::with_live_world(world, |script| {
         refund_lines(
             script,
             &names,

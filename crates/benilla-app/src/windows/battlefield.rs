@@ -25,11 +25,11 @@ use benilla_ui::script::{
     UiScript, WorldPvpQueueView,
 };
 
+use crate::game_world::world_state::WorldStates;
 use crate::player::Player;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::NameCache;
 use crate::windows::session::NpcSession;
-use crate::world::world_state::WorldStates;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use benilla_ui::frames::action::errors::UiError;
 
@@ -519,7 +519,7 @@ pub(crate) struct BattlefieldView<'w, 's> {
     world_pvp: Option<Res<'w, WorldPvp>>,
     table: Option<Res<'w, BattlemasterTable>>,
     maps: Option<Res<'w, MapCatalogRes>>,
-    areas: Option<Res<'w, crate::world::area::AreaTableRes>>,
+    areas: Option<Res<'w, crate::game_world::area::AreaTableRes>>,
     area: Option<Res<'w, benilla_world::terrain_stream::CurrentArea>>,
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
     me: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
@@ -872,7 +872,7 @@ pub(crate) fn leave_world(world: &mut World) {
     crate::windows::auction::leave_world(world);
     crate::windows::stable::leave_world(world);
     // The capture point list empties (`0x528d87`).
-    crate::world::outdoor_pvp::leave_world(world);
+    crate::game_world::outdoor_pvp::leave_world(world);
     // The barber shop's close (`0x528da5`), then the encounter's part (`0x528db4`), ahead of the interaction close.
     crate::windows::barber::leave_world(world);
     crate::windows::instance::encounter_leave_world(world);
@@ -887,12 +887,12 @@ pub(crate) fn leave_world(world: &mut World) {
     // Its tabard leg (`0x51300e`), then its GameObject leg (`0x5130c4` -> `0x70bac0`).
     crate::windows::tabard::leave_world(world);
     if let Some(held) = held {
-        crate::world::go_anim::interact_go(world, held, false);
+        crate::game_world::go_anim::interact_go(world, held, false);
     }
     // The registrar's part (`0x528d2d`) and the vendor's (`0x528d6e`).
     crate::windows::petition::close_registrar(world);
     crate::windows::petition::close_vendor(world);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// The world entry's battlefield part (`0x528230` -> `0x54ca50`), its status request after its zero (`0x54cc40`).
@@ -908,7 +908,7 @@ pub(crate) fn world_entry_part(world: &mut World) {
             warn!("ui_battlefield: the status request did not go out: {e}");
         }
     }
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 fn load_battlemaster_list(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
@@ -943,7 +943,7 @@ mod net {
         BattlemasterTable, WorldPvp,
     };
     use crate::net::NetHandlerApp;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use crate::units::names::NameCache;
     use crate::windows::action::show_in_turn;
     use benilla_session::net::{NetCommands, SelfPlayer};
@@ -1135,7 +1135,7 @@ mod net {
         mut world_pvp: ResMut<WorldPvp>,
         mut ui: ResMut<UiEvents>,
         area: Option<Res<benilla_world::terrain_stream::CurrentArea>>,
-        areas: Option<Res<crate::world::area::AreaTableRes>>,
+        areas: Option<Res<crate::game_world::area::AreaTableRes>>,
     ) {
         let SessionEvent::BattlefieldMgr(notice) = ev else {
             return;

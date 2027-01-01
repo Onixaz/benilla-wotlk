@@ -1,6 +1,6 @@
-//! A ratchet on how many `benilla-app` files outside `ui/script/` name the Lua VM's `UiScript`:
-//! only the feed layer should know the FrameXML VM exists, and everything else produces model
-//! values.
+//! A ratchet on how many `benilla-app` files outside `ui_host/script/` name the Lua VM's
+//! `UiScript`: only the feed layer should know the FrameXML VM exists, and everything else produces
+//! model values.
 //!
 //! A file counts if it contains the identifier `UiScript` anywhere (a type, a `use`, a doc
 //! comment). `CEILING` is the standing count of gameplay files and `SLACK` how far under it the
@@ -26,19 +26,19 @@ enum Family {
 
 /// Modules under `windows/` and `ui/` that are no window's feed: counted with the gameplay files.
 const GATED: &[&str] = &[
-    "ui/banned_addons",
-    "ui/cursor",
-    "ui/model_frame",
-    "ui/npc_text",
-    "ui/opaque2d",
-    "ui/portrait",
-    "ui/screen_fade",
-    "ui/screen_layer",
-    "ui/script_calls",
-    "ui/smart_rect",
-    "ui/text_filter",
-    "ui/textinput",
-    "ui/world_backdrop",
+    "ui_host/banned_addons",
+    "ui_host/cursor",
+    "ui_host/model_frame",
+    "ui_host/npc_text",
+    "ui_host/opaque2d",
+    "ui_host/portrait",
+    "ui_host/screen_fade",
+    "ui_host/screen_layer",
+    "ui_host/script_calls",
+    "ui_host/smart_rect",
+    "ui_host/text_filter",
+    "ui_host/textinput",
+    "ui_host/world_backdrop",
     "windows/minimap",
     "windows/tutorial",
     "windows/world_state",
@@ -49,7 +49,7 @@ fn is_feed(rel: &str) -> bool {
         rel.strip_prefix(m)
             .is_some_and(|rest| rest.starts_with(['/', '.']))
     };
-    (under("windows") || under("ui")) && !GATED.iter().any(|m| under(m))
+    (under("windows") || under("ui_host")) && !GATED.iter().any(|m| under(m))
 }
 
 fn family(rel: &str) -> Family {
@@ -92,7 +92,7 @@ fn the_vm_is_named_by_no_more_files_than_the_ceiling_says() {
                 .unwrap_or(&p)
                 .to_string_lossy()
                 .replace('\\', "/");
-            if rel.starts_with("ui/script/") || rel == "ui/script.rs" {
+            if rel.starts_with("ui_host/script/") || rel == "ui_host/script.rs" {
                 return None;
             }
             let text = std::fs::read_to_string(&p).ok()?;
@@ -103,7 +103,7 @@ fn the_vm_is_named_by_no_more_files_than_the_ceiling_says() {
     let count = |f: Family| files.iter().filter(|(fam, _)| *fam == f).count();
     let n = count(Family::Game);
     eprintln!(
-        "files outside ui/script/ naming UiScript: {} — {n} game (ceiling {CEILING}, slack \
+        "files outside ui_host/script/ naming UiScript: {} — {n} game (ceiling {CEILING}, slack \
          {SLACK}), {} feeds, {} probes, {} tests",
         files.len(),
         count(Family::Feed),
@@ -118,8 +118,8 @@ fn the_vm_is_named_by_no_more_files_than_the_ceiling_says() {
     let mut problems = Vec::new();
     if n > CEILING {
         problems.push(format!(
-            "{n} gameplay files outside ui/script/ and the feeds name UiScript; the ceiling is \
-         {CEILING}.\nA new file learned that the FrameXML VM exists. The line is that \
+            "{n} gameplay files outside ui_host/script/ and the feeds name UiScript; the \
+         ceiling is {CEILING}.\nA new file learned that the FrameXML VM exists. The line is that \
          only the feed layer may know: feed a model value instead, or — if this file genuinely is \
          feed code — it belongs under `windows/`, and a probe under `dev/capture/`. Raise CEILING \
          here only with the reason, the way world_api_wall.rs requires.\nWOW_UISCRIPT_DUMP=1 lists \

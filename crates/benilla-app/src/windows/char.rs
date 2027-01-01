@@ -19,7 +19,7 @@ use crate::game_loop::RenderStep;
 use crate::items::pending_item_ops::PendingItemOps;
 use crate::items::Items;
 use crate::net::Objects;
-use crate::ui::portrait::PaperDollBooth;
+use crate::ui_host::portrait::PaperDollBooth;
 use crate::units::entities::ItemDisplays;
 use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 use benilla_ui::frames::items::item_link;
@@ -121,7 +121,7 @@ impl Plugin for UiCharPlugin {
             // After the UI shutdown's `PLAYER_LEAVING_WORLD` and `PLAYER_LOGOUT` (`0x529160`: `0x528f00`, then `0x5291c2`).
             .add_systems(
                 OnExit(benilla_session::char_select::ClientState::InWorld),
-                free_skills.after(crate::ui::script::end_ui_session),
+                free_skills.after(crate::ui_host::script::end_ui_session),
             );
     }
 }
@@ -148,12 +148,12 @@ pub(crate) fn sync_char_booth(
 
 /// The character page's world entry (`0x5281bd` -> `0x5eaf30`): the alert recompute with its events (`0x5eaf5e` -> `0x5e90d0`), in turn after the bar's entry (`0x5281b8`).
 pub(crate) fn enter_world(world: &mut World) {
-    crate::ui::script::live::in_turn(world, update_inventory_alerts);
+    crate::ui_host::script::live::in_turn(world, update_inventory_alerts);
 }
 
 /// The alert recompute (`0x5e90d0`) over the slots read at the step, `UPDATE_INVENTORY_ALERTS` on a changed status then `UPDATE_INVENTORY_DURABILITY`.
 pub(crate) fn update_inventory_alerts(world: &mut World) {
-    crate::ui::script::live::with_live_world(world, |script| script.update_inventory_alerts());
+    crate::ui_host::script::live::with_live_world(world, |script| script.update_inventory_alerts());
 }
 
 /// The skill list as the rebuild makes it (`0x5cd9b0`): each held line its `SkillLine.dbc`, race and class row and category admit, in slot order.
@@ -193,10 +193,10 @@ pub(crate) fn rebuild_skills(world: &mut World) {
     if let Some(mut list) = world.get_resource_mut::<SkillInfo>() {
         list.0.rebuild(state);
     }
-    match world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    match world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         Some(mut ui) => ui.fire("SKILL_LINES_CHANGED", Vec::new()),
         None => {
-            crate::ui::script::live::with_live_world(world, |script| {
+            crate::ui_host::script::live::with_live_world(world, |script| {
                 script.fire_event("SKILL_LINES_CHANGED", Vec::new());
             });
         }
@@ -257,7 +257,7 @@ pub(crate) fn skill_slot(
 }
 
 /// The three skill stat events (`0x6cef40`): `UNIT_ATTACK`, `UNIT_DEFENSE` and `UNIT_RANGED_ATTACK_POWER` with `"player"`.
-pub(crate) fn fire_skill_stat_events(ui: &mut crate::ui::script::live::UiEvents) {
+pub(crate) fn fire_skill_stat_events(ui: &mut crate::ui_host::script::live::UiEvents) {
     for event in ["UNIT_ATTACK", "UNIT_DEFENSE", "UNIT_RANGED_ATTACK_POWER"] {
         ui.fire(event, vec![ScriptValue::Str("player".into())]);
     }
@@ -293,13 +293,13 @@ pub(crate) fn skill_value_watch(world: &mut World, slot: u8, old: u16) {
         })
     };
     if let Some((skill_id, read, (race, class))) = moved {
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
             fire_skill_stat_events(&mut ui);
         }
-        crate::ui::script::live::in_turn(world, rebuild_skills);
+        crate::ui_host::script::live::in_turn(world, rebuild_skills);
         // The display at its step (`0x6da5b4`, `0x6da5d9`), its `CHAT_MSG_SKILL` added inside it (`0x52183c`).
         if let Some(line) = skill_line(world, skill_id, race, class, old, read) {
-            match world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+            match world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
                 Some(mut ui) => crate::windows::action::show_in_turn(&mut ui, "skills", line),
                 None => crate::windows::action::show_line_in_world(world, "skills", line),
             }
@@ -310,19 +310,19 @@ pub(crate) fn skill_value_watch(world: &mut World, slot: u8, old: u16) {
             .and_then(|lines| lines.catalog.line(skill_id))
             .map(|line| line.category_id);
         if matches!(category, Some(9 | 11)) {
-            crate::ui::script::live::in_turn(world, crate::units::quest_markers::ask_all);
+            crate::ui_host::script::live::in_turn(world, crate::units::quest_markers::ask_all);
         }
     }
-    crate::ui::script::live::in_turn(world, crate::windows::trainer::refresh);
-    crate::ui::script::live::in_turn(world, crate::windows::tradeskill::refresh_in_place);
-    crate::ui::script::live::in_turn(world, crate::windows::merchant::refresh);
+    crate::ui_host::script::live::in_turn(world, crate::windows::trainer::refresh);
+    crate::ui_host::script::live::in_turn(world, crate::windows::tradeskill::refresh_in_place);
+    crate::ui_host::script::live::in_turn(world, crate::windows::merchant::refresh);
 }
 
 /// The skill max and permanent-bonus watch (`0x6cddb0`): the trainer's refresh, the trade-skill list's refresh in place (`0x6cddb7`), then the rebuild (`0x6cddbf`).
 pub(crate) fn skill_max_watch(world: &mut World) {
-    crate::ui::script::live::in_turn(world, crate::windows::trainer::refresh);
-    crate::ui::script::live::in_turn(world, crate::windows::tradeskill::refresh_in_place);
-    crate::ui::script::live::in_turn(world, rebuild_skills);
+    crate::ui_host::script::live::in_turn(world, crate::windows::trainer::refresh);
+    crate::ui_host::script::live::in_turn(world, crate::windows::tradeskill::refresh_in_place);
+    crate::ui_host::script::live::in_turn(world, rebuild_skills);
 }
 
 /// The skill temporary-bonus watch (`0x6d1bc0`): with the player held, the three stat events (`0x6d1bf2`-`0x6d1c17`), then the rebuild (`0x6d1c1f`).
@@ -333,11 +333,11 @@ pub(crate) fn skill_temp_watch(world: &mut World) {
         .next()
         .is_some();
     if held {
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
             fire_skill_stat_events(&mut ui);
         }
     }
-    crate::ui::script::live::in_turn(world, rebuild_skills);
+    crate::ui_host::script::live::in_turn(world, rebuild_skills);
 }
 
 /// The value watch's line for the message display (`0x5216f0`): `ERR_SKILL_GAINED_S` from a raw 0 (`0x6da5b4`), else `ERR_SKILL_UP_SI` with the read value when positive (`0x6da5c6`-`0x6da5d9`); none for a line with no record, or whose race and class row is missing or carries `0x402` (`0x6da597`-`0x6da5a6`).
@@ -1326,7 +1326,7 @@ mod tests {
 
     /// `IsInventoryItemLocked` with the `World` lent, read at the call.
     fn locked_at_call(app: &mut App, slot: u32) -> bool {
-        crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script
                 .eval::<bool>(&format!(
                     "return IsInventoryItemLocked({slot}) and true or false"
@@ -1363,7 +1363,7 @@ mod tests {
     #[test]
     fn an_empty_bank_bag_slot_reads_empty() {
         let mut app = world_with_bank_bag(None);
-        let link = crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        let link = crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script
                 .eval::<Option<String>>("return GetInventoryItemLink('player', 68)")
                 .unwrap()

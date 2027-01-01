@@ -34,7 +34,7 @@ use interior::{interior_group_selection, wmo_minimap_mode, wmo_minimap_stem, Wmo
 use benilla_ui::widget::MINIMAP_DEFAULT_ZOOM;
 
 use crate::player::Player;
-use crate::ui::pass::{UiQuad, UiQuadMask, UiQuads, UvRect};
+use crate::ui_host::pass::{UiQuad, UiQuadMask, UiQuads, UvRect};
 use benilla_assets::MapCatalogRes;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::wmo_portal::WmoPortalInstance;
@@ -96,7 +96,7 @@ fn minimap_day_tint(ambient: [f32; 3], diffuse: [f32; 3]) -> [f32; 3] {
 /// Stream a `md5translate.trs` hit off-thread as a minimap tile (`BlpVariant::MapTile`: gamma
 /// bytes, no sRGB decode, as the reference's `GL_SKIP_DECODE_EXT` sampler; clamp, mip 0, linear).
 /// Every consumer must decode after the filter or draw ~2× too bright: the outdoor quads set
-/// [`UiQuad::gamma_texel`](crate::ui::pass::UiQuad::gamma_texel), and the interior composite's
+/// [`UiQuad::gamma_texel`](crate::ui_host::pass::UiQuad::gamma_texel), and the interior composite's
 /// alpha-test arm decodes itself.
 fn load_tile(asset_server: &AssetServer) -> impl Fn(&str) -> Handle<Image> + '_ {
     move |hash: &str| {
@@ -119,7 +119,7 @@ pub(crate) fn probe_widget_systems(app: &mut App) {
         // Ahead of the draw that reads it.
         probe_minimap_widget
             .in_set(crate::game_loop::RenderStep::UiBatches)
-            .after(crate::ui::pass::OverlayClear)
+            .after(crate::ui_host::pass::OverlayClear)
             .before(draw_minimap),
     );
 }
@@ -156,7 +156,8 @@ fn probe_minimap_widget(
     });
 }
 
-/// This frame's `<Minimap>` slot, from `ui::script::extract::paint_script`; `None` when hidden.
+/// This frame's `<Minimap>` slot, from `ui_host::script::extract::paint_script`; `None` when
+/// hidden.
 #[derive(Resource, Default)]
 pub(crate) struct MinimapWidget(pub(crate) Option<MinimapSlot>);
 
@@ -1159,7 +1160,7 @@ fn draw_minimap(world: &mut World) {
 
 /// The world map's refresh over its current map (`0x50f490`), which drops the cleared gossip point.
 fn refresh_world_map_marker(world: &mut World) {
-    crate::ui::script::safe_world::lend(world, |s| s.refresh_world_map());
+    crate::ui_host::script::safe_world::lend(world, |s| s.refresh_world_map());
 }
 
 /// The draw's indoor flag (`0x7f5ba0`): on its edge the flag is written, then
@@ -1172,7 +1173,7 @@ fn note_indoor_flag(world: &mut World, inside: bool) {
         return;
     }
     flag.0 = inside;
-    crate::ui::script::safe_world::raise(world, "MINIMAP_UPDATE_ZOOM", Vec::new());
+    crate::ui_host::script::safe_world::raise(world, "MINIMAP_UPDATE_ZOOM", Vec::new());
 }
 
 /// The object blips' indoor verdicts by guid: the feet and the world stamps (resident buildings,
@@ -1480,7 +1481,7 @@ pub(crate) fn enter_world(world: &mut World) {
     };
     let indices = [zoom.outdoor, zoom.inside];
     world.insert_resource(MinimapLiveZoom(indices));
-    crate::ui::script::safe_world::raise(world, "MINIMAP_UPDATE_ZOOM", Vec::new());
+    crate::ui_host::script::safe_world::raise(world, "MINIMAP_UPDATE_ZOOM", Vec::new());
 }
 
 /// A time set's minute tick in its handler, after the clock's own handler wrote it: the login set
@@ -1523,7 +1524,7 @@ fn tick_minute(world: &mut World, at: benilla_ui::script::WowTime) {
     if let Some(mut clock) = world.get_resource_mut::<ClientGameTime>() {
         clock.0 = Some(at);
     }
-    crate::ui::script::safe_world::lend(world, |s| s.calendar_minute_tick(at));
+    crate::ui_host::script::safe_world::lend(world, |s| s.calendar_minute_tick(at));
 }
 
 /// The time set (`0x76d810`): the clock takes the packet's time and its minute is ticked.
@@ -1584,8 +1585,8 @@ pub(crate) fn tick_game_clock(world: &mut World) {
     }
 }
 
-/// The app half of the `<Minimap>` widget. The zone label feed is `crate::world::area`'s: the stock
-/// label repaints on the `ZONE_CHANGED` family that pass fires.
+/// The app half of the `<Minimap>` widget. The zone label feed is `crate::game_world::area`'s: the
+/// stock label repaints on the `ZONE_CHANGED` family that pass fires.
 pub(crate) struct MinimapPlugin;
 
 impl Plugin for MinimapPlugin {
@@ -1607,7 +1608,7 @@ impl Plugin for MinimapPlugin {
         // After the UI shutdown, as `0x52916d` follows `0x529163`.
         .add_systems(
             OnExit(benilla_session::char_select::ClientState::InWorld),
-            shutdown_game_mask.after(crate::ui::script::end_ui_session),
+            shutdown_game_mask.after(crate::ui_host::script::end_ui_session),
         );
         app.init_resource::<MinimapWidget>()
             .init_resource::<MinimapZoom>()
@@ -1634,18 +1635,18 @@ impl Plugin for MinimapPlugin {
                     // The minimap's batch, the last of the build: it fills the append lane the
                     // build opened.
                     draw_minimap
-                        .in_set(crate::ui::script::UiPaint)
+                        .in_set(crate::ui_host::script::UiPaint)
                         .in_set(crate::game_loop::RenderStep::UiBatches)
-                        .after(crate::ui::pass::OverlayClear),
+                        .after(crate::ui_host::pass::OverlayClear),
                     // After the emit that fills it, so the blit never samples a frame-old target: the
                     // minimap's draw in the UI render (`0x495410`).
                     // Its strata (LOW) renders after the world frame's and before the panels'
                     // (`0x494f30` at `0x495456`, looped at `0x495461`).
                     composite::drive_composite
                         .in_set(crate::game_loop::RenderStep::UiRender)
-                        .after(crate::ui::pass::UiQuadAppend)
+                        .after(crate::ui_host::pass::UiQuadAppend)
                         .after(crate::units::raid_marks::drive_raid_marks)
-                        .before(crate::ui::portrait::ModelFrames),
+                        .before(crate::ui_host::portrait::ModelFrames),
                 ),
             )
             // The client idle ticks the game time (`0x40334a` -> `0x7e27f0`).
@@ -2062,7 +2063,7 @@ mod mask_tests {
     fn the_world_leave_sweep_resets_the_minimap_until_the_next_entry() {
         let mut world = World::new();
         world.init_resource::<Assets<Image>>();
-        world.init_resource::<Messages<crate::ui::script::WorldLeaveSweepMessage>>();
+        world.init_resource::<Messages<crate::ui_host::script::WorldLeaveSweepMessage>>();
         let mut m = mask(&mut world);
         let stock = world.resource_mut::<Assets<Image>>().add(Image::default());
         m.create(DEFAULT_MASK, |_| Some(stock.clone()));
@@ -2085,10 +2086,10 @@ mod mask_tests {
             active: true,
             tiles: Vec::new(),
         });
-        let mut armed = crate::ui::script::LeavingWorldArmed::default();
+        let mut armed = crate::ui_host::script::LeavingWorldArmed::default();
         armed.arm();
         world.insert_resource(armed);
-        assert!(crate::ui::script::run_leave_world_sweep(&mut world));
+        assert!(crate::ui_host::script::run_leave_world_sweep(&mut world));
         let at = world.resource::<crate::windows::minimap::MinimapIndoorAt>();
         assert_eq!(at.held, None);
         assert!(!at.tiles_pending, "the dirty bits clear");

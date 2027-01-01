@@ -508,7 +508,7 @@ fn a_unit_and_gameobject_emitter_follow_the_animate_list() {
     let go = app
         .world_mut()
         .spawn((
-            crate::world::go_anim::GoAnim::seen_in(crate::world::go_anim::GO_STATE_READY),
+            crate::game_world::go_anim::GoAnim::seen_in(crate::game_world::go_anim::GO_STATE_READY),
             anims.clone(),
             player.clone(),
             Transform::from_translation(at),

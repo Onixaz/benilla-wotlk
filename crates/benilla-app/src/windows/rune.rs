@@ -71,7 +71,7 @@ impl Plugin for UiRunePlugin {
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Ui),
                 tick_runes
                     .in_set(crate::game_loop::UiIdleStep::Rest)
-                    .before(crate::ui::script::live::flush_unique_signals),
+                    .before(crate::ui_host::script::live::flush_unique_signals),
             );
     }
 }
@@ -143,7 +143,7 @@ fn on_rune_packet(In(ev): In<SessionEvent>, world: &mut World) {
 /// rates off our object; without it a rune's recharge time stays as it was (`0x5ee163`).
 fn clock_and_rates(
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    clock: Res<crate::ui::script::UiClock>,
+    clock: Res<crate::ui_host::script::UiClock>,
 ) -> (u32, Option<RuneRegen>) {
     let regen = self_q.iter().next().map(|me| regen_of(&me.0));
     ((clock.ui_now * 1000.0) as u32, regen)
@@ -176,7 +176,7 @@ fn predicts(
 /// slot's write ([`run_change`]).
 pub(crate) fn tick_runes(world: &mut World) {
     if let Some(change) =
-        crate::ui::script_calls::step_ran(world.run_system_cached(due_runes)).flatten()
+        crate::ui_host::script_calls::step_ran(world.run_system_cached(due_runes)).flatten()
     {
         run_change(world, change);
     }
@@ -186,7 +186,7 @@ pub(crate) fn tick_runes(world: &mut World) {
 fn due_runes(
     runes: Res<Runes>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    clock: Res<crate::ui::script::UiClock>,
+    clock: Res<crate::ui_host::script::UiClock>,
 ) -> Option<RuneChange> {
     let me = self_q.iter().next().filter(|me| {
         !me.0.is_dead_or_ghost()
@@ -221,18 +221,18 @@ fn run_change(world: &mut World, mut change: RuneChange) {
             RuneEvent::Usable => {
                 use crate::windows::action::usable_cache;
                 usable_cache::step(usable_cache::Pass::Full)(world);
-                crate::ui::script::live::fire_handler_events(world);
+                crate::ui_host::script::live::fire_handler_events(world);
                 continue;
             }
         };
-        crate::ui::script::safe_world::raise(world, name, args);
+        crate::ui_host::script::safe_world::raise(world, name, args);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use benilla_protocol::field::{
         FIELD_PLAYER_RUNE_REGEN_1, FIELD_UNIT_BYTES_0, FIELD_UNIT_FLAGS_2, FIELD_UNIT_HEALTH,
         FIELD_UNIT_MAXHEALTH,
@@ -261,7 +261,7 @@ mod tests {
             .state
             .set_predicted(0x3f, 0x3e, None, 1, &[0.1; benilla_ui::script::RUNE_KINDS]);
         world.insert_resource(runes);
-        world.insert_resource(crate::ui::script::UiClock { ui_now: 20.0 });
+        world.insert_resource(crate::ui_host::script::UiClock { ui_now: 20.0 });
         world.init_resource::<UiEvents>();
         world.insert_resource(SelfGuid(Some(ME)));
         world
@@ -329,7 +329,7 @@ mod tests {
         }
     }
 
-    use crate::ui::script_calls::raise_step_tests::RaiseRig;
+    use crate::ui_host::script_calls::raise_step_tests::RaiseRig;
 
     /// Our death knight at 20 s with `ready` runes, the rest spent at 1 ms and due at 10 s.
     fn rig(ready: u32, reads: &str) -> RaiseRig {
@@ -350,7 +350,7 @@ mod tests {
             1,
             &[0.1; benilla_ui::script::RUNE_KINDS],
         );
-        world.insert_resource(crate::ui::script::UiClock { ui_now: 20.0 });
+        world.insert_resource(crate::ui_host::script::UiClock { ui_now: 20.0 });
         rig
     }
 

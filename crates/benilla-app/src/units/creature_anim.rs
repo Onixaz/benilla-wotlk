@@ -397,7 +397,7 @@ pub(crate) fn start_attack_local(
     if read.ranged_cast {
         commands.queue(move |world: &mut World| {
             // The cancel's handlers run before the enter continues, as `0x806200` fires them inside `0x806550`.
-            crate::ui::script_calls::in_call_step(world, |world| {
+            crate::ui_host::script_calls::in_call_step(world, |world| {
                 crate::spell::cancel_ranged_casts(world);
             });
             crate::spell::auto_combat::enter_melee(world, entity, target);
@@ -431,7 +431,10 @@ pub(crate) fn start_attack_local(
     auto_repeat.set_ranged(None, sink);
     commands.queue(move |world: &mut World| {
         if world.get::<Casting>(entity).is_some() {
-            crate::ui::script_calls::in_call_step(world, crate::player::cast_track::interrupted);
+            crate::ui_host::script_calls::in_call_step(
+                world,
+                crate::player::cast_track::interrupted,
+            );
         }
     });
     cancel_auto_repeat_local(Some(entity), auto_repeat, commands, net, sink);
@@ -2113,7 +2116,7 @@ fn answer_sequence_ends(app: &mut App) {
         drive_ended_units
             .run_if(|ended: Res<crate::units::scene_keys::EndedUnits>| !ended.0.is_empty())
             .in_set(benilla_world::schedule::WorldWork::Scene)
-            .after(crate::world::go_anim::AnimKeyFire)
+            .after(crate::game_world::go_anim::AnimKeyFire)
             .before_ignore_deferred(UnitKeyHandlers)
             .before_ignore_deferred(benilla_world::rig_anim::step_anim_players),
     );
@@ -2446,7 +2449,7 @@ mod attack_stand_tests {
         world.init_resource::<Messages<CastEvent>>();
         world.init_resource::<crate::windows::loot::LootState>();
         world.init_resource::<crate::windows::loot::LootLatch>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         (world, rx, me)
     }
 
@@ -2466,7 +2469,7 @@ mod attack_stand_tests {
     fn enter_melee(world: &mut World) {
         world
             .run_system_cached(
-                |mut seam: AttackSeam, mut ui: ResMut<crate::ui::script::live::UiEvents>| {
+                |mut seam: AttackSeam, mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
                     seam.start(0xdead_beef, false, &mut *ui);
                 },
             )
@@ -2486,7 +2489,7 @@ mod attack_stand_tests {
             .records()
             .is_empty());
         let edges = world
-            .resource::<crate::ui::script::live::UiEvents>()
+            .resource::<crate::ui_host::script::live::UiEvents>()
             .cast_edges();
         assert!(edges.iter().any(|e| matches!(
             e,
@@ -2522,7 +2525,7 @@ mod attack_stand_tests {
             .run_system_cached_with(
                 |In(me): In<Entity>,
                  mut seam: AttackSeam,
-                 mut ui: ResMut<crate::ui::script::live::UiEvents>| {
+                 mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
                     let read = seam.melee_read(false);
                     assert!(read.ranged_cast);
                     start_attack_local(

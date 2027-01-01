@@ -14,7 +14,7 @@ use benilla_protocol::messages::PetitionShowListEntry;
 use benilla_ui::script::ArenaBannerChoice;
 use bevy::prelude::*;
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{ClientCommand, NetCommands};
 use benilla_session::query_cache::QueryCache;
 

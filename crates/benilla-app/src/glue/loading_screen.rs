@@ -28,8 +28,8 @@ use benilla_assets::{AssetSet, WorldAssets};
 use benilla_world::terrain_stream::WorldLoadProgress;
 use benilla_world::world_map::CurrentMap;
 
-use crate::ui::pass::{UiQuad, UiQuads, UvRect};
-use crate::ui::screen_layer::ScreenLayer;
+use crate::ui_host::pass::{UiQuad, UiQuads, UvRect};
+use crate::ui_host::screen_layer::ScreenLayer;
 
 /// The cover's input half: while it is up the client takes no input (a source cut in `PreUpdate`).
 pub(crate) mod input;
@@ -448,7 +448,7 @@ impl Plugin for LoadingScreenPlugin {
                     pick_ship_route,
                     follow_ship_leg,
                     drive_loading_screen,
-                    paint_loading_screen.in_set(crate::ui::screen_layer::LayerPaints),
+                    paint_loading_screen.in_set(crate::ui_host::screen_layer::LayerPaints),
                 )
                     .chain()
                     .in_set(LoadingCoverLayer),
@@ -581,7 +581,7 @@ fn pick_ship_route(
         &benilla_session::net::Guid,
         Option<&benilla_session::net::ObjectStore>,
     )>,
-    templates: Res<crate::world::go_templates::GameObjectTemplates>,
+    templates: Res<crate::game_world::go_templates::GameObjectTemplates>,
     mut screen: ResMut<LoadingScreen>,
 ) {
     let Some(&benilla_session::net::TransferPendingMessage(info)) = transfers.read().last() else {
@@ -639,7 +639,7 @@ fn follow_ship_leg(
     embodied: Query<
         (
             Has<benilla_session::net::SelfPlayer>,
-            Option<&crate::world::transport::TransportRider>,
+            Option<&crate::game_world::transport::TransportRider>,
         ),
         With<benilla_session::net::Embodied>,
     >,
@@ -647,11 +647,11 @@ fn follow_ship_leg(
     current_map: Option<Res<CurrentMap>>,
     transports: Query<(
         &benilla_session::net::Guid,
-        &crate::world::transport::Transport,
-        &crate::world::transport::TransportAnchor,
+        &crate::game_world::transport::Transport,
+        &crate::game_world::transport::TransportAnchor,
     )>,
     mut worldports: MessageReader<benilla_session::net::WorldportMessage>,
-    templates: Res<crate::world::go_templates::GameObjectTemplates>,
+    templates: Res<crate::game_world::go_templates::GameObjectTemplates>,
     data: Option<Res<ShipRouteData>>,
     time: Res<Time<Real>>,
     mut seen: Local<SeenShipLeg>,
@@ -795,7 +795,7 @@ pub(crate) fn drive_loading_screen(
     context: (
         Option<Res<CurrentMap>>,
         Query<&Window, With<bevy::window::PrimaryWindow>>,
-        Option<Res<crate::world::cinematic::Cinematic>>,
+        Option<Res<crate::game_world::cinematic::Cinematic>>,
         Local<Option<u64>>,
     ),
     maps: Option<Res<MapCatalogRes>>,
@@ -810,9 +810,9 @@ pub(crate) fn drive_loading_screen(
     // The world-entry UI load runs behind this cover; the reference's reveal always has the UI up.
     // Its progress fills the bar's first part, and a `/reload`'s the whole bar.
     entry_ui: (
-        Option<Res<crate::ui::script::PendingEntryUiLoad>>,
+        Option<Res<crate::ui_host::script::PendingEntryUiLoad>>,
         Option<Res<crate::game_loop::UiInitInFlight>>,
-        Option<Res<crate::ui::script::UiLoadProgress>>,
+        Option<Res<crate::ui_host::script::UiLoadProgress>>,
     ),
     edges: (
         Res<State<benilla_session::char_select::ClientState>>,
@@ -1090,12 +1090,12 @@ pub(crate) fn paint_loading_screen(
     bar: Option<Res<LoadingBar>>,
     ship: Option<Res<ShipRouteData>>,
     mut tips: ResMut<crate::glue::game_tip::GameTips>,
-    atlas: Option<Res<crate::ui::text::UiFontAtlas>>,
+    atlas: Option<Res<crate::ui_host::text::UiFontAtlas>>,
     mut quads: ResMut<UiQuads>,
 ) {
     let (true, Some(window)) = (
         screen.active,
-        crate::ui::screen_layer::window_size(&windows),
+        crate::ui_host::screen_layer::window_size(&windows),
     ) else {
         return;
     };
@@ -1432,7 +1432,7 @@ mod tests {
     fn the_tip_draws_only_with_the_resolved_backdrop() {
         use bevy::ecs::system::RunSystemOnce;
         benilla_formats::wow_data_or_skip!();
-        let Some(atlas) = crate::ui::text::UiFontAtlas::for_test(1.0) else {
+        let Some(atlas) = crate::ui_host::text::UiFontAtlas::for_test(1.0) else {
             return;
         };
         let sheet = atlas.image();

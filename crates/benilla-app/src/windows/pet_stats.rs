@@ -554,7 +554,7 @@ mod tests {
             .init_resource::<GuidIndex>()
             .init_resource::<crate::target::Selection>()
             .init_resource::<benilla_session::net::SelfGuid>()
-            .init_resource::<crate::ui::script::UiClock>()
+            .init_resource::<crate::ui_host::script::UiClock>()
             .init_resource::<benilla_session::net::Reputations>()
             .init_resource::<crate::spell::SpellModifiers>()
             .init_resource::<crate::spell::QueuedMeleeSpell>()

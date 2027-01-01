@@ -13,7 +13,7 @@ use bevy::time::Real;
 
 use benilla_ui::script::UiScript;
 
-use crate::ui::script::{UiCostWanted, UiFrameCost};
+use crate::ui_host::script::{UiCostWanted, UiFrameCost};
 
 /// Where to write, from `$WOW_HOVER_LOG`: unset or `0` is off, `1` is
 /// `benilla-config/Diagnostics/hover-log.csv` (off in a hermetic run), anything else a path.
@@ -48,7 +48,7 @@ struct Row {
     cpu_ms: f32,
     cost: UiFrameCost,
     /// The same frame's mesh rebuild cost.
-    mesh: crate::ui::pass::UiMeshCost,
+    mesh: crate::ui_host::pass::UiMeshCost,
     /// `(owner frame, line count, first line)`, or `None` with no tooltip up.
     tip: Option<(String, i64, String)>,
 }
@@ -134,7 +134,7 @@ fn cell(s: &str) -> String {
 /// One frame's row. A dev instrument with no 12340 twin: it asks the VM for the tooltip with the
 /// `World` lent, as any call into Lua runs, then writes the row.
 fn record(world: &mut World) {
-    let tip = crate::ui::script::safe_world::lend(world, |s| tooltip_context(s)).flatten();
+    let tip = crate::ui_host::script::safe_world::lend(world, |s| tooltip_context(s)).flatten();
     if let Err(e) = world.run_system_cached_with(write_row, tip) {
         warn!("hover log: the row was not written: {e}");
     }
@@ -145,7 +145,7 @@ fn write_row(
     In(tip): In<Option<(String, i64, String)>>,
     time: Res<Time<Real>>,
     cost: Res<UiFrameCost>,
-    mesh: Res<crate::ui::pass::UiMeshCost>,
+    mesh: Res<crate::ui_host::pass::UiMeshCost>,
     mut rec: ResMut<Recorder>,
 ) {
     let frame_ms = time.delta_secs() * 1000.0;
@@ -235,7 +235,7 @@ fn summarize(label: &str, rows: &[&Row]) -> String {
     // `WOW_LAYOUT_DERIVE_TRACE=<secs>:<n>` backtraces one on a live run.
     let derives = rows.iter().map(|r| r.cost.derives as f64).sum::<f64>() / f64::from(n);
     // The mesh half: a population that rebuilds every frame pays whole-interface work.
-    let mesh_us = |f: fn(&crate::ui::pass::UiMeshCost) -> u128| {
+    let mesh_us = |f: fn(&crate::ui_host::pass::UiMeshCost) -> u128| {
         rows.iter().map(|r| f(&r.mesh) as f64).sum::<f64>() / f64::from(n)
     };
     let rebuilt = 100.0 * rows.iter().filter(|r| r.mesh.rebuilt).count() as f32 / n;
@@ -341,7 +341,7 @@ fn parse_row(line: &str) -> Option<Row> {
     }
     // Later columns are appended at the end, and an older recording without them reads zero.
     let n = |i: usize| fields.get(i).and_then(|f| f.parse().ok()).unwrap_or(0);
-    let mesh = crate::ui::pass::UiMeshCost {
+    let mesh = crate::ui_host::pass::UiMeshCost {
         rebuilt: n(18) > 0,
         total: n(18),
         sort: n(19),

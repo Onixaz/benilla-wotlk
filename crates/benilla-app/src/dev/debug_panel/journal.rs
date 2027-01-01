@@ -12,7 +12,7 @@ use crate::units::creature_anim::{CastEvent, CastEventKind};
 use crate::windows::action::Spells;
 use benilla_session::net::{Guid, NetCommands, SelfGuid};
 
-use crate::ui::script::InspectMode;
+use crate::ui_host::script::InspectMode;
 
 /// Records kept in the ring buffer.
 const KEPT: usize = 24;

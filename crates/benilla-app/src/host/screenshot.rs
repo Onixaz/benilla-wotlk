@@ -224,7 +224,7 @@ fn encode(rgb: &image::RgbImage, format: Format, path: &std::path::Path) -> std:
 /// worker, so it fires at the `UiFeed` of the first frame after the write.
 fn report_captures(world: &mut World) {
     let outcomes: Vec<Outcome> = world.resource::<ScreenshotState>().rx.try_iter().collect();
-    let ui_up = crate::ui::script::ingame_ui_up_in(world);
+    let ui_up = crate::ui_host::script::ingame_ui_up_in(world);
     for outcome in outcomes {
         let event = match outcome {
             Outcome::Saved(path) => {
@@ -239,7 +239,7 @@ fn report_captures(world: &mut World) {
         if !ui_up {
             continue;
         }
-        crate::ui::script::safe_world::raise(world, event, Vec::new());
+        crate::ui_host::script::safe_world::raise(world, event, Vec::new());
     }
 }
 

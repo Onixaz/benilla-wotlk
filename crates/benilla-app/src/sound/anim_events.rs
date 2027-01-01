@@ -45,7 +45,7 @@ type KeyUnits<'w, 's> = Query<'w, 's, (Option<&'static ObjectStore>, Has<ActiveM
 
 type DoodadKeys = Or<(
     With<benilla_world::doodad_anim::DoodadAnimHost>,
-    With<crate::world::transport::Transport>,
+    With<crate::game_world::transport::Transport>,
 )>;
 
 /// The unit object a `$CSD` voice from `entity` is attached to: a mount model is none, so its

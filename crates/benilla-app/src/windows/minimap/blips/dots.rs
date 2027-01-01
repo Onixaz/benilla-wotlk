@@ -14,11 +14,11 @@ use benilla_formats::{LockCatalog, ShapeshiftForm};
 use benilla_protocol::EntityKind;
 use benilla_ui::script::{TownKind, TownType};
 
+use crate::game_world::go_templates::GameObjectTemplates;
 use crate::target::Factions;
-use crate::ui::pass::{UiQuad, UiQuads, UvRect};
+use crate::ui_host::pass::{UiQuad, UiQuads, UvRect};
 use crate::units::creature_type::CreatureTypeSources;
 use crate::units::names::NameCache;
-use crate::world::go_templates::GameObjectTemplates;
 use benilla_session::net::{GuidIndex, NetEntity, ObjectStore, Reputations};
 
 use super::{
@@ -333,7 +333,7 @@ impl BlipWorld<'_> {
             return Some(b.into());
         }
         let lock = self.templates.get(guid).map_or(0, |t| t.lock_id);
-        crate::world::go_templates::can_track_object(
+        crate::game_world::go_templates::can_track_object(
             self.self_dead(),
             type_id,
             || {

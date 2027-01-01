@@ -31,7 +31,7 @@ pub(super) fn sent_line(world: &mut World, vm: &UiScript, text: &[u8]) -> Option
     let mut line = match self_drunkness(world) {
         Some(drunk) => {
             let slurred = combat_string(vm, "SLURRED_SPEECH");
-            let mut filter = world.get_resource_mut::<crate::ui::text_filter::TextFilter>();
+            let mut filter = world.get_resource_mut::<crate::ui_host::text_filter::TextFilter>();
             slur(
                 &parsed,
                 drunk,
@@ -156,7 +156,7 @@ fn unit_name(world: &World, vm: &UiScript, unit: Entity, guid: u64, follow: bool
                 crate::units::nameplates::OwnerName::by_guid(
                     caster,
                     names,
-                    world.get_resource::<crate::world::go_templates::GameObjectTemplates>(),
+                    world.get_resource::<crate::game_world::go_templates::GameObjectTemplates>(),
                     net,
                 )
                 .text_or_none()
@@ -380,7 +380,7 @@ mod tests {
             }),
         );
         world.insert_resource(names);
-        let mut gos = crate::world::go_templates::GameObjectTemplates::default();
+        let mut gos = crate::game_world::go_templates::GameObjectTemplates::default();
         gos.insert(GO_ENTRY, 0, 0, "Ritual Brazier".into(), &[0; 24]);
         world.insert_resource(gos);
         let (tx, _rx) = crossbeam_channel::unbounded();

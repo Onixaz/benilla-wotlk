@@ -183,7 +183,7 @@ pub(crate) fn in_world(world: &mut bevy::prelude::World) -> bool {
 
 /// `f` over the lent `World`, read between a probe's calls into Lua.
 pub(crate) fn read<R>(f: impl FnOnce(&mut bevy::prelude::World) -> R) -> R {
-    crate::ui::script::safe_world::with_world(f).expect("a probe reads inside its loan")
+    crate::ui_host::script::safe_world::with_world(f).expect("a probe reads inside its loan")
 }
 
 /// Run `f` on the VM (`None` without one) with the `World` lent to every verb it reaches: an
@@ -196,7 +196,7 @@ pub(crate) fn with_vm<R>(
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .map(benilla_ui::script::UiScript::share)
     {
-        Some(mut s) => crate::ui::script::safe_world::lend_to(world, &mut s, |s| f(Some(s))),
+        Some(mut s) => crate::ui_host::script::safe_world::lend_to(world, &mut s, |s| f(Some(s))),
         None => f(None),
     }
 }

@@ -315,7 +315,7 @@ pub(crate) fn seed_world_map_catalog(world: &mut World, script: &mut UiScript) {
     };
     let catalog = catalog.0.clone();
     // The setter's landmark rebuild reads the world at the call, through the lent view.
-    crate::ui::script::live::lend_world(world, script, |script| {
+    crate::ui_host::script::live::lend_world(world, script, |script| {
         script.set_world_map_catalog(catalog);
     });
 }
@@ -324,8 +324,8 @@ pub(crate) fn seed_world_map_catalog(world: &mut World, script: &mut UiScript) {
 fn build_catalog_from_world(world: &World) -> Option<WorldMapCatalog> {
     let assets = world.get_resource::<WorldAssets>()?;
     let maps = world.get_resource::<MapCatalogRes>()?;
-    let areas = world.get_resource::<crate::world::area::AreaTableRes>()?;
-    let pois = world.get_resource::<crate::world::area_poi::AreaPoiRes>();
+    let areas = world.get_resource::<crate::game_world::area::AreaTableRes>()?;
+    let pois = world.get_resource::<crate::game_world::area_poi::AreaPoiRes>();
     let mut chain = assets.chain.lock_recover();
     build_catalog(&mut chain, &areas.0, maps, pois.map(|p| &p.0))
 }
@@ -395,7 +395,7 @@ fn map_jump_click(
     }
     let window = windows.single().ok()?;
     let cursor = window.cursor_position()?;
-    let s = crate::ui::script::seam_scale(window.height());
+    let s = crate::ui_host::script::seam_scale(window.height());
     Some((cursor.x / s, (window.height() - cursor.y) / s))
 }
 
@@ -410,7 +410,7 @@ impl Plugin for WorldMapUiPlugin {
             Update,
             dev_map_jump
                 .run_if(crate::run_mode::dev_affordances)
-                .in_set(crate::ui::script::UiDrain)
+                .in_set(crate::ui_host::script::UiDrain)
                 .after(crate::game_loop::LayerDrain::Cvars)
                 .before(crate::game_loop::LayerDrain::Barber),
         );

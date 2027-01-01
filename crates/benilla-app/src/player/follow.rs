@@ -184,7 +184,7 @@ impl FollowInput<'_, '_> {
 /// `control`, in the world frame's idle (`0x4f8730` -> `0x6deb30` at `0x4f875a`, which walks at
 /// `0x6deb8c` -> `0x7317a0`).
 pub(super) fn steer_follow(world: &mut World) {
-    let ends = crate::ui::script_calls::step_ran(world.run_system_cached(steer_follow_body));
+    let ends = crate::ui_host::script_calls::step_ran(world.run_system_cached(steer_follow_body));
     if ends == Some(true) {
         crate::windows::follow::end_follow(world);
     }
@@ -249,7 +249,7 @@ fn steer_follow_body(
     let pitch = approach::steer_pitch(&mut player, delta, dt, now);
     if pitch.set {
         commands.queue(|world: &mut World| {
-            crate::ui::script_calls::in_call_step(
+            crate::ui_host::script_calls::in_call_step(
                 world,
                 crate::windows::loot::close_on_move_start_now,
             )
@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn a_lost_followee_ends_the_follow_inside_the_walk() {
         let mut rig =
-            crate::ui::script_calls::raise_step_tests::RaiseRig::new(&["AUTOFOLLOW_END"], "");
+            crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(&["AUTOFOLLOW_END"], "");
         rig.world().insert_resource(MoveSpeed {
             value: SPEED_NORM,
             env_override: false,

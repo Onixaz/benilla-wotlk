@@ -175,7 +175,7 @@ impl Plugin for CameraShakePlugin {
                     fire_kit_shakes
                         .in_set(benilla_world::schedule::WorldWork::Scene)
                         .after(benilla_world::schedule::SceneModels)
-                        .before(crate::world::go_anim::AnimKeyFire),
+                        .before(crate::game_world::go_anim::AnimKeyFire),
                     // The footfalls' and thuds' shakes, off the keys the scene fired, read where
                     // they fired, ahead of the emitters' pump that moves its own sounds.
                     fire_shakes

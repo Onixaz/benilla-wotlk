@@ -1050,7 +1050,7 @@ fn resolve_interact_unit_step(
     mouseover: Option<Res<super::MouseoverGuid>>,
     index: Res<GuidIndex>,
     names: Res<NameCache>,
-    go_templates: Option<Res<crate::world::go_templates::GameObjectTemplates>>,
+    go_templates: Option<Res<crate::game_world::go_templates::GameObjectTemplates>>,
     group: Option<Res<crate::windows::party::GroupState>>,
 ) -> InteractResolve {
     use benilla_protocol::messages::ObjectType;

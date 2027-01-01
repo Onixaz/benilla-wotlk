@@ -904,7 +904,7 @@ pub(in crate::net) fn move_spline_units(
             Option<&crate::units::entities::CollisionRadius>,
             Option<&benilla_session::net::Guid>,
             Option<&Spline>,
-            Has<crate::world::transport::TransportRider>,
+            Has<crate::game_world::transport::TransportRider>,
             &mut super::MoveEventCue,
         ),
         Without<benilla_session::net::ActiveMover>,

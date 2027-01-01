@@ -707,7 +707,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // registered at `0x5238a0`. With the switch on, the game UI's parent takes `uiScale`, floored
     // at 0.64 and capped at `aspect × 0.75` under 4:3 (`0x513240`); off, it takes
     // `clamp(768 / height, 0.9, 1.0)` with the same cap (`0x51fb80`). The knob is
-    // [`crate::ui::script::UiScaleCvar`].
+    // [`crate::ui_host::script::UiScaleCvar`].
     same("uiScale", "1.0"),
     same("useUiScale", "0"),
     // `farclip` (`0x78e400`, "350", callback `0x78d780`), validated per map (`0x780770`,
@@ -1002,7 +1002,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     same("ChatBubblesParty", "1").per_account(),
     // Registered "1", category 4. `profanityFilter` masks `ChatProfanity.dbc` spans inside the
     // shared masker, covering all thirteen call sites; `spamFilter` silently drops a line matching
-    // `SpamMessages.dbc`. The knob is [`crate::ui::text_filter::TextFilterSwitches`].
+    // `SpamMessages.dbc`. The knob is [`crate::ui_host::text_filter::TextFilterSwitches`].
     same("profanityFilter", "1").per_account(),
     same("spamFilter", "1").per_account(),
     // Registered at Enter World (`gameTip` "0", `showGameTips` "1"), category 5. `gameTip` is the
@@ -1123,9 +1123,9 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // `Gamma` ("1.0", callback `0x401a30`) and `DesktopGamma` ("0", callback `0x401a80`), both
     // registered at `0x401dad`. The ramp `pow(i/255, gamma)` is uploaded only while `DesktopGamma`
     // reads 0, and the device skips it while windowed; `DesktopGamma` 1 puts the desktop's own ramp
-    // back. The knob is [`crate::ui::gamma::DisplayGamma`], the same curve in the composite pass.
-    // Spelled "1.000000" because `SetGamma 0x54ea90` formats with `"%f"`, and Restore Defaults must
-    // compare equal to the default; [`super::seed_vm`] seeds it the same way.
+    // back. The knob is [`crate::ui_host::gamma::DisplayGamma`], the same curve in the composite
+    // pass. Spelled "1.000000" because `SetGamma 0x54ea90` formats with `"%f"`, and Restore
+    // Defaults must compare equal to the default; [`super::seed_vm`] seeds it the same way.
     same("gamma", "1.000000"),
     same("DesktopGamma", "0"),
     // ── The stock Video Options window's other boxes (`OptionsFrame.lua:5-22`) ───────────────────
@@ -1178,7 +1178,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     same("gxTripleBuffer", "0").latched(),
     // `gxCursor` ("1", callback `0x7695e0`): the hardware cursor, else the device draws the cursor
     // texture over each presented frame (`0x687a90`). The knob is
-    // [`crate::host::video::VideoConfig::hw_cursor`], which `crate::ui::cursor` follows.
+    // [`crate::host::video::VideoConfig::hw_cursor`], which `crate::ui_host::cursor` follows.
     same("gxCursor", "1").latched(),
     // `gxAspect` ("1", callback `0x769580`): a windowed window wider or taller than the screen
     // shrinks keeping its aspect (`0x684d70`). The knob is
@@ -1200,8 +1200,8 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // fullscreen mode's rate. The knob is [`crate::host::video::VideoConfig::refresh`].
     same("gxRefresh", "75").latched(),
     // benilla's own: the world renders at `window × this` while the UI stays native. The knob is
-    // [`crate::ui::world_backdrop::RenderScale`], clamped to `RENDER_SCALE_RANGE`; at "1" nothing
-    // is resampled. `$WOW_RENDER_SCALE` overrides it for the session.
+    // [`crate::ui_host::world_backdrop::RenderScale`], clamped to `RENDER_SCALE_RANGE`; at "1"
+    // nothing is resampled. `$WOW_RENDER_SCALE` overrides it for the session.
     ours(
         "renderScale",
         "1",

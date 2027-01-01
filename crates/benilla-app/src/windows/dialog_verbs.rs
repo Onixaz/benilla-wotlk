@@ -72,7 +72,7 @@ const SPIRIT_GUIDE_ACQUIRE_YD: f32 = 20.0;
 const SPIRIT_GUIDE_RETAIN_YD: f32 = SPIRIT_GUIDE_ACQUIRE_YD * 1.1;
 
 /// The current-area spirit healer and its wave deadline. Main-thread state the poll, the guide
-/// click and `AcceptAreaSpiritHeal` write ([`crate::ui::script::live::MainState`]).
+/// click and `AcceptAreaSpiritHeal` write ([`crate::ui_host::script::live::MainState`]).
 #[derive(Default)]
 pub(crate) struct AreaSpiritHealer {
     /// Written only by the healer set, [`Self::store_healer`].
@@ -352,7 +352,7 @@ pub(crate) fn poll_area_spirit_healer(world: &mut World) {
     }
     let cancelled = world.run_system_cached(poll_drop_step).unwrap_or(false);
     if cancelled {
-        crate::ui::script::safe_world::raise(world, "AREA_SPIRIT_HEALER_OUT_OF_RANGE", vec![]);
+        crate::ui_host::script::safe_world::raise(world, "AREA_SPIRIT_HEALER_OUT_OF_RANGE", vec![]);
     }
     if let Err(e) = world.run_system_cached_with(poll_finish_step, cancelled) {
         warn!("ui_dialog_verbs: the healer poll's finish did not run: {e}");
@@ -369,7 +369,11 @@ pub(crate) fn click_guide(world: &mut World, guid: u64) {
             continue;
         };
         if cancelled {
-            crate::ui::script::safe_world::raise(world, "AREA_SPIRIT_HEALER_OUT_OF_RANGE", vec![]);
+            crate::ui_host::script::safe_world::raise(
+                world,
+                "AREA_SPIRIT_HEALER_OUT_OF_RANGE",
+                vec![],
+            );
         }
         if let Err(e) = world.run_system_cached_with(finish_set_step, cancelled) {
             warn!("ui_dialog_verbs: the guide click's set did not finish: {e}");
@@ -416,7 +420,7 @@ mod net {
 
     use super::{AreaSpiritHealer, InstanceBoot};
     use crate::net::NetHandlerApp;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
 
     pub(super) fn register(app: &mut App) {
         use SessionEventKind as K;
@@ -483,7 +487,7 @@ impl Plugin for UiDialogVerbsPlugin {
                 // `0x4fa34f`). Gating is safe: the poll is level-triggered and re-derives the
                 // cache every frame.
                 poll_area_spirit_healer
-                    .run_if(crate::ui::script::ingame_ui_up)
+                    .run_if(crate::ui_host::script::ingame_ui_up)
                     .after(crate::player::death::CorpseDistanceSet),
             )
             .add_systems(

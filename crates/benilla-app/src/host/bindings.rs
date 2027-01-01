@@ -4,9 +4,9 @@
 //! Bindings window write. This module derives an exact-match dispatch map from the keys whenever
 //! the table's generation moves, and runs a pressed chord's command.
 //!
-//! Dispatch ([`run_input_pass`], in [`crate::ui::script::UiPress`]: each message's UI handlers,
-//! then its binding, before the next message), as the reference's binding dispatch and command
-//! runner do:
+//! Dispatch ([`run_input_pass`], in [`crate::ui_host::script::UiPress`]: each message's UI
+//! handlers, then its binding, before the next message), as the reference's binding dispatch and
+//! command runner do:
 //! - each message carries the modifier word the messages before it left ([`ModWord`]), and a
 //!   pointer move is a message of its own, moving the UI's hover before the next one;
 //! - a mouse button that went to the world frame runs that frame's handler first
@@ -34,7 +34,7 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{ScriptValue, UiScript};
 
-use crate::ui::script::{EguiPointerOver, PlayerUiHover, UiKeyboardCapture};
+use crate::ui_host::script::{EguiPointerOver, PlayerUiHover, UiKeyboardCapture};
 
 pub(crate) mod chord;
 mod layout;
@@ -53,10 +53,10 @@ pub(crate) struct BindingDispatch {
     /// The override bindings' active commands, checked first at each reduction.
     overrides: std::collections::HashMap<Chord, String>,
     /// The override table's generation, keyed as [`Self::seen_generation`].
-    seen_overrides: crate::ui::script::VmMemo<Option<u64>>,
+    seen_overrides: crate::ui_host::script::VmMemo<Option<u64>>,
     /// The engine table's generation this map was built from, keyed per VM: a fresh VM restarts
     /// its counter at 0.
-    seen_generation: crate::ui::script::VmMemo<Option<u64>>,
+    seen_generation: crate::ui_host::script::VmMemo<Option<u64>>,
 }
 
 impl BindingDispatch {
@@ -158,8 +158,8 @@ impl BindingsState {
     }
 }
 
-/// The input pass ([`run_input_pass`]) inside [`crate::ui::script::UiPress`]: each message's UI
-/// handlers and then its binding, so a key a focused box took is in the capture gate when its
+/// The input pass ([`run_input_pass`]) inside [`crate::ui_host::script::UiPress`]: each message's
+/// UI handlers and then its binding, so a key a focused box took is in the capture gate when its
 /// binding would run.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct BindingSet;
@@ -179,8 +179,8 @@ impl Plugin for BindingsPlugin {
                 // come with the load. The pass runs at the glue screens too, its world half only
                 // in the world.
                 run_input_pass
-                    .in_set(crate::ui::script::UiPress)
-                    .in_set(crate::ui::script::PointerArbiter)
+                    .in_set(crate::ui_host::script::UiPress)
+                    .in_set(crate::ui_host::script::PointerArbiter)
                     .in_set(BindingSet),
             );
     }
@@ -200,7 +200,7 @@ impl Plugin for BindingsPlugin {
 /// [`slot_loaded`] activates the live set and fires `UPDATE_BINDINGS` then.
 pub(crate) fn seed_bindings_for_vm(world: &mut World, script: &mut UiScript) {
     use crate::host::account_data::store::{BINDINGS_ACCOUNT, BINDINGS_CHARACTER};
-    let defaults = crate::ui::script::default_bindings();
+    let defaults = crate::ui_host::script::default_bindings();
     script.set_default_bindings(defaults);
     world.insert_resource(BindingSlotsOwed(0b11));
     for slot in [BINDINGS_ACCOUNT, BINDINGS_CHARACTER] {
@@ -224,7 +224,7 @@ pub(crate) fn signal_seeded_load(world: &mut World, script: &mut UiScript) {
     {
         return;
     }
-    crate::ui::script::live::lend_world(world, script, |script| {
+    crate::ui_host::script::live::lend_world(world, script, |script| {
         script.fire_event("UPDATE_BINDINGS", vec![]);
     });
 }
@@ -242,7 +242,7 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
     activate_live_set(script);
     // `0x562d60` copies the chosen set into the live set, which fires `UPDATE_BINDINGS` so action
     // buttons repaint their hotkeys once a deferred slot lands after FrameXML loaded.
-    crate::ui::script::live::lend_world(world, script, |script| {
+    crate::ui_host::script::live::lend_world(world, script, |script| {
         script.fire_event("UPDATE_BINDINGS", vec![]);
     });
 }
@@ -338,7 +338,7 @@ pub(crate) fn refresh_combat_binding_layer(world: &mut World) {
         .get_resource::<crate::spell::auto_combat::CombatModeFlags>()
         .is_some_and(|m| m.auto());
     let enable = in_combat || auto_mode || engaged || sent;
-    crate::ui::script::safe_world::lend(world, |script| {
+    crate::ui_host::script::safe_world::lend(world, |script| {
         script.set_binding_mode(1, enable);
     });
 }
@@ -630,7 +630,7 @@ fn taken_in_order(keys: Vec<KeyboardInput>, p: &mut DispatchInputs) -> Vec<Taken
 /// [`run_input_pass`]'s memory across frames.
 #[derive(Default)]
 pub(crate) struct DispatchLocals {
-    same_vm: crate::ui::script::VmMemo<bool>,
+    same_vm: crate::ui_host::script::VmMemo<bool>,
     notches: WheelNotches,
 }
 
@@ -645,11 +645,11 @@ pub(crate) struct DispatchLocals {
 pub(crate) fn run_input_pass(
     world: &mut World,
     inputs: &mut bevy::ecs::system::SystemState<DispatchInputs>,
-    ui_inputs: &mut bevy::ecs::system::SystemState<crate::ui::script::UiInputParams>,
+    ui_inputs: &mut bevy::ecs::system::SystemState<crate::ui_host::script::UiInputParams>,
     mut locals: Local<DispatchLocals>,
-    mut ui_locals: Local<crate::ui::script::UiLocals>,
+    mut ui_locals: Local<crate::ui_host::script::UiLocals>,
 ) {
-    use crate::ui::script::UiWalk;
+    use crate::ui_host::script::UiWalk;
     // The pass's messages in the window's order, and the modifier word ahead of the first.
     let (events, mut mods) = {
         let mut p = inputs.get_mut(world);
@@ -686,7 +686,7 @@ pub(crate) fn run_input_pass(
     macro_rules! run {
         ($command:expr, $down:expr) => {{
             let command: &str = $command;
-            let ran = crate::ui::script::safe_world::lua!(world, inputs, p, |s| s
+            let ran = crate::ui_host::script::safe_world::lua!(world, inputs, p, |s| s
                 .execute_binding(command, $down));
             if let Some(Err(e)) = ran {
                 warn!("bindings({command}): {e}");
@@ -756,7 +756,7 @@ pub(crate) fn run_input_pass(
             deactivated = true;
         }
         if covered || resync || deactivated {
-            crate::ui::script::safe_world::release(p);
+            crate::ui_host::script::safe_world::release(p);
             if covered {
                 if let Some(mut player) = world.get_resource_mut::<crate::player::Player>() {
                     player.synced.reset();
@@ -768,7 +768,7 @@ pub(crate) fn run_input_pass(
                 // and lets go of the armed press as the clear of the last mouse bit does
                 // (`0x5fa695`).
                 crate::player::camera::forget_armed_presses(world);
-                crate::ui::script_calls::in_call_step(
+                crate::ui_host::script_calls::in_call_step(
                     world,
                     crate::player::mover_sync::resync_mover,
                 );
@@ -779,7 +779,7 @@ pub(crate) fn run_input_pass(
             // The word the verbs' change tests read as this pass's bodies move it (`0x5fa170`).
             s.set_control_word(p.state.control_word() | if autorun { 0x1000 } else { 0 });
         }
-        crate::ui::script::safe_world::release(p);
+        crate::ui_host::script::safe_world::release(p);
         crate::player::camera::world_mouse_head(world, covered);
         if was_mouse && !crate::player::mover_sync::mouse_bits(world) {
             crate::player::mover_sync::last_mouse_bit_cleared(world, false);
@@ -852,26 +852,26 @@ pub(crate) fn run_input_pass(
         // The mouse mode this message is dispatched in (`[event+0x10]`, from `0xb41828` at
         // `0x47fe3c`): relative while the word holds a mouse bit, as the set and the clear switch
         // it inside their calls (`0x512d60` at `0x5fa275`, `0x512dc0` at `0x5fa569`).
-        crate::ui::script::safe_world::release(p);
+        crate::ui_host::script::safe_world::release(p);
         let relative = crate::player::mover_sync::mouse_bits(world);
         p = inputs.get_mut(world);
         if let Some(ui) = ui.as_mut() {
-            crate::ui::script::safe_world::release(p);
+            crate::ui_host::script::safe_world::release(p);
             ui.hold_button(taken);
             // The game UI's filter, installed in the world only (`0x52aa83`).
             let filtered = if in_world {
                 ui.filter_mouse(world, taken, relative)
             } else {
-                crate::ui::script::Filtered::Passed
+                crate::ui_host::script::Filtered::Passed
             };
-            if filtered == crate::ui::script::Filtered::Passed {
+            if filtered == crate::ui_host::script::Filtered::Passed {
                 eaten = ui.take(world, ui_inputs, taken, mods);
             }
             p = inputs.get_mut(world);
             match filtered {
-                crate::ui::script::Filtered::Taken => continue,
-                crate::ui::script::Filtered::World => straight = true,
-                crate::ui::script::Filtered::Passed => {}
+                crate::ui_host::script::Filtered::Taken => continue,
+                crate::ui_host::script::Filtered::World => straight = true,
+                crate::ui_host::script::Filtered::Passed => {}
             }
         }
         // ── Wheel ── each notch walks the wheel frames down (`0x494915`), and only one the world
@@ -897,7 +897,7 @@ pub(crate) fn run_input_pass(
                 p.event_time.0 = at;
                 let mut walked = None;
                 if let Some(ui) = ui.as_mut() {
-                    crate::ui::script::safe_world::release(p);
+                    crate::ui_host::script::safe_world::release(p);
                     walked = ui.wheel_notch(world, steps.signum() as f32);
                     p = inputs.get_mut(world);
                 }
@@ -932,7 +932,7 @@ pub(crate) fn run_input_pass(
                 // (`0x494775`), turns the look and syncs the body to it (`0x6023d0` at
                 // `0x5fbbb4`) at its own clock read (`0x6025aa`), as the pass takes it.
                 let m = crate::host::async_clock::LookMove { delta: *delta, at };
-                crate::ui::script::safe_world::release(p);
+                crate::ui_host::script::safe_world::release(p);
                 crate::player::take_relative_move(world, m);
                 p = inputs.get_mut(world);
                 continue;
@@ -949,7 +949,7 @@ pub(crate) fn run_input_pass(
                 let worlds = straight || (taker && !eaten && !overlay);
                 // The world frame's own handler, ahead of the button's binding (`0x4f6c10`:
                 // `0x51fb00` at `0x4f6c34`, then `0x563150` at `0x4f6c76`).
-                crate::ui::script::safe_world::release(p);
+                crate::ui_host::script::safe_world::release(p);
                 crate::player::camera::world_button(world, b, down, worlds);
                 p = inputs.get_mut(world);
                 if !BINDABLE_BUTTONS.contains(&b) {
@@ -990,7 +990,7 @@ pub(crate) fn run_input_pass(
                     ScriptValue::Str(name.to_string()),
                     ScriptValue::Int(i64::from(down)),
                 ];
-                crate::ui::script::safe_world::lua!(world, inputs, p, |s| s
+                crate::ui_host::script::safe_world::lua!(world, inputs, p, |s| s
                     .fire_event("MODIFIER_STATE_CHANGED", args));
             }
             continue;
@@ -1059,7 +1059,7 @@ pub(crate) fn run_input_pass(
         release!(k);
     }
     if let Some(ui) = ui {
-        crate::ui::script::safe_world::release(p);
+        crate::ui_host::script::safe_world::release(p);
         ui.finish(world, ui_inputs, &mut ui_locals);
     }
 }
@@ -1234,7 +1234,7 @@ mod tests {
     fn vm_harness(script: UiScript) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::input::InputPlugin));
-        crate::ui::script::init_ui_half(&mut app);
+        crate::ui_host::script::init_ui_half(&mut app);
         app.insert_resource(State::new(
             benilla_session::char_select::ClientState::InWorld,
         ))
@@ -2376,13 +2376,14 @@ mod tests {
     /// B opens the backpack and SHIFT-B opens every bag, end to end: a real key event, the
     /// install's defaults, the stock binding body and the stock Lua. The windows are the stock
     /// `ContainerFrame1..12`, recycled across containers, so the test asks `IsBagOpen(id)`; the
-    /// interface loads through [`crate::ui::script::load_default_ui`], so it needs client data.
+    /// interface loads through [`crate::ui_host::script::load_default_ui`], so it needs client
+    /// data.
     #[test]
     #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
     fn b_opens_the_backpack_and_shift_b_opens_every_bag() {
         let _data = benilla_formats::wow_data_or_skip!();
         let mut script = UiScript::new().expect("VM");
-        script.set_default_bindings(crate::ui::script::default_bindings());
+        script.set_default_bindings(crate::ui_host::script::default_bindings());
         script.load_binding_set(1);
         script.set_screen_size(1024.0, 768.0);
         // A player exists by the time the in-game UI loads, and the stock macro window formats
@@ -2396,7 +2397,7 @@ mod tests {
                 ..Default::default()
             }),
         );
-        let failures = crate::ui::script::load_default_ui(&script);
+        let failures = crate::ui_host::script::load_default_ui(&script);
         assert!(
             failures.is_empty(),
             "default UI failed to load: {failures:?}"
@@ -2476,7 +2477,8 @@ mod tests {
     fn no_stock_binding_body_is_retyped_in_the_tree() {
         benilla_formats::wow_data_or_skip!();
         let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-        let stock = crate::ui::script::stock_bindings_file().expect("the install's Bindings.xml");
+        let stock =
+            crate::ui_host::script::stock_bindings_file().expect("the install's Bindings.xml");
         let bodies: Vec<String> = benilla_ui::bindings_xml::parse(&stock)
             .expect("parses")
             .iter()

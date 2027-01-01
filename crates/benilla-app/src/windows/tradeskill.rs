@@ -26,7 +26,7 @@ use benilla_ui::strings::Arg;
 use crate::items::{Items, RecordWait, RecordWaits};
 use crate::net::Objects;
 use crate::spell::{cast_target, CastCommit, CastLadder};
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::creature_anim::{CastEvent, CastEventKind};
 use crate::units::entities::ItemDisplays;
 use crate::windows::action::{PlayerActions, Spells};
@@ -315,7 +315,7 @@ impl Plugin for UiTradeSkillPlugin {
             // `0x529163`, then `0x5dcaf0` at `0x5291a4`).
             .add_systems(
                 OnExit(benilla_session::char_select::ClientState::InWorld),
-                shutdown_game.after(crate::ui::script::end_ui_session),
+                shutdown_game.after(crate::ui_host::script::end_ui_session),
             )
             .add_systems(
                 Update,
@@ -323,7 +323,7 @@ impl Plugin for UiTradeSkillPlugin {
                 // this pass's input (`0x47f12d`): first in the press pass, so a recast's GCD reaches
                 // the frame's keys and tick.
                 drain_trade_skill
-                    .in_set(crate::ui::script::UiPress)
+                    .in_set(crate::ui_host::script::UiPress)
                     .before(crate::host::bindings::BindingSet),
             );
     }
@@ -566,7 +566,7 @@ fn open_trade_skill(world: &mut World, spell_id: u32, owner: u64, link: Option<L
         }
     }
     stop_recast(world);
-    crate::ui::script::live::in_turn(world, move |world| {
+    crate::ui_host::script::live::in_turn(world, move |world| {
         open_rest(world, spell_id, line, owner, link)
     });
 }
@@ -614,7 +614,7 @@ fn open_rest(world: &mut World, spell_id: u32, line: u32, owner: u64, link: Opti
         }
     }
     refresh(world, true);
-    crate::ui::script::live::in_turn(world, open_show);
+    crate::ui_host::script::live::in_turn(world, open_show);
 }
 
 /// The open's tail, after the rebuild's update ran its listeners: the line as it now stands kept as
@@ -652,7 +652,7 @@ pub(crate) fn shutdown_close(world: &mut World) {
         return;
     }
     close(world);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// The world leave's part (`0x528d0f` -> `0x5dcae0`): the item callbacks cleared.
@@ -792,8 +792,8 @@ pub(crate) struct TradeSkillLive<'w, 's> {
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     skill_lines: Option<Res<'w, SkillLines>>,
     focus: Option<Res<'w, SpellFocus>>,
-    area_groups: Option<Res<'w, crate::world::area::AreaGroupsRes>>,
-    areas: Option<Res<'w, crate::world::area::AreaTableRes>>,
+    area_groups: Option<Res<'w, crate::game_world::area::AreaGroupsRes>>,
+    areas: Option<Res<'w, crate::game_world::area::AreaTableRes>>,
     icons: Option<Res<'w, ItemDisplays>>,
     subclasses: Option<Res<'w, crate::windows::items::ItemSubClasses>>,
     totem_categories: Option<Res<'w, crate::windows::totem::TotemCategories>>,
@@ -1240,7 +1240,7 @@ impl TradeSkillLive<'_, '_> {
             home_area: &|| None,
             caster: Some(&caster),
             global,
-            printf: &crate::ui::script::token_printf,
+            printf: &crate::ui_host::script::token_printf,
         };
         Some(benilla_formats::substitute(text, d, &ctx)).filter(|t| !t.is_empty())
     }
@@ -1420,7 +1420,7 @@ fn signal_recast(world: &mut World, times: usize) {
             ui.fire("UPDATE_TRADESKILL_RECAST", Vec::new());
         }
     }
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// Our own cast edges since the last drain, in the order read.
@@ -1462,7 +1462,7 @@ fn press_trade_skill(world: &mut World, spell_id: u32) -> bool {
     else {
         return false;
     };
-    crate::ui::script_calls::press_step(world, send_trade_skill, spell_id);
+    crate::ui_host::script_calls::press_step(world, send_trade_skill, spell_id);
     world.resource::<crate::spell::PendingCast>().went(count)
 }
 
@@ -1772,7 +1772,7 @@ mod tests {
     fn do_trade_skill_casts_inside_its_call() {
         let (mut app, rx, _me) = craft_world();
         let world = app.world_mut();
-        crate::ui::script::safe_world::lend(world, |s| s.run(DO_ROD))
+        crate::ui_host::script::safe_world::lend(world, |s| s.run(DO_ROD))
             .expect("a VM")
             .expect("the chunk runs");
         let sent = rx
@@ -1792,7 +1792,7 @@ mod tests {
     fn a_sent_listener_that_stops_the_cast_leaves_the_repeat_set() {
         let (mut app, _rx, _me) = craft_world();
         let world = app.world_mut();
-        crate::ui::script::safe_world::lend(world, |s| {
+        crate::ui_host::script::safe_world::lend(world, |s| {
             s.run(
                 r#"local f = CreateFrame("Frame")
                    f:RegisterEvent("UNIT_SPELLCAST_SENT")
@@ -1825,7 +1825,7 @@ mod tests {
                 (FIELD_UNIT_HEALTH, 0),
                 (FIELD_UNIT_MAXHEALTH, 100),
             ])));
-        crate::ui::script::safe_world::lend(world, |s| s.run(DO_ROD))
+        crate::ui_host::script::safe_world::lend(world, |s| s.run(DO_ROD))
             .expect("a VM")
             .expect("the chunk runs");
         assert!(
@@ -1845,7 +1845,7 @@ mod tests {
     fn the_second_cast_in_one_call_reads_the_firsts_gcd() {
         let (mut app, rx, _me) = craft_world();
         let world = app.world_mut();
-        crate::ui::script::safe_world::lend(world, |s| {
+        crate::ui_host::script::safe_world::lend(world, |s| {
             s.run(
                 r#"for i = 1, GetNumTradeSkills() do
                        if select(2, GetTradeSkillInfo(i)) ~= "header" then
@@ -1892,7 +1892,7 @@ mod tests {
         world
             .run_system_once(drain_trade_skill)
             .expect("the drain runs");
-        let left = crate::ui::script::safe_world::lend(world, |s| {
+        let left = crate::ui_host::script::safe_world::lend(world, |s| {
             s.run("SelectTradeSkill(GetFirstTradeSkill())")
                 .expect("the select runs");
             s.eval::<i64>("return GetTradeskillRepeatCount()")
@@ -1932,7 +1932,7 @@ mod tests {
         world.insert_resource(spells);
         // Our player's add files the recipe under its line (`0x6e7c07`).
         recipe_learned(world, ROD);
-        crate::ui::script::safe_world::lend(world, |s| {
+        crate::ui_host::script::safe_world::lend(world, |s| {
             s.run(
                 r#"SEEN = {}
                    local f = CreateFrame("Frame")
@@ -1947,9 +1947,9 @@ mod tests {
         .expect("a VM")
         .expect("the listener registers");
         set_trade_skill(world, 7411);
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
         set_trade_skill(world, 7411);
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
         let seen: Vec<String> = world
             .non_send_resource::<benilla_ui::script::UiScript>()
             .eval("return SEEN")
@@ -2150,7 +2150,7 @@ mod tests {
         );
         world.insert_resource(spells);
 
-        crate::ui::script::safe_world::lend(world, |s| {
+        crate::ui_host::script::safe_world::lend(world, |s| {
             s.run(
                 r#"EVENTS = {}
                    local f = CreateFrame("Frame")
@@ -2164,13 +2164,13 @@ mod tests {
         .unwrap();
 
         // 1. Full mask ('P' = bits 0..4 set): decodes R1 & R2, drops OPENER & NON_TS (no 0x20 attr).
-        crate::ui::script::safe_world::lend(world, |s| {
+        crate::ui_host::script::safe_world::lend(world, |s| {
             s.run(r#"EVENTS = {} TT:SetHyperlink("trade:7411:150:225:ABC:P")"#)
         })
         .unwrap()
         .unwrap();
         let (events, linked, owner): (Vec<String>, Option<i64>, Option<String>) =
-            crate::ui::script::safe_world::lend(world, |s| {
+            crate::ui_host::script::safe_world::lend(world, |s| {
                 s.eval("local isL, who = IsTradeSkillLinked() return EVENTS, isL, who")
             })
             .unwrap()
@@ -2182,7 +2182,7 @@ mod tests {
             i64,
             String,
             String,
-        ) = crate::ui::script::safe_world::lend(world, |s| {
+        ) = crate::ui_host::script::safe_world::lend(world, |s| {
             s.eval(
                 r#"local ln, rk, mx = GetTradeSkillLine()
                    local d1, d2 = "", ""
@@ -2216,28 +2216,29 @@ mod tests {
             "trade:7411:150:225:ABC",
             "trade:7411:150:225:ABC:PP", // wrong mask length
         ] {
-            crate::ui::script::safe_world::lend(world, |s| {
+            crate::ui_host::script::safe_world::lend(world, |s| {
                 s.run(&format!(r#"EVENTS = {{}} TT:SetHyperlink("{bad}")"#))
             })
             .unwrap()
             .unwrap();
-            let (ev, cnt): (Vec<String>, i64) = crate::ui::script::safe_world::lend(world, |s| {
-                s.eval("return EVENTS, GetNumTradeSkills()")
-            })
-            .unwrap()
-            .unwrap();
+            let (ev, cnt): (Vec<String>, i64) =
+                crate::ui_host::script::safe_world::lend(world, |s| {
+                    s.eval("return EVENTS, GetNumTradeSkills()")
+                })
+                .unwrap()
+                .unwrap();
             assert!(ev.is_empty(), "{bad} should fire nothing");
             assert_eq!(cnt, 3, "{bad} should leave the open book untouched");
         }
 
         // 3. Empty mask ('A'): 0 entries -> TRADE_SKILL_UPDATE fires, TRADE_SKILL_SHOW does not (`0x5de2d1`).
-        crate::ui::script::safe_world::lend(world, |s| {
+        crate::ui_host::script::safe_world::lend(world, |s| {
             s.run(r#"EVENTS = {} TT:SetHyperlink("trade:7411:150:225:ABC:A")"#)
         })
         .unwrap()
         .unwrap();
         let (ev, cnt, is_l): (Vec<String>, i64, Option<i64>) =
-            crate::ui::script::safe_world::lend(world, |s| {
+            crate::ui_host::script::safe_world::lend(world, |s| {
                 s.eval("return EVENTS, GetNumTradeSkills(), select(1, IsTradeSkillLinked())")
             })
             .unwrap()
@@ -2247,7 +2248,7 @@ mod tests {
         assert_eq!(is_l, Some(1));
 
         // 4. Uncached owner asks NameQuery and opens when the name callback runs (`0x5de390` -> `0x5d9f50`).
-        crate::ui::script::safe_world::lend(world, |s| {
+        crate::ui_host::script::safe_world::lend(world, |s| {
             s.run(r#"EVENTS = {} TT:SetHyperlink("trade:7411:75:150:DEF:P")"#)
         })
         .unwrap()
@@ -2266,10 +2267,10 @@ mod tests {
             .insert_player(BOB, "Bob".into(), None);
         if let crate::units::names::NameWait::TradeSkillLink(id) = waits[0] {
             link_name_callback(world, id, true);
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
         }
         let (who, rk, mx, cnt): (Option<String>, i64, i64, i64) =
-            crate::ui::script::safe_world::lend(world, |s| {
+            crate::ui_host::script::safe_world::lend(world, |s| {
                 s.eval(
                     "local _, w = IsTradeSkillLinked() local _, r, m = GetTradeSkillLine() return w, r, m, GetNumTradeSkills()",
                 )

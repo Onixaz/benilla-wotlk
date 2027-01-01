@@ -4,10 +4,10 @@
 
 use bevy::prelude::*;
 
+use crate::game_world::go_templates::GameObjectTemplates;
 use crate::items::Items;
 use crate::net::Objects;
 use crate::units::names::NameCache;
-use crate::world::go_templates::GameObjectTemplates;
 use benilla_session::net::{ClientCommand, NetCommands};
 use benilla_session::query_cache::QueryCache;
 
@@ -328,7 +328,7 @@ pub(crate) fn leave_world(world: &mut World) {
 pub(crate) fn read_from_click(commands: &mut Commands, guid: u64) {
     commands.queue(move |world: &mut World| {
         set_item(world, guid, false);
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     });
 }
 
@@ -381,7 +381,7 @@ pub(crate) struct ItemTextCtx<'w, 's> {
     pages: Option<Res<'w, PageTexts>>,
     letters: Option<Res<'w, LetterTexts>>,
     names: Option<Res<'w, NameCache>>,
-    states: Option<Res<'w, crate::world::world_state::WorldStates>>,
+    states: Option<Res<'w, crate::game_world::world_state::WorldStates>>,
     languages: Option<Res<'w, crate::windows::chat::ChatLanguages>>,
     spells: Option<Res<'w, crate::windows::action::Spells>>,
     skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
@@ -511,12 +511,12 @@ impl ItemTextCtx<'_, '_> {
             .as_deref()
             .zip(self.commands.as_deref())
             .and_then(|(names, commands)| {
-                crate::ui::npc_text::player_identity(&self.me, names, commands)
+                crate::ui_host::npc_text::player_identity(&self.me, names, commands)
             });
-        let fallback = crate::world::world_state::WorldStates::default();
-        crate::ui::npc_text::substitute(
+        let fallback = crate::game_world::world_state::WorldStates::default();
+        crate::ui_host::npc_text::substitute(
             text,
-            &crate::ui::npc_text::MacroContext {
+            &crate::ui_host::npc_text::MacroContext {
                 subject: subject.as_ref(),
                 states: self.states.as_deref().unwrap_or(&fallback),
                 achievement: None,
@@ -607,7 +607,7 @@ fn draw(
 
 /// Queue `event` from a handler.
 fn fire(world: &mut World, event: &'static str, args: Vec<benilla_ui::script::ScriptValue>) {
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         ui.fire(event, args);
     }
 }
@@ -618,8 +618,8 @@ pub(crate) fn display_text(world: &mut World, guid: u64, translate: bool) {
         Option<ResMut<ItemText>>,
         ItemTextCtx,
         Option<Res<crate::windows::action::PlayerActions>>,
-        Option<ResMut<crate::ui::text_filter::TextFilter>>,
-        Option<Res<crate::ui::text_filter::TextFilterSwitches>>,
+        Option<ResMut<crate::ui_host::text_filter::TextFilter>>,
+        Option<Res<crate::ui_host::text_filter::TextFilterSwitches>>,
     )>::new(world);
     let (text, ctx, known, filter, switches) = state.get_mut(world);
     let Some(mut text) = text else {
@@ -700,7 +700,7 @@ pub(crate) fn set_item(world: &mut World, guid: u64, again: bool) {
     crate::windows::session::set_interact_target(world, guid);
     fire(world, "ITEM_TEXT_BEGIN", Vec::new());
     // The draw or the read check runs once `ITEM_TEXT_BEGIN` has fired (`0x58a345`).
-    crate::ui::script::live::in_turn(world, move |w| {
+    crate::ui_host::script::live::in_turn(world, move |w| {
         if !is_item || has_item_text || flags & ITEM_FIELD_FLAG_TRANSLATED != 0 {
             display_text(w, guid, true);
         } else {

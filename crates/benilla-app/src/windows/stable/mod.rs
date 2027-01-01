@@ -7,7 +7,7 @@ use benilla_ui::script::{
     StableCallback, StableFamily, StableIntent, StableList, StableRow, UiScript,
 };
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::NameCache;
 use crate::windows::pet_stats::PetFamilyTables;
 use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
@@ -31,10 +31,10 @@ impl Plugin for UiStablePlugin {
             // The model frame's render (`0x960240`), in the UI render after every `OnUpdate`.
             sync_stable_booth
                 .in_set(crate::game_loop::RenderStep::UiRender)
-                .run_if(crate::ui::script::ingame_ui_up)
+                .run_if(crate::ui_host::script::ingame_ui_up)
                 // Gated: the read looks the pane up by name; one more run after the close empties it.
                 .run_if(
-                    |open: Res<StableOpen>, booth: Res<crate::ui::portrait::StableBooth>| {
+                    |open: Res<StableOpen>, booth: Res<crate::ui_host::portrait::StableBooth>| {
                         open.npc().is_some() || booth.display_id.is_some()
                     },
                 ),
@@ -149,7 +149,7 @@ pub(crate) fn set_master(world: &mut World, npc: u64) {
         return;
     }
     crate::windows::session::set_interact_target(world, npc);
-    crate::ui::script::live::in_turn(world, move |w| {
+    crate::ui_host::script::live::in_turn(world, move |w| {
         if let Some(mut open) = w.get_resource_mut::<StableOpen>() {
             open.master = npc;
         }
@@ -314,7 +314,7 @@ pub(crate) fn sync_stable_booth(
     script: Option<NonSend<UiScript>>,
     open: Res<StableOpen>,
     names: Res<NameCache>,
-    mut booth: ResMut<crate::ui::portrait::StableBooth>,
+    mut booth: ResMut<crate::ui_host::portrait::StableBooth>,
 ) {
     let Some(script) = script else {
         return;

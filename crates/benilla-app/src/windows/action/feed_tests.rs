@@ -117,19 +117,19 @@ fn pre_resolved_lines_land_on_the_errors_frame_in_the_arms_colour() {
             "Interface\\FrameXML\\Fonts.xml",
             "Interface\\FrameXML\\UIErrorsFrame.xml",
         ] {
-            crate::ui::script::load_ui_for_test(&script, file);
+            crate::ui_host::script::load_ui_for_test(&script, file);
         }
     }
 
     // What the handlers show for one `.gm on`, plus a refused portal, fired in their turn.
-    let mut ui = crate::ui::script::live::UiEvents::default();
+    let mut ui = crate::ui_host::script::live::UiEvents::default();
     ui.text_line(MsgKind::Error, "GM mode is ON".to_string());
     ui.text_line(
         MsgKind::Info,
         "You must be at least level 58 to enter.".to_string(),
     );
     app.insert_resource(ui);
-    crate::ui::script::live::fire_handler_events(app.world_mut());
+    crate::ui_host::script::live::fire_handler_events(app.world_mut());
 
     let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
     assert!(
@@ -722,7 +722,7 @@ fn a_silent_exit_ends_the_cast_quietly() {
     .init_resource::<Items>()
     .init_resource::<benilla_session::net::GuidIndex>()
     .init_resource::<crate::windows::chat::ChatLog>()
-    .init_resource::<crate::ui::script::live::UiEvents>()
+    .init_resource::<crate::ui_host::script::live::UiEvents>()
     .init_resource::<crate::windows::action::cast_refusal::FailuresLogged>()
     .insert_resource(NetCommands(tx));
     let script = UiScript::new().unwrap();
@@ -745,10 +745,10 @@ fn a_silent_exit_ends_the_cast_quietly() {
             super::refuse_then_end(app.world_mut(), fail, ME, 1);
             let edges = app
                 .world()
-                .resource::<crate::ui::script::live::UiEvents>()
+                .resource::<crate::ui_host::script::live::UiEvents>()
                 .cast_edges();
             app.world_mut()
-                .resource_mut::<crate::ui::script::live::UiEvents>()
+                .resource_mut::<crate::ui_host::script::live::UiEvents>()
                 .set_aside();
             match edges.as_slice() {
                 [CastBarEdge::Failed { reason, .. }] => *reason,
@@ -769,11 +769,11 @@ fn show_all(app: &mut App, fails: impl IntoIterator<Item = CastFail>) {
 /// `SMSG_PET_TAME_FAILURE`'s line in a handler's turn.
 fn show_tame(app: &mut App, reason: u8) {
     let world = app.world_mut();
-    world.init_resource::<crate::ui::script::live::UiEvents>();
+    world.init_resource::<crate::ui_host::script::live::UiEvents>();
     crate::windows::action::show_in_turn(
-        &mut world.resource_mut::<crate::ui::script::live::UiEvents>(),
+        &mut world.resource_mut::<crate::ui_host::script::live::UiEvents>(),
         "test",
         crate::windows::pet::tame_failure_line(reason),
     );
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }

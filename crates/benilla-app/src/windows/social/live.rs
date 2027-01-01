@@ -8,10 +8,10 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::{ListKind, SocialState};
+use crate::game_world::area::AreaTableRes;
 use crate::host::chr_classes::ChrClassTable;
 use crate::units::entities::CharCreate;
 use crate::units::names::NameCache;
-use crate::world::area::AreaTableRes;
 
 #[derive(SystemParam)]
 pub(crate) struct SocialLive<'w> {

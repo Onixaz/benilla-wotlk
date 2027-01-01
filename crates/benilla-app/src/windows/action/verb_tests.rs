@@ -56,7 +56,7 @@ fn register_self(app: &mut App, entity: Entity) {
 
 /// `lua` evaluated with the world lent, as a verb call reads it.
 fn live_eval<T: mlua::FromLuaMulti>(app: &mut App, lua: &str) -> T {
-    crate::ui::script::live::with_live_world(app.world_mut(), |s| s.eval::<T>(lua).unwrap())
+    crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.eval::<T>(lua).unwrap())
         .expect("the VM")
 }
 
@@ -89,7 +89,7 @@ fn the_full_pass_caches_a_bare_macro_as_usable() {
         .insert_resource(Spells::empty_for_tests())
         .init_resource::<Cooldowns>()
         .init_resource::<crate::spell::SpellModifiers>()
-        .init_resource::<crate::ui::script::UiClock>()
+        .init_resource::<crate::ui_host::script::UiClock>()
         .init_resource::<AutoRepeatActive>()
         .init_resource::<crate::spell::PendingCast>()
         .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -183,7 +183,7 @@ fn a_ranged_button_pads_its_range_by_the_selected_target_alone() {
             })
             .init_resource::<Cooldowns>()
             .init_resource::<crate::spell::SpellModifiers>()
-            .init_resource::<crate::ui::script::UiClock>()
+            .init_resource::<crate::ui_host::script::UiClock>()
             .init_resource::<AutoRepeatActive>()
             .init_resource::<crate::spell::PendingCast>()
             .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -309,7 +309,7 @@ fn a_melee_button_reaches_the_moving_bonus_while_both_units_run() {
             })
             .init_resource::<Cooldowns>()
             .init_resource::<crate::spell::SpellModifiers>()
-            .init_resource::<crate::ui::script::UiClock>()
+            .init_resource::<crate::ui_host::script::UiClock>()
             .init_resource::<AutoRepeatActive>()
             .init_resource::<crate::spell::PendingCast>()
             .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -454,7 +454,7 @@ fn food_app(in_combat: bool) -> App {
         })
         .init_resource::<Cooldowns>()
         .init_resource::<crate::spell::SpellModifiers>()
-        .init_resource::<crate::ui::script::UiClock>()
+        .init_resource::<crate::ui_host::script::UiClock>()
         .init_resource::<AutoRepeatActive>()
         .init_resource::<crate::spell::PendingCast>()
         .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -623,7 +623,7 @@ fn a_mid_frame_gcd_sweeps_its_whole_duration() {
         })
         .insert_resource(cooldowns)
         .init_resource::<crate::spell::SpellModifiers>()
-        .insert_resource(crate::ui::script::UiClock { ui_now })
+        .insert_resource(crate::ui_host::script::UiClock { ui_now })
         .init_resource::<AutoRepeatActive>()
         .init_resource::<crate::spell::PendingCast>()
         .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -654,7 +654,7 @@ fn a_mid_frame_gcd_sweeps_its_whole_duration() {
         .unwrap();
     app.insert_non_send_resource(script);
     // The bar's cooldown signal, the verb read at the call inside it.
-    crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+    crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
         s.fire_event("ACTIONBAR_UPDATE_COOLDOWN", Vec::new());
     })
     .expect("the VM");
@@ -894,7 +894,7 @@ fn a_pet_action_slot_walks_with_the_pet_as_caster() {
             })
             .init_resource::<Cooldowns>()
             .init_resource::<crate::spell::SpellModifiers>()
-            .init_resource::<crate::ui::script::UiClock>()
+            .init_resource::<crate::ui_host::script::UiClock>()
             .init_resource::<AutoRepeatActive>()
             .init_resource::<crate::spell::PendingCast>()
             .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -1044,7 +1044,7 @@ fn a_pet_spell_on_our_bar_is_cast_by_whom_its_record_or_macro_says() {
         })
         .init_resource::<Cooldowns>()
         .init_resource::<crate::spell::SpellModifiers>()
-        .init_resource::<crate::ui::script::UiClock>()
+        .init_resource::<crate::ui_host::script::UiClock>()
         .init_resource::<AutoRepeatActive>()
         .init_resource::<crate::spell::PendingCast>()
         .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -1201,7 +1201,7 @@ fn bar_app() -> App {
             },
         );
     app.init_resource::<super::usable_cache::UsableCaches>()
-        .init_resource::<crate::ui::script::live::UiEvents>();
+        .init_resource::<crate::ui_host::script::live::UiEvents>();
     app.insert_non_send_resource(UiScript::new().unwrap());
     app
 }
@@ -1278,7 +1278,7 @@ fn an_item_update_signals_its_slots_and_its_reagent_spells() {
          f:SetScript('OnEvent', function(_, _, a) Seen[#Seen + 1] = a end)",
     );
     super::slots::update_item(app.world_mut(), FOOD_ITEM);
-    crate::ui::script::live::fire_handler_events(app.world_mut());
+    crate::ui_host::script::live::fire_handler_events(app.world_mut());
     let seen = live_eval::<Vec<i64>>(&mut app, "return Seen");
     assert_eq!(seen, [1, 2]);
 }
@@ -1348,7 +1348,7 @@ fn a_lock_greys_a_set_slot_and_signals_the_bar_inside_the_verb() {
         .insert_resource(Spells::empty_for_tests())
         .init_resource::<Cooldowns>()
         .init_resource::<crate::spell::SpellModifiers>()
-        .init_resource::<crate::ui::script::UiClock>()
+        .init_resource::<crate::ui_host::script::UiClock>()
         .init_resource::<AutoRepeatActive>()
         .init_resource::<crate::spell::PendingCast>()
         .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -1454,11 +1454,11 @@ fn a_lock_greys_a_set_slot_and_signals_the_bar_inside_the_verb() {
     );
 
     // An app site's unlock runs the same update in its turn (`0x51379b`).
-    app.init_resource::<crate::ui::script::live::UiEvents>();
+    app.init_resource::<crate::ui_host::script::live::UiEvents>();
     log(&mut app, "PickupContainerItem(0, 1)");
     live_eval::<()>(&mut app, "LOG = {}");
     crate::windows::items::watch::unlock_item(app.world_mut(), PACKED);
-    crate::ui::script::live::fire_handler_events(app.world_mut());
+    crate::ui_host::script::live::fire_handler_events(app.world_mut());
     assert_eq!(
         live_eval::<String>(&mut app, "return table.concat(LOG, ' ')"),
         "ITEM_UNLOCKED:0 ACTIONBAR_UPDATE_USABLE:1"
@@ -1486,7 +1486,9 @@ fn a_lock_greys_a_set_slot_and_signals_the_bar_inside_the_verb() {
         "EQUIPMENT_SWAP_PENDING:1 ACTIONBAR_UPDATE_USABLE:0 after"
     );
     live_eval::<()>(&mut app, "LOG = {}");
-    crate::ui::script::live::with_live_world(app.world_mut(), |s| s.equipment_set_use_result(0));
+    crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
+        s.equipment_set_use_result(0)
+    });
     assert_eq!(
         live_eval::<String>(&mut app, "return table.concat(LOG, ' ')"),
         "EQUIPMENT_SWAP_FINISHED:0 ACTIONBAR_UPDATE_USABLE:1"
@@ -1756,7 +1758,7 @@ fn the_arena_leg_skips_a_missing_template_or_map_row() {
 /// A totem call's button reads the summed cost in the usable walk (`0x5aa470`, `0x5a9e20`), again after a totem slot is swapped.
 #[test]
 fn a_totem_call_s_usable_bytes_follow_the_summed_bar_cost() {
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use benilla_formats::{SpellCatalog, SpellDisplay};
     use benilla_protocol::messages::{ActionButton, ACTION_KIND_SPELL};
     const CALL: u32 = 900_401;
@@ -1814,7 +1816,7 @@ fn a_totem_call_s_usable_bytes_follow_the_summed_bar_cost() {
         .insert_resource(spells)
         .insert_resource(crate::spell::SpellModifiers::default())
         .init_resource::<Cooldowns>()
-        .init_resource::<crate::ui::script::UiClock>()
+        .init_resource::<crate::ui_host::script::UiClock>()
         .init_resource::<AutoRepeatActive>()
         .init_resource::<crate::spell::PendingCast>()
         .init_resource::<crate::spell::QueuedMeleeSpell>()
@@ -2539,7 +2541,7 @@ fn item_spell_app(d: impl Fn() -> SpellDisplay, power: u32) -> App {
     );
     app.insert_resource(use_enchants())
         .init_resource::<super::usable_cache::UsableCaches>()
-        .init_resource::<crate::ui::script::live::UiEvents>()
+        .init_resource::<crate::ui_host::script::live::UiEvents>()
         .init_resource::<crate::spell::SummonSlots>();
     app.insert_non_send_resource(UiScript::new().unwrap());
     live_eval::<()>(
@@ -2564,7 +2566,7 @@ fn set_own_fields(app: &mut App, fields: &[(u16, u32)]) {
 /// The actions `update` signalled.
 fn signalled(app: &mut App, update: impl FnOnce(&mut World)) -> Vec<i64> {
     update(app.world_mut());
-    crate::ui::script::live::fire_handler_events(app.world_mut());
+    crate::ui_host::script::live::fire_handler_events(app.world_mut());
     live_eval::<Vec<i64>>(app, "local out = Seen Seen = {} return out")
 }
 

@@ -226,7 +226,7 @@ fn a_learns_later_callbacks_wait_for_its_signal() {
         [(700, false)],
         "the later callback waits for the signal's listeners"
     );
-    crate::ui::script::live::fire_handler_events(&mut world);
+    crate::ui_host::script::live::fire_handler_events(&mut world);
     assert!(world.resource::<CompanionLists>().pending.is_empty());
 }
 

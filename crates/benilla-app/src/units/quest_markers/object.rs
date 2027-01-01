@@ -39,7 +39,11 @@ impl Objects<'_, '_> {
         }
         let path = self.catalog.as_ref()?.model_path(net.display_id?)?;
         let model = m2s.get(&self.assets.load::<M2Model>(m2_url(path)))?;
-        crate::ui::portrait::attachment_point(&model.skeleton, &model.attachments, ATTACH_OVERHEAD)
+        crate::ui_host::portrait::attachment_point(
+            &model.skeleton,
+            &model.attachments,
+            ATTACH_OVERHEAD,
+        )
     }
 }
 

@@ -45,7 +45,7 @@ impl Plugin for UiTalentPlugin {
             // The game shutdown's talent part (`0x5291d6`, `0x5291db`), after the UI's.
             .add_systems(
                 OnExit(ClientState::InWorld),
-                shutdown.after(crate::ui::script::end_ui_session),
+                shutdown.after(crate::ui_host::script::end_ui_session),
             );
     }
 }
@@ -138,7 +138,7 @@ fn on_talents_info(In(ev): In<SessionEvent>, world: &mut World) {
                 state.update_pet_talent_data(unspent, &talents, valid)
             });
             // `PET_TALENT_UPDATE` after the group is read (`0x5c9f50`).
-            crate::ui::script::safe_world::raise(world, "PET_TALENT_UPDATE", Vec::new());
+            crate::ui_host::script::safe_world::raise(world, "PET_TALENT_UPDATE", Vec::new());
         }
         TalentsInfo::Player {
             unspent,
@@ -155,9 +155,9 @@ fn on_talents_info(In(ev): In<SessionEvent>, world: &mut World) {
             })
             .flatten();
             // `PLAYER_TALENT_UPDATE` (`0x5c9eca`), then the active group's move (`0x5c9efb`).
-            crate::ui::script::safe_world::raise(world, "PLAYER_TALENT_UPDATE", Vec::new());
+            crate::ui_host::script::safe_world::raise(world, "PLAYER_TALENT_UPDATE", Vec::new());
             if let Some((new, old)) = moved {
-                crate::ui::script::safe_world::raise(
+                crate::ui_host::script::safe_world::raise(
                     world,
                     "ACTIVE_TALENT_GROUP_CHANGED",
                     vec![ScriptValue::Int(new), ScriptValue::Int(old)],
@@ -185,7 +185,7 @@ pub(crate) fn inspect_talents(world: &mut World, info: TalentsInfo) {
     with_state(world, |state, valid| {
         state.update_inspect_talent_data(&packet, valid)
     });
-    crate::ui::script::safe_world::raise(world, "INSPECT_TALENT_READY", Vec::new());
+    crate::ui_host::script::safe_world::raise(world, "INSPECT_TALENT_READY", Vec::new());
 }
 
 /// The player's tabs for `(race, class)` (`0x5c64d0` with a player).

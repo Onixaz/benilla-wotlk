@@ -18,10 +18,10 @@ use benilla_world::model_fade::DespawnFade;
 use benilla_world::model_render::RanksUnder;
 use benilla_world::rig_anim::{AnimClock, AnimPlayer, RigFrame, RigPose};
 
+use crate::game_world::transport::TransportRider;
 use crate::player::{Player, SeatHold};
 use crate::units::entities::mount::{MountBody, MountChild};
 use crate::units::entities::{BoneAttach, VisualAttached};
-use crate::world::transport::TransportRider;
 use benilla_session::net::{Embodied, Guid, GuidIndex, NetEntity, ObjectStore, SelfGuid};
 
 use super::camera::unit_facing;

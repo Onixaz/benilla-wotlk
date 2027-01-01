@@ -41,7 +41,7 @@ pub(super) fn seed_char_create(world: &mut World, mut step: Local<u8>) {
             .get_resource::<crate::host::chr_classes::ChrClassTable>()
             .and_then(|c| c.0.file(u32::from(class)).map(str::to_owned)),
     );
-    crate::ui::script::safe_world::lend(world, |s| {
+    crate::ui_host::script::safe_world::lend(world, |s| {
         let Some(s) = glue_press::glue(Some(s)) else {
             return;
         };

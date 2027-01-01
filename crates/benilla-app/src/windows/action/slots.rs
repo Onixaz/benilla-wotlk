@@ -13,7 +13,7 @@ use benilla_ui::script::ScriptValue;
 
 use crate::items::Items;
 use crate::net::Objects;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{NetCommands, ObjectStore};
 
 use super::usable_cache::{self, Pass};

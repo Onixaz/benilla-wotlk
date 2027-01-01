@@ -131,7 +131,7 @@ pub(crate) struct LocalTime {
 }
 
 /// `M/D HH:MM:SS.mmm` of now, local time: the reference's log-line stamp
-/// (`"%u/%u %02u:%02u:%02u.%03u  "`, from `GetLocalTime`), which `crate::ui::script::load_log`
+/// (`"%u/%u %02u:%02u:%02u.%03u  "`, from `GetLocalTime`), which `crate::ui_host::script::load_log`
 /// shares.
 pub(crate) fn stamp() -> String {
     let t = local_now();

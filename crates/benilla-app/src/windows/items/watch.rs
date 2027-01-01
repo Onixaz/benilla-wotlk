@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use crate::items::pending_item_ops::PendingItemOps;
 use crate::net::Objects;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 
 /// The bags the UI watches (`0xc23540`): the four worn bags then the seven bank bags, by container id less one.
 #[derive(Resource, Default)]
@@ -123,7 +123,7 @@ pub(crate) fn lock_now(world: &mut World, lock: LockStep) {
         .get_resource_mut::<PendingItemOps>()
         .is_some_and(|mut p| if locked { p.lock(guid) } else { p.unlock(guid) });
     let moved = changed.then_some(args).flatten();
-    crate::ui::script::safe_world::lend(world, |s| lock_moved_now(s, locked, moved));
+    crate::ui_host::script::safe_world::lend(world, |s| lock_moved_now(s, locked, moved));
 }
 
 /// The lock and its edge, then the send it guards, both in the caller's turn on `ui` (`0x6e0136`
@@ -701,7 +701,7 @@ pub(crate) fn charges_changed(world: &mut World, item: u64) {
         return;
     }
     bar_item(world, item);
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         ui.fire("BAG_UPDATE_COOLDOWN", Vec::new());
     }
 }
@@ -737,7 +737,7 @@ pub(crate) fn enchants_changed(world: &mut World, item: u64) {
     item_updated(world, item);
     character_item_updated(world, item);
     // Then the alert recompute (`0x707ff8`), in turn after the legs above.
-    crate::ui::script::live::in_turn(world, crate::windows::char::update_inventory_alerts);
+    crate::ui_host::script::live::in_turn(world, crate::windows::char::update_inventory_alerts);
 }
 
 /// The post-init's unlock on an item we own (`0x70ad20`): a single item unlocks itself (`0x70ad9e`), a stackable kind every item of it outside the bank (`0x70ad8d`); then the bar's faces, the trade-skill list's refresh in place (`0x70ade4`) and the bar's item update (`0x70adf0`).
@@ -813,7 +813,7 @@ mod tests {
         let locked = script
             .lua()
             .create_function(|_, guid: i64| {
-                Ok(crate::ui::script::safe_world::with_world(|w| {
+                Ok(crate::ui_host::script::safe_world::with_world(|w| {
                     w.resource::<PendingItemOps>()
                         .is_locked(guid as u64 | 0x4000_0000_0000_0000)
                 }))

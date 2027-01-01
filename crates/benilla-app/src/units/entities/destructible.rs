@@ -19,7 +19,7 @@ use benilla_formats::{
 };
 use bevy::prelude::*;
 
-use crate::world::go_templates::GoTemplate;
+use crate::game_world::go_templates::GoTemplate;
 use benilla_session::net::{Guid, NetEntity, ObjectStore};
 use benilla_world::doodad_anim::HostSequence;
 use benilla_world::rig_anim::{AnimClock, AnimPlayer, WalkedCompletion};
@@ -333,7 +333,7 @@ pub(crate) fn state_sets(
 /// What a building's sets are read from.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct BuildingSets<'w> {
-    templates: Option<Res<'w, crate::world::go_templates::GameObjectTemplates>>,
+    templates: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
     destructibles: Option<Res<'w, Destructibles>>,
     gameobjects: Option<Res<'w, super::GameObjects>>,
 }
@@ -768,7 +768,7 @@ pub(crate) mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::world::go_templates::DestructibleTemplate;
+    use crate::game_world::go_templates::DestructibleTemplate;
 
     /// Every arm of the four finish handlers, and where each asks for nothing.
     #[test]
@@ -824,7 +824,7 @@ pub(crate) mod tests {
     }
 
     fn template(model_data: u32) -> GoTemplate {
-        let mut t = crate::world::go_templates::GameObjectTemplates::default();
+        let mut t = crate::game_world::go_templates::GameObjectTemplates::default();
         let mut data = [0i32; 24];
         data[18] = model_data as i32;
         t.insert(190219, 33, 7877, "Wintergrasp Fortress Wall".into(), &data);
@@ -1077,7 +1077,7 @@ pub(crate) mod tests {
         use benilla_protocol::field::{FIELD_GAMEOBJECT_BYTES_1, FIELD_GAMEOBJECT_FLAGS};
         use benilla_protocol::{EntityKind, ObjectFields};
         use bevy::ecs::system::RunSystemOnce;
-        let mut templates = crate::world::go_templates::GameObjectTemplates::default();
+        let mut templates = crate::game_world::go_templates::GameObjectTemplates::default();
         let mut data = [0i32; 24];
         data[18] = 31;
         templates.insert(190219, 33, 7877, "Wintergrasp Fortress Wall".into(), &data);

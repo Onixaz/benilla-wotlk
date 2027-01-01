@@ -171,9 +171,9 @@ fn glue_screen() -> Option<GlueScreen> {
 /// ```
 ///
 /// Three lanes: the effect pool (`WOW_FX_MODEL`), a unit (`WOW_FX_DISPLAY`, the component set a
-/// streamed creature gets) and a GameObject (`WOW_FX_GO`, whose sequence `crate::world::go_anim`'s
-/// state machine picks). A missing `GAMEOBJECT_STATE` reads as 0, ACTIVE, which on a model with no
-/// `Opened` sequence resolves elsewhere.
+/// streamed creature gets) and a GameObject (`WOW_FX_GO`, whose sequence
+/// `crate::game_world::go_anim`'s state machine picks). A missing `GAMEOBJECT_STATE` reads as 0,
+/// ACTIVE, which on a model with no `Opened` sequence resolves elsewhere.
 ///
 /// Knobs, defaults in parentheses: `WOW_FX_AGE` s after attach (1.0), `WOW_FX_AZ`/`WOW_FX_EL`
 /// orbit degrees (0/10), `WOW_FX_DIST` yd (5), `WOW_FX_FLY` yd/s along the facing (0),
@@ -193,7 +193,7 @@ pub(crate) struct FxViewRequest {
     /// creates a spell-cast trap in (`SpellEffects.cpp:5655`); 0 shows what an omitted field reads.
     pub(crate) go_state: u32,
     /// `WOW_FX_GO_TYPE`: the `GAMEOBJECT_TYPE_ID`, default 6 TRAP; decides whether
-    /// [`crate::world::go_anim::go_animates`] runs the state machine at all.
+    /// [`crate::game_world::go_anim::go_animates`] runs the state machine at all.
     pub(crate) go_type: u32,
     /// `WOW_FX_SCALE`: the unit lane's wire scale.
     pub(crate) scale: f32,
@@ -792,7 +792,7 @@ fn drive_capture(
     // Switched to `Automatic` at the probe's release (`Phase::Aging`).
     mut time_strategy: ResMut<TimeUpdateStrategy>,
     // `None` on a glue-screen capture, which builds no composite lane.
-    backdrop: Option<Res<crate::ui::world_backdrop::WorldBackdrop>>,
+    backdrop: Option<Res<crate::ui_host::world_backdrop::WorldBackdrop>>,
 ) {
     // The wall-clock ceiling covers every phase: a fixture may never attach, a readback may never
     // land ([`capture_deadline`]).

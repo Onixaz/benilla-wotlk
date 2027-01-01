@@ -1,7 +1,7 @@
 //! The in-window egui debug panel, floated top-right over the full-screen world and toggled by
 //! [`DEV_CHORD`]+`D`. It edits [`DebugState`]; apply systems elsewhere turn that into world
-//! changes. [`EguiPointerOver`] is owned by `ui::script` and only written here, so gameplay never
-//! names a dev-owned type. egui runs in manual-context mode on its own overlay camera.
+//! changes. [`EguiPointerOver`] is owned by `ui_host::script` and only written here, so gameplay
+//! never names a dev-owned type. egui runs in manual-context mode on its own overlay camera.
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::CameraOutputMode;
@@ -18,8 +18,8 @@ use benilla_world::lighting::{ClockSource, GameClock, WowLighting};
 use benilla_world::model_render::{ModelKind, ModelPart};
 use benilla_world::modkeys::{dev_chord, DEV_CHORD};
 
-/// The egui half of the pointer arbitration: written here, owned by `ui::script`.
-use crate::ui::script::EguiPointerOver;
+/// The egui half of the pointer arbitration: written here, owned by `ui_host::script`.
+use crate::ui_host::script::EguiPointerOver;
 
 mod inspect;
 mod journal;
@@ -134,7 +134,7 @@ impl Plugin for DebugPanelPlugin {
                 Update,
                 (inspect::toggle_inspect, inspect::update_mouseover)
                     .chain()
-                    .in_set(crate::ui::script::UiDrain),
+                    .in_set(crate::ui_host::script::UiDrain),
             )
             // Always recording; messages persist two frames, so no ordering is needed.
             .add_systems(
@@ -248,7 +248,10 @@ fn spawn_egui_camera(mut commands: Commands) {
 }
 
 /// Whether the egui lane is wanted this frame: the panel open or the inspector on.
-fn egui_lane_open(debug: Res<DebugState>, inspect: Res<crate::ui::script::InspectMode>) -> bool {
+fn egui_lane_open(
+    debug: Res<DebugState>,
+    inspect: Res<crate::ui_host::script::InspectMode>,
+) -> bool {
     debug.open || inspect.enabled
 }
 
@@ -257,7 +260,7 @@ fn egui_lane_open(debug: Res<DebugState>, inspect: Res<crate::ui::script::Inspec
 /// costs nothing. `EguiPointerOver` clears on the way down: its writer runs inside the gated pass.
 fn gate_egui_lane(
     debug: Res<DebugState>,
-    inspect: Res<crate::ui::script::InspectMode>,
+    inspect: Res<crate::ui_host::script::InspectMode>,
     mut cams: Query<(&mut Camera, &mut EguiContextSettings), With<PrimaryEguiContext>>,
     mut over: ResMut<EguiPointerOver>,
 ) {

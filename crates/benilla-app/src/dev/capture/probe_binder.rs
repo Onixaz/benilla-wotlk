@@ -20,10 +20,10 @@ use bevy::prelude::*;
 use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
+use crate::game_world::area::AreaTableRes;
 use crate::player::Player;
 use crate::windows::binder::BinderState;
 use crate::windows::gossip::GossipState;
-use crate::world::area::AreaTableRes;
 use benilla_session::net::{ChatKind, ClientCommand, HomeBind, NetCommands};
 
 /// Innkeeper Keldamyr's spawn (vmangos `creature` guid 46343), the `.go xyz` target.

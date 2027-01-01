@@ -388,7 +388,10 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
     if s == 0 {
         super::mover_sync::sync_at_site(world, true);
     } else {
-        crate::ui::script_calls::in_call_step(world, crate::windows::loot::close_on_move_start_now);
+        crate::ui_host::script_calls::in_call_step(
+            world,
+            crate::windows::loot::close_on_move_start_now,
+        );
         if crate::spell::auto_combat::attack_target_set(world) {
             crate::spell::auto_combat::teardown_ours(world);
         }
@@ -396,7 +399,7 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
     // The barber close skips a chair's height itself (`0x6e2ba3`), and restores the view to our
     // facing (`0x52ea2f`).
     let facing = world.get_resource::<Player>().map_or(0.0, Player::facing);
-    let closed = crate::ui::script_calls::in_call_step(world, |world| {
+    let closed = crate::ui_host::script_calls::in_call_step(world, |world| {
         world
             .run_system_cached_with(
                 |In((s, facing)): In<(u8, f32)>,

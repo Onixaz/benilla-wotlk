@@ -18,7 +18,7 @@ pub(super) struct WorldReadout<'w, 's> {
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
     catalog: Option<Res<'w, benilla_assets::MapCatalogRes>>,
     area: Res<'w, benilla_world::terrain_stream::CurrentArea>,
-    areas: Option<Res<'w, crate::world::area::AreaTableRes>>,
+    areas: Option<Res<'w, crate::game_world::area::AreaTableRes>>,
     interior: Res<'w, benilla_world::wmo_portal::CurrentAreaInterior>,
     /// The camera's WMO room claim and the exterior windows it produces, the two inputs of
     /// [`benilla_scene::exterior_cull`].

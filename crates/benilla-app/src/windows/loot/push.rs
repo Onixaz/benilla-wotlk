@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use super::{push_container, LootState};
 use crate::items::{Items, RecordWait, RecordWaits, RollCatalogs};
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::entities::ItemDisplays;
 use crate::windows::tutorial::id;
 use benilla_session::net::{GuidIndex, NetCommands, ObjectStore, SelfGuid};
@@ -126,7 +126,7 @@ fn own_push(world: &mut World, p: &ItemPushResult, info: &ItemInfo, pusher: &Pus
     }
     // The item's kit 1 (`0x523c5d` -> `0x4d0090`), after the tutorials' events.
     let display = info.display_info_id;
-    crate::ui::script::live::in_turn(world, move |world| {
+    crate::ui_host::script::live::in_turn(world, move |world| {
         crate::sound::play_item_sound(world, display, benilla_formats::ItemGesture::PutDown);
     });
 }
@@ -218,7 +218,7 @@ fn global_text(world: &World, key: &str) -> String {
 /// `CHAT_MSG_LOOT` fired before the steps after it (`0x523b52`, `0x523d5b` -> `0x509dd0`, type 27).
 fn loot_line(world: &mut World, key: &str, args: &[Arg]) {
     let text = benilla_ui::strings::fill(&global_text(world, key), args);
-    crate::ui::script::live::in_turn(world, move |world| {
+    crate::ui_host::script::live::in_turn(world, move |world| {
         crate::windows::chat::add_chat_line_now(world, CHAT_TYPE_LOOT, text);
     });
 }

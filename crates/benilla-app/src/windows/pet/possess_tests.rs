@@ -144,7 +144,7 @@ fn the_lookup_holds_a_find_and_fires_on_a_change() {
     let me = benilla_protocol::ObjectFields::default().into_created(ObjectType::Player);
     let (spells, summons) = (catalog(), summons());
     let mut held = PossessSpell::default();
-    let mut ui = crate::ui::script::live::UiEvents::default();
+    let mut ui = crate::ui_host::script::live::UiEvents::default();
     let mut look = |auras: &[(u8, u32, u8)], held: &mut PossessSpell| {
         let table = UnitAuras::of(ME, auras);
         find_possessed(
@@ -188,7 +188,7 @@ fn the_world_entry_clear_keeps_the_words() {
     });
     world.insert_resource(super::PetList(vec![0x2A]));
     world.init_resource::<PossessSpell>();
-    world.init_resource::<crate::ui::script::live::UiEvents>();
+    world.init_resource::<crate::ui_host::script::live::UiEvents>();
     world
         .run_system_once(super::possess::world_entry_clear)
         .unwrap();
@@ -200,7 +200,7 @@ fn the_world_entry_clear_keeps_the_words() {
     assert!(world.resource::<super::PetList>().0.is_empty());
     assert_eq!(
         world
-            .resource::<crate::ui::script::live::UiEvents>()
+            .resource::<crate::ui_host::script::live::UiEvents>()
             .names(),
         // The empty arm's talent tab reset after the combo zero (`0x5d6ab6`); `UNIT_PET`'s
         // `"pet"` resolves at the call, with no push ahead (`0x5d6aca`).

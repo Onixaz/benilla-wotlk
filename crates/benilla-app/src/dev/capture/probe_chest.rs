@@ -58,7 +58,7 @@ type NearbyObject = (
     &'static NetEntity,
     &'static ObjectStore,
     &'static Transform,
-    Option<&'static crate::world::go_anim::GoAnim>,
+    Option<&'static crate::game_world::go_anim::GoAnim>,
 );
 
 pub(crate) struct ProbeChestPlugin;
@@ -259,7 +259,7 @@ fn chest_probe(
                 .iter()
                 .find(|(g, ..)| g.0 == guid)
                 .map(|(_, _, store, _, anim)| {
-                    (store, crate::world::go_anim::go_state(anim, store))
+                    (store, crate::game_world::go_anim::go_state(anim, store))
                 });
             let me_store = self_store.single().ok();
             match resolve_go_action(guid, &mut go_inputs, &actions.spells, go, me_store, &net) {

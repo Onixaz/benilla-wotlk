@@ -11,7 +11,7 @@ use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::messages::OwnerFallback;
 
 use crate::target::UNIT_FLAG_POSSESSED;
-use crate::ui::pass::{UiQuad, UiQuads};
+use crate::ui_host::pass::{UiQuad, UiQuads};
 use crate::units::vehicle::{Vehicle, VehicleTables};
 use benilla_session::net::ObjectStore;
 

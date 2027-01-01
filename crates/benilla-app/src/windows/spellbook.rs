@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use benilla_formats::{SkillLineCatalog, SpellCatalog, SpellDisplay, SummonPropertiesCatalog};
 use benilla_ui::script::{PlayerBook, ScriptValue, SpellBookState, SpellSlotView, SpellTabView};
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::action::Spells;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 

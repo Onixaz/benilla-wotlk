@@ -253,7 +253,7 @@ impl PickChecks<'_, '_> {
         lock_id: Option<u32>,
         go_state: u32,
         flag_locked: bool,
-        locks: Option<&crate::world::go_templates::Locks>,
+        locks: Option<&crate::game_world::go_templates::Locks>,
         spells: Option<&crate::windows::action::Spells>,
     ) -> bool {
         let Some(flags) = self.pick.flags else {

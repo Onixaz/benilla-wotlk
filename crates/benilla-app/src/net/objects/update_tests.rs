@@ -376,7 +376,7 @@ fn a_revive_with_no_death_runs_none_and_re_picks_nothing() {
 /// block of the reviving update fires no `UNIT_HEALTH`, while its type handlers run (`UNIT_FACTION`).
 #[test]
 fn a_reviving_update_runs_no_script_watch() {
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use bevy::ecs::system::RunSystemOnce;
     let mut app = killable(100);
     let w = app.world_mut();
@@ -744,12 +744,12 @@ fn a_position_create_on_a_transport_rides_the_deck() {
     );
     let e = entity(w, TRAP).unwrap();
     let deck = w
-        .get::<crate::world::transport::DeckPassenger>(e)
+        .get::<crate::game_world::transport::DeckPassenger>(e)
         .expect("a deck passenger");
     assert_eq!(deck.transport_guid, SHIP);
     assert_eq!(deck.local_pos, [1.5, -2.0, 3.0]);
     assert!(
-        w.get::<crate::world::transport::TransportRider>(e)
+        w.get::<crate::game_world::transport::TransportRider>(e)
             .is_none(),
         "not a unit rider"
     );
@@ -794,7 +794,7 @@ fn a_health_fall_reddens_the_units_plate() {
                 fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, health)]),
             }],
         );
-        crate::ui::script::live::fire_handler_events(w);
+        crate::ui_host::script::live::fire_handler_events(w);
         crate::units::vplates::test_plate::red(
             w.non_send_resource::<benilla_ui::script::UiScript>(),
         )
@@ -869,7 +869,7 @@ fn the_name_and_creature_answers_release_the_plate() {
         .0
         .merge(ObjectFields::from_pairs(&[(2, 0x9)]));
     crate::windows::tooltip::unit_name_landed(w, MOB);
-    crate::ui::script::live::fire_handler_events(w);
+    crate::ui_host::script::live::fire_handler_events(w);
     let seen = |w: &World| plate_seen(w.non_send_resource::<benilla_ui::script::UiScript>()).1;
     assert_eq!(seen(w), 1, "the name answer");
     crate::units::vplates::test_plate::walk(
@@ -887,10 +887,10 @@ fn the_name_and_creature_answers_release_the_plate() {
         .0
         .merge(ObjectFields::from_pairs(&[(3, 7)]));
     crate::windows::tooltip::creature_landed(w, 8);
-    crate::ui::script::live::fire_handler_events(w);
+    crate::ui_host::script::live::fire_handler_events(w);
     assert_eq!(seen(w), 1, "another entry's answer");
     crate::windows::tooltip::creature_landed(w, 7);
-    crate::ui::script::live::fire_handler_events(w);
+    crate::ui_host::script::live::fire_handler_events(w);
     assert_eq!(seen(w), 2, "the creature answer");
 }
 
@@ -1015,7 +1015,7 @@ fn a_despawn_anim_marks_a_transport_as_any_gameobject() {
         );
         let e = entity(w, guid).unwrap();
         let marked = w
-            .get::<crate::world::go_anim::DespawnAnimAnnounced>(e)
+            .get::<crate::game_world::go_anim::DespawnAnimAnnounced>(e)
             .is_some();
         assert!(marked, "{guid:#x}");
     }
@@ -1049,7 +1049,9 @@ fn only_a_destroy_holds_a_dynamic_object_for_its_decay() {
             vec![SessionEvent::GameObjectDespawnAnim { guid: AREA }, gone],
         );
         assert_eq!(entity(w, AREA), None, "gone to the server's ids at once");
-        assert!(w.get::<crate::world::go_anim::PendingDestroy>(e).is_none());
+        assert!(w
+            .get::<crate::game_world::go_anim::PendingDestroy>(e)
+            .is_none());
         assert_eq!(
             w.get::<benilla_world::model_fade::DespawnFade>(e).is_none(),
             destroyed

@@ -18,7 +18,7 @@ use bevy::prelude::*;
 
 use crate::game_loop::RenderStep;
 use crate::items::{Items, RecordWait, RecordWaits};
-use crate::ui::portrait::{DressUpPreview, PaneUnit, PaneUnitKind};
+use crate::ui_host::portrait::{DressUpPreview, PaneUnit, PaneUnitKind};
 use crate::units::entities::equip_slot;
 use crate::units::entities::frame_scene::{CreatureDress, FrameLook};
 use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};

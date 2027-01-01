@@ -165,7 +165,7 @@ mod net {
     use super::rows::{QuestAsk, QuestAsks, RebuildMarks};
     use super::{QuestExpiries, QuestLog, QuestLogMarks};
     use crate::net::NetHandlerApp;
-    use crate::ui::script::live::{UiEvents, UniqueSignals};
+    use crate::ui_host::script::live::{UiEvents, UniqueSignals};
 
     /// Registers the template handler, the record answers' and the session-end listener.
     pub(super) fn register(app: &mut App) {
@@ -275,7 +275,7 @@ pub(crate) fn creature_record_landed(world: &mut World, found: bool) {
         return;
     }
     if let Some(mut signals) =
-        world.get_non_send_resource_mut::<crate::ui::script::live::UniqueSignals>()
+        world.get_non_send_resource_mut::<crate::ui_host::script::live::UniqueSignals>()
     {
         signals.unique_signal("QUEST_LOG_UPDATE");
     }
@@ -372,7 +372,7 @@ fn creature_line(
 fn objective_name<'a>(
     creature_or_go: u32,
     names: &'a NameCache,
-    gos: Option<&'a crate::world::go_templates::GameObjectTemplates>,
+    gos: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
     commands: &NetCommands,
     miss: &dyn Fn(QuestAsk),
 ) -> Option<&'a str> {
@@ -480,7 +480,7 @@ fn resolve_template_item(
 /// line.
 #[derive(Default)]
 pub(crate) struct ObjectiveExtras<'a> {
-    pub(crate) gos: Option<&'a crate::world::go_templates::GameObjectTemplates>,
+    pub(crate) gos: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
     /// `(faction name, current rank, needed rank, met)`, ranks 0..=7.
     pub(crate) reputation: Option<(String, u8, u8, bool)>,
     pub(crate) female: bool,
@@ -812,13 +812,16 @@ fn poi_objectives(
 
 /// `GetQuestLogCompletionText` (`0x5e06d0`): the end text, or the objectives text when the end
 /// text is empty or the template's flag `0x40000` is set.
-fn completion_text(template: &QuestTemplate, macros: &crate::ui::npc_text::MacroContext) -> String {
+fn completion_text(
+    template: &QuestTemplate,
+    macros: &crate::ui_host::npc_text::MacroContext,
+) -> String {
     let raw = if template.flags & 0x40000 != 0 || template.completed_text.is_empty() {
         &template.objectives_text
     } else {
         &template.completed_text
     };
-    crate::ui::npc_text::substitute(raw, macros)
+    crate::ui_host::npc_text::substitute(raw, macros)
 }
 
 /// A quest's detail pane from its template: description, money, rewards and choices.
@@ -827,7 +830,7 @@ fn build_detail(
     items: &Items,
     icons: Option<&ItemDisplays>,
     commands: &NetCommands,
-    macros: &crate::ui::npc_text::MacroContext,
+    macros: &crate::ui_host::npc_text::MacroContext,
     spells: Option<&Spells>,
     miss: &dyn Fn(QuestAsk),
 ) -> QuestLogDetail {
@@ -847,8 +850,8 @@ fn build_detail(
 
     QuestLogDetail {
         // Quest text arrives with its `$N`, `$B`, `$G` and `$<n>w` macros unexpanded.
-        description: crate::ui::npc_text::substitute(&template.details, macros),
-        objectives_text: crate::ui::npc_text::substitute(&template.objectives_text, macros),
+        description: crate::ui_host::npc_text::substitute(&template.details, macros),
+        objectives_text: crate::ui_host::npc_text::substitute(&template.objectives_text, macros),
         required_money,
         reward_money,
         choices,
@@ -983,9 +986,9 @@ impl OwnPlayer<'_, '_> {
         &self,
         names: &NameCache,
         commands: &NetCommands,
-    ) -> Option<crate::ui::npc_text::Subject> {
+    ) -> Option<crate::ui_host::npc_text::Subject> {
         let (store, guid) = self.get()?;
-        Some(crate::ui::npc_text::Subject::player(
+        Some(crate::ui_host::npc_text::Subject::player(
             names.resolve(guid, commands)?.to_string(),
             (
                 store.0.unit_race().unwrap_or(0),
@@ -1547,10 +1550,10 @@ mod tests {
             .init_resource::<NameCache>()
             .init_resource::<crate::units::names::NameWaits>()
             .init_resource::<Items>()
-            .init_resource::<crate::world::world_state::WorldStates>()
+            .init_resource::<crate::game_world::world_state::WorldStates>()
             .init_resource::<crate::windows::chat::ChatLog>()
             .init_resource::<crate::windows::quest::lines::TurnIns>()
-            .init_non_send_resource::<crate::ui::script::live::UniqueSignals>();
+            .init_non_send_resource::<crate::ui_host::script::live::UniqueSignals>();
         let mut log = QuestLog::default();
         let mut pairs = Vec::new();
         for (slot, id, zos, title) in quests {
@@ -1596,7 +1599,7 @@ mod tests {
         app.update();
         run(&mut app, "SelectQuestLogEntry(4); SetAbandonQuest()");
         assert_eq!(
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| s
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s
                 .eval::<String>("return GetAbandonQuestName()")
                 .unwrap()),
             Some("B".to_string())
@@ -1605,7 +1608,7 @@ mod tests {
         run(&mut app, "CollapseQuestHeader(1)");
         app.update();
         // The abandon sends inside its call (`0x5e0d19`), with the `World` lent as a click lends it.
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.run("AbandonQuest()"))
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.run("AbandonQuest()"))
             .expect("a VM")
             .expect("the verb runs");
 
@@ -1621,7 +1624,7 @@ mod tests {
 
     // ── The selected quest's minimap point ────────────────────────────────────────────────────
 
-    use crate::world::poi_marker::PoiMarker;
+    use crate::game_world::poi_marker::PoiMarker;
 
     /// Two quests in two zones, so the rows are `[header, 101, header, 201]`; 101's template has a
     /// point, 201's has none.
@@ -1640,7 +1643,7 @@ mod tests {
 
     /// A script call with the `World` lent, as a click's.
     fn lent(app: &mut App, chunk: &str) {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.run(chunk))
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.run(chunk))
             .expect("a VM")
             .expect("the chunk runs");
     }
@@ -1718,7 +1721,7 @@ mod tests {
     fn the_world_entry_takes_the_quest_point_down() {
         let (mut app, _, _) = point_app();
         lent(&mut app, "SelectQuestLogEntry(2)");
-        crate::world::poi_marker::enter_world(app.world_mut());
+        crate::game_world::poi_marker::enter_world(app.world_mut());
         assert_eq!(point(&app), None);
     }
 
@@ -2044,10 +2047,10 @@ mod tests {
             .init_resource::<NameCache>()
             .init_resource::<crate::units::names::NameWaits>()
             .init_resource::<Items>()
-            .init_resource::<crate::world::world_state::WorldStates>()
+            .init_resource::<crate::game_world::world_state::WorldStates>()
             .init_resource::<crate::windows::chat::ChatLog>()
             .init_resource::<crate::windows::quest::lines::TurnIns>()
-            .init_non_send_resource::<crate::ui::script::live::UniqueSignals>()
+            .init_non_send_resource::<crate::ui_host::script::live::UniqueSignals>()
             .init_resource::<benilla_session::net::ServerWallClock>();
         let mut log = QuestLog::default();
         for &(_, id, zos) in quests {
@@ -2078,7 +2081,7 @@ mod tests {
 
     /// `f` on the VM with the app's `World` lent, as every call into Lua is.
     fn live<R>(app: &mut App, f: impl FnOnce(&mut UiScript) -> R) -> R {
-        crate::ui::script::live::with_live_world(app.world_mut(), f).expect("the VM")
+        crate::ui_host::script::live::with_live_world(app.world_mut(), f).expect("the VM")
     }
 
     fn store_of(quests: &[(u8, u32, i32)]) -> ObjectFields {
@@ -2299,7 +2302,7 @@ mod tests {
         });
         answer_time(&mut app, 1_000_000, 0);
         app.world_mut()
-            .non_send_resource_mut::<crate::ui::script::live::UniqueSignals>()
+            .non_send_resource_mut::<crate::ui_host::script::live::UniqueSignals>()
             .clear();
         let counts = live(&mut app, |s| {
             s.eval::<(i64, i64, i64)>(
@@ -2313,7 +2316,7 @@ mod tests {
         assert_eq!(time_asks(&rx), 1);
         assert_eq!(
             app.world()
-                .non_send_resource::<crate::ui::script::live::UniqueSignals>()
+                .non_send_resource::<crate::ui_host::script::live::UniqueSignals>()
                 .names(),
             ["QUEST_LOG_UPDATE"]
         );
@@ -2365,7 +2368,7 @@ mod tests {
         let _ = reasks(&rx);
         let moved = |app: &mut App, item: u32, me: bool| {
             let w = app.world();
-            let mut signals = crate::ui::script::live::UniqueSignals::default();
+            let mut signals = crate::ui_host::script::live::UniqueSignals::default();
             rows::item_moved(
                 item,
                 me,
@@ -2411,7 +2414,7 @@ mod tests {
         let _ = rx.try_iter().count();
         let moved = |app: &mut App, item: u32| {
             let w = app.world();
-            let mut signals = crate::ui::script::live::UniqueSignals::default();
+            let mut signals = crate::ui_host::script::live::UniqueSignals::default();
             rows::item_moved(
                 item,
                 true,

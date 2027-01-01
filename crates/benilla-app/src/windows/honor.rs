@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::{HonorState, ScriptValue, UiScript};
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 
 /// The inspect-honor reply's handler; the honor award, `SMSG_PVP_CREDIT`, is the chat family's.
 mod net {
@@ -29,7 +29,7 @@ mod net {
     use bevy::prelude::*;
 
     use crate::net::NetHandlerApp;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
 
     pub(super) fn register(app: &mut App) {
         app.net_handler(SessionEventKind::InspectHonorStats, on_inspect_stats);

@@ -837,7 +837,7 @@ fn a_held_pet_reads_connected_and_its_stock_power_bar_shows_its_power() {
 
     let mut script = benilla_ui::script::UiScript::new().unwrap();
     script.set_screen_size(1024.0, 768.0);
-    crate::ui::script::test_ui::load_stock_ui(&mut script);
+    crate::ui_host::script::test_ui::load_stock_ui(&mut script);
 
     let mut app = App::new();
     app.add_message::<benilla_session::net::FieldChanged>()
@@ -864,7 +864,7 @@ fn a_held_pet_reads_connected_and_its_stock_power_bar_shows_its_power() {
     app.update();
     // The setter's `UNIT_PET` (`0x5d6aca`), which shows the frame, the verbs reading the pet at the call.
     let (connected, shown, value, max, r, g, b) =
-        crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script.fire_event(
                 "UNIT_PET",
                 vec![benilla_ui::script::ScriptValue::Str("player".into())],
@@ -953,7 +953,7 @@ fn a_held_pet_names_its_templates_creature_type() {
     app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
 
     app.update();
-    let answer = crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+    let answer = crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
         s.eval::<Option<String>>("return UnitCreatureType('pet')")
             .unwrap()
     })
@@ -1073,7 +1073,7 @@ fn named_pet_rig() -> (
 }
 
 fn pet_unit_name(app: &mut bevy::prelude::App) -> Option<String> {
-    crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+    crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
         s.eval::<Option<String>>("return (UnitName('pet'))")
             .unwrap()
     })
@@ -1104,15 +1104,15 @@ fn a_renamed_pets_name_is_asked_again() {
     app.world_mut()
         .entity_mut(pet)
         .insert(stamped_pet_store(200));
-    app.init_resource::<crate::ui::script::live::UiEvents>();
+    app.init_resource::<crate::ui_host::script::live::UiEvents>();
     crate::windows::pet::pet_renamed(
         RENAMED_PET,
         true,
         &mut app
             .world_mut()
-            .resource_mut::<crate::ui::script::live::UiEvents>(),
+            .resource_mut::<crate::ui_host::script::live::UiEvents>(),
     );
-    crate::ui::script::live::fire_handler_events(app.world_mut());
+    crate::ui_host::script::live::fire_handler_events(app.world_mut());
     app.update();
     // The next resolve, at a verb's call, asks it again, answering the unknown name meanwhile.
     assert_eq!(pet_unit_name(&mut app).as_deref(), Some("Unknown Being"));

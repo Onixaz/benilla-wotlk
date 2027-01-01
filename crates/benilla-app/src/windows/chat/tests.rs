@@ -8,7 +8,7 @@ thread_local! {
     /// caller's `wow_data_or_skip!()` runs first.
     static GLOBAL_STRINGS: benilla_ui::script::UiScript = {
         let s = benilla_ui::script::UiScript::new().expect("VM");
-        crate::ui::script::test_ui::load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
+        crate::ui_host::script::test_ui::load_ui(&s, "Interface\\FrameXML\\GlobalStrings.lua");
         s
     };
 }
@@ -462,7 +462,7 @@ fn channel_notices_compose_by_the_notice_law() {
 
 /// A fresh VM with the interface the app loads, so `ChatFrame1` is the real window.
 pub(super) fn chat_vm() -> benilla_ui::script::UiScript {
-    crate::ui::script::test_ui::chat_ui()
+    crate::ui_host::script::test_ui::chat_ui()
 }
 
 /// An addon that records a `CHAT_MSG_*` fire: the count, the event and `arg1..arg10` joined with
@@ -621,7 +621,7 @@ fn a_mode_change_notice_parks_for_its_member_lines() {
     let _data = benilla_formats::wow_data_or_skip!();
     use benilla_protocol::messages::{channel_notice, ChannelNoticeTail};
 
-    let mut log = crate::ui::script::live::UiEvents::default();
+    let mut log = crate::ui_host::script::live::UiEvents::default();
     log.push_channel_notice(
         channel_notice::MODE_CHANGE,
         "World".into(),
@@ -1446,7 +1446,7 @@ fn real_alias_table_resolves_the_shipped_commands() {
         let src = if file == "ChatFrame.lua" {
             src.lines()
                 .map(str::trim)
-                .filter(|l| crate::ui::script::is_emote_token_line(l))
+                .filter(|l| crate::ui_host::script::is_emote_token_line(l))
                 .collect::<Vec<_>>()
                 .join("\n")
         } else {
@@ -1896,7 +1896,7 @@ fn an_inbound_addon_line_splits_on_the_first_tab_only() {
     #[allow(non_snake_case)]
     let (PARTY, RAID, GUILD, BATTLEGROUND, SAY) = (party, raid, guild, battleground, say);
 
-    let mut log = crate::ui::script::live::UiEvents::default();
+    let mut log = crate::ui_host::script::live::UiEvents::default();
     log.push_addon("oRA\tSYNC:1", PARTY, 7);
     // Tabs in the message: only the first divides.
     log.push_addon("CTRA\tA\tB\tC", RAID, 7);
@@ -1987,7 +1987,7 @@ fn an_addon_message_survives_its_own_send_and_receive() {
     assert_eq!(sent.distribution.token(), "PARTY");
 
     // The same text arrives as a PARTY line in LANG_ADDON.
-    let mut log = crate::ui::script::live::UiEvents::default();
+    let mut log = crate::ui_host::script::live::UiEvents::default();
     log.push_addon(std::str::from_utf8(&sent.text).unwrap(), 0x01, 7);
 
     assert_eq!(
@@ -2610,14 +2610,14 @@ fn the_chat_cache_restore_is_finished_before_player_login() {
     );
 
     let mut world = bevy::prelude::World::new();
-    world.init_resource::<crate::ui::script::AddOnIdentity>();
+    world.init_resource::<crate::ui_host::script::AddOnIdentity>();
     world.init_resource::<crate::windows::minimap::MinimapZoom>();
-    world.init_resource::<crate::ui::script::ReloadUiPending>();
+    world.init_resource::<crate::ui_host::script::ReloadUiPending>();
     world.init_resource::<super::edit::ChannelState>();
     world.init_resource::<crate::windows::party::GroupState>();
     world.init_resource::<benilla_session::net::SelfGuid>();
     world.init_resource::<super::settings::ChatWindowFile>();
-    crate::ui::script::setup_script(&mut world);
+    crate::ui_host::script::setup_script(&mut world);
 
     world.insert_resource(benilla_session::char_select::Roster::with_pending_pick(
         vec![benilla_protocol::Character {
@@ -2649,9 +2649,9 @@ fn the_chat_cache_restore_is_finished_before_player_login() {
         }],
         1,
     ));
-    crate::ui::script::load_ingame_ui_on_world_entry(&mut world);
+    crate::ui_host::script::load_ingame_ui_on_world_entry(&mut world);
     // The world-entry edge, where `PLAYER_LOGIN` fires (`0x52816d`).
-    crate::ui::script::fire_armed_player_login(
+    crate::ui_host::script::fire_armed_player_login(
         &mut world.non_send_resource_mut::<benilla_ui::script::UiScript>(),
     );
 
@@ -2743,7 +2743,7 @@ fn set_self_store(world: &mut bevy::prelude::World, fields: benilla_protocol::Ob
 
 /// Run `lua` with the `World` lent, as every call into Lua runs.
 fn run_lent(world: &mut bevy::prelude::World, lua: &str) -> mlua::Result<()> {
-    crate::ui::script::safe_world::lend(world, |s| s.run(lua)).expect("a VM")
+    crate::ui_host::script::safe_world::lend(world, |s| s.run(lua)).expect("a VM")
 }
 
 /// The `CHAT_MSG_SYSTEM` texts the spy saw, drained.
@@ -3211,7 +3211,7 @@ fn the_join_verb_claims_its_record_or_skips_the_send() {
             .collect()
     };
     let eval = |world: &mut bevy::prelude::World, lua: &str| -> String {
-        crate::ui::script::safe_world::lend(world, |s| s.eval::<String>(lua))
+        crate::ui_host::script::safe_world::lend(world, |s| s.eval::<String>(lua))
             .expect("a VM")
             .expect("lua")
     };
@@ -3285,7 +3285,7 @@ fn a_join_with_ten_records_during_the_load_shows_its_line() {
     let mut vm = world
         .remove_non_send_resource::<benilla_ui::script::UiScript>()
         .expect("VM");
-    let answered = crate::ui::script::safe_world::lend_to(&mut world, &mut vm, |s| {
+    let answered = crate::ui_host::script::safe_world::lend_to(&mut world, &mut vm, |s| {
         s.eval::<i64>("return select('#', JoinChannelByName('Eleventh'))")
     })
     .expect("lua");
@@ -3668,7 +3668,7 @@ fn a_send_during_the_load_reads_the_calling_vms_strings() {
     let mut vm = world
         .remove_non_send_resource::<benilla_ui::script::UiScript>()
         .expect("VM");
-    crate::ui::script::safe_world::lend_to(&mut world, &mut vm, |s| {
+    crate::ui_host::script::safe_world::lend_to(&mut world, &mut vm, |s| {
         s.run(
             r#"
             SendChatMessage("", "DND")

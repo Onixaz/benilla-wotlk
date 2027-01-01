@@ -16,7 +16,7 @@ pub(super) fn register(app: &mut App) {
         .net_handler(K::Disconnected, on_session_end);
 }
 
-fn on_show_bank(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::live::UiEvents>) {
+fn on_show_bank(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_host::script::live::UiEvents>) {
     if let SessionEvent::ShowBank { banker } = ev {
         ui.world(move |world| super::open_bank(world, banker));
     }
@@ -27,7 +27,7 @@ fn on_destroyed_on_death(
     In(ev): In<SessionEvent>,
     index: Option<Res<GuidIndex>>,
     stores: Query<&ObjectStore>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let SessionEvent::DestroyedOnDeath(guid) = ev else {
         return;
@@ -43,7 +43,10 @@ fn on_destroyed_on_death(
 }
 
 /// `SMSG_BUY_BANK_SLOT_RESULT` (`0x6e354c`): a code below 3 shows its line in the handler's turn.
-fn on_buy_slot_result(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::live::UiEvents>) {
+fn on_buy_slot_result(
+    In(ev): In<SessionEvent>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
+) {
     if let SessionEvent::BuyBankSlotResult { result } = ev {
         debug!("net: bank slot purchase refused (code {result})");
         if let Some(key) = super::bank_slot_error_key(result) {

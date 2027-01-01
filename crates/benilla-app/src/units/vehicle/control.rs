@@ -13,10 +13,10 @@ use benilla_formats::VehicleRec;
 use benilla_ui::script::ScriptValue;
 
 use crate::player::Player;
-use crate::ui::script::safe_world;
+use crate::ui_host::script::safe_world;
 use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid};
 
-use crate::world::transport::TransportRider;
+use crate::game_world::transport::TransportRider;
 
 use super::aim::VehicleAim;
 use super::passenger::is_vehicle_transport;

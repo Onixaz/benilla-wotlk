@@ -8,7 +8,7 @@ use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::{JumpInfo, TransportPose};
 
-use crate::world::transport::TransportClock;
+use crate::game_world::transport::TransportClock;
 use crossbeam_channel::Sender;
 
 use crate::units::creature_anim::move_flags;

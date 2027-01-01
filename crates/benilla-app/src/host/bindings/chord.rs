@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn every_token_the_codec_names_is_one_setbinding_accepts() {
         use benilla_ui::script::keybind::normalize_binding_key;
-        let defaults = crate::ui::script::default_bindings();
+        let defaults = crate::ui_host::script::default_bindings();
         if benilla_formats::wow_data().is_some() {
             assert!(
                 defaults.len() > 100,

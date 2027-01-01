@@ -32,7 +32,7 @@ pub(crate) struct Spline {
     /// The `FLYING` bit was clear: a walk, drawn level; a flying path takes its attitude.
     pub(crate) grounded: bool,
     /// The transport of a deck path (`SMSG_MONSTER_MOVE_TRANSPORT`), whose points are deck-local:
-    /// sampled into the rider's [`crate::world::transport::TransportRider`] pose.
+    /// sampled into the rider's [`crate::game_world::transport::TransportRider`] pose.
     pub(crate) deck: Option<u64>,
     /// `SPLINEFLAG_PARABOLIC`: the jump arc over the path, airborne from its effect start
     /// (`0x98ca00`), off the terrain and in the Fall or Jump special.
@@ -611,7 +611,7 @@ pub(in crate::net) fn sample_splines(
         // For the `spl` trace only; the sampler never gates on it.
         Option<&benilla_session::net::Guid>,
         // A deck path's destination; `transport::compose_riders` carries it to the world later.
-        Option<&mut crate::world::transport::TransportRider>,
+        Option<&mut crate::game_world::transport::TransportRider>,
         // A unit the movement layer moves: its walk only tells the animation.
         Has<super::UnitBody>,
         // The unit we drive, whose path off a vehicle is the mover's own block's.
@@ -856,7 +856,7 @@ type SwimMarkQuery = (
     // Flight and swim opcodes change the flags without moving the unit; they write this too, and
     // a stop of the decision clears its swim.
     Option<Mut<'static, super::UnitMoveModes>>,
-    Has<crate::world::transport::TransportRider>,
+    Has<crate::game_world::transport::TransportRider>,
     // Out of view: with no body the mark feeds only the swim clips, which a parked rig skips.
     Has<benilla_world::rig_anim::AnimParked>,
 );
@@ -1339,20 +1339,20 @@ mod tests {
                 .spawn((s, Transform::from_rotation(Quat::from_rotation_y(1.0))))
                 .id();
             if deck.is_some() {
-                app.world_mut()
-                    .entity_mut(unit)
-                    .insert(crate::world::transport::TransportRider {
+                app.world_mut().entity_mut(unit).insert(
+                    crate::game_world::transport::TransportRider {
                         transport_guid: SHIP,
                         local_pos: [0.0; 3],
                         local_orientation: 1.0,
                         seat: -1,
-                    });
+                    },
+                );
             }
             for turned in [1.0 + PI, 1.0] {
                 app.update();
                 let yaw = match app
                     .world()
-                    .get::<crate::world::transport::TransportRider>(unit)
+                    .get::<crate::game_world::transport::TransportRider>(unit)
                 {
                     Some(rider) => rider.local_orientation,
                     None => {
@@ -1427,7 +1427,7 @@ mod tests {
     #[test]
     fn a_deck_walk_ends_facing_in_the_decks_frame() {
         use super::super::facing::apply_walk_end_facing;
-        use crate::world::transport::TransportRider;
+        use crate::game_world::transport::TransportRider;
         use benilla_session::net::GuidIndex;
         use std::f32::consts::FRAC_PI_2;
         const SHIP: u64 = 5;
@@ -2204,7 +2204,7 @@ mod server_moved_players {
         assert!(swims_after(&mut app, unit, mark), "in the water");
         app.world_mut()
             .entity_mut(unit)
-            .insert(crate::world::transport::TransportRider {
+            .insert(crate::game_world::transport::TransportRider {
                 transport_guid: 9,
                 local_pos: [0.0; 3],
                 local_orientation: 0.0,
@@ -2215,7 +2215,7 @@ mod server_moved_players {
         assert!(!swims_after(&mut app, unit, mark), "and it stays so");
         app.world_mut()
             .entity_mut(unit)
-            .remove::<crate::world::transport::TransportRider>();
+            .remove::<crate::game_world::transport::TransportRider>();
         assert!(swims_after(&mut app, unit, mark), "overboard");
     }
 

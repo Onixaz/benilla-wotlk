@@ -35,7 +35,7 @@ pub(crate) enum QuestView {
 }
 
 /// The open questgiver window: main-thread state the panel's buttons write inside their call, lent
-/// to it ([`crate::ui::script::live::MainState`]).
+/// to it ([`crate::ui_host::script::live::MainState`]).
 #[derive(Default)]
 pub(crate) struct QuestGiver {
     /// The panel's source: an NPC, a GameObject, a quest-starter item or a sharing player.
@@ -266,12 +266,12 @@ pub(crate) fn enter_world(world: &mut World) {
         quest.enter_world();
     }
     // The published panel's text and items go with it (`0x58b979` -> `0x58b720`, `0x58b97e` -> `0x58b7d0`).
-    crate::ui::script::live::with_live_world(world, |script| script.set_quest(None));
+    crate::ui_host::script::live::with_live_world(world, |script| script.set_quest(None));
 }
 
 /// The UI world leave's quest part (`0x528cec` -> `0x58dd30`): the window's close (`0x58ca70`) on the open quest with a decline owed, in the leave's turn after the parts ahead of it.
 pub(crate) fn leave_world(world: &mut World) {
-    crate::ui::script::live::in_turn(world, |w| {
+    crate::ui_host::script::live::in_turn(world, |w| {
         let quest = w
             .get_non_send_resource::<QuestGiver>()
             .and_then(view_quest)
@@ -413,11 +413,11 @@ fn snapshot(
     items: &Items,
     icons: Option<&ItemDisplays>,
     commands: &NetCommands,
-    macros: &crate::ui::npc_text::MacroContext,
+    macros: &crate::ui_host::npc_text::MacroContext,
     spells: Option<&Spells>,
 ) -> Option<QuestState> {
     // The wire sends quest text unexpanded; the client substitutes `$N`, `$B` and `$G`.
-    let sub = |t: &str| crate::ui::npc_text::substitute(t, macros);
+    let sub = |t: &str| crate::ui_host::npc_text::substitute(t, macros);
     // Nothing was ever stored: the panel global is zero, a greeting.
     let blank = QuestState {
         panel: QuestPanel::Greeting,
@@ -521,11 +521,11 @@ fn panel_state(
     icons: Option<Res<ItemDisplays>>,
     commands: Res<NetCommands>,
     names: Res<NameCache>,
-    states: Res<crate::world::world_state::WorldStates>,
+    states: Res<crate::game_world::world_state::WorldStates>,
     self_q: Query<(&ObjectStore, &Guid), With<SelfPlayer>>,
     spells: Option<Res<Spells>>,
     (go_templates, materials): (
-        Res<crate::world::go_templates::GameObjectTemplates>,
+        Res<crate::game_world::go_templates::GameObjectTemplates>,
         Option<Res<crate::windows::item_text::PageMaterials>>,
     ),
     // A PvP realm (`Cfg_Configs.dbc`'s `PlayerKillingAllowed`), where `QuestFlagsPVP` answers nil (set at `0x4055c7`).
@@ -534,13 +534,13 @@ fn panel_state(
         Option<Res<benilla_session::char_select::Roster>>,
     ),
 ) -> Option<QuestState> {
-    let player = crate::ui::npc_text::player_identity(&self_q, &names, &commands);
+    let player = crate::ui_host::npc_text::player_identity(&self_q, &names, &commands);
     let mut st = snapshot(
         &giver,
         &items,
         icons.as_deref(),
         &commands,
-        &crate::ui::npc_text::MacroContext {
+        &crate::ui_host::npc_text::MacroContext {
             subject: player.as_ref(),
             states: &states,
             achievement: None,
@@ -564,7 +564,7 @@ fn panel_state(
     };
     let name = player
         .as_ref()
-        .and_then(crate::ui::npc_text::Subject::name)
+        .and_then(crate::ui_host::npc_text::Subject::name)
         .unwrap_or("");
     let (extra, flags, suggested) = match view {
         QuestView::Detail(d) => (Some(&d.extra), d.flags, d.suggested_players),
@@ -593,7 +593,7 @@ pub(crate) fn publish_panel(world: &mut World, event: Option<&'static str>) {
             return;
         }
     };
-    crate::ui::script::live::with_live_world(world, |script| {
+    crate::ui_host::script::live::with_live_world(world, |script| {
         let event = event.or_else(|| state.as_ref().map(|s| panel_event(s.panel)));
         script.set_quest(state);
         // The panel events carry no argument: the frame reads `UnitName("npc")` (`QuestFrame.lua:63`).
@@ -665,7 +665,7 @@ pub(crate) fn giver_finished(world: &mut World, keep_open: bool, quest: u32, dec
     if !gossip_held {
         crate::windows::session::clear_interact_target(world, npc);
     }
-    crate::ui::script::live::with_live_world(world, |script| {
+    crate::ui_host::script::live::with_live_world(world, |script| {
         script.fire_event("QUEST_FINISHED", vec![]);
     });
 }
@@ -1066,15 +1066,15 @@ mod tests {
         let items = Items::default();
         let (tx, _rx) = crossbeam_channel::unbounded();
         let commands = NetCommands(tx);
-        let player = crate::ui::npc_text::Subject::player("Tri".into(), (1, 1, 0));
+        let player = crate::ui_host::npc_text::Subject::player("Tri".into(), (1, 1, 0));
         let snap = snapshot(
             &giver,
             &items,
             None,
             &commands,
-            &crate::ui::npc_text::MacroContext {
+            &crate::ui_host::npc_text::MacroContext {
                 subject: Some(&player),
-                states: &crate::world::world_state::WorldStates::default(),
+                states: &crate::game_world::world_state::WorldStates::default(),
                 achievement: None,
             },
             None,
@@ -1120,9 +1120,9 @@ mod tests {
             &items,
             None,
             &commands,
-            &crate::ui::npc_text::MacroContext {
+            &crate::ui_host::npc_text::MacroContext {
                 subject: None,
-                states: &crate::world::world_state::WorldStates::default(),
+                states: &crate::game_world::world_state::WorldStates::default(),
                 achievement: None,
             },
             None,
@@ -1298,7 +1298,7 @@ mod tests {
     ) -> (App, Vec<ClientCommand>) {
         let (mut app, rx) = rig_view(giver, npc_flags, close_on_cancel, view, own_player);
         // The verbs send and close inside the chunk's own calls.
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.run(lua).unwrap());
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.run(lua).unwrap());
         let sent = rx.try_iter().collect();
         (app, sent)
     }
@@ -1520,7 +1520,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<crate::windows::tutorial::Tutorials>()
             .mute_for_test();
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.run("CompleteQuest()").unwrap()
         });
         let sent: Vec<_> = rx.try_iter().collect();
@@ -1590,7 +1590,7 @@ mod tests {
         let raises = |view, own_player, lua: &str| {
             let chunk = format!("OK = pcall(function() {lua} end)");
             let (mut app, sent) = drain_view_as(NPC, Some(0), 0, view, own_player, &chunk);
-            let raised = crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            let raised = crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 !s.eval::<bool>("return OK").unwrap()
             })
             .unwrap();
@@ -1663,9 +1663,9 @@ mod tests {
                 .init_resource::<GossipState>();
             app.world_mut().resource_mut::<GossipState>().npc = gossip;
             let mut at_call = None;
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.run("AcceptQuest()").unwrap();
-                at_call = crate::ui::script::live::interact_target();
+                at_call = crate::ui_host::script::live::interact_target();
             });
             assert!(!app.world().non_send_resource::<QuestGiver>().is_open());
             assert_eq!(
@@ -1940,8 +1940,8 @@ mod tests {
             .init_non_send_resource::<QuestGiver>()
             .init_resource::<Items>()
             .init_resource::<NameCache>()
-            .init_resource::<crate::world::world_state::WorldStates>()
-            .init_resource::<crate::world::go_templates::GameObjectTemplates>();
+            .init_resource::<crate::game_world::world_state::WorldStates>()
+            .init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
         let script = UiScript::new().unwrap();
         script
             .run(
@@ -1987,7 +1987,7 @@ mod tests {
             .resource_mut::<Items>()
             .insert_template(6_529, Some(crate::items::test_template("Shiny Bauble")));
         // The row's callback on the answer (`0x58b8f0`).
-        crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script.item_record_callback(6_529, true, benilla_ui::script::ItemRecordWait::QuestItem)
         });
         giver_finished(app.world_mut(), false, 7, true);
@@ -2070,8 +2070,8 @@ mod tests {
         let (mut app, rx) = rig_view(NPC, Some(0), 0, three(), true);
         app.init_resource::<Items>()
             .init_resource::<NameCache>()
-            .init_resource::<crate::world::world_state::WorldStates>()
-            .init_resource::<crate::world::go_templates::GameObjectTemplates>();
+            .init_resource::<crate::game_world::world_state::WorldStates>()
+            .init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
         let publish = |app: &mut App, npc, view| {
             app.world_mut()
                 .non_send_resource_mut::<QuestGiver>()
@@ -2090,7 +2090,7 @@ mod tests {
                 .unwrap()
         };
         let sent = |app: &mut App, lua: &str| {
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| s.run(lua).unwrap());
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.run(lua).unwrap());
             wire(&rx.try_iter().collect::<Vec<_>>())
         };
         let query = |npc, quest| wire(&[ClientCommand::QuestgiverQuery { npc, quest }]);

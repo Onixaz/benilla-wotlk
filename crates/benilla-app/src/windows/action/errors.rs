@@ -64,7 +64,7 @@ pub(crate) trait TextSink {
 }
 
 /// A handler's resolved line: a step in its turn, in order with its events.
-impl TextSink for crate::ui::script::live::UiEvents {
+impl TextSink for crate::ui_host::script::live::UiEvents {
     fn text_line(&mut self, kind: MsgKind, text: String) {
         self.world(move |world| show_text_in_world(world, kind, text));
     }
@@ -85,7 +85,7 @@ pub(crate) fn show_text_in_world(world: &mut World, kind: MsgKind, text: String)
         MsgKind::Info => "UI_INFO_MESSAGE",
         MsgKind::Chat => return crate::windows::chat::add_chat_line_now(world, 0, text),
     };
-    crate::ui::script::live::with_live_world(world, |script| {
+    crate::ui_host::script::live::with_live_world(world, |script| {
         script.fire_event(event, vec![ScriptValue::Str(text)]);
     });
 }
@@ -199,7 +199,7 @@ pub(super) fn show_one(script: &mut UiScript, who: &str, Shown { record, kind, t
 
 /// Show a handler's line in turn with its events, as the message display fires synchronously (`0x5216f0`: `0x521863`, `0x52188a`).
 pub(crate) fn show_in_turn(
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     who: &'static str,
     line: UiError,
 ) {
@@ -211,7 +211,7 @@ pub(crate) fn show_in_turn(
 /// [`show_in_turn`], then `then` in the same step: a handler's writes after its line, which its
 /// listeners read before them (`0x5216f0` returns before the handler goes on).
 pub(crate) fn show_in_turn_then(
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     who: &'static str,
     line: UiError,
     then: impl FnOnce(&mut World) + Send + Sync + 'static,
@@ -221,7 +221,7 @@ pub(crate) fn show_in_turn_then(
     ui.world(move |world| {
         show_line_in_world(world, who, line);
         // The line's chat add and its event run before the handler goes on (`0x52183c`).
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
         then(world);
     });
 }
@@ -269,7 +269,7 @@ pub(crate) fn show_line_with_vm(
 /// Show a resolved line at an exclusive step: the display with the `World` lent, so its row's sound
 /// plays and its listeners run before the step goes on (`0x5216f0`: `0x52172d`, `0x52183c`, `0x521863`).
 pub(crate) fn show_at_step(world: &mut World, vm: &mut UiScript, who: &'static str, shown: Shown) {
-    crate::ui::script::safe_world::lend_to(world, vm, |s| show_one(s, who, shown));
+    crate::ui_host::script::safe_world::lend_to(world, vm, |s| show_one(s, who, shown));
 }
 
 /// A custom spell-failed line shown on its own (`0x7fef10`): `SPELL_FAILED_CUSTOM_ERROR_<id>` through the message display on row `0x30` (`0x7fef51` -> `0x5216f0`), past the cast-failed display and its repeat test (`0x808200`).
@@ -1208,7 +1208,7 @@ mod chat_arm_tests {
             "test",
             UiError::s("ERR_SKILL_GAINED_S", "Swords"),
         );
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert_eq!(
             seen(&world),
             "CHAT_MSG_SKILL:You have gained the Swords skill.:1"
@@ -1222,12 +1222,12 @@ mod chat_arm_tests {
     fn a_handlers_chat_line_is_read_before_its_next_write_and_event() {
         let mut world = world();
         {
-            let mut ui = world.resource_mut::<crate::ui::script::live::UiEvents>();
+            let mut ui = world.resource_mut::<crate::ui_host::script::live::UiEvents>();
             super::show_in_turn(&mut ui, "test", UiError::s("ERR_SKILL_GAINED_S", "Swords"));
             ui.write(|s| s.run("STATE = 2").unwrap());
             ui.fire("PLAYER_TARGET_CHANGED", Vec::new());
         }
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert_eq!(
             seen(&world),
             "CHAT_MSG_SKILL:You have gained the Swords skill.:1,PLAYER_TARGET_CHANGED:nil:2"

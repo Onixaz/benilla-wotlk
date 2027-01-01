@@ -7,7 +7,7 @@ use bevy::window::PrimaryWindow;
 use bevy_egui::{egui, EguiContexts};
 
 use super::{overlay_text, OVERLAY_FILL, OVERLAY_TEXT_DIM};
-use crate::ui::script::{InspectMode, PointerOverUi};
+use crate::ui_host::script::{InspectMode, PointerOverUi};
 use benilla_session::net::ObjectStore;
 use benilla_world::interact::{WorldObject, WorldPick};
 use benilla_world::model_render::ModelKind;
@@ -114,10 +114,10 @@ pub(super) struct InspectStores<'w, 's> {
     plate_mode: Res<'w, crate::units::vplates::VPlateMode>,
     /// The GO template cache: a TEXT object's page and the tooltip ladder's highlight column
     /// and name.
-    go_templates: Res<'w, crate::world::go_templates::GameObjectTemplates>,
+    go_templates: Res<'w, crate::game_world::go_templates::GameObjectTemplates>,
     destructibles: Option<Res<'w, crate::units::entities::destructible::Destructibles>>,
     /// The trap arm's inputs, for the `interact` verdict.
-    locks: Option<Res<'w, crate::world::go_templates::Locks>>,
+    locks: Option<Res<'w, crate::game_world::go_templates::Locks>>,
     guid_index: Res<'w, benilla_session::net::GuidIndex>,
     self_guid: Res<'w, benilla_session::net::SelfGuid>,
     /// The published GameObject mouseover the tooltip reads; the card's own dev pick bypasses the
@@ -129,7 +129,7 @@ pub(super) struct InspectStores<'w, 's> {
         'w,
         's,
         (
-            &'static crate::world::go_anim::GoAnim,
+            &'static crate::game_world::go_anim::GoAnim,
             &'static benilla_world::rig_anim::AnimPlayer,
             &'static benilla_assets::ModelAnimations,
         ),
@@ -160,7 +160,7 @@ pub(super) fn inspect_ui(
     // press the UI already consumed as a cursor-payload drop.
     click_input: (
         Res<ButtonInput<MouseButton>>,
-        Res<crate::ui::script::PlayerUiClickConsumed>,
+        Res<crate::ui_host::script::PlayerUiClickConsumed>,
     ),
     time: Res<Time>,
     mut copied_at: Local<Option<f32>>,
@@ -311,7 +311,7 @@ pub(super) fn inspect_ui(
             let solid = net_entity
                 .and_then(|p| guids.get(p).ok())
                 .and_then(|g| facets.map().object_solid(g.0));
-            let state = crate::world::go_anim::go_state(anim, s);
+            let state = crate::game_world::go_anim::go_state(anim, s);
             let word = match state {
                 0 => "open(ACTIVE)",
                 1 => "closed(READY)",
@@ -604,9 +604,12 @@ pub(super) fn inspect_ui(
     // one the completion advance must end or the held rest pose, and its repeat.
     // `transition · loops` is a door stuck mid-motion.
     let anim_line = anim_line.or_else(|| {
-        let (id, transient, loops) = net_entity
-            .and_then(|p| go_anims.get(p).ok())
-            .and_then(|(go, player, anims)| crate::world::go_anim::armed_anim(go, player, anims))?;
+        let (id, transient, loops) =
+            net_entity
+                .and_then(|p| go_anims.get(p).ok())
+                .and_then(|(go, player, anims)| {
+                    crate::game_world::go_anim::armed_anim(go, player, anims)
+                })?;
         let kind = if transient { "transition" } else { "rest" };
         let repeat = if loops { " · loops" } else { "" };
         Some(format!("anim {} · {kind}{repeat}", fmt(id)))

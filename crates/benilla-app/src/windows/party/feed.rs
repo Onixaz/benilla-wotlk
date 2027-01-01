@@ -513,9 +513,9 @@ pub(crate) struct PartyDrain<'w, 's> {
     /// The Grouping flag `InviteUnit` sets and sends ahead of its refusal (`0x6d430c`).
     tutorials: crate::windows::tutorial::TutorialLive<'w>,
     /// Its refusals and lines, shown at the display (`0x5216f0`) as the call's step returns.
-    ui_errors: ResMut<'w, crate::ui::script::live::UiEvents>,
+    ui_errors: ResMut<'w, crate::ui_host::script::live::UiEvents>,
     raid_map: super::net::CurrentRaidMap<'w>,
-    signals: Option<NonSendMut<'w, crate::ui::script::live::UniqueSignals>>,
+    signals: Option<NonSendMut<'w, crate::ui_host::script::live::UniqueSignals>>,
     /// What `SetRaidTarget`'s refusals read off the marked unit (`0x574c0d`, `0x574c5b`).
     marked: MarkedUnit<'w, 's>,
     /// The held players `SetLootMethod`'s looter scan walks (`0x520190`).
@@ -960,8 +960,8 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
 /// the server's echo would. False for the intents that stay real (invites, accept and decline).
 fn test_apply_local(
     group: &mut GroupState,
-    ui: &mut crate::ui::script::live::UiEvents,
-    signals: &mut Option<NonSendMut<crate::ui::script::live::UniqueSignals>>,
+    ui: &mut crate::ui_host::script::live::UiEvents,
+    signals: &mut Option<NonSendMut<crate::ui_host::script::live::UniqueSignals>>,
     req: &PartyRequest,
     self_guid: Option<u64>,
     (self_name, name_waits): (Option<&str>, Option<&mut crate::units::names::NameWaits>),
@@ -1722,7 +1722,7 @@ mod tests {
         benilla_formats::wow_data_or_skip!();
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
-        let failures = crate::ui::script::load_default_ui(&script);
+        let failures = crate::ui_host::script::load_default_ui(&script);
         assert!(failures.is_empty(), "load failures: {failures:?}");
         let mut app = app_with(script);
         let bar = |app: &mut App| {
@@ -1933,7 +1933,7 @@ mod tests {
         world.init_resource::<GroupState>();
         world.init_resource::<NameCache>();
         world.init_resource::<Selection>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<crate::windows::chat::ChatLog>();
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
@@ -1967,7 +1967,7 @@ mod tests {
             )
             .unwrap();
         world.insert_non_send_resource(script);
-        let shown_in_call = crate::ui::script::safe_world::lend(&mut world, |s| {
+        let shown_in_call = crate::ui_host::script::safe_world::lend(&mut world, |s| {
             s.eval::<i64>(
                 "InviteUnit('me') local n = #Lines InviteUnit('Carol', 1)                  UninviteUnit('bob', 'afk') UninviteUnit('party1') PromoteToLeader('Bob')                  PromoteToLeader('Nobody') return n",
             )
@@ -2012,7 +2012,7 @@ mod tests {
         world.init_resource::<GroupState>();
         world.init_resource::<NameCache>();
         world.init_resource::<Selection>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<crate::windows::chat::ChatLog>();
         world.insert_resource(crate::windows::tutorial::Tutorials::banked_for_test());
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -2023,8 +2023,10 @@ mod tests {
             .insert_player(ME, "Me".into(), None);
         let script = UiScript::new().unwrap();
         world.insert_non_send_resource(script);
-        crate::ui::script::safe_world::lend(&mut world, |s| s.run("InviteUnit('Carol')").unwrap())
-            .unwrap();
+        crate::ui_host::script::safe_world::lend(&mut world, |s| {
+            s.run("InviteUnit('Carol')").unwrap()
+        })
+        .unwrap();
         let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
         let want = [
             ClientCommand::TutorialFlag {
@@ -2040,8 +2042,10 @@ mod tests {
 
         // A fresh bank: our own name sends the flag inside the call, then refuses.
         world.insert_resource(crate::windows::tutorial::Tutorials::banked_for_test());
-        crate::ui::script::safe_world::lend(&mut world, |s| s.run("InviteUnit('me')").unwrap())
-            .unwrap();
+        crate::ui_host::script::safe_world::lend(&mut world, |s| {
+            s.run("InviteUnit('me')").unwrap()
+        })
+        .unwrap();
         let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
         let want = [ClientCommand::TutorialFlag {
             id: crate::windows::tutorial::id::GROUPING,
@@ -2075,7 +2079,7 @@ mod tests {
         world.init_resource::<GroupState>();
         world.init_resource::<NameCache>();
         world.init_resource::<Selection>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<crate::windows::chat::ChatLog>();
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
@@ -2142,7 +2146,7 @@ mod tests {
         });
         world.insert_non_send_resource(script);
         let run = |world: &mut World, code: &str| {
-            crate::ui::script::safe_world::lend(world, |s| s.run(code).unwrap()).unwrap();
+            crate::ui_host::script::safe_world::lend(world, |s| s.run(code).unwrap()).unwrap();
         };
         run(
             &mut world,
@@ -2244,7 +2248,7 @@ mod tests {
         world.init_resource::<GroupState>();
         world.init_resource::<crate::target::Selection>();
         world.init_resource::<NameCache>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<crate::windows::chat::ChatLog>();
         world.spawn((Guid(ME), SelfPlayer));
         let marked = member(1);
@@ -2268,7 +2272,7 @@ mod tests {
         world.insert_non_send_resource(UiScript::new().unwrap());
         for (grouped, index) in [(false, 1), (true, 1), (false, 0), (true, 0)] {
             world.insert_resource(board(grouped));
-            crate::ui::script::safe_world::lend(&mut world, |s| {
+            crate::ui_host::script::safe_world::lend(&mut world, |s| {
                 s.run(&format!(
                     r#"SetRaidTarget("target", {index}) SetRaidTarget("", {index})"#
                 ))
@@ -2278,13 +2282,13 @@ mod tests {
             assert!(rx.try_iter().next().is_none(), "nothing sent");
             assert_eq!(world.resource::<GroupState>().raid_targets[0], marked);
             assert!(world
-                .resource::<crate::ui::script::live::UiEvents>()
+                .resource::<crate::ui_host::script::live::UiEvents>()
                 .is_empty());
         }
         world
             .non_send_resource_mut::<UiScript>()
             .set_focus_guid(marked);
-        crate::ui::script::safe_world::lend(&mut world, |s| {
+        crate::ui_host::script::safe_world::lend(&mut world, |s| {
             s.run(r#"SetRaidTarget("focus", 8)"#).unwrap()
         })
         .unwrap();
@@ -2311,7 +2315,7 @@ mod tests {
         world.init_resource::<GroupState>();
         world.init_resource::<Selection>();
         world.init_resource::<NameCache>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<crate::windows::chat::ChatLog>();
         // Logged in, but no player entity: the loading screen after `SMSG_NEW_WORLD`.
         world.insert_resource(benilla_session::net::SelfGuid(Some(ME)));
@@ -2333,7 +2337,7 @@ mod tests {
             .resource_mut::<GroupState>()
             .apply_list(GROUPTYPE_RAID, 0, list, ME, None, Some(ME));
         world.insert_non_send_resource(UiScript::new().unwrap());
-        let read = crate::ui::script::safe_world::lend(&mut world, |s| {
+        let read = crate::ui_host::script::safe_world::lend(&mut world, |s| {
             s.eval::<String>(
                 r#"PLAYER_OFFLINE = "Offline"
                    local name, rank, sub, level, _, _, zone, online = GetRaidRosterInfo(3)
@@ -2412,7 +2416,7 @@ mod tests {
             }],
         );
         assert_eq!(world.resource::<benilla_session::net::SelfGuid>().0, None);
-        crate::ui::script::live::with_live_world(world, |s| {
+        crate::ui_host::script::live::with_live_world(world, |s| {
             s.fire_event("PLAYER_LEAVING_WORLD", Vec::new());
             s.fire_event("PLAYER_LOGOUT", Vec::new());
         });
@@ -2429,7 +2433,7 @@ mod tests {
         );
         // The next world entry, this character or another, runs the game init ahead of the UI
         // init and the login.
-        crate::ui::script::initialize_game(world);
+        crate::ui_host::script::initialize_game(world);
         let group = world.resource::<GroupState>();
         assert!(!group.in_group && group.members.is_empty() && group.party.is_empty());
         assert_eq!(
@@ -2477,7 +2481,7 @@ mod tests {
                 },
             ],
         );
-        crate::ui::script::live::UiEvents::run_steps(world);
+        crate::ui_host::script::live::UiEvents::run_steps(world);
         world.run_schedule(OnEnter(benilla_session::char_select::ClientState::InWorld));
         let group = world.resource::<GroupState>();
         assert!(group.in_group, "login-burst group list survives entry");
@@ -2491,15 +2495,15 @@ mod tests {
             let mut world = World::new();
             let (tx, rx) = crossbeam_channel::unbounded();
             world.insert_resource(NetCommands(tx));
-            world.init_resource::<crate::ui::script::LeavingWorldArmed>();
-            world.init_resource::<Messages<crate::ui::script::WorldLeaveSweepMessage>>();
+            world.init_resource::<crate::ui_host::script::LeavingWorldArmed>();
+            world.init_resource::<Messages<crate::ui_host::script::WorldLeaveSweepMessage>>();
             world
-                .resource_mut::<crate::ui::script::LeavingWorldArmed>()
+                .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
                 .arm();
             if held {
                 world.spawn((SelfPlayer, Guid(ME)));
             }
-            assert!(crate::ui::script::run_leave_world_sweep(&mut world));
+            assert!(crate::ui_host::script::run_leave_world_sweep(&mut world));
             // The trade part's cancels (`0x528d05`) go out ahead of the party's.
             let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
             let mut want = vec![format!("{:?}", ClientCommand::CancelTrade); 2];

@@ -55,7 +55,7 @@ pub(super) fn item_action_route(
 /// Run `0x72c2b0(target, 0)` in a world step (`0x805580`, `0x80d935`, `0x80d97e`).
 pub(crate) fn attack_icon_in_world(world: &mut World, target: Option<u64>) {
     crate::target::setter_step(world, |world| {
-        crate::ui::script_calls::step_ran(world.run_system_cached_with(
+        crate::ui_host::script_calls::step_ran(world.run_system_cached_with(
             |In(target): In<Option<u64>>,
              mut press: AttackPress,
              mut signals: crate::windows::action::signals::QueuedSignals| {
@@ -161,11 +161,11 @@ impl AttackPress<'_, '_> {
     /// `0x72c2b0` with its validator and toggle, returning its own `1` or `0`.
     pub(crate) fn attack_icon_edge(world: &mut World, target: Option<u64>) -> bool {
         crate::target::setter_step(world, |world| {
-            crate::ui::script_calls::step_ran(world.run_system_cached_with(
+            crate::ui_host::script_calls::step_ran(world.run_system_cached_with(
                 |In(target): In<Option<u64>>,
                  mut press: AttackPress,
-                 mut ui: ResMut<crate::ui::script::live::UiEvents>| {
-                    press.attack_at(target, &mut crate::ui::script_calls::StepSink(&mut ui))
+                 mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
+                    press.attack_at(target, &mut crate::ui_host::script_calls::StepSink(&mut ui))
                 },
                 target,
             ))
@@ -333,14 +333,14 @@ impl AttackPress<'_, '_> {
 /// button, so every rung applies: a second click on a chest mid-cast is the ladder's silent
 /// same-spell bail.
 pub(crate) fn cast_go_opener(world: &mut World, opener: super::GoOpener) {
-    crate::ui::script_calls::press_step(world, go_opener, opener);
+    crate::ui_host::script_calls::press_step(world, go_opener, opener);
 }
 
 /// One GameObject opener.
 fn go_opener(
     In(opener): In<super::GoOpener>,
     script: Option<NonSend<benilla_ui::script::UiScript>>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     targeting: cast_target::CastTargeting,
     mut ladder: CastLadder,
     mut gate: crate::windows::bind_confirm::BindGate,
@@ -398,7 +398,7 @@ pub(crate) enum UseOutcome {
 pub(crate) fn use_action(
     p: &mut ActionPress,
     script: &mut UiScript,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     press: benilla_ui::script::ActionUse,
 ) -> UseOutcome {
     let ActionPress {

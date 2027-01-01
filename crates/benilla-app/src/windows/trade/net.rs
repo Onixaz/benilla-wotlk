@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use super::{OfferUpdate, TradeSession};
 use crate::items::Items;
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::NameCache;
 use crate::windows::action::signals::SignalSink;
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore};
@@ -38,7 +38,7 @@ struct StatusReads<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     auras: Query<'w, 's, &'static crate::units::unit_auras::UnitAuras>,
     spells: Option<Res<'w, crate::windows::action::Spells>>,
-    go_templates: Option<Res<'w, crate::world::go_templates::GameObjectTemplates>>,
+    go_templates: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
 }
 
 fn on_trade_status(
@@ -732,7 +732,7 @@ mod lock_tests {
         let mut app = App::new();
         app.init_resource::<TradeSession>()
             .init_resource::<crate::windows::chat::ChatLog>()
-            .init_resource::<crate::ui::script::live::UiEvents>()
+            .init_resource::<crate::ui_host::script::live::UiEvents>()
             .insert_resource(NetCommands(tx));
         super::register(&mut app);
         let mut script = UiScript::new().unwrap();
@@ -775,7 +775,7 @@ mod lock_tests {
     }
 
     fn run(app: &mut App, lua: &str) {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.run(lua).unwrap());
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.run(lua).unwrap());
     }
 
     fn log(app: &mut App) -> String {
@@ -786,7 +786,7 @@ mod lock_tests {
     }
 
     fn locked(app: &mut App, slot: u32) -> bool {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.eval::<bool>(&format!(
                 "return select(3, GetContainerItemInfo(0, {slot})) == 1"
             ))
@@ -901,7 +901,7 @@ mod lock_tests {
             );
         let changed = |app: &mut App, guid: u64| {
             super::super::update_player_item(app.world_mut(), guid);
-            crate::ui::script::live::fire_handler_events(app.world_mut());
+            crate::ui_host::script::live::fire_handler_events(app.world_mut());
             log(app)
         };
         assert_eq!(changed(&mut app, STRANGER), "", "no slot holds its guid");
@@ -925,7 +925,7 @@ mod lock_tests {
     fn a_completion_unlocks_whichever_side_of_the_items_leaving_it_lands() {
         // The destroy first: the slot's clear goes out and signals, and the status has nothing of it to unlock.
         let (mut app, _rx) = offered();
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.trade_item_destroyed(0x4000_0000_0000_0001)
         });
         assert_eq!(log(&mut app), "TRADE_PLAYER_ITEM_CHANGED:1");
@@ -939,7 +939,7 @@ mod lock_tests {
             log(&mut app),
             "ITEM_UNLOCKED:1 ITEM_UNLOCKED:2 TRADE_CLOSED"
         );
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.trade_item_destroyed(0x4000_0000_0000_0001)
         });
         assert_eq!(log(&mut app), "TRADE_PLAYER_ITEM_CHANGED:1");
@@ -1348,7 +1348,7 @@ mod lock_tests {
         let (mut app, rx) = rig();
         app.init_resource::<crate::windows::session::InteractTarget>();
         crate::windows::session::set_interact_target(app.world_mut(), 0x7);
-        crate::ui::script::live::fire_handler_events(app.world_mut());
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
         // A refusal's tail clears the pending guid under the standing window (`0x70462e`).
         status(&mut app, TradeStatus::Busy);
         assert!(app.world().resource::<TradeSession>().is_open());
@@ -1378,7 +1378,7 @@ mod lock_tests {
         let (mut app, _rx) = rig();
         app.init_resource::<crate::windows::session::InteractTarget>();
         crate::windows::session::set_interact_target(app.world_mut(), 0x7);
-        crate::ui::script::live::fire_handler_events(app.world_mut());
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
         let held = |app: &App| {
             app.world()
                 .resource::<crate::windows::session::InteractTarget>()
@@ -1396,7 +1396,7 @@ mod lock_tests {
     fn the_world_leave_unlocks_the_offer_and_cancels_twice() {
         let (mut app, rx) = offered();
         super::super::leave_world(app.world_mut());
-        crate::ui::script::live::fire_handler_events(app.world_mut());
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
         assert_eq!(
             log(&mut app),
             "ITEM_UNLOCKED:1 ITEM_UNLOCKED:2 TRADE_CLOSED"

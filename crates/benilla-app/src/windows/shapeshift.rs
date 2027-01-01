@@ -55,7 +55,7 @@ pub(crate) fn preempt_form_cancel(world: &mut World, spell_id: u32) {
         return;
     }
     store.0.suppress_form();
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         ui.fire("UPDATE_SHAPESHIFT_FORM", Vec::new());
     }
 }
@@ -81,7 +81,7 @@ pub(crate) fn cancel_aura_step(world: &mut World, spell_id: u32) {
             }
         }
     };
-    match world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    match world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         Some(mut ui) => ui.world(leg),
         None => leg(world),
     }
@@ -121,7 +121,7 @@ pub(crate) fn send_after_raises(world: &mut World, cmd: ClientCommand) {
             let _ = net.0.send(cmd);
         }
     };
-    match world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    match world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         Some(mut ui) => ui.world(send),
         None => send(world),
     }

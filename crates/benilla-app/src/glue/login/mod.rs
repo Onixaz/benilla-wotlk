@@ -4,7 +4,7 @@
 //! The credential policy drives the IO thread's pre-logon park: `WOW_USER` plus `WOW_PASS`
 //! auto-submit, pending credentials resubmit every 3 s (app-side; the IO thread never sleeps),
 //! and the screen's own submit ([`GlueLogin::Submit`]). A refusal clears the credentials, never a
-//! retry; the stock screen shows it ([`crate::ui::script::glue_mgr`]).
+//! retry; the stock screen shows it ([`crate::ui_host::script::glue_mgr`]).
 //!
 //! A lost session is over, as in `GlueParent.lua`: `DISCONNECTED_FROM_SERVER` returns to login.
 //! Only an unattended run ([`crate::run_mode::unattended`]) reconnects, because a client that
@@ -35,9 +35,9 @@ impl Plugin for LoginPlugin {
                 (
                     // The glue pane's scene, read off the VM after the layer update's Lua
                     // (`0x495823`) where the render draws it (`0x495410`).
-                    crate::ui::script::glue_scene::feed_stock_glue_preview
-                        .in_set(crate::ui::portrait::GluePreviewFeed)
-                        .in_set(crate::ui::script::UiPaint),
+                    crate::ui_host::script::glue_scene::feed_stock_glue_preview
+                        .in_set(crate::ui_host::portrait::GluePreviewFeed)
+                        .in_set(crate::ui_host::script::UiPaint),
                     // The login's asks, after the frame's `OnUpdate` as today: 12340 takes them
                     // in the verbs' calls (#1752). Every state: the reconnect resubmit fires while
                     // `InWorld`.
@@ -133,7 +133,7 @@ impl Attempt<'_> {
 }
 
 /// What the glue screens ask of the login engine: the stock ones past the glue manager's own
-/// guards ([`crate::ui::script::glue_mgr`]), and the native realm list's Cancel over login.
+/// guards ([`crate::ui_host::script::glue_mgr`]), and the native realm list's Cancel over login.
 #[derive(Message)]
 pub(crate) enum GlueLogin {
     /// The glue login reaching the client's logon: one attempt, typed, with the screen's

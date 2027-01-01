@@ -14,7 +14,7 @@ use benilla_protocol::messages::{
 use benilla_protocol::ObjectFields;
 use benilla_ui::script::{ArenaTeamMemberRef, ArenaTeamRecordView, ArenaTeamRequest};
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{ArenaTeamCommand, ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use benilla_session::query_cache::QueryCache;
 
@@ -388,7 +388,7 @@ mod net {
 
     use super::{command_result_line, event_line, show_line, ArenaTeams, RosterThrottle};
     use crate::net::NetHandlerApp;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use crate::units::names::NameCache;
     use benilla_session::net::SelfGuid;
 

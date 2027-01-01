@@ -30,7 +30,7 @@ use benilla_protocol::{EntityKind, OwnerFallback};
 use benilla_ui::script::{JustifyH, JustifyV, Outline, TitleRow};
 
 use crate::target::{highlight_variant, CombatFlash, Factions, RingVariant, Selection};
-use crate::ui::text::{layout_text_quads, Justify, TextSeat, UiFontAtlas};
+use crate::ui_host::text::{layout_text_quads, Justify, TextSeat, UiFontAtlas};
 use crate::units::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use crate::units::names::NameCache;
 use benilla_session::net::{Guid, NetCommands, NetEntity, ObjectStore, Reputations, SelfPlayer};
@@ -204,7 +204,7 @@ pub(crate) fn resolve_unit_name<'s, 'a>(
     unit_auras: impl Fn(u64) -> Option<&'s crate::units::unit_auras::UnitAuras>,
     effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
     names: &'a crate::units::names::NameCache,
-    go_templates: Option<&'a crate::world::go_templates::GameObjectTemplates>,
+    go_templates: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
     net: &benilla_session::net::NetCommands,
 ) -> UnitName<'a> {
     if follow {
@@ -233,7 +233,7 @@ fn follow_caster<'s, 'a>(
     caster: u64,
     unit_store: impl Fn(u64) -> Option<&'s benilla_session::net::ObjectStore>,
     names: &'a crate::units::names::NameCache,
-    go_templates: Option<&'a crate::world::go_templates::GameObjectTemplates>,
+    go_templates: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
     net: &benilla_session::net::NetCommands,
 ) -> UnitName<'a> {
     match unit_store(caster).filter(|s| s.is_unit()) {
@@ -280,7 +280,7 @@ pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> UnitNam
                 .map(|d| d.effect_apply_aura)
         },
         names,
-        world.get_resource::<crate::world::go_templates::GameObjectTemplates>(),
+        world.get_resource::<crate::game_world::go_templates::GameObjectTemplates>(),
         net,
     )
 }
@@ -389,7 +389,7 @@ pub(crate) fn unit_owner_line<'s, 'n>(
     spells: Option<&crate::windows::action::Spells>,
     summons: Option<&crate::spell::SummonSlots>,
     names: &'n NameCache,
-    go_templates: Option<&'n crate::world::go_templates::GameObjectTemplates>,
+    go_templates: Option<&'n crate::game_world::go_templates::GameObjectTemplates>,
     net: Option<&NetCommands>,
 ) -> Option<(OwnerLine, OwnerName<'n>)> {
     let line = owner_line(
@@ -460,7 +460,7 @@ impl<'a> OwnerName<'a> {
         held_auras: impl Fn(u64) -> Option<&'s crate::units::unit_auras::UnitAuras>,
         effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
         names: &'a NameCache,
-        go_templates: Option<&'a crate::world::go_templates::GameObjectTemplates>,
+        go_templates: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
         net: &NetCommands,
     ) -> Self {
         if benilla_protocol::guid::is_gameobject(owner) {
@@ -501,7 +501,7 @@ impl<'a> OwnerName<'a> {
     pub(crate) fn by_guid(
         guid: u64,
         names: &'a NameCache,
-        go_templates: Option<&'a crate::world::go_templates::GameObjectTemplates>,
+        go_templates: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
         net: &NetCommands,
     ) -> Self {
         Self::resolve(
@@ -545,7 +545,7 @@ fn plate_name<'s, 'a>(
     follow: Option<u64>,
     held: impl Fn(u64) -> Option<&'s ObjectStore>,
     names: &'a NameCache,
-    go_templates: Option<&'a crate::world::go_templates::GameObjectTemplates>,
+    go_templates: Option<&'a crate::game_world::go_templates::GameObjectTemplates>,
     net: &NetCommands,
 ) -> Option<(UnitName<'a>, bool)> {
     let (name, realm_of) = match follow {
@@ -1067,7 +1067,7 @@ pub(crate) fn drive_nameplates(
             // The viewer's own units (`0x71ffc0`): the active player or the unit it moves.
             (Has<SelfPlayer>, Has<benilla_session::net::ActiveMover>),
         ),
-        crate::ui::portrait::NotBooth,
+        crate::ui_host::portrait::NotBooth,
     >,
     self_store: Query<(&Guid, &ObjectStore), With<SelfPlayer>>,
     // The optimistic AFK mirror, the own player's `<AFK>` override.
@@ -1106,7 +1106,7 @@ pub(crate) fn drive_nameplates(
     net_commands: Res<NetCommands>,
     factions: Option<Res<Factions>>,
     reputations: Res<Reputations>,
-    camera: Query<&Transform, (With<WorldCamera>, crate::ui::portrait::NotBooth)>,
+    camera: Query<&Transform, (With<WorldCamera>, crate::ui_host::portrait::NotBooth)>,
     mut atlas: Option<ResMut<UiFontAtlas>>,
     mut plates: ResMut<Nameplates>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1123,8 +1123,8 @@ pub(crate) fn drive_nameplates(
         // Whether the body is drawn: a unit outside the scene has nothing to float a name over.
         benilla_world::scene_draw::SceneShown,
         // Gameobject cache, for a summon created by a gameobject (`0x74d750`, `0xF110`).
-        Option<Res<crate::world::go_templates::GameObjectTemplates>>,
-        Res<crate::ui::script::WorldUiShown>,
+        Option<Res<crate::game_world::go_templates::GameObjectTemplates>>,
+        Res<crate::ui_host::script::WorldUiShown>,
     ),
 ) {
     let (
@@ -1629,7 +1629,7 @@ impl Plugin for NameplatesPlugin {
                 .after(crate::units::vplates::VPlateSet)
                 .after(crate::units::chat_bubble::BubbleSet)
                 // The world frame's strata render ahead of the panels' model frames (`0x495461`).
-                .before(crate::ui::portrait::ModelFrames),
+                .before(crate::ui_host::portrait::ModelFrames),
         )
         .add_systems(
             Update,
@@ -1918,7 +1918,7 @@ mod tests {
         names.insert_creature(NAMED_ENTRY, Some(record("Archmage")));
         names.insert_creature(EMPTY_ENTRY, Some(record("")));
         names.insert_pet(PET_NUMBER, "Rex".into());
-        let mut gos = crate::world::go_templates::GameObjectTemplates::default();
+        let mut gos = crate::game_world::go_templates::GameObjectTemplates::default();
         gos.insert(GO_ENTRY, 0, 0, "Ritual Brazier".into(), &[0; 24]);
         let (tx, _rx) = crossbeam_channel::unbounded();
         let net = NetCommands(tx);
@@ -2836,7 +2836,7 @@ mod tests {
         );
         assert_eq!(who.name, Some("Jaina"));
 
-        let mut gos = crate::world::go_templates::GameObjectTemplates::default();
+        let mut gos = crate::game_world::go_templates::GameObjectTemplates::default();
         gos.insert(GO_ENTRY, 0, 0, "Ritual Brazier".into(), &[0; 24]);
         let go_who = OwnerName::resolve(
             GO_OWNER,

@@ -95,7 +95,7 @@ impl LiveState for TalentTestView {
 
     /// The spell targeting the test sets on this thread, as the fixed view answers it.
     fn spell_targeting(&self) -> benilla_ui::script::SpellTargetingLive {
-        crate::ui::script::test_live::View.spell_targeting()
+        crate::ui_host::script::test_live::View.spell_targeting()
     }
 }
 

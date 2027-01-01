@@ -45,7 +45,7 @@ use benilla_ui::widget::{FrameHandle, MovieCaption};
 
 use crate::sound::mixer::{self, StreamingSoundHandle};
 use crate::sound::SoundOutput;
-use crate::ui::pass::UiQuad;
+use crate::ui_host::pass::UiQuad;
 
 /// `wFormatTag` of MPEG layer 3, the only audio the movies carry.
 const WAVE_FORMAT_MP3: u16 = 0x55;
@@ -491,7 +491,7 @@ fn drive_movie(world: &mut World) {
     };
     let finished = tick.finished;
     if tick.finished || tick.advanced {
-        crate::ui::script::safe_world::lend(world, |script| script.movie_tick(frame, tick));
+        crate::ui_host::script::safe_world::lend(world, |script| script.movie_tick(frame, tick));
     }
     // The VM's stop closes through the host; a movie it no longer holds open closes regardless.
     if finished {
@@ -665,7 +665,7 @@ impl Plugin for MoviePlayerPlugin {
             // `0x95ee2a`) as the batches render: its strata's last, behind every other batch and
             // ahead of the loading screen's layer.
             drive_movie
-                .in_set(crate::ui::script::UiPaint)
+                .in_set(crate::ui_host::script::UiPaint)
                 .in_set(crate::game_loop::RenderStep::Layers)
                 .before(crate::glue::loading_screen::LoadingCoverLayer),
         );

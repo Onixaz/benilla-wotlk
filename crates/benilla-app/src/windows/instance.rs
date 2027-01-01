@@ -427,7 +427,7 @@ fn raid_instance_line(message: &RaidInstanceMessage) -> Option<LockoutLine> {
 
 /// Fire `event` into the VM with the `World` lent, at the caller's step (`0x81b530`).
 fn fire(world: &mut World, event: &'static str, args: Vec<ScriptValue>) {
-    crate::ui::script::live::with_live_world(world, |script| script.fire_event(event, args));
+    crate::ui_host::script::live::with_live_world(world, |script| script.fire_event(event, args));
 }
 
 /// One lockout line's text off the VM's `GlobalStrings.lua` and the map tables, as the handler composes it (`0x819d40`, `0x50cda0`, `0x4fe070`); `None` with no VM or an empty template.
@@ -502,7 +502,7 @@ pub(crate) mod net {
     fn on_encounter_unit(
         In(ev): In<SessionEvent>,
         mut units: ResMut<EncounterUnits>,
-        mut ui: ResMut<crate::ui::script::live::UiEvents>,
+        mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     ) {
         if let SessionEvent::EncounterUnit { update } = ev {
             if !units.listening {
@@ -802,12 +802,12 @@ pub(crate) fn leave_world(world: &mut World) {
 /// The game UI's world leave's encounter part (`0x528db4` -> `0x5edb10`): outside a `/reload` (`[0xbd0790]`, `0x5edb17`) the boss slots are dropped with no event (`0x5edb3e`-`0x5edb52`), in the leave's turn.
 pub(crate) fn encounter_leave_world(world: &mut World) {
     if world
-        .get_resource::<crate::ui::script::ReloadEntry>()
+        .get_resource::<crate::ui_host::script::ReloadEntry>()
         .is_some_and(|r| r.0)
     {
         return;
     }
-    crate::ui::script::live::in_turn(world, |w| {
+    crate::ui_host::script::live::in_turn(world, |w| {
         if let Some(mut units) = w.get_resource_mut::<EncounterUnits>() {
             // The packet's handler unregistered first (`0x5edb1e`).
             units.listening = false;
@@ -821,7 +821,7 @@ pub(crate) fn encounter_leave_world(world: &mut World) {
 /// The UI world entry's encounter part (`0x5282b2` -> `0x5eded0`): outside a `/reload` (`[0xbd0790]`) the packet's handler is registered again (`0x5edee5`).
 pub(crate) fn encounter_enter_world(world: &mut World) {
     if world
-        .get_resource::<crate::ui::script::ReloadEntry>()
+        .get_resource::<crate::ui_host::script::ReloadEntry>()
         .is_some_and(|r| r.0)
     {
         return;

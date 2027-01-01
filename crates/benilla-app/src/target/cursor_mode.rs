@@ -582,7 +582,7 @@ pub(crate) fn fishing_channel_owned(
 /// may use it (`0x710410`, property `0x5e`, a CHAIR's `data[2]`) refuses everyone whose guid is
 /// not its `GAMEOBJECT_CREATED_BY`. A template not yet answered, or no guid of our own, passes.
 pub(crate) fn creator_only_refuses(
-    template: Option<&crate::world::go_templates::GoTemplate>,
+    template: Option<&crate::game_world::go_templates::GoTemplate>,
     store: &ObjectStore,
     self_store: Option<&ObjectStore>,
 ) -> bool {
@@ -607,8 +607,8 @@ fn cursor_kind_from_lock_name(name: &str) -> Option<CursorKind> {
 /// (`[lockRow+0x24]`, no scan), then that `LockType.dbc` row's CursorName.
 fn go_lock_cursor(
     lock_id: u32,
-    locks: Option<&crate::world::go_templates::Locks>,
-    lock_types: Option<&crate::world::go_templates::LockTypes>,
+    locks: Option<&crate::game_world::go_templates::Locks>,
+    lock_types: Option<&crate::game_world::go_templates::LockTypes>,
 ) -> Option<CursorKind> {
     if lock_id == 0 {
         return None;
@@ -683,7 +683,7 @@ impl RitualCheck<'_, '_> {
     pub(super) fn refuses(
         &self,
         go: &ObjectStore,
-        template: Option<&crate::world::go_templates::GoTemplate>,
+        template: Option<&crate::game_world::go_templates::GoTemplate>,
         me: &ObjectStore,
         inputs: &super::lock::GoLockInputs,
         names: Option<&crate::units::names::NameCache>,
@@ -875,7 +875,7 @@ pub(super) struct CursorInputs<'w, 's> {
         (
             &'static Transform,
             Option<&'static ObjectStore>,
-            Option<&'static crate::world::go_anim::GoAnim>,
+            Option<&'static crate::game_world::go_anim::GoAnim>,
         ),
     >,
     self_q: Query<'w, 's, (&'static Transform, &'static ObjectStore), With<SelfPlayer>>,
@@ -1043,8 +1043,10 @@ pub(super) fn classify(
         // `usable`'s lock arm then range arm; its player-state arm is not applied. The lock arm
         // needs `GO_FLAG_LOCKED`, so an herb the player cannot gather stays lit and refuses on the
         // click, while a padlocked door grays.
-        let facts =
-            super::lock::go_facts(Some((store, crate::world::go_anim::go_state(anim, store))));
+        let facts = super::lock::go_facts(Some((
+            store,
+            crate::game_world::go_anim::go_state(anim, store),
+        )));
         let lock_unmet = go_inputs
             .locks
             .as_deref()
@@ -1885,7 +1887,7 @@ mod tests {
         use benilla_protocol::field::{FIELD_GAMEOBJECT_CREATED_BY, FIELD_OBJECT_GUID};
         use benilla_protocol::messages::ObjectFields;
         const CHAIR: i32 = 7;
-        let mut templates = crate::world::go_templates::GameObjectTemplates::default();
+        let mut templates = crate::game_world::go_templates::GameObjectTemplates::default();
         let mut data = [0i32; 24];
         data[0] = 1;
         templates.insert(1, 7, 1, "Bench".into(), &data);

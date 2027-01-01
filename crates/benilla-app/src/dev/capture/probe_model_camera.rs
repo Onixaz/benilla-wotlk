@@ -1,6 +1,6 @@
 //! `WOW_PROBE_MODEL_CAMERA=1`: the live probe for the `<Model>` widget's perspective leg. It builds
 //! a plain `CreateFrame("Model")` on a camera-bearing file and reads the camera and root the
-//! renderer actually built, which the unit tests in `crate::ui::models` cannot reach.
+//! renderer actually built, which the unit tests in `crate::ui_host::models` cannot reach.
 //!
 //! Each leg projects three model-space points through that camera and root and compares the NDC
 //! with the baseline's:
@@ -21,7 +21,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 
 use super::probes::ProbeClock;
-use crate::ui::models::{TileFrameCamera, TileRoot, UiModelTiles};
+use crate::ui_host::models::{TileFrameCamera, TileRoot, UiModelTiles};
 use benilla_session::net::SelfPlayer;
 
 /// The file framed. `Creature\Wolf\Wolf.m2` carries two cameras (`benilla-extract m2cam`: index

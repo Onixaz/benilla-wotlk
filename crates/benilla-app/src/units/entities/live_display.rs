@@ -240,7 +240,7 @@ pub(super) fn refresh_live_display(
 /// What a destructible building's state model is read from.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct BuildingInputs<'w> {
-    templates: Option<Res<'w, crate::world::go_templates::GameObjectTemplates>>,
+    templates: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
     destructibles: Option<Res<'w, super::destructible::Destructibles>>,
     gameobjects: Option<Res<'w, super::GameObjects>>,
 }
@@ -342,7 +342,7 @@ pub(super) fn heal_rig_starved(
                     // A WMO GameObject's props are children of the visual: resolve them again.
                     super::wmo_props::WmoPropsResolved,
                     super::wmo_props::WmoProps,
-                    crate::world::transport::ShipProps,
+                    crate::game_world::transport::ShipProps,
                 ),
             )>()
             .insert((
@@ -422,7 +422,7 @@ pub(crate) fn rebuild_visual(commands: &mut Commands, entity: Entity) {
                 // A WMO GameObject's props are children of the visual: resolve them again.
                 super::wmo_props::WmoPropsResolved,
                 super::wmo_props::WmoProps,
-                crate::world::transport::ShipProps,
+                crate::game_world::transport::ShipProps,
             ),
         )>()
         .insert((

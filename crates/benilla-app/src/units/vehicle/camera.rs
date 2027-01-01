@@ -139,7 +139,7 @@ type ChainUnit = (
     &'static Transform,
     Option<&'static Passenger>,
     Option<&'static super::passenger::Transit>,
-    Option<&'static crate::world::transport::TransportRider>,
+    Option<&'static crate::game_world::transport::TransportRider>,
     Option<&'static NetEntity>,
     Has<benilla_session::net::Embodied>,
 );
@@ -1174,7 +1174,7 @@ mod tests {
                     seat: 0,
                     state: 4,
                 },
-                crate::world::transport::TransportRider {
+                crate::game_world::transport::TransportRider {
                     transport_guid: ship_guid,
                     local_pos: [3.0, 0.0, 0.0],
                     local_orientation: 0.0,

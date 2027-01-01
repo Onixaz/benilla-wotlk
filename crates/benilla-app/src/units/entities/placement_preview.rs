@@ -13,9 +13,9 @@ use benilla_world::world_unit::ObjectHidden;
 
 use super::spell_fx::{attach_effect_visuals, release_root, EffectHost, FxMaterials};
 use super::{GameObjects, MapLinks};
+use crate::game_world::go_templates::GameObjectTemplates;
 use crate::player::Player;
 use crate::spell::{GroundTrack, SpellTargeting};
-use crate::world::go_templates::GameObjectTemplates;
 use benilla_session::net::{GuidIndex, NetCommands};
 
 /// The effects whose misc value is the GameObject to place (`0x80d847`-`0x80d868`).

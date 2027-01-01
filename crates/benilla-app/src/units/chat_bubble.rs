@@ -30,8 +30,8 @@ use benilla_ui::layout::Rect as GxRect;
 use benilla_ui::script::{inset_atlas_bleed, pieces, Backdrop, Insets};
 use benilla_ui::script::{JustifyH, JustifyV, Outline, UiScript};
 
-use crate::ui::pass::{overlay_z, UiQuad, UiQuadAppend, UiQuads, UvRect};
-use crate::ui::text::{layout_text_quads, measure_text, Justify, TextSeat, UiFontAtlas};
+use crate::ui_host::pass::{overlay_z, UiQuad, UiQuadAppend, UiQuads, UvRect};
+use crate::ui_host::text::{layout_text_quads, measure_text, Justify, TextSeat, UiFontAtlas};
 use crate::units::entities::mount::MountChild;
 use crate::units::entities::{
     AttachPoints, VisualAttached, ATTACH_OVERHEAD, ATTACH_OVERHEAD_MOUNTED,
@@ -182,7 +182,7 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
     }
     let mut units = world.query_filtered::<(Entity, &Guid, &Transform), (
         With<NetEntity>,
-        crate::ui::portrait::NotBooth,
+        crate::ui_host::portrait::NotBooth,
     )>();
     let Some((entity, tf)) = units
         .iter(world)
@@ -198,8 +198,8 @@ pub(crate) fn spawn_bubble(world: &mut World, sender_guid: u64, kind: ChatEventK
     {
         return refuse("v-plate-on-speaker");
     }
-    let mut me =
-        world.query_filtered::<&Transform, (With<SelfPlayer>, crate::ui::portrait::NotBooth)>();
+    let mut me = world
+        .query_filtered::<&Transform, (With<SelfPlayer>, crate::ui_host::portrait::NotBooth)>();
     let Ok(self_tf) = me.single(world).copied() else {
         return refuse("no-local-player");
     };
@@ -343,13 +343,13 @@ fn update_bubbles(
     mut bubbles: ResMut<Bubbles>,
     mut active: ResMut<BubblesActive>,
     vplates: Res<VPlates>,
-    units: Query<Speaker, (With<NetEntity>, crate::ui::portrait::NotBooth)>,
-    self_q: Query<Entity, (With<SelfPlayer>, crate::ui::portrait::NotBooth)>,
+    units: Query<Speaker, (With<NetEntity>, crate::ui_host::portrait::NotBooth)>,
+    self_q: Query<Entity, (With<SelfPlayer>, crate::ui_host::portrait::NotBooth)>,
     camera: Query<(&Transform, Option<&Camera>), With<WorldCamera>>,
     attach: AttachPoints,
     places: UnitPlaces,
     scene: benilla_world::scene_draw::SceneShown,
-    world_ui: Res<crate::ui::script::WorldUiShown>,
+    world_ui: Res<crate::ui_host::script::WorldUiShown>,
     time: Res<Time>,
 ) {
     // `0x56d06b`-`0x56d0dd`: the camera's position against the stored one, exact; the first
@@ -502,8 +502,11 @@ fn insert_sorted(order: &mut Vec<u64>, live: &HashMap<u64, Bubble>, guid: u64) {
 #[allow(clippy::type_complexity)] // one Bevy system's full input set
 fn draw_bubbles(
     mut bubbles: ResMut<Bubbles>,
-    units: Query<(Entity, &Guid, &Transform), (With<NetEntity>, crate::ui::portrait::NotBooth)>,
-    camera: Query<(&Camera, &Transform), (With<WorldCamera>, crate::ui::portrait::NotBooth)>,
+    units: Query<
+        (Entity, &Guid, &Transform),
+        (With<NetEntity>, crate::ui_host::portrait::NotBooth),
+    >,
+    camera: Query<(&Camera, &Transform), (With<WorldCamera>, crate::ui_host::portrait::NotBooth)>,
     view: Res<benilla_world::camera_step::WorldViewRect>,
     mut atlas: Option<ResMut<UiFontAtlas>>,
     mut quads: ResMut<UiQuads>,
@@ -1084,7 +1087,7 @@ mod tests {
             .init_resource::<Bubbles>()
             .init_resource::<BubblesActive>()
             .init_resource::<VPlates>()
-            .init_resource::<crate::ui::script::WorldUiShown>()
+            .init_resource::<crate::ui_host::script::WorldUiShown>()
             .init_resource::<UiQuads>()
             .init_resource::<benilla_session::net::GuidIndex>()
             .init_resource::<crate::units::vehicle::VehicleTables>()

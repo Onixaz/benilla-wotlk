@@ -153,7 +153,7 @@ pub(crate) fn flush_swing(pending: &mut PendingImpacts, attacker: Entity) -> Opt
 /// key fires the frame it is crossed. The keys' `UNIT_COMBAT` fire inside the step, in key order,
 /// as the victim round raises them (`0x755a60`).
 pub(crate) fn route_swing_impacts(world: &mut World) {
-    crate::ui::script_calls::raising_step(world, route_swing_impacts_body);
+    crate::ui_host::script_calls::raising_step(world, route_swing_impacts_body);
 }
 
 /// [`route_swing_impacts`]'s body: what it raises fires as the step returns.
@@ -167,7 +167,7 @@ fn route_swing_impacts_body(
     (mut out, mut unanswered): (MessageWriter<SwingImpact>, MessageWriter<UnansweredHit>),
     mut defenses: MessageWriter<DefenseAnim>,
     mut slows: MessageWriter<SwingSlowdown>,
-    mut ui: Option<ResMut<crate::ui::script::live::UiEvents>>,
+    mut ui: Option<ResMut<crate::ui_host::script::live::UiEvents>>,
     names: Option<Res<crate::units::names::NameCache>>,
 ) {
     for ev in events.read() {
@@ -700,7 +700,7 @@ mod tests {
     /// (`0x755a60`).
     #[test]
     fn each_keys_unit_combat_fires_inside_the_step() {
-        let mut rig = crate::ui::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
             &["UNIT_COMBAT"],
             "(...), (select(2, ...)), (select(4, ...))",
         );

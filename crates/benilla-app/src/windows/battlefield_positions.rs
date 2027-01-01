@@ -102,7 +102,7 @@ pub(crate) struct PositionsView<'w, 's> {
     names: Option<Res<'w, NameCache>>,
     net: Option<Res<'w, NetCommands>>,
     maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
-    areas: Option<Res<'w, crate::world::area::AreaTableRes>>,
+    areas: Option<Res<'w, crate::game_world::area::AreaTableRes>>,
     map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
     places: Query<'w, 's, &'static Transform, With<ObjectStore>>,
 }
@@ -263,7 +263,7 @@ impl PositionsView<'_, '_> {
 /// The world map's callback at its turn on a name record, named or denied: `WORLD_MAP_NAME_UPDATE`
 /// (`0x5496c0`).
 pub(crate) fn name_callback(world: &mut World) {
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         ui.fire("WORLD_MAP_NAME_UPDATE", Vec::new());
     }
 }

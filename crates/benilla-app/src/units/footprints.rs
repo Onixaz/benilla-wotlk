@@ -617,7 +617,7 @@ mod tests {
         let steps = benilla_formats::load_footstep_catalog(&mut chain).expect("footstep catalog");
         let (mut world, unit, _) = printer(steps, 3);
         let pose = Transform::from_xyz(1.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(0.5));
-        let matrix = crate::world::facet_objects::world_object_matrix(&pose);
+        let matrix = crate::game_world::facet_objects::world_object_matrix(&pose);
         world
             .resource_mut::<FacetMap>()
             .move_wmo_object(1, matrix, 0, false);

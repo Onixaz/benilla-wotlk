@@ -15,7 +15,7 @@ use benilla_ui::script::{DressUpIntent, LiveState, UiScript};
 use bevy::prelude::*;
 
 use crate::items::{test_spawn_item, test_template, Items};
-use crate::ui::script::live::{with_live_world, with_world_view};
+use crate::ui_host::script::live::{with_live_world, with_world_view};
 use crate::windows::action::{PlayerActions, Spells};
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
@@ -679,7 +679,7 @@ fn the_shipped_spell_opens_the_off_hand_from_its_learn_to_its_unlearn() {
                 .into_created(ObjectType::Item),
         });
     }
-    let login = crate::ui::script::characterization_tests::Rig::login_tapped(items, &fields);
+    let login = crate::ui_host::script::characterization_tests::Rig::login_tapped(items, &fields);
     let Some((mut rig, rx)) = login else {
         return;
     };
@@ -692,7 +692,7 @@ fn the_shipped_spell_opens_the_off_hand_from_its_learn_to_its_unlearn() {
             displays.item_dbc.insert(entry, dbc_row(kind));
         }
     }
-    let ask = |rig: &mut crate::ui::script::characterization_tests::Rig, chunk: &str| {
+    let ask = |rig: &mut crate::ui_host::script::characterization_tests::Rig, chunk: &str| {
         let chunk = format!(
             "{chunk} return (CursorCanGoInSlot(16) and 'M' or '') .. (CursorCanGoInSlot(17) and 'O' or '')"
         );

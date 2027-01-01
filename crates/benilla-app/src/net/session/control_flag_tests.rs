@@ -98,7 +98,7 @@ fn far_sight_through_a_held_subject_takes_full_control() {
         .init_resource::<crate::spell::AutoRepeatActive>()
         .init_resource::<crate::windows::loot::LootState>()
         .init_resource::<crate::windows::loot::LootLatch>()
-        .init_resource::<crate::ui::script::live::UiEvents>()
+        .init_resource::<crate::ui_host::script::live::UiEvents>()
         .add_message::<crate::units::creature_anim::SheathRequest>();
     let me = app
         .world_mut()
@@ -122,7 +122,7 @@ fn far_sight_through_a_held_subject_takes_full_control() {
         ]));
     };
     let ask = |app: &mut App| {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.eval::<String>("return tostring(HasFullControl())")
                 .unwrap()
         })
@@ -367,7 +367,7 @@ fn a_game_start_regains_control_silently() {
     app.insert_non_send_resource(script);
     let world = app.world_mut();
     world.resource_mut::<ControlFlag>().0 = false;
-    crate::ui::script::initialize_game(world);
+    crate::ui_host::script::initialize_game(world);
     dispatch(
         world,
         vec![
@@ -450,7 +450,7 @@ fn control_loss_clears_cursor_before_event_and_gates_verbs() {
     // While control is lost, SplitContainerItem / PickupInventoryItem / PickupPetAction /
     // PutItemInBackpack / PutItemInBag refuse.
     let gated: (bool, bool, bool, bool, bool) =
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.eval(
                 "return SplitContainerItem(0, 1, 1) == false, \
                         PickupInventoryItem(1) == false, \

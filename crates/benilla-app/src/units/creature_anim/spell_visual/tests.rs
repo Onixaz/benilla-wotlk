@@ -1648,7 +1648,7 @@ fn a_dest_go_plays_the_instant_area_kit_at_the_point() {
         server_time: 0,
     });
     app.update();
-    let ride = Some(crate::world::transport::DeckRide {
+    let ride = Some(crate::game_world::transport::DeckRide {
         deck,
         local,
         source: caster,
@@ -3253,10 +3253,10 @@ fn a_tracked_go_sparkle_takes_its_creators_reaction() {
             skill: 0,
             action: 0,
         };
-        app.insert_resource(crate::world::go_templates::Locks(LockCatalog::from_rows([
-            (38, slots),
-        ])));
-        let mut templates = crate::world::go_templates::GameObjectTemplates::default();
+        app.insert_resource(crate::game_world::go_templates::Locks(
+            LockCatalog::from_rows([(38, slots)]),
+        ));
+        let mut templates = crate::game_world::go_templates::GameObjectTemplates::default();
         let mut data = [0i32; 24];
         data[0] = 38;
         templates.insert(0, 3, 0, "Vein".into(), &data);

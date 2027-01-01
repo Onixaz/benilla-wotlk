@@ -17,8 +17,8 @@ use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
 use super::ProbeClock;
+use crate::game_world::transport::{ElevatorSeed, Transport, TransportAnchor};
 use crate::units::entities::VisualAttached;
-use crate::world::transport::{ElevatorSeed, Transport, TransportAnchor};
 use benilla_session::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::world_map::CurrentMap;
 

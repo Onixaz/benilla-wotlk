@@ -11,7 +11,7 @@ use benilla_protocol::{
 };
 use bevy::prelude::*;
 
-use crate::ui::portrait::{
+use crate::ui_host::portrait::{
     GhostEffect, GhostKit, GlueCharWant, GlueLook, GluePetWant, GluePreview, GlueUnits, PetLook,
 };
 use crate::units::entities::frame_scene::FrameLook;
@@ -460,7 +460,7 @@ mod tests {
     }
 
     fn select(flags: u32, class: u8, equipment: [CharEnumItem; 19]) -> GlueLook {
-        GlueLook::Select(crate::ui::portrait::SelectLook {
+        GlueLook::Select(crate::ui_host::portrait::SelectLook {
             guid: 7,
             race: 1,
             sex: 0,

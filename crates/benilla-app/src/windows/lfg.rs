@@ -121,7 +121,7 @@ pub(crate) fn check_clear_lfg_slot(world: &mut World) {
         return;
     }
     world.resource_mut::<GroupState>().lfg_slot = 0;
-    crate::ui::script::safe_world::raise(world, "LFG_UPDATE", Vec::new());
+    crate::ui_host::script::safe_world::raise(world, "LFG_UPDATE", Vec::new());
 }
 
 /// The live facts the engine reads at each borrow.
@@ -136,7 +136,7 @@ pub(crate) struct LfgSources<'w, 's> {
     names: Option<Res<'w, NameCache>>,
     classes: Option<Res<'w, ChrClassTable>>,
     displays: Option<Res<'w, ItemDisplays>>,
-    areas: Option<Res<'w, crate::world::area::AreaTableRes>>,
+    areas: Option<Res<'w, crate::game_world::area::AreaTableRes>>,
 }
 
 impl LfgSources<'_, '_> {
@@ -285,12 +285,12 @@ fn play(world: &mut World, steps: LfgSteps) {
     for step in steps {
         match step {
             LfgStep::Event(event, args) => {
-                crate::ui::script::safe_world::raise(world, event, args);
+                crate::ui_host::script::safe_world::raise(world, event, args);
             }
             LfgStep::Line(line) => {
                 show(world, vec![line]);
                 // The line's chat add and its event run before the next step (`0x52183c`).
-                crate::ui::script::live::fire_handler_events(world);
+                crate::ui_host::script::live::fire_handler_events(world);
             }
         }
     }
@@ -391,7 +391,7 @@ pub(crate) fn joining_party(world: &mut World) {
         return;
     }
     send(world, LfgRequest::GetStatus);
-    crate::ui::script::safe_world::raise(world, "LFG_UPDATE", vec![ScriptValue::Bool(true)]);
+    crate::ui_host::script::safe_world::raise(world, "LFG_UPDATE", vec![ScriptValue::Bool(true)]);
 }
 
 /// The party info clear (`0x55b120`) as its step in a leave: the party locks dropped, a running
@@ -420,7 +420,7 @@ pub(crate) fn name_landed(world: &mut World, guid: u64) {
         .get_resource_mut::<LfgEngine>()
         .map_or(0, |mut e| e.0.search.name_answered(guid));
     for _ in 0..fires {
-        crate::ui::script::safe_world::raise(world, "UPDATE_LFG_LIST", Vec::new());
+        crate::ui_host::script::safe_world::raise(world, "UPDATE_LFG_LIST", Vec::new());
     }
 }
 

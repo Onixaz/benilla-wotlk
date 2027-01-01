@@ -27,7 +27,7 @@ use benilla_protocol::EntityKind;
 use benilla_ui::script::UiScript;
 
 use crate::player::Player;
-use crate::ui::portrait::{BoothPanes, PortraitImages, PortraitSource};
+use crate::ui_host::portrait::{BoothPanes, PortraitImages, PortraitSource};
 use crate::units::names::NameCache;
 use benilla_session::net::{ChatKind, ClientCommand, NetCommands};
 

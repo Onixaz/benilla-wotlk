@@ -309,7 +309,7 @@ fn mail_probe(world: &mut World) {
     world.insert_resource(probe);
     for mailbox in clicks {
         crate::windows::mail::talk_to_mailbox(world, mailbox);
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
     for e in exit {
         world.write_message(e);
@@ -586,8 +586,8 @@ fn mail_step(
             ) {
                 probe.pass("(b3) — the copy read by its item guid (CMSG_ITEM_TEXT_QUERY)");
                 let (bag, slot) = (probe.baseline / 100, probe.baseline % 100);
-                crate::ui::script::run_or_warn(script, "CloseItemText()");
-                crate::ui::script::run_or_warn(
+                crate::ui_host::script::run_or_warn(script, "CloseItemText()");
+                crate::ui_host::script::run_or_warn(
                     script,
                     &format!("PickupContainerItem({bag}, {slot}) DeleteCursorItem()"),
                 );
@@ -854,7 +854,7 @@ fn mail_step(
         Step::ReadAll => {
             let n = mail.rows.len();
             for idx in 1..=n {
-                crate::ui::script::run_or_warn(script, &format!("GetInboxText({idx})"));
+                crate::ui_host::script::run_or_warn(script, &format!("GetInboxText({idx})"));
             }
             probe.seen = mail.rows.iter().map(|r| r.entry.message_id).collect();
             info!("PROBE_MAIL: (r0) read all {n} row(s); closing to re-ask the server");
@@ -907,7 +907,7 @@ fn mail_step(
                         "(r1) — icon shown {shown}, tooltip {tip:?}, senders {senders:?}"
                     ));
                 }
-                crate::ui::script::run_or_warn(script, "GameTooltip:Hide()");
+                crate::ui_host::script::run_or_warn(script, "GameTooltip:Hide()");
                 probe.go(Step::WaitRelist, now);
             } else if probe.timed_out(now, wait) {
                 probe.fail(&format!(

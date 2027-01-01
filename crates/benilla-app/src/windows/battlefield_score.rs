@@ -63,7 +63,7 @@ pub(crate) fn rebuild_in_world(world: &mut World) {
         })
     });
     if ran {
-        crate::ui::script::safe_world::raise(world, "UPDATE_BATTLEFIELD_SCORE", Vec::new());
+        crate::ui_host::script::safe_world::raise(world, "UPDATE_BATTLEFIELD_SCORE", Vec::new());
     }
 }
 
@@ -209,7 +209,7 @@ mod net {
 
     use super::{board_log, BattlefieldScoreboard, ScoreRequestClock};
     use crate::net::NetHandlerApp;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use crate::units::names::NameCache;
     use benilla_session::net::NetCommands;
 
@@ -355,7 +355,7 @@ impl Plugin for BattlefieldScorePlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use benilla_formats::{WorldStateUiCatalog, WorldStateUiRow};
     use benilla_ui::script::UiScript;
 
@@ -364,7 +364,7 @@ mod tests {
         script.set_screen_size(1024.0, 768.0);
         script.register_cvars(crate::host::cvars::registered_pairs());
         let mut errors = Vec::new();
-        for entry in crate::ui::script::test_ui::production_order(&[&[
+        for entry in crate::ui_host::script::test_ui::production_order(&[&[
             r"Interface\FrameXML\GlobalStrings.lua",
             r"Interface\FrameXML\Fonts.xml",
             r"Interface\FrameXML\FontStyles.xml",
@@ -378,7 +378,7 @@ mod tests {
             r"Interface\FrameXML\WorldStateFrame.xml",
         ]]) {
             let path = entry.replace('\\', "/");
-            let bytes = crate::ui::script::test_ui::read(&path)
+            let bytes = crate::ui_host::script::test_ui::read(&path)
                 .unwrap_or_else(|| panic!("{entry}: not found"));
             if path.to_ascii_lowercase().ends_with(".lua") {
                 if let Err(e) = script.run_chunk_named(&bytes, &format!("@{entry}")) {
@@ -388,7 +388,7 @@ mod tests {
             }
             let doc = benilla_ui::framexml::parse(&benilla_ui::source::decode(&bytes))
                 .unwrap_or_else(|e| panic!("{entry}: {e}"));
-            let provider = |req: &str| crate::ui::script::test_ui::read(req);
+            let provider = |req: &str| crate::ui_host::script::test_ui::read(req);
             errors.extend(benilla_ui::loader::load_in(&script, &doc, &path, &provider).errors);
         }
         errors.extend(script.take_errors());
@@ -635,13 +635,13 @@ mod tests {
             app.world_mut(),
             vec![benilla_protocol::SessionEvent::PvpLogData(log(&[0x11]))],
         );
-        crate::ui::script::live::UiEvents::run_steps(app.world_mut());
+        crate::ui_host::script::live::UiEvents::run_steps(app.world_mut());
 
         // Mount a brand-new VM (a late UI boot) and query it live.
         let script = UiScript::new().unwrap();
         app.world_mut().insert_non_send_resource(script);
         let (count, winner, name) =
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 (
                     s.eval::<i64>("return GetNumBattlefieldScores()").unwrap(),
                     s.eval::<i64>("return GetBattlefieldWinner()").unwrap(),

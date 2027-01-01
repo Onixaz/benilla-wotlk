@@ -45,7 +45,7 @@ pub(crate) struct PetSlotWalk<'w, 's> {
 pub(crate) struct WalkLent<'a> {
     pub(crate) selection: Option<&'a crate::target::Selection>,
     /// Where the player stands, for the walk's place legs.
-    pub(crate) place: Option<&'a crate::world::area::PlayerPlace>,
+    pub(crate) place: Option<&'a crate::game_world::area::PlayerPlace>,
     /// The power cost's live inputs: a pet that is a player object sums our bar too (`0x801553`).
     pub(crate) cost: crate::spell::usable::PowerCostCtx<'a>,
 }

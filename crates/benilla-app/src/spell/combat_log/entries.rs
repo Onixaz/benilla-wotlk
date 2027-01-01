@@ -303,7 +303,7 @@ pub(crate) struct NameSources<'w> {
     names: Res<'w, NameCache>,
     net: Res<'w, NetCommands>,
     items: Option<Res<'w, crate::items::Items>>,
-    objects: Option<Res<'w, crate::world::go_templates::GameObjectTemplates>>,
+    objects: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
 }
 
 impl NameSources<'_> {

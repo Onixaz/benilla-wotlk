@@ -11,7 +11,7 @@ use super::{set_guild_banker_none, BankSlot, Callback, GuildBankState, LogRow};
 use crate::items::Items;
 use crate::items::{RecordWait, RecordWaits};
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::{NameCache, NameKey, NameWait};
 use benilla_session::net::{ClientCommand, NetCommands, SelfPlayer};
 use benilla_ui::script::GUILD_BANK_TABS;
@@ -163,7 +163,7 @@ fn list_tail(world: &mut World, tab: u8) {
         }
         (None, Some(asked)) => {
             crate::windows::session::set_interact_target(world, asked);
-            crate::ui::script::live::in_turn(world, move |world| {
+            crate::ui_host::script::live::in_turn(world, move |world| {
                 if let Some(mut bank) = bank_mut(world) {
                     bank.banker = Some(asked);
                 }

@@ -219,7 +219,7 @@ pub(super) fn attach_item_glows(
             // A model without this slot's attachment hangs nothing there, as in the reference: it
             // stores the attachment lookup's miss as `0xffff`, whose child every pass skips.
             // Common: Ironfoe's hammer authors only ids 2 to 4.
-            let Some(at) = crate::ui::portrait::attachment_point(
+            let Some(at) = crate::ui_host::portrait::attachment_point(
                 &item.skeleton,
                 &item.attachments,
                 slot as u16,
@@ -255,10 +255,10 @@ pub(super) fn attach_item_glows(
                         commands.entity(instance).with_child((
                             Transform::default(),
                             Visibility::default(),
-                            crate::ui::portrait::PortraitBillboard {
+                            crate::ui_host::portrait::PortraitBillboard {
                                 mesh: p.mesh.clone(),
                                 material: p.material.clone(),
-                                seat: crate::ui::portrait::PortraitSeat::Rider,
+                                seat: crate::ui_host::portrait::PortraitSeat::Rider,
                                 attach: Some(glow.attach),
                             },
                         ));
@@ -267,7 +267,7 @@ pub(super) fn attach_item_glows(
                         commands.entity(instance).with_child((
                             Transform::default(),
                             Visibility::default(),
-                            crate::ui::portrait::PortraitRider {
+                            crate::ui_host::portrait::PortraitRider {
                                 static_mesh: p.mesh.clone(),
                                 material: p.material.clone(),
                                 attach: Some(glow.attach),
@@ -279,7 +279,7 @@ pub(super) fn attach_item_glows(
             if world && !dm.emitters.is_empty() {
                 commands
                     .entity(instance)
-                    .insert(crate::ui::portrait::PortraitEffects {
+                    .insert(crate::ui_host::portrait::PortraitEffects {
                         bone: glow.bone,
                         offset: seat,
                         attach: Some(glow.attach),
@@ -556,8 +556,8 @@ mod tests {
                 .collect();
             let mirrors = world
                 .query_filtered::<(), Or<(
-                    With<crate::ui::portrait::PortraitRider>,
-                    With<crate::ui::portrait::PortraitEffects>,
+                    With<crate::ui_host::portrait::PortraitRider>,
+                    With<crate::ui_host::portrait::PortraitEffects>,
                 )>>()
                 .iter(world)
                 .count();

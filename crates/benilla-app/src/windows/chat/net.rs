@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use super::{Broadcast, ChatLog};
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::action::signals::SignalSink;
 use crate::windows::action::TextSink;
 use crate::windows::social::SocialState;
@@ -41,7 +41,7 @@ pub(super) fn register(app: &mut App) {
 
 fn on_chat(
     In(ev): In<SessionEvent>,
-    mut chat_log: ResMut<crate::ui::script::live::UiEvents>,
+    mut chat_log: ResMut<crate::ui_host::script::live::UiEvents>,
     social: Res<SocialState>,
     mut log: ResMut<ChatLog>,
     (self_guid, guids): (Res<SelfGuid>, Res<GuidIndex>),
@@ -77,7 +77,7 @@ fn on_channel_list(In(ev): In<SessionEvent>, world: &mut World) {
         members.len()
     );
     // With the `World` lent: our own row is the active player's at the packet (`0x503990`).
-    crate::ui::script::live::with_live_world(world, move |s| {
+    crate::ui_host::script::live::with_live_world(world, move |s| {
         s.display_channel_list(&channel, flags, &members, player_name);
     });
 }
@@ -85,7 +85,7 @@ fn on_channel_list(In(ev): In<SessionEvent>, world: &mut World) {
 /// Whether a member's name record is held, read off the lent `World`'s name cache; a miss asks the
 /// record with the roster's callback (`0x503bdb`, `0x50423b`).
 fn player_name(guid: u64) -> bool {
-    crate::ui::script::safe_world::with_world(|w| {
+    crate::ui_host::script::safe_world::with_world(|w| {
         let held = {
             let (Some(names), Some(commands)) = (
                 w.get_resource::<crate::units::names::NameCache>(),
@@ -115,7 +115,7 @@ fn on_channel_user_list(In(ev): In<SessionEvent>, world: &mut World) {
         "chat: user list {:?} {:?} {:#x} flags {:#04x}",
         u.kind, u.channel, u.guid, u.member_flags
     );
-    crate::ui::script::live::with_live_world(world, move |script| match u.kind {
+    crate::ui_host::script::live::with_live_world(world, move |script| match u.kind {
         K::Add => script.channel_user_added(
             &u.channel,
             u.guid,
@@ -134,7 +134,7 @@ fn on_channel_user_list(In(ev): In<SessionEvent>, world: &mut World) {
 /// of the roster counts down its pending names, and the last fires its count and roster with the
 /// `World` lent.
 pub(crate) fn roster_callback(world: &mut World, guid: u64) {
-    crate::ui::script::safe_world::lend(world, |s| s.channel_roster_named(guid));
+    crate::ui_host::script::safe_world::lend(world, |s| s.channel_roster_named(guid));
 }
 
 fn on_whisper_refusal(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
@@ -256,7 +256,7 @@ fn on_played_time(
 
 pub(super) fn on_channel_notify(
     In(ev): In<SessionEvent>,
-    mut chat_log: ResMut<crate::ui::script::live::UiEvents>,
+    mut chat_log: ResMut<crate::ui_host::script::live::UiEvents>,
     social: Res<SocialState>,
     mut channels: ResMut<super::edit::ChannelState>,
 ) {
@@ -305,7 +305,7 @@ pub(super) fn on_channel_notify(
 /// `MSG_RANDOM_ROLL` (`0x6e37af`): an ignored roller's roll shows nothing (`0x6e3801`).
 fn on_random_roll(
     In(ev): In<SessionEvent>,
-    mut chat_log: ResMut<crate::ui::script::live::UiEvents>,
+    mut chat_log: ResMut<crate::ui_host::script::live::UiEvents>,
     social: Res<SocialState>,
 ) {
     if let SessionEvent::RandomRoll {
@@ -1081,7 +1081,7 @@ mod tests {
         const GENERAL: &str = "General - Elwynn Forest";
         let mut world = World::new();
         world.init_resource::<ChatLog>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.spawn((
             benilla_session::net::SelfPlayer,
             benilla_session::net::Guid(ME),
@@ -1101,12 +1101,12 @@ mod tests {
             ..Default::default()
         });
         world.insert_non_send_resource(UiScript::new().expect("a VM"));
-        crate::ui::script::safe_world::lend(&mut world, |s| {
+        crate::ui_host::script::safe_world::lend(&mut world, |s| {
             s.run("GetNumDisplayChannels() SetSelectedDisplayChannel(3)")
                 .expect("the channel is listed under the world header")
         });
         let owner = |w: &mut World| {
-            crate::ui::script::safe_world::lend(w, |s| {
+            crate::ui_host::script::safe_world::lend(w, |s| {
                 s.eval::<bool>("return IsDisplayChannelOwner() == 1")
                     .unwrap()
             })
@@ -1124,7 +1124,7 @@ mod tests {
                 },
             )
             .unwrap();
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert!(owner(&mut world), "our row carries the owner bit");
     }
 
@@ -1137,7 +1137,7 @@ mod tests {
         const GENERAL: &str = "General - Elwynn Forest";
         let mut world = World::new();
         world.init_resource::<ChatLog>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<super::super::channels::ZoneChannelWalk>();
         world.spawn((
             benilla_session::net::SelfPlayer,
@@ -1160,7 +1160,7 @@ mod tests {
         });
         world.insert_non_send_resource(UiScript::new().expect("a VM"));
         let pane = |w: &mut World| {
-            crate::ui::script::safe_world::lend(w, |s| {
+            crate::ui_host::script::safe_world::lend(w, |s| {
                 s.eval::<(Option<i64>, Option<i64>)>(
                     "GetNumDisplayChannels() local _, _, c = GetChannelDisplayInfo(2) \
                      return GetSelectedDisplayChannel(), c",
@@ -1169,7 +1169,7 @@ mod tests {
             })
             .unwrap()
         };
-        crate::ui::script::safe_world::lend(&mut world, |s| {
+        crate::ui_host::script::safe_world::lend(&mut world, |s| {
             s.run("GetNumDisplayChannels() SetSelectedDisplayChannel(5) CollapseChannelHeader(2)")
                 .unwrap()
         });

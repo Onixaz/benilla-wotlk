@@ -22,8 +22,8 @@
 
 use bevy::prelude::*;
 
-use crate::ui::script::live::UiEvents;
-use crate::world::area::AreaTableRes;
+use crate::game_world::area::AreaTableRes;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
 /// The latched question, the reference's four globals: written by [`net::request`], read by the
@@ -187,7 +187,7 @@ pub(crate) mod net {
     use benilla_protocol::{SessionEvent, SessionEventKind};
 
     use crate::net::NetHandlerApp;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
 
     pub(super) fn register(app: &mut App) {
@@ -221,7 +221,7 @@ pub(crate) mod net {
         mut ui: ResMut<UiEvents>,
         names: Res<crate::units::names::NameCache>,
         mut name_waits: Option<ResMut<crate::units::names::NameWaits>>,
-        areas: Option<Res<crate::world::area::AreaTableRes>>,
+        areas: Option<Res<crate::game_world::area::AreaTableRes>>,
     ) {
         if let SessionEvent::SummonRequest {
             summoner,

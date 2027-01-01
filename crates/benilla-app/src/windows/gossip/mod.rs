@@ -12,7 +12,7 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{GossipOptionView, GossipQuestRow, GossipRead};
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::creature_anim::QueueNpcEmotes;
 use crate::units::names::NameCache;
 use crate::windows::quest::{row_is_active, row_is_one_click};
@@ -144,7 +144,7 @@ pub(crate) fn set_npc(world: &mut World, guid: u64) {
     if guid != 0 {
         crate::windows::session::set_interact_target(world, guid);
         // Held once the target's close has fired its events (`0x58a5bb`).
-        crate::ui::script::live::in_turn(world, move |w| {
+        crate::ui_host::script::live::in_turn(world, move |w| {
             if let Some(mut g) = w.get_resource_mut::<GossipState>() {
                 g.npc = Some(guid);
             }
@@ -169,7 +169,7 @@ pub(crate) fn set_npc(world: &mut World, guid: u64) {
 /// The UI world leave's gossip part (`0x528ce7` -> `0x58ab20`): the zero set (`0x58ab32` -> `0x58a550`), then the menu emptied in its turn (`0x58ab3a` -> `0x58a7b0`).
 pub(crate) fn leave_world(world: &mut World) {
     set_npc(world, 0);
-    crate::ui::script::live::in_turn(world, |w| {
+    crate::ui_host::script::live::in_turn(world, |w| {
         if let Some(mut g) = w.get_resource_mut::<GossipState>() {
             g.clear_menu();
         }
@@ -212,7 +212,7 @@ struct DrawParams<'w, 's> {
     self_q: Query<'w, 's, (&'static ObjectStore, &'static Guid), With<SelfPlayer>>,
     names: Res<'w, NameCache>,
     commands: Res<'w, NetCommands>,
-    states: Res<'w, crate::world::world_state::WorldStates>,
+    states: Res<'w, crate::game_world::world_state::WorldStates>,
     emotes: Option<MessageWriter<'w, QueueNpcEmotes>>,
 }
 
@@ -249,10 +249,10 @@ impl DrawParams<'_, '_> {
         let line = block.line(gender).to_string();
         let emotes = block.played_emotes();
         let player =
-            crate::ui::npc_text::player_identity(&self.self_q, &self.names, &self.commands);
-        self.gossip.greeting = crate::ui::npc_text::substitute(
+            crate::ui_host::npc_text::player_identity(&self.self_q, &self.names, &self.commands);
+        self.gossip.greeting = crate::ui_host::npc_text::substitute(
             &line,
-            &crate::ui::npc_text::MacroContext {
+            &crate::ui_host::npc_text::MacroContext {
                 subject: player.as_ref(),
                 states: &self.states,
                 achievement: None,
@@ -277,14 +277,14 @@ pub(crate) fn gossip_menu(world: &mut World, menu: WireMenu) {
         menu.quests.len()
     );
     let (npc, text_id) = (menu.npc, menu.text_id);
-    crate::ui::script::live::in_turn(world, move |w| set_npc(w, npc));
-    crate::ui::script::live::in_turn(world, move |w| {
+    crate::ui_host::script::live::in_turn(world, move |w| set_npc(w, npc));
+    crate::ui_host::script::live::in_turn(world, move |w| {
         if let Some(mut g) = w.get_resource_mut::<GossipState>() {
             g.clear_menu();
             g.read_menu(menu);
         }
     });
-    crate::ui::script::live::in_turn(world, move |w| set_text(w, text_id));
+    crate::ui_host::script::live::in_turn(world, move |w| set_text(w, text_id));
 }
 
 /// The text's answer (`0x58aae0`): each draw waiting on it runs again; a miss closes the gossip once per wait (`0x58ab07`). Nothing is cached on a miss, so the next draw asks again.
@@ -503,7 +503,7 @@ mod tests {
         });
         app.insert_resource(g);
         app.insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.run("SelectGossipAvailableQuest(1) SelectGossipActiveQuest(1)")
                 .unwrap()
         });

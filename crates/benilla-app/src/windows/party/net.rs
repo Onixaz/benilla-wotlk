@@ -11,7 +11,7 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use super::difficulty::RaidMap;
 use super::{GroupState, NameWait, RosterStep, GROUPTYPE_RAID};
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::{UiEvents, UniqueSignals};
+use crate::ui_host::script::live::{UiEvents, UniqueSignals};
 use crate::units::names::NameCache;
 use crate::windows::action::signals::SignalSink;
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfGuid};
@@ -975,9 +975,9 @@ fn on_member_stats(
     In(ev): In<SessionEvent>,
     mut group: ResMut<GroupState>,
     mut arena: Option<ResMut<crate::windows::arena::ArenaOpponents>>,
-    signals: Option<NonSendMut<crate::ui::script::live::UniqueSignals>>,
+    signals: Option<NonSendMut<crate::ui_host::script::live::UniqueSignals>>,
     (mut ui, vehicles): (
-        ResMut<crate::ui::script::live::UiEvents>,
+        ResMut<crate::ui_host::script::live::UiEvents>,
         Option<Res<crate::units::vehicle::VehicleTables>>,
     ),
     index: Res<GuidIndex>,
@@ -1160,7 +1160,7 @@ fn on_raid_target(
     images: (
         Query<&crate::units::unit_auras::UnitAuras>,
         Option<Res<crate::windows::action::Spells>>,
-        Option<Res<crate::world::go_templates::GameObjectTemplates>>,
+        Option<Res<crate::game_world::go_templates::GameObjectTemplates>>,
     ),
 ) {
     let (auras, spells, go_templates) = images;
@@ -1463,7 +1463,7 @@ pub(crate) fn name_callback(world: &mut World, guid: u64, named: bool, wait: Nam
         .map(str::to_string);
     match wait {
         NameWait::Party => {
-            crate::ui::script::live::queue_unit_signal(world, 0, "PARTY_MEMBERS_CHANGED");
+            crate::ui_host::script::live::queue_unit_signal(world, 0, "PARTY_MEMBERS_CHANGED");
         }
         // The count-down: an answer that finds the count zero or empties it signals
         // (`0x572d60`-`0x572d83`).
@@ -1479,8 +1479,8 @@ pub(crate) fn name_callback(world: &mut World, guid: u64, named: bool, wait: Nam
                 }
             };
             if signal {
-                crate::ui::script::safe_world::raise(world, "RAID_ROSTER_UPDATE", Vec::new());
-                crate::ui::script::live::queue_unit_signal(world, 0, "PARTY_MEMBERS_CHANGED");
+                crate::ui_host::script::safe_world::raise(world, "RAID_ROSTER_UPDATE", Vec::new());
+                crate::ui_host::script::live::queue_unit_signal(world, 0, "PARTY_MEMBERS_CHANGED");
             }
         }
         // The master looter's line, only with a record (`0x52bbf2`-`0x52bbf7`).
@@ -1492,7 +1492,7 @@ pub(crate) fn name_callback(world: &mut World, guid: u64, named: bool, wait: Nam
         // `READY_CHECK`, only with a record (`0x574d32`-`0x574d37`).
         NameWait::ReadyCheck => {
             if let Some(name) = record {
-                crate::ui::script::safe_world::lend(world, |s| s.ready_check_initiated(&name));
+                crate::ui_host::script::safe_world::lend(world, |s| s.ready_check_initiated(&name));
             }
         }
         // The roster line whose name missed, shown only on success (`0x572d99`, `0x572496`).
@@ -1508,13 +1508,13 @@ pub(crate) fn name_callback(world: &mut World, guid: u64, named: bool, wait: Nam
 /// returns inside the callback (`0x5216f0`).
 fn line_now(world: &mut World, line: UiError) {
     crate::windows::action::show_line_in_world(world, "ui_party", line);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::script::live::UniqueSignals;
+    use crate::ui_host::script::live::UniqueSignals;
     use benilla_protocol::guid;
     use benilla_protocol::messages::member_status;
     use benilla_session::net::ClientCommand;
@@ -1797,7 +1797,7 @@ mod tests {
     fn handler_world() -> bevy::ecs::world::World {
         let mut world = bevy::ecs::world::World::new();
         world.init_resource::<GroupState>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<NameCache>();
         world.init_resource::<crate::units::names::NameWaits>();
         world.init_resource::<GuidIndex>();
@@ -1843,7 +1843,7 @@ mod tests {
         // The disband's clear-all runs as the step after its line (`0x6cbe55`).
         UiEvents::run_steps(&mut world);
         let fired = world
-            .resource::<crate::ui::script::live::UiEvents>()
+            .resource::<crate::ui_host::script::live::UiEvents>()
             .names();
         let summons = fired.iter().filter(|e| **e == "CANCEL_SUMMON").count();
         assert_eq!(summons, 3);
@@ -1877,7 +1877,7 @@ mod tests {
         // dungeon finder's party info clear (`0x6cbf22`), then `CANCEL_SUMMON` (`0x6cbf2e`).
         assert_eq!(
             world
-                .resource::<crate::ui::script::live::UiEvents>()
+                .resource::<crate::ui_host::script::live::UiEvents>()
                 .names(),
             ["<world>", "<world>", "<world>", "<world>", "CANCEL_SUMMON"]
         );
@@ -2875,7 +2875,7 @@ mod tests {
         fn run(In(ev): In<SessionEvent>, world: &mut World) {
             use bevy::ecs::system::RunSystemOnce;
             world.run_system_once_with(on_ready_check, ev).unwrap();
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
         }
         let (a, b) = (player_guid(1), player_guid(2));
         for (guid, name) in [(ME, "Me"), (a, "Aldwyn"), (b, "Brisca")] {
@@ -3120,7 +3120,7 @@ mod tests {
 
     /// Our assistant rank and main-assist mark, as Lua reads them, across a leave in a group of `kind`.
     fn check_assignment(kind: u8) {
-        use crate::ui::script::live::with_live_world;
+        use crate::ui_host::script::live::with_live_world;
         use benilla_protocol::messages::{GROUP_MEMBER_ASSISTANT, GROUP_MEMBER_MAIN_ASSIST};
         use bevy::ecs::system::RunSystemOnce;
 
@@ -3474,7 +3474,7 @@ mod tests {
         let pending = script
             .lua()
             .create_function(|_, ()| {
-                Ok(crate::ui::script::safe_world::with_world(|w| {
+                Ok(crate::ui_host::script::safe_world::with_world(|w| {
                     w.resource::<crate::windows::chat::ChatLog>()
                         .pending_lines()
                         .len()
@@ -3556,7 +3556,7 @@ mod stat_signal_tests {
             pet_name: Some("Rex".into()),
             ..Default::default()
         };
-        let mut ui = crate::ui::script::live::UiEvents::default();
+        let mut ui = crate::ui_host::script::live::UiEvents::default();
         super::member_stat_signals(&mut ui, 0x77, &old, &new, false);
         assert_eq!(
             ui.lines(),
@@ -3570,7 +3570,7 @@ mod stat_signal_tests {
                 "UNIT_HEALTH@0x99",
             ]
         );
-        let mut ui = crate::ui::script::live::UiEvents::default();
+        let mut ui = crate::ui_host::script::live::UiEvents::default();
         super::member_stat_signals(&mut ui, 0x77, &new, &new, false);
         assert!(ui.lines().is_empty(), "nothing moved");
         // A delta whose mask high bit sets or clears status bit `0x20` (`0x6cfad2`) fires
@@ -3586,7 +3586,7 @@ mod stat_signal_tests {
                 status: Some(after),
                 ..old.clone()
             };
-            let mut ui = crate::ui::script::live::UiEvents::default();
+            let mut ui = crate::ui_host::script::live::UiEvents::default();
             super::member_stat_signals(&mut ui, 0x77, &old, &new, false);
             assert!(
                 ui.lines().is_empty(),
@@ -3595,7 +3595,7 @@ mod stat_signal_tests {
             );
         }
         // `#1616` (`0x6cfda4`): forced refresh dispatches every arm once even when unchanged.
-        let mut ui = crate::ui::script::live::UiEvents::default();
+        let mut ui = crate::ui_host::script::live::UiEvents::default();
         super::member_stat_signals(&mut ui, 0x77, &new, &new, true);
         let lines = ui.lines();
         assert!(lines.contains(&"UNIT_HEALTH@0x77".to_string()));

@@ -22,7 +22,7 @@ use crate::units::entities::ItemDisplays;
 use crate::units::names::NameCache;
 use benilla_protocol::messages::PLAYER_SKILL_SLOTS;
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::action::{PlayerActions, Spells};
 use crate::windows::session::NpcSession;
 use crate::windows::spellbook::SkillLines;
@@ -268,7 +268,7 @@ pub(crate) fn list(
     } else if held != Some(trainer) && me != Some(trainer) {
         crate::windows::session::set_interact_target(world, trainer);
     }
-    crate::ui::script::live::in_turn(world, move |w| {
+    crate::ui_host::script::live::in_turn(world, move |w| {
         build_list(w, trainer, trainer_type, services, greeting);
     });
 }
@@ -330,16 +330,16 @@ fn parse_greeting(world: &mut World, greeting: &str) -> String {
         Query<(&ObjectStore, &benilla_session::net::Guid), With<SelfPlayer>>,
         Option<Res<NameCache>>,
         Option<Res<NetCommands>>,
-        Option<Res<crate::world::world_state::WorldStates>>,
+        Option<Res<crate::game_world::world_state::WorldStates>>,
     )>::new(world);
     let (me, names, commands, states) = state.get(world);
     let (Some(names), Some(commands), Some(states)) = (names, commands, states) else {
         return greeting.to_string();
     };
-    let player = crate::ui::npc_text::player_identity(&me, &names, &commands);
-    crate::ui::npc_text::substitute(
+    let player = crate::ui_host::npc_text::player_identity(&me, &names, &commands);
+    crate::ui_host::npc_text::substitute(
         greeting,
-        &crate::ui::npc_text::MacroContext {
+        &crate::ui_host::npc_text::MacroContext {
             subject: player.as_ref(),
             states: &states,
             achievement: None,
@@ -396,9 +396,9 @@ pub(crate) fn set_none(world: &mut World) {
     if let Some(mut ui) = world.get_resource_mut::<UiEvents>() {
         ui.fire("TRAINER_CLOSED", Vec::new());
     }
-    crate::ui::script::live::in_turn(world, move |w| {
+    crate::ui_host::script::live::in_turn(world, move |w| {
         crate::windows::session::clear_interact_target(w, trainer);
-        crate::ui::script::live::in_turn(w, |w| {
+        crate::ui_host::script::live::in_turn(w, |w| {
             if let Some(mut open) = w.get_resource_mut::<TrainerOpen>() {
                 open.clear();
             }
@@ -554,7 +554,7 @@ impl TrainerLive<'_, '_> {
                 home_area: &|| home_area.as_deref(),
                 caster: Some(&caster),
                 global,
-                printf: &crate::ui::script::token_printf,
+                printf: &crate::ui_host::script::token_printf,
             };
             return Some(benilla_formats::substitute(text, d, &ctx));
         }

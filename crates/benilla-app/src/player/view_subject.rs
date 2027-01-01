@@ -14,6 +14,7 @@ use bevy::prelude::*;
 
 use super::camera::{clamp_pivot, pivot_ceiling, CAM_PIVOT_CEIL};
 use super::{head_height, CameraPivot};
+use crate::game_world::transport::TransportRider;
 use crate::net::{CreatureSwimming, RemoteMotion, UnitMoveModes};
 use crate::units::creature_anim::move_flags::{self, MoveFlags};
 use crate::units::creature_anim::MovementState;
@@ -22,7 +23,6 @@ use crate::units::entities::mount::MountChild;
 use crate::units::vehicle::{
     is_vehicle_transport, Passenger, SeatChange, SeatChanges, Vehicle, VehicleTables, SEATED,
 };
-use crate::world::transport::TransportRider;
 use benilla_formats::VehicleSeatRec;
 use benilla_protocol::EntityKind;
 use benilla_session::net::{Embodied, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
@@ -131,7 +131,7 @@ pub(super) struct FollowedUnit<'w, 's> {
     /// Absent before a world streams, which reads as dry.
     world: Option<WorldPoint<'w, 's>>,
     liquids: crate::units::unit_liquid::UnitLiquids<'w, 's>,
-    cinematic: Option<Res<'w, crate::world::cinematic::Cinematic>>,
+    cinematic: Option<Res<'w, crate::game_world::cinematic::Cinematic>>,
     /// Objects created since the last frame.
     fresh: Query<'w, 's, (), Added<NetEntity>>,
     releases: Option<Res<'w, crate::player::far_sight::Releases>>,
@@ -1037,7 +1037,7 @@ pub(crate) fn on_clear_far_sight(
     In(ev): In<benilla_protocol::SessionEvent>,
     mut clear: ResMut<FarSightClear>,
     self_store: Query<&ObjectStore, With<SelfPlayer>>,
-    ui: Option<ResMut<crate::ui::script::live::UiEvents>>,
+    ui: Option<ResMut<crate::ui_host::script::live::UiEvents>>,
 ) {
     if let benilla_protocol::SessionEvent::ClearFarSight = ev {
         clear.held = self_store
@@ -1982,7 +1982,7 @@ mod tests {
         assert_eq!(ask(&mut world, Some(me), true), on(me, None, false));
         assert_eq!(ask(&mut world, None, true), on(other, None, true));
         // A cinematic, whoever is followed.
-        world.insert_resource(crate::world::cinematic::Cinematic::playing_for_test());
+        world.insert_resource(crate::game_world::cinematic::Cinematic::playing_for_test());
         for remote in [None, Some(me)] {
             assert!(ask(&mut world, remote, false).moved);
         }

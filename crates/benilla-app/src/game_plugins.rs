@@ -13,6 +13,8 @@
 use bevy::app::PluginGroupBuilder;
 use bevy::prelude::*;
 
+use crate::game_world::cinematic::CinematicPlugin;
+use crate::game_world::transport::TransportPlugin;
 use crate::glue::loading_screen::LoadingScreenPlugin;
 use crate::host::chr_classes::ChrClassesPlugin;
 use crate::net::NetPlugin;
@@ -20,15 +22,15 @@ use crate::player::camera_shake::CameraShakePlugin;
 use crate::player::PlayerPlugin;
 use crate::sound::SoundPlugin;
 use crate::target::TargetPlugin;
-use crate::ui::cursor::CursorPlugin;
-use crate::ui::layout::UiLayoutPlugin;
-use crate::ui::pass::PlayerUiPlugin;
-use crate::ui::portrait::PortraitPlugin;
-use crate::ui::saved::UiSavedPlugin;
-use crate::ui::script::UiScriptPlugin;
-use crate::ui::text::UiTextPlugin;
-use crate::ui::textinput::TextInputPlugin;
-use crate::ui::world_backdrop::WorldBackdropPlugin;
+use crate::ui_host::cursor::CursorPlugin;
+use crate::ui_host::layout::UiLayoutPlugin;
+use crate::ui_host::pass::PlayerUiPlugin;
+use crate::ui_host::portrait::PortraitPlugin;
+use crate::ui_host::saved::UiSavedPlugin;
+use crate::ui_host::script::UiScriptPlugin;
+use crate::ui_host::text::UiTextPlugin;
+use crate::ui_host::textinput::TextInputPlugin;
+use crate::ui_host::world_backdrop::WorldBackdropPlugin;
 use crate::units::blob_shadow::BlobShadowPlugin;
 use crate::units::bowstring::BowstringPlugin;
 use crate::units::creature_anim::CreatureAnimPlugin;
@@ -92,8 +94,6 @@ use crate::windows::tradeskill::UiTradeSkillPlugin;
 use crate::windows::trainer::UiTrainerPlugin;
 use crate::windows::tutorial::TutorialPlugin;
 use crate::windows::unit::UiUnitPlugin;
-use crate::world::cinematic::CinematicPlugin;
-use crate::world::transport::TransportPlugin;
 
 /// The game, as one plugin group. The two fields are the two plugins `run()` parameterises.
 pub(crate) struct GamePlugins {
@@ -127,10 +127,10 @@ impl PluginGroup for GamePlugins {
             .add(FootprintsPlugin)
             .add(crate::units::footstep_spray::plugin)
             .add(crate::units::unit_liquid::plugin)
-            .add(crate::world::go_difficulty::plugin)
+            .add(crate::game_world::go_difficulty::plugin)
             .add(crate::units::scene_keys::plugin)
             .add(PlayerPlugin)
-            .add(crate::ui::screen_fade::ScreenFadePlugin)
+            .add(crate::ui_host::screen_fade::ScreenFadePlugin)
             // After PlayerPlugin, whose `control` it overrides in the same stage.
             .add(CinematicPlugin)
             .add(CursorPlugin)
@@ -153,14 +153,14 @@ impl PluginGroup for GamePlugins {
             // After the UI pass: it points that plugin's camera at the world camera.
             .add(WorldBackdropPlugin)
             .add(crate::windows::minimap::MinimapPlugin)
-            .add(crate::ui::models::UiModelsPlugin)
-            .add(crate::world::area::AreaPlugin)
-            .add(crate::world::area_poi::AreaPoiPlugin)
+            .add(crate::ui_host::models::UiModelsPlugin)
+            .add(crate::game_world::area::AreaPlugin)
+            .add(crate::game_world::area_poi::AreaPoiPlugin)
             .add(crate::windows::world_state::WorldStateUiPlugin)
-            .add(crate::world::area_trigger::AreaTriggerPlugin)
-            .add(crate::world::facet_objects::FacetObjectsPlugin)
+            .add(crate::game_world::area_trigger::AreaTriggerPlugin)
+            .add(crate::game_world::facet_objects::FacetObjectsPlugin)
             .add(crate::windows::world_map::WorldMapUiPlugin)
-            .add(crate::world::poi_marker::PoiMarkerPlugin)
+            .add(crate::game_world::poi_marker::PoiMarkerPlugin)
             .add(UiTextPlugin)
             // Ahead of the portrait booth and the interaction face-me, which both read it.
             .add(crate::windows::session::UiSessionPlugin)
@@ -189,7 +189,7 @@ impl PluginGroup for GamePlugins {
             .add(crate::windows::arena::UiArenaPlugin)
             .add(BattlefieldPositionsPlugin)
             .add(crate::glue::game_tip::GameTipPlugin)
-            .add(crate::ui::text_filter::TextFilterPlugin)
+            .add(crate::ui_host::text_filter::TextFilterPlugin)
             .add(TutorialPlugin)
             .add(crate::spell::swing_refusal::SwingRefusalPlugin)
             .add(crate::spell::auto_combat::AutoCombatPlugin)
@@ -216,7 +216,7 @@ impl PluginGroup for GamePlugins {
             .add(crate::spell::SpellPlugin)
             // After NetPlugin and SpellPlugin: the GameObject state legs run on a packet behind the
             // object layer's merge, whose edges they read, and the spell go's own handler.
-            .add(crate::world::go_anim::plugin)
+            .add(crate::game_world::go_anim::plugin)
             // After UiActionPlugin, whose `Spells` catalog it shares.
             .add(UiAuraPlugin)
             // The aura feed every aura reader reads.
@@ -269,7 +269,7 @@ impl PluginGroup for GamePlugins {
             .add(UiSavedPlugin)
             .add(crate::host::wdb::WdbPlugin)
             .add(crate::net::warden::WardenPlugin)
-            .add(crate::ui::warden::UiWardenPlugin)
+            .add(crate::ui_host::warden::UiWardenPlugin)
             .add(crate::host::account_data::AccountDataPlugin)
             .add(UiStablePlugin)
             .add(TabardUiPlugin)
@@ -669,7 +669,7 @@ pub(crate) mod schedule_tests {
     #[test]
     fn the_glue_preview_has_one_feeder() {
         let mut app = headless_client();
-        let writers = resource_writers::<crate::ui::portrait::GluePreview>(&mut app, Update);
+        let writers = resource_writers::<crate::ui_host::portrait::GluePreview>(&mut app, Update);
         if !writers.iter().any(|(n, _)| n.contains("benilla_app::")) {
             eprintln!(
                 "skipped: this build carries no type names (bevy/debug rides with the dev feature)"
@@ -683,7 +683,7 @@ pub(crate) mod schedule_tests {
             .collect();
         assert_eq!(
             names,
-            ["benilla_app::ui::script::glue_scene::feed_stock_glue_preview"],
+            ["benilla_app::ui_host::script::glue_scene::feed_stock_glue_preview"],
             "the stock screens' one feeder"
         );
     }
@@ -813,7 +813,10 @@ pub(crate) mod schedule_tests {
             ("Totems", TypeId::of::<crate::windows::totem::Totems>),
             // The loan's slots a system owns by its `Owns`, as `Cooldowns`.
             ("Selection", TypeId::of::<crate::target::Selection>),
-            ("PlayerPlace", TypeId::of::<crate::world::area::PlayerPlace>),
+            (
+                "PlayerPlace",
+                TypeId::of::<crate::game_world::area::PlayerPlace>,
+            ),
             (
                 "TradeSkillOpen",
                 TypeId::of::<crate::windows::tradeskill::TradeSkillOpen>,
@@ -887,7 +890,7 @@ pub(crate) mod schedule_tests {
             ("NameCache", TypeId::of::<crate::units::names::NameCache>),
             (
                 "GameObjectTemplates",
-                TypeId::of::<crate::world::go_templates::GameObjectTemplates>,
+                TypeId::of::<crate::game_world::go_templates::GameObjectTemplates>,
             ),
             (
                 "PageTexts",
@@ -901,7 +904,10 @@ pub(crate) mod schedule_tests {
             ),
             // Glyphs rasterize on first use and a reset waits for the frame boundary, so the
             // order only places cells.
-            ("UiFontAtlas", TypeId::of::<crate::ui::text::UiFontAtlas>),
+            (
+                "UiFontAtlas",
+                TypeId::of::<crate::ui_host::text::UiFontAtlas>,
+            ),
         ];
 
         const SINKS: &[ClassRow] = &[
@@ -1579,7 +1585,7 @@ pub(crate) mod schedule_tests {
     }
 
     /// Why a VM holder in `Update` ordered before the tick may stay out of
-    /// [`crate::ui::script::UiFeed`], keyed by a suffix of the system's full name, with the
+    /// [`crate::ui_host::script::UiFeed`], keyed by a suffix of the system's full name, with the
     /// reason.
     const OUTSIDE_THE_FEED_PHASE: &[(&str, &str)] = &[];
 
@@ -1716,7 +1722,7 @@ pub(crate) mod schedule_tests {
         assert!(stale.is_empty(), "stale rows:\n  {}", stale.join("\n  "));
     }
 
-    /// The UI chain's sets, in the frame order [`crate::ui::script`] declares.
+    /// The UI chain's sets, in the frame order [`crate::ui_host::script`] declares.
     const UI_SETS: &[&str] = &["UiPress", "UiFeed", "UiInput", "UiDrain", "UiPaint"];
 
     /// 12340 stores the frame time in the world update its render reaches (`0x7831bc`), after the
@@ -1922,13 +1928,13 @@ pub(crate) mod schedule_tests {
          "never scheduled: our create's step and the UI init's end run it with the in-game UI up (`0x6e8186`, `0x52ae84`), as 12340's UI init always precedes the create"),
         ("dev/train.rs", "drive", Because::Deliberate,
          "gated on `ingame_ui_up` where `WOW_TRAIN` registers it, which this test's client does not: what it takes is the session file's own text, run once"),
-        ("ui/script/extract/mod.rs", "paint_extract", Because::Deliberate,
+        ("ui_host/script/extract/mod.rs", "paint_extract", Because::Deliberate,
          "per-frame paint and cost state, not a queue; run by `paint_script`"),
-        ("ui/script/glue_mgr.rs", "fire", Because::Deliberate,
+        ("ui_host/script/glue_mgr.rs", "fire", Because::Deliberate,
          "a step of the glue idle, a glue verb's call or a glue packet's handler (`0x4dab40`): one outbox entry raised into the seated glue VM"),
-        ("ui/script/glue_mgr.rs", "head", Because::Deliberate,
+        ("ui_host/script/glue_mgr.rs", "head", Because::Deliberate,
          "the glue idle's head, run by `drive_glue_mgr`: it seats the glue VM and takes the manager's own flags"),
-        ("ui/script/glue_mgr.rs", "scripted_pick", Because::Deliberate,
+        ("ui_host/script/glue_mgr.rs", "scripted_pick", Because::Deliberate,
          "the glue idle's tail, run by `drive_glue_mgr` once the roster loaded into the seated glue VM"),
     ];
 

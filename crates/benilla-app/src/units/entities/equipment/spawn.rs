@@ -51,9 +51,9 @@ struct WearerCtx<'a> {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(in crate::units::entities) struct SeatWriters<'w, 's> {
     children: Query<'w, 's, &'static Children>,
-    riders: Query<'w, 's, &'static mut crate::ui::portrait::PortraitRider>,
-    cards: Query<'w, 's, &'static mut crate::ui::portrait::PortraitBillboard>,
-    effects: Query<'w, 's, &'static mut crate::ui::portrait::PortraitEffects>,
+    riders: Query<'w, 's, &'static mut crate::ui_host::portrait::PortraitRider>,
+    cards: Query<'w, 's, &'static mut crate::ui_host::portrait::PortraitBillboard>,
+    effects: Query<'w, 's, &'static mut crate::ui_host::portrait::PortraitEffects>,
     glows: Query<'w, 's, &'static mut ItemGlow>,
 }
 
@@ -640,7 +640,7 @@ fn spawn_slot(
             );
             let mut child = match scene {
                 super::super::frame_scene::SceneOf::Frame(layer, _) => {
-                    match crate::ui::portrait::batch_marks(layer) {
+                    match crate::ui_host::portrait::batch_marks(layer) {
                         Some(marks) => parent.spawn((
                             common,
                             layer.clone(),
@@ -658,8 +658,8 @@ fn spawn_slot(
                     common,
                     // The picker's triangles; the render meshes are `RENDER_WORLD`-only.
                     benilla_world::interact::PickMesh(part.geometry.clone()),
-                    // The frames' look key ([`crate::ui::portrait::PortraitRider`]).
-                    crate::ui::portrait::PortraitRider {
+                    // The frames' look key ([`crate::ui_host::portrait::PortraitRider`]).
+                    crate::ui_host::portrait::PortraitRider {
                         static_mesh: part.mesh.clone(),
                         material: part.material.clone(),
                         attach: Some(hs.attach),
@@ -725,10 +725,10 @@ fn spawn_slot(
             commands.entity(root).with_child((
                 Transform::default(),
                 Visibility::default(),
-                crate::ui::portrait::PortraitBillboard {
+                crate::ui_host::portrait::PortraitBillboard {
                     mesh: part.mesh.clone(),
                     material: part.material.clone(),
-                    seat: crate::ui::portrait::PortraitSeat::Rider,
+                    seat: crate::ui_host::portrait::PortraitSeat::Rider,
                     attach: Some(hs.attach),
                 },
             ));
@@ -808,7 +808,7 @@ fn spawn_slot(
     if world && !dm.emitters.is_empty() {
         commands
             .entity(root)
-            .insert(crate::ui::portrait::PortraitEffects {
+            .insert(crate::ui_host::portrait::PortraitEffects {
                 bone,
                 offset,
                 attach: Some(hs.attach),
@@ -1337,15 +1337,15 @@ mod tests {
         }
         // The booths mirror the world unit's item alone.
         let riders = world
-            .query::<&crate::ui::portrait::PortraitRider>()
+            .query::<&crate::ui_host::portrait::PortraitRider>()
             .iter(world)
             .count();
         let mirrors = world
-            .query::<&crate::ui::portrait::PortraitBillboard>()
+            .query::<&crate::ui_host::portrait::PortraitBillboard>()
             .iter(world)
             .count();
         let effects = world
-            .query::<&crate::ui::portrait::PortraitEffects>()
+            .query::<&crate::ui_host::portrait::PortraitEffects>()
             .iter(world)
             .count();
         assert_eq!((riders, mirrors, effects), (1, 1, 1));
@@ -2402,18 +2402,18 @@ mod tests {
 
         let mut cards = app
             .world_mut()
-            .query::<&crate::ui::portrait::PortraitBillboard>();
+            .query::<&crate::ui_host::portrait::PortraitBillboard>();
         let published: Vec<_> = cards.iter(app.world()).collect();
         assert_eq!(published.len(), 1, "one camera-facing batch, one mirror");
         assert_eq!(
             published[0].seat,
-            crate::ui::portrait::PortraitSeat::Rider,
+            crate::ui_host::portrait::PortraitSeat::Rider,
             "a rider's card is keyed as a rider's, kept on a mount",
         );
 
         let mut fx = app
             .world_mut()
-            .query::<&crate::ui::portrait::PortraitEffects>();
+            .query::<&crate::ui_host::portrait::PortraitEffects>();
         let published: Vec<_> = fx.iter(app.world()).collect();
         assert_eq!(published.len(), 1, "one effect-bearing model, one mirror");
         assert_eq!(published[0].bone, 3);
@@ -2760,7 +2760,7 @@ mod tests {
         );
         let keyed = app
             .world_mut()
-            .query::<&crate::ui::portrait::PortraitRider>()
+            .query::<&crate::ui_host::portrait::PortraitRider>()
             .iter(app.world())
             .filter(|r| r.attach == Some(SHEATH_BACK))
             .count();

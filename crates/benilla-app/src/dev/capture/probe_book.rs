@@ -1,8 +1,8 @@
 //! The world-book live probe (`WOW_PROBE_BOOK=1`): the per-frame cost of the item-text reader
 //! open on a real plaque. It hops to the plaque, samples the UI pass's meter
-//! ([`crate::ui::script::UiFrameCost`]) with the reader closed, opens it, samples again, checks the
-//! page's render, and logs both windows under `PROBE_BOOK:`, with how many frames the extract
-//! gate skipped.
+//! ([`crate::ui_host::script::UiFrameCost`]) with the reader closed, opens it, samples again,
+//! checks the page's render, and logs both windows under `PROBE_BOOK:`, with how many frames the
+//! extract gate skipped.
 //!
 //! The object is Stormwind Old Town's Alliance Military Ranks plaque (`gameobject_template` 2857,
 //! `GAMEOBJECT_TYPE_TEXT`), whose `data[0]` is `page_text` 2676, a 647-byte HTML body. The
@@ -15,7 +15,7 @@ use benilla_ui::script::UiScript;
 
 use super::probes::ProbeClock;
 use crate::player::Player;
-use crate::ui::script::{UiCostWanted, UiFrameCost};
+use crate::ui_host::script::{UiCostWanted, UiFrameCost};
 use benilla_session::net::{
     ChatKind, ClientCommand, Guid, NetCommands, NetEntity, ObjectStore, SelfPlayer,
 };

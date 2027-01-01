@@ -44,7 +44,7 @@ fn on_attack_start(
     mut commands: Commands,
     index: Res<GuidIndex>,
     self_guid: Res<SelfGuid>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     swing: Option<ResMut<super::SwingFlags>>,
 ) {
     if let SessionEvent::AttackStart { attacker, victim } = ev {
@@ -62,7 +62,7 @@ fn on_attack_stop(
     index: Res<GuidIndex>,
     self_guid: Res<SelfGuid>,
     transforms: Query<&Transform>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     mut flush: SwingFlushes,
     swing: Option<ResMut<super::SwingFlags>>,
 ) {
@@ -107,7 +107,7 @@ impl SwingFlushes<'_, '_> {
     fn flushed(
         &mut self,
         flushed: Option<SwingImpact>,
-        ui: &mut crate::ui::script::live::UiEvents,
+        ui: &mut crate::ui_host::script::live::UiEvents,
     ) {
         let Some(impact) = flushed else {
             return;
@@ -146,7 +146,7 @@ fn on_swing_refusal(
     mut edges: MessageWriter<SwingRefusalEdge>,
     mut seam: super::AttackSeam,
     engaged: Query<(), (With<benilla_session::net::SelfPlayer>, With<Engaged>)>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let tears_down = match ev {
         SessionEvent::AttackSwingError(AttackSwingError::DeadOrUnattackable) => true,
@@ -167,7 +167,7 @@ fn on_swing_refusal(
 
 fn on_feign_death_resisted(
     In(ev): In<SessionEvent>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::FeignDeathResisted = ev {
         feign_death_resisted(&mut *ui);
@@ -207,7 +207,7 @@ pub(crate) fn on_text_emote(
     In(ev): In<SessionEvent>,
     index: Res<GuidIndex>,
     mut out: MessageWriter<EmoteMessage>,
-    mut chat_log: ResMut<crate::ui::script::live::UiEvents>,
+    mut chat_log: ResMut<crate::ui_host::script::live::UiEvents>,
     social: Option<Res<crate::windows::social::SocialState>>,
     mut play_seq: ResMut<PlaySeq>,
 ) {
@@ -254,7 +254,7 @@ fn on_attacker_state(
     mut edges: MessageWriter<SwingRefusalEdge>,
     stores: Query<&mut benilla_session::net::ObjectStore>,
     mut play_seq: ResMut<PlaySeq>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::AttackerState(s) = ev {
         let (attacker, victim) = (s.attacker, s.victim);
@@ -373,7 +373,7 @@ fn attack_start(
     commands: &mut Commands,
     index: &GuidIndex,
     self_guid: &SelfGuid,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
 ) {
     // The victim's guid alone (`0x754ff0`): the Ready stage reads it at the next re-pick (`0x71e0e3`).
     debug!("net: attack start {attacker:#x} → {victim:#x}");
@@ -409,7 +409,7 @@ fn attack_stop(
     index: &GuidIndex,
     self_guid: &SelfGuid,
     transforms: &Query<&Transform>,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     flush: &mut SwingFlushes,
 ) {
     let AttackStop {
@@ -494,7 +494,7 @@ fn attacker_state(
     edges: &mut MessageWriter<SwingRefusalEdge>,
     stores: &Query<&mut benilla_session::net::ObjectStore>,
     seq: u64,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
 ) {
     let victim = index.0.get(&s.victim).copied();
     // Our landed swing clears the refusal latch when we are the attacker and the victim resolves;
@@ -571,7 +571,7 @@ fn text_emote(
     seq: u64,
     index: &GuidIndex,
     out: &mut MessageWriter<EmoteMessage>,
-    chat_log: Option<&mut crate::ui::script::live::UiEvents>,
+    chat_log: Option<&mut crate::ui_host::script::live::UiEvents>,
 ) {
     if benilla_assets::trace::enabled() {
         benilla_assets::trace::line(
@@ -846,7 +846,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<GuidIndex>();
         world.init_resource::<SelfGuid>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<Messages<SwingImpact>>();
         world.init_resource::<PendingImpacts>();
         world.init_resource::<PlaySeq>();
@@ -883,7 +883,7 @@ mod tests {
         }
         assert_eq!(
             world
-                .resource::<crate::ui::script::live::UiEvents>()
+                .resource::<crate::ui_host::script::live::UiEvents>()
                 .names(),
             [
                 "PLAYER_ENTER_COMBAT",
@@ -965,7 +965,7 @@ mod tests {
         world.init_resource::<SelfGuid>();
         world.init_resource::<PlaySeq>();
         world.init_resource::<PendingImpacts>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<Messages<SwingMessage>>();
         world.init_resource::<Messages<SwingImpact>>();
         world.init_resource::<Messages<SheathRequest>>();
@@ -1006,7 +1006,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<GuidIndex>();
         world.init_resource::<SelfGuid>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<Messages<SwingImpact>>();
         world.init_resource::<PendingImpacts>();
         world.init_resource::<PlaySeq>();
@@ -1048,7 +1048,7 @@ mod tests {
         }
         assert_eq!(
             world
-                .resource::<crate::ui::script::live::UiEvents>()
+                .resource::<crate::ui_host::script::live::UiEvents>()
                 .lines(),
             [
                 "UNIT_COMBAT@0x42 WOUND  7 1",

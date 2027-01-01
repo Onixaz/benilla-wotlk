@@ -14,7 +14,7 @@ use super::{
 };
 use crate::items::{Items, RecordWait, RecordWaits};
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::{UiEvents, UniqueSignals};
+use crate::ui_host::script::live::{UiEvents, UniqueSignals};
 use crate::windows::action::signals::SignalSink;
 use crate::windows::social::SocialState;
 use benilla_session::net::{ClientCommand, NetCommands};
@@ -264,7 +264,7 @@ fn mask_rows(
     In(script): In<Option<UiScript>>,
     mut mail: ResMut<MailOpen>,
     look: super::MailLookups,
-    mut filter: crate::ui::text_filter::ChatTextFilter,
+    mut filter: crate::ui_host::text_filter::ChatTextFilter,
 ) {
     let get_text = |key: &str| {
         script
@@ -533,8 +533,8 @@ mod tests {
         world.init_resource::<Items>();
         world.init_resource::<NameCache>();
         world.init_resource::<benilla_session::net::GuidIndex>();
-        world.init_resource::<crate::world::go_templates::GameObjectTemplates>();
-        world.insert_resource(crate::world::world_state::WorldStates::default());
+        world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
+        world.insert_resource(crate::game_world::world_state::WorldStates::default());
         world.insert_resource(MailTemplates(
             [(
                 171,
@@ -575,7 +575,7 @@ mod tests {
     /// before it (`0x572139`): a later CVar change leaves the held rows, and the next list takes it.
     #[test]
     fn the_profanity_filter_masks_subjects_as_the_list_arrives() {
-        use crate::ui::text_filter::{TextFilter, TextFilterSwitches};
+        use crate::ui_host::text_filter::{TextFilter, TextFilterSwitches};
         use crate::units::names::NameCache;
         use crate::windows::mail::MailLive;
         use benilla_ui::script::{MailRead, UiScript};
@@ -595,8 +595,8 @@ mod tests {
         world.init_resource::<Items>();
         world.init_resource::<NameCache>();
         world.init_resource::<benilla_session::net::GuidIndex>();
-        world.init_resource::<crate::world::go_templates::GameObjectTemplates>();
-        world.insert_resource(crate::world::world_state::WorldStates::default());
+        world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
+        world.insert_resource(crate::game_world::world_state::WorldStates::default());
         world.init_resource::<TextFilterSwitches>();
         world.insert_resource(TextFilter::new(
             &[benilla_formats::FilterPattern {
@@ -615,7 +615,7 @@ mod tests {
                 mails: vec![letter, notice],
             });
             world.run_system_once_with(on_mail_list, list).unwrap();
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
         };
         let held = |world: &mut World| {
             world

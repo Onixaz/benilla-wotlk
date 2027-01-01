@@ -16,7 +16,7 @@ use benilla_ui::script::{BarberRead, BarberStyle, GlueCustomizeGrid};
 use crate::player::camera_view::BarberView;
 use crate::player::camera_zoom::ZoomLimit;
 use crate::player::StandStateRequest;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::creature_anim::AnimDriver;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
@@ -326,7 +326,7 @@ pub(crate) fn world_left(world: &mut World) {
 
 /// The game UI's world leave's barber part (`0x528da5` -> `0x52ed90` -> `0x52e9f0`): the close and its `BARBER_SHOP_CLOSE` at the leave's step, so the parts' events ahead of it read the shop open.
 pub(crate) fn leave_world(world: &mut World) {
-    crate::ui::script::live::in_turn(world, |w| {
+    crate::ui_host::script::live::in_turn(world, |w| {
         close_in_turn(w);
     });
 }

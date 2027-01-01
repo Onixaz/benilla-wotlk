@@ -151,7 +151,7 @@ pub(crate) fn restart_on_lost_device(world: &mut World) {
     }
     restart_now(world);
     if game_ui_up(world) {
-        crate::ui::script::safe_world::lend(world, |script| {
+        crate::ui_host::script::safe_world::lend(world, |script| {
             script.fire_event("SOUND_DEVICE_UPDATE", Vec::new());
         });
     }

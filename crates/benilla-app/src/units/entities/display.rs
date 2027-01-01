@@ -108,9 +108,9 @@ impl EntityPart {
 
     /// The batch's material loops as a frame's batch takes them: its time-varying tint and its
     /// texture transform, as the world's attach reads them off the same part.
-    pub(super) fn booth_loops(&self) -> crate::ui::portrait::PreviewLoops {
+    pub(super) fn booth_loops(&self) -> crate::ui_host::portrait::PreviewLoops {
         let uv = self.uv_loops();
-        crate::ui::portrait::PreviewLoops {
+        crate::ui_host::portrait::PreviewLoops {
             rgb: self.rgb_anim.clone().filter(|a| a.period > 0.0),
             uv: uv.animates().then(|| std::sync::Arc::new(uv)),
         }

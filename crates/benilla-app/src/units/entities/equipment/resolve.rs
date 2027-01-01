@@ -189,9 +189,9 @@ pub(in crate::units::entities) struct WornEntries {
 const VISIBLE_SLOTS: usize = 19;
 
 /// The dress half of the resolve, one of a model widget's re-take triggers
-/// (`crate::ui::portrait::SnapKey`). Its weapons are read above [`placement`], so a sheath that
-/// shows or hides one does not move it. Left out: the nocked ammo and quiver, which raise no model
-/// event, and what no sheath moves, read off the mirrored geometry.
+/// (`crate::ui_host::portrait::SnapKey`). Its weapons are read above [`placement`], so a sheath
+/// that shows or hides one does not move it. Left out: the nocked ammo and quiver, which raise no
+/// model event, and what no sheath moves, read off the mirrored geometry.
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 #[component(storage = "SparseSet")]
 pub(crate) struct DressKey {

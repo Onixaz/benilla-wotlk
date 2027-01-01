@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use super::{QuestGiver, QuestStatuses};
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::creature_anim::QueueNpcEmotes;
 use crate::units::quest_markers::GO_TYPE_QUESTGIVER;
 use crate::windows::action::show_in_turn;
@@ -81,7 +81,7 @@ fn open_panel(
 ) {
     ui.world(move |world| {
         super::take_interact_target(world, npc);
-        crate::ui::script::live::in_turn(world, move |world| {
+        crate::ui_host::script::live::in_turn(world, move |world| {
             let held = super::holds_giver(world, npc);
             let event = world
                 .get_non_send_resource_mut::<QuestGiver>()
@@ -155,7 +155,7 @@ fn on_complete(
     In(ev): In<SessionEvent>,
     mut turn_ins: ResMut<super::lines::TurnIns>,
     (quest_log, commands): (Res<QuestLog>, Res<NetCommands>),
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::QuestComplete(c) = ev {
         quest_complete(c);

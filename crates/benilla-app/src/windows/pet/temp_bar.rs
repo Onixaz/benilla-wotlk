@@ -90,10 +90,11 @@ fn update_pet_temp_bar(
     names: Option<Res<crate::units::names::NameCache>>,
     tables: Option<Res<crate::units::vehicle::VehicleTables>>,
     (actions, temp, possess): TempBarState,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     // The flag write and the signal end every call (`0x5d4c07`-`0x5d4c1b`).
-    let fire = |ui: &mut crate::ui::script::live::UiEvents| ui.fire("PET_BAR_UPDATE", Vec::new());
+    let fire =
+        |ui: &mut crate::ui_host::script::live::UiEvents| ui.fire("PET_BAR_UPDATE", Vec::new());
     // A harness without the action bar's plugin has no slots to write.
     let (Some(mut actions), Some(mut temp)) = (actions, temp) else {
         fire(&mut ui);

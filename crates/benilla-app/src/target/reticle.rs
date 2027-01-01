@@ -546,7 +546,7 @@ mod tests {
         world.init_resource::<crate::spell::SpellModifiers>();
         world.init_resource::<crate::target::Hovered>();
         world.init_resource::<crate::target::HoveredObject>();
-        world.init_resource::<crate::world::go_templates::GameObjectTemplates>();
+        world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
         world.init_resource::<crate::items::Items>();
         world.init_resource::<benilla_session::net::GuidIndex>();
         world.insert_resource(benilla_session::net::Reputations::default());

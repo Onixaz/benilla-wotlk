@@ -502,7 +502,7 @@ fn fire_probe_lua(world: &mut World) {
         .resource::<State<benilla_session::char_select::ClientState>>()
         .get()
         == benilla_session::char_select::ClientState::InWorld;
-    let entry_ui_pending = world.contains_resource::<crate::ui::script::PendingEntryUiLoad>();
+    let entry_ui_pending = world.contains_resource::<crate::ui_host::script::PendingEntryUiLoad>();
     let self_player = super::in_world(world);
     let window = world.query::<&Window>().iter(world).any(|w| w.focused);
     let now = super::probe_secs(world);
@@ -518,7 +518,7 @@ fn fire_probe_lua(world: &mut World) {
             now,
         ),
         // Between the world-entry edge and the entry load the boot VM is parked
-        // (`ui::script::ParkedBootVm`): not an entry yet.
+        // (`ui_host::script::ParkedBootVm`): not an entry yet.
         None => probe.was_ready = false,
     });
     world.insert_resource(probe);
@@ -634,7 +634,7 @@ impl Plugin for ProbeGlueLuaPlugin {
         })
         .add_systems(
             Update,
-            fire_probe_glue_lua.in_set(crate::ui::script::UiDrain),
+            fire_probe_glue_lua.in_set(crate::ui_host::script::UiDrain),
         );
     }
 }
@@ -786,7 +786,7 @@ fn fire_probe_hover(world: &mut World) {
         return;
     }
     world
-        .resource_mut::<crate::ui::script::SyntheticPointer>()
+        .resource_mut::<crate::ui_host::script::SyntheticPointer>()
         .0 = true;
     let Some(mut probe) = world.remove_resource::<ProbeHover>() else {
         return;
@@ -904,7 +904,7 @@ struct ProbeDrag {
 }
 
 /// A frame's centre from its live `GetLeft`/`GetRight`/`GetTop`/`GetBottom`, in the space
-/// [`crate::ui::script::input`] feeds the cursor in.
+/// [`crate::ui_host::script::input`] feeds the cursor in.
 fn frame_centre(script: &benilla_ui::script::UiScript, name: &str) -> Option<(f32, f32)> {
     let read = |edge: &str| {
         script
@@ -927,7 +927,7 @@ fn fire_probe_drag(world: &mut World) {
         probe.pairs.is_empty() || probe.pair >= probe.pairs.len()
     };
     if done {
-        let mut synthetic = world.resource_mut::<crate::ui::script::SyntheticPointer>();
+        let mut synthetic = world.resource_mut::<crate::ui_host::script::SyntheticPointer>();
         if synthetic.0 {
             synthetic.0 = false;
         }
@@ -944,7 +944,7 @@ fn fire_probe_drag(world: &mut World) {
     world.resource_mut::<ProbeDrag>().next = now + world.resource::<ProbeDrag>().step;
     // The probe owns the pointer from the first step of a gesture to the last, never longer.
     world
-        .resource_mut::<crate::ui::script::SyntheticPointer>()
+        .resource_mut::<crate::ui_host::script::SyntheticPointer>()
         .0 = true;
     let Some(mut probe) = world.remove_resource::<ProbeDrag>() else {
         return;
@@ -1041,7 +1041,10 @@ fn drag_step(probe: &mut ProbeDrag, script: &mut benilla_ui::script::UiScript) {
             probe.pair += 1;
             probe.phase = 0;
             // Hand the pointer back for a frame between gestures, where a stale hover shows.
-            super::read(|w| w.resource_mut::<crate::ui::script::SyntheticPointer>().0 = false);
+            super::read(|w| {
+                w.resource_mut::<crate::ui_host::script::SyntheticPointer>()
+                    .0 = false
+            });
             return;
         }
     }

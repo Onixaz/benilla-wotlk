@@ -123,11 +123,11 @@ pub(crate) fn drive_raid_marks(
     group: Res<GroupState>,
     index: Res<GuidIndex>,
     vplates: Res<VPlates>,
-    world_ui: Res<crate::ui::script::WorldUiShown>,
+    world_ui: Res<crate::ui_host::script::WorldUiShown>,
     plates: Res<Nameplates>,
-    units: Query<&Transform, crate::ui::portrait::NotBooth>,
+    units: Query<&Transform, crate::ui_host::portrait::NotBooth>,
     stores: Query<&benilla_session::net::ObjectStore>,
-    camera: Query<&Transform, (With<WorldCamera>, crate::ui::portrait::NotBooth)>,
+    camera: Query<&Transform, (With<WorldCamera>, crate::ui_host::portrait::NotBooth)>,
     anchor_q: (
         Query<&BoneAttach>,
         Query<&benilla_world::rig_anim::RigPose>,
@@ -289,7 +289,7 @@ impl Plugin for RaidMarksPlugin {
                     .after(crate::units::nameplates::drive_nameplates)
                     .after(crate::units::vplates::VPlateSet)
                     // The world frame's strata render ahead of the panels' model frames.
-                    .before(crate::ui::portrait::ModelFrames),
+                    .before(crate::ui_host::portrait::ModelFrames),
             )
             .add_systems(
                 PostUpdate,
@@ -360,7 +360,7 @@ mod tests {
             .init_asset::<StandardMaterial>()
             .init_resource::<VPlates>()
             .init_resource::<Nameplates>()
-            .init_resource::<crate::ui::script::WorldUiShown>()
+            .init_resource::<crate::ui_host::script::WorldUiShown>()
             .add_systems(Update, drive_raid_marks);
         app.world_mut().spawn((Transform::default(), WorldCamera));
         let unit = app.world_mut().spawn(Transform::default()).id();
@@ -467,7 +467,7 @@ mod tests {
             .init_asset::<StandardMaterial>()
             .init_resource::<VPlates>()
             .init_resource::<Nameplates>()
-            .init_resource::<crate::ui::script::WorldUiShown>()
+            .init_resource::<crate::ui_host::script::WorldUiShown>()
             .add_systems(Update, drive_raid_marks);
         app.world_mut().spawn((Transform::default(), WorldCamera));
         let unit = app.world_mut().spawn(Transform::default()).id();
@@ -486,7 +486,7 @@ mod tests {
         app.update();
         assert!(app.world().get_entity(marker).is_ok(), "the UI shows");
         app.world_mut()
-            .resource_mut::<crate::ui::script::WorldUiShown>()
+            .resource_mut::<crate::ui_host::script::WorldUiShown>()
             .0 = false;
         app.update();
         assert!(app.world().get_entity(marker).is_err(), "the UI is hidden");

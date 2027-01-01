@@ -125,7 +125,7 @@ fn rig() -> App {
         .init_resource::<super::entries::CombatLogBackdate>()
         .init_resource::<DamageTextGates>()
         .init_resource::<crate::windows::chat::ChatLog>()
-        .init_resource::<crate::ui::script::live::UiEvents>()
+        .init_resource::<crate::ui_host::script::live::UiEvents>()
         .add_message::<CombatTextSpawn>();
     name_text_unit(&mut app, ME);
     for (guid, store) in [
@@ -166,8 +166,8 @@ fn run(app: &mut App, f: impl FnOnce(&mut Log) + Send + Sync + 'static) {
 /// The entries the producers queued, each queued at its step as the handler's turn runs.
 fn entries(app: &mut App) -> Vec<CombatLogEntry> {
     // A death's step queues its log as a step of its own.
-    crate::ui::script::live::UiEvents::run_steps(app.world_mut());
-    crate::ui::script::live::UiEvents::run_steps(app.world_mut());
+    crate::ui_host::script::live::UiEvents::run_steps(app.world_mut());
+    crate::ui_host::script::live::UiEvents::run_steps(app.world_mut());
     app.world()
         .resource::<super::CombatLog>()
         .store
@@ -191,7 +191,7 @@ fn word(v: &ScriptValue) -> &'static str {
 /// The `COMBAT_TEXT_UPDATE`s queued at their steps, taken.
 fn centre(app: &mut App) -> Vec<(&'static str, Vec<ScriptValue>)> {
     app.world_mut()
-        .resource_mut::<crate::ui::script::live::UiEvents>()
+        .resource_mut::<crate::ui_host::script::live::UiEvents>()
         .take_fired("COMBAT_TEXT_UPDATE")
         .into_iter()
         .map(|(_, args)| (word(&args[0]), args[1..].to_vec()))
@@ -209,7 +209,7 @@ fn floated(app: &mut App) -> Vec<(String, u8, Option<u32>)> {
 /// The `UNIT_COMBAT`s queued at their steps, each for the tokens naming its unit, taken.
 fn feedback(app: &mut App) -> Vec<(u64, &'static str, &'static str, i32)> {
     app.world_mut()
-        .resource_mut::<crate::ui::script::live::UiEvents>()
+        .resource_mut::<crate::ui_host::script::live::UiEvents>()
         .take_fired("UNIT_COMBAT")
         .into_iter()
         .map(|(guid, args)| {
@@ -1286,9 +1286,9 @@ fn reddens(f: impl FnOnce(&mut Log) + Send + Sync + 'static) -> bool {
     let mut script = benilla_ui::script::UiScript::new().unwrap();
     crate::units::vplates::test_plate::bind(&mut script, MOB);
     run(&mut app, f);
-    crate::ui::script::live::UiEvents::run_steps(app.world_mut());
+    crate::ui_host::script::live::UiEvents::run_steps(app.world_mut());
     app.world_mut()
-        .resource_mut::<crate::ui::script::live::UiEvents>()
+        .resource_mut::<crate::ui_host::script::live::UiEvents>()
         .apply_writes(&mut script);
     crate::units::vplates::test_plate::red(&script)
 }

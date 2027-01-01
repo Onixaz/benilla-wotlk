@@ -10,8 +10,8 @@ set -euo pipefail
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
 censuses=(
-    crates/benilla-app/src/ui/script/feed_census_tests.rs
-    crates/benilla-app/src/ui/script/raise_step_census_tests.rs
+    crates/benilla-app/src/ui_host/script/feed_census_tests.rs
+    crates/benilla-app/src/ui_host/script/raise_step_census_tests.rs
 )
 
 pr=""

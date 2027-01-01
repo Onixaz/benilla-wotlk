@@ -211,7 +211,7 @@ pub(crate) fn build_view(
             .as_ref()
             .map(|c| c as &dyn benilla_formats::Caster),
         global: vctx.get,
-        printf: &crate::ui::script::token_printf,
+        printf: &crate::ui_host::script::token_printf,
     };
     // The aura tooltip expands the aura text with the points' modifiers off.
     let aura_ctx = benilla_formats::TokenContext {

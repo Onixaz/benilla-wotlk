@@ -11,7 +11,7 @@ use benilla_ui::script::{
 };
 
 use crate::items::Items;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::entities::ItemDisplays;
 use benilla_session::net::NetCommands;
 

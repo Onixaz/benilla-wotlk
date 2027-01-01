@@ -17,13 +17,13 @@ use benilla_ui::frames::social::local_who::{
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
+use crate::game_world::area::AreaTableRes;
 use crate::host::chr_classes::ChrClassTable;
 use crate::net::Objects;
 use crate::units::entities::CharCreate;
 use crate::units::names::NameCache;
 use crate::windows::guild::GuildCache;
 use crate::windows::party::GroupState;
-use crate::world::area::AreaTableRes;
 use benilla_session::net::{NetCommands, SelfGuid};
 
 /// The world the pass reads, one system parameter for the `SMSG_WHO` handler.

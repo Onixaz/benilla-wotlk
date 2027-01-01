@@ -757,7 +757,7 @@ pub(crate) fn run_waits(world: &mut World, key: NameKey, found: bool) {
     else {
         return;
     };
-    match world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    match world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         Some(mut ui) => {
             for wait in waits {
                 ui.world(move |world| name_callback(world, key, found, wait));
@@ -869,7 +869,7 @@ fn name_callback(world: &mut World, key: NameKey, found: bool, wait: NameWait) {
         NameWait::QuestLog => crate::windows::quest_log::creature_record_landed(world, found),
         NameWait::QuestTooltip(tooltip) => {
             if found {
-                crate::ui::script::live::with_live_world(world, |s| {
+                crate::ui_host::script::live::with_live_world(world, |s| {
                     s.quest_tooltip_callback(tooltip);
                 });
             }
@@ -915,7 +915,7 @@ pub(crate) mod net {
     pub(crate) fn on_player_name(
         In(ev): In<SessionEvent>,
         mut names: ResMut<NameCache>,
-        mut ui: ResMut<crate::ui::script::live::UiEvents>,
+        mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     ) {
         if let SessionEvent::PlayerName {
             guid,
@@ -948,7 +948,7 @@ pub(crate) mod net {
         In(ev): In<SessionEvent>,
         mut names: ResMut<NameCache>,
         commands: Res<NetCommands>,
-        mut ui: ResMut<crate::ui::script::live::UiEvents>,
+        mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     ) {
         if let SessionEvent::PlayerNameMiss { guid, miss } = ev {
             names.player_name_miss(guid, miss, &commands);
@@ -969,7 +969,7 @@ pub(crate) mod net {
     fn on_pet_name(
         In(ev): In<SessionEvent>,
         mut names: ResMut<NameCache>,
-        mut ui: ResMut<crate::ui::script::live::UiEvents>,
+        mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     ) {
         if let SessionEvent::PetName {
             pet_number,
@@ -995,7 +995,7 @@ pub(crate) mod net {
     fn on_creature_name(
         In(ev): In<SessionEvent>,
         mut names: ResMut<NameCache>,
-        mut ui: ResMut<crate::ui::script::live::UiEvents>,
+        mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     ) {
         if let SessionEvent::CreatureName {
             entry,

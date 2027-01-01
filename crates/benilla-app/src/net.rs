@@ -74,7 +74,9 @@ impl Plugin for NetPlugin {
     fn build(&self, app: &mut App) {
         // The release-on-enter for the ask-once caches this plugin owns.
         crate::host::query_cache::register::<crate::units::names::NameCache>(app);
-        crate::host::query_cache::register::<crate::world::go_templates::GameObjectTemplates>(app);
+        crate::host::query_cache::register::<crate::game_world::go_templates::GameObjectTemplates>(
+            app,
+        );
         crate::host::query_cache::register::<crate::items::Items>(app);
         let handles = io::spawn_net(self.connect);
         if !self.connect {
@@ -118,10 +120,10 @@ impl Plugin for NetPlugin {
             .init_resource::<ControlFlag>()
             .init_resource::<crate::units::names::NameCache>()
             .init_resource::<crate::units::names::NameWaits>()
-            .init_resource::<crate::world::go_templates::GameObjectTemplates>()
+            .init_resource::<crate::game_world::go_templates::GameObjectTemplates>()
             .init_resource::<crate::items::Items>()
             .init_non_send_resource::<crate::items::RecordWaits>()
-            .init_resource::<crate::world::world_state::WorldStates>()
+            .init_resource::<crate::game_world::world_state::WorldStates>()
             .add_message::<TeleportMessage>()
             .add_message::<FieldChanged>()
             .add_message::<ChannelChanged>()
@@ -182,7 +184,7 @@ impl Plugin for NetPlugin {
                 crate::game_loop::IdleWork(crate::game_loop::IdleHandler::Movement),
                 (move_remote_units, move_spline_units)
                     .chain()
-                    .after(crate::world::transport::ground_deck_riders)
+                    .after(crate::game_world::transport::ground_deck_riders)
                     .before(WorldStage::Input),
             )
             .add_systems(
@@ -221,7 +223,7 @@ pub(crate) fn enter_world_at_create(world: &mut World, guid: u64) {
         world.entity_mut(me).insert(SelfPlayer);
     }
     // A create's world entry runs outside any UI reload (`0xbd0790` clear).
-    if let Some(mut reload) = world.get_resource_mut::<crate::ui::script::ReloadEntry>() {
+    if let Some(mut reload) = world.get_resource_mut::<crate::ui_host::script::ReloadEntry>() {
         reload.0 = false;
     }
     if benilla_assets::trace::enabled() {
@@ -239,7 +241,7 @@ pub(crate) fn enter_world_at_create(world: &mut World, guid: u64) {
         let _ = net.0.send(ClientCommand::PlayedTime { show: false });
         let _ = net.0.send(ClientCommand::SetActiveMover { guid });
     }
-    if crate::ui::script::ingame_ui_up_in(world) {
+    if crate::ui_host::script::ingame_ui_up_in(world) {
         crate::windows::unit::world_entry(world);
         return;
     }

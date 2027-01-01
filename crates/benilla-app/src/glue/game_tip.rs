@@ -19,7 +19,7 @@
 //! `0xd7c8c8c8` ARGB with a black shadow at `(+0.001, -0.001)` of the window whose alpha is the
 //! font colour's (`0x6c744b`-`0x6c7457`). The string batch's projection (`0x6c0ba0`) maps glyphs to
 //! absolute window pixels, and the art viewport only clips them, so the loading screen's art area
-//! clips the tip and never frames its layout. It is laid out through [`crate::ui::text`], the
+//! clips the tip and never frames its layout. It is laid out through [`crate::ui_host::text`], the
 //! client's font and pen law, so its size is known in the call that sets it.
 //!
 //! The `|cffffd100Tip:|r ` prefix and trailing `\r\n` are in the DBC data: the trailing breaks are
@@ -30,8 +30,8 @@ use bevy::prelude::*;
 use benilla_formats::GameTipsCatalog;
 use benilla_ui::script::{JustifyH, JustifyV, Outline, TextWrap};
 
-use crate::ui::pass::UiQuad;
-use crate::ui::text::{layout_text_quads, Justify, TextSeat, UiFontAtlas};
+use crate::ui_host::pass::UiQuad;
+use crate::ui_host::text::{layout_text_quads, Justify, TextSeat, UiFontAtlas};
 use benilla_ui::text::layout::FontSpec;
 
 /// The wrap width's numerator and the reference width: `a · 1024` (`0x40abc2`), then

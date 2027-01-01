@@ -25,7 +25,7 @@ pub(super) fn register(app: &mut App) {
             // In the poll, after its packets and before the unit snapshots that read it.
             tend_loot_lists
                 .in_set(crate::game_loop::NetStep::Handlers)
-                .before(crate::ui::script::UiFeed),
+                .before(crate::ui_host::script::UiFeed),
         );
 }
 

@@ -117,7 +117,7 @@ impl PlayerStateLive<'_, '_> {
         &self,
         test: PlayerTest,
         me: Option<Me<'_>>,
-        place: Option<&crate::world::area::PlayerPlace>,
+        place: Option<&crate::game_world::area::PlayerPlace>,
         knows_cold_weather_flying: bool,
     ) -> Option<bool> {
         let flyable = || {
@@ -217,7 +217,7 @@ pub(crate) fn player_info_landed(world: &mut World, guid: u64, named: bool) {
         .and_then(|i| i.0.get(&guid).copied())
         .and_then(|e| world.get::<ObjectStore>(e))
         .is_some_and(|s| s.0.is_unit());
-    let mut ui = world.resource_mut::<crate::ui::script::live::UiEvents>();
+    let mut ui = world.resource_mut::<crate::ui_host::script::live::UiEvents>();
     if held {
         ui.write(move |script| script.refresh_unit_tooltip(guid));
     }

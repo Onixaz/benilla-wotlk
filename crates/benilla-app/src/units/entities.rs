@@ -449,10 +449,10 @@ impl Creatures {
     pub(crate) fn display_anchors(
         &self,
         display_id: u32,
-    ) -> Option<crate::ui::portrait::PortraitAnchors> {
+    ) -> Option<crate::ui_host::portrait::PortraitAnchors> {
         let dm = self.models.get(&display_id)?;
         dm.parts.as_ref()?; // not yet built
-        Some(crate::ui::portrait::PortraitAnchors {
+        Some(crate::ui_host::portrait::PortraitAnchors {
             camera: dm.portrait_camera,
             camera_rejected: dm.portrait_camera_rejected,
             pane_camera: dm.pane_camera,
@@ -828,7 +828,7 @@ type WireBody = (
         Has<NoLiquidFlags>,
         Option<&'static benilla_world::scene_list::SceneBounds>,
     ),
-    Has<crate::world::transport::TransportAnchor>,
+    Has<crate::game_world::transport::TransportAnchor>,
     Option<&'static benilla_world::world_unit::WorldUnit>,
 );
 
@@ -854,7 +854,7 @@ type WireBodyMoved = Or<(
         With<NoLiquidFlags>,
         Changed<benilla_world::scene_list::SceneBounds>,
     ),
-    Added<crate::world::transport::TransportAnchor>,
+    Added<crate::game_world::transport::TransportAnchor>,
 )>;
 
 /// Restate every wire body as a [`WorldUnit`](benilla_world::world_unit::WorldUnit), in one
@@ -866,7 +866,7 @@ fn publish_world_units(
     // so that edge comes from `unanchored`.
     bodies: Query<WireBody, WireBodyMoved>,
     all_bodies: Query<WireBody>,
-    mut unanchored: RemovedComponents<crate::world::transport::TransportAnchor>,
+    mut unanchored: RemovedComponents<crate::game_world::transport::TransportAnchor>,
     viewers: Query<ViewerRow, ViewerCandidate>,
 ) {
     let freed: Vec<Entity> = unanchored.read().collect();
@@ -977,7 +977,7 @@ pub(crate) fn dev_systems(app: &mut App) {
 pub(crate) fn add_glue_units(app: &mut App) {
     app.add_systems(
         PostUpdate,
-        build_glue_units.in_set(crate::ui::portrait::GlueUnitsPublish),
+        build_glue_units.in_set(crate::ui_host::portrait::GlueUnitsPublish),
     );
 }
 
@@ -1082,7 +1082,7 @@ impl Plugin for EntitiesPlugin {
             DisplayReadSet
                 .after(crate::units::creature_anim::UnitDisplaySet)
                 .after(EntityVisualsSet)
-                .after(crate::world::go_anim::GoLoadedSet),
+                .after(crate::game_world::go_anim::GoLoadedSet),
         )
         // Display models resolve and build before attach, all after `WorldStage::Net` spawns the
         // entities, or attach would meet an unresolved display and lock in a cube.
@@ -1235,7 +1235,7 @@ impl Plugin for EntitiesPlugin {
                 // the impacts' raise, which lends the whole World; on models disjoint from the
                 // GameObjects', whose completions it runs ahead of in a fixed order.
                 .after(crate::units::creature_anim::route_swing_impacts)
-                .before(crate::world::go_anim::GoCompletion),
+                .before(crate::game_world::go_anim::GoCompletion),
         )
         .init_resource::<ChainLocations>()
         .init_resource::<ChainHopLists>()
@@ -1385,7 +1385,7 @@ pub(crate) fn setup_entities(
     match benilla_formats::load_lock_catalog(&mut chain) {
         Ok(catalog) => {
             info!("lock catalog: {} locks", catalog.len());
-            commands.insert_resource(crate::world::go_templates::Locks(catalog));
+            commands.insert_resource(crate::game_world::go_templates::Locks(catalog));
         }
         // Without lock data every GameObject reads as lockless: a right-click sends USE.
         Err(e) => warn!("lock catalog unavailable, GameObjects treated as lockless: {e:#}"),
@@ -1396,7 +1396,7 @@ pub(crate) fn setup_entities(
                 "lock-type catalog: {} cursor-bearing lock kinds",
                 catalog.len()
             );
-            commands.insert_resource(crate::world::go_templates::LockTypes(catalog));
+            commands.insert_resource(crate::game_world::go_templates::LockTypes(catalog));
         }
         // Without `LockType` data a locked GameObject shows the Interact cursor.
         Err(e) => warn!("lock-type catalog unavailable, GO cursors fall back to Interact: {e:#}"),
@@ -1603,14 +1603,14 @@ fn update_display_models(
     mut anim_table: ResMut<benilla_world::mat_anim_table::MatAnimTable>,
     mut bones: ResMut<corpse::BonesModels>,
     // The glue screens' body display, wanted with no wire entity.
-    glue_preview: Option<Res<crate::ui::portrait::GluePreview>>,
+    glue_preview: Option<Res<crate::ui_host::portrait::GluePreview>>,
     char_create: Option<Res<CharCreate>>,
     // The stable pane's pet (`SetPetStablePaperdoll`), the companion page's creature
     // (`SetCreature`, `0x597960`) and the dressing room's body, none with a wire entity.
     (stable_booth, companion_booth, dressup): (
-        Option<Res<crate::ui::portrait::StableBooth>>,
-        Option<Res<crate::ui::portrait::CompanionBooth>>,
-        Option<Res<crate::ui::portrait::DressUpPreview>>,
+        Option<Res<crate::ui_host::portrait::StableBooth>>,
+        Option<Res<crate::ui_host::portrait::CompanionBooth>>,
+        Option<Res<crate::ui_host::portrait::DressUpPreview>>,
     ),
 ) {
     if !mats.ready() {
@@ -1693,8 +1693,10 @@ fn update_display_models(
         // or the creature `SetCreature` gave the pane.
         if let Some(unit) = dressup.as_deref().and_then(|d| d.unit) {
             actives.push(match unit.what {
-                crate::ui::portrait::PaneUnitKind::Look(l) => (EntityKind::Player, l.display_id),
-                crate::ui::portrait::PaneUnitKind::Creature { display_id, .. } => {
+                crate::ui_host::portrait::PaneUnitKind::Look(l) => {
+                    (EntityKind::Player, l.display_id)
+                }
+                crate::ui_host::portrait::PaneUnitKind::Creature { display_id, .. } => {
                     (EntityKind::Unit, display_id)
                 }
             });
@@ -1939,7 +1941,7 @@ fn apply_unit_base_model_hide(
 /// authority skips the batch below the reference floor (`0x821ef0`-`0x821efd`) after the writers
 /// compose it. Written verbatim, never multiplied in, after the interior classifier; a part under an
 /// appear or despawn fade is `apply_render_fade`'s, which folds the factor in, and a model frame's
-/// batch its frame's (`crate::ui::portrait`), which folds the frame's alpha in.
+/// batch its frame's (`crate::ui_host::portrait`), which folds the frame's alpha in.
 #[allow(clippy::type_complexity)]
 fn apply_unit_mat_alpha(
     far_twins: Res<benilla_world::model_render::FarSideTwins>,
@@ -2692,7 +2694,9 @@ mod map_link_walk_tests {
             );
             app.world_mut()
                 .spawn((
-                    crate::world::go_anim::GoAnim::seen_in(crate::world::go_anim::GO_STATE_READY),
+                    crate::game_world::go_anim::GoAnim::seen_in(
+                        crate::game_world::go_anim::GO_STATE_READY,
+                    ),
                     anims,
                     player,
                     GlobalTransform::from_translation(wow_to_bevy([40.0, y, 0.0])),

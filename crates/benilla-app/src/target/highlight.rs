@@ -43,7 +43,7 @@ pub(super) fn apply_highlight(
     hovered_go: Res<HoveredObject>,
     selection: Res<Selection>,
     stores: Query<&benilla_session::net::ObjectStore>,
-    templates: Option<Res<crate::world::go_templates::GameObjectTemplates>>,
+    templates: Option<Res<crate::game_world::go_templates::GameObjectTemplates>>,
     destructibles: Option<Res<crate::units::entities::destructible::Destructibles>>,
     no_glow: Query<(), NoGlow>,
     children: Query<&Children>,
@@ -51,7 +51,10 @@ pub(super) fn apply_highlight(
     mut tags: Query<&mut MeshTag, Without<BillboardCard>>,
     // The entities of the trees lit in the last frame and of those lit now, kept for their capacity.
     (mut was_glowing, mut glowing): (Local<EntityHashSet>, Local<EntityHashSet>),
-    (world_ui, unit_highlights): (Res<crate::ui::script::WorldUiShown>, Res<UnitHighlights>),
+    (world_ui, unit_highlights): (
+        Res<crate::ui_host::script::WorldUiShown>,
+        Res<UnitHighlights>,
+    ),
 ) {
     // Both reasons are set while the UI shows or `unitHighlights` is on (`0x51f84a`, `0x524d1b`),
     // and re-tested when either moves (`0x513cf0`).
@@ -177,7 +180,7 @@ mod tests {
             .init_resource::<HoveredObject>()
             .init_resource::<Selection>()
             .init_resource::<Destructibles>()
-            .init_resource::<crate::ui::script::WorldUiShown>()
+            .init_resource::<crate::ui_host::script::WorldUiShown>()
             .init_resource::<UnitHighlights>()
             .add_systems(Update, apply_highlight);
 
@@ -276,7 +279,7 @@ mod tests {
         app.init_resource::<Hovered>()
             .init_resource::<HoveredObject>()
             .init_resource::<Selection>()
-            .init_resource::<crate::ui::script::WorldUiShown>()
+            .init_resource::<crate::ui_host::script::WorldUiShown>()
             .init_resource::<UnitHighlights>()
             .add_systems(Update, apply_highlight);
         let hovered = app.world_mut().spawn(MeshTag(0)).id();
@@ -291,7 +294,7 @@ mod tests {
             (true, false, true),
         ] {
             app.world_mut()
-                .resource_mut::<crate::ui::script::WorldUiShown>()
+                .resource_mut::<crate::ui_host::script::WorldUiShown>()
                 .0 = shown;
             app.world_mut().resource_mut::<UnitHighlights>().0 = highlights;
             app.update();
@@ -307,7 +310,7 @@ mod tests {
         app.init_resource::<Hovered>()
             .init_resource::<HoveredObject>()
             .init_resource::<Selection>()
-            .init_resource::<crate::ui::script::WorldUiShown>()
+            .init_resource::<crate::ui_host::script::WorldUiShown>()
             .init_resource::<UnitHighlights>()
             .add_systems(Update, apply_highlight);
         app

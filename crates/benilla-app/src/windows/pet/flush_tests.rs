@@ -332,7 +332,7 @@ fn a_pet_gcd_sweeps_the_spellbooks_pet_tab_button() {
 
     let mut script = benilla_ui::script::UiScript::new().unwrap();
     script.set_screen_size(1024.0, 768.0);
-    crate::ui::script::test_ui::load_stock_ui(&mut script);
+    crate::ui_host::script::test_ui::load_stock_ui(&mut script);
     listen(&script);
     // A session's clock past zero, as the rig's own VM: stock `Cooldown.lua` needs `start > 0`.
     script.set_now(10.0);
@@ -341,7 +341,8 @@ fn a_pet_gcd_sweeps_the_spellbooks_pet_tab_button() {
     // The book is read at the call, and the window opens on its pet tab.
     rig.frame();
     let live = |rig: &mut Rig, f: &dyn Fn(&mut benilla_ui::script::UiScript)| {
-        crate::ui::script::live::with_live_world(rig.app.world_mut(), |s| f(s)).expect("the VM");
+        crate::ui_host::script::live::with_live_world(rig.app.world_mut(), |s| f(s))
+            .expect("the VM");
     };
     live(&mut rig, &|s| {
         s.run("ToggleSpellBook(BOOKTYPE_PET)").unwrap();

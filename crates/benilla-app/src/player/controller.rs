@@ -21,7 +21,8 @@ pub(super) fn control(world: &mut World) {
     let _ = world.run_system_cached_with(wire_in::body_update, idle_ms);
     wire_in::other_units_update(world);
     server_ride::drive_self_ride(world, idle_ms);
-    let Some(begun) = crate::ui::script_calls::raising_step_out_with(world, control_body, idle_ms)
+    let Some(begun) =
+        crate::ui_host::script_calls::raising_step_out_with(world, control_body, idle_ms)
     else {
         return;
     };
@@ -63,7 +64,7 @@ pub(super) fn control(world: &mut World) {
         Begun::Sends(sends) => sends,
         Begun::Drive(mut drive) => {
             drive_update(world, &mut drive);
-            match crate::ui::script_calls::raising_step_out_with(world, control_after, drive) {
+            match crate::ui_host::script_calls::raising_step_out_with(world, control_after, drive) {
                 Some(sends) => sends,
                 None => return,
             }
@@ -165,7 +166,10 @@ pub(super) fn close_loot_for_pitch_set(world: &mut World, turned: Turned) {
         .run_system_cached_with(sets_pitch, turned)
         .unwrap_or(false)
     {
-        crate::ui::script_calls::in_call_step(world, crate::windows::loot::close_on_move_start_now);
+        crate::ui_host::script_calls::in_call_step(
+            world,
+            crate::windows::loot::close_on_move_start_now,
+        );
     }
 }
 
@@ -492,7 +496,7 @@ fn control_body(
     ),
     mut speed_ui: (
         Res<MoveSpeed>,
-        Res<crate::ui::script::UiKeyboardCapture>,
+        Res<crate::ui_host::script::UiKeyboardCapture>,
         // Every rebindable input reads here; raw `keys` serve only free fly and its chord.
         Res<crate::host::bindings::BindingsState>,
         // Tells a revoked body from a granted creature in the control handoff.
@@ -533,7 +537,7 @@ fn control_body(
         Query<
             (
                 &Transform,
-                Option<&crate::world::transport::TransportRider>,
+                Option<&crate::game_world::transport::TransportRider>,
                 Option<&crate::units::vehicle::Passenger>,
             ),
             (
@@ -1542,7 +1546,7 @@ pub(super) fn seat(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::script_calls::raise_step_tests::RaiseRig;
+    use crate::ui_host::script_calls::raise_step_tests::RaiseRig;
     use benilla_session::net::ClientCommand;
 
     /// Each pitch stop the executor ran clears the stored target, then reports the angle before
@@ -1560,7 +1564,7 @@ mod tests {
             raw_facing: 0.0,
         });
         world.insert_resource(crate::units::vehicle::MoverGlobal(
-            crate::ui::script_calls::raise_step_tests::ME,
+            crate::ui_host::script_calls::raise_step_tests::ME,
         ));
         let stops = |world: &mut World| {
             let mut asked = driven::Asked {
@@ -1641,7 +1645,7 @@ mod tests {
         .init_resource::<camera_zoom::ZoomLimit>()
         .init_resource::<camera_zoom::VehicleSeatZoom>()
         .init_resource::<benilla_world::camera_step::WorldViewRect>()
-        .init_resource::<crate::ui::script::UiKeyboardCapture>()
+        .init_resource::<crate::ui_host::script::UiKeyboardCapture>()
         .init_resource::<crate::host::bindings::BindingsState>()
         .init_resource::<scoped_view::ScopedView>()
         .init_resource::<view_subject::ViewSubject>()

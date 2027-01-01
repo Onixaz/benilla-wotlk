@@ -553,7 +553,7 @@ fn pose_markers(
 /// them as the flag does (`0x517c03`). The root holds the billboard cards, the seat the rest.
 fn show_markers(
     mut commands: Commands,
-    world_ui: Res<crate::ui::script::WorldUiShown>,
+    world_ui: Res<crate::ui_host::script::WorldUiShown>,
     mut roots: Query<(Entity, &mut QuestMarkerRoot)>,
 ) {
     for (root, mut marker) in &mut roots {
@@ -849,7 +849,7 @@ mod tests {
     #[test]
     fn a_hidden_ui_hides_the_markers() {
         let mut app = App::new();
-        app.init_resource::<crate::ui::script::WorldUiShown>()
+        app.init_resource::<crate::ui_host::script::WorldUiShown>()
             .add_systems(Update, show_markers);
         let seat = app.world_mut().spawn(Visibility::default()).id();
         let marker = app
@@ -858,7 +858,7 @@ mod tests {
             .id();
         for shown in [true, false, true] {
             app.world_mut()
-                .resource_mut::<crate::ui::script::WorldUiShown>()
+                .resource_mut::<crate::ui_host::script::WorldUiShown>()
                 .0 = shown;
             app.update();
             for entity in [marker, seat] {

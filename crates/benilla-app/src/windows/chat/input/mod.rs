@@ -51,9 +51,9 @@ fn target_player_name(
 /// `DoEmote`'s second argument through the VM's resolver with the `World` lent (`0x520190`);
 /// `None` with no VM. A streamed object that is no player is the type test's miss.
 fn emote_token(world: &mut World, arg: Option<&str>) -> Option<benilla_ui::script::EmoteTarget> {
-    crate::ui::script::safe_world::lend(world, |s| {
+    crate::ui_host::script::safe_world::lend(world, |s| {
         s.emote_target(arg, |guid| {
-            let streamed = crate::ui::script::safe_world::with_world(|w| {
+            let streamed = crate::ui_host::script::safe_world::with_world(|w| {
                 w.get_resource::<benilla_session::net::GuidIndex>()
                     .is_some_and(|i| i.0.contains_key(&guid))
             });
@@ -544,7 +544,7 @@ fn chat_arm(
                     let at = (w[0] + 24.75, w[1] - 24.75);
                     // The wire arm's seat, with the `World` lent (`0x57eb80`).
                     chat_out.console.queue(move |world: &mut World| {
-                        crate::ui::script::safe_world::lend(world, |s| {
+                        crate::ui_host::script::safe_world::lend(world, |s| {
                             s.minimap_seat_ping(0xF001, at);
                         });
                     });
@@ -1119,7 +1119,7 @@ fn system_line(world: &mut World, text: String) {
 
 /// Run `body` in the VM with the `World` lent; its error, if any.
 fn run_lent(world: &mut World, body: &str) -> Option<mlua::Error> {
-    crate::ui::script::safe_world::lend(world, |s| s.run(body).err()).flatten()
+    crate::ui_host::script::safe_world::lend(world, |s| s.run(body).err()).flatten()
 }
 
 /// `DoEmote`'s body inside its call (`0x500980`): the token's `EmotesText.dbc` row, the target
@@ -1219,7 +1219,7 @@ fn run_parsed(world: &mut World, msg: String, parsed: ParsedChat) {
             if let Some(rest) = msg.strip_prefix('/') {
                 let rest = rest.trim();
                 let (cmd, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-                let ran = crate::ui::script::safe_world::lend(world, |s| {
+                let ran = crate::ui_host::script::safe_world::lend(world, |s| {
                     s.run_slash_command(cmd, args.trim())
                 });
                 if ran == Some(true) {
@@ -1246,7 +1246,7 @@ fn run_parsed(world: &mut World, msg: String, parsed: ParsedChat) {
         }
         // `StartDuel` resolves its token at the call (`0x60abf0`), with the `World` lent.
         ParsedChat::Duel { name } => {
-            crate::ui::script::safe_world::lend(world, |s| {
+            crate::ui_host::script::safe_world::lend(world, |s| {
                 s.start_duel(name.as_deref().unwrap_or(""));
             });
         }
@@ -1458,7 +1458,7 @@ pub(crate) fn refuse_profane_channel_name(
 ) -> bool {
     let mut copy = name.to_string();
     let profane = world
-        .get_resource_mut::<crate::ui::text_filter::TextFilter>()
+        .get_resource_mut::<crate::ui_host::text_filter::TextFilter>()
         .is_some_and(|mut f| f.mask(true, &mut copy));
     if profane {
         refuse(world, vm, "ERR_PROFANE_CHAT_NAME");

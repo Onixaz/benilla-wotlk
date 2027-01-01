@@ -12,7 +12,7 @@ use benilla_ui::script::{TrackingSpell, UiScript};
 use bevy::prelude::*;
 
 use crate::target::Selection;
-use crate::ui::script::live::{flush_unique_signals, with_live_world, UniqueSignals};
+use crate::ui_host::script::live::{flush_unique_signals, with_live_world, UniqueSignals};
 use crate::windows::party::GroupState;
 use benilla_session::net::{
     Guid, GuidIndex, NetCommands, ObjectStore, Reputations, SelfGuid, SelfPlayer,

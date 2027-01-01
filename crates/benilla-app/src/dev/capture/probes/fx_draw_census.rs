@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::time::Real;
 
-use crate::ui::portrait::BoothCam;
+use crate::ui_host::portrait::BoothCam;
 use benilla_world::particles::buffer::EffectQuads;
 
 /// Adds no system unless `WOW_FX_CENSUS=1`.

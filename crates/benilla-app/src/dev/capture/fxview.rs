@@ -82,9 +82,9 @@ pub(crate) fn drive_fx_view(
                 ))
                 .id();
         }
-        // `WOW_FX_GO`, the GameObject lane: a placed GO animates through `crate::world::go_anim`'s
-        // state machine, not the effect pool. The descriptor carries only display, TYPE_ID and
-        // STATE, the fields the machine reads; seated on terrain.
+        // `WOW_FX_GO`, the GameObject lane: a placed GO animates through
+        // `crate::game_world::go_anim`'s state machine, not the effect pool. The descriptor carries
+        // only display, TYPE_ID and STATE, the fields the machine reads; seated on terrain.
         if let Some(display) = req.go {
             if let Some(hit) =
                 collision.ray(pos, Dir3::NEG_Y, 500.0, benilla_world::collision::GROUND)

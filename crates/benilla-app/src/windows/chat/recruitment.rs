@@ -11,7 +11,7 @@
 use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
-use crate::world::area::AreaTableRes;
+use crate::game_world::area::AreaTableRes;
 use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
 use super::channels::ZoneChannelWalk;
@@ -47,7 +47,7 @@ pub(crate) fn update_guild_status(world: &mut World, vm: &mut UiScript) {
 /// entry or the leave's relist (`0x509680`), then `UPDATE_CHAT_WINDOWS`, its listeners run in the
 /// caller (`0x507db3`, `0x507df6`, `0x5082ab`).
 fn signal_chat_windows(world: &mut World, vm: &mut UiScript, ran: CascadeRan) {
-    crate::ui::script::safe_world::lend_to(world, vm, |s| {
+    crate::ui_host::script::safe_world::lend_to(world, vm, |s| {
         match ran {
             CascadeRan::Joined(Some((shortcut, id))) => {
                 s.register_chat_window_channel(0, &shortcut, id);
@@ -102,8 +102,8 @@ pub(crate) fn zone_update_step(world: &mut World) {
 /// (`0x728ff9`-`0x729002`).
 pub(crate) fn zone_update_on_landing(world: &mut World) {
     if !world
-        .get_resource::<crate::world::cinematic::Cinematic>()
-        .is_some_and(crate::world::cinematic::Cinematic::is_playing)
+        .get_resource::<crate::game_world::cinematic::Cinematic>()
+        .is_some_and(crate::game_world::cinematic::Cinematic::is_playing)
     {
         zone_update_step(world);
     }
@@ -173,7 +173,7 @@ fn cvar_leave(
     In(mut vm): In<UiScript>,
     mut channels: ResMut<ChannelState>,
     areas: Option<Res<AreaTableRes>>,
-    zone: Option<Res<crate::world::area::ZoneIds>>,
+    zone: Option<Res<crate::game_world::area::ZoneIds>>,
     commands: Res<NetCommands>,
 ) -> Option<bool> {
     let row = channels
@@ -207,7 +207,7 @@ fn cascade_run(
     mut channels: ResMut<ChannelState>,
     (areas, zone): (
         Option<Res<AreaTableRes>>,
-        Option<Res<crate::world::area::ZoneIds>>,
+        Option<Res<crate::game_world::area::ZoneIds>>,
     ),
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     commands: Res<NetCommands>,
@@ -451,14 +451,14 @@ mod tests {
         let (tx, rx) = crossbeam_channel::unbounded();
         world.insert_resource(NetCommands(tx));
         world.insert_resource(areas());
-        world.insert_resource(crate::world::area::ZoneIds {
+        world.insert_resource(crate::game_world::area::ZoneIds {
             zone,
             area: zone,
             ..Default::default()
         });
         world.insert_resource(channels());
         world.insert_resource(ZoneChannelWalk::ready_chat());
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.spawn((
             SelfPlayer,
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[])),
@@ -513,7 +513,7 @@ mod tests {
 
     /// `chunk` run on the `World`'s VM with the `World` lent, as a script runs.
     fn run(world: &mut World, chunk: &str) {
-        crate::ui::script::safe_world::lend(world, |s| s.run(chunk).expect("the chunk runs"));
+        crate::ui_host::script::safe_world::lend(world, |s| s.run(chunk).expect("the chunk runs"));
     }
 
     fn set_guild_id(world: &mut World, id: u32) {
@@ -672,10 +672,10 @@ mod tests {
         zone_update_step(&mut world);
         assert!(joins(&rx).is_empty(), "the chat cache is not loaded");
         world.resource_mut::<ChannelState>().zone_mask = Some(0);
-        world.insert_resource(crate::world::cinematic::Cinematic::playing_for_test());
+        world.insert_resource(crate::game_world::cinematic::Cinematic::playing_for_test());
         zone_update_on_landing(&mut world);
         assert!(joins(&rx).is_empty(), "a cinematic runs");
-        world.insert_resource(crate::world::cinematic::Cinematic::default());
+        world.insert_resource(crate::game_world::cinematic::Cinematic::default());
         zone_update_on_landing(&mut world);
         assert_eq!(joins(&rx), ["GuildRecruitment - City"], "the landing's run");
         world
@@ -788,11 +788,11 @@ mod tests {
              end)",
         );
         {
-            let mut ui = world.resource_mut::<crate::ui::script::live::UiEvents>();
+            let mut ui = world.resource_mut::<crate::ui_host::script::live::UiEvents>();
             ui.world(zone_update_step);
             ui.fire("ZONE_CHANGED_NEW_AREA", vec![]);
         }
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         let at_zone: String = world
             .non_send_resource::<UiScript>()
             .eval("return AT_ZONE")

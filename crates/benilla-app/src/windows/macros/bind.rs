@@ -397,7 +397,7 @@ fn find(world: &mut World, script: &mut UiScript, index: u32) -> bool {
         return false;
     };
     let answer = sequence.and_then(|text| {
-        crate::ui::script::live::lend_world(world, script, |script| {
+        crate::ui_host::script::live::lend_world(world, script, |script| {
             script.query_cast_sequence(&text)
         })
     });
@@ -504,7 +504,7 @@ fn macro_moved(world: &mut World, index: u32) {
     super::sync_vm_bindings(world);
     for slot in slots_of(world, index) {
         crate::windows::action::slots::slot_changed(world, slot);
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
 }
 
@@ -616,7 +616,7 @@ pub(crate) fn update_dynamic(world: &mut World) {
         }
     }
     if any {
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
 }
 

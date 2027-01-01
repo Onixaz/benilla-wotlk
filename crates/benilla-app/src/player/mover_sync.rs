@@ -572,7 +572,7 @@ pub(crate) fn deactivate_sync(world: &mut World) {
 /// [`sync_at_site`] at `time`: a flight report's sync runs at the executor's time (`0x741659`,
 /// its time pushed at `0x741651`).
 pub(crate) fn sync_at(world: &mut World, allowed: bool, time: u32) {
-    crate::ui::script_calls::in_call_step(world, |world| run_sync(world, allowed, time));
+    crate::ui_host::script_calls::in_call_step(world, |world| run_sync(world, allowed, time));
 }
 
 /// The input's stop at `time` (`0x5fbf10`): the held move, turn and autorun bits let go and synced
@@ -587,7 +587,7 @@ pub(crate) fn stop_input(world: &mut World, time: u32) {
         .get_resource::<BindingsState>()
         .map_or(0, |b| b.control_word());
     let autorun = world.get_resource::<Player>().is_some_and(|p| p.autorun);
-    crate::ui::script_calls::in_call_step(world, |world| {
+    crate::ui_host::script_calls::in_call_step(world, |world| {
         if held & stopped != 0 || autorun {
             sync_word(world, true, Word::Stopped, time);
             if let Some(mut player) = world.get_resource_mut::<Player>() {
@@ -653,7 +653,10 @@ pub(crate) fn server_moves_mover(world: &mut World, guid: u64, what: &str) {
         super::move_trace::auto_move(what, player.pos, player.pos);
     }
     end_auto_move(world);
-    crate::ui::script_calls::in_call_step(world, crate::windows::loot::close_on_move_start_now);
+    crate::ui_host::script_calls::in_call_step(
+        world,
+        crate::windows::loot::close_on_move_start_now,
+    );
 }
 
 /// The walk's tracking bits as the world frame's idle's tracking tick left them (`0x7317a0` at
@@ -693,7 +696,7 @@ pub(super) fn sync_tracking_bits(world: &mut World) {
 /// queues the start (`0x6ecb50` at `0x72e669`).
 fn auto_move_walk_start(world: &mut World) {
     sync_at_site(world, true);
-    crate::ui::script_calls::in_call_step(world, |world| {
+    crate::ui_host::script_calls::in_call_step(world, |world| {
         crate::windows::loot::close_on_move_start_now(world);
         let time = raised(world, clock_now(world));
         queue_at(world, MoveEvent::Start { forward: true }, time);
@@ -947,7 +950,7 @@ pub(super) fn stop_leg(world: &mut World, walked: bool, turned: bool) {
                     != 0
         });
         if stops {
-            crate::ui::script_calls::in_call_step(world, |world| {
+            crate::ui_host::script_calls::in_call_step(world, |world| {
                 let time = raised(world, clock_now(world));
                 queue_at(world, MoveEvent::Stop, time);
             });
@@ -992,7 +995,7 @@ pub(crate) fn start(world: &mut World, input: benilla_ui::script::HeldInput) {
     binds.apply_script_input(benilla_ui::script::BindingInput::Start(input));
     if !was_mouse && mouse_bits(world) {
         free_look_enabled(world);
-        crate::ui::script::mouse_mode_relative(world);
+        crate::ui_host::script::mouse_mode_relative(world);
     }
     let now_both = !was_both && both_held(world);
     if !was_set && now_both {
@@ -1048,7 +1051,7 @@ pub(crate) fn stop(world: &mut World, input: benilla_ui::script::BindingInput) {
 /// `0x5fa569`).
 pub(crate) fn last_mouse_bit_cleared(world: &mut World, keep: bool) {
     super::camera::free_look_disabled_in_call(world, keep);
-    crate::ui::script::mouse_mode_normal(world);
+    crate::ui_host::script::mouse_mode_normal(world);
 }
 
 /// The input control's world enter (`0x5fac60`): the whole word clears at the clock it read
@@ -1131,7 +1134,7 @@ pub(crate) fn mouselook(world: &mut World, on: bool) {
     }
     if on && !was_mouse {
         free_look_enabled(world);
-        crate::ui::script::mouse_mode_relative(world);
+        crate::ui_host::script::mouse_mode_relative(world);
     }
     if on && !was_both && both_held(world) {
         sync_both_channels(world);

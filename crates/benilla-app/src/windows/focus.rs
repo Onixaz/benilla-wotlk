@@ -95,7 +95,7 @@ fn clear_focus(world: &mut World, guid: u64) {
     if guid == 0 || script.focus_guid() != guid {
         return;
     }
-    crate::ui::script::safe_world::lend_to(world, &mut script, |s| s.set_focus_guid(0));
+    crate::ui_host::script::safe_world::lend_to(world, &mut script, |s| s.set_focus_guid(0));
 }
 
 /// The target break (`0x524350`) at its caller's step: on our target the auto-repeat cancel with
@@ -161,7 +161,7 @@ fn fire_signals(world: &mut World, fired: Vec<&'static str>) {
         return;
     }
     // Never scheduled: it runs inside a handler step, whose VM is the in-world one.
-    crate::ui::script::safe_world::lend(world, |s| {
+    crate::ui_host::script::safe_world::lend(world, |s| {
         for event in fired {
             crate::windows::action::signals::SignalSink::signal(s, event);
         }
@@ -170,7 +170,7 @@ fn fire_signals(world: &mut World, fired: Vec<&'static str>) {
 
 /// A unit's death (`0x729220`) on our casts and target, each as its own step: the cast walk
 /// (`0x7292e7`), then the target leg (`0x7292f1`).
-pub(crate) fn unit_died(ui: &mut crate::ui::script::live::UiEvents, guid: u64) {
+pub(crate) fn unit_died(ui: &mut crate::ui_host::script::live::UiEvents, guid: u64) {
     ui.world(move |world| {
         if !death_spares(world, guid) {
             crate::spell::cancel_casts_at(world, guid);
@@ -235,7 +235,7 @@ fn on_destroyed_on_death(
     In(ev): In<SessionEvent>,
     index: Res<GuidIndex>,
     stores: Query<&ObjectStore>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let SessionEvent::DestroyedOnDeath(guid) = ev else {
         return;
@@ -279,7 +279,7 @@ fn breaks(world: &mut World, guid: u64) -> bool {
 /// The unit teardown (`0x734fd0`), the unit leaving the object manager: the gated break
 /// (`0x735164`) at the handler's step, target then focus. No other object's teardown breaks, so a
 /// tracked GameObject or corpse stays published until the next track.
-fn on_unit_left(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::live::UiEvents>) {
+fn on_unit_left(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_host::script::live::UiEvents>) {
     let guids = match ev {
         SessionEvent::ObjectDestroyed(guid) => vec![guid],
         SessionEvent::ObjectsRemoved(guids) => guids,
@@ -296,7 +296,10 @@ fn on_unit_left(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::live
 
 /// `SMSG_BREAK_TARGET` (`0x526586`): the gated break at the handler's step, which for a group
 /// member also needs its object (`0x5265cc`).
-fn on_break_target(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::live::UiEvents>) {
+fn on_break_target(
+    In(ev): In<SessionEvent>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
+) {
     if let SessionEvent::BreakTarget { guid } = ev {
         ui.world(move |world| {
             if breaks(world, guid) {
@@ -307,7 +310,7 @@ fn on_break_target(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::l
 }
 
 /// A unit's flags watch (`0x73c330`): `UNIT_FLAG_NOT_SELECTABLE` rising breaks it (`0x73c5b4`).
-pub(crate) fn unselectable_watch(ui: &mut crate::ui::script::live::UiEvents, guid: u64) {
+pub(crate) fn unselectable_watch(ui: &mut crate::ui_host::script::live::UiEvents, guid: u64) {
     ui.world(move |world| break_target(world, guid));
 }
 
@@ -315,7 +318,7 @@ pub(crate) fn unselectable_watch(ui: &mut crate::ui::script::live::UiEvents, gui
 /// summon that moved off a pet no longer an object (`0x6d1a0e`) clears the target (`0x6d1a30`)
 /// and the focus (`0x6d1a57`) naming it. `edges` are the moved halves, `(field, old, new)`.
 pub(crate) fn pet_watch(
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     owner: u64,
     edges: Vec<(u16, u32, u32)>,
 ) {
@@ -462,7 +465,7 @@ mod tests {
             .init_resource::<SelfGuid>()
             .init_resource::<GuidIndex>()
             .init_resource::<MouseoverGuid>()
-            .init_resource::<crate::ui::script::live::UiEvents>()
+            .init_resource::<crate::ui_host::script::live::UiEvents>()
             .init_resource::<Messages<DeselectGuid>>();
         for (guid, kept) in [
             (0xF110_0000_0000_0004, true),
@@ -478,7 +481,7 @@ mod tests {
                 let world = app.world_mut();
                 world.resource_mut::<MouseoverGuid>().0 = Some(guid);
                 world.run_system_cached_with(on_unit_left, left).unwrap();
-                crate::ui::script::live::fire_handler_events(world);
+                crate::ui_host::script::live::fire_handler_events(world);
                 let want = kept.then_some(guid);
                 assert_eq!(world.resource::<MouseoverGuid>().0, want, "{guid:#x}");
             }

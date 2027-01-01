@@ -35,7 +35,7 @@ fn app() -> (App, Receiver<ClientCommand>) {
         .init_resource::<crate::windows::pet::PetBar>()
         .init_resource::<crate::windows::pet::possess::PossessSpell>()
         .init_resource::<crate::windows::pet::possess::WorldEntryPetStep>()
-        .init_resource::<crate::ui::script::live::UiEvents>()
+        .init_resource::<crate::ui_host::script::live::UiEvents>()
         .add_message::<EnteredWorldMessage>()
         .add_systems(Update, super::tag_self_player);
     (app, rx)

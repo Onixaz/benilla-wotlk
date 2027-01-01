@@ -128,12 +128,12 @@ fn the_world_exit_queues_lines_until_the_next_entry() {
     let (mut world, _sent) = world();
     enter_world(&mut world);
     add(&mut world, addon_line());
-    world.init_resource::<crate::ui::script::LeavingWorldArmed>();
-    world.init_resource::<Messages<crate::ui::script::WorldLeaveSweepMessage>>();
+    world.init_resource::<crate::ui_host::script::LeavingWorldArmed>();
+    world.init_resource::<Messages<crate::ui_host::script::WorldLeaveSweepMessage>>();
     world
-        .resource_mut::<crate::ui::script::LeavingWorldArmed>()
+        .resource_mut::<crate::ui_host::script::LeavingWorldArmed>()
         .arm();
-    assert!(crate::ui::script::run_leave_world_sweep(&mut world));
+    assert!(crate::ui_host::script::run_leave_world_sweep(&mut world));
     add(&mut world, system_line("loading"));
     world
         .resource_mut::<crate::units::names::NameCache>()
@@ -702,7 +702,7 @@ fn a_spam_filtered_whisper_is_reported_and_a_system_line_never_filtered() {
     let (mut world, sent) = world();
     hear(&world, &["CHAT_MSG_SYSTEM"]);
     world
-        .resource_mut::<crate::ui::text_filter::TextFilter>()
+        .resource_mut::<crate::ui_host::text_filter::TextFilter>()
         .set_server_spam(&["gold".to_string()]);
     world
         .resource_mut::<crate::units::names::NameCache>()
@@ -761,7 +761,7 @@ fn a_composed_line_takes_the_quest_colour_the_spam_filter_and_the_mask() {
         .resource_mut::<benilla_session::net::GuidIndex>()
         .0
         .insert(ANN, me);
-    world.insert_resource(crate::ui::text_filter::TextFilter::new(
+    world.insert_resource(crate::ui_host::text_filter::TextFilter::new(
         &[benilla_formats::FilterPattern {
             id: 1,
             pattern: "darn".into(),
@@ -769,7 +769,7 @@ fn a_composed_line_takes_the_quest_colour_the_spam_filter_and_the_mask() {
         &[],
     ));
     world
-        .resource_mut::<crate::ui::text_filter::TextFilter>()
+        .resource_mut::<crate::ui_host::text_filter::TextFilter>()
         .set_server_spam(&["gold".to_string()]);
     enter_world(&mut world);
     add(
@@ -1188,8 +1188,8 @@ fn combat_world() -> (
 }
 
 /// The combat lines one builder queued, each through the add.
-fn add_combat(world: &mut World, build: impl FnOnce(&mut crate::ui::script::live::UiEvents)) {
-    let mut ui = crate::ui::script::live::UiEvents::default();
+fn add_combat(world: &mut World, build: impl FnOnce(&mut crate::ui_host::script::live::UiEvents)) {
+    let mut ui = crate::ui_host::script::live::UiEvents::default();
     build(&mut ui);
     for line in ui.take_chat() {
         add(world, line);
@@ -1941,7 +1941,7 @@ fn the_profanity_filter_masks_a_lines_channel_name() {
         "#,
         )
         .unwrap();
-    world.insert_resource(crate::ui::text_filter::TextFilter::new(
+    world.insert_resource(crate::ui_host::text_filter::TextFilter::new(
         &[benilla_formats::FilterPattern {
             id: 1,
             pattern: "zork".into(),
@@ -1978,7 +1978,7 @@ fn the_profanity_filter_masks_a_lines_channel_name() {
         ["1. !@#$ers/1/zorkers", "1. %^&*ers/1/zorkers"]
     );
     world
-        .resource_mut::<crate::ui::text_filter::TextFilterSwitches>()
+        .resource_mut::<crate::ui_host::text_filter::TextFilterSwitches>()
         .profanity = false;
     say(&mut world);
     assert_eq!(names(&world), ["1. zorkers/1/zorkers"; 2]);

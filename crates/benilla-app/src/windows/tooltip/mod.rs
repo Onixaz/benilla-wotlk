@@ -26,7 +26,7 @@ impl Plugin for UiTooltipPlugin {
             .add_systems(
                 crate::game_loop::WorldFrameWork,
                 drive_mouseover_tooltip
-                    .run_if(crate::ui::script::ingame_ui_up)
+                    .run_if(crate::ui_host::script::ingame_ui_up)
                     .in_set(MouseoverTrackSet)
                     .after(crate::target::WorldPick),
             );
@@ -67,7 +67,7 @@ fn track_moves(last: &mut LastHover, next: LastHover, calls: &mut PlateCalls) {
 /// pick returns early (`0x4f599d`-`0x4f59ad`), so a plate Lua takes mid-hover stays gone and a held
 /// plate is rebuilt only by its own callbacks; the target break drops it ([`drop_track`]).
 #[derive(Resource, Default)]
-pub(crate) struct MouseoverTrack(crate::ui::script::VmMemo<LastHover>);
+pub(crate) struct MouseoverTrack(crate::ui_host::script::VmMemo<LastHover>);
 
 /// The corpse plate's unique ask on `owner`'s record (`0x622491`, `0x62246f`): its callback
 /// (`0x61dd20`) linked once while the record is pending (`0x67d84a`-`0x67d876`), run once when it
@@ -90,7 +90,7 @@ pub(crate) struct HoverMemo<'w, 's> {
     trace: Local<'s, String>,
     /// The mouse focus's unit; `Option`, as a harness without the target plugin holds none.
     focus: Option<Res<'w, crate::target::FocusFrameUnit>>,
-    over_ui: Option<Res<'w, crate::ui::script::PointerOverUi>>,
+    over_ui: Option<Res<'w, crate::ui_host::script::PointerOverUi>>,
     /// The published unit came from the mouse focus's lookup, not from a world pick.
     from_focus: Local<'s, bool>,
     /// The name records' callback list, for a corpse plate whose owner name missed.
@@ -125,7 +125,7 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
     if let Some(mut track) = world.get_resource_mut::<MouseoverTrack>() {
         *track.0.get(&script) = LastHover::None;
     }
-    crate::ui::script::safe_world::lend(world, |s| s.world_tooltip_fade());
+    crate::ui_host::script::safe_world::lend(world, |s| s.world_tooltip_fade());
 }
 
 /// The world frame's exit (`0x4f5c10`), inside the focus change behind its `OnLeave` (`0x4f5c23`)
@@ -137,7 +137,7 @@ pub(crate) fn drop_track(world: &mut World, guid: u64) {
 /// (`0x4f9122`) and every later pass off the world frame repeats (`0x4fa266`).
 pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
     let mut script = benilla_ui::script::UiScript::in_call(lua);
-    let tracked = crate::ui::script::safe_world::with_world(|world| {
+    let tracked = crate::ui_host::script::safe_world::with_world(|world| {
         // Off the world frame there is no kind-2 hit (`0x4fa094` -> `0x4fa147`): the plate hover
         // the last pass's pick left names nobody.
         if let Some(mut plate) = world.get_resource_mut::<crate::units::vplates::PlateHover>() {
@@ -164,7 +164,7 @@ pub(crate) fn world_frame_exit(lua: &mlua::Lua) {
 
 /// A rebuild callback on the unit `guid` (`0x512ab0`): the plate holding it, shown and not fading,
 /// is built again on the guid (`0x512af1`).
-fn refresh_held(ui: &mut crate::ui::script::live::UiEvents, guid: u64) {
+fn refresh_held(ui: &mut crate::ui_host::script::live::UiEvents, guid: u64) {
     ui.write(move |script| script.refresh_unit_tooltip(guid));
 }
 
@@ -173,7 +173,7 @@ fn refresh_held(ui: &mut crate::ui::script::live::UiEvents, guid: u64) {
 /// (`0x512b2a`), then `UNIT_NAME_UPDATE` to every token naming the unit (`0x512b3f`).
 pub(crate) fn unit_name_landed(world: &mut World, guid: u64) {
     if held_unit(world, guid).is_some() {
-        let mut ui = world.resource_mut::<crate::ui::script::live::UiEvents>();
+        let mut ui = world.resource_mut::<crate::ui_host::script::live::UiEvents>();
         ui.write(move |script| script.release_nameplate(guid));
         refresh_held(&mut ui, guid);
         ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
@@ -182,7 +182,7 @@ pub(crate) fn unit_name_landed(world: &mut World, guid: u64) {
 
 /// The unit-name update (`0x512b00`) a type handler runs: a player's chosen title or its
 /// `PLAYER_BYTES_3` byte 2 moved (`0x6cdd87`, registered at `0x6e46ee`, `0x6e4717`).
-pub(crate) fn unit_name_update(ui: &mut crate::ui::script::live::UiEvents, guid: u64) {
+pub(crate) fn unit_name_update(ui: &mut crate::ui_host::script::live::UiEvents, guid: u64) {
     refresh_held(ui, guid);
     ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
 }
@@ -202,7 +202,7 @@ pub(crate) fn creature_landed(world: &mut World, entry: u32) {
         .collect();
     askers.sort_unstable();
     if !askers.is_empty() {
-        let mut ui = world.resource_mut::<crate::ui::script::live::UiEvents>();
+        let mut ui = world.resource_mut::<crate::ui_host::script::live::UiEvents>();
         for guid in askers {
             ui.write(move |script| script.release_nameplate(guid));
             ui.unit_signal(guid, "UNIT_NAME_UPDATE", Vec::new());
@@ -216,20 +216,20 @@ pub(crate) fn creature_landed(world: &mut World, entry: u32) {
         return;
     };
     if held_unit(world, guid).and_then(|s| s.0.object_entry()) == Some(entry) {
-        let mut ui = world.resource_mut::<crate::ui::script::live::UiEvents>();
+        let mut ui = world.resource_mut::<crate::ui_host::script::live::UiEvents>();
         refresh_held(&mut ui, guid);
     }
 }
 
 /// The flags callback's tooltip update (`0x73c545`-`0x73c55f`): `UNIT_FLAG_SKINNABLE` moved.
-pub(crate) fn skinnable_watch(ui: &mut crate::ui::script::live::UiEvents, guid: u64) {
+pub(crate) fn skinnable_watch(ui: &mut crate::ui_host::script::live::UiEvents, guid: u64) {
     refresh_held(ui, guid);
 }
 
 /// The unit `guid`'s `UNIT_FIELD_HEALTH` moved, at the values handler's step: the watcher a plate
 /// holding it registered (`0x6212e5`) sets its bar from the object (`0x61bf10`).
 pub(crate) fn health_watch(
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     guid: u64,
     store: &ObjectStore,
 ) {
@@ -241,7 +241,7 @@ pub(crate) fn health_watch(
 /// A destructible building's `GAMEOBJECT_BYTES_1` byte 3 moved, at the values handler's step: the
 /// watcher the plate registered (`0x626d99`) sets its bar to `byte / 255` (`0x61bf80`).
 pub(crate) fn object_health_watch(
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     guid: u64,
     store: &ObjectStore,
 ) {
@@ -263,7 +263,7 @@ pub(crate) fn corpse_name_landed(world: &mut World, success: bool) {
         return;
     };
     let (held, line) = corpse_plate(world, corpse);
-    crate::ui::script::safe_world::lend(world, |s| {
+    crate::ui_host::script::safe_world::lend(world, |s| {
         s.world_tooltip_corpse(held.then_some(corpse), line.as_deref(), false);
     });
 }
@@ -373,7 +373,7 @@ fn drive_mouseover_tooltip(world: &mut World) {
     if calls.is_empty() {
         return;
     }
-    crate::ui::script::safe_world::lend(world, |script| {
+    crate::ui_host::script::safe_world::lend(world, |script| {
         for call in calls {
             call(script);
         }
@@ -387,7 +387,7 @@ fn plan_mouseover_tooltip(
     hovered_go: Res<HoveredObject>,
     stores: Query<&ObjectStore>,
     // The stored GAMEOBJECT_STATE the lock lines' Action gate reads.
-    anims: Query<&crate::world::go_anim::GoAnim>,
+    anims: Query<&crate::game_world::go_anim::GoAnim>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     names: Res<NameCache>,
     commands: Res<NetCommands>,
@@ -398,7 +398,7 @@ fn plan_mouseover_tooltip(
     player_actions: Res<crate::windows::action::PlayerActions>,
     mut memo: HoverMemo,
     // The meeting stone's area line.
-    areas: Option<Res<crate::world::area::AreaTableRes>>,
+    areas: Option<Res<crate::game_world::area::AreaTableRes>>,
 ) -> PlateCalls {
     let mut calls: PlateCalls = Vec::new();
     let script = &script;
@@ -536,7 +536,7 @@ fn plan_mouseover_tooltip(
         let flags = go_store.map_or(0, |s| s.0.gameobject_flags());
         let flag_locked = flags & GO_FLAG_LOCKED != 0;
         let state = go_store.map_or(benilla_formats::GO_STATE_ACTIVE, |s| {
-            crate::world::go_anim::go_state(anims.get(entity).ok(), s)
+            crate::game_world::go_anim::go_state(anims.get(entity).ok(), s)
         });
         let slots = go_inputs
             .locks

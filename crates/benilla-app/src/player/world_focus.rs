@@ -58,7 +58,7 @@ pub(super) fn publish_view_focus(
     mut focus: ResMut<ViewFocus>,
     mut player: Option<ResMut<Player>>,
     roster: Option<Res<benilla_session::char_select::Roster>>,
-    cinematic: Option<Res<crate::world::cinematic::Cinematic>>,
+    cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
     mut was_flying: Local<bool>,
 ) {
     let entry = roster
@@ -230,7 +230,7 @@ mod tests {
                 world_stale: false,
                 ..Player::default()
             })
-            .insert_resource(crate::world::cinematic::Cinematic::playing_for_test())
+            .insert_resource(crate::game_world::cinematic::Cinematic::playing_for_test())
             .add_systems(Update, publish_view_focus);
         app.update();
 
@@ -255,7 +255,7 @@ mod tests {
                 active: true,
                 ..Player::default()
             })
-            .insert_resource(crate::world::cinematic::Cinematic::playing_for_test())
+            .insert_resource(crate::game_world::cinematic::Cinematic::playing_for_test())
             .add_systems(Update, publish_view_focus);
         app.update();
         assert!(app.world().resource::<Player>().settling);
@@ -283,7 +283,7 @@ mod tests {
                 active: true,
                 ..Player::default()
             })
-            .insert_resource(crate::world::cinematic::Cinematic::default())
+            .insert_resource(crate::game_world::cinematic::Cinematic::default())
             .add_systems(Update, publish_view_focus);
         app.update();
         let p = app.world().resource::<Player>();
@@ -386,7 +386,7 @@ mod tests {
                 active: true,
                 ..Player::default()
             })
-            .insert_resource(crate::world::cinematic::Cinematic::playing_for_test())
+            .insert_resource(crate::game_world::cinematic::Cinematic::playing_for_test())
             .add_systems(Update, publish_view_focus.before(release_post_snap_hold));
         step(&mut app, 1.0, |_| {});
         assert!(settling(&mut app), "the cinematic holds the body");

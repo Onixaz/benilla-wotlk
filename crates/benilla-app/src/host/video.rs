@@ -247,7 +247,7 @@ pub(crate) struct VideoConfig {
     /// `gxFixLag`: the frame waits for the GPU to drain after its present ([`fix_input_lag`]).
     pub(crate) fix_lag: bool,
     /// `gxCursor`: the OS cursor, else the client draws its own over the frame
-    /// ([`crate::ui::cursor`]).
+    /// ([`crate::ui_host::cursor`]).
     pub(crate) hw_cursor: bool,
     /// `windowResizeLock`: the window's border drag is refused (`0x869970`).
     pub(crate) resize_lock: bool,
@@ -768,7 +768,7 @@ impl DisplayLive<'_, '_> {
 }
 
 /// What `GetVideoCaps` (`0x54ee60`) answers. Shaders, trilinear, anisotropy and the hardware
-/// cursor are always there (`crate::ui::cursor` composites the reference's cursors into an OS
+/// cursor are always there (`crate::ui_host::cursor` composites the reference's cursors into an OS
 /// cursor, or draws them itself with `gxCursor` off); slot 5 is the backend constant, 0 as under
 /// OpenGL.
 pub(crate) fn video_caps() -> benilla_ui::script::VideoCaps {
@@ -1293,7 +1293,7 @@ mod tests {
         let mut script = benilla_ui::script::UiScript::new().unwrap();
         script.register_cvars([("gxResolution", "")]);
         let offered = |world: &mut World, script: &mut benilla_ui::script::UiScript| {
-            crate::ui::script::live::lend_world(world, script, |s| {
+            crate::ui_host::script::live::lend_world(world, script, |s| {
                 s.eval::<String>("return table.concat({GetScreenResolutions()}, ' ')")
                     .unwrap()
             })
@@ -1311,7 +1311,7 @@ mod tests {
         assert!(grown.contains("2560x1440"), "read at the call: {grown}");
         // The default window, 1280x720, is no monitor mode: listed as the size in use.
         let (before, after, current) =
-            crate::ui::script::live::lend_world(&mut world, &mut script, |s| {
+            crate::ui_host::script::live::lend_world(&mut world, &mut script, |s| {
                 s.eval::<(i64, i64, String)>(
                     "local n = select('#', GetScreenResolutions()) \
                      SetScreenResolution(n) \

@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use super::routing::TaxiCatalogs;
 use super::TaxiState;
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::action::show_in_turn;
 use benilla_session::net::GuidIndex;
 use benilla_ui::frames::action::errors::UiError;

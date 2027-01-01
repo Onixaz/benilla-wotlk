@@ -1,6 +1,6 @@
 //! The avatar, the camera and their input: free-fly until the server places us, then third-person
 //! control of our body, streamed to the server as the active mover. The cursor is
-//! [`crate::ui::cursor`]'s; this module only hides it for mouselook.
+//! [`crate::ui_host::cursor`]'s; this module only hides it for mouselook.
 //!
 //! As in 1.12, right-drag turns the character, left-drag orbits the camera, both buttons run
 //! forward steering like a right-drag, and the wheel zooms within `cameraDistanceMax`; the
@@ -225,7 +225,7 @@ pub(super) type TransportQuery<'w, 's> = Query<
     (
         &'static Transform,
         &'static benilla_session::net::Guid,
-        Option<&'static crate::world::transport::TransportHull>,
+        Option<&'static crate::game_world::transport::TransportHull>,
         Entity,
         &'static benilla_session::net::ObjectStore,
     ),
@@ -343,7 +343,7 @@ impl Plugin for PlayerPlugin {
             PostUpdate,
             setup::gate_world_camera
                 .in_set(crate::game_loop::RenderStep::Layers)
-                .after(crate::world::cinematic::FadeLayer),
+                .after(crate::game_world::cinematic::FadeLayer),
         )
         // Off in capture mode, where the harness pins the camera, and in world only, so the glue
         // screens keep the cursor and send no movement.

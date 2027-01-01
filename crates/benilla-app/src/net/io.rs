@@ -329,7 +329,7 @@ fn world(
             }
             !canceled()
         };
-        let mut bans = crate::ui::banned_addons::BanList::load();
+        let mut bans = crate::ui_host::banned_addons::BanList::load();
         let mut session = match WorldSession::connect_queued(
             &world_addr,
             &req.user,

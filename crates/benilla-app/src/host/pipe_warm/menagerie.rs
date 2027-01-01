@@ -43,18 +43,18 @@ pub(super) struct WarmLanes<'w> {
     /// For the twin booth's render target and the stand-in textures.
     pub(super) images: ResMut<'w, Assets<Image>>,
     /// For the minimap interior composite's tile material, through its production builder.
-    ui_quads: ResMut<'w, Assets<crate::ui::pass::UiQuadMaterial>>,
+    ui_quads: ResMut<'w, Assets<crate::ui_host::pass::UiQuadMaterial>>,
 }
 
 /// A booth camera and its layer. Booths run `Msaa::Off`, so each model pipeline has a samples=1
 /// twin per projection class: a real booth's Perspective placeholder, and the custom projection its
-/// first bake installs, which the twins ([`crate::ui::portrait::spawn_warm_booth`],
-/// [`crate::ui::portrait::spawn_warm_frame`]) carry.
+/// first bake installs, which the twins ([`crate::ui_host::portrait::spawn_warm_booth`],
+/// [`crate::ui_host::portrait::spawn_warm_frame`]) carry.
 pub(super) type BoothCamQuery<'w, 's> = Query<
     'w,
     's,
     (Entity, &'static bevy::camera::visibility::RenderLayers),
-    With<crate::ui::portrait::BoothCam>,
+    With<crate::ui_host::portrait::BoothCam>,
 >;
 
 /// One material in the world/booth model cross: the flags `model_material` keys its pipeline
@@ -425,8 +425,8 @@ pub(super) fn spawn_menagerie(
     let far_unlit_mats = far_twins_of(materials, &unlit_mats);
     let wall_unlit_mats = wall_twins_of(materials, &unlit_mats);
     // The off-world rig lane: the same cross under `ShadeSel::Rig`, with its cell-scissor
-    // (`anim_slots.w`, the `ui_cell` key) tile clones craft in `ui::models::build_tile`, and the
-    // relit depth-prime twins.
+    // (`anim_slots.w`, the `ui_cell` key) tile clones craft in `ui_host::models::build_tile`, and
+    // the relit depth-prime twins.
     let rig_mats: Vec<Handle<WowModelMaterial>> = rig_lane_variants()
         .iter()
         .map(|v| model_cross_material(v, cache, materials, light, ShadeSel::Rig))
@@ -718,8 +718,8 @@ pub(super) fn spawn_menagerie(
         );
     }
     // The plain-`StandardMaterial` lanes. The fallback cube, drawn while a model streams, goes on
-    // the world camera and the booths but not the tile camera, as `ui::models` has no cube. The
-    // nameplate and raid-mark materials are representatives with their builders' key fields.
+    // the world camera and the booths but not the tile camera, as `ui_host::models` has no cube.
+    // The nameplate and raid-mark materials are representatives with their builders' key fields.
     if let Some(cubes) = lanes.cubes.as_ref() {
         let (cube_mesh, cube_mats) = cubes.warm_parts();
         for mat in cube_mats {
@@ -797,18 +797,18 @@ pub(super) fn spawn_menagerie(
     // rig that never prepares warms nothing.
     let tile_tex = lanes.images.add(Image::default());
     commands.spawn((
-        Mesh2d(meshes.add(crate::ui::pass::tile_quad_mesh())),
+        Mesh2d(meshes.add(crate::ui_host::pass::tile_quad_mesh())),
         MeshMaterial2d(
             lanes
                 .ui_quads
-                .add(crate::ui::pass::UiQuadMaterial::interior_tile(
+                .add(crate::ui_host::pass::UiQuadMaterial::interior_tile(
                     tile_tex,
                     crate::windows::minimap::INTERIOR_TILE_ALPHA_REF,
                 )),
         ),
         // Visible, unlike the paced model rigs: one pipeline, drawn at a negligible scale.
         Transform::from_xyz(0.0, 0.0, 0.0).with_scale(Vec3::splat(0.001)),
-        crate::ui::pass::ui_render_layers(),
+        crate::ui_host::pass::ui_render_layers(),
         WarmRig,
     ));
     count += 1;
@@ -1043,9 +1043,9 @@ mod tests {
     #[test]
     fn every_custom_pipeline_lane_has_a_warm_contributor() {
         // Lanes whose one pipeline compiles covered by construction:
-        // - UiGammaPipeline (`ui::gamma`): one variant keyed on the swapchain format, specialised
-        //   on the first frame, pre-world, and the format never changes.
-        // - UiPassPipeline (`ui::pass_render`): the same, one variant keyed on the UI view's
+        // - UiGammaPipeline (`ui_host::gamma`): one variant keyed on the swapchain format,
+        //   specialised on the first frame, pre-world, and the format never changes.
+        // - UiPassPipeline (`ui_host::pass_render`): the same, one variant keyed on the UI view's
         //   format, specialised on the first frame the stock UI draws (the glue screens).
         // `FfxCombinePipeline` compiles covered the same way (first frame, pre-world, a bake's
         // fixed format; a world view's pair every frame in `prepare_textures`); this mention of

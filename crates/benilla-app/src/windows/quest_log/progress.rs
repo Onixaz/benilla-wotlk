@@ -13,12 +13,12 @@ use benilla_ui::strings::{fill, Arg};
 use bevy::prelude::*;
 
 use super::{QuestExpiries, QuestLog, QuestLogMarks, GO_OBJECTIVE_BIT};
+use crate::game_world::go_templates::GameObjectTemplates;
 use crate::items::Items;
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::NameCache;
 use crate::windows::action::Shown;
-use crate::world::go_templates::GameObjectTemplates;
 #[cfg(test)]
 use benilla_session::net::ClientCommand;
 use benilla_session::net::NetCommands;
@@ -491,7 +491,7 @@ fn announce_notices(world: &mut World) {
                 crate::windows::action::show_at_step(world, &mut vm, "ui_quest_log", shown);
             }
             if let Some(quest_id) = line.watch {
-                crate::ui::script::safe_world::lend_to(world, &mut vm, |s| {
+                crate::ui_host::script::safe_world::lend_to(world, &mut vm, |s| {
                     let index = s.quest_log_index(quest_id);
                     s.fire_event("QUEST_WATCH_UPDATE", vec![ScriptValue::Int(index as i64)]);
                 });

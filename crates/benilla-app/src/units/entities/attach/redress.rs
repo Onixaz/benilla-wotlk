@@ -7,7 +7,7 @@
 use benilla_protocol::EntityKind;
 use bevy::prelude::*;
 
-use crate::ui::portrait::PortraitPart;
+use crate::ui_host::portrait::PortraitPart;
 use benilla_assets::materials::WowModelMaterial;
 use benilla_session::net::ObjectStore;
 use benilla_world::interior::InteriorLit;
@@ -79,7 +79,7 @@ pub(in crate::units::entities) fn redress_player_looks(
         Option<&mut PortraitPart>,
         Has<RenderFade>,
         Has<PendingAppearFade>,
-        Option<&mut crate::ui::portrait::FrameRelit>,
+        Option<&mut crate::ui_host::portrait::FrameRelit>,
     )>,
     stores: Query<&ObjectStore>,
     creatures: Option<Res<Creatures>>,
@@ -278,9 +278,9 @@ pub(in crate::units::entities) fn redress_player_looks(
                 );
                 // A frame's batch takes its frame's light again, over the new material: its
                 // relight is pending once more, as when it was born
-                // (`crate::ui::portrait::batch_marks`), and `crate::ui::portrait::frame_lights`
-                // relights it. A batch with no mark is on a layer of no booth, which the frame's
-                // passes leave alone.
+                // (`crate::ui_host::portrait::batch_marks`), and
+                // `crate::ui_host::portrait::frame_lights` relights it. A batch with no mark is on
+                // a layer of no booth, which the frame's passes leave alone.
                 if let Some(mut relit) = relit {
                     relit.0 = false;
                 }
@@ -785,7 +785,7 @@ mod tests {
             s.app.world_mut().entity_mut(part).insert((
                 layer.clone(),
                 FrameSceneMember,
-                crate::ui::portrait::FrameRelit(true),
+                crate::ui_host::portrait::FrameRelit(true),
             ));
         }
         s.app
@@ -832,7 +832,7 @@ mod tests {
             );
             assert!(e.contains::<FrameSceneMember>());
             assert_eq!(
-                e.get::<crate::ui::portrait::FrameRelit>().map(|r| r.0),
+                e.get::<crate::ui_host::portrait::FrameRelit>().map(|r| r.0),
                 Some(false),
                 "relit by its frame over the new material, standing or revealed"
             );

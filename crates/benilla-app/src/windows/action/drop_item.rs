@@ -51,14 +51,14 @@ fn is_player_store(store: &benilla_session::net::ObjectStore, guid: u64) -> bool
 /// player's or pet's model, its own press.
 pub(crate) fn drop_item_on_unit(world: &mut World) {
     if let Some(target_guid) = world.run_system_cached(clicked_unit).ok().flatten() {
-        crate::ui::script_calls::press_step(world, world_click_unit_leg, target_guid);
+        crate::ui_host::script_calls::press_step(world, world_click_unit_leg, target_guid);
     }
 }
 
 /// `DropItemOnUnit(token)` inside its call (`0x51bdd0`): player auto-equip/trade and pet feed as
 /// its own press, whose edges, packets and clear fire before the verb returns.
 pub(crate) fn drop_on_unit(world: &mut World, token: String) {
-    crate::ui::script_calls::press_step(world, drop_unit_leg, token);
+    crate::ui_host::script_calls::press_step(world, drop_unit_leg, token);
 }
 
 /// The world entry: a click whose press-time pick names a unit.
@@ -145,7 +145,7 @@ impl TradeDropCtx<'_> {
 fn drop_unit_leg(
     In(token): In<String>,
     script: NonSend<benilla_ui::script::UiScript>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     self_q: Query<
         (
             &benilla_session::net::Guid,
@@ -199,7 +199,7 @@ fn drop_unit_leg(
     if is_player_store(target_store, target_guid) {
         if target_guid == self_guid.0 {
             ui.world(|world| {
-                crate::ui::script::safe_world::lend(world, |s| {
+                crate::ui_host::script::safe_world::lend(world, |s| {
                     s.auto_equip_cursor_item();
                 });
             });
@@ -210,7 +210,7 @@ fn drop_unit_leg(
                     .item_facts(item_guid, self_guid.0, &index, &stores)
                     .bound;
                 ui.world(move |world| {
-                    crate::ui::script::safe_world::lend(world, |s| {
+                    crate::ui_host::script::safe_world::lend(world, |s| {
                         s.add_cursor_item_to_trade(bound);
                     });
                 });
@@ -241,7 +241,7 @@ fn drop_unit_leg(
 fn world_click_unit_leg(
     In(target_guid): In<u64>,
     script: NonSend<benilla_ui::script::UiScript>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     self_q: Query<
         (
             &benilla_session::net::Guid,
@@ -306,7 +306,7 @@ fn world_click_unit_leg(
                 let partner = ctx.trade.as_deref().and_then(|t| t.partner());
                 if partner == Some(target_guid) {
                     ui.world(move |world| {
-                        crate::ui::script::safe_world::lend(world, |s| {
+                        crate::ui_host::script::safe_world::lend(world, |s| {
                             s.add_cursor_item_to_trade(bound);
                         });
                     });
@@ -344,7 +344,7 @@ fn try_feed_pet(
     item_guid: u64,
     learned: &super::LearnedAbilities,
     ladder: &mut crate::spell::CastLadder,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
 ) {
     let Some(spell_id) = learned.feed_pet else {
         debug!("DropItemOnUnit — Feed Pet not learned (gate 2); payload kept");
@@ -360,7 +360,7 @@ fn try_feed_pet(
     ladder.press.defer(ui);
     // `ClearCursor(1,1)`, on success only, after the send's events.
     ui.world(|world| {
-        crate::ui::script::safe_world::lend(world, |s| s.clear_cursor_payload());
+        crate::ui_host::script::safe_world::lend(world, |s| s.clear_cursor_payload());
     });
 }
 
@@ -368,7 +368,7 @@ fn try_feed_pet(
 pub(crate) fn drop_on_world_click(world: &mut World) {
     let pick = world.run_system_cached(settled_click).ok().flatten();
     if let Some(pick) = pick {
-        crate::ui::script::safe_world::lend(world, |s| s.world_drop_click(pick));
+        crate::ui_host::script::safe_world::lend(world, |s| s.world_drop_click(pick));
     }
 }
 
@@ -709,7 +709,7 @@ mod tests {
         }
 
         fn lua(&mut self, code: &str) {
-            crate::ui::script::safe_world::lend(self.app.world_mut(), |s| s.run(code))
+            crate::ui_host::script::safe_world::lend(self.app.world_mut(), |s| s.run(code))
                 .unwrap()
                 .unwrap();
         }
@@ -765,7 +765,7 @@ mod tests {
                 .resource::<crate::windows::trade::TradeSession>()
                 .partner()
                 .unwrap();
-            crate::ui::script::safe_world::lend(world, |s| {
+            crate::ui_host::script::safe_world::lend(world, |s| {
                 s.open_trade_partner(partner, use_cursor);
             });
         }

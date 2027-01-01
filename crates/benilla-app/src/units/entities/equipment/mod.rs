@@ -484,7 +484,7 @@ fn held_weapon_point(
     let &(bone, seat) = bones.points.get(&attach_id::HAND_RIGHT)?;
     // The item root hangs unrotated at the hand's seat, so its bind-pose points add to it.
     let at = (0..=4u16).rev().find_map(|id| {
-        crate::ui::portrait::attachment_point(&item.skeleton, &item.attachments, id)
+        crate::ui_host::portrait::attachment_point(&item.skeleton, &item.attachments, id)
     })?;
     Some((bone, seat + at))
 }

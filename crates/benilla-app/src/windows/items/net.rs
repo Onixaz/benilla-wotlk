@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use crate::items::pending_item_ops::PendingItemOps;
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::loot::LootLatch;
 use benilla_session::net::{ObjectStore, SelfPlayer};
 use benilla_ui::frames::items::EquipError;

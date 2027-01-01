@@ -43,7 +43,7 @@ pub(crate) trait CastRefusals {
     }
 }
 
-impl CastRefusals for crate::ui::script::live::UiEvents {
+impl CastRefusals for crate::ui_host::script::live::UiEvents {
     fn refuse(&mut self, fail: CastFail) {
         self.cast_edge(crate::windows::cast::CastBarEdge::Refused { fail, tail: None });
     }
@@ -88,7 +88,7 @@ pub(crate) struct FailNameTables<'w> {
     /// `SpellFocusObject.dbc`, for `0x5e`.
     focus: Option<Res<'w, crate::windows::tradeskill::SpellFocus>>,
     /// `AreaTable.dbc`, for `0x5d`.
-    areas: Option<Res<'w, crate::world::area::AreaTableRes>>,
+    areas: Option<Res<'w, crate::game_world::area::AreaTableRes>>,
     /// `SpellMechanic.dbc`, for `0x8d`.
     mechanics: Option<Res<'w, super::SpellMechanics>>,
     /// `SkillLine.dbc`, for `0x90`.
@@ -553,7 +553,7 @@ pub(crate) fn show_refusal(world: &mut World, fail: CastFail) -> bool {
             seen.0.push((fail.spell_id, reason.clone()));
         }
         let spell = fail.spell_id;
-        match world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+        match world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
             Some(mut ui) => {
                 ui.world(move |world| crate::spell::combat_log::spell_fail(world, spell, reason))
             }
@@ -807,7 +807,7 @@ pub(crate) fn refuse_then_end(world: &mut World, fail: CastFail, caster: u64, ca
         cast_count,
         reason: if quiet { DONT_REPORT } else { fail.reason },
     };
-    match world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    match world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         Some(mut ui) => ui.cast_edge(edge),
         None => crate::windows::cast::apply_edge(world, edge),
     }
@@ -824,7 +824,7 @@ pub(crate) fn take_refusals(world: &mut World) -> Vec<CastFail> {
     if let Some(mut edges) = world.get_resource_mut::<crate::windows::cast::PressEdges>() {
         out.extend(edges.take_refusals());
     }
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         out.extend(ui.take_refusals());
     }
     out

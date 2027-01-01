@@ -74,7 +74,10 @@ pub(crate) fn train_systems(app: &mut App) {
     // frames to run it in.
     app.add_systems(
         Update,
-        (drive.run_if(crate::ui::script::ingame_ui_up), keep_on_top)
+        (
+            drive.run_if(crate::ui_host::script::ingame_ui_up),
+            keep_on_top,
+        )
             .in_set(crate::game_loop::Probe::Act),
     )
     .add_systems(
@@ -149,7 +152,7 @@ fn drive(world: &mut World) {
     train.started = true;
     let (path, chunk) = (train.path.clone(), std::mem::take(&mut train.chunk));
     info!("train: running {path}");
-    let ran = crate::ui::script::safe_world::lend_to(world, &mut script, |s| s.run(&chunk));
+    let ran = crate::ui_host::script::safe_world::lend_to(world, &mut script, |s| s.run(&chunk));
     if let Err(e) = ran {
         error!(
             "train: FATAL — {path}: {}",

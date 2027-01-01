@@ -13,8 +13,8 @@ use bevy::time::Real;
 use bevy::window::{PrimaryWindow, Window};
 
 use super::stats::FrameStats;
-use crate::ui::pass::{UiQuad, UiQuads};
-use crate::ui::text::{layout_text_quads, Justify, UiFontAtlas};
+use crate::ui_host::pass::{UiQuad, UiQuads};
+use crate::ui_host::text::{layout_text_quads, Justify, UiFontAtlas};
 use benilla_ui::text::layout::FontSpec;
 
 // ---- The quad pill, drawn on the player-UI pass. ---------------------------------------------
@@ -115,7 +115,7 @@ pub(super) fn refresh_hud_snapshot(
         windows.single().ok().map(Window::height)
     };
     let claimed = height
-        .and_then(|h| crate::ui::script::safe_world::lend(world, |s| top_centre_claimed(s, h)))
+        .and_then(|h| crate::ui_host::script::safe_world::lend(world, |s| top_centre_claimed(s, h)))
         .unwrap_or(0.0);
     world.resource_mut::<PerfHud>().top_claimed = claimed;
 }
@@ -216,7 +216,7 @@ pub(super) fn pill_quads(
                 wrap: benilla_ui::script::TextWrap::default(),
             },
             // Our own dev overlay: measured off a degenerate rect, then shifted into the pill.
-            crate::ui::text::TextSeat::Exact,
+            crate::ui_host::text::TextSeat::Exact,
         );
         drop(e);
         let bounds = glyphs
@@ -271,7 +271,7 @@ mod tests {
     use super::*;
     use benilla_ui::script::ScriptValue;
 
-    use crate::ui::script::world_state_tests::{harness, push, row};
+    use crate::ui_host::script::world_state_tests::{harness, push, row};
 
     /// Pins [`top_centre_claimed`] against the stock XML. It lives here, not beside the readout,
     /// because a test of a dev instrument belongs in a dev root.

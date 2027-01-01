@@ -18,9 +18,9 @@ use super::{
     damage_state, state_displays, BuildingSets, DestructibleBuilding, DestructibleModel, Rise,
     DESTRUCTIBLE_STATES,
 };
+use crate::game_world::facet_objects::{hides, is_wmo, own_matrix, placed_matrix, WirePosition};
 use crate::host::async_clock::AsyncClock;
 use crate::player::Player;
-use crate::world::facet_objects::{hides, is_wmo, own_matrix, placed_matrix, WirePosition};
 use benilla_session::net::{Guid, NetEntity, ObjectStore};
 
 /// The part of the intact model that is solid at rest while another state rises (`+0x68`), after

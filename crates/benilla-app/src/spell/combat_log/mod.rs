@@ -84,7 +84,7 @@ impl Plugin for CombatLogPlugin {
 }
 
 /// A login clears the log and takes its timestamp base (`0x756bd0` -> `0x7538a0`).
-fn on_login(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::live::UiEvents>) {
+fn on_login(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_host::script::live::UiEvents>) {
     if let SessionEvent::Connected { .. } = ev {
         ui.world(store::reset);
     }
@@ -239,7 +239,7 @@ fn nudge_predicted_health(
 }
 
 /// [`nudge_predicted_health`] queued by a producer, at its step among the events around it.
-fn queue_predicted_health(ui: &mut crate::ui::script::live::UiEvents, guid: u64, delta: i32) {
+fn queue_predicted_health(ui: &mut crate::ui_host::script::live::UiEvents, guid: u64, delta: i32) {
     ui.world(move |world| run_log(world, predicted_health_step, (guid, delta)));
 }
 
@@ -283,7 +283,7 @@ fn on_destroyed_on_death(
 /// `UNIT_SPELLCAST_START` (`0x806961`) and ahead of the rest of the handler; a hidden start logs
 /// nothing (`0x8069c4`).
 pub(crate) fn queue_cast_start(
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     caster: u64,
     spell_id: u32,
     cast_flags: u32,
@@ -311,7 +311,7 @@ pub(crate) struct SpellGoLog {
 /// The go handler's log block (`0x80e9f3`: the cast or proc entry, `0x80ec6c` / `0x80ea21`, then
 /// the misses, `0x80ea7f`), queued by the cast's handler at its step: after the end's
 /// `UNIT_SPELLCAST_SUCCEEDED` (`0x80e763`) and ahead of the visuals and the effect loop.
-pub(crate) fn queue_spell_go(ui: &mut crate::ui::script::live::UiEvents, go: SpellGoLog) {
+pub(crate) fn queue_spell_go(ui: &mut crate::ui_host::script::live::UiEvents, go: SpellGoLog) {
     ui.world(move |world| run_log(world, log_spell_go, go));
 }
 
@@ -473,7 +473,7 @@ pub(crate) fn log_missile_misses(world: &mut World) {
         if let Err(e) = world.run_system_cached_with(missile_missed, m) {
             warn!("combat_log: a missile miss was not logged: {e}");
         }
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
 }
 
@@ -495,7 +495,7 @@ struct Progress<'w, 's> {
     self_guid: Res<'w, SelfGuid>,
     stores: Query<'w, 's, &'static ObjectStore>,
     text: MessageWriter<'w, CombatTextSpawn>,
-    chat: ResMut<'w, crate::ui::script::live::UiEvents>,
+    chat: ResMut<'w, crate::ui_host::script::live::UiEvents>,
 }
 
 fn on_xp_gain(
@@ -525,7 +525,7 @@ fn on_xp_gain(
 fn on_exploration_xp(
     In(ev): In<SessionEvent>,
     mut p: Progress,
-    area_table: Option<Res<crate::world::area::AreaTableRes>>,
+    area_table: Option<Res<crate::game_world::area::AreaTableRes>>,
     exploration_sounds: Option<Res<crate::sound::ExplorationSounds>>,
     mut server_sounds: MessageWriter<ServerSoundMessage>,
 ) {
@@ -543,7 +543,7 @@ fn on_exploration_xp(
     }
 }
 
-fn on_level_up(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::live::UiEvents>) {
+fn on_level_up(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_host::script::live::UiEvents>) {
     if let SessionEvent::LevelUp(lv) = ev {
         progress::level_tutorials(lv.level, &mut ui);
         progress::level_up(lv, &mut ui);

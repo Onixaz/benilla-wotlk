@@ -58,7 +58,7 @@ impl Plugin for LiveFpsPlugin {
         );
         WorldCensus::churn_counters(app);
         // The UI pass's material joins the engine's churn tally.
-        WorldCensus::count_churn::<crate::ui::pass::UiQuadMaterial>(app, "uiquad");
+        WorldCensus::count_churn::<crate::ui_host::pass::UiQuadMaterial>(app, "uiquad");
     }
 }
 
@@ -119,7 +119,7 @@ type ScreenParams<'w, 's> = (
     // Every camera, for `views=`: active views, each its own pass set.
     Query<'w, 's, &'static Camera>,
     // The UI's live texture-identity runs (`ui_batches=`): one draw each in the custom 2D UI lane.
-    Option<Res<'w, crate::ui::pass_render::UiDrawFrame>>,
+    Option<Res<'w, crate::ui_host::pass_render::UiDrawFrame>>,
     // Every view-visible `Mesh3d` by lane (`vis_terrain/model/liquid/other=`); `drawn=` counts
     // model submeshes only, and terrain is one entity per ADT chunk.
     Query<

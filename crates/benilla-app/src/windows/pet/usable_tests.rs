@@ -207,7 +207,7 @@ fn effects(rig: &Rig, sent: Vec<ClientCommand>) -> Vec<&'static str> {
 
 /// `f` on the rig's VM with the world lent, as every call into Lua is.
 fn ui<R>(rig: &mut Rig, f: impl FnOnce(&mut benilla_ui::script::UiScript) -> R) -> R {
-    crate::ui::script::live::with_live_world(rig.app.world_mut(), f).expect("the rig's VM")
+    crate::ui_host::script::live::with_live_world(rig.app.world_mut(), f).expect("the rig's VM")
 }
 
 /// `GetPetActionsUsable()` as the Lua reads it after the feed ran.
@@ -539,7 +539,7 @@ fn with_stock_ui(rig: &mut Rig) {
     let mut script = benilla_ui::script::UiScript::new().expect("a VM");
     script.set_screen_size(1024.0, 768.0);
     // The in-game UI loads on world entry, so a player exists.
-    crate::ui::script::test_ui::load_stock_ui(&mut script);
+    crate::ui_host::script::test_ui::load_stock_ui(&mut script);
     rig.app.world_mut().insert_non_send_resource(script);
     // The stock bar shows only while `UnitIsVisible("pet")` (`PetActionBarFrame.lua`): our summon names the pet (`0x60acd0`), read at the call.
     set_player(
@@ -1320,7 +1320,7 @@ fn a_pet_slot_reads_the_aura_spells_of_the_pet_and_its_target() {
             let held: &[u32] = if holder == Some(guid) { &[MARK] } else { &[] };
             crate::units::unit_auras::set_auras_for_test(world, unit, held);
         }
-        crate::ui::script::live::with_live_world(world, |s| {
+        crate::ui_host::script::live::with_live_world(world, |s| {
             (1..=4)
                 .map(|slot| {
                     s.eval::<bool>(&format!("return GetPetActionSlotUsable({slot}) == 1"))

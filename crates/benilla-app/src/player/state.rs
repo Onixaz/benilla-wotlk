@@ -259,7 +259,7 @@ impl MoverInput {
 pub(crate) struct Player {
     pub(crate) active: bool,
     /// The times our reports' transport blocks carry.
-    pub(crate) transport_clock: crate::world::transport::TransportClock,
+    pub(crate) transport_clock: crate::game_world::transport::TransportClock,
     /// The modes the server has granted our mover.
     pub(super) modes: MoveModes,
     /// Autorun: the reference's input bit `0x1000` at `[MOVE+4]`, flipped by `ToggleAutoRun`. The
@@ -481,8 +481,8 @@ pub(crate) struct Player {
     /// The `splineId` of a vehicle seat's path in progress (echoed in `CMSG_MOVE_SPLINE_DONE`).
     pub(super) ride_spline_id: u32,
     /// Standing on a transport, the mover in its frame: attached on a
-    /// [`crate::world::transport::Transport`] support, kept through deck jumps, detached on world
-    /// ground, in water or when the transport despawns.
+    /// [`crate::game_world::transport::Transport`] support, kept through deck jumps, detached on
+    /// world ground, in water or when the transport despawns.
     pub(super) ride: Option<PlayerRide>,
     /// The vehicle seat our mover is on, whose transport tail every move of ours carries so the
     /// server relays us as a rider.

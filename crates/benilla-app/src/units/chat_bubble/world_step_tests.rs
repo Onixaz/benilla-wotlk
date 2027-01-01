@@ -8,9 +8,9 @@ use benilla_world::rig_anim::RigPose;
 use benilla_world::scene_list::SceneKept;
 
 use super::*;
+use crate::game_world::transport::TransportRider;
 use crate::units::entities::BoneAttach;
 use crate::units::vehicle::{Vehicle, VehicleTables, SEATED};
-use crate::world::transport::TransportRider;
 use benilla_session::net::GuidIndex;
 
 const SPEAKER: u64 = 7;
@@ -23,7 +23,7 @@ fn step_app() -> (App, Entity) {
         .init_resource::<Bubbles>()
         .init_resource::<BubblesActive>()
         .init_resource::<VPlates>()
-        .init_resource::<crate::ui::script::WorldUiShown>()
+        .init_resource::<crate::ui_host::script::WorldUiShown>()
         .init_resource::<GuidIndex>()
         .init_resource::<VehicleTables>()
         .init_resource::<Time<Real>>()
@@ -201,7 +201,7 @@ fn a_loading_model_holds_the_bubble() {
 fn a_hidden_interface_hides_the_bubble_and_its_fade_runs_on() {
     let (mut app, speaker) = step_app();
     let visible = |app: &mut App, on: bool| {
-        app.insert_resource(crate::ui::script::WorldUiShown(on));
+        app.insert_resource(crate::ui_host::script::WorldUiShown(on));
     };
     let shown = |app: &App| app.world().resource::<Bubbles>().live[&SPEAKER].shown;
     say(&mut app);

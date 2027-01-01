@@ -20,7 +20,7 @@ use benilla_ui::script::{
 
 use crate::host::chr_classes::ChrClassTable;
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::NameCache;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfGuid, SelfPlayer};
 
@@ -132,18 +132,18 @@ fn on_invalidate_player(In(ev): In<SessionEvent>, mut ui: ResMut<UiEvents>) {
 /// The world entry's calendar part (`0x528285` -> `0x5be2a0`), after the dungeon finder's and the
 /// arena teams'.
 pub(crate) fn enter_world(world: &mut World) {
-    crate::ui::script::safe_world::lend(world, |s| s.calendar_enter_world());
+    crate::ui_host::script::safe_world::lend(world, |s| s.calendar_enter_world());
 }
 
 /// The player's own guild change's calendar step (`0x6df7f1` -> `0x5c0f40`).
 pub(crate) fn guild_changed(world: &mut World, in_guild: bool) {
-    crate::ui::script::safe_world::lend(world, |s| s.calendar_guild_changed(in_guild));
+    crate::ui_host::script::safe_world::lend(world, |s| s.calendar_guild_changed(in_guild));
 }
 
 /// A complaint result for an event (reason 12): the calendar's `COMPLAINT_ADDED` error, in the
 /// handler's step (`0x6e3ebd`).
 pub(crate) fn complaint_added(world: &mut World) {
-    crate::ui::script::safe_world::lend(world, |s| s.calendar_complaint_added());
+    crate::ui_host::script::safe_world::lend(world, |s| s.calendar_complaint_added());
 }
 
 /// A player's name answer: the calendar's callbacks on the record (`0x5b78d0`, `0x5f1b10`) run in
@@ -174,7 +174,7 @@ pub(crate) fn name_landed(world: &mut World, guid: u64) {
         .ok()
         .flatten();
     if let Some(name) = named {
-        crate::ui::script::safe_world::lend(world, |s| {
+        crate::ui_host::script::safe_world::lend(world, |s| {
             s.set_calendar_names(HashMap::from([(guid, name)]))
         });
     }

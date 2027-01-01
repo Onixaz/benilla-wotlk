@@ -257,7 +257,8 @@ pub(crate) fn cancel_records(
         }
         let unit_present = crate::windows::action::refusal_unit_present(world, unit);
         if record.item.is_some() && record.caster != 0 {
-            if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+            if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>()
+            {
                 ui.cast_edge(crate::windows::cast::CastBarEdge::CastItemCancelled(
                     record.caster,
                 ));
@@ -286,7 +287,7 @@ pub(crate) fn cancel_records(
                 seq,
             });
         }
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
             if unit_present {
                 // The end names the cancelled record's own spell and count (`0x7fee19`, `0x7fee2c`).
                 ui.cast_edge(crate::windows::cast::CastBarEdge::Failed {
@@ -697,7 +698,7 @@ pub(crate) fn auto_repeat_finish(world: &mut World) {
     if !stop {
         return;
     }
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         ui.fire("STOP_AUTOREPEAT_SPELL", Vec::new());
         ui.cast_edge(crate::windows::cast::CastBarEdge::AutoRepeatMeleeLeave);
     }
@@ -724,7 +725,7 @@ pub(crate) fn cancel_auto_repeat_records_and_tail(
 }
 
 fn schedule_auto_repeat_finish(world: &mut World) {
-    match world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    match world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         Some(mut ui) => ui.cast_edge(crate::windows::cast::CastBarEdge::AutoRepeatFinish),
         None => auto_repeat_finish(world),
     }
@@ -747,14 +748,14 @@ fn begin_auto_repeat_cancel(active: &mut AutoRepeatActive) -> Option<u32> {
 /// `World` lent; a world with no event queue runs them in place.
 fn finish_auto_repeat_cancel(world: &mut World, spell_id: u32, except: Option<(u32, u8)>) {
     if world
-        .get_resource::<crate::ui::script::live::UiEvents>()
+        .get_resource::<crate::ui_host::script::live::UiEvents>()
         .is_some()
     {
-        if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+        if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
             ui.cast_edge(crate::windows::cast::CastBarEdge::AutoRepeatRecords { spell_id, except });
             ui.cast_edge(crate::windows::cast::CastBarEdge::AutoRepeatFinish);
         }
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
         return;
     }
     cancel_auto_repeat_records_started(world, spell_id, except);
@@ -840,7 +841,7 @@ enum CancelBy {
 }
 
 /// What the cancels read and write: the move verbs' and the Esc cancel, each a script call
-/// (`SpellStopCasting`) and lands in call order ([`crate::ui::script_calls`]).
+/// (`SpellStopCasting`) and lands in call order ([`crate::ui_host::script_calls`]).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct SelfCancel<'w, 's> {
     pending: ResMut<'w, PendingCast>,
@@ -1303,7 +1304,7 @@ mod tests {
             world.insert_resource(spells());
             world.init_resource::<GuidIndex>();
             world.init_resource::<PendingCast>();
-            world.init_resource::<crate::ui::script::live::UiEvents>();
+            world.init_resource::<crate::ui_host::script::live::UiEvents>();
             world.insert_resource(crate::windows::pet::PetList(head.to_vec()));
             let pet = world.spawn((
                 Casting {
@@ -1347,7 +1348,7 @@ mod tests {
             assert!(world.get::<Casting>(pet).is_none());
             assert_eq!(
                 world
-                    .resource::<crate::ui::script::live::UiEvents>()
+                    .resource::<crate::ui_host::script::live::UiEvents>()
                     .cast_edges(),
                 [
                     crate::windows::cast::CastBarEdge::Failed {
@@ -1576,7 +1577,7 @@ mod tests {
 
         /// `SpellStopCasting()` with the world lent, as the press asks it.
         fn stop_casting(app: &mut App) -> Option<i64> {
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.eval::<Option<i64>>("return SpellStopCasting()")
             })
             .expect("a VM")
@@ -1599,9 +1600,9 @@ mod tests {
             let (tx, rx) = crossbeam_channel::unbounded();
             let mut app = App::new();
             app.add_message::<CastEvent>()
-                .init_resource::<crate::ui::script::live::UiEvents>()
+                .init_resource::<crate::ui_host::script::live::UiEvents>()
                 .init_resource::<crate::windows::cast::PressEdges>()
-                .init_resource::<crate::ui::script::UiClock>()
+                .init_resource::<crate::ui_host::script::UiClock>()
                 .insert_resource(running_cast())
                 .init_resource::<crate::units::names::NameCache>()
                 .init_resource::<PendingCast>()
@@ -1815,14 +1816,15 @@ mod tests {
                 .unwrap();
         }
 
-        /// Apply the `SpellStopCasting()` calls the VM queued, as `crate::ui::script_calls` does.
+        /// Apply the `SpellStopCasting()` calls the VM queued, as `crate::ui_host::script_calls`
+        /// does.
         fn apply_stops(app: &mut App) {
             app.world_mut()
                 .run_system_once(
                     |mut script: NonSendMut<UiScript>,
                      mut cancel: SelfCancel,
-                     mut ui: ResMut<crate::ui::script::live::UiEvents>| {
-                        crate::ui::script_calls::in_call_order(&mut script, |_, call| {
+                     mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
+                        crate::ui_host::script_calls::in_call_order(&mut script, |_, call| {
                             if call == ScriptCall::SpellStopCasting {
                                 cancel.stop_casting();
                                 // The cancel's edges, queued in turn as the call returns (`0x806200`).
@@ -1832,7 +1834,7 @@ mod tests {
                     },
                 )
                 .unwrap();
-            crate::ui::script::live::fire_handler_events(app.world_mut());
+            crate::ui_host::script::live::fire_handler_events(app.world_mut());
         }
 
         #[test]

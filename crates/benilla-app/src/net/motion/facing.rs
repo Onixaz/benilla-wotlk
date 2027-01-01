@@ -13,7 +13,7 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_protocol::{EntityKind, MonsterMoveFacing};
 use bevy::prelude::*;
 
-use crate::world::transport::TransportRider;
+use crate::game_world::transport::TransportRider;
 
 use super::{yaw_of, RemoteMotion, Spline};
 use crate::target::UNIT_FLAG_POSSESSED;
@@ -501,7 +501,7 @@ pub(crate) fn drive_display_facing(
             Entity,
             &NetEntity,
             &ObjectStore,
-            Option<&crate::world::transport::TransportRider>,
+            Option<&crate::game_world::transport::TransportRider>,
             Option<&crate::units::creature_anim::Engaged>,
             Has<crate::units::vehicle::Passenger>,
             Option<&Casting>,
@@ -518,7 +518,7 @@ pub(crate) fn drive_display_facing(
     >,
     self_q: Query<Entity, With<SelfPlayer>>,
     (decks, seats, kinds, spells): (
-        Query<(), With<crate::world::transport::Transport>>,
+        Query<(), With<crate::game_world::transport::Transport>>,
         crate::units::vehicle::SeatTurns,
         Query<&NetEntity>,
         Option<Res<crate::windows::action::Spells>>,
@@ -1408,7 +1408,7 @@ mod tests {
         let deck = app
             .world_mut()
             .spawn((
-                crate::world::transport::Transport::parked(),
+                crate::game_world::transport::Transport::parked(),
                 Transform::default(),
             ))
             .id();
@@ -1426,7 +1426,7 @@ mod tests {
                 },
                 ObjectStore::default(),
                 Transform::default(),
-                crate::world::transport::TransportRider {
+                crate::game_world::transport::TransportRider {
                     transport_guid: DECK,
                     local_pos: [0.0; 3],
                     local_orientation: 0.0,
@@ -1562,7 +1562,7 @@ mod tests {
                         seat: 0,
                         state: crate::units::vehicle::SEATED,
                     },
-                    crate::world::transport::TransportRider {
+                    crate::game_world::transport::TransportRider {
                         transport_guid: CART,
                         local_pos: [0.0; 3],
                         local_orientation: 0.25,

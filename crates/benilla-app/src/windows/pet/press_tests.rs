@@ -189,7 +189,7 @@ pub(super) fn rig(
     let mut vm = listening_vm();
     vm.set_now(10.0);
     world.insert_non_send_resource(vm);
-    world.insert_resource(crate::ui::script::UiClock { ui_now: 10.0 });
+    world.insert_resource(crate::ui_host::script::UiClock { ui_now: 10.0 });
     // No pet feed is left: the bar's and the book's events fire where they land.
     let feed = Schedule::default();
     let mut rig = Rig {
@@ -243,26 +243,27 @@ impl Rig {
     ) -> super::PetCast {
         let mut f = Some(f);
         let world = self.app.world_mut();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         let out = world
             .run_system_once(
-                move |mut ui: ResMut<crate::ui::script::live::UiEvents>, mut press: PetPress| {
+                move |mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
+                      mut press: PetPress| {
                     let f = f.take().expect("one run");
-                    crate::ui::script_calls::pet_press(
+                    crate::ui_host::script_calls::pet_press(
                         &mut press,
-                        &mut crate::ui::script_calls::StepSink(&mut ui),
+                        &mut crate::ui_host::script_calls::StepSink(&mut ui),
                         f,
                     )
                 },
             )
             .expect("the press applies as a one-shot system");
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
         out
     }
 
     /// `GetPetActionsUsable()` at the call, the world lent.
     pub(super) fn actions_usable(&mut self) -> bool {
-        crate::ui::script::live::with_live_world(self.app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(self.app.world_mut(), |s| {
             s.eval::<bool>("return GetPetActionsUsable() == 1").unwrap()
         })
         .expect("the rig's VM")
@@ -275,7 +276,7 @@ impl Rig {
 
     /// `GetPetActionCooldown(slot)` at the call, the world lent: `(start, duration, enable)`.
     pub(super) fn cooldown(&mut self, slot: u32) -> (f64, f64, i32) {
-        crate::ui::script::live::with_live_world(self.app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(self.app.world_mut(), |s| {
             s.eval(&format!("return GetPetActionCooldown({slot})"))
                 .unwrap()
         })

@@ -19,7 +19,7 @@ pub(super) fn xp_gain(
     me: Option<Entity>,
     line: XpLine,
     text: &mut MessageWriter<CombatTextSpawn>,
-    chat_log: &mut crate::ui::script::live::UiEvents,
+    chat_log: &mut crate::ui_host::script::live::UiEvents,
 ) {
     if let (Some(me), false) = (me, matches!(line, XpLine::Loss { .. })) {
         text.write(CombatTextSpawn {
@@ -92,13 +92,13 @@ pub(super) fn xp_line(
 /// the XP arrives separately as `SMSG_LOG_XPGAIN`.
 pub(super) fn exploration_xp(
     x: ExplorationXp,
-    area_table: Option<&crate::world::area::AreaTableRes>,
+    area_table: Option<&crate::game_world::area::AreaTableRes>,
     sounds: Option<&crate::sound::ExplorationSounds>,
     index: &GuidIndex,
     self_guid: &SelfGuid,
     stores: &Query<&ObjectStore>,
     sound_out: &mut MessageWriter<benilla_session::net::ServerSoundMessage>,
-    chat_log: &mut crate::ui::script::live::UiEvents,
+    chat_log: &mut crate::ui_host::script::live::UiEvents,
 ) {
     let Some(name) = area_table.and_then(|t| t.0.name(x.area_id)) else {
         warn!(
@@ -144,7 +144,7 @@ fn exploration_line_xp(xp: u32, player_flags: Option<u32>) -> u32 {
 }
 
 /// `SMSG_LEVELUP_INFO`'s level-gated tutorials, ahead of its event.
-pub(super) fn level_tutorials(level: u32, ui: &mut crate::ui::script::live::UiEvents) {
+pub(super) fn level_tutorials(level: u32, ui: &mut crate::ui_host::script::live::UiEvents) {
     for id in crate::windows::tutorial::level_triggers(level) {
         crate::windows::tutorial::queue_trigger(ui, id);
     }
@@ -154,7 +154,7 @@ pub(super) fn level_tutorials(level: u32, ui: &mut crate::ui::script::live::UiEv
 /// (`0x6e3691`), whatever the level field does: its nine `%d`s are the level, health, the first
 /// power gain, a talent point at level 10 or more, then the five stats. Stock `ChatFrame_OnEvent`
 /// prints the block from the event. The ding's visual rides the `UNIT_FIELD_LEVEL` change watcher.
-pub(super) fn level_up(l: LevelUpInfo, ui: &mut crate::ui::script::live::UiEvents) {
+pub(super) fn level_up(l: LevelUpInfo, ui: &mut crate::ui_host::script::live::UiEvents) {
     let args = [
         l.level as i32,
         l.health,
@@ -176,7 +176,7 @@ mod tests {
     /// order: level, health, the first power gain, the talent point from 10, the five stats.
     #[test]
     fn a_level_up_raises_its_event_in_the_handler() {
-        let mut ui = crate::ui::script::live::UiEvents::default();
+        let mut ui = crate::ui_host::script::live::UiEvents::default();
         let ding = |level| LevelUpInfo {
             level,
             health: 22,

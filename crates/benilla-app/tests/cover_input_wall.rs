@@ -42,7 +42,7 @@ const VERDICTS: &[(&str, Verdict)] = &[
     ),
     (
         "WindowFocused",
-        Open("alt-tab bookkeeping; `ui/cursor.rs` re-asserts the hardware cursor on the focus edge"),
+        Open("alt-tab bookkeeping; `ui_host/cursor.rs` re-asserts the hardware cursor on focus"),
     ),
     (
         "KeyboardFocusLost",

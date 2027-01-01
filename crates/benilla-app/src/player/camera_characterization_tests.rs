@@ -12,7 +12,7 @@ use bevy::window::{PrimaryWindow, WindowResized, WindowScaleFactorChanged};
 
 use crate::game_loop::{PaintStep, PostPaint};
 use crate::game_plugins::schedule_tests::{census, headless_client, SyncPoints};
-use crate::ui::script::characterization_tests::Rig;
+use crate::ui_host::script::characterization_tests::Rig;
 use benilla_world::view::{WorldCamera, CAM_FOVY};
 
 /// The rig's character.
@@ -198,7 +198,7 @@ fn nearclip_never_moves_the_near_plane() {
     };
     assert_eq!(frame(&mut rig).0.near, 0.2);
     for value in ["0.3", "0.05", "9"] {
-        crate::ui::script::live::with_live_world(rig.app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(rig.app.world_mut(), |s| {
             s.run(&format!(
                 r#"SetCVar("nearclip", "{value}"); assert(GetCVar("nearclip") == "{value}")"#
             ))
@@ -299,7 +299,7 @@ fn a_model_panes_camera_follows_the_window_in_its_frame() {
     let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
         return;
     };
-    crate::ui::script::live::with_live_world(rig.app.world_mut(), |s| {
+    crate::ui_host::script::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(r#"ToggleCharacter("PaperDollFrame")"#)
     })
     .expect("a VM")
@@ -315,7 +315,7 @@ fn the_glue_scenes_camera_follows_the_window_in_its_frame() {
         return;
     };
     rig.run(2);
-    crate::ui::script::live::with_live_world(rig.app.world_mut(), |s| {
+    crate::ui_host::script::live::with_live_world(rig.app.world_mut(), |s| {
         s.run(r#"SetGlueScreen("login")"#)
     })
     .expect("a VM")
@@ -365,8 +365,8 @@ fn the_world_camera_is_set_behind_its_seat_and_ahead_of_the_scenes_culls() {
     for writer in [
         "::player::controller::seat",
         "::player::camera_shake::apply_camera_shake",
-        "::world::cinematic::drive",
-        "::ui::world_backdrop::world_frame::size_world_view",
+        "::game_world::cinematic::drive",
+        "::ui_host::world_backdrop::world_frame::size_world_view",
     ] {
         assert!(
             before(&update, writer, "::camera_step::set_world_camera"),
@@ -376,7 +376,7 @@ fn the_world_camera_is_set_behind_its_seat_and_ahead_of_the_scenes_culls() {
     // The world's rect is on the camera ahead of its own trace (`0x605c34`).
     assert!(before(
         &update,
-        "::ui::world_backdrop::world_frame::size_world_view",
+        "::ui_host::world_backdrop::world_frame::size_world_view",
         "::player::controller::seat"
     ));
     // The world update's readers of the camera follow it.
@@ -393,7 +393,7 @@ fn the_world_camera_is_set_behind_its_seat_and_ahead_of_the_scenes_culls() {
         "::scene_draw::world_view::fill_world_views",
     ] {
         for step in [
-            "::ui::world_backdrop::retarget_world_camera",
+            "::ui_host::world_backdrop::retarget_world_camera",
             "::camera_step::set_window_views",
         ] {
             assert!(before(&post, step, cull), "{step} ahead of {cull}");

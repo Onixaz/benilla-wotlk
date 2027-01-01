@@ -171,7 +171,7 @@ fn pet_bar(world: &mut World, id: u64) {
 
 /// `GetSpellInfo`'s cast time from `book`.
 fn info_ms(world: &mut World, book: &str) -> f64 {
-    crate::ui::script::live::with_live_world(world, |s| {
+    crate::ui_host::script::live::with_live_world(world, |s| {
         s.eval::<f64>(&format!("return (select(7, GetSpellInfo(1, '{book}')))"))
             .expect("the verb")
     })
@@ -180,7 +180,7 @@ fn info_ms(world: &mut World, book: &str) -> f64 {
 
 /// The spell plate's cast line from `book`, its last.
 fn plate(world: &mut World, book: &str) -> String {
-    let lines = crate::ui::script::live::with_live_world(world, |s| {
+    let lines = crate::ui_host::script::live::with_live_world(world, |s| {
         s.eval::<String>(&format!("return Plate('{book}')"))
             .expect("the plate")
     })
@@ -194,7 +194,7 @@ fn both(world: &mut World, book: &str) -> (f64, String) {
 
 /// A `SetTalent` plate's lines, `|`-joined.
 fn talent_plate_lines(world: &mut World, inspect: bool, pet: bool) -> String {
-    crate::ui::script::live::with_live_world(world, |s| {
+    crate::ui_host::script::live::with_live_world(world, |s| {
         s.eval::<String>(&format!("return TalentPlate({inspect}, {pet})"))
             .expect("the talent plate")
     })

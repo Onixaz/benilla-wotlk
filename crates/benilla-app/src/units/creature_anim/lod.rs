@@ -21,7 +21,7 @@ use benilla_world::model_fade::ParentModel;
 use benilla_world::rig_anim::{AnimParked, RigPose};
 use benilla_world::scene_list::{DetachedModel, SceneAnimLinked};
 
-use crate::ui::portrait::StageRig;
+use crate::ui_host::portrait::StageRig;
 use benilla_world::view::WorldCamera;
 
 /// Time unset before a rig takes the marker. Its pose stops at once, as 12340 unlinks a stopped model
@@ -598,8 +598,8 @@ mod tests {
                 let mut entity = app.world_mut().entity_mut(body);
                 if !unit {
                     entity.remove::<AnimDriver>();
-                    entity.insert(crate::world::go_anim::GoAnim::seen_in(
-                        crate::world::go_anim::GO_STATE_READY,
+                    entity.insert(crate::game_world::go_anim::GoAnim::seen_in(
+                        crate::game_world::go_anim::GO_STATE_READY,
                     ));
                 }
                 let mut anims = entity.get_mut::<ModelAnimations>().unwrap();
@@ -638,7 +638,7 @@ mod tests {
         let (stage, _) = spawn_rig(&mut app, Vec3::Z * 50.0); // behind the camera, like any stage
         app.world_mut()
             .entity_mut(stage)
-            .insert(crate::ui::portrait::StageRig);
+            .insert(crate::ui_host::portrait::StageRig);
         app.update();
         advance(&mut app, PARK_AFTER_SECS + 0.2, 4);
         assert!(

@@ -49,7 +49,7 @@ use benilla_ui::script::{
 };
 
 use super::edit::zone_bit;
-use crate::ui::script::VmMemo;
+use crate::ui_host::script::VmMemo;
 use benilla_session::net::{ClientCommand, NetCommands};
 
 /// Whether this VM restored the file, which is also what owes the shutdown a write: a VM that
@@ -487,7 +487,7 @@ pub(crate) fn restore_chat_looks(world: &mut World, script: &mut UiScript) {
         super::recruitment::update_guild_status(world, script);
     }
     // The events read the client through the lent `World`.
-    crate::ui::script::live::lend_world(world, script, |script| {
+    crate::ui_host::script::live::lend_world(world, script, |script| {
         script.set_chat_colors(parsed.colors);
         script.set_chat_window_looks(parsed.looks);
         // `UPDATE_CHAT_WINDOWS` once, then `UPDATE_CHAT_COLOR` for every registry entry, file or
@@ -985,15 +985,15 @@ POSITION "
         );
 
         let mut world = World::new();
-        world.init_resource::<crate::ui::script::AddOnIdentity>();
+        world.init_resource::<crate::ui_host::script::AddOnIdentity>();
         world.init_resource::<crate::windows::minimap::MinimapZoom>();
-        world.init_resource::<crate::ui::script::ReloadUiPending>();
+        world.init_resource::<crate::ui_host::script::ReloadUiPending>();
         world.init_resource::<super::super::edit::ChannelState>();
         world.init_resource::<ChatWindowFile>();
         let path = ready_chat_slot(&mut world, &tmp);
-        crate::ui::script::setup_script(&mut world);
+        crate::ui_host::script::setup_script(&mut world);
         world.insert_resource(probe_roster("Reloadprobe"));
-        crate::ui::script::load_ingame_ui_on_world_entry(&mut world);
+        crate::ui_host::script::load_ingame_ui_on_world_entry(&mut world);
 
         world
             .non_send_resource_mut::<UiScript>()
@@ -1004,8 +1004,10 @@ POSITION "
         world.insert_resource(State::new(
             benilla_session::char_select::ClientState::InWorld,
         ));
-        world.resource_mut::<crate::ui::script::ReloadUiPending>().0 = true;
-        crate::ui::script::run_pending_reload(&mut world);
+        world
+            .resource_mut::<crate::ui_host::script::ReloadUiPending>()
+            .0 = true;
+        crate::ui_host::script::run_pending_reload(&mut world);
 
         let on_disk = std::fs::read_to_string(&path).expect("the shutdown wrote the file");
         assert!(
@@ -1093,15 +1095,15 @@ POSITION "
              Kicked\nSilent\nEND\n\nZONECHANNELS 3\n\nEND\n";
         std::fs::write(&path, file).expect("seed the file");
 
-        world.init_resource::<crate::ui::script::AddOnIdentity>();
+        world.init_resource::<crate::ui_host::script::AddOnIdentity>();
         world.init_resource::<crate::windows::minimap::MinimapZoom>();
-        world.init_resource::<crate::ui::script::ReloadUiPending>();
+        world.init_resource::<crate::ui_host::script::ReloadUiPending>();
         world.init_resource::<super::super::edit::ChannelState>();
         world.init_resource::<super::super::channels::ZoneChannelWalk>();
         world.init_resource::<ChatWindowFile>();
-        crate::ui::script::setup_script(&mut world);
+        crate::ui_host::script::setup_script(&mut world);
         world.insert_resource(roster);
-        crate::ui::script::load_ingame_ui_on_world_entry(&mut world);
+        crate::ui_host::script::load_ingame_ui_on_world_entry(&mut world);
 
         // A temporary join, then the server's answers through the real feed arm.
         world.resource_scope(
@@ -1133,7 +1135,7 @@ POSITION "
                 }
             },
         );
-        crate::ui::script::end_ui_session(&mut world);
+        crate::ui_host::script::end_ui_session(&mut world);
 
         let on_disk = std::fs::read_to_string(&path).expect("the shutdown wrote the file");
         // `Silent`'s join is unanswered, its record still in state 1; a custom record keeps the

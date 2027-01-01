@@ -49,7 +49,7 @@ impl Plugin for UiReputationPlugin {
             // the list (`0x529160`: `0x528f00`, then `0x5d14f0` at `0x5291b3`).
             .add_systems(
                 OnExit(ClientState::InWorld),
-                shutdown.after(crate::ui::script::end_ui_session),
+                shutdown.after(crate::ui_host::script::end_ui_session),
             )
             .net_handler(K::Reputations, on_initialize_factions)
             .net_handler(K::ReputationDelta, on_standing)
@@ -371,14 +371,16 @@ fn reask_quest_status(world: &mut World) {
 /// The bindings' access over the lent `World`: the list and the store straight off the `World`,
 /// apart from the live view, whose other readers hold the store.
 pub(crate) fn live_access(f: &mut dyn FnMut(&mut FactionList, &mut dyn FactionTable)) -> bool {
-    crate::ui::script::safe_world::with_world(|w| with_table(w, |list, t| f(list, t)))
+    crate::ui_host::script::safe_world::with_world(|w| with_table(w, |list, t| f(list, t)))
         .flatten()
         .is_some()
 }
 
 /// `UPDATE_FACTION` raised at its step, with the `World` lent.
 fn update_faction(world: &mut World) {
-    crate::ui::script::live::with_live_world(world, |s| s.fire_event("UPDATE_FACTION", vec![]));
+    crate::ui_host::script::live::with_live_world(world, |s| {
+        s.fire_event("UPDATE_FACTION", vec![])
+    });
 }
 
 /// The faction sort (`0x5d1880`) and the `UPDATE_FACTION` it ends with (`0x5d1bfa`).
@@ -548,7 +550,9 @@ fn add_visible(world: &mut World, list_id: u32) -> bool {
 /// `0x74d480`), before the handler's rank line, sort and `UPDATE_FACTION`.
 fn faction_combat_text(world: &mut World, text: crate::windows::unit::CombatText) {
     let args = text.into_args();
-    crate::ui::script::live::with_live_world(world, |s| s.fire_event("COMBAT_TEXT_UPDATE", args));
+    crate::ui_host::script::live::with_live_world(world, |s| {
+        s.fire_event("COMBAT_TEXT_UPDATE", args)
+    });
 }
 
 /// The rank-up effect on our player (`0x5d22cc`-`0x5d2319`).
@@ -678,7 +682,7 @@ fn on_standing(In(ev): In<SessionEvent>, world: &mut World) {
     // The quest log's update with argument 0 queues its signal alone (`0x5d22a1`, `0x5e6952`).
     if quests_owed {
         if let Some(mut signals) =
-            world.get_non_send_resource_mut::<crate::ui::script::live::UniqueSignals>()
+            world.get_non_send_resource_mut::<crate::ui_host::script::live::UniqueSignals>()
         {
             signals.unique_signal("QUEST_LOG_UPDATE");
         }
@@ -695,7 +699,7 @@ fn on_standing(In(ev): In<SessionEvent>, world: &mut World) {
     // Tutorial 15 for a player of level 10 or more (`0x5d2328`, `0x5d2333`).
     if level.is_some_and(|l| l >= 10) {
         crate::windows::tutorial::trigger_at_step(world, 15);
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
     // `UPDATE_FACTION` closes the handler (`0x5d2342`).
     update_faction(world);

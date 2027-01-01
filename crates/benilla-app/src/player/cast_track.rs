@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use crate::ui::script_calls::step_ran;
+use crate::ui_host::script_calls::step_ran;
 use benilla_session::net::{GuidIndex, ObjectStore, SelfPlayer};
 
 use super::approach::{Approach, AutoMove};

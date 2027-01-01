@@ -7,8 +7,8 @@
 use bevy::prelude::*;
 
 use super::probes::ProbeClock;
+use crate::game_world::transport::{Transport, TransportAnchor};
 use crate::player::Player;
-use crate::world::transport::{Transport, TransportAnchor};
 use benilla_session::net::{ClientCommand, Guid, SelfPlayer};
 use benilla_world::world_map::CurrentMap;
 

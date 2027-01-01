@@ -1,5 +1,6 @@
 //! The always-up world-state readout behind stock `WorldStateFrame.xml`: joins the rows
-//! `WorldStateUI.dbc` displays with the states the server sent ([`crate::world::world_state`]).
+//! `WorldStateUI.dbc` displays with the states the server sent
+//! ([`crate::game_world::world_state`]).
 //!
 //! The list builder (`0x5487d0`) walks the whole DBC and admits a row when:
 //! 1. `MapID` is -1 or the scope's map;
@@ -17,8 +18,8 @@ use benilla_ui::script::WorldStateUiView;
 
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 
+use crate::game_world::world_state::WorldStates;
 use crate::windows::notices::UiClock;
-use crate::world::world_state::WorldStates;
 
 /// The shared `WorldStateUI.dbc` catalog; absent, the readout is empty.
 #[derive(Resource)]
@@ -40,9 +41,9 @@ fn load_world_state_ui(mut commands: Commands, assets: Option<Res<WorldAssets>>)
 }
 
 /// Expands a `WorldStateUI` label (`0x5770d0`), a different expander from
-/// [`crate::ui::npc_text`]'s, sharing only the world-state getter. `%<digits>W|w` prints the state
-/// `%d`, `%<digits>K|k` the countdown to it ([`countdown`]); any other `%` emits a literal `%`,
-/// consumes its digits and leaves the next character as text. Output is truncated at the
+/// [`crate::ui_host::npc_text`]'s, sharing only the world-state getter. `%<digits>W|w` prints the
+/// state `%d`, `%<digits>K|k` the countdown to it ([`countdown`]); any other `%` emits a literal
+/// `%`, consumes its digits and leaves the next character as text. Output is truncated at the
 /// reference's 256-byte limit.
 fn expand(text: &str, states: &WorldStates, ui_time: i32) -> String {
     /// The `strncat` bound: the reference expander's caller passes `0x100`.
@@ -221,7 +222,7 @@ pub(crate) struct WorldStateUiPlugin;
 impl Plugin for WorldStateUiPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, load_world_state_ui.after(AssetSet::Open));
-        crate::world::outdoor_pvp::register(app);
+        crate::game_world::outdoor_pvp::register(app);
     }
 }
 

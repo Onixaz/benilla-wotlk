@@ -46,6 +46,7 @@ mod player;
 mod run_mode;
 mod shaders;
 
+mod game_world;
 mod glue;
 mod host;
 /// Where "the client is going down" is observed, in `Last`; every system that persists state on the
@@ -58,10 +59,9 @@ mod spell;
 mod target;
 #[cfg(test)]
 pub(crate) mod test_support;
-mod ui;
+mod ui_host;
 mod units;
 mod windows;
-mod world;
 
 use bevy::prelude::*;
 

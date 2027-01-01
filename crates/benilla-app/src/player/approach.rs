@@ -605,7 +605,7 @@ pub(super) fn walk_step(
 
 /// One frame of a walk in the reference's order (`0x7317a0`), after [`follow::steer_follow`].
 pub(super) fn steer_approach(world: &mut World) {
-    crate::ui::script_calls::step_ran(world.run_system_cached(steer_approach_body));
+    crate::ui_host::script_calls::step_ran(world.run_system_cached(steer_approach_body));
 }
 
 /// [`steer_approach`]'s body: the raises it queues fire as it returns.
@@ -728,7 +728,7 @@ fn steer_approach_body(
     let pitch = delta.map_or_else(PitchStep::default, |d| steer_pitch(&mut player, d, dt, now));
     if pitch.set {
         commands.queue(|world: &mut World| {
-            crate::ui::script_calls::in_call_step(
+            crate::ui_host::script_calls::in_call_step(
                 world,
                 crate::windows::loot::close_on_move_start_now,
             )

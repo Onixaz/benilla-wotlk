@@ -239,7 +239,7 @@ pub(crate) fn aura_vision_moved(world: &mut World, changed: u8) {
         .filter_map(|(store, _)| store.0.object_guid())
         .collect();
     for unit in moved {
-        crate::ui::script::live::queue_unit_signal(world, unit, "UNIT_AURA");
+        crate::ui_host::script::live::queue_unit_signal(world, unit, "UNIT_AURA");
     }
 }
 

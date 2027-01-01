@@ -51,7 +51,7 @@ fn on_combo_points(
     mut combo: ResMut<ComboPoints>,
     pet_bar: Res<crate::windows::pet::PetBar>,
     self_guid: Option<Res<benilla_session::net::SelfGuid>>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     use crate::windows::action::usable_cache::{step, Pass};
     let (unit, pet) = match ev {
@@ -95,7 +95,7 @@ pub(crate) fn set_pet_combo(
     combo: &mut ComboPoints,
     bank: Banked,
     pet: u64,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
 ) {
     use crate::windows::action::usable_cache::{step, Pass};
     combo.pet = bank;

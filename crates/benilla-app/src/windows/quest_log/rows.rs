@@ -17,7 +17,7 @@ use super::{
     MISSING_HEADER,
 };
 use crate::items::Items;
-use crate::ui::script::live::{UiEvents, UniqueSignals};
+use crate::ui_host::script::live::{UiEvents, UniqueSignals};
 use crate::units::entities::ItemDisplays;
 use crate::units::names::NameCache;
 use crate::windows::action::Spells;
@@ -46,7 +46,7 @@ impl From<QuestAsk> for benilla_ui::script::QuestRecord {
 
 /// The records the quest verbs asked for, each answer queuing `QUEST_LOG_UPDATE` (`0x5de94a`,
 /// `0x5de9fa`, `0x5dea2a`, `0x5dea49`). Main-thread state a verb writes in its call, lent to it
-/// ([`crate::ui::script::live::MainState`]).
+/// ([`crate::ui_host::script::live::MainState`]).
 #[derive(Default)]
 pub(crate) struct QuestAsks(HashSet<QuestAsk>);
 
@@ -160,9 +160,9 @@ pub(crate) struct QuestRowLive<'w, 's> {
     icons: Option<Res<'w, ItemDisplays>>,
     net: Option<Res<'w, NetCommands>>,
     names: Option<Res<'w, NameCache>>,
-    gos: Option<Res<'w, crate::world::go_templates::GameObjectTemplates>>,
+    gos: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
     tags: Option<Res<'w, QuestTagNamesRes>>,
-    states: Option<Res<'w, crate::world::world_state::WorldStates>>,
+    states: Option<Res<'w, crate::game_world::world_state::WorldStates>>,
     rewards: crate::windows::quest::rewards::RewardInputs<'w, 's>,
     spells: Option<Res<'w, Spells>>,
     headers: Option<Res<'w, QuestHeaderNamesRes>>,
@@ -322,12 +322,12 @@ impl QuestRowLive<'_, '_> {
         let states = match self.states.as_deref() {
             Some(s) => s,
             None => {
-                default_states = crate::world::world_state::WorldStates::default();
+                default_states = crate::game_world::world_state::WorldStates::default();
                 &default_states
             }
         };
         let player = self.me.identity(names, net);
-        let macros = crate::ui::npc_text::MacroContext {
+        let macros = crate::ui_host::npc_text::MacroContext {
             subject: player.as_ref(),
             states,
             achievement: None,
@@ -345,7 +345,7 @@ impl QuestRowLive<'_, '_> {
                 gos: self.gos.as_deref(),
                 reputation: self.rewards.rep_objective(t),
                 female: store.0.unit_gender() == Some(1),
-                objectives_text: crate::ui::npc_text::substitute(&t.objectives_text, &macros),
+                objectives_text: crate::ui_host::npc_text::substitute(&t.objectives_text, &macros),
             },
             miss,
         );
@@ -439,12 +439,12 @@ impl QuestRowLive<'_, '_> {
         let states = match self.states.as_deref() {
             Some(s) => s,
             None => {
-                default_states = crate::world::world_state::WorldStates::default();
+                default_states = crate::game_world::world_state::WorldStates::default();
                 &default_states
             }
         };
         let player = self.me.identity(names, net);
-        let macros = crate::ui::npc_text::MacroContext {
+        let macros = crate::ui_host::npc_text::MacroContext {
             subject: player.as_ref(),
             states,
             achievement: None,
@@ -463,7 +463,7 @@ impl QuestRowLive<'_, '_> {
                 &store.0,
                 player
                     .as_ref()
-                    .and_then(crate::ui::npc_text::Subject::name)
+                    .and_then(crate::ui_host::npc_text::Subject::name)
                     .unwrap_or(""),
                 self.spells.as_deref(),
             ),
@@ -653,7 +653,7 @@ pub(crate) fn rebuild(world: &mut World) {
         }
     };
     if let Some(plan) = plan {
-        crate::ui::script::live::with_live_world(world, |script: &mut UiScript| {
+        crate::ui_host::script::live::with_live_world(world, |script: &mut UiScript| {
             script.apply_quest_log_plan(plan)
         });
     }
@@ -770,9 +770,9 @@ pub(super) fn auto_complete_now(world: &mut World, quest_id: u32) {
 
 /// The accept's line and tutorials, then `QUEST_ACCEPTED` with the quest's row (`0x6df440`-`0x6df49c`).
 pub(crate) fn announce_accept(world: &mut World, quest_id: u32) {
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     crate::windows::quest::lines::accept_line(world, quest_id);
-    crate::ui::script::live::with_live_world(world, |script| {
+    crate::ui_host::script::live::with_live_world(world, |script| {
         let index = script.quest_log_index(quest_id) as i64;
         script.fire_event("QUEST_ACCEPTED", vec![ScriptValue::Int(index)]);
     });
@@ -784,7 +784,7 @@ pub(crate) fn world_entry_part(world: &mut World) {
         marks.clear_pending();
     }
     rebuild(world);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// A template answer's callbacks: a verb's ask (`0x5de94a`), a pending accept (`0x6df2b0`), the rebuild's counter (`0x5de921`).

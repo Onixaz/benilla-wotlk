@@ -192,9 +192,9 @@ fn pose_frame(
 fn overlay_frame(
     frame: Res<FrameCount>,
     screen: Option<Res<crate::glue::loading_screen::LoadingScreen>>,
-    fade: Option<Res<crate::ui::screen_fade::ScreenFade>>,
-    quads: Option<Res<crate::ui::pass::UiQuads>>,
-    booths: Query<(Entity, &Transform, &GlobalTransform), With<crate::ui::portrait::BoothCam>>,
+    fade: Option<Res<crate::ui_host::screen_fade::ScreenFade>>,
+    quads: Option<Res<crate::ui_host::pass::UiQuads>>,
+    booths: Query<(Entity, &Transform, &GlobalTransform), With<crate::ui_host::portrait::BoothCam>>,
     mut last: Local<std::collections::HashMap<u64, String>>,
 ) {
     let mut log = |key: u64, line: String| {
@@ -207,14 +207,15 @@ fn overlay_frame(
         }
     };
     // The quads a layer left in the append lane for this frame's draw.
-    let layer = |l: crate::ui::screen_layer::ScreenLayer| {
+    let layer = |l: crate::ui_host::screen_layer::ScreenLayer| {
         quads
             .iter()
             .flat_map(|q| q.overlays.iter())
             .filter(move |q| q.layer == l)
     };
     if let Some(screen) = screen.as_deref() {
-        let cover: Vec<_> = layer(crate::ui::screen_layer::ScreenLayer::LoadingScreen).collect();
+        let cover: Vec<_> =
+            layer(crate::ui_host::screen_layer::ScreenLayer::LoadingScreen).collect();
         let size = cover
             .iter()
             .map(|q| q.rect)
@@ -232,7 +233,7 @@ fn overlay_frame(
         );
     }
     if let Some(fade) = fade.as_deref() {
-        let drawn = layer(crate::ui::screen_layer::ScreenLayer::Fade)
+        let drawn = layer(crate::ui_host::screen_layer::ScreenLayer::Fade)
             .next()
             .map_or(0.0, |q| q.color[3]);
         log(
@@ -242,7 +243,7 @@ fn overlay_frame(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let quad = layer(crate::ui::screen_layer::ScreenLayer::Cursor).next();
+        let quad = layer(crate::ui_host::screen_layer::ScreenLayer::Cursor).next();
         log(
             1,
             match quad {
@@ -279,8 +280,8 @@ fn frame_views(
     views: Query<(
         Entity,
         &Camera,
-        Option<&crate::ui::pass::ModelSlotView>,
-        Has<crate::ui::world_backdrop::SceneBackdrop>,
+        Option<&crate::ui_host::pass::ModelSlotView>,
+        Has<crate::ui_host::world_backdrop::SceneBackdrop>,
     )>,
     mut last: Local<std::collections::HashMap<Entity, String>>,
 ) {

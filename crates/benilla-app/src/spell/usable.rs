@@ -125,10 +125,11 @@ pub(crate) struct UsablePlace {
     pub(crate) flyable_zone: bool,
 }
 
-/// What the place legs read: the player's place ([`crate::world::area::PlayerPlace`]) and the map.
+/// What the place legs read: the player's place ([`crate::game_world::area::PlayerPlace`]) and the
+/// map.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct UsablePlaceFeed<'w> {
-    place: Option<bevy::prelude::Res<'w, crate::world::area::PlayerPlace>>,
+    place: Option<bevy::prelude::Res<'w, crate::game_world::area::PlayerPlace>>,
     map: Option<bevy::prelude::Res<'w, benilla_world::world_map::CurrentMap>>,
 }
 
@@ -141,7 +142,7 @@ impl UsablePlace {
     /// test (`0x71b7f0`) reads the caster's own world object; for a pet ours stands in the
     /// player's verdict, the one place the client classifies.
     pub(crate) fn of(
-        place: Option<&crate::world::area::PlayerPlace>,
+        place: Option<&crate::game_world::area::PlayerPlace>,
         map: Option<u32>,
         cold_weather_flying: Option<bool>,
     ) -> UsablePlace {
@@ -2103,7 +2104,7 @@ mod tests {
     /// for a player alone.
     #[test]
     fn the_flyable_zone_asks_a_player_in_northrend_for_cold_weather_flying() {
-        use crate::world::area::PlayerPlace;
+        use crate::game_world::area::PlayerPlace;
         let open = PlayerPlace {
             indoors: false,
             flyable_area: true,

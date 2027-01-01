@@ -416,7 +416,7 @@ fn drive_stretch(
                 info!("stretch: right-click entry {entry} ({e:?})");
                 // The whole right-click, its select first, as `InteractUnit` runs it (`0x5277b0`).
                 commands.queue(move |world: &mut World| {
-                    crate::ui::script_calls::step_then_fire(
+                    crate::ui_host::script_calls::step_then_fire(
                         world,
                         |world| {
                             crate::target::hold_setter_rest(world, |world| {

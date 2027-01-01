@@ -18,7 +18,7 @@ mod cast_refusal;
 mod drain;
 pub(crate) use drain::cast_go_opener;
 pub(crate) mod equipment_sets;
-// A `UseAction` press, applied in call order by `crate::ui::script_calls`.
+// A `UseAction` press, applied in call order by `crate::ui_host::script_calls`.
 pub(crate) use drain::{
     attack_icon_in_world, attack_nearest_probe, use_action, ActionPress, AttackPress, UseOutcome,
 };
@@ -524,7 +524,7 @@ impl Plugin for UiActionPlugin {
                     ranks::normalize_action_ranks
                         .in_set(ActionRanks)
                         .after(benilla_world::schedule::WorldStage::Net)
-                        .before(crate::ui::script::UiFeed),
+                        .before(crate::ui_host::script::UiFeed),
                     // The latches must be current before the target chain's cursor reads them.
                     track_learned_abilities.in_set(UnitFeed),
                 ),

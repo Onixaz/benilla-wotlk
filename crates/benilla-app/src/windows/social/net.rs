@@ -97,19 +97,19 @@ fn on_session_end(
 
 /// The VM's string for `key` (`0x819d40`), `""` with none.
 fn global_text(world: &mut World, key: &str) -> String {
-    crate::ui::script::live::with_live_world(world, |s| s.engine_text(key)).unwrap_or_default()
+    crate::ui_host::script::live::with_live_world(world, |s| s.engine_text(key)).unwrap_or_default()
 }
 
 /// Raise `event` at this step.
 fn raise(world: &mut World, event: &'static str) {
-    crate::ui::script::safe_world::raise(world, event, Vec::new());
+    crate::ui_host::script::safe_world::raise(world, event, Vec::new());
 }
 
 /// Show `line` at this step: its sound, its chat add and its event before the handler goes on
 /// (`0x5216f0`).
 fn line(world: &mut World, line: UiError) {
     crate::windows::action::show_line_in_world(world, "ui_social", line);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// A result line naming `name` as often as its key's suffix asks.
@@ -188,7 +188,7 @@ fn calendar_ignore_moved(world: &mut World) {
     let Some((ignored, friends)) = with_social(world, |s| (s.ignored_set(), s.friend_set())) else {
         return;
     };
-    crate::ui::script::safe_world::lend(world, |s| s.calendar_ignore_moved(ignored, friends));
+    crate::ui_host::script::safe_world::lend(world, |s| s.calendar_ignore_moved(ignored, friends));
 }
 
 /// Send `command`.
@@ -596,7 +596,7 @@ fn print_row(world: &mut World, entry: &benilla_protocol::messages::WhoEntry, un
     let row = super::who::with_names(world, unknown.to_string(), |n| {
         benilla_ui::frames::social::who::who_row(entry, n)
     });
-    let text = crate::ui::script::live::with_live_world(world, |s| {
+    let text = crate::ui_host::script::live::with_live_world(world, |s| {
         benilla_ui::frames::social::who::who_line(&row, &|key| s.engine_text(key))
     })
     .unwrap_or_default();
@@ -606,7 +606,7 @@ fn print_row(world: &mut World, entry: &benilla_protocol::messages::WhoEntry, un
 }
 
 fn count_text(world: &mut World, count: u32) -> String {
-    crate::ui::script::live::with_live_world(world, |s| {
+    crate::ui_host::script::live::with_live_world(world, |s| {
         benilla_ui::frames::social::who::count_line(count, &|key| s.engine_text(key))
     })
     .unwrap_or_default()

@@ -12,8 +12,8 @@
 
 use bevy::prelude::*;
 
+use crate::game_world::transport::TransportRider;
 use crate::units::entities::mount::MountChild;
-use crate::world::transport::TransportRider;
 use benilla_session::net::{Guid, GuidIndex, ObjectStore, SelfGuid};
 
 use benilla_formats::VehicleSeatRec;
@@ -1457,7 +1457,7 @@ pub(crate) fn reload_done(world: &mut World) {
         matches!(state, 1..=SEATED).then(|| transition(tables, me, 0, state, Some(seat), indicator))
     })();
     if let Some(t) = told {
-        crate::ui::script::safe_world::lend(world, |s| fire_transition(s, &t));
+        crate::ui_host::script::safe_world::lend(world, |s| fire_transition(s, &t));
     }
 }
 
@@ -1465,7 +1465,7 @@ pub(crate) fn reload_done(world: &mut World) {
 /// with no vehicle record (`0x6cf988`); any other leaves the seat (`0x6cf9a3`). Raised in the
 /// handler's turn, for any member, held or not.
 pub(crate) fn party_seat_events(
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     tables: &VehicleTables,
     guid: u64,
     seat_id: u32,
@@ -1565,10 +1565,10 @@ fn post(world: &mut World, unit: Entity) {
     let ours = (settles(from) || settles(to))
         && root(world, record.vehicle).is_some_and(|top| root(world, me) == Some(top));
     if let Some(t) = told {
-        crate::ui::script::safe_world::lend(world, |s| fire_transition(s, &t));
+        crate::ui_host::script::safe_world::lend(world, |s| fire_transition(s, &t));
     }
     if ours {
-        crate::ui::script::safe_world::raise(world, "VEHICLE_PASSENGERS_CHANGED", Vec::new());
+        crate::ui_host::script::safe_world::raise(world, "VEHICLE_PASSENGERS_CHANGED", Vec::new());
     }
 }
 
@@ -1847,9 +1847,9 @@ mod tests {
     fn a_dead_passenger_dies_as_its_seat_ends() {
         for (health, dies) in [(0, true), (5, false)] {
             let (mut w, me, _) = world();
-            w.init_resource::<crate::ui::script::live::UiEvents>();
+            w.init_resource::<crate::ui_host::script::live::UiEvents>();
             let died = |w: &mut World| {
-                let mut ui = w.resource_mut::<crate::ui::script::live::UiEvents>();
+                let mut ui = w.resource_mut::<crate::ui_host::script::live::UiEvents>();
                 !ui.take_fired("PLAYER_DEAD").is_empty()
             };
             w.entity_mut(me).insert((
@@ -1876,11 +1876,11 @@ mod tests {
     fn the_party_stats_seat_arm_enters_and_leaves() {
         let (mut w, ..) = world();
         let tables = w.resource::<VehicleTables>().clone();
-        let mut ui = crate::ui::script::live::UiEvents::default();
+        let mut ui = crate::ui_host::script::live::UiEvents::default();
         party_seat_events(&mut ui, &tables, ME, 7);
         party_seat_events(&mut ui, &tables, ME, 0);
         w.insert_resource(ui);
-        crate::ui::script::live::fire_handler_events(&mut w);
+        crate::ui_host::script::live::fire_handler_events(&mut w);
         assert_eq!(
             heard(&mut w),
             [
@@ -2972,7 +2972,7 @@ mod tests {
         ] {
             let (mut w, me, _) = world();
             w.init_resource::<Messages<DeathSound>>();
-            w.init_resource::<crate::ui::script::live::UiEvents>();
+            w.init_resource::<crate::ui_host::script::live::UiEvents>();
             if animated {
                 seat_row(&mut w, |s| {
                     s.flags |= 0x8000;
@@ -2993,7 +2993,7 @@ mod tests {
             let mut seen = vec![state(&w, me)];
             let mut cries = vec![w.resource_mut::<Messages<DeathSound>>().drain().count()];
             let deaths = |w: &mut World| {
-                let mut ui = w.resource_mut::<crate::ui::script::live::UiEvents>();
+                let mut ui = w.resource_mut::<crate::ui_host::script::live::UiEvents>();
                 ui.take_fired("PLAYER_DEAD").len()
             };
             let mut told = deaths(&mut w);

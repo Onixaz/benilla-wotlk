@@ -41,7 +41,7 @@ impl Plugin for AccountDataPlugin {
         crate::shutdown::on_app_exit(
             app,
             save_on_exit
-                .after(crate::ui::script::shutdown_on_exit)
+                .after(crate::ui_host::script::shutdown_on_exit)
                 .into_configs(),
         );
     }
@@ -128,20 +128,23 @@ fn run_due_loads(world: &mut World, due: Vec<usize>) {
     if due.is_empty() {
         return;
     }
-    crate::ui::script::live::in_turn(world, move |world| {
-        if !crate::ui::script::ingame_ui_up_in(world) {
+    crate::ui_host::script::live::in_turn(world, move |world| {
+        if !crate::ui_host::script::ingame_ui_up_in(world) {
             return;
         }
         for slot in due {
             if slot == store::CHAT {
-                crate::ui::script::with_vm_out(world, crate::windows::chat::restore_chat_looks);
+                crate::ui_host::script::with_vm_out(
+                    world,
+                    crate::windows::chat::restore_chat_looks,
+                );
                 continue;
             }
             let bytes = world
                 .get_resource_mut::<AccountData>()
                 .and_then(|mut d| d.load(slot))
                 .unwrap_or_default();
-            crate::ui::script::with_vm_out(world, |world, script| match slot {
+            crate::ui_host::script::with_vm_out(world, |world, script| match slot {
                 store::CONFIG_ACCOUNT | store::CONFIG_CHARACTER => {
                     config_slot_loaded(world, script, slot, &bytes);
                 }
@@ -151,7 +154,7 @@ fn run_due_loads(world: &mut World, due: Vec<usize>) {
                 store::MACROS_ACCOUNT | store::MACROS_CHARACTER => {
                     crate::windows::macros::slot_loaded(world, script, slot, &bytes);
                 }
-                store::LAYOUT => crate::ui::layout::slot_loaded(world, script, &bytes),
+                store::LAYOUT => crate::ui_host::layout::slot_loaded(world, script, &bytes),
                 _ => {}
             });
         }
@@ -281,13 +284,13 @@ fn config_slot_loaded(world: &mut World, script: &mut UiScript, slot: usize, byt
     let tracking = world
         .get_resource::<crate::units::unit_auras::TrackingSpell>()
         .map_or(0, |t| t.0);
-    crate::ui::script::live::lend_world(world, script, |script| {
+    crate::ui_host::script::live::lend_world(world, script, |script| {
         script.load_tracked_state(class_id);
         script.load_tracked_achievements();
         if tracking != 0 {
             script.tracking_spell_moved(tracking);
         }
-        script.set_instruction_budget(crate::ui::script::addons::LOAD_INSTRUCTION_BUDGET);
+        script.set_instruction_budget(crate::ui_host::script::addons::LOAD_INSTRUCTION_BUDGET);
         script.fire_event("VARIABLES_LOADED", vec![]);
         script.clear_instruction_budget();
     });
@@ -318,7 +321,7 @@ pub(crate) fn save_ui(world: &mut World) -> bool {
     crate::windows::chat::settings::save_to_account_data(world);
     crate::windows::macros::save_to_account_data(world);
     crate::host::bindings::save_to_account_data(world);
-    crate::ui::layout::save_to_account_data(world);
+    crate::ui_host::layout::save_to_account_data(world);
     shutdown(world)
 }
 
@@ -366,7 +369,7 @@ pub(crate) fn release_character(world: &mut World) {
 /// glue only `Config.wtf`, which the CVar plugin's own exit save writes.
 fn save_on_exit(world: &mut World) {
     let in_ui = world
-        .get_resource::<crate::ui::script::AddOnIdentity>()
+        .get_resource::<crate::ui_host::script::AddOnIdentity>()
         .is_some_and(|id| id.0.is_some());
     if !in_ui {
         return;

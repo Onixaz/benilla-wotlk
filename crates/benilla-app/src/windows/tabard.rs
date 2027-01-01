@@ -10,8 +10,8 @@ use benilla_formats::GuildEmblem;
 use benilla_ui::script::{UiScript, TABARD_COUNTS, TABARD_CREATION_COST};
 
 use crate::game_loop::RenderStep;
-use crate::ui::portrait::TabardBooth;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::portrait::TabardBooth;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::guild::GuildCache;
 use crate::windows::session::NpcSession;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
@@ -236,7 +236,7 @@ mod net {
 
     use super::{TabardDesign, TabardOpen};
     use crate::net::NetHandlerApp;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use crate::windows::guild::GuildCache;
     use benilla_session::net::{ObjectStore, SelfPlayer};
 
@@ -385,7 +385,7 @@ mod tests {
             .unwrap();
         assert!(world.resource::<TabardOpen>().save_pending);
         assert_eq!(world.resource::<UiEvents>().names(), ["<world>", "<world>"]);
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert!(!world.resource::<TabardOpen>().save_pending);
     }
 

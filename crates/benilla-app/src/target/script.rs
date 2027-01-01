@@ -1,4 +1,4 @@
-//! The selection calls of the script call stream ([`crate::ui::script_calls`]), each committed
+//! The selection calls of the script call stream ([`crate::ui_host::script_calls`]), each committed
 //! through the one SetSelection path when its turn comes, so a later call in the same pass reads
 //! it.
 
@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{SelectionRequest, UiScript};
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 
 use super::by_name::{self, ByNameScan, SelectCommit};
 use super::scan;
@@ -275,7 +275,7 @@ pub(crate) fn clear_target_in_world(world: &mut World) {
         return;
     }
     super::setter_step(world, |world| {
-        crate::ui::script_calls::step_ran(world.run_system_cached(
+        crate::ui_host::script_calls::step_ran(world.run_system_cached(
             |mut commit: SelectCommit, mut ui: ResMut<UiEvents>| {
                 commit.clear(&mut *ui);
                 true
@@ -346,7 +346,8 @@ where
     S: IntoSystem<(), Option<bool>, M> + 'static,
 {
     super::setter_step(world, |world| {
-        let unheld = crate::ui::script_calls::step_ran(world.run_system_cached(step)).flatten();
+        let unheld =
+            crate::ui_host::script_calls::step_ran(world.run_system_cached(step)).flatten();
         if unheld == Some(true) {
             select_sound(world.get_non_send_resource_mut::<UiScript>().as_deref_mut());
         }
@@ -555,7 +556,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
         let set = |world: &mut World, target: Option<(Entity, u64)>| {
@@ -670,7 +671,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
 
@@ -729,7 +730,7 @@ mod tests {
         {
             let mut s = world.non_send_resource_mut::<UiScript>();
             s.set_screen_size(1024.0, 768.0);
-            crate::ui::script::test_ui::load_stock_ui(&mut s);
+            crate::ui_host::script::test_ui::load_stock_ui(&mut s);
             s.set_party(PartyState {
                 members: vec![PartyMemberInfo {
                     name: "Brisca".into(),
@@ -771,7 +772,7 @@ mod tests {
                 },
             )
             .expect("the applier runs as a one-shot system");
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         let sel = world.resource::<super::super::Selection>();
         assert_eq!((sel.target, sel.guid), (None, Some(MEMBER)));
     }
@@ -857,7 +858,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             let sel = world.resource::<super::super::Selection>();
             (sel.target, sel.guid)
         };
@@ -977,7 +978,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             let sel = world.resource::<super::super::Selection>();
             (sel.target, sel.guid)
         };
@@ -1157,7 +1158,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
         let reset = |world: &mut World| {
@@ -1270,7 +1271,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
         let reset = |world: &mut World| {
@@ -1323,7 +1324,7 @@ mod tests {
         };
 
         let mut world = script_world();
-        world.insert_non_send_resource(crate::ui::script::chat_tests::chat_frame());
+        world.insert_non_send_resource(crate::ui_host::script::chat_tests::chat_frame());
         world.spawn((SelfPlayer, Guid(ME), unit()));
         let vendor = world.spawn((Guid(VENDOR), unit())).id();
         world
@@ -1347,7 +1348,7 @@ mod tests {
                 },
             )
             .expect("the applier runs as a one-shot system");
-        crate::ui::script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert_eq!(
             world.resource::<super::super::Selection>().guid,
             Some(VENDOR)
@@ -1446,7 +1447,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             let sel = world.resource::<super::super::Selection>();
             (sel.target, sel.guid)
         };
@@ -2018,7 +2019,7 @@ mod tests {
         const TOTEM: u64 = 0xF130_0000_0900_0001;
 
         let mut world = script_world();
-        world.insert_resource(crate::ui::script::UiClock::default());
+        world.insert_resource(crate::ui_host::script::UiClock::default());
         world.spawn((SelfPlayer, Guid(ME)));
         let totem_e = world
             .spawn((

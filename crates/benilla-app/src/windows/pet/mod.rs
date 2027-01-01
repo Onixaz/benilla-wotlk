@@ -22,7 +22,7 @@ mod unit;
 mod usable;
 
 pub(crate) use bar::{action_live, bar_live, PetSlotWalk, WalkLent};
-// A pet bar press, applied in call order by `crate::ui::script_calls`.
+// A pet bar press, applied in call order by `crate::ui_host::script_calls`.
 pub(crate) use drain::pet_stop_on_old_target_clear;
 pub(crate) use drain::{
     plain_press_word, press_plain, send_pet_action, stop_pet_attack, toggle_slot_autocast, PetCast,
@@ -99,7 +99,7 @@ impl PetBar {
 
 /// The `PET_BAR_UPDATE`s a press raised since `before`, the bar's signal count then, in turn on `ui`.
 pub(crate) fn bar_signals_in_turn(
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     before: u32,
     now: u32,
 ) {
@@ -122,7 +122,7 @@ impl Plugin for UiPetPlugin {
                 // The old-target clear after the press pass whose selects move the target, in the input pass.
                 pet_stop_on_old_target_clear
                     .in_set(crate::game_loop::GameLoop::Input)
-                    .after(crate::ui::script::UiPress),
+                    .after(crate::ui_host::script::UiPress),
             );
     }
 }

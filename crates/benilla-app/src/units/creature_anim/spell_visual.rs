@@ -1698,7 +1698,7 @@ fn play_kit_at(
     kit: &VisualKit,
     pos: Vec3,
     (spell_id, holder): (u32, Option<Entity>),
-    ride: Option<crate::world::transport::DeckRide>,
+    ride: Option<crate::game_world::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
     shakes: &mut MessageWriter<SpellKitShake>,
@@ -1724,7 +1724,7 @@ fn play_area_kit_at(
     kit: &VisualKit,
     pos: Vec3,
     (spell_id, holder): (u32, Option<Entity>),
-    ride: Option<crate::world::transport::DeckRide>,
+    ride: Option<crate::game_world::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
     shakes: &mut MessageWriter<SpellKitShake>,
@@ -1785,7 +1785,7 @@ fn play_models_at(
     slots: impl Iterator<Item = (u16, u32)>,
     pos: Vec3,
     (spell_id, holder): (u32, Option<Entity>),
-    ride: Option<crate::world::transport::DeckRide>,
+    ride: Option<crate::game_world::transport::DeckRide>,
     visuals: &SpellVisualCatalog,
     sounds: &mut MessageWriter<SpellKitSound>,
     shakes: &mut MessageWriter<SpellKitShake>,
@@ -2320,8 +2320,8 @@ type PointAt = (Vec3, Option<(Entity, Vec3)>);
 fn deck_ride(
     deck: Option<(Entity, Vec3)>,
     source: Entity,
-) -> Option<crate::world::transport::DeckRide> {
-    deck.map(|(deck, local)| crate::world::transport::DeckRide {
+) -> Option<crate::game_world::transport::DeckRide> {
+    deck.map(|(deck, local)| crate::game_world::transport::DeckRide {
         deck,
         local,
         source,
@@ -4591,8 +4591,8 @@ fn go_sparkle_edge(old: u32, new: u32) -> bool {
 /// The resource-tracking inputs of the object tracking check, the sparkle's second leg.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct GoTrackSrc<'w> {
-    templates: Option<Res<'w, crate::world::go_templates::GameObjectTemplates>>,
-    locks: Option<Res<'w, crate::world::go_templates::Locks>>,
+    templates: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
+    locks: Option<Res<'w, crate::game_world::go_templates::Locks>>,
     factions: Option<Res<'w, crate::target::Factions>>,
     reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     index: Option<Res<'w, benilla_session::net::GuidIndex>>,
@@ -4665,7 +4665,7 @@ pub(super) fn arm_go_loot_fx(
         }
         let f = &store.0;
         let wanted = f.gameobject_dynamic_flags() & GO_DYNFLAG_SPARKLE != 0
-            || crate::world::go_templates::can_track_object(
+            || crate::game_world::go_templates::can_track_object(
                 self_dead,
                 f.gameobject_type_id(),
                 || {

@@ -31,11 +31,11 @@
 //! its alpha capped to the text's.
 //!
 //! Each frame every live string claims bucket 1 of the shared SmartScreenRect solver
-//! ([`crate::ui::smart_rect`]), each unit's slots walked descending: the newest number seats first
-//! and the older one moves, re-derived every frame.
+//! ([`crate::ui_host::smart_rect`]), each unit's slots walked descending: the newest number seats
+//! first and the older one moves, re-derived every frame.
 //!
 //! The combat-log and spell handlers feed the spawns; the quads append to [`UiQuads`] after the
-//! script extract ([`crate::ui::pass::UiQuadAppend`]).
+//! script extract ([`crate::ui_host::pass::UiQuadAppend`]).
 
 mod law;
 
@@ -55,8 +55,8 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{JustifyH, JustifyV, Outline};
 
-use crate::ui::pass::{overlay_z, UiQuadAppend, UiQuads};
-use crate::ui::text::{layout_text_quads, Justify, UiFontAtlas};
+use crate::ui_host::pass::{overlay_z, UiQuadAppend, UiQuads};
+use crate::ui_host::text::{layout_text_quads, Justify, UiFontAtlas};
 use crate::units::entities::{overhead_anchor, BoneAttach, OverheadFallback};
 use benilla_ui::text::layout::FontSpec;
 use benilla_world::view::WorldCamera;
@@ -113,7 +113,7 @@ pub(crate) fn read_damage_text_font(script: &benilla_ui::script::UiScript) -> Da
 const MAX_PER_UNIT: usize = 4;
 
 /// World text draws beneath all UI, as the reference draws it in the world scene: the append
-/// lane's bottom band ([`crate::ui::pass::overlay_z`]).
+/// lane's bottom band ([`crate::ui_host::pass::overlay_z`]).
 const Z_WORLD_TEXT: u64 = overlay_z::WORLD_TEXT;
 
 /// The first free of the unit's 4 slots; `None` is a hard drop, no eviction. The slot is also the
@@ -142,10 +142,10 @@ pub(crate) fn float_combat_text(
     mut spawns: MessageReader<CombatTextSpawn>,
     mut texts: ResMut<WorldTexts>,
     time: Res<Time>,
-    transforms: Query<&Transform, crate::ui::portrait::NotBooth>,
+    transforms: Query<&Transform, crate::ui_host::portrait::NotBooth>,
     // This frame's Transform, not last frame's GlobalTransform, so the text does not
     // lag a moving camera; the world camera is a root entity, so `GlobalTransform::from` is exact.
-    camera: Query<(&Camera, &Transform), (With<WorldCamera>, crate::ui::portrait::NotBooth)>,
+    camera: Query<(&Camera, &Transform), (With<WorldCamera>, crate::ui_host::portrait::NotBooth)>,
     view: Res<benilla_world::camera_step::WorldViewRect>,
     mut atlas: Option<ResMut<UiFontAtlas>>,
     mut quads: ResMut<UiQuads>,
@@ -156,7 +156,7 @@ pub(crate) fn float_combat_text(
     globals: Query<&GlobalTransform>,
     mounts: Query<(), With<crate::units::entities::mount::MountChild>>,
     // Claim bucket 1, rebuilt every pass; plates own bucket 0.
-    mut bucket: Local<crate::ui::smart_rect::SmartBucket>,
+    mut bucket: Local<crate::ui_host::smart_rect::SmartBucket>,
     // Absent in a bare test world, which draws the default face.
     font: Option<Res<DamageTextFont>>,
     // The camera's distance and target; absent in a bare test world, which is third person.
@@ -329,7 +329,7 @@ pub(crate) fn float_combat_text(
                 wrap: benilla_ui::script::TextWrap::default(),
             },
             // A world overlay with its own seat; the UI grid does not apply.
-            crate::ui::text::TextSeat::Exact,
+            crate::ui_host::text::TextSeat::Exact,
         );
         drop(e);
         let (alpha_text, alpha_shadow) = fade_alpha(cat, elapsed_ms);
@@ -341,7 +341,7 @@ pub(crate) fn float_combat_text(
         }
         // The seat: clamp the centre inside the window across (`0x7e7246`-`0x7e7289`) and up
         // (`0x7e7292`-`0x7e72ea`), claim through bucket 1
-        // ([`crate::ui::smart_rect`]), and put the ink h-centred with its bottom at the solved
+        // ([`crate::ui_host::smart_rect`]), and put the ink h-centred with its bottom at the solved
         // centre. The string is created bottom-justified, so the ink rises above the point the
         // claimed rect brackets.
         if let Some(b) = bounds {

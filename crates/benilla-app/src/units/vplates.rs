@@ -340,7 +340,7 @@ pub(crate) fn level_watch(world: &mut World, guid: u64) {
         my_level,
     );
     world
-        .resource_mut::<crate::ui::script::live::UiEvents>()
+        .resource_mut::<crate::ui_host::script::live::UiEvents>()
         .write(move |script| script.update_nameplate_level(guid, view));
 }
 
@@ -385,7 +385,7 @@ pub(crate) fn colour_watch(world: &mut World, guid: u64) {
     let class = mode.class_colours.then(|| store.0.unit_class()).flatten();
     let tint = plate_tint(reaction, is_player, class);
     world
-        .resource_mut::<crate::ui::script::live::UiEvents>()
+        .resource_mut::<crate::ui_host::script::live::UiEvents>()
         .write(move |script| script.update_nameplate_colour(guid, [tint[0], tint[1], tint[2]]));
 }
 
@@ -583,7 +583,7 @@ pub(crate) fn target_plate_cast(
 #[allow(clippy::type_complexity)] // one bundled system param
 pub(crate) struct PlateDrive<'w, 's> {
     mode: Res<'w, VPlateMode>,
-    world_ui: Res<'w, crate::ui::script::WorldUiShown>,
+    world_ui: Res<'w, crate::ui_host::script::WorldUiShown>,
     plates: ResMut<'w, VPlates>,
     world: PlateWorld<'w, 's>,
     names: Res<'w, NameCache>,
@@ -596,7 +596,7 @@ pub(crate) struct PlateDrive<'w, 's> {
         Query<'w, 's, (), With<crate::units::entities::mount::MountChild>>,
     ),
     // Claim bucket 0, the plates', rebuilt every frame; combat text owns bucket 1.
-    bucket: Local<'s, crate::ui::smart_rect::SmartBucket>,
+    bucket: Local<'s, crate::ui_host::smart_rect::SmartBucket>,
     group: Res<'w, crate::windows::party::GroupState>,
     casts: PlateCasts<'w>,
     // The held threat lists, for the flash; absent in a run without the threat plugin.
@@ -673,13 +673,13 @@ pub(crate) fn drive_vplates(
         // Every frame with plates off comes here: an already-retired pool has no plate to hide.
         PlateStep::Retire => {
             if script.nameplates_live() {
-                crate::ui::script::safe_world::lend_to(world, script, |s| {
+                crate::ui_host::script::safe_world::lend_to(world, script, |s| {
                     s.retire_nameplates(walk);
                 });
             }
         }
         PlateStep::Sync(geometry) => {
-            crate::ui::script::safe_world::lend_to(world, script, |s| {
+            crate::ui_host::script::safe_world::lend_to(world, script, |s| {
                 s.sync_nameplates(geometry, walk, states);
             });
         }
@@ -784,7 +784,7 @@ fn gate_plates(
     let (pw, ph) = (gx(PLATE_W), gx(PLATE_H));
     let scale = window.map_or(1.0, |w| w.scale_factor());
     // Everything below is in window px, divided by this once for the widget layer's units.
-    let seam = window.map_or(1.0, |w| crate::ui::script::seam_scale(w.height()));
+    let seam = window.map_or(1.0, |w| crate::ui_host::script::seam_scale(w.height()));
 
     // Plates seat in squared-distance order from the gx point (0.4, 0.3), Y mirrored from the
     // reference's Y-up space; each later plate is solved off those already claimed. The undamped
@@ -922,7 +922,7 @@ fn gate_plates(
             &anchor_q.4,
         );
         let head = anchor + Vec3::Y * PLATE_LIFT;
-        let Some(proj_screen) = crate::ui::pass::project_overlay(cam, &cam_tf, head, &rect)
+        let Some(proj_screen) = crate::ui_host::pass::project_overlay(cam, &cam_tf, head, &rect)
             .map(|p| Vec2::new(p.x - corner.x, p.y + corner.y))
         else {
             continue;
@@ -1138,8 +1138,9 @@ impl Plugin for VPlatesPlugin {
                     read_plate_cvars,
                     // The world render's plate step (`0x4f8ea0`): after the world update, so this
                     // projects through this frame's camera, and ahead of the UI's draw
-                    // (`ui::script::extract::paint_script`), so the plates paint the same frame.
-                    drive_vplates.in_set(crate::ui::script::UiPaint),
+                    // (`ui_host::script::extract::paint_script`), so the plates paint the same
+                    // frame.
+                    drive_vplates.in_set(crate::ui_host::script::UiPaint),
                 )
                     .chain()
                     .in_set(VPlateSet),
@@ -1385,7 +1386,7 @@ mod tests {
         app.add_systems(
             Update,
             (
-                crate::ui::script_calls::apply_recorded_calls,
+                crate::ui_host::script_calls::apply_recorded_calls,
                 crate::host::cvars::fire_cvar_changes,
                 read_plate_cvars,
             )
@@ -1449,7 +1450,7 @@ mod tests {
     fn the_v_keys_run_the_stock_bodies() {
         benilla_formats::wow_data_or_skip!();
         let mut app = cvar_app();
-        crate::ui::script::load_stock_bindings(
+        crate::ui_host::script::load_stock_bindings(
             &mut app
                 .world_mut()
                 .non_send_resource_mut::<benilla_ui::script::UiScript>(),

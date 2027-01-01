@@ -1,6 +1,6 @@
 //! The app's lifecycle state ([`ClientState`]) and the roster under the stock character screens:
 //! the parked IO thread emits the roster ([`CharListMessage`]), which a reconnect answers with
-//! the pending pick; the first pick is the stock screen's ([`crate::ui::script::glue_mgr`]).
+//! the pending pick; the first pick is the stock screen's ([`crate::ui_host::script::glue_mgr`]).
 
 use benilla_session::char_select::{
     back_on_login_refused, back_on_logout, enter_on_commit, last_character_value,
@@ -99,8 +99,8 @@ fn apply_roster_policy(
     mut msgs: MessageReader<CharListMessage>,
     mut roster: ResMut<Roster>,
     pick: Res<CharPick>,
-    entry_load: Option<Res<crate::ui::script::PendingEntryUiLoad>>,
-    login_owed: Option<Res<crate::ui::script::LoginOwed>>,
+    entry_load: Option<Res<crate::ui_host::script::PendingEntryUiLoad>>,
+    login_owed: Option<Res<crate::ui_host::script::LoginOwed>>,
     mut commits: MessageReader<WorldEntryCommitted>,
 ) {
     let entering = entry_load.is_some() || login_owed.is_some() || commits.read().next().is_some();
@@ -305,8 +305,8 @@ mod tests {
             .insert_state(ClientState::CharSelect)
             .init_resource::<Roster>()
             .insert_resource(benilla_session::realm_select::Realms::us_client())
-            .init_resource::<crate::ui::script::PlayerUiHover>()
-            .init_resource::<crate::ui::script::UiKeyboardCapture>()
+            .init_resource::<crate::ui_host::script::PlayerUiHover>()
+            .init_resource::<crate::ui_host::script::UiKeyboardCapture>()
             .add_message::<WorldEntryCommitted>()
             .add_message::<crate::net::DisconnectedMessage>()
             .add_systems(Update, (enter_on_commit, back_on_disconnect).chain());
@@ -346,8 +346,8 @@ mod tests {
             .insert_state(ClientState::CharSelect)
             .init_resource::<Roster>()
             .insert_resource(benilla_session::realm_select::Realms::us_client())
-            .init_resource::<crate::ui::script::PlayerUiHover>()
-            .init_resource::<crate::ui::script::UiKeyboardCapture>()
+            .init_resource::<crate::ui_host::script::PlayerUiHover>()
+            .init_resource::<crate::ui_host::script::UiKeyboardCapture>()
             .add_message::<WorldEntryCommitted>()
             .add_message::<crate::net::DisconnectedMessage>()
             .add_systems(Update, (enter_on_commit, back_on_disconnect).chain());
@@ -378,8 +378,8 @@ mod tests {
             .insert_state(ClientState::CharSelect)
             .init_resource::<Roster>()
             .insert_resource(benilla_session::realm_select::Realms::us_client())
-            .init_resource::<crate::ui::script::PlayerUiHover>()
-            .init_resource::<crate::ui::script::UiKeyboardCapture>()
+            .init_resource::<crate::ui_host::script::PlayerUiHover>()
+            .init_resource::<crate::ui_host::script::UiKeyboardCapture>()
             .add_message::<WorldEntryCommitted>()
             .add_message::<CharacterLoginFailedMessage>()
             .add_systems(Update, (enter_on_commit, back_on_login_refused).chain());
@@ -474,10 +474,10 @@ mod tests {
                 .add_message::<crate::net::DisconnectedMessage>()
                 .add_systems(Update, session_edges());
             if loading {
-                app.insert_resource(crate::ui::script::PendingEntryUiLoad);
+                app.insert_resource(crate::ui_host::script::PendingEntryUiLoad);
             }
             if owed {
-                app.insert_resource(crate::ui::script::LoginOwed(7));
+                app.insert_resource(crate::ui_host::script::LoginOwed(7));
             }
             app.world_mut().write_message(CharListMessage {
                 characters: vec![character(7, "Seven")],

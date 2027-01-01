@@ -596,7 +596,7 @@ mod tests {
             .0
             .insert(ME, entity);
         let mut script = UiScript::new().expect("VM");
-        crate::ui::script::load_ui_for_test(&script, "Interface\\FrameXML\\GlobalStrings.lua");
+        crate::ui_host::script::load_ui_for_test(&script, "Interface\\FrameXML\\GlobalStrings.lua");
         script.set_spellbook(benilla_ui::script::SpellBookState {
             tabs: Vec::new(),
             slots: vec![benilla_ui::script::SpellSlotView {
@@ -623,7 +623,7 @@ mod tests {
                 return cost, table.concat(out, "|")
                 "#
             );
-            crate::ui::script::live::with_live_world(world, |s| {
+            crate::ui_host::script::live::with_live_world(world, |s| {
                 s.eval::<(f64, String)>(&lua).expect("the cost verbs")
             })
             .expect("a VM")
@@ -709,7 +709,7 @@ mod tests {
             .insert(ME, entity);
         let script = UiScript::new().expect("VM");
         world.insert_non_send_resource(script);
-        let cost = crate::ui::script::live::with_live_world(&mut world, |s| {
+        let cost = crate::ui_host::script::live::with_live_world(&mut world, |s| {
             s.eval::<f64>("local _, _, _, c = GetSpellInfo(900210) return c")
                 .expect("GetSpellInfo")
         })
@@ -789,7 +789,7 @@ mod tests {
             }
             let script = UiScript::new().expect("VM");
             world.insert_non_send_resource(script);
-            crate::ui::script::live::with_live_world(&mut world, |s| {
+            crate::ui_host::script::live::with_live_world(&mut world, |s| {
                 s.eval::<(f64, bool)>(
                     "local _, _, _, c, f = GetSpellInfo(900211) return c, f and true or false",
                 )
@@ -918,7 +918,7 @@ mod tests {
             .insert(ME, entity);
         world.insert_non_send_resource(UiScript::new().expect("VM"));
         let cast_of = |world: &mut World, id: u32| -> f64 {
-            crate::ui::script::live::with_live_world(world, |s| {
+            crate::ui_host::script::live::with_live_world(world, |s| {
                 s.eval::<f64>(&format!(
                     "local _, _, _, _, _, _, c = GetSpellInfo({id}) return c"
                 ))

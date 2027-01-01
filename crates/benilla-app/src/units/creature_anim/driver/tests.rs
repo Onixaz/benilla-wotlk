@@ -12036,7 +12036,7 @@ fn walk_keys(app: &mut App) {
     }
     app.configure_sets(
         PostUpdate,
-        crate::world::go_anim::AnimKeyFire.after(benilla_world::rig_anim::advance_anim_clock),
+        crate::game_world::go_anim::AnimKeyFire.after(benilla_world::rig_anim::advance_anim_clock),
     );
 }
 

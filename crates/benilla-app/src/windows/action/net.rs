@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use super::errors::mount_result_key;
 use super::show_in_turn;
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_ui::frames::action::errors::UiError;
 
 pub(super) fn register(app: &mut App) {

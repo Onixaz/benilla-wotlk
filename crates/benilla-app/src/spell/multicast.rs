@@ -135,7 +135,7 @@ pub(crate) fn refill_if_due(world: &mut World) {
                 for slot in written {
                     crate::windows::action::slots::slot_changed(world, slot);
                 }
-                crate::ui::script::live::fire_handler_events(world);
+                crate::ui_host::script::live::fire_handler_events(world);
             }
             Err(e) => warn!("multicast: the refill did not run: {e}"),
         }
@@ -149,7 +149,7 @@ fn run_refill(
     mut actions: ResMut<ActionSlots>,
     net: Res<NetCommands>,
     mut cvars: ResMut<Cvars>,
-    mut signals: NonSendMut<crate::ui::script::live::UniqueSignals>,
+    mut signals: NonSendMut<crate::ui_host::script::live::UniqueSignals>,
 ) -> Vec<u8> {
     if !lists.refill_due {
         return Vec::new();

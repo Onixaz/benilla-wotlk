@@ -60,8 +60,8 @@ impl Plugin for UiMacroPlugin {
                     .in_set(crate::game_loop::UiIdleStep::Rest)
                     .after(crate::windows::rune::tick_runes)
                     .after(crate::windows::chat::input::drain_queued_lines)
-                    .before(crate::ui::script::live::flush_unique_signals)
-                    .run_if(crate::ui::script::ingame_ui_up)
+                    .before(crate::ui_host::script::live::flush_unique_signals)
+                    .run_if(crate::ui_host::script::ingame_ui_up)
                     .run_if(dynamic_on_bar),
             );
     }
@@ -180,9 +180,9 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
     let state = script.macros();
     parse_all(world, script, &state);
     let in_world = world
-        .get_resource::<crate::ui::script::LeavingWorldArmed>()
-        .is_some_and(crate::ui::script::LeavingWorldArmed::is_armed);
-    crate::ui::script::live::lend_world(world, script, |script| {
+        .get_resource::<crate::ui_host::script::LeavingWorldArmed>()
+        .is_some_and(crate::ui_host::script::LeavingWorldArmed::is_armed);
+    crate::ui_host::script::live::lend_world(world, script, |script| {
         script.fire_event("UPDATE_MACROS", vec![]);
         if in_world {
             script.fire_event(

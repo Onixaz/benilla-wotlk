@@ -96,7 +96,7 @@ impl Plugin for PerfPlugin {
             )
             .add_systems(
                 PostUpdate,
-                hud::pill_quads.in_set(crate::ui::pass::UiQuadAppend),
+                hud::pill_quads.in_set(crate::ui_host::pass::UiQuadAppend),
             )
             // `Last`, so a row carries all of this frame's Stream chain; it runs untraced too, to
             // reset the per-frame counters.

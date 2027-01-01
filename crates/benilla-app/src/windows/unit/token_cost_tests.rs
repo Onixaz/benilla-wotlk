@@ -7,7 +7,7 @@ use benilla_ui::script::UiScript;
 use bevy::prelude::*;
 
 use crate::target::Selection;
-use crate::ui::script::live::{with_live_world, VIEW_BUILDS};
+use crate::ui_host::script::live::{with_live_world, VIEW_BUILDS};
 use crate::windows::party::{GroupState, GROUPTYPE_RAID};
 use benilla_session::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 
@@ -174,7 +174,7 @@ fn a_borrow_of_the_loan_between_reads_answers_the_moved_state() {
     let mut app = raid();
     let guids = with_live_world(app.world_mut(), |s| {
         let before: Option<String> = s.eval("return UnitGUID('target')").expect("runs");
-        crate::ui::script::safe_world::with_world(|w| {
+        crate::ui_host::script::safe_world::with_world(|w| {
             let second = w.resource::<GuidIndex>().0[&member(2)];
             *w.resource_mut::<Selection>() = Selection {
                 target: Some(second),

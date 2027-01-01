@@ -23,7 +23,7 @@ pub(crate) fn meeting_stone_refusal(
     group: Option<&GroupState>,
     target: StoneTarget,
     level: u32,
-    stone: Option<crate::world::go_templates::MeetingStoneTemplate>,
+    stone: Option<crate::game_world::go_templates::MeetingStoneTemplate>,
 ) -> Option<&'static str> {
     let in_range = |l: u32| stone.is_some_and(|s| s.min_level <= l && l <= s.max_level);
     let group = group.filter(|g| g.in_group && !g.members.is_empty());
@@ -54,7 +54,7 @@ pub(crate) fn meeting_stone_refusal(
 /// refusal line, shown before the click goes on, or `CMSG_GAMEOBJ_USE`. The shared use's lock arms
 /// never apply, as the type has no lock slot.
 pub(super) fn use_stone(world: &mut World, go_guid: u64) {
-    crate::ui::script_calls::raising_step_out_with(world, use_stone_body, go_guid);
+    crate::ui_host::script_calls::raising_step_out_with(world, use_stone_body, go_guid);
 }
 
 /// [`use_stone`]'s body: what it raises fires as the step returns.
@@ -63,7 +63,7 @@ fn use_stone_body(
     In(go_guid): In<u64>,
     group: Option<Res<GroupState>>,
     selection: Res<super::Selection>,
-    templates: Res<crate::world::go_templates::GameObjectTemplates>,
+    templates: Res<crate::game_world::go_templates::GameObjectTemplates>,
     self_q: Query<&ObjectStore, With<SelfPlayer>>,
     stores: Query<&ObjectStore>,
     commands: Res<NetCommands>,
@@ -117,7 +117,7 @@ fn use_stone_body(
                 crate::windows::shapeshift::cancel_aura_step(w, id);
             }
             crate::windows::shapeshift::send_after_raises(w, use_go);
-            crate::ui::script::live::fire_handler_events(w);
+            crate::ui_host::script::live::fire_handler_events(w);
         });
     }
 }
@@ -132,7 +132,7 @@ fn trace_use(line: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::go_templates::MeetingStoneTemplate;
+    use crate::game_world::go_templates::MeetingStoneTemplate;
     use benilla_protocol::messages::{GroupMemberEntry, PartyMemberStatsInfo};
 
     const MATE: u64 = 0xa11e;

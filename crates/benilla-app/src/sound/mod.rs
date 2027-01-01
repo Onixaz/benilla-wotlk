@@ -273,12 +273,12 @@ fn apply_focus_gate(
 /// (and consumes the zone's intro fanfare) on the cinematic's first frame.
 fn feed_music_suppression(
     mut config: ResMut<SoundConfig>,
-    cinematic: Option<Res<crate::world::cinematic::Cinematic>>,
+    cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
 ) {
     let cine = cinematic.as_deref();
-    let in_progress = cine.is_some_and(crate::world::cinematic::Cinematic::in_progress);
+    let in_progress = cine.is_some_and(crate::game_world::cinematic::Cinematic::in_progress);
     let shot = cine
-        .and_then(crate::world::cinematic::Cinematic::playing_shot)
+        .and_then(crate::game_world::cinematic::Cinematic::playing_shot)
         .map(|(run, index, _)| (run, index));
     if config.music_suppressed != in_progress {
         config.music_suppressed = in_progress;
@@ -616,7 +616,7 @@ fn update_audio_listener(
     mut out: NonSendMut<SoundOutput>,
     config: Res<SoundConfig>,
     player: Res<Player>,
-    cinematic: Option<Res<crate::world::cinematic::Cinematic>>,
+    cinematic: Option<Res<crate::game_world::cinematic::Cinematic>>,
     self_av: Query<(&Transform, Option<&CameraPivot>), With<Embodied>>,
     cam: Query<&Transform, (With<WorldCamera>, Without<Embodied>)>,
 ) {
@@ -624,7 +624,7 @@ fn update_audio_listener(
     // cinematic start).
     let flying = cinematic
         .as_deref()
-        .is_some_and(crate::world::cinematic::Cinematic::is_playing);
+        .is_some_and(crate::game_world::cinematic::Cinematic::is_playing);
     // `player.pos` is the feet; the facing is the yaw about world +Y.
     if config.listener_at_character && player.active && !player.detached && !flying {
         if let Ok((t, pivot)) = self_av.single() {
@@ -655,7 +655,7 @@ pub(crate) fn dev_systems(app: &mut App) {
         // Read with the frame's raw keys ahead of their dispatch, as the last-input stamp is.
         toggle_mute
             .in_set(crate::game_loop::GameLoop::Input)
-            .before(crate::ui::script::UiPress),
+            .before(crate::ui_host::script::UiPress),
     );
     kit::debug_systems(app);
 }

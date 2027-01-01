@@ -415,7 +415,7 @@ fn add_probes(app: &mut App, every: bool) {
             app.add_plugins(benilla_scene::instruments::SceneInstrumentsPlugin { every });
             // `WOW_PORTRAIT_TEST`, `WOW_CREATE_TEST`, `WOW_BOOTH_DUMP`, `WOW_BOOTH_LOG`: the model
             // booths' instruments.
-            crate::ui::portrait::instruments(app, every);
+            crate::ui_host::portrait::instruments(app, every);
             // `WOW_SOUND_PROBE`: the sound recorder's pump and its F9 marker.
             if every || std::env::var_os("WOW_SOUND_PROBE").is_some() {
                 app.add_plugins(crate::sound::probe::plugin);
@@ -425,8 +425,8 @@ fn add_probes(app: &mut App, every: bool) {
                 app.add_plugins(crate::windows::minimap::probe_widget_systems);
             }
             // `WOW_UI_COST=1`: the frame's UI material events.
-            if every || crate::ui::script::extract::ui_cost_enabled() {
-                app.add_plugins(crate::ui::pass::cost_systems);
+            if every || crate::ui_host::script::extract::ui_cost_enabled() {
+                app.add_plugins(crate::ui_host::pass::cost_systems);
             }
             // `WOW_LOGOUT_SMOKE=1`: the scripted logout and second entry.
             if every || std::env::var_os("WOW_LOGOUT_SMOKE").is_some() {

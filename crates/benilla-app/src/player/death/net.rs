@@ -13,7 +13,7 @@ use super::{
     CorpsePoint, DeathGlobals, DeathNet, ReleasePoint, ResurrectOffer,
 };
 use crate::net::{NetHandlerApp, UnitMoveModes};
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{
     GuidIndex, MoveModeMessage, NetCommands, ObjectStore, SelfGuid, SelfPlayer,
 };
@@ -124,7 +124,7 @@ fn on_death_refresh(
 /// (`0x526530`), in the handler's turn.
 fn on_corpse_not_in_instance(
     In(ev): In<SessionEvent>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::CorpseNotInInstance = ev {
         crate::windows::action::signals::SignalSink::line(
@@ -270,7 +270,7 @@ fn on_spirit_healer_confirm(
 
 fn on_durability_damage_death(
     In(ev): In<SessionEvent>,
-    mut log: ResMut<crate::ui::script::live::UiEvents>,
+    mut log: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::DurabilityDamageDeath = ev {
         durability_damage_death(&mut log);
@@ -412,7 +412,7 @@ fn death_release_loc(map: i32, position: [f32; 3], ghost: Option<bool>, death_ne
 
 /// `SMSG_DURABILITY_DAMAGE_DEATH` (`0x50c810`), the 10% death durability loss: a
 /// `CHAT_MSG_COMBAT_MISC_INFO` line with no arguments, not an error; the body is ignored.
-fn durability_damage_death(log: &mut crate::ui::script::live::UiEvents) {
+fn durability_damage_death(log: &mut crate::ui_host::script::live::UiEvents) {
     use crate::windows::chat::combat;
     log.push_combat(combat::ready(
         benilla_ui::frames::chat::event::ChatEventKind::CombatMiscInfo,

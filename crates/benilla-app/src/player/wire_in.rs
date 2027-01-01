@@ -1019,7 +1019,7 @@ impl OwnBody {
     /// Our body's pose, with its seat's tail as the vehicle follow writes a seated body's.
     pub(super) fn of(
         t: &Transform,
-        rider: Option<&crate::world::transport::TransportRider>,
+        rider: Option<&crate::game_world::transport::TransportRider>,
         seat: Option<&crate::units::vehicle::Passenger>,
     ) -> Self {
         Self {
@@ -1052,7 +1052,7 @@ pub(crate) fn body_acks_before_the_return(world: &mut World, guid: u64) {
     };
     let mut q = world.query_filtered::<(
         &Transform,
-        Option<&crate::world::transport::TransportRider>,
+        Option<&crate::game_world::transport::TransportRider>,
         Option<&crate::units::vehicle::Passenger>,
     ), With<benilla_session::net::SelfPlayer>>();
     let body = q
@@ -2388,7 +2388,7 @@ mod control_tests {
         world.init_resource::<GuidIndex>();
         world.init_resource::<Player>();
         world.init_resource::<benilla_session::net::ControlFlag>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         hold(&mut world, ME, 0x19);
         hand_back_control_at_create(&mut world);
         world.insert_resource(MoverGlobal(ME));
@@ -3736,7 +3736,7 @@ mod handover_tests {
             (
                 &Transform,
                 &Guid,
-                Option<&crate::world::transport::TransportRider>,
+                Option<&crate::game_world::transport::TransportRider>,
                 Option<&crate::units::vehicle::Passenger>,
             ),
             Without<Embodied>,
@@ -3846,7 +3846,7 @@ mod handover_tests {
             .spawn((
                 Guid(BOAT),
                 Transform::from_xyz(100.0, 0.0, 100.0),
-                crate::world::transport::Transport::parked(),
+                crate::game_world::transport::Transport::parked(),
                 super::super::go_store(0x8),
             ))
             .id();
@@ -3923,7 +3923,7 @@ mod handover_tests {
             .spawn((
                 Guid(BOAT),
                 Transform::from_xyz(100.0, 0.0, 100.0),
-                crate::world::transport::Transport::parked(),
+                crate::game_world::transport::Transport::parked(),
                 super::super::go_store(0),
             ))
             .id();
@@ -5015,7 +5015,7 @@ mod handover_tests {
                 seat: 1,
                 state: crate::units::vehicle::SEATED,
             },
-            crate::world::transport::TransportRider {
+            crate::game_world::transport::TransportRider {
                 transport_guid: EYE,
                 local_pos: [0.5, 1.5, 2.5],
                 local_orientation: 0.25,

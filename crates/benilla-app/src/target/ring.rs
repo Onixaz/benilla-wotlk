@@ -191,7 +191,7 @@ pub(super) fn load_factions(mut commands: Commands, world_assets: Option<Res<Wor
 /// setter steps.
 pub(crate) fn update_ring(world: &mut World) {
     super::setter_step(world, |world| {
-        crate::ui::script_calls::step_ran(world.run_system_cached(ring_step));
+        crate::ui_host::script_calls::step_ran(world.run_system_cached(ring_step));
     });
 }
 
@@ -477,7 +477,7 @@ pub(super) fn push_ring(
     state: Option<Res<RingState>>,
     move_ring: Option<Res<MoveRingState>>,
     pet_ring: Option<Res<PetRingState>>,
-    world_ui: Res<crate::ui::script::WorldUiShown>,
+    world_ui: Res<crate::ui_host::script::WorldUiShown>,
     (circle, selection, me): (
         Res<super::SelectionCircle>,
         Res<Selection>,
@@ -1549,7 +1549,7 @@ mod tests {
         };
         let drawn = |ui: bool, circle: bool, shown: bool| {
             rings_drawn(false, false, |world| {
-                world.insert_resource(crate::ui::script::WorldUiShown(ui));
+                world.insert_resource(crate::ui_host::script::WorldUiShown(ui));
                 world.insert_resource(super::super::SelectionCircle(circle));
                 world.insert_resource(super::PetRingState {
                     verts: vec![corner; 3],
@@ -2457,7 +2457,7 @@ mod tests {
         };
         let mut app = App::new();
         app.init_resource::<EffectQuads>()
-            .init_resource::<crate::ui::script::WorldUiShown>()
+            .init_resource::<crate::ui_host::script::WorldUiShown>()
             .init_resource::<super::super::SelectionCircle>()
             .insert_resource(benilla_session::net::SelfGuid(Some(1)))
             .insert_resource(super::Selection {
@@ -2499,7 +2499,7 @@ mod tests {
         let drawn = |shown: bool, target: bool, walk: bool| {
             rings_drawn(target, walk, |world| {
                 kept_mover(world);
-                world.insert_resource(crate::ui::script::WorldUiShown(shown));
+                world.insert_resource(crate::ui_host::script::WorldUiShown(shown));
             })
         };
         assert_eq!(drawn(true, true, false), 3);
@@ -2515,7 +2515,7 @@ mod tests {
             let drawn = |target: bool, walk: bool| {
                 rings_drawn(target, walk, |world| {
                     kept_mover(world);
-                    world.insert_resource(crate::ui::script::WorldUiShown(ui));
+                    world.insert_resource(crate::ui_host::script::WorldUiShown(ui));
                     world.insert_resource(super::super::SelectionCircle(circle));
                     let guid = if other { 2 } else { 1 };
                     world.resource_mut::<super::Selection>().guid = Some(guid);

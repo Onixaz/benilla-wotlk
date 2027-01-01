@@ -31,11 +31,11 @@ use benilla_world::terrain_stream::{CurrentArea, WorldLoadProgress};
 use benilla_world::world_map::CurrentMap;
 
 use super::probes::ProbeClock;
+use crate::game_world::world_state::WorldStates;
 use crate::player::Player;
 use crate::target::cursor_mode::npc_flags;
 use crate::windows::battlefield::Battlefield;
 use crate::windows::battlefield::BattlefieldQueue;
-use crate::world::world_state::WorldStates;
 use benilla_session::net::{ChatKind, ClientCommand, DroppedOpcodes, NetCommands, ObjectStore};
 
 /// One battleground's fixtures. The three battlemasters stand within ~35 yd of each other in
@@ -205,7 +205,8 @@ impl Plugin for ProbeBgPlugin {
 struct BgProbe {
     phase: Phase,
     /// The Lua event tap is in and believed live; cleared when a drain finds it gone, because the
-    /// interface VM is minted fresh on every world entry (`ui::script::lifecycle::mint_entry_vm`).
+    /// interface VM is minted fresh on every world entry
+    /// (`ui_host::script::lifecycle::mint_entry_vm`).
     tap_installed: bool,
     /// The tap raised on install, so an `EVENTS` line says the tap is broken, not that nothing
     /// fired.
@@ -793,7 +794,7 @@ fn bg_step(
                     // A flag stand has no lock, so a click's `resolve_go_action` sends
                     // `CMSG_GAMEOBJ_USE`, as here; the lock is logged, not assumed.
                     let lock = super::probes::read(|w| {
-                        w.resource::<crate::world::go_templates::GameObjectTemplates>()
+                        w.resource::<crate::game_world::go_templates::GameObjectTemplates>()
                             .get(guid.0)
                             .map_or(u32::MAX, |t| t.lock_id)
                     });
@@ -1074,7 +1075,7 @@ fn census(
                     go_entries.push((
                         e,
                         super::probes::read(|w| {
-                            w.resource::<crate::world::go_templates::GameObjectTemplates>()
+                            w.resource::<crate::game_world::go_templates::GameObjectTemplates>()
                                 .get(guid.0)
                                 .map(|t| t.name.clone())
                         }),
@@ -1221,8 +1222,8 @@ fn census(
         }
     );
 
-    // No Lua-error column: `take_errors` is drained every frame by `ui::script::input` and
-    // `ui::script::extract`, so Lua raises show as `WARN ui_script:` lines instead.
+    // No Lua-error column: `take_errors` is drained every frame by `ui_host::script::input` and
+    // `ui_host::script::extract`, so Lua raises show as `WARN ui_script:` lines instead.
     let _ = (arena, script);
 }
 

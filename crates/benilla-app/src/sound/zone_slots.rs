@@ -9,7 +9,7 @@ use benilla_formats::{
     AreaEntry, AreaSoundCatalog, WmoArea, WorldStateZoneSoundRow, WorldStateZoneSoundsCatalog,
 };
 
-use crate::world::world_state::WorldStates;
+use crate::game_world::world_state::WorldStates;
 
 /// The slot array length: the selectors walk 10 down to 0 (`0x4c85a0`, `0x4c8785`, `0x4c8953`).
 pub(crate) const SLOT_COUNT: usize = 11;

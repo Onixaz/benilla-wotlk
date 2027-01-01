@@ -94,7 +94,7 @@ pub(crate) struct LogCtx<'w, 's> {
     log: Option<Res<'w, super::store::CombatLog>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     enchants: Option<Res<'w, crate::items::Enchants>>,
-    objects: Option<Res<'w, crate::world::go_templates::GameObjectTemplates>>,
+    objects: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
     names: Res<'w, NameCache>,
     net: Res<'w, NetCommands>,
     mechanics: Option<Res<'w, crate::windows::action::SpellMechanics>>,
@@ -222,7 +222,7 @@ pub(crate) struct LogOut<'w> {
     backdate: Res<'w, super::entries::CombatLogBackdate>,
     gates: Res<'w, DamageTextGates>,
     text: MessageWriter<'w, CombatTextSpawn>,
-    pub(crate) chat: ResMut<'w, crate::ui::script::live::UiEvents>,
+    pub(crate) chat: ResMut<'w, crate::ui_host::script::live::UiEvents>,
 }
 
 impl LogOut<'_> {

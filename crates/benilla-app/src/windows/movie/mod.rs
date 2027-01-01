@@ -9,8 +9,8 @@
 //! ends or is skipped; one it cannot start ends at once, so the server still hears the end.
 //!
 //! The input control's cursor bit `0x40` that the start sets (`0x523604`) hides the cursor while the
-//! movie plays ([`crate::world::cinematic`]); the play and the stop each run the input control's
-//! world enter (`0x51d7a6`, `0x5188e5`).
+//! movie plays ([`crate::game_world::cinematic`]); the play and the stop each run the input
+//! control's world enter (`0x51d7a6`, `0x5188e5`).
 
 pub(crate) mod player;
 
@@ -133,7 +133,7 @@ fn start_movie(
     cvars: Option<Res<crate::host::cvars::Cvars>>,
     window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     player: Query<(), With<SelfPlayer>>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) -> bool {
     let resolution = cvars.as_deref().and_then(|c| c.get("gxResolution"));
     let window_width = window.single().ok().map(|w| w.resolution.physical_width());
@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn the_stock_movie_frame_finishes_a_movie_it_cannot_play() {
         let _data = benilla_formats::wow_data_or_skip!();
-        let mut s = crate::ui::script::test_ui::stock_ui(1024.0, 768.0);
+        let mut s = crate::ui_host::script::test_ui::stock_ui(1024.0, 768.0);
         s.fire_event(
             "PLAY_MOVIE",
             vec![
@@ -223,7 +223,7 @@ mod tests {
     fn input_world() -> World {
         let mut world = World::new();
         world.init_resource::<MoviePlaying>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         let mut binds = crate::host::bindings::BindingsState::default();
         binds.apply_script_input(benilla_ui::script::BindingInput::Start(
             benilla_ui::script::HeldInput::MoveForward,

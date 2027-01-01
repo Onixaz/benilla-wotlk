@@ -354,7 +354,7 @@ impl NpcSession for TradeSession {
 
 /// The interaction close's trade leg (`0x512ea4`): the partner setter with none, its target already zeroed, so its clear finds none (`0x5870f7`): the enchanting item unlocks, the partner zeroes and `TRADE_CLOSED` fires (`0x58710e`); then `CMSG_CANCEL_TRADE` goes out (`0x587116` -> `0x704040`).
 pub(crate) fn close_by_interaction(world: &mut World) {
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         ui.write(|script| script.close_trade_partner(false));
         ui.write(benilla_ui::script::UiScript::trade_partner_closed);
     }
@@ -372,7 +372,7 @@ pub(crate) fn leave_world(world: &mut World) {
     let partner = world
         .get_resource::<TradeSession>()
         .and_then(|trade| trade.npc());
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         ui.write(benilla_ui::script::UiScript::unlock_trade_items);
         if let Some(partner) = partner {
             ui.write(|script| script.close_trade_partner(false));
@@ -391,7 +391,7 @@ pub(crate) fn leave_world(world: &mut World) {
 
 /// The UI world entry's trade part (`0x5281ef` -> `0x5860a0`): the window's state zeroes.
 pub(crate) fn enter_world(world: &mut World) {
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         ui.write(benilla_ui::script::UiScript::enter_trade_world);
     }
     if let Some(mut trade) = world.get_resource_mut::<TradeSession>() {
@@ -407,7 +407,7 @@ pub(crate) fn update_player_item(world: &mut World, item_guid: u64) {
         .and_then(|trade| trade.offered_slot(item_guid));
     if let (Some(slot), Some(mut ui)) = (
         slot,
-        world.get_resource_mut::<crate::ui::script::live::UiEvents>(),
+        world.get_resource_mut::<crate::ui_host::script::live::UiEvents>(),
     ) {
         ui.fire(
             "TRADE_PLAYER_ITEM_CHANGED",
@@ -430,7 +430,7 @@ pub(crate) fn unit_name_line(
     auras: &Query<&crate::units::unit_auras::UnitAuras>,
     spells: Option<&crate::windows::action::Spells>,
     names: Option<&NameCache>,
-    go_templates: Option<&crate::world::go_templates::GameObjectTemplates>,
+    go_templates: Option<&crate::game_world::go_templates::GameObjectTemplates>,
     commands: &NetCommands,
 ) -> benilla_ui::frames::action::errors::UiError {
     use crate::units::nameplates::UnitName;
@@ -592,7 +592,7 @@ pub(crate) fn answer_trade_request_ladder(
     names: Res<NameCache>,
     mut signals: crate::windows::action::signals::QueuedSignals,
     social: Res<crate::windows::social::SocialState>,
-    cinematic: Res<crate::world::cinematic::Cinematic>,
+    cinematic: Res<crate::game_world::cinematic::Cinematic>,
     control: Res<benilla_session::net::ControlFlag>,
     auction: Res<crate::windows::auction::AuctionOpen>,
     block_trades: Res<BlockTrades>,
@@ -601,7 +601,7 @@ pub(crate) fn answer_trade_request_ladder(
     auras: Query<&crate::units::unit_auras::UnitAuras>,
     (spells, go_templates): (
         Option<Res<crate::windows::action::Spells>>,
-        Option<Res<crate::world::go_templates::GameObjectTemplates>>,
+        Option<Res<crate::game_world::go_templates::GameObjectTemplates>>,
     ),
 ) {
     // Under our own initiate's latch the window's leg returns at once (`0x5873f9` -> `0x703c20`).
@@ -797,7 +797,7 @@ fn initiate_trade(world: &mut World, target: u64, net: &NetCommands) {
     };
     if let Some(key) = refusal {
         info!(target: "trade", "initiate at {target:#x} refused: {key}");
-        let mut ui = world.get_resource_or_init::<crate::ui::script::live::UiEvents>();
+        let mut ui = world.get_resource_or_init::<crate::ui_host::script::live::UiEvents>();
         show_in_turn(&mut ui, "ui_trade", UiError::key(key));
         return;
     }
@@ -829,7 +829,7 @@ fn send_initiate_trade_with_net(
     // A trade already pending or open shows its line (`0x703cf3`, `0x703d08`).
     if world.get_resource_or_init::<TradeSession>().target_set() {
         info!(target: "trade", "initiate at {target:#x} refused: ERR_ALREADY_TRADING");
-        let mut ui = world.get_resource_or_init::<crate::ui::script::live::UiEvents>();
+        let mut ui = world.get_resource_or_init::<crate::ui_host::script::live::UiEvents>();
         show_in_turn(&mut ui, "ui_trade", UiError::key("ERR_ALREADY_TRADING"));
         return;
     }
@@ -857,7 +857,7 @@ fn send_initiate_trade_with_net(
         }
     }
     if let Some(name) = name {
-        let mut ui = world.get_resource_or_init::<crate::ui::script::live::UiEvents>();
+        let mut ui = world.get_resource_or_init::<crate::ui_host::script::live::UiEvents>();
         show_in_turn(&mut ui, "ui_trade", UiError::s(KEY, name));
     }
 }
@@ -1285,7 +1285,7 @@ mod tests {
 
     /// The verbs `lua` runs with the `World` lent: each sends inside its call.
     fn run_verbs(app: &mut App, lua: &str) {
-        crate::ui::script::safe_world::lend(app.world_mut(), |s| s.run(lua))
+        crate::ui_host::script::safe_world::lend(app.world_mut(), |s| s.run(lua))
             .expect("the VM")
             .unwrap();
     }
@@ -1320,7 +1320,7 @@ mod tests {
         stand(&mut app, &[(0x7, 1), (0x8, 99)]);
         let ask = |app: &mut App, guid: u64| {
             run_request(app.world_mut(), TradeRequest::Initiate(guid));
-            crate::ui::script::live::fire_handler_events(app.world_mut());
+            crate::ui_host::script::live::fire_handler_events(app.world_mut());
             (lines(), rx.try_iter().count())
         };
         assert_eq!(
@@ -1349,7 +1349,7 @@ mod tests {
         tick(&mut app, 10_000);
         let ask = |app: &mut App| {
             run_request(app.world_mut(), TradeRequest::Initiate(0x7));
-            crate::ui::script::live::fire_handler_events(app.world_mut());
+            crate::ui_host::script::live::fire_handler_events(app.world_mut());
             let sent: Vec<String> = rx.try_iter().map(|c| format!("{c:?}")).collect();
             (lines(), sent)
         };
@@ -1419,7 +1419,7 @@ mod tests {
         stand(&mut app, &[(0x7, 1), (0x8, 2)]);
         let ask = |app: &mut App, guid: u64| {
             run_request(app.world_mut(), TradeRequest::Initiate(guid));
-            crate::ui::script::live::fire_handler_events(app.world_mut());
+            crate::ui_host::script::live::fire_handler_events(app.world_mut());
             (lines(), rx.try_iter().count())
         };
         assert_eq!(ask(&mut app, 0x9), (vec![], 0), "no such player held");
@@ -1459,7 +1459,7 @@ mod tests {
         tick(&mut app, 10_000);
         let ask = |app: &mut App| {
             run_request(app.world_mut(), TradeRequest::Initiate(0x7));
-            crate::ui::script::live::fire_handler_events(app.world_mut());
+            crate::ui_host::script::live::fire_handler_events(app.world_mut());
             let out = (lines().len(), rx.try_iter().count());
             // The refusal's status tail: the pending guid cleared (`0x70462e`).
             app.world_mut()
@@ -1513,11 +1513,11 @@ mod tests {
         names.insert_player(0x7, "Grubbis".to_string(), None);
         app.init_resource::<TradeSession>()
             .init_resource::<GuidIndex>()
-            .init_resource::<crate::ui::script::live::UiEvents>()
+            .init_resource::<crate::ui_host::script::live::UiEvents>()
             .init_resource::<crate::windows::chat::ChatLog>()
             // What the begin leg's ladder reads, in the same dispatch.
             .init_resource::<crate::windows::social::SocialState>()
-            .init_resource::<crate::world::cinematic::Cinematic>()
+            .init_resource::<crate::game_world::cinematic::Cinematic>()
             .init_resource::<crate::player::Player>()
             .init_resource::<benilla_session::net::ControlFlag>()
             .init_resource::<crate::windows::auction::AuctionOpen>()
@@ -1547,7 +1547,7 @@ mod tests {
         stand(app, &[(guid, 1)]);
         tick(app, 2_000);
         run_request(app.world_mut(), TradeRequest::Initiate(guid));
-        crate::ui::script::live::fire_handler_events(app.world_mut());
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
     }
 
     /// The system lines a handler's display added to the chat log (`0x509dd0`).
@@ -1665,11 +1665,11 @@ mod tests {
 
     /// Triggered and started, its fade still running: `0xbd07fc` stands (`0x528bd6`).
     fn set_cinematic_fading_in(app: &mut App) {
-        app.insert_resource(crate::world::cinematic::Cinematic::started_for_test());
+        app.insert_resource(crate::game_world::cinematic::Cinematic::started_for_test());
     }
 
     fn set_cinematic_on_screen(app: &mut App) {
-        app.insert_resource(crate::world::cinematic::Cinematic::playing_for_test());
+        app.insert_resource(crate::game_world::cinematic::Cinematic::playing_for_test());
     }
 
     fn set_control_lost(app: &mut App) {
@@ -1971,7 +1971,7 @@ mod tests {
                 "the slot's item is back on the cursor"
             );
         }
-        crate::ui::script_calls::apply_recorded_calls(app.world_mut());
+        crate::ui_host::script_calls::apply_recorded_calls(app.world_mut());
         // The placement, then the clear, in call order (`0x7040b0`, `0x7041a0`).
         assert!(matches!(
             rx.try_recv(),
@@ -1995,8 +1995,10 @@ mod tests {
     /// line's listener runs after the busy answer is out, and its own send follows it.
     #[test]
     fn a_blocked_requests_line_shows_inside_the_status_handler() {
-        let mut rig =
-            crate::ui::script_calls::raise_step_tests::RaiseRig::new(&["CHAT_MSG_SYSTEM"], "(...)");
+        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
+            &["CHAT_MSG_SYSTEM"],
+            "(...)",
+        );
         rig.lua(
             "ERR_TRADE_BLOCKED_S = '%s is blocking trades.' UNKNOWNOBJECT = 'Unknown' \
              function REACT() CloseTrade() end",

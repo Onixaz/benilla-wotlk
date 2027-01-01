@@ -64,7 +64,7 @@ enum PressAt {
 }
 
 /// Where a press went: [`PetCast::CastAsPet`] leaves the spell to the cast ladder with the pet as
-/// caster (the cast ladder's entry, `0x80cce0`), which [`crate::ui::script_calls`] runs.
+/// caster (the cast ladder's entry, `0x80cce0`), which [`crate::ui_host::script_calls`] runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PetCast {
     Done,
@@ -83,7 +83,10 @@ pub(crate) enum PetCast {
 impl PetPress<'_, '_> {
     /// The press's cooldown start, in turn on `ui`: the spellbook's signals, the usable update
     /// when on hold, then the pet bar's (`0x805ec3`-`0x805eda`).
-    pub(crate) fn cooldown_start_in_turn(&mut self, ui: &mut crate::ui::script::live::UiEvents) {
+    pub(crate) fn cooldown_start_in_turn(
+        &mut self,
+        ui: &mut crate::ui_host::script::live::UiEvents,
+    ) {
         let on_hold = std::mem::take(&mut *self.on_hold_start);
         crate::windows::action::signals::cooldown_site(
             ui,
@@ -323,8 +326,8 @@ impl PetPress<'_, '_> {
 /// (`0x5d4427`) before the send, the spell's own `StartRecovery*` pair into the pet's list. Answers
 /// whether the start was on hold and armed, which runs the usable update (`0x805ed1`) before the
 /// pet's cooldown flush (`0x805eda`), both as the press returns
-/// ([`crate::ui::script_calls::pet_press`]). The client-targeted and possessed presses start it at
-/// their cast's send instead (the pending cast's send, `0x80ac90`).
+/// ([`crate::ui_host::script_calls::pet_press`]). The client-targeted and possessed presses start
+/// it at their cast's send instead (the pending cast's send, `0x80ac90`).
 pub(super) fn arm_pet_gcd(
     bar: &mut PetBar,
     spell_id: u32,

@@ -16,9 +16,9 @@
 use bevy::prelude::*;
 
 use super::state::Player;
+use crate::game_world::transport::TransportRider;
 use crate::net::{DisplayFacing, RemoteMotion};
 use crate::units::creature_anim::MovementState;
-use crate::world::transport::TransportRider;
 use benilla_session::net::{ActiveMover, Embodied, GuidIndex, SelfGuid, SelfPlayer};
 
 /// Keeps [`Embodied`] on the attached body (the possessed unit, else our own, else nobody) and

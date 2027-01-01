@@ -220,7 +220,7 @@ pub(in crate::windows::party) mod tests {
 
     /// What the VM answers at a call, with the `World` lent as a verb reads it.
     fn eval<T: mlua::FromLua>(app: &mut App, code: &str) -> T {
-        crate::ui::script::safe_world::lend(app.world_mut(), |s| {
+        crate::ui_host::script::safe_world::lend(app.world_mut(), |s| {
             s.eval(&format!("return {code}")).unwrap()
         })
         .expect("a VM")
@@ -498,10 +498,10 @@ pub(in crate::windows::party) mod tests {
             .get_mut(&member(1))
             .unwrap()
             .pet_guid = Some(pet(9));
-        let mut ui = crate::ui::script::live::UiEvents::default();
+        let mut ui = crate::ui_host::script::live::UiEvents::default();
         ui.unit_signal(member(1), "UNIT_PET", Vec::new());
         app.world_mut().insert_resource(ui);
-        crate::ui::script::live::fire_handler_events(app.world_mut());
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
         let changed = frame(&mut app);
         assert!(
             changed.contains(&"UNIT_PET:party1".to_string()),
@@ -522,7 +522,7 @@ pub(in crate::windows::party) mod tests {
         benilla_formats::wow_data_or_skip!();
         let mut script = UiScript::new().unwrap();
         script.set_screen_size(1024.0, 768.0);
-        let failures = crate::ui::script::load_default_ui(&script);
+        let failures = crate::ui_host::script::load_default_ui(&script);
         assert!(failures.is_empty(), "load failures: {failures:?}");
         let mut app = app_with(script);
         assert_eq!(

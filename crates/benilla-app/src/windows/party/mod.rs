@@ -12,7 +12,7 @@ use benilla_protocol::messages::{
 use benilla_ui::frames::action::errors::{FillArg, UiError};
 use bevy::prelude::*;
 
-use crate::ui::script::UiFeed;
+use crate::ui_host::script::UiFeed;
 
 pub(crate) mod difficulty;
 mod feed;
@@ -62,7 +62,7 @@ pub(crate) fn decline_at_leave_world(held: bool, net: Option<&benilla_session::n
 /// (`0x573670`) runs the time check (`0x573390`), which closes the check with its line and its
 /// finish send.
 pub(crate) fn ready_check_timer(world: &mut World) {
-    crate::ui::script::safe_world::lend(world, |s| s.ready_check_tick());
+    crate::ui_host::script::safe_world::lend(world, |s| s.ready_check_tick());
 }
 
 /// One name callback a missed lookup registered.

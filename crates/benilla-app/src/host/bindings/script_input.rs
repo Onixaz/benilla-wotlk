@@ -78,7 +78,7 @@ impl BindingsState {
     }
 
     /// Apply one of Lua's binding calls' bit inside its call; a one-shot moves no bit, its engine
-    /// half acting in the call ([`crate::ui::script_calls`]).
+    /// half acting in the call ([`crate::ui_host::script_calls`]).
     pub(crate) fn apply_script_input(&mut self, input: BindingInput) {
         match input {
             // The set helper early-outs on a bit already set, so a Start on a held bit is no

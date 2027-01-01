@@ -20,7 +20,7 @@
 use benilla_ui::script::SessionRequest;
 use bevy::prelude::*;
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{ClientCommand, NetCommands};
 
 /// The refusal line for every non-zero reason, never `PLAYER_LOGOUT_FAILED_ERROR`: message `0x19a`
@@ -78,10 +78,11 @@ pub(crate) fn run_request(world: &mut World, request: SessionRequest) {
             info!("logout: force quit");
             world.write_message(AppExit::Success);
         }
-        // `0x52230a`: the request byte; the rebuild is `ui::script::run_pending_reload`'s, in the
-        // UI idle (`0x52b03e`).
+        // `0x52230a`: the request byte; the rebuild is `ui_host::script::run_pending_reload`'s, in
+        // the UI idle (`0x52b03e`).
         SessionRequest::ReloadUi => {
-            if let Some(mut reload) = world.get_resource_mut::<crate::ui::script::ReloadUiPending>()
+            if let Some(mut reload) =
+                world.get_resource_mut::<crate::ui_host::script::ReloadUiPending>()
             {
                 reload.0 = true;
             }
@@ -89,7 +90,7 @@ pub(crate) fn run_request(world: &mut World, request: SessionRequest) {
         // Esc out of a cinematic: `StopCinematic` has no binding and no native caller, as
         // `CinematicFrame.xml`'s `OnKeyDown` is the whole skip path.
         SessionRequest::StopCinematic => {
-            crate::world::cinematic::stop_in(world);
+            crate::game_world::cinematic::stop_in(world);
         }
     }
 }
@@ -175,7 +176,7 @@ mod net {
 
     use super::{clear_pending, LogoutState, LOGOUT_FAILED_KEY};
     use crate::net::NetHandlerApp;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use crate::windows::action::signals::SignalSink;
 
     pub(super) fn register(app: &mut App) {
@@ -271,8 +272,8 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<LogoutState>();
         world.init_resource::<UiEvents>();
-        world.init_resource::<crate::ui::script::ReloadUiPending>();
-        world.init_resource::<crate::world::cinematic::Cinematic>();
+        world.init_resource::<crate::ui_host::script::ReloadUiPending>();
+        world.init_resource::<crate::game_world::cinematic::Cinematic>();
         world.init_resource::<bevy::ecs::message::Messages<AppExit>>();
         world.insert_resource(NetCommands(tx));
         (world, rx)
@@ -417,7 +418,11 @@ mod tests {
     fn reload_and_force_quit_act_in_the_call() {
         let (mut world, rx) = world();
         run_request(&mut world, SessionRequest::ReloadUi);
-        assert!(world.resource::<crate::ui::script::ReloadUiPending>().0);
+        assert!(
+            world
+                .resource::<crate::ui_host::script::ReloadUiPending>()
+                .0
+        );
         run_request(&mut world, SessionRequest::ForceQuit);
         assert_eq!(
             world

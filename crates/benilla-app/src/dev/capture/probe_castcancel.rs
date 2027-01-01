@@ -42,14 +42,14 @@ const BAR_PHASE_CHUNK: &str = "return (function()\n\
 /// Logs each cast-bar phase change with a timestamp. Stock `CastingBarFrame.lua` holds
 /// `CASTING_BAR_HOLD_TIME` (1 s), then steps the flash by 0.2 and the fade by 0.05 once per
 /// `OnUpdate` (`CastingBarFrame.lua:132-147`), so burst and fade last 5 and 20 frames.
-fn bar_timeline(world: &mut World, mut last: Local<crate::ui::script::VmMemo<String>>) {
+fn bar_timeline(world: &mut World, mut last: Local<crate::ui_host::script::VmMemo<String>>) {
     let mut in_world = world.query_filtered::<(), With<SelfPlayer>>();
     if in_world.iter(world).next().is_none() {
         return;
     }
     let elapsed = world.resource::<Time<bevy::time::Real>>().elapsed_secs();
     // Session-keyed: a phase string left from the last login would swallow the first transition.
-    crate::ui::script::safe_world::lend(world, |script| {
+    crate::ui_host::script::safe_world::lend(world, |script| {
         let last = last.get(script);
         let Ok(state) = script.eval::<String>(BAR_PHASE_CHUNK) else {
             return;
@@ -96,8 +96,9 @@ fn cast_cancel_probe(world: &mut World) {
     let (phase, used_at) = (probe.phase, probe.used_at.unwrap_or(f32::MAX));
     match phase {
         0 if t >= 3.0 => {
-            let used =
-                crate::ui::script::safe_world::lend(world, |s| s.eval::<bool>(USE_HEARTH_CHUNK));
+            let used = crate::ui_host::script::safe_world::lend(world, |s| {
+                s.eval::<bool>(USE_HEARTH_CHUNK)
+            });
             let mut probe = world.resource_mut::<ProbeCastCancel>();
             match used {
                 None => {

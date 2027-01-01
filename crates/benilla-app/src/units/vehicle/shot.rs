@@ -337,7 +337,7 @@ const RELEASE_IDENTS: [[u8; 4]; 4] = [*b"$CSL", *b"$CSR", *b"$CST", *b"$BWR"];
 pub(crate) fn send_trajectory_casts(world: &mut World) {
     if let Err(e) = world.run_system_cached(send_trajectory_casts_body) {
         if !matches!(e, bevy::ecs::system::RegisteredSystemError::Skipped(_)) {
-            crate::ui::script_calls::step_ran::<(), _>(Err(e));
+            crate::ui_host::script_calls::step_ran::<(), _>(Err(e));
         }
     }
 }
@@ -792,10 +792,10 @@ pub(crate) fn add_send_for_tests(app: &mut App) {
 
 /// `0x53b480`'s selection update, and the listeners it raises, in its own turn.
 fn selection_now(world: &mut World) {
-    if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() {
+    if let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() {
         crate::windows::action::signals::selection(&mut ui);
     }
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// `SPELL_FAILED_NOT_READY`, `SPELL_FAILED_SPELL_IN_PROGRESS` and `SPELL_FAILED_ERROR` on the wire.
@@ -836,7 +836,7 @@ fn refuse_casts(
             })
             .collect();
         {
-            let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>() else {
+            let Some(mut ui) = world.get_resource_mut::<crate::ui_host::script::live::UiEvents>() else {
                 return;
             };
             for (&(cast, reason), target) in refused.iter().zip(targets) {
@@ -865,7 +865,7 @@ fn refuse_casts(
                 ));
             }
         }
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     });
 }
 
@@ -886,7 +886,7 @@ mod tests {
         world.init_resource::<PendingCast>();
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<benilla_session::net::GuidIndex>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<crate::windows::action::RefusalsSeen>();
         world.init_resource::<super::super::targeting::TrajectoryTargeting>();
         let pet = world
@@ -1118,12 +1118,12 @@ mod tests {
         });
         app.init_resource::<crate::windows::pet::PetBar>();
         app.init_resource::<crate::windows::action::usable_cache::UsableCaches>();
-        app.init_resource::<crate::ui::script::live::UiEvents>();
+        app.init_resource::<crate::ui_host::script::live::UiEvents>();
         app.init_resource::<benilla_session::net::GuidIndex>();
         app.init_resource::<crate::spell::PendingCast>();
         app.init_resource::<crate::spell::QueuedMeleeSpell>();
         app.init_resource::<crate::windows::cast::UnitCasts>();
-        app.init_resource::<crate::ui::script::UiClock>();
+        app.init_resource::<crate::ui_host::script::UiClock>();
         app.init_resource::<crate::units::names::NameCache>();
         app.world_mut()
             .insert_resource(benilla_session::net::SelfGuid(Some(SIGNAL_ME)));

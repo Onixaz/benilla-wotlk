@@ -338,7 +338,7 @@ pub(super) fn spawn_part(
             (
                 // The frames' look key: the static mesh and the steady material, never a fade
                 // variant.
-                crate::ui::portrait::PortraitPart {
+                crate::ui_host::portrait::PortraitPart {
                     static_mesh: part.mesh.clone(),
                     material: mats.steady.clone(),
                 },
@@ -463,12 +463,12 @@ fn spawn_billboard_part(
                 Visibility::default(),
                 ChildOf(dress.unit),
             ),
-            || crate::ui::portrait::PortraitBillboard {
+            || crate::ui_host::portrait::PortraitBillboard {
                 mesh: part.mesh.clone(),
                 material: part.material.clone(),
                 // A batch of the host's body, so a mount's glow card prunes with the mount
                 // (`DressedLook::collect`).
-                seat: crate::ui::portrait::PortraitSeat::Body,
+                seat: crate::ui_host::portrait::PortraitSeat::Body,
                 // Not an attachment's sub-model: the reference's attach reset cannot reach it.
                 attach: None,
             },

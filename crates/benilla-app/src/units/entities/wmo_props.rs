@@ -600,12 +600,12 @@ pub(super) fn spawn_wmo_gameobject_props(
         if !ship_props.is_empty() {
             commands
                 .entity(entity)
-                .queue(move |mut host: EntityWorldMut| {
-                    match host.get_mut::<crate::world::transport::ShipProps>() {
-                        Some(mut recorded) => recorded.0.extend(ship_props),
-                        None => {
-                            host.insert(crate::world::transport::ShipProps(ship_props));
-                        }
+                .queue(move |mut host: EntityWorldMut| match host
+                    .get_mut::<crate::game_world::transport::ShipProps>(
+                ) {
+                    Some(mut recorded) => recorded.0.extend(ship_props),
+                    None => {
+                        host.insert(crate::game_world::transport::ShipProps(ship_props));
                     }
                 });
         }

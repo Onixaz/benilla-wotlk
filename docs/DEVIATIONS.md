@@ -241,7 +241,7 @@ macOS's IOKit power manager table instead, as `sysinfo` reports none there.
 - **12340:** A `<Model>` widget draws its model in the UI pass at its pane's rect, with no cap on
   how many panes draw at once (`0x960240` queues `0x95fc30` for each).
 - **benilla:** at most 32 panes draw at once (`UI_MODEL_FRAMES` in
-  `crates/benilla-app/src/ui/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
+  `crates/benilla-app/src/ui_host/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
   frame camera is spawned up front on a render layer of its own, so the pool is fixed.
 
 ## Mouse look

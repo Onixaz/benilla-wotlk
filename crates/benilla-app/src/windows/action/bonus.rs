@@ -8,7 +8,7 @@
 
 use bevy::prelude::*;
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{ObjectStore, SelfPlayer};
 
 use super::{ActionSlots, Spells, TempActionBar, TEMP_BAR_FIRST_SLOT};

@@ -445,7 +445,7 @@ pub(crate) trait ChatSink {
     }
 }
 
-impl ChatSink for crate::ui::script::live::UiEvents {
+impl ChatSink for crate::ui_host::script::live::UiEvents {
     fn push_line(&mut self, line: ChatLine) {
         self.chat(line);
     }
@@ -1028,7 +1028,7 @@ fn deliver_after(channels: &mut ChannelState, AfterLine { dropped }: AfterLine) 
 /// The channel list's update (`0x505d40`) with the `World` lent: the pane relists the live records
 /// and fires `CHANNEL_UI_UPDATE`.
 pub(super) fn channels_updated(world: &mut World) {
-    crate::ui::script::safe_world::lend(world, |s| s.channels_updated());
+    crate::ui_host::script::safe_world::lend(world, |s| s.channels_updated());
 }
 
 /// The speaker's gesture, which the add selects ahead of the line (`0x50a1ce`).
@@ -1060,7 +1060,7 @@ pub(super) struct AddParams<'w, 's> {
     /// The `$`-macro subject: monster and BG lines expand against their addressee's descriptors.
     guids: Res<'w, GuidIndex>,
     stores: Query<'w, 's, &'static ObjectStore>,
-    states: Res<'w, crate::world::world_state::WorldStates>,
+    states: Res<'w, crate::game_world::world_state::WorldStates>,
     /// An award line's `$a`: the achievement tables and the game date its link carries.
     award: (
         Option<Res<'w, crate::windows::achievement::Achievements>>,
@@ -1075,7 +1075,7 @@ pub(super) struct AddParams<'w, 's> {
     /// The item records' callbacks, which an uncached combat line's item joins.
     record_waits: Option<NonSendMut<'w, crate::items::RecordWaits>>,
     /// The spam and profanity filters, which run in the reference's display function.
-    text_filter: crate::ui::text_filter::ChatTextFilter<'w>,
+    text_filter: crate::ui_host::text_filter::ChatTextFilter<'w>,
     /// The honor title's side, off the victim's faction template (`0x50b755`).
     factions: Option<Res<'w, crate::target::ring::Factions>>,
     /// The units' auras and the spell rows, which a unit name with `follow` on walks for an
@@ -1084,7 +1084,7 @@ pub(super) struct AddParams<'w, 's> {
     images: (
         Query<'w, 's, &'static crate::units::unit_auras::UnitAuras>,
         Option<Res<'w, crate::windows::action::Spells>>,
-        Option<Res<'w, crate::world::go_templates::GameObjectTemplates>>,
+        Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
     ),
 }
 
@@ -1304,9 +1304,9 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                         )
                     })
                 });
-                let (text, clean) = crate::ui::npc_text::substitute_checked(
+                let (text, clean) = crate::ui_host::npc_text::substitute_checked(
                     &msg.text,
-                    &crate::ui::npc_text::MacroContext {
+                    &crate::ui_host::npc_text::MacroContext {
                         subject: Some(&subject),
                         states: &states,
                         achievement: link.as_deref(),
@@ -1771,7 +1771,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
 fn composed_passes(
     event: &mut ChatEvent,
     player_level: Option<i32>,
-    text_filter: &mut crate::ui::text_filter::ChatTextFilter,
+    text_filter: &mut crate::ui_host::text_filter::ChatTextFilter,
     viewer_is_gm: bool,
     commands: &NetCommands,
 ) -> bool {
@@ -1827,7 +1827,7 @@ fn add_one(world: &mut World, line: ChatLine) -> Option<ChatLine> {
 /// Run one step of an added line with the `World` lent around its raise.
 fn run_step(world: &mut World, script: &mut UiScript, step: Step) {
     match step {
-        Step::Fire(event, args) => crate::ui::script::safe_world::raise(world, event, args),
+        Step::Fire(event, args) => crate::ui_host::script::safe_world::raise(world, event, args),
         Step::Route(event) => {
             let record = composed_record(&event);
             route_in_world(world, script, &event, record);
@@ -1839,7 +1839,7 @@ fn run_step(world: &mut World, script: &mut UiScript, step: Step) {
             file_index,
         } => {
             if let Some(event) = event {
-                crate::ui::script::safe_world::raise(
+                crate::ui_host::script::safe_world::raise(
                     world,
                     "CHAT_MSG_TEXT_EMOTE",
                     event.script_args_with_line(0),
@@ -1899,7 +1899,7 @@ fn run_step(world: &mut World, script: &mut UiScript, step: Step) {
             let (password, relist) = deliver_before(&mut channels, &mut event);
             if let Some(relist) = relist {
                 let name = &event.channel;
-                crate::ui::script::safe_world::lend(world, |s| {
+                crate::ui_host::script::safe_world::lend(world, |s| {
                     if relist == Relist::Left {
                         s.channel_left(name);
                     }
@@ -1907,7 +1907,7 @@ fn run_step(world: &mut World, script: &mut UiScript, step: Step) {
                 });
             }
             if password {
-                crate::ui::script::safe_world::raise(
+                crate::ui_host::script::safe_world::raise(
                     world,
                     "CHANNEL_PASSWORD_REQUEST",
                     password_request_args(&event),
@@ -1916,7 +1916,7 @@ fn run_step(world: &mut World, script: &mut UiScript, step: Step) {
             let after = deliver_mid(&mut world.resource_mut::<ChannelState>(), &mut event);
             // The same mask on a composed line's channel string, once the stamp has numbered it.
             let mut shown = event.channel.clone();
-            crate::ui::text_filter::mask_in_world(world, &mut shown);
+            crate::ui_host::text_filter::mask_in_world(world, &mut shown);
             event.channel_masked = (shown != event.channel).then_some(shown);
             let record = composed_record(&event);
             route_in_world(world, script, &event, record);
@@ -1999,7 +1999,7 @@ fn route_raise(
     let name = benilla_ui::frames::chat::event::event_name(kind);
     if !name.is_empty() {
         let args = event.script_args_with_line(line_id);
-        crate::ui::script::safe_world::raise(world, name, args);
+        crate::ui_host::script::safe_world::raise(world, name, args);
     }
     Some(kind)
 }
@@ -2023,7 +2023,7 @@ fn route_log(world: &mut World, script: &UiScript, event: &ChatEvent, kind: Chat
 
 /// Add `line` in the caller's turn (`0x509dd0`), behind what the caller queued so far.
 pub(crate) fn add(world: &mut World, line: ChatLine) {
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     add_now(world, line);
 }
 
@@ -2544,7 +2544,7 @@ fn walk_names(world: &World, msg: &mut benilla_protocol::messages::ChatMessage) 
 #[cfg(test)]
 pub(crate) fn drain_for_test(world: &mut World) {
     enter_world(world);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     land_cached(world);
 }
 
@@ -2584,7 +2584,7 @@ pub(crate) fn insert_add_resources(
         queue_chat: false,
         ..ChatLog::default()
     });
-    world.init_resource::<crate::ui::script::live::UiEvents>();
+    world.init_resource::<crate::ui_host::script::live::UiEvents>();
     world.init_resource::<ChatWindows>();
     world.init_resource::<ChannelState>();
     world.init_resource::<NameCache>();
@@ -2594,11 +2594,11 @@ pub(crate) fn insert_add_resources(
     world.insert_resource(NetCommands(tx));
     world.init_resource::<SelfGuid>();
     world.init_resource::<GuidIndex>();
-    world.init_resource::<crate::world::world_state::WorldStates>();
+    world.init_resource::<crate::game_world::world_state::WorldStates>();
     world.init_resource::<super::language::ChatLanguages>();
     world.init_resource::<crate::items::Items>();
-    world.init_resource::<crate::ui::text_filter::TextFilter>();
-    world.init_resource::<crate::ui::text_filter::TextFilterSwitches>();
+    world.init_resource::<crate::ui_host::text_filter::TextFilter>();
+    world.init_resource::<crate::ui_host::text_filter::TextFilterSwitches>();
     world.init_resource::<benilla_session::net::ServerTime>();
     world.init_resource::<Messages<crate::sound::TextEmoteSound>>();
     sent
@@ -2635,8 +2635,8 @@ fn macro_subject(
     index: &benilla_session::net::GuidIndex,
     stores: &Query<&ObjectStore>,
     names: &NameCache,
-) -> crate::ui::npc_text::Subject {
-    use crate::ui::npc_text::Found;
+) -> crate::ui_host::npc_text::Subject {
+    use crate::ui_host::npc_text::Found;
     let found = match index.0.get(&guid).and_then(|e| stores.get(*e).ok()) {
         Some(s) => {
             let name = names.peek_unit(guid, Some(s)).unwrap_or_default().into();
@@ -2658,7 +2658,7 @@ fn macro_subject(
                 traits: names.player_traits(guid),
             }),
     };
-    crate::ui::npc_text::Subject {
+    crate::ui_host::npc_text::Subject {
         sent_name: receiver_name.map(str::to_string),
         found,
     }

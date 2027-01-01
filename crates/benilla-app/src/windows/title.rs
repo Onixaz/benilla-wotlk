@@ -110,7 +110,7 @@ fn on_title_earned(In(ev): In<SessionEvent>, world: &mut World) {
     } else {
         "OLD_TITLE_LOST"
     };
-    let Some(template) = crate::ui::script::live::with_live_world(world, |s| {
+    let Some(template) = crate::ui_host::script::live::with_live_world(world, |s| {
         crate::windows::chat::combat::global_string(s, key).unwrap_or_default()
     }) else {
         return;
@@ -152,7 +152,7 @@ mod tests {
     /// (mask 1), the two lines' strings, and the receiver of what is sent.
     fn title_world(me: u64) -> (World, crossbeam_channel::Receiver<ClientCommand>) {
         let mut world = World::new();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         world.init_resource::<crate::windows::chat::ChatLog>();
         world.init_resource::<NameCache>();
         world.init_resource::<crate::units::names::NameWaits>();

@@ -14,7 +14,7 @@ use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::battlefield::BattlefieldQueue;
 use benilla_session::net::{GuidIndex, ObjectStore};
 
@@ -379,7 +379,7 @@ fn on_unit_destroyed(
 /// The world entry's arena part (`0x54cb51`): skipped on a reload, else every slot cleared and `"cleared"` signalled.
 pub(crate) fn enter_world(world: &mut World) {
     let reloading = world
-        .get_resource::<crate::ui::script::ReloadEntry>()
+        .get_resource::<crate::ui_host::script::ReloadEntry>()
         .is_some_and(|r| r.0);
     if reloading || !world.contains_resource::<ArenaOpponents>() {
         return;

@@ -6,10 +6,10 @@ use benilla_assets::{GlobalBone, GlobalSeqChannel, ModelJoint, ModelSkeleton};
 use benilla_world::rig_anim::{AnimParked, GlobalSeqDrive, RigFrame, RigPose, SceneMover};
 use bevy::prelude::*;
 
-use crate::ui::portrait::StageRig;
-use crate::ui::script::characterization_tests::Rig;
+use crate::game_world::transport::{DeckPassenger, Transport, TransportAnchor};
+use crate::ui_host::portrait::StageRig;
+use crate::ui_host::script::characterization_tests::Rig;
 use crate::units::entities::mount::{reseat_rig, MountBody};
-use crate::world::transport::{DeckPassenger, Transport, TransportAnchor};
 use benilla_session::net::{Guid, GuidIndex};
 
 const OBJECT_TYPE_PLAYER: (u16, u32) = (2, 0x19);
@@ -80,7 +80,7 @@ struct Pane(Entity);
 fn turn_pane(world: &mut World) {
     let root = world.resource::<Pane>().0;
     world.get_mut::<Transform>(root).unwrap().rotate_y(0.1);
-    crate::ui::model_frame::pose_scene_in(world, &[root], &[]);
+    crate::ui_host::model_frame::pose_scene_in(world, &[root], &[]);
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn every_drawn_node_stands_at_its_chain_the_frame_it_moves() {
     // A portrait's stage, still, and a glue scene's, whose bones turn on the world's clock.
     let stage = |w: &mut World| {
         let root = w.spawn((at(0.0, -500.0, 0.0), Visibility::default())).id();
-        let hung = crate::ui::portrait::stand_stage(w, root, &skeleton());
+        let hung = crate::ui_host::portrait::stand_stage(w, root, &skeleton());
         (root, hung)
     };
     let (_, bust) = stage(w);

@@ -242,7 +242,7 @@ pub(super) fn status_edge(commands: &mut Commands, was: bool, status: bool) {
             crate::windows::action::usable_cache::step(
                 crate::windows::action::usable_cache::Pass::Full,
             )(world);
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
         });
     }
 }

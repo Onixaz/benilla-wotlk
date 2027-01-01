@@ -461,7 +461,7 @@ pub(crate) fn attach_effect_visuals_in(
             }
             if let Some(marks) = &frame_marks {
                 // The frame's batch marks come in the same insert, never one after.
-                match crate::ui::portrait::batch_marks(&marks.0) {
+                match crate::ui_host::portrait::batch_marks(&marks.0) {
                     Some(batch) => child.insert((marks.clone(), batch)),
                     None => child.insert(marks.clone()),
                 };
@@ -534,7 +534,7 @@ pub(crate) fn attach_effect_visuals_in(
         }
         if let Some(marks) = &frame_marks {
             // The frame's batch marks come in the same insert, never one after.
-            match crate::ui::portrait::batch_marks(&marks.0) {
+            match crate::ui_host::portrait::batch_marks(&marks.0) {
                 Some(batch) => spawned.insert((marks.clone(), batch)),
                 None => spawned.insert(marks.clone()),
             };

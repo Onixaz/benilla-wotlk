@@ -11,7 +11,7 @@ use benilla_protocol::messages::{QuestConfirmAccept, QuestShareMsg};
 use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::NameCache;
 use crate::windows::action::show_in_turn;
 use benilla_session::net::{ClientCommand, NetCommands};

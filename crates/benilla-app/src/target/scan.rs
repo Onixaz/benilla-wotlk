@@ -538,7 +538,7 @@ fn run_setter_rest(world: &mut World, rest: Option<SetterRest>) {
         return;
     };
     let ran = world.run_system_cached_with(setter_rest_step, rest);
-    crate::ui::script_calls::step_ran(ran);
+    crate::ui_host::script_calls::step_ran(ran);
 }
 
 /// A selection writer's step, the one path every writer takes: the write through the setter
@@ -561,7 +561,7 @@ pub(crate) fn setter_tail(world: &mut World, rest: Option<SetterRest>) {
     run_setter_rest(world, rest);
     if let Some(guid) = assist {
         let ran = world.run_system_cached_with(assist_attack_step, guid);
-        crate::ui::script_calls::step_ran(ran);
+        crate::ui_host::script_calls::step_ran(ran);
     }
 }
 
@@ -571,7 +571,7 @@ where
     S: IntoSystem<(), bool, M> + 'static,
 {
     setter_step(world, |world| {
-        crate::ui::script_calls::step_ran(world.run_system_cached(system)).unwrap_or(false)
+        crate::ui_host::script_calls::step_ran(world.run_system_cached(system)).unwrap_or(false)
     })
 }
 
@@ -613,7 +613,7 @@ fn assist_attack_step(
     me: Query<&ObjectStore, With<SelfPlayer>>,
     tables: GateTables,
     mut seam: crate::units::creature_anim::AttackSeam,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if !assist_attack.is_some_and(|a| a.0) {
         return;
@@ -635,7 +635,7 @@ fn setter_rest_step(
     me: Query<&ObjectStore, With<SelfPlayer>>,
     tables: GateTables,
     mut seam: crate::units::creature_anim::AttackSeam,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let self_guid = self_guid.and_then(|g| g.0);
     // The combat enter's object at the selection now (`0x6e4982`), none entering nothing, with its
@@ -691,7 +691,7 @@ impl SetterHead {
 #[derive(SystemParam)]
 pub(crate) struct SetterInputs<'w, 's> {
     pets: Option<Res<'w, crate::windows::pet::PetList>>,
-    reload: Option<Res<'w, crate::ui::script::ReloadEntry>>,
+    reload: Option<Res<'w, crate::ui_host::script::ReloadEntry>>,
     own: Query<'w, 's, &'static ObjectStore, With<SelfPlayer>>,
     targeting: Option<Res<'w, crate::spell::SpellTargeting>>,
     factions: Option<Res<'w, Factions>>,
@@ -1293,7 +1293,7 @@ fn project_direction_screen(
     let rect = view.on(camera);
     let (x, y) = match rect {
         Some(rect) => {
-            let p = crate::ui::pass::project_overlay(camera, &cam_tf, world, &rect)?;
+            let p = crate::ui_host::pass::project_overlay(camera, &cam_tf, world, &rect)?;
             let (window, corner) = (rect.window(), rect.corner());
             let from_corner = Vec2::new(p.x - corner.x, window.y - p.y - corner.y) / window;
             (from_corner.x, from_corner.y)
@@ -1520,15 +1520,15 @@ pub(super) fn target_direction(
 /// counter-attack, the whole setter inside the step: write and send, the tail and
 /// `PLAYER_TARGET_CHANGED` (`0x524f38`-`0x524f54`), then its rest (`0x524f59`-`0x524f98`).
 pub(crate) fn select_round_attacker(world: &mut World, attacker: u64) {
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     let earlier = world.get_resource_or_init::<UiEvents>().set_aside();
     setter_step(world, |world| {
-        crate::ui::script_calls::step_ran(
+        crate::ui_host::script_calls::step_ran(
             world.run_system_cached_with(select_round_attacker_step, attacker),
         )
     });
     // `PLAYER_TARGET_CHANGED` fired in the tail; the commit's and the rest's queued raises fire here, after its listeners.
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     world.resource_mut::<UiEvents>().put_back(earlier);
 }
 
@@ -1540,7 +1540,7 @@ fn select_round_attacker_step(
     stores: Query<&ObjectStore>,
     mut selection: ResMut<Selection>,
     mut seam: crate::units::creature_anim::AttackSeam,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     engaged: Query<(), (With<Engaged>, With<SelfPlayer>)>,
     setter: SetterInputs,
     (factions, reputations, group): (

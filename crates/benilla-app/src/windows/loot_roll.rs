@@ -278,7 +278,7 @@ mod net {
     use super::{LootRolls, RollLine};
     use crate::items::{Items, RecordWait, RecordWaits};
     use crate::net::NetHandlerApp;
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     use benilla_session::net::{NetCommands, ObjectStore, SelfPlayer};
 
     /// Register the roll handlers, called from [`super::UiLootRollPlugin`].
@@ -405,7 +405,7 @@ mod net {
         ui.world(move |world| {
             super::advance_line(world, id);
             if let Some((target, slot)) = slot {
-                crate::ui::script::live::in_turn(world, move |world| {
+                crate::ui_host::script::live::in_turn(world, move |world| {
                     if let Some(mut loot) =
                         world.get_resource_mut::<crate::windows::loot::LootState>()
                     {
@@ -430,7 +430,7 @@ mod net {
 
 /// The new world's load closes every roll after the object manager's rebuild (`0x403c03` -> `0x6fafd0`); a packet the load gates out closes none.
 pub(crate) fn close_all_rolls(world: &mut World) {
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     if !world.contains_resource::<NetCommands>() {
         return;
     }
@@ -587,7 +587,7 @@ pub(crate) fn start_callback(world: &mut World, roll_id: u32, entry: u32, landed
          me: Query<&ObjectStore, With<SelfPlayer>>,
          objects: crate::net::Objects,
          limits: Option<Res<crate::windows::trade::ItemLimitCategories>>,
-         mut ui: ResMut<crate::ui::script::live::UiEvents>| {
+         mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
             let record = items.template_cached(entry).filter(|_| landed);
             let Some(record) = record else {
                 rolls.rolls.retain(|r| r.roll_id != roll_id);
@@ -688,7 +688,7 @@ pub(crate) fn finish_line(world: &mut World, line_id: u32) {
             Option<Res<crate::items::Enchants>>,
         ),
          script: Option<NonSend<benilla_ui::script::UiScript>>,
-         mut ui: ResMut<crate::ui::script::live::UiEvents>| {
+         mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
             let Some(i) = rolls.lines.iter().position(|l| l.id == line_id) else {
                 return;
             };
@@ -717,7 +717,7 @@ pub(crate) fn finish_line(world: &mut World, line_id: u32) {
             // The roll closes after its line's listeners ran (`0x6fb937`, then `0x6fb953`).
             if let Some(roll_id) = node.closes {
                 ui.world(move |world| {
-                    use crate::ui::script::live::UiEvents;
+                    use crate::ui_host::script::live::UiEvents;
                     if !world.contains_resource::<UiEvents>() {
                         return;
                     }
@@ -840,7 +840,7 @@ impl LootRollsLive<'_> {
 /// finished (`0x6fbdc2`-`0x6fbdd1`), and a waiting roll shown (`0x6fbdd5`), raised as the call
 /// returns.
 pub(crate) fn vote_in_call(world: &mut World, roll_id: u32, roll_type: u8) {
-    use crate::ui::script::live::UiEvents;
+    use crate::ui_host::script::live::UiEvents;
     if !world.contains_resource::<NetCommands>() {
         return;
     }
@@ -1160,7 +1160,7 @@ mod tests {
             .init_resource::<crate::windows::loot::LootConfig>()
             .init_resource::<crate::windows::loot::LootState>()
             .init_resource::<benilla_session::net::GuidIndex>()
-            .init_resource::<crate::ui::script::live::UiEvents>()
+            .init_resource::<crate::ui_host::script::live::UiEvents>()
             .init_resource::<Time<bevy::time::Real>>()
             .insert_resource(NetCommands(tx));
         app.insert_non_send_resource(RecordWaits::default());
@@ -1220,7 +1220,7 @@ mod tests {
             _ => world.run_system_once_with(net::on_line, ev),
         };
         ran.expect("the handler runs as a one-shot system");
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
 
     /// `entry`'s record answered: the callbacks waiting on it run in ask order, each in its turn,
@@ -1230,7 +1230,7 @@ mod tests {
         let landed = info.is_some();
         world.resource_mut::<Items>().insert_template(entry, info);
         let waits = world.non_send_resource_mut::<RecordWaits>().take(entry);
-        let mut ui = world.resource_mut::<crate::ui::script::live::UiEvents>();
+        let mut ui = world.resource_mut::<crate::ui_host::script::live::UiEvents>();
         for wait in waits {
             match wait {
                 RecordWait::GroupRollStart(id) => {
@@ -1242,7 +1242,7 @@ mod tests {
                 _ => {}
             }
         }
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
 
     fn cache(app: &mut App) {
@@ -1253,7 +1253,7 @@ mod tests {
 
     /// `chunk` run with the `World` lent, as a click's call reads the rolls, then the drain.
     fn vote(app: &mut App, chunk: &str) {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.run(chunk))
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.run(chunk))
             .expect("a VM")
             .unwrap();
         app.update();
@@ -1340,7 +1340,7 @@ mod tests {
             }]
         ));
         assert_eq!(seen(&mut app), ["cancel 1", "4:60000:Sulfuras"]);
-        let still = crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        let still = crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.eval::<String>("return (select(2, GetLootRollItemInfo(1)))")
         })
         .expect("a VM")
@@ -1504,7 +1504,7 @@ mod tests {
             SessionEvent::LootStartRoll(start(0xAA, 0, ROLLED)),
         );
         let left = |app: &mut App| {
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.eval::<f64>("return GetLootRollTimeLeft(0)")
             })
             .expect("a VM")

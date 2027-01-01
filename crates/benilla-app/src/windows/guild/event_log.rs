@@ -10,7 +10,7 @@ use benilla_ui::script::GuildEventRow;
 use bevy::prelude::*;
 
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::{NameCache, NameKey, NameWait};
 use benilla_session::net::NetCommands;
 
@@ -161,7 +161,7 @@ pub(crate) fn name_callback(world: &mut World) {
         .get_resource_mut::<GuildEventLog>()
         .is_some_and(|mut log| log.count_down());
     if fire {
-        crate::ui::script::safe_world::raise(world, "GUILD_EVENT_LOG_UPDATE", Vec::new());
+        crate::ui_host::script::safe_world::raise(world, "GUILD_EVENT_LOG_UPDATE", Vec::new());
     }
 }
 

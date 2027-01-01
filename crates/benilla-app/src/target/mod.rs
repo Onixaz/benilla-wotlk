@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use crate::ui::script::InspectMode;
+use crate::ui_host::script::InspectMode;
 use crate::units::creature_anim::Engaged;
 use benilla_assets::AssetSet;
 use benilla_session::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};

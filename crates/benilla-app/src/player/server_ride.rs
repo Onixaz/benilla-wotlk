@@ -783,7 +783,7 @@ pub(crate) fn our_body_move_at_receipt(world: &mut World, m: DrivenMove, seat: b
     let mut q = world.query_filtered::<(
         Entity,
         &mut Transform,
-        Option<&mut crate::world::transport::TransportRider>,
+        Option<&mut crate::game_world::transport::TransportRider>,
     ), With<benilla_session::net::SelfPlayer>>();
     let Ok((e, mut t, rider)) = q.single_mut(world) else {
         return;

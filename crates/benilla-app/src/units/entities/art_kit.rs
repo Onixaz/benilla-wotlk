@@ -110,7 +110,7 @@ fn attach_seat(
             let joint = pose.anchor_for(commands, object, bone)?;
             Some((joint, offset))
         }
-        _ => crate::ui::portrait::attachment_point(&host.skeleton, &host.attachments, id)
+        _ => crate::ui_host::portrait::attachment_point(&host.skeleton, &host.attachments, id)
             .map(|at| (object, at)),
     }
 }

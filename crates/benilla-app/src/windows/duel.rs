@@ -9,7 +9,7 @@ use benilla_ui::script::{DuelRequest, ScriptValue};
 use bevy::prelude::*;
 
 use crate::target::{NameMatch, PlayerLookup};
-use crate::ui::script::live::{LineArg, UiEvents};
+use crate::ui_host::script::live::{LineArg, UiEvents};
 use crate::units::names::NameCache;
 use crate::windows::action::{show_in_turn, Spells};
 use benilla_session::net::{ClientCommand, NetCommands};
@@ -123,7 +123,7 @@ pub(crate) mod net {
                 store_challenger(&mut world.resource_mut::<DuelState>(), challenger)
             }
             Challenge::Raise(name) => {
-                crate::ui::script::safe_world::lend(world, |s| {
+                crate::ui_host::script::safe_world::lend(world, |s| {
                     let name = name
                         .or_else(|| crate::windows::chat::combat::global_string(s, "UNKNOWNOBJECT"))
                         .unwrap_or_default();
@@ -313,7 +313,7 @@ pub(crate) fn tick_countdown(world: &mut World) {
 /// `0x3e8` ms from the clock read inside the arm (`0x5cf8e2`, read at `0x481455`), after the line.
 fn show_countdown(world: &mut World, seconds: u32) {
     countdown_line(&mut world.resource_mut::<UiEvents>(), seconds);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     let due = crate::game_loop::timer_clock_now(world) + COUNTDOWN_STEP;
     if let Some(mut duel) = world.get_resource_mut::<DuelState>() {
         duel.countdown = (seconds > 1).then_some(Countdown {
@@ -637,7 +637,7 @@ mod tests {
         let lua = script.lua().clone();
         let read = lua
             .create_function(|_, ()| {
-                Ok(crate::ui::script::safe_world::with_world(|w| {
+                Ok(crate::ui_host::script::safe_world::with_world(|w| {
                     let d = w.resource::<DuelState>();
                     format!("{:#x}/{:?}", d.arbiter, d.dueler)
                 }))
@@ -645,7 +645,7 @@ mod tests {
             .unwrap();
         let cancel = lua
             .create_function(|_, ()| {
-                Ok(crate::ui::script::safe_world::with_world(|w| {
+                Ok(crate::ui_host::script::safe_world::with_world(|w| {
                     w.resource_mut::<DuelState>().arbiter = 0;
                 })
                 .is_some())

@@ -39,7 +39,7 @@ impl TestCtx {
     pub(super) fn new() -> Self {
         let (tx, rx) = crossbeam_channel::unbounded();
         let vm = benilla_ui::script::UiScript::new().expect("VM");
-        crate::ui::script::load_ui_for_test(&vm, "Interface\\FrameXML\\GlobalStrings.lua");
+        crate::ui_host::script::load_ui_for_test(&vm, "Interface\\FrameXML\\GlobalStrings.lua");
         Self {
             items: Items::default(),
             commands: NetCommands(tx),
@@ -1333,19 +1333,19 @@ fn mouseover_app() -> (App, Entity, Entity) {
     let mut app = App::new();
     let (tx, _rx) = crossbeam_channel::unbounded();
     app.insert_resource(NetCommands(tx))
-        .insert_resource(crate::ui::script::UiScaleCvar(1.0))
+        .insert_resource(crate::ui_host::script::UiScaleCvar(1.0))
         .init_resource::<Hovered>()
         .init_resource::<HoveredObject>()
         .init_resource::<NameCache>()
         .init_resource::<crate::units::names::NameWaits>()
         .init_resource::<benilla_session::net::Reputations>()
         .init_resource::<benilla_session::net::GuidIndex>()
-        .init_resource::<crate::world::go_templates::GameObjectTemplates>()
+        .init_resource::<crate::game_world::go_templates::GameObjectTemplates>()
         .init_resource::<Items>()
         .init_resource::<PlayerActions>()
         .init_resource::<MouseoverTrack>()
         .init_resource::<crate::target::MouseoverGuid>()
-        .init_resource::<crate::ui::script::live::UiEvents>()
+        .init_resource::<crate::ui_host::script::live::UiEvents>()
         .add_systems(Update, drive_mouseover_tooltip);
     // Us (a player, type mask `0x19`) targeting the wolf; the wolf and the boar are units (`0x9`).
     let me = spawn_unit(&mut app, ME, 0x19);
@@ -1400,7 +1400,7 @@ fn hover_unit(app: &mut App, entity: Entity, guid: u64) {
 
 /// `lua` with the `World` lent, as every call into Lua runs: the tokens resolve at the call.
 fn eval(app: &mut App, lua: &str) -> Option<i64> {
-    crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+    crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
         s.eval::<Option<i64>>(lua).unwrap()
     })
     .expect("a VM")
@@ -1471,7 +1471,7 @@ fn the_mouseover_token_names_the_hovered_units_creature_type() {
             (BYTES_2, CAT_FORM << 24),
         ]));
     let creature_type = |app: &mut App| {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.eval::<Option<String>>(r#"return UnitCreatureType("mouseover")"#)
                 .unwrap()
         })
@@ -1552,7 +1552,7 @@ fn the_mouseover_token_clears_when_no_unit_is_hovered() {
 #[test]
 fn the_hover_builds_the_unit_plate_in_its_pass() {
     let (mut app, wolf, _) = mouseover_app();
-    app.init_resource::<crate::ui::script::live::UiEvents>();
+    app.init_resource::<crate::ui_host::script::live::UiEvents>();
     app.world_mut()
         .non_send_resource_mut::<UiScript>()
         .run(
@@ -1612,7 +1612,7 @@ fn the_mouseover_token_follows_the_track_not_the_pick() {
     let (mut app, pal) = named_hover_app();
     hover_unit(&mut app, pal, PAL);
     let guid = |app: &mut App| {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.eval::<Option<String>>(r#"return UnitGUID("mouseover")"#)
                 .unwrap()
         })
@@ -1658,7 +1658,7 @@ fn a_frame_naming_the_worlds_pick_is_a_new_track() {
         )
         .unwrap();
     let walk = |app: &mut App, x: f32, y: f32| {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.set_screen_size(1024.0, 768.0);
             s.resolve();
             s.mouse_move(x, y);
@@ -1669,7 +1669,7 @@ fn a_frame_naming_the_worlds_pick_is_a_new_track() {
     hover_unit(&mut app, pal, PAL);
     assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)));
     let up = |app: &mut App| {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.world_tooltip_up())
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.world_tooltip_up())
             .expect("a VM")
     };
     assert!(up(&mut app), "the world plate is up");
@@ -1691,7 +1691,7 @@ fn a_frame_naming_the_worlds_pick_is_a_new_track() {
 
     // The layer update: the frame names the same unit, a hit at distance 0.
     app.insert_resource(crate::target::FocusFrameUnit(Some(Some(PAL))))
-        .insert_resource(crate::ui::script::PointerOverUi(true));
+        .insert_resource(crate::ui_host::script::PointerOverUi(true));
     let on_frame = Hovered {
         target: Some(pal),
         guid: Some(PAL),
@@ -1738,7 +1738,7 @@ fn crossing_app() -> (App, Entity) {
 
 /// The hover walk at `(x, y)` with the `World` lent, as the input pass runs it.
 fn walk_to(app: &mut App, x: f32, y: f32) {
-    crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+    crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
         s.set_screen_size(1024.0, 768.0);
         s.resolve();
         s.mouse_move(x, y);
@@ -1747,7 +1747,7 @@ fn walk_to(app: &mut App, x: f32, y: f32) {
 }
 
 fn world_plate_up(app: &mut App) -> bool {
-    crate::ui::script::live::with_live_world(app.world_mut(), |s| s.world_tooltip_up())
+    crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.world_tooltip_up())
         .expect("a VM")
 }
 
@@ -1770,7 +1770,7 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
     };
     sync_pal_plate(&mut app);
     let plate_focus = |app: &mut App| {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.nameplate_focus())
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.nameplate_focus())
             .expect("a VM")
     };
     let plate_hover = |app: &mut App| {
@@ -1825,7 +1825,7 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
     );
     // The layer update over the frame, which names no unit: no track.
     app.insert_resource(crate::target::FocusFrameUnit(None))
-        .insert_resource(crate::ui::script::PointerOverUi(true));
+        .insert_resource(crate::ui_host::script::PointerOverUi(true));
     hover(&mut app, Hovered::default(), HoveredObject::default());
     hover(&mut app, Hovered::default(), HoveredObject::default());
     assert_eq!(
@@ -1840,7 +1840,7 @@ fn leaving_a_nameplate_for_a_frame_drops_its_unit() {
 /// it.
 fn sync_pal_plate(app: &mut App) {
     use benilla_ui::script::{PlateGeometry, PlateState, PlateVisit};
-    crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+    crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
         s.set_screen_size(1024.0, 768.0);
         s.sync_nameplates(
             PlateGeometry {
@@ -1910,7 +1910,7 @@ fn the_app_gates_reach_the_plate_pick() {
     let pick = |app: &mut App| {
         crate::target::hover::pick_focus_frame_unit(app.world_mut());
         let focus =
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| s.nameplate_focus())
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.nameplate_focus())
                 .expect("a VM");
         (
             focus,
@@ -1965,7 +1965,7 @@ fn the_world_frame_leaving_the_mouse_index_runs_its_exit() {
         walk_to(&mut app, 800.0, 600.0);
         hover_unit(&mut app, pal, PAL);
         assert!(world_plate_up(&mut app), "{leave}: the world plate is up");
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.run(leave).unwrap())
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.run(leave).unwrap())
             .expect("a VM");
         assert_eq!(eval(&mut app, "return WorldLeaves"), Some(1), "{leave}");
         assert_eq!(
@@ -1987,7 +1987,7 @@ fn the_world_frames_exit_resets_the_cursor_ahead_of_the_enter() {
     use crate::target::CursorKind;
     let shown = |app: &App| {
         app.world()
-            .resource::<crate::ui::cursor::DisplayedCursor>()
+            .resource::<crate::ui_host::cursor::DisplayedCursor>()
             .0
             .kind
     };
@@ -1999,10 +1999,10 @@ fn the_world_frames_exit_resets_the_cursor_ahead_of_the_enter() {
         ),
     ] {
         let (mut app, _) = crossing_app();
-        app.init_resource::<crate::ui::cursor::DisplayedCursor>()
-            .init_resource::<crate::ui::cursor::CursorRestore>();
+        app.init_resource::<crate::ui_host::cursor::DisplayedCursor>()
+            .init_resource::<crate::ui_host::cursor::CursorRestore>();
         walk_to(&mut app, 800.0, 600.0);
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.run(enter).unwrap();
             s.run(r#"SetCursor("BUY_CURSOR")"#).unwrap();
         })
@@ -2032,8 +2032,10 @@ fn the_world_frames_exit_stores_not_drawn_into_the_reticles_cell() {
         if leave.is_empty() {
             walk_to(&mut app, 10.0, 10.0);
         } else {
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| s.run(leave).unwrap())
-                .expect("a VM");
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
+                s.run(leave).unwrap()
+            })
+            .expect("a VM");
         }
         assert_eq!(eval(&mut app, "return WorldLeaves"), Some(1), "{leave}");
         assert_eq!(
@@ -2083,7 +2085,7 @@ fn a_held_hover_is_rebuilt_by_its_callbacks_not_the_track() {
         "no track call"
     );
     unit_name_landed(app.world_mut(), PAL);
-    crate::ui::script::live::fire_handler_events(app.world_mut());
+    crate::ui_host::script::live::fire_handler_events(app.world_mut());
     assert_eq!(
         plates(&mut app),
         (Some(1), Some(2), Some(1)),
@@ -2091,7 +2093,7 @@ fn a_held_hover_is_rebuilt_by_its_callbacks_not_the_track() {
     );
     // Another unit's callback leaves the plate alone (`0x512acc`).
     unit_name_landed(app.world_mut(), WOLF);
-    crate::ui::script::live::fire_handler_events(app.world_mut());
+    crate::ui_host::script::live::fire_handler_events(app.world_mut());
     assert_eq!(plates(&mut app), (Some(1), Some(2), Some(1)));
 }
 
@@ -2110,18 +2112,18 @@ fn the_creature_and_skinnable_callbacks_rebuild_the_held_plate() {
         .merge(ObjectFields::from_pairs(&[(3, 7)]));
     hover_unit(&mut app, pal, PAL);
     creature_landed(app.world_mut(), 8);
-    crate::ui::script::live::fire_handler_events(app.world_mut());
+    crate::ui_host::script::live::fire_handler_events(app.world_mut());
     assert_eq!(plates(&mut app), (Some(1), Some(1), Some(1)), "other entry");
     creature_landed(app.world_mut(), 7);
-    crate::ui::script::live::fire_handler_events(app.world_mut());
+    crate::ui_host::script::live::fire_handler_events(app.world_mut());
     assert_eq!(plates(&mut app), (Some(1), Some(2), Some(1)));
     skinnable_watch(
         &mut app
             .world_mut()
-            .resource_mut::<crate::ui::script::live::UiEvents>(),
+            .resource_mut::<crate::ui_host::script::live::UiEvents>(),
         PAL,
     );
-    crate::ui::script::live::fire_handler_events(app.world_mut());
+    crate::ui_host::script::live::fire_handler_events(app.world_mut());
     assert_eq!(plates(&mut app), (Some(1), Some(3), Some(1)));
 }
 
@@ -2278,7 +2280,7 @@ fn an_uncached_gameobject_gets_a_nameless_plate() {
         "the one line, named by the absent template"
     );
     unit_name_landed(app.world_mut(), PAL);
-    crate::ui::script::live::fire_handler_events(app.world_mut());
+    crate::ui_host::script::live::fire_handler_events(app.world_mut());
     assert_eq!(plates(&mut app), (Some(2), Some(1), Some(1)), "no rebuild");
     hover_unit(&mut app, pal, PAL);
     assert_eq!(plates(&mut app), (Some(3), Some(2), Some(2)));
@@ -2314,7 +2316,7 @@ fn the_corpse_plate_is_built_by_its_owners_name_callback() {
         ..Default::default()
     };
     let line = |app: &mut App| {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.eval::<(Option<String>, bool, f32)>(
                 r#"local r = GameTooltipTextLeft1 and GameTooltipTextLeft1:GetText()
                    local _, g = 0, 0
@@ -2399,7 +2401,7 @@ fn get_unit_names_the_mouseover_and_else_the_object() {
     let (mut app, pal) = named_hover_app();
     hover_unit(&mut app, pal, PAL);
     let get_unit = |app: &mut App| {
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.eval::<(Option<String>, Option<String>)>("return GameTooltip:GetUnit()")
                 .unwrap()
         })
@@ -2416,7 +2418,7 @@ fn get_unit_names_the_mouseover_and_else_the_object() {
     // (`0x60a3cc`-`0x60a3d7`), so the plate answers the object's UNKNOWNOBJECT and `"mouseover"`.
     let stranger = spawn_unit(&mut app, 0x56, 0x19);
     hover_unit(&mut app, stranger, 0x56);
-    crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+    crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
         s.run(r#"UNKNOWNOBJECT = "Unknown""#).unwrap()
     })
     .expect("a VM");
@@ -2454,7 +2456,7 @@ fn quest_app(
         }),
     );
     app.world_mut()
-        .resource_mut::<crate::world::go_templates::GameObjectTemplates>()
+        .resource_mut::<crate::game_world::go_templates::GameObjectTemplates>()
         .insert_with_texts(
             8,
             3,
@@ -2542,7 +2544,7 @@ fn item_lands(app: &mut App, id: u32, name: &str) {
         .world_mut()
         .non_send_resource_mut::<crate::items::RecordWaits>()
         .take(id);
-    crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+    crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
         for wait in waits {
             if let crate::items::RecordWait::Ui(wait) = wait {
                 s.item_record_callback(id, true, wait);
@@ -2905,7 +2907,7 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
         .0
         .insert(ME, entity);
     let mut script = benilla_ui::script::UiScript::new().expect("VM");
-    crate::ui::script::load_ui_for_test(&script, "Interface\\FrameXML\\GlobalStrings.lua");
+    crate::ui_host::script::load_ui_for_test(&script, "Interface\\FrameXML\\GlobalStrings.lua");
     script.set_spellbook(SpellBookState {
         tabs: Vec::new(),
         slots: vec![
@@ -2923,7 +2925,7 @@ fn the_tooltip_verb_shows_the_hasted_cast_time() {
         ..Default::default()
     });
     world.insert_non_send_resource(script);
-    let lines = crate::ui::script::live::with_live_world(&mut world, |s| {
+    let lines = crate::ui_host::script::live::with_live_world(&mut world, |s| {
         s.eval::<String>(
             r#"
             local a = CreateFrame("Button", "SB1")
@@ -3006,7 +3008,7 @@ fn the_owner_line_names_an_owners_out_of_view_image_caster_with_its_realm() {
             ..crate::windows::action::Spells::empty_for_tests()
         });
     }
-    crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+    crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
         s.run(
             "CreateFrame('Frame', 'UIParent') \
              CreateFrame('GameTooltip', 'GameTooltip', UIParent) \
@@ -3047,7 +3049,7 @@ fn the_owner_line_names_an_uncached_owner_as_the_by_guid_name_does() {
                 (FIELD_UNIT_CREATEDBY + 1, 0),
             ],
         );
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.run(&format!(
                 "CreateFrame('Frame', 'UIParent') \
                  CreateFrame('GameTooltip', 'GameTooltip', UIParent) \

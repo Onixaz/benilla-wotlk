@@ -717,7 +717,7 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
     let flag = |b: bool| if b { "1" } else { "0" }.to_string();
     let mut out: Vec<(&'static str, Option<String>)> = Vec::new();
     if set("WOW_UI_SCALE") {
-        let v = world.get_resource::<crate::ui::script::UiScaleSetting>();
+        let v = world.get_resource::<crate::ui_host::script::UiScaleSetting>();
         out.push(("uiScale", v.and_then(|s| s.env).map(|e| e.to_string())));
     }
     if set("WOW_FARCLIP") {
@@ -762,7 +762,7 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         out.push(("gxMultisample", v.map(|m| m.samples.to_string())));
     }
     if set("WOW_RENDER_SCALE") {
-        let v = world.get_resource::<crate::ui::world_backdrop::RenderScale>();
+        let v = world.get_resource::<crate::ui_host::world_backdrop::RenderScale>();
         out.push(("renderScale", v.map(|r| r.0.to_string())));
     }
     // `$WOW_HOST` is the session's realmlist, which a test run must never write into the file.
@@ -957,7 +957,7 @@ pub(crate) fn seed_vm(world: &mut World, script: &UiScript) {
 }
 
 /// Bring `script`'s mirror up to the table before Lua runs on it
-/// ([`crate::ui::script::safe_world`]'s lend) and after a host step inside a call
+/// ([`crate::ui_host::script::safe_world`]'s lend) and after a host step inside a call
 /// ([`after_host_step`]): the reference has one table, so a host write is what the next `GetCVar`
 /// answers. A VM not yet seeded is seeded first.
 pub(crate) fn reach_vm(world: &mut World, script: &UiScript) {
@@ -987,7 +987,7 @@ pub(crate) fn after_host_step(world: &mut World, lua: &mlua::Lua) {
     };
     if cvars.has_events() {
         let events = world.resource_mut::<Cvars>().take_events();
-        crate::ui::script_calls::in_call_step(world, |w| {
+        crate::ui_host::script_calls::in_call_step(world, |w| {
             for event in events {
                 w.trigger(event);
             }
@@ -1054,9 +1054,9 @@ pub(crate) fn fire_cvar_changes(
 const OUTBOX_KEEP: usize = 256;
 
 /// Fold the dying VM's last writes into the registry. Called from
-/// [`crate::ui::script::end_ui_session`] after the shutdown events (a `PLAYER_LOGOUT` handler may
-/// `SetCVar`, and the reference keeps that write, made in its call) and before the VM is replaced.
-/// The observers fire here.
+/// [`crate::ui_host::script::end_ui_session`] after the shutdown events (a `PLAYER_LOGOUT` handler
+/// may `SetCVar`, and the reference keeps that write, made in its call) and before the VM is
+/// replaced. The observers fire here.
 pub(crate) fn fold_dying_vm_cvars(world: &mut World) {
     // No registry: a test or stripped world without the plugin.
     if !world.contains_resource::<Cvars>() {
@@ -1169,8 +1169,8 @@ mod tests {
     use crate::player::camera_zoom::ZoomLimit;
     use crate::sound::SoundConfig;
     use crate::target::ClickConfig;
-    use crate::ui::script::{UiScaleCvar, UiScaleSetting};
-    use crate::ui::world_backdrop::{RenderScale, RENDER_SCALE_RANGE};
+    use crate::ui_host::script::{UiScaleCvar, UiScaleSetting};
+    use crate::ui_host::world_backdrop::{RenderScale, RENDER_SCALE_RANGE};
     use crate::units::chat_bubble::BubbleConfig;
     use crate::units::nameplates::NameConfig;
     use crate::windows::loot::LootConfig;
@@ -1826,27 +1826,27 @@ mod tests {
         for (wrote, want) in [("1.000000", 1.0), ("0.500000", 0.5), ("1.500000", 1.5)] {
             apply(&mut app, "gamma", wrote);
             assert_eq!(
-                res::<crate::ui::gamma::DisplayGamma>(&app).0,
+                res::<crate::ui_host::gamma::DisplayGamma>(&app).0,
                 want,
                 "gamma {wrote}"
             );
         }
         apply(&mut app, "gamma", "-4.000000");
         assert_eq!(
-            res::<crate::ui::gamma::DisplayGamma>(&app).0,
+            res::<crate::ui_host::gamma::DisplayGamma>(&app).0,
             1.0,
             "the callback reads an exponent under 0.001 as 1.0 (`0x401a30`)"
         );
         apply(&mut app, "gamma", "0.1");
         assert_eq!(
-            res::<crate::ui::gamma::DisplayGamma>(&app).0,
-            *crate::ui::gamma::GAMMA_RANGE.start(),
+            res::<crate::ui_host::gamma::DisplayGamma>(&app).0,
+            *crate::ui_host::gamma::GAMMA_RANGE.start(),
             "a tiny exponent clamps at the consumer, where it cannot blank the screen"
         );
         apply(&mut app, "gamma", "99");
         assert_eq!(
-            res::<crate::ui::gamma::DisplayGamma>(&app).0,
-            *crate::ui::gamma::GAMMA_RANGE.end()
+            res::<crate::ui_host::gamma::DisplayGamma>(&app).0,
+            *crate::ui_host::gamma::GAMMA_RANGE.end()
         );
         // The same for `GetGamma`/`SetGamma`, which read and write `1 - gamma`.
         assert!(REGISTERED
@@ -2163,7 +2163,7 @@ mod tests {
             .init_resource::<benilla_world::view::ProjectedTextures>()
             .init_resource::<crate::units::footfall::FootfallSwitches>()
             .init_resource::<crate::host::video::ComponentTextureLevel>()
-            .init_resource::<crate::ui::gamma::GammaRows>()
+            .init_resource::<crate::ui_host::gamma::GammaRows>()
             // A real-shaped device menu: `GetCurrentMultisampleFormat` needs rows to find.
             .insert_resource(benilla_world::view::MsaaFormats {
                 formats: vec![(32, 32, 1), (32, 32, 2), (32, 32, 4)],
@@ -2174,7 +2174,7 @@ mod tests {
             .init_resource::<benilla_world::weather::WeatherState>()
             .init_resource::<benilla_world::particles::ParticleTuning>()
             .init_resource::<crate::host::video::SpellEffectLevel>()
-            .init_resource::<crate::ui::gamma::DisplayGamma>()
+            .init_resource::<crate::ui_host::gamma::DisplayGamma>()
             .init_resource::<ClickConfig>()
             .init_resource::<crate::target::AssistAttack>()
             .init_resource::<crate::target::StopAttackOnTargetChange>()
@@ -2204,14 +2204,14 @@ mod tests {
             .init_resource::<crate::spell::SecureAbilityToggle>()
             .init_resource::<crate::host::perf::FpsJournalSetting>()
             .init_resource::<crate::host::fps_limit::FrameCaps>()
-            .init_resource::<crate::ui::text_filter::TextFilterSwitches>()
+            .init_resource::<crate::ui_host::text_filter::TextFilterSwitches>()
             .init_resource::<crate::glue::game_tip::GameTipSetting>()
             .add_plugins(CvarPlugin)
             // The calls a test's chunk made where no `World` was lent, which the fixture recorded,
             // each through the in-call applier with the `World` lent; its lend seeds the VM.
             .add_systems(
                 Update,
-                crate::ui::script_calls::apply_recorded_calls.before(CvarSync),
+                crate::ui_host::script_calls::apply_recorded_calls.before(CvarSync),
             );
         for observer in ALL_OBSERVERS {
             observer(&mut app);
@@ -2227,7 +2227,7 @@ mod tests {
             app.add_observer(crate::sound::on_cvar);
         },
         |app| {
-            app.add_observer(crate::ui::script::on_cvar);
+            app.add_observer(crate::ui_host::script::on_cvar);
         },
         |app| {
             app.add_observer(crate::host::video::on_cvar);
@@ -2257,7 +2257,7 @@ mod tests {
             app.add_observer(crate::glue::game_tip::on_cvar);
         },
         |app| {
-            app.add_observer(crate::ui::text_filter::on_cvar);
+            app.add_observer(crate::ui_host::text_filter::on_cvar);
         },
         |app| {
             app.add_observer(crate::units::chat_bubble::on_cvar);
@@ -2278,10 +2278,10 @@ mod tests {
             app.add_observer(crate::glue::realmlist::on_cvar);
         },
         |app| {
-            app.add_observer(crate::ui::gamma::on_cvar);
+            app.add_observer(crate::ui_host::gamma::on_cvar);
         },
         |app| {
-            app.add_observer(crate::ui::world_backdrop::on_cvar);
+            app.add_observer(crate::ui_host::world_backdrop::on_cvar);
         },
     ];
 

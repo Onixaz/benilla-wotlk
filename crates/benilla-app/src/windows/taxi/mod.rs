@@ -11,7 +11,7 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{TaxiAct, TaxiOutcome, TaxiUiState};
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::session::NpcSession;
 use benilla_session::net::{ClientCommand, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
 
@@ -82,7 +82,7 @@ pub(crate) fn setup_map(world: &mut World, unit: u64, current: u32, known: TaxiM
         close_map(world);
     }
     // The rest once the close's event has fired (`0x593317`).
-    crate::ui::script::live::in_turn(world, move |w| list_and_open(w, unit, current, &known));
+    crate::ui_host::script::live::in_turn(world, move |w| list_and_open(w, unit, current, &known));
 }
 
 /// The setup past its close: the table rebuilt, then the open with any node listed.
@@ -96,7 +96,7 @@ fn list_and_open(world: &mut World, unit: u64, current: u32, known: &TaxiMask) {
         return;
     }
     crate::windows::session::set_interact_target(world, unit);
-    crate::ui::script::live::in_turn(world, move |w| {
+    crate::ui_host::script::live::in_turn(world, move |w| {
         if let Some(mut state) = w.get_resource_mut::<TaxiState>() {
             state.unit = Some(unit);
         }

@@ -140,7 +140,7 @@ pub(crate) fn item_bind_verdict(
 /// casts (`0x80c5f0`). An empty slot (the reference's null-item guard), a refusal or a confirm keeps
 /// the mode.
 pub(crate) fn commit_item_pick(world: &mut World, pick: benilla_ui::script::ItemPick) {
-    use crate::ui::script_calls::press_step;
+    use crate::ui_host::script_calls::press_step;
     use benilla_ui::script::{EnchantConfirm, ItemPick};
     let leg = match pick {
         ItemPick::TradeSlot { accepted } => PickLeg::TradeSlot(accepted),
@@ -198,7 +198,7 @@ fn pick_guid(
 #[allow(clippy::too_many_arguments)]
 fn item_leg(
     In(leg): In<PickLeg>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     refunds: Option<NonSend<crate::windows::socket::RefundRecords>>,
     self_q: Query<&benilla_session::net::ObjectStore, With<SelfPlayer>>,
     enchants: Option<Res<crate::items::Enchants>>,

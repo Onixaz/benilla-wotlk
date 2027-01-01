@@ -16,7 +16,7 @@ use super::{
 };
 use crate::items::{RecordWait, RecordWaits};
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::action::signals::SignalSink;
 use crate::windows::mail::MailArrival;
 use benilla_session::net::ClientCommand;
@@ -1018,7 +1018,7 @@ mod tests {
             app.world().resource::<AuctionOpen>().auctioneer,
             Some(AUCTIONEER)
         );
-        crate::ui::script::live::fire_handler_events(app.world_mut());
+        crate::ui_host::script::live::fire_handler_events(app.world_mut());
         let a = app.world().resource::<AuctionOpen>();
         assert_eq!(a.auctioneer, None);
         assert!(a.lists[LIST].entries.is_empty());

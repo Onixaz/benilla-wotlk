@@ -27,13 +27,13 @@ use bevy::prelude::*;
 use benilla_formats::{ObjectEffect, ObjectEffectCatalog};
 use benilla_protocol::EntityKind;
 
+use crate::game_world::go_templates::GameObjectTemplates;
+use crate::game_world::transport::{CarSequence, ShipProps, Transport, TransportAnchor};
 use crate::net::{CreatureSwimming, RemoteMotion, Spline, UnitMoveModes};
 use crate::units::creature_anim::select::{unify, DEFAULT_WALK_SPEED};
 use crate::units::creature_anim::{move_flags, AnimSoundEvent, MovementState};
 use crate::units::entities::mount::{MountBody, MountChild};
 use crate::units::entities::{BoneAttach, VisualAttached};
-use crate::world::go_templates::GameObjectTemplates;
-use crate::world::transport::{CarSequence, ShipProps, Transport, TransportAnchor};
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AssetSet, LockRecover, ModelAnimations, WorldAssets};
 use benilla_session::net::{Guid, NetEntity, UnitSpeeds};

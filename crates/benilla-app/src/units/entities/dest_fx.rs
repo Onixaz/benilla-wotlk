@@ -273,7 +273,7 @@ pub(crate) struct GroundBurst {
     /// It loops for as long as its unit holds it, a targeting kit's; else it plays one pass.
     pub(crate) looping: bool,
     /// The transport the point is on, which the model rides while its unit lasts.
-    pub(crate) ride: Option<crate::world::transport::DeckRide>,
+    pub(crate) ride: Option<crate::game_world::transport::DeckRide>,
     /// Its kit's sound, on the one model of the kit that carries it.
     pub(crate) voice: Option<u32>,
 }
@@ -366,7 +366,7 @@ pub(super) fn spawn_held_point_fx(
     commands: &mut Commands,
     path: &str,
     pos: Vec3,
-    ride: Option<crate::world::transport::DeckRide>,
+    ride: Option<crate::game_world::transport::DeckRide>,
     attach: Option<benilla_formats::ModelAttach>,
     scale: f32,
     hold: PointHold,
@@ -387,7 +387,7 @@ pub(super) fn spawn_held_point_fx(
     };
     let mut e = commands.spawn((held, at, GlobalTransform::from(at), Visibility::default()));
     if let Some(ride) = ride {
-        e.insert(crate::world::transport::DeckEffect { ride, shift });
+        e.insert(crate::game_world::transport::DeckEffect { ride, shift });
     }
     if let Some(kit_sound) = hold.voice {
         e.insert(BurstVoice { kit_sound, at: pos });
@@ -600,7 +600,7 @@ pub(super) fn spawn_ground_bursts(
             .with_scale(Vec3::splat(burst.scale));
         let mut e = commands.spawn((ground, at, GlobalTransform::from(at), Visibility::default()));
         if let Some(ride) = burst.ride {
-            e.insert(crate::world::transport::DeckEffect { ride, shift });
+            e.insert(crate::game_world::transport::DeckEffect { ride, shift });
         }
         if let Some(kit_sound) = burst.voice {
             e.insert(BurstVoice {
@@ -634,7 +634,13 @@ pub(super) fn tick_shard_emitters(
     >,
     mut stood: Query<&mut Transform, With<Shard>>,
     // The object's place of this frame, as its step left it: it is a map entity of its own.
-    anchors: Query<(&Transform, Option<&crate::world::transport::DeckPassenger>), AreaAnchor>,
+    anchors: Query<
+        (
+            &Transform,
+            Option<&crate::game_world::transport::DeckPassenger>,
+        ),
+        AreaAnchor,
+    >,
     ground: benilla_world::surface::TerrainHeight,
 ) {
     let now = time.elapsed_secs();
@@ -1603,7 +1609,7 @@ mod tests {
     fn a_held_point_model_on_a_transport_spawns_riding_it() {
         let mut world = World::new();
         let (deck, caster) = (world.spawn_empty().id(), world.spawn_empty().id());
-        let ride = crate::world::transport::DeckRide {
+        let ride = crate::game_world::transport::DeckRide {
             deck,
             local: Vec3::X,
             source: caster,
@@ -1623,17 +1629,17 @@ mod tests {
         let plain = spawn(None);
         queue.apply(&mut world);
         let fx = world
-            .get::<crate::world::transport::DeckEffect>(riding)
+            .get::<crate::game_world::transport::DeckEffect>(riding)
             .copied();
         assert_eq!(
             fx,
-            Some(crate::world::transport::DeckEffect {
+            Some(crate::game_world::transport::DeckEffect {
                 ride,
                 shift: Vec3::ZERO
             })
         );
         assert!(world
-            .get::<crate::world::transport::DeckEffect>(plain)
+            .get::<crate::game_world::transport::DeckEffect>(plain)
             .is_none());
     }
 
@@ -1650,7 +1656,7 @@ mod tests {
             .add_systems(Update, spawn_ground_bursts);
         let deck = app.world_mut().spawn_empty().id();
         let caster = app.world_mut().spawn_empty().id();
-        let ride = crate::world::transport::DeckRide {
+        let ride = crate::game_world::transport::DeckRide {
             deck,
             local: Vec3::new(1.0, 2.0, 3.0),
             source: caster,
@@ -1677,11 +1683,16 @@ mod tests {
         app.update();
         let mut q = app
             .world_mut()
-            .query::<(&GroundFx, Option<&crate::world::transport::DeckEffect>)>();
+            .query::<(&GroundFx, Option<&crate::game_world::transport::DeckEffect>)>();
         let rides: Vec<_> = q.iter(app.world()).map(|(_, d)| d.copied()).collect();
         assert_eq!(rides.len(), 2);
         let (shift, _) = super::super::spell_fx::model_attach_local(&attach);
-        assert!(rides.contains(&Some(crate::world::transport::DeckEffect { ride, shift })));
+        assert!(
+            rides.contains(&Some(crate::game_world::transport::DeckEffect {
+                ride,
+                shift
+            }))
+        );
         assert!(rides.contains(&None));
     }
 
@@ -1973,7 +1984,9 @@ mod tests {
             .spawn((
                 net(EntityKind::GameObject),
                 place,
-                crate::world::go_anim::GoAnim::seen_in(crate::world::go_anim::GO_STATE_READY),
+                crate::game_world::go_anim::GoAnim::seen_in(
+                    crate::game_world::go_anim::GO_STATE_READY,
+                ),
                 keyed,
                 player,
             ))
@@ -2097,7 +2110,7 @@ mod tests {
         };
         app.world_mut().entity_mut(anchor).insert((
             deck(1.0),
-            crate::world::transport::DeckPassenger {
+            crate::game_world::transport::DeckPassenger {
                 transport_guid: 1,
                 local_pos: [0.0; 3],
                 local_rotation: facing,

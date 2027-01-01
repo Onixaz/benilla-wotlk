@@ -26,10 +26,14 @@ use benilla_world::scene_list::FrameSceneMember;
 use benilla_session::net::NetEntity;
 
 /// A unit of a model frame's scene: its kind, display and scale, as a world unit's [`NetEntity`]
-/// gives them, and the frame's layer. Its rig is a stage's ([`crate::ui::portrait::StageRig`]): the
-/// world-view parker judges world rigs against the world's camera alone.
+/// gives them, and the frame's layer. Its rig is a stage's
+/// ([`crate::ui_host::portrait::StageRig`]): the world-view parker judges world rigs against the
+/// world's camera alone.
 #[derive(Component, Clone)]
-#[require(crate::ui::portrait::StageRig = crate::ui::portrait::StageRig, FrameSceneMember)]
+#[require(
+    crate::ui_host::portrait::StageRig = crate::ui_host::portrait::StageRig,
+    FrameSceneMember
+)]
 pub(crate) struct FrameBody {
     pub(crate) net: NetEntity,
     /// The frame's layer, which every entity of the unit's model takes.
@@ -749,26 +753,26 @@ impl<'a> SceneOf<'a> {
     }
 
     /// Keeps a frame batch's moving texture and tint for its frame's relight, which joins its
-    /// relit material to the lane ([`crate::ui::portrait::FrameLoops`]); a world batch's lane is
-    /// its material's own.
+    /// relit material to the lane ([`crate::ui_host::portrait::FrameLoops`]); a world batch's lane
+    /// is its material's own.
     pub(crate) fn keep_loops(
         self,
         child: &mut bevy::ecs::system::EntityCommands<'_>,
-        loops: impl FnOnce() -> crate::ui::portrait::PreviewLoops,
+        loops: impl FnOnce() -> crate::ui_host::portrait::PreviewLoops,
     ) {
         if self.is_world() {
             return;
         }
         let loops = loops();
         if loops.uv.is_some() || loops.rgb.is_some() {
-            child.insert(crate::ui::portrait::FrameLoops(loops));
+            child.insert(crate::ui_host::portrait::FrameLoops(loops));
         }
     }
 
     /// Spawns a model batch of this scene in one command: `common`, plus the world scene's marks
     /// (`world`, built only for the world) or the frame's layer, scene mark and batch marks
-    /// ([`crate::ui::portrait::batch_marks`]). A world entity gets the same single spawn it had
-    /// before frames shared the path.
+    /// ([`crate::ui_host::portrait::batch_marks`]). A world entity gets the same single spawn it
+    /// had before frames shared the path.
     pub(crate) fn spawn<'c, B: Bundle, W: Bundle>(
         self,
         commands: &'c mut Commands,
@@ -777,7 +781,7 @@ impl<'a> SceneOf<'a> {
     ) -> bevy::ecs::system::EntityCommands<'c> {
         match self {
             Self::World => commands.spawn((common, world())),
-            Self::Frame(l, _) => match crate::ui::portrait::batch_marks(l) {
+            Self::Frame(l, _) => match crate::ui_host::portrait::batch_marks(l) {
                 Some(marks) => commands.spawn((common, l.clone(), FrameSceneMember, marks)),
                 None => commands.spawn((common, l.clone(), FrameSceneMember)),
             },

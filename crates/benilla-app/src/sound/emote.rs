@@ -582,7 +582,7 @@ mod tests {
             self.world
                 .run_system_once_with(crate::units::creature_anim::net::on_text_emote, ev)
                 .unwrap();
-            crate::ui::script::live::fire_handler_events(&mut self.world);
+            crate::ui_host::script::live::fire_handler_events(&mut self.world);
         }
 
         /// Ann's name answer.

@@ -14,7 +14,7 @@ use benilla_ui::script::{
 
 use crate::items::Items;
 use crate::net::Objects;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::entities::ItemDisplays;
 use crate::windows::items::slot_guid;
 use crate::windows::session::NpcSession;
@@ -111,7 +111,7 @@ pub(crate) fn set_merchant(world: &mut World, vendor: u64, items: Vec<VendorItem
     }
     crate::windows::tutorial::trigger_at_step(world, crate::windows::tutorial::id::VENDORS);
     crate::windows::session::set_interact_target(world, vendor);
-    crate::ui::script::live::in_turn(world, move |w| {
+    crate::ui_host::script::live::in_turn(world, move |w| {
         if let Some(mut m) = w.get_resource_mut::<MerchantOpen>() {
             m.vendor = Some(vendor);
             m.items = items;
@@ -556,7 +556,7 @@ impl RepairPurse<'_, '_> {
     /// `ERR_NOT_ENOUGH_MONEY` and answer `true`, and the caller sends nothing.
     pub(crate) fn refuses(
         &mut self,
-        ui: &mut crate::ui::script::live::UiEvents,
+        ui: &mut crate::ui_host::script::live::UiEvents,
         vendor: Option<u64>,
         player: &ObjectStore,
         guids: impl IntoIterator<Item = u64>,
@@ -1139,7 +1139,7 @@ mod tests {
         app.insert_non_send_resource(UiScript::new().unwrap());
 
         // Read at the call, the vendor's unit the repairer.
-        let got = crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+        let got = crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.eval::<i64>("return (GetRepairAllCost())").unwrap()
         })
         .unwrap();
@@ -1189,7 +1189,7 @@ mod tests {
         let script = UiScript::new().unwrap();
         record_errors(&script);
         app.insert_non_send_resource(script);
-        crate::ui::script::live::with_live_world(app.world_mut(), |s| s.run(call).unwrap());
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| s.run(call).unwrap());
         let sent = rx.try_iter().collect();
         let script = app.world_mut().non_send_resource_mut::<UiScript>();
         let lines = shown(&script);
@@ -1284,7 +1284,7 @@ mod tests {
             let (mut app, _) = repair_app(slot_field);
             app.insert_non_send_resource(sword_vm());
             let read_cost = |app: &mut App| {
-                crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+                crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                     s.eval::<i64>(read).unwrap()
                 })
                 .unwrap()
@@ -1340,7 +1340,7 @@ mod tests {
         };
         // (worn, backpack, bank, `GetRepairAllCost`) after one frame.
         let frame = |app: &mut App| {
-            crate::ui::script::live::with_live_world(app.world_mut(), |s| {
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
                 s.eval::<(i64, i64, i64, i64)>(
                     r#"local _, _, worn = TT:SetInventoryItem("player", 16)
                        local _, carried = TT:SetBagItem(0, 1)

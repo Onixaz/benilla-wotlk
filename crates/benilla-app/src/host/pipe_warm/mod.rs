@@ -95,8 +95,8 @@ pub(crate) fn plugin(app: &mut App) {
         PostUpdate,
         // No 12340 counterpart: the warm quads append after every drawn one.
         warm_ui_quad_lane
-            .after(crate::ui::models::compose_tiles)
-            .in_set(crate::ui::pass::UiQuadAppend),
+            .after(crate::ui_host::models::compose_tiles)
+            .in_set(crate::ui_host::pass::UiQuadAppend),
     );
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
@@ -415,13 +415,16 @@ fn run_warm_pass(
         warm.reveal_frames = 0;
         // The twins warm the custom-projection view keys real bakes and model frames install; the
         // real booths warm the Perspective ones.
-        let warm_booth = crate::ui::portrait::spawn_warm_booth(&mut commands, &mut lanes.images);
-        let warm_frame = crate::ui::portrait::spawn_warm_frame(&mut commands, &mut lanes.images);
+        let warm_booth =
+            crate::ui_host::portrait::spawn_warm_booth(&mut commands, &mut lanes.images);
+        let warm_frame =
+            crate::ui_host::portrait::spawn_warm_frame(&mut commands, &mut lanes.images);
         for twin in [warm_booth.0, warm_frame.0] {
             commands.entity(twin).insert((WarmRig, WarmBoothCam));
         }
         // The orthographic twin, the projection class an orthographic UI model tile draws through.
-        let warm_ortho = crate::ui::models::spawn_warm_tile_cam(&mut commands, &mut lanes.images);
+        let warm_ortho =
+            crate::ui_host::models::spawn_warm_tile_cam(&mut commands, &mut lanes.images);
         commands.entity(warm_ortho.0).insert(WarmRig);
         // The effect lane's stand-in texture, held for the life of the pass.
         warm.effect_tex = Some(lanes.images.add(Image::default()));
@@ -459,7 +462,7 @@ fn run_warm_pass(
             roots.extend(anchors);
             roots.sort();
             roots.dedup();
-            crate::ui::model_frame::pose_scene_in(world, &roots, &[]);
+            crate::ui_host::model_frame::pose_scene_in(world, &roots, &[]);
             for twin in twins {
                 fit_twin(world, twin);
             }
@@ -686,11 +689,14 @@ fn despawn_rigs(commands: &mut Commands, rigs: &Query<(Entity, Option<&ChildOf>)
 
 /// One invisible HUD quad per warm frame, so its batch-mesh pipeline (POSITION + UV_0 + COLOR)
 /// compiles under the cover. The minimap composite's `Rectangle` layout is a rig in [`menagerie`].
-pub(crate) fn warm_ui_quad_lane(warm: Res<WarmPass>, mut quads: ResMut<crate::ui::pass::UiQuads>) {
+pub(crate) fn warm_ui_quad_lane(
+    warm: Res<WarmPass>,
+    mut quads: ResMut<crate::ui_host::pass::UiQuads>,
+) {
     if warm.spawned_at.is_none() || warm.done {
         return;
     }
-    quads.overlays.push(crate::ui::pass::UiQuad {
+    quads.overlays.push(crate::ui_host::pass::UiQuad {
         rect: Rect::new(0.0, 0.0, 1.0, 1.0),
         color: [0.0, 0.0, 0.0, 0.0],
         ..default()

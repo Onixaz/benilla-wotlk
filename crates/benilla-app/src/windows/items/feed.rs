@@ -50,7 +50,7 @@ fn spell_desc_text(
                 home_area: &|| home_area,
                 caster,
                 global,
-                printf: &crate::ui::script::token_printf,
+                printf: &crate::ui_host::script::token_printf,
             };
             Some(benilla_formats::substitute(desc, d, &ctx)).filter(|t| !t.is_empty())
         }

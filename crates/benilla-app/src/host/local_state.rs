@@ -244,7 +244,7 @@ pub(crate) fn wdb_dir(locale: &str) -> Option<PathBuf> {
 }
 
 /// `Cache\WDB\<locale>\baddons.wcf` (`0x5f3820`): the addon bans servers sent
-/// ([`crate::ui::banned_addons`]). `None` with no install, whose locale names the folder.
+/// ([`crate::ui_host::banned_addons`]). `None` with no install, whose locale names the folder.
 pub(crate) fn ban_list_path() -> Option<PathBuf> {
     let locale = benilla_formats::data_locale(&benilla_formats::wow_data()?).ok()?;
     Some(wdb_dir(&locale)?.join("baddons.wcf"))

@@ -200,7 +200,7 @@ pub(crate) struct UsableInputs<'w, 's> {
     stores: Query<'w, 's, &'static ObjectStore>,
     objects: Objects<'w, 's>,
     auras: Query<'w, 's, &'static crate::units::unit_auras::UnitAuras>,
-    place: Option<Res<'w, crate::world::area::PlayerPlace>>,
+    place: Option<Res<'w, crate::game_world::area::PlayerPlace>>,
     /// The item locks a set slot reads (`0x5ad940`, `0x5ae040`).
     pending: Option<Res<'w, crate::items::pending_item_ops::PendingItemOps>>,
     world: UsableWorld<'w>,
@@ -264,7 +264,7 @@ pub(crate) struct Sources<'a, 'w, 's> {
     pub(crate) stores: &'a Query<'w, 's, &'static ObjectStore>,
     pub(crate) objects: &'a Objects<'w, 's>,
     pub(crate) auras: &'a Query<'w, 's, &'static crate::units::unit_auras::UnitAuras>,
-    pub(crate) place: Option<&'a crate::world::area::PlayerPlace>,
+    pub(crate) place: Option<&'a crate::game_world::area::PlayerPlace>,
     pub(crate) pending: Option<&'a crate::items::pending_item_ops::PendingItemOps>,
     pub(crate) world: &'a UsableWorld<'w>,
     pub(crate) factions: Option<&'a crate::target::Factions>,
@@ -1101,7 +1101,7 @@ fn run_step(
     In((pass, sets_usable)): In<(Pass, Option<bool>)>,
     inputs: UsableInputs,
     mut caches: ResMut<UsableCaches>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let Some(sets_usable) = sets_usable {
         if caches.sets_usable != sets_usable {
@@ -1181,7 +1181,7 @@ fn run_edit(
     In(edit): In<ListEdit>,
     inputs: UsableInputs,
     mut caches: ResMut<UsableCaches>,
-    mut signals: NonSendMut<crate::ui::script::live::UniqueSignals>,
+    mut signals: NonSendMut<crate::ui_host::script::live::UniqueSignals>,
 ) {
     let mut fresh = caches.clone();
     let signal = inputs
@@ -1318,8 +1318,8 @@ pub(crate) mod tests {
         world.init_resource::<Items>();
         world.insert_resource(NetCommands(tx));
         world.init_resource::<UsableCaches>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
-        world.init_non_send_resource::<crate::ui::script::live::UniqueSignals>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
+        world.init_non_send_resource::<crate::ui_host::script::live::UniqueSignals>();
         let me = world
             .spawn((
                 SelfPlayer,
@@ -1333,7 +1333,7 @@ pub(crate) mod tests {
 
     /// The events the queue holds, emptied.
     fn fired(world: &mut World) -> Vec<&'static str> {
-        let mut ui = world.resource_mut::<crate::ui::script::live::UiEvents>();
+        let mut ui = world.resource_mut::<crate::ui_host::script::live::UiEvents>();
         let names = ui.names();
         *ui = Default::default();
         names
@@ -1525,7 +1525,7 @@ pub(crate) mod tests {
         };
         let signalled = |world: &mut World| {
             let mut signals =
-                world.non_send_resource_mut::<crate::ui::script::live::UniqueSignals>();
+                world.non_send_resource_mut::<crate::ui_host::script::live::UniqueSignals>();
             let names = signals.names();
             signals.clear();
             names

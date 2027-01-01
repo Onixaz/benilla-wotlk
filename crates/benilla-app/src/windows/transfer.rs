@@ -53,14 +53,14 @@ fn on_transfer_pending(In(ev): In<SessionEvent>, world: &mut World) {
     if !matches!(ev, SessionEvent::TransferPending { .. }) {
         return;
     }
-    crate::ui::script::live::with_live_world(world, |script| script.clear_cursor_payload());
+    crate::ui_host::script::live::with_live_world(world, |script| script.clear_cursor_payload());
     crate::spell::targeting::stop_own_spell_cursor_in_world(world);
     crate::net::handlers::step(world, cancel_player_spells, ());
 }
 
 /// The control clear's cast cancel (`0x5194cc` -> `0x809ac0`, which cancels through `0x806390` -> `0x806200`), its cast-bar end in the handler's turn.
 pub(crate) fn cancel_player_spells(
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     mut cancel: crate::spell::SelfCancel,
 ) {
     cancel.cancel_player_spells();
@@ -73,7 +73,7 @@ pub(crate) fn cancel_player_spells(
 fn on_difficulty_change(
     In(ev): In<SessionEvent>,
     mut group: ResMut<crate::windows::party::GroupState>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     mut screen: ResMut<crate::glue::loading_screen::LoadingScreen>,
     instance: Option<Res<crate::windows::instance::InstanceState>>,
     difficulties: Res<MapDifficulties>,
@@ -258,7 +258,7 @@ mod tests {
         let raise = |ui_map: Option<u32>| {
             let mut world = World::new();
             world.init_resource::<crate::windows::party::GroupState>();
-            world.init_resource::<crate::ui::script::live::UiEvents>();
+            world.init_resource::<crate::ui_host::script::live::UiEvents>();
             world.init_resource::<crate::glue::loading_screen::LoadingScreen>();
             world.init_resource::<MapDifficulties>();
             world.init_resource::<Time<Real>>();

@@ -12,7 +12,7 @@ use benilla_ui::script::{item_lock_args, BagRequest, UiScript, EQUIPMENT_BAG};
 use crate::items::pending_item_ops::PendingItemOps;
 use crate::items::Items;
 use crate::net::Objects;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
 use super::watch::LockStep;
@@ -120,14 +120,14 @@ pub(crate) fn send_auto_equip(
 /// with the `World` lent before the call goes on, so the line after it, and every listener the
 /// call raises, sees the packet sent and the item locked.
 pub(crate) fn run_bag_request(world: &mut World, request: BagRequest) {
-    use crate::ui::script_calls::in_call_step;
+    use crate::ui_host::script_calls::in_call_step;
     fn step<I, M, S>(world: &mut World, system: S, input: I::Inner<'_>)
     where
         I: bevy::ecs::system::SystemInput + 'static,
         S: IntoSystem<I, (), M> + 'static,
     {
         in_call_step(world, |w| {
-            crate::ui::script_calls::step_ran(w.run_system_cached_with(system, input));
+            crate::ui_host::script_calls::step_ran(w.run_system_cached_with(system, input));
         });
     }
     match request {
@@ -581,7 +581,7 @@ impl ScriptItemUse<'_, '_> {
             ui.fire("USE_GLYPH", Vec::new());
             let aim = **aim;
             ui.world(move |w| {
-                crate::ui::script_calls::press_step(w, direct_use_step, (c.guid, aim));
+                crate::ui_host::script_calls::press_step(w, direct_use_step, (c.guid, aim));
             });
             return;
         }
@@ -733,7 +733,7 @@ fn direct_use_step(
     In((guid, aim)): In<(u64, Option<crate::spell::cast_target::Aim>)>,
     locks: Option<Res<PendingItemOps>>,
     mut items: ScriptItemUse,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     // An item a listener picked up or moved is locked, and a locked item is not used (`0x708c3e`).
     if locks.is_some_and(|l| l.is_locked(guid)) {
@@ -765,7 +765,7 @@ fn arm_item_loot(world: &mut World, item: u64) {
         move |mut loot: ResMut<crate::windows::loot::LootState>,
               mut latch: ResMut<crate::windows::loot::LootLatch>,
               commands: Res<NetCommands>,
-              ui: Option<ResMut<crate::ui::script::live::UiEvents>>| {
+              ui: Option<ResMut<crate::ui_host::script::live::UiEvents>>| {
             let mut nobody = Vec::new();
             let mut ui = ui;
             let sink: &mut dyn crate::windows::action::signals::SignalSink = match ui.as_deref_mut()
@@ -1130,11 +1130,11 @@ fn run_container_clicks(world: &mut World) {
     else {
         return;
     };
-    crate::ui::script_calls::in_call_order(&mut script, |_, call| {
-        crate::ui::script::safe_world::lend(world, |_| {
-            crate::ui::script::safe_world::with_world(|world| match call {
+    crate::ui_host::script_calls::in_call_order(&mut script, |_, call| {
+        crate::ui_host::script::safe_world::lend(world, |_| {
+            crate::ui_host::script::safe_world::with_world(|world| match call {
                 ScriptCall::UseContainerItem { bag, slot } => {
-                    crate::ui::script_calls::in_call_step(world, |world| {
+                    crate::ui_host::script_calls::in_call_step(world, |world| {
                         world
                             .run_system_once_with(
                                 |In((bag, slot)): In<(i64, u32)>,
@@ -1752,7 +1752,7 @@ pub(super) fn equip_answer_step(
 
 /// The answer to `EquipPendingItem`/`CancelPendingEquip` (`0x6e01a0`), each raise fired at its step with the `World` lent: accept re-runs the record's sender with `suppress` set, a slot that changed under the dialog judged afresh; cancel unlocks the first occupant (`0x6e0273`) and then the second (`0x6e02cd`); the record is zeroed after either (`0x6e02e2`).
 fn run_equip_answer(world: &mut World, answer: benilla_ui::script::PendingEquipAnswer) {
-    use crate::ui::script_calls::{in_call_step, step_ran};
+    use crate::ui_host::script_calls::{in_call_step, step_ran};
     fn step(world: &mut World, step: AnswerStep) {
         in_call_step(world, |world| {
             step_ran(world.run_system_cached_with(equip_answer_step, step));
@@ -1783,7 +1783,7 @@ fn run_equip_answer(world: &mut World, answer: benilla_ui::script::PendingEquipA
 /// `suppress` set (`0x708c20`). The pending state is one cell, taken on the first accept, so a
 /// doubled accept does nothing.
 fn bind_on_use_step(
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     targeting: crate::spell::cast_target::CastTargeting,
     mut ladder: crate::spell::CastLadder,
     mut gate: crate::windows::bind_confirm::BindGate,
@@ -1977,25 +1977,26 @@ mod bind_confirm_tests {
     #[test]
     fn placing_a_bind_on_equip_item_keeps_it_on_the_cursor_and_sends_nothing() {
         let (mut app, rx) = axe_world(Some(2), false);
-        let (held, asked) = crate::ui::script::live::with_live_world(app.world_mut(), |script| {
-            script
-                .run(
-                    r#"local f = CreateFrame("Frame")
+        let (held, asked) =
+            crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
+                script
+                    .run(
+                        r#"local f = CreateFrame("Frame")
                        f:RegisterEvent("EQUIP_BIND_CONFIRM")
                        f:SetScript("OnEvent", function(_, _, index)
                            ASKED = { index, CursorHasItem(), AFTER }
                        end)
                        PickupContainerItem(0, 1) PickupInventoryItem(16) AFTER = true"#,
-                )
-                .unwrap();
-            let asked = script
-                .eval::<bool>(
-                    "return ASKED and ASKED[1] == 0 and ASKED[2] == 1 and ASKED[3] == nil",
-                )
-                .unwrap();
-            (script.cursor_item(), asked)
-        })
-        .unwrap();
+                    )
+                    .unwrap();
+                let asked = script
+                    .eval::<bool>(
+                        "return ASKED and ASKED[1] == 0 and ASKED[2] == 1 and ASKED[3] == nil",
+                    )
+                    .unwrap();
+                (script.cursor_item(), asked)
+            })
+            .unwrap();
         assert_eq!(
             held.map(|i| (i.bag, i.slot, i.item_id)),
             Some((0, 1, FLURRY_AXE)),
@@ -2041,7 +2042,7 @@ mod bind_confirm_tests {
     #[test]
     fn the_bind_answers_run_inside_the_call() {
         let (mut app, rx) = axe_world(Some(2), false);
-        let log = crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        let log = crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script
                 .run(
                     r#"local f = CreateFrame("Frame")
@@ -2067,7 +2068,7 @@ mod bind_confirm_tests {
 
         // The question again, then the accept: the swap goes out inside the call.
         let rx = &rx;
-        let sent = crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        let sent = crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script
                 .run("PickupInventoryItem(16) EquipPendingItem(0)")
                 .unwrap();
@@ -2115,7 +2116,7 @@ mod bind_confirm_tests {
             })
             .unwrap();
         lua.globals().set("Locked", locked).unwrap();
-        crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script
                 .run("PickupContainerItem(0, 1) PickupInventoryItem(16)")
                 .unwrap();
@@ -2137,7 +2138,7 @@ mod bind_confirm_tests {
     #[test]
     fn a_cancel_signals_each_unlock_before_the_next() {
         let (mut app, rx) = a_filed_swap_with_both_ends_locked();
-        let log = crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        let log = crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script
                 .run(
                     r#"Log = {}
@@ -2203,7 +2204,7 @@ mod bind_confirm_tests {
     #[test]
     fn a_slotted_accept_signals_its_lock_before_it_sends() {
         let (mut app, rx) = a_filed_slotted_equip();
-        let log = crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        let log = crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script.run(LOG_THE_LOCK).unwrap();
             script.eval::<Vec<String>>("return Log").unwrap()
         })
@@ -2235,7 +2236,7 @@ mod bind_confirm_tests {
         trade.open_window(0);
         trade.offer_item_for_test(AXE_GUID);
         app.insert_resource(trade);
-        let log = crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        let log = crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script.run(LOG_THE_LOCK).unwrap();
             script.eval::<Vec<String>>("return Log").unwrap()
         })
@@ -2255,7 +2256,7 @@ mod bind_confirm_tests {
     #[test]
     fn a_cancel_from_the_first_unlocks_listener_finds_the_record_filed() {
         let (mut app, _rx) = a_filed_swap_with_both_ends_locked();
-        let log = crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        let log = crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script
                 .run(
                     r#"Log = {}
@@ -2283,7 +2284,7 @@ mod bind_confirm_tests {
     #[test]
     fn placing_an_item_that_binds_nothing_sends_and_clears_the_cursor() {
         let (mut app, rx) = axe_world(Some(0), false);
-        let held = crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+        let held = crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
             script
                 .run("PickupContainerItem(0, 1) PickupInventoryItem(16)")
                 .unwrap();
@@ -2382,7 +2383,7 @@ mod bind_confirm_tests {
                 ..Default::default()
             });
             let (cursor, fits, locked) =
-                crate::ui::script::live::with_live_world(app.world_mut(), |script| {
+                crate::ui_host::script::live::with_live_world(app.world_mut(), |script| {
                     script.set_container(0, Some(bag));
                     script.set_inventory_slots(inv);
                     script.run("PickupContainerItem(0, 1)").unwrap();
@@ -2412,7 +2413,7 @@ mod bind_confirm_tests {
         let (mut app, rx) = axe_world(None, false);
         app.init_non_send_resource::<crate::items::RecordWaits>();
         // The drain's steps fire their raises off the handler queue, with the `World` lent.
-        app.init_resource::<crate::ui::script::live::UiEvents>();
+        app.init_resource::<crate::ui_host::script::live::UiEvents>();
         {
             let mut script = app.world_mut().non_send_resource_mut::<UiScript>();
             script.set_container(0, Some(bag_with_the_axe(1)));
@@ -2461,7 +2462,7 @@ mod bind_confirm_tests {
             r"Interface\FrameXML\MoneyFrame.xml",
             "Interface\\FrameXML\\StaticPopup.xml",
         ] {
-            crate::ui::script::load_ui_for_test(s, file);
+            crate::ui_host::script::load_ui_for_test(s, file);
         }
     }
 

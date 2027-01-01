@@ -12,7 +12,7 @@ use benilla_ui::script::{ScriptValue, TotemView, MAX_TOTEM_SLOTS};
 
 use crate::items::Items;
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::NameCache;
 use crate::windows::action::Spells;
 use crate::windows::items::tool_categories;
@@ -123,7 +123,7 @@ fn on_totem_created(
     In(ev): In<SessionEvent>,
     mut totems: ResMut<Totems>,
     spells: Option<Res<Spells>>,
-    clock: Res<crate::ui::script::UiClock>,
+    clock: Res<crate::ui_host::script::UiClock>,
 ) {
     let SessionEvent::TotemCreated(t) = ev else {
         return;

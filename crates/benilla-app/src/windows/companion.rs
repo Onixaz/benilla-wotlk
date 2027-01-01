@@ -6,7 +6,7 @@ use benilla_formats::{CompanionKind, SpellCatalog, SummonPropertiesCatalog, SPEL
 use benilla_ui::script::{CompanionType, CompanionView, ScriptValue, UiScript};
 
 use crate::spell::SummonSlots;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::{NameCache, NameKey};
 use crate::units::unit_auras::UnitAuras;
 use crate::windows::action::Spells;
@@ -27,7 +27,7 @@ impl Plugin for UiCompanionPlugin {
                 PostUpdate,
                 sync_companion_booth
                     .in_set(crate::game_loop::RenderStep::UiRender)
-                    .run_if(crate::ui::script::ingame_ui_up),
+                    .run_if(crate::ui_host::script::ingame_ui_up),
             );
         net::register(app);
     }
@@ -689,7 +689,7 @@ pub(crate) fn dismiss(
 pub(crate) fn sync_companion_booth(
     script: Option<NonSend<UiScript>>,
     names: Res<NameCache>,
-    mut booth: ResMut<crate::ui::portrait::CompanionBooth>,
+    mut booth: ResMut<crate::ui_host::portrait::CompanionBooth>,
 ) {
     let Some(script) = script else {
         return;

@@ -16,7 +16,7 @@ use benilla_protocol::{SessionEvent, SessionEventKind};
 use benilla_ui::script::{ThreatEntry, ThreatList, UiScript, THREAT_WARNING_EVENTS};
 
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use benilla_session::net::{GuidIndex, ObjectStore, SelfGuid};
 
 /// `0x71c3b0`'s sound when the player reaches the highest's threat (`threatPlaySounds`).
@@ -365,11 +365,11 @@ impl Steps for AtStep<'_> {
     }
 
     fn signal(&mut self, guid: u64, signal: Signal) {
-        crate::ui::script::live::queue_unit_signal(self.world, guid, signal.event());
+        crate::ui_host::script::live::queue_unit_signal(self.world, guid, signal.event());
     }
 
     fn tooltip(&mut self, unit: u64) {
-        crate::ui::script::safe_world::lend(self.world, |s| s.refresh_unit_tooltip(unit));
+        crate::ui_host::script::safe_world::lend(self.world, |s| s.refresh_unit_tooltip(unit));
     }
 
     fn joined(&mut self) {
@@ -381,7 +381,7 @@ impl Steps for AtStep<'_> {
             .and_then(|e| self.world.get::<ObjectStore>(e))
             .and_then(|s| s.0.unit_level())
             .unwrap_or(0);
-        crate::ui::script::safe_world::lend(self.world, |s| {
+        crate::ui_host::script::safe_world::lend(self.world, |s| {
             if s.threat_warning_enabled() && level >= TUTORIAL_LEVEL {
                 s.trigger_tutorial(crate::windows::tutorial::id::THREAT);
             }

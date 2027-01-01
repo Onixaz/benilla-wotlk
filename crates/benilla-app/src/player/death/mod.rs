@@ -10,7 +10,7 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_ui::script::{DeathAction, ScriptValue, UiScript};
 
 use crate::net::Objects;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::windows::action::Spells;
 use benilla_session::net::{ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 
@@ -798,7 +798,7 @@ pub(crate) fn world_entry_part(world: &mut World) {
     if let Err(e) = world.run_system_cached(enter_world_cascade) {
         warn!("death: the world-enter cascade did not run: {e}");
     }
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
 }
 
 /// Talking to a spirit healer (`0x6db010`), a ghost alone: a healer within its combat reach
@@ -869,7 +869,7 @@ pub(crate) fn queue_spirit_healer_talk(commands: &mut Commands, npc: u64) {
         if let Err(e) = world.run_system_cached_with(spirit_healer_talk_system, npc) {
             warn!("death: the spirit healer talk did not run: {e}");
         }
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     });
 }
 
@@ -912,7 +912,7 @@ pub(crate) fn healer_reach(
 fn update_corpse_distance(world: &mut World) {
     let stale = world.run_system_cached(poi_stale).unwrap_or(false);
     let names = if stale {
-        crate::ui::script::safe_world::lend(world, |script| PoiNames {
+        crate::ui_host::script::safe_world::lend(world, |script| PoiNames {
             release: global_text(script, "SPIRIT_HEALER_RELEASE_RED"),
             corpse: global_text(script, "CORPSE_RED"),
         })
@@ -920,7 +920,7 @@ fn update_corpse_distance(world: &mut World) {
         None
     };
     if let Ok(Some(event)) = world.run_system_cached_with(corpse_distance_step, names) {
-        crate::ui::script::safe_world::raise(world, event, Vec::new());
+        crate::ui_host::script::safe_world::raise(world, event, Vec::new());
     }
 }
 
@@ -1283,13 +1283,14 @@ pub(crate) fn run_verb(world: &mut World, action: DeathAction) {
         DeathAction::UseSoulstone => {
             // The item leg cancels our casts ahead of its use (`0x51ae52` -> `0x809ac0`), each end fired at its step.
             if world.run_system_cached(soulstone_is_item).unwrap_or(false) {
-                crate::ui::script_calls::press_step(
+                crate::ui_host::script_calls::press_step(
                     world,
                     crate::windows::transfer::cancel_player_spells,
                     (),
                 );
             }
-            let refused = crate::ui::script_calls::press_step(world, soulstone_press, ()).flatten();
+            let refused =
+                crate::ui_host::script_calls::press_step(world, soulstone_press, ()).flatten();
             if let Some(id) = refused {
                 crate::windows::action::show_custom_fail_in_world(world, "soulstone", id);
             }
@@ -1342,7 +1343,7 @@ fn soulstone_is_item(
 /// `UseSoulstone` (`0x51add0`), resolved at the call; nothing is cleared here, the server zeroes `PLAYER_SELF_RES_SPELL`. Answers the self-res check's refusal, its custom line's id (`0x51ae07` -> `0x727860`).
 #[allow(clippy::too_many_arguments)]
 fn soulstone_press(
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
     net: Res<NetCommands>,
     targeting: crate::spell::cast_target::CastTargeting,
     mut ladder: crate::spell::CastLadder,
@@ -1444,7 +1445,7 @@ impl Plugin for DeathPlugin {
                 crate::game_loop::WorldFrameWork,
                 (
                     resolve_corpse_position,
-                    update_corpse_distance.run_if(crate::ui::script::ingame_ui_up),
+                    update_corpse_distance.run_if(crate::ui_host::script::ingame_ui_up),
                 )
                     .chain()
                     .in_set(CorpseDistanceSet)
@@ -2208,7 +2209,7 @@ mod self_res_tests {
     #[test]
     fn on_death_clears_target_loot_spells_and_repop_on_taxi() {
         use super::{DeathCx, DeathGlobals, DeathNet};
-        use crate::ui::script::live::UiEvents;
+        use crate::ui_host::script::live::UiEvents;
         use benilla_protocol::{field, ObjectFields};
         use benilla_session::net::{ObjectStore, SelfPlayer};
         use bevy::prelude::{Messages, World};

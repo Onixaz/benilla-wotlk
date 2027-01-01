@@ -108,7 +108,7 @@ pub(crate) struct Bridge<'w, 's> {
     dropped: ResMut<'w, DroppedOpcodes>,
     net: Res<'w, NetCommands>,
     stores: Query<'w, 's, &'static mut ObjectStore>,
-    transports: Query<'w, 's, &'static crate::world::transport::Transport>,
+    transports: Query<'w, 's, &'static crate::game_world::transport::Transport>,
     auras: Query<'w, 's, &'static crate::units::unit_auras::UnitAuras>,
 }
 
@@ -216,7 +216,7 @@ fn on_logged_out(In(ev): In<SessionEvent>, world: &mut World) {
     if !matches!(ev, SessionEvent::LoggedOut) {
         return;
     }
-    crate::ui::script::destroy_game_head(world);
+    crate::ui_host::script::destroy_game_head(world);
     if let Err(e) = world.run_system_cached(logged_out_edge) {
         error!("net: the logout's teardown did not run: {e}");
     }
@@ -247,10 +247,10 @@ fn on_disconnected(In(ev): In<SessionEvent>, world: &mut World) {
         return;
     };
     if character_ends(*end) {
-        crate::ui::script::destroy_game_head(world);
+        crate::ui_host::script::destroy_game_head(world);
     }
     // The streamed objects go with the session, their capture points unlisted unwritten.
-    crate::world::outdoor_pvp::leave_world(world);
+    crate::game_world::outdoor_pvp::leave_world(world);
     if let Err(e) = world.run_system_cached_with(disconnected_edge, ev) {
         error!("net: the disconnect's teardown did not run: {e}");
     }
@@ -338,7 +338,7 @@ pub(crate) fn control_flag_half(
     In(ev): In<SessionEvent>,
     self_guid: Res<SelfGuid>,
     mut flag: ResMut<ControlFlag>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let SessionEvent::ClientControl { mover, allow_move } = ev else {
         return;
@@ -434,11 +434,11 @@ pub(crate) fn run_new_world_load(world: &mut World) {
 fn load_new_world(world: &mut World, ev: SessionEvent) {
     // The session's in-game clear, which cancels a logout still pending (`0x403b82` -> `0x6b1840`).
     crate::windows::logout::set_in_game(world, false);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     crate::spell::targeting::stop_targeting_in_world(world);
     crate::windows::barber::world_left(world);
     // The close's `BARBER_SHOP_CLOSE` at its step, ahead of the destroy's regen (`0x403ba2` before `0x403ba7`).
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     crate::windows::unit::destroy_active_player(world);
     // The screen effect, the weather and its kit clear (`0x403bb7`, `0x403be2`, `0x403be9`).
     crate::sound::clear_for_new_world(world);
@@ -448,12 +448,12 @@ fn load_new_world(world: &mut World, ev: SessionEvent) {
         crate::windows::instance::load_map(world, map_id);
         world.get_resource_or_init::<LoadedMap>().0 = Some(map_id);
     }
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     if let Err(e) = world.run_system_cached_with(unload_world, ev) {
         error!("net: the worldport's load did not run: {e}");
     }
     crate::windows::loot_roll::close_all_rolls(world);
-    crate::ui::script::live::fire_handler_events(world);
+    crate::ui_host::script::live::fire_handler_events(world);
     crate::windows::lfg::check_clear_lfg_slot(world);
 }
 
@@ -477,7 +477,7 @@ fn unload_world(
             &mut group, &b.index, &b.stores, &b.auras, &b.net,
         ) {
             b.commands.queue(|world: &mut World| {
-                crate::ui::script::live::queue_unit_signal(world, 0, "PARTY_MEMBER_DISABLE");
+                crate::ui_host::script::live::queue_unit_signal(world, 0, "PARTY_MEMBER_DISABLE");
             });
         }
         worldport(
@@ -548,7 +548,7 @@ fn on_reputations(
     In(ev): In<SessionEvent>,
     mut b: Bridge,
     me: Query<(), With<benilla_session::net::SelfPlayer>>,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     if let SessionEvent::ForcedReactions { reactions } = ev {
         info!("net: {} forced reactions", reactions.len());
@@ -903,7 +903,7 @@ fn worldport(
     commands: &mut Commands,
     index: &mut GuidIndex,
     pending: &mut PendingTransfer,
-    transports: &Query<&crate::world::transport::Transport>,
+    transports: &Query<&crate::game_world::transport::Transport>,
     worldports: &mut MessageWriter<WorldportMessage>,
 ) {
     let mut disabled = Vec::new();
@@ -925,7 +925,7 @@ fn worldport(
             crate::windows::threat::unit_disabled(world, guid);
             crate::windows::totem::unit_disabled(world, guid);
             crate::units::vehicle::mover_disabled(world, guid);
-            crate::world::outdoor_pvp::object_disabled(world, guid);
+            crate::game_world::outdoor_pvp::object_disabled(world, guid);
         }
         crate::player::movement_destroyed(world);
     });
@@ -1237,7 +1237,7 @@ mod worldport_tests {
                 |mut commands: Commands,
                  mut index: ResMut<GuidIndex>,
                  mut pending: ResMut<PendingTransfer>,
-                 transports: Query<&crate::world::transport::Transport>,
+                 transports: Query<&crate::game_world::transport::Transport>,
                  mut out: MessageWriter<WorldportMessage>| {
                     worldport(
                         571,
@@ -1277,7 +1277,7 @@ mod worldport_tests {
                 |mut commands: Commands,
                  mut index: ResMut<GuidIndex>,
                  mut pending: ResMut<PendingTransfer>,
-                 transports: Query<&crate::world::transport::Transport>,
+                 transports: Query<&crate::game_world::transport::Transport>,
                  mut out: MessageWriter<WorldportMessage>| {
                     worldport(
                         571,

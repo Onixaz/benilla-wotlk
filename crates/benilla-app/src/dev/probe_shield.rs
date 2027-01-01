@@ -52,7 +52,7 @@ impl Plugin for ProbeShieldPlugin {
             Update,
             drive_shield
                 .in_set(crate::game_loop::NetStep::Raise)
-                .after(crate::ui::script::UiFeed),
+                .after(crate::ui_host::script::UiFeed),
         );
     }
 }
@@ -174,7 +174,7 @@ fn drive_shield(world: &mut World) {
         .run_system_cached_with(shield_step, has_vm)
         .unwrap_or_default();
     if !lines.is_empty() {
-        crate::ui::script::safe_world::lend(world, |s| {
+        crate::ui_host::script::safe_world::lend(world, |s| {
             for line in lines {
                 s.push_chat_input(line);
             }

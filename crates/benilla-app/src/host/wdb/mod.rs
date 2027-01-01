@@ -148,7 +148,7 @@ fn on_cache_version(In(ev): In<SessionEvent>, world: &mut World) {
     info!("wdb: the server's cache version is {version}; the cached answers are dropped");
     benilla_session::warden::drop_modules();
     drop_persisted::<crate::units::names::NameCache>(world);
-    drop_persisted::<crate::world::go_templates::GameObjectTemplates>(world);
+    drop_persisted::<crate::game_world::go_templates::GameObjectTemplates>(world);
     drop_persisted::<crate::items::Items>(world);
     drop_persisted::<crate::windows::gossip::GossipState>(world);
     drop_persisted::<crate::windows::quest_log::QuestLog>(world);

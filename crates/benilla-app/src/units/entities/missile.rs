@@ -1496,7 +1496,7 @@ fn arm_point_targeting_kit(
         });
     }
     // A point on a transport rides it through the caster (`0x702941`).
-    let ride = deck.map(|(deck, local)| crate::world::transport::DeckRide {
+    let ride = deck.map(|(deck, local)| crate::game_world::transport::DeckRide {
         deck,
         local,
         source: caster,
@@ -2460,9 +2460,11 @@ fn attach_item_glow(
             continue;
         };
         // A model without the slot's attachment hangs nothing there.
-        let Some(at) =
-            crate::ui::portrait::attachment_point(&model.skeleton, &model.attachments, slot as u16)
-        else {
+        let Some(at) = crate::ui_host::portrait::attachment_point(
+            &model.skeleton,
+            &model.attachments,
+            slot as u16,
+        ) else {
             continue;
         };
         let instance = commands
@@ -2507,7 +2509,7 @@ pub(super) struct TrajectoryWorld<'w, 's> {
     >,
     movers: Query<'w, 's, (), With<benilla_session::net::ActiveMover>>,
     passengers: Query<'w, 's, &'static crate::units::vehicle::Passenger>,
-    riders: Query<'w, 's, &'static crate::world::transport::TransportRider>,
+    riders: Query<'w, 's, &'static crate::game_world::transport::TransportRider>,
     index: Res<'w, benilla_session::net::GuidIndex>,
     self_guid: Res<'w, benilla_session::net::SelfGuid>,
     me: Query<

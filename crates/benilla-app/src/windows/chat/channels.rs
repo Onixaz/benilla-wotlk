@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use benilla_assets::LockRecover;
 use benilla_formats::ChatChannelsCatalog;
 
-use crate::world::area::AreaTableRes;
+use crate::game_world::area::AreaTableRes;
 use benilla_session::net::NetCommands;
 
 use super::edit::ChannelState;
@@ -90,7 +90,7 @@ pub(super) fn end_session_channels(
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ChannelLive<'w> {
     channels: ResMut<'w, ChannelState>,
-    zone: Option<Res<'w, crate::world::area::ZoneIds>>,
+    zone: Option<Res<'w, crate::game_world::area::ZoneIds>>,
     areas: Option<Res<'w, AreaTableRes>>,
 }
 
@@ -420,7 +420,7 @@ pub(super) fn zone_walk(
     commands: Res<NetCommands>,
     mut channels: ResMut<ChannelState>,
     areas: Option<Res<AreaTableRes>>,
-    ids: Option<Res<crate::world::area::ZoneIds>>,
+    ids: Option<Res<crate::game_world::area::ZoneIds>>,
     mut walk: ResMut<ZoneChannelWalk>,
 ) -> bool {
     let zone = ids.map_or(0, |z| z.zone);

@@ -17,7 +17,7 @@ use benilla_ui::script::ScriptValue;
 use bevy::prelude::*;
 
 use crate::net::NetHandlerApp;
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 use crate::units::names::NameCache;
 use crate::windows::action::signals::SignalSink;
 use crate::windows::chat::ChatSink as _;
@@ -236,7 +236,7 @@ fn on_notice(In(ev): In<SessionEvent>, world: &mut World) {
     };
     debug!("net: {notice:?}");
     let fire = |world: &mut World, event: &'static str, args: Vec<ScriptValue>| {
-        crate::ui::script::live::with_live_world(world, |s| s.fire_event(event, args));
+        crate::ui_host::script::live::with_live_world(world, |s| s.fire_event(event, args));
     };
     match notice {
         // `SMSG_REFER_A_FRIEND_EXPIRED`: the friend slot's link cleared (`0x526636` -> `0x6b3f90`), then the event
@@ -267,7 +267,7 @@ fn on_notice(In(ev): In<SessionEvent>, world: &mut World) {
             };
             cvars.set("enablePVPNotifyAFK", value);
             // The VM's text lookup shows a missing key as itself (`0x819d40`).
-            let text = crate::ui::script::live::with_live_world(world, |s| {
+            let text = crate::ui_host::script::live::with_live_world(world, |s| {
                 crate::windows::chat::combat::global_string(s, key)
             })
             .flatten()
@@ -589,7 +589,7 @@ fn world_state_ui_timers_due(
 /// admitted row is a timer (type 3). The second-long wait restarts whether or not one fired. The
 /// event fires inside the step, as the update raises it (`0x548958`).
 fn world_state_ui_timers(world: &mut World) {
-    crate::ui::script_calls::raising_step(world, world_state_ui_timers_body);
+    crate::ui_host::script_calls::raising_step(world, world_state_ui_timers_body);
 }
 
 /// [`world_state_ui_timers`]'s body: what it raises fires as the step returns.
@@ -599,7 +599,7 @@ fn world_state_ui_timers_body(
     self_guid: Res<SelfGuid>,
     net: Res<NetCommands>,
     catalog: Option<Res<crate::windows::world_state::WorldStateUiRes>>,
-    states: Option<Res<crate::world::world_state::WorldStates>>,
+    states: Option<Res<crate::game_world::world_state::WorldStates>>,
     ui: Option<ResMut<UiEvents>>,
 ) {
     if !status.connected || self_guid.0.is_none() {
@@ -1008,7 +1008,7 @@ mod tests {
         };
         let mut app = notice_client(&["WORLD_STATE_UI_TIMER_UPDATE"]);
         let (tx, _rx) = crossbeam_channel::unbounded();
-        let mut states = crate::world::world_state::WorldStates::default();
+        let mut states = crate::game_world::world_state::WorldStates::default();
         states.init_scope(571, 4197, 4197);
         let w = app.world_mut();
         w.insert_resource(NetStatus {
@@ -1179,11 +1179,11 @@ mod tests {
     #[test]
     fn the_timer_event_fires_inside_its_check() {
         use benilla_formats::{WorldStateUiCatalog, WorldStateUiRow};
-        let mut rig = crate::ui::script_calls::raise_step_tests::RaiseRig::new(
+        let mut rig = crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(
             &["WORLD_STATE_UI_TIMER_UPDATE"],
             "",
         );
-        let mut states = crate::world::world_state::WorldStates::default();
+        let mut states = crate::game_world::world_state::WorldStates::default();
         states.init_scope(571, 4197, 4197);
         let w = rig.world();
         w.resource_mut::<NetStatus>().connected = true;

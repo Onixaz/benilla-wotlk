@@ -401,7 +401,7 @@ fn the_description_names_the_bind_point() {
         home_area: &|| Some("Stormwind City"),
         caster: None,
         global: &|_| None,
-        printf: &crate::ui::script::token_printf,
+        printf: &crate::ui_host::script::token_printf,
     };
     let d = spells.get(556).expect("Astral Recall");
     let text = benilla_formats::substitute(

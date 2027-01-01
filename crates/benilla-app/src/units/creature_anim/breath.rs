@@ -22,10 +22,10 @@ use benilla_protocol::{EntityKind, ObjectFields};
 use benilla_world::world_point::Subject;
 use bevy::prelude::*;
 
+use crate::game_world::area::AreaTableRes;
 use crate::units::entities::spell_fx::SpellFx;
 use crate::units::entities::{BoneAttach, Creatures};
 use crate::units::unit_liquid::UnitLiquids;
-use crate::world::area::AreaTableRes;
 use benilla_session::net::{NetEntity, ObjectStore, SelfPlayer};
 
 use super::events::AnimSoundEvent;

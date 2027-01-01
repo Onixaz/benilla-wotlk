@@ -3,7 +3,7 @@
 use benilla_protocol::messages::bank_slot_result;
 use bevy::prelude::*;
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 
 /// `BankBagSlotPrices.dbc`, the client's own slot prices; absent, the purchase row shows 0 and
 /// the server still charges its own price.
@@ -12,7 +12,7 @@ pub(crate) struct BankPrices(pub(crate) benilla_formats::BankBagSlotPrices);
 
 /// The open bank: the banker (`0xbeb9a0`); the interaction close takes its leg while the interact
 /// target is it (`0x512f8a`). Main-thread state the bank verbs write in their call
-/// ([`crate::ui::script::live::MainState`]).
+/// ([`crate::ui_host::script::live::MainState`]).
 #[derive(Default)]
 pub(crate) struct BankOpen {
     pub(crate) banker: Option<u64>,
@@ -64,7 +64,7 @@ fn bank_slot_error_key(result: u32) -> Option<&'static str> {
 /// `SMSG_SHOW_BANK`'s banker setter call (`0x57b908`): the interact target set first, whose interaction close takes the window holding the old one (`0x57b909` -> `0x51fce0`), then the banker is set and `BANKFRAME_OPENED` fires (`0x57b926`).
 pub(crate) fn open_bank(world: &mut World, banker: u64) {
     crate::windows::session::set_interact_target(world, banker);
-    crate::ui::script::live::in_turn(world, move |world| {
+    crate::ui_host::script::live::in_turn(world, move |world| {
         let Some(mut bank) = world.get_non_send_resource_mut::<BankOpen>() else {
             return;
         };
@@ -124,7 +124,7 @@ pub(crate) fn set_banker_none(world: &mut World) {
     ui.fire("BANKFRAME_CLOSED", Vec::new());
     ui.world(|world| {
         close_by_interaction(world);
-        crate::ui::script::live::in_turn(world, clear_banker);
+        crate::ui_host::script::live::in_turn(world, clear_banker);
     });
 }
 

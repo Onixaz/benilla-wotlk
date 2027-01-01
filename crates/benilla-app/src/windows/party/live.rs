@@ -22,9 +22,9 @@ use benilla_session::net::{Guid, GuidIndex, ObjectStore, SelfGuid, SelfPlayer};
 pub(crate) struct PartyLive<'w, 's> {
     group: Option<Res<'w, GroupState>>,
     names: Option<Res<'w, NameCache>>,
-    areas: Option<Res<'w, crate::world::area::AreaTableRes>>,
+    areas: Option<Res<'w, crate::game_world::area::AreaTableRes>>,
     /// Our zone (`0xbd080c`), the zone our raid row and a held member's read (`0x57387f`).
-    zone: Option<Res<'w, crate::world::area::ZoneIds>>,
+    zone: Option<Res<'w, crate::game_world::area::ZoneIds>>,
     /// The active player's guid, set at login and kept through a worldport, so our raid row
     /// stands while our object is gone (`0x6d9002`).
     self_guid: Option<Res<'w, SelfGuid>>,

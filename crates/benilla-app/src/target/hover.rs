@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::player::CameraControl;
-use crate::ui::script::PointerOverUi;
+use crate::ui_host::script::PointerOverUi;
 use crate::units::creature_anim::AnimDriver;
 use crate::units::entities::HeldAttached;
 use benilla_session::net::{Guid, NetEntity, ObjectStore, SelfPlayer};
@@ -522,7 +522,7 @@ pub(super) struct HitUnits<'w, 's> {
 /// the focus no pick runs and the plate focus stands (`0x4fa147`).
 pub(crate) fn pick_focus_frame_unit(world: &mut World) {
     let (target, held, terrain_only) = plate_pick_inputs(world);
-    let (on_world, hit, plate) = crate::ui::script::safe_world::lend(world, |s| {
+    let (on_world, hit, plate) = crate::ui_host::script::safe_world::lend(world, |s| {
         let on_world = s.world_holds_mouse_focus();
         let plate = if !on_world {
             None
@@ -922,11 +922,11 @@ fn net_entity_of(
 /// eligibility is its `data[1]`), the faction catalog and the trap arm's inputs.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct GoGateInputs<'w, 's> {
-    pub(crate) templates: Res<'w, crate::world::go_templates::GameObjectTemplates>,
+    pub(crate) templates: Res<'w, crate::game_world::go_templates::GameObjectTemplates>,
     factions: Option<Res<'w, super::ring::Factions>>,
     reputations: Option<Res<'w, benilla_session::net::Reputations>>,
     pub(crate) destructibles: Option<Res<'w, crate::units::entities::destructible::Destructibles>>,
-    locks: Option<Res<'w, crate::world::go_templates::Locks>>,
+    locks: Option<Res<'w, crate::game_world::go_templates::Locks>>,
     objects: crate::net::Objects<'w, 's>,
     self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
     group: Option<Res<'w, crate::windows::party::GroupState>>,
@@ -998,7 +998,7 @@ pub(super) struct HitObjects<'w, 's> {
     /// Sequence bounds and world transform of a GameObject net entity, animated or static.
     clocks: GoClocks<'w, 's>,
     /// Client-stored `GAMEOBJECT_STATE` (`+0x204`), for the lock action gate (`0x70ef90`).
-    go_anims: Query<'w, 's, &'static crate::world::go_anim::GoAnim>,
+    go_anims: Query<'w, 's, &'static crate::game_world::go_anim::GoAnim>,
     /// Animated batch alpha (`0x81daf0`), checked per GameObject part.
     mat_anims: Query<'w, 's, &'static benilla_world::doodad_anim::MatAnim>,
 }
@@ -1207,7 +1207,7 @@ pub(super) fn update_hover(
                     .go_anims
                     .get(*net)
                     .ok()
-                    .and_then(crate::world::go_anim::GoAnim::state)
+                    .and_then(crate::game_world::go_anim::GoAnim::state)
                     .or_else(|| store.and_then(|s| s.0.gameobject_state()))
                     .unwrap_or(1);
                 let flag_locked =
@@ -1505,7 +1505,7 @@ mod tests {
                         guid: 1,
                         part: 0,
                         model: "deck.wmo".into(),
-                        matrix: crate::world::facet_objects::world_object_matrix(&deck),
+                        matrix: crate::game_world::facet_objects::world_object_matrix(&deck),
                         id,
                         hidden: false,
                         solid: true,
@@ -1750,7 +1750,7 @@ mod tests {
         world.init_resource::<crate::units::vplates::PlateHover>();
         world.init_resource::<Hovered>();
         world.init_resource::<HoveredObject>();
-        world.init_resource::<crate::world::go_templates::GameObjectTemplates>();
+        world.init_resource::<crate::game_world::go_templates::GameObjectTemplates>();
         world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<Assets<Mesh>>();
         world.init_resource::<benilla_world::rig_palette::RigPalettes>();
@@ -3529,7 +3529,7 @@ mod tests {
         let mut data = [0i32; 24];
         data[8] = 42;
         world
-            .resource_mut::<crate::world::go_templates::GameObjectTemplates>()
+            .resource_mut::<crate::game_world::go_templates::GameObjectTemplates>()
             .insert(1, 3, 0, "Quest Chest".into(), &data);
         let behind = object_at(&mut world, 20, Vec3::ZERO);
 
@@ -3639,12 +3639,12 @@ mod tests {
             skill: 0,
             action: 0,
         };
-        world.insert_resource(crate::world::go_templates::Locks(LockCatalog::from_rows([
-            (10, locked_slots),
-            (20, mine_slots),
-        ])));
+        world.insert_resource(crate::game_world::go_templates::Locks(
+            LockCatalog::from_rows([(10, locked_slots), (20, mine_slots)]),
+        ));
 
-        let mut templates = world.resource_mut::<crate::world::go_templates::GameObjectTemplates>();
+        let mut templates =
+            world.resource_mut::<crate::game_world::go_templates::GameObjectTemplates>();
         let mut mine_data = [0i32; 24];
         mine_data[0] = 20;
         templates.insert(1, 3, 0, "Copper Vein".into(), &mine_data);
@@ -3700,7 +3700,7 @@ mod tests {
         // Once the chest opens (`GoAnim` state 0 = ACTIVE), action 1 no longer applies (`0x70ef90`).
         world
             .entity_mut(chest)
-            .insert(crate::world::go_anim::GoAnim::seen_in(0));
+            .insert(crate::game_world::go_anim::GoAnim::seen_in(0));
         world.run_system_cached(update_hover).expect("hover runs");
         assert_eq!(
             world.resource::<HoveredObject>().target,

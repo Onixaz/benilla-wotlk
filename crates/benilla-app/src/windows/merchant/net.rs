@@ -91,7 +91,7 @@ fn on_buy_failed(In(ev): In<SessionEvent>, world: &mut World) {
     }
     if let (Some(key), Some(mut ui)) = (
         super::buy_error_key(reason),
-        world.get_resource_mut::<crate::ui::script::live::UiEvents>(),
+        world.get_resource_mut::<crate::ui_host::script::live::UiEvents>(),
     ) {
         crate::windows::action::show_in_turn(
             &mut ui,
@@ -102,7 +102,10 @@ fn on_buy_failed(In(ev): In<SessionEvent>, world: &mut World) {
 }
 
 /// `SMSG_SELL_ITEM`'s error path (`0x6d1540`): the code's line shows (`0x6d15f7`).
-fn on_sell_failed(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui::script::live::UiEvents>) {
+fn on_sell_failed(
+    In(ev): In<SessionEvent>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
+) {
     if let SessionEvent::VendorSellFailed { reason, .. } = ev {
         debug!("net: sell failed (reason {reason})");
         if let Some(key) = super::sell_error_key(reason) {

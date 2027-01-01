@@ -81,7 +81,7 @@ fn handle(app: &mut App, ev: SessionEvent) {
 
 fn deliver(app: &mut App, ev: SessionEvent) {
     handle(app, ev);
-    crate::ui::script::live::UiEvents::run_steps(app.world_mut());
+    crate::ui_host::script::live::UiEvents::run_steps(app.world_mut());
 }
 
 /// A hit on MOB with every other amount set, none of which may move the health.
@@ -294,13 +294,13 @@ fn predicted_health_moves_between_the_events_as_12340_does() {
         let queued = std::mem::take(
             &mut *app
                 .world_mut()
-                .resource_mut::<crate::ui::script::live::UiEvents>(),
+                .resource_mut::<crate::ui_host::script::live::UiEvents>(),
         );
         let mut seen = Vec::new();
         for one in queued.one_by_one() {
             let feedback = one.lines().iter().any(|l| l.starts_with("UNIT_COMBAT"));
             app.world_mut().insert_resource(one);
-            crate::ui::script::live::UiEvents::run_steps(app.world_mut());
+            crate::ui_host::script::live::UiEvents::run_steps(app.world_mut());
             let entries = app
                 .world()
                 .resource::<super::super::CombatLog>()

@@ -251,7 +251,7 @@ pub(crate) struct CastLadder<'w, 's> {
     /// The critter arm of the active-spell test; absent in a harness without the spell plugin.
     pub(crate) summons: Option<Res<'w, super::SummonSlots>>,
     /// The area leg of the player's cast.
-    pub(crate) area_gate: crate::world::area::CastAreaGate<'w>,
+    pub(crate) area_gate: crate::game_world::area::CastAreaGate<'w>,
     /// The player's book, which the send's rank pick walks (`0x53d9d0`).
     pub(crate) actions: Option<Res<'w, crate::windows::action::PlayerActions>>,
     /// The pet list, whose head alone re-ranks a pet's cast.
@@ -1799,7 +1799,7 @@ fn send_spell_cast(
     ground: &mut super::targeting::SpellTargeting,
     held_for_pick: &mut HeldForPick,
     // The area gate, whether the current map is an arena, and whether an object is being looted.
-    (area_gate, in_arena, looting): (&crate::world::area::CastAreaGate, bool, bool),
+    (area_gate, in_arena, looting): (&crate::game_world::area::CastAreaGate, bool, bool),
     predicted: super::usable::Predicted,
     press: &mut crate::windows::cast::PressSignals,
     // `0x8054f0`'s end gate: the record's caster is the active player or our controlled unit.
@@ -2849,7 +2849,7 @@ fn commit_send(
 pub(crate) fn run_send_commit(
     In(send): In<SendCommit>,
     mut ladder: CastLadder,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let tail = commit_send(
         send,
@@ -2887,7 +2887,7 @@ pub(crate) struct SendTail {
 pub(crate) fn run_send_tail(
     In(tail): In<SendTail>,
     mut ladder: CastLadder,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     ladder.finish_send(tail);
     ladder.press.defer(&mut ui);
@@ -3056,7 +3056,7 @@ pub(crate) fn run_ladder_rest(
     In(rest): In<LadderRest>,
     targeting: cast_target::CastTargeting,
     mut ladder: CastLadder,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     match rest.commit {
         CastCommit::Pet { caster } => {
@@ -3104,7 +3104,7 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
     if let Some(unit) = picked {
         // The rest goes on at the unit the pick bound into the attempt's guid argument (`0x80d65e`), whatever the setter's listeners select.
         world
-            .get_resource_or_init::<crate::ui::script::live::UiEvents>()
+            .get_resource_or_init::<crate::ui_host::script::live::UiEvents>()
             .cast_edge(crate::windows::cast::CastBarEdge::LadderRest(LadderRest {
                 hold: None,
                 candidate: Some(unit),
@@ -3117,9 +3117,9 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
 fn run_attack_pick(
     In(held): In<HeldCast>,
     mut attack: crate::windows::action::AttackPress,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) -> Option<u64> {
-    attack.pick_for_cast(held, &mut crate::ui::script_calls::StepSink(&mut ui))
+    attack.pick_for_cast(held, &mut crate::ui_host::script_calls::StepSink(&mut ui))
 }
 
 /// The send's tail: the start visuals and the GCD arm with its signals (`0x80b573`, `0x805d70`, `0x805ec3`), then [`attempt_tail`] after those listeners when the press raises at its step.
@@ -3346,7 +3346,8 @@ pub(crate) fn start_pet_gcd(
                 })
             });
             if let Some(on_hold) = armed {
-                if let Some(mut ui) = world.get_resource_mut::<crate::ui::script::live::UiEvents>()
+                if let Some(mut ui) =
+                    world.get_resource_mut::<crate::ui_host::script::live::UiEvents>()
                 {
                     crate::windows::action::signals::cooldown_site(
                         &mut ui,
@@ -3354,14 +3355,14 @@ pub(crate) fn start_pet_gcd(
                         crate::windows::action::signals::Tail::Pet,
                     );
                 }
-                crate::ui::script::live::fire_handler_events(world);
+                crate::ui_host::script::live::fire_handler_events(world);
             }
         }
         if let Some(tail) = tail {
             world
-                .get_resource_or_init::<crate::ui::script::live::UiEvents>()
+                .get_resource_or_init::<crate::ui_host::script::live::UiEvents>()
                 .cast_edge(crate::windows::cast::CastBarEdge::SendTail(tail));
-            crate::ui::script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
         }
     });
 }
@@ -3485,7 +3486,7 @@ fn inhibit_legs(
     ctx: &cast_target::CastContext,
     spells: Option<&Spells>,
     spell_mods: &crate::spell::SpellModifiers,
-    area_gate: &crate::world::area::CastAreaGate,
+    area_gate: &crate::game_world::area::CastAreaGate,
     fights_mounted: bool,
     cast_caster: Option<&crate::spell::CastTimeCaster>,
 ) -> Result<CastPrelude, Refusal> {
@@ -3909,15 +3910,15 @@ mod tests {
     fn apply_refusals(world: &mut World) {
         world.init_resource::<crate::units::names::NameCache>();
         world.init_resource::<crate::windows::cast::UnitCasts>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
-        world.init_resource::<crate::ui::script::UiClock>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::UiClock>();
         let refused = world
             .resource_mut::<crate::windows::cast::PressEdges>()
             .take_refused_edges();
         for edge in refused {
             crate::windows::cast::apply_edge(world, edge);
         }
-        crate::ui::script::live::fire_handler_events(world);
+        crate::ui_host::script::live::fire_handler_events(world);
     }
 
     fn send(world: &mut World, spell_id: u32, commit: CastCommit) {
@@ -6161,9 +6162,9 @@ mod tests {
         world.init_resource::<crate::windows::pet::PetBar>();
         world.resource_mut::<AutoRepeatActive>().0 = Some(SHOOT);
         world.init_resource::<crate::windows::cast::UnitCasts>();
-        world.init_resource::<crate::ui::script::UiClock>();
+        world.init_resource::<crate::ui_host::script::UiClock>();
         world.init_resource::<crate::units::names::NameCache>();
-        world.init_resource::<crate::ui::script::live::UiEvents>();
+        world.init_resource::<crate::ui_host::script::live::UiEvents>();
         let script = benilla_ui::script::UiScript::new().expect("a VM");
         script
             .run(
@@ -6180,7 +6181,8 @@ mod tests {
         let count = world.resource::<crate::spell::PendingCast>().next_count();
         world
             .run_system_once(
-                move |mut ladder: CastLadder, mut ui: ResMut<crate::ui::script::live::UiEvents>| {
+                move |mut ladder: CastLadder,
+                      mut ui: ResMut<crate::ui_host::script::live::UiEvents>| {
                     let ctx = cast_target::CastContext {
                         self_guid: Some(PET),
                         ..ctx()
@@ -6444,7 +6446,7 @@ mod tests {
         crate::windows::cast::PressEdges::run_tails(&mut world);
         assert_eq!(world.resource::<AutoRepeatActive>().0, Some(AUTO_SHOT));
         let raised = world
-            .resource::<crate::ui::script::live::UiEvents>()
+            .resource::<crate::ui_host::script::live::UiEvents>()
             .cast_edges();
         assert!(
             raised.iter().any(|e| matches!(

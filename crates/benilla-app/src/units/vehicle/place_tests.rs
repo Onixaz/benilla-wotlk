@@ -13,7 +13,7 @@ use bevy::ecs::system::RunSystemOnce;
 use super::super::passenger::{track_passengers, walk_passengers};
 use super::super::{set_ride, Vehicle};
 use super::*;
-use crate::world::transport::TransportRider;
+use crate::game_world::transport::TransportRider;
 use benilla_session::net::{Guid, GuidIndex, ObjectStore, SelfGuid};
 
 const CART: u64 = 0xF150_0000_0000_0001;
@@ -404,7 +404,7 @@ mod packets {
     use bevy::time::TimeUpdateStrategy;
 
     use super::*;
-    use crate::ui::script::characterization_tests::Rig;
+    use crate::ui_host::script::characterization_tests::Rig;
 
     /// `OBJECT_FIELD_TYPE` as a server sends it for a player (object, unit, player).
     const OBJECT_TYPE_PLAYER: (u16, u32) = (2, 0x19);

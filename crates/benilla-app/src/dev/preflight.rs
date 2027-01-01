@@ -26,9 +26,9 @@ use bevy::render::view::Msaa;
 use bevy::window::PrimaryWindow;
 
 use crate::dev::probe_shield::{ProbeShield, ShieldReport};
+use crate::game_world::area::AreaTableRes;
 use crate::net::DisconnectedMessage;
 use crate::units::names::NameCache;
-use crate::world::area::AreaTableRes;
 use benilla_session::net::{EnteredWorldMessage, ObjectStore, SelfGuid, SelfPlayer};
 use benilla_world::world_map::CurrentMap;
 

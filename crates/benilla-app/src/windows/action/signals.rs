@@ -14,7 +14,7 @@ use bevy::prelude::*;
 
 use benilla_ui::script::{ScriptValue, UiScript};
 
-use crate::ui::script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 
 use super::usable_cache::{self, Pass, UsableCaches};
 use benilla_ui::frames::action::errors::UiError;
@@ -75,7 +75,7 @@ impl SignalSink for UiEvents {
     }
 
     fn ready_game_object(&mut self, guid: u64) {
-        self.world(move |world| crate::world::go_anim::ready_looted_go(world, guid));
+        self.world(move |world| crate::game_world::go_anim::ready_looted_go(world, guid));
     }
 
     fn loot_repicks(&mut self) {
@@ -118,7 +118,7 @@ impl SignalSink for UiScript {
 
     /// The unlock, its edge and usable update raised into the VM here.
     fn unlock_item(&mut self, guid: u64) {
-        let moved = crate::ui::script::safe_world::with_world(|world| {
+        let moved = crate::ui_host::script::safe_world::with_world(|world| {
             crate::windows::loot::unlock_item_args(world, guid)
         })
         .flatten();
@@ -126,13 +126,13 @@ impl SignalSink for UiScript {
     }
 
     fn ready_game_object(&mut self, guid: u64) {
-        crate::ui::script::safe_world::with_world(|world| {
-            crate::world::go_anim::ready_looted_go(world, guid)
+        crate::ui_host::script::safe_world::with_world(|world| {
+            crate::game_world::go_anim::ready_looted_go(world, guid)
         });
     }
 
     fn loot_repicks(&mut self) {
-        crate::ui::script::safe_world::with_world(crate::units::creature_anim::repick_ours);
+        crate::ui_host::script::safe_world::with_world(crate::units::creature_anim::repick_ours);
     }
 
     fn sound(&mut self, kit: &'static str) {
@@ -147,7 +147,7 @@ impl SignalSink for UiScript {
     }
 
     fn cancel_auto_repeat_records(&mut self, spell_id: u32, except: Option<(u32, u8)>) -> bool {
-        crate::ui::script::safe_world::with_world(|world| {
+        crate::ui_host::script::safe_world::with_world(|world| {
             crate::spell::cancel_auto_repeat_records_and_tail(world, spell_id, except);
         })
         .is_some()
@@ -215,7 +215,7 @@ impl QueuedSignals<'_> {
     /// Fire what the system signalled once its commands apply.
     pub(crate) fn flush(&self, ecs: &mut Commands) {
         if self.ui.as_ref().is_some_and(|ui| !ui.is_empty()) {
-            ecs.queue(crate::ui::script::live::fire_handler_events);
+            ecs.queue(crate::ui_host::script::live::fire_handler_events);
         }
     }
 }

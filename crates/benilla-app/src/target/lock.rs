@@ -27,9 +27,9 @@ use benilla_session::net::ObjectStore;
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct GoLockInputs<'w, 's> {
     // `Res`: a miss's ask-once template request marks itself through `&self`.
-    pub(crate) templates: Res<'w, crate::world::go_templates::GameObjectTemplates>,
-    pub(crate) locks: Option<Res<'w, crate::world::go_templates::Locks>>,
-    pub(crate) lock_types: Option<Res<'w, crate::world::go_templates::LockTypes>>,
+    pub(crate) templates: Res<'w, crate::game_world::go_templates::GameObjectTemplates>,
+    pub(crate) locks: Option<Res<'w, crate::game_world::go_templates::Locks>>,
+    pub(crate) lock_types: Option<Res<'w, crate::game_world::go_templates::LockTypes>>,
     pub(crate) spells: Option<Res<'w, crate::windows::action::Spells>>,
     /// The spell to skill-line hop of [`crate::spell::spell_skill_value`]; absent, the skill reads
     /// 0.
@@ -42,7 +42,7 @@ pub(crate) struct GoLockInputs<'w, 's> {
 /// The wire facts the Action gate and the requirement fallback read, gathered by the caller.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GoFacts {
-    /// The stored `GAMEOBJECT_STATE` (`go+0x27c`), from [`crate::world::go_anim::go_state`].
+    /// The stored `GAMEOBJECT_STATE` (`go+0x27c`), from [`crate::game_world::go_anim::go_state`].
     pub(crate) state: u32,
     /// `GAMEOBJECT_FLAGS & GO_FLAG_LOCKED (0x2)`.
     pub(crate) flag_locked: bool,

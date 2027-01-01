@@ -15,7 +15,7 @@ use crossbeam_channel::Receiver;
 
 use super::cast_target::CastTargeting;
 use super::{CastCommit, CastLadder, TargetedBind};
-use crate::ui::script::live::with_world_view;
+use crate::ui_host::script::live::with_world_view;
 use crate::windows::action::{take_refusals, CastFail, Spells};
 use crate::windows::spell_info::CallReads;
 use benilla_session::net::{
@@ -197,10 +197,10 @@ impl Rig {
             .init_resource::<crate::windows::action::ActionSlots>()
             .init_resource::<crate::windows::action::usable_cache::UsableCaches>()
             .init_resource::<crate::windows::cast::PressEdges>()
-            .init_resource::<crate::ui::script::live::UiEvents>()
+            .init_resource::<crate::ui_host::script::live::UiEvents>()
             .init_resource::<Messages<crate::units::creature_anim::SheathRequest>>()
             .init_resource::<Messages<crate::player::StandStateRequest>>()
-            .init_non_send_resource::<crate::ui::script::live::UniqueSignals>()
+            .init_non_send_resource::<crate::ui_host::script::live::UniqueSignals>()
             .add_plugins(crate::units::unit_auras::UnitAurasPlugin);
         let me = app.world_mut().spawn(SelfPlayer).id();
         let mut rig = Self { app, sent, me };

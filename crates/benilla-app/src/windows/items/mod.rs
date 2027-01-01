@@ -42,7 +42,8 @@ mod net;
 mod equip_slot_tests;
 
 pub(crate) use drain::{auto_equip_gate, auto_equip_item, run_bag_request, swap_gate};
-// `UseContainerItem` and `UseInventoryItem`, applied in call order by `crate::ui::script_calls`.
+// `UseContainerItem` and `UseInventoryItem`, applied in call order by
+// `crate::ui_host::script_calls`.
 pub(crate) use drain::{worn_item_cursor, ScriptItemUse};
 use feed::build_item_tables;
 pub(crate) use feed::ItemRecordLive;
@@ -585,7 +586,7 @@ pub(crate) fn send_item_use(
     mut it: ItemUse,
     ctx: &crate::spell::cast_target::CastContext,
     ladder: &mut crate::spell::CastLadder,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     gate: &mut crate::windows::bind_confirm::BindGate,
     suppress: bool,
 ) -> bool {
@@ -718,7 +719,7 @@ fn use_past_the_form(
     spell: u32,
     ctx: &crate::spell::cast_target::CastContext,
     ladder: &mut crate::spell::CastLadder,
-    ui: &mut crate::ui::script::live::UiEvents,
+    ui: &mut crate::ui_host::script::live::UiEvents,
     gate: &mut crate::windows::bind_confirm::BindGate,
     suppress: bool,
 ) -> bool {
@@ -746,7 +747,7 @@ pub(crate) fn run_item_use_rest(
     targeting: crate::spell::cast_target::CastTargeting,
     mut ladder: crate::spell::CastLadder,
     mut gate: crate::windows::bind_confirm::BindGate,
-    mut ui: ResMut<crate::ui::script::live::UiEvents>,
+    mut ui: ResMut<crate::ui_host::script::live::UiEvents>,
 ) {
     let ctx = targeting.context_at(crate::spell::cast_target::Aim::Unit(rest.unit));
     use_past_the_form(
@@ -922,7 +923,7 @@ impl Plugin for UiItemsPlugin {
             )
             .add_systems(
                 Update,
-                // The bag verbs send inside their calls (`crate::ui::script_calls`).
+                // The bag verbs send inside their calls (`crate::ui_host::script_calls`).
                 // The level the poll's values update writes, ahead of the unit feed.
                 track_link_level
                     .in_set(crate::game_loop::NetStep::Handlers)
