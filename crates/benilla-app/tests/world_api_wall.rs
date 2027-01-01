@@ -6,6 +6,10 @@
 //! Not counted: `#[cfg(test)]` bodies (a test naming an internal is not an API consumer) and
 //! comments. Plugin registrations in the composition root count like anything else.
 
+#[path = "common/source.rs"]
+mod source;
+
+use source::rs_files;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -821,23 +825,6 @@ fn canon(path: &str) -> String {
         }
     }
     out.join("::")
-}
-
-fn rs_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push(p);
-            }
-        }
-    }
-    out.sort();
-    out
 }
 
 fn render(items: &[(usize, &String)]) -> String {

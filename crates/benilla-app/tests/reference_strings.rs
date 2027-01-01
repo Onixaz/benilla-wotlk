@@ -4,6 +4,10 @@
 //! finds it; an invented sentence matches nothing and is invisible here. A literal in a function
 //! that also resolves a key is a fallback and is not flagged. Skips without client data.
 
+#[path = "common/source.rs"]
+mod source;
+
+use source::strip_test_modules;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -269,50 +273,6 @@ fn no_user_facing_sentence_is_written_in_rust_when_the_reference_ships_one() {
          Over the ratchet:{}",
         over.join("")
     );
-}
-
-/// Cut every `#[cfg(test)]` item out of a source file before scanning it, so test fixtures do not
-/// count. An item ends at its brace or its semicolon, whichever comes first (`mod tests;`).
-fn strip_test_modules(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut rest = src;
-    while let Some(at) = rest.find("#[cfg(test)]") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at..];
-        let end = match (after.find('{'), after.find(';')) {
-            // A braced item: brace-match it away.
-            (Some(open), None) => brace_match(after, open),
-            (Some(open), Some(semi)) if open < semi => brace_match(after, open),
-            // `mod tests;` or `use …;`: the item ends at its semicolon.
-            (_, Some(semi)) => Some(semi + 1),
-            (None, None) => None,
-        };
-        match end {
-            Some(e) => rest = &after[e..],
-            // A trailing attribute with nothing after it: there is nothing left to keep.
-            None => return out,
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// The index just past the `}` matching the `{` at `open`, or `None` if it never closes.
-fn brace_match(src: &str, open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    for (i, c) in src[open..].char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + i + 1);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Split a source file into `(fn name, body)` pairs, enough to ask whether the enclosing function

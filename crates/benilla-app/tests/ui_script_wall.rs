@@ -9,7 +9,11 @@
 //! Window feeds (`windows/`, `ui/`), `dev/capture/` probes and test modules are reported; only
 //! gameplay files, the ones that can reach zero, are gated.
 
-use std::path::{Path, PathBuf};
+#[path = "common/source.rs"]
+mod source;
+
+use source::rs_files;
+use std::path::Path;
 
 /// What kind of file names the VM.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -156,23 +160,6 @@ fn names_ident(text: &str, ident: &str) -> bool {
         from = end;
     }
     false
-}
-
-fn rs_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.extension().is_some_and(|x| x == "rs") {
-                out.push(p);
-            }
-        }
-    }
-    out.sort();
-    out
 }
 
 #[test]
