@@ -2280,6 +2280,12 @@ fn arm_chest_loot(
 /// A target point's world place and, on a transport, the transport and the point in its frame.
 type PlacedPoint = (Vec3, Option<(Entity, Vec3)>);
 
+/// The item templates, and the enchants a worn copy may carry.
+type ItemTables<'a> = (
+    &'a mut crate::items::Items,
+    Option<&'a crate::items::Enchants>,
+);
+
 /// The targets' mask, source and dest points, extra points, and whether every transport the
 /// source and dest name is here.
 type GoPoints = (
@@ -2364,7 +2370,7 @@ fn spell_go(
     cooldown_ctx: (
         &mut Cooldowns,
         Option<&Spells>,
-        (&mut crate::items::Items, Option<&crate::items::Enchants>),
+        ItemTables,
         &crate::net::NetCommands,
         &mut crate::ui_pet::PetBar,
         &crate::spell::SpellModifiers,
