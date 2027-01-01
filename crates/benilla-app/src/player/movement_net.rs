@@ -1368,7 +1368,6 @@ mod tests {
     use super::*;
     use std::f32::consts::TAU;
 
-    /// `0x6f0a12`: a mover that runs reports what a long frame skipped; a standing one is no mover.
     /// A heartbeat carries the ridden transport's clock, not its own time (`0x987140`), and the
     /// first report after a change of transport the value before it too.
     #[test]
@@ -1403,6 +1402,7 @@ mod tests {
         assert_eq!(beat(&mut player, 0x20), (7_000, None));
     }
 
+    /// `0x6f0a12`: a mover that runs reports what a long frame skipped; a standing one is no mover.
     #[test]
     fn a_long_frame_reports_the_time_the_update_gave_up_moving_or_not() {
         const MOVER: u64 = 0x2a;
