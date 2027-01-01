@@ -81,13 +81,20 @@ Where 5.1.5 changed a library function's answer, the reference keeps 5.1.1's, an
   (`0x851b20`): it takes `count` elements out from `pos` and returns them, and raises `parameters
   out of bounds` for a range outside `1..#t`. Two answers stay Benilla's: the reference adds
   `pos + count - 1` in 32 bits, so a count near 2^31 wraps past its test, and it ignores its
-  stack check's answer (`0x851b89`), whose limit is 2048 slots (`0x84dac7`) where Benilla's is
-  8000. So a count of about 2048 to 8000 returns its values here where the reference writes past
-  its stack, and a larger one raises here (the limit is part G of the Lua library leftovers).
+  stack check's answer (`0x851b89`), so a count the 2048-slot limit refuses writes past its stack
+  there and raises here.
 - `lbaselib.c`: `setfenv`'s level is optional, as `getfenv`'s is (`0x85436b`, one `luaL_optint(1, 1)`
   for both): `setfenv(nil, t)` sets the caller's environment, where stock 5.1 raises.
 - `lbaselib.c`: `getfenv` answers the `__environment` field of the environment's metatable, when
   it has one, in place of the environment (`0x854413`).
+- `luaconf.h`, `lapi.c`, `lua.h`, `lauxlib.c`, `lbaselib.c`: the reference's `lua_checkstack`
+  (`0x84dab0`) refuses when a C function's slots and the ones asked for pass 2048 (`0x84dac7`),
+  5.1.1's `LUAI_MAXCSTACK`, where 5.1.5 has 8000. `lua_checkstackref` tests that limit, and
+  `luaL_checkstack` and `coroutine.resume`'s two checks use it, so `unpack`, `string.byte`,
+  `string.find`'s captures and `coroutine.resume` refuse where the reference does (`resume` checks
+  its results alone, `0x854c84`). `lua_checkstack` itself keeps 8000: mlua leaves a callback's
+  arguments on the stack and asks one slot more than its results, so at 2048 it would refuse lists
+  the reference returns. The host's list getters check the reference's limit themselves.
 
 ## The command that proves it
 
@@ -100,4 +107,5 @@ diff -r --strip-trailing-cr third_party/lua-src/lua-5.1.5 \
 That must print the owner tag's hunks, the integer conversions' hunks (`lapi.c`, `lstrlib.c`,
 `lbaselib.c`'s `unpack`) and the reference's library code's (`ltablib.c`'s `table.remove` and
 `table.removemulti`, `lbaselib.c`'s `getfunc` and
-`getfenv`), and nothing else.
+`getfenv`, and the stack limit's `luaconf.h`, `lapi.c`, `lua.h`, `lauxlib.c` and `lbaselib.c`
+hunks), and nothing else.

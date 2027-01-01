@@ -648,7 +648,7 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
     // GetAnimations (`0x4a7b00`).
     m.set(
         "GetAnimations",
-        lua.create_function(|lua, this: Table| {
+        lua.create_function(|lua, (this, rest): (Table, MultiValue)| {
             let id = this_id(lua, &this, true)?;
             let anims = crate::script::model_mut_of(lua)
                 .anims
@@ -656,6 +656,11 @@ fn install_group_methods(lua: &Lua) -> mlua::Result<Table> {
                 .get(&id)
                 .map(|g| g.anims.clone())
                 .unwrap_or_default();
+            // `0x4a7b60`: `%s:GetAnimations(): Stack overflow` (`0x9edb00`).
+            crate::script::binding_abi::check_list(lua, 1 + rest.len(), anims.len(), || {
+                let who = crate::script::binding_abi::object_name(&this);
+                format!("{who}:GetAnimations(): Stack overflow")
+            })?;
             anims
                 .into_iter()
                 .map(|a| wrapper(lua, a).map(Value::Table))
@@ -1110,14 +1115,25 @@ pub(in crate::script) fn install_region_verbs(
             create_group(lua, owner, name)
         },
     )?;
-    set_shared(lua, m, side, "GetAnimationGroups", |lua, this: Table| {
-        let owner = owner_of(lua, &this)?;
-        let groups = crate::script::model_mut_of(lua).anims.groups_of(owner);
-        groups
-            .into_iter()
-            .map(|g| wrapper(lua, g).map(Value::Table))
-            .collect::<mlua::Result<MultiValue>>()
-    })?;
+    set_shared(
+        lua,
+        m,
+        side,
+        "GetAnimationGroups",
+        |lua, (this, rest): (Table, MultiValue)| {
+            let owner = owner_of(lua, &this)?;
+            let groups = crate::script::model_mut_of(lua).anims.groups_of(owner);
+            // `0x49e2ca`: `%s:GetAnimationGroups(): Stack overflow` (`0x9ec670`).
+            crate::script::binding_abi::check_list(lua, 1 + rest.len(), groups.len(), || {
+                let who = crate::script::binding_abi::object_name(&this);
+                format!("{who}:GetAnimationGroups(): Stack overflow")
+            })?;
+            groups
+                .into_iter()
+                .map(|g| wrapper(lua, g).map(Value::Table))
+                .collect::<mlua::Result<MultiValue>>()
+        },
+    )?;
     set_shared(lua, m, side, "StopAnimating", |lua, this: Table| {
         let owner = owner_of(lua, &this)?;
         run::stop_animating(lua, owner);

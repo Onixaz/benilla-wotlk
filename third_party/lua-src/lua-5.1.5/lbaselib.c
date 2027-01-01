@@ -364,7 +364,7 @@ static int luaB_assert (lua_State *L) {
 ** e = 2147483647, where 3.3.5a's i <= e runs on. 3.3.5a's lua_checkstack
 ** adds the count to the frame's slots in 32 bits (0x84dac5), so a count above
 ** 2147483647 less the number of arguments wraps, passes, and 3.3.5a runs off
-** its stack; here 5.1.5's lua_checkstack tests the count first and raises.
+** its stack; here lua_checkstackref tests the count first and raises.
 */
 static int luaB_unpack (lua_State *L) {
   int i, e, n;
@@ -548,7 +548,7 @@ static int luaB_costatus (lua_State *L) {
 
 static int auxresume (lua_State *L, lua_State *co, int narg) {
   int status = costatus(L, co);
-  if (!lua_checkstack(co, narg))
+  if (!lua_checkstackref(co, narg))  /* Benilla: 3.3.5a's limit */
     luaL_error(L, "too many arguments to resume");
   if (status != CO_SUS) {
     lua_pushfstring(L, "cannot resume %s coroutine", statnames[status]);
@@ -559,7 +559,9 @@ static int auxresume (lua_State *L, lua_State *co, int narg) {
   status = lua_resume(co, narg);
   if (status == 0 || status == LUA_YIELD) {
     int nres = lua_gettop(co);
-    if (!lua_checkstack(L, nres + 1))
+    /* Benilla: 3.3.5a checks the results alone against its limit
+    ** (0x854c84); the slot for resume's boolean comes on top of them. */
+    if (!lua_checkstackref(L, nres) || !lua_checkstack(L, nres + 1))
       luaL_error(L, "too many results to resume");
     lua_xmove(co, L, nres);  /* move yielded values */
     return nres;

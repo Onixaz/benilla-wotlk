@@ -55,6 +55,7 @@ mod simplehtml;
 mod size_changed;
 mod slider;
 mod spell_predicates;
+mod stack_limit;
 mod statusbar;
 mod stdlib;
 mod structure_queries;

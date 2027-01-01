@@ -145,9 +145,9 @@ static int tremove (lua_State *L) {
 ** pushed first, then t[pos..#t-1] take t[pos+count..], then t[#t] up to
 ** t[#t+count-1] are cleared. 3.3.5a adds pos + count - 1 in 32 bits, so a
 ** count near 2^31 wraps past its test, and it ignores its stack check's
-** answer (0x851b89), whose limit is 2048 slots where this one's is 8000: a
-** count of about 2048 to 8000 returns here where 3.3.5a writes past its
-** stack. Here the test cannot wrap and a count the stack cannot hold raises.
+** answer (0x851b89), so a count past the 2048-slot limit writes past its
+** stack there. Here the test cannot wrap and a count the stack cannot hold
+** raises.
 */
 static int tremovemulti (lua_State *L) {
   int e = aux_getn(L, 1);
