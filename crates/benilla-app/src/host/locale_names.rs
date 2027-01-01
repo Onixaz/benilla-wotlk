@@ -17,7 +17,7 @@ struct Names {
 
 static NAMES: OnceLock<Names> = OnceLock::new();
 
-/// Load the names once for a locale that is not enUS, and hand the script layer its copy.
+/// Load the names once for a locale that is not enUS.
 pub(crate) fn boot(locale: &ClientLocale) {
     // The `|3` rule's tables load on the first word that needs them (`0x7e0a6a`).
     benilla_ui::declension::set_loader(|| {
@@ -33,12 +33,6 @@ pub(crate) fn boot(locale: &ClientLocale) {
     else {
         return;
     };
-    let plain = |rows: &Rows| {
-        rows.iter()
-            .filter_map(|(id, row)| Some((*id, row.first()?.clone())))
-            .collect::<Vec<_>>()
-    };
-    benilla_ui::locale::set_names(&plain(&names.classes), &plain(&names.races));
     let _ = NAMES.set(names);
 }
 
