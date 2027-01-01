@@ -225,13 +225,15 @@ pub trait ReqFields {
     fn honor_rank(&self) -> u8;
     fn pvp_medals(&self) -> u32;
     fn class_flags(&self) -> u32;
-    /// `0x5e9250`'s `ChrRaces.dbc` mask walk over the race table; empty where no table is loaded.
-    fn race_admits(&self, mask: u32, race: u32) -> bool {
-        super::item_slot::race_mask_admits(mask, race, std::iter::empty())
+    /// `0x5e9250`'s `ChrRaces.dbc` mask walk over the race table; `single` is the joint race/class
+    /// one-bit choice, empty where no table is loaded.
+    fn race_admits(&self, mask: u32, race: u32, single: bool) -> bool {
+        super::item_slot::race_mask_admits(mask, race, single, std::iter::empty())
     }
-    /// `0x5e9250`'s `ChrClasses.dbc` mask walk over the class table; empty where none is loaded.
-    fn class_admits(&self, mask: u32, class: u32) -> bool {
-        super::item_slot::class_mask_admits(mask, class, std::iter::empty())
+    /// `0x5e9250`'s `ChrClasses.dbc` mask walk over the class table; `single` is the joint race/class
+    /// one-bit choice, empty where none is loaded.
+    fn class_admits(&self, mask: u32, class: u32, single: bool) -> bool {
+        super::item_slot::class_mask_admits(mask, class, single, std::iter::empty())
     }
     /// Whether an active player object exists (`0x5e926a`-`0x5e9279`); a fixture player stands in.
     fn has_player(&self) -> bool {
@@ -275,11 +277,11 @@ impl ReqFields for PlayerReqState {
     fn class_flags(&self) -> u32 {
         self.class_flags
     }
-    fn race_admits(&self, mask: u32, race: u32) -> bool {
-        super::item_slot::race_mask_admits(mask, race, self.race_rows.iter().copied())
+    fn race_admits(&self, mask: u32, race: u32, single: bool) -> bool {
+        super::item_slot::race_mask_admits(mask, race, single, self.race_rows.iter().copied())
     }
-    fn class_admits(&self, mask: u32, class: u32) -> bool {
-        super::item_slot::class_mask_admits(mask, class, self.class_rows.iter().copied())
+    fn class_admits(&self, mask: u32, class: u32, single: bool) -> bool {
+        super::item_slot::class_mask_admits(mask, class, single, self.class_rows.iter().copied())
     }
 }
 
@@ -379,19 +381,23 @@ impl ReqFields for LiveReq {
     fn class_flags(&self) -> u32 {
         self.fields().class_flags
     }
-    fn race_admits(&self, mask: u32, race: u32) -> bool {
+    fn race_admits(&self, mask: u32, race: u32, single: bool) -> bool {
         Self::read(
-            |l| l.equip_race_admits(mask, race),
-            |r| r.race_admits(mask, race),
+            |l| l.equip_race_admits(mask, race, single),
+            |r| r.race_admits(mask, race, single),
         )
-        .unwrap_or_else(|| super::item_slot::race_mask_admits(mask, race, std::iter::empty()))
+        .unwrap_or_else(|| {
+            super::item_slot::race_mask_admits(mask, race, single, std::iter::empty())
+        })
     }
-    fn class_admits(&self, mask: u32, class: u32) -> bool {
+    fn class_admits(&self, mask: u32, class: u32, single: bool) -> bool {
         Self::read(
-            |l| l.equip_class_admits(mask, class),
-            |r| r.class_admits(mask, class),
+            |l| l.equip_class_admits(mask, class, single),
+            |r| r.class_admits(mask, class, single),
         )
-        .unwrap_or_else(|| super::item_slot::class_mask_admits(mask, class, std::iter::empty()))
+        .unwrap_or_else(|| {
+            super::item_slot::class_mask_admits(mask, class, single, std::iter::empty())
+        })
     }
     fn has_player(&self) -> bool {
         Self::read(|l| Some(l.player_fields().is_some()), |_| true).unwrap_or(false)

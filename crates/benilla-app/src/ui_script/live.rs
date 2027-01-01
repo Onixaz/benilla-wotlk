@@ -3155,11 +3155,12 @@ impl LiveState for LiveView<'_, '_> {
         ))
     }
 
-    fn equip_race_admits(&self, mask: u32, race: u32) -> Option<bool> {
+    fn equip_race_admits(&self, mask: u32, race: u32, single: bool) -> Option<bool> {
         let races = self.races.as_deref()?;
         Some(benilla_ui::script::race_mask_admits(
             mask,
             race,
+            single,
             races
                 .0
                 .race_rows()
@@ -3168,11 +3169,12 @@ impl LiveState for LiveView<'_, '_> {
         ))
     }
 
-    fn equip_class_admits(&self, mask: u32, class: u32) -> Option<bool> {
+    fn equip_class_admits(&self, mask: u32, class: u32, single: bool) -> Option<bool> {
         let classes = self.classes.as_deref()?;
         Some(benilla_ui::script::class_mask_admits(
             mask,
             class,
+            single,
             classes.0.names().iter().map(|n| n.id),
         ))
     }

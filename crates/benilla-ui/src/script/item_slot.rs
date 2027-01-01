@@ -83,11 +83,16 @@ pub fn equip_bypass_matches(spell: EquipBypass, class: u32, subclass: u32, slot:
     })
 }
 
-/// `0x5e9250`'s race and class mask walk: `rows` are `(id, considered)` in table order, a race row
-/// with flags bit 0 skipped (`0x5e9320`); a zero or one-bit mask names one row and the player must
-/// be it, else a mask naming every row passes and any other needs the player's row named.
-fn mask_admits(mask: u32, player: u32, rows: impl Iterator<Item = (u32, bool)>) -> bool {
-    let single = mask & mask.wrapping_sub(1) == 0;
+/// `0x5e9250`'s mask walk: `single` is chosen once for both masks (`0x5e92ef`, `0x5e92fd`), a race
+/// row with flags bit 0 is skipped (`0x5e9320`); a one-bit mask refuses a named row of another id
+/// (`0x5e9349`, `0x5e93a1`), else a many-bit mask passes when every considered row is named or the
+/// player's own is (`0x5e945d`, `0x5e94d2`, `0x5e9535`).
+fn mask_admits(
+    mask: u32,
+    player: u32,
+    single: bool,
+    rows: impl Iterator<Item = (u32, bool)>,
+) -> bool {
     let (mut all_named, mut matched, mut mismatched) = (true, false, false);
     for (id, considered) in rows {
         if !considered {
@@ -112,13 +117,28 @@ fn mask_admits(mask: u32, player: u32, rows: impl Iterator<Item = (u32, bool)>) 
 }
 
 /// [`mask_admits`] over `ChrRaces.dbc` rows `(id, flags)` (`0x5e9303`, `0x5e9463`).
-pub fn race_mask_admits(mask: u32, player: u32, rows: impl Iterator<Item = (u32, u32)>) -> bool {
-    mask_admits(mask, player, rows.map(|(id, flags)| (id, flags & 1 == 0)))
+pub fn race_mask_admits(
+    mask: u32,
+    player: u32,
+    single: bool,
+    rows: impl Iterator<Item = (u32, u32)>,
+) -> bool {
+    mask_admits(
+        mask,
+        player,
+        single,
+        rows.map(|(id, flags)| (id, flags & 1 == 0)),
+    )
 }
 
 /// [`mask_admits`] over `ChrClasses.dbc` row ids (`0x5e935c`, `0x5e94db`).
-pub fn class_mask_admits(mask: u32, player: u32, classes: impl Iterator<Item = u32>) -> bool {
-    mask_admits(mask, player, classes.map(|id| (id, true)))
+pub fn class_mask_admits(
+    mask: u32,
+    player: u32,
+    single: bool,
+    classes: impl Iterator<Item = u32>,
+) -> bool {
+    mask_admits(mask, player, single, classes.map(|id| (id, true)))
 }
 
 /// The equip-slot usability check (`0x5e9250`) for the cached record `v` in 0-based `slot`: the
@@ -144,11 +164,15 @@ pub fn can_equip_in_slot(v: &ItemTemplateView, slot: u32, req: &impl ReqFields) 
     if slot == 0x10 && matches!(v.inventory_type, 13 | 22) && !req.can_dual_wield() {
         return false;
     }
-    // `0x5e92df`-`0x5e9539`: the allowable race and class masks over their DBC rows.
-    if !req.race_admits(v.allowable_race as u32, req.race_id()) {
+    // `0x5e92df`-`0x5e9539`: the one-bit walk runs only when both masks are zero or one bit
+    // (`0x5e92ef`, `0x5e92fd`), else both take the many-bit walk (`0x5e93b9`).
+    let (race_mask, class_mask) = (v.allowable_race as u32, v.allowable_class as u32);
+    let single =
+        race_mask & race_mask.wrapping_sub(1) == 0 && class_mask & class_mask.wrapping_sub(1) == 0;
+    if !req.race_admits(race_mask, req.race_id(), single) {
         return false;
     }
-    if !req.class_admits(v.allowable_class as u32, req.class_id()) {
+    if !req.class_admits(class_mask, req.class_id(), single) {
         return false;
     }
     // `0x5e953b`-`0x5e9555`: reputation alone; no required-skill, spell, honor or city-rank leg.
@@ -497,11 +521,50 @@ mod tests {
             ),
             "race mask"
         );
-        // A race row with flags bit 0 set is skipped (`0x5e9320`), so its bit refuses nothing.
+        // A race row with flags bit 0 set is skipped (`0x5e9320`), but class mask -1 is many bits,
+        // so both masks take the many-bit walk (`0x5e92ef`, `0x5e92fd`): race 2 is unnamed and
+        // refuses (`0x5e94d2`).
         wrong_race.race_rows = vec![(1, 1), (2, 0)];
+        wrong_race.class_rows = vec![1, 2];
+        assert!(!can_equip_in_slot(
+            &ItemTemplateView {
+                allowable_race: 1,
+                ..item.clone()
+            },
+            0x0f,
+            &wrong_race
+        ));
+        // Both masks one bit: the skipped row names nothing, so it refuses nothing (`0x5e9320`).
         assert!(can_equip_in_slot(
             &ItemTemplateView {
                 allowable_race: 1,
+                allowable_class: 1,
+                ..item.clone()
+            },
+            0x0f,
+            &wrong_race
+        ));
+        // Mask 0 beside -1: the many-bit walk names no row of that table (`0x5e94d2`, `0x5e9535`).
+        for mask_zero in [
+            ItemTemplateView {
+                allowable_race: 0,
+                ..item.clone()
+            },
+            ItemTemplateView {
+                allowable_class: 0,
+                ..item.clone()
+            },
+        ] {
+            assert!(
+                !can_equip_in_slot(&mask_zero, 0x0f, &wrong_race),
+                "mask 0 beside -1"
+            );
+        }
+        // Mask 0 in both: the one-bit walk has no named row to refuse (`0x5e9349`, `0x5e93a1`).
+        assert!(can_equip_in_slot(
+            &ItemTemplateView {
+                allowable_race: 0,
+                allowable_class: 0,
                 ..item
             },
             0x0f,
