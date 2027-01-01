@@ -1067,27 +1067,65 @@ pub(crate) fn spell_usable(
     (true, false)
 }
 
-/// The live values the power cost reads past the unit's fields (`0x8012f0`): the action bar's
-/// slots and macro bindings its totem branch walks (`0x5a8c30`), the spell catalog the slot's
-/// row reads, and the worn items an item slot's use spell reads.
+/// The live values the power cost reads past the unit's fields (`0x8012f0`): the active player
+/// (whose spell rank a player object reads, `0x6dc330`, `0x6dc1e9`), the action bar's slots and
+/// macro bindings its totem branch walks (`0x5a8c30`), the spell catalog the slot's row and the
+/// rank's line read, the skill lines and the worn items.
 #[derive(Clone, Copy)]
 pub(crate) struct PowerCostCtx<'a> {
+    pub(crate) player: Option<&'a ObjectStore>,
     pub(crate) slots: Option<&'a crate::ui_action::ActionSlots>,
     pub(crate) bound: Option<&'a crate::ui_macro::MacroBoundSpells>,
     pub(crate) pet_bar: Option<&'a crate::ui_pet::PetBar>,
     pub(crate) catalog: Option<&'a benilla_formats::SpellCatalog>,
+    pub(crate) skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     pub(crate) items: Option<&'a Items>,
 }
 
 impl<'a> PowerCostCtx<'a> {
-    /// No action bar, catalog or items: the cost reads its unit's fields alone.
+    /// No player, action bar, catalog or items: the cost reads its unit's fields alone.
     pub(crate) const NONE: PowerCostCtx<'a> = PowerCostCtx {
+        player: None,
         slots: None,
         bound: None,
         pet_bar: None,
         catalog: None,
+        skill_lines: None,
         items: None,
     };
+}
+
+/// The caster's spell rank over five (`0x801319`: `[vtbl+0x13c]` over 5): a player object's
+/// skill (`0x6dc330`, our own object alone `0x6dc1e9`), else the unit's level times five
+/// (`0x71aa70`), each capped at the spell's `maxLevel`.
+pub(crate) fn caster_spell_level(
+    d: &SpellDisplay,
+    unit: &benilla_protocol::ObjectFields,
+    ctx: &PowerCostCtx,
+) -> u32 {
+    if unit.object_type() == Some(benilla_protocol::messages::ObjectType::Player) {
+        if let Some(player) = ctx.player.filter(|p| std::ptr::eq(&p.0, unit)) {
+            return crate::spell::player_spell_level(
+                d,
+                d.id,
+                Some(player),
+                ctx.skill_lines,
+                ctx.catalog,
+                ctx.items,
+            );
+        }
+        crate::spell::inspect_spell_level(
+            d,
+            d.id,
+            Some(unit),
+            ctx.player,
+            ctx.skill_lines,
+            ctx.catalog,
+            ctx.items,
+        )
+    } else {
+        crate::spell::pet_spell_level(d, unit.unit_level())
+    }
 }
 
 /// `SPELL_EFFECT_CAST_BUTTON` (97): the effect whose misc values name a totem call's bar slots.
@@ -1147,21 +1185,34 @@ fn totem_cost(
             else {
                 continue;
             };
-            let inner_level = unit.unit_level().unwrap_or(0);
+            let inner_level = caster_spell_level(inner, unit, ctx);
             cost = cost.wrapping_add(power_cost_at(inner, unit, inner_level, mods, ctx) as i32);
         }
     }
     cost
 }
 
-/// The power-cost lookup (`0x8012f0`) at the caster's own level, the one cost for all its callers.
+/// The power-cost lookup (`0x8012f0`) for the active player `store` at its spell rank over five
+/// (`0x6dc330`), the one cost for all its callers.
 pub(crate) fn power_cost(
     d: &SpellDisplay,
     store: &ObjectStore,
     mods: &SpellModifiers,
     ctx: &PowerCostCtx,
 ) -> u32 {
-    power_cost_at(d, &store.0, store.0.unit_level().unwrap_or(0), mods, ctx)
+    let ctx = PowerCostCtx {
+        player: Some(store),
+        ..*ctx
+    };
+    let level = crate::spell::player_spell_level(
+        d,
+        d.id,
+        Some(store),
+        ctx.skill_lines,
+        ctx.catalog,
+        ctx.items,
+    );
+    power_cost_at(d, &store.0, level, mods, &ctx)
 }
 
 /// The spell's `fint`: `fistp` under the default FPU state, rounding half to even, not truncating.
@@ -1352,7 +1403,12 @@ pub(crate) fn can_afford(
     ctx: &PowerCostCtx,
 ) -> bool {
     let unit = &store.0;
-    let cost = power_cost(d, store, mods, ctx);
+    let ctx = PowerCostCtx {
+        player: Some(store),
+        ..*ctx
+    };
+    let level = caster_spell_level(d, unit, &ctx);
+    let cost = power_cost_at(d, unit, level, mods, &ctx);
     let health = |on| unit.unit_health_read(on).unwrap_or(0);
     match d.power_type as i32 {
         POWER_HEALTH => cost < health(predicted.health),
@@ -4268,10 +4324,12 @@ mod tests {
 
         fn ctx(&self) -> PowerCostCtx<'_> {
             PowerCostCtx {
+                player: None,
                 slots: Some(&self.slots),
                 bound: Some(&self.bound),
                 pet_bar: Some(&self.pet_bar),
                 catalog: Some(&self.catalog),
+                skill_lines: None,
                 items: Some(&self.items),
             }
         }
@@ -4462,6 +4520,158 @@ mod tests {
             power_cost_at(&call, &caster, 60, &mods, &bar.ctx()),
             0,
             "-100 + 30 + 30 clamps at 0"
+        );
+    }
+
+    /// A player skill slot: `line` at `value`, max 375.
+    fn skill_cell(slot: u16, line: u32, value: u16) -> [(u16, u32); 2] {
+        let base = benilla_protocol::field::FIELD_PLAYER_SKILL_INFO_1_1 + 3 * slot;
+        [(base, line), (base + 1, u32::from(value) | 375 << 16)]
+    }
+
+    #[test]
+    fn the_per_level_term_reads_the_spells_rank_over_five() {
+        use benilla_formats::SkillLineCatalog;
+        const SPELL: u32 = 700;
+        const LINE: u32 = 65;
+        let spell = |max_level| SpellDisplay {
+            id: SPELL,
+            mana_cost: 100,
+            mana_cost_per_level: 3,
+            base_level: 10,
+            max_level,
+            ..Default::default()
+        };
+        let skill = SkillLineCatalog::from_spell_lines([(SPELL, LINE)]);
+        let mut fields = vec![
+            (OBJECT_TYPE, TYPE_PLAYER),
+            (UNIT_LEVEL, 60),
+            (OBJECT_GUID, MY_GUID as u32),
+            (OBJECT_GUID + 1, (MY_GUID >> 32) as u32),
+        ];
+        fields.extend(skill_cell(0, LINE, 100));
+        let store = ObjectStore(ObjectFields::from_pairs(&fields));
+        let ctx = PowerCostCtx {
+            player: Some(&store),
+            slots: None,
+            bound: None,
+            pet_bar: None,
+            catalog: None,
+            skill_lines: Some(&skill),
+            items: None,
+        };
+        // 100 skill over five is 20: 100 + 3 * (20 - 10), not the unit level 60.
+        assert_eq!(
+            power_cost(&spell(0), &store, &SpellModifiers::default(), &ctx),
+            130
+        );
+        // `maxLevel` 15 caps the rank at 15.
+        assert_eq!(
+            power_cost(&spell(15), &store, &SpellModifiers::default(), &ctx),
+            115
+        );
+        // A pet reads its own level times five, capped by `maxLevel`.
+        let pet = ObjectStore(ObjectFields::from_pairs(&[
+            (OBJECT_TYPE, TYPE_UNIT),
+            (UNIT_LEVEL, 12),
+        ]));
+        let pet_ctx = PowerCostCtx {
+            player: Some(&store),
+            ..ctx
+        };
+        assert_eq!(caster_spell_level(&spell(0), &pet.0, &pet_ctx), 12);
+        assert_eq!(caster_spell_level(&spell(15), &pet.0, &pet_ctx), 12);
+        let pet_mana = ObjectStore(ObjectFields::from_pairs(&[
+            (OBJECT_TYPE, TYPE_UNIT),
+            (UNIT_LEVEL, 12),
+            (benilla_protocol::field::FIELD_UNIT_POWER1, 106),
+        ]));
+        assert!(can_afford(
+            &spell(15),
+            &pet_mana,
+            &SpellModifiers::default(),
+            ON,
+            &pet_ctx
+        ));
+        let pet_low = ObjectStore(ObjectFields::from_pairs(&[
+            (OBJECT_TYPE, TYPE_UNIT),
+            (UNIT_LEVEL, 12),
+            (benilla_protocol::field::FIELD_UNIT_POWER1, 105),
+        ]));
+        assert!(!can_afford(
+            &spell(15),
+            &pet_low,
+            &SpellModifiers::default(),
+            ON,
+            &pet_ctx
+        ));
+    }
+
+    #[test]
+    fn the_per_level_term_follows_the_weapon_skill_swap() {
+        use benilla_formats::{SkillLineCatalog, SpellCatalog};
+        const SPELL: u32 = 701;
+        const WEAPON: u32 = 702;
+        const LINE: u32 = 65;
+        const WLINE: u32 = 66;
+        const ENTRY: u32 = 500;
+        let strike = || SpellDisplay {
+            id: SPELL,
+            mana_cost: 100,
+            mana_cost_per_level: 2,
+            base_level: 10,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 7,
+            ..Default::default()
+        };
+        let weapon = SpellDisplay {
+            id: WEAPON,
+            attributes: 0x40,
+            equipped_item_class: 2,
+            equipped_item_subclass_mask: 1 << 7,
+            ..Default::default()
+        };
+        let catalog = SpellCatalog::from_displays(
+            [(SPELL, strike()), (WEAPON, weapon)].into_iter().collect(),
+        );
+        let skill = SkillLineCatalog::from_spell_lines([(SPELL, LINE), (WEAPON, WLINE)]);
+        let mut items = Items::default();
+        let mut sword = crate::items::test_template("Sword");
+        sword.class = 2;
+        sword.subclass = 7;
+        items.insert_template(ENTRY, Some(sword));
+        let mut fields = vec![
+            (OBJECT_TYPE, TYPE_PLAYER),
+            (UNIT_LEVEL, 60),
+            (OBJECT_GUID, MY_GUID as u32),
+            (OBJECT_GUID + 1, (MY_GUID >> 32) as u32),
+            (
+                benilla_protocol::field::player_visible_item_entry_field(15),
+                ENTRY,
+            ),
+        ];
+        fields.extend(skill_cell(0, WLINE, 350));
+        fields.extend(skill_cell(1, LINE, 100));
+        let store = ObjectStore(ObjectFields::from_pairs(&fields));
+        let ctx = PowerCostCtx {
+            player: Some(&store),
+            slots: None,
+            bound: None,
+            pet_bar: None,
+            catalog: Some(&catalog),
+            skill_lines: Some(&skill),
+            items: Some(&items),
+        };
+        // Swords 350 over five is 70, not the spell's own line's 100 over five (20).
+        assert_eq!(
+            power_cost(&strike(), &store, &SpellModifiers::default(), &ctx),
+            220
+        );
+        // Without the worn sword's template the spell stays on its own line.
+        let bare = PowerCostCtx { items: None, ..ctx };
+        assert_eq!(
+            power_cost(&strike(), &store, &SpellModifiers::default(), &bare),
+            120
         );
     }
 }

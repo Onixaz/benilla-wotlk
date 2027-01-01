@@ -842,8 +842,8 @@ impl TradeSkillLive<'_, '_> {
         items.template(entry, 0, commands)
     }
 
-    /// The power cost's live inputs at the call: the bar's slots and bindings, the spell catalog
-    /// and the worn items, borrowed together.
+    /// The power cost's live inputs at the call: the player, the bar's slots and bindings, the
+    /// spell catalog, skill lines and worn items, borrowed together.
     pub(crate) fn cost_ctx<'a>(
         &'a self,
         slots: Option<&'a crate::ui_action::ActionSlots>,
@@ -851,10 +851,12 @@ impl TradeSkillLive<'_, '_> {
         pet_bar: Option<&'a crate::ui_pet::PetBar>,
     ) -> crate::spell::usable::PowerCostCtx<'a> {
         crate::spell::usable::PowerCostCtx {
+            player: self.store(),
             slots,
             bound,
             pet_bar,
             catalog: self.spells.as_deref().map(|s| &s.catalog),
+            skill_lines: self.skill_lines.as_deref().map(|s| &*s.catalog),
             items: self.items.as_deref(),
         }
     }

@@ -239,6 +239,8 @@ pub(crate) struct UsableTables<'w> {
     totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
     /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
     sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
+    /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the power cost's spell-rank hop (`0x6dc330`).
+    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
 }
 
 /// Where a walk's reads come from: the update sites' parameters ([`UsableInputs`]) or the view lent
@@ -267,6 +269,8 @@ pub(crate) struct Sources<'a, 'w, 's> {
     pub(crate) rune_costs: Option<&'a crate::ui_rune::RuneCosts>,
     pub(crate) items: Option<&'a Items>,
     pub(crate) commands: Option<&'a NetCommands>,
+    /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the power cost's spell-rank hop (`0x6dc330`).
+    pub(crate) skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     /// `TotemCategory.dbc`, for the token check's tool leg (`0x80923a`).
     pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
     /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
@@ -315,6 +319,8 @@ pub(crate) struct Reads<'a, 'w, 's> {
     /// `autoSelfCast`, for the target leg's fallback to the player.
     auto_self_cast: bool,
     names: Option<&'a crate::names::NameCache>,
+    /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the power cost's spell-rank hop (`0x6dc330`).
+    skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     /// The power cost's live inputs, borrowed once for the walk.
     cost: usable::PowerCostCtx<'a>,
 }
@@ -421,11 +427,14 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             in_arena: self.world.in_arena(),
             auto_self_cast: self.world.auto.self_cast(),
             names: self.world.names.as_deref(),
+            skill_lines: self.skill_lines,
             cost: usable::PowerCostCtx {
+                player: me.map(|(_, s)| s),
                 slots: Some(slots),
                 bound: self.bound,
                 pet_bar: self.pet_bar,
                 catalog: Some(&spells.catalog),
+                skill_lines: self.skill_lines,
                 items: Some(items),
             },
         })
@@ -468,6 +477,7 @@ impl UsableInputs<'_, '_> {
             commands: t.commands.as_deref(),
             tool_categories: t.totem_categories.as_deref().map(|c| &c.0),
             sub_classes: t.sub_classes.as_deref().map(|s| &s.0),
+            skill_lines: t.skill_lines.as_deref().map(|s| &*s.catalog),
         }
         .reads()?;
         Some(f(&reads))
@@ -562,10 +572,12 @@ impl<'a, 'w, 's> Reads<'a, 'w, 's> {
     /// The power cost's live inputs, borrowed for one call.
     fn cost(&self) -> usable::PowerCostCtx<'a> {
         usable::PowerCostCtx {
+            player: self.me.map(|(_, s)| s),
             slots: Some(self.slots),
             bound: self.bound,
             pet_bar: self.pet_bar,
             catalog: Some(&self.spells.catalog),
+            skill_lines: self.skill_lines,
             items: Some(self.items),
         }
     }

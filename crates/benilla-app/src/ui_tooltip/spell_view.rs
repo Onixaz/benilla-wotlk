@@ -178,10 +178,12 @@ pub(crate) fn build_view(
     };
     // The cost's live inputs, borrowed once for every cell and `$`-token cost this view reads.
     let cost_ctx = usable::PowerCostCtx {
+        player: vctx.store,
         slots: vctx.slots,
         bound: vctx.bound,
         pet_bar: vctx.pet_bar,
         catalog: Some(&spells.catalog),
+        skill_lines: vctx.skill_lines,
         items: Some(vctx.items),
     };
     // `$c` reads the view's caster's cost, as the cost cell does (`0x623bb9`).

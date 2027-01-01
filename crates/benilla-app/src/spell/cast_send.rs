@@ -1016,10 +1016,12 @@ impl CastLadder<'_, '_> {
         }
         if let Some(store) = ctx.rel.self_store {
             let cost = super::usable::PowerCostCtx {
+                player: self.own.single().ok().map(|(s, _)| s),
                 slots: self.bar_slots.as_deref(),
                 bound: self.macro_bound.as_deref(),
                 pet_bar: self.pet_bar.as_deref(),
                 catalog: self.spells.as_deref().map(|s| &s.catalog),
+                skill_lines: self.skill_lines.as_deref().map(|s| &*s.catalog),
                 items: Some(&self.items),
             };
             if !super::usable::can_afford(
@@ -1509,10 +1511,12 @@ impl CastLadder<'_, '_> {
             _ => None,
         };
         let cost = super::usable::PowerCostCtx {
+            player: self.own.single().ok().map(|(s, _)| s),
             slots: self.bar_slots.as_deref(),
             bound: self.macro_bound.as_deref(),
             pet_bar: self.pet_bar.as_deref(),
             catalog: self.spells.as_deref().map(|s| &s.catalog),
+            skill_lines: self.skill_lines.as_deref().map(|s| &*s.catalog),
             items: Some(&self.items),
         };
         send_spell_cast(

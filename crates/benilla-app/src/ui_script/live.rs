@@ -430,10 +430,12 @@ impl LiveView<'_, '_> {
     /// bindings, the spell catalog, and the worn items its totem and item legs read.
     pub(crate) fn cost_ctx(&self) -> crate::spell::usable::PowerCostCtx<'_> {
         crate::spell::usable::PowerCostCtx {
+            player: self.me().map(|(_, s)| s),
             slots: self.slots.as_deref(),
             bound: self.bound.as_deref(),
             pet_bar: self.pet_bar.as_deref(),
             catalog: self.spells.as_deref().map(|s| &s.catalog),
+            skill_lines: self.skill_lines.as_deref().map(|l| &*l.catalog),
             items: self.items.as_deref(),
         }
     }
@@ -4216,10 +4218,12 @@ impl LiveState for LiveView<'_, '_> {
         let empty = std::collections::BTreeSet::new();
         let known = self.actions.as_deref().map_or(&empty, |a| &a.spells);
         let cost = crate::spell::usable::PowerCostCtx {
+            player: None,
             slots: self.slots.as_deref(),
             bound: self.bound.as_deref(),
             pet_bar: self.pet_bar.as_deref(),
             catalog: self.spells.as_deref().map(|s| &s.catalog),
+            skill_lines: self.skill_lines.as_deref().map(|l| &*l.catalog),
             items: self.items.as_deref(),
         };
         let waits = self.record_waits.as_deref_mut();
