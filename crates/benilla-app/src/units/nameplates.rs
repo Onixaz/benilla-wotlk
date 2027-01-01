@@ -2205,6 +2205,76 @@ mod tests {
         assert_eq!(first_image_caster(&ordered, effects), Some(0x20));
     }
 
+    /// The unit name off the world looks each unit up by guid (`0x4d4db0`, mask `0x08`): with
+    /// follow on (`0x72a00d`) an image in view is named as its applied aura-279 caster in view
+    /// (`0x72a16c`, follow off there: no realm), with follow off by its own name; an unnamed
+    /// unit reads the unit name's text (`0x72a267`).
+    #[test]
+    fn the_world_unit_name_follows_an_image_to_its_caster_by_guid() {
+        use benilla_protocol::field::FIELD_OBJECT_TYPE;
+        const IMAGE_SPELL: u32 = 58836;
+        const IMAGE: u64 = 0x32;
+        const MAGE: u64 = 0x34;
+        const NAMELESS: u64 = 0x35;
+        let mut world = World::new();
+        world.init_resource::<benilla_session::net::GuidIndex>();
+        let mut names = crate::units::names::NameCache::default();
+        names.insert_player(MAGE, "Khadgar".into(), None);
+        names.set_player_realm(MAGE, "Dalaran".into());
+        names.insert_player(IMAGE, "Image".into(), None);
+        world.insert_resource(names);
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        world.insert_resource(benilla_session::net::NetCommands(tx));
+        world.insert_resource(crate::windows::action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                [(
+                    IMAGE_SPELL,
+                    benilla_formats::SpellDisplay {
+                        effect_apply_aura: [AURA_INITIALIZE_IMAGES, 0, 0],
+                        ..Default::default()
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            ),
+            ..crate::windows::action::Spells::empty_for_tests()
+        });
+        let player = || {
+            benilla_session::net::ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[(
+                FIELD_OBJECT_TYPE,
+                0x19,
+            )]))
+        };
+        let mage = world.spawn(player()).id();
+        let image = world
+            .spawn((
+                player(),
+                crate::units::unit_auras::UnitAuras::of(MAGE, &[(0, IMAGE_SPELL, 0x1)]),
+            ))
+            .id();
+        let nameless = world.spawn(player()).id();
+        {
+            let mut index = world.resource_mut::<benilla_session::net::GuidIndex>();
+            index.0.insert(MAGE, mage);
+            index.0.insert(IMAGE, image);
+            index.0.insert(NAMELESS, nameless);
+        }
+        let vm = benilla_ui::script::UiScript::new().expect("VM");
+        vm.run("UNKNOWNOBJECT = ''").unwrap();
+        assert_eq!(world_unit_text_in(&world, &vm, IMAGE, true), "Khadgar");
+        assert_eq!(world_unit_text_in(&world, &vm, IMAGE, false), "Image");
+        assert_eq!(world_unit_text_in(&world, &vm, MAGE, true), "Khadgar");
+        assert_eq!(
+            world_unit_text_in(&world, &vm, NAMELESS, true),
+            "Unknown Being"
+        );
+        // The found-unit form names the same.
+        assert_eq!(
+            world_unit_text_of(&world, &vm, image, IMAGE, true),
+            "Khadgar"
+        );
+    }
+
     /// The plate's caster cache walks a unit's auras again only when its aura packets or the
     /// spell table move, and [`first_image_caster`] reads the walk's first without collecting.
     #[test]

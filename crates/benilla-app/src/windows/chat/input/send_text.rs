@@ -273,10 +273,17 @@ mod tests {
         }
         let vm = UiScript::new().expect("VM");
         let names = |vm: &UiScript| {
-            (
+            let token = (
                 unit_name(&world, vm, unit, UNIT),
                 unit_name(&world, vm, image, IMAGE),
-            )
+            );
+            // The by-guid form the other callers read names each the same.
+            let by_guid = (
+                crate::units::nameplates::world_unit_text_in(&world, vm, UNIT, true),
+                crate::units::nameplates::world_unit_text_in(&world, vm, IMAGE, true),
+            );
+            assert_eq!(by_guid, token);
+            token
         };
         vm.run("UNKNOWNOBJECT = ''").unwrap();
         assert_eq!(
@@ -349,7 +356,12 @@ mod tests {
                 .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(IMAGE, image);
-            unit_name(&world, &vm, image, IMAGE)
+            let token = unit_name(&world, &vm, image, IMAGE);
+            assert_eq!(
+                crate::units::nameplates::world_unit_text_in(&world, &vm, IMAGE, true),
+                token
+            );
+            token
         };
         assert_eq!(name_by(MAGE), "Khadgar-Dalaran");
         assert_eq!(name_by(go), "Ritual Brazier");
