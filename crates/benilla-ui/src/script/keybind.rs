@@ -1590,7 +1590,7 @@ mod addon_persistence_tests {
             SetBinding("F", "JUMP", "0x2")
             SetBinding("G", "JUMP", 4294967298)
             SetBinding("H", "JUMP", 0/0)
-            SetBindingClick("J", "SomeButton", "0x2")
+            SetBindingClick("J", "SomeButton", nil, "0x2")
             "#,
         )
         .unwrap();
