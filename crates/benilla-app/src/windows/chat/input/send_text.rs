@@ -101,13 +101,13 @@ fn token_name(world: &World, vm: &UiScript, guid: u64, missing: &str) -> String 
         .then(|| world.get_resource::<benilla_session::net::GuidIndex>())
         .flatten()
         .and_then(|i| i.0.get(&guid).copied())
-        .is_some_and(|e| {
+        .filter(|&e| {
             world
                 .get::<benilla_session::net::ObjectStore>(e)
                 .is_some_and(benilla_session::net::ObjectStore::is_unit)
         });
-    if in_view {
-        return unit_name(world, vm, guid);
+    if let Some(unit) = in_view {
+        return unit_name(world, vm, unit, guid);
     }
     let names = world.get_resource::<crate::units::names::NameCache>();
     (guid != 0 && benilla_protocol::guid::is_player(guid))
@@ -120,8 +120,8 @@ fn token_name(world: &World, vm: &UiScript, guid: u64, missing: &str) -> String 
 /// A token's unit in view, named by the unit name with `follow` on (`0x577dd5` -> `0x72a000`): an
 /// image-aura holder by its caster, one out of view by guid (`0x72a18a` -> `0x74d750`); else its
 /// own name, asked on a miss, and meanwhile the texts for a name it lacks off the calling VM.
-fn unit_name(world: &World, vm: &UiScript, guid: u64) -> String {
-    crate::units::nameplates::world_unit_text_in(world, vm, guid, true)
+fn unit_name(world: &World, vm: &UiScript, unit: Entity, guid: u64) -> String {
+    crate::units::nameplates::world_unit_text_of(world, vm, unit, guid, true)
 }
 
 /// The global string `key` off the calling VM; "" when unset.
@@ -272,7 +272,12 @@ mod tests {
             index.0.insert(IMAGE, image);
         }
         let vm = UiScript::new().expect("VM");
-        let names = |vm: &UiScript| (unit_name(&world, vm, UNIT), unit_name(&world, vm, IMAGE));
+        let names = |vm: &UiScript| {
+            (
+                unit_name(&world, vm, unit, UNIT),
+                unit_name(&world, vm, image, IMAGE),
+            )
+        };
         vm.run("UNKNOWNOBJECT = ''").unwrap();
         assert_eq!(
             names(&vm),
@@ -344,7 +349,7 @@ mod tests {
                 .resource_mut::<benilla_session::net::GuidIndex>()
                 .0
                 .insert(IMAGE, image);
-            unit_name(&world, &vm, IMAGE)
+            unit_name(&world, &vm, image, IMAGE)
         };
         assert_eq!(name_by(MAGE), "Khadgar-Dalaran");
         assert_eq!(name_by(go), "Ritual Brazier");

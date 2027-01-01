@@ -237,7 +237,9 @@ pub(crate) fn resolve_unit_name<'s, 'a>(
 }
 
 /// The first of [`image_casters`], walked without collecting: the caster `0x72a000`'s follow
-/// reads (`0x72a043`-`0x72a0cc`).
+/// reads (`0x72a043`-`0x72a0cc`). Marked inline: each caller's own walk was inlined before they
+/// shared this one.
+#[inline]
 fn first_image_caster(
     auras: &crate::units::unit_auras::UnitAuras,
     effect_auras: impl Fn(u32) -> Option<[u32; 3]>,
@@ -275,6 +277,39 @@ pub(crate) fn named_by_unit_walk(guid: u64) -> bool {
 /// the name cache.
 pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> UnitName<'_> {
     let index = world.get_resource::<benilla_session::net::GuidIndex>();
+    world_unit_name_by(world, guid, follow, |g| {
+        index.and_then(|i| i.0.get(&g)).copied()
+    })
+}
+
+/// [`world_unit_name`] of a unit its caller has already found in view: `unit` is `guid`'s object,
+/// and any other guid (an image's caster) is looked up through the object manager only when the
+/// walk reads it.
+pub(crate) fn world_unit_name_of(
+    world: &World,
+    unit: Entity,
+    guid: u64,
+    follow: bool,
+) -> UnitName<'_> {
+    world_unit_name_by(world, guid, follow, |g| {
+        if g == guid {
+            Some(unit)
+        } else {
+            world
+                .get_resource::<benilla_session::net::GuidIndex>()
+                .and_then(|i| i.0.get(&g))
+                .copied()
+        }
+    })
+}
+
+/// [`world_unit_name`] over `entity`, each guid's object in view.
+fn world_unit_name_by(
+    world: &World,
+    guid: u64,
+    follow: bool,
+    entity: impl Fn(u64) -> Option<Entity> + Copy,
+) -> UnitName<'_> {
     let spells = world.get_resource::<crate::windows::action::Spells>();
     let Some((names, net)) = world
         .get_resource::<crate::units::names::NameCache>()
@@ -285,16 +320,8 @@ pub(crate) fn world_unit_name(world: &World, guid: u64, follow: bool) -> UnitNam
     resolve_unit_name(
         guid,
         follow,
-        |g| {
-            index
-                .and_then(|i| i.0.get(&g))
-                .and_then(|&e| world.get::<benilla_session::net::ObjectStore>(e))
-        },
-        |g| {
-            index
-                .and_then(|i| i.0.get(&g))
-                .and_then(|&e| world.get::<crate::units::unit_auras::UnitAuras>(e))
-        },
+        |g| entity(g).and_then(|e| world.get::<benilla_session::net::ObjectStore>(e)),
+        |g| entity(g).and_then(|e| world.get::<crate::units::unit_auras::UnitAuras>(e)),
         effect_auras(spells),
         names,
         world.get_resource::<crate::game_world::go_templates::GameObjectTemplates>(),
@@ -321,6 +348,18 @@ pub(crate) fn world_unit_text_in(
     follow: bool,
 ) -> String {
     world_unit_name(world, guid, follow).text(|| script.unknown_being(), || script.unknown_object())
+}
+
+/// [`world_unit_text_in`] of a unit its caller has already found in view ([`world_unit_name_of`]).
+pub(crate) fn world_unit_text_of(
+    world: &World,
+    script: &benilla_ui::script::UiScript,
+    unit: Entity,
+    guid: u64,
+    follow: bool,
+) -> String {
+    world_unit_name_of(world, unit, guid, follow)
+        .text(|| script.unknown_being(), || script.unknown_object())
 }
 
 /// Each named unit's [`image_casters`], re-walked only when its aura packets or the spell table
