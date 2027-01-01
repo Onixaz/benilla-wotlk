@@ -389,7 +389,7 @@ impl AuctionLookups<'_, '_> {
             template.map_or(0, |t| t.display_info_id),
         );
         let link = name.as_ref().map(|n| {
-            crate::ui_items::item_link_full(
+            benilla_ui::frames::items::item_link_full(
                 w.item_entry,
                 &benilla_ui::script::ItemLinkFields {
                     enchant: w.enchants[0].id as i32,

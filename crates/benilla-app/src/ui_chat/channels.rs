@@ -14,7 +14,8 @@ use benilla_formats::ChatChannelsCatalog;
 use crate::area::AreaTableRes;
 use benilla_session::net::NetCommands;
 
-use super::edit::{ChannelState, SlotState};
+use super::edit::ChannelState;
+use benilla_ui::frames::chat::edit::SlotState;
 
 /// `AreaTable.dbc` flag `0x08`, the walk's city gate, set on the six capitals; vmangos names it
 /// `AREA_FLAG_SLAVE_CAPITAL`, "Allow trade channel" (`DBCEnums.h:58`).

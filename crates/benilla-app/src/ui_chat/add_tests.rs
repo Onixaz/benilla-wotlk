@@ -6,8 +6,8 @@ use bevy::prelude::*;
 
 use benilla_ui::script::UiScript;
 
-use super::event::{ChatEvent, ChatEventKind};
 use super::feed::{add, enter_world, ChatLine};
+use benilla_ui::frames::chat::event::{ChatEvent, ChatEventKind};
 
 const ANN: u64 = 0x11;
 
@@ -210,14 +210,16 @@ fn the_log_line_is_the_add_s_own_composition() {
         ..Default::default()
     };
     assert_eq!(
-        super::frames::log_line(&say, ChatEventKind::Say, Some(7), &strings).unwrap(),
+        benilla_ui::frames::chat::frames::log_line(&say, ChatEventKind::Say, Some(7), &strings)
+            .unwrap(),
         "Ann says: [Orcish] buy Linen Cloth at 50% | cheap"
     );
     // The player's own default (Orcish for a Horde race) and no active player print no header
     // (`0x50abb7`-`0x50abc9`).
     for default in [Some(1), None] {
         assert_eq!(
-            super::frames::log_line(&say, ChatEventKind::Say, default, &strings).unwrap(),
+            benilla_ui::frames::chat::frames::log_line(&say, ChatEventKind::Say, default, &strings)
+                .unwrap(),
             "Ann says: buy Linen Cloth at 50% | cheap",
             "{default:?}"
         );
@@ -230,7 +232,13 @@ fn the_log_line_is_the_add_s_own_composition() {
         ..Default::default()
     };
     assert_eq!(
-        super::frames::log_line(&channel, ChatEventKind::Channel, Some(7), &strings).unwrap(),
+        benilla_ui::frames::chat::frames::log_line(
+            &channel,
+            ChatEventKind::Channel,
+            Some(7),
+            &strings
+        )
+        .unwrap(),
         "[2. Trade] Ann: lfg"
     );
     // A monster line's own `%s` is the name's slot: not doubled, filled at the write.
@@ -241,7 +249,13 @@ fn the_log_line_is_the_add_s_own_composition() {
         ..Default::default()
     };
     assert_eq!(
-        super::frames::log_line(&monster, ChatEventKind::MonsterSay, Some(7), &strings).unwrap(),
+        benilla_ui::frames::chat::frames::log_line(
+            &monster,
+            ChatEventKind::MonsterSay,
+            Some(7),
+            &strings
+        )
+        .unwrap(),
         "Hogger says: Hogger attacks!"
     );
     let joined = ChatEvent {
@@ -252,7 +266,13 @@ fn the_log_line_is_the_add_s_own_composition() {
         ..Default::default()
     };
     assert_eq!(
-        super::frames::log_line(&joined, ChatEventKind::ChannelNotice, Some(7), &strings).unwrap(),
+        benilla_ui::frames::chat::frames::log_line(
+            &joined,
+            ChatEventKind::ChannelNotice,
+            Some(7),
+            &strings
+        )
+        .unwrap(),
         "Joined Channel: 1 [1. General]"
     );
 }
@@ -436,7 +456,8 @@ fn a_line_names_its_language_off_its_record() {
         ..Default::default()
     };
     assert_eq!(
-        super::frames::log_line(&event, ChatEventKind::Say, Some(7), &strings).unwrap(),
+        benilla_ui::frames::chat::frames::log_line(&event, ChatEventKind::Say, Some(7), &strings)
+            .unwrap(),
         "Ann says: [Draenei] hi"
     );
 }
@@ -780,8 +801,8 @@ fn a_composed_line_takes_the_quest_colour_the_spam_filter_and_the_mask() {
 /// (`0x523b52`), a whisper 7, never the foreign 8 (`0x50bfc7`), arena points `0x32` (`0x6d0ff4`).
 #[test]
 fn a_composed_kind_hands_the_add_its_3_3_5a_type() {
-    use super::event::wotlk_type_of_kind as of;
     use benilla_protocol::messages::wotlk_chat_type as w;
+    use benilla_ui::frames::chat::event::wotlk_type_of_kind as of;
     assert_eq!(of(ChatEventKind::System), Some(w::SYSTEM));
     assert_eq!(of(ChatEventKind::Loot), Some(w::LOOT));
     assert_eq!(of(ChatEventKind::Whisper), Some(w::WHISPER));

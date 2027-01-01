@@ -205,7 +205,9 @@ mod net {
         // Logged: the server's inputs (combat, resting, account level) are invisible from here.
         info!("logout: server answered reason={reason} instant={instant}");
         if reason != 0 {
-            ui.line(crate::ui_action::UiError::key(LOGOUT_FAILED_KEY));
+            ui.line(benilla_ui::frames::action::errors::UiError::key(
+                LOGOUT_FAILED_KEY,
+            ));
             ui.world(clear_pending);
         } else if !instant {
             let event = if state.quitting {

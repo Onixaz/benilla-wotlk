@@ -347,7 +347,7 @@ pub(crate) fn enter(world: &mut World, target: u64, queue_ranged: bool) {
 fn refuse_locked_out(mut ui: ResMut<UiEvents>) {
     crate::ui_action::signals::SignalSink::line(
         &mut *ui,
-        crate::ui_action::UiError::key("ERR_CLIENT_LOCKED_OUT"),
+        benilla_ui::frames::action::errors::UiError::key("ERR_CLIENT_LOCKED_OUT"),
     );
 }
 

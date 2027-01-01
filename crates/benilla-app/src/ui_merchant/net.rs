@@ -93,7 +93,11 @@ fn on_buy_failed(In(ev): In<SessionEvent>, world: &mut World) {
         super::buy_error_key(reason),
         world.get_resource_mut::<crate::ui_script::live::UiEvents>(),
     ) {
-        crate::ui_action::show_in_turn(&mut ui, "ui_merchant", crate::ui_action::UiError::key(key));
+        crate::ui_action::show_in_turn(
+            &mut ui,
+            "ui_merchant",
+            benilla_ui::frames::action::errors::UiError::key(key),
+        );
     }
 }
 
@@ -105,7 +109,7 @@ fn on_sell_failed(In(ev): In<SessionEvent>, mut ui: ResMut<crate::ui_script::liv
             crate::ui_action::show_in_turn(
                 &mut ui,
                 "ui_merchant",
-                crate::ui_action::UiError::key(key),
+                benilla_ui::frames::action::errors::UiError::key(key),
             );
         }
     }

@@ -172,8 +172,9 @@ fn pre_resolved_lines_land_on_the_errors_frame_in_the_arms_colour() {
 /// spell, so only the caster differs.
 #[test]
 fn a_pets_refused_cast_writes_no_combat_log_line() {
-    use crate::ui_action::{Caster, Spells};
+    use crate::ui_action::Spells;
     use benilla_formats::{SpellCatalog, SpellDisplay};
+    use benilla_ui::frames::action::errors::Caster;
 
     const GROWL: u32 = 2649;
 
@@ -227,8 +228,8 @@ fn a_pets_refused_cast_writes_no_combat_log_line() {
 /// no combat log line: the player's handler sets its shown flag (`0x808537`).
 #[test]
 fn a_custom_refusal_shows_its_row_and_is_not_logged() {
-    use crate::ui_action::cast_fail::CUSTOM_ERROR;
     use crate::ui_action::Spells;
+    use benilla_ui::frames::action::cast_fail::CUSTOM_ERROR;
 
     const FIRE_NOVA: u32 = 61657;
 
@@ -285,8 +286,9 @@ fn a_custom_refusal_shows_its_row_and_is_not_logged() {
 /// `MIN_SKILL` (wire 150) the skill line and the value; the pet's table fills neither.
 #[test]
 fn need_more_items_and_min_skill_fill_both_argument_words() {
-    use crate::ui_action::{Caster, Spells};
+    use crate::ui_action::Spells;
     use benilla_formats::{SkillLineCatalog, SkillLineInfo};
+    use benilla_ui::frames::action::errors::Caster;
 
     const PROSPECTING: u32 = 31252;
     const COPPER_ORE: u32 = 2770;

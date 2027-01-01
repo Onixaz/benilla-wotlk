@@ -2,7 +2,7 @@
 
 use super::drain::{item_action_route, ItemRoute};
 use crate::items::test_template;
-use crate::ui_items::ItemSearch;
+use benilla_ui::frames::items::ItemSearch;
 
 // `(bag_index, slot, instance guid)`, as the walk returns it.
 const WORN_AT: (u8, u8, u64) = (255, 13, 0xE1); // the trinket-1 doll slot

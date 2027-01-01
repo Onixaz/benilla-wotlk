@@ -1389,7 +1389,7 @@ impl crate::ui_action::signals::SignalSink for StepSink<'_> {
         crate::ui_action::signals::SignalSink::sound(self.0, kit);
     }
 
-    fn line(&mut self, line: crate::ui_action::UiError) {
+    fn line(&mut self, line: benilla_ui::frames::action::errors::UiError) {
         self.0
             .write(move |script| crate::ui_action::signals::SignalSink::line(script, line));
     }

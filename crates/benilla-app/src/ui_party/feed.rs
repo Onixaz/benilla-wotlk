@@ -684,7 +684,9 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                     .as_deref()
                     .is_some_and(|me| me.eq_ignore_ascii_case(&name))
                 {
-                    ui_errors.line(crate::ui_action::UiError::key("ERR_INVITE_SELF"));
+                    ui_errors.line(benilla_ui::frames::action::errors::UiError::key(
+                        "ERR_INVITE_SELF",
+                    ));
                     continue;
                 }
                 let _ = commands.0.send(ClientCommand::GroupInvite { name, flags });
@@ -726,7 +728,7 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                     Some(m) => {
                         let guid = loot_master(&group, self_guid, &names, &players, &marked, m);
                         if guid == 0 {
-                            ui_errors.line(crate::ui_action::UiError::s(
+                            ui_errors.line(benilla_ui::frames::action::errors::UiError::s(
                                 "ERR_TARGET_NOT_IN_GROUP_S",
                                 m.name.clone(),
                             ));
@@ -759,7 +761,9 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                         group.in_party_or_raid(self_guid, guid) || group.is_member_or_pet(guid);
                     if !member {
                         let Some(store) = marked.store(guid) else {
-                            ui_errors.line(crate::ui_action::UiError::key("ERR_GENERIC_NO_TARGET"));
+                            ui_errors.line(benilla_ui::frames::action::errors::UiError::key(
+                                "ERR_GENERIC_NO_TARGET",
+                            ));
                             continue;
                         };
                         let own = marked.me.iter().next();
@@ -778,8 +782,9 @@ fn apply_party_request(In(req): In<PartyRequest>, p: PartyDrain) {
                                 true,
                             )
                         {
-                            ui_errors
-                                .line(crate::ui_action::UiError::key("ERR_INVALID_RAID_TARGET"));
+                            ui_errors.line(benilla_ui::frames::action::errors::UiError::key(
+                                "ERR_INVALID_RAID_TARGET",
+                            ));
                             continue;
                         }
                     }
@@ -1165,7 +1170,7 @@ fn set_test_subgroup(group: &mut GroupState, self_guid: Option<u64>, index: u32,
 pub(crate) fn synthetic_roster(
     group: &mut GroupState,
     player_xy: Option<(f32, f32)>,
-) -> Vec<crate::ui_action::UiError> {
+) -> Vec<benilla_ui::frames::action::errors::UiError> {
     let members = vec![
         GroupMemberEntry {
             name: "Alice".into(),
@@ -1252,7 +1257,7 @@ pub(crate) fn synthetic_raid(
     group: &mut GroupState,
     names: &mut NameCache,
     self_guid: Option<u64>,
-) -> Vec<crate::ui_action::UiError> {
+) -> Vec<benilla_ui::frames::action::errors::UiError> {
     // (name, class id, race id) as `ChrClasses`/`ChrRaces` ids: eight classes, so every
     // `RAID_CLASS_COLORS` colour shows; the races are cosmetic.
     const ROSTER: [(&str, u8, u8); 24] = [

@@ -8,13 +8,13 @@
 /// A result's key, total: [`inventory_error_key`], with a result that shows nothing as the empty
 /// key the error sink drops. It takes the whole `u32` the auction and mail results carry
 /// (`0x5a03df`, `0x5718e0`).
-pub(crate) fn equip_error_key(result: u32) -> &'static str {
+pub fn equip_error_key(result: u32) -> &'static str {
     inventory_error_key(result).unwrap_or("")
 }
 
 /// An `InventoryResult`'s key in 12340's table (`0x753bb0`): `None` for the results it maps to id
 /// `0x2da`, one past the catalog, which shows nothing (`0x5216fc`); `ERR_BAG_FULL` past 91.
-pub(crate) fn inventory_error_key(result: u32) -> Option<&'static str> {
+pub fn inventory_error_key(result: u32) -> Option<&'static str> {
     Some(match result {
         0 | 81 | 83 => return None,
         1 => "ERR_CANT_EQUIP_LEVEL_I",
@@ -103,7 +103,7 @@ pub(crate) fn inventory_error_key(result: u32) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{equip_error_key, inventory_error_key};
+    use crate::frames::items::equip_error::{equip_error_key, inventory_error_key};
 
     /// The low band: level, the stun and death pair, "right now", the bag error and a full pack.
     #[test]
@@ -222,7 +222,7 @@ mod tests {
         let src = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .expect("GlobalStrings.lua in the chain");
-        let s = benilla_ui::script::UiScript::new().expect("VM");
+        let s = crate::script::UiScript::new().expect("VM");
         s.run(&String::from_utf8_lossy(&src)).expect("runs clean");
         let g = |key: &str| s.lua().globals().get::<String>(key).ok();
 

@@ -1990,11 +1990,11 @@ fn send_spell_cast(
                     store,
                     items,
                     |id| {
-                        crate::ui_items::count_of(
+                        benilla_ui::frames::items::count_of(
                             &store.0,
                             objects,
                             id,
-                            crate::ui_items::InventoryScope::CARRIED,
+                            benilla_ui::frames::items::InventoryScope::CARRIED,
                         ) > 0
                     },
                     sub_classes,
@@ -7124,9 +7124,9 @@ mod tests {
         let refused = crate::ui_action::take_refusals(&mut world);
         assert_eq!(sent.len() + refused.len(), 1, "{sent:?} {refused:?}");
         assert!(!world.resource::<crate::spell::SpellTargeting>().active());
-        refused
-            .first()
-            .map(|fail| crate::ui_action::cast_fail::CAST_FAIL_KEYS[usize::from(fail.reason)])
+        refused.first().map(|fail| {
+            benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS[usize::from(fail.reason)]
+        })
     }
 
     /// An enchant of `effect` for items of level `base` to `max`.
@@ -7259,7 +7259,9 @@ mod tests {
             let refused = crate::ui_action::take_refusals(&mut world);
             let keys: Vec<_> = refused
                 .iter()
-                .map(|f| crate::ui_action::cast_fail::CAST_FAIL_KEYS[usize::from(f.reason)])
+                .map(|f| {
+                    benilla_ui::frames::action::cast_fail::CAST_FAIL_KEYS[usize::from(f.reason)]
+                })
                 .collect();
             assert_eq!(
                 keys,

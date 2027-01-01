@@ -31,7 +31,8 @@ use benilla_formats::GameTipsCatalog;
 use benilla_ui::script::{JustifyH, JustifyV, Outline, TextWrap};
 
 use crate::ui_pass::UiQuad;
-use crate::ui_text::{layout_text_quads, FontSpec, Justify, TextSeat, UiFontAtlas};
+use crate::ui_text::{layout_text_quads, Justify, TextSeat, UiFontAtlas};
+use benilla_ui::text::layout::FontSpec;
 
 /// The wrap width's numerator and the reference width: `a · 1024` (`0x40abc2`), then
 /// `515 /` that (`0x40abcb`), giving `515 / (a · 1024)` of the window width (`0x40abbd`-`0x40abd4`).

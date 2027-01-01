@@ -838,7 +838,7 @@ fn refuse_casts(
                 return;
             };
             for (&(cast, reason), target) in refused.iter().zip(targets) {
-                let reason = reason.unwrap_or(crate::ui_action::cast_fail::DONT_REPORT);
+                let reason = reason.unwrap_or(benilla_ui::frames::action::cast_fail::DONT_REPORT);
                 let gate = crate::spell::finishes_for(active, controlled, Some(cast.caster));
                 let tail = crate::ui_cast::RefusalTail {
                     caster: cast.caster,

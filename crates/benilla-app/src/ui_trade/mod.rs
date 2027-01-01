@@ -432,9 +432,9 @@ pub(crate) fn unit_name_line(
     names: Option<&NameCache>,
     go_templates: Option<&crate::go_templates::GameObjectTemplates>,
     commands: &NetCommands,
-) -> crate::ui_action::UiError {
+) -> benilla_ui::frames::action::errors::UiError {
     use crate::nameplates::UnitName;
-    use crate::ui_action::{FillArg, UiError};
+    use benilla_ui::frames::action::errors::{FillArg, UiError};
     let name = names.map_or(UnitName::Own(None), |n| {
         crate::nameplates::resolve_unit_name(
             who,
@@ -698,7 +698,7 @@ pub(crate) fn run_request(world: &mut World, request: TradeRequest) {
             slot,
             guid,
         }) => {
-            let Some((wire_bag, wire_slot)) = crate::ui_items::wire_pos(bag, slot) else {
+            let Some((wire_bag, wire_slot)) = benilla_ui::frames::items::wire_pos(bag, slot) else {
                 info!(target: "trade", "set item: slot {id} <- bag {bag}/{slot} has no wire position — dropped");
                 return;
             };
@@ -751,7 +751,8 @@ fn frame_ms(world: &World) -> u32 {
 
 /// `InitiateTrade`'s body past its token (`0x522638`-`0x5226e5`), then the request (`0x703cf0`).
 fn initiate_trade(world: &mut World, target: u64, net: &NetCommands) {
-    use crate::ui_action::{show_in_turn, UiError};
+    use crate::ui_action::show_in_turn;
+    use benilla_ui::frames::action::errors::UiError;
     // Our player by the active player's guid, and the target as a held player (`0x52264b`, `0x522660`): either missing answers nothing (`0x52266d`, `0x522671`).
     let Some(me) = world
         .get_resource::<benilla_session::net::SelfGuid>()
@@ -822,7 +823,8 @@ fn send_initiate_trade_with_net(
     use_cursor: bool,
     net: &NetCommands,
 ) {
-    use crate::ui_action::{show_in_turn, UiError};
+    use crate::ui_action::show_in_turn;
+    use benilla_ui::frames::action::errors::UiError;
     let now = frame_ms(world);
     // A trade already pending or open shows its line (`0x703cf3`, `0x703d08`).
     if world.get_resource_or_init::<TradeSession>().target_set() {

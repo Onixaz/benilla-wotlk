@@ -129,7 +129,7 @@ fn on_corpse_not_in_instance(
     if let SessionEvent::CorpseNotInInstance = ev {
         crate::ui_action::signals::SignalSink::line(
             &mut *ui,
-            crate::ui_action::UiError::key("ERR_CORPSE_IS_NOT_IN_INSTANCE"),
+            benilla_ui::frames::action::errors::UiError::key("ERR_CORPSE_IS_NOT_IN_INSTANCE"),
         );
     }
 }
@@ -415,7 +415,7 @@ fn death_release_loc(map: i32, position: [f32; 3], ghost: Option<bool>, death_ne
 fn durability_damage_death(log: &mut crate::ui_script::live::UiEvents) {
     use crate::ui_chat::combat;
     log.push_combat(combat::ready(
-        crate::ui_chat::ChatEventKind::CombatMiscInfo,
+        benilla_ui::frames::chat::event::ChatEventKind::CombatMiscInfo,
         combat::DURABILITYDAMAGE_DEATH,
         combat::Fills::default(),
     ));

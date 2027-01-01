@@ -32,13 +32,14 @@ use benilla_ui::script::{JustifyH, JustifyV, Outline, UiScript};
 
 use crate::entities::mount::MountChild;
 use crate::entities::{AttachPoints, VisualAttached, ATTACH_OVERHEAD, ATTACH_OVERHEAD_MOUNTED};
-use crate::ui_chat::{type_color, ChatEventKind};
 use crate::ui_pass::{overlay_z, UiQuad, UiQuadAppend, UiQuads, UvRect};
-use crate::ui_text::{layout_text_quads, measure_text, FontSpec, Justify, TextSeat, UiFontAtlas};
+use crate::ui_text::{layout_text_quads, measure_text, Justify, TextSeat, UiFontAtlas};
 use crate::vehicle::{Passenger, UnitPlaces};
 use crate::vplates::{device_snap, gx_px, plate_basis, text_px, VPlates};
 use benilla_assets::{AssetSet, WorldAssets};
 use benilla_session::net::{Guid, NetEntity, SelfGuid, SelfPlayer};
+use benilla_ui::frames::chat::event::{type_color, ChatEventKind};
+use benilla_ui::text::layout::FontSpec;
 use benilla_world::view::WorldCamera;
 
 /// The two bubble CVars (`0x51e16a`, `0x51e192`), booting at the reference's defaults, both on.
@@ -98,7 +99,7 @@ fn level_z(rank: usize) -> u64 {
 /// The CVar gating this kind's bubble (the bubble filter `0x720010`: types 2 and 51 read
 /// `chatBubblesParty`, 1, 6, 12 and 14 `chatBubbles`); `None` for a kind that does not bubble.
 fn bubble_cvar(kind: ChatEventKind, cfg: &BubbleConfig) -> Option<bool> {
-    use ChatEventKind as K;
+    use benilla_ui::frames::chat::event::ChatEventKind as K;
     match kind {
         K::Party | K::PartyLeader => Some(cfg.party),
         K::Say | K::Yell | K::MonsterSay | K::MonsterYell => Some(cfg.all),
@@ -818,7 +819,7 @@ mod tests {
     /// Both switches on, since a kind whose switch is off cannot show whether the gate admits it.
     #[test]
     fn the_kind_set_is_the_uncontested_v1() {
-        use ChatEventKind as K;
+        use benilla_ui::frames::chat::event::ChatEventKind as K;
         let on = BubbleConfig {
             all: true,
             party: true,

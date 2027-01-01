@@ -5,12 +5,14 @@ use benilla_protocol::messages::TaxiMask;
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::prelude::*;
 
-use super::routing::{taxi_error_key, TaxiCatalogs};
+use super::routing::TaxiCatalogs;
 use super::TaxiState;
 use crate::net::NetHandlerApp;
-use crate::ui_action::{show_in_turn, UiError};
+use crate::ui_action::show_in_turn;
 use crate::ui_script::live::UiEvents;
 use benilla_session::net::GuidIndex;
+use benilla_ui::frames::action::errors::UiError;
+use benilla_ui::frames::taxi::routing::taxi_error_key;
 
 /// Register the taxi handlers and the session-end listener.
 pub(super) fn register(app: &mut App) {

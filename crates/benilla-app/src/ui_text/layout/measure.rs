@@ -7,11 +7,12 @@ use bevy::math::Rect;
 use benilla_ui::script::{JustifyH, JustifyV, TextWrap};
 
 use super::super::engine::{TextEngine, UiFontAtlas};
-use super::super::markup::{
+use super::{client_step, overflow, Justify, HEIGHT_LIMIT_MIN, WRAP_MIN_WIDTH};
+use benilla_ui::text::layout::wrap::{cut_line, fitting_prefix, greedy_pack_rows, tokenize_words};
+use benilla_ui::text::layout::FontSpec;
+use benilla_ui::text::markup::{
     fontstring_lines, icon_index, icons_of, parse_markup_icons, ColorRun, InlineIcon,
 };
-use super::wrap::{cut_line, fitting_prefix, greedy_pack_rows, tokenize_words};
-use super::{client_step, overflow, FontSpec, Justify, HEIGHT_LIMIT_MIN, WRAP_MIN_WIDTH};
 
 /// A [`FontSpec`] resolved once, so measure and draw agree on face and raster size.
 #[derive(Clone, Copy)]
@@ -31,12 +32,12 @@ pub(super) struct Resolved {
 /// Resolve a spec without touching the caches ([`TextEngine::ensure_metrics`] covers the text).
 pub(super) fn resolve(e: &mut TextEngine, font: &FontSpec) -> Resolved {
     let face = e.face_for(font.path);
-    let ppem = e.ppem(font.height.unwrap_or(super::super::DEFAULT_FONT_SIZE));
+    let ppem = e.ppem(font.height.unwrap_or(benilla_ui::text::DEFAULT_FONT_SIZE));
     Resolved {
         face,
         ppem,
         size: e.logical_size(ppem),
-        radius: super::super::outline::radius_of(font.outline),
+        radius: benilla_ui::text::outline::radius_of(font.outline),
         step_extra: super::step_extra_of(font.outline),
     }
 }
@@ -505,14 +506,14 @@ pub(crate) fn line_origin(
 
 /// The EditBox advance table ([`benilla_ui::script::UiScript::set_editbox_advances`]): the drawn
 /// width at each raw byte boundary of `text`, `len + 1` entries from 0; a char's inner bytes read
-/// as its start. Measured over the drawn string ([`crate::ui_text::markup::visible_map`]), so
+/// as its start. Measured over the drawn string ([`benilla_ui::text::markup::visible_map`]), so
 /// markup costs nothing; measuring the raw string puts the caret right of a shift-clicked link.
 pub(crate) fn line_advances(e: &mut TextEngine, text: &str, font: FontSpec) -> Vec<f32> {
     let mut cum = vec![0.0f32; text.len() + 1];
     if text.is_empty() {
         return cum;
     }
-    let (drawn, bounds) = crate::ui_text::markup::visible_map(text);
+    let (drawn, bounds) = benilla_ui::text::markup::visible_map(text);
     if drawn.is_empty() {
         return cum; // pure markup draws nothing: every boundary sits at x = 0
     }
@@ -592,7 +593,7 @@ fn segment_row_starts(seg: &str, sub: &[Vec<ColorRun>], base: usize, rows: &mut 
     }
     // Rows hold drawn text, but a row start is a raw byte, the space the cursor and
     // [`line_advances`] use: walk drawn bytes and map each start back.
-    let (drawn, bounds) = crate::ui_text::markup::visible_map(seg);
+    let (drawn, bounds) = benilla_ui::text::markup::visible_map(seg);
     let mut p = 0usize; // byte cursor within `drawn`
     for (j, line) in sub.iter().enumerate() {
         if j > 0 {

@@ -95,7 +95,7 @@ fn slot_spell(
     button: &benilla_protocol::messages::ActionButton,
     bound: Option<&crate::ui_macro::MacroBoundSpells>,
 ) -> Option<u32> {
-    use crate::ui_macro::BoundSpell;
+    use benilla_ui::frames::macros::run::BoundSpell;
     match button.kind {
         ACTION_KIND_SPELL => Some(button.action),
         ACTION_KIND_MACRO => match bound?.0.get(&button.action)? {
@@ -145,7 +145,7 @@ fn slot_item(
     button: &benilla_protocol::messages::ActionButton,
     bound: Option<&crate::ui_macro::MacroBoundSpells>,
 ) -> Option<u32> {
-    use crate::ui_macro::BoundSpell;
+    use benilla_ui::frames::macros::run::BoundSpell;
     match button.kind {
         ACTION_KIND_ITEM => Some(button.action),
         ACTION_KIND_MACRO => match bound?.0.get(&button.action)? {
@@ -188,7 +188,7 @@ pub(crate) fn item_count(
     spells: Option<&Spells>,
     item: u32,
 ) -> u32 {
-    use crate::ui_items::{count_of, InventoryScope};
+    use benilla_ui::frames::items::{count_of, InventoryScope};
     let count = count_of(&store.0, objects, item, InventoryScope::CARRIED);
     if count == 0 {
         return 0;
@@ -554,9 +554,10 @@ mod remove_spell_tests {
             );
             world.insert_resource(bar);
             let mut bound = crate::ui_macro::MacroBoundSpells::default();
-            bound
-                .0
-                .insert(1, crate::ui_macro::BoundSpell::Spell(MORTAL_STRIKE));
+            bound.0.insert(
+                1,
+                benilla_ui::frames::macros::run::BoundSpell::Spell(MORTAL_STRIKE),
+            );
             world.insert_resource(bound);
             (world, rx)
         };

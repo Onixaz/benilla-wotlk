@@ -5,11 +5,11 @@
 
 use std::collections::HashMap;
 
-use crate::ui_action::{FillArg, UiError};
 use benilla_protocol::messages::{
     party_operation, party_result, patch_auras, GroupLootInfo, GroupMemberEntry,
     PartyMemberStatsInfo,
 };
+use benilla_ui::frames::action::errors::{FillArg, UiError};
 use bevy::prelude::*;
 
 use crate::ui_script::UiFeed;

@@ -368,7 +368,7 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
                     self.objects,
                     items,
                     commands,
-                    crate::ui_items::InventoryScope::CARRIED,
+                    benilla_ui::frames::items::InventoryScope::CARRIED,
                 )
             })
             .unwrap_or_default();
@@ -598,7 +598,7 @@ impl Reads<'_, '_, '_> {
 
     /// One bar slot's bytes (`0x5aa3b6`'s compute): through its macro or the pet bar, then the walk; a set's slot with `sets_usable` (`0x5a9fe3`).
     pub(crate) fn slot(&self, slot: u8, sets_usable: bool) -> Usable {
-        use crate::ui_macro::BoundSpell;
+        use benilla_ui::frames::macros::run::BoundSpell;
         let Some(button) = self.slots.buttons.get(&slot) else {
             return Usable::default();
         };
@@ -805,7 +805,7 @@ impl Reads<'_, '_, '_> {
     /// A slot's spell and caster for the power pass (`0x5a8d30`): the spell, through a macro or the
     /// pet bar, and the pet's store for a pet spell; an item has none.
     fn slot_power(&self, slot: u8) -> Option<bool> {
-        use crate::ui_macro::BoundSpell;
+        use benilla_ui::frames::macros::run::BoundSpell;
         let button = self.slots.buttons.get(&slot)?;
         let spell = match button.kind {
             ACTION_KIND_SPELL => button.action,
@@ -1556,7 +1556,9 @@ pub(crate) mod tests {
             },
         );
         let mut bound = crate::ui_macro::MacroBoundSpells::default();
-        bound.0.insert(5, crate::ui_macro::BoundSpell::None);
+        bound
+            .0
+            .insert(5, benilla_ui::frames::macros::run::BoundSpell::None);
         world.insert_resource(bound);
         {
             let mut bar = world.resource_mut::<crate::ui_action::ActionSlots>();

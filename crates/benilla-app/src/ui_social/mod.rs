@@ -12,7 +12,6 @@ use bevy::prelude::*;
 pub(crate) mod live;
 mod local_who;
 pub(crate) mod net;
-mod query;
 pub(crate) mod request;
 mod who;
 

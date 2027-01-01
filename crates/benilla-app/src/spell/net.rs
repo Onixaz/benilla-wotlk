@@ -19,9 +19,10 @@ use super::{
     QueuedMeleeSpell,
 };
 use crate::creature_anim::{CastEvent, CastEventKind, Casting, SpellGoTargets};
-use crate::ui_action::{CastRefusals, PlayerActions, Spells, UiError};
+use crate::ui_action::{CastRefusals, PlayerActions, Spells};
 use crate::ui_cast::CastBarEdge;
 use crate::ui_spellbook::LearnedInTab;
+use benilla_ui::frames::action::errors::UiError;
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
 use bevy::ecs::system::SystemParam;

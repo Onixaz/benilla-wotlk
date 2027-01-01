@@ -14,7 +14,8 @@ use bevy::window::{PrimaryWindow, Window};
 
 use super::stats::FrameStats;
 use crate::ui_pass::{UiQuad, UiQuads};
-use crate::ui_text::{layout_text_quads, FontSpec, Justify, UiFontAtlas};
+use crate::ui_text::{layout_text_quads, Justify, UiFontAtlas};
+use benilla_ui::text::layout::FontSpec;
 
 // ---- The quad pill, drawn on the player-UI pass. ---------------------------------------------
 // Client-space sRGB for [`UiQuad::color`]: black alpha 224 fill, gray 235 text, gray 180 dim.

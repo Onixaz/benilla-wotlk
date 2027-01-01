@@ -1,7 +1,7 @@
-use super::event::{default_color, ChatEvent, ChatEventKind as K};
 use super::input::{emote_gate, emote_send_eligible, emote_target, EmoteGate, ParsedChat};
 use super::ChatSink as _;
 use crate::creature_anim::move_flags::MoveFlags;
+use benilla_ui::frames::chat::event::{default_color, ChatEvent, ChatEventKind as K};
 
 thread_local! {
     /// The shipped `GlobalStrings.lua`, run in a VM once per test thread; built lazily, so a
@@ -938,7 +938,7 @@ fn leaving_a_capital_suspends_trade_rather_than_deregistering_it() {
     assert_eq!(channels.number_of("Trade - City"), Some(1));
     assert_eq!(
         channels.slot_state("Trade - City"),
-        Some(super::edit::SlotState::Joined),
+        Some(benilla_ui::frames::chat::edit::SlotState::Joined),
         "and the slot is back to plain joined"
     );
 }
@@ -981,7 +981,7 @@ fn a_renamed_zone_channel_confirms_as_changed_not_joined() {
     );
     assert_eq!(
         channels.slot_state("General - Westfall"),
-        Some(super::edit::SlotState::Joined),
+        Some(benilla_ui::frames::chat::edit::SlotState::Joined),
         "and the confirming notice resolves the state — a second crossing must read as a rename \
          of its own, not as a leftover"
     );
@@ -1107,7 +1107,7 @@ fn every_notice_token_resolves_and_the_tokenless_bytes_stay_silent() {
                 s.lua().globals().get::<String>(key).ok()
             })
         });
-        match super::event::notice_token(byte, None, false) {
+        match benilla_ui::frames::chat::event::notice_token(byte, None, false) {
             Some(token) => assert!(
                 rendered.is_some(),
                 "notice {byte:#04x} has token {token} but CHAT_{token}_NOTICE resolves to nothing"
@@ -1161,7 +1161,9 @@ fn the_log_writes_a_join_and_a_leave_notice_as_the_window_fills_them() {
         e.channel = "1. General - Stormwind City".into();
         e.channel_number = 1;
         e.notice = byte.to_string();
-        let log = with_strings(|get| super::frames::log_line(&e, K::ChannelNotice, Some(7), get));
+        let log = with_strings(|get| {
+            benilla_ui::frames::chat::frames::log_line(&e, K::ChannelNotice, Some(7), get)
+        });
         assert_eq!(log.as_deref(), Some(expected), "notice {byte:#04x}");
     }
     // A token with no string (NOT_IN_LFG has none) still writes its line, the lookup's empty
@@ -1170,7 +1172,9 @@ fn the_log_writes_a_join_and_a_leave_notice_as_the_window_fills_them() {
     e.channel = "6. LookingForGroup".into();
     e.channel_number = 6;
     e.notice = n::NOT_IN_LFG.to_string();
-    let log = with_strings(|get| super::frames::log_line(&e, K::ChannelNotice, Some(7), get));
+    let log = with_strings(|get| {
+        benilla_ui::frames::chat::frames::log_line(&e, K::ChannelNotice, Some(7), get)
+    });
     assert_eq!(log.as_deref(), Some(""));
 }
 
@@ -1180,7 +1184,7 @@ fn every_kind_is_in_all() {
     let _data = benilla_formats::wow_data_or_skip!();
     let mut seen: Vec<&str> = K::ALL
         .iter()
-        .map(|&k| super::event::event_name(k))
+        .map(|&k| benilla_ui::frames::chat::event::event_name(k))
         .collect();
     let before = seen.len();
     seen.sort_unstable();
@@ -2128,7 +2132,7 @@ fn a_speaker_that_cannot_animate_queues_no_talk_gesture() {
 fn every_combat_log_kind_reaches_an_addon() {
     let _data = benilla_formats::wow_data_or_skip!();
     for kind in [K::CombatMiscInfo, K::CombatFactionChange] {
-        let name = super::event::event_name(kind);
+        let name = benilla_ui::frames::chat::event::event_name(kind);
         let mut s = chat_vm();
         let mut windows = super::frames::ChatWindows::default();
         s.run(SPY).unwrap();
@@ -2179,7 +2183,10 @@ fn a_combat_chat_kind_goes_to_the_chat_log() {
         ..Default::default()
     };
     for kind in [K::CombatMiscInfo, K::CombatFactionChange] {
-        let line = format!("a line for {}", super::event::event_name(kind));
+        let line = format!(
+            "a line for {}",
+            benilla_ui::frames::chat::event::event_name(kind)
+        );
         super::frames::route(&mut s, &mut windows, &ChatEvent::text_only(kind, line));
     }
     drop(windows);
@@ -2214,7 +2221,7 @@ fn a_combat_log_line_renders_verbatim() {
             compose(&e, kind, &default_language).as_deref(),
             Some("You hit Kobold Vermin for 5."),
             "{} must render verbatim",
-            super::event::event_name(kind)
+            benilla_ui::frames::chat::event::event_name(kind)
         );
     }
 }
@@ -3088,8 +3095,9 @@ fn a_blood_elf_speaks_orcish_when_no_language_is_named() {
 /// (`0x50d52f`-`0x50d569`).
 #[test]
 fn a_channel_send_carries_the_numbered_slots_name() {
-    use super::edit::{ChannelSlot, ChannelState, SlotState};
+    use super::edit::{ChannelSlot, ChannelState};
     use benilla_session::net::{ChatKind, ClientCommand};
+    use benilla_ui::frames::chat::edit::SlotState;
 
     let (mut world, rx) = send_world(benilla_ui::script::UiScript::new().expect("VM"));
     world.insert_resource(ChannelState {
@@ -3931,10 +3939,13 @@ fn a_server_join_renames_the_zone_slot_by_id_and_an_unasked_one_takes_nothing() 
     let mut moved = you_joined("General - Orgrimmar");
     super::feed::deliver(&mut s, &mut windows, &mut channels, &mut moved);
     assert_eq!(channels.names(), vec![Some("General - Orgrimmar".into())]);
-    assert_eq!(moved.slot_state, Some(super::edit::SlotState::Renamed));
+    assert_eq!(
+        moved.slot_state,
+        Some(benilla_ui::frames::chat::edit::SlotState::Renamed)
+    );
     assert_eq!(
         channels.slot_state("General - Orgrimmar"),
-        Some(super::edit::SlotState::Joined)
+        Some(benilla_ui::frames::chat::edit::SlotState::Joined)
     );
 
     super::feed::deliver(

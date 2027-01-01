@@ -13,6 +13,8 @@ workspace = true
 fixtures = []
 
 [dependencies]
+benilla-formats = { path = "../benilla-formats", default-features = false }
+benilla-protocol = { path = "../benilla-protocol" }
 roxmltree = "0.20"
 # The script host's Lua 5.1; `vendored` builds it from the workspace's `lua-src`.
 mlua = { version = "0.11", features = ["lua51", "vendored"] }

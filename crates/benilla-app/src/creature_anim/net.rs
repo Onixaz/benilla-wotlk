@@ -13,8 +13,8 @@ use super::{
 };
 use crate::net::NetHandlerApp;
 use crate::swing_refusal::SwingRefusalEdge;
-use crate::ui_action::UiError;
 use benilla_session::net::{AiReactionMessage, EmoteKind, EmoteMessage, GuidIndex, SelfGuid};
+use benilla_ui::frames::action::errors::UiError;
 
 /// Register the layer's handlers, from [`super::CreatureAnimPlugin`].
 pub(super) fn register(app: &mut App) {

@@ -91,7 +91,8 @@ impl ScriptSelect<'_, '_> {
                     None => {
                         info!("assist (AssistUnit): \"{token}\" names no held unit");
                         // The miss line shows inside the call (`0x525f87`, `0x525f9c`).
-                        let line = crate::ui_action::UiError::key(unit_miss_key(&token));
+                        let line =
+                            benilla_ui::frames::action::errors::UiError::key(unit_miss_key(&token));
                         ui.write(move |s| crate::ui_action::signals::SignalSink::line(s, line));
                     }
                 }
@@ -979,12 +980,12 @@ mod tests {
         };
         let sounds = heard;
         // The lines shown in the call.
-        let errors = |world: &mut World| -> Vec<crate::ui_action::UiError> {
+        let errors = |world: &mut World| -> Vec<benilla_ui::frames::action::errors::UiError> {
             world
                 .non_send_resource_mut::<UiScript>()
                 .take_shown_keys()
                 .into_iter()
-                .map(crate::ui_action::UiError::key)
+                .map(benilla_ui::frames::action::errors::UiError::key)
                 .collect()
         };
 
@@ -1006,20 +1007,26 @@ mod tests {
         );
         assert_eq!(
             errors(&mut world),
-            vec![crate::ui_action::UiError::key("ERR_GENERIC_NO_TARGET")]
+            vec![benilla_ui::frames::action::errors::UiError::key(
+                "ERR_GENERIC_NO_TARGET"
+            )]
         );
         for lua in [r#"AssistUnit("party1")"#, r#"AssistUnit("nosuchunit")"#] {
             assert_eq!(run(&mut world, lua), (None, Some(MEMBER)), "{lua}");
             assert_eq!(
                 errors(&mut world),
-                vec![crate::ui_action::UiError::key("ERR_UNIT_NOT_FOUND")],
+                vec![benilla_ui::frames::action::errors::UiError::key(
+                    "ERR_UNIT_NOT_FOUND"
+                )],
                 "{lua}"
             );
         }
         assert_eq!(run(&mut world, "AssistUnit()"), (None, Some(MEMBER)));
         assert_eq!(
             errors(&mut world),
-            vec![crate::ui_action::UiError::key("ERR_GENERIC_NO_TARGET")]
+            vec![benilla_ui::frames::action::errors::UiError::key(
+                "ERR_GENERIC_NO_TARGET"
+            )]
         );
         // Each line's sound, played in its display (`0x52172d`), by the host inside it.
         assert_eq!(

@@ -10,10 +10,11 @@ use benilla_ui::script::{ScriptValue, UiScript};
 use super::QuestGiver;
 use crate::items::Items;
 use crate::net::NetHandlerApp;
-use crate::ui_action::{show_in_turn, ui_error_text, FillArg, UiError};
+use crate::ui_action::{show_in_turn, ui_error_text};
 use crate::ui_quest_log::QuestLog;
 use crate::ui_script::live::UiEvents;
 use benilla_session::net::NetCommands;
+use benilla_ui::frames::action::errors::{FillArg, UiError};
 
 /// The turn-ins waiting on their quest's template (`0x6d1192`); a reward item line waits on [`crate::items::RecordWaits`].
 #[derive(Resource, Default)]
@@ -51,7 +52,7 @@ pub(crate) fn reward_landed(
     count: u32,
 ) {
     if let Some(info) = info {
-        let link = crate::ui_items::item_link(entry, &info.name, info.quality);
+        let link = benilla_ui::frames::items::item_link(entry, &info.name, info.quality);
         show_in_turn(ui, "ui_quest", reward_item_line(&link, count));
     }
 }
@@ -105,14 +106,14 @@ fn say_number(
     vm: &UiScript,
     key: &'static str,
     n: u32,
-    kind: crate::ui_chat::ChatEventKind,
+    kind: benilla_ui::frames::chat::event::ChatEventKind,
 ) {
     let msg = UiError::args(key, vec![FillArg::D(i64::from(n))]);
     let line = ui_error_text(&msg, &|key: &str| {
         benilla_ui::strings::global(vm.lua(), key)
     });
     if let Some(line) = line {
-        let event = crate::ui_chat::ChatEvent::text_only(kind, line);
+        let event = benilla_ui::frames::chat::event::ChatEvent::text_only(kind, line);
         crate::ui_chat::add_now(world, crate::ui_chat::ChatLine::Event(event));
     }
 }
@@ -181,12 +182,12 @@ fn turn_in_lines(world: &mut World, c: QuestComplete) -> Option<bool> {
     }
     // `LEVEL_UP_CHAR_POINTS` as a `CHAT_MSG_MONEY` line (`0x6d0f5d`-`0x6d0fa6`).
     if c.talents as i32 > 0 {
-        let kind = crate::ui_chat::ChatEventKind::Money;
+        let kind = benilla_ui::frames::chat::event::ChatEventKind::Money;
         say_number(world, &vm, "LEVEL_UP_CHAR_POINTS", c.talents, kind);
     }
     // `COMBATLOG_ARENAPOINTSAWARD` as a type `0x32` line (`0x6d0fae`-`0x6d0ff7`), whose event has no name, then the combat text (`0x6d1005`).
     if c.arena_points as i32 > 0 {
-        let kind = crate::ui_chat::ChatEventKind::ArenaPoints;
+        let kind = benilla_ui::frames::chat::event::ChatEventKind::ArenaPoints;
         say_number(
             world,
             &vm,
@@ -221,7 +222,9 @@ fn reward_line(world: &mut World, vm: &mut UiScript, item: u32, count: u32) -> O
         let items = world.get_resource::<Items>()?;
         let commands = world.get_resource::<NetCommands>()?;
         match items.template(item, 0, commands) {
-            Some(it) => Some(crate::ui_items::item_link(item, &it.name, it.quality)),
+            Some(it) => Some(benilla_ui::frames::items::item_link(
+                item, &it.name, it.quality,
+            )),
             None if items.template_answered_unknown(item) => return Some(()),
             None => None,
         }

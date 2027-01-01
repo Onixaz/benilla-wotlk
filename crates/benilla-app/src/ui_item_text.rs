@@ -723,7 +723,7 @@ fn read_check(world: &mut World, guid: u64) {
     let at = crate::ui_items::collect_inventory(
         &me.0,
         &objects,
-        crate::ui_items::InventoryScope::DEFAULT,
+        benilla_ui::frames::items::InventoryScope::DEFAULT,
     )
     .into_iter()
     .find(|&(_, _, g)| g == guid);

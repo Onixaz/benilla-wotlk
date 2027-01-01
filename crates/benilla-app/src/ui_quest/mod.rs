@@ -21,9 +21,10 @@ use crate::items::Items;
 use crate::names::NameCache;
 #[cfg(test)]
 use crate::ui_action::ui_error_text;
-use crate::ui_action::{Spells, UiError};
+use crate::ui_action::Spells;
 use crate::ui_session::NpcSession;
 use benilla_session::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, SelfPlayer};
+use benilla_ui::frames::action::errors::UiError;
 
 /// The wire packet that opened the current panel.
 pub(crate) enum QuestView {
@@ -357,7 +358,7 @@ fn resolve_item(
     // `GetQuestItemLink`'s payload; `None` until the template gives the name and quality.
     let link = name
         .as_ref()
-        .map(|n| crate::ui_items::item_link(it.item_id, n, quality));
+        .map(|n| benilla_ui::frames::items::item_link(it.item_id, n, quality));
     QuestItemView {
         name,
         texture,

@@ -4,6 +4,7 @@
 //! init or when the server frees its slot (`0x567fd0`), and both are written at the UI shutdown
 //! when a macro was created, edited or deleted (`0x566a30`).
 
+use benilla_ui::frames::macros::run::BoundSpell;
 use bevy::prelude::*;
 
 use benilla_ui::script::UiScript;
@@ -12,7 +13,6 @@ use benilla_assets::{LockRecover, WorldAssets};
 
 mod bind;
 pub(crate) mod run;
-mod store;
 #[cfg(test)]
 mod tests;
 
@@ -29,7 +29,6 @@ pub(crate) use bind::{
     apply_change, book_rebind, drop_spell_names, dynamic_on_bar, find_one, find_unresolved_on_bar,
     parse_all, update_dynamic, Held, MacroParses,
 };
-pub(crate) use run::BoundSpell;
 
 /// The icon chooser's list (12340's `[0xbeaf94]` count, `[0xbeaf98]` paths), built on the first ask
 /// and kept for the process.
@@ -163,11 +162,11 @@ pub(crate) fn slot_loaded(world: &mut World, script: &mut UiScript, slot: usize,
     use crate::account_data::store::MACROS_CHARACTER;
     let per_character = slot == MACROS_CHARACTER;
     let base = if per_character {
-        store::CHARACTER_BASE
+        benilla_ui::frames::macros::store::CHARACTER_BASE
     } else {
         0
     };
-    let list = store::parse(&String::from_utf8_lossy(bytes), base);
+    let list = benilla_ui::frames::macros::store::parse(&String::from_utf8_lossy(bytes), base);
     info!(
         "ui_macro: {} {} macros",
         list.len(),
@@ -209,8 +208,11 @@ pub(crate) fn save_to_account_data(world: &mut World) {
     else {
         return;
     };
-    let account = store::write(&state.account, 0);
-    let character = store::write(&state.character, store::CHARACTER_BASE);
+    let account = benilla_ui::frames::macros::store::write(&state.account, 0);
+    let character = benilla_ui::frames::macros::store::write(
+        &state.character,
+        benilla_ui::frames::macros::store::CHARACTER_BASE,
+    );
     crate::account_data::save_slots(
         world,
         &[
@@ -283,7 +285,10 @@ pub(crate) fn run_macro(script: &mut UiScript, index: u32) -> bool {
     let Some(body) = script.macros().get(index as usize).map(|m| m.body.clone()) else {
         return false;
     };
-    if run::macro_lines(&body).next().is_none() {
+    if benilla_ui::frames::macros::run::macro_lines(&body)
+        .next()
+        .is_none()
+    {
         return false;
     }
     debug!("ui_macro: running macro {index}");
