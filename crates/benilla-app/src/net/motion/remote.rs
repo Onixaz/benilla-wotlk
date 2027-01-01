@@ -913,6 +913,21 @@ pub(crate) fn relayed_spline_mode(
     Some(told)
 }
 
+/// A relayed unit's standing word goes to its kept one as we take it over: the mover setter leaves
+/// the unit's one word as its relays and `SMSG_SPLINE_MOVE_*` left it (`0x729010`).
+pub(crate) fn keep_relayed_word(world: &mut World, e: Entity) {
+    let Some(rm) = world.get::<RemoteMotion>(e) else {
+        return;
+    };
+    let standing = super::standing_bits(rm.flags);
+    let mut word = world
+        .get::<super::UnitMoveModes>(e)
+        .copied()
+        .unwrap_or_default();
+    word.0 |= standing;
+    world.entity_mut(e).insert(word);
+}
+
 /// [`spline_verb`] on a relayed body, whose block is the unit's one word.
 fn relayed_mode_verb(
     In((e, mode, apply)): In<(Entity, SplineMode, bool)>,
