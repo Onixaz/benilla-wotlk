@@ -927,6 +927,7 @@ pub(crate) fn world_entry(world: &mut World) {
     crate::ui_script::live::fire_handler_events(world);
     // The parts in the entry's call order (`0x5281ae`-`0x5282b2`).
     crate::minimap::enter_world(world);
+    crate::poi_marker::enter_world(world);
     crate::ui_chat::enter_world(world);
     crate::ui_action::bonus::enter_world(world);
     crate::ui_char::enter_world(world);

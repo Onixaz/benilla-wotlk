@@ -396,3 +396,110 @@ fn a_scaled_edit_boxs_cursor_arguments_are_in_its_own_units() {
     // Row 1 at root advance 14 past its start, pitch 7: doubled, with `w` the constant 4.
     assert_eq!(got, (28.0, -14.0, 4.0, 14.0));
 }
+
+/// [`root`] on a window of `width` × `height` px, with the two rows as the client registers them
+/// and a listener that records what the event reads.
+fn rows(width: f32, height: f32) -> UiScript {
+    let mut s = root();
+    s.register_cvars([("uiScale", "1.0"), ("useUiScale", "0")]);
+    s.set_ui_scale_inputs(width, height, None);
+    s.run(
+        r#"
+        SEEN = {}
+        local f = CreateFrame("Frame")
+        f:RegisterEvent("UPDATE_FLOATING_CHAT_WINDOWS")
+        f:SetScript("OnEvent", function()
+            table.insert(SEEN, { UIParent:GetScale(), GetScreenHeight(), GetCVar("uiScale"), SIZED })
+        end)
+    "#,
+    )
+    .unwrap();
+    s
+}
+
+/// `0x518b60` -> `0x513240`: the write, the layout's `OnSizeChanged` and the event are all inside
+/// `SetCVar`, ahead of the store (`0x7668ec`, `0x766903`), so a handler reads the old value.
+#[test]
+fn set_cvar_scales_ui_parent_inside_the_call() {
+    let mut s = rows(1366.0, 768.0);
+    s.run(r#"SetCVar("useUiScale", "1")"#).unwrap();
+    s.run(
+        r#"
+        SIZED = 0
+        local child = CreateFrame("Frame", nil, UIParent)
+        child:SetPoint("CENTER"); child:SetWidth(100); child:SetHeight(100)
+        child:SetScript("OnSizeChanged", function() SIZED = SIZED + 1 end)
+    "#,
+    )
+    .unwrap();
+    s.resolve();
+    s.run(
+        r#"
+        SIZED, SEEN = 0, {}
+        SetCVar("uiScale", "0.8")
+        AFTER = { UIParent:GetScale(), GetScreenHeight(), GetCVar("uiScale"), SIZED, #SEEN }
+    "#,
+    )
+    .unwrap();
+    near(num(&s, "AFTER[1]"), 0.8);
+    near(num(&s, "AFTER[2]"), 960.0);
+    assert_eq!(s.eval::<String>("return AFTER[3]").unwrap(), "0.8");
+    near(num(&s, "AFTER[4]"), 1.0);
+    near(num(&s, "AFTER[5]"), 1.0);
+    near(num(&s, "SEEN[1][1]"), 0.8);
+    near(num(&s, "SEEN[1][2]"), 960.0);
+    assert_eq!(s.eval::<String>("return SEEN[1][3]").unwrap(), "1.0");
+    near(num(&s, "SEEN[1][4]"), 1.0);
+}
+
+/// `0x513240` floors at 0.64 inside the call, so a script's own scale after it is the last write;
+/// the set compares no old value (`0x7668c0`) and the write is forced (`0x48f589`), so the same
+/// value again puts the scale back.
+#[test]
+fn a_scripts_own_scale_stands_until_the_cvar_is_set_again() {
+    let mut s = rows(1366.0, 768.0);
+    s.run(r#"SetCVar("useUiScale", "1") SetCVar("uiScale", "0.64") UIParent:SetScale(0.5)"#)
+        .unwrap();
+    near(num(&s, "UIParent:GetScale()"), 0.5);
+    // The tick's write of the same scale.
+    assert!(!s.set_ui_scale(0.64));
+    near(num(&s, "UIParent:GetScale()"), 0.5);
+
+    s.run(r#"SEEN = {} SetCVar("uiScale", GetCVar("uiScale"))"#)
+        .unwrap();
+    near(num(&s, "UIParent:GetScale()"), 0.64);
+    near(num(&s, "#SEEN"), 1.0);
+
+    s.run(r#"UIParent:SetScale(0.5) ConsoleExec("uiScale 0.64")"#)
+        .unwrap();
+    near(num(&s, "UIParent:GetScale()"), 0.64);
+}
+
+/// `0x5237e0`: on takes `uiScale`'s stored value, off takes the screen-size scale, both inside the
+/// call and on every set.
+#[test]
+fn use_ui_scale_writes_in_both_directions() {
+    let s = rows(1600.0, 800.0);
+    s.run(r#"SetCVar("uiScale", "0.7")"#).unwrap();
+    s.run(r#"SetCVar("useUiScale", "1")"#).unwrap();
+    near(num(&s, "UIParent:GetScale()"), 0.7);
+    s.run(r#"UIParent:SetScale(0.5) SetCVar("useUiScale", "1")"#)
+        .unwrap();
+    near(num(&s, "UIParent:GetScale()"), 0.7);
+    s.run(r#"SetCVar("useUiScale", "0")"#).unwrap();
+    near(num(&s, "UIParent:GetScale()"), 768.0 / 800.0);
+    s.run(r#"UIParent:SetScale(0.5) SetCVar("useUiScale", "0")"#)
+        .unwrap();
+    near(num(&s, "UIParent:GetScale()"), 768.0 / 800.0);
+    near(num(&s, "#SEEN"), 4.0);
+}
+
+/// `0x518b6c`: with `useUiScale` off the `uiScale` callback returns at once.
+#[test]
+fn ui_scale_set_with_the_switch_off_changes_nothing() {
+    let s = rows(1366.0, 768.0);
+    s.run(r#"UIParent:SetScale(0.5) SetCVar("uiScale", "0.8")"#)
+        .unwrap();
+    near(num(&s, "UIParent:GetScale()"), 0.5);
+    near(num(&s, "#SEEN"), 0.0);
+}

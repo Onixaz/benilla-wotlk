@@ -35,7 +35,7 @@ fn one_item_backpack(item_id: u32, name: &str, quality: u32) -> ContainerState {
             item_id,
             link: Some(format!("|cffffffff|Hitem:{item_id}|h[{name}]|h|r")),
             locked: false,
-            equip_slots: Vec::new(),
+            equip: Default::default(),
             cooldown: None,
             readable: false,
             creator: None,

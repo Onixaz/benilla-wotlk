@@ -543,6 +543,28 @@ fn pick_unit_token(a: &Option<String>, b: &Option<String>) -> Option<String> {
     }
 }
 
+/// `UnitCanAttack` and `UnitCanAssist`: `a` asked about `b` at the call. Where no view serves
+/// units, the held flag of the token that is not `"player"` stands in, whichever way round.
+fn pair_can(
+    lua: &Lua,
+    a: &Option<String>,
+    b: &Option<String>,
+    assist: bool,
+) -> mlua::Result<mlua::Value> {
+    let guid = |t: &Option<String>| with_unit(lua, t, 0, |u| u.guid);
+    let (actor, target) = (guid(a)?, guid(b)?);
+    match super::read_live(|l| l.unit_pair_can(actor, target, assist)).flatten() {
+        Some(can) => Ok(super::binding_abi::flag(can)),
+        None => unit_predicate(lua, &pick_unit_token(a, b), |u| {
+            if assist {
+                u.can_assist
+            } else {
+                u.can_attack
+            }
+        }),
+    }
+}
+
 /// Map a token's snapshot through `f` under a short model borrow, or answer `default` for an
 /// absent unit, after the token check.
 fn with_unit<T>(

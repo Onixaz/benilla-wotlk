@@ -48,7 +48,7 @@ pub use spawn::{
     SpawnedModel,
 };
 // The position queries and the area authority.
-pub(crate) use facets::TileChunks;
+pub use facets::TileChunks;
 pub use facets::{
     answer_hash, chunk_add_order, AreaOrder, DoodadChunkRef, FacetMap, FacetModels, FacetObject,
     FacetObjects, FacetTile, FacetWmoObject, FacetWmoObjects, WorldFacets,
@@ -386,7 +386,7 @@ impl ViewFocus {
     }
 
     /// The point to stream around, wow coords.
-    pub(crate) fn resolve(&self, camera: Option<Vec3>) -> [f32; 3] {
+    pub fn resolve(&self, camera: Option<Vec3>) -> [f32; 3] {
         if let (Some(pos), true) = (self.body, self.attached) {
             return pos;
         }
@@ -589,7 +589,7 @@ pub(crate) fn stream_terrain(
     batchers: (
         ResMut<StaticMerge>,
         // `None` only under `WOW_STATIC_GX=0`.
-        Option<ResMut<crate::static_gx::StaticGx>>,
+        Option<ResMut<crate::static_gx::StaticGxHandle>>,
     ),
 ) {
     let (mut static_merge, mut staticgx) = batchers;
@@ -684,7 +684,7 @@ pub(crate) fn stream_terrain(
             .is_none_or(|p| p.complete && p.presentable())
     {
         if let (Some(p), Some(gx)) = (load_progress.as_mut(), staticgx.as_deref()) {
-            p.gx_pending = crate::static_gx::StaticGx::undrawn_regions(gx);
+            p.gx_pending = crate::static_gx::StaticGxHandle::undrawn_regions(gx);
         }
         return;
     }
@@ -999,7 +999,7 @@ pub(crate) fn stream_terrain(
         // Spawned geometry that cannot draw yet is a hole in the reveal; published every frame.
         p.gx_pending = staticgx
             .as_deref()
-            .map_or(0, crate::static_gx::StaticGx::undrawn_regions);
+            .map_or(0, crate::static_gx::StaticGxHandle::undrawn_regions);
         // During a load, once nothing else is outstanding, flush the pass rather than wait out
         // its quiet window.
         if !focus.paced
@@ -1106,7 +1106,7 @@ fn drop_streamed_world(
     state: &mut TerrainStreamer,
     placements: &mut Placements,
     merge: &mut StaticMerge,
-    staticgx: Option<&mut crate::static_gx::StaticGx>,
+    staticgx: Option<&mut crate::static_gx::StaticGxHandle>,
     activity: &mut StreamActivity,
 ) {
     for ((_tx, _ty), t) in state.tiles.drain() {
@@ -1161,7 +1161,7 @@ fn release_map(
     // The stream-batch accumulators the drop must clear, bundled under clippy's argument count.
     batchers: (
         ResMut<StaticMerge>,
-        Option<ResMut<crate::static_gx::StaticGx>>,
+        Option<ResMut<crate::static_gx::StaticGxHandle>>,
     ),
 ) {
     let (mut static_merge, mut staticgx) = batchers;

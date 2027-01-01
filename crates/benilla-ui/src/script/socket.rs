@@ -129,24 +129,26 @@ fn cursor_item(held: &Held) -> cursor::CursorItem {
         Held::Bag(_, _, s) => cursor::CursorItem {
             bag,
             slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.texture.clone(),
             link: s.link.clone(),
             quality: s.quality,
             count: None,
             bar_placeable: s.bar_placeable,
-            equip_slots: s.equip_slots.clone(),
+            equip: s.equip,
         },
         Held::Worn(_, s) => cursor::CursorItem {
             bag,
             slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.icon.clone(),
             link: s.link.clone(),
             quality: Some(u32::try_from(s.quality).unwrap_or(0)),
             count: None,
             bar_placeable: s.bar_placeable,
-            equip_slots: s.equip_slots.clone(),
+            equip: s.equip,
         },
     }
 }

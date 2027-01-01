@@ -70,6 +70,7 @@ const EDGES_KEPT: &[(&str, &str, &str)] = &[
     ("Last", "benilla_world::ext_shadow::cover_late_views", "the renderer's own, no 12340 step"),
     ("Last", "benilla_world::particles::buffer::clear_effect_frame_flag", "the renderer's own, no 12340 step"),
     ("OnEnter(InWorld)", "benilla_app::area_trigger::arm_area_triggers", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x6d2f70`"),
+    ("OnEnter(InWorld)", "benilla_app::entities::seen_as::start_session_vision", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x6e45f2`"),
     ("OnEnter(InWorld)", "benilla_app::minimap::init_game_mask", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x52b7ce`"),
     ("OnEnter(InWorld)", "benilla_app::sound::zone::reset_intro_cooldowns", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x4055ec`"),
     ("OnEnter(InWorld)", "benilla_app::spell::combo::clear_combo_points", "the game init (`0x405540`), ahead of `CMSG_PLAYER_LOGIN` and so of every packet of the session: `0x52b550`"),

@@ -369,9 +369,41 @@ impl PressEdges {
 pub(crate) struct PressSignals<'w> {
     // `Option`: a ladder runs in harnesses without the cast plugin, which signal nothing.
     edges: Option<ResMut<'w, PressEdges>>,
+    macro_casts: Option<Res<'w, MacroCasts>>,
+}
+
+/// The VM's macro run ([`benilla_ui::script::MacroRun`]), set as the `World` is lent to it.
+#[derive(Resource)]
+pub(crate) struct MacroCasts(pub(crate) benilla_ui::script::MacroRun);
+
+impl MacroCasts {
+    /// `0x7fd410`, `0x8085b1`: a refused or abandoned cast of a spell with both start-recovery
+    /// fields closes the running macro's global-cooldown casts.
+    pub(crate) fn refused(&self, def: Option<&SpellDisplay>) {
+        if def.is_some_and(|d| d.start_recovery_category != 0 && d.start_recovery_ms != 0) {
+            self.0.close_gcd_cast();
+        }
+    }
 }
 
 impl PressSignals<'_> {
+    /// `0x80d06f` -> `0x50f4d0(2)`: whether the attempt goes on, which a spell with a
+    /// start-recovery time does not after a refused one in the same macro run.
+    pub(crate) fn macro_allows(&self, def: Option<&SpellDisplay>) -> bool {
+        def.is_none_or(|d| d.start_recovery_ms == 0)
+            || self
+                .macro_casts
+                .as_ref()
+                .is_none_or(|m| m.0.gcd_cast_open())
+    }
+
+    /// [`MacroCasts::refused`].
+    pub(crate) fn macro_refused(&self, def: Option<&SpellDisplay>) {
+        if let Some(m) = self.macro_casts.as_ref() {
+            m.refused(def);
+        }
+    }
+
     /// `CMSG_CAST_SPELL` went out at `target`, or none: `UNIT_SPELLCAST_SENT` (`0x80b556`), then
     /// the start visuals' selection update (`0x80b573`).
     pub(crate) fn sent(&mut self, spell_id: u32, target: Option<u64>) {
@@ -1175,9 +1207,11 @@ pub(crate) fn apply_edge(world: &mut World, edge: CastBarEdge) {
 
 /// The cast attempt's effect-0x4e branch (`0x80d209` -> `0x72c2b0`): press the attack icon at the
 /// attempt's target; when it returns 1 the record ends with 0xbb (`0x80d222` -> `0x8055c0`), else
-/// the record is released with no event (`0x80d24b`; the macro state clear `0x80d241` is not modelled).
+/// the record is released with no event (`0x80d24b`), after the macro's bit (`0x80d241`).
 pub(crate) fn apply_attack_icon(world: &mut World, call: AttackIconCall) {
     if !crate::ui_action::AttackPress::attack_icon_edge(world, call.target) {
+        // `0x80d241`: the press that returns 0.
+        macro_refused_in_world(world, call.spell_id);
         return;
     }
     let Some(caster) = call.caster else {
@@ -1197,6 +1231,14 @@ pub(crate) fn apply_attack_icon(world: &mut World, call: AttackIconCall) {
             gate: call.gate,
             target: 0,
         }));
+    }
+}
+
+/// [`MacroCasts::refused`] for a step that holds the `World`.
+pub(crate) fn macro_refused_in_world(world: &World, spell_id: u32) {
+    if let Some(m) = world.get_resource::<MacroCasts>() {
+        let spells = world.get_resource::<Spells>();
+        m.refused(spells.and_then(|s| s.catalog.get(spell_id)));
     }
 }
 
@@ -2273,6 +2315,12 @@ mod tests {
             .run("UNKNOWNOBJECT_P1 = 'Someone'")
             .unwrap();
         assert_eq!(sent(&mut app, Some(CORPSE)), "Someone");
+        // The image's caster is out of view, so the unit name names it by guid (`0x72a18a` ->
+        // `0x74d750`): its name joined with its realm (`0x4fd220`).
+        app.world_mut()
+            .resource_mut::<crate::names::NameCache>()
+            .set_player_realm(MAGE, "Dalaran".into());
+        assert_eq!(sent(&mut app, Some(IMAGE)), "Jaina-Dalaran");
     }
 
     /// Kick: an interrupt (effect 68) of the physical school.

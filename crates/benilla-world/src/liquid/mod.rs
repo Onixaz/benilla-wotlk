@@ -45,11 +45,10 @@ pub use query::{
     WaterChunkInfo, WmoPool,
 };
 pub(crate) use query::{claim_in_doubt, liquid_from, room_claim};
-pub(crate) use spatial::{maintain_water_index, WaterIndex};
-pub use surface::LiquidBounds;
-pub(crate) use surface::{
-    spawn_liquids, spawn_wmo_liquids, LiquidAssets, LiquidSoundSource, LiquidSurface,
-};
+pub(crate) use spatial::maintain_water_index;
+pub use spatial::WaterIndex;
+pub(crate) use surface::{spawn_liquids, spawn_wmo_liquids, LiquidAssets, LiquidSoundSource};
+pub use surface::{LiquidBounds, LiquidOwnerChunk, LiquidSurface};
 
 /// Spawn a flat wet 10 yd square centred on raw WoW `wow` with `liquid_type`, an ADT-chunk
 /// surface carrying the sound source the water sounds read: a headless rig's stand-in for a
@@ -126,19 +125,6 @@ impl Plugin for LiquidPlugin {
                         .after(crate::wmo_portal::WmoPvsSet)
                         .in_set(SubmersionVerdict),
                 ),
-            )
-            .init_resource::<crate::occlusion::OcclusionQueries>()
-            // The sort-table cull's ADT liquid layers (`0x7935a0`), after the frame's queries are
-            // built, before the views' fill reads them.
-            .add_systems(
-                PostUpdate,
-                surface::cull_liquid_surfaces
-                    .in_set(crate::schedule::WorldWork::Scene)
-                    .after(crate::schedule::SceneQueries)
-                    // The animate's hides come ahead of it; it shows and hides no model.
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .before(crate::model_render::ModelVisSet)
-                    .before(crate::scene_draw::ViewFill),
             );
         // Added only when `WOW_NO_LIQUID` is set: an ordinary run carries no system for it.
         if std::env::var_os("WOW_NO_LIQUID").is_some() {
@@ -147,7 +133,7 @@ impl Plugin for LiquidPlugin {
                 surface::hide_liquid_surfaces
                     // A dev override after the scene render's cull (`0x79a790` at `0x79aa56`).
                     .in_set(crate::schedule::WorldWork::Scene)
-                    .after(surface::cull_liquid_surfaces)
+                    .after(crate::schedule::LiquidCullSet)
                     .after(crate::model_render::ModelVisSet)
                     .before(crate::billboard::BillboardPlace)
                     .before(crate::scene_draw::ViewFill),

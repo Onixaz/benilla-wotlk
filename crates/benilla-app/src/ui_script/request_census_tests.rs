@@ -639,6 +639,7 @@ const MESSAGES_OF_NO_REQUEST: &[(&str, &[&str])] = &[
             "UnansweredHit",
             "UnitEffectClear",
             "UnitVoicesEnd",
+            "VisionMoved",
             "WoundAnim",
         ],
     ),

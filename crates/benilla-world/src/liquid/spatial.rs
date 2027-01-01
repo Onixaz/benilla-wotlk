@@ -14,7 +14,7 @@ const CELL: f32 = 100.0 / 3.0;
 
 /// The XY grid hash over every loaded liquid surface.
 #[derive(Resource, Default)]
-pub(crate) struct WaterIndex {
+pub struct WaterIndex {
     cells: HashMap<[i32; 2], Vec<Entity>>,
     /// The first and last cell each surface is filed under.
     spans: EntityHashMap<[[i32; 2]; 2]>,

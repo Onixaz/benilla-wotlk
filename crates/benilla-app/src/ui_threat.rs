@@ -4,7 +4,8 @@
 //! update runs what 12340 runs at its step: `UNIT_THREAT_SITUATION_UPDATE` and
 //! `UNIT_THREAT_LIST_UPDATE` queued with the frame's unique signals (`0x6143f0`, sent at
 //! `0x614760`), the aggro sounds, the overhead `COMBAT_THREAT_*` world text (`0x719220`), the
-//! threat tutorial and the unit tooltip's rebuild (`0x512ab0`).
+//! threat tutorial and the unit tooltip's rebuild (`0x512ab0`). A change of the warning option,
+//! the group list and the world entry signal both events with no unit (`0x519df0`).
 
 use std::collections::HashMap;
 
@@ -12,9 +13,10 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use benilla_protocol::{SessionEvent, SessionEventKind};
-use benilla_ui::script::{ThreatEntry, ThreatList, UiScript};
+use benilla_ui::script::{ThreatEntry, ThreatList, UiScript, THREAT_WARNING_EVENTS};
 
 use crate::net::{GuidIndex, NetHandlerApp, ObjectStore, SelfGuid};
+use crate::ui_script::live::UiEvents;
 
 /// `0x71c3b0`'s sound when the player reaches the highest's threat (`threatPlaySounds`).
 const SOUND_AT_HIGHEST: u32 = 15262;
@@ -404,7 +406,23 @@ impl Plugin for UiThreatPlugin {
             .net_handler(SessionEventKind::Connected, on_login)
             .net_handler(SessionEventKind::ThreatUpdate, on_threat)
             .net_handler(SessionEventKind::ThreatRemove, on_threat)
-            .net_handler(SessionEventKind::ThreatClear, on_threat);
+            .net_handler(SessionEventKind::ThreatClear, on_threat)
+            .add_observer(on_cvar);
+    }
+}
+
+/// `0x519df0`'s two signals, fired in place rather than with the frame's unique signals.
+pub(crate) fn fire_warning_events(ui: &mut UiEvents) {
+    for event in THREAT_WARNING_EVENTS {
+        ui.fire(event, Vec::new());
+    }
+}
+
+/// A host-side `threatWarning` move (a config load, the console's default reset): the callback
+/// (`0x51d990`); a script's set ran it in its call.
+fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut ui: ResMut<UiEvents>) {
+    if !ev.from_vm && ev.is("threatWarning") {
+        fire_warning_events(&mut ui);
     }
 }
 

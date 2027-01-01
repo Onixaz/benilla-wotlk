@@ -2358,6 +2358,7 @@ fn quest_progress_in_both_packet_orders() {
                 kill_credits: [0; 2],
                 quest_items: [0; 6],
                 movement_id: 0,
+                other_display_ids: [0; 3],
             },
             kill_quest_template(),
             self_values(&[(FIELD_PLAYER_QUEST_LOG_1_1, QUEST)]),
@@ -2594,6 +2595,7 @@ fn progress_completed_and_confirm_fire_in_their_packets_turn() {
                 kill_credits: [0; 2],
                 quest_items: [0; 6],
                 movement_id: 0,
+                other_display_ids: [0; 3],
             },
             kill_quest_template(),
             self_values(&[(FIELD_PLAYER_QUEST_LOG_1_1, QUEST)]),
@@ -4905,6 +4907,7 @@ fn creature_answer(entry: u32, name: &str) -> SessionEvent {
         kill_credits: [0; 2],
         quest_items: [0; 6],
         movement_id: 0,
+        other_display_ids: [0; 3],
     }
 }
 
@@ -6064,6 +6067,7 @@ fn family_answer(entry: u32, pet_family: u32) -> SessionEvent {
         kill_credits: [0; 2],
         quest_items: [0; 6],
         movement_id,
+        other_display_ids: [0; 3],
     }
 }
 
@@ -15664,6 +15668,7 @@ fn creature_name(entry: u32, name: &str) -> SessionEvent {
         kill_credits: [0; 2],
         quest_items: [0; 6],
         movement_id: 0,
+        other_display_ids: [0; 3],
     }
 }
 
@@ -16641,6 +16646,80 @@ fn a_party_members_death_line_names_an_uncached_member_unknown_being() {
         .map(text)
         .collect();
     assert_eq!(seen, ["CHAT_MSG_SYSTEM Unknown Being has died."]);
+}
+
+/// A party member's death line follows its image aura (`0x6dc14c` -> `0x72a000`): a caster out
+/// of view is named by guid (`0x72a18a` -> `0x74d750`), a player's name joined with its realm
+/// (`0x4fd220`). Its `UNIT_DIED` log after it names the member by guid, a player read off the
+/// name cache with no follow (`0x7504c0` -> `0x74fd40` -> `0x74f720`, name cache `0x74f764`). Its
+/// `?` is the log's missing amount field, not a name.
+#[test]
+fn a_party_members_death_line_names_an_out_of_view_image_caster_with_its_realm() {
+    const MATE: u64 = 0x45;
+    const MAGE: u64 = 0x46;
+    const IMAGE_SPELL: u32 = 58836;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let list = group_list(1, &[("Othar", MATE)], MATE, 2);
+    let mage = SessionEvent::PlayerName {
+        guid: MAGE,
+        name: "Jaina".into(),
+        realm: "Dalaran".into(),
+        race: 1,
+        class: 8,
+        gender: 1,
+        declensions: None,
+    };
+    rig.packets(
+        vec![player_create(MATE), name_answer(MATE, "Othar"), mage, list],
+        3,
+    );
+    {
+        let world = rig.app.world_mut();
+        let mate = world.resource::<crate::net::GuidIndex>().0[&MATE];
+        world
+            .entity_mut(mate)
+            .insert(crate::unit_auras::UnitAuras::of(
+                MAGE,
+                &[(0, IMAGE_SPELL, 0x1)],
+            ));
+        let mut spells = world
+            .get_resource::<crate::ui_action::Spells>()
+            .cloned()
+            .unwrap_or_else(crate::ui_action::Spells::empty_for_tests);
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                IMAGE_SPELL,
+                benilla_formats::SpellDisplay {
+                    effect_apply_aura: [279, 0, 0],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+    }
+    let seen = rig.packets(
+        vec![SessionEvent::ObjectValues {
+            guid: MATE,
+            fields: ObjectFields::from_pairs(&[(FIELD_UNIT_HEALTH, 0)]),
+        }],
+        2,
+    );
+    let text = |l: String| l.split("   ").next().unwrap_or_default().to_string();
+    let seen: Vec<String> = log_pin(&seen, &["CHAT_MSG_SYSTEM"], &[])
+        .into_iter()
+        .map(text)
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            "CHAT_MSG_SYSTEM Jaina-Dalaran has died.",
+            "COMBAT_LOG_EVENT_UNFILTERED UNIT_DIED Othar ?",
+        ]
+    );
 }
 
 /// Another player's death shows `ERR_PLAYER_DIED_S` ahead of its `UNIT_DIED` (`0x72923a` ->
@@ -18664,6 +18743,86 @@ fn the_inebriation_line_names_an_image_holder_by_its_caster() {
     );
 }
 
+/// The inebriation line's unit name (`0x6d00d2` -> `0x72a000`) names an image holder whose caster
+/// is out of view by guid (`0x72a18a` -> `0x74d750`): a player's name joined with its realm
+/// (`0x4fd220`).
+#[test]
+fn the_inebriation_line_names_an_out_of_view_caster_with_its_realm() {
+    use benilla_protocol::messages::InebriationThreshold;
+    const HOLDER: u64 = 0x0000_0000_0000_0B1D;
+    const MAGE: u64 = 0x0000_0000_0000_0B1E;
+    const IMAGE_SPELL: u32 = 58836;
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    rig.app.insert_resource(crate::net::NetCommands(tx));
+    rig.packets(
+        vec![
+            player_create(HOLDER),
+            name_answer(HOLDER, "Charzother"),
+            SessionEvent::PlayerName {
+                guid: MAGE,
+                name: "Jaina".into(),
+                realm: "Dalaran".into(),
+                race: 1,
+                class: 8,
+                gender: 1,
+                declensions: None,
+            },
+        ],
+        2,
+    );
+    {
+        let world = rig.app.world_mut();
+        let holder = world.resource::<crate::net::GuidIndex>().0[&HOLDER];
+        world
+            .entity_mut(holder)
+            .insert(crate::unit_auras::UnitAuras::of(
+                MAGE,
+                &[(0, IMAGE_SPELL, 0x1)],
+            ));
+        let mut spells = world
+            .get_resource::<crate::ui_action::Spells>()
+            .cloned()
+            .unwrap_or_else(crate::ui_action::Spells::empty_for_tests);
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [(
+                IMAGE_SPELL,
+                benilla_formats::SpellDisplay {
+                    effect_apply_aura: [279, 0, 0],
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+    }
+    let other1 = global(&mut rig, "DRUNK_MESSAGE_OTHER1");
+    let added = rig.packets(
+        vec![
+            SessionEvent::InebriationThreshold(InebriationThreshold {
+                player: HOLDER,
+                threshold: 0,
+                item: 0,
+            }),
+            motd_marker("after"),
+        ],
+        2,
+    );
+    assert_eq!(
+        system_lines(&added),
+        vec![
+            format!(
+                "CHAT_MSG_SYSTEM {}",
+                benilla_ui::strings::fill(&other1, &[benilla_ui::strings::Arg::S("Jaina-Dalaran")])
+            ),
+            "CHAT_MSG_SYSTEM after".to_string(),
+        ]
+    );
+}
+
 /// The inebriation line's unit name reads `UNKNOWNOBJECT` through the engine's string lookup
 /// (`0x72a256` -> `0x819d40`): an unnamed player reads its plural twin first.
 #[test]
@@ -20405,4 +20564,139 @@ fn our_own_dead_stand_state_from_the_field_keeps_our_target() {
     rig.packets(vec![stands_dead(ME, 0)], 2);
     assert_eq!(selected_guid(&rig), Some(ME));
     assert_eq!(death_wire(&rx), Vec::<String>::new());
+}
+
+/// The warning's two events, in `0x519df0`'s order.
+const THREAT_EVENTS: [&str; 2] = benilla_ui::script::THREAT_WARNING_EVENTS;
+
+/// The world entry signals the threat warning (`0x5283a2` -> `0x519df0`) behind `PLAYER_ENTERING_WORLD` and ahead of `PLAYER_ENTERING_BATTLEGROUND`.
+#[test]
+fn the_world_entry_signals_the_threat_warning_at_its_step() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    let order = [
+        "PLAYER_ENTERING_WORLD",
+        THREAT_EVENTS[0],
+        THREAT_EVENTS[1],
+        "PLAYER_ENTERING_BATTLEGROUND",
+    ];
+    rig.packets(
+        vec![SessionEvent::Worldport {
+            map_id: 489,
+            position: [1000.0, 1000.0, 300.0],
+            orientation: 0.0,
+            needs_ack: true,
+        }],
+        3,
+    );
+    let seen = rig.packets(vec![self_create(&[OBJECT_TYPE_PLAYER])], 4);
+    assert_eq!(fired(&seen, &order), order);
+}
+
+/// A group list signals the threat warning ahead of `PARTY_MEMBERS_CHANGED` (`0x6d8db2`, `0x6d8dbc`), and a host-side move of the option signals it once (`0x51d990`).
+#[test]
+fn a_group_list_and_a_host_set_signal_the_threat_warning() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    record_into_cvar(
+        &mut rig,
+        "charzThreat",
+        &[THREAT_EVENTS[0], THREAT_EVENTS[1], "PARTY_MEMBERS_CHANGED"],
+        "IsThreatWarningEnabled()",
+    );
+    rig.packets(
+        vec![SessionEvent::GroupList {
+            group_type: 0,
+            own_flags: 0,
+            own_assignments: 0,
+            own_roles: 0,
+            members: vec![benilla_protocol::messages::GroupMemberEntry {
+                name: "Aldwyn".into(),
+                guid: 0x22,
+                status: 1,
+                flags: 0,
+                roles: 0,
+            }],
+            leader: 0x22,
+            loot: None,
+            difficulties: None,
+            lfg_restricted: false,
+            lfg_status: 0,
+            lfg_slot: 0,
+            battleground: false,
+            group_guid: 0,
+            counter: 0,
+        }],
+        3,
+    );
+    assert_eq!(
+        recorded(&rig, "charzThreat"),
+        "UNIT_THREAT_SITUATION_UPDATE@1,UNIT_THREAT_LIST_UPDATE@1,PARTY_MEMBERS_CHANGED@1,"
+    );
+
+    super::live::with_live_world(rig.app.world_mut(), |s| s.run("SetCVar('charzThreat', '')"))
+        .expect("a VM")
+        .expect("the record clears");
+    rig.app
+        .world_mut()
+        .resource_mut::<crate::cvars::Cvars>()
+        .set("threatWarning", "0");
+    rig.packets(Vec::new(), 3);
+    assert_eq!(
+        recorded(&rig, "charzThreat"),
+        "UNIT_THREAT_SITUATION_UPDATE@nil,UNIT_THREAT_LIST_UPDATE@nil,"
+    );
+}
+
+/// The stock player frame's aggro glow goes out as the warning is set to Never and comes back as it is turned on, with no threat change (`UnitFrame.lua`'s no-unit arm).
+#[test]
+fn the_player_frame_glow_follows_the_threat_warning_at_once() {
+    const MOB: u64 = 0xF130_0000_0C35_0001;
+    let mob = SessionEvent::ObjectCreate {
+        guid: MOB,
+        kind: EntityKind::Unit,
+        display_id: None,
+        position: [-8949.0, -132.0, 83.5],
+        orientation: 0.0,
+        scale: 1.0,
+        speeds: None,
+        mover: None,
+        transport_progress: None,
+        transport: None,
+        spline: None,
+        vehicle: None,
+        attack_target: None,
+        spawned: true,
+        fields: ObjectFields::from_pairs(&[
+            (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+            (FIELD_UNIT_HEALTH, 100),
+            (FIELD_UNIT_MAXHEALTH, 100),
+        ]),
+    };
+    let Some(mut rig) = Rig::login_around(Vec::new(), &[OBJECT_TYPE_PLAYER], vec![mob]) else {
+        return;
+    };
+    rig.packets(
+        vec![SessionEvent::ThreatUpdate(
+            benilla_protocol::messages::ThreatUpdate {
+                unit: MOB,
+                highest: Some(ME),
+                entries: vec![(ME, 100)],
+            },
+        )],
+        3,
+    );
+    let glow = |rig: &mut Rig, chunk: &str| {
+        super::live::with_live_world(rig.app.world_mut(), |s| {
+            s.run(chunk).expect("the chunk runs");
+            s.eval::<bool>("return PlayerFrameFlash:IsShown() ~= nil")
+                .expect("the stock player frame")
+        })
+        .expect("a VM")
+    };
+    assert!(glow(&mut rig, ""), "aggro");
+    assert!(!glow(&mut rig, "SetCVar('threatWarning', '0')"), "never");
+    assert!(glow(&mut rig, "SetCVar('threatWarning', '3')"), "always");
 }

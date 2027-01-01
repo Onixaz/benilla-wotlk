@@ -127,7 +127,6 @@ impl PluginGroup for GamePlugins {
             .add(crate::footstep_spray::plugin)
             .add(crate::unit_liquid::plugin)
             .add(crate::go_difficulty::plugin)
-            .add(crate::occlusion::OcclusionPlugin)
             .add(crate::scene_keys::plugin)
             .add(PlayerPlugin)
             .add(crate::screen_fade::ScreenFadePlugin)
@@ -327,6 +326,7 @@ pub(crate) mod schedule_tests {
                 }),
         );
         app.add_plugins(benilla_world::world_plugins::WorldPlugins);
+        app.add_plugins(benilla_scene::ScenePlugins);
         extra(&mut app);
         app.add_plugins(GamePlugins {
             connect: false,

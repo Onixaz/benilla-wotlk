@@ -1046,11 +1046,7 @@ pub(crate) fn can_interact_from_player(
         && reaction_from_player(factions, reputations, party, target_store, self_store) >= NEUTRAL
 }
 
-/// The attack check from the local player (`0x729740`), every leg in the reference's order; the
-/// V-plate category turns on it. Not a reaction threshold: an unflagged opposite-faction player on
-/// a PvE realm is hostile yet not attackable, a same-faction duel opponent friendly yet attackable.
-/// Not applied: the vehicle leg (`0x7298a9`–`0x7298db`) and the controller resolve (`0x729976`),
-/// which takes the controller-less arm for a charmed unit.
+/// The attack check from the local player: [`attack_check`] with us as the attacker.
 pub(crate) fn can_attack_from_player(
     factions: Option<&Factions>,
     reputations: &Reputations,
@@ -1062,15 +1058,42 @@ pub(crate) fn can_attack_from_player(
     let (Some(target), Some(own)) = (target_store, self_store) else {
         return false; // fields not streamed yet; the reference's null path refuses too
     };
+    attack_check(
+        own,
+        target,
+        target_is_player,
+        0,
+        || reaction_from_player(factions, reputations, party, target_store, self_store),
+        || ring_reaction(factions, reputations, party, target_store, self_store),
+    )
+}
+
+/// The attack check (`0x729740`), `attacker` upon `target`, every leg in the reference's order.
+/// `toward` is the attacker's reaction to the target, `back` the reverse. Not a reaction
+/// threshold: an unflagged opposite-faction player on a PvE realm is hostile yet not attackable, a
+/// same-faction duel opponent friendly yet attackable. Not applied: the vehicle leg
+/// (`0x7298a9`-`0x7298db`) and the controller resolve (`0x729976`), which takes the
+/// controller-less arm for a charmed unit.
+pub(crate) fn attack_check(
+    attacker: &ObjectStore,
+    target: &ObjectStore,
+    target_is_player: bool,
+    attacker_type_flags: u32,
+    toward: impl Fn() -> u8,
+    back: impl Fn() -> u8,
+) -> bool {
     // The actor's own refusal (`0x72975d`).
-    if own.0.player_flags() & PLAYER_FLAGS_NO_ATTACK != 0 {
+    if attacker.0.player_flags() & PLAYER_FLAGS_NO_ATTACK != 0 {
         return false;
     }
-    let (tflags, oflags) = (target.0.unit_flags(), own.0.unit_flags());
+    let (tflags, oflags) = (target.0.unit_flags(), attacker.0.unit_flags());
     // (a) The ghost gate (`0x729789`): only a creature whose type flags carry `0x2` may attack a
-    // ghost player, so the local player never can.
+    // ghost player.
     const PLAYER_FLAGS_GHOST: u32 = 0x10;
-    if target_is_player && target.0.player_flags() & PLAYER_FLAGS_GHOST != 0 {
+    if target_is_player
+        && target.0.player_flags() & PLAYER_FLAGS_GHOST != 0
+        && attacker_type_flags & 0x2 == 0
+    {
         return false;
     }
     // (b) Five target-flag disqualifiers.
@@ -1090,25 +1113,24 @@ pub(crate) fn can_attack_from_player(
         return false;
     }
     // (d) The three terminal arms, selected by the two bit-3 flags.
-    let toward_target =
-        || reaction_from_player(factions, reputations, party, target_store, self_store);
-    let (tbyte, obyte) = (target.0.unit_byte2_flags(), own.0.unit_byte2_flags());
+    // "Friendly" to the check (`0x514050`): the reaction, or a raid-unit creature attacking.
+    let friendly = || {
+        toward() >= Reaction::Friendly as u8
+            || attacker_type_flags & super::relations::TYPE_FLAG_TREAT_AS_RAID_UNIT != 0
+    };
+    let (tbyte, obyte) = (target.0.unit_byte2_flags(), attacker.0.unit_byte2_flags());
     let no_sanctuary = obyte & BYTE2_SANCTUARY == 0 && tbyte & BYTE2_SANCTUARY == 0;
     match (o_controlled, t_controlled) {
         // Neither player-controlled: hostile in either direction suffices.
-        (false, false) => {
-            toward_target() <= Reaction::Hostile as u8
-                || ring_reaction(factions, reputations, party, target_store, self_store)
-                    <= Reaction::Hostile as u8
-        }
+        (false, false) => toward() <= Reaction::Hostile as u8 || back() <= Reaction::Hostile as u8,
         // Both (`0x72994e`): a friendly reaction refuses; else a live duel; else the target's PvP
         // bit; else both free-for-all; else either side's contested bit. Sanctuary on either
         // side refuses the flag arms (`0x7299b5`–`0x729a0b`).
         (true, true) => {
-            if toward_target() >= Reaction::Friendly as u8 {
+            if friendly() {
                 return false;
             }
-            if matches!(duel_rung(&target.0, &own.0), DuelRung::Engaged { .. }) {
+            if matches!(duel_rung(&target.0, &attacker.0), DuelRung::Engaged { .. }) {
                 return true;
             }
             if tbyte & BYTE2_PVP != 0 {
@@ -1119,14 +1141,45 @@ pub(crate) fn can_attack_from_player(
                 (obyte | tbyte) & BYTE2_CONTESTED != 0 && no_sanctuary
             }
         }
-        // Mixed, the player against an ordinary NPC: refused when the uncontrolled side is in a
-        // sanctuary (`0x729a2d`, `0x729a48`), else attackable when worse than friendly.
+        // Mixed (`0x729a21`): refused when the uncontrolled side is in a sanctuary (`0x729a2d`,
+        // `0x729a48`), else attackable when not friendly.
         _ => {
             !(o_controlled && tbyte & BYTE2_SANCTUARY != 0)
                 && !(t_controlled && obyte & BYTE2_SANCTUARY != 0)
-                && toward_target() < Reaction::Friendly as u8
+                && !friendly()
         }
     }
+}
+
+/// `0x7251c0`, `a`'s reaction toward `b`, for any two held units; `me` is the active player's
+/// guid. The forced, at-war and standing legs run only on a side we control (`0x7253ca`,
+/// `0x71f7ee`), and the party rung only for a pair with one of ours (`0x72528e`).
+pub(crate) fn reaction_between(
+    factions: Option<&Factions>,
+    reputations: &Reputations,
+    party: &dyn GroupMembers,
+    a: &ObjectStore,
+    b: &ObjectStore,
+    me: Option<u64>,
+) -> u8 {
+    let ours =
+        |u: &ObjectStore| me.is_some() && (u.0.object_guid() == me || controller(&u.0) == me);
+    if ours(a) {
+        return reaction_from_player(factions, reputations, party, Some(b), Some(a));
+    }
+    if ours(b) {
+        return ring_reaction(factions, reputations, party, Some(a), Some(b));
+    }
+    if let PvpRung::Rank(rank) = pvp_rungs(&b.0, &a.0, &NoGroup) {
+        return rank;
+    }
+    let comparator = (|| {
+        let catalog = &factions?.0;
+        let from = catalog.template(a.0.unit_faction_template()?)?;
+        let to = catalog.template(b.0.unit_faction_template()?)?;
+        Some(from.reaction_toward(to) as u8)
+    })();
+    comparator.unwrap_or(Reaction::Neutral as u8)
 }
 
 /// A unit's `FactionTemplate` faction-group mask (`row + 0xc`), the one number the cooperation

@@ -224,6 +224,9 @@ pub(crate) struct UsableWorld<'w> {
     displays: Option<Res<'w, crate::entities::ItemDisplays>>,
     /// Our own body's swim status ([`crate::player::Player::swim_status`]), the water legs' read.
     player: Option<Res<'w, crate::player::Player>>,
+    /// `SpellItemEnchantment.dbc`, whose use enchants stand in for an item's missing use spell
+    /// (`0x707c60`) and its arena reads (`0x706f40`, `0x707e90`).
+    enchants: Option<Res<'w, crate::items::Enchants>>,
 }
 
 /// The tables beside them, one parameter.
@@ -241,6 +244,8 @@ pub(crate) struct UsableTables<'w> {
     totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
     /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
     sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
+    /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the power cost's spell-rank hop (`0x6dc330`).
+    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
 }
 
 /// Where a walk's reads come from: the update sites' parameters ([`UsableInputs`]) or the view lent
@@ -269,6 +274,8 @@ pub(crate) struct Sources<'a, 'w, 's> {
     pub(crate) rune_costs: Option<&'a crate::ui_rune::RuneCosts>,
     pub(crate) items: Option<&'a Items>,
     pub(crate) commands: Option<&'a NetCommands>,
+    /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the power cost's spell-rank hop (`0x6dc330`).
+    pub(crate) skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     /// `TotemCategory.dbc`, for the token check's tool leg (`0x80923a`).
     pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
     /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
@@ -320,6 +327,12 @@ pub(crate) struct Reads<'a, 'w, 's> {
     /// `autoSelfCast`, for the target leg's fallback to the player.
     auto_self_cast: bool,
     names: Option<&'a crate::names::NameCache>,
+    /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the power cost's spell-rank hop (`0x6dc330`).
+    skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
+    /// The power cost's live inputs, borrowed once for the walk.
+    cost: usable::PowerCostCtx<'a>,
+    /// `SpellItemEnchantment.dbc`, for the item slots' use enchants.
+    enchants: Option<&'a crate::items::Enchants>,
 }
 
 impl UsableWorld<'_> {
@@ -433,6 +446,17 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             ),
             auto_self_cast: self.world.auto.self_cast(),
             names: self.world.names.as_deref(),
+            skill_lines: self.skill_lines,
+            cost: usable::PowerCostCtx {
+                player: me.map(|(_, s)| s),
+                slots: Some(slots),
+                bound: self.bound,
+                pet_bar: self.pet_bar,
+                catalog: Some(&spells.catalog),
+                skill_lines: self.skill_lines,
+                items: Some(items),
+            },
+            enchants: self.world.enchants.as_deref(),
         })
     }
 }
@@ -473,6 +497,7 @@ impl UsableInputs<'_, '_> {
             commands: t.commands.as_deref(),
             tool_categories: t.totem_categories.as_deref().map(|c| &c.0),
             sub_classes: t.sub_classes.as_deref().map(|s| &s.0),
+            skill_lines: t.skill_lines.as_deref().map(|s| &*s.catalog),
         }
         .reads()?;
         Some(f(&reads))
@@ -493,7 +518,7 @@ impl usable::UnitStoreLookup for Reads<'_, '_, '_> {
     }
 }
 
-impl Reads<'_, '_, '_> {
+impl<'a, 'w, 's> Reads<'a, 'w, 's> {
     /// The active player and its auras, the target leg's `autoSelfCast` unit.
     fn active_player(&self) -> usable::ActivePlayer<'_> {
         usable::ActivePlayer {
@@ -525,6 +550,7 @@ impl Reads<'_, '_, '_> {
             item_dbc: self.item_dbc,
             carried_tools: &self.carried_tools,
             spell_mods: self.mods,
+            cost: self.cost,
             predicted: self.predicted,
             runes: self.rune_check,
             combo_points: self.combo.0,
@@ -567,12 +593,25 @@ impl Reads<'_, '_, '_> {
         ))
     }
 
+    /// The power cost's live inputs, borrowed for one call.
+    fn cost(&self) -> usable::PowerCostCtx<'a> {
+        usable::PowerCostCtx {
+            player: self.me.map(|(_, s)| s),
+            slots: Some(self.slots),
+            bound: self.bound,
+            pet_bar: self.pet_bar,
+            catalog: Some(&self.spells.catalog),
+            skill_lines: self.skill_lines,
+            items: Some(self.items),
+        }
+    }
+
     /// The power check alone (`0x8017e0`) for the player's spell.
     fn has_power(&self, store: &ObjectStore, d: &benilla_formats::SpellDisplay) -> bool {
         if d.power_type == usable::POWER_RUNE {
             self.rune_check.is_some_and(|r| r.has_runes(d, self.mods))
         } else {
-            usable::can_afford(d, store, self.mods, self.predicted)
+            usable::can_afford(d, store, self.mods, self.predicted, &self.cost())
         }
     }
 
@@ -691,8 +730,20 @@ impl Reads<'_, '_, '_> {
             ACTION_KIND_ITEM => {
                 let template = self.items.template(id, 0, self.commands);
                 let use_spell = template.and_then(|t| t.use_spell);
+                // A template with no on-use spell reads through a worn copy (`0x5a86b0`), its use
+                // enchant's spell standing in (`0x5a89b0`, `0x707c60`).
+                let worn_copy = crate::ui_items::worn_use_copy(
+                    &store.0,
+                    self.objects,
+                    self.items,
+                    self.enchants,
+                    id,
+                );
+                let worn_spell = worn_copy.map_or(0, |f| {
+                    crate::items::object_use_spell(f, self.items.template_cached(id), self.enchants)
+                });
                 // An item with no use spell is a slot with no spell: it needs our control (`0x5aa063`, `0x5aa0a7`).
-                if use_spell.is_none() && !self.control {
+                if use_spell.is_none() && worn_spell == 0 && !self.control {
                     return Usable::default();
                 }
                 let count = self.carried.get(&id).copied().unwrap_or(0);
@@ -707,7 +758,14 @@ impl Reads<'_, '_, '_> {
                 // The arena leg (`0x5a9f03`-`0x5a9f8d`), as `IsUsableItem`'s. It runs after the
                 // held count and the on-hold test in the reference; each refusal reads the same.
                 if self.instance_type == Some(INSTANCE_TYPE_ARENA)
-                    && template.is_some_and(usable::arena_refuses)
+                    && template.is_some_and(|t| {
+                        usable::arena_refuses(
+                            t,
+                            worn_copy,
+                            self.enchants,
+                            Some(&self.spells.catalog),
+                        )
+                    })
                 {
                     return Usable::default();
                 }
@@ -715,6 +773,7 @@ impl Reads<'_, '_, '_> {
                 Usable::of_walk(usable::item_usable(
                     id,
                     use_spell.as_ref(),
+                    worn_spell,
                     count > 0 || worn,
                     &ctx,
                     Some(self.spells),
@@ -760,6 +819,7 @@ impl Reads<'_, '_, '_> {
             item_dbc: None,
             carried_tools: &[],
             spell_mods: self.mods,
+            cost: self.cost(),
             predicted: self.predicted,
             runes: None,
             place: self.place.1,
@@ -784,15 +844,26 @@ impl Reads<'_, '_, '_> {
         ))
     }
 
-    /// A slot's spell and caster for the power pass (`0x5a8d30`): the spell, through a macro or the
-    /// pet bar, and the pet's store for a pet spell; an item has none.
+    /// A slot's spell and caster for the power pass (`0x5a8d30`): the spell, through an item, a
+    /// macro or the pet bar, and the pet's store for a pet spell.
     fn slot_power(&self, slot: u8) -> Option<bool> {
         use crate::ui_macro::BoundSpell;
         let button = self.slots.buttons.get(&slot)?;
+        let item_spell = |entry| {
+            crate::ui_items::slot_use_spell(
+                self.me.map(|(_, s)| &s.0),
+                self.objects,
+                self.items,
+                self.enchants,
+                entry,
+            )
+        };
         let spell = match button.kind {
             ACTION_KIND_SPELL => button.action,
+            ACTION_KIND_ITEM => item_spell(button.action),
             ACTION_KIND_MACRO => match self.bound?.0.get(&button.action)? {
                 BoundSpell::Spell(s) => *s,
+                BoundSpell::Item(i) => item_spell(*i),
                 BoundSpell::PetSpell(s) => {
                     let d = self.spells.catalog.get(*s)?;
                     let bar = self.pet_bar?;
@@ -800,7 +871,13 @@ impl Reads<'_, '_, '_> {
                         .objects
                         .entity(bar.spells.pet_guid)
                         .and_then(|e| self.stores.get(e).ok())?;
-                    return Some(usable::can_afford(d, pet, self.mods, self.predicted));
+                    return Some(usable::can_afford(
+                        d,
+                        pet,
+                        self.mods,
+                        self.predicted,
+                        &self.cost(),
+                    ));
                 }
                 _ => return None,
             },
@@ -816,7 +893,13 @@ impl Reads<'_, '_, '_> {
                         .objects
                         .entity(bar.spells.pet_guid)
                         .and_then(|e| self.stores.get(e).ok())?;
-                    return Some(usable::can_afford(d, pet, self.mods, self.predicted));
+                    return Some(usable::can_afford(
+                        d,
+                        pet,
+                        self.mods,
+                        self.predicted,
+                        &self.cost(),
+                    ));
                 }
                 entry.action()
             }

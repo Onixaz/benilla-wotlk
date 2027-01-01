@@ -46,6 +46,8 @@ pub(crate) mod request_census_tests;
 pub(crate) mod server_alert;
 #[cfg(test)]
 mod stock_load_tests;
+#[cfg(test)]
+mod ui_scale_tests;
 
 /// The stock FrameXML this client runs off the player's own patch chain; its header is the rule.
 mod reference_ui;
@@ -371,32 +373,16 @@ impl Default for UiScaleSetting {
 }
 
 impl UiScaleSetting {
-    /// The UI parent's scale on a window `width` × `height` px. With `useUiScale` on it is
-    /// `uiScale`, floored at 0.64 (the UI scale set `0x513240`); off, `768 / height` above 768 px
-    /// tall and 1.0 at or below, held to [0.9, 1.0] (the screen-size scale `0x51fb80`). Both cap it
-    /// at `aspect × 0.75` on a window narrower than 4:3, so the UI's 1024-unit width still fits.
+    /// The UI parent's scale on a window `width` × `height` px
+    /// ([`benilla_ui::script::resolve_ui_scale`]).
     pub(crate) fn resolve(&self, width: f32, height: f32) -> f32 {
-        if let Some(env) = self.env {
-            return env;
-        }
-        let aspect = if height > 0.0 {
-            width / height
-        } else {
-            4.0 / 3.0
-        };
-        let narrow = |scale: f32| {
-            if aspect * 3.0 < 4.0 && aspect * 0.75 <= scale {
-                aspect * 0.75
-            } else {
-                scale
-            }
-        };
-        if self.use_ui_scale {
-            narrow(self.ui_scale).max(0.64)
-        } else {
-            let scale = if height > 768.0 { 768.0 / height } else { 1.0 };
-            narrow(scale).max(0.9).max(0.64)
-        }
+        benilla_ui::script::resolve_ui_scale(
+            self.env,
+            self.use_ui_scale,
+            self.ui_scale,
+            width,
+            height,
+        )
     }
 }
 
@@ -420,6 +406,19 @@ pub(crate) fn resolve_ui_scale(
     }
     let want = setting.resolve(res.physical_width() as f32, res.physical_height() as f32);
     scale.set_if_neq(UiScaleCvar(want));
+}
+
+/// The scale the setting and the window resolve to now; [`UiScaleCvar`]'s where either is absent.
+pub(crate) fn current_ui_scale(world: &mut World) -> f32 {
+    let mut windows = world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>();
+    let size = windows
+        .single(world)
+        .ok()
+        .map(|w| (w.physical_width() as f32, w.physical_height() as f32));
+    match (world.get_resource::<UiScaleSetting>(), size) {
+        (Some(setting), Some((width, height))) => setting.resolve(width, height),
+        _ => world.get_resource::<UiScaleCvar>().map_or(1.0, |c| c.0),
+    }
 }
 
 /// The seam scale `s`, window px per root unit (`windowH/768`), used at every crossing of the VM

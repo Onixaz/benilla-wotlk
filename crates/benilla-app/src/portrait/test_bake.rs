@@ -5,7 +5,7 @@
 use benilla_assets::M2Model;
 use bevy::prelude::*;
 
-use super::booth::{spawn_booth_model, BoothInstance, BoothMotion, BoothPart, BoothTwins};
+use super::booth::{spawn_booth_model, BoothMotion, BoothPart, BoothTwins};
 use super::framing::{body_frame, frame, PortraitAnchors};
 use super::{aim, test_mode, BoothCams, BoothLight, Booths, PaperDollBooth, PAPERDOLL_SLOT, SLOTS};
 use benilla_assets::m2_url;
@@ -163,7 +163,6 @@ fn bake_test(
             booth.root,
             booth.layer.clone(),
             &parts,
-            &[], // the test bake dresses no riders
             Some((
                 &model.skeleton,
                 &model.inverse_bindposes,
@@ -171,9 +170,7 @@ fn bake_test(
             )),
             catalog,
             BoothMotion::Frozen,
-            [false, false], // the WOW_PORTRAIT_TEST bake dresses no weapons
-            &[],            // nor an eye-glow
-            BoothInstance::default(),
+            &[], // the WOW_PORTRAIT_TEST bake hangs no eye-glow
         )
         .finish(commands);
         aim(cams, token, &rig);
@@ -187,7 +184,6 @@ fn bake_test(
             booth.root,
             booth.layer.clone(),
             &pane_parts, // the pane's own light, not the portraits' studio
-            &[],
             Some((
                 &model.skeleton,
                 &model.inverse_bindposes,
@@ -195,9 +191,7 @@ fn bake_test(
             )),
             catalog,
             BoothMotion::Frozen,
-            [false, false], // the harness bake holds no weapons, so no in-hand grip
-            &[],            // no eye-glow
-            BoothInstance::default(),
+            &[], // no eye-glow
         )
         .finish(commands);
         // No live UI publishes a pane aspect here, so it bakes square.

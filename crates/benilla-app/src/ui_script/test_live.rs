@@ -625,7 +625,12 @@ impl LiveState for View {
         })
     }
 
-    fn dress_up(&mut self, _pane: benilla_ui::widget::FrameHandle, intent: DressUpIntent) {
+    fn dress_up(
+        &mut self,
+        _pane: benilla_ui::widget::FrameHandle,
+        intent: DressUpIntent,
+        _unit: Option<u64>,
+    ) {
         WRITES.with(|w| w.borrow_mut().dressup.push(intent));
     }
 

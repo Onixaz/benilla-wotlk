@@ -10,7 +10,7 @@ use crate::entities::{ItemDisplays, FALLBACK_ITEM_ICON};
 use crate::items::Items;
 use crate::net::{NetCommands, ObjectStore, Objects, SelfPlayer};
 
-use super::{find_equip_slot, BAGS, BAG_SLOT_FIRST, BANK_BAGS, BANK_BAG_SLOT_FIRST};
+use super::{BAGS, BAG_SLOT_FIRST, BANK_BAGS, BANK_BAG_SLOT_FIRST};
 
 /// A spell's `$`-substituted description, for item trigger and set-bonus lines. An empty one yields
 /// `None` and the caller drops the whole line, prefix included: the item builder expands it, tests
@@ -340,6 +340,7 @@ impl ItemSetLive<'_, '_> {
         spells: Option<&crate::ui_action::Spells>,
         known: &std::collections::BTreeSet<u32>,
         global: &dyn Fn(&str) -> Option<String>,
+        cost_ctx: &crate::spell::usable::PowerCostCtx,
     ) -> Option<benilla_ui::script::ItemSetView> {
         let row = self.sets.0.set(set_id)?;
         let (_, gender, operands) = token_reads(me, &self.items);
@@ -351,9 +352,14 @@ impl ItemSetLive<'_, '_> {
         };
         let mods = &*self.spell_mods;
         let cost = |d: &benilla_formats::SpellDisplay| {
-            me.map_or(d.mana_cost, |s| {
-                crate::spell::usable::power_cost(d, s, mods)
-            }) as i32
+            me.map_or(-1, |s| {
+                crate::spell::usable::power_cost(d, s, mods, cost_ctx) as i32
+            })
+        };
+        let cost_second = |d: &benilla_formats::SpellDisplay| {
+            me.map_or(0, |_| {
+                crate::spell::usable::power_cost_per_second_at(d, level(d), mods)
+            })
         };
         let auras = self.auras.single().ok();
         let catalog = spells.map(|s| &s.catalog);
@@ -363,9 +369,8 @@ impl ItemSetLive<'_, '_> {
                 (known, auras),
                 catalog,
                 &operands,
-                mods,
-                &level,
                 &cost,
+                &cost_second,
             )
         });
         let caster = text_caster
@@ -543,6 +548,7 @@ impl ItemRecordLive<'_, '_> {
     }
 
     /// Item `id`'s record from the cache, `None` for a miss; `tooltip`, the VM's strings, adds the trigger spells' `$`-text and the reputation line, which only the tooltip prints.
+    #[allow(clippy::too_many_arguments)] // the `$`-token cost's context adds to the read's inputs
     pub(crate) fn view(
         &self,
         id: u32,
@@ -550,6 +556,7 @@ impl ItemRecordLive<'_, '_> {
         spells: Option<&crate::ui_action::Spells>,
         known: &std::collections::BTreeSet<u32>,
         tooltip: Option<benilla_ui::script::GlobalStrings<'_>>,
+        cost_ctx: &crate::spell::usable::PowerCostCtx,
     ) -> Option<benilla_ui::script::ItemTemplateView> {
         let t = self.items.template_cached(id)?;
         let skill_catalog = self.skill_lines.as_deref().map(|s| &*s.catalog);
@@ -585,7 +592,10 @@ impl ItemRecordLive<'_, '_> {
         // The tooltip's `$`-tokens read our fields, known spells and auras now.
         let operands = crate::spell::text_caster::Operands::of(me, &self.items);
         let cost = |d: &benilla_formats::SpellDisplay| {
-            crate::spell::usable::power_cost(d, store, mods) as i32
+            crate::spell::usable::power_cost(d, store, mods, cost_ctx) as i32
+        };
+        let cost_second = |d: &benilla_formats::SpellDisplay| {
+            crate::spell::usable::power_cost_per_second_at(d, level(d), mods)
         };
         let auras = self.auras.single().ok();
         let caster = crate::spell::text_caster::untracked(
@@ -593,9 +603,8 @@ impl ItemRecordLive<'_, '_> {
             (known, auras),
             spells.map(|s| &s.catalog),
             &operands,
-            mods,
-            &level,
             &cost,
+            &cost_second,
         );
         Some(build(Some(&caster)))
     }
@@ -645,6 +654,15 @@ impl benilla_ui::script::ReqFields for ReqsOf<'_, '_, '_> {
     fn can_dual_wield(&self) -> bool {
         can_dual_wield(self.0.actions.as_deref(), self.0.spells.as_deref())
     }
+    fn equip_bypass(&self, class: u32, subclass: u32, slot: u32) -> bool {
+        equip_bypass_allows(
+            self.0.actions.as_deref(),
+            self.0.spells.as_deref(),
+            class,
+            subclass,
+            slot,
+        )
+    }
     fn honor_rank(&self) -> u8 {
         self.1.player_honor_rank().unwrap_or(0)
     }
@@ -684,10 +702,14 @@ impl super::UseRefusal for UseReqs<'_, '_> {
         let store = self.me.iter().next()?;
         static NONE: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
         let known = self.actions.as_deref().map_or(&NONE, |a| &a.spells);
-        let v =
-            self.records
-                .as_ref()?
-                .view(entry, Some(store), self.spells.as_deref(), known, None)?;
+        let v = self.records.as_ref()?.view(
+            entry,
+            Some(store),
+            self.spells.as_deref(),
+            known,
+            None,
+            &crate::spell::usable::PowerCostCtx::NONE,
+        )?;
         let me = &store.0;
         benilla_ui::script::item_use_refusal(&v, &ReqsOf(self, me), |id| {
             self.known_or_higher(me, id)
@@ -735,6 +757,33 @@ pub(crate) fn can_dual_wield(
     })
 }
 
+/// Whether a known spell with first effect 155 opens 0-based `slot` to `class`/`subclass` (`0x7083f7`-`0x708485`).
+pub(crate) fn equip_bypass_allows(
+    actions: Option<&crate::ui_action::PlayerActions>,
+    spells: Option<&crate::ui_action::Spells>,
+    class: u32,
+    subclass: u32,
+    slot: u32,
+) -> bool {
+    spells.zip(actions).is_some_and(|(s, actions)| {
+        actions.spells.iter().any(|&id| {
+            s.catalog.get(id).is_some_and(|sd| {
+                sd.effects[0] == 155
+                    && benilla_ui::script::equip_bypass_matches(
+                        benilla_ui::script::EquipBypass {
+                            item_class: sd.equipped_item_class,
+                            subclass_mask: sd.equipped_item_subclass_mask,
+                            inventory_type_mask: sd.equipped_item_inventory_type_mask,
+                        },
+                        class,
+                        subclass,
+                        slot,
+                    )
+            })
+        })
+    })
+}
+
 /// The player's fields a gate reads without a table walk: level, class, race, honor rank, medals and the class flags (`0x6288f5`).
 pub(crate) fn player_fields(
     me: &benilla_protocol::ObjectFields,
@@ -775,8 +824,6 @@ pub(super) fn resolve_slot(
     petitions: Option<&crate::ui_petition::PetitionState>,
     now: std::time::Instant,
     ui_now: f64,
-    // The class's `ChrClasses.dbc` relic flag, which decides slot 17 for every fit-rule read.
-    has_relic_slot: bool,
 ) -> Option<ContainerSlot> {
     if guid == 0 {
         return None;
@@ -907,14 +954,21 @@ pub(super) fn resolve_slot(
         already_bound,
         enchants: enchant_lines,
         duration_ms,
-        equip_slots: find_equip_slot(t.inventory_type, has_relic_slot),
+        equip: super::equip_facts(Some(t.flags), icons.and_then(|i| i.item_dbc.get(&entry)))
+            .container_with_items(objects.object(guid).is_some_and(super::container_has_items)),
         bar_placeable: t.placeable_on_action_bar(),
-        cooldown: t.use_spell.and_then(|u| {
-            let sd = spells.and_then(|s| s.get(u.spell_id));
-            cooldowns?
-                .info(u.spell_id, entry, sd, now)
-                .ui_triple(now, ui_now)
-        }),
+        // The slot item's own use spell (`0x8090c0` -> `0x707c60`): the template's first on-use
+        // spell, else its use enchant's; with neither the read answers cold.
+        cooldown: objects
+            .object(guid)
+            .map(|f| crate::items::object_use_spell(f, Some(&t), rolls.enchants))
+            .filter(|&spell| spell != 0)
+            .and_then(|spell| {
+                let sd = spells.and_then(|s| s.get(spell));
+                cooldowns?
+                    .info(spell, entry, sd, now)
+                    .ui_triple(now, ui_now)
+            }),
     })
 }
 

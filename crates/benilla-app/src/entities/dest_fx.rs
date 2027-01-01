@@ -149,6 +149,7 @@ const ANIM_BIRTH: u16 = 127;
 /// entity it is (`0x7438ab`). It plays its first sequence once, then its `Hold` or, without one,
 /// `Stand` for ever (`0x704af0`).
 #[derive(Component)]
+#[require(benilla_scene::scene_cull::SceneAreaModel)]
 pub(crate) struct AreaModel;
 
 /// The radius fit of a DynamicObject whose type byte is neither 1 (area spell) nor 2 (far sight)
@@ -223,7 +224,10 @@ pub(crate) fn decaying_model_for_tests() -> impl Bundle {
 /// its shards are its children in the order it made them (`0x7fc31e`-`0x7fc334`). It outlives its
 /// object, emitting nothing, until its last shard ends (`0x7fc563`-`0x7fc581`).
 #[derive(Component)]
-#[require(benilla_world::rig_anim::SceneMover)]
+#[require(
+    benilla_world::rig_anim::SceneMover,
+    benilla_scene::scene_cull::SceneShardEmitter
+)]
 pub(crate) struct ShardEmitter {
     /// The DynamicObject.
     anchor: Entity,
@@ -243,7 +247,7 @@ pub(crate) struct ShardEmitter {
 /// One falling model of a [`ShardEmitter`], which its emitter's callback sets animating with the
 /// emitter's own step (`0x7fb375`).
 #[derive(Component)]
-#[require(SceneAnimLinked(true))]
+#[require(SceneAnimLinked(true), benilla_scene::scene_cull::SceneShard)]
 pub(crate) struct Shard;
 
 /// One effect model of an area kit played at a point: `SMSG_SPELL_GO`'s instant area kit at the
@@ -1818,7 +1822,7 @@ mod tests {
         app.update();
         let _ = rig::fired(app);
         app.world_mut()
-            .resource_mut::<crate::scene_keys::AnimateList>()
+            .resource_mut::<crate::scene_keys::KeyWalkState>()
             .reset_shard_keys();
         shards
     }
@@ -2105,7 +2109,7 @@ mod tests {
             assert_eq!(shard.0, linked, "{at:?}");
             assert_eq!(keys.len(), played, "{at:?}");
             let kept = |app: &App| {
-                let list = app.world().resource::<crate::scene_keys::AnimateList>();
+                let list = app.world().resource::<crate::scene_keys::KeyWalkState>();
                 [shards[0], shards[1]].map(|shard| list.remembers(shard))
             };
             assert_eq!(kept(&app), [linked; 2], "{at:?}");

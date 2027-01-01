@@ -34,13 +34,18 @@ pub(crate) use container_live::{BagRead, ContainerLent, ContainerLive};
 pub(crate) mod feed;
 mod net;
 
+#[cfg(test)]
+mod equip_slot_tests;
+
 pub(crate) use drain::{auto_equip_gate, auto_equip_item, run_bag_request, swap_gate};
 // `UseContainerItem` and `UseInventoryItem`, applied in call order by `crate::script_calls`.
 pub(crate) use drain::{worn_item_cursor, ScriptItemUse};
 use feed::build_item_tables;
 pub(crate) use feed::ItemRecordLive;
 pub(crate) use feed::ItemSetLive;
-pub(crate) use feed::{can_dual_wield, player_fields, player_rep_rank, player_skill};
+pub(crate) use feed::{
+    can_dual_wield, equip_bypass_allows, player_fields, player_rep_rank, player_skill,
+};
 
 /// The backpack's capacity (`PLAYER_FIELD_PACK_SLOT_1..`).
 pub(super) const PACK_SLOTS: u8 = 16;
@@ -91,7 +96,12 @@ pub(crate) fn wire_pos(bag: i64, slot1: u32) -> Option<(u8, u8)> {
         KEYRING_CONTAINER if slot0 < KEYRING_SLOTS => {
             Some((BAG_PLAYER_INVENTORY, KEYRING_SLOT_FIRST + slot0))
         }
-        EQUIPMENT_BAG if (1..=23).contains(&slot1) || BANK_BAG_LIVE.contains(&slot1) => {
+        EQUIPMENT_BAG
+            if (1..=23).contains(&slot1)
+                || (40..=67).contains(&slot1)
+                || BANK_BAG_LIVE.contains(&slot1)
+                || (87..=118).contains(&slot1) =>
+        {
             Some((BAG_PLAYER_INVENTORY, slot0))
         }
         _ => None,
@@ -163,7 +173,7 @@ pub(crate) fn slot_guid(
                 .filter(|g| *g != 0)
         }
         // The doll: the bank-bag buttons (wire 67..73) read their own array, since the INV
-        // array's accessor caps at 23.
+        // array's accessor caps at 23; the vault (39..66) and keyring (86..117) read theirs.
         EQUIPMENT_BAG
             if (BANK_BAG_SLOT_FIRST..BANK_BAG_SLOT_FIRST + BANK_BAGS).contains(&slot0) =>
         {
@@ -171,8 +181,34 @@ pub(crate) fn slot_guid(
                 .player_bank_bag_slot(slot0 - BANK_BAG_SLOT_FIRST)
                 .filter(|g| *g != 0)
         }
+        EQUIPMENT_BAG if (BANK_SLOT_FIRST..BANK_SLOT_FIRST + BANK_SLOTS).contains(&slot0) => store
+            .player_bank_slot(slot0 - BANK_SLOT_FIRST)
+            .filter(|g| *g != 0),
+        EQUIPMENT_BAG
+            if (KEYRING_SLOT_FIRST..KEYRING_SLOT_FIRST + KEYRING_SLOTS).contains(&slot0) =>
+        {
+            store
+                .player_keyring_slot(slot0 - KEYRING_SLOT_FIRST)
+                .filter(|g| *g != 0)
+        }
         EQUIPMENT_BAG => store.player_inv_slot(slot0).filter(|g| *g != 0),
         _ => None,
+    }
+}
+
+/// The slot check's facts: the `Item.dbc` row (`0x7082dc`) and the cached record's flags (`0x708364`); unknown without both (`0x7082d8`, `0x7082fe`).
+pub(crate) fn equip_facts(
+    flags: Option<u32>,
+    row: Option<&benilla_formats::ItemDbcRow>,
+) -> benilla_ui::script::EquipFacts {
+    match (flags, row) {
+        (Some(flags), Some(row)) => benilla_ui::script::EquipFacts::new(
+            u32::from(row.class),
+            u32::from(row.subclass),
+            u32::from(row.inventory_type),
+            flags,
+        ),
+        _ => benilla_ui::script::EquipFacts::default(),
     }
 }
 
@@ -721,6 +757,59 @@ pub(crate) fn find_item(
     })
 }
 
+/// The worn copy an item is read through when its template names no on-use spell (`0x5a86b0`):
+/// none when the cached template, looked up with no ask (`0x706b90`), has a block with a spell
+/// and trigger 0; else the first copy in equipment slots 0-18 that has a use spell and charges
+/// left (mode `0xa1`: `0x7547cd`-`0x754800`, [`crate::items::object_use_spell`] and
+/// [`crate::items::object_charges_left`] both nonzero), then the first in any state (mode
+/// `0x81`). An uncached template searches too.
+pub(crate) fn worn_use_copy<'o>(
+    store: &ObjectFields,
+    objects: &'o Objects,
+    items: &Items,
+    enchants: Option<&crate::items::Enchants>,
+    entry: u32,
+) -> Option<&'o ObjectFields> {
+    let template = items.template_cached(entry);
+    if template.is_some_and(|t| t.spells.iter().any(|s| s.trigger == 0 && s.spell_id != 0)) {
+        return None;
+    }
+    let find = |charged: bool| {
+        walk_inventory(
+            store,
+            objects,
+            InventoryScope::EQUIPMENT_ONLY,
+            |_, _, guid| {
+                let f = objects.object(guid)?;
+                let take = f.object_entry() == Some(entry)
+                    && (!charged
+                        || (crate::items::object_use_spell(f, template, enchants) != 0
+                            && crate::items::object_charges_left(f, template, enchants) != 0));
+                take.then_some(f)
+            },
+        )
+    };
+    find(true).or_else(|| find(false))
+}
+
+/// The use spell of an item an action slot names (`0x5a89b0`): the cached template's first on-use
+/// block's (`0x706b90`), else the use enchant's on the worn copy [`worn_use_copy`] picks; 0 with
+/// neither.
+pub(crate) fn slot_use_spell(
+    me: Option<&ObjectFields>,
+    objects: &Objects,
+    items: &Items,
+    enchants: Option<&crate::items::Enchants>,
+    entry: u32,
+) -> u32 {
+    let template = items.template_cached(entry);
+    if let Some(u) = template.and_then(|t| t.use_spell) {
+        return u.spell_id;
+    }
+    me.and_then(|me| worn_use_copy(me, objects, items, enchants, entry))
+        .map_or(0, |f| crate::items::object_use_spell(f, template, enchants))
+}
+
 /// Every occupied slot `scope` reaches, in the walker's order, for a predicate judged afterwards
 /// against the template cache.
 pub(crate) fn collect_inventory(
@@ -851,8 +940,8 @@ pub(crate) struct ItemUse {
     /// The template entry: the cooldown store keys item records on `(use_spell, entry)` (the
     /// client's `[eax+8]==spellId && [eax+0xc]==itemID`).
     pub(crate) entry: u32,
-    /// The ON_USE spell, as the reference's on-use lookup answers it: the first block with
-    /// `SpellId != 0` and `SpellTrigger == 0`.
+    /// The template's on-use spell, the first block with `SpellId != 0` and `SpellTrigger == 0`;
+    /// [`send_item_use`] puts the item's use enchant's in where there is none.
     pub(crate) use_spell: Option<u32>,
     /// The GameObject a key is used on, the item use's target argument.
     pub(crate) on_object: Option<u64>,
@@ -879,11 +968,16 @@ impl UseRefusal for benilla_ui::script::UiScript {
 }
 
 /// Whether the item use, on an arena map, refuses `t` (`0x708e42`-`0x708e86`): unless its flags
-/// carry `0x200000`, a quest item (bonding 4), flag `0x4000000`, its first on-use block's charges
-/// below 0 (`0x706f40`), or that block's cooldown or category cooldown past 15 minutes
-/// (`0x707e90`), compared signed as `IsUsableItem`'s arena leg compares them. The use enchant's
-/// charges and cooldowns are not built.
-pub(crate) fn refused_in_arena(t: &ItemInfo) -> bool {
+/// carry `0x200000`, a quest item (bonding 4), flag `0x4000000`, the item's base charges below 0
+/// (`0x706f40`), or its cooldown or category cooldown past 15 minutes (`0x707e90`), compared signed
+/// as `IsUsableItem`'s arena leg compares them. Both are read off the item `fields`, a use enchant's
+/// ahead of the template's first on-use block's.
+pub(crate) fn refused_in_arena(
+    t: &ItemInfo,
+    fields: &ObjectFields,
+    enchants: Option<&crate::items::Enchants>,
+    spells: Option<&benilla_formats::SpellCatalog>,
+) -> bool {
     const ARENA_USABLE: u32 = 0x0020_0000;
     const NOT_IN_ARENA: u32 = 0x0400_0000;
     const BIND_QUEST: u32 = 4;
@@ -891,14 +985,9 @@ pub(crate) fn refused_in_arena(t: &ItemInfo) -> bool {
     if t.flags & ARENA_USABLE != 0 {
         return false;
     }
-    let charges = t
-        .spells
-        .iter()
-        .find(|s| s.trigger == 0)
-        .map_or(0, |s| s.charges);
-    let (cooldown, category) = t
-        .use_spell
-        .map_or((0, 0), |u| (u.cooldown_ms, u.category_cooldown_ms));
+    let charges = crate::items::object_base_charges(fields, Some(t), enchants);
+    let (cooldown, category) =
+        crate::items::object_use_cooldowns(fields, Some(t), enchants, spells);
     t.bonding == BIND_QUEST
         || t.flags & NOT_IN_ARENA != 0
         || charges < 0
@@ -964,7 +1053,7 @@ pub(crate) enum ItemUseRoute {
     ToggleCancel(u32),
     /// The cast tail: the whole ladder.
     Cast(u32),
-    /// No ON_USE block: the cast attempt gets spell id 0, whose record is null, and bails with
+    /// No use spell, the template's or an enchant's: the cast attempt gets spell id 0, whose record is null, and bails with
     /// nothing sent.
     Nothing,
     /// The charter arm, rung 9 (template `Flags & 0x2000`), whose sole caller, sends
@@ -1019,19 +1108,24 @@ pub(crate) fn item_use_route(
 ///
 /// Returns whether anything left for the server.
 pub(crate) fn send_item_use(
-    it: ItemUse,
+    mut it: ItemUse,
     ctx: &crate::spell::cast_target::CastContext,
     ladder: &mut crate::spell::CastLadder,
     ui: &mut crate::ui_script::live::UiEvents,
     gate: &mut crate::ui_bind_confirm::BindGate,
     suppress: bool,
 ) -> bool {
+    let enchants = ladder.trade_window.1.as_deref();
+    let fields = it.guid.and_then(|guid| ladder.objects.object(guid));
+    // The item's own use spell (`0x708ca4`, `0x709104`), its use enchant's with no template one.
+    if let (None, Some(f)) = (it.use_spell, fields) {
+        let template = ladder.items.template_cached(it.entry);
+        it.use_spell =
+            Some(crate::items::object_use_spell(f, template, enchants)).filter(|&spell| spell != 0);
+    }
     // A quest-starter offers its quest ahead of the requirement check; every other use is refused
     // with nothing sent.
-    let enchant_skill = it
-        .guid
-        .and_then(|guid| ladder.objects.object(guid))
-        .and_then(|f| crate::items::use_enchant_skill(f, ladder.trade_window.1.as_deref()));
+    let enchant_skill = fields.and_then(|f| crate::items::use_enchant_skill(f, enchants));
     // The arena refusal runs after the quest-starter arm and before the requirement check
     // (`0x708e23`-`0x708e88`); the record is read with no callback (`0x708c5e`).
     if it.start_quest == 0
@@ -1039,7 +1133,11 @@ pub(crate) fn send_item_use(
         && ladder
             .items
             .template_cached(it.entry)
-            .is_some_and(refused_in_arena)
+            .zip(fields)
+            .is_some_and(|(t, f)| {
+                let spells = ladder.spells.as_deref().map(|s| &s.catalog);
+                refused_in_arena(t, f, enchants, spells)
+            })
     {
         debug!("ui_items: item {} use refused in an arena", it.entry);
         ladder
@@ -1117,7 +1215,7 @@ pub(crate) fn send_item_use(
         }
         ItemUseRoute::Nothing => {
             debug!(
-                "ui_items: the item at wire {}/{} has no ON_USE block — nothing sent (the cast attempt's null-rec bail)",
+                "ui_items: the item at wire {}/{} has no use spell — nothing sent (the cast attempt's null-rec bail)",
                 it.bag_index, it.slot
             );
             false
@@ -1305,74 +1403,14 @@ pub(crate) fn object_link_fields(
 /// `INVTYPE_AMMO`: loaded with `CMSG_SET_AMMO`, not the equip swap.
 pub(super) const INVTYPE_AMMO: u32 = 24;
 
-/// The `InventoryType` → live-API equip slots map (wire `EQUIPMENT_SLOT_*` + 1, bag icons 20..23;
-/// empty is not equippable), from vmangos `ItemPrototype::GetAllowedEquipSlots`
-/// (`Objects/Item.cpp:577-696`), which `Player::FindEquipSlot` (`Objects/Player.cpp:8440`) walks.
-/// The client's own slot check is a fixed slot mask per `InventoryType` that answers 1 for every
-/// 0-based slot from 23, plus the RANGED leg below; it has no dual-wield input. `INVTYPE_WEAPON`
-/// offers both hands here, where vmangos offers the off hand only to a dual wielder and refuses the
-/// equip otherwise (`EQUIP_ERR_CANT_DUAL_WIELD`, `Player.cpp:9915`).
-pub(super) fn find_equip_slot(inventory_type: u32, has_relic_slot: bool) -> Vec<u8> {
-    // Live-API ids: wire `EQUIPMENT_SLOT_*` + 1. `AmmoSlot` is 0 (`GetInventorySlotInfo`), loaded
-    // by entry with `CMSG_SET_AMMO`.
-    const AMMO: u8 = 0;
-    const HEAD: u8 = 1;
-    const NECK: u8 = 2;
-    const SHOULDERS: u8 = 3;
-    const BODY: u8 = 4; // the shirt slot (EQUIPMENT_SLOT_BODY)
-    const CHEST: u8 = 5;
-    const WAIST: u8 = 6;
-    const LEGS: u8 = 7;
-    const FEET: u8 = 8;
-    const WRISTS: u8 = 9;
-    const HANDS: u8 = 10;
-    const FINGER1: u8 = 11;
-    const FINGER2: u8 = 12;
-    const TRINKET1: u8 = 13;
-    const TRINKET2: u8 = 14;
-    const BACK: u8 = 15;
-    const MAINHAND: u8 = 16;
-    const OFFHAND: u8 = 17;
-    const RANGED: u8 = 18;
-    const TABARD: u8 = 19;
-    const BAG0: u8 = 20;
-    const BAG1: u8 = 21;
-    const BAG2: u8 = 22;
-    const BAG3: u8 = 23;
-
-    match inventory_type {
-        1 => vec![HEAD],                // INVTYPE_HEAD
-        2 => vec![NECK],                // INVTYPE_NECK
-        3 => vec![SHOULDERS],           // INVTYPE_SHOULDERS
-        4 => vec![BODY],                // INVTYPE_BODY (the shirt)
-        5 | 20 => vec![CHEST],          // INVTYPE_CHEST / INVTYPE_ROBE (same slot)
-        6 => vec![WAIST],               // INVTYPE_WAIST
-        7 => vec![LEGS],                // INVTYPE_LEGS
-        8 => vec![FEET],                // INVTYPE_FEET
-        9 => vec![WRISTS],              // INVTYPE_WRISTS
-        10 => vec![HANDS],              // INVTYPE_HANDS
-        11 => vec![FINGER1, FINGER2],   // INVTYPE_FINGER
-        12 => vec![TRINKET1, TRINKET2], // INVTYPE_TRINKET
-        13 => vec![MAINHAND, OFFHAND],  // INVTYPE_WEAPON (no dual-wield test)
-        14 => vec![OFFHAND],            // INVTYPE_SHIELD
-        // The RANGED slot is the relic slot for Paladin, Shaman and Druid (`ChrClasses.dbc` field
-        // 16): the client slot check's `0x11` leg takes it iff `(InventoryType == 28) ==
-        // hasRelicSlot`, so the ranged types and RELIC exclude each other.
-        15 if !has_relic_slot => vec![RANGED], // INVTYPE_RANGED
-        16 => vec![BACK],                      // INVTYPE_CLOAK
-        17 => vec![MAINHAND],                  // INVTYPE_2HWEAPON
-        18 => vec![BAG0, BAG1, BAG2, BAG3],    // INVTYPE_BAG
-        19 => vec![TABARD],                    // INVTYPE_TABARD
-        21 => vec![MAINHAND],                  // INVTYPE_WEAPONMAINHAND
-        22 => vec![OFFHAND],                   // INVTYPE_WEAPONOFFHAND
-        23 => vec![OFFHAND],                   // INVTYPE_HOLDABLE
-        24 => vec![AMMO],                      // INVTYPE_AMMO → the ammo slot (loaded via SET_AMMO)
-        25 | 26 if !has_relic_slot => vec![RANGED], // INVTYPE_THROWN / INVTYPE_RANGEDRIGHT
-        28 if has_relic_slot => vec![RANGED],  // INVTYPE_RELIC, the same slot
-        // NON_EQUIP (0), QUIVER (27), a RANGED-slot type on the wrong side of the relic test, and
-        // anything past MAX_INVTYPE (29): not equippable.
-        _ => Vec::new(),
+/// Whether an item object is a non-empty container: `TYPE_CONTAINER` with at least one occupied
+/// slot (`0x6d4a2f`-`0x6d4a64`).
+pub(crate) fn container_has_items(fields: &benilla_protocol::ObjectFields) -> bool {
+    if !fields.is_container() {
+        return false;
     }
+    let n = fields.container_num_slots().unwrap_or(0).min(36) as u8;
+    (0..n).any(|i| fields.container_slot(i).is_some_and(|g| g != 0))
 }
 
 /// `ItemSet.dbc`: the tooltip SET block's rows (name, members, bonuses, skill).
@@ -1491,10 +1529,45 @@ impl Plugin for UiItemsPlugin {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        find_equip_slot, item_use_route, wire_pos, ItemUse, ItemUseRoute, KEYRING_CONTAINER,
-    };
+    use super::{item_use_route, wire_pos, ItemUse, ItemUseRoute, KEYRING_CONTAINER};
     use benilla_ui::script::EQUIPMENT_BAG;
+
+    /// The equip-bypass list is every known spell whose first effect is 155 (`0x7083f7`-`0x708485`);
+    /// a spell naming no hand, another class, or with that effect second opens nothing.
+    #[test]
+    fn the_equip_bypass_list_reads_known_spells_first_effect_only() {
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use std::collections::{BTreeSet, HashMap};
+        let spell = |effects: [u32; 3], class: i32, mask: u32, types: u32| SpellDisplay {
+            effects,
+            equipped_item_class: class,
+            equipped_item_subclass_mask: mask,
+            equipped_item_inventory_type_mask: types,
+            ..Default::default()
+        };
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = SpellCatalog::from_displays(HashMap::from([
+            (46917, spell([155, 0, 0], 2, 0xa1b3, (1 << 21) | (1 << 22))),
+            (46918, spell([0, 155, 0], 2, 0xa1b3, (1 << 21) | (1 << 22))),
+            (46919, spell([155, 0, 0], 2, 0xa1b3, 1 << 5)),
+            (46920, spell([155, 0, 0], 4, 0xa1b3, (1 << 21) | (1 << 22))),
+        ]));
+        let mut actions = crate::ui_action::PlayerActions::default();
+        let fits_off = |actions: &crate::ui_action::PlayerActions| {
+            super::equip_bypass_allows(Some(actions), Some(&spells), 2, 8, 16)
+        };
+
+        for id in [46918, 46919, 46920] {
+            actions.spells = BTreeSet::from([id]);
+            assert!(!fits_off(&actions), "spell {id} has no hand to open");
+        }
+        actions.spells = BTreeSet::from([46917]);
+        assert!(fits_off(&actions), "Titan's Grip opens the off hand");
+        actions.spells = BTreeSet::new();
+        assert!(!fits_off(&actions), "unlearned: nothing opens");
+        actions.spells = BTreeSet::from([46917]);
+        assert!(fits_off(&actions));
+    }
 
     /// An over-level item shows "You can't use that item." and is not used; a usable one passes.
     #[test]
@@ -1772,78 +1845,6 @@ mod tests {
         );
     }
 
-    /// Against vmangos `ItemPrototype::GetAllowedEquipSlots` (`Objects/Item.cpp:577-696`), except
-    /// `INVTYPE_WEAPON`'s off hand.
-    #[test]
-    fn find_equip_slot_matches_the_vmangos_table() {
-        assert_eq!(find_equip_slot(1, false), vec![1], "HEAD");
-        assert_eq!(find_equip_slot(2, false), vec![2], "NECK");
-        assert_eq!(find_equip_slot(4, false), vec![4], "BODY (shirt)");
-        assert_eq!(find_equip_slot(5, false), vec![5], "CHEST");
-        assert_eq!(find_equip_slot(20, false), vec![5], "ROBE aliases CHEST");
-        assert_eq!(
-            find_equip_slot(11, false),
-            vec![11, 12],
-            "FINGER, two slots"
-        );
-        assert_eq!(
-            find_equip_slot(12, false),
-            vec![13, 14],
-            "TRINKET, two slots"
-        );
-        assert_eq!(
-            find_equip_slot(13, false),
-            vec![16, 17],
-            "WEAPON offers both hands (dual-wield simplified)"
-        );
-        assert_eq!(find_equip_slot(14, false), vec![17], "SHIELD -> off hand");
-        assert_eq!(find_equip_slot(15, false), vec![18], "RANGED");
-        assert_eq!(find_equip_slot(16, false), vec![15], "CLOAK -> back");
-        assert_eq!(
-            find_equip_slot(17, false),
-            vec![16],
-            "2HWEAPON -> main hand only"
-        );
-        assert_eq!(find_equip_slot(19, false), vec![19], "TABARD");
-        assert_eq!(find_equip_slot(21, false), vec![16], "WEAPONMAINHAND");
-        assert_eq!(find_equip_slot(22, false), vec![17], "WEAPONOFFHAND");
-        assert_eq!(find_equip_slot(18, false), vec![20, 21, 22, 23], "BAG");
-        assert_eq!(
-            find_equip_slot(24, false),
-            vec![0],
-            "AMMO -> the ammo slot (id 0)"
-        );
-        // Not equippable for anyone, relic slot or not.
-        for t in [0u32, 27, 100] {
-            for relic in [false, true] {
-                assert!(find_equip_slot(t, relic).is_empty(), "inventory type {t}");
-            }
-        }
-    }
-
-    /// The client slot check's `0x11` leg is an equality: a relic class is offered the slot for a
-    /// relic and never for a ranged weapon, everyone else the reverse.
-    #[test]
-    fn the_ranged_slot_takes_a_relic_or_a_weapon_never_both() {
-        const RANGED: u8 = 18;
-        // Paladin, Shaman, Druid.
-        assert_eq!(find_equip_slot(28, true), vec![RANGED], "RELIC");
-        for t in [15u32, 25, 26] {
-            assert!(
-                find_equip_slot(t, true).is_empty(),
-                "a relic class is offered no ranged slot for inventory type {t}"
-            );
-        }
-        // Everyone else.
-        assert!(
-            find_equip_slot(28, false).is_empty(),
-            "RELIC, no relic slot"
-        );
-        for (t, who) in [(15u32, "RANGED"), (25, "THROWN"), (26, "RANGEDRIGHT")] {
-            assert_eq!(find_equip_slot(t, false), vec![RANGED], "{who}");
-        }
-    }
-
     /// Doll live id `n` (1..=23) is player-array slot `n - 1`; ammo (0) is refused, as
     /// `pickup_inventory_item`'s range guard does.
     #[test]
@@ -1876,7 +1877,7 @@ mod tests {
         assert_eq!(wire_pos(5, 1), Some((67, 0)));
         assert_eq!(wire_pos(11, 36), Some((73, 35)));
         assert_eq!(wire_pos(12, 1), None, "past the bank bags");
-        // The bank-bag buttons in doll space: live 68..74 → wire 67..73; the gap 24..67 refuses.
+        // The bank-bag buttons in doll space: live 68..74 → wire 67..73.
         assert_eq!(
             wire_pos(EQUIPMENT_BAG, 68),
             Some((255, 67)),
@@ -1887,8 +1888,23 @@ mod tests {
             Some((255, 73)),
             "BankFrameBag7"
         );
-        assert_eq!(wire_pos(EQUIPMENT_BAG, 67), None, "the doll-space gap");
-        assert_eq!(wire_pos(EQUIPMENT_BAG, 75), None, "past the bank bags");
+        // The vault in doll space: live 40..67 → wire 39..66; the keyring 87..118 → 86..117
+        // (`0x5e85d0` takes the 0-based player-array slot).
+        assert_eq!(
+            wire_pos(EQUIPMENT_BAG, 40),
+            Some((255, 39)),
+            "BankVaultSlot1"
+        );
+        assert_eq!(
+            wire_pos(EQUIPMENT_BAG, 67),
+            Some((255, 66)),
+            "BankVaultSlot28"
+        );
+        assert_eq!(wire_pos(EQUIPMENT_BAG, 87), Some((255, 86)), "KeyRing0");
+        assert_eq!(wire_pos(EQUIPMENT_BAG, 118), Some((255, 117)), "KeyRing31");
+        for gap in [24, 39, 75, 86, 119] {
+            assert_eq!(wire_pos(EQUIPMENT_BAG, gap), None, "gap {gap}");
+        }
     }
 }
 
@@ -2409,34 +2425,67 @@ mod carry_tests {
             });
             t
         };
+        let bare = ObjectFields::default();
+        let refused = |t: &ItemInfo| super::refused_in_arena(t, &bare, None, None);
         let plain = with_use(0, 120_000, 0);
-        assert!(!super::refused_in_arena(&plain));
-        assert!(!super::refused_in_arena(&crate::items::test_template(
-            "No use"
-        )));
+        assert!(!refused(&plain));
+        assert!(!refused(&crate::items::test_template("No use")));
         let quest = ItemInfo {
             bonding: 4,
             ..plain.clone()
         };
-        assert!(super::refused_in_arena(&quest));
+        assert!(refused(&quest));
         let flagged = ItemInfo {
             flags: 0x0400_0000,
             ..plain.clone()
         };
-        assert!(super::refused_in_arena(&flagged));
-        assert!(super::refused_in_arena(&with_use(-1, 0, 0)));
-        assert!(!super::refused_in_arena(&with_use(3, 0, 0)));
-        assert!(!super::refused_in_arena(&with_use(0, 900_000, 0)));
-        assert!(super::refused_in_arena(&with_use(0, 900_001, 0)));
-        assert!(!super::refused_in_arena(&with_use(0, 0, 900_000)));
-        assert!(super::refused_in_arena(&with_use(0, 0, 900_001)));
+        assert!(refused(&flagged));
+        assert!(refused(&with_use(-1, 0, 0)));
+        assert!(!refused(&with_use(3, 0, 0)));
+        assert!(!refused(&with_use(0, 900_000, 0)));
+        assert!(refused(&with_use(0, 900_001, 0)));
+        assert!(!refused(&with_use(0, 0, 900_000)));
+        assert!(refused(&with_use(0, 0, 900_001)));
         // The exempt flag passes every arm (`0x708e42`).
         for t in [quest, flagged, with_use(-1, 900_001, 900_001)] {
             let exempt = ItemInfo {
                 flags: t.flags | 0x0020_0000,
                 ..t
             };
-            assert!(!super::refused_in_arena(&exempt));
+            assert!(!refused(&exempt));
+        }
+        // A use enchant's row charges and its spell's cooldowns, of an item with no on-use block.
+        let bare = crate::items::test_template("Gloves");
+        let fields = ObjectFields::from_pairs(&[(FIELD_ITEM_ENCHANTMENT_1_1, 3603)]);
+        for (charges, cooldown, category, want) in [
+            (0, 900_000, 900_000, false),
+            (-1_i32, 0, 0, true),
+            (0, 900_001, 0, true),
+            (0, 0, 900_001, true),
+        ] {
+            let mut effects = [benilla_formats::EnchantEffect::default(); 3];
+            effects[0].kind = 7;
+            effects[0].arg = 54757;
+            let rows = benilla_formats::EnchantCatalog::from_rows(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            );
+            let enchants = crate::items::Enchants(
+                rows.with_row(3603, charges as u32, effects),
+                Default::default(),
+            );
+            let rocket = benilla_formats::SpellDisplay {
+                recovery_ms: cooldown,
+                category_recovery_ms: category,
+                ..Default::default()
+            };
+            let spells = benilla_formats::SpellCatalog::from_displays([(54757, rocket)].into());
+            assert_eq!(
+                super::refused_in_arena(&bare, &fields, Some(&enchants), Some(&spells)),
+                want,
+                "{charges} {cooldown} {category}"
+            );
         }
     }
 

@@ -199,6 +199,7 @@ impl PlayerUnit<'_> {
                 },
                 orientation: (facing - d.yaw).rem_euclid(TAU),
                 seat: -1,
+                time: Default::default(),
             })
         });
         super::movement_net::WireStatus {
@@ -1795,6 +1796,7 @@ mod tests {
                     },
                     orientation: 0.0,
                     seat: 0,
+                    time: Default::default(),
                 },
                 yaw: 0.0,
                 fixed: false,

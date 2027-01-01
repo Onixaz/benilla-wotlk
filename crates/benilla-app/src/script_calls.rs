@@ -3900,6 +3900,267 @@ mod tests {
         }
     }
 
+    const GCD_REFUSED: u32 = 9301;
+    const GCD_USABLE: u32 = 9302;
+    const OFF_USABLE: u32 = 9303;
+    const OFF_REFUSED: u32 = 9304;
+    const NO_CATEGORY_REFUSED: u32 = 9305;
+    const GCD_PICKING: u32 = 9306;
+    const GCD_ATTACK: u32 = 9307;
+    const GCD_SECOND: u32 = 9309;
+    /// Action slot `n` holds the `n`th of these.
+    const GCD_BAR: [u32; 8] = [
+        GCD_REFUSED,
+        GCD_USABLE,
+        OFF_USABLE,
+        OFF_REFUSED,
+        NO_CATEGORY_REFUSED,
+        GCD_PICKING,
+        GCD_ATTACK,
+        GCD_SECOND,
+    ];
+
+    /// A spell with the global cooldown's start recovery category and time.
+    fn on_gcd(display: benilla_formats::SpellDisplay) -> benilla_formats::SpellDisplay {
+        benilla_formats::SpellDisplay {
+            start_recovery_category: 133,
+            start_recovery_ms: 1500,
+            ..display
+        }
+    }
+
+    /// [`GCD_BAR`] on the action bar, macro lines run as Lua, and the error lines logged.
+    fn gcd_frame(selected: bool) -> Frame {
+        let mut f = frame(selected);
+        // A finisher with no combo points is refused by the client.
+        let finisher = || benilla_formats::SpellDisplay {
+            attributes_ex: 0x100000,
+            ..Default::default()
+        };
+        let plain = benilla_formats::SpellDisplay::default;
+        let displays = [
+            on_gcd(finisher()),
+            on_gcd(plain()),
+            plain(),
+            finisher(),
+            benilla_formats::SpellDisplay {
+                start_recovery_ms: 1500,
+                ..finisher()
+            },
+            on_gcd(benilla_formats::SpellDisplay {
+                attributes_ex: 0x200,
+                implicit_target_a1: 6,
+                ..Default::default()
+            }),
+            on_gcd(benilla_formats::SpellDisplay {
+                effects: [78, 0, 0],
+                ..Default::default()
+            }),
+            on_gcd(plain()),
+        ];
+        let world = f.app.world_mut();
+        world.insert_resource(crate::ui_action::Spells {
+            catalog: benilla_formats::SpellCatalog::from_displays(
+                GCD_BAR.into_iter().zip(displays).collect(),
+            ),
+            ..crate::ui_action::Spells::empty_for_tests()
+        });
+        for (slot, action) in GCD_BAR.into_iter().enumerate() {
+            world
+                .resource_mut::<crate::ui_action::ActionSlots>()
+                .buttons
+                .insert(
+                    slot as u8,
+                    ActionButton {
+                        slot: slot as u8,
+                        action,
+                        kind: ACTION_KIND_SPELL,
+                    },
+                );
+        }
+        run(
+            &mut f,
+            r#"Errors = 0
+               SPELL_FAILED_NO_COMBO_POINTS = "No combo points"
+               SPELL_FAILED_SPELL_IN_PROGRESS = "In progress"
+               ERR_SPELL_COOLDOWN = "Spell is not ready yet."
+               SPELL_FAILED_CASTER_AURASTATE = "Caster state"
+               local l = CreateFrame("Frame")
+               l:RegisterEvent("UI_ERROR_MESSAGE")
+               l:RegisterEvent("EXECUTE_CHAT_LINE")
+               l:SetScript("OnEvent", function(_, e, line)
+                   if e == "UI_ERROR_MESSAGE" then
+                       Errors = Errors + 1
+                   else
+                       assert(loadstring(line))()
+                   end
+               end)"#,
+        );
+        f
+    }
+
+    /// The spells sent and the error lines shown by `lua`.
+    fn gcd_run(f: &mut Frame, lua: &str) -> (Vec<u32>, u32) {
+        run(f, "Errors = 0");
+        run(f, lua);
+        let errors = f
+            .app
+            .world()
+            .non_send_resource::<UiScript>()
+            .eval::<u32>("return Errors")
+            .unwrap();
+        (
+            casts(f).into_iter().map(|(spell, _)| spell).collect(),
+            errors,
+        )
+    }
+
+    /// `0x8085b1` and `0x80d06f`: after a refused global-cooldown cast, the macro's next one is
+    /// released with no packet and no line (`0x80d249`).
+    #[test]
+    fn a_macro_drops_the_global_cooldown_cast_after_a_refused_one() {
+        let mut f = gcd_frame(true);
+        let seen = gcd_run(&mut f, r#"RunMacroText("UseAction(1)\nUseAction(2)")"#);
+        assert_eq!(seen, (vec![], 1), "the refusal's line alone");
+        assert!(f
+            .app
+            .world()
+            .resource::<crate::spell::PendingCast>()
+            .records()
+            .is_empty());
+    }
+
+    /// A sent cast leaves the bit alone: the next one meets the cooldown and shows it.
+    #[test]
+    fn a_macro_refuses_the_cast_after_a_sent_one_with_its_line() {
+        let mut f = gcd_frame(true);
+        let seen = gcd_run(&mut f, r#"RunMacroText("UseAction(2)\nUseAction(8)")"#);
+        assert_eq!(seen, (vec![GCD_USABLE], 1));
+    }
+
+    /// `0x80d06f` asks for a start-recovery time alone, and the clear for the category too
+    /// (`0x80859f`-`0x8085af`).
+    #[test]
+    fn a_macros_off_cooldown_casts_neither_drop_nor_close() {
+        let mut f = gcd_frame(true);
+        let after_gcd = gcd_run(&mut f, r#"RunMacroText("UseAction(1)\nUseAction(3)")"#);
+        assert_eq!(after_gcd, (vec![OFF_USABLE], 1), "no start recovery: sent");
+        let after_off = gcd_run(&mut f, r#"RunMacroText("UseAction(4)\nUseAction(2)")"#);
+        assert_eq!(after_off, (vec![GCD_USABLE], 1), "an off-cooldown refusal");
+        let mut f = gcd_frame(true);
+        let after_bare = gcd_run(&mut f, r#"RunMacroText("UseAction(5)\nUseAction(2)")"#);
+        assert_eq!(after_bare, (vec![GCD_USABLE], 1), "no category");
+    }
+
+    /// `0x564ded`: nested runs share the word.
+    #[test]
+    fn a_nested_macro_run_shares_the_cast_bit() {
+        let mut f = gcd_frame(true);
+        let inner_refusal = gcd_run(
+            &mut f,
+            r#"RunMacroText("RunMacroText('UseAction(1)')\nUseAction(2)")"#,
+        );
+        assert_eq!(inner_refusal, (vec![], 1));
+        // A fresh client: a repeated refusal line is held back for 3 s (`0x80842b`).
+        let mut f = gcd_frame(true);
+        let outer_refusal = gcd_run(
+            &mut f,
+            r#"RunMacroText("UseAction(1)\nRunMacroText('UseAction(2)')")"#,
+        );
+        assert_eq!(outer_refusal, (vec![], 1));
+    }
+
+    /// A new outermost run opens the bit, and outside a macro the test always passes (`0x50f4d3`).
+    #[test]
+    fn the_cast_bit_binds_its_own_macro_run_alone() {
+        let mut f = gcd_frame(true);
+        assert_eq!(
+            gcd_run(&mut f, r#"RunMacroText("UseAction(1)")"#),
+            (vec![], 1)
+        );
+        assert_eq!(gcd_run(&mut f, "UseAction(2)"), (vec![GCD_USABLE], 0));
+        let mut f = gcd_frame(true);
+        gcd_run(&mut f, r#"RunMacroText("UseAction(1)")"#);
+        let next = gcd_run(&mut f, r#"RunMacroText("UseAction(2)")"#);
+        assert_eq!(next, (vec![GCD_USABLE], 0));
+        let mut f = gcd_frame(true);
+        let outside = gcd_run(&mut f, "UseAction(1) UseAction(2)");
+        assert_eq!(outside, (vec![GCD_USABLE], 1));
+    }
+
+    /// `0x80d671`: an attack pick that finds no target closes the bit too.
+    #[test]
+    fn a_failed_attack_pick_closes_the_macros_cast_bit() {
+        let mut f = gcd_frame(false);
+        let seen = gcd_run(&mut f, r#"RunMacroText("UseAction(6)\nUseAction(2)")"#);
+        assert_eq!(seen.0, Vec::<u32>::new());
+    }
+
+    /// `0x80d241`: an attack-icon press that returns 0 closes the bit too.
+    #[test]
+    fn a_failed_attack_icon_press_closes_the_macros_cast_bit() {
+        let mut f = gcd_frame(false);
+        let seen = gcd_run(&mut f, r#"RunMacroText("UseAction(7)\nUseAction(2)")"#);
+        assert_eq!(seen.0, Vec::<u32>::new());
+    }
+
+    /// `0x80d06f` has no caster leg: a pet's client-targeted cast is dropped alike.
+    #[test]
+    fn a_macro_drops_a_pets_global_cooldown_cast_after_a_refused_one() {
+        use benilla_protocol::messages::{PetActionEntry, PET_ACT_ENABLED};
+        const PET_GCD: u32 = 9308;
+        let pet_sends = |lua: &str| {
+            let mut f = gcd_frame(true);
+            let world = f.app.world_mut();
+            let pet = world
+                .spawn((
+                    Guid(PET),
+                    ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
+                        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x9),
+                        (HEALTH, 100),
+                        (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
+                        (benilla_protocol::field::FIELD_UNIT_SUMMONEDBY, ME as u32),
+                        (benilla_protocol::field::FIELD_UNIT_SUMMONEDBY + 1, 0),
+                    ])),
+                ))
+                .id();
+            world.resource_mut::<GuidIndex>().0.insert(PET, pet);
+            let mut bar = world.resource_mut::<crate::ui_pet::PetBar>();
+            bar.spells.pet_guid = PET;
+            bar.spells.bar[0] = PetActionEntry::from(PET_GCD | (u32::from(PET_ACT_ENABLED) << 24));
+            world.resource_mut::<crate::ui_action::Spells>().catalog =
+                benilla_formats::SpellCatalog::from_displays(
+                    [
+                        (
+                            GCD_REFUSED,
+                            on_gcd(benilla_formats::SpellDisplay {
+                                attributes_ex: 0x100000,
+                                ..Default::default()
+                            }),
+                        ),
+                        (
+                            PET_GCD,
+                            on_gcd(benilla_formats::SpellDisplay {
+                                targets: 0x2,
+                                attributes_ex4: 0x20,
+                                ..Default::default()
+                            }),
+                        ),
+                    ]
+                    .into(),
+                );
+            run(&mut f, lua);
+            f.rx.try_iter()
+                .filter(|c| matches!(c, ClientCommand::PetCastSpell { .. }))
+                .count()
+        };
+        assert_eq!(pet_sends(r#"RunMacroText("CastPetAction(1)")"#), 1);
+        assert_eq!(
+            pet_sends(r#"RunMacroText("UseAction(1)\nCastPetAction(1)")"#),
+            0
+        );
+    }
+
     /// A macro's lines run inside `UseAction`, so what they call lands before the calls the
     /// pressing script makes after it: the macro's cast goes to the old target, then the script's
     /// `TargetUnit` moves the selection.

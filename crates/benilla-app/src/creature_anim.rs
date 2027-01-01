@@ -1638,10 +1638,20 @@ impl UnitAnimRng {
     }
 }
 
+fn drop_keyed_unit(
+    mut world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    world
+        .commands()
+        .entity(ctx.entity)
+        .try_remove::<benilla_scene::scene_cull::SceneKeyedUnit>();
+}
+
 /// The per-unit animation state machine; `Transform` is required, its scale divides the rate.
 #[derive(Component)]
-#[require(Transform, UnitAnimRng)]
-#[component(storage = "SparseSet")]
+#[require(Transform, UnitAnimRng, benilla_scene::scene_cull::SceneKeyedUnit)]
+#[component(storage = "SparseSet", on_remove = drop_keyed_unit)]
 pub(crate) struct AnimDriver {
     mode: Mode,
     /// The targeted gait id, to cross-fade only on a change; `None` forces a fresh pick.
@@ -1733,6 +1743,8 @@ pub(crate) struct AnimDriver {
     /// This pass is not the scene walk's, which alone hears a loop's pass end (`0x8323dc`): a model
     /// off the animate list loops on, and its next end back on the list is answered.
     unwalked: bool,
+    /// Whether the last pass saw a fall not yet far.
+    near_fall: bool,
     /// The directions the last pass travelled in.
     travelled: select::move_flags::MoveFlags,
     /// The [`RepickCue`] last seen.
@@ -1991,6 +2003,7 @@ impl Default for AnimDriver {
             repicked: None,
             base_ended: false,
             unwalked: false,
+            near_fall: false,
             travelled: select::move_flags::MoveFlags::empty(),
             repick_cue: RepickCue::default(),
             kit_clears: 0,

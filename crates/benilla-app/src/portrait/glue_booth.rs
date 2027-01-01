@@ -1,7 +1,8 @@
 //! The glue booth: one booth slot, with no wire entity, standing the glue screens' background
 //! scene (`UI_MainMenu` at login, `UI_<Race>` at create and select) with a live, rotatable
-//! character in it. The parts come pre-assembled in [`GluePreviewBake`]; this module lights,
-//! poses, seats and yaws them, and the bake lands in [`super::PortraitImages`] under
+//! character in it. The character and the select screen's pet are frame units of the glue
+//! frame's scene, built by the world's dressing path from [`GlueUnits`]; this module seats, shows
+//! and yaws them ([`sync_glue_units`]), and the scene lands in [`super::PortraitImages`] under
 //! [`GLUE_SLOT`].
 
 use benilla_assets::M2Model;
@@ -20,9 +21,9 @@ use super::framing::{
     stock_pane_view, ArtExtent, GLUE_AUTHORED_ASPECT, PORTRAIT_ASPECT,
 };
 use super::{
-    aim, body_frame, spawn_booth_effects, spawn_booth_model, Booth, BoothBillboardSpec, BoothCam,
-    BoothCams, BoothEffects, BoothInstance, BoothLight, BoothMotion, BoothPart, BoothRider,
-    BoothTwins, Booths, PortraitImages, PortraitSource, VariantLane, GLUE_LAYER,
+    aim, body_frame, spawn_booth_model, Booth, BoothBillboardSpec, BoothCam, BoothCams, BoothLight,
+    BoothMotion, BoothPart, BoothTwins, Booths, PortraitImages, PortraitSource, VariantLane,
+    BOOTH_SETTLE_FRAMES, GLUE_LAYER,
 };
 
 /// The glue booth slot token (its key in [`super::PortraitImages`] / [`Booths`]).
@@ -47,6 +48,9 @@ pub(crate) struct CreateLook {
 /// The select screen's look: the roster entry's appearance and equipment, off `SMSG_CHAR_ENUM`.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct SelectLook {
+    /// The roster record's character: the record keeps the model its first selection built
+    /// ([`GlueModelKey::Select`]).
+    pub(crate) guid: u64,
     pub(crate) race: u8,
     pub(crate) sex: u8,
     pub(crate) class: u8,
@@ -79,6 +83,7 @@ pub(crate) struct PetLook {
 impl From<&benilla_protocol::Character> for SelectLook {
     fn from(c: &benilla_protocol::Character) -> Self {
         Self {
+            guid: c.guid,
             race: c.race,
             sex: c.gender.min(1),
             class: c.class,
@@ -314,6 +319,10 @@ pub(crate) struct GluePreview {
     pub(crate) shown: u64,
     /// The pane's custom light sets ([`benilla_ui::script::GlueScenePane::lights`]).
     pub(crate) lights: PaneLights,
+    /// The number of the roster's last free of every record
+    /// ([`benilla_ui::script::UiScript::glue_roster_freed`]): a change frees every record's model,
+    /// so an identical record is built again from Stand's start.
+    pub(crate) roster: u64,
 }
 
 /// A `ModelFFX`'s custom light sets: the background's, the character's and the pet's, each live
@@ -331,6 +340,7 @@ impl Default for GluePreview {
             stage: 0,
             shown: 0,
             lights: Default::default(),
+            roster: 0,
         }
     }
 }
@@ -380,8 +390,6 @@ pub(crate) struct CreateScene {
     /// −16.5° yaw and 0.97 scale as attachment 0; UI_Tauren's holds 0.7324 on the pet's bone alone.
     pet_facing: Quat,
     pet_stage_scale: f32,
-    /// The revision of the pet bake standing at [`Self::pet_spot`], so a re-bake happens once.
-    pet_baked: Option<u64>,
     /// The fog the spawn wrote; the scene rebuilds when it changes.
     fog: Option<SceneFog>,
     /// The [`GluePreview::stage`] the spawn stood; the scene rebuilds when it changes.
@@ -396,15 +404,18 @@ pub(crate) struct CreateScene {
     light: Option<bevy::render::render_resource::Buffer>,
     /// Booth twins of the character's materials against the scene buffer (`BoothLight::variants`).
     variants: std::collections::HashMap<AssetId<WowModelMaterial>, Handle<WowModelMaterial>>,
-    /// Bumped on every scene spawn; `sync_glue_booth` keys on it to re-light the character.
+    /// Bumped on every scene spawn and re-light; [`sync_glue_units`] re-seats on it.
     rev: u64,
     /// The requested stage not yet committed ([`PendingSwap`]).
     pending: Option<PendingSwap>,
+    /// Set by [`Self::lit`] when a twin could not be built: no buffer yet, or a source material
+    /// not resident.
+    unready: bool,
 }
 
 impl CreateScene {
     /// No scene up, over its two roots.
-    fn empty(root: Entity, pet_root: Entity) -> Self {
+    pub(super) fn empty(root: Entity, pet_root: Entity) -> Self {
         CreateScene {
             root,
             which: None,
@@ -420,7 +431,6 @@ impl CreateScene {
             pet_spot: Vec3::ZERO,
             pet_facing: Quat::IDENTITY,
             pet_stage_scale: 1.0,
-            pet_baked: None,
             fog: None,
             stage: 0,
             ghost: false,
@@ -429,30 +439,77 @@ impl CreateScene {
             variants: default(),
             rev: 0,
             pending: None,
+            unready: false,
         }
+    }
+
+    /// The twin of a frame unit's batch material on the scene's light (`0x4e3a20` lights the
+    /// background, the character and the pet alike), fog off as the scene's own batches. While the
+    /// buffer is not up or the source is not resident, the source, with [`Self::take_unready`]
+    /// set, so the batch stays hidden and is retried.
+    pub(super) fn lit(
+        &mut self,
+        world: &Handle<WowModelMaterial>,
+        materials: &mut Assets<WowModelMaterial>,
+    ) -> Handle<WowModelMaterial> {
+        let twin = self.light.as_ref().and_then(|buf| {
+            super::material_variant(
+                &mut self.variants,
+                buf,
+                world,
+                materials,
+                VariantLane::RigUnfogged,
+            )
+        });
+        twin.unwrap_or_else(|| {
+            self.unready = true;
+            world.clone()
+        })
+    }
+
+    /// A scene up on `light`, for a test of what it lights.
+    #[cfg(test)]
+    pub(super) fn lit_by(
+        root: Entity,
+        pet_root: Entity,
+        light: bevy::render::render_resource::Buffer,
+    ) -> Self {
+        Self {
+            light: Some(light),
+            spawned: true,
+            ..Self::empty(root, pet_root)
+        }
+    }
+
+    /// Whether a twin could not be built since the last call.
+    pub(super) fn take_unready(&mut self) -> bool {
+        std::mem::take(&mut self.unready)
+    }
+
+    /// The scene's light buffer, which the frame units' emitters and trails draw with.
+    pub(super) fn light_buffer(&self) -> Option<bevy::render::render_resource::Buffer> {
+        self.light.clone()
     }
 }
 
-/// A requested stage swap, held until both halves are ready. The scene M2 and the character's
-/// assembly land frames apart, and whichever came first would stand the wrong character in the
-/// wrong stage; the reference's `SelectCharacter` loads both in one blocking call. The loads start
-/// on the click; only the commit waits.
+/// A requested stage swap, held until the stage's art is in. The background is set from the
+/// screens' script (`SetCharCustomizeBackground` `0x4e0620` -> `0x4e0040`), whose model set waits
+/// for its own load (`0x824fc0(1)` at `0x4e00d8` -> `0x4ba060`): the old stage, and the character
+/// standing on it, stay on screen until the new stage's model is read, with no bound but the read's
+/// own end. Nothing waits on the character, whose model loads on its own (`0x81f8f0`, flags 0): the
+/// new stage shows with no character until that load lands. The load starts on the click; only the
+/// commit waits.
 struct PendingSwap {
     /// The requested scene.
     which: GlueScene,
     /// Its model, loading since the click.
     handle: Handle<M2Model>,
-    /// `Time<Real>` at the click, for [`GLUE_SWAP_HOLD_SECS`].
-    since: f32,
 }
 
-/// The bound on that hold, so a look whose assembly never completes cannot freeze the screen.
-const GLUE_SWAP_HOLD_SECS: f32 = 2.0;
-
-/// Whether the stage may swap this frame: nothing coherent is `standing`, both the requested art
-/// and body are ready, or the hold has reached [`GLUE_SWAP_HOLD_SECS`].
-fn may_swap(standing: bool, art_ready: bool, body_ready: bool, waited: f32) -> bool {
-    !standing || (art_ready && body_ready) || waited >= GLUE_SWAP_HOLD_SECS
+/// Whether the stage may swap this frame: nothing is `standing`, or the requested stage's model
+/// read has ended (`art_ended`: loaded, or failed, which ends the reference's wait too).
+fn may_swap(standing: bool, art_ended: bool) -> bool {
+    !standing || art_ended
 }
 
 /// A glue scene's light rig, folded as a scene model's gather (`0x81e400`, `0x834f60`): directional
@@ -623,85 +680,15 @@ fn scene_light_blob(rig: &SceneRig, fog: Option<SceneFog>) -> benilla_world::lig
     blob
 }
 
-/// One assembled preview mesh, the tuple-driven counterpart of [`super::PortraitPart`].
-#[derive(Clone)]
-pub(crate) struct PreviewPart {
-    pub(crate) static_mesh: Handle<Mesh>,
-    pub(crate) skinned_mesh: Option<Handle<Mesh>>,
-    pub(crate) material: Handle<WowModelMaterial>,
-    /// The batch's material loops ([`PreviewLoops`]).
-    pub(crate) loops: PreviewLoops,
-    /// The batch's transparent sort key.
-    pub(crate) sort: Option<benilla_formats::BatchSort>,
-    /// Translucency twins ([`BoothTwins`]), drawn when the bake's instance alpha is below 1.
-    pub(crate) twins: BoothTwins,
-}
-
-/// One equipment rider (helm, shoulder, sheathed weapon), seated under the body's `bone` joint at
-/// `offset`; the booth twin of [`crate::portrait::PortraitRider`].
-#[derive(Clone)]
-pub(crate) struct PreviewRider {
-    pub(crate) mesh: Handle<Mesh>,
-    pub(crate) material: Handle<WowModelMaterial>,
-    pub(crate) bone: u16,
-    pub(crate) offset: Vec3,
-    /// As [`PreviewPart::twins`]; an attached model composes onto its wearer's instance alpha.
-    pub(crate) twins: BoothTwins,
-    /// The batch's material loops ([`PreviewLoops`]).
-    pub(crate) loops: PreviewLoops,
-    /// The batch's transparent sort key.
-    pub(crate) sort: Option<benilla_formats::BatchSort>,
-    /// As [`crate::portrait::PortraitRider::pose`].
-    pub(crate) pose: Option<super::PosedRider>,
-}
-
-/// A booth batch's animated material: its authored alpha (colour alpha × transparency weight), its
-/// time-varying tint and its texture transform, each sampled off its own model's sequence, as in
-/// the world (`0x82f0f0` at `0x82e6fd`).
+/// A frame batch's moving material: its time-varying tint and its texture transform, each sampled
+/// off its own model's sequence, as in the world (`0x82f0f0` at `0x82e6fd`).
 #[derive(Clone, Default)]
 pub(crate) struct PreviewLoops {
-    pub(crate) alpha: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
     /// The colour track's tint, only when it varies in time; a constant one is already in the
     /// material.
     pub(crate) rgb: Option<std::sync::Arc<benilla_formats::RgbAnim>>,
     /// The texture transform, only when it animates.
     pub(crate) uv: Option<std::sync::Arc<benilla_world::doodad_anim::UvLoops>>,
-}
-
-/// One camera-facing batch on the preview, the world's billboard card rebuilt for the booth
-/// camera ([`super::booth::face_booth_billboards`]): the character's eye-glow (geoset 302, on its
-/// rigged bone, offset `ZERO`), an equipped item's batch (a wand's gem; 270 of the 2681 `Item\`
-/// models author one), or an item glow's (`Sparkle_A.m2`, `ItemVisuals` 28). An item batch's
-/// offset carries the attach point and the batch's own pivot.
-#[derive(Clone)]
-pub(crate) struct PreviewBillboard {
-    pub(crate) mesh: Handle<Mesh>,
-    pub(crate) material: Handle<WowModelMaterial>,
-    pub(crate) bone: u16,
-    /// The card's pivot in that bone's joint frame (Bevy axes).
-    pub(crate) offset: Vec3,
-    pub(crate) kind: benilla_formats::BillboardKind,
-    /// As [`PreviewPart::twins`].
-    pub(crate) twins: BoothTwins,
-    /// The batch's material loops ([`PreviewLoops`]).
-    pub(crate) loops: PreviewLoops,
-    /// The batch's transparent sort key.
-    pub(crate) sort: Option<benilla_formats::BatchSort>,
-    /// The card belongs to a worn item or its glow, not the character itself.
-    pub(crate) attached: bool,
-}
-
-/// One effect-bearing model on the preview: its emitters and its seat, a body bone and an offset
-/// in that bone's frame, hosted as [`sync_glue_scene`] hosts a scene's braziers. Either an
-/// equipped item's own emitters (a pauldron's sparkle, a torch's flame) at the slot's attach
-/// point, or a weapon's `ItemVisuals` glow (32 of the 35 shipped glow models are pure emitters)
-/// at the attach point plus the glow slot's offset on the weapon.
-#[derive(Clone)]
-pub(crate) struct PreviewEffects {
-    pub(crate) bone: u16,
-    pub(crate) offset: Vec3,
-    pub(crate) scale: f32,
-    pub(crate) emitters: Vec<benilla_assets::ModelEmitter>,
 }
 
 /// The select screen's ghost treatment of the body, applied by the reference for a record with flag
@@ -716,42 +703,76 @@ pub(crate) struct GhostKit {
     pub(crate) alpha: f32,
 }
 
-/// The entities-side builder's output for the current look, with a revision that bumps on a new
-/// bake or a clear; the booth re-bakes only when `revision` changes.
-#[derive(Resource, Default)]
-pub(crate) struct GluePreviewBake {
-    pub(crate) look: Option<GlueLook>,
-    pub(crate) display_id: u32,
-    pub(crate) parts: Vec<PreviewPart>,
-    pub(crate) riders: Vec<PreviewRider>,
-    /// Every emitter-bearing model the look wears ([`PreviewEffects`]).
-    pub(crate) effects: Vec<PreviewEffects>,
-    /// The look's camera-facing batches ([`PreviewBillboard`]), faced to the booth camera.
-    pub(crate) billboards: Vec<PreviewBillboard>,
-    /// Per-hand weapon grip `[right, left]`, closing into `HandsClosed`.
-    pub(crate) grip: [bool; 2],
-    /// The selection's ghost kit ([`GhostKit`]); its effect models are already in the lists above.
-    pub(crate) ghost: Option<GhostKit>,
-    pub(crate) revision: u64,
+/// One model the ghost kit hangs on the select body (`0x4e2c30`, called per effect slot from
+/// `0x4e2ce0` at `0x4e2d2a`-`0x4e2d8d`): made in the frame's scene (`0x95f650`/`0x81f8f0` at
+/// `0x4e2c7d`/`0x4e2c84`) and attached at the body's point `attach` (`0x831630` at `0x4e2cc7`),
+/// scaled by its `SpellVisualEffectName` row as is (`0x4e2c97`). The shipped kit's one model is
+/// `Spells\Ghost_state.mdx`; it hangs as a copy's effect model hangs
+/// ([`crate::entities::frame_scene::FrameKitModels`]), from the world's spell-effect model cache.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct GhostEffect {
+    pub(crate) path: String,
+    pub(crate) attach: u16,
+    pub(crate) scale: f32,
 }
 
-/// The select screen's pet, the reference's secondary model (`record+0x114`). Its own resource so
-/// a pet landing late does not re-bake the character. Empty unless the character is a living
-/// hunter or warlock (the server zeroes the triple otherwise).
-#[derive(Resource, Default)]
-pub(crate) struct GluePetBake {
-    /// The pet's `CreatureDisplayInfo` id; 0 means no pet.
+/// Which model a glue look stands as: the create screen's (race, sex, class), each change of which
+/// builds a new model (`0x4e1540`, `0x4e1740`, `0x4e20b0` → `0x4e13a0`), or a roster record's, which
+/// keeps the model it built the first time it was selected (`record+0x188`, `0x4e3d61`) until the
+/// list frees its records ([`GluePreview::roster`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum GlueModelKey {
+    Create { race: u8, sex: u8, class: u8 },
+    Select { guid: u64 },
+}
+
+impl GlueLook {
+    /// The model this look stands as ([`GlueModelKey`]).
+    pub(crate) fn model_key(&self) -> GlueModelKey {
+        match self {
+            GlueLook::Create(l) => GlueModelKey::Create {
+                race: l.race,
+                sex: l.sex,
+                class: l.class,
+            },
+            GlueLook::Select(l) => GlueModelKey::Select { guid: l.guid },
+        }
+    }
+}
+
+/// The glue character as the frame dresses it: its look through the world's character calls
+/// (`0x4f0980`, `0x4f24d0`, `0x4f2880`, `0x4eacd0`, `0x4f2640`), and a ghost record's kit.
+#[derive(Clone)]
+pub(crate) struct GlueCharWant {
+    pub(crate) key: GlueModelKey,
+    pub(crate) look: crate::entities::frame_scene::FrameLook,
+    /// The kit's whole-model tint and alpha ([`GhostKit`]) and its models ([`GhostEffect`]).
+    pub(crate) ghost: Option<(GhostKit, Vec<GhostEffect>)>,
+    /// The create screen arms Stand's first variation (`0x832ab0` with variation 0 at
+    /// `0x4e1460`); the select build passes -1 (`0x4e3ee3`), which rolls it.
+    pub(crate) first_variation: bool,
+}
+
+/// The select screen's pet as the frame builds it (`0x4e40e5`-`0x4e43d3`): its display's model,
+/// dressed by the creature-display call (`0x4f20c0` at `0x4e434c`), at the `CreatureFamily` level
+/// ramp's size, else the display's scale product (`0x4e428e`-`0x4e42e2`, into the model's matrix
+/// at `0x4e435d`), with the display's `CreatureModelAlpha / 255` as its alpha
+/// (`0x4e4396`-`0x4e43d3`, into `+0x178`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct GluePetWant {
     pub(crate) display_id: u32,
-    pub(crate) parts: Vec<PreviewPart>,
-    /// The pet's camera-facing batches (a voidwalker's eyes).
-    pub(crate) billboards: Vec<PreviewBillboard>,
-    /// The pet model's own emitters (the imp's flame jets), riding its own joints.
-    pub(crate) emitters: Vec<benilla_assets::ModelEmitter>,
-    /// The render scale, the `CreatureFamily` level ramp
-    /// ([`benilla_formats::CreatureFamily::scale_at`]): the reference overwrites the display's
-    /// scale product with it. The glue pet has no wire object to carry a scale.
     pub(crate) scale: f32,
-    pub(crate) revision: u64,
+    pub(crate) alpha: f32,
+}
+
+/// What the glue screens' frame stands for the current look, built by the entities side from the
+/// look and the tables: the look it was built for (a want not yet buildable leaves the last), the
+/// character and the select screen's pet.
+#[derive(Resource, Default)]
+pub(crate) struct GlueUnits {
+    pub(crate) look: Option<GlueLook>,
+    pub(crate) char: Option<GlueCharWant>,
+    pub(crate) pet: Option<GluePetWant>,
 }
 
 /// Stand up the glue booth (called from [`super::setup_booths`]).
@@ -786,7 +807,7 @@ pub(super) fn spawn_glue_booth(
         // A main texture apart from the UI camera's, which samples this one while it draws: Bevy
         // shares one between the cameras of a target whose format, samples and usages agree.
         CameraMainTextureUsages(TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING),
-        // Placeholder: `sync_glue_booth` sets transform and projection on the first bake.
+        // Placeholder: `sync_glue_units` aims it at the first character, the scene after.
         Projection::from(bevy::camera::PerspectiveProjection {
             fov: super::PORTRAIT_FOV,
             near: 0.02,
@@ -858,6 +879,52 @@ fn glue_ffx(
     }
 }
 
+/// Commits the requested stage ([`PendingSwap`]): the swap waits for the stage's art, never for
+/// the character, and [`sync_glue_scene`] then spawns it.
+pub(super) fn commit_glue_stage(
+    mut commands: Commands,
+    preview: Res<GluePreview>,
+    mut scene: ResMut<CreateScene>,
+    booths: Res<Booths>,
+    asset_server: Res<AssetServer>,
+    m2s: Res<Assets<M2Model>>,
+    host: Res<GlueHost>,
+) {
+    let Some(which) = preview.scene.filter(|_| booths.0.contains_key(GLUE_SLOT)) else {
+        return; // off the glue screens: `sync_glue_scene` tears the scene down
+    };
+    if scene.which == Some(which) {
+        // The requested stage is already standing: no swap pends.
+        scene.pending = None;
+        return;
+    }
+    let pending = match scene.pending.take() {
+        Some(p) if p.which == which => p,
+        _ => PendingSwap {
+            which,
+            handle: asset_server.load(m2_url(&which.model_path())),
+        },
+    };
+    let art_ended =
+        m2s.contains(&pending.handle) || asset_server.load_state(&pending.handle).is_failed();
+    // An empty stage has no character to keep on it.
+    let standing = host.shown_unit().is_some();
+    if !may_swap(standing, art_ended) {
+        scene.pending = Some(pending);
+        return; // the old stage and its character stay
+    }
+    scene.which = Some(which);
+    scene.handle = Some(pending.handle);
+    scene.spawned = false;
+    scene.cam = None;
+    scene.art = None;
+    // `viewport_aspect` stays: the frame is the window's, not the stage's.
+    scene.char_spot = Vec3::ZERO;
+    commands.entity(scene.root).despawn_related::<Children>();
+    // The model may still be loading: strip the old rig state off the root now.
+    super::clear_booth_rig(&mut commands, scene.root);
+}
+
 /// Drive the background scene ([`CreateScene`]): load and spawn the race's `UI_*` model, seat the
 /// character, and hold the booth camera on the scene's camera 0.
 #[allow(clippy::type_complexity)]
@@ -866,7 +933,6 @@ pub(super) fn sync_glue_scene(
     preview: Res<GluePreview>,
     mut scene: ResMut<CreateScene>,
     booths: Res<Booths>,
-    asset_server: Res<AssetServer>,
     m2s: Res<Assets<M2Model>>,
     booth_light: Res<BoothLight>,
     mut mats: benilla_world::model_render::M2BatchMaterials,
@@ -887,8 +953,6 @@ pub(super) fn sync_glue_scene(
         ResMut<benilla_world::mat_anim_table::MatAnimTable>,
         ResMut<benilla_world::mat_anim_table::MatAnimMirrors>,
     ),
-    // The swap gate's inputs ([`PendingSwap`]).
-    swap: (Res<GluePreviewBake>, Res<Time<bevy::time::Real>>),
 ) {
     let (
         mut palettes,
@@ -901,7 +965,6 @@ pub(super) fn sync_glue_scene(
         mut anim_table,
         mut anim_mirrors,
     ) = particle_assets;
-    let (bake, real) = swap;
     let Some(booth) = booths.0.get(GLUE_SLOT) else {
         return;
     };
@@ -920,7 +983,6 @@ pub(super) fn sync_glue_scene(
             scene.char_spot = Vec3::ZERO;
             scene.char_facing = Quat::IDENTITY;
             scene.char_scale = 1.0;
-            clear_pet(&mut commands, &mut scene);
         }
         return;
     };
@@ -943,49 +1005,11 @@ pub(super) fn sync_glue_scene(
         preview.look,
         Some(GlueLook::Select(l)) if l.flags & benilla_protocol::CHARACTER_FLAG_GHOST != 0
     );
-    if scene.which == Some(which) {
-        // The requested stage is already standing: no swap pends.
-        scene.pending = None;
-    }
     if scene.which != Some(which) {
-        // The pair swaps together or not at all ([`PendingSwap`]).
-        let now = real.elapsed_secs();
-        let pending = match scene.pending.take() {
-            Some(p) if p.which == which => p,
-            _ => PendingSwap {
-                which,
-                handle: asset_server.load(m2_url(&which.model_path())),
-                since: now,
-            },
-        };
-        // `build_glue_preview` publishes the look it built.
-        let art_ready = m2s.get(&pending.handle).is_some();
-        let body_ready = bake.look == preview.look;
-        // An empty stage has no pair to break.
-        let standing = bake.look.is_some() && !bake.parts.is_empty();
-        let waited = now - pending.since;
-        if !may_swap(standing, art_ready, body_ready, waited) {
-            scene.pending = Some(pending);
-            return; // hold the coherent pair already on the stage
-        }
-        if standing && waited >= GLUE_SWAP_HOLD_SECS {
-            warn!(
-                "glue scene: UI_{token} swapping after {waited:.1}s without its pair (art \
-                 {art_ready}, body {body_ready}) — the bound is GLUE_SWAP_HOLD_SECS"
-            );
-        }
-        scene.which = Some(which);
-        scene.handle = Some(pending.handle);
-        scene.spawned = false;
-        scene.cam = None;
-        scene.art = None;
-        // `viewport_aspect` stays: the frame is the window's, not the stage's.
-        scene.char_spot = Vec3::ZERO;
-        clear_pet(&mut commands, &mut scene);
-        commands.entity(scene.root).despawn_related::<Children>();
-        // The model may still be loading: strip the old rig state off the root now.
-        super::clear_booth_rig(&mut commands, scene.root);
-    } else if scene.spawned && (scene.fog != fog || scene.stage != preview.stage) {
+        // The requested stage is not committed yet ([`commit_glue_stage`]): the standing one holds.
+        return;
+    }
+    if scene.spawned && (scene.fog != fog || scene.stage != preview.stage) {
         // Same scene, other screen or a new instance of it: rebuild in place (the handle is
         // cached, so it respawns now).
         scene.spawned = false;
@@ -1002,7 +1026,7 @@ pub(super) fn sync_glue_scene(
             scene_light_blob(&rig, fog).write(&queue, &light);
             scene.ghost = ghost;
             scene.lights = preview.lights.clone();
-            // The character and the pet re-bake onto the rewritten buffer.
+            // The character and the pet draw with the rewritten buffer as it is.
             scene.rev += 1;
             info!(
                 "glue scene: re-lit{} — ambient {:?}, {} directional, {} point light(s)",
@@ -1115,11 +1139,9 @@ pub(super) fn sync_glue_scene(
             if let Some(bb) = &s.geometry.billboard {
                 scene_cards.push(BoothBillboardSpec {
                     sort: s.geometry.sort,
-                    attached: false,
                     mesh: static_mesh,
                     material,
                     bone: bb.bone,
-                    offset: Vec3::ZERO,
                     kind: bb.kind,
                     twins: twins.clone(),
                     alpha_anim: s.alpha_anim.clone(),
@@ -1161,7 +1183,6 @@ pub(super) fn sync_glue_scene(
             scene.root,
             booth.layer.clone(),
             &scene_parts,
-            &[],
             Some((
                 &model.skeleton,
                 &model.inverse_bindposes,
@@ -1169,9 +1190,7 @@ pub(super) fn sync_glue_scene(
             )),
             anim_data.as_deref().map(|a| &a.0),
             BoothMotion::Loop, // sequence 0 loops: flags wave, clouds drift
-            [false, false],    // the backdrop scene has no hands to grip
             &scene_cards,
-            BoothInstance::default(),
         );
         // The scene's own emitters, fogged by the scene's buffer: the ModelFFX fog covers them.
         let (emitters, fx_frames) = super::spawn_booth_own_emitters(
@@ -1225,9 +1244,7 @@ pub(super) fn sync_glue_scene(
             .map_or((Quat::IDENTITY, 1.0), |a| stage_frame(model, a.bone));
         scene.pet_facing = pet_facing;
         scene.pet_stage_scale = pet_stage_scale;
-        // A rebuilt scene moved the seat, so the standing pet re-seats.
-        scene.pet_baked = None;
-        scene.rev += 1; // the character re-lights onto the scene rig (sync_glue_booth's key)
+        scene.rev += 1; // the character and pet re-seat (`sync_glue_units`' key)
         info!(
             "create scene: UI_{token} up — {} submeshes, camera {} stage {:?} facing {:.2}° \
              scale {:.3}",
@@ -1350,273 +1367,411 @@ pub(super) fn pillarbox_glue_scene(
     }
 }
 
-/// Re-bake the glue booth when the parts or the scene's rig change, relit onto the scene's rig
-/// (the reference's glue character is scene-lit) or the studio buffer, and spin it to the yaw.
-pub(super) fn sync_glue_booth(
+/// One model the glue frame stands, kept while its screen stands: the create screen's character,
+/// or a roster record's character and pet, which the record keeps once built and reuses on its next
+/// selection (`record+0x188`, `+0x18c`; `0x4e3d61` jumps over the build when `+0x188` is set).
+struct GlueStanding {
+    key: GlueModelKey,
+    /// The look it was built for: a select record built for another look is built again; a
+    /// create character takes a new look in place.
+    built_for: GlueLook,
+    /// The character's frame unit, under the booth's root, which yaws.
+    unit: Entity,
+    /// The look last given to [`Self::unit`].
+    look: crate::entities::frame_scene::FrameLook,
+    /// The pet's seat under [`CreateScene::pet_root`], which holds the pet's size, and its frame
+    /// unit under the seat.
+    pet: Option<(Entity, Entity)>,
+    /// Hidden and parked while another record shows.
+    parked: bool,
+}
+
+/// The glue frame's units ([`sync_glue_units`]): every model built for the screen, and the one
+/// shown.
+#[derive(Resource, Default)]
+pub(crate) struct GlueHost {
+    standing: Vec<GlueStanding>,
+    shown: Option<GlueModelKey>,
+    /// The roster free the standing records' models were built after ([`GluePreview::roster`]).
+    roster: u64,
+}
+
+impl GlueHost {
+    /// The shown model's character unit.
+    pub(crate) fn shown_unit(&self) -> Option<Entity> {
+        let key = self.shown?;
+        self.standing.iter().find(|s| s.key == key).map(|s| s.unit)
+    }
+}
+
+/// The ghost kit's whole-model tint on a glue character ([`GhostKit::tint`]), packed.
+#[derive(Component, Clone, Copy)]
+pub(crate) struct GlueGhostTint(u32);
+
+/// A ghost record's kit models ([`GhostEffect`]), waiting for its character's model to be built
+/// ([`hang_glue_ghost_kits`]).
+#[derive(Component, Clone, PartialEq, Debug)]
+pub(crate) struct GlueKitModels(Vec<GhostEffect>);
+
+/// The visibility of a standing model's roots and billboard cards ([`set_shown`]).
+type ShownVis<'w, 's> = Query<'w, 's, &'static Visibility>;
+
+/// Despawns a standing model: its character and its pet, with their billboard cards in the same
+/// frame, as a frame's copy goes ([`super::CopyCards::retire`]).
+fn release(commands: &mut Commands, s: GlueStanding, cards: &super::CopyCards) {
+    cards.retire(commands, s.unit);
+    if let Some((seat, _)) = s.pet {
+        cards.retire(commands, seat);
+    }
+}
+
+/// Hides or shows a standing model, parking its rigs (the unit's and each posed item's) while
+/// hidden. Its billboard cards are roots of their own, so they take the model's visibility here,
+/// each frame, as the cards of a model still building appear. Only a visibility that differs is
+/// written: an insert marks it changed, and every standing model's tree would be walked again each
+/// frame by what follows a change (the parent-to-child visibility pass, the parking sweep). A
+/// root not in the world yet (spawned this frame) takes it.
+fn set_shown(
+    commands: &mut Commands,
+    s: &mut GlueStanding,
+    shown: bool,
+    rigs: &super::CopyRigs,
+    (cards, vis_of): (&super::CopyCards, &ShownVis),
+) {
+    let vis = if shown {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    let roots = [Some(s.unit), s.pet.map(|(seat, _)| seat)];
+    for root in roots.into_iter().flatten() {
+        if vis_of.get(root).is_ok_and(|v| *v == vis) {
+            continue;
+        }
+        commands.entity(root).try_insert(vis);
+    }
+    let models = [Some(s.unit), s.pet.map(|(seat, _)| seat)];
+    for model in models.into_iter().flatten() {
+        for card in cards.of(model) {
+            if vis_of.get(card).is_ok_and(|v| *v != vis) {
+                commands.entity(card).try_insert(vis);
+            }
+        }
+    }
+    let park = !shown;
+    if s.parked == park {
+        return;
+    }
+    s.parked = park;
+    let mut all = rigs.of(s.unit);
+    if let Some((_, pet)) = s.pet {
+        all.extend(rigs.of(pet));
+    }
+    for rig in all {
+        if park {
+            commands
+                .entity(rig)
+                .try_insert(benilla_world::rig_anim::AnimParked);
+        } else {
+            commands
+                .entity(rig)
+                .try_remove::<benilla_world::rig_anim::AnimParked>();
+        }
+    }
+}
+
+/// Stands the glue screens' character and pet as frame units of the glue frame's scene, built by
+/// the world's dressing path ([`GlueUnits`] holds what the look asks for):
+///
+/// - the character is a [`crate::entities::frame_scene::FrameLook`] unit under the booth's root,
+///   which sits on the scene's attachment 0 and alone takes the facing (`0x4e0160`, `0x4e2e70`:
+///   `0x8251d0` on the character model only);
+/// - the select pet is a creature unit, dressed by its display (`0x4f20c0` at `0x4e434c`), under a
+///   seat that holds its size, under the pet's root on attachment 1, which never turns;
+/// - a dial step or randomize gives the create character its new look in place (`0x4e01f0`,
+///   `0x4e17f0` -> `0x4e6ae0`); a race, sex or class change builds a new model (`0x4e1540`,
+///   `0x4e1740`, `0x4e20b0` -> `0x4e13a0`), armed on Stand's first variation (`0x4e1460`);
+/// - a roster record keeps the character and pet its first selection built, hidden while another
+///   record shows, reused on its next (`0x4e3d61`); leaving the select screen, and every free of
+///   the records (the list ask, the teardown and each load, an identical list's too:
+///   `0x4e37e0(0)` at `0x4e4537`, `0x4e47f7`, `0x4e4622`), frees them all;
+/// - a ghost record's character takes the kit's alpha and tint, and hangs its models
+///   ([`crate::entities::frame_scene::FrameKitModels`]); a pet takes its display's alpha.
+///
+/// A new model is built at once but shown only once the stage it stands on is committed
+/// ([`PendingSwap`]), which waits on the stage's art alone. The old model goes as the new one is
+/// set and the new one draws once it is built, as the glue
+/// builds free or detach the old model before an asynchronous load (`0x4e13df`, `0x4e3d1c`, then
+/// `0x81f8f0`, flags 0): an uncached model leaves the frame without a character until it lands.
+/// The look is published in the pass that reads it (`build_glue_units`), so a click's frame
+/// releases or hides the old model and shows a kept record again; a new unit is built by the
+/// world's build pass, which runs in the next frame's update.
+/// A model's billboard cards hide, show and go with it ([`super::CopyCards`]); a hidden model, out
+/// of its frame's walk, steps and draws no effects ([`benilla_world::scene_list::FrameReach`]).
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
+pub(super) fn sync_glue_units(
     mut commands: Commands,
     preview: Res<GluePreview>,
-    bake: Res<GluePreviewBake>,
+    units: Res<GlueUnits>,
+    mut host: ResMut<GlueHost>,
     mut booths: ResMut<Booths>,
-    mut scene: Option<ResMut<CreateScene>>,
-    mut booth_light: ResMut<BoothLight>,
-    mut materials: ResMut<Assets<WowModelMaterial>>,
+    scene: Option<Res<CreateScene>>,
     creatures: Option<Res<Creatures>>,
-    anim_data: Option<Res<crate::creature_anim::AnimData>>,
     mut cams: BoothCams,
-    mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
-    // The ghost's whole-model tint, the reference's `cc+0x184..0x18c`.
-    mut tints: ResMut<benilla_world::instance_tint::InstanceTints>,
-    // The scene's UV and tint lane, which a rider's and a card's loops join.
-    (mut uv_reg, mut tint_reg, mut anim_table): (
-        ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
-        ResMut<benilla_world::doodad_anim::TintAnimMaterials>,
-        ResMut<benilla_world::mat_anim_table::MatAnimTable>,
-    ),
-    mut last: Local<Option<(u64, f32, u64)>>,
+    rigs: super::CopyRigs,
+    (cards, vis_of): (super::CopyCards, ShownVis),
+    mut last: Local<Option<(f32, u64, bool)>>,
 ) {
+    use crate::entities::frame_scene::{self, FrameClock};
     let Some(booth) = booths.0.get_mut(GLUE_SLOT) else {
         return;
     };
-    let (spot, stage, stage_scale, scene_rev) =
-        scene
-            .as_deref()
-            .map_or((Vec3::ZERO, Quat::IDENTITY, 1.0, 0), |s| {
-                if s.spawned {
-                    (s.char_spot, s.char_facing, s.char_scale, s.rev)
-                } else {
-                    (Vec3::ZERO, Quat::IDENTITY, 1.0, s.rev)
-                }
-            });
-    let (last_rev, last_yaw, last_scene) = last.unwrap_or((u64::MAX, f32::NAN, u64::MAX));
-    // `sync_glue_scene` runs first and commits a stage only beside its character, so a standing
-    // stage matching the request means this bake may show ([`PendingSwap`]).
-    let staged = scene.as_deref().is_none_or(|s| s.which == preview.scene);
-    let rebake = staged && (last_rev != bake.revision || last_scene != scene_rev);
-    let reyaw = last_yaw != preview.yaw;
-    if !rebake && !reyaw {
+    let host = &mut *host;
+    // Off the glue screens: every model goes.
+    if preview.scene.is_none() {
+        for s in host.standing.drain(..) {
+            release(&mut commands, s, &cards);
+        }
+        host.shown = None;
+        booth.copy = None;
+        booth.rigged = false;
+        *last = None;
         return;
     }
-
-    if rebake {
-        // Empty parts (nothing selected, or the model failed): clear the booth.
-        if bake.parts.is_empty() {
-            commands.entity(booth.root).despawn_related::<Children>();
-            // The rig state on the root needs its own strip.
-            super::clear_booth_rig(&mut commands, booth.root);
-            booth.rigged = false;
-            booth.parked = false;
-            *last = Some((bake.revision, preview.yaw, scene_rev));
-            apply_yaw(
-                &mut commands,
-                booth.root,
-                spot,
-                stage,
-                stage_scale,
-                preview.yaw,
-            );
-            return;
+    // Leaving the select screen, its list emptying, or any free of every record (the list ask,
+    // the teardown, the load: `0x4e37e0(0)` at `0x4e4537`, `0x4e47f7`, `0x4e4622`, which releases
+    // each record's pet at `0x4e38a0` and frees its character at `0x4e38b0`) frees the records'
+    // models, so a record the new list holds as it was is built again from Stand's start.
+    let refreshed = host.roster != preview.roster;
+    host.roster = preview.roster;
+    if refreshed || !matches!(preview.look, Some(GlueLook::Select(_))) {
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut host.standing)
+            .into_iter()
+            .partition(|s| matches!(s.key, GlueModelKey::Select { .. }));
+        host.standing = kept;
+        if matches!(host.shown, Some(GlueModelKey::Select { .. })) {
+            host.shown = None;
         }
-        // The rig comes from the display cache the builder gated on; if not ready, retry.
-        let Some(creatures) = creatures.as_deref() else {
-            return;
-        };
-        let (Some(rig), Some(anchors)) = (
-            creatures.display_rig(bake.display_id),
-            creatures.display_anchors(bake.display_id),
-        ) else {
-            return;
-        };
-        let scene_buf = scene
-            .as_deref()
-            .and_then(|s| if s.spawned { s.light.clone() } else { None });
-        let relight = |material: &Handle<WowModelMaterial>,
-                       scene: &mut Option<ResMut<CreateScene>>,
-                       booth_light: &mut BoothLight,
-                       materials: &mut Assets<WowModelMaterial>| {
-            match (&scene_buf, scene.as_deref_mut()) {
-                // No parts-key retry here, so fall back rather than leave the pane empty.
-                (Some(buf), Some(s)) => super::material_variant(
-                    &mut s.variants,
-                    buf,
-                    material,
-                    materials,
-                    VariantLane::RigUnfogged,
-                )
-                .unwrap_or_else(|| material.clone()),
-                _ => booth_light.studio.variant(material, materials),
+        for s in gone {
+            release(&mut commands, s, &cards);
+        }
+    }
+    // The model the look asks for, built (hidden) as soon as its want is.
+    let want = units
+        .char
+        .as_ref()
+        .filter(|_| units.look.is_some() && units.look == preview.look);
+    if let (Some(want), Some(look)) = (want, units.look) {
+        let at = host.standing.iter().position(|s| s.key == want.key);
+        let stale = at.is_some_and(|i| {
+            let s = &host.standing[i];
+            matches!(s.key, GlueModelKey::Select { .. }) && s.built_for != look
+        });
+        if stale {
+            let s = host.standing.remove(at.expect("a stale model stands"));
+            if host.shown == Some(s.key) {
+                host.shown = None;
             }
-        };
-        // One instance alpha per M2 model, which attached models compose onto.
-        let instance = BoothInstance {
-            alpha: bake.ghost.map_or(1.0, |g| g.alpha),
-        };
-        // Each twin relights onto its steady sibling's buffer; a pane alpha below 1 reads them
-        // even when the bake itself spawned opaque.
-        let relight_twins =
-            |t: &BoothTwins,
-             scene: &mut Option<ResMut<CreateScene>>,
-             booth_light: &mut BoothLight,
-             materials: &mut Assets<WowModelMaterial>| BoothTwins {
-                blend: t
-                    .blend
-                    .as_ref()
-                    .map(|m| relight(m, scene, booth_light, materials)),
-                zfill: t
-                    .zfill
-                    .as_ref()
-                    .map(|m| relight(m, scene, booth_light, materials)),
-            };
-        // A batch's texture transform and tint run on the scene's lane, as the scene's
-        // own batches do; only on the scene's relit variants, since a studio variant is shared
-        // with the stills.
-        let mut lane = |loops: &PreviewLoops,
-                        material: &Handle<WowModelMaterial>,
-                        twins: &BoothTwins,
-                        materials: &mut Assets<WowModelMaterial>| {
-            if scene_buf.is_none() {
-                return false;
+            release(&mut commands, s, &cards);
+        }
+        match host.standing.iter_mut().find(|s| s.key == want.key) {
+            Some(s) => {
+                if s.look != want.look {
+                    // A dial step or randomize: the same model, re-dressed (`0x4e6ae0`).
+                    commands.entity(s.unit).try_insert(want.look);
+                    s.look = want.look;
+                    s.built_for = look;
+                }
             }
-            register_preview_loops(
-                loops,
-                material,
-                twins,
-                (&mut uv_reg, &mut tint_reg, &mut anim_table),
-                materials,
-            )
-        };
-        let booth_parts: Vec<BoothPart> = bake
-            .parts
-            .iter()
-            .map(|p| {
-                let material = relight(&p.material, &mut scene, &mut booth_light, &mut materials);
-                let twins = relight_twins(&p.twins, &mut scene, &mut booth_light, &mut materials);
-                BoothPart {
-                    sort: p.sort,
-                    skinned: p.skinned_mesh.clone(),
-                    static_mesh: p.static_mesh.clone(),
-                    mat_anim: lane(&p.loops, &material, &twins, &mut materials),
-                    material,
-                    twins,
-                    alpha_anim: p.loops.alpha.clone(),
+            None => {
+                let unit = frame_scene::spawn_look_unit(
+                    &mut commands,
+                    want.look,
+                    booth.layer.clone(),
+                    FrameClock::Live,
+                    booth.root,
+                );
+                // Shown once its stage is committed.
+                commands.entity(unit).insert(Visibility::Hidden);
+                if want.first_variation {
+                    commands
+                        .entity(unit)
+                        .insert(frame_scene::FrameFirstVariation);
                 }
-            })
-            .collect();
-        let booth_riders: Vec<BoothRider> = bake
-            .riders
-            .iter()
-            .map(|r| {
-                let material = relight(&r.material, &mut scene, &mut booth_light, &mut materials);
-                let twins = relight_twins(&r.twins, &mut scene, &mut booth_light, &mut materials);
-                BoothRider {
-                    mesh: r.mesh.clone(),
-                    mat_anim: lane(&r.loops, &material, &twins, &mut materials),
-                    material,
-                    bone: r.bone,
-                    offset: r.offset,
-                    twins,
-                    alpha_anim: r.loops.alpha.clone(),
-                    sort: r.sort,
-                    pose: r.pose.clone(),
+                if let Some((kit, models)) = &want.ghost {
+                    if kit.alpha < 1.0 {
+                        commands
+                            .entity(unit)
+                            .insert(benilla_world::model_fade::ModelFade(kit.alpha));
+                    }
+                    commands
+                        .entity(unit)
+                        .insert(GlueGhostTint(benilla_world::instance_tint::pack(kit.tint)));
+                    if !models.is_empty() {
+                        commands.entity(unit).insert(GlueKitModels(models.clone()));
+                    }
                 }
-            })
-            .collect();
-        let booth_billboards: Vec<BoothBillboardSpec> = bake
-            .billboards
-            .iter()
-            .map(|b| {
-                let material = relight(&b.material, &mut scene, &mut booth_light, &mut materials);
-                let twins = relight_twins(&b.twins, &mut scene, &mut booth_light, &mut materials);
-                BoothBillboardSpec {
-                    sort: b.sort,
-                    mesh: b.mesh.clone(),
-                    mat_anim: lane(&b.loops, &material, &twins, &mut materials),
-                    material,
-                    bone: b.bone,
-                    offset: b.offset,
-                    kind: b.kind,
-                    twins,
-                    alpha_anim: b.loops.alpha.clone(),
-                    attached: b.attached,
+                let pet = units.pet.filter(|_| scene.is_some()).map(|p| {
+                    let root = scene.as_deref().expect("a scene stands").pet_root;
+                    let seat = commands
+                        .spawn((
+                            Transform::from_scale(Vec3::splat(p.scale.max(0.01))),
+                            Visibility::Hidden,
+                            booth.layer.clone(),
+                            ChildOf(root),
+                        ))
+                        .id();
+                    let pet = frame_scene::spawn_creature_unit(
+                        &mut commands,
+                        frame_scene::FrameCreature {
+                            display_id: p.display_id,
+                            layer: booth.layer.clone(),
+                            clock: FrameClock::Live,
+                            dress: frame_scene::CreatureDress::Skins,
+                        },
+                        seat,
+                    );
+                    if p.alpha < 1.0 {
+                        commands
+                            .entity(pet)
+                            .insert(benilla_world::model_fade::ModelFade(p.alpha));
+                    }
+                    (seat, pet)
+                });
+                if let GlueModelKey::Create { .. } = want.key {
+                    // A race, sex or class change makes a new model: the old one goes once the
+                    // new one's stage is committed.
+                    host.standing.retain(|s| {
+                        let keep = !matches!(s.key, GlueModelKey::Create { .. })
+                            || host.shown == Some(s.key);
+                        if !keep {
+                            // Replaced before it showed: it goes at once.
+                            cards.retire(&mut commands, s.unit);
+                        }
+                        keep
+                    });
                 }
-            })
-            .collect();
-        // `WOW_BOOTH_LOG=1`: which display was baked, and whether the look or the scene rig
-        // triggered it.
-        if super::booth_log() {
-            println!(
-                "[booth] glue rebake display={} parts={} riders={} bake_rev={} scene_rev={scene_rev} by={}",
-                bake.display_id,
-                bake.parts.len(),
-                bake.riders.len(),
-                bake.revision,
-                if last_rev != bake.revision { "look" } else { "scene" },
-            );
+                host.standing.push(GlueStanding {
+                    key: want.key,
+                    built_for: look,
+                    unit,
+                    look: want.look,
+                    pet,
+                    parked: false,
+                });
+            }
         }
-        commands.entity(booth.root).despawn_related::<Children>();
-        let mut booth_rig = spawn_booth_model(
-            &mut commands,
-            &mut palettes,
-            booth.root,
-            booth.layer.clone(),
-            &booth_parts,
-            &booth_riders,
-            rig.inverse_bindposes
-                .as_ref()
-                .map(|ibp| (rig.skeleton, ibp, rig.animations)),
-            anim_data.as_deref().map(|a| &a.0),
-            BoothMotion::Loop, // the glue preview is a live scene, not a still
-            bake.grip,         // close each hand that holds a weapon
-            &booth_billboards,
-            instance,
-        );
-        // The whole-model tint ([`GhostKit::tint`]), per rig slot, identity when living so a
-        // ghost's colour never carries over.
-        let tint = match bake.ghost {
-            Some(g) => benilla_world::instance_tint::pack(g.tint),
-            None => benilla_world::instance_tint::IDENTITY,
-        };
-        tints.set(booth_rig.slot(), tint);
-        // A posed item draws through its own slot, and the tint composes onto attached models.
-        for slot in booth_rig.item_slots() {
-            tints.set(slot, tint);
+    }
+    // `commit_glue_stage` runs first and commits a stage once its art is in, so a standing stage
+    // matching the request means the asked-for model may show ([`PendingSwap`]).
+    let staged = scene.as_deref().is_none_or(|s| s.which == preview.scene);
+    let next = if !staged {
+        host.shown
+    } else if units.look == preview.look {
+        units.char.as_ref().map(|c| c.key)
+    } else if preview.look.is_none() {
+        None
+    } else {
+        // The asked-for look is not built yet: the stage keeps what stands.
+        host.shown
+    };
+    let changed = next != host.shown;
+    if changed {
+        // A create character goes as another model shows: a new race, sex or class's, or the
+        // next screen's.
+        if let Some(old @ GlueModelKey::Create { .. }) = host.shown {
+            if let Some(i) = host.standing.iter().position(|s| s.key == old) {
+                let s = host.standing.remove(i);
+                release(&mut commands, s, &cards);
+            }
         }
-        // The worn items' effects, through the reference's world attach primitive; the enum carries
-        // no enchant, so only intrinsic effects show.
-        let (fx_emitters, fx_frames) = spawn_booth_effects(
-            &mut commands,
-            &mut booth_rig,
-            &booth.layer,
-            scene_buf.as_ref(),
-            &bake
-                .effects
-                .iter()
-                .map(|fx| BoothEffects {
-                    bone: fx.bone,
-                    offset: fx.offset,
-                    scale: fx.scale,
-                    emitters: fx.emitters.clone(),
-                })
-                .collect::<Vec<_>>(),
-            instance,
-        );
-        if fx_emitters > 0 {
-            info!(
-                "glue booth: {fx_emitters} item emitter(s) up on {} effect model(s), \
-                 {fx_frames} on a billboard frame",
-                bake.effects.len()
-            );
+        host.shown = next;
+    }
+    // Off the create screen, a create character that never showed goes too.
+    if !matches!(preview.look, Some(GlueLook::Create(_))) {
+        let shown = host.shown;
+        let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut host.standing)
+            .into_iter()
+            .partition(|s| matches!(s.key, GlueModelKey::Create { .. }) && Some(s.key) != shown);
+        host.standing = kept;
+        for s in gone {
+            release(&mut commands, s, &cards);
         }
-        // A fresh bake is animated by construction; the park state is the new rig's.
-        booth.rigged = booth_rig.rigged();
-        booth_rig.finish(&mut commands);
+    }
+    for s in host.standing.iter_mut() {
+        let shown = Some(s.key) == host.shown;
+        set_shown(&mut commands, s, shown, &rigs, (&cards, &vis_of));
+    }
+    let shown_unit = host.shown_unit();
+    booth.copy = shown_unit;
+    booth.rigged = shown_unit.is_some();
+    if changed {
         booth.parked = false;
-        // The fallback framing with no scene up: the model's `<PlayerModel>` pane camera, at the
-        // bake's aspect, as it shows only for the frames before the scene's camera takes over.
-        let (t, _) = body_frame(&anchors, 1.0);
-        let record_fov = anchors
-            .pane_camera
-            .map_or(super::framing::PANE_FIXED_FOV, |c| c.fov);
-        if !scene.as_deref().is_some_and(|s| s.spawned) {
+        booth.wake = booth.wake.max(BOOTH_SETTLE_FRAMES);
+    }
+    // The pet's root on the scene's attachment 1, its whole frame; hidden with no stage up, as
+    // nothing stands on it then.
+    if let Some(scene) = scene.as_deref() {
+        let spawned = scene.spawned;
+        let (yaw, rev) = (preview.yaw, scene.rev);
+        if *last != Some((yaw, rev, spawned)) {
+            commands.entity(scene.pet_root).insert((
+                Transform::from_translation(scene.pet_spot)
+                    .with_rotation(scene.pet_facing)
+                    .with_scale(Vec3::splat(scene.pet_stage_scale)),
+                if spawned {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                },
+            ));
+            // The character stands on the stage's attachment 0: while the stage's art is still
+            // coming, the frame's walk passes over it and all on it (`0x828a12`), so their effects
+            // hold ([`benilla_world::scene_list::FrameUnloaded`]).
+            if spawned {
+                commands
+                    .entity(booth.root)
+                    .try_remove::<benilla_world::scene_list::FrameUnloaded>();
+            } else {
+                commands
+                    .entity(booth.root)
+                    .try_insert(benilla_world::scene_list::FrameUnloaded);
+            }
+            let (spot, stage, stage_scale) = if spawned {
+                (scene.char_spot, scene.char_facing, scene.char_scale)
+            } else {
+                (Vec3::ZERO, Quat::IDENTITY, 1.0)
+            };
+            apply_yaw(&mut commands, booth.root, spot, stage, stage_scale, yaw);
+            *last = Some((yaw, rev, spawned));
+        }
+    } else if last.is_none_or(|(yaw, _, _)| yaw != preview.yaw) {
+        commands
+            .entity(booth.root)
+            .try_remove::<benilla_world::scene_list::FrameUnloaded>();
+        apply_yaw(
+            &mut commands,
+            booth.root,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            1.0,
+            preview.yaw,
+        );
+        *last = Some((preview.yaw, 0, false));
+    }
+    // The fallback framing with no scene up: the model's `<PlayerModel>` pane camera, as it
+    // shows only for the frames before the scene's camera takes over.
+    if changed && !scene.as_deref().is_some_and(|s| s.spawned) {
+        let anchors = host
+            .standing
+            .iter()
+            .find(|s| Some(s.key) == host.shown)
+            .and_then(|s| creatures.as_deref()?.display_anchors(s.look.display_id));
+        if let Some(anchors) = anchors {
+            let (t, _) = body_frame(&anchors, 1.0);
+            let record_fov = anchors
+                .pane_camera
+                .map_or(super::framing::PANE_FIXED_FOV, |c| c.fov);
             aim(
                 &mut cams,
                 GLUE_SLOT,
@@ -1632,20 +1787,68 @@ pub(super) fn sync_glue_booth(
             );
         }
     }
-    apply_yaw(
-        &mut commands,
-        booth.root,
-        spot,
-        stage,
-        stage_scale,
-        preview.yaw,
-    );
-    // A yaw-only pass must not record revisions it did not commit, or a held pair never retries.
-    *last = Some((
-        if rebake { bake.revision } else { last_rev },
-        preview.yaw,
-        if rebake { scene_rev } else { last_scene },
-    ));
+}
+
+/// Writes a ghost record's whole-model tint ([`GhostKit::tint`]) onto every rig slot in its glue
+/// character's tree, every frame after the units' own tint pass, which writes identity on a new
+/// rig slot. The reference composes the character's colour into each model attached to it
+/// (`0x82e241`-`0x82e2a0`: the child's own `+0x180..` times its parent's), so the walk takes each
+/// slot under the unit, whether or not a pose drives it: the body's, a posed item's, a resting
+/// item's own rider slot, and the kit model's rig. A model whose file has the global flag `0x4`
+/// keeps its own colour and takes none of its parent's (`0x82e1d0`), so the walk stops at an
+/// [`OwnLook`](benilla_world::model_fade::OwnLook) root and leaves its tree at identity. An item
+/// drawn as a row of the wearer's slot, or at its static mesh, carries the wearer's slot already
+/// (`MeshTag` from the item spawn), so the body's word reaches it, an `OwnLook` one's too. The
+/// kit's tint lands at once, with none of the world aura's ramp (the select build applies the kit
+/// to the model at `0x4e40c3`).
+pub(super) fn tint_glue_ghosts(
+    ghosts: Query<(Entity, &GlueGhostTint)>,
+    children: Query<&Children>,
+    skins: Query<&benilla_world::rig_palette::RigSkin>,
+    own_look: Query<(), With<benilla_world::model_fade::OwnLook>>,
+    mut tints: ResMut<benilla_world::instance_tint::InstanceTints>,
+) {
+    for (unit, tint) in &ghosts {
+        let mut stack = vec![unit];
+        while let Some(e) = stack.pop() {
+            if own_look.contains(e) {
+                continue;
+            }
+            if let Ok(skin) = skins.get(e) {
+                tints.set(skin.slot, tint.0);
+            }
+            if let Ok(c) = children.get(e) {
+                stack.extend(c.iter());
+            }
+        }
+    }
+}
+
+/// Hangs a ghost record's kit models on its glue character once its model is built, each at its
+/// point (`0x4e2c30`): a model whose point the character's model lacks hangs nothing
+/// (`0x8273d0` at `0x4e2c3e` -> `0x4e2cd5`), where a copy's effect model, which hung at that point
+/// on its source, would fall back to the copy's root
+/// ([`crate::entities::frame_scene::hang_frame_kit_models`]).
+pub(super) fn hang_glue_ghost_kits(
+    mut commands: Commands,
+    units: Query<
+        (Entity, &GlueKitModels, Option<&crate::entities::BoneAttach>),
+        With<crate::entities::VisualAttached>,
+    >,
+) {
+    for (unit, kit, bones) in &units {
+        let hung: Vec<_> = kit
+            .0
+            .iter()
+            .filter(|m| bones.is_some_and(|b| b.points.contains_key(&m.attach)))
+            .map(|m| (m.path.clone(), Some(m.attach), m.scale))
+            .collect();
+        let mut e = commands.entity(unit);
+        e.remove::<GlueKitModels>();
+        if !hung.is_empty() {
+            e.insert(crate::entities::frame_scene::FrameKitModels(hung));
+        }
+    }
 }
 
 /// Registers a relit batch's texture transform and tint on the UV and tint lane, on its
@@ -1687,188 +1890,6 @@ pub(super) fn register_preview_loops(
         }
     }
     loops.uv.is_some() || loops.rgb.is_some()
-}
-
-/// Stand the select screen's pet on scene attachment 1 (the reference's secondary model), relit
-/// onto the scene's rig, only while a scene is up. It does not yaw: the reference's facing call
-/// turns the character alone.
-pub(super) fn sync_glue_pet(
-    mut commands: Commands,
-    pet: Res<GluePetBake>,
-    booths: Res<Booths>,
-    mut scene: Option<ResMut<CreateScene>>,
-    mut materials: ResMut<Assets<WowModelMaterial>>,
-    creatures: Option<Res<Creatures>>,
-    anim_data: Option<Res<crate::creature_anim::AnimData>>,
-    mut palettes: ResMut<benilla_world::rig_palette::RigPalettes>,
-    // The scene's UV and tint lane, which the pet's loops join.
-    (mut uv_reg, mut tint_reg, mut anim_table): (
-        ResMut<benilla_world::doodad_anim::UvAnimMaterials>,
-        ResMut<benilla_world::doodad_anim::TintAnimMaterials>,
-        ResMut<benilla_world::mat_anim_table::MatAnimTable>,
-    ),
-) {
-    let Some(scene) = scene.as_deref_mut() else {
-        return;
-    };
-    let Some(booth) = booths.0.get(GLUE_SLOT) else {
-        return;
-    };
-    // No pet on this character: clear once and stop.
-    if pet.display_id == 0 || pet.parts.is_empty() {
-        if scene.pet_baked.is_some() {
-            clear_pet(&mut commands, scene);
-        }
-        return;
-    }
-    if !scene.spawned {
-        return; // no stage yet: nothing to stand on, nothing to be lit by
-    }
-    if scene.pet_baked == Some(pet.revision) {
-        return; // already standing, unchanged
-    }
-    // The rig comes from the display cache that produced the parts; if not ready, retry.
-    let (Some(creatures), Some(light)) = (creatures.as_deref(), scene.light.clone()) else {
-        return;
-    };
-    let Some(rig) = creatures.display_rig(pet.display_id) else {
-        return;
-    };
-    let relight = |material: &Handle<WowModelMaterial>,
-                   variants: &mut std::collections::HashMap<
-        AssetId<WowModelMaterial>,
-        Handle<WowModelMaterial>,
-    >,
-                   materials: &mut Assets<WowModelMaterial>| {
-        super::material_variant(
-            variants,
-            &light,
-            material,
-            materials,
-            VariantLane::RigUnfogged,
-        )
-        .unwrap_or_else(|| material.clone())
-    };
-    let relight_twins =
-        |t: &BoothTwins,
-         variants: &mut std::collections::HashMap<
-            AssetId<WowModelMaterial>,
-            Handle<WowModelMaterial>,
-        >,
-         materials: &mut Assets<WowModelMaterial>| BoothTwins {
-            blend: t.blend.as_ref().map(|m| relight(m, variants, materials)),
-            zfill: t.zfill.as_ref().map(|m| relight(m, variants, materials)),
-        };
-    let mut lane = |loops: &PreviewLoops,
-                    material: &Handle<WowModelMaterial>,
-                    twins: &BoothTwins,
-                    materials: &mut Assets<WowModelMaterial>| {
-        register_preview_loops(
-            loops,
-            material,
-            twins,
-            (&mut uv_reg, &mut tint_reg, &mut anim_table),
-            materials,
-        )
-    };
-    let booth_parts: Vec<BoothPart> = pet
-        .parts
-        .iter()
-        .map(|p| {
-            let material = relight(&p.material, &mut scene.variants, &mut materials);
-            let twins = relight_twins(&p.twins, &mut scene.variants, &mut materials);
-            BoothPart {
-                sort: p.sort,
-                skinned: p.skinned_mesh.clone(),
-                static_mesh: p.static_mesh.clone(),
-                mat_anim: lane(&p.loops, &material, &twins, &mut materials),
-                material,
-                alpha_anim: p.loops.alpha.clone(),
-                twins,
-            }
-        })
-        .collect();
-    let booth_billboards: Vec<BoothBillboardSpec> = pet
-        .billboards
-        .iter()
-        .map(|b| {
-            let material = relight(&b.material, &mut scene.variants, &mut materials);
-            let twins = relight_twins(&b.twins, &mut scene.variants, &mut materials);
-            BoothBillboardSpec {
-                sort: b.sort,
-                attached: false,
-                mesh: b.mesh.clone(),
-                mat_anim: lane(&b.loops, &material, &twins, &mut materials),
-                material,
-                bone: b.bone,
-                offset: b.offset,
-                kind: b.kind,
-                twins,
-                alpha_anim: b.loops.alpha.clone(),
-            }
-        })
-        .collect();
-    commands
-        .entity(scene.pet_root)
-        .despawn_related::<Children>();
-    super::clear_booth_rig(&mut commands, scene.pet_root);
-    let mut pet_rig = spawn_booth_model(
-        &mut commands,
-        &mut palettes,
-        scene.pet_root,
-        booth.layer.clone(),
-        &booth_parts,
-        &[], // a pet wears nothing
-        rig.inverse_bindposes
-            .as_ref()
-            .map(|ibp| (rig.skeleton, ibp, rig.animations)),
-        anim_data.as_deref().map(|a| &a.0),
-        BoothMotion::Loop, // Stand, looping, like the character
-        [false, false],    // …and no hands to grip with
-        &booth_billboards,
-        BoothInstance::default(),
-    );
-    // The pet's own emitters, on its own bones, scaled with `pet_root` (`sizeByInstanceScale`).
-    let (emitters, fx_frames) = super::spawn_booth_own_emitters(
-        &mut commands,
-        &mut pet_rig,
-        scene.pet_root,
-        &booth.layer,
-        Some(&light),
-        // One authored clip loops forever, as a doodad's does.
-        benilla_world::particles::EmitClock::Pinned,
-        &pet.emitters,
-    );
-    // `anchor` writes the pose buffer, `finish` commits it.
-    pet_rig.finish(&mut commands);
-    // The seat: attachment 1's whole frame, times the family ramp scale.
-    commands.entity(scene.pet_root).insert(
-        Transform::from_translation(scene.pet_spot)
-            .with_rotation(scene.pet_facing)
-            .with_scale(Vec3::splat(pet.scale.max(0.01) * scene.pet_stage_scale)),
-    );
-    scene.pet_baked = Some(pet.revision);
-    info!(
-        "glue pet: display {} up — {} part(s), {} camera-facing, {} emitter(s) ({} on a billboard \
-         frame), scale {:.3} at {:?}",
-        pet.display_id,
-        booth_parts.len(),
-        booth_billboards.len(),
-        emitters,
-        fx_frames,
-        pet.scale,
-        scene.pet_spot,
-    );
-}
-
-/// Tear the standing pet down (no pet on this character, or the stage went away).
-fn clear_pet(commands: &mut Commands, scene: &mut CreateScene) {
-    commands
-        .entity(scene.pet_root)
-        .despawn_related::<Children>();
-    // The rig state lives on the root, which the despawn does not reach.
-    super::clear_booth_rig(commands, scene.pet_root);
-    scene.pet_baked = None;
 }
 
 /// Seat the model root on the stage `spot` in the stage's frame, facing `yaw` (the reference's
@@ -2543,28 +2564,1183 @@ mod tests {
         );
     }
 
-    /// The reference loads the background and the character in one call (`SelectCharacter`).
+    /// The glue booth with a standing Human scene, its seats off the origin, and
+    /// [`sync_glue_units`]; the character's root and the pet's.
+    fn glue_host() -> (App, Entity, Entity) {
+        let mut app = App::new();
+        let (root, pet_root) = glue_world(&mut app);
+        app.add_systems(Update, sync_glue_units);
+        (app, root, pet_root)
+    }
+
+    /// The glue booth's resources over a standing Human scene, its seats off the origin; the
+    /// character's root and the pet's.
+    fn glue_world(app: &mut App) -> (Entity, Entity) {
+        let layer = RenderLayers::layer(GLUE_LAYER);
+        let spawn = |app: &mut App| {
+            app.world_mut()
+                .spawn((Transform::IDENTITY, Visibility::Visible, layer.clone()))
+                .id()
+        };
+        let (root, scene_root, pet_root) = (spawn(app), spawn(app), spawn(app));
+        let mut booths = Booths::default();
+        booths.0.insert(
+            GLUE_SLOT.to_string(),
+            Booth::new(layer.clone(), root, super::super::BoothTarget::Ground),
+        );
+        let mut scene = CreateScene::empty(scene_root, pet_root);
+        scene.which = Some(GlueScene::Human);
+        scene.spawned = true;
+        scene.char_spot = Vec3::new(1.0, 0.0, 0.0);
+        scene.char_facing = Quat::from_rotation_y(-0.3);
+        scene.pet_spot = Vec3::new(0.0, 0.0, 2.0);
+        scene.pet_facing = Quat::from_rotation_y(0.2);
+        scene.pet_stage_scale = 0.7;
+        app.insert_resource(booths)
+            .insert_resource(scene)
+            .init_resource::<GluePreview>()
+            .init_resource::<GlueUnits>()
+            .init_resource::<GlueHost>()
+            .insert_resource(Creatures::with_effects([(49, Vec::new(), Vec::new())]));
+        app.world_mut().resource_mut::<GluePreview>().scene = Some(GlueScene::Human);
+        (root, pet_root)
+    }
+
+    /// The look the glue VM holds after a click, which the screens' feed reads.
+    #[derive(Resource, Default)]
+    struct Clicked(Option<GlueLook>);
+
+    /// The screens' feed, reading the clicked look off the VM ([`GluePreviewFeed`]).
+    fn feed_clicked(clicked: Res<Clicked>, mut preview: ResMut<GluePreview>) {
+        if preview.look != clicked.0 {
+            preview.look = clicked.0;
+        }
+    }
+
+    /// The glue booth as the client runs it, frame by frame (one `update` each): in `PostUpdate`
+    /// the screens' feed, then the units published off the look ([`crate::entities::add_glue_units`],
+    /// ordered by [`super::super::order_glue_units`]), the stage's commit and the booth; in `Update`
+    /// the model frames' build pass ([`crate::entities::frame_build_pass`]). The display's model is
+    /// in the cache (its parts are up), so a unit builds in the first build pass that meets it.
+    fn glue_frames() -> (App, Entity) {
+        use super::super::GluePreviewFeed;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<WowModelMaterial>()
+            .init_asset::<M2Model>();
+        crate::entities::init_frame_build(app.world_mut());
+        let (root, _) = glue_world(&mut app);
+        app.insert_resource(crate::entities::CharCreate(
+            benilla_formats::CharCreateCatalog::with_bodies([(1, (49, 49)), (2, (49, 49))]),
+        ))
+        .insert_resource(crate::entities::ItemDisplays::icons_for_tests(
+            benilla_formats::ItemDisplayCatalog::from_displays(Default::default()),
+        ))
+        .init_resource::<Clicked>();
+        super::super::order_glue_units(&mut app);
+        crate::entities::add_glue_units(&mut app);
+        app.add_systems(
+            PostUpdate,
+            (
+                feed_clicked.in_set(GluePreviewFeed),
+                (commit_glue_stage, sync_glue_units)
+                    .chain()
+                    .after(GluePreviewFeed),
+            ),
+        )
+        .add_systems(Update, crate::entities::frame_build_pass());
+        (app, root)
+    }
+
+    /// One frame whose script left `look` in the glue VM: a click's frame.
+    fn click(app: &mut App, look: GlueLook) {
+        app.world_mut().resource_mut::<Clicked>().0 = Some(look);
+        app.update();
+    }
+
+    /// Whether the build pass has built `e`'s model.
+    fn built(app: &App, e: Entity) -> bool {
+        app.world()
+            .get_entity(e)
+            .is_ok_and(|e| e.contains::<crate::entities::VisualAttached>())
+    }
+
+    fn frame_look(class: u8, skin: u8) -> crate::entities::frame_scene::FrameLook {
+        crate::entities::frame_scene::FrameLook {
+            display_id: 49,
+            race: 1,
+            sex: 0,
+            class,
+            skin,
+            face: 0,
+            hair_style: 0,
+            hair_color: 0,
+            facial_hair: 0,
+            equipment: Default::default(),
+            held: [None; 3],
+            bags_quiver: None,
+            emblem: None,
+        }
+    }
+
+    fn create_look(class: u8, skin: u8) -> GlueLook {
+        GlueLook::Create(CreateLook {
+            race: 1,
+            sex: 0,
+            class,
+            skin,
+            face: 0,
+            hair_style: 0,
+            hair_color: 0,
+            facial_hair: 0,
+        })
+    }
+
+    fn select_look(guid: u64, pet: u32) -> GlueLook {
+        let mut c = crate::char_select::test_character(guid, "Rec");
+        c.pet_display_id = pet;
+        c.pet_level = 60;
+        GlueLook::Select(SelectLook::from(&c))
+    }
+
+    /// What a test asks the host to stand: the character's look and its ghost kit.
+    type Want = (
+        crate::entities::frame_scene::FrameLook,
+        Option<(GhostKit, Vec<GhostEffect>)>,
+    );
+
+    /// Asks the host for `look`, standing as `want` (and `pet`), as `build_glue_units` publishes.
+    fn ask(app: &mut App, look: Option<GlueLook>, want: Option<Want>, pet: Option<GluePetWant>) {
+        app.world_mut().resource_mut::<GluePreview>().look = look;
+        *app.world_mut().resource_mut::<GlueUnits>() = GlueUnits {
+            look,
+            char: look.zip(want).map(|(l, (frame, ghost))| GlueCharWant {
+                key: l.model_key(),
+                look: frame,
+                ghost,
+                first_variation: matches!(l, GlueLook::Create(_)),
+            }),
+            pet,
+        };
+        app.update();
+    }
+
+    /// The frame units under `root`.
+    fn standing(app: &App, root: Entity) -> Vec<Entity> {
+        let world = app.world();
+        world
+            .get::<Children>(root)
+            .map(|c| c.iter().collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&e| {
+                world
+                    .get::<crate::entities::frame_scene::FrameBody>(e)
+                    .is_some()
+            })
+            .collect()
+    }
+
+    fn shown(app: &App, e: Entity) -> bool {
+        app.world().get::<Visibility>(e) == Some(&Visibility::Inherited)
+    }
+
+    /// The glue character is a frame unit of the glue frame's scene (`0x95f650` -> `0x81f8f0` at
+    /// `0x4e140f`, `0x4e3e4a`), built from its look by the world's dressing path: a body on the
+    /// glue layer with no world unit behind it, standing under the booth's root, and nothing else
+    /// stands there.
     #[test]
-    fn a_stage_swaps_only_beside_the_character_that_asked_for_it() {
-        // Nothing standing (the login → select hop, an empty account): no pair to break.
-        assert!(may_swap(false, false, false, 0.0));
+    fn a_glue_character_is_a_frame_unit_dressed_by_the_world_path() {
+        use crate::entities::frame_scene::{FrameBody, FrameClock, FrameLook};
+        let (mut app, root, _) = glue_host();
+        let look = frame_look(1, 0);
+        ask(&mut app, Some(create_look(1, 0)), Some((look, None)), None);
+        let units = standing(&app, root);
+        assert_eq!(units.len(), 1);
+        let unit = app.world().entity(units[0]);
+        let body = unit.get::<FrameBody>().expect("a frame unit");
+        assert_eq!(body.layer, RenderLayers::layer(GLUE_LAYER));
+        assert_eq!(body.source, None, "no world unit is copied");
+        assert_eq!(body.net.display_id, Some(49));
+        assert_eq!(unit.get::<FrameLook>(), Some(&look));
+        assert_eq!(unit.get::<FrameClock>(), Some(&FrameClock::Live));
+        assert!(!unit.contains::<crate::net::NetEntity>(), "no world object");
+        assert_eq!(
+            app.world().get::<Children>(root).map(|c| c.len()),
+            Some(1),
+            "nothing else stands on the booth's root"
+        );
+        assert!(shown(&app, units[0]), "the staged scene shows it");
+        let booth = &app.world().resource::<Booths>().0[GLUE_SLOT];
+        assert_eq!(booth.copy, Some(units[0]));
+    }
 
-        // A character is standing: neither half alone may swap the stage.
-        assert!(
-            !may_swap(true, true, false, 0.0),
-            "the stage's art landed first — swapping now stands the OUTGOING body in it"
+    /// A dial step re-dresses the standing model in place (`0x4e01f0` -> `0x4e6ae0`): the same
+    /// unit, its new look, its arm kept, so its sequence runs on.
+    #[test]
+    fn a_dial_step_redresses_the_standing_model_in_place() {
+        use crate::entities::frame_scene::{FrameArmed, FrameLook};
+        let (mut app, root, _) = glue_host();
+        ask(
+            &mut app,
+            Some(create_look(1, 0)),
+            Some((frame_look(1, 0), None)),
+            None,
+        );
+        let unit = standing(&app, root)[0];
+        app.world_mut().entity_mut(unit).insert(FrameArmed);
+        ask(
+            &mut app,
+            Some(create_look(1, 3)),
+            Some((frame_look(1, 3), None)),
+            None,
+        );
+        assert_eq!(standing(&app, root), [unit], "the same model");
+        let e = app.world().entity(unit);
+        assert_eq!(e.get::<FrameLook>().map(|l| l.skin), Some(3), "re-dressed");
+        assert!(e.contains::<FrameArmed>(), "not armed again");
+    }
+
+    /// A race, sex or class change builds a new model (`0x4e1540`, `0x4e1740`, `0x4e20b0` ->
+    /// `0x4e13a0`): the old one freed before the new one is set (`0x8274f0` at `0x4e13df`,
+    /// `0x4f16c0` at `0x4e13ea`), so it is gone in the change's own frame, and the new one, set
+    /// with no wait on its load (`0x81f8f0`, flags 0), shows as it is built; armed from Stand's
+    /// start on its first variation (`0x4e1460`).
+    #[test]
+    fn a_race_sex_or_class_change_stands_a_new_model_from_stand() {
+        use crate::entities::frame_scene::{FrameArmed, FrameFirstVariation};
+        let (mut app, root, _) = glue_host();
+        ask(
+            &mut app,
+            Some(create_look(1, 0)),
+            Some((frame_look(1, 0), None)),
+            None,
+        );
+        let old = standing(&app, root)[0];
+        assert!(shown(&app, old));
+        app.world_mut().entity_mut(old).insert(FrameArmed);
+        // A class change, then another before the first one's model is built.
+        ask(
+            &mut app,
+            Some(create_look(2, 0)),
+            Some((frame_look(2, 0), None)),
+            None,
         );
         assert!(
-            !may_swap(true, false, true, 0.0),
-            "the body assembled first — swapping now is the same mispairing, reversed"
+            app.world().get_entity(old).is_err(),
+            "the old model went in the change's frame"
         );
+        let unbuilt = standing(&app, root);
+        assert_eq!(unbuilt.len(), 1);
+        assert_ne!(unbuilt[0], old, "a new model");
+        assert!(shown(&app, unbuilt[0]), "set at once, though not built");
+        ask(
+            &mut app,
+            Some(create_look(3, 0)),
+            Some((frame_look(3, 0), None)),
+            None,
+        );
+        assert!(app.world().get_entity(unbuilt[0]).is_err(), "freed unbuilt");
+        let now = standing(&app, root);
+        assert_eq!(now.len(), 1, "one model stands");
+        let new = now[0];
+        assert!(shown(&app, new));
+        let booth = &app.world().resource::<Booths>().0[GLUE_SLOT];
+        assert_eq!(booth.copy, Some(new));
+        let e = app.world().entity(new);
+        assert!(!e.contains::<FrameArmed>(), "armed anew");
         assert!(
-            may_swap(true, true, true, 0.0),
-            "both halves ready: swap, in one frame"
+            e.contains::<FrameFirstVariation>(),
+            "on Stand's first variation"
+        );
+        // Built and armed: it stays the one shown.
+        app.world_mut().entity_mut(new).insert(FrameArmed);
+        app.update();
+        assert_eq!(standing(&app, root), [new]);
+        assert!(shown(&app, new));
+    }
+
+    /// The facing turns the character alone, on its seat at the scene's attachment 0 (`0x4e0160`,
+    /// `0x4e2e70`: `0x8251d0` on the character model); the pet stands on attachment 1's frame,
+    /// unturned, at its own size on a seat of its own.
+    #[test]
+    fn the_character_turns_on_its_seat_and_the_pet_does_not() {
+        let (mut app, root, pet_root) = glue_host();
+        // The same turn, either sign. An angle read through `acos` near 1 is off by ~7e-4 in
+        // `f32`, even between equal quaternions.
+        let same = |a: Quat, b: Quat| a.abs_diff_eq(b, 1e-6) || a.abs_diff_eq(-b, 1e-6);
+        app.world_mut().resource_mut::<GluePreview>().yaw = 0.5;
+        let pet = GluePetWant {
+            display_id: 4449,
+            scale: 1.5,
+            alpha: 1.0,
+        };
+        ask(
+            &mut app,
+            Some(select_look(7, 4449)),
+            Some((frame_look(3, 0), None)),
+            Some(pet),
+        );
+        let t = app.world().get::<Transform>(root).unwrap();
+        assert_eq!(t.translation, Vec3::new(1.0, 0.0, 0.0));
+        let want = Quat::from_rotation_y(-0.3) * Quat::from_rotation_y(0.5);
+        assert!(same(t.rotation, want), "the stage's frame, then the yaw");
+        let p = app.world().get::<Transform>(pet_root).unwrap();
+        assert_eq!(p.translation, Vec3::new(0.0, 0.0, 2.0));
+        assert!(same(p.rotation, Quat::from_rotation_y(0.2)), "unturned");
+        assert!((p.scale.x - 0.7).abs() < 1e-6, "the stage's own scale");
+        let seats: Vec<Entity> = app
+            .world()
+            .get::<Children>(pet_root)
+            .unwrap()
+            .iter()
+            .collect();
+        assert_eq!(seats.len(), 1);
+        let seat = app.world().get::<Transform>(seats[0]).unwrap();
+        assert_eq!(
+            (seat.rotation, seat.scale),
+            (Quat::IDENTITY, Vec3::splat(1.5))
         );
 
-        // The hold is bounded: a look whose assembly never completes must not freeze the screen.
-        assert!(!may_swap(true, true, false, GLUE_SWAP_HOLD_SECS - 0.01));
-        assert!(may_swap(true, true, false, GLUE_SWAP_HOLD_SECS));
+        // A new yaw turns the character's root alone.
+        app.world_mut().resource_mut::<GluePreview>().yaw = -1.0;
+        app.update();
+        let t = app.world().get::<Transform>(root).unwrap();
+        let want = Quat::from_rotation_y(-0.3) * Quat::from_rotation_y(-1.0);
+        assert!(same(t.rotation, want), "the new yaw: {:?}", t.rotation);
+        let p = app.world().get::<Transform>(pet_root).unwrap();
+        assert!(
+            same(p.rotation, Quat::from_rotation_y(0.2)),
+            "still unturned"
+        );
+    }
+
+    /// The select pet is a creature frame unit of its display (`0x4f20c0` at `0x4e434c`), dressed by
+    /// its skins as a `<PlayerModel>` dresses one, at its seat's size, with its display's alpha
+    /// (`0x4e4396`-`0x4e43d3`) declared on its model; an opaque one declares none.
+    #[test]
+    fn the_select_pet_is_a_creature_frame_unit_at_its_family_size_and_display_alpha() {
+        use crate::entities::frame_scene::{CreatureDress, FrameBody};
+        let (mut app, _, pet_root) = glue_host();
+        let pet = GluePetWant {
+            display_id: 4449,
+            scale: 2.0,
+            alpha: 0.5,
+        };
+        ask(
+            &mut app,
+            Some(select_look(7, 4449)),
+            Some((frame_look(3, 0), None)),
+            Some(pet),
+        );
+        let world = app.world();
+        let seat = world.get::<Children>(pet_root).unwrap()[0];
+        let units = standing(&app, seat);
+        assert_eq!(units.len(), 1);
+        let e = world.entity(units[0]);
+        let body = e.get::<FrameBody>().unwrap();
+        assert_eq!(body.net.display_id, Some(4449));
+        assert_eq!(body.net.kind, benilla_protocol::EntityKind::Unit);
+        assert_eq!(body.layer, RenderLayers::layer(GLUE_LAYER));
+        assert_eq!(e.get::<CreatureDress>(), Some(&CreatureDress::Skins));
+        assert_eq!(
+            e.get::<benilla_world::model_fade::ModelFade>().map(|f| f.0),
+            Some(0.5)
+        );
+        assert_eq!(
+            world.get::<Transform>(seat).unwrap().scale,
+            Vec3::splat(2.0)
+        );
+
+        let (mut app, _, pet_root) = glue_host();
+        let opaque = GluePetWant { alpha: 1.0, ..pet };
+        ask(
+            &mut app,
+            Some(select_look(7, 4449)),
+            Some((frame_look(3, 0), None)),
+            Some(opaque),
+        );
+        let seat = app.world().get::<Children>(pet_root).unwrap()[0];
+        let unit = standing(&app, seat)[0];
+        assert!(!app
+            .world()
+            .entity(unit)
+            .contains::<benilla_world::model_fade::ModelFade>());
+    }
+
+    /// A ghost record's character takes the kit's alpha and tint on its model and hangs the kit's
+    /// models at their points in the frame's scene, at their scale (`0x4e2ce0` at `0x4e40c3`:
+    /// `0x4e2c30`'s `0x95f650`/`0x81f8f0`, `0x4e2c97`, `0x831630` at `0x4e2cc7`), once its model
+    /// is built; a model whose point the character's model lacks hangs nothing (`0x8273d0` at
+    /// `0x4e2c3e`).
+    #[test]
+    fn a_ghost_record_hangs_the_kit_in_the_frames_scene() {
+        use crate::entities::frame_scene::FrameKitModels;
+        let (mut app, root, _) = glue_host();
+        app.add_systems(Update, hang_glue_ghost_kits.after(sync_glue_units));
+        let kit = GhostKit {
+            tint: [140, 185, 253],
+            alpha: 0.5,
+        };
+        let models = vec![
+            GhostEffect {
+                path: "Spells\\Ghost_state.mdx".into(),
+                attach: 0x13,
+                scale: 1.25,
+            },
+            GhostEffect {
+                path: "Spells\\Other.mdx".into(),
+                attach: 0x22,
+                scale: 1.0,
+            },
+        ];
+        ask(
+            &mut app,
+            Some(select_look(9, 0)),
+            Some((frame_look(1, 0), Some((kit, models)))),
+            None,
+        );
+        let unit = standing(&app, root)[0];
+        let e = app.world().entity(unit);
+        assert_eq!(
+            e.get::<benilla_world::model_fade::ModelFade>().map(|f| f.0),
+            Some(0.5)
+        );
+        assert_eq!(
+            e.get::<GlueGhostTint>().map(|t| t.0),
+            Some(benilla_world::instance_tint::pack([140, 185, 253]))
+        );
+        assert!(
+            e.get::<FrameKitModels>().is_none(),
+            "nothing hangs before the model is built"
+        );
+        // Built: its model has the base point 0x13 and no 0x22.
+        app.world_mut().entity_mut(unit).insert((
+            crate::entities::VisualAttached,
+            crate::entities::BoneAttach {
+                points: [(0x13, (0, Vec3::ZERO))].into_iter().collect(),
+                markers: Default::default(),
+            },
+        ));
+        app.update();
+        let e = app.world().entity(unit);
+        assert_eq!(
+            e.get::<FrameKitModels>(),
+            Some(&FrameKitModels(vec![(
+                "Spells\\Ghost_state.mdx".into(),
+                Some(0x13),
+                1.25
+            )])),
+            "the model on the missing point hangs nothing"
+        );
+        assert!(!e.contains::<GlueKitModels>());
+    }
+
+    /// The ghost's tint lands on every rig slot in its character's tree, as the reference composes
+    /// the character's colour into each attached model (`0x82e241`-`0x82e2a0`): the body's, a
+    /// posed item's, a resting item's own rider slot (no pose of its own) and the kit model's rig,
+    /// over the identity the units' tint pass writes on a new slot. An item whose file has the
+    /// global flag `0x4` keeps its own colour (`0x82e1d0`), its rig and the rigs under it alike;
+    /// a living one's are left alone.
+    #[test]
+    fn a_ghosts_tint_lands_on_each_rig_of_its_character() {
+        use benilla_world::rig_palette::{RigPalettes, RigSkin};
+        let mut app = App::new();
+        app.init_resource::<RigPalettes>()
+            .init_resource::<benilla_world::instance_tint::InstanceTints>();
+        let mut palettes = app.world_mut().resource_mut::<RigPalettes>();
+        let mut skin = || RigSkin::allocate_bones(&mut palettes, 1, Handle::default()).unwrap();
+        let (body, posed, resting, kit, living) = (skin(), skin(), skin(), skin(), skin());
+        let (own, own_child) = (skin(), skin());
+        let slots = [body.slot, posed.slot, resting.slot, kit.slot, living.slot];
+        let own_slots = [own.slot, own_child.slot];
+        let world = app.world_mut();
+        let word = benilla_world::instance_tint::pack([140, 185, 253]);
+        let ghost = world.spawn((GlueGhostTint(word), body)).id();
+        let anchor = world.spawn(ChildOf(ghost)).id();
+        let item = world.spawn(ChildOf(anchor)).id();
+        let pose = benilla_world::testing::test_rig_pose(item, &[Vec3::ZERO]);
+        world.entity_mut(item).insert((posed, pose));
+        // A resting rider draws through a slot of its own with no pose behind it.
+        world.spawn((resting, ChildOf(ghost)));
+        // The kit's model, hung on a point's anchor.
+        let kit_root = world.spawn(ChildOf(anchor)).id();
+        world.spawn((kit, ChildOf(kit_root)));
+        // An item with the global flag `0x4`, its own rider slot on its root and a model under it.
+        let own_root = world
+            .spawn((own, benilla_world::model_fade::OwnLook, ChildOf(anchor)))
+            .id();
+        world.spawn((own_child, ChildOf(own_root)));
+        world.spawn(living);
+        for &slot in slots.iter().chain(&own_slots) {
+            world
+                .resource_mut::<benilla_world::instance_tint::InstanceTints>()
+                .set(slot, benilla_world::instance_tint::IDENTITY);
+        }
+        app.add_systems(Update, tint_glue_ghosts);
+        app.update();
+        let tints = app
+            .world()
+            .resource::<benilla_world::instance_tint::InstanceTints>();
+        assert_eq!(tints.get(slots[0]), word, "the body");
+        assert_eq!(tints.get(slots[1]), word, "its posed item");
+        assert_eq!(tints.get(slots[2]), word, "its resting rider");
+        assert_eq!(tints.get(slots[3]), word, "the kit's model");
+        assert_eq!(tints.get(slots[4]), benilla_world::instance_tint::IDENTITY);
+        assert_eq!(
+            tints.get(own_slots[0]),
+            benilla_world::instance_tint::IDENTITY,
+            "an item with its own look"
+        );
+        assert_eq!(
+            tints.get(own_slots[1]),
+            benilla_world::instance_tint::IDENTITY,
+            "a model under an item with its own look"
+        );
+    }
+
+    /// A roster record keeps the model its first selection built (`record+0x188`, `0x4e3d61`):
+    /// hidden while another record shows, the same on its next selection; the list's emptying for
+    /// a refresh frees them all, as its rebuild frees each record's.
+    #[test]
+    fn a_reselected_character_keeps_its_model() {
+        let (mut app, root, _) = glue_host();
+        let pick = |app: &mut App, guid: u64| {
+            ask(
+                app,
+                Some(select_look(guid, 0)),
+                Some((frame_look(1, guid as u8), None)),
+                None,
+            );
+        };
+        let parked = |app: &App, e: Entity| {
+            app.world()
+                .entity(e)
+                .contains::<benilla_world::rig_anim::AnimParked>()
+        };
+        pick(&mut app, 1);
+        let a = standing(&app, root)[0];
+        // Built: its rig stands.
+        let pose = benilla_world::testing::test_rig_pose(a, &[Vec3::ZERO]);
+        app.world_mut().entity_mut(a).insert(pose);
+        pick(&mut app, 2);
+        let both = standing(&app, root);
+        assert_eq!(both.len(), 2, "the first record's model is kept");
+        let b = *both.iter().find(|&&e| e != a).unwrap();
+        // Detached at the select (`0x827560` at `0x4e3d1c`), not held for the next one's build.
+        assert!(!shown(&app, a) && shown(&app, b));
+        assert!(parked(&app, a), "a hidden record's rig is parked");
+        pick(&mut app, 1);
+        assert_eq!(standing(&app, root).len(), 2);
+        assert!(shown(&app, a) && !shown(&app, b), "the same model again");
+        assert!(!parked(&app, a), "and running again");
+        ask(&mut app, None, None, None);
+        assert!(
+            standing(&app, root).is_empty(),
+            "an empty list frees every record's"
+        );
+    }
+
+    /// A frame where no record's selection moves writes no visibility: an insert marks the
+    /// component changed, and every standing model's tree would be walked again each frame by what
+    /// follows a change. The values stand as they were: the shown record's unit and pet seat
+    /// inherit, the hidden record's are hidden.
+    #[test]
+    fn a_quiet_frame_leaves_the_standing_records_visibility_unmarked() {
+        let (mut app, root, pet_root) = glue_host();
+        let pet = GluePetWant {
+            display_id: 4449,
+            scale: 1.0,
+            alpha: 1.0,
+        };
+        let pick = |app: &mut App, guid: u64| {
+            ask(
+                app,
+                Some(select_look(guid, 4449)),
+                Some((frame_look(1, guid as u8), None)),
+                Some(pet),
+            );
+        };
+        pick(&mut app, 1);
+        let a = standing(&app, root)[0];
+        pick(&mut app, 2);
+        let b = *standing(&app, root).iter().find(|&&e| e != a).unwrap();
+        let seats: Vec<Entity> = app.world().get::<Children>(pet_root).unwrap().to_vec();
+        app.update();
+        let written = |app: &App, e: Entity| {
+            app.world()
+                .entity(e)
+                .get_change_ticks::<Visibility>()
+                .expect("a visibility")
+                .changed
+                .get()
+        };
+        let roots: Vec<Entity> = [a, b].into_iter().chain(seats.iter().copied()).collect();
+        let before: Vec<u32> = roots.iter().map(|&e| written(&app, e)).collect();
+        // A frame later, nothing moved: none of them was written in it.
+        app.update();
+        for (&e, was) in roots.iter().zip(before) {
+            assert_eq!(written(&app, e), was, "{e} written on a quiet frame");
+        }
+        let vis = |e: Entity| app.world().get::<Visibility>(e).copied();
+        assert_eq!(vis(a), Some(Visibility::Hidden));
+        assert_eq!(vis(b), Some(Visibility::Inherited));
+    }
+
+    /// A model's billboard cards are batches of the one model in 12340 but roots of their own here:
+    /// they hide with a hidden record's model, a card built late too, show with it again, and go in
+    /// the frame its model goes, an item's card on a child of the unit and the pet's alike.
+    #[test]
+    fn a_glue_models_cards_hide_show_and_go_with_it() {
+        use crate::entities::frame_scene::FrameArmed;
+        let (mut app, root, pet_root) = glue_host();
+        let pet = GluePetWant {
+            display_id: 4449,
+            scale: 1.0,
+            alpha: 1.0,
+        };
+        let pick = |app: &mut App, guid: u64| {
+            ask(
+                app,
+                Some(select_look(guid, 4449)),
+                Some((frame_look(1, guid as u8), None)),
+                Some(pet),
+            );
+        };
+        let card_on = |app: &mut App, owner: Entity| {
+            app.world_mut()
+                .spawn((
+                    benilla_world::billboard::BillboardCard::frame_following(
+                        benilla_formats::BillboardKind::Spherical,
+                        Vec3::ZERO,
+                        owner,
+                    ),
+                    benilla_world::scene_list::FrameSceneMember,
+                ))
+                .id()
+        };
+        let vis = |app: &App, e: Entity| app.world().get::<Visibility>(e).copied();
+        pick(&mut app, 1);
+        let a = standing(&app, root)[0];
+        app.world_mut().entity_mut(a).insert(FrameArmed);
+        // An item under the unit with a card on it, and a card on the pet.
+        let item = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(a)))
+            .id();
+        let item_card = card_on(&mut app, item);
+        let seat = app.world().get::<Children>(pet_root).unwrap()[0];
+        let pet_unit = app.world().get::<Children>(seat).unwrap()[0];
+        let pet_card = card_on(&mut app, pet_unit);
+        pick(&mut app, 2);
+        let b = *standing(&app, root).iter().find(|&&e| e != a).unwrap();
+        assert_eq!(
+            vis(&app, item_card),
+            Some(Visibility::Hidden),
+            "hidden with a"
+        );
+        assert_eq!(
+            vis(&app, pet_card),
+            Some(Visibility::Hidden),
+            "its pet's too"
+        );
+        // The second record's model builds a card as it shows.
+        let early = card_on(&mut app, b);
+        app.update();
+        assert_eq!(vis(&app, early), Some(Visibility::Inherited));
+        pick(&mut app, 1);
+        assert_eq!(vis(&app, item_card), Some(Visibility::Inherited));
+        assert_eq!(vis(&app, pet_card), Some(Visibility::Inherited));
+        assert_eq!(vis(&app, early), Some(Visibility::Hidden));
+        // A card built while its model is hidden is hidden too.
+        let late = card_on(&mut app, b);
+        app.update();
+        assert_eq!(vis(&app, late), Some(Visibility::Hidden), "built hidden");
+        // A free of every record: each model goes with its cards, in the same frame.
+        ask(&mut app, None, None, None);
+        for card in [item_card, pet_card, early, late] {
+            assert!(
+                app.world().get_entity(card).is_err(),
+                "{card} went with its model"
+            );
+        }
+    }
+
+    /// A cloud of the glue frame's scene belonging to `model` (its anchor), through the real spawn
+    /// path, as the dressing path places it in the frame's scene.
+    fn glue_cloud(app: &mut App, model: Entity) -> Entity {
+        use benilla_world::particles::{spawn_emitter, EmitClock, EmitterFrames, OwnerLoss};
+        use bevy::ecs::system::RunSystemOnce;
+        let emitter = benilla_assets::ModelEmitter {
+            def: benilla_world::testing::plain_particle_def(),
+            texture: Some(Handle::default()),
+            bone_pivot: [0.0; 3],
+            billboard: None,
+            recursion: None,
+            geometry: None,
+            owner_reach: 0.0,
+            water_bound: (Vec3::ZERO, 0.0),
+            idle_seq: 0,
+        };
+        let e = app
+            .world_mut()
+            .run_system_once(move |mut commands: Commands| -> Option<Entity> {
+                spawn_emitter(
+                    &mut commands,
+                    &emitter,
+                    Transform::IDENTITY,
+                    EmitterFrames {
+                        owner: Some((model, [0.0; 3])),
+                        anchor: Some(model),
+                        alpha: Some(model),
+                        on_owner_loss: OwnerLoss::Free,
+                        sort_group: Some(model.to_bits()),
+                        ..default()
+                    },
+                    EmitClock::Pinned,
+                )
+            })
+            .expect("the spawn system runs")
+            .expect("the emitter spawns");
+        app.world_mut().entity_mut(e).insert((
+            RenderLayers::layer(GLUE_LAYER),
+            benilla_world::scene_list::FrameSceneMember,
+        ));
+        e
+    }
+
+    /// Whether the frame's walk reaches the model cloud `e` belongs to
+    /// ([`benilla_world::scene_list::FrameReach`]), as the particle sim reads it.
+    fn reached(app: &mut App, e: Entity) -> bool {
+        use bevy::ecs::system::RunSystemOnce;
+        let model = app
+            .world()
+            .get::<benilla_world::particles::ParticleEmitter>(e)
+            .expect("the cloud")
+            .frame_model()
+            .expect("its model");
+        app.world_mut()
+            .run_system_once(move |reach: benilla_world::scene_list::FrameReach| {
+                reach.reached(model)
+            })
+            .expect("the reach runs")
+    }
+
+    /// A hidden record is detached from the frame's scene (`0x827560` at `0x4e3d1c`, `0x4e3d3e`),
+    /// whose animate walk reaches only what hangs from its stage (`0x821bfd` -> `0x828a00`,
+    /// children at `0x828f30`-`0x828f5e`): its clouds leave the walk, so they neither tick nor
+    /// draw until it shows again. So a ghost's mist (`Spells\Ghost_state`, a kit model under the
+    /// character), its body's and its pet's clouds leave it when another record shows, and come
+    /// back on its next selection; a cloud born on a hidden model is out of it from its birth.
+    #[test]
+    fn a_hidden_records_clouds_leave_the_frames_walk_until_its_next_selection() {
+        let (mut app, root, pet_root) = glue_host();
+        let pet = GluePetWant {
+            display_id: 4449,
+            scale: 1.0,
+            alpha: 1.0,
+        };
+        let kit = GhostKit {
+            tint: [140, 185, 253],
+            alpha: 0.5,
+        };
+        let pick = |app: &mut App, guid: u64, ghost: bool| {
+            ask(
+                app,
+                Some(select_look(guid, 4449)),
+                Some((frame_look(1, guid as u8), ghost.then(|| (kit, Vec::new())))),
+                Some(pet),
+            );
+        };
+        pick(&mut app, 1, true);
+        let ghost = standing(&app, root)[0];
+        // The kit's model hangs under the character (at a joint's anchor, under the unit).
+        let joint = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(ghost)))
+            .id();
+        let kit_model = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(joint)))
+            .id();
+        let mist = glue_cloud(&mut app, kit_model);
+        let body = glue_cloud(&mut app, ghost);
+        let seat = app.world().get::<Children>(pet_root).unwrap()[0];
+        let pet_unit = app.world().get::<Children>(seat).unwrap()[0];
+        let pet_cloud = glue_cloud(&mut app, pet_unit);
+        app.update();
+        for e in [mist, body, pet_cloud] {
+            assert!(reached(&mut app, e), "shown, the ghost's clouds are walked");
+        }
+        // Another record shows: the ghost is hidden, and its clouds with it.
+        pick(&mut app, 2, false);
+        let other = *standing(&app, root).iter().find(|&&e| e != ghost).unwrap();
+        for e in [mist, body, pet_cloud] {
+            assert!(!reached(&mut app, e), "hidden, the ghost's clouds are not");
+        }
+        let shown_cloud = glue_cloud(&mut app, other);
+        app.update();
+        assert!(
+            reached(&mut app, shown_cloud),
+            "the shown record's cloud is"
+        );
+        // The ghost's next selection reuses its model: its clouds are walked again.
+        pick(&mut app, 1, true);
+        assert_eq!(standing(&app, root).len(), 2);
+        for e in [mist, body, pet_cloud] {
+            assert!(
+                reached(&mut app, e),
+                "shown again, the ghost's clouds are walked"
+            );
+        }
+        assert!(
+            !reached(&mut app, shown_cloud),
+            "the other record's is not now"
+        );
+        // A cloud born on the hidden record is out of the walk from its birth.
+        let late = glue_cloud(&mut app, other);
+        assert!(!reached(&mut app, late), "born hidden, not walked");
+    }
+
+    /// The character stands on its stage's attachment 0, and the frame's walk passes over a model
+    /// not yet loaded with all hung on it (`0x828a0c`-`0x828a12`): while the stage's art is still
+    /// coming, the shown record and its pet are out of the walk, and back once the stage stands.
+    #[test]
+    fn a_record_on_a_stage_still_loading_is_out_of_the_frames_walk() {
+        let (mut app, root, pet_root) = glue_host();
+        app.world_mut().resource_mut::<CreateScene>().spawned = false;
+        ask(
+            &mut app,
+            Some(select_look(1, 4449)),
+            Some((frame_look(1, 1), None)),
+            Some(GluePetWant {
+                display_id: 4449,
+                scale: 1.0,
+                alpha: 1.0,
+            }),
+        );
+        let unit = standing(&app, root)[0];
+        let seat = app.world().get::<Children>(pet_root).unwrap()[0];
+        let pet_unit = app.world().get::<Children>(seat).unwrap()[0];
+        let (body, pet_cloud) = (glue_cloud(&mut app, unit), glue_cloud(&mut app, pet_unit));
+        app.update();
+        assert_eq!(
+            app.world().resource::<GlueHost>().shown_unit(),
+            Some(unit),
+            "the record is the shown one"
+        );
+        for e in [body, pet_cloud] {
+            assert!(!reached(&mut app, e), "on a loading stage, out of the walk");
+        }
+        app.world_mut().resource_mut::<CreateScene>().spawned = true;
+        app.update();
+        for e in [body, pet_cloud] {
+            assert!(reached(&mut app, e), "the stage up, walked");
+        }
+    }
+
+    /// The click's frame draws none of a record it hid (`0x827560` at `0x4e3d1c` runs in the click
+    /// handler, ahead of the frame's update and draw, `0x960280`, `0x95ff39`): the draws its clouds
+    /// made in the scene step, before the hide, are withdrawn; a shown record's stay, and so do the
+    /// world's.
+    #[test]
+    fn a_record_hidden_in_its_clicks_frame_draws_no_effect_that_frame() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut app, root, _) = glue_host();
+        app.init_resource::<benilla_world::particles::buffer::EffectQuads>();
+        ask(
+            &mut app,
+            Some(select_look(1, 0)),
+            Some((frame_look(1, 1), None)),
+            None,
+        );
+        let a = standing(&app, root)[0];
+        let (gone, world) = (glue_cloud(&mut app, a), app.world_mut().spawn_empty().id());
+        app.update();
+        let draw = |app: &mut App, e: Entity| {
+            app.world_mut()
+                .run_system_once(
+                    move |mut d: benilla_world::particles::buffer::WorldEffectDraw| {
+                        let mut b = d.batch(Entity::PLACEHOLDER, AssetId::default()).owner(e);
+                        b.extend(
+                            [benilla_world::particles::buffer::EffectVertex {
+                                pos: [0.0; 3],
+                                uv: [0.0; 2],
+                                color: [1.0; 4],
+                            }; 4],
+                        );
+                        b.quads();
+                    },
+                )
+                .expect("the draw commits");
+        };
+        // The scene step drew both records' clouds and a world effect; then the click hid `a`.
+        ask(
+            &mut app,
+            Some(select_look(2, 0)),
+            Some((frame_look(1, 2), None)),
+            None,
+        );
+        let b = *standing(&app, root).iter().find(|&&e| e != a).unwrap();
+        let kept = glue_cloud(&mut app, b);
+        app.update();
+        // The scene step, ahead of the click's syncs, walked both clouds (it reached `a` then).
+        for e in [gone, kept] {
+            app.world_mut()
+                .get_mut::<benilla_world::particles::ParticleEmitter>(e)
+                .expect("a cloud")
+                .set_walked_for_test();
+        }
+        for e in [gone, kept, world] {
+            draw(&mut app, e);
+        }
+        app.world_mut()
+            .run_system_once(super::super::retract_unreached_frame_effects)
+            .expect("the withdrawal runs");
+        let owners: Vec<Entity> = app
+            .world()
+            .resource::<benilla_world::particles::buffer::EffectQuads>()
+            .draws
+            .iter()
+            .map(|d| d.main_entity)
+            .collect();
+        assert_eq!(owners, [kept, world], "only the hidden record's draw goes");
+    }
+
+    /// Every free of the records frees each one's model (`0x4e37e0(0)` at `0x4e4622`, `0x4e47f7`:
+    /// `0x824ed0` at `0x4e38a0`, `0x4f16c0` at `0x4e38b0`), so a new list holding the same record
+    /// as it was builds it again (`0x4e3cd0` at `0x4e4683`, `0x4e483c`): a new unit, armed from
+    /// Stand's start, and the hidden records' models gone with the shown one's.
+    #[test]
+    fn a_roster_refresh_frees_every_records_model() {
+        use crate::entities::frame_scene::FrameArmed;
+        let (mut app, root, pet_root) = glue_host();
+        let pet = GluePetWant {
+            display_id: 4449,
+            scale: 1.0,
+            alpha: 1.0,
+        };
+        let pick = |app: &mut App, guid: u64| {
+            ask(
+                app,
+                Some(select_look(guid, 4449)),
+                Some((frame_look(1, guid as u8), None)),
+                Some(pet),
+            );
+        };
+        app.world_mut().resource_mut::<GluePreview>().roster = 1;
+        pick(&mut app, 1);
+        let a = standing(&app, root)[0];
+        pick(&mut app, 2);
+        let b = *standing(&app, root).iter().find(|&&e| e != a).unwrap();
+        app.world_mut().entity_mut(b).insert(FrameArmed);
+        let seats = |app: &App| app.world().get::<Children>(pet_root).map_or(0, |c| c.len());
+        assert_eq!(seats(&app), 2, "each record's pet");
+        // The same list again: the same record, the same look.
+        app.world_mut().resource_mut::<GluePreview>().roster = 2;
+        pick(&mut app, 2);
+        let now = standing(&app, root);
+        assert_eq!(now.len(), 1, "the hidden record's model went too");
+        assert_ne!(now[0], b, "built again");
+        assert!(app.world().get_entity(a).is_err() && app.world().get_entity(b).is_err());
+        assert!(
+            !app.world().entity(now[0]).contains::<FrameArmed>(),
+            "armed anew, from Stand's start"
+        );
+        assert!(shown(&app, now[0]));
+        assert_eq!(seats(&app), 1, "and its pet built again");
+        // A select with no free reuses as before.
+        pick(&mut app, 2);
+        assert_eq!(standing(&app, root), now);
+    }
+
+    /// A loaded stage model with nothing in it.
+    fn empty_stage() -> M2Model {
+        M2Model {
+            submeshes: Vec::new(),
+            bounds: None,
+            collision: None,
+            hull: Default::default(),
+            emitters: Vec::new(),
+            ribbons: Vec::new(),
+            lights: Vec::new(),
+            skeleton: Default::default(),
+            inverse_bindposes: Handle::default(),
+            animations: None,
+            first_seq_span: None,
+            idle_seq_bounds: None,
+            sequences: Vec::new(),
+            attachments: Vec::new(),
+            attachment_visibility: Default::default(),
+            markers: Vec::new(),
+            portrait_camera: None,
+            portrait_camera_rejected: false,
+            camera0: None,
+            pane_camera: None,
+            cameras: Vec::new(),
+            string_anchors: None,
+            cch_marker: None,
+            global_flags: 0,
+        }
+    }
+
+    /// A new create model in a click's frame, through the client's own schedule: the old model is
+    /// freed in the click's frame, the last it would have drawn being the one before
+    /// (`0x8274f0` at `0x4e13df`, `0x4f16c0` at `0x4e13ea`), and the new one, set the same frame
+    /// (`0x81f8f0`, flags 0), is built by the next frame's build pass, so a cached model first
+    /// draws one frame after the reference's, which inits it at once (`0x81c599` -> `0x835970`).
+    #[test]
+    fn a_cached_create_model_draws_the_frame_after_its_click() {
+        let (mut app, root) = glue_frames();
+        click(&mut app, create_look(1, 0));
+        let old = standing(&app, root)[0];
+        app.update();
+        assert!(built(&app, old) && shown(&app, old));
+
+        click(&mut app, create_look(2, 0));
+        assert!(
+            app.world().get_entity(old).is_err(),
+            "the old model is freed in the click's frame"
+        );
+        let now = standing(&app, root);
+        assert_eq!(now.len(), 1, "one model stands");
+        let new = now[0];
+        assert!(shown(&app, new), "set in the click's frame");
+        assert!(!built(&app, new), "built by the next frame's build pass");
+        assert_eq!(
+            app.world().resource::<Booths>().0[GLUE_SLOT].copy,
+            Some(new)
+        );
+
+        app.update();
+        assert!(
+            built(&app, new) && shown(&app, new),
+            "drawn from the frame after the click"
+        );
+    }
+
+    /// A kept record shown again in its click's frame, through the client's own schedule: the
+    /// select build re-attaches the record's model (`0x4e3d61` -> `0x831630` at `0x4e4469`) and
+    /// detaches the other (`0x827560` at `0x4e3d1c`) in the selection's own call.
+    #[test]
+    fn a_kept_record_shows_again_in_its_clicks_frame() {
+        let (mut app, root) = glue_frames();
+        click(&mut app, select_look(1, 0));
+        let a = standing(&app, root)[0];
+        click(&mut app, select_look(2, 0));
+        let b = *standing(&app, root)
+            .iter()
+            .find(|&&e| e != a)
+            .expect("the second record's model");
+        assert!(
+            !shown(&app, a) && shown(&app, b),
+            "the second record shows in its frame"
+        );
+        app.update();
+        assert!(built(&app, a) && built(&app, b));
+
+        click(&mut app, select_look(1, 0));
+        assert!(shown(&app, a), "the kept record shows in its click's frame");
+        assert!(!shown(&app, b), "the other is hidden in the same frame");
+        assert!(built(&app, a), "its kept model, no rebuild");
+        assert_eq!(app.world().resource::<Booths>().0[GLUE_SLOT].copy, Some(a));
+    }
+
+    /// The stage swaps once its art is in, never waiting on the character: the background's set
+    /// waits for its own load (`0x824fc0(1)` at `0x4e00d8` -> `0x4ba060`), the character's model
+    /// loads on its own (`0x81f8f0`, flags 0). Until the art is in, the old stage and the character
+    /// on it stay; once it is, the new stage stands in that frame, its character not yet built.
+    #[test]
+    fn a_stage_swaps_once_its_art_is_in_never_waiting_on_its_character() {
+        let race = |race| {
+            let GlueLook::Create(l) = create_look(1, 0) else {
+                unreachable!()
+            };
+            GlueLook::Create(CreateLook { race, ..l })
+        };
+        let ask_stage = |app: &mut App, which, handle| {
+            app.world_mut().resource_mut::<GluePreview>().scene = Some(which);
+            app.world_mut().resource_mut::<CreateScene>().pending =
+                Some(PendingSwap { which, handle });
+        };
+        let stage = |app: &App| app.world().resource::<CreateScene>().which;
+
+        // Nothing standing: no character to keep, the stage swaps at once.
+        let (mut app, _) = glue_frames();
+        ask_stage(&mut app, GlueScene::Orc, Handle::default());
+        app.update();
+        assert_eq!(
+            stage(&app),
+            Some(GlueScene::Orc),
+            "an empty stage swaps at once"
+        );
+
+        // The art still loading: the old stage and its character stay, however long.
+        let (mut app, root2) = glue_frames();
+        click(&mut app, race(1));
+        let old = standing(&app, root2)[0];
+        app.update();
+        ask_stage(&mut app, GlueScene::Orc, Handle::default());
+        click(&mut app, race(2));
+        for _ in 0..3 {
+            assert_eq!(stage(&app), Some(GlueScene::Human), "held for its art");
+            assert!(shown(&app, old), "the old character stays on the old stage");
+            app.update();
+        }
+        // The art in: the stage swaps in that frame.
+        let art = app
+            .world_mut()
+            .resource_mut::<Assets<M2Model>>()
+            .add(empty_stage());
+        app.world_mut()
+            .resource_mut::<CreateScene>()
+            .pending
+            .as_mut()
+            .expect("the swap pends")
+            .handle = art;
+        app.update();
+        assert_eq!(
+            stage(&app),
+            Some(GlueScene::Orc),
+            "swapped once its art is in"
+        );
+        assert!(
+            app.world().get_entity(old).is_err(),
+            "the old character went with it"
+        );
+
+        // Art and click in one frame: the stage swaps with its character not built.
+        let (mut app, root3) = glue_frames();
+        click(&mut app, race(1));
+        let old = standing(&app, root3)[0];
+        app.update();
+        let art = app
+            .world_mut()
+            .resource_mut::<Assets<M2Model>>()
+            .add(empty_stage());
+        ask_stage(&mut app, GlueScene::Orc, art);
+        click(&mut app, race(2));
+        assert_eq!(
+            stage(&app),
+            Some(GlueScene::Orc),
+            "the stage does not wait on the character"
+        );
+        assert!(
+            app.world().get_entity(old).is_err(),
+            "the old character went"
+        );
+        let new = standing(&app, root3);
+        assert_eq!(new.len(), 1);
+        assert!(
+            shown(&app, new[0]) && !built(&app, new[0]),
+            "the new one shows as it builds"
+        );
+
+        // The pure rule.
+        assert!(may_swap(false, false));
+        assert!(!may_swap(true, false));
+        assert!(may_swap(true, true));
     }
 }

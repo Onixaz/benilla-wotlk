@@ -29,7 +29,6 @@ pub(crate) struct ContainerLive<'w, 's> {
     enchants: Option<Res<'w, crate::items::Enchants>>,
     props: Option<Res<'w, crate::items::RandomProperties>>,
     names: Res<'w, crate::names::NameCache>,
-    classes: Option<Res<'w, crate::chr_classes::ChrClassTable>>,
     spells: Option<Res<'w, crate::ui_action::Spells>>,
     commands: Res<'w, NetCommands>,
     watched: Option<Res<'w, super::watch::WatchedBags>>,
@@ -44,6 +43,11 @@ impl<'w, 's> ContainerLive<'w, 's> {
     /// `ItemRandomProperties.dbc`, `None` without it.
     pub(crate) fn props(&self) -> Option<&crate::items::RandomProperties> {
         self.props.as_deref()
+    }
+
+    /// Whether item object `guid` is a container holding at least one item, read at the call (`0x6d4a5b`-`0x6d4a66`); `None` for an object not held.
+    pub(crate) fn item_container_has_items(&self, guid: u64) -> Option<bool> {
+        Some(super::container_has_items(self.objects.object(guid)?))
     }
 
     /// `ItemDisplayInfo.dbc`'s icons, `None` before it loads.
@@ -188,17 +192,12 @@ impl ContainerLive<'_, '_> {
     /// One slot's view; `None` for an empty one.
     fn resolve(
         &self,
-        me: &ObjectFields,
+        _me: &ObjectFields,
         lent: &ContainerLent,
         bag: i64,
         guid: u64,
         (anchor, ui_now): (std::time::Instant, f64),
     ) -> Option<ContainerSlot> {
-        let has_relic_slot = me.unit_class().is_some_and(|c| {
-            self.classes
-                .as_deref()
-                .is_some_and(|t| t.0.has_relic_slot(u32::from(c)))
-        });
         let mut view = super::feed::resolve_slot(
             guid,
             &self.objects,
@@ -215,7 +214,6 @@ impl ContainerLive<'_, '_> {
             lent.petitions,
             anchor,
             ui_now,
-            has_relic_slot,
         )?;
         // The token slots take no lock (`0x5d7529`).
         view.locked = bag != TOKEN_CONTAINER && lent.pending.is_some_and(|p| p.is_locked(guid));

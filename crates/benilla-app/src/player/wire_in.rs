@@ -180,7 +180,11 @@ fn snap_flushed_teleport(
 /// block's as the flush halted it, with its seat or deck (`0x71f0c0`).
 fn send_not_active_mover(net_cmds: &NetCommands, player: &mut Player, me: u64) {
     super::move_trace::mover_claim("NOT_ACTIVE_MOVER", me);
-    let transport = movement_net::wire_transport(player);
+    let transport = player
+        .transport_clock
+        .fill_mover(movement_net::wire_transport(player));
+    // The mover is being handed over: the next one's boarding is no change of transport.
+    player.transport_clock.hand_over();
     let b = player.driven.block;
     let flags =
         movement_net::outbound_flags(b.flags, transport.is_some()) | player.modes.wire_flags();
@@ -890,9 +894,11 @@ pub(super) fn other_units_update(world: &mut World) {
         for ack in &owed {
             repick.event(ack.repicks(moves));
         }
-        if let Some(net) = world.get_resource::<NetCommands>() {
+        let net = world.get_resource::<NetCommands>().map(|n| n.0.clone());
+        if let (Some(net), Some(mut player)) = (net, world.get_resource_mut::<Player>()) {
             movement_net::ack_body(
-                &net.0,
+                &net,
+                &mut player.transport_clock,
                 &owed,
                 now.wire_flags(),
                 now.flags2,
@@ -1065,6 +1071,7 @@ pub(crate) fn body_acks_before_the_return(world: &mut World, guid: u64) {
     let own = player.own_modes.unwrap_or(player.modes);
     movement_net::ack_body(
         &net.0,
+        &mut player.transport_clock,
         &owed,
         own.wire_flags(),
         own.flags2,
@@ -1313,6 +1320,7 @@ pub(super) fn apply_server_moves(
         let own = player.own_modes.unwrap_or_default();
         movement_net::ack_body(
             &net_cmds.0,
+            &mut player.transport_clock,
             &body_owed,
             own.wire_flags(),
             own.flags2,
@@ -3519,6 +3527,7 @@ mod teleport_tests {
             },
             orientation: 0.0,
             seat: -1,
+            time: Default::default(),
         };
         board_at(&mut player, &boat, deck, t.guid, t);
         let ride = player.ride.as_ref().expect("aboard");
@@ -3552,6 +3561,7 @@ mod teleport_tests {
                 },
                 orientation: 0.0,
                 seat: -1,
+                time: Default::default(),
             };
             world
                 .run_system_once(
@@ -4966,6 +4976,7 @@ mod handover_tests {
             },
             orientation: 0.25,
             seat: 1,
+            time: Default::default(),
         });
         let status = (
             move_flags::ROOT | move_flags::ON_TRANSPORT,

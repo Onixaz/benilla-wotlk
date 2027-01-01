@@ -26,6 +26,8 @@ pub(crate) mod learn_place;
 mod mods;
 pub(crate) mod multicast;
 pub(crate) mod net;
+#[cfg(test)]
+mod power_cost_tests;
 mod range_check;
 mod range_units;
 mod rank_pick;
@@ -469,8 +471,9 @@ pub(crate) fn unit_cast_facts<'a>(
 ) -> CastTimeCaster {
     let is_pet = caster_pet_number != 0;
     let level = if is_pet {
+        // A charmed player in the pet's place answers 0 (`0x7ff0df` -> `0x6dc1e9`).
         let pet_level = lookup(pet_guid)
-            .filter(|unit| unit.type_mask() & 0x8 != 0)
+            .filter(|unit| unit.type_mask() & 0x18 == 0x8)
             .and_then(|unit| unit.unit_level());
         pet_spell_level(def, pet_level)
     } else {

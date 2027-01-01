@@ -461,6 +461,7 @@ pub(crate) fn seat_tail(
         },
         orientation: r.local_orientation,
         seat: r.seat,
+        time: Default::default(),
     })
 }
 

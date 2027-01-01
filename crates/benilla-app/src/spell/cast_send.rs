@@ -220,6 +220,9 @@ pub(crate) struct CastLadder<'w, 's> {
     /// `SkillLine.dbc` × `SkillLineAbility.dbc`, the cast-time level's spell-to-line hop
     /// (`0x6dc330`); absent in a walker without spell lines, where the skill reads 0.
     pub(crate) skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    /// The action bar's slots and macro bindings, which the power cost's totem branch reads.
+    bar_slots: Option<Res<'w, crate::ui_action::ActionSlots>>,
+    macro_bound: Option<Res<'w, crate::ui_macro::MacroBoundSpells>>,
     /// `predictedHealth` and `predictedPower`, which the power gate reads.
     pub(crate) cvars: Option<Res<'w, crate::cvars::Cvars>>,
     pub(crate) auto_repeat: ResMut<'w, AutoRepeatActive>,
@@ -861,6 +864,10 @@ impl CastLadder<'_, '_> {
         let count = rest.map_or_else(|| self.pending.take_count(), |(_, count)| count);
         let from = rest.map_or(Rung::Top, |(from, _)| from);
         let rest = from > Rung::Top;
+        // `0x80d06f`, under a pet caster too.
+        if !rest && !self.press.macro_allows(Some(d)) {
+            return;
+        }
         let commit = CastCommit::Pet { caster: pet };
         let gate = self.finishes(ctx.self_guid);
         let attempt = Attempt {
@@ -1072,11 +1079,21 @@ impl CastLadder<'_, '_> {
             return;
         }
         if let Some(store) = ctx.rel.self_store {
+            let cost = super::usable::PowerCostCtx {
+                player: self.own.single().ok().map(|(s, _)| s),
+                slots: self.bar_slots.as_deref(),
+                bound: self.macro_bound.as_deref(),
+                pet_bar: self.pet_bar.as_deref(),
+                catalog: self.spells.as_deref().map(|s| &s.catalog),
+                skill_lines: self.skill_lines.as_deref().map(|s| &*s.catalog),
+                items: Some(&self.items),
+            };
             if !super::usable::can_afford(
                 d,
                 store,
                 &self.spell_mods,
                 super::usable::Predicted::read(self.cvars.as_deref()),
+                &cost,
             ) {
                 attempt.refuse(
                     &mut self.press,
@@ -1566,6 +1583,15 @@ impl CastLadder<'_, '_> {
             }
             _ => None,
         };
+        let cost = super::usable::PowerCostCtx {
+            player: self.own.single().ok().map(|(s, _)| s),
+            slots: self.bar_slots.as_deref(),
+            bound: self.macro_bound.as_deref(),
+            pet_bar: self.pet_bar.as_deref(),
+            catalog: self.spells.as_deref().map(|s| &s.catalog),
+            skill_lines: self.skill_lines.as_deref().map(|s| &*s.catalog),
+            items: Some(&self.items),
+        };
         send_spell_cast(
             spell_id,
             ctx,
@@ -1596,6 +1622,7 @@ impl CastLadder<'_, '_> {
             self.queued_melee.as_mut(),
             self.cooldowns.as_mut(),
             &self.spell_mods,
+            &cost,
             self.auto_repeat.as_mut(),
             self.ground.as_mut(),
             &mut self.held_for_pick,
@@ -1762,6 +1789,7 @@ fn send_spell_cast(
     queued_melee: &mut crate::spell::QueuedMeleeSpell,
     cooldowns: &mut crate::spell::Cooldowns,
     spell_mods: &crate::spell::SpellModifiers,
+    cost: &super::usable::PowerCostCtx,
     auto_repeat: &mut AutoRepeatActive,
     ground: &mut super::targeting::SpellTargeting,
     held_for_pick: &mut HeldForPick,
@@ -1785,8 +1813,28 @@ fn send_spell_cast(
         gate: refusal_selects,
     };
     let top = from == Rung::Top;
-    // The cast attempt's first branch (ahead of every gate): an `Effect[0] == TRADE_SKILL` cast
-    // never reaches the wire; the crafting window opens instead.
+    // The re-press toggle: pressing the running auto-repeat spell cancels it. The reference does
+    // this in the action-button handler, before the cast attempt is called.
+    if top && !chained && def.is_some_and(|d| d.auto_repeat()) && auto_repeat.0 == Some(spell_id) {
+        debug!("ui_action: cast {spell_id} re-pressed — auto-repeat toggles off");
+        let self_e = self_player.single().ok().map(|(e, ..)| e);
+        crate::creature_anim::cancel_auto_repeat_local(
+            self_e,
+            auto_repeat,
+            ecs,
+            commands,
+            &mut *press,
+        );
+        return;
+    }
+    // `0x80d06f`: in a macro, a global-cooldown cast after a refused one is released with no line
+    // (`0x80d249`).
+    if top && !press.macro_allows(def) {
+        debug!("ui_action: cast {spell_id} dropped, the macro's earlier cast was refused");
+        return;
+    }
+    // The cast attempt's first branch below that: an `Effect[0] == TRADE_SKILL` cast never reaches
+    // the wire; the crafting window opens instead.
     if top && def.is_some_and(|d| d.effects[0] == benilla_formats::SPELL_EFFECT_TRADE_SKILL) {
         debug!("ui_action: cast {spell_id} is a profession opener — the crafting book opens, no packet");
         press.trade_skill_open(spell_id);
@@ -1802,20 +1850,6 @@ fn send_spell_cast(
                 target: 0,
             });
         }
-        return;
-    }
-    // The re-press toggle: pressing the running auto-repeat spell cancels it. The reference does
-    // this in the action-button handler, before the cast attempt is called.
-    if top && !chained && def.is_some_and(|d| d.auto_repeat()) && auto_repeat.0 == Some(spell_id) {
-        debug!("ui_action: cast {spell_id} re-pressed — auto-repeat toggles off");
-        let self_e = self_player.single().ok().map(|(e, ..)| e);
-        crate::creature_anim::cancel_auto_repeat_local(
-            self_e,
-            auto_repeat,
-            ecs,
-            commands,
-            &mut *press,
-        );
         return;
     }
     if top {
@@ -1841,7 +1875,7 @@ fn send_spell_cast(
     }
     // `0x80d1f4`: an Attack-effect spell presses the attack icon at the attempt's target; return 1
     // ends the record with 0xbb (`0x80d222` -> `0x8055c0`), else it is released silently
-    // (`0x80d24b`; the macro state clear `0x80d241` is not modelled). No packet either way.
+    // (`0x80d24b`). No packet either way.
     if top && def.is_some_and(|d| d.is_melee_auto_attack()) {
         debug!("ui_action: cast {spell_id} presses the attack icon, no packet");
         let call = crate::ui_cast::AttackIconCall {
@@ -2204,7 +2238,7 @@ fn send_spell_cast(
     // its NO_POWER fail clears the running GCD.
     if !commit.is_item() {
         if let (Some(d), Some(store)) = (def, ctx.rel.self_store) {
-            if !super::usable::can_afford(d, store, spell_mods, predicted) {
+            if !super::usable::can_afford(d, store, spell_mods, predicted, cost) {
                 debug!("ui_action: cast {spell_id} refused locally — not enough power (0x4d)");
                 attempt.refuse(
                     &mut *press,
@@ -2952,12 +2986,16 @@ impl<'a> Attempt<'a> {
         press: &'r mut crate::ui_cast::PressSignals<'w>,
         pending: &'r mut crate::spell::PendingCast,
         target: u64,
-    ) -> RefusalAt<'r, 'w> {
+    ) -> RefusalAt<'r, 'w>
+    where
+        'a: 'r,
+    {
         RefusalAt {
             press,
             pending,
             record: attempt_record(self.commit, self.spell_id, self.count, self.caster, target),
             tail: self.tail(target),
+            def: self.def,
         }
     }
 
@@ -2976,6 +3014,7 @@ impl<'a> Attempt<'a> {
 
 /// A [`CastRefusals`] sink that files the attempt's record and queues its finish with each refusal.
 struct RefusalAt<'a, 'w> {
+    def: Option<&'a benilla_formats::SpellDisplay>,
     press: &'a mut crate::ui_cast::PressSignals<'w>,
     pending: &'a mut crate::spell::PendingCast,
     record: crate::spell::PendingRecord,
@@ -2984,6 +3023,8 @@ struct RefusalAt<'a, 'w> {
 
 impl crate::ui_action::CastRefusals for RefusalAt<'_, '_> {
     fn refuse(&mut self, fail: crate::ui_action::CastFail) {
+        // `0x808200` closes the macro's global-cooldown casts (`0x8085b1`).
+        self.press.macro_refused(self.def);
         if self.tail.caster == 0 {
             self.press.refuse(fail);
             return;
@@ -3051,6 +3092,10 @@ pub(crate) fn attack_pick_step(world: &mut World, rest: LadderRest) {
     };
     // The tail, then the setter's rest (`0x524f59`-`0x524f98`), ahead of the attempt's rest.
     crate::target::setter_tail(world, setter_rest);
+    if picked.is_none() {
+        // `0x80d671`: the failed pick's release.
+        crate::ui_cast::macro_refused_in_world(world, held.spell_id);
+    }
     if let Some(unit) = picked {
         // The rest goes on at the unit the pick bound into the attempt's guid argument (`0x80d65e`), whatever the setter's listeners select.
         world
@@ -6713,6 +6758,109 @@ mod tests {
             "an item press is never power-gated"
         );
         assert!(crate::ui_action::take_refusals(&mut world).is_empty());
+    }
+
+    /// The power gate (`0x8017e0`) reads the totem call's summed bar cost (`0x8012f0`), and a press short of it is refused 0x4d.
+    #[test]
+    fn a_totem_call_press_pays_the_summed_bar_cost() {
+        use crate::net::ObjectStore;
+        use benilla_formats::{SpellCatalog, SpellDisplay};
+        use benilla_protocol::messages::{ActionButton, ACTION_KIND_SPELL};
+        use benilla_protocol::ObjectFields;
+        const CALL: u32 = 900_301;
+        const A: u32 = 900_302;
+        const B: u32 = 900_303;
+        const C: u32 = 900_304;
+        let (mut world, rx) = world();
+        let totem = |id: u32, mana_cost: u32| {
+            (
+                id,
+                SpellDisplay {
+                    id,
+                    mana_cost,
+                    attributes_ex7: 0x20,
+                    ..Default::default()
+                },
+            )
+        };
+        let mut spells = crate::ui_action::Spells::empty_for_tests();
+        spells.catalog = SpellCatalog::from_displays(
+            [
+                (
+                    CALL,
+                    SpellDisplay {
+                        id: CALL,
+                        mana_cost: 10,
+                        effects: [97, 0, 0],
+                        effect_misc_value: [0, 0, 0],
+                        effect_misc_value_b: [2, 0, 0],
+                        ..Default::default()
+                    },
+                ),
+                totem(A, 30),
+                totem(B, 20),
+                totem(C, 60),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        world.insert_resource(spells);
+        let mut actions = crate::ui_action::ActionSlots::default();
+        for (slot, id) in [(132u8, A), (133, B)] {
+            actions.buttons.insert(
+                slot,
+                ActionButton {
+                    slot,
+                    action: id,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        }
+        world.insert_resource(actions);
+        world.init_resource::<crate::ui_macro::MacroBoundSpells>();
+        let store: &'static ObjectStore =
+            Box::leak(Box::new(ObjectStore(ObjectFields::from_pairs(&[
+                (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+                (benilla_protocol::field::FIELD_UNIT_HEALTH, 100u32),
+                (benilla_protocol::field::FIELD_UNIT_POWER1, 65),
+            ]))));
+        let press = |world: &mut World, rx: &Receiver<ClientCommand>| {
+            let base = ctx();
+            let with_store = cast_target::CastContext {
+                rel: cast_target::TargetRelations {
+                    self_store: Some(store),
+                    ..base.rel
+                },
+                ..base
+            };
+            world
+                .run_system_once(move |mut ladder: CastLadder| {
+                    ladder.send(CALL, &with_store, CastCommit::Spell);
+                })
+                .expect("one-shot");
+            let sent = rx
+                .try_iter()
+                .any(|c| matches!(c, ClientCommand::CastSpell { .. }));
+            (sent, crate::ui_action::take_refusals(world))
+        };
+        let (sent, refuses) = press(&mut world, &rx);
+        assert!(sent, "60 mana pays the 60-mana call with 65");
+        assert!(refuses.is_empty(), "{refuses:?}");
+        world.insert_resource(crate::spell::PendingCast::default());
+        world
+            .resource_mut::<crate::ui_action::ActionSlots>()
+            .buttons
+            .insert(
+                133,
+                ActionButton {
+                    slot: 133,
+                    action: C,
+                    kind: ACTION_KIND_SPELL,
+                },
+            );
+        let (sent, refuses) = press(&mut world, &rx);
+        assert!(!sent, "a 100-mana call refuses 65 mana");
+        assert_eq!(refuses, vec![CastFail::local(CALL, 0x4d)]);
     }
 
     /// What a ground spell's click sends and refuses, pressed with our descriptor fields `press` and

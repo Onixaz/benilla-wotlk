@@ -210,7 +210,7 @@ fn the_gear_manager_saves_lists_and_equips_a_set() {
     inv[1] = Some(InvSlotView {
         guid: 0x10,
         item_id: 100,
-        equip_slots: vec![1],
+        equip: benilla_ui::script::EquipFacts::inventory(1),
         icon: Some("Interface\\Icons\\INV_Helmet_01".into()),
         ..Default::default()
     });

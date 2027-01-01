@@ -1425,7 +1425,7 @@ fn a_lock_greys_a_set_slot_and_signals_the_bar_inside_the_verb() {
             guid: WORN,
             item_id: 1002,
             count: 1,
-            equip_slots: vec![1],
+            equip: benilla_ui::script::EquipFacts::inventory(1),
             ..Default::default()
         });
         app.world_mut()
@@ -1738,6 +1738,111 @@ fn the_arena_leg_skips_a_missing_template_or_map_row() {
     );
 }
 
+/// A totem call's button reads the summed cost in the usable walk (`0x5aa470`, `0x5a9e20`), again after a totem slot is swapped.
+#[test]
+fn a_totem_call_s_usable_bytes_follow_the_summed_bar_cost() {
+    use crate::ui_script::live::UiEvents;
+    use benilla_formats::{SpellCatalog, SpellDisplay};
+    use benilla_protocol::messages::{ActionButton, ACTION_KIND_SPELL};
+    const CALL: u32 = 900_401;
+    const A: u32 = 900_402;
+    const B: u32 = 900_403;
+    const C: u32 = 900_404;
+    let totem = |id: u32, mana_cost: u32| {
+        (
+            id,
+            SpellDisplay {
+                id,
+                mana_cost,
+                attributes_ex7: 0x20,
+                ..Default::default()
+            },
+        )
+    };
+    let mut spells = Spells::empty_for_tests();
+    spells.catalog = SpellCatalog::from_displays(
+        [
+            (
+                CALL,
+                SpellDisplay {
+                    id: CALL,
+                    mana_cost: 10,
+                    effects: [97, 0, 0],
+                    effect_misc_value: [0, 0, 0],
+                    effect_misc_value_b: [2, 0, 0],
+                    ..Default::default()
+                },
+            ),
+            totem(A, 30),
+            totem(B, 20),
+            totem(C, 60),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let mut actions = crate::ui_action::ActionSlots::default();
+    for (slot, id) in [(0u8, CALL), (132, A), (133, B)] {
+        actions.buttons.insert(
+            slot,
+            ActionButton {
+                slot,
+                action: id,
+                kind: ACTION_KIND_SPELL,
+            },
+        );
+    }
+    let mut app = App::new();
+    app.insert_resource(actions)
+        .init_resource::<PlayerActions>()
+        .init_resource::<crate::ui_macro::MacroBoundSpells>()
+        .insert_resource(spells)
+        .insert_resource(crate::spell::SpellModifiers::default())
+        .init_resource::<Cooldowns>()
+        .init_resource::<crate::ui_script::UiClock>()
+        .init_resource::<AutoRepeatActive>()
+        .init_resource::<crate::spell::PendingCast>()
+        .init_resource::<crate::spell::QueuedMeleeSpell>()
+        .init_resource::<crate::spell::ActiveChannel>()
+        .init_resource::<crate::spell::SpellTargeting>()
+        .init_resource::<crate::spell::HeldForPick>()
+        .init_resource::<Selection>()
+        .init_resource::<crate::net::GuidIndex>()
+        .init_resource::<crate::net::Reputations>()
+        .init_resource::<Items>()
+        .init_resource::<UiEvents>()
+        .insert_resource(NetCommands(tx));
+    let fields = benilla_protocol::ObjectFields::from_pairs(&[
+        (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
+        (benilla_protocol::field::FIELD_OBJECT_GUID, ME as u32),
+        (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
+        (benilla_protocol::field::FIELD_UNIT_LEVEL, 80),
+        (benilla_protocol::field::FIELD_UNIT_POWER1, 65),
+    ]);
+    let entity = app
+        .world_mut()
+        .spawn((SelfPlayer, ObjectStore(fields)))
+        .id();
+    register_self(&mut app, entity);
+    full_pass(&mut app);
+    let pair = |app: &mut App| -> (bool, bool) {
+        live_eval(
+            app,
+            "local u, oom = IsUsableAction(1) \
+             return u and true or false, oom and true or false",
+        )
+    };
+    assert_eq!(pair(&mut app), (true, false), "60 cost against 65 mana");
+    // The slot write (`0x5aae80`) fires `ACTIONBAR_SLOT_CHANGED` for the 1-based slot.
+    let packed = u32::from(ACTION_KIND_SPELL) << 24 | C;
+    crate::ui_action::slots::write(app.world_mut(), 133, packed);
+    let names = app.world().resource::<UiEvents>().names();
+    assert_eq!(names, ["ACTIONBAR_SLOT_CHANGED"]);
+    // The full walk recomputes every slot: 100 now exceeds the 65 mana.
+    full_pass(&mut app);
+    assert_eq!(pair(&mut app), (false, true), "100 cost against 65 mana");
+}
+
 /// An item slot's `GetActionCooldown` (`0x5a8e40`) looks the template up with no ask
 /// (`0x5a8e96`), and reads nothing without one cached (`0x5a8e9d`). With no on-use block a worn
 /// copy, in any state (`0x5a86b0`, masks `0xa1` then `0x81`), is read by its own use spell
@@ -1895,4 +2000,732 @@ fn an_item_slot_with_no_template_or_on_use_block_reads_as_12340() {
         ["0,0,1", "0,0,1"],
         "a broken worn copy is read too"
     );
+}
+
+/// Where [`use_enchant_answers`] puts the enchanted copy of the muffins' entry.
+#[derive(Clone, Copy)]
+enum EnchantedCopy {
+    /// Worn in the hands slot, its use enchant in enchant slot 0.
+    Worn,
+    /// Worn with no enchant.
+    WornPlain,
+    /// In the backpack only: no worn copy.
+    Carried,
+    /// Worn, with a template that names its own on-use spell.
+    WornTemplateSpell,
+    /// Two copies worn: a plain one in the hands and, after it, the enchanted one on a finger
+    /// (doll slot 10) with `charges` left in its enchant slot 0.
+    TwoWorn { charges: u32 },
+}
+
+/// The muffins' entry with a template of no on-use block, a second copy placed as `copy` with the
+/// use enchant `ENCHANT` (effect type 7) casting `rocket` (id `USE_ENCHANT_SPELL`), the history
+/// of that spell armed by the item, the entry on bar slot 1 and a macro bound to it on slot 2, in
+/// combat or not, on a map of `instance_type` (none for `None`). The answers, in order:
+/// `IsUsableAction(1)`, `IsUsableAction(2)`, `IsUsableItem(1487)`, `GetActionCooldown(1)`,
+/// `GetActionCooldown(2)`, `ActionHasRange(1)`, `ActionHasRange(2)`.
+fn use_enchant_answers(
+    copy: EnchantedCopy,
+    in_combat: bool,
+    rocket: SpellDisplay,
+    instance_type: Option<u32>,
+) -> Vec<String> {
+    let mut app = use_enchant_app(copy, in_combat, rocket, instance_type);
+    live_eval::<Vec<String>>(
+        &mut app,
+        "local out = {} \
+         local function pair(u, oom) out[#out + 1] = tostring(u) .. ',' .. tostring(oom) end \
+         local function cd(s, d, e) out[#out + 1] = (s == 0 and '0' or 'armed') .. ',' \
+           .. string.format('%d', d) .. ',' .. e end \
+         pair(IsUsableAction(1)) pair(IsUsableAction(2)) pair(IsUsableItem(1487)) \
+         cd(GetActionCooldown(1)) cd(GetActionCooldown(2)) \
+         out[#out + 1] = tostring(ActionHasRange(1) == 1) \
+         out[#out + 1] = tostring(ActionHasRange(2) == 1) \
+         return out",
+    )
+}
+
+/// The app of [`use_enchant_answers`], after the bar's full pass.
+fn use_enchant_app(
+    copy: EnchantedCopy,
+    in_combat: bool,
+    rocket: SpellDisplay,
+    instance_type: Option<u32>,
+) -> App {
+    use benilla_formats::{EnchantCatalog, EnchantEffect, GemPropertiesCatalog};
+    use benilla_protocol::field::{
+        FIELD_ITEM_ENCHANTMENT_1_1, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
+        FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_PACK_SLOT_1,
+    };
+    use benilla_protocol::messages::{
+        ActionButton, ItemInfo, ItemSpellEntry, ItemUseSpell, ACTION_KIND_MACRO,
+    };
+    use benilla_protocol::ObjectFields;
+
+    const ENCHANT: u32 = 3_603;
+    const PLAIN: u32 = 7_000;
+    const COPY_GUID: u64 = 0xF1;
+    const PLAIN_GUID: u64 = 0xF2;
+    const MACRO: u32 = 7;
+    const MAP: u32 = 559;
+    let mut app = food_app(in_combat);
+    let template = match copy {
+        EnchantedCopy::WornTemplateSpell => ItemInfo {
+            spells: vec![ItemSpellEntry {
+                index: 0,
+                spell_id: PLAIN,
+                trigger: 0,
+                charges: 0,
+                cooldown_ms: -1,
+                category: 0,
+                category_cooldown_ms: -1,
+            }],
+            use_spell: Some(ItemUseSpell {
+                spell_id: PLAIN,
+                cooldown_ms: -1,
+                category: 0,
+                category_cooldown_ms: -1,
+            }),
+            ..crate::items::test_template("Gloves")
+        },
+        _ => ItemInfo {
+            spells: Vec::new(),
+            use_spell: None,
+            ..crate::items::test_template("Gloves")
+        },
+    };
+    app.world_mut()
+        .resource_mut::<Items>()
+        .insert_template(FOOD_ITEM, Some(template));
+    let mut effects = [EnchantEffect::default(); 3];
+    effects[0] = EnchantEffect {
+        kind: 7,
+        arg: USE_ENCHANT_SPELL,
+        ..Default::default()
+    };
+    app.insert_resource(crate::items::Enchants(
+        EnchantCatalog::from_rows(
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+            std::collections::HashMap::new(),
+        )
+        .with_row(ENCHANT, 0, effects),
+        GemPropertiesCatalog::default(),
+    ));
+    let mut fields = vec![(FIELD_OBJECT_ENTRY, FOOD_ITEM), (FIELD_ITEM_STACK_COUNT, 1)];
+    if !matches!(copy, EnchantedCopy::WornPlain) {
+        fields.push((FIELD_ITEM_ENCHANTMENT_1_1, ENCHANT));
+    }
+    if let EnchantedCopy::TwoWorn { charges } = copy {
+        fields.push((FIELD_ITEM_ENCHANTMENT_1_1 + 2, charges));
+    }
+    crate::items::test_spawn_item(
+        app.world_mut(),
+        COPY_GUID,
+        ObjectFields::from_pairs(&fields),
+        false,
+    );
+    // The hands (doll slot 9), a finger (10) after a plain pair in the hands, or backpack slot 2
+    // beside the muffins.
+    let mut placed = vec![];
+    match copy {
+        EnchantedCopy::Carried => placed.push((FIELD_PLAYER_PACK_SLOT_1 + 2, COPY_GUID as u32)),
+        EnchantedCopy::TwoWorn { .. } => {
+            crate::items::test_spawn_item(
+                app.world_mut(),
+                PLAIN_GUID,
+                ObjectFields::from_pairs(&[
+                    (FIELD_OBJECT_ENTRY, FOOD_ITEM),
+                    (FIELD_ITEM_STACK_COUNT, 1),
+                ]),
+                false,
+            );
+            placed.push((FIELD_PLAYER_INV_SLOT_HEAD + 2 * 9, PLAIN_GUID as u32));
+            placed.push((FIELD_PLAYER_INV_SLOT_HEAD + 2 * 10, COPY_GUID as u32));
+        }
+        _ => placed.push((FIELD_PLAYER_INV_SLOT_HEAD + 2 * 9, COPY_GUID as u32)),
+    }
+    let mut me = app
+        .world_mut()
+        .query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+    me.single_mut(app.world_mut())
+        .expect("our player")
+        .0
+        .merge(ObjectFields::from_pairs(&placed));
+    app.world_mut()
+        .resource_mut::<crate::ui_action::ActionSlots>()
+        .buttons
+        .insert(
+            1,
+            ActionButton {
+                slot: 1,
+                action: MACRO,
+                kind: ACTION_KIND_MACRO,
+            },
+        );
+    app.world_mut()
+        .resource_mut::<crate::ui_macro::MacroBoundSpells>()
+        .0
+        .insert(MACRO, crate::ui_macro::BoundSpell::Item(FOOD_ITEM));
+    let food = SpellDisplay {
+        attributes: 0x1800_0100,
+        ..Default::default()
+    };
+    // The template's own on-use spell has the rocket's cooldowns and arena exemption, so that a
+    // worn copy read for it (its row's `RecoveryTime`, `0x707e90`) answers apart from the
+    // template's block (cooldown -1, `0x706c50`).
+    let plain = SpellDisplay {
+        recovery_ms: rocket.recovery_ms,
+        category_recovery_ms: rocket.category_recovery_ms,
+        attributes_ex4: rocket.attributes_ex4,
+        ..Default::default()
+    };
+    {
+        let mut spells = app.world_mut().resource_mut::<Spells>();
+        spells.catalog = benilla_formats::SpellCatalog::from_displays(
+            [
+                (FOOD_SPELL, food),
+                (USE_ENCHANT_SPELL, rocket),
+                (PLAIN, plain),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        spells.ranges = benilla_formats::SpellRangeCatalog::from_rows(
+            [(
+                4,
+                benilla_formats::SpellRange {
+                    min: 0.0,
+                    max: 40.0,
+                    friendly_min: 0.0,
+                    friendly_max: 40.0,
+                    flags: 0,
+                },
+            )]
+            .into_iter()
+            .collect(),
+        );
+    }
+    if let Some(instance_type) = instance_type {
+        app.insert_resource(benilla_world::world_map::CurrentMap(MAP))
+            .insert_resource(benilla_assets::MapCatalogRes(
+                benilla_formats::MapCatalog::from_instance_types([(MAP, instance_type)]),
+            ));
+    }
+    app.world_mut()
+        .resource_mut::<Cooldowns>()
+        .apply_wire_item_cooldown(FOOD_ITEM, USE_ENCHANT_SPELL, Instant::now());
+    full_pass(&mut app);
+    // The clock past 0, so that a running cooldown's start reads non-zero.
+    app.world_mut()
+        .non_send_resource_mut::<UiScript>()
+        .set_now(100.0);
+    app
+}
+
+/// The use spell of the use enchant in [`use_enchant_answers`].
+const USE_ENCHANT_SPELL: u32 = 54_757;
+
+/// A spell that greys in combat (`ATTR_NOT_IN_COMBAT`, the walk's leg 8) and has a 40-yard range.
+fn rocket() -> SpellDisplay {
+    SpellDisplay {
+        attributes: benilla_formats::ATTR_NOT_IN_COMBAT,
+        range_index: 4,
+        ..Default::default()
+    }
+}
+
+/// For an item whose template names no on-use spell, a worn copy (`0x5a86b0`) lends its use
+/// enchant's spell (`0x707c60`) to every bar reader through the slot's spell (`0x5a89b0`: the
+/// usable walk, the range, an item slot and a macro bound to the item alike), to `IsUsableItem`'s
+/// walk (`0x510ef0`) and to the bar's history read (`0x8090c0`). A carried copy lends nothing, a
+/// worn copy with no use enchant reads no spell, and a template's own on-use spell comes first.
+#[test]
+fn a_worn_copys_use_enchant_stands_in_for_a_missing_use_spell() {
+    use EnchantedCopy::*;
+    let answers = |copy, in_combat| use_enchant_answers(copy, in_combat, rocket(), None).join(" ");
+
+    assert_eq!(
+        answers(Worn, false),
+        "1,nil 1,nil 1,nil armed,30,1 armed,30,1 true true",
+        "worn, out of combat: the enchant's spell walks, runs and has range"
+    );
+    assert_eq!(
+        answers(Worn, true),
+        "nil,nil nil,nil nil,nil armed,30,1 armed,30,1 true true",
+        "worn, in combat: the enchant's spell greys every reader"
+    );
+    assert_eq!(
+        answers(Carried, true),
+        "1,nil 1,nil 1,nil 0,0,0 0,0,0 false false",
+        "carried only: no spell, nothing read"
+    );
+    assert_eq!(
+        answers(WornPlain, true),
+        "1,nil 1,nil 1,nil 0,0,1 0,0,1 false false",
+        "worn with no use enchant: spell 0, read cold"
+    );
+    assert_eq!(
+        answers(WornTemplateSpell, true),
+        "1,nil 1,nil 1,nil 0,0,1 0,0,1 false false",
+        "the template's on-use spell first: the enchant is never read"
+    );
+    assert_eq!(
+        answers(TwoWorn { charges: 1 }, true),
+        "nil,nil nil,nil nil,nil armed,30,1 armed,30,1 true true",
+        "two worn: the copy with a use spell and charges left first (mode 0xa1)"
+    );
+    assert_eq!(
+        answers(TwoWorn { charges: 0 }, true),
+        "1,nil 1,nil 1,nil 0,0,1 0,0,1 false false",
+        "two worn, the enchant's charges spent: the first copy in any state (mode 0x81)"
+    );
+}
+
+/// In an arena (`Map.dbc` instance type 4) a worn copy read for a template with no on-use spell
+/// gives the arena leg its use enchant's reads (`0x706f40`, `0x707e90`): the enchant row's charges
+/// and its spell's `RecoveryTime` and `CategoryRecoveryTime`, each refusing past 900 000 ms
+/// (signed), on the bar and in `IsUsableItem`. A worn copy with no use enchant reads 0 and passes.
+/// The spell is exempt from the walk's own arena leg (`AttributesEx4` `0x20000`, `0x80b668`), which
+/// the item's leg does not read, so only the item's leg can refuse.
+#[test]
+fn the_arena_leg_reads_a_worn_copys_use_enchant() {
+    use EnchantedCopy::*;
+    const ARENA: u32 = 4;
+    const ARENA_EXEMPT: u32 = 0x0002_0000;
+    let usable = |copy, recovery_ms, category_recovery_ms, instance_type| {
+        let rocket = SpellDisplay {
+            recovery_ms,
+            category_recovery_ms,
+            attributes_ex4: ARENA_EXEMPT,
+            ..rocket()
+        };
+        use_enchant_answers(copy, false, rocket, Some(instance_type))[..3].to_vec()
+    };
+    const LIT: [&str; 3] = ["1,nil", "1,nil", "1,nil"];
+    const GREY: [&str; 3] = ["nil,nil", "nil,nil", "nil,nil"];
+
+    assert_eq!(usable(Worn, 900_000, 900_000, ARENA), LIT, "at the cap");
+    assert_eq!(
+        usable(Worn, 900_001, 0, ARENA),
+        GREY,
+        "cooldown past the cap"
+    );
+    assert_eq!(
+        usable(Worn, 0, 900_001, ARENA),
+        GREY,
+        "category cooldown past it"
+    );
+    assert_eq!(usable(Worn, 900_001, 0, 0), LIT, "out of an arena");
+    assert_eq!(usable(WornPlain, 900_001, 0, ARENA), LIT, "no use enchant");
+    assert_eq!(
+        usable(WornTemplateSpell, 900_001, 0, ARENA),
+        LIT,
+        "a template's on-use spell: the template's reads (cooldown -1), no worn copy, though that \
+         spell's own row is past the cap"
+    );
+}
+
+/// The bar's other readers of an item slot's spell (`0x5a8c30` -> `0x5a89b0`) see a worn copy's use
+/// enchant's spell as the usable walk and the range do: `IsConsumableAction`'s reagent leg
+/// (`0x5a9403`: the spell takes reagents), `IsAttackAction` (`0x5a96d0`: its first effect is the
+/// auto-attack) and `IsAutoRepeatAction` (`0x5a9470`: it is the auto-repeat spell). A carried copy
+/// lends no spell, and a template's own on-use spell comes first. The answers, for bar slot 1:
+/// `IsConsumableAction`, `IsAttackAction`, `IsAutoRepeatAction`.
+#[test]
+fn the_bars_other_spell_readers_see_a_worn_copys_use_enchant() {
+    use EnchantedCopy::*;
+    const EFFECT_ATTACK: u32 = 78;
+    let reagent = || SpellDisplay {
+        reagents: [
+            (FOOD_ITEM, 1),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+        ],
+        ..rocket()
+    };
+    let attack = || SpellDisplay {
+        effects: [EFFECT_ATTACK, 0, 0],
+        ..rocket()
+    };
+    let answers = |copy, rocket, repeating: bool| {
+        let mut app = use_enchant_app(copy, false, rocket, None);
+        if repeating {
+            app.insert_resource(AutoRepeatActive(Some(USE_ENCHANT_SPELL), None, None));
+        }
+        live_eval::<String>(
+            &mut app,
+            "return tostring(IsConsumableAction(1) and true or false) .. ' ' \
+               .. tostring(IsAttackAction(1) and true or false) .. ' ' \
+               .. tostring(IsAutoRepeatAction(1) and true or false)",
+        )
+    };
+
+    assert_eq!(
+        answers(Worn, rocket(), false),
+        "false false false",
+        "a plain spell"
+    );
+    assert_eq!(
+        answers(Worn, reagent(), false),
+        "true false false",
+        "worn: the enchant's spell takes reagents"
+    );
+    assert_eq!(
+        answers(Worn, attack(), false),
+        "false true false",
+        "worn: the enchant's spell is the auto-attack"
+    );
+    assert_eq!(
+        answers(Worn, rocket(), true),
+        "false false true",
+        "worn: the enchant's spell repeats"
+    );
+    for (copy, why) in [
+        (Carried, "carried only: no spell"),
+        (WornTemplateSpell, "the template's on-use spell first"),
+    ] {
+        assert_eq!(
+            answers(copy, reagent(), false),
+            "false false false",
+            "{why}, reagents"
+        );
+        assert_eq!(
+            answers(copy, attack(), false),
+            "false false false",
+            "{why}, attack"
+        );
+        assert_eq!(
+            answers(copy, rocket(), true),
+            "false false false",
+            "{why}, repeating"
+        );
+    }
+}
+
+/// The item whose on-use spell is `ITEM_SPELL`, carried; the one whose only use is an enchant
+/// casting `ENCHANT_SPELL`, worn; and the one with neither, worn.
+const USE_ITEM: u32 = 60_001;
+const ENCHANTED_ITEM: u32 = 60_002;
+const PLAIN_ITEM: u32 = 60_003;
+const ITEM_SPELL: u32 = 61_001;
+const ENCHANT_SPELL: u32 = 61_002;
+const USE_ENCHANT: u32 = 3_000;
+
+/// A use enchant row casting `ENCHANT_SPELL`.
+fn use_enchants() -> crate::items::Enchants {
+    let mut effects = [benilla_formats::EnchantEffect::default(); 3];
+    effects[0] = benilla_formats::EnchantEffect {
+        kind: 7,
+        arg: ENCHANT_SPELL,
+        ..Default::default()
+    };
+    crate::items::Enchants(
+        benilla_formats::EnchantCatalog::from_rows(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
+        .with_row(USE_ENCHANT, 0, effects),
+        Default::default(),
+    )
+}
+
+/// Action 1 the item with a use spell, 2 a macro bound to it, 3 the enchanted item, 4 the plain
+/// one, 5 a macro bound to the enchanted item; both items' spells read as `d`. The player has
+/// `power`.
+fn item_spell_app(d: impl Fn() -> SpellDisplay, power: u32) -> App {
+    use crate::ui_macro::{BoundSpell, MacroBoundSpells};
+    use benilla_protocol::field::{
+        FIELD_ITEM_ENCHANTMENT_1_1, FIELD_ITEM_STACK_COUNT, FIELD_OBJECT_ENTRY,
+        FIELD_PLAYER_INV_SLOT_HEAD,
+    };
+    use benilla_protocol::messages::{ActionButton, ACTION_KIND_MACRO};
+    use benilla_protocol::ObjectFields;
+
+    let mut app = food_app(false);
+    let mut actions = crate::ui_action::ActionSlots::default();
+    for (slot, action, kind) in [
+        (0, USE_ITEM, ACTION_KIND_ITEM),
+        (1, 1, ACTION_KIND_MACRO),
+        (2, ENCHANTED_ITEM, ACTION_KIND_ITEM),
+        (3, PLAIN_ITEM, ACTION_KIND_ITEM),
+        (4, 2, ACTION_KIND_MACRO),
+    ] {
+        actions
+            .buttons
+            .insert(slot, ActionButton { slot, action, kind });
+    }
+    let mut bound = MacroBoundSpells::default();
+    bound.0.insert(1, BoundSpell::Item(USE_ITEM));
+    bound.0.insert(2, BoundSpell::Item(ENCHANTED_ITEM));
+    app.insert_resource(actions).insert_resource(bound);
+    let mut items = app.world_mut().resource_mut::<Items>();
+    for (entry, spell) in [
+        (USE_ITEM, Some(ITEM_SPELL)),
+        (ENCHANTED_ITEM, None),
+        (PLAIN_ITEM, None),
+    ] {
+        items.insert_template(
+            entry,
+            Some(benilla_protocol::messages::ItemInfo {
+                use_spell: spell.map(|spell_id| benilla_protocol::messages::ItemUseSpell {
+                    spell_id,
+                    cooldown_ms: -1,
+                    category: 0,
+                    category_cooldown_ms: -1,
+                }),
+                ..crate::items::test_template("Trinket")
+            }),
+        );
+    }
+    let mut me = vec![(
+        benilla_protocol::field::FIELD_PLAYER_PACK_SLOT_1 + 2,
+        0xE1_u32,
+    )];
+    // The trinket slot and the first finger.
+    for (guid, doll, entry, enchant) in [
+        (0xE2_u64, 12_u16, ENCHANTED_ITEM, USE_ENCHANT),
+        (0xE3, 10, PLAIN_ITEM, 0),
+        (0xE1, u16::MAX, USE_ITEM, 0),
+    ] {
+        crate::items::test_spawn_item(
+            app.world_mut(),
+            guid,
+            ObjectFields::from_pairs(&[
+                (FIELD_OBJECT_ENTRY, entry),
+                (FIELD_ITEM_STACK_COUNT, 1),
+                (FIELD_ITEM_ENCHANTMENT_1_1, enchant),
+            ]),
+            false,
+        );
+        if doll != u16::MAX {
+            me.push((FIELD_PLAYER_INV_SLOT_HEAD + 2 * doll, guid as u32));
+        }
+    }
+    me.push((benilla_protocol::field::FIELD_UNIT_POWER1, power));
+    set_own_fields(&mut app, &me);
+    app.world_mut().resource_mut::<Spells>().catalog = benilla_formats::SpellCatalog::from_displays(
+        [(ITEM_SPELL, d()), (ENCHANT_SPELL, d())]
+            .into_iter()
+            .collect(),
+    );
+    app.insert_resource(use_enchants())
+        .init_resource::<super::usable_cache::UsableCaches>()
+        .init_resource::<crate::ui_script::live::UiEvents>()
+        .init_resource::<crate::spell::SummonSlots>();
+    app.insert_non_send_resource(UiScript::new().unwrap());
+    live_eval::<()>(
+        &mut app,
+        "Seen = {} \
+         local f = CreateFrame('Frame') f:RegisterEvent('ACTIONBAR_SLOT_CHANGED') \
+         f:SetScript('OnEvent', function(_, _, a) Seen[#Seen + 1] = a end)",
+    );
+    app
+}
+
+fn set_own_fields(app: &mut App, fields: &[(u16, u32)]) {
+    let mut me = app
+        .world_mut()
+        .query_filtered::<&mut ObjectStore, With<SelfPlayer>>();
+    me.single_mut(app.world_mut())
+        .expect("our player")
+        .0
+        .merge(benilla_protocol::ObjectFields::from_pairs(fields));
+}
+
+/// The actions `update` signalled.
+fn signalled(app: &mut App, update: impl FnOnce(&mut World)) -> Vec<i64> {
+    update(app.world_mut());
+    crate::ui_script::live::fire_handler_events(app.world_mut());
+    live_eval::<Vec<i64>>(app, "local out = Seen Seen = {} return out")
+}
+
+/// The aura update (`0x5aab10`) reads an item slot's spell (`0x5a8c30`), through a macro and a use
+/// enchant too.
+#[test]
+fn an_aura_of_an_items_spell_signals_its_slots() {
+    use super::slots::aura_changed;
+    let mut app = item_spell_app(SpellDisplay::default, 500);
+    assert_eq!(signalled(&mut app, |w| aura_changed(w, ITEM_SPELL)), [1, 2]);
+    assert_eq!(
+        signalled(&mut app, |w| aura_changed(w, ENCHANT_SPELL)),
+        [3, 5]
+    );
+}
+
+/// The companion update (`0x5aac00`) reads it too.
+#[test]
+fn a_companion_an_items_spell_summons_signals_its_slots() {
+    const CREATURE: u32 = 700;
+    const ROW: u32 = 41;
+    let mut app = item_spell_app(
+        || SpellDisplay {
+            effects: [28, 0, 0],
+            effect_misc_value: [CREATURE as i32, 0, 0],
+            effect_misc_value_b: [ROW as i32, 0, 0],
+            ..Default::default()
+        },
+        500,
+    );
+    app.insert_resource(crate::spell::SummonSlots(
+        benilla_formats::SummonPropertiesCatalog::from_slots([(ROW, 5)]),
+    ));
+    let seen = signalled(&mut app, |w| super::slots::critter_changed(w, CREATURE));
+    assert_eq!(seen, [1, 2, 3, 5]);
+}
+
+/// The weapon faces' updates (`0x5aa4e0`, `0x5aa550`) test the slot's spell (`0x5a96d0`,
+/// `0x5a9760`), an item's among them; `IsAttackAction` answers the same.
+#[test]
+fn an_items_attack_spell_takes_the_weapon_updates() {
+    use super::slots::update_weapon_faces;
+    let mut app = item_spell_app(
+        || SpellDisplay {
+            effects: [78, 0, 0],
+            attributes: 0x2,
+            attributes_ex2: 0x20,
+            ..Default::default()
+        },
+        500,
+    );
+    for ranged in [false, true] {
+        let seen = signalled(&mut app, |w| update_weapon_faces(w, ranged));
+        assert_eq!(seen, [1, 2, 3, 5], "ranged {ranged}");
+    }
+    let attack = live_eval::<Vec<bool>>(
+        &mut app,
+        "local out = {} for a = 1, 5 do out[a] = IsAttackAction(a) and true or false end return out",
+    );
+    assert_eq!(attack, [true, true, true, false, true]);
+}
+
+/// The spell removal (`0x5aab90`) clears the item slots whose spell it is.
+#[test]
+fn removing_an_items_spell_clears_its_slots() {
+    let mut app = item_spell_app(SpellDisplay::default, 500);
+    let left = |app: &App| {
+        let mut slots: Vec<u8> = app
+            .world()
+            .resource::<crate::ui_action::ActionSlots>()
+            .buttons
+            .keys()
+            .copied()
+            .collect();
+        slots.sort_unstable();
+        slots
+    };
+    super::slots::remove_spell(app.world_mut(), ITEM_SPELL);
+    assert_eq!(left(&app), [2, 3, 4]);
+    super::slots::remove_spell(app.world_mut(), ENCHANT_SPELL);
+    assert_eq!(left(&app), [3]);
+}
+
+/// Each action's `IsUsableAction`, as `usable,noPower`.
+fn usable_pairs(app: &mut App) -> Vec<String> {
+    live_eval::<Vec<String>>(
+        app,
+        "local out = {} for a = 1, 5 do local u, oom = IsUsableAction(a) \
+         out[a] = tostring(u) .. ',' .. tostring(oom) end return out",
+    )
+}
+
+/// The bar's walk (`0x5aa051`) and the power update (`0x5a8d30`) read an item slot's spell, the
+/// use enchant's too; an item with neither has no power to be short of.
+#[test]
+fn an_item_slot_is_short_of_its_spells_power() {
+    use super::usable_cache::{step, Pass};
+    let costly = || SpellDisplay {
+        mana_cost: 600,
+        ..Default::default()
+    };
+    const SHORT: &str = "nil,1";
+    let expected = [SHORT, SHORT, SHORT, "1,nil", SHORT];
+
+    let mut app = item_spell_app(costly, 500);
+    step(Pass::Full)(app.world_mut());
+    assert_eq!(usable_pairs(&mut app), expected, "the walk");
+
+    let mut app = item_spell_app(costly, 1000);
+    step(Pass::Full)(app.world_mut());
+    assert_eq!(usable_pairs(&mut app), ["1,nil"; 5]);
+    set_own_fields(
+        &mut app,
+        &[(benilla_protocol::field::FIELD_UNIT_POWER1, 500)],
+    );
+    step(Pass::Power)(app.world_mut());
+    assert_eq!(usable_pairs(&mut app), expected, "the power update");
+}
+
+/// The per-slot verbs read a use enchant's spell (`0x5a89b0`), and `GetActionCooldown` reads the
+/// worn copy by it (`0x5a8ea0`, `0x8090c0`).
+#[test]
+fn the_slot_verbs_read_a_use_enchants_spell() {
+    let mut app = item_spell_app(
+        || SpellDisplay {
+            reagents: [
+                (FOOD_ITEM, 1),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+                (0, 0),
+            ],
+            ..Default::default()
+        },
+        500,
+    );
+    app.world_mut()
+        .resource_mut::<Cooldowns>()
+        .apply_wire_item_cooldown(ENCHANTED_ITEM, ENCHANT_SPELL, Instant::now());
+    let read = live_eval::<Vec<String>>(
+        &mut app,
+        "local out = {} for a = 1, 5 do local _, d = GetActionCooldown(a) \
+         out[a] = tostring(IsConsumableAction(a)) .. ',' .. d end return out",
+    );
+    assert_eq!(read, ["1,0", "1,0", "1,30", "nil,0", "1,30"]);
+}
+
+/// The copy a use enchant is read through (`0x5a86b0`): the first worn with a use spell and
+/// charges left, else the first worn.
+#[test]
+fn the_worn_copy_with_a_charged_enchant_is_picked_over_an_earlier_bare_one() {
+    use benilla_protocol::field::{
+        FIELD_ITEM_ENCHANTMENT_1_1, FIELD_OBJECT_ENTRY, FIELD_PLAYER_INV_SLOT_HEAD,
+    };
+    use benilla_protocol::ObjectFields;
+
+    let mut app = item_spell_app(SpellDisplay::default, 500);
+    // A bare second copy in doll slot 11, ahead of the enchanted one in 12.
+    crate::items::test_spawn_item(
+        app.world_mut(),
+        0xE4,
+        ObjectFields::from_pairs(&[(FIELD_OBJECT_ENTRY, ENCHANTED_ITEM)]),
+        false,
+    );
+    set_own_fields(&mut app, &[(FIELD_PLAYER_INV_SLOT_HEAD + 2 * 11, 0xE4)]);
+    let seen = signalled(&mut app, |w| super::slots::aura_changed(w, ENCHANT_SPELL));
+    assert!(
+        seen.is_empty(),
+        "no charges left: the first worn, which is bare"
+    );
+
+    let copy = app.world().resource::<crate::net::GuidIndex>().0[&0xE2];
+    app.world_mut()
+        .get_mut::<ObjectStore>(copy)
+        .expect("the enchanted copy")
+        .0
+        .merge(ObjectFields::from_pairs(&[(
+            FIELD_ITEM_ENCHANTMENT_1_1 + 2,
+            1,
+        )]));
+    let seen = signalled(&mut app, |w| super::slots::aura_changed(w, ENCHANT_SPELL));
+    assert_eq!(seen, [3, 5], "the later copy has the charged enchant");
 }

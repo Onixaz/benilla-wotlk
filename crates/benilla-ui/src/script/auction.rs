@@ -1827,12 +1827,13 @@ pub(super) fn use_container_item(
     model.auction_sell_item = Some(CursorItem {
         bag,
         slot,
+        guid: s.guid,
         item_id: s.item_id,
         texture: s.texture.clone(),
         link: s.link.clone(),
         count: None,
         quality: s.quality,
-        equip_slots: s.equip_slots.clone(),
+        equip: s.equip,
         bar_placeable: s.bar_placeable,
     });
     cursor::set_item_lock(model, bag, slot, true);

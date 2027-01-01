@@ -30,8 +30,8 @@ mod merge;
 use dress::{spawn_group, PartDress};
 pub(super) use merge::MergedFormsCache;
 mod preview;
+pub(super) use preview::build_glue_units;
 pub(crate) use preview::equip_slot;
-pub(super) use preview::{build_glue_pet, build_glue_preview};
 #[cfg(test)]
 mod arrival_tests;
 #[cfg(test)]

@@ -54,17 +54,6 @@ pub(crate) enum ViewCaster<'a> {
     Inspect(Option<&'a benilla_protocol::ObjectFields>),
 }
 
-impl ViewCaster<'_> {
-    /// The pet's `[vtbl+0xa8]`, the unit's skill-value slot: `UNIT_FIELD_LEVEL × 5`, which
-    /// [`benilla_formats::SpellDisplay::skill_level`] caps at `maxLevel × 5` and divides by 5 as
-    /// the reference does. No unit reads 0.
-    fn pet_skill_value(pet: Option<&benilla_protocol::ObjectFields>) -> u32 {
-        pet.and_then(|p| p.unit_level())
-            .unwrap_or(0)
-            .saturating_mul(5)
-    }
-}
-
 /// The caster-dependent inputs of a spell view: the worn set, the bags, the form and the bind point
 /// `$z` names.
 pub(crate) struct ViewCtx<'a, 'w, 's> {
@@ -94,6 +83,10 @@ pub(crate) struct ViewCtx<'a, 'w, 's> {
     pub(crate) skill_lines: Option<&'a benilla_formats::SkillLineCatalog>,
     /// The talent spell-modifier tables: the cost cell shows the modified cost (`power_cost`).
     pub(crate) spell_mods: &'a crate::spell::SpellModifiers,
+    /// The action bar's slots, macro bindings and pet bar, which the cost's totem branch reads.
+    pub(crate) slots: Option<&'a crate::ui_action::ActionSlots>,
+    pub(crate) bound: Option<&'a crate::ui_macro::MacroBoundSpells>,
+    pub(crate) pet_bar: Option<&'a crate::ui_pet::PetBar>,
     /// The VM's `GlobalStrings.lua`, where the keyed cells and the `$` tokens' templates resolve.
     pub(crate) get: &'a dyn Fn(&str) -> Option<String>,
     /// The player's known spells, which a description's `$?s` reads.
@@ -138,8 +131,17 @@ pub(crate) fn build_view(
     let home_area = || home;
     // `$g`/`$G` read the active player's gender byte, a pet view's too.
     let gender = || vctx.store.and_then(|s| s.0.unit_gender()).unwrap_or(0);
-    // The caster's spell rank over five for a display's per-level terms: `0x7ff070`'s three
-    // selectors, an inspect target's own object reading the active player's skills (`0x6dc1e9`).
+    // The cost's live inputs, borrowed once for every cell and `$`-token cost this view reads.
+    let cost_ctx = usable::PowerCostCtx {
+        player: vctx.store,
+        slots: vctx.slots,
+        bound: vctx.bound,
+        pet_bar: vctx.pet_bar,
+        catalog: Some(&spells.catalog),
+        skill_lines: vctx.skill_lines,
+        items: Some(vctx.items),
+    };
+    // The caster's spell rank over five (`0x801319`, `0x7ff11f`, `0x7ff070`).
     let caster_level = |def: &benilla_formats::SpellDisplay, id: u32| match caster {
         ViewCaster::Player => crate::spell::player_spell_level(
             def,
@@ -149,7 +151,7 @@ pub(crate) fn build_view(
             Some(&spells.catalog),
             Some(vctx.items),
         ),
-        ViewCaster::Pet(pet) => def.skill_level(ViewCaster::pet_skill_value(pet)),
+        ViewCaster::Pet(pet) => pet.map_or(0, |p| usable::caster_spell_level(def, p, &cost_ctx)),
         ViewCaster::Inspect(unit) => crate::spell::inspect_spell_level(
             def,
             id,
@@ -161,17 +163,28 @@ pub(crate) fn build_view(
         ),
     };
     let level = |def: &benilla_formats::SpellDisplay| caster_level(def, def.id);
-    // `$c` reads the view's caster's cost, as the cost cell does (`0x623bb9`).
+    // `$c` reads the view's caster's cost, as the cost cell does (`0x623bb9`), -1 with no unit (`0x8012fd`).
     let text_cost = |t: &benilla_formats::SpellDisplay| match caster {
-        ViewCaster::Player => vctx
-            .store
-            .map_or(t.mana_cost, |s| usable::power_cost(t, s, vctx.spell_mods))
-            as i32,
+        ViewCaster::Player => vctx.store.map_or(-1, |s| {
+            usable::power_cost(t, s, vctx.spell_mods, &cost_ctx) as i32
+        }),
         ViewCaster::Pet(pet) => pet.map_or(-1, |p| {
-            usable::power_cost_at(t, p, caster_level(t, t.id), vctx.spell_mods) as i32
+            usable::power_cost_at(t, p, caster_level(t, t.id), vctx.spell_mods, &cost_ctx) as i32
         }),
         ViewCaster::Inspect(unit) => unit.map_or(-1, |u| {
-            usable::power_cost_at(t, u, caster_level(t, t.id), vctx.spell_mods) as i32
+            usable::power_cost_at(t, u, caster_level(t, t.id), vctx.spell_mods, &cost_ctx) as i32
+        }),
+    };
+    // `$p` reads the view's caster's per-second cost (`0x7ff100`), 0 without a caster unit.
+    let text_cost_second = |t: &benilla_formats::SpellDisplay| match caster {
+        ViewCaster::Player => vctx.store.map_or(0, |_| {
+            usable::power_cost_per_second_at(t, caster_level(t, t.id), vctx.spell_mods)
+        }),
+        ViewCaster::Pet(pet) => pet.map_or(0, |_| {
+            usable::power_cost_per_second_at(t, caster_level(t, t.id), vctx.spell_mods)
+        }),
+        ViewCaster::Inspect(unit) => unit.map_or(0, |_| {
+            usable::power_cost_per_second_at(t, caster_level(t, t.id), vctx.spell_mods)
         }),
     };
     let text_caster = vctx
@@ -182,9 +195,8 @@ pub(crate) fn build_view(
             auras: vctx.auras,
             catalog: Some(&spells.catalog),
             operands: vctx.operands,
-            mods: vctx.spell_mods,
-            level: &level,
             power_cost: &text_cost,
+            power_cost_per_second: &text_cost_second,
         });
     let ctx = benilla_formats::TokenContext {
         durations: &spells.durations,
@@ -210,17 +222,28 @@ pub(crate) fn build_view(
     };
     // The cost cell: the resolved `power_cost`, named by power type and Health for a type outside
     // 0..=4, never a percentage. Rage shows wire ÷ 10, a per-second column adds `_PER_TIME`, and no
-    // cost at all leaves the cell empty. A pet with no unit costs -1, which shows as none.
+    // cost at all leaves the cell empty. No caster unit is `0x8012f0`'s -1 (`0x8012fd`).
     let resolved_cost = match caster {
-        ViewCaster::Player => vctx
-            .store
-            .map_or(d.mana_cost, |s| usable::power_cost(d, s, vctx.spell_mods)),
-        ViewCaster::Pet(pet) => pet.map_or(0, |p| {
-            usable::power_cost_at(d, p, caster_level(d, spell_id), vctx.spell_mods)
+        ViewCaster::Player => vctx.store.map_or(u32::MAX, |s| {
+            usable::power_cost(d, s, vctx.spell_mods, &cost_ctx)
         }),
-        ViewCaster::Inspect(unit) => unit.map_or(0, |u| {
-            usable::power_cost_at(d, u, caster_level(d, spell_id), vctx.spell_mods)
+        ViewCaster::Pet(pet) => pet.map_or(u32::MAX, |p| {
+            usable::power_cost_at(d, p, caster_level(d, spell_id), vctx.spell_mods, &cost_ctx)
         }),
+        ViewCaster::Inspect(unit) => unit.map_or(u32::MAX, |u| {
+            usable::power_cost_at(d, u, caster_level(d, spell_id), vctx.spell_mods, &cost_ctx)
+        }),
+    };
+    // The per-second cost (`0x7ff100`), 0 without a caster unit (`0x7ff107`).
+    let has_caster = match caster {
+        ViewCaster::Player => vctx.store.is_some(),
+        ViewCaster::Pet(pet) => pet.is_some(),
+        ViewCaster::Inspect(unit) => unit.is_some(),
+    };
+    let per_second = if has_caster {
+        usable::power_cost_per_second_at(d, caster_level(d, spell_id), vctx.spell_mods)
+    } else {
+        0
     };
     // The spell's `PowerDisplay.dbc` row and the power's name from its tag (`0x6238a0`).
     let display_noun = spells
@@ -238,34 +261,33 @@ pub(crate) fn build_view(
             4 => "Happiness",
             _ => "Health",
         };
-        if resolved_cost == 0 && d.mana_per_second == 0 {
+        // Both columns divide unsigned before the signed tests (`0x623bfe`, `0x623c15`, `0x623d8a`).
+        let cost = (resolved_cost / div) as i32;
+        let per_second = (per_second as u32 / div) as i32;
+        if cost <= 0 && per_second <= 0 {
             None
         } else if let Some(noun) = &display_noun {
-            if d.mana_per_second > 0 {
+            if per_second > 0 {
                 keyed(
                     vctx.get,
                     "POWER_DISPLAY_COST_PER_TIME",
                     &[
-                        Arg::D(i64::from(resolved_cost / div)),
+                        Arg::D(i64::from(cost)),
                         Arg::S(noun),
-                        Arg::D(i64::from(d.mana_per_second / div)),
+                        Arg::D(i64::from(per_second)),
                     ],
                 )
             } else {
                 keyed(
                     vctx.get,
                     "POWER_DISPLAY_COST",
-                    &[Arg::D(i64::from(resolved_cost / div)), Arg::S(noun)],
+                    &[Arg::D(i64::from(cost)), Arg::S(noun)],
                 )
             }
-        } else if d.mana_per_second > 0 {
-            Some(format!(
-                "{} {unit}, plus {} per sec",
-                resolved_cost / div,
-                d.mana_per_second / div
-            ))
+        } else if per_second > 0 {
+            Some(format!("{cost} {unit}, plus {per_second} per sec"))
         } else {
-            Some(format!("{} {unit}", resolved_cost / div))
+            Some(format!("{cost} {unit}"))
         }
     };
     // The range cell: two attribute gates, the range getter, then `max <= 0`. There is no melee
@@ -303,8 +325,7 @@ pub(crate) fn build_view(
             keyed(vctx.get, "SPELL_RANGE", &[Arg::S(&yards)])
         })
         .flatten();
-    // No cast line for a TRADE_SKILL or ATTACK `Effect[0]`, a passive or a craft spell (`0x624432`-`0x624457`).
-    // Else the unclamped time: negative is "Instant cast", zero only for a mana spell with a cost.
+    // No cast line for a TRADE_SKILL or ATTACK `Effect[0]`, a passive or a craft spell (`0x624432`-`0x624457`); else channeled (`0x6244ee`) wins over a negative time (`0x62450d`), then the attack attributes and the signed mana test (`0x624564`).
     let cast_time = if d.tooltip_omits_cast_line() {
         None
     } else {
@@ -330,15 +351,15 @@ pub(crate) fn build_view(
             };
             keyed(vctx.get, key, &[Arg::F(v)])
         } else {
-            let key = if base < 0 {
+            let key = if d.tooltip_channeled() {
+                "SPELL_CAST_CHANNELED"
+            } else if base < 0 {
                 "SPELL_CAST_TIME_INSTANT"
             } else if d.on_next_swing() {
                 "SPELL_ON_NEXT_SWING"
             } else if d.tooltip_on_next_ranged() {
                 "SPELL_ON_NEXT_RANGED"
-            } else if d.tooltip_channeled() {
-                "SPELL_CAST_CHANNELED"
-            } else if d.power_type == 0 && resolved_cost > 0 {
+            } else if d.power_type == 0 && resolved_cost as i32 > 0 {
                 "SPELL_CAST_TIME_INSTANT"
             } else {
                 "SPELL_CAST_TIME_INSTANT_NO_MANA"
@@ -357,7 +378,8 @@ pub(crate) fn build_view(
     };
     let (own_recovery, category_recovery) = vctx.spell_mods.spell_cooldowns(d, ranged_ms);
     let recovery_ms = own_recovery.max(category_recovery);
-    let cooldown = (recovery_ms > 0)
+    // `AttributesEx6` `0x1` leaves the cell empty (`0x62459f`).
+    let cooldown = (recovery_ms > 0 && d.attributes_ex6 & 0x1 == 0)
         .then(|| {
             let secs = f64::from(recovery_ms) / 1000.0;
             let (key, v) = if secs >= 60.0 {

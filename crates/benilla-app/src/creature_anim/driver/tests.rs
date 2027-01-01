@@ -12010,7 +12010,7 @@ fn an_unarmed_anims_stow_draws_a_sheathed_weapon() {
 /// Adds the scene's key walk after the clocks' advance to a driver harness, with what it reads.
 fn walk_keys(app: &mut App) {
     app.init_asset::<benilla_assets::WmoModel>()
-        .init_resource::<benilla_world::occlusion::WorldCulling>()
+        .init_resource::<benilla_scene::occlusion::WorldCulling>()
         .init_resource::<benilla_world::schedule::WorldLive>()
         .init_resource::<benilla_world::view::ViewDistance>()
         .add_message::<crate::creature_anim::AnimSoundEvent>();

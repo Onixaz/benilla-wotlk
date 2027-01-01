@@ -80,7 +80,7 @@ fn merchant_compare_renders_the_compare_shape_and_no_hover_seats_a_plate() {
             item_id: 7002,
             link: Some("|cff1eff00|Hitem:7002:0:0:0|h[New Loop]|h|r".into()),
             locked: false,
-            equip_slots: vec![11, 12],
+            equip: crate::script::EquipFacts::inventory(11),
             cooldown: None,
             readable: false,
             creator: None,

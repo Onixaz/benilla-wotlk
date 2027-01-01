@@ -500,7 +500,6 @@ pub(crate) struct EntryUiLoad {
     script: UiScript,
     load: super::manifest::UiLoad,
     identity: Option<(String, String)>,
-    ui_scale: f32,
     /// The login the load owes once it is done.
     login: Option<u64>,
     covering: bool,
@@ -646,10 +645,11 @@ pub(crate) fn send_owed_login(world: &mut World) {
 /// size-to-text `OnLoad`s read `GetTextWidth` (`CharacterCreate.xml:594`).
 fn seat_raster_seam_for_load(world: &mut World, script: &mut UiScript) {
     crate::ui_text::ensure_atlas(world);
-    let (w, h) = {
+    let (w, h, physical) = {
         let mut q = world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>();
-        q.single(world)
-            .map_or((0.0, 0.0), |win| (win.width(), win.height()))
+        q.single(world).map_or((0.0, 0.0, UVec2::ZERO), |win| {
+            (win.width(), win.height(), win.physical_size())
+        })
     };
     let s = super::seam_scale(h);
     if w > 0.0 && h > 0.0 {
@@ -657,6 +657,10 @@ fn seat_raster_seam_for_load(world: &mut World, script: &mut UiScript) {
         // screen. No `UIParent_ManageFramePositions` here, unlike `tick_script`: nothing is laid
         // out yet.
         script.set_screen_size(w / s, h / s);
+        let env = world
+            .get_resource::<super::UiScaleSetting>()
+            .and_then(|setting| setting.env);
+        script.set_ui_scale_inputs(physical.x as f32, physical.y as f32, env);
     }
     crate::video::seed_display_modes_for_vm(world, script);
     let Some(atlas) = world.get_resource::<crate::ui_text::UiFontAtlas>() else {
@@ -776,10 +780,6 @@ fn begin_ingame_ui_load(world: &mut World) -> Option<EntryUiLoad> {
     // seats either, and the load measures text (the stock tab template's `OnLoad` sizes from its
     // text width, `UIPanelTemplates.xml:370-373`), which answers 0 with no measurer.
     seat_raster_seam_for_load(world, &mut script);
-    // Read out of the world first: the bracket below borrows `world` for the chat-cache restore.
-    let ui_scale = world
-        .get_resource::<super::UiScaleCvar>()
-        .map_or(1.0, |c| c.0);
     // `0x52a9e6`: arm the `PLAYER_LOGIN` one-shot before `FrameXML` and addons load, so
     // `IsLoggedIn()` (`0x60a450`) answers nil at file scope until world entry fires `PLAYER_LOGIN`.
     script.arm_player_login();
@@ -799,7 +799,6 @@ fn begin_ingame_ui_load(world: &mut World) -> Option<EntryUiLoad> {
         script,
         load,
         identity,
-        ui_scale,
         login: None,
         covering: false,
         started: std::time::Instant::now(),
@@ -836,7 +835,6 @@ fn finish_ingame_ui_load(world: &mut World, load: EntryUiLoad) {
         mut script,
         load,
         identity,
-        ui_scale,
         ..
     } = load;
     let _ = load.into_failures();
@@ -856,6 +854,8 @@ fn finish_ingame_ui_load(world: &mut World, load: EntryUiLoad) {
             crate::ui_chat::restore_chat_looks(world, script);
             // `UIParent` scales last, so the whole load read a bare root (`0x52a980` runs
             // `0x5240e0` at its end, the chat settings restored and the world not yet entered).
+            // Read here: the load's own Lua can have set either row since it began.
+            let ui_scale = super::current_ui_scale(world);
             super::live::lend_world(world, script, |script| script.set_ui_scale(ui_scale));
         });
     });
