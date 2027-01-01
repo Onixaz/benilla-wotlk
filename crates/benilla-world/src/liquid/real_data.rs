@@ -131,6 +131,7 @@ fn liquid_scene(map: &str, wow: [f32; 3]) -> Option<LiquidScene> {
                                     instance,
                                     group: gi as u16,
                                 }),
+                                (instance.index_u32(), gi as u16),
                                 &transform,
                                 root.group_infos().get(gi as usize),
                             )),
@@ -257,7 +258,7 @@ fn uldaman_is_not_submerged_in_a_mushroom_caves_pool() {
     );
 }
 
-/// Undercity at `1732.68 187.01 -63.59`: the eye's room (group 182) holds slime at −64.48, under
+/// Undercity at `1732.68 187.01 -63.59`: the eye's room (group 181) holds slime at −64.48, under
 /// the eye, while groups 7 and 10 of the same placement run 115 yd overhead. The server's `.gps`
 /// agrees the eye is dry: liquid level −64.478561.
 #[test]
@@ -288,6 +289,9 @@ fn undercitys_upper_channels_do_not_submerge_the_rooms_below() {
         "the containing placement is Undercity (got {})",
         scene.model_of(room)
     );
+
+    // A box is coarser than the room: the link cast finds group 181 here, whose slime it is.
+    let room = WmoRoom { group: 181, ..room };
 
     assert_eq!(
         submersion_at(scene.surfaces.iter(), eye, LiquidClaim::inside(room)),

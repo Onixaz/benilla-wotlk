@@ -922,8 +922,8 @@ fn control_body(
         // For the jump key and the walk's pitch, which ask between two updates.
         player.liquid_surface = surface_y;
         if benilla_assets::trace::enabled() {
-            let claim = world.claim(benilla_world::world_point::Subject::Player);
             let wow = benilla_assets::coords::bevy_to_wow(player.pos);
+            let claim = world.claim_at(benilla_world::world_point::Subject::Player, wow);
             move_trace::liquid_claim(&format!("{claim:?}"), wow, surface_y);
         }
         // The mover's `UNIT_FIELD_FLAGS` for the swim gate (`0x730d6c`); a body whose fields have
