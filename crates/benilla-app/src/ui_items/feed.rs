@@ -905,12 +905,18 @@ pub(super) fn resolve_slot(
         duration_ms,
         equip_slots: find_equip_slot(t.inventory_type, has_relic_slot),
         bar_placeable: t.placeable_on_action_bar(),
-        cooldown: t.use_spell.and_then(|u| {
-            let sd = spells.and_then(|s| s.get(u.spell_id));
-            cooldowns?
-                .info(u.spell_id, entry, sd, now)
-                .ui_triple(now, ui_now)
-        }),
+        // The slot item's own use spell (`0x8090c0` -> `0x707c60`): the template's first on-use
+        // spell, else its use enchant's; with neither the read answers cold.
+        cooldown: objects
+            .object(guid)
+            .map(|f| crate::items::object_use_spell(f, Some(&t), rolls.enchants))
+            .filter(|&spell| spell != 0)
+            .and_then(|spell| {
+                let sd = spells.and_then(|s| s.get(spell));
+                cooldowns?
+                    .info(spell, entry, sd, now)
+                    .ui_triple(now, ui_now)
+            }),
     })
 }
 

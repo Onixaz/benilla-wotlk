@@ -176,6 +176,7 @@ fn a_queued_move_stamps_at_its_fire_as_its_event_says() {
                     jump: None,
                     transport: None,
                     verb,
+                    speed: None,
                     flags2: 0,
                     spline_elevation: 0.0,
                 },
@@ -655,6 +656,7 @@ fn status_now(world: &mut World, e: Entity, at: [f32; 3], flags: MoveFlags) {
                 jump: None,
                 transport: None,
                 verb: RelayVerb::Pose,
+                speed: None,
                 flags2: 0,
                 spline_elevation: 0.0,
             },
@@ -782,6 +784,7 @@ fn a_relayed_swimmer_aboard_a_transport_stops_on_its_status() {
         },
         orientation: 0.0,
         seat: -1,
+        time: Default::default(),
     });
     let flags = relayed_frame(world, e, 50);
     assert_eq!(flags & SWIMMING, 0, "aboard, it stops");
@@ -1045,4 +1048,140 @@ fn a_falling_path_ends_a_kept_flight_and_a_normal_path_keeps_it() {
             }
         }
     }
+}
+
+/// A unit we watch, seeded by a relay, with speeds of 1 yd/s.
+fn watched() -> (App, Entity) {
+    let (mut app, _, mob) = world();
+    let world = app.world_mut();
+    let ones = benilla_protocol::MoveSpeeds {
+        walk: 1.0,
+        run: 1.0,
+        run_back: 1.0,
+        swim: 1.0,
+        swim_back: 1.0,
+        turn_rate: 1.0,
+        flight: 1.0,
+        flight_back: 1.0,
+        pitch_rate: 1.0,
+    };
+    world
+        .entity_mut(mob)
+        .insert((Transform::default(), crate::net::UnitSpeeds(ones)));
+    crate::net::handlers::dispatch(world, vec![relay(MOB, RelayVerb::Pose)]);
+    world.flush();
+    (app, mob)
+}
+
+/// A `MSG_MOVE_SET_*_SPEED` as the drain gets it: the relay, then its speed; queued to fire
+/// `ahead_ms` from now.
+fn speed_relay(world: &mut World, e: Entity, kind: SpeedKind, speed: f32, ahead_ms: f64) {
+    crate::net::handlers::dispatch(
+        world,
+        vec![
+            relay(MOB, RelayVerb::Value(Some(kind))),
+            SessionEvent::SpeedChanged {
+                guid: MOB,
+                kind,
+                speed,
+                from_spline: false,
+            },
+        ],
+    );
+    let now = world
+        .resource::<Time<bevy::time::Real>>()
+        .elapsed_secs_f64()
+        * 1000.0;
+    let mut rm = world.get_mut::<RemoteMotion>(e).expect("seeded");
+    rm.pending.back_mut().expect("queued").fire_ms = now + ahead_ms;
+}
+
+/// One speed of a unit: its component's, and its body's block's.
+fn speeds_of(world: &World, e: Entity, kind: SpeedKind) -> (f32, f32) {
+    let s = world.get::<crate::net::UnitSpeeds>(e).expect("speeds").0;
+    let b = world
+        .get::<crate::net::motion::RemoteBody>(e)
+        .expect("seeded")
+        .block;
+    match kind {
+        SpeedKind::Walk => (s.walk, b.walk_speed),
+        SpeedKind::Run => (s.run, b.run_speed),
+        SpeedKind::RunBack => (s.run_back, b.run_back_speed),
+        SpeedKind::Swim => (s.swim, b.swim_speed),
+        SpeedKind::SwimBack => (s.swim_back, b.swim_back_speed),
+        SpeedKind::Flight => (s.flight, b.flight_speed),
+        SpeedKind::FlightBack => (s.flight_back, b.flight_back_speed),
+        SpeedKind::TurnRate => (s.turn_rate, b.turn_rate),
+        SpeedKind::PitchRate => (s.pitch_rate, b.pitch_rate),
+    }
+}
+
+const EVERY_SPEED: [SpeedKind; 9] = [
+    SpeedKind::Walk,
+    SpeedKind::Run,
+    SpeedKind::RunBack,
+    SpeedKind::Swim,
+    SpeedKind::SwimBack,
+    SpeedKind::Flight,
+    SpeedKind::FlightBack,
+    SpeedKind::TurnRate,
+    SpeedKind::PitchRate,
+];
+
+/// A watched unit's speed ahead of the clock waits with its relay and is written when the queue
+/// runs it (`0x6eda3a`, `0x6f00b8`), all nine alike; a due one at the next update.
+#[test]
+fn a_watched_units_speed_is_written_when_its_relay_is_taken() {
+    for kind in EVERY_SPEED {
+        let (mut app, mob) = watched();
+        let world = app.world_mut();
+        relayed_frame(world, mob, 0);
+        speed_relay(world, mob, kind, 9.0, 50.0);
+        assert_eq!(speeds_of(world, mob, kind).0, 1.0, "{kind:?} at receipt");
+        relayed_frame(world, mob, 10);
+        assert_eq!(speeds_of(world, mob, kind), (1.0, 1.0), "{kind:?} ahead");
+        relayed_frame(world, mob, 60);
+        assert_eq!(speeds_of(world, mob, kind), (9.0, 9.0), "{kind:?} fired");
+        relayed_frame(world, mob, 10);
+        assert_eq!(speeds_of(world, mob, kind), (9.0, 9.0), "{kind:?} stays");
+        speed_relay(world, mob, kind, 5.0, 0.0);
+        relayed_frame(world, mob, 10);
+        assert_eq!(speeds_of(world, mob, kind), (5.0, 5.0), "{kind:?} due");
+    }
+}
+
+/// A flush writes each queued speed in turn (`0x6ed1c0` and siblings), so none is lost.
+#[test]
+fn a_flush_writes_the_queued_speeds_in_order() {
+    for kind in EVERY_SPEED {
+        let (mut app, mob) = watched();
+        let world = app.world_mut();
+        speed_relay(world, mob, kind, 9.0, 500.0);
+        speed_relay(world, mob, SpeedKind::Walk, 3.0, 600.0);
+        speed_relay(world, mob, kind, 5.0, 700.0);
+        assert_eq!(speeds_of(world, mob, kind).0, 1.0, "{kind:?} queued");
+        crate::net::flush_relay(world, mob, false);
+        assert_eq!(speeds_of(world, mob, kind), (5.0, 5.0), "{kind:?}");
+    }
+}
+
+/// A spline speed is written at its packet (`0x740a60`), with a relay queued or not.
+#[test]
+fn a_spline_speed_is_written_at_its_packet() {
+    let (mut app, mob) = watched();
+    let world = app.world_mut();
+    crate::net::handlers::dispatch(
+        world,
+        vec![relay(MOB, RelayVerb::Value(Some(SpeedKind::Run)))],
+    );
+    crate::net::handlers::dispatch(
+        world,
+        vec![SessionEvent::SpeedChanged {
+            guid: MOB,
+            kind: SpeedKind::Run,
+            speed: 9.0,
+            from_spline: true,
+        }],
+    );
+    assert_eq!(speeds_of(world, mob, SpeedKind::Run).0, 9.0);
 }

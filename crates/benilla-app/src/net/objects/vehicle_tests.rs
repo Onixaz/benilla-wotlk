@@ -347,6 +347,7 @@ fn a_relayed_move_boards_without_waiting() {
                 },
                 orientation: 0.0,
                 seat: 0,
+                time: Default::default(),
             }),
             flags2: 0,
             spline_elevation: 0.0,
@@ -561,6 +562,7 @@ fn posed(mut ev: SessionEvent, yaw: f32, more: MoveFlags, on: Option<u64>) -> Se
             },
             orientation: yaw,
             seat: if guid == BOAT { -1 } else { 0 },
+            time: Default::default(),
         });
     }
     ev

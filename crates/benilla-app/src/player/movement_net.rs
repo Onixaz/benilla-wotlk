@@ -7,6 +7,8 @@
 use crate::creature_anim::move_flags::MoveFlags;
 use benilla_assets::coords::bevy_to_wow;
 use benilla_protocol::{JumpInfo, TransportPose};
+
+use crate::transport::TransportClock;
 use crossbeam_channel::Sender;
 
 use crate::creature_anim::move_flags;
@@ -534,7 +536,14 @@ pub(super) fn memory(player: &mut Player) -> SendMemory<'_> {
 
 /// One movement packet on the wire with status `st` (`0x71f0c0`), which vmangos relocates the
 /// mover to (`HandleMoverRelocation`).
-fn transmit(sender: &Sender<ClientCommand>, flags2: u16, kind: MoveKind, st: WireStatus) {
+fn transmit(
+    sender: &Sender<ClientCommand>,
+    clock: &mut TransportClock,
+    flags2: u16,
+    kind: MoveKind,
+    st: WireStatus,
+) {
+    let transport = clock.fill_mover(st.transport);
     if *crate::net::CAST_TRACE {
         bevy::log::info!(
             "cast-trace: SEND move {:?} flags={:#x} pos=[{:.3},{:.3},{:.3}] o={:.3}",
@@ -557,7 +566,7 @@ fn transmit(sender: &Sender<ClientCommand>, flags2: u16, kind: MoveKind, st: Wir
         fall_time: st.fall_time,
         jump: st.jump,
         // Written only with ON_TRANSPORT: the rider's deck-local pose.
-        transport: st.transport,
+        transport,
         time: st.time,
     });
 }
@@ -570,7 +579,7 @@ fn send_status(
     kind: MoveKind,
     st: WireStatus,
 ) {
-    transmit(sender, flags2, kind, st);
+    transmit(sender, &mut player.transport_clock, flags2, kind, st);
     player.last_pos = st.pos;
     memory(player).record(&st, flags2);
 }
@@ -587,7 +596,7 @@ fn flush_deferred(
     let sent = memory(player).flush(&mut out, flags2, post);
     for o in out {
         if let Sent::Move(kind) = o.kind {
-            transmit(sender, flags2, kind, o.status);
+            transmit(sender, &mut player.transport_clock, flags2, kind, o.status);
             player.last_pos = o.status.pos;
         }
     }
@@ -726,14 +735,25 @@ pub(super) fn send_ran(
         match o.kind {
             Sent::Move(kind) => {
                 jumped |= kind == MoveKind::Jump;
-                transmit(sender, o.flags2, kind, o.status);
+                transmit(
+                    sender,
+                    &mut player.transport_clock,
+                    o.flags2,
+                    kind,
+                    o.status,
+                );
                 player.last_pos = o.status.pos;
             }
             // An ack relocates us server-side, so it is a position report too; a teleport's
             // carries no status.
             Sent::Ack(ack) => {
+                if ack.carries_status() {
+                    let on = o.status.transport.map_or(0, |t| t.guid);
+                    player.transport_clock.ride(on);
+                }
                 send_ack(
                     sender,
+                    &mut player.transport_clock,
                     &ack,
                     (o.status.flags, o.flags2),
                     &AckPose::of_status(&o.status),
@@ -881,7 +901,7 @@ fn send_now(
         pitch,
         fall_time: tail.fall_time,
         jump: tail.jump,
-        transport: tail.transport,
+        transport: player.transport_clock.fill_mover(tail.transport),
         time: None,
     });
     player.last_pos = pos;
@@ -986,6 +1006,7 @@ pub(super) fn wire_transport(player: &Player) -> Option<TransportPose> {
             },
             orientation: (player.face_yaw - r.boat_yaw).rem_euclid(std::f32::consts::TAU),
             seat: -1,
+            time: Default::default(),
         }
     })
 }
@@ -1162,10 +1183,17 @@ pub(super) fn outbound_flags(bits: u32, on_transport: bool) -> MoveFlags {
 
 fn send_ack(
     sender: &Sender<ClientCommand>,
+    clock: &mut TransportClock,
     ack: &OwedAck,
     (flags, flags2): (MoveFlags, u16),
     pose: &AckPose,
 ) {
+    // A teleport's echo and a time sync carry no status, so fill nothing.
+    let transport = if ack.carries_status() {
+        clock.fill(pose.transport)
+    } else {
+        None
+    };
     let _ = sender.send(match *ack {
         OwedAck::Speed(s) => ClientCommand::ForceSpeedAck {
             kind: s.kind,
@@ -1179,7 +1207,7 @@ fn send_ack(
             pitch: pose.pitch,
             fall_time: pose.fall_time,
             jump: pose.jump,
-            transport: pose.transport,
+            transport,
         },
         OwedAck::Height(h) => ClientCommand::CollisionHeightAck {
             guid: h.guid,
@@ -1192,7 +1220,7 @@ fn send_ack(
             pitch: pose.pitch,
             fall_time: pose.fall_time,
             jump: pose.jump,
-            transport: pose.transport,
+            transport,
         },
         OwedAck::Mode { msg, .. } => ClientCommand::MoveModeAck {
             guid: msg.guid,
@@ -1206,7 +1234,7 @@ fn send_ack(
             pitch: pose.pitch,
             fall_time: pose.fall_time,
             jump: pose.jump,
-            transport: pose.transport,
+            transport,
         },
         // The echo is the whole handshake: vmangos relocates us only when it lands
         // (`ExecuteTeleportNear`, `MovementHandler.cpp:237`).
@@ -1229,7 +1257,7 @@ fn send_ack(
             pos: pose.pos,
             orientation: pose.orientation,
             pitch: pose.pitch,
-            transport: pose.transport,
+            transport,
         },
     });
 }
@@ -1240,6 +1268,7 @@ fn send_ack(
 /// (`0x71efc9`-`0x71efd4`).
 pub(super) fn ack_body(
     sender: &Sender<ClientCommand>,
+    clock: &mut TransportClock,
     owed: &[OwedAck],
     modes: MoveFlags,
     flags2: u16,
@@ -1257,7 +1286,7 @@ pub(super) fn ack_body(
         .into_iter()
         .zip(ack_flags2(owed, flags2));
     for (ack, words) in owed.iter().zip(words) {
-        send_ack(sender, ack, words, &pose);
+        send_ack(sender, clock, ack, words, &pose);
     }
 }
 
@@ -1278,6 +1307,7 @@ pub(super) fn ack_undriven(
     }
     let player = host.player();
     let transport = wire_transport(player);
+    let on = transport.map_or(0, |t| t.guid);
     let flying = if player.flying {
         move_flags::FLYING
     } else {
@@ -1304,7 +1334,11 @@ pub(super) fn ack_undriven(
         .zip(ack_flags2(owed, player.move_flags2()))
         .collect();
     for (ack, words) in owed.iter().zip(words) {
-        send_ack(sender, ack, words, &pose);
+        let player = host.player();
+        if ack.carries_status() {
+            player.transport_clock.ride(on);
+        }
+        send_ack(sender, &mut player.transport_clock, ack, words, &pose);
         if ack.carries_status() {
             host.player().reported_angles.stamp(
                 pose.orientation,
@@ -1333,6 +1367,40 @@ mod tests {
 
     use super::*;
     use std::f32::consts::TAU;
+
+    /// A heartbeat carries the ridden transport's clock, not its own time (`0x987140`), and the
+    /// first report after a change of transport the value before it too.
+    #[test]
+    fn a_heartbeat_on_a_deck_carries_the_decks_clock() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut player = Player::default();
+        player.transport_clock.transport_updated(0x10, 1_000);
+        player.transport_clock.transport_updated(0x20, 7_000);
+        let beat = |player: &mut Player, guid: u64| {
+            player.wire_tail.transport = Some(TransportPose {
+                guid,
+                pos: benilla_protocol::wire::Vector3d {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+                orientation: 0.0,
+                seat: -1,
+                time: Default::default(),
+            });
+            heartbeat_now(&tx, player, 0.0);
+            let Ok(ClientCommand::Move { transport, .. }) = rx.try_recv() else {
+                panic!("no heartbeat");
+            };
+            let t = transport.expect("the deck's block").time;
+            (t.now, t.previous)
+        };
+        assert_eq!(beat(&mut player, 0x10), (1_000, None));
+        player.transport_clock.transport_updated(0x10, 1_500);
+        assert_eq!(beat(&mut player, 0x10), (1_500, None));
+        assert_eq!(beat(&mut player, 0x20), (7_000, Some(1_500)));
+        assert_eq!(beat(&mut player, 0x20), (7_000, None));
+    }
 
     /// `0x6f0a12`: a mover that runs reports what a long frame skipped; a standing one is no mover.
     #[test]
@@ -1612,6 +1680,7 @@ mod tests {
             },
             orientation: 0.0,
             seat: 1,
+            time: Default::default(),
         };
         let mut player = Player {
             seat: Some(crate::player::SeatHold {
