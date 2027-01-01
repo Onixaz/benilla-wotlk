@@ -43,7 +43,7 @@ pub(crate) mod validator;
 pub(crate) use cast_send::{
     attack_pick_step, cast_speed, corpse_range, finishes_for, owner_casts, run_ladder_rest,
     run_send_commit, run_send_tail, selects_unit, start_pet_gcd, stop_for_cast, CastCommit,
-    CastLadder, HeldCast, HeldForPick, LadderRest, RefusalFinish, SendCommit, SendTail,
+    CastLadder, CastSound, HeldCast, HeldForPick, LadderRest, RefusalFinish, SendCommit, SendTail,
     TargetedBind,
 };
 pub(crate) use cast_target::{
@@ -420,6 +420,28 @@ pub(crate) fn inspect_spell_level(
     match (unit.object_guid(), active) {
         (Some(guid), Some(me)) if guid == me => {
             player_spell_level(def, spell_id, player, skill_lines, catalog, items)
+        }
+        _ => 0,
+    }
+}
+
+/// The rank over five a unit's own cast-time getter reads (`0x6d6926`, `0x71ad69`): our player's
+/// ([`player_spell_level`]), 0 for another player, which has no skill slots to read (`0x6dc1e9`),
+/// and a unit's level capped at `maxLevel` (`0x71aa70`). `own` is whether `unit` is our player.
+pub(crate) fn unit_spell_level(
+    def: &benilla_formats::SpellDisplay,
+    unit: Option<&crate::net::ObjectStore>,
+    own: bool,
+    skill_lines: Option<&benilla_formats::SkillLineCatalog>,
+    catalog: Option<&benilla_formats::SpellCatalog>,
+    items: Option<&crate::items::Items>,
+) -> u32 {
+    if own {
+        return player_spell_level(def, def.id, unit, skill_lines, catalog, items);
+    }
+    match unit {
+        Some(u) if u.0.object_type() != Some(benilla_protocol::messages::ObjectType::Player) => {
+            pet_spell_level(def, u.0.unit_level())
         }
         _ => 0,
     }

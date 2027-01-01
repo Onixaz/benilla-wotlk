@@ -29,7 +29,7 @@ use crate::creature_anim::{
     SwingMessage, UnansweredHit, Wielded,
 };
 use crate::entities::HeldAttached;
-use crate::net::{ActiveMover, Embodied, NetEntity, SelfPlayer};
+use crate::net::{ActiveMover, NetEntity, SelfPlayer};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::EntityKind;
 use benilla_world::schedule::WorldStage;
@@ -305,7 +305,6 @@ type CombatUnit = (
     &'static Transform,
     Option<&'static Wielded>,
     &'static NetEntity,
-    Has<Embodied>,
     Option<&'static crate::net::ObjectStore>,
     // Whose vocal it is ([`own_vocal`]).
     (Has<SelfPlayer>, Has<ActiveMover>),
@@ -437,7 +436,7 @@ fn combat_sounds(
     // `force = 0`, so the class roll applies: class 0 is 70 for a creature and 35 for a player,
     // class 1 (a crit) 100.
     for (attacker, crit) in exertions {
-        let Ok((tr, _, net, _, store, (is_you, moved))) = units.get(attacker) else {
+        let Ok((tr, _, net, store, (is_you, moved))) = units.get(attacker) else {
             continue;
         };
         // The `AISOUNDDESC` gate on the attacker: exertion is classes 0/1.
@@ -465,7 +464,7 @@ fn combat_sounds(
             vocal,
             vocal_point(net.kind, tr.translation),
             PlayExtras {
-                bus: Bus::EXERTION,
+                bus: Bus::exertion(more_audible(net, store, names.as_deref())),
                 own: own_vocal(net.kind, is_you, moved),
                 priority: Priority::of_own(own_vocal(net.kind, is_you, moved)),
                 voice_filter,
@@ -622,7 +621,7 @@ fn combat_sounds(
         }
 
         // The weapon's own hit sound at the victim (`0x755dc8`), beside a natural weapon's too; it wants both units (`0x755d91`).
-        if let (true, Some(row), Some(_), Some((at, _, net, _, store, _))) =
+        if let (true, Some(row), Some(_), Some((at, _, net, store, _))) =
             (weapon_hits(swing), row, attacker, victim)
         {
             // A player victim presents its chest armor, self-only.
@@ -774,7 +773,7 @@ fn combat_sounds(
                     || net.kind == EntityKind::Player
                     || !swing.victim.is_some_and(|v| object_sound_playing(&out, v))
             });
-            if let Some((victim_tr, _, net, embodied, store, (is_you, moved))) = vocal_victim {
+            if let Some((victim_tr, _, net, store, (is_you, moved))) = vocal_victim {
                 // The class roll, keyed on the victim's type (`[vt+0x88]`): class 2 is 60 for a
                 // creature and 30 for a player; classes 3 and 9 are 100.
                 if !crushing && !crit {
@@ -793,11 +792,11 @@ fn combat_sounds(
                     .and_then(|v| voices.of(v))
                     .map(|v| v.injury[if crushing { 2 } else { usize::from(crit) }])
                     .unwrap_or(0);
-                // Your own wounds take bus 12 (cap 1), everyone else's bus 11 (cap 2).
-                let bus = if embodied {
+                // Your own wounds take bus 12 (cap 1, `0x763234`); a creature we move is no player.
+                let bus = if net.kind == EntityKind::Player && is_you {
                     Bus::SELF_INJURY
                 } else {
-                    Bus::INJURY
+                    Bus::injury(more_audible(net, store, names.as_deref()))
                 };
                 let voice_filter = player_voice_filter(&out, net, store);
                 play(
@@ -817,6 +816,21 @@ fn combat_sounds(
             }
         }
     }
+}
+
+/// Whether the unit's template carries `MORE_AUDIBLE` as its vocal plays (`0x746b49`). A player
+/// holds no template (`0x72db11`).
+fn more_audible(
+    net: &NetEntity,
+    store: Option<&crate::net::ObjectStore>,
+    names: Option<&crate::names::NameCache>,
+) -> bool {
+    store
+        .filter(|_| net.kind == EntityKind::Unit)
+        .and_then(|s| s.0.object_entry())
+        .zip(names)
+        .and_then(|(entry, n)| n.creature_record(entry))
+        .is_some_and(|r| r.type_flags & crate::names::type_flags::MORE_AUDIBLE != 0)
 }
 
 /// A player's exertion (classes 0/1) and wound (2/3/9) vocals take a Death Knight's voice chain:
@@ -850,7 +864,11 @@ pub(super) fn plugin(app: &mut App) {
 mod tests {
     use super::*;
     use crate::entities::mount::{MountBody, MountChild};
+    use crate::net::Embodied;
     use crate::sound::creature::CreatureVoices;
+    use crate::sound::test_rig::{kit, Rig};
+    use benilla_formats::{CreatureVoice, CreatureVoiceCatalog};
+    use std::collections::HashMap;
 
     /// The reference's `$CSS` split is `{0, 2, 6}`; immune and deflect take the connecting swing.
     #[test]
@@ -2102,5 +2120,170 @@ mod tests {
             rig.queue(boss, second, false);
             assert_eq!(rig.run(0), heard, "{first:?} before {second:?}");
         }
+    }
+
+    /// Creatures and players, each with its own critical vocals, heard over channels that stay
+    /// open: a full bus refuses the next (`0x4c6ae2`).
+    struct Vocals {
+        rig: Rig,
+        system: bevy::ecs::system::SystemId,
+        units: Vec<(Entity, u32, u32)>,
+    }
+
+    /// The creature entry of a template carrying `MORE_AUDIBLE` and of one without.
+    const LOUD: u32 = 1;
+    const PLAIN: u32 = 2;
+
+    impl Vocals {
+        fn new(data: &std::path::Path, units: &[(EntityKind, u32)]) -> Self {
+            let (mut kits, mut displays, mut rows) = (Vec::new(), HashMap::new(), HashMap::new());
+            for display in 1..=units.len() as u32 {
+                let (exertion, injury) = (900_000 + display, 910_000 + display);
+                kits.extend([kit(exertion, 100.0), kit(injury, 100.0)]);
+                displays.insert(display, display);
+                let voice = CreatureVoice {
+                    exertion: [0, exertion],
+                    injury: [0, injury, 0],
+                    ..Default::default()
+                };
+                rows.insert(display, voice);
+            }
+            let mut chain = benilla_formats::open_chain(data).expect("open chain");
+            let impacts = benilla_formats::load_weapon_impact_catalog(&mut chain).expect("impacts");
+            let mut rig = Rig::with(kits, []);
+            let world = &mut rig.world;
+            let voices = CreatureVoiceCatalog::from_rows(displays, rows);
+            world.insert_resource(CreatureVoices(voices));
+            world.insert_resource(WeaponImpacts(impacts));
+            world.init_resource::<crate::net::GuidIndex>();
+            let (tx, _rx) = crossbeam_channel::unbounded();
+            world.insert_resource(crate::net::NetCommands(tx));
+            let mut names = crate::names::NameCache::default();
+            for (entry, type_flags) in [(LOUD, crate::names::type_flags::MORE_AUDIBLE), (PLAIN, 0)]
+            {
+                let record = crate::names::CreatureRecord {
+                    type_flags,
+                    ..Default::default()
+                };
+                names.insert_creature(entry, Some(record));
+            }
+            world.insert_resource(names);
+            world.init_resource::<Messages<SwingMessage>>();
+            world.init_resource::<Messages<SwingImpact>>();
+            world.init_resource::<Messages<UnansweredHit>>();
+            world.init_resource::<Messages<SpellClang>>();
+            world.init_resource::<Messages<AnimSoundEvent>>();
+            let system = world.register_system(combat_sounds);
+            let units = (1..)
+                .zip(units)
+                .map(|(display, &(kind, entry))| {
+                    const OBJECT_FIELD_ENTRY: u16 = 3;
+                    let net = NetEntity {
+                        kind,
+                        display_id: Some(display),
+                        scale: 1.0,
+                    };
+                    let fields = [(OBJECT_FIELD_ENTRY, entry)];
+                    let store = crate::net::ObjectStore(
+                        benilla_protocol::messages::ObjectFields::from_pairs(&fields),
+                    );
+                    let unit = world.spawn((net, Transform::default(), store)).id();
+                    (unit, 900_000 + display, 910_000 + display)
+                })
+                .collect();
+            Self { rig, system, units }
+        }
+
+        fn swing(&self, attacker: Entity, victim: Option<Entity>) -> SwingMessage {
+            SwingMessage {
+                attacker,
+                victim,
+                hit_info: HITINFO_CRITICAL | HITINFO_AFFECTS_VICTIM,
+                victim_state: 1,
+                damage: 5,
+                blocked: 0,
+                displayed: true,
+                school: 1,
+                seq: 0,
+            }
+        }
+
+        fn heard(&mut self, kit: u32) -> bool {
+            self.rig.world.run_system(self.system).unwrap();
+            self.rig.out().channels.iter().any(|c| c.kit == kit)
+        }
+
+        /// Whether unit `i`'s exertion at a swing's start opened a channel.
+        fn exerts(&mut self, i: usize) -> bool {
+            let (unit, kit, _) = self.units[i];
+            let swing = self.swing(unit, None);
+            self.rig.world.write_message(swing);
+            self.heard(kit)
+        }
+
+        /// Whether unit `i`'s wound vocal at a hit's contact opened a channel.
+        fn cries(&mut self, i: usize) -> bool {
+            let (unit, _, kit) = self.units[i];
+            let attacker = self.rig.world.spawn_empty().id();
+            let swing = self.swing(attacker, Some(unit));
+            self.rig.world.write_message(SwingImpact {
+                swing,
+                text_only: false,
+                natural: None,
+                pos: None,
+            });
+            self.heard(kit)
+        }
+    }
+
+    /// `0x746b53`: exertion is on bus 15 for a `MORE_AUDIBLE` creature and 9 for another, each
+    /// holding one (`0x9f2268`).
+    #[test]
+    fn a_more_audible_creature_exerts_on_its_own_bus() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let unit = |entry| (EntityKind::Unit, entry);
+        let mut rig = Vocals::new(&data, &[PLAIN, PLAIN, LOUD, LOUD].map(unit));
+        assert!(rig.exerts(0));
+        assert!(!rig.exerts(1), "bus 9 is full");
+        assert!(rig.exerts(2), "bus 15");
+        assert!(!rig.exerts(3), "bus 15 is full");
+    }
+
+    /// `0x746b86`: a wound is on bus 16 for a `MORE_AUDIBLE` creature and 11 for another, each
+    /// holding two (`0x9f2268`).
+    #[test]
+    fn a_more_audible_creature_cries_on_its_own_bus() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let unit = |entry| (EntityKind::Unit, entry);
+        let units = [PLAIN, PLAIN, PLAIN, LOUD, LOUD, LOUD].map(unit);
+        let mut rig = Vocals::new(&data, &units);
+        assert!(rig.cries(0) && rig.cries(1));
+        assert!(!rig.cries(2), "bus 11 is full");
+        assert!(rig.cries(3) && rig.cries(4), "bus 16");
+        assert!(!rig.cries(5), "bus 16 is full");
+    }
+
+    /// Bus 12 is our own character's (`0x763234`), possessing or not; a creature we move takes its
+    /// template's (`0x746b30`).
+    #[test]
+    fn a_creature_we_move_cries_on_its_templates_bus() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let unit = |entry| (EntityKind::Unit, entry);
+        let mut units = [PLAIN, PLAIN, PLAIN, LOUD].map(unit).to_vec();
+        units.push((EntityKind::Player, 0));
+        let mut rig = Vocals::new(&data, &units);
+        for moved in [2, 3] {
+            let body = rig.units[moved].0;
+            rig.rig
+                .world
+                .entity_mut(body)
+                .insert((Embodied, ActiveMover));
+        }
+        let me = rig.units[4].0;
+        rig.rig.world.entity_mut(me).insert(SelfPlayer);
+        assert!(rig.cries(0) && rig.cries(1));
+        assert!(!rig.cries(2), "on bus 11 with the rest");
+        assert!(rig.cries(3), "bus 16");
+        assert!(rig.cries(4), "our own, bus 12");
     }
 }

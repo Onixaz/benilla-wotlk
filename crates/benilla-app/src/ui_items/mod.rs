@@ -721,44 +721,57 @@ pub(crate) fn find_item(
     })
 }
 
-/// The use spell of an item an action slot names (`0x5a89b0`): the template's first on-use
-/// block's (`0x706b90`), else the use enchant's on the worn copy [`enchant_copy`] picks; 0 with
-/// neither, or with no template.
+/// The worn copy an item is read through when its template names no on-use spell (`0x5a86b0`):
+/// none when the cached template, looked up with no ask (`0x706b90`), has a block with a spell
+/// and trigger 0; else the first copy in equipment slots 0-18 that has a use spell and charges
+/// left (mode `0xa1`: `0x7547cd`-`0x754800`, [`crate::items::object_use_spell`] and
+/// [`crate::items::object_charges_left`] both nonzero), then the first in any state (mode
+/// `0x81`). An uncached template searches too.
+pub(crate) fn worn_use_copy<'o>(
+    store: &ObjectFields,
+    objects: &'o Objects,
+    items: &Items,
+    enchants: Option<&crate::items::Enchants>,
+    entry: u32,
+) -> Option<&'o ObjectFields> {
+    let template = items.template_cached(entry);
+    if template.is_some_and(|t| t.spells.iter().any(|s| s.trigger == 0 && s.spell_id != 0)) {
+        return None;
+    }
+    let find = |charged: bool| {
+        walk_inventory(
+            store,
+            objects,
+            InventoryScope::EQUIPMENT_ONLY,
+            |_, _, guid| {
+                let f = objects.object(guid)?;
+                let take = f.object_entry() == Some(entry)
+                    && (!charged
+                        || (crate::items::object_use_spell(f, template, enchants) != 0
+                            && crate::items::object_charges_left(f, template, enchants) != 0));
+                take.then_some(f)
+            },
+        )
+    };
+    find(true).or_else(|| find(false))
+}
+
+/// The use spell of an item an action slot names (`0x5a89b0`): the cached template's first on-use
+/// block's (`0x706b90`), else the use enchant's on the worn copy [`worn_use_copy`] picks; 0 with
+/// neither.
 pub(crate) fn slot_use_spell(
     me: Option<&ObjectFields>,
     objects: &Objects,
-    template: Option<&ItemInfo>,
+    items: &Items,
     enchants: Option<&crate::items::Enchants>,
     entry: u32,
 ) -> u32 {
+    let template = items.template_cached(entry);
     if let Some(u) = template.and_then(|t| t.use_spell) {
         return u.spell_id;
     }
-    me.and_then(|me| enchant_copy(me, objects, template, enchants, entry))
+    me.and_then(|me| worn_use_copy(me, objects, items, enchants, entry))
         .map_or(0, |f| crate::items::object_use_spell(f, template, enchants))
-}
-
-/// The copy an item with no use spell is read through (`0x5a86b0`), in equipment slots 0-18 in
-/// any state: the first with a use spell and charges left (mask `0xa1`), else the first (`0x81`).
-pub(crate) fn enchant_copy<'a>(
-    me: &ObjectFields,
-    objects: &'a Objects,
-    template: Option<&ItemInfo>,
-    enchants: Option<&crate::items::Enchants>,
-    entry: u32,
-) -> Option<&'a ObjectFields> {
-    let worn = || {
-        collect_inventory(me, objects, InventoryScope::EQUIPMENT_ONLY)
-            .into_iter()
-            .filter_map(|(_, _, guid)| objects.object(guid))
-            .filter(move |f| f.object_entry() == Some(entry))
-    };
-    worn()
-        .find(|f| {
-            crate::items::object_use_spell(f, template, enchants) != 0
-                && crate::items::object_charges_left(f, template, enchants) != 0
-        })
-        .or_else(|| worn().next())
 }
 
 /// Every occupied slot `scope` reaches, in the walker's order, for a predicate judged afterwards
@@ -891,8 +904,8 @@ pub(crate) struct ItemUse {
     /// The template entry: the cooldown store keys item records on `(use_spell, entry)` (the
     /// client's `[eax+8]==spellId && [eax+0xc]==itemID`).
     pub(crate) entry: u32,
-    /// The ON_USE spell, as the reference's on-use lookup answers it: the first block with
-    /// `SpellId != 0` and `SpellTrigger == 0`.
+    /// The template's on-use spell, the first block with `SpellId != 0` and `SpellTrigger == 0`;
+    /// [`send_item_use`] puts the item's use enchant's in where there is none.
     pub(crate) use_spell: Option<u32>,
     /// The GameObject a key is used on, the item use's target argument.
     pub(crate) on_object: Option<u64>,
@@ -919,11 +932,16 @@ impl UseRefusal for benilla_ui::script::UiScript {
 }
 
 /// Whether the item use, on an arena map, refuses `t` (`0x708e42`-`0x708e86`): unless its flags
-/// carry `0x200000`, a quest item (bonding 4), flag `0x4000000`, its first on-use block's charges
-/// below 0 (`0x706f40`), or that block's cooldown or category cooldown past 15 minutes
-/// (`0x707e90`), compared signed as `IsUsableItem`'s arena leg compares them. The use enchant's
-/// charges and cooldowns are not built.
-pub(crate) fn refused_in_arena(t: &ItemInfo) -> bool {
+/// carry `0x200000`, a quest item (bonding 4), flag `0x4000000`, the item's base charges below 0
+/// (`0x706f40`), or its cooldown or category cooldown past 15 minutes (`0x707e90`), compared signed
+/// as `IsUsableItem`'s arena leg compares them. Both are read off the item `fields`, a use enchant's
+/// ahead of the template's first on-use block's.
+pub(crate) fn refused_in_arena(
+    t: &ItemInfo,
+    fields: &ObjectFields,
+    enchants: Option<&crate::items::Enchants>,
+    spells: Option<&benilla_formats::SpellCatalog>,
+) -> bool {
     const ARENA_USABLE: u32 = 0x0020_0000;
     const NOT_IN_ARENA: u32 = 0x0400_0000;
     const BIND_QUEST: u32 = 4;
@@ -931,14 +949,9 @@ pub(crate) fn refused_in_arena(t: &ItemInfo) -> bool {
     if t.flags & ARENA_USABLE != 0 {
         return false;
     }
-    let charges = t
-        .spells
-        .iter()
-        .find(|s| s.trigger == 0)
-        .map_or(0, |s| s.charges);
-    let (cooldown, category) = t
-        .use_spell
-        .map_or((0, 0), |u| (u.cooldown_ms, u.category_cooldown_ms));
+    let charges = crate::items::object_base_charges(fields, Some(t), enchants);
+    let (cooldown, category) =
+        crate::items::object_use_cooldowns(fields, Some(t), enchants, spells);
     t.bonding == BIND_QUEST
         || t.flags & NOT_IN_ARENA != 0
         || charges < 0
@@ -1004,7 +1017,7 @@ pub(crate) enum ItemUseRoute {
     ToggleCancel(u32),
     /// The cast tail: the whole ladder.
     Cast(u32),
-    /// No ON_USE block: the cast attempt gets spell id 0, whose record is null, and bails with
+    /// No use spell, the template's or an enchant's: the cast attempt gets spell id 0, whose record is null, and bails with
     /// nothing sent.
     Nothing,
     /// The charter arm, rung 9 (template `Flags & 0x2000`), whose sole caller, sends
@@ -1059,19 +1072,24 @@ pub(crate) fn item_use_route(
 ///
 /// Returns whether anything left for the server.
 pub(crate) fn send_item_use(
-    it: ItemUse,
+    mut it: ItemUse,
     ctx: &crate::spell::cast_target::CastContext,
     ladder: &mut crate::spell::CastLadder,
     ui: &mut crate::ui_script::live::UiEvents,
     gate: &mut crate::ui_bind_confirm::BindGate,
     suppress: bool,
 ) -> bool {
+    let enchants = ladder.trade_window.1.as_deref();
+    let fields = it.guid.and_then(|guid| ladder.objects.object(guid));
+    // The item's own use spell (`0x708ca4`, `0x709104`), its use enchant's with no template one.
+    if let (None, Some(f)) = (it.use_spell, fields) {
+        let template = ladder.items.template_cached(it.entry);
+        it.use_spell =
+            Some(crate::items::object_use_spell(f, template, enchants)).filter(|&spell| spell != 0);
+    }
     // A quest-starter offers its quest ahead of the requirement check; every other use is refused
     // with nothing sent.
-    let enchant_skill = it
-        .guid
-        .and_then(|guid| ladder.objects.object(guid))
-        .and_then(|f| crate::items::use_enchant_skill(f, ladder.trade_window.1.as_deref()));
+    let enchant_skill = fields.and_then(|f| crate::items::use_enchant_skill(f, enchants));
     // The arena refusal runs after the quest-starter arm and before the requirement check
     // (`0x708e23`-`0x708e88`); the record is read with no callback (`0x708c5e`).
     if it.start_quest == 0
@@ -1079,7 +1097,11 @@ pub(crate) fn send_item_use(
         && ladder
             .items
             .template_cached(it.entry)
-            .is_some_and(refused_in_arena)
+            .zip(fields)
+            .is_some_and(|(t, f)| {
+                let spells = ladder.spells.as_deref().map(|s| &s.catalog);
+                refused_in_arena(t, f, enchants, spells)
+            })
     {
         debug!("ui_items: item {} use refused in an arena", it.entry);
         ladder
@@ -1157,7 +1179,7 @@ pub(crate) fn send_item_use(
         }
         ItemUseRoute::Nothing => {
             debug!(
-                "ui_items: the item at wire {}/{} has no ON_USE block — nothing sent (the cast attempt's null-rec bail)",
+                "ui_items: the item at wire {}/{} has no use spell — nothing sent (the cast attempt's null-rec bail)",
                 it.bag_index, it.slot
             );
             false
@@ -2449,34 +2471,67 @@ mod carry_tests {
             });
             t
         };
+        let bare = ObjectFields::default();
+        let refused = |t: &ItemInfo| super::refused_in_arena(t, &bare, None, None);
         let plain = with_use(0, 120_000, 0);
-        assert!(!super::refused_in_arena(&plain));
-        assert!(!super::refused_in_arena(&crate::items::test_template(
-            "No use"
-        )));
+        assert!(!refused(&plain));
+        assert!(!refused(&crate::items::test_template("No use")));
         let quest = ItemInfo {
             bonding: 4,
             ..plain.clone()
         };
-        assert!(super::refused_in_arena(&quest));
+        assert!(refused(&quest));
         let flagged = ItemInfo {
             flags: 0x0400_0000,
             ..plain.clone()
         };
-        assert!(super::refused_in_arena(&flagged));
-        assert!(super::refused_in_arena(&with_use(-1, 0, 0)));
-        assert!(!super::refused_in_arena(&with_use(3, 0, 0)));
-        assert!(!super::refused_in_arena(&with_use(0, 900_000, 0)));
-        assert!(super::refused_in_arena(&with_use(0, 900_001, 0)));
-        assert!(!super::refused_in_arena(&with_use(0, 0, 900_000)));
-        assert!(super::refused_in_arena(&with_use(0, 0, 900_001)));
+        assert!(refused(&flagged));
+        assert!(refused(&with_use(-1, 0, 0)));
+        assert!(!refused(&with_use(3, 0, 0)));
+        assert!(!refused(&with_use(0, 900_000, 0)));
+        assert!(refused(&with_use(0, 900_001, 0)));
+        assert!(!refused(&with_use(0, 0, 900_000)));
+        assert!(refused(&with_use(0, 0, 900_001)));
         // The exempt flag passes every arm (`0x708e42`).
         for t in [quest, flagged, with_use(-1, 900_001, 900_001)] {
             let exempt = ItemInfo {
                 flags: t.flags | 0x0020_0000,
                 ..t
             };
-            assert!(!super::refused_in_arena(&exempt));
+            assert!(!refused(&exempt));
+        }
+        // A use enchant's row charges and its spell's cooldowns, of an item with no on-use block.
+        let bare = crate::items::test_template("Gloves");
+        let fields = ObjectFields::from_pairs(&[(FIELD_ITEM_ENCHANTMENT_1_1, 3603)]);
+        for (charges, cooldown, category, want) in [
+            (0, 900_000, 900_000, false),
+            (-1_i32, 0, 0, true),
+            (0, 900_001, 0, true),
+            (0, 0, 900_001, true),
+        ] {
+            let mut effects = [benilla_formats::EnchantEffect::default(); 3];
+            effects[0].kind = 7;
+            effects[0].arg = 54757;
+            let rows = benilla_formats::EnchantCatalog::from_rows(
+                Default::default(),
+                Default::default(),
+                Default::default(),
+            );
+            let enchants = crate::items::Enchants(
+                rows.with_row(3603, charges as u32, effects),
+                Default::default(),
+            );
+            let rocket = benilla_formats::SpellDisplay {
+                recovery_ms: cooldown,
+                category_recovery_ms: category,
+                ..Default::default()
+            };
+            let spells = benilla_formats::SpellCatalog::from_displays([(54757, rocket)].into());
+            assert_eq!(
+                super::refused_in_arena(&bare, &fields, Some(&enchants), Some(&spells)),
+                want,
+                "{charges} {cooldown} {category}"
+            );
         }
     }
 

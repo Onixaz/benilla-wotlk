@@ -12,12 +12,14 @@
 
 use bevy::prelude::*;
 
+use crate::entities::mount::MountChild;
 use crate::net::{Guid, GuidIndex, ObjectStore, SelfGuid};
 use crate::transport::TransportRider;
 
 use benilla_formats::VehicleSeatRec;
 use benilla_protocol::SessionEvent;
 
+use super::ride::anim_model;
 use super::transit::skips_motion;
 use super::{Vehicle, VehicleTables};
 
@@ -284,6 +286,8 @@ pub(crate) struct TransitWait {
     /// The fixed wait's end, or `None` to wait for the grab event / vehicle's anim.
     until_s: Option<f64>,
     vehicle: Entity,
+    /// The model told to play it ([`anim_model`]).
+    model: Entity,
     /// The seat its grab or throw event names (`0x747930`, `0x7481e0`).
     seat: u8,
     /// An enter listens for the grab event, an exit for the throw (the passenger's flag `0x100`).
@@ -303,6 +307,7 @@ impl TransitWait {
             start_s: f64::INFINITY,
             until_s: None,
             vehicle,
+            model: vehicle,
             seat: 0,
             entering: false,
             key_bone: None,
@@ -321,6 +326,8 @@ const SEAT_FLAG_B_FACES_ENTERING: u32 = 0x80_0000;
 pub(crate) struct ForcedFacing {
     pub(crate) passenger: u64,
     anim: u16,
+    /// As [`TransitWait`]'s.
+    model: Entity,
     /// As [`TransitWait`]'s: a key-bone slot, or `None` for the whole model.
     key_bone: Option<u8>,
     start_s: f64,
@@ -333,6 +340,7 @@ impl ForcedFacing {
         Self {
             passenger,
             anim: 0,
+            model: Entity::PLACEHOLDER,
             key_bone: None,
             start_s: 0.0,
         }
@@ -1007,15 +1015,17 @@ pub(crate) fn hold_move(
         return true;
     };
     let now = now_s(world);
+    let model = anim_model(vehicle, world.get::<MountChild>(vehicle));
     debug!(
-        "vehicle: a move of {unit} waits for its vehicle's anim {anim} (bone {key_bone:?}, fixed \
-         {fixed:?}) at {now:.3} s"
+        "vehicle: a move of {unit} waits for its vehicle's anim {anim} on {model} (bone \
+         {key_bone:?}, fixed {fixed:?}) at {now:.3} s"
     );
     let _ = world.run_system_cached_with(play_vehicle_anim, (vehicle, anim, key_bone));
     if let Some(passenger) = world.get::<Guid>(unit).map(|g| g.0).filter(|_| faces) {
         world.entity_mut(vehicle).insert(ForcedFacing {
             passenger,
             anim,
+            model,
             key_bone,
             start_s: now,
         });
@@ -1035,6 +1045,7 @@ pub(crate) fn hold_move(
         start_s: now,
         until_s: fixed.map(|f| now + f64::from(f)),
         vehicle,
+        model,
         seat: slot,
         entering,
         key_bone,
@@ -1066,7 +1077,8 @@ fn seat_anim_ahead(
     let flags2 = world.get::<super::aim::MoveFlags2>(unit).map_or(0, |f| f.0);
     let wait = vehicle_wait(row, entering, flags2)?;
     let vehicle = held_unit(world, side.vehicle)?;
-    world.get::<benilla_assets::ModelAnimations>(vehicle)?;
+    let model = anim_model(vehicle, world.get::<MountChild>(vehicle));
+    world.get::<benilla_assets::ModelAnimations>(model)?;
     let faces = entering && row.flags_b & SEAT_FLAG_B_FACES_ENTERING != 0;
     Some((vehicle, side.seat, entering, wait, faces))
 }
@@ -1190,15 +1202,15 @@ fn facings_over(
     held.iter()
         .filter(|&(e, f)| {
             let waited = now - f.start_s;
-            waits.anim_over(e, f.key_bone, waited, now)
-                || waits.anim_replaced(e, f.anim, f.key_bone, waited, now)
+            waits.anim_over(e, f.model, f.key_bone, waited, now)
+                || waits.anim_replaced(f.model, f.anim, f.key_bone, waited, now)
         })
         .map(|(e, _)| e)
         .collect()
 }
 
 /// The vehicle-anim wait's reads and its play: who waits, the vehicle's animation state, grab
-/// events, and the one-shot that plays the seat anim on the vehicle.
+/// events, and the one-shot that plays the seat anim on the vehicle's model ([`anim_model`]).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct VehicleWaits<'w, 's> {
     anims: Query<
@@ -1210,7 +1222,9 @@ pub(super) struct VehicleWaits<'w, 's> {
             &'static benilla_assets::ModelAnimations,
         ),
     >,
-    /// The vehicles whose model queues the anim until it loads.
+    /// The mounted vehicles' mounts.
+    mounts: Query<'w, 's, &'static MountChild>,
+    /// The models that queue the anim until they load.
     loading: Query<'w, 's, (), With<crate::creature_anim::LoadSeat>>,
     anim_data: Option<Res<'w, crate::creature_anim::AnimData>>,
     anim_events: Option<MessageReader<'w, 's, crate::creature_anim::AnimSoundEvent>>,
@@ -1221,12 +1235,17 @@ pub(super) struct VehicleWaits<'w, 's> {
 }
 
 impl VehicleWaits<'_, '_> {
+    fn model(&self, vehicle: Entity) -> Entity {
+        anim_model(vehicle, self.mounts.get(vehicle).ok())
+    }
+
     /// Play the seat's anim on the vehicle (`0x756f80`): on `key_bone`'s subtree when in `0..35`
     /// (excluding 26), else on the whole model.
     fn play(&mut self, commands: &mut Commands, vehicle: Entity, anim: u16, key_bone: Option<u8>) {
+        let model = self.model(vehicle);
         if let Some(kb) = key_bone {
             let catalog = self.anim_data.as_deref().map(|d| &d.0);
-            if let Ok((_, _, anims)) = self.anims.get(vehicle) {
+            if let Ok((_, _, anims)) = self.anims.get(model) {
                 if let Some(bone) = anims.pose.key_bone(kb) {
                     if let Some(clip) =
                         crate::creature_anim::resolved_clip_index(anims, anim, catalog)
@@ -1243,7 +1262,7 @@ impl VehicleWaits<'_, '_> {
         let seq = self.seq.as_mut().map_or(0, |s| s.next());
         if let Some(out) = self.out.as_mut() {
             out.write(crate::creature_anim::EmoteAnim {
-                entity: vehicle,
+                entity: model,
                 anim_id: anim,
                 seq,
                 via_player: false,
@@ -1266,19 +1285,30 @@ impl VehicleWaits<'_, '_> {
         }
         if events
             .iter()
-            .any(|&(e, ident)| e == w.vehicle && is_wait_event(ident, w.entering, w.seat))
+            .any(|&(e, ident)| e == w.model && is_wait_event(ident, w.entering, w.seat))
         {
             return true;
         }
-        self.anim_over(w.vehicle, w.key_bone, waited, now)
+        self.anim_over(w.vehicle, w.model, w.key_bone, waited, now)
     }
 
-    /// The seat anim `vehicle` was told to play `waited` seconds ago, on `key_bone`'s subtree or
-    /// the whole model, has ended.
-    fn anim_over(&self, vehicle: Entity, key_bone: Option<u8>, waited: f64, now: f64) -> bool {
+    /// The seat anim `model` was told to play for `vehicle` `waited` seconds ago, on `key_bone`'s
+    /// subtree or the whole model, has ended.
+    fn anim_over(
+        &self,
+        vehicle: Entity,
+        model: Entity,
+        key_bone: Option<u8>,
+        waited: f64,
+        now: f64,
+    ) -> bool {
+        // A change of mount model ends every seat anim (`0x717910` -> `0x7578d0`).
+        if self.model(vehicle) != model {
+            return true;
+        }
         let now_ms = self.now_ms(now);
         if let Some(kb) = key_bone {
-            let Ok((_, player, anims)) = self.anims.get(vehicle) else {
+            let Ok((_, player, anims)) = self.anims.get(model) else {
                 return waited > 0.1;
             };
             let Some(bone) = anims.pose.key_bone(kb) else {
@@ -1296,24 +1326,24 @@ impl VehicleWaits<'_, '_> {
             return window_ended;
         }
         let catalog = self.anim_data.as_deref().map(|d| &d.0);
-        let live = self.anims.get(vehicle).is_ok_and(|(drv, player, anims)| {
+        let live = self.anims.get(model).is_ok_and(|(drv, player, anims)| {
             crate::creature_anim::oneshot_is_live(drv, player, anims, catalog, now_ms)
         });
         // The play lands a frame after it is sent, or as the model loads.
-        !live && !self.loading.contains(vehicle) && waited > 0.1
+        !live && !self.loading.contains(model) && waited > 0.1
     }
 
     /// Another anim has taken the place of the seat anim `anim`, whose cut is an end to the vehicle
     /// too (`0x73c090`).
     fn anim_replaced(
         &self,
-        vehicle: Entity,
+        model: Entity,
         anim: u16,
         key_bone: Option<u8>,
         waited: f64,
         now: f64,
     ) -> bool {
-        let Ok((drv, player, anims)) = self.anims.get(vehicle) else {
+        let Ok((drv, player, anims)) = self.anims.get(model) else {
             return false;
         };
         let catalog = self.anim_data.as_deref().map(|d| &d.0);
@@ -1326,7 +1356,7 @@ impl VehicleWaits<'_, '_> {
         let live =
             crate::creature_anim::live_oneshot_id(drv, player, anims, catalog, self.now_ms(now));
         // As in `anim_over`, what ran before the play may still be there.
-        live.is_some_and(|id| id != anim) && !self.loading.contains(vehicle) && waited > 0.1
+        live.is_some_and(|id| id != anim) && !self.loading.contains(model) && waited > 0.1
     }
 
     fn now_ms(&self, now: f64) -> i64 {
@@ -2730,6 +2760,167 @@ mod tests {
         assert_eq!(forced(&w, cart), Some(ME));
         at(&mut w, 200);
         assert_eq!(forced(&w, cart), None);
+    }
+
+    /// Gives `vehicle` a mount with a model of its own, as its body has.
+    fn mount(w: &mut World, vehicle: Entity) -> Entity {
+        let anims = w.get::<benilla_assets::ModelAnimations>(vehicle).unwrap();
+        let anims = benilla_assets::ModelAnimations {
+            clips: anims.clips.clone(),
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: anims.pose.clone(),
+        };
+        let mount = w
+            .spawn((
+                crate::creature_anim::AnimDriver::default(),
+                benilla_world::rig_anim::AnimPlayer::default(),
+                anims,
+            ))
+            .id();
+        w.entity_mut(vehicle).insert(MountChild(mount));
+        mount
+    }
+
+    /// A vehicle's enter and exit anims play on its mount's model while it has one, else on its
+    /// body's (`0x756f8b` -> `0x6e6f80`).
+    #[test]
+    fn a_seat_anim_plays_on_the_mounts_model_before_the_bodys() {
+        use crate::creature_anim::EmoteAnim;
+        use benilla_world::rig_anim::AnimPlayer;
+        for (mounted, whole, entering) in [
+            (true, false, true),
+            (true, false, false),
+            (true, true, true),
+            (true, true, false),
+            (false, false, true),
+            (false, false, false),
+            (false, true, true),
+            (false, true, false),
+        ] {
+            let told = format!("mounted {mounted}, whole {whole}, entering {entering}");
+            let (mut w, me, cart) = boarding_world(0);
+            w.init_resource::<Messages<EmoteAnim>>();
+            let bone = if whole { -1 } else { 4 };
+            seat_row(&mut w, |seat| {
+                seat.flags |= 0x8_0000;
+                seat.vehicle_anims = [112, 113, -1];
+                seat.vehicle_anim_bones = [bone, bone, -1];
+            });
+            let (model, other) = if mounted {
+                (mount(&mut w, cart), Some(cart))
+            } else {
+                (cart, None)
+            };
+            let (transport, seat) = if entering {
+                (Some(CART), 0)
+            } else {
+                w.entity_mut(me).insert(rider(CART, 0));
+                frame(&mut w);
+                (None, -1)
+            };
+            assert!(
+                hold_move(&mut w, me, transport, seat, &SessionEvent::ObjectUpdateEnd),
+                "{told}"
+            );
+            let played: Vec<Entity> = w
+                .resource_mut::<Messages<EmoteAnim>>()
+                .drain()
+                .map(|e| e.entity)
+                .collect();
+            let on_bone =
+                |w: &World, e: Entity| w.get::<AnimPlayer>(e).is_some_and(|p| p.bone(1).is_some());
+            assert_eq!(
+                played,
+                if whole { vec![model] } else { Vec::new() },
+                "{told}"
+            );
+            assert_eq!(on_bone(&w, model), !whole, "{told}");
+            assert!(!other.is_some_and(|e| on_bone(&w, e)), "{told}");
+        }
+    }
+
+    /// The held move waits for the mount's anim and its events, not the body's (`0x73c140`,
+    /// `0x73d69a`).
+    #[test]
+    fn a_mounted_vehicles_wait_follows_its_mounts_model() {
+        use crate::creature_anim::{AnimDriver, AnimSoundEvent};
+        use benilla_world::rig_anim::{AnimClock, AnimPlayer};
+        let (mut w, me, cart) = boarding_world(0x80_0000);
+        seat_row(&mut w, |seat| seat.vehicle_anim_bones = [-1; 3]);
+        w.init_resource::<Messages<AnimSoundEvent>>();
+        let model = mount(&mut w, cart);
+        assert!(board(&mut w, me));
+        let data = w
+            .get::<benilla_assets::ModelAnimations>(model)
+            .unwrap()
+            .clips[0]
+            .clone();
+        w.get_mut::<AnimPlayer>(model)
+            .unwrap()
+            .play_vehicle_key_bone(0, 0, &data, &AnimClock::default());
+        w.entity_mut(model)
+            .insert(AnimDriver::in_one_shot(data.anim_id));
+        let grab = |w: &mut World, entity| {
+            w.write_message(AnimSoundEvent {
+                entity,
+                ident: *b"$VG0",
+                data: 0,
+                anim_id: 0,
+                pos: None,
+                effect: None,
+            });
+        };
+        grab(&mut w, cart);
+        at(&mut w, 500);
+        assert!(w.entity(me).contains::<TransitWait>());
+        assert_eq!(forced(&w, cart), Some(ME));
+        grab(&mut w, model);
+        at(&mut w, 516);
+        assert!(!w.entity(me).contains::<TransitWait>(), "its grab");
+        at(&mut w, 1100);
+        assert_eq!(forced(&w, cart), None, "its end");
+    }
+
+    /// A change of the mount's model ends the seat anims on it (`0x717910` -> `0x7578d0`): the held
+    /// move runs and the forced facing goes, whatever the body plays.
+    #[test]
+    fn a_mount_gone_mid_anim_frees_the_passenger() {
+        use crate::creature_anim::AnimDriver;
+        use benilla_world::rig_anim::{AnimClock, AnimPlayer};
+        for whole in [false, true] {
+            let (mut w, me, cart) = boarding_world(0x80_0000);
+            if whole {
+                seat_row(&mut w, |seat| seat.vehicle_anim_bones = [-1; 3]);
+            }
+            let model = mount(&mut w, cart);
+            assert!(board(&mut w, me));
+            // Both models play, so only the change of model can end the wait.
+            let data = w
+                .get::<benilla_assets::ModelAnimations>(cart)
+                .unwrap()
+                .clips[0]
+                .clone();
+            for e in [cart, model] {
+                w.get_mut::<AnimPlayer>(e).unwrap().play_vehicle_key_bone(
+                    0,
+                    0,
+                    &data,
+                    &AnimClock::default(),
+                );
+                w.entity_mut(e)
+                    .insert(AnimDriver::in_one_shot(data.anim_id));
+            }
+            at(&mut w, 200);
+            assert!(w.entity(me).contains::<TransitWait>(), "whole {whole}");
+            w.despawn(model);
+            w.entity_mut(cart).remove::<MountChild>();
+            at(&mut w, 216);
+            assert!(!w.entity(me).contains::<TransitWait>(), "whole {whole}");
+            assert_eq!(forced(&w, cart), None, "whole {whole}");
+        }
     }
 
     /// A transport without a vehicle record seats nobody (`0x74b810`).

@@ -11,6 +11,7 @@ mod base_refusals;
 mod held_props;
 mod loot_get_up;
 mod move_events;
+mod posed_pick;
 
 use super::super::{
     move_flags, AnimData, AnimDriver, CastHold, EmoteAnim, Engaged, FallStart, MovementState,
@@ -8098,6 +8099,29 @@ fn a_vehicle_outranks_while_its_cast_or_seat_anim_plays() {
         }
         assert!(!outrank(&mut app), "{flags:#x}, seat {seat}: ended");
     }
+}
+
+/// A mounted vehicle's seat anim plays on its mount, and its own anims outrank meanwhile: the mark
+/// is the unit's, whichever model plays (`0x756fee`, `0x7571c0`).
+#[test]
+fn a_mounted_vehicle_outranks_while_its_mounts_seat_anim_plays() {
+    let mut app = app();
+    let unit = thrower(&mut app, 0);
+    let mount = thrower(&mut app, 0);
+    app.world_mut()
+        .entity_mut(unit)
+        .insert(crate::entities::mount::MountChild(mount));
+    let asked = move |vehicles: super::VehicleAnims| vehicles.outrank(unit);
+    let asked = app.world_mut().register_system(asked);
+    let outrank = |app: &mut App| app.world_mut().run_system(asked).unwrap();
+    assert!(!outrank(&mut app), "before its play");
+    throw(&mut app, mount, super::super::AnimPlayFlags::SEAT);
+    advance(&mut app, 100);
+    assert!(outrank(&mut app));
+    for _ in 0..16 {
+        advance(&mut app, 100);
+    }
+    assert!(!outrank(&mut app), "ended");
 }
 
 /// Without the vehicle flag, or without a cast kit's play, movement cuts the throw at once.

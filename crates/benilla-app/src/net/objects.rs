@@ -1111,6 +1111,7 @@ fn on_unit_move(In(ev): In<SessionEvent>, mut sc: Scene) {
                 jump,
                 transport,
                 verb,
+                speed: None,
                 flags2,
                 spline_elevation,
             },
@@ -1900,7 +1901,10 @@ fn on_speed(
             speed,
             from_spline,
         } => {
-            speed_changed(guid, kind, speed, &sc.index, &mut sc.speeds);
+            // A move speed whose relay is queued waits there with it (`0x6eda3a`).
+            if from_spline || !queue_speed(guid, kind, speed, &sc.index, &mut sc.remote) {
+                speed_changed(guid, kind, speed, &sc.index, &mut sc.speeds);
+            }
             // A spline speed re-picks any unit (`0x740b73`); a move speed's relay raises its own.
             if from_spline {
                 if let Some(&e) = sc.index.0.get(&guid) {
@@ -3484,15 +3488,18 @@ fn own_flags_watch(sc: &mut Scene, guid: u64, mut merged: Merged) {
     if merged.pvp_byte_set {
         crate::tutorial::queue_trigger(&mut sc.ui, crate::tutorial::id::PVP_COMBAT);
     }
-    if let Some(form) = merged.form {
+    if let Some((old_form, form)) = merged.form {
         sc.ui
             .world(move |world| crate::ui_bank::form_entered(world, form));
         // The form watch (`0x6da130`): a form entered with nothing tracked casts the first tracking
-        // spell the form admits, then the usable update, the selection update (`0x6da389`), the
-        // form's preset bar and the bonus update (`0x6da38e`) and `UPDATE_SHAPESHIFT_FORM`.
+        // spell the form admits, or a druid form left sounds (`0x6da377`), then the usable update,
+        // the selection update (`0x6da389`), the form's preset bar and the bonus update
+        // (`0x6da38e`) and `UPDATE_SHAPESHIFT_FORM`.
         if form != 0 {
             sc.ui.world(move |world| track_in_form(world, form));
         }
+        sc.ui
+            .world(move |world| crate::sound::form_moved(world, old_form, form));
         sc.ui.world(crate::ui_action::usable_cache::step(
             crate::ui_action::usable_cache::Pass::Full,
         ));
@@ -4483,7 +4490,7 @@ fn merge_into(
             && e.unit_field(benilla_protocol::field::FIELD_UNIT_BYTES_2)
             && (e.old ^ e.new) >> 24 != 0
         {
-            merged.form = Some((e.new >> 24) as u8);
+            merged.form = Some(((e.old >> 24) as u8, (e.new >> 24) as u8));
         }
         merged.usable_updates += usable_updates(&e, own);
         merged.override_moved |= own
@@ -4693,7 +4700,7 @@ struct Merged {
     /// Our own PvP byte (`UNIT_FIELD_BYTES_2` byte 1) moved with its `0x1` bit set (`0x724dcd`).
     pvp_byte_set: bool,
     /// Our own shapeshift form byte, when it moved.
-    form: Option<u8>,
+    form: Option<(u8, u8)>,
     /// Our own unit watches' events, by field (`0x60c240`).
     signals: Vec<(u16, &'static str)>,
     /// The first field of each script watch that fired, so a ranged watch fires once.
@@ -4982,7 +4989,12 @@ fn set_speed(
     let Some(mut s) = index.0.get(&guid).and_then(|&e| speeds.get_mut(e).ok()) else {
         return false;
     };
-    let s = &mut s.0;
+    put_speed(&mut s.0, kind, speed);
+    true
+}
+
+/// One slot of a speed set.
+pub(in crate::net) fn put_speed(s: &mut MoveSpeeds, kind: SpeedKind, speed: f32) {
     match kind {
         // `0x98a550` (forced `0x6edd10`, relayed `0x6eddc0`)
         SpeedKind::Walk => s.walk = speed,
@@ -5003,6 +5015,26 @@ fn set_speed(
         // `0x989e80` (forced `0x6ee2b0`, relayed `0x6ee360`)
         SpeedKind::PitchRate => s.pitch_rate = speed,
     }
+}
+
+/// Hands a move speed to its relay, just queued ahead of it; `false` with none queued, which
+/// leaves the speed to be written at receipt.
+fn queue_speed(
+    guid: u64,
+    kind: SpeedKind,
+    speed: f32,
+    index: &GuidIndex,
+    remote: &mut Query<&mut RemoteMotion>,
+) -> bool {
+    let Some(mut rm) = index.0.get(&guid).and_then(|&e| remote.get_mut(e).ok()) else {
+        return false;
+    };
+    let verb = benilla_protocol::RelayVerb::Value(Some(kind));
+    let queued = rm.pending.back_mut().map(|p| &mut p.mv);
+    let Some(mv) = queued.filter(|mv| mv.verb == verb && mv.speed.is_none()) else {
+        return false;
+    };
+    mv.speed = Some(speed);
     true
 }
 

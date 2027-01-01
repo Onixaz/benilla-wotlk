@@ -1175,14 +1175,20 @@ fn cast_pet_action_attack_sounds_a_new_selection_it_does_not_hold() {
             .count();
         (selection, kits, orders)
     };
-    let select = vec![r#"KitName("igCharacterSelect")"#.to_string()];
+    // The press's own click follows (`0x5d68e8`).
+    let click = r#"KitName("GAMEABILITYACTIVATE")"#.to_string();
+    let select = vec![r#"KitName("igCharacterSelect")"#.to_string(), click.clone()];
     let nobody = Some(u64::MAX - 1);
     let at_focus = "CastPetAction(3, 'focus')";
     assert_eq!(heard(at_focus), (nobody, select, 0));
-    assert_eq!(heard(at_focus), (nobody, Vec::new(), 0), "already selected");
+    assert_eq!(
+        heard(at_focus),
+        (nobody, vec![click.clone()], 0),
+        "already selected"
+    );
     let (selection, kits, _) = heard("CastPetAction(3, 'mouseover')");
     assert_eq!(selection, Some(NAMED));
-    assert!(kits.is_empty(), "a held unit: {kits:?}");
+    assert_eq!(kits, [click], "a held unit");
 }
 
 /// The Attack slot at a friendly unit goes at the selection the pick leaves (`0x72c11f`-`0x72c13e`), also when that is refused and the pet already attacks (`0x5d451e`).

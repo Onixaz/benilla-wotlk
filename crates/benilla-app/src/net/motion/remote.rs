@@ -287,6 +287,46 @@ fn relayed_verb(b: &mut MoveBlock, verb: RelayVerb, repick: &mut Repicks) -> boo
     true
 }
 
+/// A queued speed relay's speed into the block, through its change (`0x98a0b0` and siblings).
+fn write_speed(b: &mut MoveBlock, mv: &RelayMove) {
+    use benilla_movement::verbs::Speed;
+    use benilla_protocol::SpeedKind as K;
+    let (RelayVerb::Value(Some(kind)), Some(v)) = (mv.verb, mv.speed) else {
+        return;
+    };
+    let which = match kind {
+        K::Walk => Speed::Walk,
+        K::Run => Speed::Run,
+        K::RunBack => Speed::RunBack,
+        K::Swim => Speed::Swim,
+        K::SwimBack => Speed::SwimBack,
+        K::Flight => Speed::Flight,
+        K::FlightBack => Speed::FlightBack,
+        K::TurnRate => return b.turn_rate = v,
+        K::PitchRate => return b.pitch_rate = v,
+    };
+    b.change_speed(which, v);
+}
+
+/// The same speed into the unit's component, which the block is filled from each frame.
+fn store_speed(speeds: &mut Option<Mut<UnitSpeeds>>, mv: &RelayMove) {
+    if let (Some(s), RelayVerb::Value(Some(kind)), Some(v)) = (speeds, mv.verb, mv.speed) {
+        crate::net::objects::put_speed(&mut s.0, kind, v);
+    }
+}
+
+/// The speeds still queued into the unit's component, for one whose queue is dropped.
+pub(crate) fn store_queued_speeds(world: &mut World, e: Entity) {
+    let Some(rm) = world.get::<RemoteMotion>(e) else {
+        return;
+    };
+    let queued: Vec<RelayMove> = rm.pending.iter().map(|p| p.mv.clone()).collect();
+    let mut speeds = world.get_mut::<UnitSpeeds>(e);
+    for mv in &queued {
+        store_speed(&mut speeds, mv);
+    }
+}
+
 /// Whether a status boards a transport not held, which fails its change of transport
 /// (`0x6ea415`); one naming the transport the unit is on looks nothing up (`0x6ea1e0`).
 fn boards_unheld(on: u64, to: u64, held: impl Fn(u64) -> bool) -> bool {
@@ -445,6 +485,8 @@ impl Unit for RelayUnit<'_> {
             if p.mv.verb == RelayVerb::Jump && b.start_jump(true) {
                 *self.fall = Some(FallStart::Jump(fire_of(&p)));
             }
+            // `0x6f00b8`: a queued speed is written ahead of its status too.
+            write_speed(b, &p.mv);
             // The status's transport first, then the status in its frame (`0x6ea9b0`).
             let s = status_of(&p.mv, fire_of(&p));
             let (before, jumped) = (b.flags, b.falls_with_speed());
@@ -850,6 +892,7 @@ pub(crate) fn flush_relay(world: &mut World, e: Entity, mut cue: bool) -> bool {
 }
 
 /// The head of `e`'s queue written (`0x6ed0f0`): whether it teleports, or `None` with none queued.
+#[allow(clippy::type_complexity)]
 fn flush_status(
     In((e, cue)): In<(Entity, bool)>,
     time: Res<Time<Real>>,
@@ -860,10 +903,14 @@ fn flush_status(
         &mut RemoteBody,
         Option<&crate::transport::TransportRider>,
         &mut MoveEventCue,
+        Option<&mut UnitSpeeds>,
     )>,
 ) -> Option<bool> {
-    let (mut rm, mut body, rider, mut told) = units.get_mut(e).ok()?;
+    let (mut rm, mut body, rider, mut told, mut speeds) = units.get_mut(e).ok()?;
     let p = rm.pending.pop_front()?;
+    // A queued speed is written ahead of its event and status (`0x6ed1c0` and siblings).
+    write_speed(&mut body.block, &p.mv);
+    store_speed(&mut speeds, &p.mv);
     // Its verb's event comes ahead of the status (`0x6ed70a`), which lands nothing (`0x6ea9b0`).
     let mut repick = Repicks::default();
     repick.event(flushed_relay_repicks(p.mv.verb, body.block.flags));
@@ -994,6 +1041,9 @@ fn move_body(
         }
         repick.event(applied);
         block.start_delay_ms = 0;
+        // A speed taken at once is written after its catch-up (`0x6edc10`), which the relays
+        // behind it, not yet received by then, take no part in.
+        let behind = p.mv.speed.map(|_| std::mem::take(pending));
         let mut unit = RelayUnit {
             pending: &mut *pending,
             taken: &mut taken,
@@ -1017,6 +1067,10 @@ fn move_body(
                 unit: &mut unit,
             }
             .catch_up(fire, last.saturating_sub(fire));
+        }
+        write_speed(block, &p.mv);
+        if let Some(behind) = behind {
+            *pending = behind;
         }
         // `0x6eb98f`-`0x6eb9a6`: a status taken at once that leaves the body still is decided
         // there, its verb run at once (`0x6ebf70`, `0x6eb020`).
@@ -1169,7 +1223,7 @@ pub(in crate::net) fn move_remote_units(
             &mut Transform,
             &mut RemoteMotion,
             &mut RemoteBody,
-            Option<&UnitSpeeds>,
+            Option<&mut UnitSpeeds>,
             Option<&mut crate::creature_anim::BodyTwist>,
             Has<super::FacingStep>,
             Option<&mut crate::transport::TransportRider>,
@@ -1203,7 +1257,7 @@ pub(in crate::net) fn move_remote_units(
         mut t,
         mut rm,
         mut body,
-        speeds,
+        mut speeds,
         twist,
         latched,
         mut rider,
@@ -1231,7 +1285,7 @@ pub(in crate::net) fn move_remote_units(
         let rm = &mut *rm;
         let body = &mut *body;
         body.settle(riding, t.translation, yaw_of(t.rotation));
-        if let Some(s) = speeds {
+        if let Some(s) = &speeds {
             take_speeds(&mut body.block, &s.0);
         }
         {
@@ -1288,6 +1342,9 @@ pub(in crate::net) fn move_remote_units(
         };
         if let Some(found) = repick.take() {
             cue.tell(found);
+        }
+        for (mv, _) in taken.iter().chain(&boarding.refused) {
+            store_speed(&mut speeds, mv);
         }
         for (mv, ran) in &taken {
             apply_move(e, mv, rm, now_ms, &mut commands, rider.as_deref(), *ran);
@@ -1456,6 +1513,7 @@ mod tests {
             jump: None,
             transport: None,
             verb,
+            speed: None,
             flags2: 0,
             spline_elevation: 0.0,
         }
@@ -1822,6 +1880,52 @@ mod tests {
         assert!(q.is_empty());
         assert_eq!(b.flags & mf::MOVING, 0, "the stop's word");
         assert_eq!(b.position.x, 0.5, "stopped where the status put it");
+    }
+
+    /// A run speed relay at `x` on the run.
+    fn run_speed(x: f32, speed: f32) -> RelayMove {
+        let kind = benilla_protocol::SpeedKind::Run;
+        let mut m = mv(move_flags::FORWARD, x, RelayVerb::Value(Some(kind)));
+        m.speed = Some(speed);
+        m
+    }
+
+    /// A speed due at receipt is written after its status and catch-up (`0x6edc10`), so the
+    /// body stands where the old speed took it; one received behind it likewise.
+    #[test]
+    fn a_due_speed_is_written_after_its_catch_up() {
+        let mut b = runner_block();
+        let mut q = VecDeque::from([queued(1000.0, run_speed(0.0, 14.0))]);
+        frame(&mut b, &mut q, 1100, 1200);
+        assert_eq!(b.run_speed, 14.0);
+        assert!((b.position.x - 2.1).abs() < 1e-3, "{:?}", b.position);
+        let mut b = runner_block();
+        let mut q = VecDeque::from([
+            queued(1000.0, run_speed(0.0, 14.0)),
+            queued(1050.0, run_speed(0.35, 3.5)),
+        ]);
+        frame(&mut b, &mut q, 1100, 1200);
+        assert_eq!(b.run_speed, 3.5);
+        assert!((b.position.x - 1.4).abs() < 1e-3, "{:?}", b.position);
+    }
+
+    /// Queued speeds apply in order at their fire times, the move between them at the first.
+    #[test]
+    fn queued_speeds_step_the_moves_between_them() {
+        let mut b = runner_block();
+        let mut q = VecDeque::from([queued(
+            1000.0,
+            mv(move_flags::FORWARD, 0.0, RelayVerb::Pose),
+        )]);
+        frame(&mut b, &mut q, 1000, 1000);
+        q.push_back(queued(1050.0, run_speed(0.35, 14.0)));
+        q.push_back(queued(1100.0, run_speed(1.05, 3.5)));
+        frame(&mut b, &mut q, 1000, 1099);
+        assert_eq!(b.run_speed, 14.0);
+        assert!((b.position.x - 1.036).abs() < 1e-3, "{:?}", b.position);
+        frame(&mut b, &mut q, 1099, 1200);
+        assert_eq!(b.run_speed, 3.5);
+        assert!((b.position.x - 1.4).abs() < 1e-3, "{:?}", b.position);
     }
 
     /// The fall's start after a frame of `q`'s moves over the floor.

@@ -20,8 +20,6 @@ use benilla_protocol::messages::{
 };
 use benilla_ui::script::ScriptValue;
 
-use benilla_protocol::messages::ItemInfo;
-
 use crate::items::Items;
 use crate::net::{NetCommands, ObjectStore, Objects, SelfPlayer};
 use crate::spell::aura_waiver::{
@@ -226,6 +224,9 @@ pub(crate) struct UsableWorld<'w> {
     displays: Option<Res<'w, crate::entities::ItemDisplays>>,
     /// Our own body's swim status ([`crate::player::Player::swim_status`]), the water legs' read.
     player: Option<Res<'w, crate::player::Player>>,
+    /// `SpellItemEnchantment.dbc`, whose use enchants stand in for an item's missing use spell
+    /// (`0x707c60`) and its arena reads (`0x706f40`, `0x707e90`).
+    enchants: Option<Res<'w, crate::items::Enchants>>,
 }
 
 /// The tables beside them, one parameter.
@@ -243,8 +244,6 @@ pub(crate) struct UsableTables<'w> {
     totem_categories: Option<Res<'w, crate::ui_totem::TotemCategories>>,
     /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
     sub_classes: Option<Res<'w, crate::ui_items::ItemSubClasses>>,
-    /// `SpellItemEnchantment.dbc`, an item slot's use enchant (`0x5a86b0`).
-    enchants: Option<Res<'w, crate::items::Enchants>>,
 }
 
 /// Where a walk's reads come from: the update sites' parameters ([`UsableInputs`]) or the view lent
@@ -277,8 +276,6 @@ pub(crate) struct Sources<'a, 'w, 's> {
     pub(crate) tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
     /// `ItemSubClass.dbc`, for the ammo leg's subclass flags (`0x809540`).
     pub(crate) sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
-    /// `SpellItemEnchantment.dbc`, an item slot's use enchant (`0x5a86b0`).
-    pub(crate) enchants: Option<&'a crate::items::Enchants>,
 }
 
 /// One walk's reads, borrowed for its length.
@@ -305,7 +302,6 @@ pub(crate) struct Reads<'a, 'w, 's> {
     carried: HashMap<u32, u32>,
     tool_categories: Option<&'a benilla_formats::TotemCategoryCatalog>,
     sub_classes: Option<&'a benilla_formats::ItemSubClassCatalog>,
-    enchants: Option<&'a crate::items::Enchants>,
     item_dbc: Option<&'a std::collections::HashMap<u32, benilla_formats::ItemDbcRow>>,
     carried_tools: Vec<u32>,
     rune_check: Option<usable::RuneCheck<'a>>,
@@ -325,6 +321,8 @@ pub(crate) struct Reads<'a, 'w, 's> {
     /// `autoSelfCast`, for the target leg's fallback to the player.
     auto_self_cast: bool,
     names: Option<&'a crate::names::NameCache>,
+    /// `SpellItemEnchantment.dbc`, for the item slots' use enchants.
+    enchants: Option<&'a crate::items::Enchants>,
 }
 
 impl UsableWorld<'_> {
@@ -421,7 +419,6 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             carried,
             tool_categories: self.tool_categories,
             sub_classes: self.sub_classes,
-            enchants: self.enchants,
             item_dbc: self.world.displays.as_deref().map(|d| &d.item_dbc),
             carried_tools,
             rune_check,
@@ -434,6 +431,7 @@ impl<'a, 'w, 's> Sources<'a, 'w, 's> {
             instance_type: self.world.instance_type(),
             auto_self_cast: self.world.auto.self_cast(),
             names: self.world.names.as_deref(),
+            enchants: self.world.enchants.as_deref(),
         })
     }
 }
@@ -474,7 +472,6 @@ impl UsableInputs<'_, '_> {
             commands: t.commands.as_deref(),
             tool_categories: t.totem_categories.as_deref().map(|c| &c.0),
             sub_classes: t.sub_classes.as_deref().map(|s| &s.0),
-            enchants: t.enchants.as_deref(),
         }
         .reads()?;
         Some(f(&reads))
@@ -692,13 +689,20 @@ impl Reads<'_, '_, '_> {
             ACTION_KIND_ITEM => {
                 let template = self.items.template(id, 0, self.commands);
                 let use_spell = template.and_then(|t| t.use_spell);
-                // The use enchant's spell, for an item with no use spell (`0x5a89b0`).
-                let enchant = match use_spell {
-                    Some(_) => 0,
-                    None => self.item_use_spell(id, template),
-                };
-                // An item with neither is a slot with no spell: it needs our control (`0x5aa063`, `0x5aa0a7`).
-                if use_spell.is_none() && enchant == 0 && !self.control {
+                // A template with no on-use spell reads through a worn copy (`0x5a86b0`), its use
+                // enchant's spell standing in (`0x5a89b0`, `0x707c60`).
+                let worn_copy = crate::ui_items::worn_use_copy(
+                    &store.0,
+                    self.objects,
+                    self.items,
+                    self.enchants,
+                    id,
+                );
+                let worn_spell = worn_copy.map_or(0, |f| {
+                    crate::items::object_use_spell(f, self.items.template_cached(id), self.enchants)
+                });
+                // An item with no use spell is a slot with no spell: it needs our control (`0x5aa063`, `0x5aa0a7`).
+                if use_spell.is_none() && worn_spell == 0 && !self.control {
                     return Usable::default();
                 }
                 let count = self.carried.get(&id).copied().unwrap_or(0);
@@ -713,34 +717,22 @@ impl Reads<'_, '_, '_> {
                 // The arena leg (`0x5a9f03`-`0x5a9f8d`), as `IsUsableItem`'s. It runs after the
                 // held count and the on-hold test in the reference; each refusal reads the same.
                 if self.instance_type == Some(INSTANCE_TYPE_ARENA)
-                    && template.is_some_and(usable::arena_refuses)
+                    && template.is_some_and(|t| {
+                        usable::arena_refuses(
+                            t,
+                            worn_copy,
+                            self.enchants,
+                            Some(&self.spells.catalog),
+                        )
+                    })
                 {
                     return Usable::default();
                 }
                 let ctx = self.ctx(store);
-                // The enchant's spell walks as any slot's (`0x5aa051`); it is worn, and the
-                // on-hold test reads the template's own blocks alone (`0x80ac10`).
-                if enchant != 0 {
-                    return self
-                        .spells
-                        .catalog
-                        .get(enchant)
-                        .map_or_else(Usable::default, |d| {
-                            Usable::of_walk(usable::spell_usable(
-                                enchant,
-                                d,
-                                self.spells,
-                                &ctx,
-                                self.objects,
-                                self.items,
-                                self.commands,
-                                template.map_or(0, |t| t.flags),
-                            ))
-                        });
-                }
                 Usable::of_walk(usable::item_usable(
                     id,
                     use_spell.as_ref(),
+                    worn_spell,
                     count > 0 || worn,
                     &ctx,
                     Some(self.spells),
@@ -809,23 +801,20 @@ impl Reads<'_, '_, '_> {
         ))
     }
 
-    /// An item slot's spell (`0x5a89b0`), 0 for none.
-    fn item_use_spell(&self, entry: u32, template: Option<&ItemInfo>) -> u32 {
-        crate::ui_items::slot_use_spell(
-            self.me.map(|(_, s)| &s.0),
-            self.objects,
-            template,
-            self.enchants,
-            entry,
-        )
-    }
-
     /// A slot's spell and caster for the power pass (`0x5a8d30`): the spell, through an item, a
     /// macro or the pet bar, and the pet's store for a pet spell.
     fn slot_power(&self, slot: u8) -> Option<bool> {
         use crate::ui_macro::BoundSpell;
         let button = self.slots.buttons.get(&slot)?;
-        let item_spell = |entry| self.item_use_spell(entry, self.items.template_cached(entry));
+        let item_spell = |entry| {
+            crate::ui_items::slot_use_spell(
+                self.me.map(|(_, s)| &s.0),
+                self.objects,
+                self.items,
+                self.enchants,
+                entry,
+            )
+        };
         let spell = match button.kind {
             ACTION_KIND_SPELL => button.action,
             ACTION_KIND_ITEM => item_spell(button.action),
