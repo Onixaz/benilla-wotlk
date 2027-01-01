@@ -39,6 +39,7 @@ pub(crate) fn book_live(
             classes.map(|t| t.0.pet_name_token(class).to_string())
         }),
         slots: Vec::new(),
+        unlisted: bar_names(bar, spells),
     };
     // The book verbs never look at the pet list (`0x53dd34` reads the count alone): the words stand until the next `SMSG_PET_SPELLS` clears or refills them (`0x5d6c96`, `0x5d6d88`, `0x5d6cc0`).
     for &entry in &bar.spells.spells {
@@ -64,23 +65,45 @@ pub(crate) fn named_slots(bar: &PetBar, spells: &Spells) -> PetBookState {
         .spells
         .iter()
         .filter_map(|&entry| {
-            let id = entry.action();
-            let d = spells.catalog.get(id)?;
-            d.in_pet_book().then(|| SpellSlotView {
-                spell_id: id,
-                name: d.name.clone(),
-                rank: d.rank.clone(),
-                texture: d.icon.clone(),
-                passive: d.passive,
-                current: false,
-                cooldown: None,
-                autocast: None,
-                packed: entry.packed,
-            })
+            let d = spells.catalog.get(entry.action())?;
+            d.in_pet_book().then(|| named_view(entry, d))
         })
         .collect();
     slots.sort_by_key(|s| crate::ui_spellbook::spell_sort_key_of(&s.name, s.rank.as_deref()));
-    PetBookState { token: None, slots }
+    PetBookState {
+        token: None,
+        slots,
+        unlisted: bar_names(bar, spells),
+    }
+}
+
+/// The bar's type 8-17 spell words by name (`0x5d6c6c`): a possessed or vehicle unit's spells,
+/// which its book does not list.
+fn bar_names(bar: &PetBar, spells: &Spells) -> Vec<SpellSlotView> {
+    bar.spells
+        .bar
+        .iter()
+        .filter(|w| w.is_spell() && w.kind() != benilla_protocol::messages::PET_TYPE_SPELL)
+        .filter_map(|&w| {
+            let d = spells.catalog.get(w.action())?;
+            Some(named_view(w, d))
+        })
+        .collect()
+}
+
+/// A slot as the name lookup reads it: no cooldown or autocast.
+fn named_view(entry: PetActionEntry, d: &SpellDisplay) -> SpellSlotView {
+    SpellSlotView {
+        spell_id: entry.action(),
+        name: d.name.clone(),
+        rank: d.rank.clone(),
+        texture: d.icon.clone(),
+        passive: d.passive,
+        current: false,
+        cooldown: None,
+        autocast: None,
+        packed: entry.packed,
+    }
 }
 
 /// One book slot, fully resolved.
@@ -112,21 +135,48 @@ fn slot_view(
     }
 }
 
-/// `CastSpell(id, "pet", onSelf)` (`0x53bc40`): the spell word through the bar's pet-action
-/// dispatcher, at the player with `onSelf`, else at the selection.
+/// A pet spell cast by book slot or by name, at `aim`. `via_book` (`0x53bc40`): the book's word,
+/// or the bar's for a spell the book does not list (`0x540566`), through the pet-action dispatcher.
+/// `!name` (`0x5403bc`): the bar's word, else the book's, through its own send.
 pub(crate) fn cast_pet_spell(
     p: &mut crate::ui_pet::PetPress,
     spell_id: u32,
-    on_self: bool,
+    aim: crate::spell::cast_target::Aim,
+    via_book: bool,
     sink: &mut dyn crate::ui_action::signals::SignalSink,
 ) -> crate::ui_pet::PetCast {
     if p.bar.spells.pet_guid == 0 {
         debug!("ui_pet_book: dropping a queued pet book cast — the bar is gone");
         return crate::ui_pet::PetCast::Done;
     }
-    let target = p.spell_target(on_self);
-    debug!("ui_pet_book: cast {spell_id} (target {target:?})");
-    p.cast_book_spell(spell_id, target, sink)
+    let listed = p.bar.spells.spells.iter().any(|w| w.action() == spell_id)
+        && p.spells
+            .as_ref()
+            .and_then(|s| s.catalog.get(spell_id))
+            .is_some_and(SpellDisplay::in_pet_book);
+    let book_word = listed.then(|| PetActionEntry::from(0x0100_0000 | spell_id));
+    let bar_word = p
+        .bar
+        .spells
+        .bar
+        .iter()
+        .copied()
+        .find(|w| w.is_spell() && w.action() == spell_id);
+    let word = if via_book {
+        book_word.or(bar_word)
+    } else {
+        bar_word.or(book_word)
+    };
+    let Some(word) = word else {
+        debug!("ui_pet_book: dropping {spell_id} — neither the book nor the bar holds it");
+        return crate::ui_pet::PetCast::Done;
+    };
+    debug!("ui_pet_book: cast {spell_id} at {aim:?}");
+    if via_book {
+        p.cast_book_spell(word, aim.passed(), sink)
+    } else {
+        p.cast_past_book(word, aim)
+    }
 }
 
 /// The book's set (`0x5d5e10`): the last word for the spell (`0x5d3410`) must hold bit 31; set bit 30, `None` flipping, and copy it onto every bar slot equal under `& 0x3FFFFFFF` (`0x5d5e90`).

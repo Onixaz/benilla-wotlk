@@ -290,9 +290,14 @@ pub enum ScriptCall {
         at: CastAt,
         via_book: bool,
     },
-    /// `CastSpell(id, "pet", onSelf)`, the reference's `CMSG_PET_ACTION` fork, with the same guid
-    /// swap.
-    CastPetSpell { spell_id: u32, on_self: bool },
+    /// `CastSpell(id, "pet", onSelf)`, `CastSpellByName` and the `SPELL ` command on a pet spell,
+    /// aimed at `at`. `via_book`: the book's dispatcher `0x53bc40` and the pet-action send; a
+    /// `!name` takes `CastSpellByName`'s own send (`0x5403bc`).
+    CastPetSpell {
+        spell_id: u32,
+        at: CastAt,
+        via_book: bool,
+    },
     /// `CastShapeshiftForm(index)`, as the form's spell.
     CastShapeshiftForm(u32),
     /// `Stuck()` (`0x510410`): casts the spell book's stuck spell (`[0xbe7d8c]`) through `0x80da40`

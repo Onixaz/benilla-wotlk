@@ -89,6 +89,7 @@ fn a_pet_book_hover_reads_the_pets_book_not_the_players() {
             ..Default::default()
         });
         let _book = s.set_pet_book(PetBookState {
+            unlisted: Vec::new(),
             token: Some("DEMON".into()),
             slots: vec![SpellSlotView {
                 spell_id: 3110,
@@ -1058,6 +1059,7 @@ fn the_unit_selector_setters_read_the_pet_view() {
                 ..Default::default()
             };
             let _book = s.set_pet_book(PetBookState {
+                unlisted: Vec::new(),
                 token: Some("DEMON".into()),
                 slots: vec![slot.clone()],
             });
