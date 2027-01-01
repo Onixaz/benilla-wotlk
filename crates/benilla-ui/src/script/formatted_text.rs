@@ -209,7 +209,7 @@ fn arg_error(lua: &Lua, slot: usize, expected: &str, got: &str) -> mlua::Error {
 /// `luaL_error` (`0x84f280`): the message behind `luaL_where(L, 1)` (`0x84f210`), the calling
 /// line as `short_src:line: ` when it has one. Level 1 is the binding's caller; a C caller has no
 /// line, and neither has one of Benilla's Lua stand-ins for the reference's C code.
-fn raise(lua: &Lua, msg: &str) -> mlua::Error {
+pub(super) fn raise(lua: &Lua, msg: &str) -> mlua::Error {
     if super::stdlib::runs_as_c(lua, 1) {
         return mlua::Error::runtime(msg.to_owned());
     }
