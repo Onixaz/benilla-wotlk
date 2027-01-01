@@ -2,7 +2,7 @@
 //! popup, or `DELETE_GOOD_ITEM` for quality 3 and up (`UIParent.lua`). The fixtures are Tough
 //! Jerky (117, quality 1) and Flurry Axe (871, quality 4).
 
-use benilla_ui::script::{ContainerSlot, ContainerState, UiScript};
+use benilla_ui::script::{ContainerSlot, ContainerState, ItemTemplateView, UiScript};
 use benilla_world::interact::WorldClick;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::prelude::*;
@@ -65,6 +65,16 @@ fn bag_setup() -> UiScript {
     s
 }
 
+/// Caches the template the world drop reads the prompt's name and quality off.
+fn cache_template(s: &mut UiScript, item_id: u32, name: &str, quality: u32) {
+    let view = ItemTemplateView {
+        name: name.into(),
+        quality,
+        ..Default::default()
+    };
+    s.set_item_template(item_id, view);
+}
+
 /// Drops Tough Jerky on the world: a full left click, press and release both on the world frame,
 /// fires `DELETE_ITEM_CONFIRM(name, quality)`.
 fn pick_up_and_drop_in_world(s: &mut UiScript) {
@@ -74,6 +84,7 @@ fn pick_up_and_drop_in_world(s: &mut UiScript) {
 /// The world drop for any fixture item; its quality (`arg2`) picks the popup.
 fn drop_in_world(s: &mut UiScript, item_id: u32, name: &str, quality: u32) {
     s.set_container(0, Some(one_item_backpack(item_id, name, quality)));
+    cache_template(s, item_id, name, quality);
     s.run("PickupContainerItem(0, 1)").unwrap();
     assert!(s.cursor_item().is_some(), "fixture: the item is held");
     world_click(s);
@@ -432,6 +443,7 @@ fn the_world_drop_survives_the_whole_shipped_interface() {
     assert!(failures.is_empty(), "manifest load errors: {failures:#?}");
     s.set_money(0);
     s.set_container(0, Some(one_item_backpack(117, "Tough Jerky", 1)));
+    cache_template(&mut s, 117, "Tough Jerky", 1);
     s.resolve();
 
     s.run("PickupContainerItem(0, 1)").unwrap();
@@ -457,6 +469,7 @@ fn the_world_drop_survives_the_whole_shipped_interface() {
 fn clicking_world(press: PressPick) -> World {
     let mut s = UiScript::new().unwrap();
     s.set_container(0, Some(one_item_backpack(117, "Tough Jerky", 1)));
+    cache_template(&mut s, 117, "Tough Jerky", 1);
     s.run(
         r#"
         heard = 0
