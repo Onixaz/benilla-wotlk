@@ -43,6 +43,7 @@ const COL_SLA_EXCLUDE_RACE: usize = 5;
 const COL_SLA_EXCLUDE_CLASS: usize = 6;
 const COL_SLA_REQ_SKILL_VALUE: usize = 7;
 const COL_SLA_FORWARD_SPELL: usize = 8;
+const COL_SLA_ACQUIRE_METHOD: usize = 9;
 const COL_SLA_TRIVIAL_HIGH: usize = 10;
 const COL_SLA_TRIVIAL_LOW: usize = 11;
 
@@ -260,9 +261,17 @@ pub struct SkillLineCatalog {
     rank_prev: HashMap<u32, u32>,
     /// Each linkable line's first contiguous run of rows in file order (`0x812030`).
     link_runs: HashMap<u32, Vec<LinkAbility>>,
+    /// Each line's spells of the rows with no `forward_spellid` and acquire method 2, in file
+    /// order (`0x620dd6`-`0x620de0`).
+    auto_abilities: HashMap<u32, Vec<u32>>,
 }
 
 impl SkillLineCatalog {
+    /// The spells of `line` the unit tooltip's ability list draws on (`0x620d30`-`0x620e3e`).
+    pub fn auto_abilities(&self, line: u32) -> &[u32] {
+        self.auto_abilities.get(&line).map_or(&[], Vec::as_slice)
+    }
+
     /// A catalog of line displays only, for tests and fixtures.
     pub fn from_lines(lines: impl IntoIterator<Item = (u32, SkillLineInfo)>) -> Self {
         Self {
@@ -296,6 +305,7 @@ impl SkillLineCatalog {
             tiers: HashMap::new(),
             rank_prev: HashMap::new(),
             link_runs: HashMap::new(),
+            auto_abilities: HashMap::new(),
         }
     }
 
@@ -441,6 +451,7 @@ impl SkillLineCatalog {
             tiers: HashMap::new(),
             rank_prev,
             link_runs: HashMap::new(),
+            auto_abilities: HashMap::new(),
         }
     }
 
@@ -826,6 +837,7 @@ pub fn load_skill_line_catalog(chain: &mut Chain) -> Result<SkillLineCatalog> {
     )?;
     let mut abilities: HashMap<u32, Vec<SlaRow>> = HashMap::new();
     let mut link_runs: HashMap<u32, Vec<LinkAbility>> = HashMap::new();
+    let mut auto_abilities: HashMap<u32, Vec<u32>> = HashMap::new();
     // The open run's line; a non-linkable row ends it without starting one (`0x812030`).
     let mut run: Option<u32> = None;
     let mut last_linkable: Option<u32> = None;
@@ -855,6 +867,11 @@ pub fn load_skill_line_catalog(chain: &mut Chain) -> Result<SkillLineCatalog> {
                 }
             } else {
                 run = None;
+            }
+            if u32_at(r, COL_SLA_FORWARD_SPELL) == Some(0)
+                && u32_at(r, COL_SLA_ACQUIRE_METHOD) == Some(2)
+            {
+                auto_abilities.entry(skill_id).or_default().push(spell_id);
             }
             let rows = abilities.entry(spell_id).or_default();
             rows.push(SlaRow {
@@ -888,6 +905,7 @@ pub fn load_skill_line_catalog(chain: &mut Chain) -> Result<SkillLineCatalog> {
         tiers,
         rank_prev,
         link_runs,
+        auto_abilities,
     })
 }
 

@@ -38,6 +38,12 @@ use crate::query_cache::QueryCache;
 ///
 /// The names of `0x1`-`0x40` follow vmangos `CreatureDefines.h:146-152`.
 pub(crate) mod type_flags {
+    /// `0x1`: the tooltip's tameable test (`0x620c7a`).
+    pub(crate) const TAMEABLE: u32 = 0x1;
+
+    /// `0x10000`: a tameable one reads exotic (`0x620c8d`).
+    pub(crate) const EXOTIC: u32 = 0x1_0000;
+
     /// `0x4`: the boss flag (`0x715d70`), read with no pet-number gate; the plate's elite icon and
     /// skull read it.
     pub(crate) const BOSS: u32 = 0x4;

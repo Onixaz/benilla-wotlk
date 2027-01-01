@@ -137,6 +137,12 @@ pub trait LiveState {
         None
     }
 
+    /// What the unit tooltip's `0x620950` lines read of the held unit `guid`; `None` with no such
+    /// unit or where the view holds no units.
+    fn tooltip_beast_lore(&self, _guid: u64) -> Option<super::BeastLore> {
+        None
+    }
+
     /// The reach of the held unit `guid` at the call, which the range verbs measure (`0x51b240`, `0x612f10`):
     /// `Some(None)` with no such unit or no player object, `None` where the view holds no units.
     fn unit_reach(&self, _guid: u64) -> Option<Option<super::UnitReach>> {
@@ -3045,6 +3051,8 @@ pub(crate) struct TestView {
     pub far_sight: bool,
     /// Each held unit's `UNIT_DYNAMIC_FLAGS`, 0 when absent.
     pub dynamic_flags: std::collections::HashMap<u64, u32>,
+    /// What the Beast Lore lines read of each unit.
+    pub beast_lore: std::collections::HashMap<u64, super::BeastLore>,
     /// Each held player's `PLAYER_FLAGS`; a held unit absent here is no player.
     pub player_flags: std::collections::HashMap<u64, u32>,
     /// Each logged quest's special item.
@@ -4137,6 +4145,10 @@ impl LiveState for TestView {
         self.units
             .contains_key(&guid)
             .then(|| self.dynamic_flags.get(&guid).copied().unwrap_or(0))
+    }
+
+    fn tooltip_beast_lore(&self, guid: u64) -> Option<super::BeastLore> {
+        self.beast_lore.get(&guid).cloned()
     }
 
     fn player_flags(&self, guid: u64) -> Option<u32> {

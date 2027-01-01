@@ -918,3 +918,140 @@ fn a_building_plate_shows_its_health_and_follows_it() {
     .unwrap();
     assert!(s.take_errors().is_empty());
 }
+
+/// Stand-ins for the strings of `0x620950`'s lines, marked so each key shows.
+const LORE_STRINGS: &str = r#"
+    SINGLE_DAMAGE_TEMPLATE = "[ONE %d]"
+    DAMAGE_TEMPLATE        = "[DMG %d %d]"
+    ARMOR_TEMPLATE         = "[ARMOR %d]"
+    HP_TEMPLATE            = "[HP %d]"
+    RESISTANCE_TEMPLATE    = "[RES %d %s]"
+    RESISTANCE2_NAME       = "[FIRE]"
+    RESISTANCE6_NAME       = "[ARCANE]"
+    PET_DIET_TEMPLATE      = "[DIET %s]"
+    TAMEABLE               = "[TAMEABLE]"
+    TAMEABLE_EXOTIC        = "[EXOTIC]"
+    NOT_TAMEABLE           = "[NOT]"
+    PET_SPELLS_TEMPLATE    = "[SPELLS %s]"
+"#;
+
+/// The tooltip's white and red lines under the level line for a wolf with `flags`, over `lore`.
+fn lore_lines(flags: u32, lore: BeastLore) -> Vec<String> {
+    let mut s = script();
+    seed_level_strings(&mut s);
+    s.run(LORE_STRINGS).unwrap();
+    s.set_screen_size(800.0, 600.0);
+    let u = UnitState {
+        dynamic_flags: flags,
+        pvp: true,
+        ..wolf()
+    };
+    let mut view = crate::script::live::TestView::default();
+    view.beast_lore.insert(u.guid, lore);
+    s.set_unit("target", Some(u));
+    s.with_live(&mut view, |s| {
+        s.run(
+            r#"
+            local a = CreateFrame("Button", "UF1"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
+            TT = CreateFrame("GameTooltip", "TT")
+            TT:SetOwner(a, "ANCHOR_RIGHT")
+            assert(TT:SetUnit("target") == 1)
+            LINES = {}
+            for i = 2, TT:NumLines() do
+                local line = _G["TTTextLeft" .. i]
+                local r, g, b = line:GetTextColor()
+                local colour = g > 0.9 and b > 0.9 and "" or "red:"
+                LINES[#LINES + 1] = colour .. line:GetText()
+            end
+            JOINED = table.concat(LINES, "\n")
+        "#,
+        )
+        .unwrap();
+    });
+    assert!(s.take_errors().is_empty());
+    let joined: String = s.lua().globals().get("JOINED").unwrap();
+    joined.lines().map(str::to_string).collect()
+}
+
+fn lore() -> BeastLore {
+    BeastLore {
+        min_damage: 11.9,
+        max_damage: 15.2,
+        armor: 20,
+        health: 30,
+        resistances: [0, 5, 0, 0, -3, 7],
+        diet: vec!["Meat".into(), "Fish".into()],
+        tameable: Some(false),
+        abilities: vec!["Bite".into(), "Growl".into()],
+    }
+}
+
+/// The seven parts, white, after "PvP" and before the skinnable line, only while the bit `0x10` is
+/// set (`0x621d84`): the minimum truncated, the maximum rounded up, a resistance only above 0.
+#[test]
+fn beast_lore_lines_in_order_while_the_bit_is_set() {
+    assert_eq!(
+        lore_lines(0x10, lore())[1..],
+        [
+            "PvP",
+            "[DMG 11 16]",
+            "[ARMOR 20]",
+            "[HP 30]",
+            "[RES 5 [FIRE]]",
+            "[RES 7 [ARCANE]]",
+            "[DIET Meat, Fish]",
+            "[TAMEABLE]",
+            "[SPELLS Bite, Growl]",
+            "red:[SKINNABLE_LEATHER]",
+        ]
+    );
+    assert_eq!(
+        lore_lines(0, lore())[1..],
+        ["PvP", "red:[SKINNABLE_LEATHER]"]
+    );
+}
+
+/// Equal figures take the single template, a negative armor reads 0, and an unsent field prints as 0.
+#[test]
+fn beast_lore_prints_one_damage_figure_when_the_two_round_alike() {
+    let lines = lore_lines(
+        0x10,
+        BeastLore {
+            min_damage: 7.0,
+            max_damage: 6.5,
+            armor: -4,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        lines[1..],
+        [
+            "PvP",
+            "[ONE 7]",
+            "[ARMOR 0]",
+            "[HP 0]",
+            "[NOT]",
+            "red:[SKINNABLE_LEATHER]"
+        ]
+    );
+}
+
+/// An exotic creature's line, a tameable one with no ability left, and a not tameable one, which
+/// nothing follows (`0x620ea1`).
+#[test]
+fn beast_lore_tameable_line_by_kind() {
+    let tail = |tameable, abilities: &[&str]| {
+        let lines = lore_lines(
+            0x10,
+            BeastLore {
+                tameable,
+                abilities: abilities.iter().map(|a| a.to_string()).collect(),
+                ..Default::default()
+            },
+        );
+        lines[5..lines.len() - 1].to_vec()
+    };
+    assert_eq!(tail(Some(true), &["Bite"]), ["[EXOTIC]", "[SPELLS Bite]"]);
+    assert_eq!(tail(Some(false), &[]), ["[TAMEABLE]"]);
+    assert_eq!(tail(None, &["Bite"]), ["[NOT]"]);
+}
