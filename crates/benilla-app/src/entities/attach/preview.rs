@@ -1,33 +1,32 @@
-//! The character preview behind every booth that shows a character nobody stands in: the glue
-//! screens' select and create bodies ([`build_glue_preview`]). Each reduces its look to
-//! a [`PreviewSpec`], and [`assemble`] builds it the world's way: the display cache, the geoset
-//! filter, the composited body, the cloak, and the helm, shoulders and held weapons as riders
-//! (the select build `0x4e3cd0` holds weapons in the hands, through its hand attach `0x4eacd0`).
+//! The glue screens' character and pet, as their frame dresses them. The create screen dresses
+//! its (race, class, sex) start outfit (`0x4e0fd0`), the select screen its roster record
+//! (`0x4e3cd0`), each through the character calls the world's player build makes (`0x4f0980`,
+//! `0x4f24d0`, `0x4f2880`, the hand attach `0x4eacd0`, the quiver `0x4f2640`): so a look reduces to
+//! a [`FrameLook`], which the world's dressing path builds as a frame unit. The select pet is a
+//! creature display dressed by the world's creature-display call (`0x4f20c0` at `0x4e434c`), at
+//! the glue's own size and alpha ([`GluePetWant`]).
 
-use benilla_formats::CharSkinSlot;
 use benilla_protocol::{
     CharEnumItem, CHARACTER_FLAG_GHOST, CHARACTER_FLAG_HIDE_CLOAK, CHARACTER_FLAG_HIDE_HELM,
 };
 use bevy::prelude::*;
 
+use crate::entities::frame_scene::FrameLook;
 use crate::portrait::{
-    BoothTwins, GhostKit, GlueLook, GluePetBake, GluePreview, GluePreviewBake, PetLook,
-    PreviewBillboard, PreviewEffects, PreviewPart, PreviewRider,
+    GhostEffect, GhostKit, GlueCharWant, GlueLook, GluePetWant, GluePreview, GlueUnits, PetLook,
 };
-use benilla_assets::materials::WowModelMaterial;
 
-use super::super::equipment::{attach_id, ensure_item_model, placement, ItemModelKind};
-use super::super::item_glow::{self, ItemGlows};
-use super::super::{
-    CharCreate, Characters, Creatures, EntityPart, ItemDisplays, SkinComposites, SkinSections,
-};
-use super::char_skin::{equip_geosets, BodySkin, CharLook};
+use super::super::equipment::{attach_id, placement};
+use super::super::item_glow::ItemGlows;
+use super::super::{CharCreate, Creatures, ItemDisplays};
 
 /// The equipment slots of shirt, chest, belt, pants, boots, wrist, gloves and tabard, the armor
 /// composite's bodyslots 2 to 9.
+#[cfg(test)]
 const ENUM_BODYSLOTS: [usize; 8] = [3, 4, 5, 6, 7, 8, 9, 18];
 /// The equipment slots of the helm, shoulders and cloak.
 const ENUM_HELM: usize = 0;
+#[cfg(test)]
 const ENUM_SHOULDER: usize = 2;
 const ENUM_CLOAK: usize = 14;
 /// Main hand, off hand, ranged: [`placement`]'s held slots 0, 1, 2.
@@ -113,121 +112,77 @@ fn select_hold(equipment: &mut [CharEnumItem; 19], class: u8) -> RangedHold {
     RangedHold::LeftHand
 }
 
-/// Where a preview holds its ranged slot.
+/// Where a glue look holds its ranged slot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::entities) enum RangedHold {
     /// Not at all: a non-Hunter's select and create builds.
     Skip,
     /// Ranged-drawn, [`placement`]'s ranged arm: a bow left, the rest right: a Hunter's create
-    /// look (`0x4e128e`, a gun's main-hand flag).
+    /// look, whose hand attach `0x4eacd0` takes the ranged slot's right-hand flag (its seventh
+    /// argument) set for a gun, crossbow or wand (inventory type 26) or a thrown weapon (25)
+    /// (`0x4e128e`-`0x4e129b`, pushed at `0x4e12ce`).
     Drawn,
-    /// In the left hand whatever the weapon: the select build passes its hand attach a false
-    /// main-hand flag (`0x4e41f7`), which puts the ranged slot on `HandLeft`.
+    /// In the left hand whatever the weapon: the select build passes its hand attach a clear
+    /// right-hand flag for the ranged slot (the seventh argument, 0 at `0x4e41f7`; read at
+    /// `0x4ead14`, where 0 binds `HandLeft`). Its sixth argument, inventory type 14, is the
+    /// shield flag (`0x4ead7d`), not a hand.
     LeftHand,
 }
 
-/// One preview's input: the body display, its appearance, and the worn equipment in the
-/// `SMSG_CHAR_ENUM` slot shape.
-pub(in crate::entities) struct PreviewSpec {
-    /// The race and sex body of a glue look.
-    pub(in crate::entities) display_id: u32,
-    pub(in crate::entities) race: u8,
-    pub(in crate::entities) sex: u8,
-    /// The class, which lights a Death Knight's eyes (`0x4ed909`).
-    pub(in crate::entities) class: u8,
-    pub(in crate::entities) skin: u8,
-    pub(in crate::entities) face: u8,
-    pub(in crate::entities) hair_style: u8,
-    pub(in crate::entities) hair_color: u8,
-    pub(in crate::entities) facial_hair: u8,
-    /// Worn ItemDisplayInfo ids by `EQUIPMENT_SLOT_*`.
-    pub(in crate::entities) equipment: [CharEnumItem; 19],
-    pub(in crate::entities) emblem: Option<benilla_formats::GuildEmblem>,
-    /// `CHARACTER_FLAG_*` bits; only hide-helm and hide-cloak are read.
-    pub(in crate::entities) flags: u32,
-    /// The ranged slot's hold ([`RangedHold`]).
-    pub(in crate::entities) ranged_in_hand: RangedHold,
-    /// The bags, in slot order; the last whose display has a model rides the quiver point
-    /// (create `0x4e132f`, select `0x4e418b`). 0 for an empty slot.
-    pub(in crate::entities) bags: [u32; 4],
-}
-
-/// What [`assemble`] produced: a preview bake's content, in the booth's shape.
-pub(in crate::entities) struct Assembled {
-    pub(in crate::entities) parts: Vec<PreviewPart>,
-    pub(in crate::entities) riders: Vec<PreviewRider>,
-    pub(in crate::entities) effects: Vec<PreviewEffects>,
-    pub(in crate::entities) billboards: Vec<PreviewBillboard>,
-    pub(in crate::entities) grip: [bool; 2],
-}
-
-/// The resources [`assemble`] borrows from its caller's system params.
-pub(in crate::entities) struct PreviewCtx<'a, 'w> {
-    pub(in crate::entities) creatures: &'a Creatures,
-    pub(in crate::entities) characters: Option<&'a Characters>,
-    pub(in crate::entities) displays: Option<&'a mut ItemDisplays>,
-    /// The glow chain, resolved here: the world's `resolve_equipment` never runs for a look
-    /// nobody wears.
-    pub(in crate::entities) glows: Option<&'a mut ItemGlows>,
-    pub(in crate::entities) sections: Option<&'a SkinSections>,
-    pub(in crate::entities) images: &'a mut Assets<Image>,
-    pub(in crate::entities) skin_composites: &'a mut SkinComposites,
-    pub(in crate::entities) asset_server: &'a AssetServer,
-    pub(in crate::entities) mats: &'a mut benilla_world::model_render::M2BatchMaterials<'w>,
-}
-
-/// Assemble the glue-screen preview when its look changes, after `update_display_models`; until
-/// the models build it leaves the bake untouched and retries.
-pub(in crate::entities) fn build_glue_preview(
-    preview: Res<GluePreview>,
-    mut bake: ResMut<GluePreviewBake>,
-    creatures: Option<Res<Creatures>>,
-    characters: Option<Res<Characters>>,
-    char_create: Option<Res<CharCreate>>,
-    mut displays: Option<ResMut<ItemDisplays>>,
-    mut glows: Option<ResMut<ItemGlows>>,
-    sections: Option<Res<SkinSections>>,
-    mut images: ResMut<Assets<Image>>,
-    mut skin_composites: ResMut<SkinComposites>,
-    asset_server: Res<AssetServer>,
-    mut mats: benilla_world::model_render::M2BatchMaterials,
-    // The ghost kit: its `SpellVisualKit` row, and the world's spell-effect model cache its models
-    // load through.
-    visuals: Option<Res<crate::creature_anim::SpellVisuals>>,
-    mut fx: Option<ResMut<super::super::spell_fx::SpellFx>>,
-    mut state: Local<PreviewState>,
-) {
-    if state.last_look != preview.look {
-        state.last_look = preview.look;
-        state.built = false;
-    }
-    if state.built {
-        return;
-    }
-
-    let Some(look) = preview.look else {
-        if bake.look.is_some() {
-            *bake = GluePreviewBake {
-                revision: bake.revision + 1,
-                ..default()
-            };
+/// The held slots of a glue look, each with the point its build hangs it at. The glue builds pass
+/// SheatheType 0 to the hand attach (`0x4e4202`), so weapons go to the hands (main hand right, off
+/// hand left, a shield to its point): [`placement`]'s melee-drawn arm. `ranged` places the ranged
+/// slot.
+fn glue_held(
+    equipment: &[CharEnumItem; 19],
+    ranged: RangedHold,
+) -> [Option<(CharEnumItem, u16)>; 3] {
+    std::array::from_fn(|held_slot| {
+        let item = equipment[ENUM_HELD[held_slot]];
+        if item.display_id == 0 {
+            return None;
         }
-        state.built = true;
-        return;
-    };
+        // The melee pair yields melee-drawn (1), the ranged slot only ranged-drawn (2).
+        let attach = match (held_slot, ranged) {
+            (2, RangedHold::Skip) => None,
+            (2, RangedHold::LeftHand) => Some(attach_id::HAND_LEFT),
+            (2, RangedHold::Drawn) => placement(2, u32::from(item.inventory_type), 0, 2),
+            _ => placement(held_slot, u32::from(item.inventory_type), 0, 1),
+        }?;
+        Some((item, attach))
+    })
+}
 
-    let (Some(creatures), Some(char_create)) = (creatures.as_deref(), char_create.as_deref())
-    else {
-        return;
-    };
-    let (race, sex) = look.body();
-    let Some(display_id) = char_create.0.body_display(race, sex) else {
-        state.built = true; // a non-playable race: nothing to show, stop retrying
-        return;
-    };
+/// The `ItemVisuals` id the select build passes for an item: 0 where the display's own visual
+/// names a row, else the record's enchant visual (`0x4e3fa6`). The hand attach then glows with the
+/// display's own when passed 0 (`0x4eacd0`); a helm or shoulder takes what it is passed. A create
+/// outfit carries no enchant, so its items pass 0 either way.
+fn glue_passed(display_has_row: bool, enchant_visual: u32) -> u32 {
+    if display_has_row {
+        0
+    } else {
+        enchant_visual
+    }
+}
 
-    let (class, skin, face, hair_style, hair_color, facial_hair) = match look {
+/// A glue look as its frame dresses it: the body of `body_display`, the create look's start outfit
+/// (`outfit`) or the select record's items, less what the record hides (`+0x170 & 0x400` skips the
+/// helm, `& 0x800` the cloak: `0x4e3f4b`-`0x4e3f6a`), each item's passed visual
+/// ([`glue_passed`], `has_row` telling whether a display's own visual names a row), the held slots
+/// by the build's hold rule, and the last bag with a model on the quiver point (create `0x4e132f`,
+/// select `0x4e418b`). No crest: `SMSG_CHAR_ENUM` has no emblem and there is no session to query,
+/// so a guild tabard wears its own art, as with the reference's empty guild cache.
+pub(in crate::entities) fn glue_frame_look(
+    look: &GlueLook,
+    body_display: u32,
+    outfit: &[benilla_formats::StartOutfitItem],
+    has_row: impl Fn(u32) -> bool,
+    has_model: impl Fn(u32) -> bool,
+) -> FrameLook {
+    let (race, sex, class, skin, face, hair_style, hair_color, facial_hair) = match look {
         GlueLook::Create(l) => (
+            l.race,
+            l.sex,
             l.class,
             l.skin,
             l.face,
@@ -236,6 +191,8 @@ pub(in crate::entities) fn build_glue_preview(
             l.facial_hair,
         ),
         GlueLook::Select(l) => (
+            l.race,
+            l.sex,
             l.class,
             l.skin,
             l.face,
@@ -244,12 +201,8 @@ pub(in crate::entities) fn build_glue_preview(
             l.facial_hair,
         ),
     };
-
-    // A select look carries its roster record; a create look wears its (race, class, sex)
-    // CharStartOutfit as the create dresser (`0x4e0fd0`) does, with no hide flags.
-    let (equipment, flags, ranged_in_hand, bags) = match look {
+    let (mut equipment, flags, hold, bags) = match look {
         GlueLook::Create(l) => {
-            let outfit = char_create.0.start_outfit(l.race, l.class, l.sex);
             let (equipment, bags) = create_outfit(outfit, l.class);
             // A Hunter's create look holds its bow left and its gun right (`0x4e128e`).
             let hold = if l.class == CLASS_HUNTER {
@@ -265,9 +218,22 @@ pub(in crate::entities) fn build_glue_preview(
             (equipment, l.flags, hold, l.bags.map(|b| b.display_id))
         }
     };
-
-    let spec = PreviewSpec {
-        display_id,
+    if flags & CHARACTER_FLAG_HIDE_HELM != 0 {
+        equipment[ENUM_HELM] = CharEnumItem::default();
+    }
+    if flags & CHARACTER_FLAG_HIDE_CLOAK != 0 {
+        equipment[ENUM_CLOAK] = CharEnumItem::default();
+    }
+    for item in equipment.iter_mut().filter(|i| i.display_id != 0) {
+        item.enchant_visual = glue_passed(has_row(item.display_id), item.enchant_visual);
+    }
+    let held = glue_held(&equipment, hold);
+    let bags_quiver = bags
+        .into_iter()
+        .rev()
+        .find(|&bag| bag != 0 && has_model(bag));
+    FrameLook {
+        display_id: body_display,
         race,
         sex,
         class,
@@ -277,87 +243,124 @@ pub(in crate::entities) fn build_glue_preview(
         hair_color,
         facial_hair,
         equipment,
-        // No crest: `SMSG_CHAR_ENUM` has no emblem and there is no session to query, so a guild
-        // tabard wears its own art, as with the reference's empty guild cache.
+        held,
+        bags_quiver,
         emblem: None,
-        flags,
-        ranged_in_hand,
-        bags,
-    };
-    let Some(a) = assemble(
-        &spec,
-        &mut PreviewCtx {
-            creatures,
-            characters: characters.as_deref(),
-            displays: displays.as_deref_mut(),
-            glows: glows.as_deref_mut(),
-            sections: sections.as_deref(),
-            images: &mut images,
-            skin_composites: &mut skin_composites,
-            asset_server: &asset_server,
-            mats: &mut mats,
-        },
-    ) else {
-        return; // a model is still loading: retry next frame
-    };
+    }
+}
 
-    // The ghost kit, for a select record with the ghost bit (`CHARSELECT+0xfc & 0x2000`).
-    let mut a = a;
+/// The glue character and pet for the current look, rebuilt when the look changes; until the
+/// tables a want needs are up it leaves [`GlueUnits`] as it was and retries.
+#[allow(clippy::too_many_arguments)] // one Bevy system's full input set
+pub(in crate::entities) fn build_glue_units(
+    preview: Res<GluePreview>,
+    mut units: ResMut<GlueUnits>,
+    creatures: Option<Res<Creatures>>,
+    char_create: Option<Res<CharCreate>>,
+    displays: Option<Res<ItemDisplays>>,
+    glows: Option<Res<ItemGlows>>,
+    // The `CreatureFamily` size ramp; without it a pet takes its display's scale, the reference's
+    // family-miss fallthrough.
+    families: Option<Res<crate::ui_pet_stats::PetFamilyTables>>,
+    // The ghost kit: its `SpellVisualKit` row, and the world's spell-effect model cache its models
+    // load through.
+    visuals: Option<Res<crate::creature_anim::SpellVisuals>>,
+    mut fx: Option<ResMut<super::super::spell_fx::SpellFx>>,
+    asset_server: Res<AssetServer>,
+) {
+    if units.look == preview.look && (units.look.is_none() || units.char.is_some()) {
+        return;
+    }
+    let Some(look) = preview.look else {
+        *units = GlueUnits::default();
+        return;
+    };
+    let (Some(creatures), Some(char_create)) = (creatures.as_deref(), char_create.as_deref())
+    else {
+        return;
+    };
+    let (race, sex) = look.body();
+    let Some(body_display) = char_create.0.body_display(race, sex) else {
+        // A non-playable race: nothing to show, stop retrying.
+        *units = GlueUnits {
+            look: Some(look),
+            ..default()
+        };
+        return;
+    };
+    // The item tables answer whether a display's visual names a row and whether a bag has a model.
+    let Some(displays) = displays.as_deref() else {
+        return;
+    };
+    let base = |display: u32| displays.catalog.get(display).map_or(0, |c| c.item_visual);
+    let has_row = |display: u32| {
+        glows
+            .as_deref()
+            .is_some_and(|g| g.effects(base(display)).is_some())
+    };
+    let has_model = |bag: u32| {
+        displays
+            .catalog
+            .get(bag)
+            .is_some_and(|r| r.model[0].is_some())
+    };
+    let outfit = match look {
+        GlueLook::Create(l) => char_create.0.start_outfit(l.race, l.class, l.sex),
+        GlueLook::Select(_) => &[],
+    };
+    let frame_look = glue_frame_look(&look, body_display, outfit, has_row, has_model);
+
+    // The ghost kit, for a select record with the ghost bit (`CHARSELECT+0xfc & 0x2000`,
+    // `0x4e40a9`). A missing spell-visual catalog skips the kit and still shows the body, as the
+    // reference skips a missing kit record (`0x4e2ce0`).
     let ghost = match look {
         GlueLook::Select(l) if l.flags & CHARACTER_FLAG_GHOST != 0 => {
-            // The body still loading waits; a missing spell-visual catalog skips the kit and
-            // still shows the body, as the reference skips a missing kit record (`0x4e2ce0`).
-            let Some(body) = creatures.models.get(&display_id) else {
-                return;
-            };
             let mut pending = false;
-            let arm = match (visuals.as_deref(), fx.as_deref_mut()) {
+            let kit = match (visuals.as_deref(), fx.as_deref_mut()) {
                 (Some(visuals), Some(fx)) => {
-                    glue_ghost_arm(body, &visuals.0, fx, &asset_server, &mut pending)
+                    glue_ghost_kit(&visuals.0, fx, &asset_server, &mut pending)
                 }
                 _ => None,
             };
             if pending {
                 return; // an effect model is still loading: retry
             }
-            arm.map(|arm| {
-                a.riders.extend(arm.riders);
-                a.billboards.extend(arm.billboards);
-                a.effects.extend(arm.effects);
-                arm.kit
-            })
+            kit
         }
         _ => None,
     };
-
-    debug!(
-        "glue preview: race {race} sex {sex} display {display_id} → {} parts, {} riders, \
-         {} camera-facing, {} effect model(s) / {} emitter(s) ({})",
-        a.parts.len(),
-        a.riders.len(),
-        a.billboards.len(),
-        a.effects.len(),
-        a.effects
-            .iter()
-            .map(|e: &PreviewEffects| e.emitters.len())
-            .sum::<usize>(),
-        match look {
-            GlueLook::Create(_) => "create",
-            GlueLook::Select(_) => "select",
-        },
-    );
-    *bake = GluePreviewBake {
+    let pet = look
+        .pet()
+        .map(|want| glue_pet(creatures, families.as_deref(), want));
+    *units = GlueUnits {
         look: Some(look),
-        display_id,
-        parts: a.parts,
-        riders: a.riders,
-        effects: a.effects,
-        billboards: a.billboards,
-        grip: a.grip,
-        ghost,
-        revision: bake.revision + 1,
+        char: Some(GlueCharWant {
+            key: look.model_key(),
+            look: frame_look,
+            ghost,
+            first_variation: matches!(look, GlueLook::Create(_)),
+        }),
+        pet,
     };
-    state.built = true;
+}
+
+/// The select pet's size and alpha ([`GluePetWant`]): the family's level ramp overwrites the
+/// display's scale product (`0x4e428e`-`0x4e42e2`); the alpha is the display's
+/// `CreatureModelAlpha / 255` (`0x4e4396`-`0x4e43d3`), which the creature-display call itself never
+/// sets.
+fn glue_pet(
+    creatures: &Creatures,
+    families: Option<&crate::ui_pet_stats::PetFamilyTables>,
+    want: PetLook,
+) -> GluePetWant {
+    GluePetWant {
+        display_id: want.display_id,
+        scale: families
+            .and_then(|f| f.families.pet_scale(want.family, want.level))
+            .or_else(|| creatures.model_scale(want.display_id))
+            .unwrap_or(1.0),
+        alpha: creatures.display_base_alpha(want.display_id).unwrap_or(1.0),
+    }
 }
 
 /// The character-select ghost's `SpellVisualKit` row, hard-coded as in the reference, which loads
@@ -365,25 +368,15 @@ pub(in crate::entities) fn build_glue_preview(
 /// which a released ghost in the world rides too.
 const GLUE_GHOST_KIT: u32 = 989;
 
-/// The ghost kit's share of a select bake: the body's tint and alpha, and its effect models as
-/// booth seats.
-struct GhostArm {
-    kit: GhostKit,
-    riders: Vec<PreviewRider>,
-    billboards: Vec<PreviewBillboard>,
-    effects: Vec<PreviewEffects>,
-}
-
-/// Resolve [`GLUE_GHOST_KIT`] against the kit catalog and the body's attachments; `pending` is set
-/// while an effect model loads. The tint and alpha decode through [`crate::aura_visual::node_for`],
-/// the reference's table, as the world aura does, but land instantly, with no 1000 ms alpha fade.
-fn glue_ghost_arm(
-    body: &super::super::DisplayModel,
+/// Resolve [`GLUE_GHOST_KIT`] against the kit catalog; `pending` is set while an effect model
+/// loads. The tint and alpha decode through [`crate::aura_visual::node_for`], the reference's
+/// table, as the world aura does, but land instantly, with no 1000 ms alpha fade.
+fn glue_ghost_kit(
     visuals: &benilla_formats::SpellVisualCatalog,
     fx: &mut super::super::spell_fx::SpellFx,
     asset_server: &AssetServer,
     pending: &mut bool,
-) -> Option<GhostArm> {
+) -> Option<(GhostKit, Vec<GhostEffect>)> {
     let kit_row = visuals.kit(GLUE_GHOST_KIT)?;
     let (mut tint, mut alpha) = (None, None);
     for node in kit_row
@@ -401,10 +394,9 @@ fn glue_ghost_arm(
         tint: tint?,
         alpha: alpha.unwrap_or(1.0),
     };
-
     // The kit's effect models at the body's attachment points. The shipped row has only
     // `Spells\Ghost_state.mdx` at Base (`0x13`), emitters only, but the row is data.
-    let (mut riders, mut billboards, mut effects) = (Vec::new(), Vec::new(), Vec::new());
+    let mut effects = Vec::new();
     for (tag, effect_id) in kit_row.effects() {
         // The select build hangs models on the character alone, so a world-planted effect has
         // nowhere to go.
@@ -415,10 +407,6 @@ fn glue_ghost_arm(
             continue;
         };
         let path = path.to_string();
-        // The reference rejects a `-1` attach id; a body without the point hangs nothing.
-        let Some(point) = body.attachments.iter().find(|a| a.id == tag) else {
-            continue;
-        };
         let dm =
             fx.models
                 .entry(path.clone())
@@ -428,7 +416,7 @@ fn glue_ghost_arm(
                     ),
                     ..super::super::display::empty_shell()
                 });
-        let Some(parts) = dm.parts.as_deref() else {
+        if dm.parts.is_none() {
             // Do not stall forever if the effect M2 failed to load.
             let failed = matches!(
                 &dm.handle,
@@ -439,682 +427,56 @@ fn glue_ghost_arm(
                 *pending = true; // still loading: the caller retries
             }
             continue;
-        };
-        // `SpellVisualEffectName.dbc`'s scale (`+0x10`) as is, no bounds (`0x4e2c97`).
-        let scale = visuals.effect_scale(effect_id).map_or(1.0, |s| s.scale);
-        let rig = super::super::equipment::booth_rider_rig(dm);
-        for part in parts {
-            match &part.billboard {
-                Some(info) => billboards.push(PreviewBillboard {
-                    mesh: part.mesh.clone(),
-                    loops: part.booth_loops(),
-                    sort: part.geometry.sort,
-                    attached: true,
-                    material: part.material.clone(),
-                    bone: point.bone,
-                    offset: point.offset + info.pivot,
-                    kind: info.kind,
-                    twins: BoothTwins {
-                        blend: part.fade_blend.clone(),
-                        zfill: part.zfill.clone(),
-                    },
-                }),
-                None => riders.push(PreviewRider {
-                    mesh: part.mesh.clone(),
-                    loops: part.booth_loops(),
-                    sort: part.geometry.sort,
-                    material: part.material.clone(),
-                    bone: point.bone,
-                    offset: point.offset,
-                    twins: BoothTwins {
-                        blend: part.fade_blend.clone(),
-                        zfill: part.zfill.clone(),
-                    },
-                    pose: posed(&rig, part),
-                }),
-            }
         }
-        if !dm.emitters.is_empty() {
-            effects.push(PreviewEffects {
-                bone: point.bone,
-                offset: point.offset,
-                scale,
-                emitters: dm.emitters.clone(),
-            });
-        }
-    }
-    Some(GhostArm {
-        kit,
-        riders,
-        billboards,
-        effects,
-    })
-}
-
-/// A rider part's skinned twin on its model's booth rig, when the model has one
-/// ([`super::super::equipment::booth_rider_rig`]) and the part a skinned twin.
-fn posed(
-    rig: &Option<std::sync::Arc<crate::portrait::RiderPose>>,
-    part: &EntityPart,
-) -> Option<crate::portrait::PosedRider> {
-    let rig = rig.as_ref()?;
-    Some(crate::portrait::PosedRider {
-        skinned: part.skinned_mesh.clone()?,
-        rig: rig.clone(),
-    })
-}
-
-fn assemble(spec: &PreviewSpec, ctx: &mut PreviewCtx<'_, '_>) -> Option<Assembled> {
-    let PreviewSpec {
-        display_id,
-        race,
-        sex,
-        equipment,
-        flags,
-        ..
-    } = *spec;
-    let dm = ctx.creatures.models.get(&display_id)?; // model not built yet: retry next frame
-    let parts = dm.parts.as_deref()?; // asset still loading
-
-    let char_look = CharLook {
-        race,
-        sex,
-        class: spec.class,
-        skin: spec.skin,
-        face: spec.face,
-        hair_style: spec.hair_style,
-        hair_color: spec.hair_color,
-        facial_hair: spec.facial_hair,
-        body: BodySkin::Composite,
-    };
-    let bodyslots = ENUM_BODYSLOTS.map(|slot| equipment[slot].display_id);
-    let cloak = if flags & CHARACTER_FLAG_HIDE_CLOAK != 0 {
-        0
-    } else {
-        equipment[ENUM_CLOAK].display_id
-    };
-    let helm = if flags & CHARACTER_FLAG_HIDE_HELM != 0 {
-        0
-    } else {
-        equipment[ENUM_HELM].display_id
-    };
-    let mut held = held_wants(&equipment, helm, race, sex, spec.ranged_in_hand);
-    let quiver = ctx.displays.as_deref().and_then(|d| {
-        spec.bags
-            .into_iter()
-            .rev()
-            .find(|&bag| bag != 0 && d.catalog.get(bag).is_some_and(|r| r.model[0].is_some()))
-    });
-    if let Some(quiver) = quiver {
-        held.push(HeldWant {
-            display: quiver,
-            kind: ItemModelKind::Quiver,
-            attach: attach_id::QUIVER,
-            visual: 0, // the quiver install passes a literal 0
+        effects.push(GhostEffect {
+            path,
+            attach: tag,
+            // `SpellVisualEffectName.dbc`'s scale (`+0x10`) as is, no bounds (`0x4e2c97`).
+            scale: visuals.effect_scale(effect_id).map_or(1.0, |s| s.scale),
         });
     }
-    // Grip `[right, left]`: a hand whose attach point holds something closes; a shield sits on the
-    // forearm point, so its hand stays open.
-    let grip = [
-        held.iter().any(|w| w.attach == attach_id::HAND_RIGHT),
-        held.iter().any(|w| w.attach == attach_id::HAND_LEFT),
-    ];
-
-    // Every rider model must be ready before the bake, or a geared character pops in piecewise.
-    if let Some(d) = ctx.displays.as_deref_mut() {
-        for w in &held {
-            ensure_item_model(d, w.display, w.kind, ctx.asset_server);
-        }
-        // Each want's glow off its enum enchant visual and its display's own ([`select_glow`]).
-        if let Some(g) = ctx.glows.as_deref_mut() {
-            for w in held.iter_mut() {
-                let base = d.catalog.get(w.display).map_or(0, |c| c.item_visual);
-                let in_hand = matches!(w.kind, ItemModelKind::Weapon | ItemModelKind::Shield);
-                w.visual = select_glow(g.effects(base).is_some(), base, w.visual, in_hand);
-                item_glow::ensure_glow_models(g, w.visual, ctx.asset_server);
-            }
-        }
-        if !held.iter().all(|w| {
-            d.models
-                .get(&(w.display, w.kind))
-                .and_then(|m| m.parts.as_ref())
-                .is_some()
-        }) {
-            return None; // an item model is still loading: retry next frame
-        }
-        // The same gate for the glow models.
-        if let Some(g) = ctx.glows.as_deref() {
-            let pending = held
-                .iter()
-                .filter_map(|w| g.effects(w.visual))
-                .flat_map(|paths| paths.iter().flatten())
-                .any(|p| g.models.get(p).is_none_or(|m| m.parts.is_none()));
-            if pending {
-                return None;
-            }
-        }
-    }
-
-    // The world path's geoset selection, the helm's hide-mask rows included.
-    let eg = equip_geosets(ctx.displays.as_deref(), &bodyslots, cloak, helm, false);
-    let eye_glow = char_look.eye_glow(ctx.sections);
-    let visible = ctx.characters.map(|c| {
-        c.0.visible_geosets(
-            race,
-            sex,
-            char_look.hair_style,
-            char_look.facial_hair,
-            eye_glow,
-            &eg,
-        )
-    });
-    let body_tex = super::char_skin::forced_body_atlas(
-        &char_look,
-        super::char_skin::skin_key(&char_look, bodyslots, spec.emblem, false),
-        ctx.displays.as_deref(),
-        ctx.sections,
-        ctx.skin_composites,
-        ctx.asset_server,
-        ctx.images,
-    );
-    let char_mats = super::char_skin::build_char_skin_materials(
-        &char_look,
-        body_tex,
-        cloak,
-        ctx.displays.as_deref(),
-        ctx.sections,
-        parts,
-        ctx.asset_server,
-        ctx.mats,
-    );
-
-    let shows = |p: &EntityPart| {
-        visible
-            .as_ref()
-            .is_none_or(|vis| vis.contains(&p.geoset_id))
-    };
-    let preview_parts: Vec<PreviewPart> = parts
-        .iter()
-        .filter(|p| p.billboard.is_none() && shows(p))
-        .map(|p| PreviewPart {
-            static_mesh: p.mesh.clone(),
-            skinned_mesh: p.skinned_mesh.clone(),
-            material: steady_material(p, &char_mats).unwrap_or_else(|| p.material.clone()),
-            twins: part_twins(p, &char_mats),
-            loops: p.booth_loops(),
-            sort: p.geometry.sort,
-        })
-        .collect();
-
-    // The body's billboard batches (the undead and night-elf eye glow), which the booth faces to
-    // its own camera; geoset-gated like the body (the undead glow is geoset 302). Unlit, so they
-    // keep their built material; offset zero, since the rigged body's joint bakes the pivot.
-    let mut preview_billboards: Vec<PreviewBillboard> = parts
-        .iter()
-        .filter(|p| shows(p))
-        .filter_map(|p| {
-            let info = p.billboard.as_ref()?;
-            Some(PreviewBillboard {
-                mesh: p.mesh.clone(),
-                loops: p.booth_loops(),
-                sort: p.geometry.sort,
-                attached: false,
-                material: p.material.clone(),
-                bone: info.bone,
-                offset: Vec3::ZERO,
-                kind: info.kind,
-                twins: BoothTwins {
-                    blend: p.fade_blend.clone(),
-                    zfill: p.zfill.clone(),
-                },
-            })
-        })
-        .collect();
-
-    // Each want seats at the body's attach point: its meshes, billboard batches and emitters, and
-    // the same off each glow model its `ItemVisuals` id names ([`select_glow`]).
-    let attach_point = |id: u16| dm.attachments.iter().find(|a| a.id == id);
-    let mut riders = Vec::new();
-    let mut preview_effects = Vec::new();
-    if let Some(d) = ctx.displays.as_deref() {
-        for w in &held {
-            let Some(point) = attach_point(w.attach) else {
-                continue; // no such attach point: hold nothing, as in the world
-            };
-            let Some(item) = d.models.get(&(w.display, w.kind)) else {
-                continue; // gated above
-            };
-            let Some(item_parts) = item.parts.as_deref() else {
-                continue;
-            };
-            // An item whose own bones move draws posed, as in the world.
-            let rig = super::super::equipment::booth_rider_rig(item);
-            for p in item_parts.iter() {
-                // A billboard batch rides as a card at the attach point plus its own pivot: an item
-                // model gets no rig here to bake it.
-                match &p.billboard {
-                    Some(info) => preview_billboards.push(PreviewBillboard {
-                        mesh: p.mesh.clone(),
-                        loops: p.booth_loops(),
-                        sort: p.geometry.sort,
-                        attached: true,
-                        material: p.material.clone(),
-                        bone: point.bone,
-                        offset: point.offset + info.pivot,
-                        kind: info.kind,
-                        twins: BoothTwins {
-                            blend: p.fade_blend.clone(),
-                            zfill: p.zfill.clone(),
-                        },
-                    }),
-                    None => riders.push(PreviewRider {
-                        mesh: p.mesh.clone(),
-                        loops: p.booth_loops(),
-                        sort: p.geometry.sort,
-                        material: p.material.clone(),
-                        bone: point.bone,
-                        offset: point.offset,
-                        twins: BoothTwins {
-                            blend: p.fade_blend.clone(),
-                            zfill: p.zfill.clone(),
-                        },
-                        pose: posed(&rig, p),
-                    }),
-                }
-            }
-            // The item's own emitters (a torch's flame), spawned off a host at the attach point.
-            if !item.emitters.is_empty() {
-                preview_effects.push(PreviewEffects {
-                    bone: point.bone,
-                    offset: point.offset,
-                    scale: 1.0,
-                    emitters: item.emitters.clone(),
-                });
-            }
-            let Some(paths) = ctx.glows.as_deref().and_then(|g| g.effects(w.visual)) else {
-                continue;
-            };
-            for (slot, path) in paths
-                .iter()
-                .enumerate()
-                .filter_map(|(i, p)| p.as_ref().map(|p| (i, p)))
-            {
-                // The body's attach point plus the slot's place on the item model; a slot the item
-                // does not author hangs nothing.
-                let at = crate::portrait::attachment_point(
-                    &item.skeleton,
-                    &item.attachments,
-                    slot as u16,
-                );
-                let (Some(at), Some(glow)) =
-                    (at, ctx.glows.as_deref().and_then(|g| g.models.get(path)))
-                else {
-                    continue;
-                };
-                let offset = point.offset + at;
-                let glow_rig = super::super::equipment::booth_rider_rig(glow);
-                for p in glow.parts.iter().flatten() {
-                    // Split as above: `Sparkle_A.m2` is one additive billboard quad and nothing
-                    // else.
-                    match &p.billboard {
-                        Some(info) => preview_billboards.push(PreviewBillboard {
-                            mesh: p.mesh.clone(),
-                            loops: p.booth_loops(),
-                            sort: p.geometry.sort,
-                            attached: true,
-                            material: p.material.clone(),
-                            bone: point.bone,
-                            offset: offset + info.pivot,
-                            kind: info.kind,
-                            twins: BoothTwins {
-                                blend: p.fade_blend.clone(),
-                                zfill: p.zfill.clone(),
-                            },
-                        }),
-                        None => riders.push(PreviewRider {
-                            mesh: p.mesh.clone(),
-                            loops: p.booth_loops(),
-                            sort: p.geometry.sort,
-                            material: p.material.clone(),
-                            bone: point.bone,
-                            offset,
-                            twins: BoothTwins {
-                                blend: p.fade_blend.clone(),
-                                zfill: p.zfill.clone(),
-                            },
-                            pose: posed(&glow_rig, p),
-                        }),
-                    }
-                }
-                if !glow.emitters.is_empty() {
-                    preview_effects.push(PreviewEffects {
-                        bone: point.bone,
-                        offset,
-                        scale: 1.0,
-                        emitters: glow.emitters.clone(),
-                    });
-                }
-            }
-        }
-    }
-
-    Some(Assembled {
-        parts: preview_parts,
-        riders,
-        effects: preview_effects,
-        billboards: preview_billboards,
-        grip,
-    })
-}
-
-/// One wanted rider model; `visual` is its `ItemVisuals` glow id, 0 for none, filled in by the
-/// caller.
-struct HeldWant {
-    display: u32,
-    kind: ItemModelKind,
-    attach: u16,
-    /// The enum slot's enchant visual from [`held_wants`], then the glow [`select_glow`] resolves.
-    visual: i32,
-}
-
-/// A glue want's `ItemVisuals` id: the select build passes 0 where the display's own id names a
-/// row, else the enum's enchant visual (`0x4e3fa6`); a held item falls back to its display's id
-/// (`0x4eacd0`), while a helm, shoulder or quiver takes what it is passed.
-fn select_glow(display_has_row: bool, base: i32, enum_visual: i32, in_hand: bool) -> i32 {
-    let passed = if display_has_row { 0 } else { enum_visual };
-    match (passed, in_hand) {
-        (0, true) => base,
-        (v, _) => v,
-    }
-}
-
-/// A preview's helm, shoulder pair and held weapons. The glue builds pass SheatheType 0
-/// (`0x4e4202`), so weapons go to the hands (main hand right, off hand left, a shield to its
-/// point): [`placement`]'s melee-drawn arm. A held off-hand frill takes the same hand law; the
-/// reference's hand attach is traced for weapons and shields only. `ranged` places the ranged slot.
-fn held_wants(
-    equipment: &[CharEnumItem; 19],
-    helm: u32,
-    race: u8,
-    sex: u8,
-    ranged: RangedHold,
-) -> Vec<HeldWant> {
-    let mut wants = Vec::new();
-    if helm != 0 {
-        wants.push(HeldWant {
-            display: helm,
-            kind: ItemModelKind::Helm { race, sex },
-            attach: attach_id::HELM,
-            visual: equipment[ENUM_HELM].enchant_visual as i32,
-        });
-    }
-    let shoulder = equipment[ENUM_SHOULDER].display_id;
-    if shoulder != 0 {
-        for (kind, attach) in [
-            (ItemModelKind::ShoulderLeft, attach_id::SHOULDER_LEFT),
-            (ItemModelKind::ShoulderRight, attach_id::SHOULDER_RIGHT),
-        ] {
-            wants.push(HeldWant {
-                display: shoulder,
-                kind,
-                attach,
-                visual: equipment[ENUM_SHOULDER].enchant_visual as i32,
-            });
-        }
-    }
-    for (held_slot, enum_slot) in ENUM_HELD.into_iter().enumerate() {
-        let item = equipment[enum_slot];
-        if item.display_id == 0 {
-            continue;
-        }
-        // The melee pair yields melee-drawn (1), the ranged slot only ranged-drawn (2).
-        let attach = match (held_slot, ranged) {
-            (2, RangedHold::Skip) => None,
-            (2, RangedHold::LeftHand) => Some(attach_id::HAND_LEFT),
-            (2, RangedHold::Drawn) => placement(2, item.inventory_type as u32, 0, 2),
-            _ => placement(held_slot, item.inventory_type as u32, 0, 1),
-        };
-        let Some(attach) = attach else {
-            continue;
-        };
-        let kind = if item.inventory_type == 14 {
-            ItemModelKind::Shield
-        } else {
-            ItemModelKind::Weapon
-        };
-        wants.push(HeldWant {
-            display: item.display_id,
-            kind,
-            attach,
-            visual: item.enchant_visual as i32,
-        });
-    }
-    wants
-}
-
-/// A batch's blend and depth-prime twins ([`BoothTwins`]): a character batch's from its slot's
-/// set, any other's from itself. Only a bake below alpha 1 (the ghost) draws them, but they are
-/// always collected so the ghost edge needs no re-assembly.
-fn part_twins(part: &EntityPart, char_mats: &super::char_skin::CharSkinMaterials) -> BoothTwins {
-    // [`steady_material`]'s slot walk; the two must agree.
-    let quint = (|| match part.char_slot {
-        Some(CharSkinSlot::Body) => {
-            let (single, two) = char_mats.0.as_ref()?;
-            Some(if part.two_sided { two } else { single })
-        }
-        Some(CharSkinSlot::Hair) => char_mats.1.as_ref(),
-        Some(CharSkinSlot::Object) => char_mats.2.as_ref(),
-        Some(CharSkinSlot::SkinExtra) => {
-            let (single, two) = &char_mats.3;
-            (if part.two_sided { two } else { single }).as_ref()
-        }
-        None => None,
-    })();
-    match quint {
-        // `MatQuint` order: the fade blend third, the depth-prime twin sixth.
-        Some(q) => BoothTwins {
-            blend: Some(q.2.clone()),
-            zfill: q.5.clone(),
-        },
-        None => BoothTwins {
-            blend: part.fade_blend.clone(),
-            zfill: part.zfill.clone(),
-        },
-    }
-}
-
-/// A character part's steady material, the attach swap without its fade and interior variants.
-fn steady_material(
-    part: &EntityPart,
-    char_mats: &super::char_skin::CharSkinMaterials,
-) -> Option<Handle<WowModelMaterial>> {
-    let quint = match part.char_slot {
-        Some(CharSkinSlot::Body) => {
-            let (single, two) = char_mats.0.as_ref()?;
-            if part.two_sided {
-                two
-            } else {
-                single
-            }
-        }
-        Some(CharSkinSlot::Hair) => char_mats.1.as_ref()?,
-        Some(CharSkinSlot::Object) => char_mats.2.as_ref()?,
-        Some(CharSkinSlot::SkinExtra) => {
-            let (single, two) = &char_mats.3;
-            (if part.two_sided { two } else { single }).as_ref()?
-        }
-        None => return None,
-    };
-    Some(quint.0.clone())
-}
-
-/// Assemble the select screen's pet, the enum's `petDisplayId` (the reference's secondary model,
-/// `record+0x114`); its own system, so the character never waits on the pet's model.
-pub(in crate::entities) fn build_glue_pet(
-    preview: Res<GluePreview>,
-    mut bake: ResMut<GluePetBake>,
-    creatures: Option<Res<Creatures>>,
-    // The `CreatureFamily` size ramp; without it a pet takes its display's scale, the reference's
-    // family-miss fallthrough.
-    families: Option<Res<crate::ui_pet_stats::PetFamilyTables>>,
-    mut state: Local<PetState>,
-) {
-    let want = preview.look.and_then(|l| l.pet());
-    if state.last != want {
-        state.last = want;
-        state.built = false;
-    }
-    if state.built {
-        return;
-    }
-    // The server sends a pet only for a living hunter or warlock (vmangos `Player.cpp:1693`).
-    let Some(want) = want else {
-        if bake.display_id != 0 {
-            *bake = GluePetBake {
-                revision: bake.revision + 1,
-                ..default()
-            };
-        }
-        state.built = true;
-        return;
-    };
-    let Some(creatures) = creatures.as_deref() else {
-        return;
-    };
-    let Some(pet) = assemble_pet(creatures, families.as_deref(), want) else {
-        return; // the model is still loading: retry next frame
-    };
-    debug!(
-        "glue pet: display {} (family {} level {}) → {} parts, {} camera-facing, scale {:.3}",
-        want.display_id,
-        want.family,
-        want.level,
-        pet.parts.len(),
-        pet.billboards.len(),
-        pet.scale,
-    );
-    *bake = GluePetBake {
-        revision: bake.revision + 1,
-        ..pet
-    };
-    state.built = true;
-}
-
-/// The pet's parts off the display cache, meshes and billboards apart. No geoset filter: only the
-/// character compositor hides geosets.
-fn assemble_pet(
-    creatures: &Creatures,
-    families: Option<&crate::ui_pet_stats::PetFamilyTables>,
-    want: PetLook,
-) -> Option<GluePetBake> {
-    let display_id = want.display_id;
-    let model = creatures.models.get(&display_id)?;
-    let parts = model.parts.as_deref()?;
-    let (billboard_parts, mesh_parts): (Vec<&EntityPart>, Vec<&EntityPart>) =
-        parts.iter().partition(|p| p.billboard.is_some());
-    Some(GluePetBake {
-        display_id,
-        parts: mesh_parts
-            .iter()
-            .map(|p| PreviewPart {
-                static_mesh: p.mesh.clone(),
-                skinned_mesh: p.skinned_mesh.clone(),
-                material: p.material.clone(),
-                loops: p.booth_loops(),
-                sort: p.geometry.sort,
-                // The pet hangs on the scene, never the character, so it is never ghosted with its
-                // owner; the twins are the batch's all the same.
-                twins: BoothTwins {
-                    blend: p.fade_blend.clone(),
-                    zfill: p.zfill.clone(),
-                },
-            })
-            .collect(),
-        billboards: billboard_parts
-            .iter()
-            .filter_map(|p| {
-                let info = p.billboard.as_ref()?;
-                Some(PreviewBillboard {
-                    mesh: p.mesh.clone(),
-                    loops: p.booth_loops(),
-                    sort: p.geometry.sort,
-                    attached: false,
-                    material: p.material.clone(),
-                    bone: info.bone,
-                    // The rigged pet's booth joint already bakes the pivot.
-                    offset: Vec3::ZERO,
-                    kind: info.kind,
-                    twins: BoothTwins {
-                        blend: p.fade_blend.clone(),
-                        zfill: p.zfill.clone(),
-                    },
-                })
-            })
-            .collect(),
-        // `parts` and `emitters` land together, so the `parts` gate covers both.
-        emitters: model.emitters.clone(),
-        // The family's level ramp overwrites the display's scale product.
-        scale: families
-            .and_then(|f| f.families.pet_scale(want.family, want.level))
-            .or_else(|| creatures.model_scale(display_id))
-            .unwrap_or(1.0),
-        revision: 0, // the caller stamps it
-    })
-}
-
-/// [`build_glue_pet`]'s per-run memory.
-#[derive(Default)]
-pub(in crate::entities) struct PetState {
-    last: Option<PetLook>,
-    built: bool,
-}
-
-/// [`build_glue_preview`]'s per-run memory.
-#[derive(Default)]
-pub(in crate::entities) struct PreviewState {
-    last_look: Option<GlueLook>,
-    built: bool,
+    Some((kit, effects))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The glue screens' items, their glows and the ghost's effect models
-    /// all ride the same way: a model whose own bones move gets one rig for all its parts, each
-    /// part riding as its skinned twin on it, as 12340's attachment pass animates every child of a
-    /// model frame's scene (`0x82e550`); a resting model, or a part with no skinned twin, rides at
-    /// its bind pose.
-    #[test]
-    fn a_preview_poses_the_parts_of_a_model_whose_bones_move() {
-        let moving = crate::entities::display_mirror_tests::model_whose_idle(true);
-        let rig = crate::entities::equipment::booth_rider_rig(&moving);
-        assert!(rig.is_some(), "a model whose idle moves a bone has a rig");
-        let parts = moving.parts.as_deref().expect("set above");
-        let riders: Vec<_> = parts.iter().map(|p| posed(&rig, p)).collect();
-        let (Some(a), Some(b)) = (&riders[0], &riders[1]) else {
-            panic!("each part rides posed");
-        };
-        assert!(
-            std::sync::Arc::ptr_eq(&a.rig, &b.rig),
-            "…on the model's one rig"
-        );
-        assert_eq!(Some(&a.skinned), parts[0].skinned_mesh.as_ref());
+    /// The held slots a glue look hangs, as (display, attach point).
+    fn held_wants(e: &[CharEnumItem; 19], ranged: RangedHold) -> Vec<(u32, u16)> {
+        glue_held(e, ranged)
+            .iter()
+            .flatten()
+            .map(|(item, attach)| (item.display_id, *attach))
+            .collect()
+    }
 
-        let mut unskinned = parts[0].clone();
-        unskinned.skinned_mesh = None;
-        assert!(
-            posed(&rig, &unskinned).is_none(),
-            "a part without a skinned twin rides at its bind pose"
-        );
+    fn item(display_id: u32, inventory_type: u8, enchant_visual: u32) -> CharEnumItem {
+        CharEnumItem {
+            display_id,
+            inventory_type,
+            enchant_visual,
+        }
+    }
 
-        let resting = crate::entities::display_mirror_tests::model_whose_idle(false);
-        let rig = crate::entities::equipment::booth_rider_rig(&resting);
-        assert!(rig.is_none(), "a model whose bones rest has no rig");
-        assert!(
-            posed(&rig, &parts[0]).is_none(),
-            "…and rides at its bind pose"
-        );
+    fn select(flags: u32, class: u8, equipment: [CharEnumItem; 19]) -> GlueLook {
+        GlueLook::Select(crate::portrait::SelectLook {
+            guid: 7,
+            race: 1,
+            sex: 0,
+            class,
+            skin: 1,
+            face: 2,
+            hair_style: 3,
+            hair_color: 4,
+            facial_hair: 5,
+            flags,
+            equipment,
+            bags: [CharEnumItem::default(); 4],
+            pet_display_id: 0,
+            pet_level: 0,
+            pet_family: 0,
+        })
     }
 
     /// Against the shipped `SpellVisualKit.dbc`: row 989's `+0x3c` reads
@@ -1156,84 +518,6 @@ mod tests {
         assert!(
             path.replace('\\', "/").ends_with("spells/ghost_state.mdx"),
             "the ghost state model, got {path:?}"
-        );
-    }
-
-    /// Every emitter the display holds reaches the bake (an imp's flames). The billboard-chain one
-    /// is in the fixture because a booth keeps it only through the frame
-    /// [`crate::portrait::spawn_booth_own_emitters`] spawns for it.
-    #[test]
-    fn a_pet_carries_every_emitter_its_display_authored() {
-        let emitter = |bone: u16, billboard: Option<u16>| benilla_assets::ModelEmitter {
-            def: benilla_formats::ParticleEmitterDef {
-                bone,
-                ..benilla_world::testing::plain_particle_def()
-            },
-            texture: None,
-            bone_pivot: [0.0; 3],
-            billboard: billboard.map(|b| benilla_assets::EmitterBillboard {
-                kind: benilla_formats::BillboardKind::Spherical,
-                pivot: [0.0, 0.0, 1.0],
-                bone: b,
-            }),
-            recursion: None,
-            geometry: None,
-            owner_reach: 0.0,
-            water_bound: (Vec3::ZERO, 0.0),
-            idle_seq: usize::from(bone),
-        };
-        let mut dm = crate::entities::display::empty_shell();
-        // An empty `parts` is still `Some`: the asset landed.
-        dm.parts = Some(Vec::new());
-        dm.emitters = vec![emitter(17, None), emitter(45, None), emitter(51, Some(42))];
-        let mut creatures = Creatures {
-            catalog: Default::default(),
-            models: std::collections::HashMap::new(),
-        };
-        creatures.models.insert(4449, dm);
-
-        let bake = assemble_pet(
-            &creatures,
-            None,
-            PetLook {
-                display_id: 4449,
-                level: 60,
-                family: 0,
-            },
-        )
-        .expect("a display whose parts have landed assembles");
-        assert_eq!(
-            bake.emitters.len(),
-            3,
-            "every emitter the display holds must reach the bake, not a subset"
-        );
-        assert_eq!(
-            bake.emitters.iter().map(|e| e.def.bone).collect::<Vec<_>>(),
-            [17, 45, 51],
-            "and in file order, on their own bones"
-        );
-        assert_eq!(
-            bake.emitters[2].billboard.map(|b| b.bone),
-            Some(42),
-            "the billboard host bone rides along — a booth needs it to seat the frame"
-        );
-
-        // A display still loading yields no pet, not emitters without a body.
-        let mut loading = crate::entities::display::empty_shell();
-        loading.emitters = vec![emitter(17, None)];
-        creatures.models.insert(4450, loading);
-        assert!(
-            assemble_pet(
-                &creatures,
-                None,
-                PetLook {
-                    display_id: 4450,
-                    level: 60,
-                    family: 0
-                }
-            )
-            .is_none(),
-            "emitters alone are not a pet"
         );
     }
 
@@ -1282,13 +566,13 @@ mod tests {
         ] {
             let e = ranged(inv);
             assert!(
-                held_wants(&e, 0, 1, 0, RangedHold::Skip).is_empty(),
+                held_wants(&e, RangedHold::Skip).is_empty(),
                 "the select mannequin skips the ranged slot ({what})"
             );
-            let wants = held_wants(&e, 0, 1, 0, RangedHold::Drawn);
+            let wants = held_wants(&e, RangedHold::Drawn);
             assert_eq!(wants.len(), 1, "the create look holds the {what}");
-            assert_eq!(wants[0].attach, hand, "{what} rides the right hand point");
-            assert_eq!(wants[0].display, 8500);
+            assert_eq!(wants[0].1, hand, "{what} rides the right hand point");
+            assert_eq!(wants[0].0, 8500);
         }
     }
 
@@ -1324,9 +608,9 @@ mod tests {
                 e[ENUM_HELD[2]].display_id, 703,
                 "the thrown row dresses nothing"
             );
-            let wants = held_wants(&e, 0, 3, 0, RangedHold::Drawn);
+            let wants = held_wants(&e, RangedHold::Drawn);
             assert_eq!(wants.len(), 1);
-            assert_eq!((wants[0].display, wants[0].attach), (703, hand));
+            assert_eq!(wants[0], (703, hand));
         }
         let (e, bags) = create_outfit(&outfit(&[(17, 700), (25, 704), (18, 702)]), 1);
         assert_eq!(e[ENUM_HELD[0]].display_id, 700, "a Warrior's two-hander");
@@ -1352,20 +636,14 @@ mod tests {
         };
         let mut hunter = e;
         let hold = select_hold(&mut hunter, CLASS_HUNTER);
-        let wants = held_wants(&hunter, 0, 3, 0, hold);
+        let wants = held_wants(&hunter, hold);
         assert_eq!(wants.len(), 1, "the melee pair is dropped");
-        assert_eq!(
-            (wants[0].display, wants[0].attach),
-            (703, attach_id::HAND_LEFT)
-        );
+        assert_eq!(wants[0], (703, attach_id::HAND_LEFT));
         let mut warrior = e;
         let hold = select_hold(&mut warrior, 1);
-        let wants = held_wants(&warrior, 0, 1, 0, hold);
+        let wants = held_wants(&warrior, hold);
         assert_eq!(wants.len(), 1, "the ranged slot is skipped");
-        assert_eq!(
-            (wants[0].display, wants[0].attach),
-            (700, attach_id::HAND_RIGHT)
-        );
+        assert_eq!(wants[0], (700, attach_id::HAND_RIGHT));
     }
 
     /// The flag touches only the ranged slot: a sword still goes to HandRight, a shield to its
@@ -1384,39 +662,154 @@ mod tests {
             enchant_visual: 0,
         };
         for ranged in [RangedHold::Skip, RangedHold::Drawn, RangedHold::LeftHand] {
-            let wants = held_wants(&e, 0, 1, 0, ranged);
-            let at = |display: u32| {
-                wants
-                    .iter()
-                    .find(|w| w.display == display)
-                    .map(|w| w.attach)
-            };
+            let wants = held_wants(&e, ranged);
+            let at = |display: u32| wants.iter().find(|w| w.0 == display).map(|w| w.1);
             assert_eq!(at(5500), Some(attach_id::HAND_RIGHT));
             assert_eq!(at(5600), Some(attach_id::SHIELD));
         }
     }
 
-    /// `0x4e3fa6`: a display whose own visual names a row keeps it on a held item and suppresses
-    /// the enum's enchant visual; without one the enchant visual glows, on a helm too.
+    /// `0x4e3fa6`: a display whose own visual names a row is passed 0, so a held item
+    /// glows with the display's own and a helm with none; without one the record's enchant glows.
     #[test]
     fn the_select_glow_prefers_the_displays_row_then_the_enchant() {
+        assert_eq!(glue_passed(true, 61), 0, "the display's row wins");
+        assert_eq!(glue_passed(false, 61), 61, "the enchant glows");
+        assert_eq!(glue_passed(false, 0), 0);
+    }
+
+    /// The select build dresses its record as the world dresses a player, through the same calls:
+    /// a hidden helm (`+0x170 & 0x400`) and cloak (`& 0x800`) dress nothing (`0x4e3f4b`-`0x4e3f6a`),
+    /// each item is passed 0 where its display names its own glow, the Hunter holds its ranged
+    /// weapon left and no melee (`0x4e3f39`, `0x4e41f7`), and the last bag with a model rides the
+    /// quiver point (`0x4e418b`).
+    #[test]
+    fn the_select_build_dresses_the_record_as_the_world_dresses_a_player() {
+        let mut e = [CharEnumItem::default(); 19];
+        e[ENUM_HELM] = item(100, 1, 0);
+        e[ENUM_SHOULDER] = item(101, 3, 12);
+        e[ENUM_CLOAK] = item(102, 16, 0);
+        e[ENUM_HELD[0]] = item(700, 17, 0);
+        e[ENUM_HELD[2]] = item(703, 26, 61);
+        let row = |d: u32| d == 703;
+        let mut hunter = match select(CHARACTER_FLAG_HIDE_HELM | CHARACTER_FLAG_HIDE_CLOAK, 3, e) {
+            GlueLook::Select(l) => l,
+            GlueLook::Create(_) => unreachable!(),
+        };
+        hunter.bags[1] = item(900, 18, 0);
+        hunter.bags[2] = item(901, 18, 0);
+        let look = glue_frame_look(&GlueLook::Select(hunter), 49, &[], row, |b| b == 900);
+        assert_eq!(look.display_id, 49);
         assert_eq!(
-            select_glow(true, 25, 61, true),
-            25,
-            "the display's row wins"
-        );
-        assert_eq!(select_glow(true, 25, 61, false), 0, "a helm is passed 0");
-        assert_eq!(select_glow(false, 0, 61, true), 61, "the enchant glows");
-        assert_eq!(
-            select_glow(false, 0, 61, false),
-            61,
-            "on a shoulder as well"
+            look.equipment[ENUM_HELM].display_id, 0,
+            "the helm is hidden"
         );
         assert_eq!(
-            select_glow(false, -1, 0, true),
-            -1,
-            "no enchant: the rowless base"
+            look.equipment[ENUM_CLOAK].display_id, 0,
+            "the cloak is hidden"
         );
-        assert_eq!(select_glow(false, 7, 0, false), 0);
+        assert_eq!(look.equipment[ENUM_SHOULDER].display_id, 101);
+        assert_eq!(
+            look.equipment[ENUM_SHOULDER].enchant_visual, 12,
+            "no row: the enchant"
+        );
+        assert_eq!(look.held[0], None, "a Hunter's melee is dropped");
+        let (ranged, at) = look.held[2].expect("the Hunter's gun");
+        assert_eq!((ranged.display_id, at), (703, attach_id::HAND_LEFT));
+        assert_eq!(
+            ranged.enchant_visual, 0,
+            "its display names a row: passed 0"
+        );
+        assert_eq!(look.bags_quiver, Some(900), "the last bag with a model");
+        let shown = glue_frame_look(&select(0, 1, e), 49, &[], row, |_| false);
+        assert_eq!(shown.equipment[ENUM_HELM].display_id, 100, "shown helm");
+        assert_eq!(shown.equipment[ENUM_CLOAK].display_id, 102, "shown cloak");
+        assert_eq!(shown.held[0].map(|h| h.1), Some(attach_id::HAND_RIGHT));
+        assert_eq!(shown.held[2], None, "a Warrior's ranged slot is skipped");
+        assert_eq!(shown.bags_quiver, None);
+    }
+
+    /// The pet stands at its family's level size, else its display's scale product
+    /// (`0x4e428e`-`0x4e42e2`), with the display's `CreatureModelAlpha / 255` as its alpha
+    /// (`0x4e4396`-`0x4e43d3`).
+    #[test]
+    fn the_select_pet_takes_its_displays_alpha_and_scale() {
+        let creatures =
+            Creatures::from_catalog(benilla_formats::CreatureCatalog::from_scales_and_alphas([
+                (4449, 2.0, 1.5, 128),
+            ]));
+        let pet = glue_pet(
+            &creatures,
+            None,
+            PetLook {
+                display_id: 4449,
+                level: 60,
+                family: 0,
+            },
+        );
+        assert_eq!(pet.display_id, 4449);
+        assert!(
+            (pet.scale - 3.0).abs() < 1e-6,
+            "display × model scale, got {}",
+            pet.scale
+        );
+        assert!(
+            (pet.alpha - 128.0 / 255.0).abs() < 1e-6,
+            "got {}",
+            pet.alpha
+        );
+    }
+
+    /// With its family's row, the pet's size is the family's level ramp, which overwrites the
+    /// display's scale product rather than scaling it (`0x4e428e`-`0x4e42e2`): the minimum's scale
+    /// below the minimum level, the maximum's above the maximum level, and between them the
+    /// straight line; with no row the product stands.
+    #[test]
+    fn the_select_pet_takes_its_familys_level_ramp_over_the_displays_scale() {
+        let creatures =
+            Creatures::from_catalog(benilla_formats::CreatureCatalog::from_scales_and_alphas([
+                (4449, 2.0, 1.5, 255),
+            ]));
+        let wolf = benilla_formats::CreatureFamily {
+            name: "Wolf".into(),
+            icon: String::new(),
+            pet_food_mask: 0,
+            pet_talent_type: 0,
+            category: 0,
+            skill_lines: [0; 2],
+            min_scale: 0.5,
+            min_scale_level: 10,
+            max_scale: 1.5,
+            max_scale_level: 60,
+        };
+        let families = crate::ui_pet_stats::PetFamilyTables {
+            families: benilla_formats::CreatureFamilies::from_rows([(1, wolf)]),
+            foods: Default::default(),
+        };
+        let scale = |family: u32, level: u32| {
+            glue_pet(
+                &creatures,
+                Some(&families),
+                PetLook {
+                    display_id: 4449,
+                    level,
+                    family,
+                },
+            )
+            .scale
+        };
+        let near = |got: f32, want: f32, what: &str| {
+            assert!((got - want).abs() < 1e-6, "{what}: got {got}, want {want}");
+        };
+        near(
+            scale(1, 35),
+            1.0,
+            "between: the line, not × the product 3.0",
+        );
+        near(scale(1, 10), 0.5, "at the minimum level");
+        near(scale(1, 5), 0.5, "below the minimum level");
+        near(scale(1, 60), 1.5, "at the maximum level");
+        near(scale(1, 80), 1.5, "above the maximum level");
+        near(scale(2, 35), 3.0, "no family row: the display's product");
     }
 }
