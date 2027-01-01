@@ -100,10 +100,10 @@ fn reset_phase_mask(mut states: ResMut<WorldStates>) {
 }
 
 /// `SMSG_WEATHER`: the zone's weather change, `instant` on zone entry, a ramp otherwise. The id
-/// is a `Weather.dbc` row whose effect type and ambience kit the reference applies (`0x526a77`);
-/// an id the table lacks is type 0 with no kit.
+/// is a `Weather.dbc` row whose effect type, scale, texture and ambience kit the reference applies
+/// (`0x526a77`); an id the table lacks is type 0 at scale 1 with no texture and no kit.
 fn weather(
-    row: Option<WeatherRow>,
+    row: Option<&WeatherRow>,
     weather_id: u32,
     grade: f32,
     instant: bool,
@@ -114,6 +114,8 @@ fn weather(
         weather_type: row.map_or(0, |r| r.effect_type),
         grade,
         instant,
+        scale: row.map_or(1.0, |r| r.scale),
+        texture: row.and_then(|r| r.texture.clone()),
     });
 }
 

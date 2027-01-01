@@ -490,7 +490,7 @@ fn debug_panel_ui(
                                     ws.effect_kind,
                                     ws.effect_density,
                                     ws.sky_density,
-                                    benilla_world::weather::storm_blend(ws.sky_density),
+                                    benilla_world::weather::storm_blend(ws.storm_density),
                                 ));
                             }
                             // The `weatherDensity` CVar (Weather Intensity 0-3), scaling spawn gain
