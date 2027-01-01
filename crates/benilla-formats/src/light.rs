@@ -98,16 +98,15 @@ const LIGHT_SKYBOX: &str = "DBFilesClient\\LightSkybox.dbc";
 /// `Light.dbc` positions and radii are inches: yards × 36.
 const POS_SCALE: f32 = 36.0;
 
-/// `Light.dbc` param slots: 0 clear, 1 clear underwater, 2 storm, 3 storm underwater, 4 death.
-/// 12340 carries eight; slots 5 to 7 are set on 18, 0 and 1 of its 715 rows and are not read.
+/// `Light.dbc`'s eight param slots: 0 clear, 1 clear underwater, 2 storm, 3 storm underwater, then 4
+/// (death) to 7, which the weather never picks: a `ScreenEffect.dbc` row's `LightParamsID` names any
+/// of the eight as the override ([`LightCatalog::sample_blended_with`]).
+const SLOTS: usize = 8;
 const SLOT_CLEAR: usize = 0;
 /// The eye in a liquid whose row has no `LightID`.
 const SLOT_CLEAR_UNDERWATER: usize = 1;
 const SLOT_STORM: usize = 2;
 const SLOT_STORM_UNDERWATER: usize = 3;
-/// The ghost profile: the ghost watcher writes slot 4 into the active-slot global, and the
-/// colour-table rebuild takes it at once, with no blend, over all else.
-const SLOT_DEATH: usize = 4;
 
 /// What the camera eye is in. A liquid row with a `LightID` lights the eye with that row alone; every
 /// other liquid takes the underwater slot (`0x7f32e0`, `0x7f33ad`). No depth darkening: 12340's
@@ -138,12 +137,9 @@ impl Submersion {
     }
 }
 
-/// The `LightParams` slot for the ghost, weather and submersion state: ghost wins outright, as
-/// the client keeps one active slot, and every liquid reaches the underwater slots (`0x7f33ad`).
-fn weather_slot(ghost: bool, stormy: bool, underwater: bool) -> usize {
-    if ghost {
-        return SLOT_DEATH;
-    }
+/// The `LightParams` slot for the weather and submersion state: every liquid reaches the underwater
+/// slots (`0x7f33ad`).
+fn weather_slot(stormy: bool, underwater: bool) -> usize {
     match (stormy, underwater) {
         (false, false) => SLOT_CLEAR,
         (false, true) => SLOT_CLEAR_UNDERWATER,
@@ -169,7 +165,7 @@ struct Light {
     /// The continent's `(0,0,0)` light: matches everywhere, lowest priority.
     global: bool,
     /// `LightParams` id per slot (`SLOT_*`); 0 = unset.
-    params: [u32; 5],
+    params: [u32; SLOTS],
 }
 
 /// A `Light.dbc` position to world yards: the DBC stores inches in a mirrored, axis-swapped frame
@@ -197,8 +193,8 @@ pub struct LightCatalog {
     /// `LightParams` id → `lightSkyboxID` ([`LP_SKYBOX`]), for its non-zero rows only.
     light_params_skybox: HashMap<u32, u32>,
     /// `LightSkybox.dbc` id → (model chain path, `Flags`), the path spelled as a WMO MOSB skybox is
-    /// so one model never builds twice. The zone skies ([`Self::skybox_blend`]) and the ghost sky
-    /// ([`Self::ghost_skybox`]) both resolve through it.
+    /// so one model never builds twice. The zone skies ([`Self::skybox_blend`]) and the override sky
+    /// ([`Self::slot_skybox`]) both resolve through it.
     skyboxes: HashMap<u32, (String, u32)>,
 }
 
@@ -232,7 +228,7 @@ pub(crate) fn light_schema() -> Schema {
     ] {
         s.add_field(SchemaField::new(n, t));
     }
-    for i in 0..8 {
+    for i in 0..SLOTS {
         s.add_field(SchemaField::new(format!("param{i}"), FieldType::UInt32));
     }
     s
@@ -300,7 +296,7 @@ impl LightCatalog {
                     f32_at(r, 5),
                     f32_at(r, 6),
                 ) {
-                    let mut params = [0u32; 5];
+                    let mut params = [0u32; SLOTS];
                     for (i, p) in params.iter_mut().enumerate() {
                         *p = u32_at(r, 7 + i).unwrap_or(0);
                     }
@@ -480,26 +476,36 @@ impl LightCatalog {
         }
     }
 
-    /// The ghost sky here, from slot 4 with no clear-slot fallback, as `(row, 4)` reads
-    /// `[row+0x2c]`. The ghost bit is the whole condition: the colour-table build fills only while,
-    /// which only writes, for the ghost selector (`mov ecx,4`). The row is
-    /// [`pick_light`](Self::pick_light)'s; all but two of 12340's 715 rows name `DeathSkybox.mdx`
-    /// in slot 4.
-    pub fn ghost_skybox(&self, map: u32, pos: [f32; 3]) -> Option<&str> {
-        let light = self.pick_light(map, pos)?;
-        let id = self.light_params_skybox.get(&light.params[SLOT_DEATH])?;
-        self.skyboxes
-            .get(id)
-            .map(|(path, _)| path.as_str())
-            .filter(|p| !p.is_empty())
+    /// The light a slot override reads, the light array's first (`0x7f346c`): the map's global, else
+    /// record 1 (`0x7ecb30`), never the sphere the eye is in.
+    fn first_light(&self, map: u32) -> Option<&Light> {
+        self.lights
+            .iter()
+            .find(|l| l.map == map && l.global)
+            .or_else(|| self.light_by_id(FALLBACK_LIGHT_ID))
     }
 
-    /// The ghost sky's `LightSkybox` flags, for its time-of-day sync (`0x7ecf20`).
-    pub fn ghost_skybox_flags(&self, map: u32, pos: [f32; 3]) -> u32 {
-        self.pick_light(map, pos)
-            .and_then(|l| self.light_params_skybox.get(&l.params[SLOT_DEATH]))
-            .and_then(|id| self.skyboxes.get(id))
-            .map_or(0, |(_, flags)| *flags)
+    /// The params [`Self::first_light`] names in `slot`, with no clear-slot fallback (`0x7eb180` at
+    /// `0x7f346f`): `None` past slot 7 (`0x7ecec0`), for an unset slot and for an id with no row.
+    fn slot_param(&self, map: u32, slot: usize) -> Option<u32> {
+        let p = *self.first_light(map)?.params.get(slot)?;
+        self.has_param(p).then_some(p)
+    }
+
+    /// The sky a slot override draws over the blend's at full weight (`0x7f3522`-`0x7f3563`), `None`
+    /// where the override is off or its params name no sky. In a liquid with a light of its own
+    /// (`liquid_light`) there is no override (`0x7f3336` jumps past it).
+    pub fn slot_skybox(&self, map: u32, slot: usize, liquid_light: u32) -> Option<SkyboxDraw> {
+        if self.has_param(liquid_light) {
+            return None;
+        }
+        let sky = self.light_params_skybox.get(&self.slot_param(map, slot)?)?;
+        let (path, flags) = self.skyboxes.get(sky)?;
+        (!path.is_empty()).then(|| SkyboxDraw {
+            path: path.clone(),
+            weight: 1.0,
+            flags: *flags,
+        })
     }
 
     /// A `Light.dbc` row by id, on any map.
@@ -530,7 +536,7 @@ impl LightCatalog {
     /// (`0x7ebff0`), then the zone lights, the area spheres farthest first and the server overrides
     /// folded in at their weights (`0x7f1360`, `0x7ed4c0`), compacted (`0x7f3230`). A liquid's
     /// `LightID` row gives its sky alone (`0x7f3331`); storm leaves the skies alone (`0x7ec220`);
-    /// the ghost sky is the override ([`Self::ghost_skybox`]).
+    /// the slot override's sky is its own ([`Self::slot_skybox`]).
     pub fn skybox_blend(
         &self,
         map: u32,
@@ -544,7 +550,7 @@ impl LightCatalog {
         if self.has_param(liquid_light) {
             return compact_pairs(&seed_pairs(sky_of(liquid_light)), record);
         }
-        let slot = weather_slot(false, false, submersion.any());
+        let slot = weather_slot(false, submersion.any());
         // The row's params for the slot, the clear slot standing in for an unset one (`0x7eb180`).
         let param_of = |l: &Light| -> Option<u32> {
             let p = match l.params[slot] {
@@ -627,16 +633,20 @@ impl LightCatalog {
         time: u32,
         stormy: bool,
         submersion: Submersion,
-        ghost: bool,
+        slot: Option<usize>,
         farclip: f32,
     ) -> Atmosphere {
-        self.sample_blended_with(map, pos, time, stormy, submersion, ghost, farclip, &[], 0)
+        self.sample_blended_with(map, pos, time, stormy, submersion, slot, farclip, &[], 0)
     }
 
     /// [`Self::sample_blended`], then each server override in order (`0x7f1360`): inside its
     /// base light's sphere it blends by the falloff weight capped at its fade (`0x7ee5d0`). An id
     /// with no row adds nothing, as `0x7f10a0` makes no override for it. `liquid_light`, the eye
     /// liquid's `LightID`, replaces all of it (`0x7f3331`).
+    ///
+    /// `slot` is the screen effect's light slot (`0x7f345a`): the first light's params there
+    /// ([`Self::slot_param`]) light the world alone, unblended, under the blend's own glow and water
+    /// alphas (`0x7f34a9`-`0x7f34f4`); a slot the light leaves unset keeps the blend (`0x7f347b`).
     #[allow(clippy::too_many_arguments)]
     pub fn sample_blended_with(
         &self,
@@ -645,7 +655,7 @@ impl LightCatalog {
         time: u32,
         stormy: bool,
         submersion: Submersion,
-        ghost: bool,
+        slot: Option<usize>,
         farclip: f32,
         overrides: &[LightOverride],
         liquid_light: u32,
@@ -662,7 +672,8 @@ impl LightCatalog {
         if self.has_param(liquid_light) {
             return lit(liquid_light);
         }
-        let slot = weather_slot(ghost, stormy, submersion.any());
+        let over = slot.and_then(|s| self.slot_param(map, s));
+        let slot = weather_slot(stormy, submersion.any());
         let atmo_of = |l: &Light| -> Option<Atmosphere> {
             // An unset slot falls back to clear.
             let param = match l.params[slot] {
@@ -734,7 +745,15 @@ impl LightCatalog {
                 acc = acc.lerp(&atmo, weight);
             }
         }
-        acc
+        match over {
+            Some(p) => Atmosphere {
+                glow: acc.glow,
+                water_river_alpha: acc.water_river_alpha,
+                water_ocean_alpha: acc.water_ocean_alpha,
+                ..lit(p)
+            },
+            None => acc,
+        }
     }
 
     /// Debug: the spheres near `pos`, nearest first (the blend applies them farthest first), then
@@ -797,7 +816,7 @@ impl LightCatalog {
         }
         let picked = self.sample(map, pos, time, false);
         let blended =
-            self.sample_blended(map, pos, time, false, Submersion::Dry, false, DEBUG_FARCLIP);
+            self.sample_blended(map, pos, time, false, Submersion::Dry, None, DEBUG_FARCLIP);
         println!(
             "  => pick_light : amb {} sun {}",
             c(picked.ambient),
@@ -824,14 +843,18 @@ impl LightCatalog {
         );
     }
 
-    /// Debug: per slot, the `LightParams` ids the picked sphere and the global name, and the blend.
+    /// Debug: per slot, the `LightParams` ids the picked sphere and the global name, and the light:
+    /// the blend for the weather's four, the override for the rest.
     pub fn debug_slots(&self, map: u32, pos: [f32; 3], time: u32) {
-        const NAMES: [&str; 5] = [
+        const NAMES: [&str; SLOTS] = [
             "clear",
             "clear-underwater",
             "storm",
             "storm-underwater",
             "death",
+            "5",
+            "6",
+            "7",
         ];
         let c = |x: [f32; 3]| {
             format!(
@@ -880,7 +903,7 @@ impl LightCatalog {
                 } else {
                     Submersion::Dry
                 },
-                slot == SLOT_DEATH,
+                (slot > SLOT_STORM_UNDERWATER).then_some(slot),
                 DEBUG_FARCLIP,
             );
             println!(
@@ -1007,7 +1030,7 @@ mod liquid_tests {
                 falloff_start: 0.0,
                 falloff_end: 0.0,
                 global: true,
-                params: [1, 2, 3, 4, 5],
+                params: [1, 2, 3, 4, 5, 0, 0, 0],
             }],
             int_bands: [1, 2, 3, 4, 5, 9]
                 .into_iter()
@@ -1023,14 +1046,14 @@ mod liquid_tests {
     }
 
     /// The `LightParams` id the eye is lit by.
-    fn param(s: Submersion, stormy: bool, ghost: bool, liquid_light: u32) -> u32 {
+    fn param(s: Submersion, stormy: bool, slot: Option<usize>, liquid_light: u32) -> u32 {
         let a = catalog().sample_blended_with(
             0,
             [0.0; 3],
             0,
             stormy,
             s,
-            ghost,
+            slot,
             777.0,
             &[],
             liquid_light,
@@ -1041,8 +1064,8 @@ mod liquid_tests {
     #[test]
     fn a_light_id_row_stands_alone() {
         for s in [Submersion::Water, Submersion::Magma, Submersion::Slime] {
-            for (stormy, ghost) in [(false, false), (true, false), (false, true)] {
-                assert_eq!(param(s, stormy, ghost, 9), 9, "{s:?} {stormy} {ghost}");
+            for (stormy, slot) in [(false, None), (true, None), (false, Some(4))] {
+                assert_eq!(param(s, stormy, slot, 9), 9, "{s:?} {stormy} {slot:?}");
             }
         }
     }
@@ -1050,13 +1073,52 @@ mod liquid_tests {
     #[test]
     fn every_liquid_without_one_takes_the_underwater_slot() {
         for s in [Submersion::Water, Submersion::Magma, Submersion::Slime] {
-            assert_eq!(param(s, false, false, 0), 2, "{s:?}");
-            assert_eq!(param(s, true, false, 0), 4, "{s:?}");
+            assert_eq!(param(s, false, None, 0), 2, "{s:?}");
+            assert_eq!(param(s, true, None, 0), 4, "{s:?}");
             // An id with no `LightParams` row blends as none.
-            assert_eq!(param(s, false, false, 77), 2, "{s:?}");
+            assert_eq!(param(s, false, None, 77), 2, "{s:?}");
+            // The slot override still lights it (`0x7f32e0`).
+            assert_eq!(param(s, false, Some(4), 0), 5, "{s:?}");
         }
-        assert_eq!(param(Submersion::Dry, false, false, 0), 1);
-        assert_eq!(param(Submersion::Dry, true, false, 0), 3);
+        assert_eq!(param(Submersion::Dry, false, None, 0), 1);
+        assert_eq!(param(Submersion::Dry, true, None, 0), 3);
+    }
+
+    /// `0x7f3230`: the slot of the map's global light alone, over the area light the eye stands in;
+    /// the blend stays where that light leaves the slot unset, and past slot 7.
+    #[test]
+    fn a_slot_override_is_the_global_lights_alone() {
+        let mut cat = catalog();
+        cat.lights[0].params[6] = 9;
+        cat.lights.push(Light {
+            id: 2,
+            map: 0,
+            pos: [0.0; 3],
+            falloff_start: 10.0,
+            falloff_end: 20.0,
+            global: false,
+            params: [2, 2, 2, 2, 2, 3, 2, 2],
+        });
+        cat.light_params_glow = HashMap::from([(2, 0.25), (5, 0.75), (9, 0.75)]);
+        cat.light_params_water_alpha =
+            HashMap::from([(2, [0.125, 0.25, 0.5, 0.75]), (5, [1.0; 4]), (9, [1.0; 4])]);
+        let at = |slot| {
+            let a = cat.sample_blended(0, [0.0; 3], 0, false, Submersion::Dry, slot, 777.0);
+            assert_eq!(a.glow, 0.25, "{slot:?} keeps the blend's glow");
+            assert_eq!(a.water_river_alpha, [0.125, 0.25], "{slot:?}");
+            assert_eq!(a.water_ocean_alpha, [0.5, 0.75], "{slot:?}");
+            (a.ambient[2] * 255.0).round() as u32
+        };
+        assert_eq!(at(None), 2, "the area light");
+        assert_eq!(at(Some(4)), 5, "the global's death slot");
+        assert_eq!(at(Some(6)), 9);
+        assert_eq!(
+            at(Some(5)),
+            2,
+            "unset on the global, though the area light sets it"
+        );
+        assert_eq!(at(Some(7)), 2, "unset");
+        assert_eq!(at(Some(8)), 2, "past the slots");
     }
 }
 

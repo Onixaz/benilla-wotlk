@@ -951,8 +951,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
     // Read for `cameraSmoothStyle` under Track or Fear; the stock Click-to-Move Camera dropdown.
     same("cameraSmoothTrackingStyle", "4").per_account(),
     // AUTO_FOLLOW_SPEED (`UIOptionsFrame.lua:88`), deg/s, registered "180.0": it sets the
-    // transition's duration (`|dyaw| / rate * factor`), an average rate, not a slew. The knob
-    // clamps it to `FOLLOW_SPEED_RANGE`. The stock Save also writes `cameraPitchSmoothSpeed` at a
+    // transition's duration (`|dyaw| / rate * factor`), an average rate, not a slew. The stock Save also writes `cameraPitchSmoothSpeed` at a
     // quarter, the pitch return's rate.
     same("cameraYawSmoothSpeed", "180").per_account(),
     // `cameraPivot` "1", smart pivot: gate, routing, release; ours is
