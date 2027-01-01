@@ -133,6 +133,7 @@ pub mod addon_gate;
 pub(crate) mod anim;
 mod client;
 mod clock;
+mod cvar_range;
 mod cvars;
 mod debug_verbs;
 mod dressup;
@@ -381,6 +382,7 @@ pub use cursor::{
     CursorMerchantItem, CursorMoney, CursorPayload, CursorPetAction, CursorSpell, CursorStablePet,
     EnchantConfirm, WorldPick, EQUIPMENT_BAG,
 };
+pub use cvar_range::{cvar_number, cvar_refusal};
 pub use cvars::{shadow_device_max, shadow_mode_runs, sstr_to_int, SHADOW_MODE_MAX};
 pub use cvars::{
     MultisampleFormat, ScreenMode, ScreenResolution, SeededCvar, VideoCaps, CVAR_GAMMA,
