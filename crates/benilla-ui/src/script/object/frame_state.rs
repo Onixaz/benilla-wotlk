@@ -1123,19 +1123,20 @@ fn regions_of(lua: &Lua, this: &Table) -> mlua::Result<Vec<u32>> {
     Ok(out)
 }
 
-/// One backdrop colour channel as `SetBackdropColor` and `SetBackdropBorderColor` convert it: r, g,
-/// b through a bare `lua_tonumber` (nil is 0), alpha gated by `lua_isnumber` with 1.0 staged;
-/// clamped to 0..1 with NaN at 1, then stored as a byte, rounded half up (`×255 + 0.5`, `__ftol`).
+/// One backdrop colour channel as `SetBackdropColor` and `SetBackdropBorderColor` convert it
+/// (`0x4a1abf`, `0x4a1c0f`): the colour read `0x960420` (r, g and b
+/// [`colour_channel`](crate::script::binding_abi::colour_channel), alpha
+/// [`colour_alpha`](crate::script::binding_abi::colour_alpha) with 1.0 staged), then stored as a byte
+/// ([`colour_byte`](crate::script::binding_abi::colour_byte)).
 fn backdrop_channel(lua: &Lua, v: Option<Value>, gated: bool) -> f32 {
-    let x = if gated {
-        v.and_then(|v| lua.coerce_number(v).ok().flatten())
-            .unwrap_or(1.0)
+    use crate::script::binding_abi::{colour_alpha, colour_byte, colour_channel};
+    let v = v.unwrap_or(Value::Nil);
+    let c = if gated {
+        colour_alpha(lua, &v).unwrap_or(1.0)
     } else {
-        crate::script::binding_abi::coerced_number(lua, v)
+        colour_channel(lua, &v)
     };
-    let clamped = if x.is_nan() { 1.0 } else { x.clamp(0.0, 1.0) };
-    let byte = (clamped * 255.0 + 0.5) as u8;
-    f32::from(byte) / 255.0
+    f32::from(colour_byte(c)) / 255.0
 }
 
 /// A backdrop colour setter's four channels; a missing argument and an explicit nil read alike.

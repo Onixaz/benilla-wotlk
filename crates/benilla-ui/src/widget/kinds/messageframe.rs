@@ -99,9 +99,11 @@ impl Default for ScrollingMessageState {
     }
 }
 
-/// A `0..1` colour component as a byte, rounded half up as `AddMessage` does.
+/// A colour component as a byte, rounded half up as `AddMessage` does: the colour read's clamp
+/// (NaN 1) and its packer (`0x48bd20`).
 pub fn quantize_u8(x: f32) -> u8 {
-    (x.clamp(0.0, 1.0) * 255.0 + 0.5).trunc() as u8
+    use crate::script::binding_abi::{clamp_channel, colour_byte};
+    colour_byte(clamp_channel(f64::from(x)))
 }
 
 impl ScrollingMessageState {

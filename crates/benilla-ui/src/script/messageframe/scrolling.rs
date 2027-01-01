@@ -3,7 +3,7 @@
 //! opaque, a fade that ticks only at the bottom, and every scroll call re-arming the displayed
 //! lines' fade, which is what brings a faded chat back.
 
-use crate::script::binding_abi::NumArg;
+use crate::script::binding_abi::{colour_channel, NumArg};
 use mlua::{Lua, Table, Value};
 
 use crate::script::object::frame_handle_of;
@@ -48,20 +48,6 @@ fn tointeger(lua: &Lua, v: Value) -> i32 {
     match lua.coerce_number(v) {
         Ok(Some(n)) => crate::script::binding_abi::tointeger(n),
         _ => 0,
-    }
-}
-
-/// One channel of the colour read (`0x61be50`, both callers of which are here): `lua_tonumber`, so
-/// a numeric string counts, then clamped to 0..1 before the dword store. Both compares are
-/// unordered for NaN, which therefore reads as 1.
-fn colour_channel(lua: &Lua, v: &Value) -> f32 {
-    let x = crate::script::binding_abi::bare_number(lua, v);
-    if x < 0.0 {
-        0.0
-    } else if x < 1.0 {
-        x as f32
-    } else {
-        1.0
     }
 }
 

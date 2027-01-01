@@ -12,7 +12,7 @@
 
 use mlua::{Lua, Table, Value};
 
-use super::binding_abi::bool_or_default;
+use super::binding_abi::{bool_or_default, colour_channel, number_of};
 use super::event;
 use super::object::{frame_handle_of, publish_global};
 use super::region::region_wrapper;
@@ -583,37 +583,45 @@ pub(in crate::script) fn plural_template(
     crate::strings::plural(token, Some(n), get)
 }
 
-/// A colour component by `lua_tonumber`'s coercion: a numeric string counts, other strings do not.
-fn color_num(v: Option<&Value>) -> Option<f32> {
-    match v {
-        Some(Value::Number(n)) => Some(*n as f32),
-        Some(Value::Integer(i)) => Some(*i as f32),
-        Some(Value::String(s)) => s.to_str().ok().and_then(|s| s.trim().parse::<f32>().ok()),
-        _ => None,
+/// A tooltip line's colour, read only when its r-slot passes `lua_isnumber` (`AddLine` `0x620399`,
+/// `AddDoubleLine` `0x62046f` and `0x62048f`, `SetText` `0x620535`), so a numeric string counts;
+/// past that gate r, g and b are the colour read's bare `lua_tonumber`, each clamped
+/// ([`colour_channel`]). `None` keeps the line's default, gold (`0xad2d2c`) with its alpha.
+fn line_rgb(
+    lua: &Lua,
+    r: Option<&Value>,
+    g: Option<&Value>,
+    b: Option<&Value>,
+) -> Option<[f32; 3]> {
+    let nil = &Value::Nil;
+    let r = r.unwrap_or(nil);
+    if !matches!(number_of(lua, r), Ok(Some(_))) {
+        return None;
     }
+    Some([
+        colour_channel(lua, r),
+        colour_channel(lua, g.unwrap_or(nil)),
+        colour_channel(lua, b.unwrap_or(nil)),
+    ])
 }
 
-/// An `AddLine`-family colour, gated on the r-slot alone (`lua_isnumber`), else the default line
-/// colour, the tooltip gold; past the gate a non-number g or b reads 0, and alpha is always opaque.
-/// The zone tooltip's `AddLine(text, "", 1.0, 1.0, 1.0)` (`Minimap.lua:40`) renders in the gold:
-/// the `""` r-slot drops the whole colour, and the last `1.0` lands in the wrap slot.
-fn parse_line_color(r: Option<&Value>, g: Option<&Value>, b: Option<&Value>) -> [f32; 4] {
-    match color_num(r) {
-        Some(r) => [
-            r,
-            color_num(g).unwrap_or(0.0),
-            color_num(b).unwrap_or(0.0),
-            1.0,
-        ],
-        None => super::palette::GOLD,
-    }
+/// An `AddLine`-family colour (`0x61be50`, alpha always opaque), else the default line colour, the
+/// tooltip gold. The zone tooltip's `AddLine(text, "", 1.0, 1.0, 1.0)` (`Minimap.lua:40`) renders in
+/// the gold: the `""` r-slot drops the whole colour, and the last `1.0` lands in the wrap slot.
+fn parse_line_color(
+    lua: &Lua,
+    r: Option<&Value>,
+    g: Option<&Value>,
+    b: Option<&Value>,
+) -> [f32; 4] {
+    line_rgb(lua, r, g, b).map_or(super::palette::GOLD, |[r, g, b]| [r, g, b, 1.0])
 }
 
 /// An `AddLine` tail, positional `r, g, b, wrap`; the wrap flag, the boolean argument (`0x815500`,
 /// an absent one off, `0x6203bf`), is read whatever the colour gate decides.
-fn parse_line_tail(args: &[Value]) -> ([f32; 4], bool) {
+fn parse_line_tail(lua: &Lua, args: &[Value]) -> ([f32; 4], bool) {
     (
-        parse_line_color(args.first(), args.get(1), args.get(2)),
+        parse_line_color(lua, args.first(), args.get(1), args.get(2)),
         bool_or_default(args.get(3), false),
     )
 }

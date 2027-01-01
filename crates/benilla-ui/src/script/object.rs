@@ -362,8 +362,7 @@ fn frame_type(s: &str) -> Option<FrameType> {
     Some(FrameType { kind, factory })
 }
 
-/// [`as_f32`] in `f64`, for `ColorSelect:SetColorRGB`, whose quantizer an `f32` detour could push
-/// across a rounding boundary.
+/// [`as_f32`](crate::script::binding_abi::as_f32) in `f64`.
 pub(super) fn as_f64(v: &Value) -> f64 {
     match v {
         Value::Number(n) => *n,

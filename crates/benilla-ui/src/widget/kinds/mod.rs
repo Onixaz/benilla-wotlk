@@ -1383,12 +1383,12 @@ impl Default for ColorSelectState {
 }
 
 impl ColorSelectState {
-    /// Quantizer A, `SetColorRGB`'s inbound leg: clamp to `[0, 1]`, `·255 + 0.5`, truncate
-    /// (`__ftol`), so round half up, in `f64` as the x87 registers run it.
+    /// Quantizer A, `SetColorRGB`'s inbound leg: the colour read's clamp to `[0, 1]` with NaN 1,
+    /// stored as `f32` (`0x960420`), then its packer's `·255 + 0.5`, truncated, so round half up
+    /// (`0x48bd20`).
     pub fn quantize_a(v: f64) -> u8 {
-        let clamped = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
-        // In-range the product is `[0.5, 255.5]`, so the truncation is always a valid byte.
-        (clamped * 255.0 + 0.5) as u8
+        use crate::script::binding_abi::{clamp_channel, colour_byte};
+        colour_byte(clamp_channel(v))
     }
 
     /// Quantizer B, every outbound path: `v·255 + 512` as `f32` has a `2^-14` ulp, so `>> 14` reads

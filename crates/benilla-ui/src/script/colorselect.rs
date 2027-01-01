@@ -4,7 +4,6 @@
 //! on 9.75 % of colours, as in the reference: in and out use different quantizers (round-half-up,
 //! then floor), so reading back and setting ratchets a channel down; see [`ColorSelectState`].
 
-use crate::script::binding_abi::as_f32;
 use mlua::{Lua, Table, Value};
 
 use super::object::{draw_layer_from_str, frame_handle_of};
@@ -151,15 +150,9 @@ fn install_slot_texture(
                     }
                     Value::Number(_) | Value::Integer(_) => {
                         data.texture = None;
-                        data.fill = Some([
-                            as_f32(&a1),
-                            as_f32(&a2),
-                            as_f32(&a3),
-                            match &a4 {
-                                Value::Nil => 1.0,
-                                v => as_f32(v),
-                            },
-                        ]);
+                        data.fill = Some(crate::script::binding_abi::colour_rgba(
+                            lua, &a1, &a2, &a3, &a4,
+                        ));
                     }
                     // The empty form: the region now exists and stays file-less.
                     _ => {}
@@ -190,13 +183,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 
     m.set(
         "SetColorRGB",
-        // Shape C on r, g, b (`ColorSelect:SetColorRGB`, `2=C 3=C 4=C 5=B`).
+        // `ColorSelect:SetColorRGB` (`0x971050`): r, g and b through the colour read `0x960420`
+        // (`0x971091`), each a clamped `lua_tonumber` stored as `f32`; its alpha is read and
+        // dropped.
         lua.create_function(|lua, (this, r, g, b): (Table, Value, Value, Value)| {
-            let (r, g, b) = (
-                crate::script::object::as_f64(&r),
-                crate::script::object::as_f64(&g),
-                crate::script::object::as_f64(&b),
-            );
+            let [r, g, b] =
+                [&r, &g, &b].map(|v| f64::from(crate::script::binding_abi::colour_channel(lua, v)));
             // Store through the client's quantizer, then fire with what the widget now holds: the
             // round-tripped values, identical to the next `GetColorRGB`, not the raw arguments.
             let (qr, qg, qb) = with_colorselect(lua, &this, |s| {
