@@ -11,7 +11,6 @@ use benilla_protocol::messages::ObjectType;
 use crate::entities::{AttachPoints, Creatures};
 use crate::net::{ActiveMover, ObjectStore, SelfGuid, SelfPlayer};
 use crate::spell::group_relation::GroupRoster;
-use crate::ui_social::SocialState;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_world::schedule::WorldStage;
 
@@ -135,18 +134,14 @@ pub(super) const VOICE_ATTACH: u16 = 17;
 
 /// Who hears a text emote's voice: the composer's tail plays it for relation class 0, the active
 /// player, or 2, a player in one of the four party slots. A raid-only member is class 4, a hostile
-/// player 6, a creature 1/3/5/7/8 and an unstreamed performer 9, none of which play. An ignored
-/// performer never reaches the composer.
+/// player 6, a creature 1/3/5/7/8 and an unstreamed performer 9, none of which play. The ignore list
+/// is the packet handler's alone (`0x5040cc`), not asked here (`0x747000`).
 fn voice_audible(
     performer: u64,
     me: Option<u64>,
     performer_is_player: bool,
     roster: &GroupRoster,
-    ignored: bool,
 ) -> bool {
-    if ignored {
-        return false;
-    }
     Some(performer) == me || performer_is_player && roster.in_party(me, performer)
 }
 
@@ -256,7 +251,6 @@ fn emote_sounds(
     assets: Option<Res<WorldAssets>>,
     creatures: Option<Res<Creatures>>,
     roster: Option<Res<GroupRoster>>,
-    social: Res<SocialState>,
     self_guid: Res<SelfGuid>,
     attach: AttachPoints,
     mut out: NonSendMut<SoundOutput>,
@@ -288,7 +282,6 @@ fn emote_sounds(
             self_guid.0,
             is_player,
             roster.as_deref().unwrap_or(&no_roster),
-            social.is_ignored(m.guid),
         ) {
             continue;
         }
@@ -366,36 +359,16 @@ mod tests {
     #[test]
     fn only_you_and_the_party_are_heard() {
         let r = roster();
-        let heard = |who, player, ignored| voice_audible(who, Some(ME), player, &r, ignored);
-        assert!(heard(ME, true, false), "class 0, you");
-        assert!(heard(MATE, true, false), "class 2, a party member");
+        let heard = |who, player| voice_audible(who, Some(ME), player, &r);
+        assert!(heard(ME, true), "class 0, you");
+        assert!(heard(MATE, true), "class 2, a party member");
         assert!(
-            !heard(RAIDER, true, false),
+            !heard(RAIDER, true),
             "class 4: the raid is not the party slots"
         );
-        assert!(
-            !heard(STRANGER, true, false),
-            "class 4 or 6, any other player"
-        );
-        assert!(
-            !heard(MATE, false, false),
-            "a creature never classes as a player"
-        );
-        assert!(!voice_audible(
-            MATE,
-            None,
-            true,
-            &GroupRoster::default(),
-            false
-        ));
-    }
-
-    /// An ignored performer is dropped before the composer, even you or a mate.
-    #[test]
-    fn an_ignored_performer_is_silent() {
-        let r = roster();
-        assert!(!voice_audible(MATE, Some(ME), true, &r, true));
-        assert!(!voice_audible(ME, Some(ME), true, &r, true));
+        assert!(!heard(STRANGER, true), "class 4 or 6, any other player");
+        assert!(!heard(MATE, false), "a creature never classes as a player");
+        assert!(!voice_audible(MATE, None, true, &GroupRoster::default()));
     }
 
     /// A player below 1 health plays nothing; a creature, or a player with no health field yet, is
@@ -562,7 +535,7 @@ mod tests {
             world.insert_non_send_resource(script);
             world.init_resource::<Messages<crate::net::EmoteMessage>>();
             world.init_resource::<crate::creature_anim::PlaySeq>();
-            world.init_resource::<SocialState>();
+            world.init_resource::<crate::ui_social::SocialState>();
             let me = world.spawn(ObjectStore::default()).id();
             let ann = world
                 .spawn((
@@ -696,7 +669,7 @@ mod tests {
             let mut scene = Heard::new(&data, true, named);
             scene
                 .world
-                .resource_mut::<SocialState>()
+                .resource_mut::<crate::ui_social::SocialState>()
                 .set_ignores_for_test(vec![ANN]);
             scene.packet();
             assert!(!scene.heard());
@@ -704,5 +677,22 @@ mod tests {
             assert!(!scene.heard());
             assert_eq!(scene.lines(), 0);
         }
+    }
+
+    /// Only the packet handler asks the ignore list (`0x5040cc`), not the name's callback
+    /// (`0x50403f`) or the voice (`0x747000`): an emote held as its performer is ignored still shows
+    /// and sounds.
+    #[test]
+    fn an_emote_held_before_its_performer_is_ignored_is_still_heard() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut scene = Heard::new(&data, true, false);
+        scene.packet();
+        scene
+            .world
+            .resource_mut::<crate::ui_social::SocialState>()
+            .set_ignores_for_test(vec![ANN]);
+        scene.name_lands();
+        assert_eq!(scene.lines(), 1);
+        assert!(scene.heard());
     }
 }
