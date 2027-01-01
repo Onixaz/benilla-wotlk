@@ -25,9 +25,9 @@ pub(super) fn item_id_by_name(model: &Model, text: &str) -> i64 {
 
 /// The argument these verbs share: a number is an id, a string goes through the name table, and
 /// anything else is id 0. The number takes the binding's cast: `lua_tointeger` for all of them
-/// (`0x51c319` `GetItemCount`, `0x510f4d` `GetItemFamily`, `0x517212` `IsHelpfulItem`) but
-/// `GetItemUniqueness`, which calls `_ftol2` (`0x516f03`).
-fn item_arg(lua: &Lua, model: &Model, v: &Value, cast: IntCast) -> mlua::Result<u32> {
+/// (`0x51c319` `GetItemCount`, `0x510f4d` `GetItemFamily`, `0x517212` `IsHelpfulItem`,
+/// `0x517555` `IsDressableItem`) but `GetItemUniqueness`, which calls `_ftol2` (`0x516f03`).
+pub(super) fn item_arg(lua: &Lua, model: &Model, v: &Value, cast: IntCast) -> mlua::Result<u32> {
     if let Some(n) = lua.coerce_number(v.clone())? {
         return Ok(u32::try_from(cast.apply(n)).unwrap_or(0));
     }
