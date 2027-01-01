@@ -14,6 +14,7 @@ use super::{
     flag, wrong_side, AchievementBook, AchievementDb, AchievementModel, AchievementRow,
     CriteriaState, Dated, FEATS_OF_STRENGTH,
 };
+use crate::script::binding_abi::{chop, ftol};
 use crate::script::{read_live, write_live, LiveState, Model};
 
 type Values = MultiValue;
@@ -26,10 +27,16 @@ fn none() -> mlua::Result<Values> {
     values(Vec::new())
 }
 
-/// `lua_isnumber` then `lua_tonumber` truncated, `None` for anything else.
+/// `lua_isnumber` then `lua_tonumber` through `_ftol2`, `None` for anything else: every achievement
+/// binding's cast but the two that [`chopped_or_usage`] reads. NaN and anything past the i32 range
+/// are `0x8000_0000`, which no table holds and no count reaches. Widened, so that the callers'
+/// counting never wraps where the reference's 32-bit count runs off its list first.
 fn number(lua: &Lua, args: &MultiValue, i: usize) -> Option<i64> {
     let v = args.get(i).cloned().unwrap_or(Value::Nil);
-    lua.coerce_number(v).ok().flatten().map(|n| n as i64)
+    lua.coerce_number(v)
+        .ok()
+        .flatten()
+        .map(|n| i64::from(ftol(n)))
 }
 
 /// A required number argument, raising the binding's usage line otherwise.
@@ -37,7 +44,18 @@ fn number_or_usage(lua: &Lua, args: &MultiValue, i: usize, usage: &str) -> mlua:
     number(lua, args, i).ok_or_else(|| mlua::Error::RuntimeError(usage.into()))
 }
 
-/// A bare `lua_tonumber`, 0 for anything that is not a number.
+/// [`number_or_usage`] for `GetCategoryInfo` and `GetAchievementComparisonInfo`, which chop to a
+/// qword and keep its low dword instead: 2^32 + 5 is 5, and NaN or anything past ±2^63 is 0.
+fn chopped_or_usage(lua: &Lua, args: &MultiValue, i: usize, usage: &str) -> mlua::Result<i64> {
+    let v = args.get(i).cloned().unwrap_or(Value::Nil);
+    match lua.coerce_number(v)? {
+        Some(n) => Ok(i64::from(chop(n))),
+        None => Err(mlua::Error::RuntimeError(usage.into())),
+    }
+}
+
+/// A bare `lua_tonumber` through `_ftol2`, 0 for anything that is not a number (the tracked-list
+/// verbs read no `lua_isnumber` first).
 fn number_or_zero(lua: &Lua, args: &MultiValue, i: usize) -> i64 {
     number(lua, args, i).unwrap_or(0)
 }
@@ -670,7 +688,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetCategoryInfo",
         lua.create_function(|lua, args: MultiValue| {
-            let id = number_or_usage(lua, &args, 0, "Usage: GetCategoryInfo(categoryID)")?;
+            let id = chopped_or_usage(lua, &args, 0, "Usage: GetCategoryInfo(categoryID)")?;
             let Some(db) = db_of() else { return none() };
             let Some(c) = i32::try_from(id).ok().and_then(|id| db.category(id)) else {
                 return none();
@@ -1119,7 +1137,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetAchievementComparisonInfo",
         lua.create_function(|lua, args: MultiValue| {
-            let id = number_or_usage(
+            let id = chopped_or_usage(
                 lua,
                 &args,
                 0,
