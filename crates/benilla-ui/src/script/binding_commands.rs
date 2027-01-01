@@ -130,12 +130,6 @@ impl super::UiScript {
         self.model_ref().override_bindings.generation
     }
 
-    /// Run a macro body as `UseAction` does, under the click's button.
-    pub fn run_macro_body(&self, body: &str) {
-        let button = self.model_ref().click_button.clone();
-        run_macro(&self.lua, None, body, button);
-    }
-
     /// Run a stored macro by 1-based index as `UseAction` does, under the click's button, so
     /// `GetRunningMacro()` (`0x564c10`) answers its index.
     pub fn run_macro_index(&self, index: usize, body: &str) {

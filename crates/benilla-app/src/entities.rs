@@ -1,4 +1,4 @@
-//! The visuals of streamed entities ([`crate::net::NetEntity`]), attached once the model loads: a
+//! The visuals of streamed entities ([`benilla_session::net::NetEntity`]), attached once the model loads: a
 //! unit's display resolves to its M2 through the creature chain, a player's body included, a
 //! GameObject's to its model, and anything else draws as a cube.
 

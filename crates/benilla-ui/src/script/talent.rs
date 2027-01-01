@@ -14,6 +14,7 @@
 //! with `isPreview`: the rank line (`TOOLTIP_TALENT_RANK`), the current rank's spell body, the next
 //! rank's under `TOOLTIP_TALENT_NEXT_RANK`, the red requirement lines and "Click to learn".
 
+use crate::script::binding_abi::flag;
 use mlua::{Lua, MultiValue, Table, Value};
 
 use super::talent_info::{TalentGroup, TalentInfo, TalentSide};
@@ -178,14 +179,6 @@ fn flag_arg(v: Option<&Value>) -> bool {
 
 fn int_arg(args: &MultiValue, i: usize) -> Option<i64> {
     args.get(i).and_then(number_of).map(|n| n as i64)
-}
-
-fn one_or_nil(b: bool) -> Value {
-    if b {
-        Value::Integer(1)
-    } else {
-        Value::Nil
-    }
 }
 
 /// `f` over the talent state and the view lent now; `None` where no view lends it.
@@ -562,10 +555,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 Value::Integer(i64::from(r.column)),
                 Value::Integer(i64::from(r.rank + 1)),
                 Value::Integer(i64::from(r.max)),
-                one_or_nil(r.exceptional),
-                one_or_nil(r.meets),
+                flag(r.exceptional),
+                flag(r.meets),
                 Value::Integer(i64::from(r.preview + 1)),
-                one_or_nil(r.meets_preview),
+                flag(r.meets_preview),
             ]))
         })?,
     )?;
@@ -600,8 +593,8 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                     out.push(Value::Integer(i64::from(column)));
                     match group.and_then(|g| g.item(p.talent)) {
                         Some(item) => {
-                            out.push(one_or_nil(item.rank >= p.rank as i32));
-                            out.push(one_or_nil(item.preview >= p.rank as i32));
+                            out.push(flag(item.rank >= p.rank as i32));
+                            out.push(flag(item.preview >= p.rank as i32));
                         }
                         None => {
                             out.push(Value::Nil);

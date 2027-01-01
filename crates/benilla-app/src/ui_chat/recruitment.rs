@@ -24,17 +24,9 @@ fn ready(world: &World) -> bool {
         .is_some_and(ZoneChannelWalk::ready)
 }
 
-/// The VM's handle from the `World`, for a step that holds none; `None` with no VM, where there is
-/// no chat to act on.
-fn world_vm(world: &World) -> Option<UiScript> {
-    world
-        .get_non_send_resource::<UiScript>()
-        .map(UiScript::share)
-}
-
 /// The cascade (`0x507d30`) as a step of its caller, on the `World`'s VM.
 pub(crate) fn update_guild_status_step(world: &mut World) {
-    if let Some(mut vm) = world_vm(world) {
+    if let Some(mut vm) = super::input::world_vm(world) {
         update_guild_status(world, &mut vm);
     }
 }
@@ -93,7 +85,7 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut commands: Commands)
     }
     let mode = benilla_ui::script::sstr_to_int(&ev.new);
     commands.queue(move |world: &mut World| {
-        if let Some(mut vm) = world_vm(world) {
+        if let Some(mut vm) = super::input::world_vm(world) {
             set_mode_from_cvar(world, &mut vm, mode);
         }
     });
@@ -101,7 +93,7 @@ pub(crate) fn on_cvar(ev: On<crate::cvars::CvarChanged>, mut commands: Commands)
 
 /// The chat's zone update (`0x508090`) as a step of its caller, on the `World`'s VM.
 pub(crate) fn zone_update_step(world: &mut World) {
-    if let Some(mut vm) = world_vm(world) {
+    if let Some(mut vm) = super::input::world_vm(world) {
         zone_update(world, &mut vm);
     }
 }

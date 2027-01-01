@@ -399,18 +399,9 @@ impl super::UiScript {
         }
     }
 
-    /// Whether `token`'s snapshot is `state` now (`None`: none held): what a feed diffs a push
-    /// against, whoever wrote the snapshot last.
-    pub fn holds_unit(&self, token: &str, state: Option<&UnitState>) -> bool {
-        self.model_ref()
-            .units_by_lower
-            .get(&token.to_ascii_lowercase())
-            == state
-    }
-
     /// Push, or clear with `None`, a fixture's unit by guid, read where no view holds units: a
     /// token with a hop that no push names (`"party1target"`) resolves through [`UnitGuids`] to a
-    /// guid and reads that guid's entry; the guids to cover are [`Self::chain_end_guids`].
+    /// guid and reads that guid's entry.
     #[cfg(any(test, feature = "fixtures"))]
     pub fn set_unit_by_guid(&mut self, guid: u64, state: Option<UnitState>) {
         let mut model = self.model_mut();
@@ -422,13 +413,6 @@ impl super::UiScript {
                 model.units_by_guid.remove(&guid);
             }
         }
-    }
-
-    /// The guids a fixture's chains end on, each once ([`Self::set_unit_guids`]); the game's are
-    /// walked by the app.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn chain_end_guids(&self) -> Vec<u64> {
-        self.model_ref().tokens().fixture_chain_ends()
     }
 
     /// Push the player's copper (`PLAYER_FIELD_COINAGE`), read by `GetMoney`.
@@ -454,15 +438,6 @@ impl super::UiScript {
         model.rest_state = state;
         model.rest_pool = pool;
         model.resting = resting;
-    }
-
-    /// Push `PLAYER_FLAGS` bits 12 (`PartialPlayTime`) and 13 (`NoPlayTime`) together, as
-    /// `PlayerFrame.lua:244` tests them in one if/elseif.
-    #[cfg(any(test, feature = "fixtures"))]
-    pub fn set_play_time(&mut self, partial: bool, none: bool) {
-        let mut model = self.model_mut();
-        model.partial_play_time = partial;
-        model.no_play_time = none;
     }
 
     /// Push `PLAYER_FLAGS` bit 25 (`0x2000000`), the no-XP flag `IsXPUserDisabled()` reads.

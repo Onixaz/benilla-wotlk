@@ -1515,7 +1515,7 @@ fn vm_string(vm: Option<&benilla_ui::script::UiScript>, key: &str) -> Option<Str
 }
 
 /// A handle on the `World`'s VM, for a caller outside any Lua call.
-fn world_vm(world: &World) -> Option<benilla_ui::script::UiScript> {
+pub(crate) fn world_vm(world: &World) -> Option<benilla_ui::script::UiScript> {
     world
         .get_non_send_resource::<benilla_ui::script::UiScript>()
         .map(benilla_ui::script::UiScript::share)

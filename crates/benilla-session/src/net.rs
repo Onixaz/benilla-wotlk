@@ -36,7 +36,8 @@ pub fn population_pulse(index: Res<GuidIndex>, time: Res<Time>, mut last: Local<
 #[derive(Component, Clone, Copy)]
 pub struct Guid(pub u64);
 
-/// A streamed entity's kind and display id, from which [`crate::entities`] builds its visual.
+/// A streamed entity's kind and display id, from which `benilla-app`'s `entities` builds
+/// its visual.
 #[derive(Component, Clone, Copy)]
 // The swim stamp rides in with the entity, so setting and clearing it moves no archetype.
 // Its step moves its `Transform`, and the scene's pre-animate places it.
@@ -229,7 +230,8 @@ pub struct SelfPlayer;
 ///
 /// At most one entity carries it, and a claimed mover not yet streamed is none: outbound
 /// `MSG_MOVE_*` carry no guid, so a fallback to our body would write our pose onto the creature.
-/// Whether it may move is [`ActiveMover`]. [`crate::player`] owns the placement.
+/// Whether it may move is [`ActiveMover`]. `benilla-app`'s `player` owns the
+/// placement.
 #[derive(Component)]
 #[component(storage = "SparseSet")]
 pub struct Embodied;
@@ -1991,7 +1993,7 @@ pub enum ClientCommand {
         target: u64,
     },
     /// `CMSG_BEGIN_TRADE`: accept a request; the server sends `OPEN_WINDOW` to both. Sent only by
-    /// [`crate::ui_trade::answer_trade_request`].
+    /// `benilla-app`'s `ui_trade::answer_trade_request`.
     BeginTrade,
     /// `CMSG_IGNORE_TRADE` (`0x119`): the refusal ladder's ignore leg; vmangos answers the
     /// initiator `TRADE_STATUS_IGNORE_YOU`.
@@ -2029,7 +2031,7 @@ pub enum ClientCommand {
     LogoutCancel,
     /// `CMSG_JOIN_CHANNEL`: `/join` and the zone auto-join. `channel_id` (the name's
     /// `ChatChannels.dbc` row, 0 for a custom channel), `auto_joined` and `voice` ride only
-    /// 3.3.5a's body; [`crate::ui_chat::ChannelState::join_command`] fills them.
+    /// 3.3.5a's body; `benilla-app`'s `ui_chat::ChannelState::join_command` fills them.
     JoinChannel {
         name: String,
         password: String,
@@ -2646,7 +2648,7 @@ pub struct CharActionResultMessage {
 }
 
 /// `SMSG_CHARACTER_LOGIN_FAILED`: the picked character was refused. `result` is the raw reason,
-/// read by the glue manager (`crate::ui_script::glue_mgr`).
+/// read by the glue manager (`benilla-app`'s `ui_script::glue_mgr`).
 #[derive(Message, Clone, Copy)]
 pub struct CharacterLoginFailedMessage {
     pub result: u8,

@@ -1,5 +1,6 @@
 //! The Lua side of instances: `IsInInstance`, `GetInstanceInfo`, the reset and lock-warning verbs, the difficulty setters and `IsThreatWarningEnabled`, which keys on the map's instance type. The readers answer off the live view at the call, as 12340's read the game UI's globals; the lockout lines arrive as `CHAT_MSG_SYSTEM`.
 
+use crate::script::model_ref_of;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::{chop, ftol_arg, number_value};
@@ -86,12 +87,6 @@ pub(super) fn atoi(s: &str) -> i64 {
     }
 }
 
-/// The model, read-only.
-fn model_of(lua: &Lua) -> mlua::AppDataRef<'_, super::ModelCell> {
-    lua.app_data_ref::<super::ModelCell>()
-        .expect("model app_data")
-}
-
 /// Whether the active player may switch dynamic raid difficulty (`0x52cbc0`): on a raid map
 /// (`InstanceType == 2`) with `Map.dbc` `Flags & 0x100` (`dynamic_difficulty`), in a raid
 /// (`raid_count > 0`) and the raid leader.
@@ -102,7 +97,7 @@ pub(super) fn can_change_player_difficulty(lua: &Lua) -> bool {
     if map.instance_type != 2 || !map.dynamic_difficulty {
         return false;
     }
-    let model = model_of(lua);
+    let model = model_ref_of(lua);
     let party = model.group_cells();
     party.raid_count != 0 && party.leader_guid != 0 && party.leader_guid == party.own_guid
 }
@@ -203,7 +198,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetInstanceDifficulty",
         lua.create_function(|lua, ()| {
-            let model = model_of(lua);
+            let model = model_ref_of(lua);
             Ok(f64::from(super::lfg::with(&model, |l| l.world.1)) + 1.0)
         })?,
     )?;
@@ -228,7 +223,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetInstanceLockTimeRemaining",
         lua.create_function(|lua, ()| {
             let lock = read_live(|l| l.instance_lock()).unwrap_or_default();
-            let model = model_of(lua);
+            let model = model_ref_of(lua);
             let (total, done) = super::lfg::with(&model, |l| {
                 let (map, difficulty, _) = l.world;
                 l.catalog
@@ -259,7 +254,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             };
             // The clock read at the call (`0x51645d` -> `0x513b90`).
             let lock = read_live(|l| l.instance_lock()).unwrap_or_default();
-            let model = model_of(lua);
+            let model = model_ref_of(lua);
             super::lfg::with(&model, |l| {
                 let (map, difficulty, _) = l.world;
                 if lock.running {

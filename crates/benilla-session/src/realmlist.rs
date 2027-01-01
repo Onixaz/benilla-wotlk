@@ -99,7 +99,7 @@ pub fn normalize(input: &str) -> Option<String> {
 }
 
 /// `s` without `prefix`, case-insensitively; `str::get` refuses a non-boundary split.
-fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+pub fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     s.get(..prefix.len())
         .filter(|head| head.eq_ignore_ascii_case(prefix))
         .map(|_| &s[prefix.len()..])

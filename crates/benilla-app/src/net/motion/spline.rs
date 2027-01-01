@@ -819,7 +819,7 @@ fn trace_ride(guid: u64, spline: &Spline, pos: [f32; 3], was: [f32; 3], now: Ins
 /// So: every `Unit`; a `Player` a server spline has moved or whose create or movement block gave
 /// it a body, until the relay takes it back (`derived_before` is [`super::UnitBody`]'s presence);
 /// never the body we steer
-/// ([`crate::net::Embodied`]); nothing else. A relayed player's Z comes grounded by its own client,
+/// ([`benilla_session::net::Embodied`]); nothing else. A relayed player's Z comes grounded by its own client,
 /// and a down-ray would flatten its dead-reckoned jump arc; its swim is decided on its own block
 /// as its frame's update moves it ([`super::move_remote_units`]).
 pub(crate) fn ground_derived(

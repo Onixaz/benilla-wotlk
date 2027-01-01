@@ -145,9 +145,7 @@ impl GroupState {
     /// The cooldown refusal of a player-difficulty request (`0x52d8d0`): the time left while
     /// `[0xbd1984]` has not elapsed.
     pub(crate) fn difficulty_cooldown_line(&self) -> Option<UiError> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+        let now = benilla_ui::civil::unix_seconds();
         let secs = self.difficulty_cooldown_remaining_at(now)?;
         Some(UiError::args(
             "ERR_DIFFICULTY_CHANGE_COOLDOWN_S",

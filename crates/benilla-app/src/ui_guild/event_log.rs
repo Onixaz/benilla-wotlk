@@ -143,7 +143,13 @@ fn on_log(
 ) {
     if let SessionEvent::GuildEventLog(rows) = ev {
         debug!("guild: event log, {} row(s)", rows.len());
-        if log.apply(rows, unix_now(), &names, waits.as_deref_mut(), &commands) {
+        if log.apply(
+            rows,
+            benilla_ui::civil::unix_seconds() as u32,
+            &names,
+            waits.as_deref_mut(),
+            &commands,
+        ) {
             ui.fire("GUILD_EVENT_LOG_UPDATE", Vec::new());
         }
     }
@@ -168,12 +174,6 @@ fn on_session_end(
     if let Some(waits) = waits.as_deref_mut() {
         waits.cancel(|w| w == NameWait::GuildEventLog);
     }
-}
-
-fn unix_now() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as u32)
 }
 
 #[cfg(test)]

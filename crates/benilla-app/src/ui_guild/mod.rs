@@ -543,22 +543,11 @@ pub(crate) fn unit_guild_cached(fields: &ObjectFields, guild: &GuildCache) -> Op
     })
 }
 
-/// A unit's guild name alone: the overhead name stack's guild line (`"\n<%s>"`), shown under
-/// `UnitNamePlayerGuild`'s mask bit `0x10` and read. [`unit_guild`] without its clones:
-/// [`crate::nameplates::drive_nameplates`] reads it per frame.
+/// A unit's guild name alone off its `PLAYER_GUILDID`, asking on a miss (`0x6db6a0`): `None` for no
+/// guild or a query in flight. The overhead name stack's guild line (`"\n<%s>"`), shown under
+/// `UnitNamePlayerGuild`'s mask bit `0x10`, and `/who`'s local row. [`unit_guild`] without its
+/// clones: [`crate::nameplates::drive_nameplates`] reads it per frame.
 pub(crate) fn unit_guild_name<'a>(
-    fields: &ObjectFields,
-    guild: &'a GuildCache,
-    commands: &NetCommands,
-) -> Option<&'a str> {
-    guild
-        .resolve(fields.player_guild_id(), commands)
-        .map(|identity| identity.name.as_str())
-}
-
-/// A player's guild name off its `PLAYER_GUILDID`, asking on a miss: the reference's
-/// `GetPlayerGuildNameText` (`0x6db6a0`), `None` for no guild or a query in flight.
-pub(crate) fn player_guild_name<'a>(
     fields: &ObjectFields,
     guild: &'a GuildCache,
     commands: &NetCommands,

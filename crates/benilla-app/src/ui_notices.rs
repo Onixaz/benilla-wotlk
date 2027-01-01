@@ -45,14 +45,8 @@ pub(crate) struct UiClock {
 impl UiClock {
     /// The UI clock now, Unix seconds (`0x548700`): `time()` plus the offset.
     pub(crate) fn now(&self) -> i32 {
-        unix_now().wrapping_add(self.offset)
+        (benilla_ui::civil::unix_seconds() as i32).wrapping_add(self.offset)
     }
-}
-
-fn unix_now() -> i32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i32)
 }
 
 /// The pending refer-a-friend granter (`0xbd08b8`).
@@ -117,7 +111,7 @@ fn on_override_light(
 /// `SMSG_WORLD_STATE_UI_TIMER_UPDATE` (`0x5486e0`): the offset to the local clock.
 fn on_ui_time(In(ev): In<SessionEvent>, mut clock: ResMut<UiClock>) {
     if let SessionEvent::UiTime(time) = ev {
-        clock.offset = (time as i32).wrapping_sub(unix_now());
+        clock.offset = (time as i32).wrapping_sub(benilla_ui::civil::unix_seconds() as i32);
     }
 }
 
