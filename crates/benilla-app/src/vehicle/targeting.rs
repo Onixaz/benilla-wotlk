@@ -1041,17 +1041,14 @@ mod tests {
         world.init_resource::<EffectQuads>();
         world.spawn(WorldCamera);
         let mover = world.spawn_empty().id();
-        world.spawn((
-            benilla_world::collision::GroundDecalSurface,
-            avian3d::prelude::Collider::trimesh(
-                vec![
-                    Vec3::new(-9.0, 0.5, -9.0),
-                    Vec3::new(9.0, 0.5, -9.0),
-                    Vec3::new(0.0, 0.5, 9.0),
-                ],
-                vec![[0, 1, 2]],
-            ),
-        ));
+        let ceiling = [
+            Vec3::new(-9.0, 0.5, -9.0),
+            Vec3::new(9.0, 0.5, -9.0),
+            Vec3::new(0.0, 0.5, 9.0),
+        ];
+        let mut map = benilla_world::terrain_stream::FacetMap::default();
+        map.add_faces(&[ceiling], 0x20);
+        world.insert_resource(map);
         world.insert_resource(TrajectoryTargeting {
             target: Some((mover, 1)),
             rec: MissileTargeting {
@@ -1079,18 +1076,9 @@ mod tests {
         world.init_resource::<EffectQuads>();
         world.spawn(WorldCamera);
         let mover = world.spawn_empty().id();
-        world.spawn((
-            benilla_world::collision::GroundDecalSurface,
-            avian3d::prelude::Collider::trimesh(
-                vec![
-                    Vec3::new(-20.0, 0.0, -20.0),
-                    Vec3::new(20.0, 0.0, -20.0),
-                    Vec3::new(20.0, 0.0, 20.0),
-                    Vec3::new(-20.0, 0.0, 20.0),
-                ],
-                vec![[0, 2, 1], [0, 3, 2]],
-            ),
-        ));
+        let mut map = benilla_world::terrain_stream::FacetMap::default();
+        map.add_floor(Vec3::ZERO, 20.0);
+        world.insert_resource(map);
         let quarter = std::f32::consts::FRAC_PI_2;
         // Facing north, west and south, with the front and the left of each: north is -z, west -x.
         for (facing, front, left) in [
@@ -1132,8 +1120,8 @@ mod tests {
     /// leaves its projection as it is.
     #[test]
     fn the_impact_decal_follows_a_deck_under_a_still_landing() {
-        use benilla_world::decal::PosedDecalSurface;
         use benilla_world::particles::buffer::{begin_effect_frame, EffectQuads};
+        use benilla_world::terrain_stream::FacetMap;
         use bevy::ecs::system::RunSystemOnce;
         let mut world = World::new();
         world.init_resource::<Time>();
@@ -1162,29 +1150,21 @@ mod tests {
             at.dedup();
             at
         };
-        let deck = |x: f32, y: f32| {
-            (
-                PosedDecalSurface(avian3d::prelude::Collider::trimesh(
-                    vec![
-                        Vec3::new(-20.0, 0.0, -20.0),
-                        Vec3::new(20.0, 0.0, -20.0),
-                        Vec3::new(20.0, 0.0, 20.0),
-                        Vec3::new(-20.0, 0.0, 20.0),
-                    ],
-                    vec![[0, 2, 1], [0, 3, 2]],
-                )),
-                Transform::from_xyz(x, y, 0.0),
-                Visibility::Inherited,
-            )
+        // The ship that comes under the landing, and one that sails elsewhere.
+        const SHIP: u64 = 1;
+        const OTHER: u64 = 2;
+        let put = |world: &mut World, guid: u64, x: f32, y: f32, shown: bool| {
+            let mut map = world.get_resource_or_init::<FacetMap>();
+            map.put_deck(guid, 20.0, Transform::from_xyz(x, y, 0.0), shown);
         };
         assert!(heights(&mut world).is_empty(), "no ground");
-        let ship = world.spawn(deck(0.0, 0.5)).id();
+        put(&mut world, SHIP, 0.0, 0.5, true);
         assert_eq!(heights(&mut world), [0.5], "arrived");
-        world.get_mut::<Transform>(ship).unwrap().translation.y = 0.25;
+        put(&mut world, SHIP, 0.0, 0.25, true);
         assert_eq!(heights(&mut world), [0.25], "moved");
-        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Hidden;
+        put(&mut world, SHIP, 0.0, 0.25, false);
         assert!(heights(&mut world).is_empty(), "hidden");
-        *world.get_mut::<Visibility>(ship).unwrap() = Visibility::Inherited;
+        put(&mut world, SHIP, 0.0, 0.25, true);
         assert_eq!(heights(&mut world), [0.25], "shown again");
 
         // A mark in the cached triangles, which a new projection takes away.
@@ -1193,15 +1173,15 @@ mod tests {
             draw(world);
             world.resource::<TrajectoryTargeting>().decal[0].uv == [9.0; 2]
         };
-        let other = world.spawn(deck(300.0, 0.0)).id();
-        for x in [280.0, 100.0] {
-            world.get_mut::<Transform>(other).unwrap().translation.x = x;
+        for x in [300.0, 280.0, 100.0] {
+            put(&mut world, OTHER, x, 0.0, true);
             assert!(marked(&mut world), "a ship {x} yards off");
         }
-        world.get_mut::<Transform>(other).unwrap().translation.x = 15.0;
+        put(&mut world, OTHER, 15.0, 0.0, true);
         assert!(!marked(&mut world), "the ship under the landing");
-        world.despawn(other);
-        world.despawn(ship);
+        for guid in [OTHER, SHIP] {
+            world.resource_mut::<FacetMap>().take_object(guid);
+        }
         assert!(heights(&mut world).is_empty(), "left");
     }
 }

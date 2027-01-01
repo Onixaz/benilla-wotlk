@@ -3186,6 +3186,7 @@ mod tests {
                 group_bounds: vec![group_box],
                 group_flags: vec![0x8],
                 ground_types: Vec::new(),
+                blended: Vec::new(),
                 portals: Default::default(),
                 loaded: true,
                 groups: vec![None],

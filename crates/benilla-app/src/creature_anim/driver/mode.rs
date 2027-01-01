@@ -220,6 +220,24 @@ fn state_anim(f: &Frame<'_>) -> Option<u16> {
     })
 }
 
+/// Whether a stage ahead of the stand state (`0x72462b`) claims the pick: the cast hold
+/// (`0x7245e2`), the Ready idle (`0x7245f7`), the shuffle (`0x72460b`) or the ranged idle
+/// (`0x72461b`), none of which refuses a sitting, sleeping or kneeling unit.
+fn outranks_stand_state(f: &Frame<'_>, drv: &AnimDriver, torso: Option<u16>) -> bool {
+    let turning = f.mv.flags.intersects(move_flags::LEFT | move_flags::RIGHT)
+        && move_event::may_turn(
+            &f.mv,
+            drv.arm.holds_turn(),
+            torso.map(|id| select::behavior_of(id, f.catalog)),
+        );
+    // A hold with no anim claims nothing (`0x722597`).
+    f.cast_hold
+        .is_some_and(|h| h.anim_id != 0 || f.cast_start.is_some())
+        || f.engaged
+        || turning
+        || select::ranged_idle_gate(f.auto_repeat, drv.sheath_cur)
+}
+
 /// What the chooser offers a seated passenger's torso.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum TorsoPick {
@@ -751,6 +769,16 @@ pub(super) fn run(
         }
         None => oneshot_finished(player, anims, base(id), catalog, now_ms),
     };
+    // A re-pick of a posed unit asks the stages ahead of the stand state too; one that claims it
+    // leaves the pose for the ordinary pick. A state kit's anim replaces either (`0x738db0`).
+    if event
+        && kit_override.is_none()
+        && matches!(drv.mode, Mode::Entering(sp @ select::Special::Pose(_)) | Mode::Looping(sp @ select::Special::Pose(_)) if special == Some(sp))
+        && outranks_stand_state(&f, drv, drv.torso_anim(player, anims))
+    {
+        drv.mode = Mode::Gait;
+        drv.gait = None;
+    }
     match drv.mode {
         Mode::Entering(select::Special::Jump) | Mode::Looping(select::Special::Jump)
             if no_landing && special.is_none() =>
@@ -789,7 +817,11 @@ pub(super) fn run(
                     past_landing,
                     clock,
                 );
-            } else if over(drv, player, sp.enter()) {
+            } else if over(drv, player, sp.enter())
+                // A re-pick on the way down to a sleep or a kneel finds the stand state stored
+                // and picks the loop (`0x71e24d`, `0x71e28f`); a sit's 96 stays (`0x71e23a`).
+                || event && matches!(sp, select::Special::Pose(3 | 8))
+            {
                 play_requested(
                     drv,
                     player,
@@ -954,8 +986,16 @@ pub(super) fn run(
                     Mode::Gait // unreachable: special != under with under None ⇒ special Some
                 };
             } else if let Some(sp @ select::Special::Pose(_)) = under {
-                // A pose under the one-shot: on finish, straight back to its loop, never the enter.
-                if swing_over(drv, player, anims, id, catalog, clock.now_ms) {
+                // A pose under the one-shot: its end re-picks (`0x73ba72`), which finds the loop,
+                // never the enter, unless a stage ahead of the stand state claims it.
+                let over = swing_over(drv, player, anims, id, catalog, clock.now_ms);
+                if over
+                    && kit_override.is_none()
+                    && outranks_stand_state(&f, drv, drv.torso_anim(player, anims))
+                {
+                    drv.mode = Mode::Gait;
+                    drv.gait = None;
+                } else if over {
                     play_requested(
                         drv,
                         player,
@@ -1189,12 +1229,7 @@ pub(super) fn run(
                 && !mv.flags.intersects(move_flags::ANY_MOVE)
                 && torso == Some(select::LOOT_HOLD)
                 && store.is_some_and(|s| s.0.unit_flags() & select::UNIT_FLAG_LOOT_SUPPRESS == 0);
-            // The hold's, the Ready idle's and the ranged idle's picks are ahead of a way down
-            // (`0x7245e2`, `0x7245f7`, `0x72461b`, then `0x72462b`).
-            let outranked = (prev_stand == 0 || drv.gait.is_some())
-                && (engaged
-                    || cast_hold.is_some()
-                    || select::ranged_idle_gate(auto_repeat, drv.sheath_cur));
+            let outranked = outranks_stand_state(&f, drv, torso);
             // The get-up is a loot pick, ahead of the stand state too (`0x7245cd`, `0x72462b`).
             let special = special
                 .filter(|sp| !((outranked || gets_up) && matches!(sp, select::Special::Pose(_))));

@@ -61,9 +61,7 @@ pub(super) struct Deck {
     /// Its yaw as the deck carry reads it.
     pub(super) yaw: f32,
     pub(super) matrix: Matrix,
-    /// Its broad-phase box in world space, the box the body stands inside (`0x74b5e0`).
-    pub(super) world_box: Option<Bounds>,
-    /// Its WMO's hull volume, deck-local, which `0x74b5e0` tests through `0x7aea10`.
+    /// Its hull, deck-local, which `0x74b5e0` tests; `None` for one whose model is not read.
     pub(super) hull: Option<crate::transport::TransportHull>,
 }
 
@@ -72,19 +70,11 @@ pub(super) fn decks(transports: &super::TransportQuery) -> Vec<Deck> {
     transports
         .iter()
         .filter(|(.., store)| super::is_transport(store))
-        .map(|(t, guid, aabb, hull, entity, _)| Deck {
+        .map(|(t, guid, hull, entity, _)| Deck {
             guid: guid.0,
             entity,
             yaw: t.rotation.to_euler(EulerRot::YXZ).0,
             matrix: deck_matrix(t),
-            world_box: aabb.map(|a| {
-                let lo = bevy_to_wow(a.min);
-                let hi = bevy_to_wow(a.max);
-                Bounds {
-                    min: MVec3::new(lo[0].min(hi[0]), lo[1].min(hi[1]), lo[2].min(hi[2])),
-                    max: MVec3::new(lo[0].max(hi[0]), lo[1].max(hi[1]), lo[2].max(hi[2])),
-                }
-            }),
             hull: hull.cloned(),
         })
         .collect()
@@ -800,8 +790,9 @@ pub(crate) fn board_stops_swim(b: &mut MoveBlock, target: u64) {
 
 impl Unit for PlayerUnit<'_> {
     /// `0x6ec7b0`: leaving is refused while the body stands inside its transport's hull
-    /// (`0x74b5e0`), its box for a hull not read; a facet of a transport boards it, any other leaves (`0x6f0c70`), the
-    /// position carried between the two frames, and a swim stopped on boarding ([`board_stops_swim`]).
+    /// (`0x74b5e0`), which one not read has not; a facet of a transport boards it, any other leaves
+    /// (`0x6f0c70`), the position carried between the two frames, and a swim stopped on boarding
+    /// ([`board_stops_swim`]).
     fn set_transport(&mut self, b: &mut MoveBlock, id: u64) -> bool {
         let target = if self.deck(id).is_some() { id } else { 0 };
         if target == b.transport {
@@ -810,12 +801,7 @@ impl Unit for PlayerUnit<'_> {
         if target == 0 {
             if let Some(d) = self.deck(b.transport) {
                 let p = b.position;
-                let kept = match d.hull.as_ref().and_then(|h| h.contains([p.x, p.y, p.z])) {
-                    Some(held) => held,
-                    None => d
-                        .world_box
-                        .is_some_and(|bx| inside(&bx, transform(p, &d.matrix))),
-                };
+                let kept = d.hull.as_ref().is_some_and(|h| h.contains([p.x, p.y, p.z]));
                 if kept {
                     return false;
                 }
@@ -1048,16 +1034,6 @@ impl super::Player {
             event: super::move_queue::MoveEvent::FallTry,
         });
     }
-}
-
-/// Whether a point lies in a box, its faces included.
-fn inside(b: &Bounds, p: MVec3) -> bool {
-    p.x >= b.min.x
-        && p.x <= b.max.x
-        && p.y >= b.min.y
-        && p.y <= b.max.y
-        && p.z >= b.min.z
-        && p.z <= b.max.z
 }
 
 impl Driven {
@@ -1450,6 +1426,7 @@ mod tests {
         deck_matrix, Asked, Deck, Driven, FallStart, Intent, MVec3, MoveBlock, PlayerUnit, Repicks,
         Unit,
     };
+    use crate::transport::TransportHull;
     use benilla_movement::flags as mf;
     use bevy::prelude::*;
 
@@ -1844,7 +1821,6 @@ mod tests {
             entity: Entity::PLACEHOLDER,
             yaw: 0.0,
             matrix: super::deck_matrix(&Transform::from_xyz(50.0, 0.0, 0.0)),
-            world_box: None,
             hull: None,
         };
         let mut player = crate::player::Player::default();
@@ -1907,7 +1883,6 @@ mod tests {
             entity: Entity::PLACEHOLDER,
             yaw: 0.0,
             matrix: super::deck_matrix(&Transform::IDENTITY),
-            world_box: None,
             hull: None,
         };
         let (ran, stopped, waited) =
@@ -2649,7 +2624,6 @@ mod tests {
             entity: Entity::PLACEHOLDER,
             yaw: 0.0,
             matrix: deck_matrix(&Transform::default()),
-            world_box: None,
             hull: None,
         }];
         let swimmer = |extra: u32, flags2: u16| {
@@ -2745,15 +2719,14 @@ mod tests {
     }
 
     /// Whether a rider at deck-local `at` stays aboard when a move asks to leave (`0x6ec7b0`).
-    fn kept(hull: Option<Vec<[f32; 4]>>, at: MVec3) -> bool {
+    fn kept(hull: Option<TransportHull>, at: MVec3) -> bool {
         let guid = 0xB0A7;
         let decks = [Deck {
             guid,
             entity: Entity::PLACEHOLDER,
             yaw: 0.0,
             matrix: deck_matrix(&Transform::default()),
-            world_box: None,
-            hull: Some(crate::transport::TransportHull::of(hull)),
+            hull,
         }];
         let mut b = MoveBlock {
             transport: guid,
@@ -2891,7 +2864,7 @@ mod tests {
     }
 
     /// Leaving is refused inside the WMO's hull and taken outside it; a hull with no planes holds
-    /// every point (`0x7aea10`), and an unread one with no box lets the body go.
+    /// every point (`0x7aea10`), and one not read lets the body go.
     #[test]
     fn the_hull_holds_a_rider_aboard() {
         let cube = vec![
@@ -2904,9 +2877,34 @@ mod tests {
         ];
         let inside = MVec3::new(1.0, -3.0, 2.0);
         let outside = MVec3::new(0.0, 9.0, 0.0);
-        assert!(kept(Some(cube.clone()), inside));
-        assert!(!kept(Some(cube), outside));
-        assert!(kept(Some(Vec::new()), outside));
+        let hull = |planes: Vec<[f32; 4]>| Some(TransportHull::Planes(planes.into()));
+        assert!(kept(hull(cube.clone()), inside));
+        assert!(!kept(hull(cube), outside));
+        assert!(kept(hull(Vec::new()), outside));
         assert!(!kept(None, inside));
+    }
+
+    /// An M2 car holds a rider in its collision box and up to 1.654 yd over it (`0x77ffb0`), not
+    /// under it or beside it.
+    #[test]
+    fn a_cars_box_holds_a_rider_up_to_head_height_over_it() {
+        let car = || {
+            Some(TransportHull::Car(benilla_movement::math::Bounds::new(
+                MVec3::new(-2.0, -3.0, -1.0),
+                MVec3::new(2.0, 3.0, 0.5),
+            )))
+        };
+        for (at, held) in [
+            ([0.0, 0.0, 0.5], true),
+            ([2.0, -3.0, -1.0], true),
+            ([0.0, 0.0, 2.154], true),
+            ([0.0, 0.0, 2.155], false),
+            ([0.0, 0.0, -1.01], false),
+            ([2.01, 0.0, 0.0], false),
+            ([0.0, 3.01, 0.0], false),
+        ] {
+            let [x, y, z] = at;
+            assert_eq!(kept(car(), MVec3::new(x, y, z)), held, "{at:?}");
+        }
     }
 }

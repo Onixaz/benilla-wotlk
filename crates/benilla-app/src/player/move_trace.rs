@@ -434,7 +434,7 @@ pub(super) fn skipped_time(guid: u64, lag_ms: u32) {
 }
 
 /// How the post-teleport settle hold ended: `resident`, the destination's world arrived (scene
-/// spawned, collider queue quiet); otherwise the [`super::SETTLE_TIMEOUT`] backstop, a stream with
+/// spawned, its ground in); otherwise the [`super::SETTLE_TIMEOUT`] backstop, a stream with
 /// no progress for the whole budget. `waited` runs from the snap. The two look alike in game, so a
 /// timeout also warns on the ordinary log.
 pub(super) fn settle(resident: bool, waited: f32, pos: bevy::prelude::Vec3) {
@@ -442,7 +442,7 @@ pub(super) fn settle(resident: bool, waited: f32, pos: bevy::prelude::Vec3) {
         bevy::log::warn!(
             "settle: TIMED OUT {waited:.2}s after the snap with the stream stalled and the world \
              never resident at ({:.1},{:.1},{:.1}) — releasing anyway. If a building stands \
-             here, its collider never streamed and the body is about to fall through it.",
+             here, its faces never streamed and the body is about to fall through it.",
             pos.x,
             pos.y,
             pos.z,

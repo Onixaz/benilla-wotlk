@@ -29,7 +29,7 @@ pub(crate) fn macro_icon_active(
         })
 }
 
-/// The icon the active test's callers draw (`0x5a9968`, `0x5d4ffc`, `0x53df8f`, `0x53e3e2`): the `ActiveIconID` row's while active and that id is nonzero, else the spell's own, and none when the row does not resolve.
+/// The icon the active test's callers (`0x5a9968`, `0x5d4ffc`, `0x53df8f`, `0x53e3e2`) and the macro walk (`0x566bd5`-`0x566c5f`) draw: the `ActiveIconID` row's while active and that id is nonzero, else the spell's own, and none when the row does not resolve.
 pub(crate) fn shown_icon(d: &SpellDisplay, active: bool) -> Option<String> {
     if active && d.active_icon_id != 0 {
         d.active_icon.clone()

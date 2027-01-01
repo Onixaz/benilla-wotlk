@@ -1680,7 +1680,7 @@ fn apply_teleport(
             transports
                 .iter()
                 .find(|(_, g, .., store)| g.0 == guid && super::is_transport(store))
-                .map(|(boat, _, _, _, entity, _)| (*boat, entity, guid, local, yaw))
+                .map(|(boat, _, _, entity, _)| (*boat, entity, guid, local, yaw))
         });
     match (deck, boat, board) {
         (Some((_, local, local_yaw)), Some(boat), _) => {
@@ -1721,7 +1721,7 @@ fn seat_on_create_deck(
     transports: &super::TransportQuery,
     t: benilla_protocol::TransportPose,
 ) {
-    let Some((boat, guid, _, _, entity, _)) = transports
+    let Some((boat, guid, _, entity, _)) = transports
         .iter()
         .find(|(_, g, .., store)| g.0 == t.guid && super::is_transport(store))
     else {

@@ -1938,7 +1938,7 @@ pub(super) fn seat_on_subject(
     rig: &mut CameraControl,
     cam: &mut FlyCam,
     cam_t: &mut Mut<Transform>,
-    collide: &benilla_world::collision::WorldCollision<'_, '_>,
+    collide: &benilla_world::collision::WorldCollision<'_>,
     lens: &benilla_world::collision::CameraLens<'_>,
     follow: &FollowInput,
     dynamics: &DynamicsInput,
@@ -1989,17 +1989,25 @@ pub(super) fn seat_on_subject(
     // facing from `feet + 5/3`, the hit pulled back `5/18`, then a `64/9` drop, so the slope is
     // that of the ground being walked onto, the subject's own under far sight.
     let ground_probe = || {
+        /// The kinds the probe stops at (`0x603ae9`, `0x603b8e`): the camera's, less a building's
+        /// details and the game objects.
+        const GROUND_AHEAD: u32 = 0x151;
         let origin = orbit_pos + Vec3::Y * super::camera_dynamics::PROBE_LIFT;
         let fwd = Quat::from_rotation_y(dynamics.subject.facing) * Vec3::NEG_Z;
         let reach = Dir3::new(fwd)
             .ok()
-            .and_then(|d| collide.ray_body(origin, d, super::camera_dynamics::PROBE_REACH))
+            .and_then(|d| collide.ray(origin, d, super::camera_dynamics::PROBE_REACH, GROUND_AHEAD))
             .map_or(super::camera_dynamics::PROBE_REACH, |h| {
                 h.distance - super::camera_dynamics::PROBE_BACKOFF
             });
         let ahead = origin + fwd * reach;
         let ground_y = collide
-            .ray_body(ahead, Dir3::NEG_Y, super::camera_dynamics::PROBE_DROP)
+            .ray(
+                ahead,
+                Dir3::NEG_Y,
+                super::camera_dynamics::PROBE_DROP,
+                GROUND_AHEAD,
+            )
             .map_or(ahead.y - super::camera_dynamics::PROBE_DROP, |h| {
                 ahead.y - h.distance
             });
@@ -2060,7 +2068,7 @@ pub(super) fn seat_camera(
     rig: &mut CameraControl,
     cam: &mut FlyCam,
     cam_t: &mut Mut<Transform>,
-    collide: &benilla_world::collision::WorldCollision<'_, '_>,
+    collide: &benilla_world::collision::WorldCollision<'_>,
     lens: &benilla_world::collision::CameraLens<'_>,
     follow: &FollowInput,
     dynamics: &DynamicsInput,
@@ -2586,22 +2594,12 @@ mod tests {
     /// (`0x6075ee`), and a vehicle's pitch offset comes on top (`0x607696`).
     #[test]
     fn a_seated_eye_is_held_off_the_water_unless_the_arm_is_in() {
-        use avian3d::prelude::PhysicsPlugins;
-        use benilla_world::collision::{CameraLens, MoverTraceExclusions, WorldCollision};
+        use benilla_world::collision::{CameraLens, WorldCollision};
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        app.init_resource::<MoverTraceExclusions>().add_plugins((
-            MinimalPlugins,
-            bevy::transform::TransformPlugin,
-            bevy::asset::AssetPlugin::default(),
-            PhysicsPlugins::new(PostUpdate),
-        ));
-        app.init_asset::<Mesh>();
-        app.world_mut()
-            .spawn(benilla_world::collision::waterline_for_tests());
-        app.finish();
-        app.cleanup();
-        app.update();
+        let mut map = benilla_world::terrain_stream::FacetMap::default();
+        map.add_water(Vec3::ZERO, 3);
+        app.insert_resource(map);
         // The eye's distance and height, from a pivot 0.05 yd over the surface along a level arm, and
         // whether the view turns back to the pivot. A hair of a yaw offset leaves the eye in place.
         for (water_collision, keeps_view, (yaw_offset, pitch_offset), distance, want, turns) in [
@@ -2680,33 +2678,17 @@ mod tests {
     /// ceiling takes the pivot down with it.
     #[test]
     fn the_arm_starts_at_the_pivot_of_every_body() {
-        use avian3d::prelude::{Collider, PhysicsPlugins, RigidBody};
-        use benilla_world::collision::{CameraLens, MoverTraceExclusions, WorldCollision};
+        use benilla_world::collision::{CameraLens, WorldCollision};
         use bevy::ecs::system::RunSystemOnce;
         let mut app = App::new();
-        app.init_resource::<MoverTraceExclusions>().add_plugins((
-            MinimalPlugins,
-            bevy::transform::TransformPlugin,
-            bevy::asset::AssetPlugin::default(),
-            PhysicsPlugins::new(PostUpdate),
-        ));
-        app.init_asset::<Mesh>();
-        app.world_mut()
-            .spawn(benilla_world::collision::waterline_for_tests());
-        let mut slab = |half: Vec3, at: Vec3| {
-            app.world_mut().spawn((
-                RigidBody::Static,
-                Collider::cuboid(2.0 * half.x, 2.0 * half.y, 2.0 * half.z),
-                Transform::from_translation(at),
-            ));
-        };
+        let mut map = benilla_world::terrain_stream::FacetMap::default();
+        map.add_water(Vec3::ZERO, 3);
+        let mut slab = |half: Vec3, at: Vec3| map.add_box(at - half, at + half);
         // Walls 1 and 2 yd high at z 1, and a ceiling 1.7 yd up, each beside a body of its own.
         slab(Vec3::new(2.0, 0.5, 0.05), Vec3::new(20.0, 0.5, 1.0));
         slab(Vec3::new(2.0, 1.0, 0.05), Vec3::new(30.0, 1.0, 1.0));
         slab(Vec3::new(2.0, 0.05, 6.0), Vec3::new(40.0, 1.75, 0.0));
-        app.finish();
-        app.cleanup();
-        app.update();
+        app.insert_resource(map);
         let ninth = 1.0 / 9.0;
         let (gnome, human, tall) = ((0.8768, 1.2144), (1.8643, 2.031), (2.4, 2.6));
         let deep = -(5.0 / 6.0 + 0.3);

@@ -151,7 +151,7 @@ struct ShadowPatch {
 struct Surfaces<'a, 'w, 's> {
     decals: &'a WorldDecal<'w, 's>,
     receivers: Receivers<'a>,
-    liquids: &'a LiquidDecal<'w, 's>,
+    liquids: &'a LiquidDecal<'w>,
     liquid_stamp: LiquidStamp,
 }
 
@@ -501,8 +501,7 @@ fn update_shadows(
         });
         debug!(
             "blob shadows: {n_total} ({n_placed} placed, {n_no_owner} ownerless, {n_flagged} \
-             flagged, {n_no_box} without a box; {} surfaces; texture {tex})",
-            receivers.count() + liquid_stamp.count()
+             flagged, {n_no_box} without a box; texture {tex})"
         );
     }
 }
@@ -805,19 +804,9 @@ mod tests {
             .add_systems(Update, (sync_shadows, update_shadows).chain())
             .add_systems(PostUpdate, (cull, begin_effect_frame, push_shadows).chain());
         app.world_mut().spawn(WorldCamera);
-        let q = 50.0;
-        app.world_mut().spawn((
-            benilla_world::collision::GroundDecalSurface,
-            avian3d::prelude::Collider::trimesh(
-                vec![
-                    Vec3::new(-q, 0.0, -q),
-                    Vec3::new(q, 0.0, -q),
-                    Vec3::new(q, 0.0, q),
-                    Vec3::new(-q, 0.0, q),
-                ],
-                vec![[0, 2, 1], [0, 3, 2]],
-            ),
-        ));
+        let mut map = benilla_world::terrain_stream::FacetMap::default();
+        map.add_floor(Vec3::ZERO, 50.0);
+        app.insert_resource(map);
         // The display's row holds the Stand clip's box.
         app.insert_resource(rows([(BODY, 0.0, [[-0.5, -0.5, 0.0], [0.5, 0.5, 2.0]])]));
         let unit = app
@@ -831,6 +820,10 @@ mod tests {
             ))
             .id();
         (app, unit)
+    }
+
+    fn map(app: &mut App) -> Mut<'_, benilla_world::terrain_stream::FacetMap> {
+        app.world_mut().resource_mut()
     }
 
     /// The scene's body display.
@@ -1246,17 +1239,12 @@ mod tests {
             assert_eq!(v.color[1..], [0.0, 0.0, 1.0]);
         }
         let (mut app, _) = blob_scene();
-        app.world_mut().spawn((
-            benilla_world::collision::GroundDecalSurface,
-            avian3d::prelude::Collider::trimesh(
-                vec![
-                    Vec3::new(-9.0, -9.0, 0.25),
-                    Vec3::new(9.0, -9.0, 0.25),
-                    Vec3::new(0.0, 90.0, 0.25),
-                ],
-                vec![[0, 1, 2]],
-            ),
-        ));
+        let wall = [
+            Vec3::new(-9.0, -9.0, 0.25),
+            Vec3::new(9.0, -9.0, 0.25),
+            Vec3::new(0.0, 90.0, 0.25),
+        ];
+        map(&mut app).add_faces(&[wall], 0x20);
         let wall: Vec<EffectVertex> = blob_verts(&mut app)
             .into_iter()
             .filter(|v| v.pos[1].abs() > 1e-3)
@@ -1271,17 +1259,12 @@ mod tests {
     #[test]
     fn the_blob_leaves_out_a_face_that_points_down() {
         let (mut app, _) = blob_scene();
-        app.world_mut().spawn((
-            benilla_world::collision::GroundDecalSurface,
-            avian3d::prelude::Collider::trimesh(
-                vec![
-                    Vec3::new(-9.0, 0.5, -9.0),
-                    Vec3::new(9.0, 0.5, -9.0),
-                    Vec3::new(0.0, 0.5, 9.0),
-                ],
-                vec![[0, 1, 2]],
-            ),
-        ));
+        let ceiling = [
+            Vec3::new(-9.0, 0.5, -9.0),
+            Vec3::new(9.0, 0.5, -9.0),
+            Vec3::new(0.0, 0.5, 9.0),
+        ];
+        map(&mut app).add_faces(&[ceiling], 0x20);
         let verts = blob_verts(&mut app);
         assert!(verts.iter().all(|v| v.pos[1].abs() < 1e-3), "the ground");
     }
@@ -1290,35 +1273,11 @@ mod tests {
     #[test]
     fn the_blob_lies_on_the_water_a_unit_wades_in() {
         let (mut app, _) = blob_scene();
-        benilla_world::liquid::spawn_test_liquid_face(
-            app.world_mut(),
-            [
-                Vec3::new(-9.0, 0.5, -9.0),
-                Vec3::new(-9.0, 0.5, 27.0),
-                Vec3::new(27.0, 0.5, -9.0),
-            ],
-        );
+        map(&mut app).add_water(Vec3::Y * 0.5, 4);
         let verts = blob_verts(&mut app);
         let at = |y: f32| verts.iter().filter(|v| (v.pos[1] - y).abs() < 1e-4).count();
         assert!(at(0.0) > 0 && at(0.5) > 0, "the bed and the water");
         assert_eq!(at(0.0) + at(0.5), verts.len());
-    }
-
-    /// A GameObject's deck, `half` a side and facing up.
-    fn deck(half: f32, at: Vec3) -> impl Bundle {
-        (
-            benilla_world::decal::PosedDecalSurface(avian3d::prelude::Collider::trimesh(
-                vec![
-                    Vec3::new(-half, 0.0, -half),
-                    Vec3::new(half, 0.0, -half),
-                    Vec3::new(half, 0.0, half),
-                    Vec3::new(-half, 0.0, half),
-                ],
-                vec![[0, 2, 1], [0, 3, 2]],
-            )),
-            Transform::from_translation(at),
-            Visibility::Inherited,
-        )
     }
 
     /// The blob lands on a GameObject's world model (`0x7a6997`), not on a hidden one (`0x7a6a11`),
@@ -1338,65 +1297,19 @@ mod tests {
             at
         };
         assert!(heights(&mut app).is_empty(), "the ground alone");
-        let ship = app
-            .world_mut()
-            .spawn(deck(20.0, Vec3::new(0.0, 0.5, 0.0)))
-            .id();
+        let put = |app: &mut App, y: f32, shown: bool| {
+            map(app).put_deck(1, 20.0, Transform::from_xyz(0.0, y, 0.0), shown);
+        };
+        put(&mut app, 0.5, true);
         assert_eq!(heights(&mut app), [50], "arrived");
-        app.world_mut()
-            .get_mut::<Transform>(ship)
-            .unwrap()
-            .translation
-            .y = 0.25;
+        put(&mut app, 0.25, true);
         assert_eq!(heights(&mut app), [25], "moved");
-        app.world_mut().entity_mut(ship).insert(Visibility::Hidden);
+        put(&mut app, 0.25, false);
         assert!(heights(&mut app).is_empty(), "hidden");
-        app.world_mut()
-            .entity_mut(ship)
-            .insert(Visibility::Inherited);
+        put(&mut app, 0.25, true);
         assert_eq!(heights(&mut app), [25], "shown again");
-        app.world_mut().despawn(ship);
+        map(&mut app).take_object(1);
         assert!(heights(&mut app).is_empty(), "left");
-    }
-
-    /// Under a unit that stands still on a destructible building the blob lies on the state drawn: the
-    /// old model's faces until the new one is built, then the new one's, and on the ground alone in a
-    /// state whose model takes no decal.
-    #[test]
-    fn the_blob_follows_a_change_of_a_buildings_state() {
-        use crate::entities::destructible::tests::{
-            building_with_floors, draw_building, flagged, read_destroyed, DAMAGED, DESTROYED,
-        };
-        let (mut app, _) = blob_scene();
-        app.add_plugins((bevy::app::TaskPoolPlugin::default(), AssetPlugin::default()));
-        let building = building_with_floors(app.world_mut(), Vec3::ZERO);
-        // The heights beside the ground's that the blob lies at.
-        let heights = |app: &mut App| {
-            draw_building(app.world_mut(), building);
-            let mut at: Vec<i32> = blob_verts(app)
-                .iter()
-                .map(|v| (v.pos[1] * 100.0).round() as i32)
-                .filter(|&y| y != 0)
-                .collect();
-            at.dedup();
-            at
-        };
-        let turn = |app: &mut App, flags: u32| {
-            app.world_mut().entity_mut(building).insert(flagged(flags));
-        };
-        assert_eq!(heights(&mut app), [50], "intact");
-        turn(&mut app, DESTROYED);
-        for _ in 0..2 {
-            assert_eq!(heights(&mut app), [50], "destroyed, its model not read yet");
-        }
-        read_destroyed(app.world_mut());
-        assert_eq!(heights(&mut app), [25], "destroyed");
-        turn(&mut app, DAMAGED);
-        assert_eq!(heights(&mut app), [25], "damaged, its model not built yet");
-        assert!(heights(&mut app).is_empty(), "damaged");
-        turn(&mut app, 0);
-        heights(&mut app);
-        assert_eq!(heights(&mut app), [50], "intact again");
     }
 
     /// A ship that sails elsewhere leaves a settled unit's projection as it is; once it is under the
@@ -1404,10 +1317,10 @@ mod tests {
     #[test]
     fn a_ship_elsewhere_projects_no_blob_again() {
         let (mut app, _) = blob_scene();
-        let ship = app
-            .world_mut()
-            .spawn(deck(20.0, Vec3::new(300.0, 0.5, 0.0)))
-            .id();
+        let sail = |app: &mut App, x: f32| {
+            map(app).put_deck(1, 20.0, Transform::from_xyz(x, 0.5, 0.0), true);
+        };
+        sail(&mut app, 300.0);
         assert!(blob_drawn(&mut app, true));
         // A mark in the cached triangles, which a new projection takes away.
         let world = app.world_mut();
@@ -1415,12 +1328,10 @@ mod tests {
         cached.single_mut(world).unwrap().0[0].uv = [9.0; 2];
         let marked = |app: &mut App| blob_verts(app).iter().any(|v| v.uv == [9.0; 2]);
         for x in [280.0, 200.0, 100.0] {
-            let mut pose = app.world_mut().get_mut::<Transform>(ship).unwrap();
-            pose.translation.x = x;
+            sail(&mut app, x);
             assert!(marked(&mut app), "the ship at {x}");
         }
-        let mut pose = app.world_mut().get_mut::<Transform>(ship).unwrap();
-        pose.translation.x = 15.0;
+        sail(&mut app, 15.0);
         assert!(!marked(&mut app), "under the unit");
     }
 

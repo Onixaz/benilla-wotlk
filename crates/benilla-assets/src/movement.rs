@@ -128,11 +128,12 @@ pub fn portals(p: &WmoPortals) -> Portals {
 }
 
 /// A WMO root as the query reads it once read (`mapObj`): the MOHD box, the MOGI boxes and flags, the
-/// materials' ground types, the portals and each group's collision, `None` for a group whose file is not there.
+/// materials' ground types and which of them are blended, the portals and each group's collision, `None` for a group whose file is not there.
 pub fn wmo_model(
     root_bytes: &[u8],
     infos: &[WmoGroupInfo],
     ground_types: Vec<u32>,
+    blended: Vec<bool>,
     root_portals: &WmoPortals,
     groups: Vec<Option<Arc<wmo::Group>>>,
 ) -> wmo::Model {
@@ -145,6 +146,7 @@ pub fn wmo_model(
             .collect(),
         group_flags: infos.iter().map(|g| g.flags).collect(),
         ground_types,
+        blended,
         portals: portals(root_portals),
         loaded: true,
         groups,

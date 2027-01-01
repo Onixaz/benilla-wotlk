@@ -6,10 +6,13 @@
 //! destructible building as one for each damage state ([`BuildingDefs`]). Published ahead of the
 //! world's stream stage in the order the objects came.
 
-use benilla_assets::coords::{bevy_rotation_to_wow, bevy_to_wow};
+use benilla_assets::coords::{bevy_rotation_to_wow, bevy_to_wow, wow_to_bevy};
 use benilla_movement::math::{Matrix, Vec3 as MVec3};
 use benilla_movement::object::object_matrix;
-use benilla_world::terrain_stream::{FacetObject, FacetObjects, FacetWmoObject, FacetWmoObjects};
+use benilla_world::decal::ModelFaces;
+use benilla_world::terrain_stream::{
+    FacetMap, FacetObject, FacetObjects, FacetWmoObject, FacetWmoObjects,
+};
 use benilla_world::wmo_portal::{UnitWmoRoom, WmoPlacementId};
 use benilla_world::world_unit::MovedObject;
 use bevy::ecs::system::SystemParam;
@@ -18,8 +21,10 @@ use std::collections::HashMap;
 
 use crate::entities::destructible::{tend_building_defs, BuildingDefs, DestructibleBuilding};
 use crate::entities::GameObjects;
-use crate::net::{Guid, NetEntity, ObjectStore};
+use crate::net::{FieldChanged, Guid, NetEntity, ObjectStore};
 use crate::transport::DeckPassenger;
+use benilla_protocol::field::{gameobject_state_of, FIELD_GAMEOBJECT_BYTES_1};
+use benilla_protocol::messages::ObjectType;
 use benilla_protocol::EntityKind;
 
 /// GameObject types (`GameObjects.dbc` type ids) the facet query reads by kind.
@@ -56,6 +61,12 @@ impl Plugin for FacetObjectsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FacetObjects>()
             .init_resource::<FacetWmoObjects>()
+            .add_message::<FieldChanged>()
+            // In the poll, ahead of the movement idle, whose mover reads the door set.
+            .add_systems(
+                Update,
+                set_door_solid_bits.in_set(crate::game_loop::NetStep::Handlers),
+            )
             .add_systems(
                 Update,
                 // In the area of interest (`0x780860` at `0x783209`), ahead of the facet map's feed.
@@ -93,6 +104,30 @@ fn solid(go_type: u32, state: Option<u32>) -> bool {
     }
 }
 
+/// Sets a door's solid bit in its state change (`0x70d8ec`), on the object the map holds; one yet to
+/// join comes with its state.
+fn set_door_solid_bits(
+    mut edges: MessageReader<FieldChanged>,
+    doors: Query<(&Guid, &ObjectStore)>,
+    mut map: ResMut<FacetMap>,
+) {
+    for e in edges.read() {
+        if e.kind != ObjectType::GameObject || e.index != FIELD_GAMEOBJECT_BYTES_1 {
+            continue;
+        }
+        let state = gameobject_state_of(e.new);
+        if state == gameobject_state_of(e.old) {
+            continue;
+        }
+        let Ok((guid, store)) = doors.get(e.entity) else {
+            continue;
+        };
+        if store.0.gameobject_type_id() as u32 == DOOR {
+            map.set_door_solid(guid.0, solid(DOOR, Some(state)));
+        }
+    }
+}
+
 /// Whether a model path names an M2, which a map entity or doodad can hold.
 fn is_m2(path: &str) -> bool {
     has_ext(path, ".m2") || has_ext(path, ".mdx") || has_ext(path, ".mdl")
@@ -114,14 +149,10 @@ pub(crate) fn is_wmo(path: &str) -> bool {
 /// The model-local faces of a lift's drawn model, by model path, read once each: `None` for one
 /// that does not read or has none.
 #[derive(Default)]
-struct LiftFaces(HashMap<String, Option<avian3d::prelude::Collider>>);
+struct LiftFaces(HashMap<String, Option<ModelFaces>>);
 
 impl LiftFaces {
-    fn of(
-        &mut self,
-        assets: &benilla_assets::WorldAssets,
-        path: &str,
-    ) -> Option<&avian3d::prelude::Collider> {
+    fn of(&mut self, assets: &benilla_assets::WorldAssets, path: &str) -> Option<&ModelFaces> {
         use benilla_assets::LockRecover;
         self.0
             .entry(path.to_owned())
@@ -130,21 +161,17 @@ impl LiftFaces {
                 let faces = benilla_formats::load_m2_lift_decal_faces(&mut chain, path)
                     .map_err(|e| warn!("lift decal faces of {path}: {e:#}"))
                     .ok()?;
-                lift_collider(&faces)
+                lift_faces(&faces)
             })
             .as_ref()
     }
 }
 
-/// Faces in raw model space as a model-local trimesh in Bevy's space; `None` for none.
-fn lift_collider(faces: &benilla_formats::CollisionMesh) -> Option<avian3d::prelude::Collider> {
-    let verts = faces
-        .positions
-        .iter()
-        .map(|p| benilla_assets::coords::wow_to_bevy(*p))
-        .collect();
-    let tris: Vec<[u32; 3]> = faces.indices.as_chunks::<3>().0.to_vec();
-    (!tris.is_empty()).then(|| avian3d::prelude::Collider::trimesh(verts, tris))
+/// Faces in raw model space as a model's in Bevy's space; `None` for none.
+fn lift_faces(faces: &benilla_formats::CollisionMesh) -> Option<ModelFaces> {
+    let corner = |i: u32| wow_to_bevy(faces.positions[i as usize]);
+    let tris = faces.indices.as_chunks::<3>().0;
+    ModelFaces::new(tris.iter().map(|t| t.map(corner)).collect())
 }
 
 /// Gives each lift whose model is an M2 the faces its decal pass draws (`0x829aa0`), which the
@@ -182,10 +209,7 @@ fn attach_lift_faces(
         match (surface, held) {
             (Some(surface), held) => {
                 // The same faces again leave the projections made on them alone.
-                if held.is_none_or(|h| {
-                    h.faces.shape().as_trimesh().map(|t| t.vertices().as_ptr())
-                        != surface.shape().as_trimesh().map(|t| t.vertices().as_ptr())
-                }) {
+                if held.is_none_or(|h| !h.faces.is(surface)) {
                     commands
                         .entity(entity)
                         .insert(benilla_world::decal::LiftDecalSurface {
@@ -593,6 +617,70 @@ mod tests {
         assert!(solid(3, Some(0)));
     }
 
+    /// A door opens and closes on the map in its state's change, with no list published again; a
+    /// chest stays solid through the same change.
+    #[test]
+    fn a_doors_change_of_state_makes_it_passable_at_once() {
+        use benilla_movement::doodad::Model;
+        use benilla_movement::math::{Bounds, Vec3 as WowVec3};
+        const CHEST: u32 = 3;
+        let half = |s: f32| WowVec3::new(s, s, s);
+        let hull = std::sync::Arc::new(Model {
+            bounds: Bounds::new(half(-1.0), half(1.0)),
+            collision_box: Bounds::new(half(-1.0), half(1.0)),
+            vertices: vec![half(-1.0), half(1.0), WowVec3::new(1.0, -1.0, 1.0)],
+            indices: vec![0, 1, 2],
+            normals: vec![WowVec3::new(0.0, 0.0, 1.0)],
+        });
+        let object = |guid, go_type| FacetObject {
+            guid,
+            model: "door.m2".into(),
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+            go_type,
+            id: guid,
+            solid: true,
+            doodad: false,
+            room: None,
+        };
+        let mut map = FacetMap::default();
+        map.set_objects(&[object(1, DOOR), object(2, CHEST)], &|_| {
+            Some(hull.clone())
+        });
+        let mut app = App::new();
+        app.add_message::<FieldChanged>()
+            .insert_resource(map)
+            .add_systems(Update, set_door_solid_bits);
+        let word = |go_type: u32, state: u32| go_type << 8 | state;
+        let ids = [(1, DOOR), (2, CHEST)].map(|(guid, go_type)| {
+            let bytes = [(FIELD_GAMEOBJECT_BYTES_1, word(go_type, STATE_READY))];
+            let store = ObjectStore(benilla_protocol::ObjectFields::from_pairs(&bytes));
+            (
+                app.world_mut().spawn((Guid(guid), store)).id(),
+                guid,
+                go_type,
+            )
+        });
+        let mut turn = |old: u32, new: u32| {
+            for (entity, guid, go_type) in ids {
+                app.world_mut().write_message(FieldChanged {
+                    entity,
+                    guid,
+                    kind: ObjectType::GameObject,
+                    index: FIELD_GAMEOBJECT_BYTES_1,
+                    old: word(go_type, old),
+                    new: word(go_type, new),
+                });
+            }
+            app.update();
+            let map = app.world().resource::<FacetMap>();
+            [map.object_solid(1), map.object_solid(2)]
+        };
+        assert_eq!(turn(STATE_READY, 0), [Some(false), Some(true)], "opened");
+        assert_eq!(turn(0, STATE_READY), [Some(true), Some(true)], "closed");
+    }
+
     #[test]
     fn a_wmo_display_is_a_map_object_and_a_transport_gives_its_guid() {
         assert!(is_wmo("World\\wmo\\transports\\ship.WMO"));
@@ -698,6 +786,7 @@ mod tests {
             let mut app = App::new();
             app.add_plugins(FacetObjectsPlugin)
                 .init_resource::<Changes>()
+                .init_resource::<FacetMap>()
                 .insert_resource(gos)
                 .add_systems(
                     PostUpdate,
@@ -822,10 +911,9 @@ mod tests {
         let unit = spawn(11, EntityKind::Unit, ELEVATOR, TRANSPORT);
         app.update();
         let surface = |app: &App, e: Entity| {
-            app.world().get::<LiftDecalSurface>(e).map(|s| {
-                let mesh = s.faces.shape().as_trimesh().expect("a trimesh");
-                (s.guid, mesh.indices().len(), mesh.vertices().as_ptr())
-            })
+            app.world()
+                .get::<LiftDecalSurface>(e)
+                .map(|s| (s.guid, s.faces.tris().len(), s.faces.tris().as_ptr()))
         };
         let (guid, tris, shared) = surface(&app, lift).expect("the lift's faces");
         assert_eq!((guid, tris), (7, 257), "the Undercity's lift");
