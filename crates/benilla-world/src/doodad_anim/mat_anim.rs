@@ -1221,8 +1221,9 @@ mod delta_tests {
         };
         let pane = unit(&mut app);
         let world_unit = unit(&mut app);
-        // A player-less effect in the pane: its lanes run on their age.
+        // A player-less effect in the pane: its lanes run on their age. And one in the world.
         let fx = app.world_mut().spawn_empty().id();
+        let world_fx = app.world_mut().spawn_empty().id();
         let band = std::sync::Arc::new(benilla_formats::UvAnim {
             period: 4.0,
             step: false,
@@ -1292,6 +1293,7 @@ mod delta_tests {
             uv.0.insert(drawn.id(), placement(pane));
             uv.0.insert(id(4), instance(fx, secs(10_000), 4));
             uv.0.insert(id(5), instance(world_unit, secs(10_000), 5));
+            uv.0.insert(id(7), instance(world_fx, secs(10_000), 7));
         }
         app.world_mut()
             .resource_mut::<TintAnimMaterials>()
@@ -1395,18 +1397,19 @@ mod delta_tests {
             tints_at(11_350),
             "the effect tints go on one frame",
         );
-        // The pane's resume leaves the world's unit's lane on the world's time.
+        // The pane's resume leaves a world effect's lane, which runs on its age, on the world's
+        // time: only the frame's own scene stood (the world's advances apart, `0x79ac08`).
         near(
             &[app
                 .world()
                 .resource::<crate::mat_anim_table::MatAnimTable>()
-                .row(5)],
-            &[instance(world_unit, secs(10_000), 5).delta(
+                .row(7)],
+            &[instance(world_fx, secs(10_000), 7).delta(
                 secs(16_350),
                 f64::from(secs(16_350)),
-                Some((0, secs(16_350 - 10_001) % 4.0)),
+                None,
             )],
-            "the world's unit after the resume",
+            "the world's effect after the resume",
         );
         // An effect attached while its scene stands (a round portrait's) opens at age 0.
         let still = app.world_mut().spawn_empty().id();
