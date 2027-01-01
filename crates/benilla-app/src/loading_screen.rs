@@ -200,6 +200,9 @@ pub(crate) struct LoadingScreen {
     /// layer's see-through bit) until our create makes it see-through (`0x407ea0`) or drops it
     /// (`0x409550`). Our own cover can stand past that; [`Self::hides_the_ui`] does not.
     opaque: bool,
+    /// A world entry's or a transfer's screen stands until our create, whose init drops 12340's
+    /// (`0x6e81d3`): the map can be in while the create is still on the wire.
+    awaiting_create: bool,
     /// A raise from an entry edge holds until the destination snap lands, so the old location's
     /// residency cannot clear a screen raised for the new one (at world entry the login vista is
     /// resident well before `SMSG_LOGIN_VERIFY_WORLD`).
@@ -256,6 +259,7 @@ impl LoadingScreen {
     /// ours waits for the scene.
     pub(crate) fn see_through(&mut self) {
         self.opaque = false;
+        self.awaiting_create = false;
     }
 
     /// The load behind the cover is in: where 12340's blocking load has returned, and its screen
@@ -268,7 +272,7 @@ impl LoadingScreen {
     /// cinematic holds it: the init skips its disable for one (`0x6e81b8`). Returns whether it dropped.
     fn count_ready(&mut self, held: bool) -> bool {
         self.ready_frames = self.ready_frames.saturating_add(1);
-        if held || self.ready_frames < CLEAR_AFTER_READY_FRAMES {
+        if held || self.awaiting_create || self.ready_frames < CLEAR_AFTER_READY_FRAMES {
             return false;
         }
         self.dismiss();
@@ -384,7 +388,7 @@ impl LoadingScreen {
     /// world entry's setter and this.
     fn dismiss(&mut self) {
         self.active = false;
-        self.opaque = false;
+        self.see_through();
         self.tip_dropped = true;
         // The reference clears the texture handle here: the next screen resolves its own art.
         self.art = None;
@@ -421,6 +425,7 @@ impl LoadingScreen {
             }
             ShipPick::NotAboard => self.raise("transfer pending", true, Some(map), now),
         }
+        self.awaiting_create = true;
     }
 }
 
@@ -667,6 +672,7 @@ pub(crate) fn raise_for_entry(world: &mut World) {
         .map_or(0.0, |t| t.elapsed_secs());
     if let Some(mut screen) = world.get_resource_mut::<LoadingScreen>() {
         screen.raise("world entry", true, map, now);
+        screen.awaiting_create = true;
         screen.entry_ui = Some(EntryUiBar::new(ENTRY_UI_SHARE));
         // A dismiss earlier in the frame takes its own screen's tip, not this one's.
         screen.tip_dropped = false;
@@ -689,10 +695,11 @@ pub(crate) fn see_through_at_create(world: &mut World) {
     let held = world
         .get_resource::<crate::cinematic::Cinematic>()
         .is_some_and(|c| c.holds_loading_screen());
-    if held {
+    let Some(mut screen) = world.get_resource_mut::<LoadingScreen>() else {
         return;
-    }
-    if let Some(mut screen) = world.get_resource_mut::<LoadingScreen>() {
+    };
+    screen.awaiting_create = false;
+    if !held {
         screen.see_through();
     }
 }
@@ -1412,6 +1419,32 @@ mod tests {
         screen.see_through();
         screen.raise("ship leg", false, None, 0.0);
         assert!(screen.hides_the_ui());
+    }
+
+    /// A transfer's screen stands over a map that is in until our create's init drops it
+    /// (`0x6e81d3`), an abort's until its own handler does (`0x403910`).
+    #[test]
+    fn a_transfers_screen_outlasts_the_load_until_our_create() {
+        let loaded = || {
+            let mut screen = LoadingScreen::default();
+            screen.raise_for_transfer(1, ShipPick::NotAboard, 0.0);
+            assert!(!screen.far_snap(1));
+            for _ in 0..CLEAR_AFTER_READY_FRAMES + 2 {
+                assert!(!screen.count_ready(false), "our create is on the wire");
+            }
+            assert!(screen.loaded() && screen.hides_the_ui());
+            screen
+        };
+        let mut world = World::new();
+        world.insert_resource(loaded());
+        see_through_at_create(&mut world);
+        let mut screen = world.resource_mut::<LoadingScreen>();
+        assert!(screen.covering() && !screen.hides_the_ui());
+        assert!(screen.count_ready(false), "the create's own frame drops it");
+        assert!(!screen.covering());
+        let mut screen = loaded();
+        screen.transfer_aborted();
+        assert!(screen.count_ready(false), "an abort's");
     }
 
     /// The reference's raises store the map id with no guard.
