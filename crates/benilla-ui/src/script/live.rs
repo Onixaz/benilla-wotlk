@@ -1642,6 +1642,22 @@ pub trait LiveState {
         None
     }
 
+    /// The charges of the held item object `guid` (`0x62c2ed`-`0x62c319`); `None` for no such
+    /// object.
+    fn item_object_charges(&self, _guid: u64) -> Option<super::ItemObjectCharges> {
+        None
+    }
+
+    /// `spell_id`'s text and cooldown as an item's use enchant prints them (`0x62c68e`-`0x62c733`);
+    /// `None` for no row or no description.
+    fn item_use_line(
+        &self,
+        _spell_id: u32,
+        _strings: GlobalStrings<'_>,
+    ) -> Option<super::ItemUseLine> {
+        None
+    }
+
     /// `GetItemCount`'s answer (`0x51c2e0`) through our player's own inventory fields and item
     /// objects at the call (`0x754d00`); `None` without a view.
     fn item_count(&self, _item_id: u32, _bank: bool, _charges: bool) -> Option<u32> {

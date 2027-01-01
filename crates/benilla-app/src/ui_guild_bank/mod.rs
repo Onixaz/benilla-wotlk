@@ -363,6 +363,7 @@ impl BankCatalogs<'_> {
                 texture: self.texture(s.item_id),
                 count: s.count,
                 flags: s.flags,
+                charges: s.charges,
                 ..Default::default()
             });
         };
@@ -404,6 +405,7 @@ impl BankCatalogs<'_> {
             name: Some(name),
             enchants,
             flags: s.flags,
+            charges: s.charges,
         })
     }
 

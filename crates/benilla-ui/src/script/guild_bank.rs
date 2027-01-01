@@ -37,6 +37,8 @@ const TAB_COSTS: [u32; GUILD_BANK_TABS] = [
 /// One bank slot, resolved for display.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GuildBankSlotView {
+    /// The slot's charges byte (`0x630592`).
+    pub charges: u8,
     pub item_id: u32,
     /// `Interface\Icons\…`; `None` while the template is in flight.
     pub texture: Option<String>,

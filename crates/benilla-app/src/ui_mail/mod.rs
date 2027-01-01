@@ -546,6 +546,7 @@ impl MailLookups<'_, '_> {
             quality,
             link,
             random_property_id: a.random_property_id,
+            spell_charges: a.spell_charges,
         }
     }
 

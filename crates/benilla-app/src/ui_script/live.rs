@@ -3025,6 +3025,41 @@ impl LiveState for LiveView<'_, '_> {
         )
     }
 
+    fn item_object_charges(&self, guid: u64) -> Option<benilla_ui::script::ItemObjectCharges> {
+        let fields = crate::ui_items::ObjectLookup::object(self, guid)?;
+        let template = fields
+            .object_entry()
+            .zip(self.items.as_deref())
+            .and_then(|(entry, items)| items.template_cached(entry));
+        Some(crate::items::tooltip_charges(
+            fields,
+            template,
+            self.enchants.as_deref(),
+        ))
+    }
+
+    fn item_use_line(
+        &self,
+        spell_id: u32,
+        strings: benilla_ui::script::GlobalStrings<'_>,
+    ) -> Option<benilla_ui::script::ItemUseLine> {
+        let records = self.item_records.as_ref()?;
+        let me = self.self_guid.as_ref().and_then(|s| s.0).and_then(|g| {
+            let &entity = self.index.as_ref()?.0.get(&g)?;
+            self.stores.get(entity).ok()
+        });
+        let known = self.actions.as_deref().map(|a| &a.spells);
+        static NONE: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        records.use_line(
+            spell_id,
+            me,
+            self.spells.as_deref(),
+            known.unwrap_or(&NONE),
+            strings,
+            &self.cost_ctx(),
+        )
+    }
+
     fn item_record(
         &self,
         id: u32,

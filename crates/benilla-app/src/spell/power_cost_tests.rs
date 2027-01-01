@@ -824,7 +824,12 @@ fn an_item_s_use_text_reads_the_summed_cost() {
         .view(|l| l.item_record(40, Some(&|_| None)))
         .flatten()
         .expect("the record");
-    assert_eq!(record.spell_triggers, [(0, ASKED, TOLD.to_string())]);
+    let lines: Vec<_> = record
+        .spell_lines
+        .iter()
+        .map(|l| (l.trigger, l.spell, l.text.as_str()))
+        .collect();
+    assert_eq!(lines, [(0, ASKED, TOLD)]);
 }
 
 /// The same tokens in a trainer service's description (`0x5959d0`).

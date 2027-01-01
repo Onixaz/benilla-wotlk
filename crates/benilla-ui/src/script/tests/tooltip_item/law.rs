@@ -186,7 +186,12 @@ fn verified_families_signable_locked_resists_known() {
                 start_quest: 42,
                 lock_id: 7,
                 resistances: [5, 5, 5, 5, 5, 5],
-                spell_triggers: vec![(6, 2020, "Recipe: Stew".into())],
+                spell_lines: vec![ItemSpellLine {
+                    trigger: 6,
+                    spell: 2020,
+                    text: "Recipe: Stew".into(),
+                    ..Default::default()
+                }],
                 taught: Some((2020, false)),
                 description: "Sign here.".into(),
                 ..Default::default()

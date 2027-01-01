@@ -51,6 +51,8 @@ pub struct MailAttachmentView {
     pub quality: i32,
     pub link: Option<String>,
     pub random_property_id: i32,
+    /// The attachment's spell charges off the list (`0x62fb79`).
+    pub spell_charges: i32,
 }
 
 /// One auction invoice, `GetInboxInvoiceInfo`'s answer (`0x56e9b0`).

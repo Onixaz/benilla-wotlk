@@ -14,7 +14,7 @@ use crate::strings::{fill, Arg};
 
 use super::names::*;
 use super::set_count::{count_set, WornPiece};
-use super::sockets::{empty_socket, socket_lines};
+use super::sockets::{empty_socket, socket_lines, use_enchant_lines};
 
 /// What a source knows beyond the template: an item object's fields, or a block source's name and
 /// roll. A template source passes `None`.
@@ -222,6 +222,24 @@ impl Sell {
     };
 }
 
+/// Where the number of a charges line comes from (`0x62c2e3`-`0x62c319`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ChargeSource {
+    /// The instance's item object, per spell slot, its charges left while it cools down; else the
+    /// template.
+    #[default]
+    Object,
+    /// The charges left of the item object with this guid, which `SetAction` passes (`0x631269`).
+    Left(u64),
+    /// The first on-use spell's charges of the item object with this guid, and no line for an item
+    /// with no such spell (`SetTradePlayerItem`, `0x62f154`, `0x62f194`).
+    FirstUse(u64),
+    /// A block's one number: the trade partner's slot, mail, auction or guild bank.
+    Block(i32),
+    /// No line (`SetHyperlink`, `0x62db9a`).
+    Hidden,
+}
+
 /// The builder's render flags: p4 and p5, and the money source.
 #[derive(Clone, Copy, Default)]
 pub(super) struct BuilderFlags {
@@ -241,6 +259,7 @@ pub(super) struct BuilderFlags {
     /// The remaining cooldown in milliseconds (`[tooltip+0x47c]`), 0 for none or for a source that
     /// is not a held item (`[tooltip+0x4c0]`).
     pub cooldown_ms: u32,
+    pub charges: ChargeSource,
 }
 
 /// Render one item into the tooltip's order, then run `OnTooltipSetItem` before the caller's show.
@@ -618,6 +637,7 @@ fn render_lines(
     // p4's second cut: damage through the enchant family. The slot/type cell between the two cuts
     // always prints.
     let mut feral_ap: Option<i64> = None;
+    let mut use_enchant = None;
     if !flags.name_only {
         // The damage block: per slot, a key picked by school (non-zero), ammo (`ItemClass == 6`
         // alone) and, on the no-school non-ammo leaf only, single (`floor(min) == ceil(max)`);
@@ -806,7 +826,7 @@ fn render_lines(
         // slots, a bare template prints its sockets, then the placeholder for a random roll; a
         // wrapped gift shows neither.
         match inst {
-            Some(i) if i.flags & 0x8 == 0 => socket_lines(lua, this, v, i, &get)?,
+            Some(i) if i.flags & 0x8 == 0 => use_enchant = socket_lines(lua, this, v, i, &get)?,
             Some(_) => {}
             None => {
                 for &color in &v.socket_colors {
@@ -1012,20 +1032,73 @@ fn render_lines(
             add((format!("{prefix} {}", rating_text(&template, val)), GREEN))?;
         }
     }
-    // Green, wrapped trigger lines: the prefix key and the app-resolved text joined by the literal
-    // `"%s %s"`.
-    for &(trigger, _, ref text) in &v.spell_triggers {
-        let key = match trigger {
-            0 | 5 => "ITEM_SPELL_TRIGGER_ONUSE",
-            1 => "ITEM_SPELL_TRIGGER_ONEQUIP",
-            2 => "ITEM_SPELL_TRIGGER_ONPROC",
-            _ => continue,
+    // Green, wrapped spell lines, each followed by its white charges line: the prefix key, the
+    // app-resolved text and the cooldown joined by the literals `"%s %s"` and `"%s %s %s"`.
+    let object_guid = match flags.charges {
+        ChargeSource::Object => inst.filter(|i| i.is_object).map_or(0, |i| i.guid),
+        ChargeSource::Left(guid) | ChargeSource::FirstUse(guid) => guid,
+        ChargeSource::Block(_) | ChargeSource::Hidden => 0,
+    };
+    let object = (object_guid != 0)
+        .then(|| crate::script::read_live(|l| l.item_object_charges(object_guid)).flatten())
+        .flatten();
+    for line in &v.spell_lines {
+        let key = match line.trigger {
+            0 => Some("ITEM_SPELL_TRIGGER_ONUSE"),
+            1 => Some("ITEM_SPELL_TRIGGER_ONEQUIP"),
+            2 => Some("ITEM_SPELL_TRIGGER_ONPROC"),
+            6 => continue,
+            // Triggers 3, 4 and 5 take no prefix (`0x62c1f7`).
+            _ => None,
         };
-        let Some(prefix) = get(key) else { continue };
-        addw((format!("{prefix} {text}"), GREEN))?;
+        let mut text = match key {
+            Some(key) => {
+                let Some(prefix) = get(key) else { continue };
+                format!("{prefix} {}", line.text)
+            }
+            None => line.text.clone(),
+        };
+        if line.cooldown_ms > 0 {
+            if let Some(cd) = two_unit_text(line.cooldown_ms, "ITEM_COOLDOWN_TOTAL", &get) {
+                text = format!("{text} {cd}");
+            }
+        }
+        addw((text, GREEN))?;
+        // The template decides whether the line shows, the source what number it shows.
+        if matches!(line.charges, 0 | -1) {
+            continue;
+        }
+        let held = object.as_ref();
+        let n = match flags.charges {
+            ChargeSource::Hidden => continue,
+            ChargeSource::Block(n) => n,
+            ChargeSource::Left(_) => held.map_or(line.charges, |o| o.left),
+            ChargeSource::FirstUse(_) => match held {
+                Some(o) => match o.first_use {
+                    Some(n) => n,
+                    None => continue,
+                },
+                None => line.charges,
+            },
+            ChargeSource::Object => held.map_or(line.charges, |o| {
+                // A running cooldown makes the source pass a block (`0x62e2d9`, `0x62f659`).
+                if flags.cooldown_ms > 0 {
+                    o.left
+                } else {
+                    o.spells.get(usize::from(line.index)).copied().unwrap_or(0)
+                }
+            }),
+        };
+        let charges = match n.unsigned_abs() {
+            0 => get("ITEM_SPELL_CHARGES_NONE"),
+            n => charges_phrase(n, &get),
+        };
+        if let Some(charges) = charges {
+            add((charges, WHITE))?;
+        }
     }
-    if let Some(charges) = charges_phrase(v.charges.max(0) as u32, &get) {
-        add((charges, WHITE))?;
+    if let Some(enchant) = use_enchant {
+        use_enchant_lines(lua, this, &enchant, &req, &get)?;
     }
     // The set block, above p4's cut: a blank gold line, the gold "name (worn/total)" header, the
     // set's skill line, the members (a worn one cream under its own name, else gray; one still in
