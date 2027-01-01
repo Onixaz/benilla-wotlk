@@ -3,7 +3,7 @@
 Upstream: [`mlua-rs/lua-src-rs`](https://github.com/mlua-rs/lua-src-rs), MIT, version `550.0.0`,
 the version mlua 0.11 resolves to. Wired in through `[patch.crates-io]` in the workspace root.
 
-## The Lua sources are upstream's, but for the owner tag and the integer conversions
+## The Lua sources are upstream's, but for the owner tag, the integer conversions and 5.1.1's library code
 
 `lua-5.1.5/` is upstream's tree but for the hunks below. The reference client, 3.3.5a, embeds stock Lua 5.1
 (`$Lua: Lua 5.1.1` at `0xa470a0` in `Wow.exe`), and its own strings show the grammar and messages
@@ -70,6 +70,14 @@ may drop a test that relies on a wrap. Three hunks give the reference's answers 
   (`0x84dac5`), so a count above 2147483647 less the number of arguments wraps and runs off its
   stack, where 5.1.5's check raises.
 
+## The reference's 5.1.1 library code
+
+Where 5.1.5 changed a library function's answer, the reference keeps 5.1.1's:
+
+- `ltablib.c`: `table.remove` has no bounds test (`0x851a90`). Only an empty table returns nothing;
+  a position outside `1..#t` still returns `t[pos]`, moves the slots from there up to `#t` down by
+  one and clears `t[#t]`, where 5.1.5 returns nothing and leaves the table alone.
+
 ## The command that proves it
 
 ```sh
@@ -78,5 +86,6 @@ diff -r --strip-trailing-cr third_party/lua-src/lua-5.1.5 \
   ~/.cargo/registry/src/*/lua-src-550.0.0/lua-5.1.5
 ```
 
-That must print the owner tag's hunks and the integer conversions' hunks (`lapi.c`, `lstrlib.c`,
-`lbaselib.c`'s `unpack`), and nothing else.
+That must print the owner tag's hunks, the integer conversions' hunks (`lapi.c`, `lstrlib.c`,
+`lbaselib.c`'s `unpack`) and the 5.1.1 library code's (`ltablib.c`'s `table.remove`), and nothing
+else.

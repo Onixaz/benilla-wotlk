@@ -115,11 +115,16 @@ static int tinsert (lua_State *L) {
 }
 
 
+/*
+** 3.3.5a's table.remove is 5.1.1's (0x851a90): only an empty table returns
+** nothing. A position outside 1..e still returns t[pos], shifts the slots
+** from there up to e down by one, and clears t[e]. Stock 5.1.5 returns
+** nothing for such a position and leaves the table as it was.
+*/
 static int tremove (lua_State *L) {
   int e = aux_getn(L, 1);
   int pos = luaL_optint(L, 2, e);
-  if (!(1 <= pos && pos <= e))  /* position is outside bounds? */
-   return 0;  /* nothing to remove */
+  if (e == 0) return 0;  /* table is `empty' */
   luaL_setn(L, 1, e - 1);  /* t.n = n-1 */
   lua_rawgeti(L, 1, pos);  /* result = t[pos] */
   for ( ;pos<e; pos++) {

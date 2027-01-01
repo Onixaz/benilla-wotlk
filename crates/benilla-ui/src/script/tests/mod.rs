@@ -55,6 +55,7 @@ mod spell_predicates;
 mod statusbar;
 mod stdlib;
 mod structure_queries;
+mod table_remove;
 mod talent;
 mod taxi;
 mod texcoord_font;
