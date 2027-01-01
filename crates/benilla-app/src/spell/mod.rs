@@ -11,10 +11,13 @@ use benilla_session::char_select::ClientState;
 
 #[cfg(test)]
 mod aura_state_waiver_tests;
+pub(crate) mod aura_visual;
 pub(crate) mod aura_waiver;
+pub(crate) mod auto_combat;
 mod bind_gates;
 mod cast_send;
 pub(crate) mod cast_target;
+pub(crate) mod combat_log;
 pub(crate) mod combo;
 pub(crate) mod cooldowns;
 mod dest_loc;
@@ -35,6 +38,8 @@ mod rank_pick;
 mod reagent_waiver_tests;
 #[cfg(test)]
 mod shapeshift_waiver_tests;
+/// The melee swing refusal's latch + 4 s repeat (`SMSG_ATTACKSWING_*`).
+pub(crate) mod swing_refusal;
 pub(crate) mod targeting;
 pub(crate) mod text_caster;
 pub(crate) mod usable;
@@ -72,13 +77,13 @@ pub(crate) use targeting::{
 };
 
 /// A script cast's inputs, the cast tail the action bar uses, for the spellbook's and the stance
-/// bar's calls ([`crate::script_calls`]).
+/// bar's calls ([`crate::ui_host::script_calls`]).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct ScriptCast<'w, 's> {
     pub(crate) targeting: cast_target::CastTargeting<'w, 's>,
     pub(crate) ladder: CastLadder<'w, 's>,
     /// Resolves a cast verb's unit token where the call takes effect.
-    pub(crate) tokens: crate::ui_unit::UnitTokens<'w, 's>,
+    pub(crate) tokens: crate::windows::unit::UnitTokens<'w, 's>,
 }
 
 pub(crate) struct SpellPlugin;
@@ -347,11 +352,11 @@ pub(crate) fn rank_spell<'a>(
     };
     let main = slot_item(15);
     let off = slot_item(16);
-    let disarmed = player.0.unit_flags() & crate::creature_anim::UNIT_FLAG_DISARMED != 0;
+    let disarmed = player.0.unit_flags() & crate::units::creature_anim::UNIT_FLAG_DISARMED != 0;
     let disarm_offhand =
-        player.0.unit_flags2() & crate::creature_anim::UNIT_FLAG2_DISARM_OFFHAND != 0;
+        player.0.unit_flags2() & crate::units::creature_anim::UNIT_FLAG2_DISARM_OFFHAND != 0;
     let hand = |h, disarmed| {
-        crate::creature_anim::hand_disarmed(
+        crate::units::creature_anim::hand_disarmed(
             h,
             disarmed,
             disarm_offhand,
@@ -360,7 +365,7 @@ pub(crate) fn rank_spell<'a>(
         )
     };
     let ranged_disarmed =
-        player.0.unit_flags2() & crate::creature_anim::UNIT_FLAG2_DISARM_RANGED != 0;
+        player.0.unit_flags2() & crate::units::creature_anim::UNIT_FLAG2_DISARM_RANGED != 0;
     for (hidden, template) in [
         (hand(0, disarmed), main),
         (hand(1, disarmed), off),

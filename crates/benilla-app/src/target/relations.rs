@@ -13,7 +13,7 @@
 
 use benilla_protocol::messages::{ObjectType, OwnerFallback};
 
-use crate::ui_party::GroupState;
+use crate::windows::party::GroupState;
 use benilla_session::net::{ObjectStore, Reputations};
 
 use super::{ring_reaction, Factions, GroupMembers};
@@ -123,7 +123,7 @@ pub(crate) fn is_friendly(
     reputations: &Reputations,
     party: &dyn GroupMembers,
     self_store: Option<&ObjectStore>,
-    names: Option<&crate::names::NameCache>,
+    names: Option<&crate::units::names::NameCache>,
 ) -> bool {
     let Some(me) = self_store else {
         return false;
@@ -187,7 +187,7 @@ pub(crate) fn can_assist(
     reputations: &Reputations,
     party: &dyn GroupMembers,
     self_store: Option<&ObjectStore>,
-    names: Option<&crate::names::NameCache>,
+    names: Option<&crate::units::names::NameCache>,
 ) -> bool {
     can_assist_dir(
         Assist::PlayerToUnit,
@@ -218,7 +218,7 @@ pub(crate) fn can_assist_dir(
     reputations: &Reputations,
     party: &dyn GroupMembers,
     self_store: Option<&ObjectStore>,
-    names: Option<&crate::names::NameCache>,
+    names: Option<&crate::units::names::NameCache>,
 ) -> bool {
     let (Some(unit), Some(me)) = (store, self_store) else {
         return false;
@@ -303,7 +303,7 @@ pub(crate) fn pair_can(
     reputations: &Reputations,
     party: &dyn GroupMembers,
     me: Option<u64>,
-    names: Option<&crate::names::NameCache>,
+    names: Option<&crate::units::names::NameCache>,
 ) -> bool {
     let type_flags = |u: &ObjectStore| {
         u.0.object_entry()
@@ -408,10 +408,10 @@ fn attack_matrix(
 /// the attack check (`0x729740`) both ways: it can attack us and we it, red; it us only, blue; we
 /// it only, yellow (`0x521e45`-`0x521e9e`). Else a PvP-flagged unit, neither side in a sanctuary,
 /// takes its reaction's entry, and any other blue; inside an arena (`arena`, `0x521ec2`) none is
-/// flagged. `self_store` is the viewer's descriptor ([`crate::far_sight::Viewer::colour_store`]:
-/// the possessed unit, else the player, or the vehicle a flagged seat names, `0x6dd060`,
-/// `0x5140a0`); passing it as `store` reads the viewer's own colour, whose reaction toward itself
-/// is 4 (`0x7251c0`).
+/// flagged. `self_store` is the viewer's descriptor
+/// ([`crate::player::far_sight::Viewer::colour_store`]: the possessed unit, else the player, or the
+/// vehicle a flagged seat names, `0x6dd060`, `0x5140a0`); passing it as `store` reads the viewer's
+/// own colour, whose reaction toward itself is 4 (`0x7251c0`).
 pub(crate) fn selection_color(
     store: &ObjectStore,
     factions: Option<&Factions>,
@@ -1213,11 +1213,11 @@ mod tests {
         let reps = Reputations::default();
         const GUIDE: u32 = 13116;
         const AIDER: u32 = 13117;
-        let mut names = crate::names::NameCache::default();
-        names.insert_creature(GUIDE, Some(crate::names::CreatureRecord::default()));
+        let mut names = crate::units::names::NameCache::default();
+        names.insert_creature(GUIDE, Some(crate::units::names::CreatureRecord::default()));
         names.insert_creature(
             AIDER,
-            Some(crate::names::CreatureRecord {
+            Some(crate::units::names::CreatureRecord {
                 type_flags: TYPE_FLAG_AIDS_PLAYERS,
                 ..Default::default()
             }),

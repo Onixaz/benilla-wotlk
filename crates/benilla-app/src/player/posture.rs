@@ -8,7 +8,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use super::{move_trace, state, BodyQuery, Player, StandStateRequest};
-use crate::creature_anim::Casting;
+use crate::units::creature_anim::Casting;
 use benilla_session::net::{ClientCommand, NetCommands};
 use benilla_session::net::{ObjectStore, SelfPlayer};
 
@@ -25,12 +25,12 @@ pub(super) struct SetterUnit<'w, 's> {
         (
             &'static ObjectStore,
             Has<super::wire_in::LocalControl>,
-            Option<&'static crate::vehicle::Passenger>,
+            Option<&'static crate::units::vehicle::Passenger>,
             Has<Casting>,
         ),
         With<SelfPlayer>,
     >,
-    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    spells: Option<Res<'w, crate::windows::action::Spells>>,
 }
 
 impl SetterUnit<'_, '_> {
@@ -63,7 +63,7 @@ pub(super) fn update(
     player: &mut Player,
     body: &BodyQuery,
     net: &NetCommands,
-    sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
+    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
     asks: &mut MessageReader<StandStateRequest>,
     server: &mut MessageReader<super::ServerStandState>,
     commands: &mut Commands,
@@ -146,7 +146,7 @@ pub(crate) fn toggle_sheath(world: &mut World) {
     let Ok(Some((body, state))) = world.run_system_cached(toggle_sheath_pick) else {
         return;
     };
-    if let Some(mut drv) = world.get_mut::<crate::creature_anim::AnimDriver>(body) {
+    if let Some(mut drv) = world.get_mut::<crate::units::creature_anim::AnimDriver>(body) {
         drv.toggle_sheath_to(state);
     }
     if let Some(net) = world.get_resource::<NetCommands>() {
@@ -161,8 +161,8 @@ pub(crate) fn toggle_sheath(world: &mut World) {
 fn toggle_sheath_pick(
     player: Option<Res<Player>>,
     body: BodyQuery,
-    anim_data: Option<Res<crate::creature_anim::AnimData>>,
-    classes: Option<Res<crate::chr_classes::ChrClassTable>>,
+    anim_data: Option<Res<crate::units::creature_anim::AnimData>>,
+    classes: Option<Res<crate::host::chr_classes::ChrClassTable>>,
 ) -> Option<(Entity, u8)> {
     let player = player?;
     let Ok((e, _, _, Some(drv), store, engaged, _, _, wielded, _, _)) = body.single() else {
@@ -183,16 +183,16 @@ fn toggle_sheath_pick(
     // getter's held read for all three slots (`0x6e253e`, `0x6e2550`, `0x6e2563`): a disarmed one
     // is not worn, the ranged by `UNIT_FIELD_FLAGS_2 & 0x400` (`0x71f516`).
     let w = wielded.copied().unwrap_or_default();
-    let class_flags = crate::creature_anim::class_flags(store, classes.as_deref());
+    let class_flags = crate::units::creature_anim::class_flags(store, classes.as_deref());
     // `0x6e2565`-`0x6e2586`: the flag `0x8` clears the ranged candidate.
     let worn = (
         w.armed_main().is_some() || w.armed_off().is_some(),
         w.armed_ranged().is_some()
-            && class_flags & crate::creature_anim::CLASS_FLAG_NO_RANGED_SHEATH == 0,
+            && class_flags & crate::units::creature_anim::CLASS_FLAG_NO_RANGED_SHEATH == 0,
     );
     let cur = drv.sheath_state().unwrap_or(0);
-    let next = crate::creature_anim::toggle_sheath_next(cur, worn)?;
-    let gate = crate::creature_anim::SheathGate {
+    let next = crate::units::creature_anim::toggle_sheath_next(cur, worn)?;
+    let gate = crate::units::creature_anim::SheathGate {
         catalog: anim_data.as_deref().map(|d| &d.0),
         wielded: Some(&w),
         class_flags,
@@ -231,7 +231,7 @@ fn commit(
     stand_state: u8,
     body: &BodyQuery,
     net: &NetCommands,
-    sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
+    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
     commands: &mut Commands,
 ) {
     if s == stand_state {
@@ -251,7 +251,7 @@ fn send_and_apply(
     stand_state: u8,
     body: &BodyQuery,
     net: &NetCommands,
-    sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
+    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
 ) -> bool {
     move_trace::posture("commit", s, stand_state, player.move_flags());
     // The reference sends, then calls the local apply.
@@ -288,7 +288,7 @@ fn set_stand_now(
     player: Option<ResMut<Player>>,
     body: BodyQuery,
     net: Option<Res<NetCommands>>,
-    mut sheath: MessageWriter<crate::creature_anim::SheathRequest>,
+    mut sheath: MessageWriter<crate::units::creature_anim::SheathRequest>,
     unit: SetterUnit,
 ) -> Option<u8> {
     let (Some(mut player), Some(net)) = (player, net) else {
@@ -311,7 +311,7 @@ fn set_stand_now(
         Some(s) => s,
         None if player
             .move_flags()
-            .intersects(crate::creature_anim::move_flags::FLYING) =>
+            .intersects(crate::units::creature_anim::move_flags::FLYING) =>
         {
             return None
         }
@@ -334,7 +334,7 @@ fn apply_locally(
     s: u8,
     stand_now: u8,
     body: &BodyQuery,
-    sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>,
+    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
 ) -> bool {
     let changed = predict(&mut player.stand_pending, s, stand_now);
     stow(s, body, sheath);
@@ -342,11 +342,15 @@ fn apply_locally(
 }
 
 /// A stand state but 0 or 2 stows a drawn weapon.
-fn stow(s: u8, body: &BodyQuery, sheath: &mut MessageWriter<crate::creature_anim::SheathRequest>) {
+fn stow(
+    s: u8,
+    body: &BodyQuery,
+    sheath: &mut MessageWriter<crate::units::creature_anim::SheathRequest>,
+) {
     if s != 0 && s != 2 {
         if let Ok((e, _, _, drv, _, _, _, _, _, _, _)) = body.single() {
             if drv.and_then(|d| d.sheath_state()).unwrap_or(0) != 0 {
-                sheath.write(crate::creature_anim::SheathRequest {
+                sheath.write(crate::units::creature_anim::SheathRequest {
                     entity: e,
                     state: 0,
                 });
@@ -377,27 +381,30 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
         .next();
     // Our body reads the client copy, set ahead of the tail (`0x6e2b5a`, read by `0x6d64fa`).
     if let Some(mut body) =
-        me.and_then(|me| world.get_mut::<crate::creature_anim::MovementState>(me))
+        me.and_then(|me| world.get_mut::<crate::units::creature_anim::MovementState>(me))
     {
         body.stand_state = s;
     }
     if s == 0 {
         super::mover_sync::sync_at_site(world, true);
     } else {
-        crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now);
-        if crate::auto_combat::attack_target_set(world) {
-            crate::auto_combat::teardown_ours(world);
+        crate::ui_host::script_calls::in_call_step(
+            world,
+            crate::windows::loot::close_on_move_start_now,
+        );
+        if crate::spell::auto_combat::attack_target_set(world) {
+            crate::spell::auto_combat::teardown_ours(world);
         }
     }
     // The barber close skips a chair's height itself (`0x6e2ba3`), and restores the view to our
     // facing (`0x52ea2f`).
     let facing = world.get_resource::<Player>().map_or(0.0, Player::facing);
-    let closed = crate::script_calls::in_call_step(world, |world| {
+    let closed = crate::ui_host::script_calls::in_call_step(world, |world| {
         world
             .run_system_cached_with(
                 |In((s, facing)): In<(u8, f32)>,
-                 mut barber: crate::ui_barber::BarberStand,
-                 mut view: crate::ui_barber::BarberViewRestore| {
+                 mut barber: crate::windows::barber::BarberStand,
+                 mut view: crate::windows::barber::BarberViewRestore| {
                     barber.stand_state_set(s, &mut view, facing)
                 },
                 (s, facing),
@@ -416,12 +423,12 @@ pub(crate) fn changed_tail(world: &mut World, s: u8) {
             .get_resource::<benilla_session::net::SelfGuid>()
             .and_then(|g| g.0)
         {
-            crate::ui_focus::stand_state_died(world, me);
+            crate::windows::focus::stand_state_died(world, me);
         }
     }
     // The change's own play follows its tail (`0x73f083`, `0x73f1ad`).
     if let Some(me) = me {
-        crate::creature_anim::RepickBy::STAND.stamp(world, me);
+        crate::units::creature_anim::RepickBy::STAND.stamp(world, me);
     }
 }
 
@@ -446,10 +453,12 @@ mod setter_tests {
         use bevy::prelude::*;
         let mut w = World::new();
         let me = w.spawn(benilla_session::net::SelfPlayer).id();
-        w.init_resource::<crate::creature_anim::PlaySeq>();
-        let before = w.resource_mut::<crate::creature_anim::PlaySeq>().next();
+        w.init_resource::<crate::units::creature_anim::PlaySeq>();
+        let before = w
+            .resource_mut::<crate::units::creature_anim::PlaySeq>()
+            .next();
         super::changed_tail(&mut w, 1);
-        let cue = w.get::<crate::creature_anim::RepickCue>(me).unwrap();
+        let cue = w.get::<crate::units::creature_anim::RepickCue>(me).unwrap();
         assert!(cue.stand > before);
         assert_eq!((cue.always, cue.enter), (0, 0));
     }
@@ -460,13 +469,15 @@ mod setter_tests {
     fn our_own_change_is_on_the_body_as_the_call_returns() {
         use bevy::prelude::*;
         let mut w = World::new();
-        let seated = crate::creature_anim::MovementState {
+        let seated = crate::units::creature_anim::MovementState {
             stand_state: 1,
             ..Default::default()
         };
         let me = w.spawn((benilla_session::net::SelfPlayer, seated)).id();
         super::changed_tail(&mut w, 0);
-        let body = w.get::<crate::creature_anim::MovementState>(me).unwrap();
+        let body = w
+            .get::<crate::units::creature_anim::MovementState>(me)
+            .unwrap();
         assert_eq!(body.stand_state, 0);
     }
 
@@ -512,7 +523,7 @@ mod refusal_tests {
         world.init_resource::<Player>();
         world.init_resource::<Messages<StandStateRequest>>();
         world.init_resource::<Messages<super::super::ServerStandState>>();
-        world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
+        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
         let channels =
             [(CHANNEL, 0), (SITTABLE_CHANNEL, ATTR_ALLOW_WHILE_SITTING)].map(|(id, attributes)| {
                 let row = benilla_formats::SpellDisplay {
@@ -521,9 +532,9 @@ mod refusal_tests {
                 };
                 (id, row)
             });
-        world.insert_resource(crate::ui_action::Spells {
+        world.insert_resource(crate::windows::action::Spells {
             catalog: benilla_formats::SpellCatalog::from_displays(channels.into()),
-            ..crate::ui_action::Spells::empty_for_tests()
+            ..crate::windows::action::Spells::empty_for_tests()
         });
         let mut all = vec![(FIELD_UNIT_HEALTH, 100)];
         all.extend_from_slice(fields);
@@ -539,8 +550,8 @@ mod refusal_tests {
         (world, me, rx)
     }
 
-    fn hold(spell_id: u32) -> crate::creature_anim::CastHold {
-        crate::creature_anim::CastHold {
+    fn hold(spell_id: u32) -> crate::units::creature_anim::CastHold {
+        crate::units::creature_anim::CastHold {
             anim_id: 51,
             spell_id,
             ranged: false,
@@ -572,7 +583,7 @@ mod refusal_tests {
             ResMut<Player>,
             BodyQuery,
             Res<NetCommands>,
-            MessageWriter<crate::creature_anim::SheathRequest>,
+            MessageWriter<crate::units::creature_anim::SheathRequest>,
             MessageReader<StandStateRequest>,
             MessageReader<super::super::ServerStandState>,
             Commands,
@@ -654,13 +665,15 @@ mod refusal_tests {
 
     #[test]
     fn the_setter_refuses_a_passenger() {
-        let seat = |state| crate::vehicle::Passenger {
+        let seat = |state| crate::units::vehicle::Passenger {
             vehicle: 9,
             seat: 0,
             state,
         };
         assert_refused(&[], |world, me| {
-            world.entity_mut(me).insert(seat(crate::vehicle::SEATED));
+            world
+                .entity_mut(me)
+                .insert(seat(crate::units::vehicle::SEATED));
         });
         assert_sits(&[], |world, me| {
             world.entity_mut(me).insert(seat(0));
@@ -702,7 +715,7 @@ mod refusal_tests {
     /// nothing else to draw stays as it is.
     #[test]
     fn the_sheath_toggle_skips_a_disarmed_ranged_weapon() {
-        use crate::creature_anim::{AnimDriver, Wielded};
+        use crate::units::creature_anim::{AnimDriver, Wielded};
         let toggled = |cur: u8, melee: bool, disarm_ranged: bool| {
             let (mut world, me, _rx) = rig(&[]);
             world.entity_mut(me).insert((

@@ -1,4 +1,4 @@
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use std::collections::HashMap;
 
 use bevy::ecs::system::RunSystemOnce;
@@ -8,7 +8,7 @@ use benilla_formats::{EffectGroup, ObjectEffect, EFFECT_SOUND};
 use super::super::kit::stop_source;
 use super::super::test_rig::{kit, Rig};
 use super::*;
-use crate::creature_anim::move_flags as f;
+use crate::units::creature_anim::move_flags as f;
 
 const PACKAGE: u32 = 9;
 /// The flying gait's base and forward states.

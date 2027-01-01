@@ -3,7 +3,7 @@
 
 use benilla_formats::{SpellCatalog, SpellDisplay};
 
-use crate::unit_auras::UnitAuras;
+use crate::units::unit_auras::UnitAuras;
 use benilla_session::net::ObjectStore;
 use benilla_ui::frames::unit_auras::UnitAura;
 

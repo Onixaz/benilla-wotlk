@@ -1,14 +1,14 @@
 //! Tests for the motion kernels: the spline sampler, dead-reckoning, jump ballistics, the relay
 //! chain, facing and gameobject placement.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use std::time::{Duration, Instant};
 
 use benilla_protocol::{JumpInfo, MonsterMoveFacing};
 use bevy::prelude::Quat;
 
-use crate::creature_anim::move_flags;
 use crate::player::{GRAVITY, TERMINAL_VELOCITY};
+use crate::units::creature_anim::move_flags;
 
 use super::facing::resolve_facing;
 use super::relay::RelayChain;
@@ -57,7 +57,7 @@ fn motion(flags: MoveFlags, orientation: f32) -> RemoteMotion {
 fn a_relayed_swimmer_renders_pitched_and_the_gates_render_level() {
     use bevy::math::EulerRot;
 
-    use crate::creature_anim::swim_body_rotation;
+    use crate::units::creature_anim::swim_body_rotation;
 
     // (yaw, pitch, roll).
     let decompose = |flags: MoveFlags, pitch: f32, yaw: f32| {

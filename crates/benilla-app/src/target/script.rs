@@ -1,11 +1,12 @@
-//! The selection calls of the script call stream ([`crate::script_calls`]), each committed through
-//! the one SetSelection path when its turn comes, so a later call in the same pass reads it.
+//! The selection calls of the script call stream ([`crate::ui_host::script_calls`]), each committed
+//! through the one SetSelection path when its turn comes, so a later call in the same pass reads
+//! it.
 
 use bevy::prelude::*;
 
 use benilla_ui::script::{SelectionRequest, UiScript};
 
-use crate::ui_script::live::UiEvents;
+use crate::ui_host::script::live::UiEvents;
 
 use super::by_name::{self, ByNameScan, SelectCommit};
 use super::scan;
@@ -16,11 +17,11 @@ pub(crate) struct ScriptSelect<'w, 's> {
     /// The app's unit-token resolver. The VM's own reads the same grammar
     /// ([`benilla_ui::script::parse_unit_token`]), so `TargetUnit("party1target")` and
     /// `CheckInteractDistance("party1target", …)` name the same unit.
-    tokens: crate::ui_unit::UnitTokens<'w, 's>,
+    tokens: crate::windows::unit::UnitTokens<'w, 's>,
     /// `TargetDirection*`'s latch (`[0xbd07d8]`), optional for minimal test worlds.
     directional: Option<ResMut<'w, scan::DirectionalTarget>>,
     /// The player's four totem slots (`[0xbd0b00]`), for `TargetTotem` (`0x5262e0`).
-    totems: Option<Res<'w, crate::ui_totem::Totems>>,
+    totems: Option<Res<'w, crate::windows::totem::Totems>>,
     /// The SetSelection tail shared with the world click, `/target` and `/assist`, classification
     /// included.
     commit: SelectCommit<'w, 's>,
@@ -67,7 +68,7 @@ impl ScriptSelect<'_, '_> {
                 let guid = self.tokens.guid_of(
                     &token,
                     self.commit.selection.as_ref(),
-                    crate::ui_unit::VmUnits::of(script),
+                    crate::windows::unit::VmUnits::of(script),
                 );
                 if let Some(guid) = guid {
                     self.target_if_valid(guid, ui);
@@ -80,7 +81,7 @@ impl ScriptSelect<'_, '_> {
                 let basis = self.tokens.resolve(
                     &token,
                     self.commit.selection.as_ref(),
-                    crate::ui_unit::VmUnits::of(script),
+                    crate::windows::unit::VmUnits::of(script),
                 );
                 match basis {
                     Some((basis, _)) => {
@@ -93,7 +94,9 @@ impl ScriptSelect<'_, '_> {
                         // The miss line shows inside the call (`0x525f87`, `0x525f9c`).
                         let line =
                             benilla_ui::frames::action::errors::UiError::key(unit_miss_key(&token));
-                        ui.write(move |s| crate::ui_action::signals::SignalSink::line(s, line));
+                        ui.write(move |s| {
+                            crate::windows::action::signals::SignalSink::line(s, line)
+                        });
                     }
                 }
             }
@@ -151,7 +154,7 @@ impl ScriptSelect<'_, '_> {
         let named = self.tokens.resolve(
             unit,
             self.commit.selection.as_ref(),
-            crate::ui_unit::VmUnits::of(vm),
+            crate::windows::unit::VmUnits::of(vm),
         );
         named.or_else(|| self.by_name.attackable(unit, exact))
     }
@@ -170,7 +173,7 @@ impl ScriptSelect<'_, '_> {
         let token = self.tokens.token_guid_or_unknown(
             unit,
             self.commit.selection.as_ref(),
-            crate::ui_unit::VmUnits::of(vm),
+            crate::windows::unit::VmUnits::of(vm),
         );
         match token {
             Ok(Some(guid)) => Some(guid),
@@ -272,7 +275,7 @@ pub(crate) fn clear_target_in_world(world: &mut World) {
         return;
     }
     super::setter_step(world, |world| {
-        crate::script_calls::step_ran(world.run_system_cached(
+        crate::ui_host::script_calls::step_ran(world.run_system_cached(
             |mut commit: SelectCommit, mut ui: ResMut<UiEvents>| {
                 commit.clear(&mut *ui);
                 true
@@ -295,7 +298,7 @@ fn target_by_name_step(
     mut requests: MessageReader<by_name::TargetByNameRequest>,
     scan_params: ByNameScan,
     mut commit: SelectCommit,
-    mut signals: crate::ui_action::signals::QueuedSignals,
+    mut signals: crate::windows::action::signals::QueuedSignals,
 ) -> Option<bool> {
     let request = requests.read().next()?;
     let unheld = by_name::target_named(
@@ -322,7 +325,7 @@ fn assist_step(
     mut requests: MessageReader<by_name::AssistRequest>,
     scan_params: ByNameScan,
     mut commit: SelectCommit,
-    mut signals: crate::ui_action::signals::QueuedSignals,
+    mut signals: crate::windows::action::signals::QueuedSignals,
 ) -> Option<bool> {
     let request = requests.read().next()?;
     let unheld = by_name::assist_named(
@@ -343,7 +346,8 @@ where
     S: IntoSystem<(), Option<bool>, M> + 'static,
 {
     super::setter_step(world, |world| {
-        let unheld = crate::script_calls::step_ran(world.run_system_cached(step)).flatten();
+        let unheld =
+            crate::ui_host::script_calls::step_ran(world.run_system_cached(step)).flatten();
         if unheld == Some(true) {
             select_sound(world.get_non_send_resource_mut::<UiScript>().as_deref_mut());
         }
@@ -372,10 +376,10 @@ mod tests {
         world.insert_resource(NetCommands(tx));
         world.init_resource::<crate::spell::QueuedMeleeSpell>();
         world.init_resource::<crate::spell::AutoRepeatActive>();
-        world.init_resource::<crate::ui_loot::LootState>();
-        world.init_resource::<crate::ui_loot::LootLatch>();
-        world.init_resource::<Messages<crate::creature_anim::SheathRequest>>();
-        world.init_resource::<crate::ui_party::GroupState>();
+        world.init_resource::<crate::windows::loot::LootState>();
+        world.init_resource::<crate::windows::loot::LootLatch>();
+        world.init_resource::<Messages<crate::units::creature_anim::SheathRequest>>();
+        world.init_resource::<crate::windows::party::GroupState>();
         world.init_resource::<benilla_session::net::GuidIndex>();
         world.init_resource::<benilla_session::net::Reputations>();
         world.init_resource::<super::super::AssistAttack>();
@@ -383,8 +387,8 @@ mod tests {
         world.init_resource::<scan::LastEnemy>();
         world.init_resource::<scan::LastFriend>();
         world.init_resource::<scan::DirectionalTarget>();
-        world.init_resource::<crate::ui_totem::Totems>();
-        world.init_resource::<crate::names::NameCache>();
+        world.init_resource::<crate::windows::totem::Totems>();
+        world.init_resource::<crate::units::names::NameCache>();
         world.init_resource::<benilla_world::camera_step::WorldViewRect>();
         world.init_resource::<scan::TabHistory>();
         world.init_resource::<Time>();
@@ -414,12 +418,12 @@ mod tests {
         world.insert_resource(benilla_session::net::NetCommands(tx));
         world.insert_resource(super::super::AssistAttack(true));
         world.init_resource::<super::super::SetterRestHold>();
-        world.init_resource::<crate::creature_anim::SwingFlags>();
+        world.init_resource::<crate::units::creature_anim::SwingFlags>();
         world.spawn((
             SelfPlayer,
             Guid(ME),
             store(&live),
-            crate::creature_anim::Engaged(BASIS),
+            crate::units::creature_anim::Engaged(BASIS),
         ));
         let basis = world
             .spawn((
@@ -552,7 +556,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
         let set = |world: &mut World, target: Option<(Entity, u64)>| {
@@ -635,7 +639,7 @@ mod tests {
         index.insert(PET, pet);
         index.insert(MEMBER, member);
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -667,7 +671,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
 
@@ -708,7 +712,7 @@ mod tests {
         const MEMBER: u64 = 0x1234;
         let mut world = script_world();
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -726,7 +730,7 @@ mod tests {
         {
             let mut s = world.non_send_resource_mut::<UiScript>();
             s.set_screen_size(1024.0, 768.0);
-            crate::ui_script::test_ui::load_stock_ui(&mut s);
+            crate::ui_host::script::test_ui::load_stock_ui(&mut s);
             s.set_party(PartyState {
                 members: vec![PartyMemberInfo {
                     name: "Brisca".into(),
@@ -768,7 +772,7 @@ mod tests {
                 },
             )
             .expect("the applier runs as a one-shot system");
-        crate::ui_script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         let sel = world.resource::<super::super::Selection>();
         assert_eq!((sel.target, sel.guid), (None, Some(MEMBER)));
     }
@@ -814,7 +818,7 @@ mod tests {
             .0
             .insert(MOB, mob);
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -854,7 +858,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             let sel = world.resource::<super::super::Selection>();
             (sel.target, sel.guid)
         };
@@ -938,7 +942,7 @@ mod tests {
             .0
             .insert(BASIS, basis);
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -974,7 +978,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             let sel = world.resource::<super::super::Selection>();
             (sel.target, sel.guid)
         };
@@ -1119,7 +1123,7 @@ mod tests {
         index.insert(THIRD, third);
         index.insert(PET, pet);
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -1134,7 +1138,7 @@ mod tests {
                 None,
                 Some(ME),
             );
-        let mut bar = crate::ui_pet::PetBar::default();
+        let mut bar = crate::windows::pet::PetBar::default();
         bar.spells.pet_guid = PET;
         world.insert_resource(bar);
 
@@ -1154,7 +1158,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
         let reset = |world: &mut World| {
@@ -1222,7 +1226,7 @@ mod tests {
     /// selection stays.
     #[test]
     fn target_and_assist_unit_name_the_interaction_npc() {
-        use crate::ui_session::InteractTarget;
+        use crate::windows::session::InteractTarget;
         use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
@@ -1267,7 +1271,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             world.resource::<super::super::Selection>().guid
         };
         let reset = |world: &mut World| {
@@ -1305,7 +1309,7 @@ mod tests {
     #[ignore = "reads 1.12.1 data; port to the 3.3.5a install (#51)"]
     fn typing_target_unit_npc_in_the_stock_chat_box_selects_the_vendor() {
         benilla_formats::wow_data_or_skip!();
-        use crate::ui_session::InteractTarget;
+        use crate::windows::session::InteractTarget;
         use benilla_session::net::{Guid, ObjectStore, SelfPlayer};
         use benilla_ui::script::UiScript;
         use bevy::ecs::system::RunSystemOnce;
@@ -1320,7 +1324,7 @@ mod tests {
         };
 
         let mut world = script_world();
-        world.insert_non_send_resource(crate::ui_script::chat_tests::chat_frame());
+        world.insert_non_send_resource(crate::ui_host::script::chat_tests::chat_frame());
         world.spawn((SelfPlayer, Guid(ME), unit()));
         let vendor = world.spawn((Guid(VENDOR), unit())).id();
         world
@@ -1344,7 +1348,7 @@ mod tests {
                 },
             )
             .expect("the applier runs as a one-shot system");
-        crate::ui_script::live::fire_handler_events(&mut world);
+        crate::ui_host::script::live::fire_handler_events(&mut world);
         assert_eq!(
             world.resource::<super::super::Selection>().guid,
             Some(VENDOR)
@@ -1393,7 +1397,7 @@ mod tests {
             roles: 0,
         };
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .apply_list(
                 0,
                 0,
@@ -1408,7 +1412,7 @@ mod tests {
             );
         {
             // Quill has no name record.
-            let mut names = world.resource_mut::<crate::names::NameCache>();
+            let mut names = world.resource_mut::<crate::units::names::NameCache>();
             for (guid, name) in [
                 (ME, "Claude"),
                 (BRISCA, "Brisca"),
@@ -1443,7 +1447,7 @@ mod tests {
                     },
                 )
                 .expect("the applier runs as a one-shot system");
-            crate::ui_script::live::fire_handler_events(world);
+            crate::ui_host::script::live::fire_handler_events(world);
             let sel = world.resource::<super::super::Selection>();
             (sel.target, sel.guid)
         };
@@ -1854,17 +1858,17 @@ mod tests {
         );
 
         // 4. `break_target` zeroes the latch only when it names the latched guid (`0x52441b`).
-        crate::ui_focus::break_target(&mut world, FWD_ENEMY);
+        crate::windows::focus::break_target(&mut world, FWD_ENEMY);
         assert_eq!(
             world.resource::<scan::DirectionalTarget>().0,
             Some(RIGHT_FRIEND)
         );
-        crate::ui_focus::break_target(&mut world, RIGHT_FRIEND);
+        crate::windows::focus::break_target(&mut world, RIGHT_FRIEND);
         assert_eq!(world.resource::<scan::DirectionalTarget>().0, None);
 
         // 5. `leave_world` zeroes the latch unconditionally (`0x528e86`).
         world.resource_mut::<scan::DirectionalTarget>().0 = Some(FWD_ENEMY);
-        crate::ui_focus::leave_world(&mut world);
+        crate::windows::focus::leave_world(&mut world);
         assert_eq!(world.resource::<scan::DirectionalTarget>().0, None);
 
         // 6. Possessed unit as origin (`0x52532c` -> `0x6dd060`): enemy 55 yd from player (out of
@@ -1894,8 +1898,8 @@ mod tests {
                 (FIELD_PLAYER_FARSIGHT, POSSESSED as u32),
                 (FIELD_PLAYER_FARSIGHT + 1, (POSSESSED >> 32) as u32),
             ]));
-        world.insert_resource(crate::auto_combat::CombatModeFlags(
-            crate::auto_combat::MODE_FAR_SIGHT,
+        world.insert_resource(crate::spell::auto_combat::CombatModeFlags(
+            crate::spell::auto_combat::MODE_FAR_SIGHT,
         ));
         assert_eq!(
             run_dir(&mut world, "ClearTarget() TargetDirectionEnemy(0)"),
@@ -1921,7 +1925,7 @@ mod tests {
         const MOB: u64 = 0xF130_0000_0100_0001;
         let mut world = script_world();
         world.insert_resource(SelfGuid(Some(ME)));
-        crate::scene_keys::init_cull(&mut world);
+        crate::units::scene_keys::init_cull(&mut world);
         let camera = Transform::from_xyz(0.0, 2.0, 10.0).looking_to(Vec3::NEG_Z, Vec3::Y);
         world.spawn((
             Camera::default(),
@@ -1982,7 +1986,7 @@ mod tests {
                 .resource_mut::<benilla_world::view::ViewDistance>()
                 .farclip = farclip;
             world
-                .run_system_once(crate::scene_keys::cull_scene_anim_list)
+                .run_system_once(crate::units::scene_keys::cull_scene_anim_list)
                 .expect("the scene cull runs");
             world
                 .run_system_once(|mut select: ScriptSelect, mut ui: ResMut<UiEvents>| {
@@ -2015,7 +2019,7 @@ mod tests {
         const TOTEM: u64 = 0xF130_0000_0900_0001;
 
         let mut world = script_world();
-        world.insert_resource(crate::ui_script::UiClock::default());
+        world.insert_resource(crate::ui_host::script::UiClock::default());
         world.spawn((SelfPlayer, Guid(ME)));
         let totem_e = world
             .spawn((
@@ -2037,7 +2041,7 @@ mod tests {
             .insert(TOTEM, totem_e);
 
         // Populate slot 0 (1-based slot 1) via `SMSG_TOTEM_CREATED`.
-        let mut totems = crate::ui_totem::Totems::default();
+        let mut totems = crate::windows::totem::Totems::default();
         totems.set_slot_for_test(0, TOTEM);
         world.insert_resource(totems);
 
@@ -2068,7 +2072,7 @@ mod tests {
         // A totem out of view still goes to the setter, which selects its guid alone.
         const FAR_TOTEM: u64 = 0xF130_0000_0900_0002;
         world
-            .resource_mut::<crate::ui_totem::Totems>()
+            .resource_mut::<crate::windows::totem::Totems>()
             .set_slot_for_test(1, FAR_TOTEM);
         assert_eq!(run_totem(&mut world, "TargetTotem(2)"), Some(FAR_TOTEM));
     }

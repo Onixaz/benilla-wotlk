@@ -30,7 +30,7 @@ impl RosterTarget<'_, '_> {
     pub(super) fn follow(
         &self,
         selection: &mut ResMut<Selection>,
-        group: Option<&crate::ui_party::GroupState>,
+        group: Option<&crate::windows::party::GroupState>,
         held: impl Fn(Entity) -> bool,
         net: &benilla_session::net::NetCommands,
     ) {
@@ -96,7 +96,7 @@ mod tests {
         world.insert_resource(benilla_session::net::NetCommands(tx));
         world.init_resource::<GuidIndex>();
         world.init_resource::<Selection>();
-        let mut group = crate::ui_party::GroupState::default();
+        let mut group = crate::windows::party::GroupState::default();
         group.apply_list(
             0,
             0,
@@ -125,7 +125,7 @@ mod tests {
             .run_system_once(
                 |mut selection: ResMut<Selection>,
                  roster: RosterTarget,
-                 group: Res<crate::ui_party::GroupState>,
+                 group: Res<crate::windows::party::GroupState>,
                  held: Query<(), With<Guid>>,
                  net: Res<benilla_session::net::NetCommands>| {
                     roster.follow(&mut selection, Some(&group), |e| held.contains(e), &net);
@@ -168,7 +168,7 @@ mod tests {
         world.despawn(back);
         assert_eq!(step(&mut world), (None, Some(MEMBER)));
         world
-            .resource_mut::<crate::ui_party::GroupState>()
+            .resource_mut::<crate::windows::party::GroupState>()
             .apply_list(0, 0, Vec::new(), ME, None, Some(ME));
         assert_eq!(step(&mut world), (None, None), "left the group");
         assert!(matches!(

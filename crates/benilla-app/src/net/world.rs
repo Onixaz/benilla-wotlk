@@ -8,9 +8,9 @@ use benilla_world::weather::WeatherMessage;
 use bevy::prelude::*;
 
 use super::NetHandlerApp;
+use crate::game_world::world_state::WorldStates;
 use crate::sound::zone_slots::ZoneSoundSlots;
-use crate::ui_script::live::UiEvents;
-use crate::world_state::WorldStates;
+use crate::ui_host::script::live::UiEvents;
 
 /// `Weather.dbc`, which names what an `SMSG_WEATHER` id means.
 #[derive(Resource)]
@@ -75,7 +75,7 @@ fn on_world_states(
         world_states(scope, pairs, &mut states, &mut ui);
         if update {
             ui.world(|world| {
-                let _ = world.run_system_cached(crate::area::refresh_zone_sounds);
+                let _ = world.run_system_cached(crate::game_world::area::refresh_zone_sounds);
             });
         }
     }
@@ -208,7 +208,7 @@ mod tests {
     /// each with its own refresh, and a view per row made that run a slow frame.
     #[test]
     fn a_map_refresh_reads_every_landmark_state_through_one_view() {
-        use crate::ui_script::live::{with_live_world, VIEW_BUILDS};
+        use crate::ui_host::script::live::{with_live_world, VIEW_BUILDS};
         use benilla_ui::script::{
             UiScript, WorldMapCatalog, WorldMapContinentView, WorldMapPoiView, WorldMapPoint,
         };

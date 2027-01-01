@@ -10,7 +10,7 @@
 
 use bevy::prelude::*;
 
-use crate::creature_anim::{SheathSwapMessage, Wielded};
+use crate::units::creature_anim::{SheathSwapMessage, Wielded};
 use benilla_assets::WorldAssets;
 use benilla_session::net::{ActiveMover, NetEntity};
 use benilla_world::schedule::WorldStage;

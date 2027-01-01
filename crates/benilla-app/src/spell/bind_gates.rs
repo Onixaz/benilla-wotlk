@@ -59,8 +59,8 @@ pub(super) fn bind_gates(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::creature_type::CreatureTypeSources;
-    use crate::names::{CreatureRecord, NameCache};
+    use crate::units::creature_type::CreatureTypeSources;
+    use crate::units::names::{CreatureRecord, NameCache};
     use benilla_protocol::ObjectFields;
     use benilla_session::net::{ObjectStore, Reputations};
 

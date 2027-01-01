@@ -6,7 +6,7 @@
 
 use bevy::prelude::*;
 
-use crate::entities::MissileSound;
+use crate::units::entities::MissileSound;
 use benilla_assets::WorldAssets;
 use benilla_session::net::ActiveMover;
 use benilla_world::schedule::WorldStage;
