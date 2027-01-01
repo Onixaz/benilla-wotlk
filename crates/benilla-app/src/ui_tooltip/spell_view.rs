@@ -130,21 +130,6 @@ pub(crate) fn build_view(
         ViewCaster::Inspect(unit) => is_active(unit),
         _ => false,
     };
-    let player_skill = |id| {
-        let (race, class) = crate::spell::race_class(vctx.store);
-        let line = vctx
-            .skill_lines
-            .and_then(|c| c.spell_to_line(id, race, class));
-        line.map_or(0, |line| crate::spell::skill_line_value(vctx.store, line))
-    };
-    // The `$`-tokens' level, by the view's caster selector; an inspected player other than us
-    // reads every skill slot as 0 (`0x6dc1e9`).
-    let skill = |id| match caster {
-        ViewCaster::Player => player_skill(id),
-        ViewCaster::Inspect(unit) if is_active(unit) => player_skill(id),
-        ViewCaster::Inspect(_) => 0,
-        ViewCaster::Pet(pet) => ViewCaster::pet_skill_value(pet),
-    };
     let lookup = |id| spells.catalog.get(spells.for_difficulty(id));
     let home = vctx.home_area;
     let home_area = || home;
@@ -172,6 +157,7 @@ pub(crate) fn build_view(
             Some(vctx.items),
         ),
     };
+    let level = |def: &benilla_formats::SpellDisplay| caster_level(def, def.id);
     // `$c` reads the view's caster's cost, as the cost cell does (`0x623bb9`).
     let text_cost = |t: &benilla_formats::SpellDisplay| match caster {
         ViewCaster::Player => vctx
@@ -194,7 +180,7 @@ pub(crate) fn build_view(
             catalog: Some(&spells.catalog),
             operands: vctx.operands,
             mods: vctx.spell_mods,
-            skill: &skill,
+            level: &level,
             power_cost: &text_cost,
         });
     let ctx = benilla_formats::TokenContext {
@@ -202,7 +188,7 @@ pub(crate) fn build_view(
         radii: &spells.radii,
         ranges: Some(&spells.ranges),
         variables: Some(spells.catalog.description_variables()),
-        skill: &skill,
+        level: &level,
         lookup: &lookup,
         mods: Some(vctx.spell_mods),
         unmodified_points: false,

@@ -266,11 +266,12 @@ impl Spells {
 
     /// Whether a caster's own cast-time getter gives more than 0: a unit's (`0x71ad20`), for which a
     /// ranged slot always does, or a player's (`0x6d68d0`), which adds 500 ms to one (`0x6d69d0`) and
-    /// `mods` for our own (`0x6d696e`). Haste scales a time and never ends it.
+    /// `mods` for our own (`0x6d696e`). Both scale the row by the unit's spell rank over five
+    /// ([`crate::spell::unit_spell_level`]). Haste scales a time and never ends it.
     pub(crate) fn has_cast_time(
         &self,
         def: &benilla_formats::SpellDisplay,
-        caster_level: u32,
+        spell_level: u32,
         player: bool,
         mods: Option<&crate::spell::SpellModifiers>,
     ) -> bool {
@@ -282,7 +283,7 @@ impl Spells {
         if ranged && !player {
             return true;
         }
-        let mut time = row.resolved_ms(caster_level, def.base_level);
+        let mut time = row.resolved_ms(spell_level, def.base_level);
         if let Some(mods) = mods {
             time = mods.apply(def, crate::spell::OP_CAST_TIME, time);
         }

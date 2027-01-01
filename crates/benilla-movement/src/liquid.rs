@@ -25,7 +25,7 @@ const MCLQ_TILES: i32 = 8;
 /// A chunk liquid's tile step, `0.125` of the chunk (`0x9e8cb8`).
 const EIGHTH: f32 = 0.125;
 /// A WMO liquid tile's side, `4.1666665` (`0xa403a0`).
-const WMO_TILE: f32 = f32::from_bits(0x4085_5555);
+pub(crate) const WMO_TILE: f32 = f32::from_bits(0x4085_5555);
 /// Model units to WMO liquid tiles, `0.24` (`0xaeee54`).
 const TILES_PER_UNIT: f32 = f32::from_bits(0x3e75_c290);
 /// The most outcodes one WMO group query builds (`0x7c9666`).
@@ -140,7 +140,7 @@ impl ChunkLiquid {
     /// Whether the tile at column `x`, row `y` holds liquid (`0x7ce1f0`): an MCLQ tile whose
     /// nibble is not dry and shares the liquid's class (`0x7ce180`), an MH2O tile inside the
     /// instance with its bit set.
-    fn has_tile(&self, x: i32, y: i32) -> bool {
+    pub(crate) fn has_tile(&self, x: i32, y: i32) -> bool {
         if let Some(cells) = &self.cells {
             let Some(&t) = usize::try_from(x + 8 * y).ok().and_then(|i| cells.get(i)) else {
                 return false;
@@ -707,6 +707,7 @@ mod tests {
             group_bounds: vec![b],
             group_flags: vec![0],
             ground_types: Vec::new(),
+            blended: Vec::new(),
             portals: Default::default(),
             loaded: true,
             groups: vec![Some(Arc::new(g))],

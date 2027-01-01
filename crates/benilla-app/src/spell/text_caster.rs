@@ -154,8 +154,8 @@ pub(crate) struct TextCaster<'a> {
     pub(crate) catalog: Option<&'a benilla_formats::SpellCatalog>,
     pub(crate) operands: &'a Operands,
     pub(crate) mods: &'a SpellModifiers,
-    /// The player's skill in a spell's line, the per-level cost term's level.
-    pub(crate) skill: &'a dyn Fn(u32) -> u32,
+    /// The view's spell level (`TokenContext::level`), the per-second cost term's.
+    pub(crate) level: &'a dyn Fn(&SpellDisplay) -> u32,
     /// The view's resolved power cost, the player's or its pet's.
     pub(crate) power_cost: &'a dyn Fn(&SpellDisplay) -> i32,
 }
@@ -181,7 +181,7 @@ impl benilla_formats::Caster for TextCaster<'_> {
     /// The per-second cost lookup (`0x7ff100`): the per-second cost plus its per-level term at the
     /// spell's level less `baseLevel`, then op 14's percentage alone when positive.
     fn power_cost_per_second(&self, d: &SpellDisplay) -> i32 {
-        let level = d.skill_level((self.skill)(d.id)) as i32;
+        let level = (self.level)(d) as i32;
         let cost = (d.mana_per_second as i32).wrapping_add(
             (d.mana_per_second_per_level as i32)
                 .wrapping_mul(level.wrapping_sub(d.base_level as i32)),
@@ -210,7 +210,7 @@ pub(crate) fn untracked<'a>(
     catalog: Option<&'a benilla_formats::SpellCatalog>,
     operands: &'a Operands,
     mods: &'a SpellModifiers,
-    skill: &'a dyn Fn(u32) -> u32,
+    level: &'a dyn Fn(&SpellDisplay) -> u32,
     power_cost: &'a dyn Fn(&SpellDisplay) -> i32,
 ) -> TextCaster<'a> {
     TextCaster {
@@ -220,7 +220,7 @@ pub(crate) fn untracked<'a>(
         catalog,
         operands,
         mods,
-        skill,
+        level,
         power_cost,
     }
 }
@@ -255,7 +255,7 @@ mod tests {
         let known = BTreeSet::new();
         let operands = Operands::ZERO;
         let mods = SpellModifiers::default();
-        let skill = |_: u32| 0;
+        let level = |_: &SpellDisplay| 0;
         let cost = |d: &SpellDisplay| d.mana_cost as i32;
         let answers = |catalog: Option<&SpellCatalog>, auras: Option<&UnitAuras>| {
             let caster = TextCaster {
@@ -265,7 +265,7 @@ mod tests {
                 catalog,
                 operands: &operands,
                 mods: &mods,
-                skill: &skill,
+                level: &level,
                 power_cost: &cost,
             };
             benilla_formats::Caster::affected_by_aura(&caster, 316, &asked)

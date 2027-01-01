@@ -3538,6 +3538,39 @@ fn form_leave_wire(rig: &Rig) -> Vec<&'static str> {
         .collect()
 }
 
+/// The form watch's sound (`0x6da377`) comes ahead of its usable update (`0x6da384`).
+#[test]
+fn a_left_druid_forms_sound_comes_ahead_of_the_usable_update() {
+    let mut rig = rig_or_skip!(&[Step::Tick]);
+    in_bear_form(&mut rig);
+    // The kind a create gives our store, which the field watches ask.
+    let world = rig.app.world_mut();
+    let me = world.resource::<GuidIndex>().0[&ME];
+    let mut store = world.get_mut::<ObjectStore>(me).expect("our store");
+    store.0 =
+        std::mem::take(&mut store.0).into_created(benilla_protocol::messages::ObjectType::Player);
+    rig.lua(
+        r#"local f = CreateFrame("Frame")
+        f:RegisterEvent("ACTIONBAR_UPDATE_USABLE")
+        f:SetScript("OnEvent", function() PlaySound("USABLE") end)"#,
+    );
+    crate::sound::ui::played::take();
+    let fields = benilla_protocol::ObjectFields::from_pairs(&[(
+        benilla_protocol::field::FIELD_UNIT_BYTES_2,
+        0,
+    )]);
+    crate::net::handlers::dispatch(
+        rig.app.world_mut(),
+        vec![benilla_protocol::SessionEvent::ObjectValues { guid: ME, fields }],
+    );
+    let played = crate::sound::ui::played::take();
+    assert_eq!(
+        played[..2],
+        ["FormLeft(5)", "KitName(\"USABLE\")"],
+        "{played:?}"
+    );
+}
+
 /// `CancelShapeshiftForm` (`0x726ce0` -> `0x802f80`): the drop's listeners run before `CMSG_CANCEL_AURA` (`0x80324d` before `0x803458`), so a select a listener makes goes out first.
 #[test]
 fn a_form_cancels_drop_listener_sends_before_the_cancel() {
@@ -4970,9 +5003,15 @@ fn an_end_refund_yes_against_its_next_line() {
 
 /// A weapon imbue on a main hand still in its trade window releases the cast (`0x80cb0f`) and
 /// signals `END_BOUND_TRADEABLE("spellenchant")` inside the cast (`0x80cb23`): the caller's next
-/// line reads the signal, the cast stays unsent and parked for the confirm's Yes.
+/// line reads the signal, the cast stays unsent and parked for the confirm's Yes. A stunned press is
+/// refused above it (`0x80d6d1`) and asks nothing.
 #[test]
 fn an_imbue_on_a_tradeable_weapon_against_its_next_line() {
+    imbue_asks(0x8, true);
+    imbue_asks(0x4_0008, false);
+}
+
+fn imbue_asks(unit_flags: u32, asks: bool) {
     const WEAPON_GUID: u64 = 0x4000_0000_0000_0099;
     let mut rig = rig_or_skip!(&[Step::Tick]);
     let world = rig.app.world_mut();
@@ -5000,7 +5039,7 @@ fn an_imbue_on_a_tradeable_weapon_against_its_next_line() {
             (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
             (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
             (benilla_protocol::field::FIELD_UNIT_MAXHEALTH, 100),
-            (benilla_protocol::field::FIELD_UNIT_FLAGS, 0x8),
+            (benilla_protocol::field::FIELD_UNIT_FLAGS, unit_flags),
             (main_hand, WEAPON_GUID as u32),
             (main_hand + 1, (WEAPON_GUID >> 32) as u32),
         ])));
@@ -5044,8 +5083,8 @@ fn an_imbue_on_a_tradeable_weapon_against_its_next_line() {
     assert_eq!(
         (read, parked, sent),
         (
-            Some("spellenchant".into()),
-            Some((BOLT, WEAPON_GUID)),
+            asks.then(|| "spellenchant".into()),
+            asks.then_some((BOLT, WEAPON_GUID)),
             false
         )
     );

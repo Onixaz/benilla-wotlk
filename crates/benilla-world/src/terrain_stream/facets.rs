@@ -21,6 +21,9 @@ use bevy::prelude::*;
 
 use super::TerrainStreamer;
 
+mod decal;
+#[cfg(any(test, feature = "test-support"))]
+mod for_tests;
 mod object_wmos;
 mod objects;
 #[cfg(test)]
@@ -273,6 +276,8 @@ pub struct FacetMap {
     /// Which chunk lists these are: a new number whenever a tile changes them, never one another
     /// map had.
     list_revision: u64,
+    /// Which ground the map's files put here ([`Self::ground_revision`]).
+    ground_revision: u64,
     /// The placed WMOs in the order they were created, and the tiles holding each.
     defs: Defs,
     /// Each def's place in [`Self::defs`], by unique id.
@@ -298,6 +303,7 @@ impl Default for FacetMap {
             doodads: HashMap::new(),
             pending_refs: HashMap::new(),
             list_revision: next_list_revision(),
+            ground_revision: next_list_revision(),
             defs: Defs::default(),
             def_slots: HashMap::new(),
             def_refs: HashMap::new(),
@@ -354,7 +360,7 @@ impl Defs {
 }
 
 fn next_list_revision() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -621,6 +627,7 @@ impl FacetMap {
         tile.blocks = block_bounds(&tile.chunks, &tile.boxes, &tile.terrain);
         self.tiles[(tile_y * 64 + tile_x) as usize] = Some(Box::new(tile));
         self.list_revision = next_list_revision();
+        self.ground_revision = next_list_revision();
     }
 
     /// Lets go of tile `(tile_x, tile_y)` and of every doodad and WMO no other tile holds.
@@ -632,6 +639,7 @@ impl FacetMap {
         };
         self.objects.mark_stale();
         self.list_revision = next_list_revision();
+        self.ground_revision = next_list_revision();
         for uid in tile.doodads {
             let Some(e) = self.doodads.get_mut(&uid) else {
                 continue;
@@ -665,6 +673,7 @@ impl FacetMap {
             ..w.clone()
         };
         self.hold_wmo(&w, Vec3::default(), models);
+        self.ground_revision = next_list_revision();
         self.building_pending = false;
         self.objects.mark_stale();
     }
@@ -716,6 +725,7 @@ impl FacetMap {
         for def in defs {
             self.push_def(def);
         }
+        self.ground_revision = next_list_revision();
     }
 
     /// Links a def at the list's tail (`0x7bf1a5`).

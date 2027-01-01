@@ -19,8 +19,8 @@ use super::{BAGS, BAG_SLOT_FIRST, BANK_BAGS, BANK_BAG_SLOT_FIRST};
 fn spell_desc_text(
     spells: Option<&crate::ui_action::Spells>,
     id: u32,
-    // The player's skill in a spell's line, the `$`-tokens' level (`TokenContext::skill`).
-    skill: &dyn Fn(u32) -> u32,
+    // The player's spell level (`TokenContext::level`).
+    level: &dyn Fn(&benilla_formats::SpellDisplay) -> u32,
     home_area: Option<&str>,
     // The active player's `UNIT_FIELD_BYTES_0` byte 2, the `$g`/`$G` branch's input.
     gender: &dyn Fn() -> u8,
@@ -40,7 +40,7 @@ fn spell_desc_text(
                 radii: &sp.radii,
                 ranges: Some(&sp.ranges),
                 variables: Some(sp.catalog.description_variables()),
-                skill,
+                level,
                 lookup: &|i| sp.catalog.get(sp.for_difficulty(i)),
                 mods: mods.map(|m| m as &dyn benilla_formats::SpellMods),
                 unmodified_points: false,
@@ -104,7 +104,7 @@ fn template_view(
     t: &ItemInfo,
     spells: Option<&crate::ui_action::Spells>,
     mods: Option<&crate::spell::SpellModifiers>,
-    skill: &dyn Fn(u32) -> u32,
+    level: &dyn Fn(&benilla_formats::SpellDisplay) -> u32,
     skill_lines: Option<&benilla_formats::SkillLineCatalog>,
     home_area: Option<&str>,
     // The active player's gender byte, the trigger text's `$g`/`$G` branch.
@@ -127,7 +127,7 @@ fn template_view(
             .map(|sd| sd.name.clone())
     };
     let spell_text = |id: u32, (get, caster): TooltipStrings<'_>| {
-        spell_desc_text(spells, id, skill, home_area, gender, mods, get, caster)
+        spell_desc_text(spells, id, level, home_area, gender, mods, get, caster)
     };
     benilla_ui::script::ItemTemplateView {
         name: t.name.clone(),
@@ -342,7 +342,11 @@ impl ItemSetLive<'_, '_> {
         let row = self.sets.0.set(set_id)?;
         let (_, gender, operands) = token_reads(me, &self.items);
         let skill_catalog = self.skill_lines.as_deref().map(|s| &*s.catalog);
-        let skill = |id| crate::spell::spell_skill_value(me, skill_catalog, id);
+        let level = |d: &benilla_formats::SpellDisplay| {
+            let catalog = spells.map(|s| &s.catalog);
+            let items = Some(&*self.items);
+            crate::spell::player_spell_level(d, d.id, me, skill_catalog, catalog, items)
+        };
         let mods = &*self.spell_mods;
         let cost = |d: &benilla_formats::SpellDisplay| {
             me.map_or(d.mana_cost, |s| {
@@ -358,7 +362,7 @@ impl ItemSetLive<'_, '_> {
                 catalog,
                 &operands,
                 mods,
-                &skill,
+                &level,
                 &cost,
             )
         });
@@ -390,7 +394,7 @@ impl ItemSetLive<'_, '_> {
                     spell_desc_text(
                         spells,
                         spell,
-                        &skill,
+                        &level,
                         None,
                         &|| gender,
                         Some(mods),
@@ -545,7 +549,11 @@ impl ItemRecordLive<'_, '_> {
     ) -> Option<benilla_ui::script::ItemTemplateView> {
         let t = self.items.template_cached(id)?;
         let skill_catalog = self.skill_lines.as_deref().map(|s| &*s.catalog);
-        let skill = |id| crate::spell::spell_skill_value(me, skill_catalog, id);
+        let level = |d: &benilla_formats::SpellDisplay| {
+            let catalog = spells.map(|s| &s.catalog);
+            let items = Some(&*self.items);
+            crate::spell::player_spell_level(d, d.id, me, skill_catalog, catalog, items)
+        };
         let mods = self.spell_mods.as_deref();
         let home_area = self.bind_location();
         let gender = me.and_then(|s| s.0.unit_gender()).unwrap_or(0);
@@ -554,7 +562,7 @@ impl ItemRecordLive<'_, '_> {
                 t,
                 spells,
                 mods,
-                &skill,
+                &level,
                 skill_catalog,
                 home_area,
                 &|| gender,
@@ -582,7 +590,7 @@ impl ItemRecordLive<'_, '_> {
             spells.map(|s| &s.catalog),
             &operands,
             mods,
-            &skill,
+            &level,
             &cost,
         );
         Some(build(Some(&caster)))

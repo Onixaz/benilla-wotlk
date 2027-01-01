@@ -6,7 +6,7 @@
 use benilla_protocol::field::{FIELD_PLAYER_INV_SLOT_HEAD, FIELD_PLAYER_QUEST_LOG_1_1};
 use benilla_protocol::messages::{
     quest_flags, ItemPushResult, ObjectType, QuestComplete, QuestConfirmAccept, QuestDetails,
-    QuestGiverList, QuestListEntry, QuestOfferReward, QuestTemplate,
+    QuestGiverList, QuestListEntry, QuestOfferReward, QuestRequestItems, QuestTemplate,
 };
 use benilla_protocol::{EntityKind, ObjectFields, SessionEvent};
 
@@ -718,5 +718,73 @@ fn every_held_giver_opens_its_panel() {
             format!("QUEST_DETAIL|{tag} title|{tag} text|{tag} goal||0")
         );
         assert_eq!(giver(&rig), Some(npc), "{tag}");
+    }
+}
+
+/// Each panel kind, from a held giver and from one not held: the setter's miss keeps the giver, the
+/// interact target and the panel's text (`0x58c5c7` -> `0x58c70a`), and the handler's event fires.
+#[test]
+fn each_panel_kind_from_an_unheld_giver_keeps_the_giver_text_and_interact_target() {
+    let Some(mut rig) = Rig::login(&[OBJECT_TYPE_PLAYER]) else {
+        return;
+    };
+    rig.packets(vec![npc_create(NPC, 0x2)], 1);
+    watch_panels(&mut rig);
+    let progress = |npc, tag: &str| {
+        SessionEvent::QuestProgress(QuestRequestItems {
+            npc,
+            quest_id: QUEST,
+            title: format!("{tag} title"),
+            request_text: format!("{tag} ask"),
+            ..Default::default()
+        })
+    };
+    let offer = |npc, tag: &str| {
+        SessionEvent::QuestOffer(QuestOfferReward {
+            npc,
+            quest_id: QUEST,
+            title: format!("{tag} title"),
+            offer_text: format!("{tag} reward"),
+            ..Default::default()
+        })
+    };
+    // Details after the other two, whose getters would read its objectives; the greeting last, its
+    // rows outliving it.
+    let kinds = [
+        (
+            progress(NPC, "Near"),
+            progress(FAR_NPC, "Far"),
+            "QUEST_PROGRESS|Near title|Near ask|||0",
+            "QUEST_PROGRESS|Far title|Near ask|||0",
+        ),
+        (
+            offer(NPC, "Near"),
+            offer(FAR_NPC, "Far"),
+            "QUEST_COMPLETE|Near title|Near reward|||0",
+            "QUEST_COMPLETE|Far title|Near reward|||0",
+        ),
+        (
+            detail(NPC, QUEST, "Near"),
+            detail(FAR_NPC, 8, "Far"),
+            "QUEST_DETAIL|Near title|Near text|Near goal||0",
+            "QUEST_DETAIL|Far title|Near text|Far goal||0",
+        ),
+        (
+            greeting(NPC, "Near"),
+            greeting(FAR_NPC, "Far"),
+            "QUEST_GREETING||||Near hello|1",
+            "QUEST_GREETING||||Near hello|2",
+        ),
+    ];
+    for (near, far, near_reads, far_reads) in kinds {
+        for (packet, reads) in [(near, near_reads), (far, far_reads)] {
+            assert_eq!(panels(&mut rig, vec![packet]), reads);
+            assert_eq!(giver(&rig), Some(NPC), "{reads}");
+            let target = rig
+                .app
+                .world()
+                .resource::<crate::ui_session::InteractTarget>();
+            assert_eq!(target.0, Some(NPC), "{reads}");
+        }
     }
 }

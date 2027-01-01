@@ -6,8 +6,7 @@
 
 use bevy::prelude::*;
 
-use avian3d::prelude::{SpatialQuery, SpatialQueryFilter};
-
+use crate::collision::WorldTrace;
 use crate::lighting::WowLighting;
 use crate::particles::buffer::{EffectBlend, EffectDrawSpec, EffectFog, EffectQuads, StreakShape};
 use crate::view::WorldCamera;
@@ -273,7 +272,7 @@ fn simulate_precip(
     player: Query<&Transform, (With<crate::world_unit::ViewerUnit>, Without<WorldCamera>)>,
     // The live commanded speed the slab tilt keys on (`mgr+0x7c`), not the averaged wind.
     viewer: Res<crate::view::Viewer>,
-    spatial: SpatialQuery,
+    collision: crate::collision::WorldCollision,
     indoors: Res<WeatherIndoors>,
     mut wind: ResMut<WeatherWind>,
     mut heights: ResMut<HeightCache>,
@@ -305,7 +304,7 @@ fn simulate_precip(
         });
     wind.update(wind_pos, facing, viewer.planar_speed, dt);
 
-    let filter = crate::collision::WorldCollision::body_filter();
+    let world = collision.trace();
     let Precip {
         rain,
         snow,
@@ -328,8 +327,7 @@ fn simulate_precip(
         &weather,
         &wind,
         &mut heights,
-        &spatial,
-        &filter,
+        world,
         rng,
         now,
         dt,
@@ -341,8 +339,7 @@ fn simulate_precip(
         &weather,
         &wind,
         &mut heights,
-        &spatial,
-        &filter,
+        world,
         rng,
         now,
         dt,
@@ -389,17 +386,7 @@ fn simulate_precip(
     // ===== the mist companion =====
     {
         let Precip { mist, rng, .. } = precip;
-        run_mist(
-            mist,
-            &weather,
-            &wind,
-            &mut heights,
-            &spatial,
-            &filter,
-            rng,
-            dt,
-            cam_pos,
-        );
+        run_mist(mist, &weather, &wind, &mut heights, world, rng, dt, cam_pos);
     }
 }
 

@@ -37,7 +37,8 @@ const PARKED_RESAMPLE_DIST_SQ: f32 = 0.25;
 /// must re-light it. Rebuilt each frame by [`crate::terrain_stream`].
 #[derive(Resource, Default)]
 pub struct WmoResidency {
-    resident: HashSet<AssetId<WmoModel>>,
+    /// By MODF unique id: a map places one model many times.
+    resident: HashSet<(u32, AssetId<WmoModel>)>,
     generation: u32,
 }
 
@@ -53,8 +54,8 @@ impl WmoResidency {
     }
 
     /// Bumps the generation only on a real change, so the per-frame rebuild keeps anchors settled.
-    pub fn update(&mut self, next: impl IntoIterator<Item = AssetId<WmoModel>>) {
-        let next_ids: HashSet<AssetId<WmoModel>> = next.into_iter().collect();
+    pub fn update(&mut self, next: impl IntoIterator<Item = (u32, AssetId<WmoModel>)>) {
+        let next_ids: HashSet<(u32, AssetId<WmoModel>)> = next.into_iter().collect();
         if next_ids != self.resident {
             self.resident = next_ids;
             self.generation = self.generation.wrapping_add(1);
