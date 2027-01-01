@@ -10,7 +10,6 @@ use benilla_movement::gather::Gather;
 use benilla_movement::lists::FacetLists;
 use benilla_movement::math::{Bounds, Matrix, Vec2 as MVec2, Vec3 as MVec3};
 use benilla_movement::matrix::{affine_inverse, transform};
-use benilla_movement::object::object_matrix;
 use benilla_movement::query::Mover;
 use benilla_movement::resolve::{Executed, Resolve, StepEvents, Unit};
 use benilla_movement::verbs::Speed;
@@ -80,13 +79,10 @@ pub(super) fn decks(transports: &super::TransportQuery) -> Vec<Deck> {
         .collect()
 }
 
-/// A transport's matrix from its world pose: the turn about the vertical by its facing, then its
-/// position (`0x74b4c0` fills it from the object's own).
+/// A transport's matrix, the frame its riders move in: its turn, pitch and roll, then its position,
+/// as its faces' (`0x74b4c0` -> `0x712ee0`, filled at `0x713608` and `0x713616`).
 pub(crate) fn deck_matrix(t: &Transform) -> Matrix {
-    let [x, y, z] = bevy_to_wow(t.translation);
-    let yaw = super::server_ride::yaw_of(t.rotation);
-    let (s, c) = (yaw * 0.5).sin_cos();
-    object_matrix(MVec3::new(x, y, z), [0.0, 0.0, s, c], 1.0)
+    crate::facet_objects::world_object_matrix(t)
 }
 
 /// What a move asked of the unit, in the order it asked.
@@ -1463,6 +1459,27 @@ mod tests {
             })
             .unwrap();
         assert_eq!(guids, vec![0x1fc0_0000_0000_0001]);
+    }
+
+    /// A rider's place on a deck is the same whichever way the deck leans: its frame is the object's
+    /// whole matrix (`0x712ee0`), turn, pitch and roll, the one the carry composes it by.
+    #[test]
+    fn a_leaning_deck_keeps_its_riders_place() {
+        let local = Vec3::new(-7.5, 6.0, 8.5);
+        for (yaw, pitch, roll) in [(0.0, 0.0, 0.0), (2.0, 0.1, 0.0), (-1.0, -0.05, 0.12)] {
+            let boat = Transform::from_xyz(50.0, 3.0, -20.0).with_rotation(Quat::from_euler(
+                EulerRot::YXZ,
+                yaw,
+                pitch,
+                roll,
+            ));
+            let m = deck_matrix(&boat);
+            let back = super::affine_inverse(&m);
+            let [x, y, z] = super::bevy_to_wow(boat * local);
+            let p = benilla_movement::matrix::transform(MVec3::new(x, y, z), &back);
+            let at = super::wow_to_bevy([p.x, p.y, p.z]);
+            assert!(at.distance(local) < 1e-3, "{yaw} {pitch} {roll}: {at}");
+        }
     }
 
     fn runs(flags: u32, event: super::super::move_queue::MoveEvent) -> bool {
