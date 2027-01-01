@@ -12,7 +12,7 @@ use benilla_ui::script::{
     MerchantOutcome, RepairAt, UiScript,
 };
 
-use crate::items::Items;
+use crate::items::{item_display_name, Items, RandomProperties};
 use crate::net::Objects;
 use crate::ui_host::script::live::UiEvents;
 use crate::units::entities::ItemDisplays;
@@ -20,7 +20,7 @@ use crate::windows::items::slot_guid;
 use crate::windows::session::NpcSession;
 use benilla_protocol::messages::BAG_PLAYER_INVENTORY;
 use benilla_session::net::{ClientCommand, Guid, NetCommands, ObjectStore, SelfPlayer};
-use benilla_ui::frames::items::{item_link, wire_pos};
+use benilla_ui::frames::items::{item_link, item_link_full, object_link_fields, wire_pos};
 
 /// A vendor row's unlimited `current_count`, `-1` to Lua.
 const STOCK_UNLIMITED: u32 = 0xFFFF_FFFF;
@@ -406,6 +406,7 @@ fn resolve_buyback(
     objects: &Objects,
     items: &Items,
     icons: Option<&ItemDisplays>,
+    props: Option<&RandomProperties>,
     commands: &NetCommands,
 ) -> MerchantItem {
     let guid = store.player_buyback_slot(idx).unwrap_or(0);
@@ -413,7 +414,16 @@ fn resolve_buyback(
     let entry = obj.and_then(|o| o.object_entry()).unwrap_or(0);
     let quantity = obj.and_then(|o| o.item_stack_count()).unwrap_or(1).max(1);
     let template = items.template(entry, guid, commands);
-    let name = template.map(|t| t.name.clone());
+    // Name and link text take the object's roll, none on a wrapped item (`0x707c20`, `0x61e3a0`).
+    let fields = template
+        .zip(obj)
+        .map(|(t, o)| object_link_fields(o, t.flags));
+    let roll = fields.as_ref().map_or(0, |f| f.random_property);
+    let name = template.map(|t| item_display_name(&t.name, roll, props));
+    let link = template
+        .zip(fields)
+        .zip(name.as_deref())
+        .map(|((t, fields), name)| item_link_full(entry, &fields, name, t.quality));
     let stats = template.map(|t| ItemStatsHead {
         quality: t.quality,
         inventory_type: t.inventory_type,
@@ -437,10 +447,7 @@ fn resolve_buyback(
         num_available: 0,
         item_id: entry,
         stats,
-        link: template.zip(obj).map(|(t, o)| {
-            let fields = benilla_ui::frames::items::object_link_fields(o, t.flags);
-            benilla_ui::frames::items::item_link_full(entry, &fields, &t.name, t.quality)
-        }),
+        link,
         // No max stack: `GetMerchantItemMaxStack` indexes the merchant list, and a buyback row
         // is bought whole.
         max_stack: None,
@@ -591,6 +598,7 @@ pub(crate) struct MerchantLive<'w, 's> {
     icons: Option<Res<'w, ItemDisplays>>,
     costs: Option<Res<'w, ExtendedCosts>>,
     tables: Option<Res<'w, RepairTables>>,
+    props: Option<Res<'w, RandomProperties>>,
     commands: Res<'w, NetCommands>,
     units: Query<'w, 's, (&'static Guid, &'static ObjectStore), Without<SelfPlayer>>,
     me: Query<'w, 's, (&'static ObjectStore, &'static Guid), With<SelfPlayer>>,
@@ -656,6 +664,7 @@ impl MerchantLive<'_, '_> {
                     &self.objects,
                     &self.items,
                     self.icons.as_deref(),
+                    self.props.as_deref(),
                     &self.commands,
                 ))
             }
@@ -1144,6 +1153,90 @@ mod tests {
         })
         .unwrap();
         assert_eq!(got, i64::from(want), "the undiscounted total is {full}");
+    }
+
+    /// The buyback row's name and link text carry the object's roll (`0x707c20`, `0x61e3a0`).
+    #[test]
+    fn a_buyback_row_is_named_with_its_roll() {
+        use benilla_protocol::field::{
+            FIELD_ITEM_FLAGS, FIELD_ITEM_RANDOM_PROPERTIES_ID, FIELD_OBJECT_ENTRY,
+            FIELD_PLAYER_BUYBACK_PRICE_1, FIELD_PLAYER_VENDORBUYBACK_SLOT_1,
+        };
+        use benilla_protocol::ObjectFields;
+
+        const ENTRY: u32 = 2488;
+
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let props = benilla_formats::load_random_property_catalog(&mut chain).expect("rolls");
+
+        // The roll, the item's flags, and the name: a property, a suffix, none, and a wrapped item.
+        let rows = [
+            (584, 0, "Gladius of the Monkey"),
+            (-7, 0, "Gladius of the Bear"),
+            (0, 0, "Gladius"),
+            (584, ITEM_FLAG_WRAPPED, "Gladius"),
+        ];
+
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut app = App::new();
+        app.init_resource::<Items>()
+            .init_resource::<benilla_session::net::GuidIndex>()
+            .init_resource::<benilla_session::net::Reputations>()
+            .insert_resource(crate::items::RandomProperties(props))
+            .insert_resource(NetCommands(tx));
+        app.world_mut()
+            .resource_mut::<Items>()
+            .insert_template(ENTRY, Some(crate::items::test_template("Gladius")));
+        let mut player = Vec::new();
+        for (i, &(roll, flags, _)) in rows.iter().enumerate() {
+            let (i, guid) = (i as u16, 0x4000_0000_0000_0100 + i as u64);
+            crate::items::test_spawn_item(
+                app.world_mut(),
+                guid,
+                ObjectFields::from_pairs(&[
+                    (FIELD_OBJECT_ENTRY, ENTRY),
+                    (FIELD_ITEM_FLAGS, flags),
+                    (FIELD_ITEM_RANDOM_PROPERTIES_ID, roll as u32),
+                ]),
+                false,
+            );
+            player.extend([
+                (FIELD_PLAYER_VENDORBUYBACK_SLOT_1 + 2 * i, guid as u32),
+                (
+                    FIELD_PLAYER_VENDORBUYBACK_SLOT_1 + 2 * i + 1,
+                    (guid >> 32) as u32,
+                ),
+                (FIELD_PLAYER_BUYBACK_PRICE_1 + i, 1),
+            ]);
+        }
+        app.world_mut().spawn((
+            SelfPlayer,
+            Guid(0x5e1f),
+            ObjectStore(ObjectFields::from_pairs(&player)),
+        ));
+        let mut open = MerchantOpen::default();
+        open.open(purse_fixture::VENDOR, Vec::new());
+        open.buyback = (0..rows.len() as u8).collect();
+        app.insert_resource(open);
+        app.insert_non_send_resource(UiScript::new().unwrap());
+
+        for (i, (roll, flags, want)) in rows.into_iter().enumerate() {
+            let (name, link) =
+                crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
+                    let row = i + 1;
+                    s.eval::<(String, String)>(&format!(
+                        "return (GetBuybackItemInfo({row})), GetBuybackItemLink({row})"
+                    ))
+                    .unwrap()
+                })
+                .unwrap();
+            assert_eq!(name, want, "roll {roll}, flags {flags}");
+            assert!(
+                link.contains(&format!("|h[{want}]|h")),
+                "roll {roll}, flags {flags}: {link}"
+            );
+        }
     }
 
     /// `RepairAllItems()` inside its call with the world lent, at [`purse_fixture`]'s vendor carrying
