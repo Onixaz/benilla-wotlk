@@ -1,5 +1,5 @@
 -- The session `scripts/pgo-train.sh auto` plays to record the PGO profile, run by the client's
--- `WOW_TRAIN` driver (crates/benilla-app/src/train.rs): a lap of Dalaran's ring street on foot and
+-- `WOW_TRAIN` driver (crates/benilla-app/src/dev/train.rs): a lap of Dalaran's ring street on foot and
 -- in to the fountain, then a battle on a Havenshire farm, city guards and faction leaders of both
 -- sides against Lord Kazzak and each other, every one of them casting, which the character circles
 -- and watches. About five minutes, then the client quits.

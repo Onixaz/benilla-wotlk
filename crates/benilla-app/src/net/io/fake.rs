@@ -20,8 +20,9 @@ use crossbeam_channel::{Receiver, Sender};
 use num_bigint::BigUint;
 use sha1::{Digest, Sha1};
 
-use super::{run, writer_loop, Cycle, LoginRequest, Parks, PingClock, WriterSwap};
-use crate::net::{CharRequest, ClientCommand, ParkRequest, ParkSender, RealmRequest};
+use super::run;
+use benilla_session::net::io::{writer_loop, Cycle, LoginRequest, Parks, PingClock, WriterSwap};
+use benilla_session::net::{CharRequest, ClientCommand, ParkRequest, ParkSender, RealmRequest};
 
 pub(crate) const USER: &str = "empty";
 pub(crate) const PASS: &str = "secret";

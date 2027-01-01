@@ -9,6 +9,7 @@
 //! floor), or with no row the cosmic sheet. Projection is the engine's (`0x544140`), so every
 //! position verb answers for the selection of the moment it is called.
 
+use crate::script::binding_abi::string;
 use std::cell::Cell;
 use std::collections::HashMap;
 
@@ -1153,11 +1154,6 @@ impl super::UiScript {
         self.model_ref().worldmap.selection
     }
 
-    /// A world position on the displayed map, `(0, 0)` off it, as `GetPlayerMapPosition` answers.
-    pub fn world_map_project(&self, p: WorldMapPoint) -> (f32, f32) {
-        self.model_ref().worldmap.blip(Some(p))
-    }
-
     /// The displayed row's world rect `(map, left, right, top, bottom)`, for a click's way back.
     pub fn world_map_displayed_rect(&self) -> Option<(u32, (f32, f32, f32, f32))> {
         let model = self.model_ref();
@@ -1384,10 +1380,6 @@ fn pair(uv: (f32, f32)) -> (f64, f64) {
 /// (`0x544bdd`, `0x546f40`, `0x545a7d`, `0x545cce`: truncation, the qword's low dword).
 fn index_arg(lua: &Lua, v: Value, usage: &'static str) -> mlua::Result<i64> {
     super::binding_abi::chop_arg(lua, v, usage).map(i64::from)
-}
-
-fn string(lua: &Lua, s: &str) -> mlua::Result<Value> {
-    Ok(Value::String(lua.create_string(s)?))
 }
 
 /// Register the world-map globals.
@@ -2011,11 +2003,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // The UI clock at the call (`0x548700`); with no view lent, the local clock alone.
             let now = super::live::read_live(|l| l.ui_time_now())
                 .flatten()
-                .unwrap_or_else(|| {
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_secs() as i32)
-                });
+                .unwrap_or_else(|| crate::civil::unix_seconds() as i32);
             Ok(MultiValue::from_vec(vec![Value::Number(f64::from(
                 end.wrapping_sub(now).max(0),
             ))]))

@@ -61,26 +61,6 @@ impl super::UiScript {
         self.model_mut().glue.system.files = Some(std::rc::Rc::from(reader));
     }
 
-    /// The Scan.dll check's state.
-    pub fn glue_scan(&self) -> ScanDll {
-        self.model_ref().glue.system.scan
-    }
-
-    /// Seed the billing group the last `SMSG_AUTH_RESPONSE` carried.
-    pub fn set_glue_billing(&mut self, billing: GlueBilling) {
-        self.model_mut().glue.system.billing = billing;
-    }
-
-    /// Seed whether the logon was a trial account's (`None` with no logon).
-    pub fn set_glue_trial(&mut self, trial: Option<bool>) {
-        self.model_mut().glue.system.trial = trial;
-    }
-
-    /// Whether `HideCursor` hid the pointer.
-    pub fn glue_cursor_hidden(&self) -> bool {
-        self.model_ref().glue.system.cursor_hidden
-    }
-
     /// The glue manager's idle arm for the Scan.dll check: once `ScanDLLStart` ran, the check ends
     /// here with `SCANDLL_ERROR` and the `SCANDLL_MESSAGE_ERROR` text.
     pub fn run_glue_scan_tick(&mut self) {

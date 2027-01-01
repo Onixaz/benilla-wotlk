@@ -40,8 +40,8 @@ const SPEAK: std::time::Duration = std::time::Duration::from_secs(5);
 const MARK_KEY: KeyCode = KeyCode::F9;
 
 /// The probe's output directory from `$WOW_SOUND_PROBE`, created: `1`/`true`/`yes`/`on` is the
-/// [`crate::local_state`] default, anything else a path. Called before the mixer is built, since
-/// the taps are main-track effects and a kira main track is fixed at build.
+/// [`crate::host::local_state`] default, anything else a path. Called before the mixer is built,
+/// since the taps are main-track effects and a kira main track is fixed at build.
 ///
 /// `None` in a player build, whose schedule has neither the pump nor the marker ([`plugin`]).
 pub(super) fn output_dir() -> Option<PathBuf> {
@@ -54,7 +54,7 @@ pub(super) fn output_dir() -> Option<PathBuf> {
         return None;
     }
     let dir = if matches!(raw.as_str(), "1" | "true" | "yes" | "on") {
-        match crate::local_state::home() {
+        match crate::host::local_state::home() {
             Some(h) => h.join("sound-probe"),
             None => {
                 warn!(

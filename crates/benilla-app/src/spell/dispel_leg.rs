@@ -3,8 +3,9 @@
 
 use benilla_formats::{SpellCatalog, SpellDisplay};
 
-use crate::net::ObjectStore;
-use crate::unit_auras::{UnitAura, UnitAuras};
+use crate::units::unit_auras::UnitAuras;
+use benilla_session::net::ObjectStore;
+use benilla_ui::frames::unit_auras::UnitAura;
 
 /// `SPELL_EFFECT_DISPEL`, `_DISPEL_MECHANIC` and `_STEAL_BENEFICIAL_BUFF` (`0x80369b`-`0x8036b0`).
 const EFFECT_DISPEL: u32 = 38;

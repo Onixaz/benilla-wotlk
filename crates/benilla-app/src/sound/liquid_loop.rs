@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{LiquidTables, WorldAssets};
 
-use crate::net::{Embodied, SelfPlayer};
+use benilla_session::net::{Embodied, SelfPlayer};
 
 use super::kit::{
     play_kit_ext, set_source_kit_gain, source_kit_playing, stop_source_kit, KitRef, PlayExtras,

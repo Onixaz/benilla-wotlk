@@ -19,7 +19,7 @@
 //! (`0x6f6420`) and starts a second copy beside a plain one. Deviation: an enter in the very frame
 //! of the exit also starts a loop, where the reference leaves it silent until the next exit, a bug.
 
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use bevy::ecs::entity::{EntityHashMap, EntityHashSet};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -27,17 +27,16 @@ use bevy::prelude::*;
 use benilla_formats::{ObjectEffect, ObjectEffectCatalog};
 use benilla_protocol::EntityKind;
 
-use crate::creature_anim::select::{unify, DEFAULT_WALK_SPEED};
-use crate::creature_anim::{move_flags, AnimSoundEvent, MovementState};
-use crate::entities::mount::{MountBody, MountChild};
-use crate::entities::{BoneAttach, VisualAttached};
-use crate::go_templates::GameObjectTemplates;
-use crate::net::{
-    CreatureSwimming, Guid, NetEntity, RemoteMotion, Spline, UnitMoveModes, UnitSpeeds,
-};
-use crate::transport::{CarSequence, ShipProps, Transport, TransportAnchor};
+use crate::game_world::go_templates::GameObjectTemplates;
+use crate::game_world::transport::{CarSequence, ShipProps, Transport, TransportAnchor};
+use crate::net::{CreatureSwimming, RemoteMotion, Spline, UnitMoveModes};
+use crate::units::creature_anim::select::{unify, DEFAULT_WALK_SPEED};
+use crate::units::creature_anim::{move_flags, AnimSoundEvent, MovementState};
+use crate::units::entities::mount::{MountBody, MountChild};
+use crate::units::entities::{BoneAttach, VisualAttached};
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use benilla_assets::{AssetSet, LockRecover, ModelAnimations, WorldAssets};
+use benilla_session::net::{Guid, NetEntity, UnitSpeeds};
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::rig_anim::{AnimClock, AnimPlayer, RigPose};
 use benilla_world::schedule::WorldStage;
@@ -605,7 +604,7 @@ fn motion_of(
         0.0
     } else {
         match speeds {
-            Some(s) if !on_spline => crate::net::current_speed(&s.0, flags),
+            Some(s) if !on_spline => benilla_session::net::current_speed(&s.0, flags),
             _ => state.speed,
         }
     };
