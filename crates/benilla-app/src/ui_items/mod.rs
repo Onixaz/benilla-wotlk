@@ -10,8 +10,8 @@
 
 use benilla_protocol::messages::ItemInfo;
 use benilla_protocol::messages::{
-    BAG_PLAYER_INVENTORY, SLOT_BAG_FIRST, SLOT_BANK_BAG_FIRST, SLOT_BANK_FIRST, SLOT_KEYRING_FIRST,
-    SLOT_PACK_FIRST,
+    BAG_PLAYER_INVENTORY, CURRENCY_TOKEN_SLOTS, SLOT_BAG_FIRST, SLOT_BANK_BAG_FIRST,
+    SLOT_BANK_FIRST, SLOT_KEYRING_FIRST, SLOT_PACK_FIRST,
 };
 pub(crate) use benilla_protocol::messages::{BANK_BAGS, BANK_SLOTS, KEYRING_SLOTS};
 use benilla_protocol::ObjectFields;
@@ -70,6 +70,8 @@ pub(crate) const BANK_BAG_ID_LAST: i64 = BANK_BAG_ID_FIRST + BANK_BAGS as i64 - 
 pub(crate) const KEYRING_CONTAINER: i64 = -2;
 /// The first keyring slot in the player array.
 pub(super) const KEYRING_SLOT_FIRST: u8 = SLOT_KEYRING_FIRST;
+/// The first currency-token slot in the player's slot array: 118-149 follow the keyring.
+const CURRENCY_SLOT_FIRST: u8 = SLOT_KEYRING_FIRST + KEYRING_SLOTS;
 /// The bank-bag buttons' live ids, `BankButtonIDToInvSlotID(5..=11, 1)`: 68..=74.
 const BANK_BAG_LIVE: std::ops::RangeInclusive<u32> =
     BANK_BAG_SLOT_FIRST as u32 + 1..=(BANK_BAG_SLOT_FIRST + BANK_BAGS) as u32;
@@ -245,10 +247,10 @@ pub(crate) fn item_icon(
     icons.map(|i| i.icon(display_info_id))
 }
 
-/// The walker's section mask (the reference walker's `ebx`) over the player's 113-guid slot array.
-/// A container in an enabled section is always recursed into: sections gate only at the player's
-/// root, and no caller sets the recursion bit `0x10`. Buyback (74-85) has no bit and is never
-/// walked.
+/// The walker's section mask (the reference walker's `ebx`) over the player's 150-guid slot array
+/// (`0x753a50`). A container in an enabled section is always recursed into: sections gate only at
+/// the player's root, and no caller sets the recursion bit `0x10`. Buyback (74-85) has no bit and
+/// is never walked.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct InventoryScope {
     /// `0x01`: worn equipment, slots 0-18.
@@ -261,19 +263,23 @@ pub(crate) struct InventoryScope {
     bank: bool,
     /// `0x40`: the keyring band.
     keyring: bool,
+    /// `0x200`: the currency tokens, slots 118-149 (`0x753aa1`-`0x753aa9`).
+    currency: bool,
     /// `0x80`: include broken non-wrapped items and items flagged `0x10` (`0x754792`).
     include_broken: bool,
 }
 
 impl InventoryScope {
-    /// `0x47`, what mask 0 becomes: the walker ORs it in at the local player's root (the player
-    /// object's constructor sets that flag). No bank.
+    /// `0x247`, what a mask with none of its bits becomes (mask 0 here): the walker ORs it in at
+    /// the local player's root (`0x7546f7`-`0x754709`; the player object's constructor sets that
+    /// flag). Worn gear, bags, backpack, keyring and currency tokens; no bank.
     pub(crate) const DEFAULT: Self = Self {
         equipment: true,
         bags: true,
         backpack: true,
         bank: false,
         keyring: true,
+        currency: true,
         include_broken: false,
     };
     /// `0x01`: the equip-vs-use fork's first stage, "is a copy already worn?".
@@ -283,32 +289,50 @@ impl InventoryScope {
         backpack: false,
         bank: false,
         keyring: false,
+        currency: false,
         include_broken: false,
     };
-    /// `0x4F`: [`Self::DEFAULT`] plus the bank, what mask `8` becomes. The quest surfaces pass it:
+    /// `0x24F`: [`Self::DEFAULT`] plus the bank, what mask `8` becomes. The quest surfaces pass it:
     /// `GetQuestLogLeaderBoard`, the ADD_ITEM toast, the turn-in predicate and
     /// `GetAbandonQuestItems`.
     pub(crate) const QUEST_ITEMS: Self = Self {
         bank: true,
         ..Self::DEFAULT
     };
-    /// `0x0F`, the tool walk's mask (`0x7548f0`): worn gear, bags, backpack and bank.
+    /// `0x4F`, passed as it is by the carried-count check (`0x754df6`, `0x754e6c`): it has bits
+    /// of `0x247`, so the currency tokens stay out. Worn gear, bags, backpack, bank and keyring.
+    pub(crate) const CARRY_LIMITS: Self = Self {
+        currency: false,
+        ..Self::QUEST_ITEMS
+    };
+    /// `0x0F`, what mask 8 becomes in the tool walk (`0x7548f0` -> `0x7541f0`), a walker of its own
+    /// that ORs in only `0x07` (`0x7541f6`-`0x7541ff`): worn gear, bags, backpack and bank.
     pub(crate) const TOOLS: Self = Self {
         equipment: true,
         bags: true,
         backpack: true,
         bank: true,
         keyring: false,
+        currency: false,
         include_broken: false,
     };
+    /// `0x07`, what mask 0 becomes in the tool walk (`0x7541f6`-`0x7541ff`): worn gear, bags and
+    /// backpack; never the keyring or the currency tokens. `GetTradeSkillTools` passes it
+    /// (`0x5de868`).
+    pub(crate) const TOOLS_HELD: Self = Self {
+        bank: false,
+        ..Self::TOOLS
+    };
     /// Bags and backpack only, narrower than any reference mask: the action-bar and reagent counts
-    /// use it, where the reference's `0x47` also counts worn gear and the keyring.
+    /// use it, where the reference's `0x247` also counts worn gear, the keyring and the currency
+    /// tokens.
     pub(crate) const CARRIED: Self = Self {
         equipment: false,
         bags: true,
         backpack: true,
         bank: false,
         keyring: false,
+        currency: false,
         include_broken: false,
     };
 
@@ -320,7 +344,8 @@ impl InventoryScope {
     }
 }
 
-/// Every item object in the player's slots, bank and keyring included, broken ones too.
+/// Every item object in the player's slots, bank, keyring and currency tokens included, broken ones
+/// too.
 pub(crate) fn held_guids<O: ObjectLookup + ?Sized>(store: &ObjectFields, objects: &O) -> Vec<u64> {
     let all = InventoryScope {
         bank: true,
@@ -360,9 +385,9 @@ pub(crate) fn find_carried_at(
 
 /// The reference's inventory walk: one ascending pass over the player's slot array, recursing into
 /// each container as it is passed, `scope` gating the sections. `visit` gets the wire
-/// `(bag_index, slot)` and the guid, and returns `Some` to stop. The order is the reference's and
-/// load-bearing: equipment 0-18, each bag slot 19-22 then its contents, backpack 23-38, bank 39-66,
-/// each bank bag 67-73 then its contents, keyring.
+/// `(bag_index, slot)` and the guid, and returns `Some` to stop. The order is load-bearing:
+/// equipment 0-18, each bag slot 19-22 then its contents, backpack 23-38, bank 39-66, each bank
+/// bag 67-73 then its contents, keyring 86-117, currency tokens 118-149.
 fn walk_inventory<T, O: ObjectLookup + ?Sized>(
     store: &ObjectFields,
     objects: &O,
@@ -448,6 +473,16 @@ fn walk_inventory<T, O: ObjectLookup + ?Sized>(
             let guid = store.player_keyring_slot(i).unwrap_or(0);
             if guid != 0 {
                 if let Some(hit) = visit(BAG_PLAYER_INVENTORY, KEYRING_SLOT_FIRST + i, guid) {
+                    return Some(hit);
+                }
+            }
+        }
+    }
+    if scope.currency {
+        for i in 0..CURRENCY_TOKEN_SLOTS {
+            let guid = store.player_currency_token_slot(i).unwrap_or(0);
+            if guid != 0 {
+                if let Some(hit) = visit(BAG_PLAYER_INVENTORY, CURRENCY_SLOT_FIRST + i, guid) {
                     return Some(hit);
                 }
             }
@@ -592,7 +627,7 @@ fn walk_takes(fields: &ObjectFields) -> bool {
 
 /// The carried-count check (`0x754dd0`) on `count` more of `item_id`, whose record is `record`:
 /// with a `MaxCount`, the stacks of `item_id` held (mask `0x4f`: worn, bags, backpack, bank,
-/// keyring) plus `count` may not pass it (`0x754e1d`); with a limit category, the stacks of every
+/// keyring, no currency tokens) plus `count` may not pass it (`0x754e1d`); with a limit category, the stacks of every
 /// held item whose cached record names that category plus `count` may not pass the row's quantity
 /// (`0x754e49`, `0x754e93`). The row's flags are not read. Both sums skip what the walk's state
 /// filter passes over. A category with no row (no client data) refuses nothing.
@@ -609,14 +644,19 @@ pub(crate) fn carry_refusal(
     // The sum over the 0x4f walk of the stacks `pick` takes (`0x754560`, `0x754590`: `[+0x20]`).
     let held = |pick: &dyn Fn(&ObjectFields) -> bool| {
         let mut total = 0i64;
-        walk_inventory::<(), _>(store, objects, InventoryScope::QUEST_ITEMS, |_, _, guid| {
-            if let Some(fields) = objects.object(guid) {
-                if walk_takes(fields) && pick(fields) {
-                    total += i64::from(fields.item_stack_count().unwrap_or(1));
+        walk_inventory::<(), _>(
+            store,
+            objects,
+            InventoryScope::CARRY_LIMITS,
+            |_, _, guid| {
+                if let Some(fields) = objects.object(guid) {
+                    if walk_takes(fields) && pick(fields) {
+                        total += i64::from(fields.item_stack_count().unwrap_or(1));
+                    }
                 }
-            }
-            None
-        });
+                None
+            },
+        );
         total
     };
     let count = i64::from(count);
@@ -2113,7 +2153,7 @@ mod find_item_tests {
             &commands
         ));
 
-        // The bank: mode `0x4f` reaches it, `find_item`'s `0x47` does not.
+        // The bank: mode `0x4f` reaches it, `find_item`'s `0x247` does not.
         let mut banked = std::collections::HashMap::new();
         banked.insert(39u16, 0xF1u64);
         let store = bank_player(&banked);
@@ -2141,8 +2181,8 @@ mod find_item_tests {
     }
 }
 
-/// [`count_of`]'s scope: the quest surfaces pass mask `8`, rewritten to `0x4F`, and count banked
-/// copies; mask `0` becomes `0x47`, which does not.
+/// [`count_of`]'s scope: the quest surfaces pass mask `8`, rewritten to `0x24F`, and count banked
+/// copies; mask `0` becomes `0x247`, which does not.
 #[cfg(test)]
 mod count_of_tests {
     use super::{count_of, InventoryScope, TestObjects};
@@ -2158,6 +2198,7 @@ mod count_of_tests {
     const BANK_SLOT_1: u16 = benilla_protocol::field::FIELD_PLAYER_BANK_SLOT_1; // player slots 39..66
     const BANK_BAG_SLOT_1: u16 = benilla_protocol::field::FIELD_PLAYER_BANK_BAG_SLOT_1; // player slots 67..73
     const KEYRING_SLOT_1: u16 = benilla_protocol::field::FIELD_PLAYER_KEYRING_SLOT_1; // player slots 86..117
+    const TOKEN_SLOT_1: u16 = benilla_protocol::field::FIELD_PLAYER_CURRENCY_TOKEN_SLOT_1; // player slots 118..149
 
     const AMMO: u32 = 3_030; // the collect-quest item under test
 
@@ -2171,6 +2212,7 @@ mod count_of_tests {
                 39..=66 => BANK_SLOT_1 + 2 * (slot - 39),
                 67..=73 => BANK_BAG_SLOT_1 + 2 * (slot - 67),
                 86..=117 => KEYRING_SLOT_1 + 2 * (slot - 86),
+                118..=149 => TOKEN_SLOT_1 + 2 * (slot - 118),
                 _ => panic!("slot {slot} is buyback or out of range"),
             };
             pairs.push((base, guid as u32));
@@ -2207,7 +2249,7 @@ mod count_of_tests {
         assert_eq!(
             count_of(&store, &objs.get(), AMMO, InventoryScope::QUEST_ITEMS),
             8,
-            "mask 0x4F sees the bank"
+            "mask 0x24F sees the bank"
         );
         assert_eq!(
             count_of(&store, &objs.get(), AMMO, InventoryScope::CARRIED),
@@ -2234,7 +2276,7 @@ mod count_of_tests {
         );
     }
 
-    /// Worn gear and the keyring: in `0x47` and the quest scope, not [`InventoryScope::CARRIED`].
+    /// Worn gear and the keyring: in `0x247` and the quest scope, not [`InventoryScope::CARRIED`].
     #[test]
     fn the_quest_scope_also_reaches_worn_gear_and_the_keyring() {
         let store = player(&[(5, 0xE1), (86, 0xF1)]); // a worn copy and one in the keyring
@@ -2266,6 +2308,98 @@ mod count_of_tests {
         assert_eq!(
             count_of(&store, &objs.get(), AMMO, InventoryScope::CARRIED),
             5
+        );
+    }
+
+    /// `0x7546f7`-`0x754709`: a mask with none of `0x247`'s bits takes all of them, the currency
+    /// tokens' `0x200` (slots 118-149, `0x753aa1`-`0x753aa9`) among them, so mask 0 and the quest
+    /// surfaces' mask 8 count the tokens. A mask with some of them stays as it is: the carried-count
+    /// check's `0x4F`, the tool walk's `0x0F` and the equipment-only `0x01` do not, nor does our own
+    /// carried scope.
+    #[test]
+    fn mask_0_and_mask_8_count_the_currency_tokens() {
+        // A stack in the first token slot, one in the last, one in the backpack.
+        let store = player(&[(118, 0xD1), (149, 0xD2), (23, 0xA1)]);
+        let mut objs = TestObjects::new();
+        stack(&mut objs, 0xD1, AMMO, 7);
+        stack(&mut objs, 0xD2, AMMO, 2);
+        stack(&mut objs, 0xA1, AMMO, 1);
+        let mut count = |scope| count_of(&store, &objs.get(), AMMO, scope);
+        assert_eq!(count(InventoryScope::DEFAULT), 10, "mask 0 becomes 0x247");
+        assert_eq!(
+            count(InventoryScope::QUEST_ITEMS),
+            10,
+            "mask 8 becomes 0x24F"
+        );
+        assert_eq!(
+            count(InventoryScope::DEFAULT.with_broken()),
+            10,
+            "mask 0x80 becomes 0x2C7"
+        );
+        assert_eq!(count(InventoryScope::CARRY_LIMITS), 1, "0x4F stays 0x4F");
+        assert_eq!(count(InventoryScope::TOOLS), 1, "0x0F stays 0x0F");
+        assert_eq!(count(InventoryScope::TOOLS_HELD), 1, "the tool walk's 0x07");
+        assert_eq!(count(InventoryScope::EQUIPMENT_ONLY), 0, "0x01 stays 0x01");
+        assert_eq!(count(InventoryScope::CARRIED), 1, "bags and backpack only");
+    }
+
+    /// A token is found at its own player slot, `118 + i` under the player's bag, by the walk, a
+    /// search with mask 0 and the held items' list.
+    #[test]
+    fn a_token_is_found_at_its_own_slot() {
+        let store = player(&[(120, 0xD3)]);
+        let mut objs = TestObjects::new();
+        stack(&mut objs, 0xD3, AMMO, 4);
+        assert_eq!(
+            super::collect_inventory(&store, &objs.get(), InventoryScope::DEFAULT),
+            [(benilla_protocol::messages::BAG_PLAYER_INVENTORY, 120, 0xD3)]
+        );
+        assert_eq!(
+            super::find_item(&store, &objs.get(), AMMO, super::ItemSearch::default()),
+            Some((benilla_protocol::messages::BAG_PLAYER_INVENTORY, 120, 0xD3)),
+            "a search with mask 0"
+        );
+        assert_eq!(super::held_guids(&store, &objs.get()), [0xD3]);
+        assert!(super::collect_inventory(&store, &objs.get(), InventoryScope::CARRIED).is_empty());
+    }
+
+    /// The tool walk is a walker of its own (`0x7548f0` -> `0x7541f0`) that widens only to `0x07`
+    /// (`0x7541f6`-`0x7541ff`): `GetTradeSkillTools`' mask 0 reads worn gear, bags and backpack, and
+    /// a tool in the keyring, a token slot or the bank is not carried; mask 8 adds the bank. A worn
+    /// tool (slot 15, bit `0x1`) is read under both.
+    #[test]
+    fn the_tool_walk_reads_no_keyring_and_no_tokens() {
+        let store = player(&[(23, 0xA1), (86, 0xF1), (118, 0xD1), (39, 0xB1), (15, 0xE1)]);
+        let mut objs = TestObjects::new();
+        let mut items = crate::items::Items::default();
+        for (guid, entry, category) in [
+            (0xA1, 7_005, 1),
+            (0xF1, 7_006, 2),
+            (0xD1, 7_007, 3),
+            (0xB1, 7_008, 4),
+            (0xE1, 7_009, 5),
+        ] {
+            stack(&mut objs, guid, entry, 1);
+            let mut t = crate::items::test_template("Tool");
+            t.totem_category = category;
+            items.insert_template(entry, Some(t));
+        }
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let commands = crate::net::NetCommands(tx);
+        let mut held = |scope| {
+            let mut c = super::tool_categories(&store, &objs.get(), &items, &commands, scope);
+            c.sort_unstable();
+            c
+        };
+        assert_eq!(
+            held(InventoryScope::TOOLS_HELD),
+            [1, 5],
+            "mask 0 becomes 0x07"
+        );
+        assert_eq!(
+            held(InventoryScope::TOOLS),
+            [1, 4, 5],
+            "mask 8 becomes 0x0F"
         );
     }
 
@@ -2368,6 +2502,7 @@ mod carry_tests {
                 0..=22 => FIELD_PLAYER_INV_SLOT_HEAD + 2 * slot,
                 23..=38 => FIELD_PLAYER_PACK_SLOT_1 + 2 * (slot - 23),
                 39..=66 => FIELD_PLAYER_BANK_SLOT_1 + 2 * (slot - 39),
+                118..=149 => FIELD_PLAYER_CURRENCY_TOKEN_SLOT_1 + 2 * (slot - 118),
                 _ => FIELD_PLAYER_KEYRING_SLOT_1 + 2 * (slot - 86),
             };
             pairs.push((base, guid as u32));
@@ -2547,6 +2682,43 @@ mod carry_tests {
             ),
             Some(CarryRefusal::MaxCount),
             "a banked copy counts (mask 0x4f)"
+        );
+    }
+
+    /// The check passes `0x4F` as it is (`0x754df6`, `0x754e6c`): with bits of `0x247` it is not
+    /// widened, so copies in the currency-token slots count toward neither limit.
+    #[test]
+    fn the_carry_check_leaves_the_currency_tokens_out() {
+        let mut objs = TestObjects::new();
+        let (items, limits) = (items(), limits());
+        item(&mut objs, 0xD1, UNIQUE, 1, &[]);
+        item(&mut objs, 0xD2, STONE, 3, &[]);
+        let tokens = player(&[(118, 0xD1), (119, 0xD2)]);
+        assert_eq!(
+            carry_refusal(
+                &tokens,
+                &objs.get(),
+                &items,
+                Some(&limits),
+                UNIQUE,
+                &unique(),
+                1
+            ),
+            None,
+            "a copy in a token slot is not held for MaxCount"
+        );
+        assert_eq!(
+            carry_refusal(
+                &tokens,
+                &objs.get(),
+                &items,
+                Some(&limits),
+                STONE,
+                &stone(),
+                3
+            ),
+            None,
+            "nor for the category's quantity"
         );
     }
 
