@@ -86,6 +86,8 @@ Where 5.1.5 changed a library function's answer, the reference keeps 5.1.1's, an
   its stack, and a larger one raises here (the limit is part G of the Lua library leftovers).
 - `lbaselib.c`: `setfenv`'s level is optional, as `getfenv`'s is (`0x85436b`, one `luaL_optint(1, 1)`
   for both): `setfenv(nil, t)` sets the caller's environment, where stock 5.1 raises.
+- `lbaselib.c`: `getfenv` answers the `__environment` field of the environment's metatable, when
+  it has one, in place of the environment (`0x854413`).
 
 ## The command that proves it
 
@@ -97,4 +99,5 @@ diff -r --strip-trailing-cr third_party/lua-src/lua-5.1.5 \
 
 That must print the owner tag's hunks, the integer conversions' hunks (`lapi.c`, `lstrlib.c`,
 `lbaselib.c`'s `unpack`) and the reference's library code's (`ltablib.c`'s `table.remove` and
-`table.removemulti`, `lbaselib.c`'s `getfunc`), and nothing else.
+`table.removemulti`, `lbaselib.c`'s `getfunc` and
+`getfenv`), and nothing else.

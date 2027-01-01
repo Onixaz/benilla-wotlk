@@ -135,12 +135,18 @@ static void getfunc (lua_State *L) {
 }
 
 
+/*
+** 3.3.5a's getfenv (0x8543e0) ends with luaL_getmetafield(env,
+** "__environment") (0x854413): an environment whose metatable holds that
+** field answers the field in its place.
+*/
 static int luaB_getfenv (lua_State *L) {
   getfunc(L);
   if (lua_iscfunction(L, -1))  /* is a C function? */
     lua_pushvalue(L, LUA_GLOBALSINDEX);  /* return the thread's global env. */
   else
     lua_getfenv(L, -1);
+  luaL_getmetafield(L, -1, "__environment");
   return 1;
 }
 
