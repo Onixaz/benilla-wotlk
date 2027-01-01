@@ -254,6 +254,8 @@ pub struct Model {
     pub group_flags: Vec<u32>,
     /// The MOMT ground types, one a material: a `TerrainType` id (`mapObj+0x160`, `+0x20`).
     pub ground_types: Vec<u32>,
+    /// Whether each MOMT material is blended (`mapObj+0x160`, `+0x8` not 0).
+    pub blended: Vec<bool>,
     /// The portals between the groups.
     pub portals: Portals,
     /// The root is read (`mapObj+0x1e0`).
@@ -465,20 +467,22 @@ fn local_box(def: &PlacedWmo, centre: Vec3, centred: &Bounds) -> Bounds {
     )
 }
 
-/// The map objects' share of the camera's box query (`0x7a4ee0`): the building faces and the
-/// liquid `flags` names. Unlike [`map_object_facets`] it leaves out the groups' doodads and game
-/// objects, and passes a def or a group not loaded yet.
-pub fn camera_facets(
+/// The map objects' share of the camera's box query (`0x7a4ee0`) and of a decal's (`0x7a6940`): the
+/// building faces and the liquid `flags` names, of the defs without the flag `skipped`. Unlike
+/// [`map_object_facets`] it leaves out the groups' doodads and game objects, and passes a def or a
+/// group not loaded yet.
+pub fn open_facets(
     defs: &[Arc<PlacedWmo>],
     query: &Bounds,
     flags: u32,
+    skipped: u32,
     liquid_flags: &dyn Fn(u32) -> u32,
     facets: &mut Vec<Facet>,
 ) {
     let (_, centre, centred) = centred_box(query);
     let mut ids = Vec::new();
     for def in defs {
-        if def.flags & DEF_NOT_SOLID != 0 || !overlaps(query, &def.bounds) {
+        if def.flags & skipped != 0 || !overlaps(query, &def.bounds) {
             continue;
         }
         let Some(model) = def.model.as_ref().filter(|m| m.loaded) else {
@@ -679,7 +683,7 @@ fn wmo_facets(
 }
 
 /// The MOPY flags a query skips (`0x7ae140`).
-fn ignore_flags(flags: u32) -> u32 {
+pub(crate) fn ignore_flags(flags: u32) -> u32 {
     if flags & 0x80 != 0 {
         return 0x2ca;
     }
@@ -715,6 +719,7 @@ fn group_faces(group: &Group, local: &Bounds, ignore: u32) -> Vec<u16> {
             local,
             ray: None,
             ignore: (ignore | u32::from(FACE_MET)) as u16,
+            blended: &[],
             scratch,
             tested: 0,
             hits: Vec::new(),
@@ -727,8 +732,26 @@ fn group_faces(group: &Group, local: &Bounds, ignore: u32) -> Vec<u16> {
     })
 }
 
-/// The MOPY flags a ray's walk skips, besides a face it has met (`0x7c78ca`).
-const RAY_IGNORED: u16 = 0x02;
+/// A mask bit: a ray passes a face of a blended material (`0x7c6c6b`).
+const PASS_BLENDED: u16 = 0x100;
+/// A mask bit: a ray passes a face of any other material, or of none (`0x7c6c73`).
+const PASS_OPAQUE: u16 = 0x200;
+
+/// The faces a ray's walk skips, besides one it has met.
+#[derive(Clone, Copy, Debug)]
+pub struct RaySkips<'a> {
+    /// The MOPY flags, and the kinds of material: `0x100` the blended ones, `0x200` the others.
+    pub flags: u16,
+    /// The root's [`Model::blended`].
+    pub blended: &'a [bool],
+}
+
+/// The faces a link cast skips (`0x7c78ca`).
+pub(crate) const LINK_SKIPS: RaySkips = RaySkips {
+    flags: 0x02,
+    blended: &[],
+};
+
 /// How far a ray's box reaches past its ends for the digest's outcodes (`0x9f1968`).
 const RAY_BOX_SLACK: f32 = 0.01;
 
@@ -769,8 +792,7 @@ impl RayBox {
 }
 
 /// One group's walk along a ray (`0x7cb260`): the faces of each BSP leaf the walk reaches that
-/// it tests, each at most once (`0x80`, the met mark, `0x7c6644`), none of a face whose flags
-/// hold `0x02` or `0x80` (`0x7c78ca`), at most `0x2000` (`0xd2dbf8`); a leaf small enough for a
+/// it tests, each at most once (`0x80`, the met mark, `0x7c6644`), none that its [`RaySkips`] name, at most `0x2000` (`0xd2dbf8`); a leaf small enough for a
 /// digest (the node cache, CVar `bspcache`, on by default: `0x7c6790`) passes only the faces its
 /// vertices' outcodes leave against the ray's box (`0x7c6b2c`). The marks clear when the walk
 /// ends (`0x7c7610`).
@@ -783,6 +805,7 @@ pub fn ray_faces<R>(
     group: &Group,
     from: Vec3,
     to: Vec3,
+    skips: RaySkips<'_>,
     walk: impl FnOnce(&mut RayFaces<'_>) -> R,
 ) -> R {
     SCRATCH.with_borrow_mut(|scratch| {
@@ -793,7 +816,8 @@ pub fn ray_faces<R>(
                 group,
                 local: &group.bounds,
                 ray: Some(RayBox::new(from, to)),
-                ignore: RAY_IGNORED | u16::from(FACE_MET),
+                ignore: skips.flags | u16::from(FACE_MET),
+                blended: skips.blended,
                 scratch,
                 tested: 0,
                 hits,
@@ -819,6 +843,16 @@ impl RayFaces<'_> {
             test(usize::from(face));
         }
     }
+}
+
+/// A vertex's outcode against a query box, the faces' planes inclusive (`0x7c74f0`).
+fn box_code(b: &Bounds, v: Vec3) -> u8 {
+    u8::from(b.min.x >= v.x) << 5
+        | u8::from(b.max.x <= v.x) << 4
+        | u8::from(b.min.y >= v.y) << 3
+        | u8::from(b.max.y <= v.y) << 2
+        | u8::from(b.min.z >= v.z) << 1
+        | u8::from(b.max.z <= v.z)
 }
 
 /// A face query's reused marks, the faces met and the digest's vertices, each listed for clearing.
@@ -877,6 +911,8 @@ struct Query<'a> {
     ray: Option<RayBox>,
     /// The skipped flags with [`FACE_MET`].
     ignore: u16,
+    /// A ray's [`RaySkips::blended`].
+    blended: &'a [bool],
     /// The faces tested, which count as [`FACE_MET`] on top of their MOPY flags.
     scratch: &'a mut Scratch,
     tested: usize,
@@ -954,6 +990,16 @@ impl Query<'_> {
             .refs
             .get(start..start + usize::from(n.count))
             .unwrap_or(&[]);
+        if 3 * faces.len() <= DIGEST_VERTICES {
+            match self.ray {
+                Some(ray) => self.small_leaf(faces, |v| ray.code(v)),
+                None => {
+                    let b = *self.local;
+                    self.small_leaf(faces, |v| box_code(&b, v));
+                }
+            }
+            return;
+        }
         let mut cache = std::mem::take(&mut self.scratch.cache);
         let slot = cache.lookup(group, node);
         let fits = cache.slots[slot].fits;
@@ -977,7 +1023,21 @@ impl Query<'_> {
 
     /// Whether face `i` is of a skipped kind or met already.
     fn skipped(&self, i: usize) -> bool {
-        (self.ignore as u8) & self.group.face_flags[i] != 0 || self.scratch.met(i)
+        (self.ignore as u8) & self.group.face_flags[i] != 0
+            || self.passes_material(i)
+            || self.scratch.met(i)
+    }
+
+    /// Whether face `i` is of a kind of material the ray passes (`0x7c6c51`-`0x7c6c79`); a box
+    /// query reads the flags alone (`0x7c9b10`).
+    fn passes_material(&self, i: usize) -> bool {
+        if self.ray.is_none() || self.ignore & (PASS_BLENDED | PASS_OPAQUE) == 0 {
+            return false;
+        }
+        let material = self.group.face_materials.get(i).copied().unwrap_or(0xff);
+        // Material `0xff` is none, whatever the table holds there.
+        let blended = material != 0xff && self.blended.get(usize::from(material)) == Some(&true);
+        self.ignore & if blended { PASS_BLENDED } else { PASS_OPAQUE } != 0
     }
 
     fn vertex(&self, face: u16, j: usize) -> Vec3 {
@@ -1001,31 +1061,7 @@ impl Query<'_> {
     fn digest(&mut self, d: &CacheSlot, faces: &[u16]) {
         let b = self.local;
         let ray = self.ray;
-        let code = |v: Vec3| {
-            if let Some(r) = ray {
-                return r.code(v);
-            }
-            let mut c = 0u8;
-            if b.min.x >= v.x {
-                c |= 0x20;
-            }
-            if b.max.x <= v.x {
-                c |= 0x10;
-            }
-            if b.min.y >= v.y {
-                c |= 0x8;
-            }
-            if b.max.y <= v.y {
-                c |= 0x4;
-            }
-            if b.min.z >= v.z {
-                c |= 0x2;
-            }
-            if b.max.z <= v.z {
-                c |= 0x1;
-            }
-            c
-        };
+        let code = |v: Vec3| ray.map_or_else(|| box_code(b, v), |r| r.code(v));
         let group = self.group;
         let vertices = &d.vertices[..];
         let corners = &d.corners[..3 * faces.len()];
@@ -1057,6 +1093,28 @@ impl Query<'_> {
             }
         }
         self.scratch.codes = codes;
+    }
+
+    /// [`Self::digest`]'s answer at a leaf that always fits one, from the faces alone: to list a
+    /// leaf's vertices and look the list up takes longer than to outcode them.
+    fn small_leaf(&mut self, faces: &[u16], code: impl Fn(Vec3) -> u8) {
+        let group = self.group;
+        for &face in faces {
+            let i = usize::from(face);
+            if self.skipped(i) {
+                continue;
+            }
+            if !self.take(face) {
+                break;
+            }
+            let corners = group.indices.get(3 * i..3 * i + 3).unwrap_or(&[]);
+            let outside = corners.iter().fold(0x3f, |c, &v| {
+                c & group.vertices.get(usize::from(v)).map_or(0, |&v| code(v))
+            });
+            if outside == 0 {
+                self.hits.push(face);
+            }
+        }
     }
 
     /// One face by itself on a ray's walk (`0x7c6600`): marked and kept, with no outcodes.
@@ -1183,9 +1241,13 @@ mod tests {
         let slack = RAY_BOX_SLACK;
         let tested = |g: &Group, x: f32| {
             let mut faces = Vec::new();
-            ray_faces(g, Vec3::new(x, 0.5, 1.0), Vec3::new(x, 0.5, -1.0), |r| {
-                r.leaf(0, |f| faces.push(f))
-            });
+            ray_faces(
+                g,
+                Vec3::new(x, 0.5, 1.0),
+                Vec3::new(x, 0.5, -1.0),
+                LINK_SKIPS,
+                |r| r.leaf(0, |f| faces.push(f)),
+            );
             faces
         };
         // The most side: the ray at -0.01 reaches x 0 exactly, where vertices 0 and 3 lie; the
@@ -1373,6 +1435,7 @@ mod tests {
             group_bounds: vec![b],
             group_flags: vec![0],
             ground_types: Vec::new(),
+            blended: Vec::new(),
             portals: Portals::default(),
             loaded: true,
             groups: vec![Some(Arc::new(g))],
@@ -1505,6 +1568,7 @@ mod tests {
             group_bounds: vec![g.bounds],
             group_flags: vec![0],
             ground_types: Vec::new(),
+            blended: Vec::new(),
             portals: Portals::default(),
             loaded: true,
             groups: vec![Some(Arc::new(g))],
@@ -1636,6 +1700,7 @@ mod tests {
             group_bounds: vec![Bounds::new(Vec3::default(), Vec3::new(1.0, 1.0, 1.0))],
             group_flags: vec![0],
             ground_types: Vec::new(),
+            blended: Vec::new(),
             portals: Portals::default(),
             loaded: true,
             groups: vec![None],

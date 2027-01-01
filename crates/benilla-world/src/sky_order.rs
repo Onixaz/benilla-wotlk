@@ -109,7 +109,7 @@ impl Rung {
     pub const FOOTPRINT: f32 = -5.0e4;
     /// The pre-water band, rung 4: the ground-target reticle's solid-receiver pass (flags
     /// `0x200122`), the last decal before the water. Its liquid pass (flags `0xf0000`) is not
-    /// built: liquid is not a `GroundDecalSurface`, and it would need a rung above [`WATER_BIAS`].
+    /// built: the reticle's projector asks for no liquid, and it would need a rung above [`WATER_BIAS`].
     pub const RETICLE: f32 = -4.8e4;
     /// The wade-foam decal's rasterizer constant. The reference's foam draw takes `D3DRS_DEPTHBIAS`
     /// = `−f32(footstepBias(0.125) × )`, −2048 ULPs of its 24-bit depth; its OpenGL arm's `−4.0`

@@ -1,4 +1,3 @@
-use avian3d::prelude::SpatialQuery;
 use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::Projection;
@@ -460,7 +459,7 @@ pub(super) fn simulate_particles(
     images: Res<Assets<Image>>,
     mut quads: ResMut<EffectQuads>,
     // The ground-snap probe (file 0x2000): the walking collision geometry.
-    spatial: SpatialQuery,
+    collision: crate::collision::WorldCollision,
     owner_mul: OwnerMultipliers,
     // `Without<WorldCamera>` keeps the `&mut GlobalTransform` disjoint from the camera read.
     mut emitters: Query<
@@ -504,7 +503,6 @@ pub(super) fn simulate_particles(
     // The emission scalar, unfloored: the reference's emission (`0x97d8c0`) multiplies it straight
     // in.
     let density = tuning.density;
-    let snap_filter = crate::collision::WorldCollision::body_filter();
     let (_, cam_rot, _) = cam_tf.to_scale_rotation_translation();
     let cam_right = cam_rot * Vec3::X;
     let cam_up = cam_rot * Vec3::Y;
@@ -995,7 +993,7 @@ pub(super) fn simulate_particles(
                         // Probed at the world point and stored back; a yaw-only `A` keeps world down.
                         let world = ride.to_world(pos);
                         if let Some(hit) =
-                            spatial.cast_ray(world, Dir3::NEG_Y, 20.0, true, &snap_filter)
+                            collision.ray(world, Dir3::NEG_Y, 20.0, crate::collision::GROUND)
                         {
                             let lift = def.over_life.sample(0.0).size[1] * rolls.size_mul[1];
                             pos = ride.to_stored(world.with_y(world.y - hit.distance + lift));

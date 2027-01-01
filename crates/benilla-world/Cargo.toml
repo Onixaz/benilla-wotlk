@@ -17,9 +17,6 @@ dev = ["benilla-formats/dev", "benilla-assets/dev"]
 test-support = []
 
 [dependencies]
-avian3d = { version = "0.6", default-features = false, features = ["3d", "f32", "parry-f32", "parallel"] }
-# avian's collider-tree AABB type, for `collision::refit_changed_collider_aabbs`.
-obvhs = "0.3"
 benilla-assets = { path = "../benilla-assets", default-features = false }
 benilla-formats = { path = "../benilla-formats", default-features = false }
 # No `benilla-protocol`: the engine renders a world and does not speak the protocol.

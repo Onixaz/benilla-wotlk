@@ -150,6 +150,29 @@ pub fn affine_inverse(m: &Matrix) -> Matrix {
     out
 }
 
+/// The inverse of any affine matrix (`0x4c2f90`), `None` for one that flattens space.
+pub fn inverse(m: &Matrix) -> Option<Matrix> {
+    let a = |i: usize, j: usize| f64::from(m.rows[i][j]);
+    // The cofactor of `a[i][j]`, its rows and columns taken in turn so its sign comes with it.
+    let cofactor = |i: usize, j: usize| {
+        let ([i1, i2], [j1, j2]) = ([(i + 1) % 3, (i + 2) % 3], [(j + 1) % 3, (j + 2) % 3]);
+        a(i1, j1) * a(i2, j2) - a(i1, j2) * a(i2, j1)
+    };
+    let det = (0..3).map(|j| a(0, j) * cofactor(0, j)).sum::<f64>();
+    if det == 0.0 || !det.is_finite() {
+        return None;
+    }
+    let e = |i: usize, j: usize| cofactor(j, i) / det;
+    let mut out = IDENTITY;
+    for j in 0..3 {
+        for i in 0..3 {
+            out.rows[i][j] = store(e(i, j));
+        }
+        out.rows[3][j] = store(-(0..3).map(|k| a(3, k) * e(k, j)).sum::<f64>());
+    }
+    Some(out)
+}
+
 /// A point through the matrix, `p·M` (`0x4c21b0`).
 pub fn transform(p: Vec3, m: &Matrix) -> Vec3 {
     let r = |i: usize, j: usize| f64::from(m.rows[i][j]);

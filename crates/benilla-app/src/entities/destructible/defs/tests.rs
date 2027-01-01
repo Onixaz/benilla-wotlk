@@ -233,6 +233,56 @@ fn a_building_arrives_in_the_state_its_flags_pick() {
     }
 }
 
+/// The heights over the building that a decal lands at, lowest first.
+fn decals(app: &mut App) -> Vec<f32> {
+    use benilla_world::decal::{DecalFrame, WorldDecal};
+    use bevy::ecs::system::RunSystemOnce;
+    let project = |decals: WorldDecal| {
+        let frame = DecalFrame {
+            center: Vec3::ZERO,
+            sin: 0.0,
+            cos: 1.0,
+            min_x: -1.0,
+            max_x: 1.0,
+            min_z: -1.0,
+            max_z: 1.0,
+            min_y: -50.0,
+            max_y: 50.0,
+            down_faces: false,
+            lifts: false,
+        };
+        let mut out = Vec::new();
+        decals.project(&mut out, &frame, |_| 1.0, |x, z| [x, z]);
+        out
+    };
+    let verts = app.world_mut().run_system_once(project).unwrap();
+    let mut at: Vec<f32> = verts
+        .iter()
+        .map(|v| (v.pos[1] * 10.0).round() / 10.0)
+        .collect();
+    at.sort_by(f32::total_cmp);
+    at.dedup();
+    at
+}
+
+/// A decal on a building lies on the state shown, from the frame the flags change (`0x7a6a11`):
+/// on none of the states hidden, nor on the intact model a rise keeps solid.
+#[test]
+fn a_decal_lies_on_the_state_shown() {
+    let (mut app, building) = standing(Some(row([2, 3, 4], 4)), 0);
+    assert_eq!(decals(&mut app), [1.0]);
+    for i in [1, 2, 0] {
+        turn(&mut app, building, FLAGS[i]);
+        frame(&mut app, 0.1);
+        assert_eq!(decals(&mut app), [DISPLAYS[i] as f32], "in state {i}");
+    }
+    app.world_mut()
+        .entity_mut(building)
+        .insert(Visibility::Hidden);
+    frame(&mut app, 0.1);
+    assert!(decals(&mut app).is_empty(), "the client hides it");
+}
+
 /// A unit that stands on a building meets the new state's floor in the frame the flags change,
 /// ahead of its own move, and the old one's no more (`0x70e01a`-`0x70e047`).
 #[test]

@@ -131,7 +131,6 @@ fn app(model: M2Model, lane: Lane, eye: f32) -> App {
         .init_resource::<crate::terrain_stream::StreamActivity>()
         .init_resource::<crate::terrain_stream::ViewFocus>()
         .init_resource::<ModelForms>()
-        .init_resource::<HullWelds>()
         .init_resource::<StaticMerge>();
     // A device that draws nothing backs the shared light, which the spawner only binds.
     let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
