@@ -211,6 +211,11 @@ impl ObjectFields {
     pub fn player_track_stealthed(&self) -> bool {
         self.get_u32(FIELD_PLAYER_FIELD_BYTES).unwrap_or(0) & 0x2 != 0
     }
+    /// `PLAYER_FIELD_BYTES` byte 0 (private): the cast attempt reads bit `0x4`, a spell in progress
+    /// (`0x7399b4`), and bit `0x1`, which fails a tame (`0x71c8f0`, `0x73a4e8`).
+    pub fn player_field_flags(&self) -> u8 {
+        self.get_u32(FIELD_PLAYER_FIELD_BYTES).unwrap_or(0) as u8
+    }
     /// Each `PLAYER_QUEST_LOG` slot's quest id, 0 for an empty slot or a unit with no player
     /// block, which `IsUnitOnQuest` (`0x5e4070`) scans.
     pub fn player_quest_ids(&self) -> [u32; PLAYER_QUEST_LOG_SLOTS as usize] {
