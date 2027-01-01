@@ -490,9 +490,9 @@ impl SnapshotTables<'_> {
     }
 }
 
-/// `UnitReaction(unit, "player")`: [`ring_reaction`] plus one, so `1..=7`, Hated to Revered, and
-/// Exalted reads 7 too. Stock `UnitReactionColor` has seven entries (`TargetFrame.lua:6-14`), one
-/// per value.
+/// `UnitReaction(unit, "player")`: [`ring_reaction`] plus one (`0x60d2dc`), with no clamp, so
+/// `1..=8`, Hated to Exalted; stock `FACTION_BAR_COLORS` has an entry for each. Only a forced
+/// reaction reads past 8.
 pub(crate) fn unit_reaction(
     factions: Option<&Factions>,
     reputations: &Reputations,
@@ -500,11 +500,11 @@ pub(crate) fn unit_reaction(
     store: &ObjectStore,
     self_store: Option<&ObjectStore>,
 ) -> u8 {
-    ring_reaction(factions, reputations, party, Some(store), self_store) + 1
+    ring_reaction(factions, reputations, party, Some(store), self_store).saturating_add(1)
 }
 
 /// Build a unit snapshot from a streamed descriptor, its guid, its cached name, its
-/// `UnitReaction` (`1..=7`, or `0` where none is resolved, as for `"player"`), and whether it
+/// `UnitReaction` (`1..=8`, or `0` where none is resolved, as for `"player"`), and whether it
 /// passes the party-or-raid member/pet test (`0x512a30`, exempting `UnitHealth`/`UnitPower` from
 /// `UNIT_DYNFLAG_DEAD`); `classes` feeds the relic column and `types` the creature type, which
 /// every unit carries, players included.

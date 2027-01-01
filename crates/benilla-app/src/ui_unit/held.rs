@@ -139,7 +139,8 @@ impl HeldUnits<'_> {
             self.group,
             Some(store),
             self.self_store,
-        ) + 1;
+        )
+        .saturating_add(1);
         // `UnitSelectionColor`, the target frame's name background (`TargetFrame.lua:268`).
         s.selection_color = crate::target::selection_color(
             store,

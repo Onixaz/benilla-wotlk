@@ -126,8 +126,8 @@ pub struct UnitState {
     pub controlling: bool,
     /// `UnitIsGhost`: `PLAYER_FLAGS` bit `0x10`, so players only.
     pub ghost: bool,
-    /// The reaction toward the player on `UnitReaction`'s scale, 1 hated to 7 revered, which
-    /// Exalted reads too, 0 unknown (nil). Fed for the tokens naming another unit; `"player"` and
+    /// The reaction toward the player on `UnitReaction`'s scale, 1 hated to 8 exalted, 0 unknown
+    /// (nil). Fed for the tokens naming another unit; `"player"` and
     /// `"pet"` stay 0.
     pub reaction: u8,
     /// The player's reaction toward the unit, `UnitReaction("player", unit)` on the same scale:

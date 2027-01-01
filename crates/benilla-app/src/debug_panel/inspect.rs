@@ -473,8 +473,9 @@ pub(super) fn inspect_ui(
             3 => "neutral",
             4 => "friendly",
             5 => "honored",
-            // The reference caps the rank at 6: Exalted reads here too.
-            _ => "revered+",
+            6 => "revered",
+            7 => "exalted",
+            _ => "forced above exalted",
         };
         // A faction with a reputation slot reacts by our standing, before any template comparison;
         // everything else by the template comparator.

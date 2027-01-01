@@ -294,12 +294,14 @@ pub(super) struct TaxiFares {
     pub(super) discount: f64,
     /// `reaction - 3` for a reaction above Neutral, else 0: the flight master's reaction toward
     /// the player (`0x7251c0`), read as Neutral when its faction has no reputation slot
-    /// (`0x718b30`). The reaction caps at Revered, so 0 to 3.
+    /// (`0x718b30`): 0 to 4, Exalted's 4 (`0x591479`-`0x591491`).
     pub(super) tier: usize,
 }
 
 impl TaxiFares {
-    /// The tier for a reaction on the 0..=6 scale.
+    /// The tier for a reaction on the `0..=7` scale. The reference indexes its fare row by the raw
+    /// reaction, so only a forced reaction above Exalted would read past the row's last tier;
+    /// that one reads Exalted's here.
     pub(super) fn tier_of(reaction: u8, has_reputation: bool) -> usize {
         let reaction = if has_reputation { reaction } else { 3 };
         usize::from(reaction.saturating_sub(3)).min(4)
@@ -576,7 +578,8 @@ mod tests {
         assert_eq!(TaxiFares::tier_of(3, true), 0, "neutral");
         assert_eq!(TaxiFares::tier_of(4, true), 1, "friendly");
         assert_eq!(TaxiFares::tier_of(5, true), 2, "honored");
-        assert_eq!(TaxiFares::tier_of(6, true), 3, "revered, the cap");
+        assert_eq!(TaxiFares::tier_of(6, true), 3, "revered");
+        assert_eq!(TaxiFares::tier_of(7, true), 4, "exalted");
         assert_eq!(
             TaxiFares::tier_of(6, false),
             0,

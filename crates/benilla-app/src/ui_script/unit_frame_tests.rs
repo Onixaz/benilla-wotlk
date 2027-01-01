@@ -900,11 +900,12 @@ fn flagged_friendly_player_plate_is_green() {
     assert!(s.errors().is_empty(), "script errors: {:?}", s.errors());
 }
 
-/// An NPC of a faction we are Exalted with reads as Revered: the rank caps at 6 and the binding
-/// adds one, so `UnitReaction` answers 7, and stock `TargetFrame_CheckFaction` paints the plate
-/// `UnitSelectionColor` (`TargetFrame.lua:268`), the palette's green for any friendly rank.
+/// An NPC of a faction we are Revered with reads 7 and one we are Exalted with 8: the rank
+/// reaches 7 (`0x5d0647`) and the binding adds one (`0x60d2dc`), and stock
+/// `TargetFrame_CheckFaction` paints the plate `UnitSelectionColor` (`TargetFrame.lua:268`), the
+/// palette's green for any friendly rank.
 #[test]
-fn an_exalted_npc_target_reads_revered_and_its_plate_is_green() {
+fn an_exalted_npc_target_reads_exalted_and_its_plate_is_green() {
     use crate::net::ObjectStore;
     use crate::target::{human_warrior_fields, stormwind_fixture};
     use benilla_protocol::field::FIELD_UNIT_FACTIONTEMPLATE;
@@ -917,7 +918,7 @@ fn an_exalted_npc_target_reads_revered_and_its_plate_is_green() {
     load_unit_frames(&mut s);
     let me = ObjectStore(ObjectFields::from_pairs(&human_warrior_fields()));
 
-    for total in [21_000, 42_000] {
+    for (total, want) in [(21_000, 7), (42_000, 8)] {
         let (factions, template, reps) = stormwind_fixture(&mut chain, total);
         let guard = ObjectStore(ObjectFields::from_pairs(&[(
             FIELD_UNIT_FACTIONTEMPLATE,
@@ -960,7 +961,7 @@ fn an_exalted_npc_target_reads_revered_and_its_plate_is_green() {
         assert_eq!(
             s.eval::<i64>(r#"return UnitReaction("target", "player")"#)
                 .unwrap(),
-            7,
+            want,
             "standing {total}"
         );
         let green = plate_color(&mut s);
