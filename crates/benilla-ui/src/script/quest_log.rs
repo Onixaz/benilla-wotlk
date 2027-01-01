@@ -547,22 +547,9 @@ impl super::UiScript {
         self.model_ref().quest_log_point_quest
     }
 
-    /// The selected quest's id, 0 for none: the reference's selection (`0x5dffa0`), which the app
-    /// re-finds across a rebuild.
-    pub fn quest_log_selected_id(&self) -> u32 {
-        selected_id(&self.model_ref())
-    }
-
     /// The live `questLogCollapseFilter`: bit `i` set shows sort type `i`'s quests (`0x5e08f0`).
     pub fn quest_log_collapse_filter(&self) -> i32 {
         collapse_filter(&self.model_ref())
-    }
-
-    /// Store the collapse filter the rebuild carried (`0x5e6c0e`), in the CVar and the model.
-    pub fn set_quest_log_collapse_filter(&mut self, filter: i32) {
-        if self.quest_log_collapse_filter() != filter {
-            set_collapse_filter(&mut self.model_mut(), filter);
-        }
     }
 
     /// The `AbandonQuest()` calls made with no host lent, as quest ids.
@@ -590,11 +577,6 @@ impl super::UiScript {
             matches!(c, super::ScriptCall::Quest(QuestRequest::ConfirmAccept)).then_some(())
         })
         .len() as u32
-    }
-
-    /// Set the selection, re-pointed by the app at the same quest when a rebuild shifts the rows.
-    pub fn set_quest_log_selection(&mut self, i: u32) {
-        set_field!(self, quest_log_selection, i);
     }
 }
 

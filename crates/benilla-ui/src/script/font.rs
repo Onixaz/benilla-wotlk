@@ -417,9 +417,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         lua.create_function(
             |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<f32>)| {
                 let (r, g, b) = (
-                    super::object::as_f32(&r),
-                    super::object::as_f32(&g),
-                    super::object::as_f32(&b),
+                    super::binding_abi::as_f32(&r),
+                    super::binding_abi::as_f32(&g),
+                    super::binding_abi::as_f32(&b),
                 );
                 edit(lua, &this, |fo| {
                     // Missing alpha defaults to 1.0 (`0x4a3c50`), not the previous alpha.
@@ -458,9 +458,9 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             // Shape C on r, g, b (`Font:SetShadowColor`): never raises.
             |lua, (this, r, g, b, a): (Table, Value, Value, Value, Option<f32>)| {
                 let (r, g, b) = (
-                    crate::script::object::as_f32(&r),
-                    crate::script::object::as_f32(&g),
-                    crate::script::object::as_f32(&b),
+                    crate::script::binding_abi::as_f32(&r),
+                    crate::script::binding_abi::as_f32(&g),
+                    crate::script::binding_abi::as_f32(&b),
                 );
                 edit(lua, &this, |fo| {
                     let offset = fo.shadow.map_or([0.0, 0.0], |s| s.offset);

@@ -5,9 +5,9 @@
 
 use bevy::prelude::*;
 
-use crate::net::{ObjectStore, Reputations, SelfPlayer};
 use crate::spell::usable::{group_test, UnitStoreLookup};
-use crate::unit_auras::UnitAuras;
+use crate::units::unit_auras::UnitAuras;
+use benilla_session::net::{ObjectStore, Reputations, SelfPlayer};
 
 use super::ring::Factions;
 use super::{go_is_nearest, Hovered, HoveredObject};
@@ -223,29 +223,30 @@ const UNIT_FLAG_PACIFIED: u32 = 0x0002_0000;
 /// click (`0x7313a3`): the skinning spell lookup's (`0x53bce0`) slot for it, refused for a player
 /// that the assist check passes (`0x7313c5`, `0x4f7e3a`), so a friendly body takes no skin leg.
 pub(super) fn unit_skin_spell(
-    learned: &crate::ui_action::LearnedAbilities,
+    learned: &crate::windows::action::LearnedAbilities,
     store: &ObjectStore,
     self_store: Option<&ObjectStore>,
     factions: Option<&Factions>,
     reputations: &Reputations,
     party: &dyn super::GroupMembers,
-    names: Option<&crate::names::NameCache>,
+    names: Option<&crate::units::names::NameCache>,
 ) -> Option<u32> {
     skin_leg_spell(
         learned,
-        crate::ui_action::SkinSubject::of(store, names),
+        crate::windows::action::SkinSubject::of(store, names),
         || super::can_assist(Some(store), factions, reputations, party, self_store, names),
     )
 }
 
 /// [`unit_skin_spell`] past the object reads: `can_assist` is asked of a player only.
 fn skin_leg_spell(
-    learned: &crate::ui_action::LearnedAbilities,
-    subject: crate::ui_action::SkinSubject,
+    learned: &crate::windows::action::LearnedAbilities,
+    subject: crate::windows::action::SkinSubject,
     can_assist: impl FnOnce() -> bool,
 ) -> Option<u32> {
     let spell = learned.skinning_spell(subject)?;
-    (subject != crate::ui_action::SkinSubject::PlayerOrCorpse || !can_assist()).then_some(spell)
+    (subject != crate::windows::action::SkinSubject::PlayerOrCorpse || !can_assist())
+        .then_some(spell)
 }
 
 /// The skin leg's cursor: a player's body takes the insignia by the player's side (`0x4f7e6f`), a
@@ -253,10 +254,10 @@ fn skin_leg_spell(
 /// herb, Mine(11) for rock and bolts.
 fn skin_cursor(
     store: &ObjectStore,
-    names: Option<&crate::names::NameCache>,
+    names: Option<&crate::units::names::NameCache>,
     side: Option<u8>,
 ) -> CursorKind {
-    use crate::ui_action::SkinSubject;
+    use crate::windows::action::SkinSubject;
     match SkinSubject::of(store, names) {
         SkinSubject::PlayerOrCorpse => insignia_cursor(side),
         SkinSubject::Creature { type_flags } => skin_cursor_kind(type_flags),
@@ -299,7 +300,7 @@ fn in_skin_reach(max_range: f32, dist_sq: f32) -> bool {
 }
 
 fn skin_cursor_kind(type_flags: u32) -> CursorKind {
-    match crate::ui_action::skinning_type(type_flags) {
+    match crate::windows::action::skinning_type(type_flags) {
         1 => CursorKind::GatherHerbs,
         2 | 3 => CursorKind::Mine,
         _ => CursorKind::Skin,
@@ -581,7 +582,7 @@ pub(crate) fn fishing_channel_owned(
 /// may use it (`0x710410`, property `0x5e`, a CHAIR's `data[2]`) refuses everyone whose guid is
 /// not its `GAMEOBJECT_CREATED_BY`. A template not yet answered, or no guid of our own, passes.
 pub(crate) fn creator_only_refuses(
-    template: Option<&crate::go_templates::GoTemplate>,
+    template: Option<&crate::game_world::go_templates::GoTemplate>,
     store: &ObjectStore,
     self_store: Option<&ObjectStore>,
 ) -> bool {
@@ -606,8 +607,8 @@ fn cursor_kind_from_lock_name(name: &str) -> Option<CursorKind> {
 /// (`[lockRow+0x24]`, no scan), then that `LockType.dbc` row's CursorName.
 fn go_lock_cursor(
     lock_id: u32,
-    locks: Option<&crate::go_templates::Locks>,
-    lock_types: Option<&crate::go_templates::LockTypes>,
+    locks: Option<&crate::game_world::go_templates::Locks>,
+    lock_types: Option<&crate::game_world::go_templates::LockTypes>,
 ) -> Option<CursorKind> {
     if lock_id == 0 {
         return None;
@@ -638,7 +639,7 @@ fn ritual_refuses(
     me: &ObjectStore,
     engaged: bool,
     spells: Option<&benilla_formats::SpellCatalog>,
-    names: Option<&crate::names::NameCache>,
+    names: Option<&crate::units::names::NameCache>,
     party: &dyn super::GroupMembers,
     units: &dyn UnitStoreLookup,
 ) -> bool {
@@ -682,10 +683,10 @@ impl RitualCheck<'_, '_> {
     pub(super) fn refuses(
         &self,
         go: &ObjectStore,
-        template: Option<&crate::go_templates::GoTemplate>,
+        template: Option<&crate::game_world::go_templates::GoTemplate>,
         me: &ObjectStore,
         inputs: &super::lock::GoLockInputs,
-        names: Option<&crate::names::NameCache>,
+        names: Option<&crate::units::names::NameCache>,
         party: &dyn super::GroupMembers,
     ) -> bool {
         go.0.gameobject_type_id() == GO_TYPE_RITUAL
@@ -863,7 +864,7 @@ pub(super) struct CursorInputs<'w, 's> {
     factions: Option<Res<'w, Factions>>,
     reputations: Res<'w, Reputations>,
     /// The group, for the reaction's party rung; none without the party plugin.
-    group: Option<Res<'w, crate::ui_party::GroupState>>,
+    group: Option<Res<'w, crate::windows::party::GroupState>>,
     // `control_lost` is the attack leg's clear.
     player: Res<'w, crate::player::Player>,
     approach: Res<'w, crate::player::Approach>,
@@ -874,29 +875,29 @@ pub(super) struct CursorInputs<'w, 's> {
         (
             &'static Transform,
             Option<&'static ObjectStore>,
-            Option<&'static crate::go_anim::GoAnim>,
+            Option<&'static crate::game_world::go_anim::GoAnim>,
         ),
     >,
     self_q: Query<'w, 's, (&'static Transform, &'static ObjectStore), With<SelfPlayer>>,
-    self_guid: Option<Res<'w, crate::net::SelfGuid>>,
+    self_guid: Option<Res<'w, benilla_session::net::SelfGuid>>,
     go_inputs: super::lock::GoLockInputs<'w, 's>,
     go_range: super::use_range::GoUseRange<'w, 's>,
-    player_actions: Res<'w, crate::ui_action::PlayerActions>,
+    player_actions: Res<'w, crate::windows::action::PlayerActions>,
     // The skin legs' learned-spell slots.
-    learned: Res<'w, crate::ui_action::LearnedAbilities>,
+    learned: Res<'w, crate::windows::action::LearnedAbilities>,
     // The skin legs' range lookup (`0x802c30`): the spell rows, their modifiers and the units.
-    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    spells: Option<Res<'w, crate::windows::action::Spells>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     range_units: crate::spell::RangeUnits<'w, 's>,
-    player_vehicles: crate::vehicle::PlayerVehicles<'w, 's>,
-    interaction: crate::vehicle::UnitInteraction<'w, 's>,
-    quest: Res<'w, crate::ui_quest::QuestStatuses>,
-    loot_cfg: Res<'w, crate::ui_loot::LootConfig>,
+    player_vehicles: crate::units::vehicle::PlayerVehicles<'w, 's>,
+    interaction: crate::units::vehicle::UnitInteraction<'w, 's>,
+    quest: Res<'w, crate::windows::quest::QuestStatuses>,
+    loot_cfg: Res<'w, crate::windows::loot::LootConfig>,
     keys: Res<'w, ButtonInput<KeyCode>>,
     // `[player+0x1d28/2c]`, the object whose loot window is open.
-    loot_latch: Res<'w, crate::ui_loot::LootLatch>,
+    loot_latch: Res<'w, crate::windows::loot::LootLatch>,
     // The creature records, whose cursor name `0x715ea0` reads; absent reads no name.
-    names: Option<Res<'w, crate::names::NameCache>>,
+    names: Option<Res<'w, crate::units::names::NameCache>>,
     // The attack-now check's auto-dismount CVars (`0x71b0c0`).
     auto_dismount: Option<Res<'w, crate::spell::cast_target::AutoDismount>>,
     auto: crate::spell::AutoChecks<'w>,
@@ -907,14 +908,14 @@ pub(super) struct CursorInputs<'w, 's> {
 type SelfAttacking = (
     With<SelfPlayer>,
     Or<(
-        With<crate::creature_anim::Engaged>,
-        With<crate::creature_anim::AttackSent>,
+        With<crate::units::creature_anim::Engaged>,
+        With<crate::units::creature_anim::AttackSent>,
     )>,
 );
 
 /// The skinning spell's max range toward `target` (`0x802c30`), 0 for a spell with no row.
 pub(super) fn spell_max_range(
-    spells: Option<&crate::ui_action::Spells>,
+    spells: Option<&crate::windows::action::Spells>,
     spell_mods: Option<&crate::spell::SpellModifiers>,
     range_units: &crate::spell::RangeUnits,
     spell_id: u32,
@@ -926,7 +927,7 @@ pub(super) fn spell_max_range(
 /// A spell's min and max range from our caster toward `target` (`0x802c30`), `None` for a spell
 /// with no row.
 pub(crate) fn spell_range(
-    spells: Option<&crate::ui_action::Spells>,
+    spells: Option<&crate::windows::action::Spells>,
     spell_mods: Option<&crate::spell::SpellModifiers>,
     range_units: &crate::spell::RangeUnits,
     spell_id: u32,
@@ -1042,7 +1043,10 @@ pub(super) fn classify(
         // `usable`'s lock arm then range arm; its player-state arm is not applied. The lock arm
         // needs `GO_FLAG_LOCKED`, so an herb the player cannot gather stays lit and refuses on the
         // click, while a padlocked door grays.
-        let facts = super::lock::go_facts(Some((store, crate::go_anim::go_state(anim, store))));
+        let facts = super::lock::go_facts(Some((
+            store,
+            crate::game_world::go_anim::go_state(anim, store),
+        )));
         let lock_unmet = go_inputs
             .locks
             .as_deref()
@@ -1087,7 +1091,7 @@ pub(super) fn classify(
 
         // A refusing seat or view (`0x4f7a7f`-`0x4f7aaf`) leaves the possessed unit's sword,
         // never grayed, else Point (`0x4f7ab1`-`0x4f7aeb`).
-        if interaction.gate() != crate::vehicle::UnitGate::Open {
+        if interaction.gate() != crate::units::vehicle::UnitGate::Open {
             let alive = !store.0.unit_is_dead() || store.0.unit_dynflag_dead();
             let fork = alive
                 && super::can_attack(
@@ -1245,7 +1249,7 @@ pub(super) fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::creature_anim::move_flags::MoveFlags;
+    use crate::units::creature_anim::move_flags::MoveFlags;
     use benilla_protocol::messages::dialog_status;
 
     /// The skinning spell lookup (`0x53bce0`) and the click's player refusal (`0x7313c5`), for a
@@ -1253,7 +1257,7 @@ mod tests {
     /// (`0x5420c7`).
     #[test]
     fn the_skin_leg_reads_the_corpses_own_slot() {
-        use crate::ui_action::{LearnedAbilities, SkinSubject};
+        use crate::windows::action::{LearnedAbilities, SkinSubject};
         const SKINNING: u32 = 8613;
         const MINING: u32 = 32606;
         const REMOVE_INSIGNIA: u32 = 22027;
@@ -1514,9 +1518,9 @@ mod tests {
     /// (`0x71b0c0`) allows: a grounded flyer with the default CVars, not an airborne one.
     #[test]
     fn a_grounded_flying_mount_keeps_the_sword() {
-        use crate::creature_anim::move_flags::FLYING;
         use crate::spell::cast_target::AutoDismount;
         use crate::spell::validator::MountedGate;
+        use crate::units::creature_anim::move_flags::FLYING;
         use benilla_protocol::field::FIELD_UNIT_MOUNTDISPLAYID;
         use benilla_protocol::ObjectFields;
         let own = |mount| {
@@ -1883,7 +1887,7 @@ mod tests {
         use benilla_protocol::field::{FIELD_GAMEOBJECT_CREATED_BY, FIELD_OBJECT_GUID};
         use benilla_protocol::messages::ObjectFields;
         const CHAIR: i32 = 7;
-        let mut templates = crate::go_templates::GameObjectTemplates::default();
+        let mut templates = crate::game_world::go_templates::GameObjectTemplates::default();
         let mut data = [0i32; 24];
         data[0] = 1;
         templates.insert(1, 7, 1, "Bench".into(), &data);

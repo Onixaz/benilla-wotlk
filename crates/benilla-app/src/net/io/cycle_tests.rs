@@ -10,8 +10,9 @@ use benilla_protocol::messages::opcode;
 use benilla_protocol::{RealmInfo, RosterCause, SessionEvent};
 
 use super::fake::{self, FakeRealm, WAIT};
-use super::{run, Cycle, LoginRequest, Parks, PingClock, WriterSwap};
-use crate::net::{CharRequest, ParkRequest, RealmRequest};
+use super::run;
+use benilla_session::net::io::{Cycle, LoginRequest, Parks, PingClock, WriterSwap};
+use benilla_session::net::{CharRequest, ParkRequest, RealmRequest};
 
 const REALM: &str = "Fake";
 
@@ -171,7 +172,7 @@ fn the_stock_policy_enumerates_only_when_asked() {
 fn the_parks_addon_reply_carries_the_servers_bans() {
     let (realmd, world) = fake::servers(|world| vec![FakeRealm::new(REALM, world)]);
     let sent = &benilla_protocol::messages::STOCK_SECURE_ADDONS_WOTLK;
-    let ban = crate::banned_addons::ban_of(7, "Cheater", "1.0", 1_234);
+    let ban = crate::ui_host::banned_addons::ban_of(7, "Cheater", "1.0", 1_234);
     let mut body = Vec::new();
     for i in 0..sent.len() {
         // The first addon's record bans it, the rest hide theirs; no key, no URL.
@@ -616,7 +617,7 @@ fn expect_back(cycles: &fake::Cycles, ended: fn(&SessionEvent) -> bool) {
     // The app's leave, its teardown done.
     cycles
         .commands
-        .send(crate::net::ClientCommand::LeftWorld)
+        .send(benilla_session::net::ClientCommand::LeftWorld)
         .unwrap();
 }
 
@@ -641,7 +642,7 @@ fn expect_ended(
 /// on the wire ahead of the park's roster ask.
 #[test]
 fn the_logouts_teardown_sends_go_out_before_the_park() {
-    use crate::net::ClientCommand;
+    use benilla_session::net::ClientCommand;
     let (realmd, world) = fake::servers(|world| vec![FakeRealm::new(REALM, world)]);
     let cycles = fake::spawn_cycles();
     enter_world(&cycles, &realmd, false);
@@ -694,7 +695,7 @@ fn a_logout_returns_to_character_select_on_the_same_link() {
         let epoch = enter_world(&cycles, &realmd, asking);
         cycles
             .commands
-            .send(crate::net::ClientCommand::Logout)
+            .send(benilla_session::net::ClientCommand::Logout)
             .unwrap();
         expect_back(&cycles, |ev| matches!(ev, SessionEvent::LoggedOut));
         if asking {
@@ -803,7 +804,7 @@ fn change_realm_after_a_logout_dials_realmd_again() {
     let epoch = enter_world(&cycles, &realmd, false);
     cycles
         .commands
-        .send(crate::net::ClientCommand::Logout)
+        .send(benilla_session::net::ClientCommand::Logout)
         .unwrap();
     expect_back(&cycles, |ev| matches!(ev, SessionEvent::LoggedOut));
     assert!(matches!(
@@ -843,7 +844,7 @@ fn a_packet_left_in_flight_by_the_world_does_not_cost_the_link() {
     let epoch = enter_world(&cycles, &realmd, false);
     cycles
         .commands
-        .send(crate::net::ClientCommand::Logout)
+        .send(benilla_session::net::ClientCommand::Logout)
         .unwrap();
     expect_back(&cycles, |ev| matches!(ev, SessionEvent::LoggedOut));
     match next_event(&cycles.events) {
@@ -866,8 +867,8 @@ fn a_packet_left_in_flight_by_the_world_does_not_cost_the_link() {
 /// and twelve rounds catch it.
 #[test]
 fn a_command_ready_with_an_install_goes_out_on_the_new_writer() {
-    use super::{writer_loop, WriterSwap};
-    use crate::net::ClientCommand;
+    use benilla_session::net::io::{writer_loop, WriterSwap};
+    use benilla_session::net::ClientCommand;
     const KEY: [u8; benilla_srp::SESSION_KEY_LENGTH] = [9; benilla_srp::SESSION_KEY_LENGTH];
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -973,8 +974,8 @@ fn a_refused_login_under_the_stock_screens_waits_for_the_screens_ask() {
 /// when it holds no writer to give.
 #[test]
 fn a_writer_asked_back_at_the_apps_exit_is_no_error() {
-    use super::{reclaim, writer_loop};
-    use crate::net::ClientCommand;
+    use benilla_session::net::io::{reclaim, writer_loop};
+    use benilla_session::net::ClientCommand;
     for leaves in [false, true] {
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
         let (swap_tx, swap_rx) = crossbeam_channel::unbounded();
@@ -998,9 +999,9 @@ fn a_writer_asked_back_at_the_apps_exit_is_no_error() {
 /// barrier go to the parked session in order, where every other command is still dropped.
 #[test]
 fn account_data_without_a_world_writer_goes_to_the_park() {
-    use super::{writer_loop, WriterSwap};
-    use crate::account_data::Wire;
-    use crate::net::ClientCommand;
+    use benilla_session::account_data::store::Wire;
+    use benilla_session::net::io::{writer_loop, WriterSwap};
+    use benilla_session::net::ClientCommand;
     let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded::<ClientCommand>();
     let (_swap_tx, swap_rx) = crossbeam_channel::unbounded::<WriterSwap>();
     let (park_tx, park_rx) = crossbeam_channel::unbounded::<ParkRequest>();

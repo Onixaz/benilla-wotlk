@@ -5,6 +5,7 @@
 //! lent view ([`super::LiveState`]); a verb that sends or acts on the app's side does it inside its
 //! call ([`super::ScriptCall::Social`]). Where no view is lent, a test's fixture answers.
 
+use crate::script::binding_abi::zero_based;
 use mlua::{Lua, MultiValue, Value};
 
 use super::binding_abi::{bool_or_default, chop_arg, optional_string, string_arg};
@@ -161,12 +162,6 @@ impl super::UiScript {
 const MAX_FRIENDS: u32 = 100;
 /// The ignore and mute arrays' slots (`+0xd490`, `+0xd7c0`).
 const MAX_IGNORES: u32 = 50;
-
-/// `(uint32)lua_tonumber(L, 1) - 1`: the 0-based slot of a 1-based Lua index; 0 and a negative
-/// wrap past every list.
-fn slot(n: i32) -> u32 {
-    (n as u32).wrapping_sub(1)
-}
 
 /// The first argument as `lua_isnumber` reads it, a numeric string included.
 fn number_of(lua: &Lua, v: &Value) -> Option<i32> {
@@ -357,7 +352,7 @@ fn listed_name(
     index: Value,
     usage: &'static str,
 ) -> mlua::Result<String> {
-    let slot = slot(chop_arg(lua, index, usage)?);
+    let slot = zero_based(chop_arg(lua, index, usage)?);
     let name = (slot < MAX_IGNORES)
         .then(|| {
             read(
@@ -378,7 +373,7 @@ fn select_listed(
     index: Value,
     usage: &'static str,
 ) -> mlua::Result<()> {
-    let slot = slot(chop_arg(lua, index, usage)?);
+    let slot = zero_based(chop_arg(lua, index, usage)?);
     write(
         lua,
         |l| l.select_slot(Some(list), slot),
@@ -438,7 +433,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "GetFriendInfo",
         lua.create_function(|lua, who: Value| {
             let friend = if let Some(n) = number_of(lua, &who) {
-                let slot = slot(n);
+                let slot = zero_based(n);
                 (slot <= MAX_FRIENDS)
                     .then(|| friend_slot(lua, slot))
                     .flatten()
@@ -513,7 +508,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "SetSelectedFriend",
         lua.create_function(|lua, index: Value| {
-            let slot = slot(chop_arg(lua, index, "Usage: SetSelectedFriend(index)")?);
+            let slot = zero_based(chop_arg(lua, index, "Usage: SetSelectedFriend(index)")?);
             write(
                 lua,
                 |l| l.select_slot(None, slot),
@@ -567,7 +562,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         "RemoveFriend",
         lua.create_function(|lua, who: Value| {
             if let Some(n) = number_of(lua, &who) {
-                let slot = slot(n);
+                let slot = zero_based(n);
                 if let Some(f) = (slot < MAX_FRIENDS)
                     .then(|| friend_slot(lua, slot))
                     .flatten()
@@ -599,7 +594,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             const USAGE: &str = "Usage: SetFriendNotes([\"name\"] or [index], [\"notes\"])";
             let notes = string_arg(lua, notes, USAGE)?;
             let guid = if let Some(n) = number_of(lua, &who) {
-                let slot = slot(n);
+                let slot = zero_based(n);
                 (slot < MAX_FRIENDS)
                     .then(|| friend_slot(lua, slot))
                     .flatten()
@@ -798,7 +793,7 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "GetWhoInfo",
         lua.create_function(|lua, index: Value| {
-            let slot = slot(chop_arg(lua, index, "Usage: GetWhoInfo(index)")?) as usize;
+            let slot = zero_based(chop_arg(lua, index, "Usage: GetWhoInfo(index)")?) as usize;
             let unknown = global_text(lua, "UNKNOWN");
             let row = read(
                 lua,

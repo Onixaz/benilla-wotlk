@@ -3,6 +3,9 @@
 //! An item is `Guid` + [`ObjectStore`] + [`ItemObject`] in the guid index; item fields are private,
 //! so only our own arrive. Templates are keyed by entry, asked once, and survive disconnect.
 
+pub(crate) mod item_names;
+pub(crate) mod pending_item_ops;
+
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
@@ -11,8 +14,9 @@ use benilla_protocol::{ItemInfo, ObjectFields};
 
 use bevy::ecs::system::SystemParam;
 
-use crate::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore, Objects};
-use crate::query_cache::QueryCache;
+use crate::net::Objects;
+use benilla_session::net::{ClientCommand, Guid, GuidIndex, NetCommands, ObjectStore};
+use benilla_session::query_cache::QueryCache;
 
 /// An item or container entity's kind (`TYPEMASK_ITEM` / `TYPEMASK_CONTAINER`), with no model or
 /// pose. Unit readers filter it out (`Without<ItemObject>`): an item block's dwords overlap the
@@ -159,8 +163,8 @@ pub(crate) struct HeldTemplate {
     pub(crate) material: u32,
 }
 
-/// `SpellItemEnchantment.dbc`, for the weapon glow ([`crate::entities::item_glow`]) and the
-/// tooltip enchant line ([`crate::ui_items`]), with `GemProperties.dbc` for a socketed gem's
+/// `SpellItemEnchantment.dbc`, for the weapon glow ([`crate::units::entities::item_glow`]) and the
+/// tooltip enchant line ([`crate::windows::items`]), with `GemProperties.dbc` for a socketed gem's
 /// colour. Optional: absent, neither draws.
 #[derive(Resource)]
 pub(crate) struct Enchants(
@@ -557,7 +561,7 @@ pub(crate) enum RecordWait {
     /// A turn-in's reward line, with its count (`0x6d102c`, `0x6d106d` -> `0x6cd8c0`).
     QuestReward(u32),
     /// The guild bank's slots' or log's count (`0x5a7664` -> `0x5a47a0`, `0x5a489c` -> `0x5a47d0`).
-    GuildBank(crate::ui_guild_bank::Callback),
+    GuildBank(crate::windows::guild_bank::Callback),
     /// The item-text reader's, from its page-id call (`0x707180` -> `0x58a450`).
     ItemText(u64),
     /// The merchant rows', from a row's record read (`0x584680` -> `0x5844c0`).
@@ -573,7 +577,7 @@ pub(crate) enum RecordWait {
     /// The petition vendor's, from a row's read (`0x5a1fb0` -> `0x5a1f30`).
     PetitionVendor,
     /// A dressing-room pane's try-on, from its record read (`0x5980fa` -> `0x5980b0`).
-    DressUp(crate::ui_dressup::Pane),
+    DressUp(crate::windows::dressup::Pane),
     /// A callback the UI left inside a verb's call.
     Ui(benilla_ui::script::ItemRecordWait),
     /// The bar's item update, linked once by a table put's slot set (`0x5aaee6`-`0x5aaf0f` ->
@@ -595,10 +599,10 @@ pub(crate) enum RecordWait {
     MailStationery,
     /// A refusal's line that named the item, linked each time (`0x8086bc`, `0x80874e` ->
     /// `0x7fea80`, `0x7feb50`): it shows again, unlogged.
-    CastFailure(crate::ui_action::CastFail),
+    CastFailure(crate::windows::action::CastFail),
     /// The auction house's: a list row's, a sold row's or a notice's line (`0x59cb70`, `0x59cbb0`,
     /// `0x59cbe0`, `0x59cc10`, `0x59a400`).
-    Auction(crate::ui_auction::Callback),
+    Auction(crate::windows::auction::Callback),
     /// A tradeskill-create line's, by caster (`0x50bdb1` -> `0x4fb970`).
     TradeskillLine(u64),
     /// A feed-pet line's, by caster (`0x50bb11` -> `0x4fb950`).
@@ -759,13 +763,13 @@ impl Items {
 }
 
 /// `itemcache.wdb`.
-impl crate::wdb::Persisted for Items {
+impl crate::host::wdb::Persisted for Items {
     fn drop_persisted(&mut self) {
         self.templates.clear();
     }
 }
 
-impl crate::query_cache::AskOnce for Items {
+impl benilla_session::query_cache::AskOnce for Items {
     fn clear_pending(&mut self) {
         Items::clear_pending(self);
     }
@@ -860,12 +864,13 @@ fn equipped_class(
 /// Whether the disarm flag is up (`UNIT_FIELD_FLAGS & UNIT_FLAG_DISARMED`), which hides one hand
 /// from the equipped-item search.
 pub(crate) fn is_disarmed(store: &ObjectStore) -> bool {
-    store.0.unit_flags() & crate::creature_anim::UNIT_FLAG_DISARMED != 0
+    store.0.unit_flags() & crate::units::creature_anim::UNIT_FLAG_DISARMED != 0
 }
 
 /// The equipment slots this character's disarm hides, one bit per slot, as the equipped-item
-/// search strips them (`0x6de230`): main and off hand by [`crate::creature_anim::hand_disarmed`]
-/// over the raw inventory, ranged by `UNIT_FIELD_FLAGS_2 & 0x400`. 0 with every flag down.
+/// search strips them (`0x6de230`): main and off hand by
+/// [`crate::units::creature_anim::hand_disarmed`] over the raw inventory, ranged by
+/// `UNIT_FIELD_FLAGS_2 & 0x400`. 0 with every flag down.
 pub(crate) fn disarmed_equipment_slots(
     store: &ObjectStore,
     objects: &Objects,
@@ -892,7 +897,7 @@ pub(crate) fn disarmed_equipment_slots_cached(
 
 /// [`disarmed_equipment_slots`] over `class_of`, which reads one slot's item class.
 fn disarmed_slots_by(store: &ObjectStore, class_of: impl Fn(u8) -> Option<u8>) -> u32 {
-    use crate::creature_anim::{UNIT_FLAG2_DISARM_OFFHAND, UNIT_FLAG2_DISARM_RANGED};
+    use crate::units::creature_anim::{UNIT_FLAG2_DISARM_OFFHAND, UNIT_FLAG2_DISARM_RANGED};
     let flags2 = store.0.unit_flags2();
     let disarmed = is_disarmed(store);
     let disarm_offhand = flags2 & UNIT_FLAG2_DISARM_OFFHAND != 0;
@@ -906,7 +911,8 @@ fn disarmed_slots_by(store: &ObjectStore, class_of: impl Fn(u8) -> Option<u8>) -
             .into_iter()
             .enumerate()
         {
-            if crate::creature_anim::hand_disarmed(hand, disarmed, disarm_offhand, main, off) {
+            if crate::units::creature_anim::hand_disarmed(hand, disarmed, disarm_offhand, main, off)
+            {
                 slots |= 1 << slot;
             }
         }

@@ -12,8 +12,8 @@ use super::combo::{Banked, ComboPoints};
 use super::shapeshift_waiver_tests::{
     asked, cast, refused, Rig, ASKED, FAMILY, ME, NEEDS_STEALTH, ONLY_STEALTHED, OTHER, PET, WAIVER,
 };
-use crate::net::GuidIndex;
-use crate::ui_script::live::with_world_view;
+use crate::ui_host::script::live::with_world_view;
+use benilla_session::net::GuidIndex;
 
 const FOE: u64 = 0xF130_0000_0000_0077;
 const OWNER: u64 = 0xF130_0000_0000_0088;
@@ -668,7 +668,7 @@ fn the_casts_aura_spells_are_the_difficultys_variants() {
                 effect_apply_aura: [4, 0, 0],
                 ..Default::default()
             };
-            let mut spells = crate::ui_action::Spells::empty_for_tests();
+            let mut spells = crate::windows::action::Spells::empty_for_tests();
             spells.catalog =
                 SpellCatalog::from_displays([(ASKED, d), (MARK, row(3)), (VARIANT, row(0))].into());
             spells.difficulties =
@@ -705,7 +705,7 @@ fn the_waiving_auras_packet_repaints_a_state_gated_button() {
     };
     let world = r.app.world_mut();
     world
-        .resource_mut::<crate::ui_action::ActionSlots>()
+        .resource_mut::<crate::windows::action::ActionSlots>()
         .buttons
         .insert(0, button);
     let script = UiScript::new().expect("VM");
@@ -739,7 +739,7 @@ fn the_waiving_auras_packet_repaints_a_state_gated_button() {
 /// `$d` under cast speed takes a type-316 aura naming the spell (`0x800b51`), `AttributesExC` 0x20000000 exempts it (`0x800b5a`), and `$t` (`0x57a796`) and `$o` (`0x57a197`) never ask.
 #[test]
 fn a_type_316_aura_hastens_the_tooltips_duration_alone() {
-    let Some(real) = crate::ui_action::real_spells() else {
+    let Some(real) = crate::windows::action::real_spells() else {
         return;
     };
     let index = (1..1000)
@@ -762,7 +762,7 @@ fn a_type_316_aura_hastens_the_tooltips_duration_alone() {
             attributes_ex5: ex5,
             ..asked()
         };
-        let mut spells = crate::ui_action::real_spells().expect("read above");
+        let mut spells = crate::windows::action::real_spells().expect("read above");
         let (row, flags) = aura.unzip();
         spells.catalog =
             SpellCatalog::from_displays([(ASKED, spell), (OTHER, row.unwrap_or_default())].into());
@@ -803,7 +803,7 @@ fn a_type_316_aura_hastens_the_tooltips_duration_alone() {
 fn the_real_sudden_death_lifts_executes_target_state() {
     const EXECUTE: u32 = 5308;
     const SUDDEN_DEATH: u32 = 52437;
-    let Some(mut spells) = crate::ui_action::real_spells() else {
+    let Some(mut spells) = crate::windows::action::real_spells() else {
         return;
     };
     let gates = |id: u32| {
@@ -829,7 +829,7 @@ fn the_real_sudden_death_lifts_executes_target_state() {
     assert!(!r.usable(EXECUTE, false));
     let (sent, refusals) = r.press(EXECUTE, false);
     assert!(sent.is_empty());
-    let refusal = crate::ui_action::CastFail::local(EXECUTE, TARGET_AURASTATE);
+    let refusal = crate::windows::action::CastFail::local(EXECUTE, TARGET_AURASTATE);
     assert_eq!(refusals, [refusal]);
     r.aura(ME, 5, Some((SUDDEN_DEATH, 0b111)));
     assert!(r.usable(EXECUTE, false));

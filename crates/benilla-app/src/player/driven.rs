@@ -17,8 +17,8 @@ use benilla_movement::verbs::Speed;
 use benilla_movement::world::FacetSource;
 use bevy::prelude::*;
 
-use crate::creature_anim::move_event::Repicks;
-use crate::creature_anim::FallStart;
+use crate::units::creature_anim::move_event::Repicks;
+use crate::units::creature_anim::FallStart;
 
 /// Every movement send sets the heartbeat's deadline this far past its own time (`0x6e9b95`).
 pub(super) const HEARTBEAT_MS: u32 = 500;
@@ -62,7 +62,7 @@ pub(super) struct Deck {
     pub(super) yaw: f32,
     pub(super) matrix: Matrix,
     /// Its hull, deck-local, which `0x74b5e0` tests; `None` for one whose model is not read.
-    pub(super) hull: Option<crate::transport::TransportHull>,
+    pub(super) hull: Option<crate::game_world::transport::TransportHull>,
 }
 
 /// The transports in the world this frame: the objects flagged one (`0x712f20`).
@@ -637,7 +637,7 @@ pub(crate) fn idle_update(
     player: &mut super::Player,
     now_ms: u32,
     world: &mut dyn FacetSource,
-) -> Vec<crate::net::MoveKind> {
+) -> Vec<benilla_session::net::MoveKind> {
     let mut run = Run {
         now_ms,
         held: false,
@@ -841,7 +841,7 @@ impl Unit for PlayerUnit<'_> {
         let status = self.status(b, time);
         self.send.record(&status, self.flags2);
         self.asked.ran.push(super::movement_net::Outgoing {
-            kind: super::movement_net::Sent::Move(crate::net::MoveKind::Heartbeat),
+            kind: super::movement_net::Sent::Move(benilla_session::net::MoveKind::Heartbeat),
             status,
             flags2: self.flags2,
         });
@@ -1009,7 +1009,7 @@ impl super::Player {
             .seat
             .map_or(self.driven.block.transport, |s| s.pose.guid);
         if !driven
-            || crate::vehicle::is_vehicle_transport(carrier)
+            || crate::units::vehicle::is_vehicle_transport(carrier)
             || self.driven.block.flags & mf::FLYING != 0
         {
             return false;
@@ -1426,7 +1426,7 @@ mod tests {
         deck_matrix, Asked, Deck, Driven, FallStart, Intent, MVec3, MoveBlock, PlayerUnit, Repicks,
         Unit,
     };
-    use crate::transport::TransportHull;
+    use crate::game_world::transport::TransportHull;
     use benilla_movement::flags as mf;
     use bevy::prelude::*;
 
@@ -1441,7 +1441,7 @@ mod tests {
             (0x1fc0_0000_0000_0002, 0x20),
         ] {
             world.spawn((
-                crate::net::Guid(guid),
+                benilla_session::net::Guid(guid),
                 Transform::default(),
                 super::super::go_store(flags),
             ));
@@ -1509,7 +1509,7 @@ mod tests {
         let force = |kind, flags| {
             runs(
                 flags,
-                E::Server(A::Speed(crate::net::SpeedChangeMessage {
+                E::Server(A::Speed(benilla_session::net::SpeedChangeMessage {
                     guid: 7,
                     kind,
                     counter: 1,
@@ -1555,7 +1555,7 @@ mod tests {
         ] {
             for (apply, want) in [(true, on), (false, off)] {
                 let ack = A::Mode {
-                    msg: crate::net::MoveModeMessage {
+                    msg: benilla_session::net::MoveModeMessage {
                         guid: 7,
                         counter: 1,
                         mode,
@@ -1705,7 +1705,7 @@ mod tests {
         assert_eq!(
             ran.iter().map(|o| o.kind).collect::<Vec<_>>(),
             [super::super::movement_net::Sent::Move(
-                crate::net::MoveKind::Heartbeat
+                benilla_session::net::MoveKind::Heartbeat
             )]
         );
         assert!(
@@ -1739,7 +1739,8 @@ mod tests {
                 player.driven.block.flags & mf::FALLING,
             )
         };
-        let beat = super::super::movement_net::Sent::Move(crate::net::MoveKind::Heartbeat);
+        let beat =
+            super::super::movement_net::Sent::Move(benilla_session::net::MoveKind::Heartbeat);
         assert_eq!(fall(0), (vec![beat], mf::FALLING));
         assert_eq!(fall(mf::FLYING), (vec![], 0));
         assert_eq!(fall(mf::ROOT), (vec![], 0));
@@ -1839,10 +1840,13 @@ mod tests {
             panic!("the dismiss alone: {ran:?}");
         };
         assert!(player.driven.repick.due(), "the turn's stop is an event");
-        assert_eq!(sent.kind, Sent::Move(crate::net::MoveKind::DismissVehicle));
+        assert_eq!(
+            sent.kind,
+            Sent::Move(benilla_session::net::MoveKind::DismissVehicle)
+        );
         assert_eq!(
             sent.status.flags,
-            crate::creature_anim::move_flags::ON_TRANSPORT
+            crate::units::creature_anim::move_flags::ON_TRANSPORT
         );
         let t = sent.status.transport.expect("its transport block");
         assert_eq!(
@@ -1860,7 +1864,7 @@ mod tests {
         use super::super::movement_net::{OwedAck, Sent};
         const BOAT: u64 = 0x1FC0_0000_0000_0001;
         let mut player = crate::player::Player::default();
-        let t = crate::net::TeleportMessage {
+        let t = benilla_session::net::TeleportMessage {
             guid: 7,
             counter: 2,
             position: [1.0, 2.0, 3.0],
@@ -1907,7 +1911,7 @@ mod tests {
         use super::super::movement_net::{OwedAck, Sent};
         const VEHICLE: u64 = 0xF150_0081_2609_08CA;
         let mut player = crate::player::Player::default();
-        let t = crate::net::TeleportMessage {
+        let t = benilla_session::net::TeleportMessage {
             guid: 7,
             counter: 3,
             position: [1.0, 2.0, 3.0],
@@ -1935,7 +1939,7 @@ mod tests {
     #[test]
     fn a_pitch_to_angle_event_turns_the_pitch_and_stops_at_its_time() {
         use super::super::move_queue::{MoveEvent, Queued};
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         let mut player = crate::player::Player::default();
         player.driven.block.flags2 = 0x20;
         player.driven.block.pitch_rate = 2.0;
@@ -2227,7 +2231,7 @@ mod tests {
             let mut player = crate::player::Player::default();
             player.driven.block = *b;
             let ack = super::super::movement_net::OwedAck::Mode {
-                msg: crate::net::MoveModeMessage {
+                msg: benilla_session::net::MoveModeMessage {
                     guid: 7,
                     counter: 1,
                     mode: M::DisableGravity,
@@ -2341,7 +2345,7 @@ mod tests {
         asked: Asked,
         now_ms: u32,
     ) -> Vec<(
-        crate::net::MoveKind,
+        benilla_session::net::MoveKind,
         u32,
         Option<benilla_protocol::JumpInfo>,
     )> {
@@ -2370,7 +2374,7 @@ mod tests {
         );
         rx.try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::Move {
+                benilla_session::net::ClientCommand::Move {
                     kind, flags, jump, ..
                 } => Some((kind, flags.bits(), jump)),
                 _ => None,
@@ -2383,7 +2387,7 @@ mod tests {
     /// `MSG_MOVE_STOP_SWIM`, with the heartbeat's deadline set from it (`0x71f1d7`).
     #[test]
     fn a_step_out_of_the_water_jumps_on_the_animation_and_the_wire() {
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         let mut p = rising_swimmer();
         for now_ms in (1050..4000).step_by(50) {
             let asked = water_update(&mut p, now_ms);
@@ -2428,7 +2432,7 @@ mod tests {
     #[test]
     fn a_queued_jump_out_of_the_water_is_sent_once() {
         use super::super::move_queue::{MoveEvent, Queued};
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         let mut p = rising_swimmer();
         p.driven.queue.enqueue(Queued {
             time: 1000,
@@ -2451,11 +2455,13 @@ mod tests {
         assert_eq!(asked.fall, None);
         let sent = streamed(&mut p, asked, 1050);
         assert!(
-            sent.iter().any(|s| s.0 == crate::net::MoveKind::StopSwim),
+            sent.iter()
+                .any(|s| s.0 == benilla_session::net::MoveKind::StopSwim),
             "{sent:?}"
         );
         assert!(
-            sent.iter().all(|s| s.0 != crate::net::MoveKind::Jump),
+            sent.iter()
+                .all(|s| s.0 != benilla_session::net::MoveKind::Jump),
             "{sent:?}"
         );
     }
@@ -2522,7 +2528,7 @@ mod tests {
     fn a_landing_after_a_told_fall_is_reported_at_no_drop() {
         use super::super::move_queue::{MoveEvent, Queued};
         use super::super::movement_net::{OwedAck, Sent};
-        use crate::creature_anim::move_flags;
+        use crate::units::creature_anim::move_flags;
         use benilla_movement::math::{Bounds, Facet, Plane};
         let mut floor = |_: &Bounds, _: &Bounds, _: u32, f: &mut Vec<Facet>, i: &mut Vec<u64>| {
             f.push(Facet {
@@ -2586,7 +2592,7 @@ mod tests {
         released.driven.queue.enqueue(Queued {
             time: 1000,
             event: MoveEvent::Server(OwedAck::Mode {
-                msg: crate::net::MoveModeMessage {
+                msg: benilla_session::net::MoveModeMessage {
                     guid: 7,
                     counter: 2,
                     mode: benilla_protocol::MoveMode::Root,

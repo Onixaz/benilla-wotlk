@@ -488,17 +488,6 @@ impl super::UiScript {
         clear_send_mail(&mut self.model_mut(), true);
     }
 
-    /// `SendMail`'s abort when an attachment is gone at send time (`0x570a7c`): the slot clears
-    /// and `MAIL_SEND_INFO_UPDATE` fires.
-    pub fn drop_mail_send_item(&mut self, send_slot: u8) {
-        let mut model = self.model_mut();
-        if let Some(s) = model.mail_send_items.get_mut(usize::from(send_slot)) {
-            if s.take().is_some() {
-                signal_event(&mut model, "MAIL_SEND_INFO_UPDATE", vec![]);
-            }
-        }
-    }
-
     #[cfg(any(test, feature = "fixtures"))]
     /// Push the usable stationery list, in the picker's order.
     pub fn set_mail_stationeries(&mut self, list: Vec<StationeryView>) {
