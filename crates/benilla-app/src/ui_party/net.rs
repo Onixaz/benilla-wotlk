@@ -71,16 +71,23 @@ pub(crate) fn initialize_game(world: &mut World) {
     }
 }
 
-/// The current map's raid wording, off `Map.dbc`.
+/// The current map's raid wording, off `Map.dbc` and `MapDifficulty.dbc`.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct CurrentRaidMap<'w> {
     maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
     here: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
+    rows: Option<Res<'w, crate::ui_transfer::MapDifficulties>>,
+    difficulty: Option<Res<'w, crate::ui_lfg::InstanceDifficulty>>,
 }
 
 impl CurrentRaidMap<'_> {
     pub(super) fn kind(&self) -> RaidMap {
-        RaidMap::of(self.here.as_ref().map(|m| m.0), self.maps.as_deref())
+        RaidMap::of(
+            self.here.as_ref().map(|m| m.0),
+            self.maps.as_deref(),
+            self.rows.as_deref().map_or(&[], |r| &r.0),
+            self.difficulty.as_deref().map_or(0, |d| d.0),
+        )
     }
 }
 
@@ -90,10 +97,19 @@ fn on_difficulty(
     mut group: ResMut<GroupState>,
     mut ui: ResMut<UiEvents>,
     map: CurrentRaidMap,
+    me: Option<Res<SelfGuid>>,
+    commands: Option<Res<NetCommands>>,
 ) {
     let lines = match ev {
         SessionEvent::DungeonDifficulty(set) => group.apply_dungeon_difficulty(set),
-        SessionEvent::RaidDifficulty(set) => group.apply_raid_difficulty(set, map.kind()),
+        SessionEvent::RaidDifficulty(set) => {
+            let me = me.and_then(|m| m.0).unwrap_or(0);
+            let (request, lines) = group.apply_raid_difficulty(set, &map.kind(), me);
+            if let Some((request, commands)) = request.zip(commands) {
+                let _ = commands.0.send(request);
+            }
+            lines
+        }
         _ => return,
     };
     push_group_lines(&mut *ui, lines);
@@ -850,11 +866,11 @@ fn list_end(world: &mut World, tail: ListTail) {
     });
     let kind = world
         .run_system_cached(raid_map_kind)
-        .unwrap_or_else(|_| RaidMap::of(None, None));
+        .unwrap_or(RaidMap::Other);
     let group = world.resource::<GroupState>();
     let flipped = tail.before.roster != group.in_raid();
     let (dungeon, raid) = tail.before.difficulty;
-    let lines = group.difficulty_lines(dungeon, raid, kind);
+    let lines = group.difficulty_lines(dungeon, raid, &kind);
     let roles_moved = tail.before.roles != group.own_roles;
     let lost = tail
         .before
@@ -1533,6 +1549,40 @@ mod tests {
         let mut group = GroupState::default();
         group.apply_list(0, 0, members.to_vec(), members[0].guid, None, None);
         group
+    }
+
+    /// A raid leader's difficulty echo on Icecrown Citadel sends the heroic bit (`0x525611`).
+    #[test]
+    fn a_dynamic_maps_difficulty_echo_asks_for_the_player_difficulty() {
+        use bevy::ecs::system::RunSystemOnce;
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::open_chain(&data).expect("open chain");
+        let maps = benilla_formats::load_map_catalog(&mut chain).expect("Map.dbc");
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut world = World::new();
+        world.insert_resource(benilla_assets::MapCatalogRes(maps));
+        world.insert_resource(benilla_world::world_map::CurrentMap(631));
+        world.insert_resource(SelfGuid(Some(0x5E1F)));
+        world.insert_resource(NetCommands(tx));
+        world.init_resource::<UiEvents>();
+        world.insert_resource(GroupState {
+            in_group: true,
+            group_type: GROUPTYPE_RAID,
+            leader: 0x5E1F,
+            ..Default::default()
+        });
+        let set = benilla_protocol::messages::DifficultySet {
+            difficulty: 2,
+            set_player: true,
+            set_group: true,
+        };
+        world
+            .run_system_once_with(on_difficulty, SessionEvent::RaidDifficulty(set))
+            .unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ClientCommand::ChangePlayerDifficulty { difficulty: 1 })
+        ));
     }
 
     #[test]
