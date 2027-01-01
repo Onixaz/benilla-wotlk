@@ -698,6 +698,33 @@ mod loader_tests {
         assert_eq!(s.eval::<i32>("return FrameXML_Debug(1.9)").unwrap(), 1);
     }
 
+    /// `lua_isnumber` gates the set (`0x50f843`), so a non-numeric string or a boolean only reads,
+    /// and the stored value is `_ftol2` (`0x50f857`): NaN and every number past the i32 range store
+    /// -2^31, which is off.
+    #[test]
+    fn framexml_debug_sets_only_from_a_number_through_12340s_ftol() {
+        let s = UiScript::new().unwrap();
+        let debug = |arg: &str| {
+            s.eval::<i64>(&format!("return FrameXML_Debug({arg})"))
+                .unwrap()
+        };
+        assert_eq!(debug("1"), 1);
+        assert_eq!(debug("true"), 1, "a boolean only reads");
+        assert_eq!(debug("'yes'"), 1, "so does a string that is no number");
+        assert_eq!(debug("'0x2'"), 2, "a numeric string is its number");
+        assert_eq!(debug("2 ^ 32 + 1"), -2_147_483_648);
+        assert!(
+            load(&s, &parse(r#"<Ui><Frame name="Off"/></Ui>"#), &no_files)
+                .traces
+                .is_empty()
+        );
+        assert_eq!(debug("3"), 3);
+        assert_eq!(debug("0 / 0"), -2_147_483_648);
+        assert_eq!(debug("2 ^ 31"), -2_147_483_648);
+        assert_eq!(debug("-2 ^ 31 - 1"), -2_147_483_648);
+        assert_eq!(debug("-3.9"), -3);
+    }
+
     /// The reference logs `Couldn't open %s` and carries on.
     #[test]
     fn missing_include_is_a_missing_file_not_an_error_and_continues() {

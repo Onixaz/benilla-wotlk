@@ -57,12 +57,13 @@ impl super::UiScript {
 /// The indexed verbs' shared prologue: raises `usage` when `v` fails `lua_isnumber`, else returns
 /// the internal view index (`1..=5`) or `None` for an out-of-range number.
 fn view_arg(lua: &Lua, v: Value, usage: &str) -> mlua::Result<Option<u8>> {
-    // `lua_isnumber` / `lua_tonumber` take a numeric string; the cast truncates toward zero, as the
-    // reference does.
+    // `lua_isnumber` / `lua_tonumber` take a numeric string; `_ftol2` (`0x6039e4`, `0x5ff294`,
+    // `0x604cb4`) truncates toward zero, and NaN or a number past the i32 range is `0x8000_0000`,
+    // no view.
     let Some(num) = lua.coerce_number(v).ok().flatten() else {
         return Err(mlua::Error::runtime(usage));
     };
-    let n = num as i64 as i32;
+    let n = super::binding_abi::ftol(num);
     Ok(
         (i32::from(CAMERA_USER_VIEW_MIN)..=i32::from(CAMERA_USER_VIEW_MAX))
             .contains(&n)
@@ -176,6 +177,30 @@ mod tests {
                 CameraViewRequest::Prev,
                 CameraViewRequest::FlipYaw(180.5),
             ]
+        );
+    }
+
+    /// The index is `_ftol2` (`0x6039e4`, `0x5ff294`, `0x604cb4`), less one, unsigned against 4:
+    /// NaN and every number past the i32 range are `0x8000_0000`, no view, where a 64-bit
+    /// truncation kept 2^32 + 2 as view 2.
+    #[test]
+    fn the_view_index_takes_12340s_ftol() {
+        let mut s = UiScript::new().expect("new script");
+        s.eval::<()>(
+            r#"
+            SetView(2 ^ 32 + 2)
+            SaveView(2 ^ 32 + 3)
+            ResetView(-2 ^ 32 + 1)
+            SetView(2 ^ 31 + 1)
+            SetView(0 / 0)
+            SetView(5.9)
+            SaveView("0x4")
+            "#,
+        )
+        .expect("numbers never raise");
+        assert_eq!(
+            s.take_camera_view_calls(),
+            vec![CameraViewRequest::Set(5), CameraViewRequest::Save(4)]
         );
     }
 

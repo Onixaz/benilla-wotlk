@@ -75,23 +75,25 @@ fn school_index(lua: &Lua, v: Value) -> mlua::Result<usize> {
 
 /// The player's attack power from a stat (`0x6d7070`): strength gives two attack power per point
 /// past 10, or one for a class whose damage bonus stat is agility; agility gives one per point past
-/// 10 to that class, plus the whole value in a form with flag `0x20`.
+/// 10 to that class, plus the whole value in a form with flag `0x20`. The sums are the reference's
+/// 32-bit ones, which wrap (`lea eax,[ebx-0xa]` `0x6d70ae`, `lea esi,[eax+eax]` `0x6d70cb`,
+/// `add esi,ebx` `0x6d710e`).
 fn attack_power_for_stat(s: &UnitCombatStats, stat: i32, value: i32) -> i32 {
     let Some(bonus_stat) = s.damage_bonus_stat else {
         return 0;
     };
     let agility_class = bonus_stat == 1;
-    let past_ten = (value - 10).max(0);
+    let past_ten = value.wrapping_sub(10).max(0);
     match stat {
         0 if agility_class => past_ten,
-        0 => past_ten * 2,
+        0 => past_ten.wrapping_mul(2),
         1 => {
             let base = if agility_class { past_ten } else { 0 };
-            base + if s.form_agility_attack_power {
+            base.wrapping_add(if s.form_agility_attack_power {
                 value
             } else {
                 0
-            }
+            })
         }
         _ => 0,
     }
@@ -263,8 +265,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
             else {
                 return Err(mlua::Error::runtime(STAT_ERROR));
             };
+            // Each `_ftol2` (`0x60e5c6`, `0x60e5db`): NaN or past the i32 range is
+            // `0x8000_0000`; the stat less one wraps.
+            let (stat, value) = (
+                super::binding_abi::ftol(stat).wrapping_sub(1),
+                super::binding_abi::ftol(value),
+            );
             Ok(player_stats(lua, 0, |s| {
-                i64::from(attack_power_for_stat(s, stat as i32 - 1, value as i32))
+                i64::from(attack_power_for_stat(s, stat, value))
             }))
         })?,
     )?;
@@ -497,6 +505,41 @@ mod tests {
             -1.0
         );
         assert!(s.eval::<f64>("return GetMaxCombatRatingBonus(16)").unwrap() > 0.0);
+    }
+
+    /// Both arguments are `_ftol2` (`0x60e5c6`, `0x60e5db`), NaN and anything past the i32 range
+    /// `0x8000_0000`, and the sums wrap as the reference's 32-bit ones do (`0x6d70ae`,
+    /// `0x6d70cb`): value -2^31 less 10 is 2^31 - 10 and twice that is -20. The old saturating
+    /// casts overflowed there, and read NaN as 0.
+    #[test]
+    fn attack_power_for_stat_takes_12340s_ftol_and_wraps() {
+        let mut s = UiScript::new().unwrap();
+        s.set_player_combat_stats(Some(sheet()));
+        for (args, want) in [
+            ("1, 50", 80),
+            ("'0x1', '60'", 100),
+            ("1.9, 50.9", 80),
+            ("1, 2 ^ 31", -20),
+            ("1, 2 ^ 40", -20),
+            ("1, 0 / 0", -20),
+            ("1, 2e9", -294_967_316),
+            ("2 ^ 32 + 1, 50", 0),
+            ("-2 ^ 31 - 5, 50", 0),
+            ("0 / 0, 50", 0),
+        ] {
+            assert_eq!(
+                s.eval::<i64>(&format!("return GetAttackPowerForStat({args})"))
+                    .unwrap_or_else(|e| panic!("GetAttackPowerForStat({args}): {e}")),
+                want,
+                "GetAttackPowerForStat({args})"
+            );
+        }
+        let cat = UnitCombatStats {
+            damage_bonus_stat: Some(0),
+            form_agility_attack_power: true,
+            ..Default::default()
+        };
+        assert_eq!(attack_power_for_stat(&cat, 1, i32::MIN), i32::MIN);
     }
 
     #[test]

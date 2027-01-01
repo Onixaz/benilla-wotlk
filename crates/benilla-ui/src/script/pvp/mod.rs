@@ -177,8 +177,10 @@ fn team_of(u: &super::UnitState) -> i64 {
 /// token raises, as the reference does.
 fn team_arg(lua: &Lua, v: Value) -> mlua::Result<i64> {
     // `lua_isnumber` before `lua_isstring`, which is what puts a numeric string on the number arm.
+    // `_ftol2` (`0x611d0b`): NaN or a number past the i32 range is `0x8000_0000`, a team no key
+    // names.
     if let Some(n) = lua.coerce_number(v.clone())? {
-        return Ok(i64::from(n as i64 as i32));
+        return Ok(i64::from(super::binding_abi::ftol(n)));
     }
     let Some(token) = lua.coerce_string(v)? else {
         // Absent, boolean or table: the local player.

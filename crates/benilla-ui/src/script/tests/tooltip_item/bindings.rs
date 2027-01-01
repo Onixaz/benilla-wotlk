@@ -1001,3 +1001,175 @@ fn set_merchant_cost_item_chops_both_indices_after_taking_one_off() {
         );
     }
 }
+
+/// The first line `TT` shows after `call`, on a cleared tooltip; `None` when it shows nothing.
+fn first_line_after(s: &UiScript, call: &str) -> Option<String> {
+    s.eval::<Option<String>>(&format!(
+        "TT:SetOwner(CastSlot, 'ANCHOR_RIGHT') TT:ClearLines() {call} \
+         if TT:NumLines() == 0 then return nil end return TTTextLeft1:GetText()"
+    ))
+    .unwrap_or_else(|e| panic!("{call}: {e}"))
+}
+
+fn cast_rig(s: &mut UiScript, items: &[(u32, &str)]) {
+    s.set_screen_size(800.0, 600.0);
+    for &(id, name) in items {
+        s.set_item_template(
+            id,
+            ItemTemplateView {
+                name: name.into(),
+                quality: 1,
+                ..Default::default()
+            },
+        );
+    }
+    s.run(
+        r#"local a = CreateFrame("Button", "CastSlot"); a:SetPoint("CENTER", 0, 0); a:SetWidth(10); a:SetHeight(10)
+           TT = TT or CreateFrame("GameTooltip", "TT")"#,
+    )
+    .unwrap();
+}
+
+/// `SetGuildBankItem(tab, slot)` takes 1.0 off each as a double, then keeps the chop's low dword
+/// (`0x630518`, `0x63053e`), which the slot read takes unsigned (`0x5a4c10`): 2^32 + 1 is tab 1
+/// and 2^63, whose chop is 0 after the subtraction, tab 1 too, where a 64-bit truncation found
+/// no tab for either. Tab 0 is 0xffff_ffff, past the six.
+#[test]
+fn the_guild_bank_slot_takes_12340s_chop() {
+    let mut s = script();
+    cast_rig(&mut s, &[(2589, "Linen Cloth")]);
+    let mut slots = vec![Vec::new(); GUILD_BANK_TABS];
+    slots[0] = vec![None; GUILD_BANK_TAB_SLOTS];
+    slots[0][2] = Some(GuildBankSlotView {
+        item_id: 2589,
+        count: 7,
+        name: Some("Linen Cloth".into()),
+        ..Default::default()
+    });
+    let mut view = crate::script::live::TestView {
+        guild_bank: GuildBankView {
+            open: true,
+            num_tabs: 1,
+            slots,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    crate::script::live::lending(&mut view, || {
+        for (args, shown) in [
+            ("1, 3", true),
+            ("1.9, 3.9", true),
+            ("'1', '0x3'", true),
+            ("2 ^ 32 + 1, 3", true),
+            ("1, 2 ^ 32 + 3", true),
+            ("-2 ^ 32 + 1, 3", true),
+            ("2 ^ 63, 3", true),
+            ("0 / 0, 3", true),
+            ("0, 3", false),
+            ("2, 3", false),
+            ("1, 99", false),
+        ] {
+            assert_eq!(
+                first_line_after(&s, &format!("TT:SetGuildBankItem({args})")).as_deref(),
+                shown.then_some("Linen Cloth"),
+                "SetGuildBankItem({args})"
+            );
+        }
+        assert!(s.run("TT:SetGuildBankItem('x', 3)").is_err());
+    });
+}
+
+/// `SetLootRollItem(id)` keeps the chop's low dword (`0x630120`) and matches it as a dword
+/// against the rolls (`0x6fb150`), so a roll id with its top bit set is found from 2^31 + 3 and
+/// from -2^31 + 3 alike, where a 64-bit truncation to a signed id matched neither.
+#[test]
+fn the_loot_roll_id_takes_12340s_chop() {
+    let mut s = script();
+    cast_rig(&mut s, &[(9, "Low Roll"), (10, "High Roll")]);
+    let roll = |roll_id, item_id, name: &str| LootRollEntry {
+        roll_id,
+        item_id,
+        name: Some(name.into()),
+        quantity: 1,
+        ..Default::default()
+    };
+    s.set_loot_rolls(LootRollsState {
+        rolls: vec![roll(3, 9, "Low Roll"), roll(0x8000_0003, 10, "High Roll")],
+    });
+    for (id, want) in [
+        ("3", Some("Low Roll")),
+        ("'0x3'", Some("Low Roll")),
+        ("2 ^ 32 + 3", Some("Low Roll")),
+        ("2 ^ 31 + 3", Some("High Roll")),
+        ("-2 ^ 31 + 3", Some("High Roll")),
+        ("2 ^ 63", None),
+        ("4", None),
+    ] {
+        assert_eq!(
+            first_line_after(&s, &format!("TT:SetLootRollItem({id})")).as_deref(),
+            want,
+            "SetLootRollItem({id})"
+        );
+    }
+}
+
+/// `SetHyperlinkCompareItem`'s offset is the chop's low dword less one (`0x631c58`), an i32:
+/// 2^32 + 1 is the first worn candidate and 2^32 + 3 the heirloom arm, where a 64-bit truncation
+/// walked past every worn slot.
+#[test]
+fn the_compare_offset_takes_12340s_chop() {
+    let mut s = script();
+    s.set_screen_size(800.0, 600.0);
+    s.set_unit(
+        "player",
+        Some(UnitState {
+            exists: true,
+            ..Default::default()
+        }),
+    );
+    let mut inv: InventorySlots = Default::default();
+    for (slot, id, name) in [(11, 7000, "Old Loop"), (12, 7001, "Older Loop")] {
+        inv[slot] = Some(InvSlotView {
+            item_id: id,
+            name: Some(name.into()),
+            quality: 1,
+            ..Default::default()
+        });
+    }
+    s.set_inventory_slots(inv);
+    for (id, name) in [(7000, "Old Loop"), (7001, "Older Loop"), (7002, "New Loop")] {
+        s.set_item_template(
+            id,
+            ItemTemplateView {
+                name: name.into(),
+                quality: 1,
+                inventory_type: 11,
+                ..Default::default()
+            },
+        );
+    }
+    s.run(
+        r##"
+        local a = CreateFrame("Button", "Slot"); a:SetPoint("LEFT", 0, 0); a:SetWidth(10); a:SetHeight(10)
+        CreateFrame("GameTooltip", "Shop")
+        local link = "|cff1eff00|Hitem:7002:0:0:0|h[New Loop]|h|r"
+        local function compare(offset)
+            Shop:SetOwner(Slot, "ANCHOR_RIGHT")
+            Shop:ClearLines()
+            if Shop:SetHyperlinkCompareItem(link, offset) == nil then return nil end
+            return ShopTextLeft2:GetText()
+        end
+        for _, case in ipairs({
+            { 1, "Old Loop" }, { "0x2", "Older Loop" }, { 2 ^ 32 + 1, "Old Loop" },
+            { 2 ^ 32 + 2, "Older Loop" }, { -2 ^ 32 + 1, "Old Loop" }, { 1.9, "Old Loop" },
+        }) do
+            assert(compare(case[1]) == case[2], tostring(case[1]))
+        end
+        for _, offset in ipairs({ 2 ^ 32 + 3, 3, 0 / 0, 0, 2 ^ 63, 2 ^ 32 + 4 }) do
+            assert(compare(offset) == nil, tostring(offset))
+        end
+    "##,
+    )
+    .unwrap();
+    assert!(s.take_errors().is_empty());
+}

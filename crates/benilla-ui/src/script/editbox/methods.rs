@@ -150,8 +150,9 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         )?,
     )?;
 
-    // SetCursorPosition(position) (`0x9769a0` → `0x963350`): a number or raise, truncated, a
-    // negative to 0 and past the end to the length, raising the caret dirty bit.
+    // SetCursorPosition(position) (`0x9769a0` → `0x963350`): a number or raise, through `_ftol2`
+    // (`0x9769e5`), a negative to 0 and past the end to the length, raising the caret dirty bit.
+    // NaN or a number past the i32 range is `0x8000_0000`, a negative, so 0.
     m.set(
         "SetCursorPosition",
         lua.create_function(|lua, (this, position): (Table, Value)| {
@@ -161,7 +162,8 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 ));
             };
             with_editbox(lua, &this, |eb| {
-                eb.cursor = (n as i64).clamp(0, eb.text.len() as i64) as usize;
+                eb.cursor = usize::try_from(crate::script::binding_abi::ftol(n))
+                    .map_or(0, |p| p.min(eb.text.len()));
                 eb.dirty |= EditBoxState::DIRTY_CURSOR;
             })
         })?,
@@ -187,7 +189,7 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
         // `GetMaxLetters` reads the field `SetMaxLetters` writes.
         "GetMaxLetters",
         lua.create_function(|lua, this: Table| {
-            with_editbox(lua, &this, |eb| eb.max_letters as i64)
+            with_editbox(lua, &this, |eb| i64::from(eb.max_letters))
         })?,
     )?;
     m.set(
@@ -228,9 +230,10 @@ pub(in crate::script) fn install(lua: &Lua) -> mlua::Result<()> {
                 ));
             }
             let n = crate::script::binding_abi::coerced_number(lua, args.first().cloned());
-            // Truncated toward zero like `__ftol`; the reference stores a negative as is, but its
-            // trim only acts above 0, so the clamp changes nothing.
-            with_editbox(lua, &this, |eb| eb.max_letters = (n as i64).max(0) as usize)
+            // `_ftol2` (`0x97663b`) stored as it is (`0x976640`): a negative, NaN or a number past
+            // the i32 range stays negative, which `GetMaxLetters` answers and the trim skips.
+            let n = crate::script::binding_abi::ftol(n);
+            with_editbox(lua, &this, |eb| eb.max_letters = n)
         })?,
     )?;
     // The sent-line history (`historyLines`): `ChatEdit_AddHistory` pushes each line, Up and Down

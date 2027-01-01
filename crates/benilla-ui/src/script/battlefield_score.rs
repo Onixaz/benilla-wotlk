@@ -435,12 +435,14 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
-    // Stores a filter of -1, 0 or 1 and runs the rebuild (`0x54c120`); a non-number stores -1.
+    // Stores a filter of -1, 0 or 1 and runs the rebuild (`0x54c120`); a non-number stores -1. A
+    // number goes through `_ftol2` (`0x54c145`), so NaN or one past the i32 range is
+    // `0x8000_0000`, which changes nothing.
     g.set(
         "SetBattlefieldScoreFaction",
         lua.create_function(|lua, faction: Option<Value>| {
             let f = match faction.and_then(|v| lua.coerce_number(v).ok().flatten()) {
-                Some(n) => n as i64 as i32,
+                Some(n) => super::binding_abi::ftol(n),
                 None => -1,
             };
             if f != -1 && !(0..2).contains(&f) {
@@ -683,6 +685,38 @@ mod tests {
                 1
             );
             assert_eq!(names(s), "Bee,Cee,Aye", "the filtered team first");
+        });
+    }
+
+    /// The filter is `_ftol2` (`0x54c145`): only -1, 0 and 1 store, so NaN and every number past
+    /// the i32 range (`0x8000_0000`) leave the filter as it was, where a 64-bit truncation stored
+    /// 2^32 - 1 as -1 and 2^32 + 1 as 1.
+    #[test]
+    fn the_faction_filter_takes_12340s_ftol() {
+        let mut s = UiScript::new().unwrap();
+        let mut view = view();
+        s.with_live(&mut view, |s| {
+            s.set_battlefield_log(log());
+            s.rebuild_battlefield_scores();
+            let count = |s: &UiScript, arg: &str| {
+                s.run(&format!("SetBattlefieldScoreFaction({arg})"))
+                    .unwrap();
+                s.eval::<i64>("return GetNumBattlefieldScores()").unwrap()
+            };
+            for (arg, want) in [
+                ("0", 1),
+                ("2 ^ 32 - 1", 1),
+                ("2 ^ 32 + 1", 1),
+                ("-2 ^ 32", 1),
+                ("0 / 0", 1),
+                ("1.9", 2),
+                ("2 ^ 31", 2),
+                ("-1", 3),
+                ("'0x1'", 2),
+                ("nil", 3),
+            ] {
+                assert_eq!(count(s, arg), want, "SetBattlefieldScoreFaction({arg})");
+            }
         });
     }
 
