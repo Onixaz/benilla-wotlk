@@ -25,6 +25,8 @@ pub(crate) mod learn_place;
 mod mods;
 pub(crate) mod multicast;
 pub(crate) mod net;
+#[cfg(test)]
+mod power_cost_tests;
 mod range_check;
 mod range_units;
 mod rank_pick;
