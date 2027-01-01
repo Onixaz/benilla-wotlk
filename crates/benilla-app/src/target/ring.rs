@@ -250,12 +250,10 @@ fn ring_step(
 ) {
     let (approach, time, mut move_ring) = walk;
     // A group member out of view keeps the selection by guid, ahead of the teardown clear below.
-    roster.follow(
-        &mut selection,
-        Some(&*targets.2),
-        |e| targets.0.contains(e),
-        &seam.net,
-    );
+    if roster.follow(&mut selection, Some(&*targets.2), |e| targets.0.contains(e)) {
+        clear(&mut selection, &mut seam, !engaged.is_empty(), &mut signals);
+        signals.flush(&mut seam.ecs);
+    }
     update_move_ring(
         approach.as_deref(),
         &time,
@@ -2302,6 +2300,47 @@ mod tests {
                     .any(|c| matches!(c, ClientCommand::SetSelection { guid: 0 })),
                 "the server is told at the teardown: {sent:?}"
             );
+        }
+
+        /// A target a packet clears calls the possessed unit off inside the handler (`0x5242c4`),
+        /// ahead of the selection's send.
+        #[test]
+        fn a_packets_clear_calls_the_possessed_unit_off_in_its_handler() {
+            let (mut app, mob, rx) = client_with_selected_mob();
+            let world = app.world_mut();
+            world.resource_mut::<crate::net::SelfGuid>().0 = Some(ME);
+            {
+                let mut bar = world.resource_mut::<crate::ui_pet::PetBar>();
+                bar.spells.pet_guid = MOB;
+                bar.attacking = true;
+            }
+            const CHARMEDBY: u16 = benilla_protocol::field::FIELD_UNIT_CHARMEDBY;
+            let possessed = ObjectFields::from_pairs(&[
+                (CHARMEDBY, ME as u32),
+                (CHARMEDBY + 1, 0),
+                (
+                    FIELD_UNIT_FLAGS,
+                    crate::target::relations::UNIT_FLAG_POSSESSED,
+                ),
+            ]);
+            world.entity_mut(mob).insert((
+                ObjectStore(possessed.into_created(ObjectType::Unit)),
+                crate::net::ActiveMover,
+            ));
+            rx.try_iter().count();
+            crate::net::handlers::dispatch(world, vec![SessionEvent::ClearTarget { guid: MOB }]);
+            let sent: Vec<_> = rx.try_iter().collect();
+            assert!(
+                matches!(
+                    sent.as_slice(),
+                    [
+                        ClientCommand::PetStopAttack { pet_guid: MOB },
+                        ClientCommand::SetSelection { guid: 0 }
+                    ]
+                ),
+                "{sent:?}"
+            );
+            assert!(!world.resource::<crate::ui_pet::PetBar>().attacking);
         }
 
         #[test]

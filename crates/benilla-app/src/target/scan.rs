@@ -867,11 +867,9 @@ pub(super) fn commit_at(
     selection.guid = Some(guid);
     // The melee test (`0x524efc` -> `0x5140e0`), read ahead of the clear (`0x524f2b`).
     let melee = seam.in_melee(engaged);
-    // The clear's combat-mode teardown runs for any held target, attacking or not (`0x5241d4`,
-    // `0x5242b4`): its stop gates itself (`0x6e167c`-`0x6e168c`), and the auto-ranged mode ends.
+    // The clear runs for a held target alone (`0x5241d4`), ahead of the new one's send.
     if had_old {
-        // The real StopAttack, which also un-queues a next-swing strike.
-        seam.stop(engaged, sink);
+        seam.clear_old_target(engaged, sink);
     }
     let _ = seam.net.0.send(ClientCommand::SetSelection { guid });
     // Run at once, the rest sees this selection; the attack check is the caller's `new_attackable`,
@@ -1742,9 +1740,71 @@ mod tests {
                 ClientCommand::SetSelection { .. } => "select",
                 ClientCommand::AttackStop => "stop",
                 ClientCommand::AttackSwing { .. } => "swing",
+                ClientCommand::PetStopAttack { .. } => "pet stop",
                 _ => "other",
             })
             .collect()
+    }
+
+    /// The bar's pet attacking, `possessed` or only ours, and the body we move.
+    fn pet_attacks(world: &mut World, possessed: bool) {
+        const ME: u64 = 1;
+        const CHARMEDBY: u16 = benilla_protocol::field::FIELD_UNIT_CHARMEDBY;
+        let mut pairs = vec![(CHARMEDBY, ME as u32), (CHARMEDBY + 1, 0)];
+        if possessed {
+            pairs.push((
+                benilla_protocol::field::FIELD_UNIT_FLAGS,
+                super::super::relations::UNIT_FLAG_POSSESSED,
+            ));
+        }
+        world.insert_resource(crate::net::SelfGuid(Some(ME)));
+        world.insert_resource(crate::ui_pet::PetBar {
+            spells: benilla_protocol::messages::PetSpells {
+                pet_guid: 0xF14,
+                ..Default::default()
+            },
+            attacking: true,
+            ..Default::default()
+        });
+        world.spawn((
+            ObjectStore(benilla_protocol::ObjectFields::from_pairs(&pairs)),
+            crate::net::ActiveMover,
+        ));
+    }
+
+    /// The old target's clear (`0x5241b0`): the attack stop (`0x5242b4`), the possessed unit's
+    /// (`0x5242c4`), then the selection's send; a first select clears nothing, and a target changed
+    /// and changed back is cleared both times.
+    #[test]
+    fn the_old_targets_clear_calls_a_possessed_unit_off_ahead_of_the_send() {
+        let (mut world, rx) = commit_world();
+        pet_attacks(&mut world, true);
+        go(&mut world, 0xA, false, Some(1), true);
+        assert_eq!(wire(&rx), ["select"]);
+        go(&mut world, 0xB, true, Some(1), true);
+        assert_eq!(wire(&rx), ["stop", "pet stop", "select", "swing"]);
+        world.resource_mut::<crate::ui_pet::PetBar>().attacking = true;
+        go(&mut world, 0xA, true, Some(1), true);
+        assert_eq!(
+            wire(&rx),
+            ["stop", "pet stop", "select", "swing"],
+            "changed back"
+        );
+        // The latch is down: a second clear calls nothing off (`0x5d4650`).
+        go(&mut world, 0xB, true, Some(1), true);
+        assert_eq!(wire(&rx), ["stop", "select", "swing"]);
+    }
+
+    /// A hunter's pet in combat keeps fighting when the player changes the target: the clear stops
+    /// a possessed unit alone (`0x5242c2`).
+    #[test]
+    fn a_target_change_leaves_an_ordinary_pet_fighting() {
+        let (mut world, rx) = commit_world();
+        pet_attacks(&mut world, false);
+        go(&mut world, 0xA, false, Some(1), true);
+        go(&mut world, 0xB, false, Some(1), true);
+        assert_eq!(wire(&rx), ["select", "select"]);
+        assert!(world.resource::<crate::ui_pet::PetBar>().attacking);
     }
 
     /// The auto-ranged mode's bit (`0x6e4b3f`) is half the setter's melee test (`0x5140e0`): with

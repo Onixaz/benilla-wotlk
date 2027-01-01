@@ -1398,7 +1398,7 @@ pub(crate) fn pet_press(
     ) -> crate::ui_pet::PetCast,
 ) -> crate::ui_pet::PetCast {
     let at = |press: &crate::ui_pet::PetPress| {
-        let bar = press.bar.as_ref();
+        let bar = press.bar();
         (bar.bar_signals, bar.cooldowns.generation)
     };
     let (signals, generation) = at(press);

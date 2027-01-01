@@ -523,6 +523,8 @@ pub(crate) struct AttackSeam<'w, 's> {
     pub(crate) last_enemy: Option<ResMut<'w, crate::target::LastEnemy>>,
     /// `TargetLastFriend`'s memory (`[0xbd07c8]`), stamped inside the setter (`0x524e03`).
     pub(crate) last_friend: Option<ResMut<'w, crate::target::LastFriend>>,
+    /// The pet bar the old target's clear stops a possessed unit through (`0x5242c4`).
+    pub(crate) pet: crate::ui_pet::ClearedPet<'w, 's>,
 }
 
 impl AttackSeam<'_, '_> {
@@ -545,6 +547,19 @@ impl AttackSeam<'_, '_> {
                 sink,
             );
         }
+    }
+
+    /// The old target's clear past its loot (`0x5241b0`): the combat-mode teardown, for any held
+    /// target, attacking or not (`0x5242b4`; its stop gates itself, `0x6e167c`-`0x6e168c`, and the
+    /// auto-ranged mode ends), the real StopAttack, which also un-queues a next-swing strike; then
+    /// the possessed unit called off (`0x5242c4`).
+    pub(crate) fn clear_old_target(
+        &mut self,
+        engaged: bool,
+        sink: &mut dyn crate::ui_action::signals::SignalSink,
+    ) {
+        self.stop(engaged, sink);
+        self.pet.stop(&self.net);
     }
 
     /// Whether a new target stops the attack instead of swinging on (`0x524f59`).

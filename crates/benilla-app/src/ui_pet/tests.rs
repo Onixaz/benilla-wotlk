@@ -461,71 +461,9 @@ fn a_refused_attack_sends_only_while_the_latch_is_up() {
     assert_ne!(bar.bar_signals, before);
 }
 
-/// A selection move with our attacking pet out: `bar` attacking, `possessed` a moved unit we possess; the selection moves from 7 to 9 and then drops.
-fn target_moves_with(possessed: bool) -> (bool, Vec<ClientCommand>) {
-    use super::press_tests::{owned_pet_with, FLAGS, ME};
-    let (tx, rx) = crossbeam_channel::unbounded();
-    let mut app = bevy::prelude::App::new();
-    app.insert_resource(NetCommands(tx))
-        .insert_resource(crate::net::SelfGuid(Some(ME)))
-        .insert_resource(crate::target::Selection {
-            guid: Some(7),
-            ..Default::default()
-        })
-        .insert_resource(PetBar {
-            spells: PetSpells {
-                pet_guid: 0xF14,
-                ..Default::default()
-            },
-            attacking: true,
-            ..Default::default()
-        })
-        .add_systems(bevy::prelude::Update, pet_stop_on_old_target_clear);
-    let flags = if possessed { UNIT_FLAG_POSSESSED } else { 0 };
-    app.world_mut().spawn((
-        owned_pet_with(&[(FLAGS, flags | 0x800)]),
-        crate::net::ActiveMover,
-    ));
-    app.update();
-    app.world_mut()
-        .resource_mut::<crate::target::Selection>()
-        .guid = Some(9);
-    app.update();
-    app.world_mut()
-        .resource_mut::<crate::target::Selection>()
-        .guid = None;
-    app.update();
-    (
-        app.world().resource::<PetBar>().attacking,
-        rx.try_iter().collect(),
-    )
-}
-
-/// A hunter's pet in combat keeps fighting when the player changes or drops the target: the clear runs only with a possessed unit (`0x5242c2`).
+/// `PetStopAttack` sends and lowers the latch once.
 #[test]
-fn a_target_change_leaves_an_ordinary_pet_fighting() {
-    let (attacking, sent) = target_moves_with(false);
-    assert!(attacking, "the pet's attack stays up");
-    assert!(sent.is_empty(), "no stop is sent: {sent:?}");
-}
-
-/// With a possessed unit, the first replace calls it off once (`0x5242c4`).
-#[test]
-fn a_target_change_calls_a_possessed_unit_off() {
-    let (attacking, sent) = target_moves_with(true);
-    assert!(!attacking);
-    assert!(
-        matches!(
-            sent.as_slice(),
-            [ClientCommand::PetStopAttack { pet_guid: 0xF14 }]
-        ),
-        "{sent:?}"
-    );
-}
-
-/// The old-target clear's `PetStopAttack`.
-#[test]
-fn touching_your_target_calls_the_pet_off() {
+fn a_pet_stop_sends_while_the_latch_is_up() {
     let (tx, rx) = crossbeam_channel::unbounded();
     let commands = NetCommands(tx);
     let mut bar = PetBar {
@@ -536,14 +474,6 @@ fn touching_your_target_calls_the_pet_off() {
         attacking: true,
         ..Default::default()
     };
-
-    // Selecting from nothing is not a clear.
-    assert!(!old_target_cleared(None, Some(7)));
-    // Replacing a selection is, and so is dropping it.
-    assert!(old_target_cleared(Some(7), Some(9)));
-    assert!(old_target_cleared(Some(7), None));
-    // A re-select never reaches the clear.
-    assert!(!old_target_cleared(Some(7), Some(7)));
 
     assert!(stop_pet_attack(&mut bar, &commands));
     assert!(!bar.attacking, "the latch is down");

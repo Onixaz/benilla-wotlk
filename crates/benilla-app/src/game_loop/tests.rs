@@ -234,7 +234,6 @@ const CENSUS: &[(&str, &str)] = &[
     ("benilla_app::sound::toggle_mute", "Input"),
     ("benilla_app::debug_panel::", "Input"),
     ("benilla_app::ui_chat::", "Input"),
-    ("benilla_app::ui_pet::", "Input"),
     ("benilla_app::ui_tradeskill::", "Input"),
     // The window's minimize and restore, its own message there (`0x690319`).
     ("benilla_app::video::watch_minimized", "Input"),

@@ -2646,9 +2646,10 @@ pub(super) fn deselect(
     clear(selection, seam, engaged, sink);
 }
 
-/// Drop the target and send `CMSG_SET_SELECTION` 0 (a no-op with none): the teardown with its send,
-/// which a despawn and a dead unit's loot close reach without the selection set, so the last-target
-/// pair is left. When `engaged`, melee stops too. Weapons stay drawn.
+/// Drop the target (`0x5241b0`, argument 1; a no-op with none): its teardown, then the send of
+/// `CMSG_SET_SELECTION` 0, which a despawn and a dead unit's loot close reach without
+/// the selection set, so the last-target pair is left. When `engaged`, melee stops too. Weapons
+/// stay drawn.
 pub(super) fn clear(
     selection: &mut Selection,
     seam: &mut crate::creature_anim::AttackSeam,
@@ -2658,12 +2659,10 @@ pub(super) fn clear(
     // Keyed on the guid: a group member's selection may hold no entity (`0x5241b0`).
     selection.target = None;
     if let Some(old) = selection.guid.take() {
-        // The teardown closes the old target's loot before its own send, its raises into `sink`.
+        // The teardown closes the old target's loot first, its raises into `sink`.
         seam.close_loot_on(old, sink);
+        seam.clear_old_target(engaged, sink);
         let _ = seam.net.0.send(ClientCommand::SetSelection { guid: 0 });
-        // The clear's combat-mode teardown (`0x5242b4`), the real StopAttack, which also
-        // un-queues a pending on-next-swing strike.
-        seam.stop(engaged, sink);
     }
 }
 
