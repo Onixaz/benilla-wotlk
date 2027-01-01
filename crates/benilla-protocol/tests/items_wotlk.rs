@@ -96,6 +96,7 @@ fn starting_pants_decode_whole() {
         Some(Box::new(ItemInfo {
             class: 4,
             subclass: 1,
+            sound_override_subclass: -1,
             name: "Rugged Trapper's Pants".into(),
             display_info_id: 9975,
             quality: 0,

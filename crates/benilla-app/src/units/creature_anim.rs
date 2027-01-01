@@ -58,6 +58,9 @@ pub(crate) struct Wielded {
     /// Each held slot's `Material` (main, off, ranged), the draw/stow sound's only key; off the
     /// wire, since the weapon class does not determine it.
     pub(crate) materials: [u8; 3],
+    /// Each melee hand's sound override (main, off): the weapon subclass its hit and clang sound
+    /// as (`0x4d068a`, `0x4d056a`), `None` for its own.
+    pub(crate) sound_override: [Option<u8>; 2],
     /// `UNIT_FIELD_FLAGS & UNIT_FLAG_DISARMED`, replicated for every unit; the reference reads it
     /// inside the weapon getter (`[[unit+0x110]+0xa0] & 0x200000`), for creatures as for players.
     pub(crate) disarmed: bool,

@@ -158,6 +158,8 @@ pub(crate) struct HeldTemplate {
     pub(crate) sheath: u32,
     pub(crate) class: u32,
     pub(crate) subclass: u32,
+    /// The sound override as the held record packs it: a byte, -1 as 0xff (`0x6e05ae`).
+    pub(crate) sound_override: u8,
     /// `Material.dbc` id (1 metal, 2 wood, 5 chain, 6 plate, 7 cloth, 8 leather, 0 undefined), the
     /// only input to the draw/stow sound (`0x4d07b0`).
     pub(crate) material: u32,
@@ -747,6 +749,7 @@ impl Items {
             sheath: i.sheath,
             class: i.class,
             subclass: i.subclass,
+            sound_override: i.sound_override_subclass as u8,
             material: i.material,
         })
     }
@@ -951,6 +954,7 @@ pub(crate) fn test_template(name: &str) -> ItemInfo {
     ItemInfo {
         class: 0,
         subclass: 0,
+        sound_override_subclass: -1,
         name: name.into(),
         display_info_id: 1,
         quality: 1,

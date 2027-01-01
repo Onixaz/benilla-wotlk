@@ -1596,6 +1596,7 @@ mod tests {
             Some(benilla_protocol::messages::ItemInfo {
                 class: 4,
                 subclass: 6,
+                sound_override_subclass: -1,
                 name: "Chipped Buckler".into(),
                 display_info_id: 18730,
                 quality: 1,
