@@ -64,7 +64,7 @@ pub struct WorldPick<'w, 's> {
     objects: Query<'w, 's, &'static WorldObject>,
     /// The retained static pass; `None` when `WOW_STATIC_GX=0` keeps every placement on the entity
     /// path. The static merge's blobs are entities and answer through [`PickBlob`].
-    gx: Option<Res<'w, crate::static_gx::StaticGx>>,
+    gx: Option<Res<'w, crate::static_gx::StaticGxHandle>>,
 }
 
 impl WorldPick<'_, '_> {
@@ -140,7 +140,7 @@ pub struct DoodadOccluders<'w, 's> {
             Option<&'static bevy::camera::primitives::Aabb>,
         ),
     >,
-    gx: Option<Res<'w, crate::static_gx::StaticGx>>,
+    gx: Option<Res<'w, crate::static_gx::StaticGxHandle>>,
 }
 
 impl DoodadOccluders<'_, '_> {

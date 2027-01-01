@@ -1,0 +1,44 @@
+//! The partner live probe (`WOW_PROBE=partner`): a second client that accepts every group
+//! invite and duel challenge, so the party and duel surfaces can be exercised with it as the
+//! other player. It never swings, so an unstruck duel times out; the switches are
+//! `docs/CONTRIBUTING.md`, "Running it unattended".
+
+use bevy::prelude::*;
+
+use crate::windows::party::GroupState;
+use benilla_session::net::SelfPlayer;
+
+pub(crate) struct ProbePartnerPlugin;
+
+impl Plugin for ProbePartnerPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, partner_probe.in_set(crate::game_loop::Probe::Act));
+    }
+}
+
+/// Accept a pending invite the frame it lands; taking `pending_invite` keeps the invite popup
+/// from arming, and a racing `DeclineGroup` is a no-op once grouped (`GroupHandler.cpp:200`).
+fn partner_probe(
+    self_player: Query<(), With<SelfPlayer>>,
+    mut group: ResMut<GroupState>,
+    mut duel: ResMut<crate::windows::duel::DuelState>,
+    net: Res<benilla_session::net::NetCommands>,
+) {
+    if self_player.is_empty() {
+        return;
+    }
+    if let Some(inviter) = group.pending_invite.take() {
+        info!("partner probe: accepting {inviter}'s group invite");
+        let _ = net
+            .0
+            .send(benilla_session::net::ClientCommand::GroupAccept { roles: 0 });
+    }
+    // Accept the stored challenge the frame it lands.
+    let arbiter = duel.arbiter;
+    if let Some(challenger) = duel.take_challenger() {
+        info!("partner probe: accepting duel from {challenger:#018x} (arbiter {arbiter:#018x})");
+        let _ = net
+            .0
+            .send(benilla_session::net::ClientCommand::DuelAccepted { arbiter });
+    }
+}

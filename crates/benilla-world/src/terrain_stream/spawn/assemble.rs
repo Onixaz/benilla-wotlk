@@ -118,7 +118,7 @@ pub fn spawn_model_entities(
     // The retained-pass collector and site on the world-static lanes; `None` on a mover and on a
     // prop without an instance entity.
     mut staticgx: Option<(
-        &mut crate::static_gx::StaticGx,
+        &mut crate::static_gx::StaticGxHandle,
         crate::static_gx::GxSite<'_>,
     )>,
     mode: SpawnMode<'_>,
@@ -1144,7 +1144,50 @@ mod tests {
                         usage: wgpu::BufferUsages::STORAGE,
                         mapped_at_creation: false,
                     }));
-                    let mut gx = crate::static_gx::StaticGx::default();
+                    struct AcceptAllGx;
+                    impl crate::interact::PickSource for AcceptAllGx {
+                        fn cast_objects(
+                            &self,
+                            _: Ray3d,
+                            _: bool,
+                            _: &mut Vec<(
+                                std::sync::Arc<crate::interact::WorldObject>,
+                                crate::interact::RayHit,
+                            )>,
+                        ) {
+                        }
+                    }
+                    impl crate::static_gx::StaticGxPass for AcceptAllGx {
+                        fn as_any(&self) -> &dyn std::any::Any {
+                            self
+                        }
+                        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                            self
+                        }
+                        fn divert(&mut self, _: crate::static_gx::GxBatch<'_>) -> bool {
+                            true
+                        }
+                        fn tally_prop_declined(&mut self, _: bool) {}
+                        fn undrawn_regions(&self) -> usize {
+                            0
+                        }
+                        fn release_owner(&mut self, _: (i32, i32)) {}
+                        fn flush_now(&mut self) {}
+                        fn clear(&mut self) {}
+                        fn has_wmo_region(&self, _: Entity) -> bool {
+                            false
+                        }
+                        fn cast_doodad_occluders(&self, _: Ray3d, _: f32) -> Option<f32> {
+                            None
+                        }
+                        fn wmo_census(&self) -> (usize, usize, usize) {
+                            (0, 0, 0)
+                        }
+                        fn draw_census(&self) -> (usize, usize, usize) {
+                            (0, 0, 0)
+                        }
+                    }
+                    let mut gx = crate::static_gx::StaticGxHandle(Box::new(AcceptAllGx));
                     let mut fade = crate::particles::EmitterFade::sphere(1.0, Vec3::ZERO);
                     fade.no_fade = no_fade;
                     fade.room = hosted.as_ref().map(|(room, _)| room.clone());
@@ -1162,7 +1205,12 @@ mod tests {
                             billboard: None,
                         },
                         Transform::IDENTITY,
-                        &crate::static_gx::testkit::object(7),
+                        &std::sync::Arc::new(crate::interact::WorldObject {
+                            kind: crate::model_render::ModelKind::Doodad,
+                            label: "World\\test\\fence.m2".into(),
+                            id: 7,
+                            detail: String::new(),
+                        }),
                         ShadeSel::Matte,
                         None,
                         Some(&fade),

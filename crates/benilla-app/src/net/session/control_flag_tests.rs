@@ -89,21 +89,21 @@ fn far_sight_through_a_held_subject_takes_full_control() {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .init_resource::<ControlFlag>()
-        .init_resource::<crate::auto_combat::CombatModeFlags>()
+        .init_resource::<crate::spell::auto_combat::CombatModeFlags>()
         .insert_resource(SelfGuid(Some(ME)));
     // The engage's combat-mode teardown (`0x6e29c9`) runs on the seam.
     let (tx, _rx) = crossbeam_channel::unbounded();
-    app.insert_resource(crate::net::NetCommands(tx))
+    app.insert_resource(benilla_session::net::NetCommands(tx))
         .init_resource::<crate::spell::QueuedMeleeSpell>()
         .init_resource::<crate::spell::AutoRepeatActive>()
-        .init_resource::<crate::ui_loot::LootState>()
-        .init_resource::<crate::ui_loot::LootLatch>()
-        .init_resource::<crate::ui_script::live::UiEvents>()
-        .add_message::<crate::creature_anim::SheathRequest>();
+        .init_resource::<crate::windows::loot::LootState>()
+        .init_resource::<crate::windows::loot::LootLatch>()
+        .init_resource::<crate::ui_host::script::live::UiEvents>()
+        .add_message::<crate::units::creature_anim::SheathRequest>();
     let me = app
         .world_mut()
         .spawn((
-            crate::net::SelfPlayer,
+            benilla_session::net::SelfPlayer,
             ObjectStore(benilla_protocol::ObjectFields::from_pairs(&[
                 (benilla_protocol::field::FIELD_OBJECT_TYPE, 0x19),
                 (benilla_protocol::field::FIELD_UNIT_HEALTH, 100),
@@ -122,7 +122,7 @@ fn far_sight_through_a_held_subject_takes_full_control() {
         ]));
     };
     let ask = |app: &mut App| {
-        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.eval::<String>("return tostring(HasFullControl())")
                 .unwrap()
         })
@@ -131,17 +131,17 @@ fn far_sight_through_a_held_subject_takes_full_control() {
 
     assert_eq!(ask(&mut app), "1");
     look(&mut app, EYE);
-    crate::far_sight::switch_view(app.world_mut(), true);
+    crate::player::far_sight::switch_view(app.world_mut(), true);
     assert_eq!(ask(&mut app), "1", "a subject not held sets no bit");
     app.world_mut()
         .resource_mut::<GuidIndex>()
         .0
         .insert(EYE, eye);
-    crate::far_sight::switch_view(app.world_mut(), true);
+    crate::player::far_sight::switch_view(app.world_mut(), true);
     assert_eq!(ask(&mut app), "nil");
-    crate::far_sight::release_if_engaged(app.world_mut());
+    crate::player::far_sight::release_if_engaged(app.world_mut());
     assert_eq!(ask(&mut app), "1", "the immediate clear ends it");
-    crate::far_sight::switch_view(app.world_mut(), true);
+    crate::player::far_sight::switch_view(app.world_mut(), true);
     assert_eq!(ask(&mut app), "nil", "a fresh engage looks again");
 }
 
@@ -256,7 +256,10 @@ fn a_far_sight_focus_engages_as_it_is_created() {
             world,
             vec![create(ME, EntityKind::Player, ObjectType::Player, &me)],
         );
-        assert!(!crate::far_sight::engaged(world), "{case}: nothing held");
+        assert!(
+            !crate::player::far_sight::engaged(world),
+            "{case}: nothing held"
+        );
         let focus = [
             (FIELD_OBJECT_TYPE, 0x41),
             (FIELD_DYNAMICOBJECT_CASTER, caster as u32),
@@ -267,7 +270,7 @@ fn a_far_sight_focus_engages_as_it_is_created() {
             world,
             vec![create(FOCUS, EntityKind::DynamicObject, object, &focus)],
         );
-        assert_eq!(crate::far_sight::engaged(world), engages, "{case}");
+        assert_eq!(crate::player::far_sight::engaged(world), engages, "{case}");
     }
 }
 
@@ -311,7 +314,7 @@ fn the_far_sight_watch_votes_for_held_subjects_only() {
     let mut app = crate::game_plugins::schedule_tests::headless_client();
     app.insert_non_send_resource(UiScript::new().unwrap());
     let (tx, rx) = crossbeam_channel::unbounded();
-    app.insert_resource(crate::net::NetCommands(tx));
+    app.insert_resource(benilla_session::net::NetCommands(tx));
     let world = app.world_mut();
     world.resource_mut::<SelfGuid>().0 = Some(ME);
     let me = [(FIELD_OBJECT_TYPE, 0x19), (FIELD_UNIT_HEALTH, 100)];
@@ -323,7 +326,7 @@ fn the_far_sight_watch_votes_for_held_subjects_only() {
         dispatch(world, events);
         rx.try_iter()
             .filter_map(|c| match c {
-                crate::net::ClientCommand::FarSight { engage } => Some(engage),
+                benilla_session::net::ClientCommand::FarSight { engage } => Some(engage),
                 _ => None,
             })
             .collect()
@@ -334,13 +337,13 @@ fn the_far_sight_watch_votes_for_held_subjects_only() {
     assert_eq!(votes(world, vec![names(0)]), none, "cleared, bit clear");
     assert_eq!(votes(world, vec![names(EYE)]), [true], "held");
     assert_eq!(votes(world, vec![names(UNHELD)]), none, "unheld, bit set");
-    assert!(crate::far_sight::engaged(world), "the bit stays");
+    assert!(crate::player::far_sight::engaged(world), "the bit stays");
     assert_eq!(votes(world, vec![names(0)]), [false], "cleared");
     assert_eq!(votes(world, vec![names(OTHER)]), [true], "held again");
     dispatch(world, vec![SessionEvent::ObjectDestroyed(OTHER)]);
-    crate::far_sight::world_update_leg(world);
+    crate::player::far_sight::world_update_leg(world);
     assert_eq!(votes(world, vec![]), none, "the named subject gone");
-    assert!(crate::far_sight::engaged(world), "the bit stays");
+    assert!(crate::player::far_sight::engaged(world), "the bit stays");
 }
 
 /// A game start gives control back (`0x52b8a0`), so a session that ended with control lost fires
@@ -364,7 +367,7 @@ fn a_game_start_regains_control_silently() {
     app.insert_non_send_resource(script);
     let world = app.world_mut();
     world.resource_mut::<ControlFlag>().0 = false;
-    crate::ui_script::initialize_game(world);
+    crate::ui_host::script::initialize_game(world);
     dispatch(
         world,
         vec![
@@ -447,7 +450,7 @@ fn control_loss_clears_cursor_before_event_and_gates_verbs() {
     // While control is lost, SplitContainerItem / PickupInventoryItem / PickupPetAction /
     // PutItemInBackpack / PutItemInBag refuse.
     let gated: (bool, bool, bool, bool, bool) =
-        crate::ui_script::live::with_live_world(app.world_mut(), |s| {
+        crate::ui_host::script::live::with_live_world(app.world_mut(), |s| {
             s.eval(
                 "return SplitContainerItem(0, 1, 1) == false, \
                         PickupInventoryItem(1) == false, \

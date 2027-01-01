@@ -603,6 +603,30 @@ fn arg_name(n: usize) -> std::borrow::Cow<'static, str> {
     }
 }
 
+/// Fire `OnValueChanged` when `changed` carries a new value, a Slider's slot `+0x330` and a StatusBar's
+/// `+0x32c`, outside any model borrow; errors are recorded in [`Model::errors`].
+pub(super) fn fire_value_changed(
+    lua: &Lua,
+    this: &Table,
+    changed: Option<f32>,
+) -> mlua::Result<()> {
+    let Some(value) = changed else { return Ok(()) };
+    let id = {
+        let h = crate::script::object::frame_handle_of(lua, this)?;
+        let mut model = crate::script::model_mut_of(lua);
+        model.frame_id(h)
+    };
+    if let Err(e) = fire_widget_handler(
+        lua,
+        id,
+        "OnValueChanged",
+        vec![Value::Number(f64::from(value))],
+    ) {
+        crate::script::model_mut_of(lua).record_lua_error(&e);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod script_parameters_tests {
     use super::script_parameters as p;

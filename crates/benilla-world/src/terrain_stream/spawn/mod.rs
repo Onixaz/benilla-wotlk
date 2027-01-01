@@ -54,7 +54,7 @@ type SpawnTables<'w, 's> = (
     ResMut<'w, ModelForms>,
     ResMut<'w, StaticMerge>,
     // `None` only under `WOW_STATIC_GX=0`, when the retained pass is not armed.
-    Option<ResMut<'w, crate::static_gx::StaticGx>>,
+    Option<ResMut<'w, crate::static_gx::StaticGxHandle>>,
     // The eye the dormant placements wake and sleep by, and where they were last judged from.
     Query<'w, 's, &'static GlobalTransform, With<crate::view::WorldCamera>>,
     Local<'s, Option<Vec3>>,
@@ -637,9 +637,7 @@ pub(super) fn spawn_loaded_placements(
                     // only through a portal window. The tag is unconditional; the camera's own
                     // building is exempted per frame from `CameraInteriorClaim`.
                     for e in &ents {
-                        commands
-                            .entity(*e)
-                            .insert(crate::exterior_cull::ExteriorScene);
+                        commands.entity(*e).insert(crate::wmo_portal::ExteriorScene);
                     }
                     // Tie each group's submeshes (`by_batch` is index-parallel with them) to the
                     // instance. A building the flood cannot narrow keeps every group visible but still
@@ -697,9 +695,7 @@ pub(super) fn spawn_loaded_placements(
                         // unconditionally: an instance-less placement is never the camera's room,
                         // so the tag alone is right for it.
                         for &e in &ents[first..] {
-                            commands
-                                .entity(e)
-                                .insert(crate::exterior_cull::ExteriorScene);
+                            commands.entity(e).insert(crate::wmo_portal::ExteriorScene);
                         }
                         if let Some(instance) = p.portal_instance {
                             let groups: Arc<[u16]> = Arc::from([gi as u16].as_slice());

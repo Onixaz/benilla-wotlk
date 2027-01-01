@@ -5,8 +5,8 @@
 
 use bevy::prelude::*;
 
-use crate::net::{ActiveMover, FieldChanged};
 use benilla_assets::WorldAssets;
+use benilla_session::net::{ActiveMover, FieldChanged};
 use benilla_world::schedule::WorldStage;
 
 use super::kit::{play_kit_ext, KitRef, PlayExtras, Priority, SoundCategory, SoundKits};
@@ -20,7 +20,7 @@ const DISMOUNT_KIT: &str = "SpiritWolf (DONOTRENAME)";
 /// The edge stream skips creates, so streaming in unmounted is not a dismount.
 #[allow(clippy::too_many_arguments)] // a Bevy system's full input set
 fn dismount_sounds(
-    mut drops: MessageReader<crate::entities::MountDropped>,
+    mut drops: MessageReader<crate::units::entities::MountDropped>,
     mut dropped: Local<std::collections::HashSet<Entity>>,
     mut edges: MessageReader<FieldChanged>,
     poses: Query<(&Transform, Has<ActiveMover>)>,
@@ -75,7 +75,7 @@ fn dismount_sounds(
 
 /// Registration hook for [`super::SoundPlugin`].
 pub(super) fn plugin(app: &mut App) {
-    app.add_message::<crate::entities::MountDropped>()
+    app.add_message::<crate::units::entities::MountDropped>()
         .add_systems(
             PostUpdate,
             dismount_sounds
@@ -97,11 +97,11 @@ mod tests {
             let mut world = World::new();
             let chain = benilla_formats::open_chain(&data).expect("open chain");
             super::super::deviceless_rig(&mut world, chain);
-            world.init_resource::<Messages<crate::entities::MountDropped>>();
+            world.init_resource::<Messages<crate::units::entities::MountDropped>>();
             world.init_resource::<Messages<FieldChanged>>();
             let unit = world.spawn(Transform::default()).id();
             super::super::stand_off(&mut world, unit, case);
-            world.write_message(crate::entities::MountDropped {
+            world.write_message(crate::units::entities::MountDropped {
                 entity: unit,
                 display: 2404,
             });

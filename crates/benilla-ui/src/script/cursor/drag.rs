@@ -302,12 +302,13 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: Some("|cffffffff|Hitem:117|h[Tough Jerky]|h|r".into()),
             count: None,
             quality: Some(3),
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         }));
 
         s.mouse_button(100.0, 300.0, "LeftButton", true); // press inside A
@@ -350,12 +351,13 @@ mod tests {
             bar_placeable: true,
             bag: 0,
             slot: 1,
+            guid: 0,
             item_id: 117,
             texture: None,
             link: None, // no link ⇒ an empty name, not an error
             count: None,
             quality: None, // unknown quality ⇒ 0
-            equip_slots: Vec::new(),
+            equip: Default::default(),
         }));
 
         assert!(s.world_drop_click(crate::script::WorldPick::Nothing));

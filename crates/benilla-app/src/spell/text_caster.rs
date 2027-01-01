@@ -7,10 +7,8 @@ use std::collections::BTreeSet;
 use benilla_formats::{PlayerValue, SpellDisplay};
 
 use crate::items::Items;
-use crate::net::ObjectStore;
-use crate::unit_auras::UnitAuras;
-
-use super::SpellModifiers;
+use crate::units::unit_auras::UnitAuras;
+use benilla_session::net::ObjectStore;
 
 const OPERANDS: usize = PlayerValue::ALL.len();
 
@@ -153,11 +151,10 @@ pub(crate) struct TextCaster<'a> {
     /// The spell catalog, for the duration read's aura test (`0x800b51`).
     pub(crate) catalog: Option<&'a benilla_formats::SpellCatalog>,
     pub(crate) operands: &'a Operands,
-    pub(crate) mods: &'a SpellModifiers,
-    /// The view's spell level (`TokenContext::level`), the per-second cost term's.
-    pub(crate) level: &'a dyn Fn(&SpellDisplay) -> u32,
     /// The view's resolved power cost, the player's or its pet's.
     pub(crate) power_cost: &'a dyn Fn(&SpellDisplay) -> i32,
+    /// The view's resolved per-second cost (`0x7ff100`), the player's or its pet's.
+    pub(crate) power_cost_per_second: &'a dyn Fn(&SpellDisplay) -> i32,
 }
 
 impl benilla_formats::Caster for TextCaster<'_> {
@@ -178,18 +175,8 @@ impl benilla_formats::Caster for TextCaster<'_> {
         (self.power_cost)(d)
     }
 
-    /// The per-second cost lookup (`0x7ff100`): the per-second cost plus its per-level term at the
-    /// spell's level less `baseLevel`, then op 14's percentage alone when positive.
     fn power_cost_per_second(&self, d: &SpellDisplay) -> i32 {
-        let level = (self.level)(d) as i32;
-        let cost = (d.mana_per_second as i32).wrapping_add(
-            (d.mana_per_second_per_level as i32)
-                .wrapping_mul(level.wrapping_sub(d.base_level as i32)),
-        );
-        match self.mods.pct_of(d, super::OP_COST) {
-            Some(pct) if cost > 0 => cost.wrapping_mul(pct) / 100,
-            _ => cost,
-        }
+        (self.power_cost_per_second)(d)
     }
 
     fn cast_speed(&self) -> f32 {
@@ -209,9 +196,8 @@ pub(crate) fn untracked<'a>(
     sources: (&'a BTreeSet<u32>, Option<&'a UnitAuras>),
     catalog: Option<&'a benilla_formats::SpellCatalog>,
     operands: &'a Operands,
-    mods: &'a SpellModifiers,
-    level: &'a dyn Fn(&SpellDisplay) -> u32,
     power_cost: &'a dyn Fn(&SpellDisplay) -> i32,
+    power_cost_per_second: &'a dyn Fn(&SpellDisplay) -> i32,
 ) -> TextCaster<'a> {
     TextCaster {
         store,
@@ -219,9 +205,8 @@ pub(crate) fn untracked<'a>(
         auras: sources.1,
         catalog,
         operands,
-        mods,
-        level,
         power_cost,
+        power_cost_per_second,
     }
 }
 
@@ -254,8 +239,6 @@ mod tests {
         let store = ObjectStore(benilla_protocol::ObjectFields::default());
         let known = BTreeSet::new();
         let operands = Operands::ZERO;
-        let mods = SpellModifiers::default();
-        let level = |_: &SpellDisplay| 0;
         let cost = |d: &SpellDisplay| d.mana_cost as i32;
         let answers = |catalog: Option<&SpellCatalog>, auras: Option<&UnitAuras>| {
             let caster = TextCaster {
@@ -264,9 +247,8 @@ mod tests {
                 auras,
                 catalog,
                 operands: &operands,
-                mods: &mods,
-                level: &level,
                 power_cost: &cost,
+                power_cost_per_second: &cost,
             };
             benilla_formats::Caster::affected_by_aura(&caster, 316, &asked)
         };

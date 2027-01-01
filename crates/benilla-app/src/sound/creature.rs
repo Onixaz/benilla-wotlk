@@ -14,14 +14,13 @@ use bevy::prelude::*;
 use benilla_formats::CreatureVoiceCatalog;
 use benilla_protocol::{messages::ObjectFields, EntityKind};
 
-use crate::creature_anim::AnimSoundEvent;
-use crate::entities::mount::{MountBody, MountChild};
-use crate::entities::{AttachPoints, DisplaySwapped};
-use crate::net::{
-    ActiveMover, FieldChanged, NetEntity, ObjectStore, SelfPlayer, UNIT_FLAG2_FEIGN_DEATH,
-};
+use crate::net::UNIT_FLAG2_FEIGN_DEATH;
 use crate::player::UNIT_FLAG_TAXI_FLIGHT;
+use crate::units::creature_anim::AnimSoundEvent;
+use crate::units::entities::mount::{MountBody, MountChild};
+use crate::units::entities::{AttachPoints, DisplaySwapped};
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
+use benilla_session::net::{ActiveMover, FieldChanged, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::schedule::WorldStage;
 
@@ -213,7 +212,7 @@ fn death_vocals(
         Has<ActiveMover>,
     )>,
     attach: AttachPoints,
-    names: Option<Res<crate::names::NameCache>>,
+    names: Option<Res<crate::units::names::NameCache>>,
     voices: Option<Res<CreatureVoices>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -256,7 +255,7 @@ fn death_vocals(
             .and_then(|s| s.0.object_entry())
             .and_then(|entry| names.as_ref()?.creature_record(entry))
             .map_or(0, |r| r.type_flags);
-        if type_flags & crate::names::type_flags::NO_DEATH_CRY != 0 {
+        if type_flags & crate::units::names::type_flags::NO_DEATH_CRY != 0 {
             continue;
         }
         // Our own cry takes our Death Knight voice (`0x747659`-`0x747698`).
@@ -302,7 +301,7 @@ type ReactionUnit = (
 /// (`SMSG_PLAY_OBJECT_SOUND`, registered as `Latch::ObjectSound`) is live on a non-player unit. It
 /// stores no latch.
 fn ai_reaction_vocals(
-    mut reactions: MessageReader<crate::net::AiReactionMessage>,
+    mut reactions: MessageReader<benilla_session::net::AiReactionMessage>,
     units: Query<ReactionUnit>,
     attach: AttachPoints,
     voices: Voices,
@@ -395,7 +394,7 @@ fn ai_reaction_vocals(
 /// these columns, and vmangos sends it only for a `SUMMON_PET`, on a 10% roll per order
 /// (`Unit.cpp:8960`, `PetHandler.cpp:522`, `PetAI.cpp:335`).
 fn pet_talk_vocals(
-    mut talks: MessageReader<crate::net::PetTalkMessage>,
+    mut talks: MessageReader<benilla_session::net::PetTalkMessage>,
     units: Query<(
         &NetEntity,
         &Transform,
@@ -455,7 +454,7 @@ fn pet_talk_vocals(
 /// reference resolves the row by model id (`CreatureModelData[id].SoundID`, no display step, no
 /// fallback), reads `[row+0x74]` and plays it with no unit, latch or mute. vmangos never sends it.
 fn pet_dismiss_sounds(
-    mut dismissals: MessageReader<crate::net::PetDismissSoundMessage>,
+    mut dismissals: MessageReader<benilla_session::net::PetDismissSoundMessage>,
     voices: Option<Res<CreatureVoices>>,
     kits: Option<ResMut<SoundKits>>,
     assets: Option<Res<WorldAssets>>,
@@ -1004,11 +1003,12 @@ fn creature_anim_vocals(
 /// The hard-landing grunt: the reference's landing predictor voices a landing past the hard
 /// threshold with the class-13 vocal (`0x73d476`, column `+0xc`, `injury[0]`), predicted client-side;
 /// `SMSG_ENVIRONMENTALDAMAGELOG` plays nothing. The dust in `creature_anim::env_damage` shares
-/// [`crate::creature_anim::HardLanding`], which the landing decides ([`crate::creature_anim::lands_hard`]).
-/// A flyer's bump on the flight ceiling cries here too ([`crate::creature_anim::CeilingBump`]).
+/// [`crate::units::creature_anim::HardLanding`], which the landing decides
+/// ([`crate::units::creature_anim::lands_hard`]). A flyer's bump on the flight ceiling cries here
+/// too ([`crate::units::creature_anim::CeilingBump`]).
 fn fall_landing_vocals(
-    mut landings: MessageReader<crate::creature_anim::HardLanding>,
-    mut bumps: MessageReader<crate::creature_anim::CeilingBump>,
+    mut landings: MessageReader<crate::units::creature_anim::HardLanding>,
+    mut bumps: MessageReader<crate::units::creature_anim::CeilingBump>,
     units: Query<(VocalUnit<Transform>, Option<&ObjectStore>)>,
     voices: Voices,
     kits: Option<ResMut<SoundKits>>,
@@ -1063,7 +1063,7 @@ fn fall_landing_vocals(
             own_vocal(net.kind, is_you, moved),
         );
     }
-    for &crate::creature_anim::CeilingBump(unit) in bumps.read() {
+    for &crate::units::creature_anim::CeilingBump(unit) in bumps.read() {
         let Ok(((_, transform, is_you, _), _)) = units.get(unit) else {
             continue;
         };
@@ -1093,7 +1093,7 @@ pub(super) fn plugin(app: &mut App) {
             Update,
             taxi_calls
                 .in_set(crate::game_loop::WorldStep::Tail)
-                .before(crate::vehicle::shot::send_trajectory_casts),
+                .before(crate::units::vehicle::shot::send_trajectory_casts),
         )
         .add_systems(
             PostUpdate,
@@ -1806,10 +1806,10 @@ mod tests {
         world.init_resource::<Messages<DeathSound>>();
         world.init_resource::<Messages<UnitVoicesEnd>>();
         world.init_resource::<Messages<AnimSoundEvent>>();
-        world.init_resource::<Messages<crate::net::AiReactionMessage>>();
-        world.init_resource::<Messages<crate::net::PetTalkMessage>>();
-        world.init_resource::<Messages<crate::creature_anim::HardLanding>>();
-        world.init_resource::<Messages<crate::creature_anim::CeilingBump>>();
+        world.init_resource::<Messages<benilla_session::net::AiReactionMessage>>();
+        world.init_resource::<Messages<benilla_session::net::PetTalkMessage>>();
+        world.init_resource::<Messages<crate::units::creature_anim::HardLanding>>();
+        world.init_resource::<Messages<crate::units::creature_anim::CeilingBump>>();
         world
     }
 
@@ -1861,14 +1861,14 @@ mod tests {
     }
 
     fn alert(world: &mut World, unit: Entity) {
-        world.write_message(crate::net::AiReactionMessage {
+        world.write_message(benilla_session::net::AiReactionMessage {
             unit,
             hostile: false,
         });
     }
 
     fn land(world: &mut World, entity: Entity) {
-        world.write_message(crate::creature_anim::HardLanding {
+        world.write_message(crate::units::creature_anim::HardLanding {
             entity,
             descent: 20.0,
             voiced: true,
@@ -1911,13 +1911,13 @@ mod tests {
                 });
             });
             let aggro = heard(&data, (kind, case), GRYPHON, 1378, |world, unit| {
-                world.write_message(crate::net::AiReactionMessage {
+                world.write_message(benilla_session::net::AiReactionMessage {
                     unit,
                     hostile: true,
                 });
             });
             let order = heard(&data, (kind, case), IMP, 9098, |world, unit| {
-                world.write_message(crate::net::PetTalkMessage {
+                world.write_message(benilla_session::net::PetTalkMessage {
                     unit,
                     talk: PET_TALK_ORDER,
                 });
@@ -1933,13 +1933,13 @@ mod tests {
         let data = benilla_formats::wow_data_or_skip!();
         for (kind, case, _, own) in super::super::OWN_CASES {
             let alert = heard(&data, (kind, case), GRYPHON, 1377, |world, unit| {
-                world.write_message(crate::net::AiReactionMessage {
+                world.write_message(benilla_session::net::AiReactionMessage {
                     unit,
                     hostile: false,
                 });
             });
             let landing = heard(&data, (kind, case), GRYPHON, 1374, |world, entity| {
-                world.write_message(crate::creature_anim::HardLanding {
+                world.write_message(crate::units::creature_anim::HardLanding {
                     entity,
                     descent: 20.0,
                     voiced: true,
@@ -1987,7 +1987,7 @@ mod tests {
             (
                 "bump",
                 |w, unit| {
-                    w.write_message(crate::creature_anim::CeilingBump(unit));
+                    w.write_message(crate::units::creature_anim::CeilingBump(unit));
                 },
                 |v| v.exertion[0],
             ),
@@ -2135,9 +2135,9 @@ mod tests {
         let data = benilla_formats::wow_data_or_skip!();
         for (feigns, refused) in [(false, false), (false, true), (true, false), (true, true)] {
             let mut world = vocal_world(&data);
-            let mut names = crate::names::NameCache::default();
-            let record = crate::names::CreatureRecord {
-                type_flags: u32::from(refused) * crate::names::type_flags::NO_DEATH_CRY,
+            let mut names = crate::units::names::NameCache::default();
+            let record = crate::units::names::CreatureRecord {
+                type_flags: u32::from(refused) * crate::units::names::type_flags::NO_DEATH_CRY,
                 ..default()
             };
             names.insert_creature(ENTRY, Some(record));

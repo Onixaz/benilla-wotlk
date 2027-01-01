@@ -168,7 +168,7 @@ mod tests {
         app.init_resource::<RigPalettes>();
         app.init_asset::<SkinnedMeshInverseBindposes>();
         app.init_asset::<Mesh>();
-        app.init_resource::<crate::scene_doodads::SceneDoodads>();
+        app.init_resource::<crate::doodad_anim::JudgedDoodads>();
         app.add_systems(
             Update,
             (visit_every_host, gate_doodad_anim, reap_parked_rigs).chain(),
