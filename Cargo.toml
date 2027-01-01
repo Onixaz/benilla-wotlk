@@ -103,8 +103,8 @@ debug = "line-tables-only"
 # Our crates keep `dev`'s debug assertions and overflow checks: the `debug_assert!` sites and the
 # audio thread's no-allocation guard run in every test and every probe.
 
-# Dependencies as `release` builds them: at opt-level 0 avian/parry collision drops a run to <1 fps,
-# and at 16 codegen units Northshire Abbey frames 8.0 ms against 7.6.
+# Dependencies as `release` builds them: at 16 codegen units Northshire Abbey frames 8.0 ms
+# against 7.6.
 [profile.dev.package."*"]
 opt-level = 3
 codegen-units = 1

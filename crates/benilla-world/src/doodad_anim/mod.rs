@@ -259,18 +259,50 @@ pub fn spawn_anim_host(
     })
 }
 
+/// The [`DoodadAnimHost`]s that came and went since the last cull, drained by it
+/// (`benilla-scene::scene_doodads`).
+#[derive(Resource, Default)]
+pub struct DoodadHostEvents {
+    /// Hosts that landed: the next cull reads their placement, tagged after them.
+    pub landed: Vec<Entity>,
+    /// Hosts that live on but no cull judges from here on ([`ObjectProp::leave_rooms`]): the next
+    /// cull forgets that the last one held them, so it does not stop them.
+    pub released: Vec<Entity>,
+    /// Hosts that despawned, a tile's worth in a frame: they only leave their lists, as the next
+    /// cull finds nothing to stop on one the last held.
+    pub gone: Vec<Entity>,
+}
+
+/// The doodads whose verdict this frame's culls may have moved, for [`gate_doodad_anim`]: the ones
+/// they visited, then the ones they stopped. A resident one outside both is as the last frame left
+/// it, neither linked nor kept.
+#[derive(Resource, Default)]
+pub struct JudgedDoodads(pub Vec<Entity>);
+
+fn host_lands(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
+    if let Some(mut events) = world.get_resource_mut::<DoodadHostEvents>() {
+        events.landed.push(ctx.entity);
+    }
+}
+
+fn host_goes(mut world: bevy::ecs::world::DeferredWorld, ctx: bevy::ecs::lifecycle::HookContext) {
+    if let Some(mut events) = world.get_resource_mut::<DoodadHostEvents>() {
+        events.gone.push(ctx.entity);
+    }
+}
+
 /// The anim root of one animated placement: the gate's state and what to re-arm on resume.
 /// It despawns with its tile, its bone anchors with it. A static placement that only carries
 /// emitters or ribbons gets one too, so every map doodad takes the scene culls' verdict
 /// (`0x799a79` -> `0x799aab`/`0x799a8c`).
 #[derive(Component)]
-#[component(on_add = crate::scene_doodads::host_lands, on_remove = crate::scene_doodads::host_goes)]
+#[component(on_add = host_lands, on_remove = host_goes)]
 pub struct DoodadAnimHost {
     /// The placement's skinned submeshes, which take the host's cull verdict.
     pub(crate) meshes: Vec<Entity>,
     /// What the culls test: the placement's sphere and fade, with the prop's building (instance and
     /// room). The same [`crate::particles::EmitterFade`] its emitters were built with.
-    pub(crate) fade: crate::particles::EmitterFade,
+    pub fade: crate::particles::EmitterFade,
     /// Whether this frame's culls set this host in the animate list (`0x823f10` with 1), written
     /// each frame: the animate drains the list at the frame's end (`0x821c09`-`0x821c28`), so a
     /// host no cull sets is unlinked.
@@ -391,10 +423,8 @@ impl ObjectProp {
                     kept.0 = true;
                 }
             }
-            if let Some(mut doodads) =
-                world.get_resource_mut::<crate::scene_doodads::SceneDoodads>()
-            {
-                doodads.release(id);
+            if let Some(mut events) = world.get_resource_mut::<DoodadHostEvents>() {
+                events.released.push(id);
             }
         });
     }
@@ -430,6 +460,13 @@ impl DoodadAnimHost {
             drawn: active,
             parked_at: 0.0,
         }
+    }
+
+    /// The batches that take the host's verdict, for dependent-crate tests.
+    #[cfg(feature = "test-support")]
+    pub fn with_batches(mut self, batches: Vec<Entity>) -> Self {
+        self.meshes = batches;
+        self
     }
 
     /// Sets the placed box's largest side (yd), which picks the fade level
@@ -511,32 +548,17 @@ fn arm_doodads(
         if !fresh && player.bone(0).and_then(|b| b.requested_id) == Some(anim_id) {
             continue; // already looping it: a repeat request does not restart the clip
         }
-        let Some(clip_idx) = anims.pick_variation_index(anim_id, rng.draw()) else {
+        let playing = player.bone_clip(0);
+        let Some(clip_idx) = player.arm_sequence(anims, anim_id, !fresh, &mut rng, &clock) else {
             continue; // the model has no such sequence
         };
-        let clip = &anims.clips[usize::from(clip_idx)];
-        let replay = rng.replay_count(clip.replay);
         if !fresh && benilla_assets::trace::enabled_for("ship") {
             let line = format!(
-                "prop {entity} blends {:?} -> {clip_idx} ({anim_id}) over {:.3} s",
-                player.bone_clip(0),
-                clip.blend_time
+                "prop {entity} blends {playing:?} -> {clip_idx} ({anim_id}) over {:.3} s",
+                anims.clips[usize::from(clip_idx)].blend_time
             );
             benilla_assets::trace::line("ship", &line);
         }
-        player.arm_bone(
-            0,
-            clip_idx,
-            clip,
-            ArmParams {
-                requested_id: Some(anim_id),
-                blend: !fresh,
-                auto_vary: true,
-                replay,
-                ..ArmParams::default()
-            },
-            &clock,
-        );
     }
 }
 
@@ -580,25 +602,29 @@ impl MoverDraw<'_, '_> {
     /// Every prop on a mover, and whether the frame draws it: none without a world camera.
     fn each(&self) -> impl Iterator<Item = (Entity, bool)> + '_ {
         let cam = self.cam.single().ok();
-        let windows = cam.map(|(at, _, projection)| {
-            crate::exterior_cull::ExteriorGate::build(&self.windows, Some((at, projection)))
-        });
+        let windows = self
+            .windows
+            .merged_frustum(cam.map(|(at, _, proj)| (at, proj)));
         self.movers.iter().map(move |(entity, mover)| {
             let drawn = cam
-                .zip(windows.as_ref())
                 .zip(self.placed.of(entity))
-                .is_some_and(|(((at, frustum, _), gate), root)| {
+                .is_some_and(|((at, frustum, _), root)| {
                     let fade = mover.sphere(&root);
                     let sphere = bevy::camera::primitives::Sphere {
                         center: fade.center.into(),
                         radius: fade.radius,
+                    };
+                    let in_window = match &windows {
+                        None => true,
+                        Some(None) => false,
+                        Some(Some(f)) => f.intersects_sphere(&sphere, true),
                     };
                     fade.in_draw_set(
                         at.translation(),
                         Vec3::from(at.forward()),
                         self.view.farclip,
                         frustum.intersects_sphere(&sphere, false),
-                        gate.admits_sphere(fade.center, fade.radius),
+                        in_window,
                     ) && self.scene.drawn(entity)
                 });
             (entity, drawn)
@@ -610,11 +636,11 @@ impl MoverDraw<'_, '_> {
 /// Its sequence keeps running on the scene's clock meanwhile (`0x82f467`), so one linked again poses
 /// where it stands. Runs after the cull half and before
 /// [`AnimationSystems`], so the edge lands the same frame. Only the doodads the culls visited or
-/// stopped are walked ([`crate::scene_doodads::SceneDoodads::judged`]), as `0x799980`, `0x7998a0`
+/// stopped are walked ([`JudgedDoodads`]), as `0x799980`, `0x7998a0`
 /// and `0x799b70` reach only the kept chunks' and groups' own, and the props riding a mover.
 fn gate_doodad_anim(
     time: Res<Time>,
-    doodads: Res<crate::scene_doodads::SceneDoodads>,
+    doodads: Res<JudgedDoodads>,
     movers: MoverDraw,
     mut hosts: Query<GatedHost>,
     // The lazy-rig lane's wake half: a drawn host without a slot promotes here.
@@ -627,7 +653,7 @@ fn gate_doodad_anim(
     let now = time.elapsed_secs();
     let (mut walked, mut started, mut stopped) = (0usize, 0usize, 0usize);
     // A mover's prop animates with its draw set, a map doodad with its link.
-    let placed = doodads.judged().map(|entity| (entity, None));
+    let placed = doodads.0.iter().copied().map(|entity| (entity, None));
     let riding = movers.each().map(|(entity, drawn)| (entity, Some(drawn)));
     for (entity, riding) in placed.chain(riding) {
         let Ok((mut host, lazy, pose, has_rig, drive, parked)) = hosts.get_mut(entity) else {
@@ -698,7 +724,8 @@ fn gate_doodad_anim(
 /// [`DoodadGateSet`] and ahead of Bevy's animation advance.
 #[cfg(feature = "test-support")]
 pub fn add_doodad_gate(app: &mut App) {
-    app.init_resource::<crate::scene_doodads::SceneDoodads>();
+    app.init_resource::<DoodadHostEvents>()
+        .init_resource::<JudgedDoodads>();
     app.add_systems(
         PostUpdate,
         gate_doodad_anim
@@ -720,7 +747,8 @@ impl Plugin for DoodadAnimPlugin {
                 .after(bevy::app::AnimationSystems),
         );
         app.init_resource::<UvAnimMaterials>();
-        app.init_resource::<crate::scene_doodads::SceneDoodads>();
+        app.init_resource::<DoodadHostEvents>();
+        app.init_resource::<JudgedDoodads>();
         app.init_resource::<TintAnimMaterials>();
         // The one `rand()` stream: the reference seeds it once per process before `WinMain`
         // (`srand(GetTickCount())`); a capture leaves it unseeded.
@@ -787,16 +815,17 @@ mod tests {
 
     /// The gate over every host, each with the verdict the test wrote on it.
     fn add_gate(app: &mut App) {
-        app.init_resource::<crate::scene_doodads::SceneDoodads>()
+        app.init_resource::<JudgedDoodads>()
             .add_systems(Update, (visit_every_host, gate_doodad_anim).chain());
     }
 
     /// Stands in for the scene's culls, which visit every host.
     pub(super) fn visit_every_host(
         hosts: Query<Entity, (With<DoodadAnimHost>, Without<MoverGate>)>,
-        mut doodads: ResMut<crate::scene_doodads::SceneDoodads>,
+        mut doodads: ResMut<JudgedDoodads>,
     ) {
-        doodads.stand_in(hosts);
+        doodads.0.clear();
+        doodads.0.extend(hosts);
     }
 
     fn clip(anim_id: u16) -> AnimClip {
@@ -1465,9 +1494,8 @@ mod tests {
     /// kept is drawn and rigs, and a resident one they neither visited nor stopped is not walked.
     #[test]
     fn a_host_is_drawn_by_its_cull_and_an_unvisited_one_is_not_walked() {
-        use crate::scene_doodads::SceneDoodads;
         let mut app = gate_app();
-        app.init_resource::<SceneDoodads>()
+        app.init_resource::<JudgedDoodads>()
             .add_systems(Update, gate_doodad_anim);
         world_camera(&mut app);
         let center = Vec3::new(0.0, 0.0, -20.0);
@@ -1492,9 +1520,7 @@ mod tests {
                 .id()
         };
         let (kept, occluded, unvisited) = (host(true), host(false), host(true));
-        app.world_mut()
-            .resource_mut::<SceneDoodads>()
-            .stand_in([kept, occluded]);
+        app.world_mut().resource_mut::<JudgedDoodads>().0 = vec![kept, occluded];
         for _ in 0..3 {
             app.update();
         }
@@ -1738,7 +1764,7 @@ mod tests {
         app.init_resource::<crate::view::ViewDistance>();
         app.init_resource::<crate::wmo_portal::ExteriorWindows>();
         app.init_resource::<crate::wmo_portal::CameraInteriorClaim>();
-        app.init_resource::<crate::scene_doodads::SceneDoodads>();
+        app.init_resource::<JudgedDoodads>();
         crate::rig_anim::scene_plugin(&mut app);
         app.init_asset::<SkinnedMeshInverseBindposes>();
         app.add_systems(

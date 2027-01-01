@@ -69,12 +69,20 @@ const INSTRUMENT_ROOTS: &[&str] = &["art_scope", "debug_panel", "perf", "pipe_wa
 /// The `benilla-app` instruments (probes, the crash hook, the dev panels) that consume
 /// `benilla-world` like any caller. An API shaped by what a debugger wanted to poke is not the
 /// designed API, so what only they name is counted separately, outside the gate.
-const INSTRUMENT_CONSUMERS: &[&str] = &["capture", "crash", "debug_panel", "perf", "pipe_warm"];
+const INSTRUMENT_CONSUMERS: &[&str] = &[
+    "dev/capture",
+    "crash",
+    "dev/debug_panel",
+    "host/perf",
+    "host/pipe_warm",
+];
 
 /// Is this file one of the app-side instruments?
 fn is_instrument_consumer(rel: &str) -> bool {
-    let root = rel.split(['/', '.']).next().unwrap_or("");
-    INSTRUMENT_CONSUMERS.contains(&root)
+    INSTRUMENT_CONSUMERS.iter().any(|c| {
+        rel.strip_prefix(c)
+            .is_some_and(|rest| rest.starts_with(['/', '.']))
+    })
 }
 
 /// The designed API: every engine item game code may name, with the record that published it
@@ -89,14 +97,10 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("build_id::banner", "record"),
     ("clutter::GROUND_EFFECT_DENSITY_RANGE", "record"),
     ("clutter::GROUND_EFFECT_DIST_RANGE", "record"),
-    ("collision::ColliderEpoch", "record"),
-    ("collision::MoverTraceExclusions", "record"),
-    ("collision::WalkGround", "record"),
     ("collision::WorldCollision", "record"),
-    ("collision::refit_changed_collider_aabbs", "record"),
     ("decal::LiftDecalSurface", "record"),
     ("decal::LiquidDecal", "record"),
-    ("decal::PosedDecalSurface", "record"),
+    ("decal::ModelFaces", "record"),
     ("decal::ReceiverStamp", "record"),
     ("decal::WorldDecal", "record"),
     ("ext_shadow::ExtShadowQuality", "record"),
@@ -131,7 +135,6 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("lighting::CharacterAmbient", "record"),
     ("lighting::LightBlob", "record"),
     ("lighting::LightOverrides", "record"),
-    ("lighting::WorldTime", "record"),
     ("lighting::WowLighting", "record"),
     ("mac_quit::MacQuitPlugin", "record"),
     ("mat_anim_table::MatAnimMirrors", "record"),
@@ -160,10 +163,6 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("model_render::SortOrigin", "record"),
     ("model_render::lazy::realize", "record"),
     ("modkeys::SyntheticHold", "wall"),
-    ("occlusion::OcclusionFrame", "wall"),
-    ("occlusion::OcclusionQueries", "wall"),
-    ("occlusion::WorldCulling", "wall"),
-    ("occlusion::WorldLowDetail", "wall"),
     ("particles::ParticleTuning", "record"),
     ("particles::render::EFFECT_DRAW_STATS", "record"),
     ("particles::spawn_emitter", "record"),
@@ -180,14 +179,9 @@ const PUBLISHED: &[(&str, &str)] = &[
     ("scene_list::DoodadOrder", "wall"),
     ("scene_list::MapModel", "record"),
     ("scene_list::ModelReach", "record"),
-    ("scene_list::Placed", "record"),
     ("scene_list::SceneBounds", "record"),
-    ("scene_list::SceneCull", "record"),
-    ("scene_list::SceneRooms", "record"),
     ("scene_list::SetStep", "record"),
-    ("scene_list::SortView", "record"),
     ("schedule::SceneQueries", "record"),
-    ("schedule::WorldLive", "record"),
     ("schedule::WorldStage", "record"),
     ("schedule::WorldWork", "record"),
     ("sky_order::Rung", "wall"),
@@ -235,7 +229,6 @@ const PUBLISHED: &[(&str, &str)] = &[
 const SORTED_LEAKS: &[(&str, &str)] = &[
     ("billboard::billboard_basis", "CLOSE/move-engine"),
     ("clutter::ClutterConfig", "CLOSE/absorb"),
-    ("collision::PickOccluder", "CLOSE/absorb"),
     ("decal::DecalFrame", "CLOSE/absorb"),
     ("doodad_anim::DoodadAnimTier", "CLOSE/absorb"),
     ("doodad_anim::TintAnimMaterials", "CLOSE/move-engine"),
@@ -298,20 +291,14 @@ const SORTED_LEAKS: &[(&str, &str)] = &[
     ("rig_palette::rig_cost_enabled", "CLOSE/absorb"),
     ("terrain_stream::AreaAuthoritySet", "CLOSE/absorb"),
     ("terrain_stream::CurrentArea", "CLOSE/absorb"),
-    ("terrain_stream::PendingCollider", "CLOSE/move-engine"),
     ("terrain_stream::ShadeResolve", "CLOSE/move-engine"),
     ("terrain_stream::SpawnedModel", "CLOSE/move-engine"),
     ("terrain_stream::TerrainStreamer", "CLOSE/absorb"),
-    ("terrain_stream::build_collider_task", "CLOSE/move-engine"),
     ("terrain_stream::doodad_ground_shade", "CLOSE/move-engine"),
     ("terrain_stream::fold_interior_probe", "CLOSE/move-engine"),
     ("terrain_stream::hex_word", "CLOSE/move-engine"),
     ("terrain_stream::m2_anim_bound", "CLOSE/move-engine"),
     ("terrain_stream::m2_fade", "CLOSE/move-engine"),
-    (
-        "terrain_stream::placement_collider_data",
-        "CLOSE/move-engine",
-    ),
     ("terrain_stream::point_light", "CLOSE/absorb"),
     ("terrain_stream::spawn_model_entities", "CLOSE/move-engine"),
     ("view::CAM_FOVY", "CLOSE/absorb"),

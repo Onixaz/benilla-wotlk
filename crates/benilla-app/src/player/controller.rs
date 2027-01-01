@@ -4,7 +4,7 @@
 //! posture commit before the pose, the server's events queued behind the input's).
 
 use super::*;
-use crate::creature_anim::move_flags::MoveFlags;
+use crate::units::creature_anim::move_flags::MoveFlags;
 use benilla_protocol::MoveMode;
 
 /// The spline flag under which the time-skipped send still goes (`0x717da9`), and the mover
@@ -17,11 +17,12 @@ pub(super) const SPLINE_TIME_SKIP: u32 = 0x400;
 /// lent between its pieces ([`drive_update`]), the body after it, then the stream it owes.
 pub(super) fn control(world: &mut World) {
     // The idle reads the clock once as it starts (`0x6f1492`); the ride and the body run at it.
-    let idle_ms = crate::async_clock::now(world);
+    let idle_ms = crate::host::async_clock::now(world);
     let _ = world.run_system_cached_with(wire_in::body_update, idle_ms);
     wire_in::other_units_update(world);
     server_ride::drive_self_ride(world, idle_ms);
-    let Some(begun) = crate::script_calls::raising_step_out_with(world, control_body, idle_ms)
+    let Some(begun) =
+        crate::ui_host::script_calls::raising_step_out_with(world, control_body, idle_ms)
     else {
         return;
     };
@@ -63,7 +64,7 @@ pub(super) fn control(world: &mut World) {
         Begun::Sends(sends) => sends,
         Begun::Drive(mut drive) => {
             drive_update(world, &mut drive);
-            match crate::script_calls::raising_step_out_with(world, control_after, drive) {
+            match crate::ui_host::script_calls::raising_step_out_with(world, control_after, drive) {
                 Some(sends) => sends,
                 None => return,
             }
@@ -100,9 +101,9 @@ pub(super) fn apply_look_sync(
     player: &mut Player,
     sync: &camera::LookSync,
     mouse_turns_body: bool,
-    vehicle: Option<crate::vehicle::AimFacts>,
-    live: &mut crate::vehicle::LiveAim,
-    angles: &mut crate::vehicle::Angles,
+    vehicle: Option<crate::units::vehicle::AimFacts>,
+    live: &mut crate::units::vehicle::LiveAim,
+    angles: &mut crate::units::vehicle::Angles,
 ) {
     let turn_gate = body_takes_facing(player, mouse_turns_body);
     let pitch_gate = pitch_reaches_body(player);
@@ -136,7 +137,7 @@ pub(super) fn apply_look_sync(
 /// camera this move left. The bit set that first holds a mouse bit engaged the look inside its
 /// call (`0x6047e0` at `0x5fa264`); motion while the cursor is not held, or with no mouse bit set,
 /// moves nothing.
-pub(crate) fn take_relative_move(world: &mut World, m: crate::async_clock::LookMove) {
+pub(crate) fn take_relative_move(world: &mut World, m: crate::host::async_clock::LookMove) {
     let Ok(Some(turned)) = world.run_system_cached_with(relative_move, m) else {
         return;
     };
@@ -156,7 +157,7 @@ pub(crate) fn take_relative_move(world: &mut World, m: crate::async_clock::LookM
 pub(super) fn close_loot_for_pitch_set(world: &mut World, turned: Turned) {
     // No loot, nothing to close (`0x72eb44`).
     if world
-        .get_resource::<crate::ui_loot::LootState>()
+        .get_resource::<crate::windows::loot::LootState>()
         .is_none_or(|l| l.source().is_none())
     {
         return;
@@ -165,13 +166,20 @@ pub(super) fn close_loot_for_pitch_set(world: &mut World, turned: Turned) {
         .run_system_cached_with(sets_pitch, turned)
         .unwrap_or(false)
     {
-        crate::script_calls::in_call_step(world, crate::ui_loot::close_on_move_start_now);
+        crate::ui_host::script_calls::in_call_step(
+            world,
+            crate::windows::loot::close_on_move_start_now,
+        );
     }
 }
 
 /// Whether the sync's sets reach the mover's pitch set (`0x72ead0`): only past the free look's
 /// gate (`0x5fbbaf`), then the pitch's own (`0x5fa790`).
-fn sets_pitch(In(turned): In<Turned>, player: Res<Player>, live: crate::vehicle::LiveAim) -> bool {
+fn sets_pitch(
+    In(turned): In<Turned>,
+    player: Res<Player>,
+    live: crate::units::vehicle::LiveAim,
+) -> bool {
     turned.turns_body
         && (turned.vehicle.is_some() || pitch_reaches_body(&player))
         && live.sets_pitch(turned.vehicle, turned.moved, &player)
@@ -182,7 +190,7 @@ fn sets_pitch(In(turned): In<Turned>, player: Res<Player>, live: crate::vehicle:
 pub(super) struct Turned {
     pub(super) sync: camera::LookSync,
     pub(super) at: u32,
-    pub(super) vehicle: Option<crate::vehicle::AimFacts>,
+    pub(super) vehicle: Option<crate::units::vehicle::AimFacts>,
     /// The free look's gate passed (`0x5fa110`).
     pub(super) turns_body: bool,
     /// From a relative move (`0x5fba60`), which has the suppressed pitch route ahead of its sync.
@@ -192,18 +200,18 @@ pub(super) struct Turned {
 /// [`take_relative_move`]'s turn of the look.
 #[allow(clippy::too_many_arguments)] // one handler's inputs
 fn relative_move(
-    In(m): In<crate::async_clock::LookMove>,
+    In(m): In<crate::host::async_clock::LookMove>,
     player: Res<Player>,
     mut rig: ResMut<CameraControl>,
     mut cam: Query<&mut FlyCam, With<Camera>>,
     look_cfg: Res<camera::LookConfig>,
     options: Res<camera_dynamics::CameraOptions>,
-    binds: Res<crate::bindings::BindingsState>,
+    binds: Res<crate::host::bindings::BindingsState>,
     window: Single<&Window, With<PrimaryWindow>>,
-    mode: Option<Res<crate::auto_combat::CombatModeFlags>>,
-    body: Query<&crate::net::ObjectStore, With<Embodied>>,
+    mode: Option<Res<crate::spell::auto_combat::CombatModeFlags>>,
+    body: Query<&benilla_session::net::ObjectStore, With<Embodied>>,
     mut tests: ResMut<camera::WorldClickTests>,
-    live: crate::vehicle::LiveAim,
+    live: crate::units::vehicle::LiveAim,
 ) -> Option<Turned> {
     // The move reaches the handler only in the look's relative mode, which holds the cursor; with
     // any bit of the word set it charges the armed press first (`0x5fba69`, `0x5fbaeb`).
@@ -274,7 +282,7 @@ fn relative_move(
         dead,
         view_is_out: state::view_is_out(
             player.foreign_mover.is_none(),
-            mode.is_some_and(|m| m.0 & crate::auto_combat::MODE_FAR_SIGHT != 0),
+            mode.is_some_and(|m| m.0 & crate::spell::auto_combat::MODE_FAR_SIGHT != 0),
         ),
         vehicle: live.hold.gates(&player),
     };
@@ -293,7 +301,7 @@ fn relative_move(
 pub(super) fn look_sets(
     In(turned): In<Turned>,
     mut player: ResMut<Player>,
-    mut live: crate::vehicle::LiveAim,
+    mut live: crate::units::vehicle::LiveAim,
     mut commands: Commands,
 ) {
     let Turned {
@@ -303,7 +311,7 @@ pub(super) fn look_sets(
         turns_body,
         moved,
     } = turned;
-    let mut angles = crate::vehicle::Angles::new();
+    let mut angles = crate::units::vehicle::Angles::new();
     if let Some(facts) = vehicle.filter(|_| moved) {
         // `0x5fbb3d`-`0x5fbba2`: the suppressed route's pitch set at the move's own clock, ahead of
         // the sync's sets (`0x6023d0`).
@@ -318,7 +326,7 @@ pub(super) fn look_sets(
         &mut angles,
     );
     for angle in angles {
-        commands.queue(move |world: &mut World| crate::vehicle::raise_angle(world, angle));
+        commands.queue(move |world: &mut World| crate::units::vehicle::raise_angle(world, angle));
     }
 }
 
@@ -400,10 +408,10 @@ fn report_pitch_stops(world: &mut World, asked: &mut driven::Asked) {
         return;
     }
     for pitch in std::mem::take(&mut asked.angle_reports) {
-        if let Some(mut aim) = world.get_resource_mut::<crate::vehicle::VehicleAim>() {
+        if let Some(mut aim) = world.get_resource_mut::<crate::units::vehicle::VehicleAim>() {
             aim.clear_stored();
         }
-        crate::vehicle::report_angle(world, pitch);
+        crate::units::vehicle::report_angle(world, pitch);
     }
 }
 
@@ -413,7 +421,7 @@ fn update_piece(
     mut player: ResMut<Player>,
     facets: benilla_world::terrain_stream::WorldFacets,
     point: benilla_world::world_point::WorldPoint,
-    index: Option<Res<crate::net::GuidIndex>>,
+    index: Option<Res<benilla_session::net::GuidIndex>>,
 ) -> bool {
     let p = &mut *player;
     let send = movement_net::SendMemory {
@@ -472,40 +480,40 @@ fn control_body(
         Res<camera_dynamics::CameraOptions>,
         Res<camera_zoom::VehicleSeatZoom>,
         // The mount model's still-jump flag; absent without game data.
-        Option<Res<crate::entities::Creatures>>,
+        Option<Res<crate::units::entities::Creatures>>,
         // Our own player, as the stand-state setter reads it.
         super::posture::SetterUnit,
     ),
     mut net: (
         Res<NetCommands>,
         MessageReader<WorldportMessage>,
-        MessageWriter<crate::creature_anim::SheathRequest>,
+        MessageWriter<crate::units::creature_anim::SheathRequest>,
         // A `MSG_MOVE_*` for our own mover: a pose the server wrote, no ack owed.
-        MessageReader<crate::net::SelfMoveMessage>,
+        MessageReader<benilla_session::net::SelfMoveMessage>,
         MessageReader<StandStateRequest>,
         // `SMSG_STANDSTATE_UPDATE`, applied locally and ungated, with nothing sent back.
         MessageReader<super::ServerStandState>,
     ),
     mut speed_ui: (
         Res<MoveSpeed>,
-        Res<crate::ui_script::UiKeyboardCapture>,
+        Res<crate::ui_host::script::UiKeyboardCapture>,
         // Every rebindable input reads here; raw `keys` serve only free fly and its chord.
-        Res<crate::bindings::BindingsState>,
+        Res<crate::host::bindings::BindingsState>,
         // Tells a revoked body from a granted creature in the control handoff.
-        Res<crate::net::SelfGuid>,
+        Res<benilla_session::net::SelfGuid>,
         Res<scoped_view::ScopedView>,
         // Our body's create-block mover state, forced in as the reference's create does.
-        MessageReader<crate::net::SelfCreateMover>,
+        MessageReader<benilla_session::net::SelfCreateMover>,
         // The driven body's guid, own modes and second word, for the hand-over (`wire_in`).
         Query<
             (
-                &crate::net::Guid,
+                &benilla_session::net::Guid,
                 Option<&crate::net::UnitMoveModes>,
-                Option<&crate::vehicle::MoveFlags2>,
+                Option<&crate::units::vehicle::MoveFlags2>,
                 Has<crate::net::SwimFlyTransition>,
-                Option<&crate::vehicle::Vehicle>,
+                Option<&crate::units::vehicle::Vehicle>,
                 // The mover's passenger record waits for its vehicle's transition anim (`0x200`).
-                Has<crate::vehicle::TransitWait>,
+                Has<crate::units::vehicle::TransitWait>,
             ),
             With<Embodied>,
         >,
@@ -524,22 +532,22 @@ fn control_body(
     world_q: (
         benilla_world::world_point::WorldPoint,
         TransportQuery,
-        Query<&crate::entities::CollisionRadius, With<Embodied>>,
+        Query<&crate::units::entities::CollisionRadius, With<Embodied>>,
         // Our own body while another unit is the mover, for the acks of its own mode changes.
         Query<
             (
                 &Transform,
-                Option<&crate::transport::TransportRider>,
-                Option<&crate::vehicle::Passenger>,
+                Option<&crate::game_world::transport::TransportRider>,
+                Option<&crate::units::vehicle::Passenger>,
             ),
             (
-                With<crate::net::SelfPlayer>,
+                With<benilla_session::net::SelfPlayer>,
                 Without<Embodied>,
                 Without<Camera>,
             ),
         >,
         // Whether any object holds a guid, the executor's transport wait (`0x71c600`).
-        Option<Res<crate::net::GuidIndex>>,
+        Option<Res<benilla_session::net::GuidIndex>>,
         // The unit we drive while it stands, what it shows turning toward its facing.
         Query<
             (),
@@ -606,7 +614,9 @@ fn control_body(
                 .single()
                 .ok()
                 .and_then(|(_, _, _, _, _, _, speeds, ..)| speeds)
-                .map_or(0.0, |s| crate::net::current_speed(&s.0, player.move_flags)),
+                .map_or(0.0, |s| {
+                    benilla_session::net::current_speed(&s.0, player.move_flags)
+                }),
             command: follow_command,
             scoped: scoped.active(),
             // [`seat`] asks it of the followed unit.
@@ -734,6 +744,10 @@ fn control_body(
         let transport = p.ride.as_ref().map_or(0, |r| r.guid);
         if p.driven.wrote != Some((p.pos, p.face_yaw)) {
             p.driven.relocate(p.pos, p.face_yaw, transport, &decks);
+            // A pose put on the block lists it: a teleport's, whose apply lists it (`0x7b5020` at
+            // `0x6ed08b` in `0x6ecf80`), or a snap of ours, which 12340 has no counterpart of. Its
+            // next update ends in a decision.
+            p.driven.unlisted = false;
             if teleported {
                 // The teleport, then a fall from rest unless free (`0x6ed038`, `0x6ed06c`); under the
                 // settle hold the fall waits for its release ([`PostSnapRelease`]), so no ack carries it.
@@ -825,7 +839,7 @@ fn control_body(
                 // The last streamed word, which `wire_in` merges from the server's poses.
                 swimming: player
                     .move_flags()
-                    .intersects(crate::creature_anim::move_flags::SWIMMING),
+                    .intersects(crate::units::creature_anim::move_flags::SWIMMING),
                 face_yaw: player.face_yaw,
                 follow_command,
                 subject: dynamics.subject,
@@ -901,16 +915,24 @@ fn control_body(
         // it (`0x73a890` from `0x73ab20`): its edge queues the flight start or end at that update's
         // time (`0x6ef230`), the start stamping the flight status time. Its rising test reads the
         // block as that update left it (`0x986ea0` at `0x73aad0`).
+        // Both end the update of a listed body alone (`0x6f147f` -> `0x6f0bba` -> `0x73ab20`): one
+        // the walk passed over, still, is checked again only on a status or a create, or once an
+        // event lists it (`0x6eb9a6`, `0x6e8397`).
+        let decided = !player.driven.passed_over;
         let at = player.driven.last_ms.unwrap_or(idle_ms);
-        let edge = flight::status(
-            player.modes.can_fly,
-            player.flying,
-            player.airborne_since.is_some(),
-            benilla_movement::fall::rising(&player.driven.block),
-            player.flight_since,
-            at as f32 / 1000.0,
-            || flight::height_above_ground(&collide, feet),
-        );
+        let edge = decided
+            .then(|| {
+                flight::status(
+                    player.modes.can_fly,
+                    player.flying,
+                    player.airborne_since.is_some(),
+                    benilla_movement::fall::rising(&player.driven.block),
+                    player.flight_since,
+                    at as f32 / 1000.0,
+                    || flight::height_above_ground(&collide, feet),
+                )
+            })
+            .flatten();
         if let Some(edge) = edge {
             let on = edge == flight::Edge::TakeOff;
             flight::queue_edge(&mut player, on, at);
@@ -922,8 +944,8 @@ fn control_body(
         // For the jump key and the walk's pitch, which ask between two updates.
         player.liquid_surface = surface_y;
         if benilla_assets::trace::enabled() {
-            let claim = world.claim(benilla_world::world_point::Subject::Player);
             let wow = benilla_assets::coords::bevy_to_wow(player.pos);
+            let claim = world.claim_at(benilla_world::world_point::Subject::Player, wow);
             move_trace::liquid_claim(&format!("{claim:?}"), wow, surface_y);
         }
         // The mover's `UNIT_FIELD_FLAGS` for the swim gate (`0x730d6c`); a body whose fields have
@@ -933,13 +955,17 @@ fn control_body(
             .ok()
             .and_then(|q| q.4)
             .map_or(0x8, |s| s.0.unit_flags());
-        let swimming = swim::decide(
-            &mut player,
-            surface_y,
-            unit_flags,
-            was_swimming,
-            &mut commands,
-        );
+        let swimming = if decided {
+            swim::decide(
+                &mut player,
+                surface_y,
+                unit_flags,
+                was_swimming,
+                &mut commands,
+            )
+        } else {
+            player.swimming
+        };
         if let Some(surface) = surface_y {
             move_trace::swim(player.pos.y, surface, swimming, player.collision_height.0);
         }
@@ -969,7 +995,7 @@ fn control_body(
             can_fly: player.modes.can_fly,
             moving: block_moving,
             turning: block_turning,
-            deep: crate::creature_anim::net::deep_in_liquid(
+            deep: crate::units::creature_anim::net::deep_in_liquid(
                 surface_y,
                 player.pos.y,
                 player.collision_height.0,
@@ -1158,7 +1184,7 @@ fn control_after(
     mut rig: ResMut<CameraControl>,
     mut body: BodyQuery,
     // The hard-landing report (the wound vocal and the dust).
-    mut landing: MessageWriter<crate::creature_anim::HardLanding>,
+    mut landing: MessageWriter<crate::units::creature_anim::HardLanding>,
     mut seat: ResMut<CameraSeat>,
     scoped: Res<scoped_view::ScopedView>,
 ) -> Sends {
@@ -1197,7 +1223,7 @@ fn control_after(
     // A vehicle's key turn runs to its facing limit and stops there (`0x6f0f70`).
     if let Some(limit) = rig
         .vehicle_facing
-        .and_then(|r| crate::vehicle::facing::clamp(p.face_yaw, r))
+        .and_then(|r| crate::units::vehicle::facing::clamp(p.face_yaw, r))
     {
         let past = wrap_pi(p.face_yaw - limit);
         p.face_yaw -= past;
@@ -1218,7 +1244,7 @@ fn control_after(
     p.modes.pending_root = bf & benilla_movement::flags::PENDING_ROOT != 0;
     let falling = bf & benilla_movement::flags::FALLING != 0;
     p.airborne_since = falling.then(|| now - b.fall_time_ms as f32 / 1000.0);
-    p.fall = crate::creature_anim::FallStart::of(d.run.asked.fall, &b);
+    p.fall = crate::units::creature_anim::FallStart::of(d.run.asked.fall, &b);
     p.vel_y = if falling {
         -(benilla_movement::fall::fall_speed(&b) as f32)
     } else {
@@ -1261,7 +1287,7 @@ fn control_after(
             .map_or(0, |s| s.0.player_flags());
         // A ghost reads by `PLAYER_FLAGS` `0x10`.
         let dead_or_ghost = dead || flags & 0x10 != 0;
-        crate::creature_anim::lands_hard(drop, soft, dead_or_ghost)
+        crate::units::creature_anim::lands_hard(drop, soft, dead_or_ghost)
             .then_some((drop as f32, !dead && flags & 0x4000 == 0))
     });
     let afloat = p.swimming || p.flying;
@@ -1289,7 +1315,7 @@ fn control_after(
         bf & (benilla_movement::flags::LEFT | benilla_movement::flags::RIGHT) != 0 || mouselook,
         turn_rate,
     );
-    player.swim_body_pitch = crate::creature_anim::ease_swim_pitch(
+    player.swim_body_pitch = crate::units::creature_anim::ease_swim_pitch(
         player.swim_body_pitch,
         move_flags_now,
         swim_pitch,
@@ -1297,7 +1323,7 @@ fn control_after(
     );
     let facing_delta = wrap_pi(player.model_yaw - player.swim_smooth_facing);
     player.swim_smooth_facing = player.model_yaw;
-    player.swim_body_roll = crate::creature_anim::ease_swim_roll(
+    player.swim_body_roll = crate::units::creature_anim::ease_swim_roll(
         player.swim_body_roll,
         move_flags_now,
         facing_delta,
@@ -1520,7 +1546,8 @@ pub(super) fn seat(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::script_calls::raise_step_tests::RaiseRig;
+    use crate::ui_host::script_calls::raise_step_tests::RaiseRig;
+    use benilla_session::net::ClientCommand;
 
     /// Each pitch stop the executor ran clears the stored target, then reports the angle before
     /// the next one's (`0x5fb510`).
@@ -1531,13 +1558,13 @@ mod tests {
         let world = rig.world();
         let mut cat = benilla_formats::VehicleCatalog::default();
         cat.vehicles.insert(36, Default::default());
-        world.insert_resource(crate::vehicle::VehicleTables::of_catalog(cat));
-        world.entity_mut(me).insert(crate::vehicle::Vehicle {
+        world.insert_resource(crate::units::vehicle::VehicleTables::of_catalog(cat));
+        world.entity_mut(me).insert(crate::units::vehicle::Vehicle {
             id: 36,
             raw_facing: 0.0,
         });
-        world.insert_resource(crate::vehicle::MoverGlobal(
-            crate::script_calls::raise_step_tests::ME,
+        world.insert_resource(crate::units::vehicle::MoverGlobal(
+            crate::ui_host::script_calls::raise_step_tests::ME,
         ));
         let stops = |world: &mut World| {
             let mut asked = driven::Asked {
@@ -1585,62 +1612,59 @@ mod tests {
         depth: f32,
         pitch: f32,
     ) -> (App, crossbeam_channel::Receiver<ClientCommand>) {
-        use avian3d::prelude::PhysicsPlugins;
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut app = App::new();
-        app.init_resource::<benilla_world::collision::MoverTraceExclusions>()
-            .add_plugins((
-                MinimalPlugins,
-                bevy::transform::TransformPlugin,
-                bevy::asset::AssetPlugin::default(),
-                PhysicsPlugins::new(PostUpdate),
-            ))
-            .init_asset::<Mesh>()
-            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
-                std::time::Duration::from_micros(16_667),
-            ))
-            .insert_resource(NetCommands(tx))
-            .insert_resource(crate::net::SelfGuid(Some(ME)))
-            .insert_resource(MoveSpeed {
-                value: 7.0,
-                env_override: false,
-            })
-            .insert_resource(camera::FollowConfig {
-                style: camera::FollowStyle::Never,
-                tracking_style: camera::FollowStyle::Never,
-                ..default()
-            })
-            .insert_resource(camera_dynamics::CameraOptions {
-                water_collision: true,
-                terrain_tilt: false,
-                ..default()
-            })
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .init_resource::<AccumulatedMouseMotion>()
-            .init_resource::<camera_zoom::ZoomLimit>()
-            .init_resource::<camera_zoom::VehicleSeatZoom>()
-            .init_resource::<benilla_world::camera_step::WorldViewRect>()
-            .init_resource::<crate::ui_script::UiKeyboardCapture>()
-            .init_resource::<crate::bindings::BindingsState>()
-            .init_resource::<scoped_view::ScopedView>()
-            .init_resource::<view_subject::ViewSubject>()
-            .init_resource::<CameraSeat>()
-            .init_resource::<camera_view::CameraViews>()
-            .init_resource::<Player>()
-            .add_message::<crate::net::TeleportMessage>()
-            .add_message::<crate::net::SpeedChangeMessage>()
-            .add_message::<crate::net::MoveModeMessage>()
-            .add_message::<crate::net::KnockBackMessage>()
-            .add_message::<crate::net::SelfMoveMessage>()
-            .add_message::<crate::net::SelfCreateMover>()
-            .add_message::<crate::net::DrivenMove>()
-            .add_message::<crate::net::DrivenCreate>()
-            .add_message::<WorldportMessage>()
-            .add_message::<StandStateRequest>()
-            .add_message::<super::super::ServerStandState>()
-            .add_message::<crate::creature_anim::SheathRequest>()
-            .add_message::<crate::creature_anim::HardLanding>();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::transform::TransformPlugin,
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<Mesh>()
+        .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_micros(16_667),
+        ))
+        .insert_resource(NetCommands(tx))
+        .insert_resource(benilla_session::net::SelfGuid(Some(ME)))
+        .insert_resource(MoveSpeed {
+            value: 7.0,
+            env_override: false,
+        })
+        .insert_resource(camera::FollowConfig {
+            style: camera::FollowStyle::Never,
+            tracking_style: camera::FollowStyle::Never,
+            ..default()
+        })
+        .insert_resource(camera_dynamics::CameraOptions {
+            water_collision: true,
+            terrain_tilt: false,
+            ..default()
+        })
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<AccumulatedMouseMotion>()
+        .init_resource::<camera_zoom::ZoomLimit>()
+        .init_resource::<camera_zoom::VehicleSeatZoom>()
+        .init_resource::<benilla_world::camera_step::WorldViewRect>()
+        .init_resource::<crate::ui_host::script::UiKeyboardCapture>()
+        .init_resource::<crate::host::bindings::BindingsState>()
+        .init_resource::<scoped_view::ScopedView>()
+        .init_resource::<view_subject::ViewSubject>()
+        .init_resource::<CameraSeat>()
+        .init_resource::<camera_view::CameraViews>()
+        .init_resource::<Player>()
+        .add_message::<benilla_session::net::TeleportMessage>()
+        .add_message::<benilla_session::net::SpeedChangeMessage>()
+        .add_message::<benilla_session::net::MoveModeMessage>()
+        .add_message::<benilla_session::net::KnockBackMessage>()
+        .add_message::<benilla_session::net::SelfMoveMessage>()
+        .add_message::<benilla_session::net::SelfCreateMover>()
+        .add_message::<benilla_session::net::DrivenMove>()
+        .add_message::<benilla_session::net::DrivenCreate>()
+        .add_message::<WorldportMessage>()
+        .add_message::<StandStateRequest>()
+        .add_message::<super::super::ServerStandState>()
+        .add_message::<crate::units::creature_anim::SheathRequest>()
+        .add_message::<crate::units::creature_anim::HardLanding>();
         app.finish();
         app.cleanup();
         app.update();
@@ -1658,14 +1682,14 @@ mod tests {
             cam,
         ));
         world.spawn((Window::default(), PrimaryWindow));
-        let height = crate::entities::CollisionHeight(2.031);
+        let height = crate::units::entities::CollisionHeight(2.031);
         let at = benilla_assets::coords::wow_to_bevy([x, 0.0, SURFACE - depth]);
         world.spawn((
             Embodied,
-            crate::net::SelfPlayer,
-            crate::net::Guid(ME),
+            benilla_session::net::SelfPlayer,
+            benilla_session::net::Guid(ME),
             Transform::from_translation(at),
-            crate::net::NetEntity {
+            benilla_session::net::NetEntity {
                 kind: benilla_protocol::EntityKind::Player,
                 display_id: Some(1),
                 scale: 1.0,
@@ -1704,7 +1728,7 @@ mod tests {
     /// The server's teleport to `x`, `depth` under the height of the lake's surface, at its receipt.
     fn teleport(app: &mut App, x: f32, depth: f32) {
         let world = app.world_mut();
-        world.write_message(crate::net::TeleportMessage {
+        world.write_message(benilla_session::net::TeleportMessage {
             guid: ME,
             counter: 1,
             position: [x, 0.0, SURFACE - depth],
@@ -1751,7 +1775,7 @@ mod tests {
         const SIDE: f32 = std::f32::consts::FRAC_PI_2;
         let (mut app, _rx) = world_with_a_lake(LAND, 2.0, 0.0);
         let world = app.world_mut();
-        world.init_resource::<crate::cvars::Cvars>();
+        world.init_resource::<crate::host::cvars::Cvars>();
         world.insert_resource(camera::FollowConfig {
             style: camera::FollowStyle::Always,
             tracking_style: camera::FollowStyle::Always,
@@ -1829,6 +1853,46 @@ mod tests {
             SIDE,
             "the sticky bit, on a default view"
         );
+    }
+
+    /// The camera update returns a pitch from past 30 degrees down when the character runs, with
+    /// the settings at their defaults.
+    #[test]
+    fn the_seat_returns_a_steep_camera_to_thirty_degrees() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let (mut app, _rx) = world_with_a_lake(LAND, 2.0, 0.0);
+        let world = app.world_mut();
+        // The rig's world has the follow off.
+        world.insert_resource(camera::FollowConfig::default());
+        let camera = world
+            .query_filtered::<Entity, With<FlyCam>>()
+            .single(world)
+            .expect("one camera");
+        world.get_mut::<FlyCam>(camera).expect("the camera").pitch = -60.0_f32.to_radians();
+
+        let seat_for = |world: &mut World, command: u32, secs: f32| {
+            for _ in 0..(secs * 100.0).round() as u32 {
+                world.resource_mut::<CameraSeat>().0 = Some(SeatInput {
+                    dt: 0.01,
+                    turn_delta: 0.0,
+                    swimming: false,
+                    face_yaw: 0.0,
+                    follow_command: command,
+                    subject: default(),
+                    moved: false,
+                });
+                world.run_system_once(seat).unwrap();
+            }
+            let cam = world.get::<FlyCam>(camera).expect("the camera");
+            -cam.pitch.to_degrees()
+        };
+        assert!((seat_for(world, 0, 1.0) - 60.0).abs() < 1e-3, "standing");
+        // 30 degrees at 45 a second, on the cosine step: 45 degrees after a third of a second.
+        let midway = seat_for(world, camera::follow_cmd::FORWARD, 0.33);
+        assert!((midway - 45.0).abs() < 1.0, "{midway}");
+        let landed = seat_for(world, camera::follow_cmd::FORWARD, 1.0);
+        assert!((landed - 30.0).abs() < 1e-3, "{landed}");
     }
 
     /// A map with no terrain tiles, so the mover's gather (`0x75ff90`) finds the world empty and
@@ -1954,7 +2018,7 @@ mod tests {
 
     /// What one frame sent of its movement messages, in order.
     fn path_sent(rx: &crossbeam_channel::Receiver<ClientCommand>) -> Vec<PathMsg> {
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         let other = PathMsg {
             what: PathSent::Other,
             flags: MoveFlags::empty(),
@@ -2001,24 +2065,26 @@ mod tests {
     fn drive_to(app: &mut App, to: [f32; 3], ms: u32) {
         ride_world(app);
         let start = benilla_assets::coords::bevy_to_wow(app.world().resource::<Player>().pos);
-        app.world_mut().write_message(crate::net::DrivenMove {
-            transport: None,
-            start,
-            spline_id: 9,
-            stop: false,
-            flags: 0,
-            duration_ms: ms,
-            waypoints: vec![to],
-            facing: benilla_protocol::MonsterMoveFacing::None,
-            target: None,
-            arc: None,
-        });
+        app.world_mut()
+            .write_message(benilla_session::net::DrivenMove {
+                transport: None,
+                start,
+                spline_id: 9,
+                stop: false,
+                flags: 0,
+                duration_ms: ms,
+                waypoints: vec![to],
+                facing: benilla_protocol::MonsterMoveFacing::None,
+                target: None,
+                arc: None,
+            });
     }
 
     /// What the ride's steps read beyond the lake rig: the guid index a final facing's target is
     /// found by ([`server_ride`]'s ride world), which the rig itself never needs.
     fn ride_world(app: &mut App) {
-        app.world_mut().init_resource::<crate::net::GuidIndex>();
+        app.world_mut()
+            .init_resource::<benilla_session::net::GuidIndex>();
     }
 
     /// The swim message's frame on a live path, as the frame left the player.
@@ -2068,10 +2134,10 @@ mod tests {
             done: None,
         };
         for i in 0..n {
-            let now_ms = crate::async_clock::now(app.world());
+            let now_ms = crate::host::async_clock::now(app.world());
             before(i, now_ms, &mut app.world_mut().resource_mut::<Player>());
             frames(app, 1);
-            let now_ms = crate::async_clock::now(app.world());
+            let now_ms = crate::host::async_clock::now(app.world());
             let p = app.world().resource::<Player>();
             for msg in path_sent(rx) {
                 ride.sent.push((i, p.server_riding, msg));
@@ -2133,7 +2199,7 @@ mod tests {
     /// lake bed reads IsSwimming 1, IsFalling 0, three frames before the body stops.
     #[test]
     fn a_server_path_into_deep_water_swims_and_sends_its_start_before_it_ends() {
-        use crate::creature_anim::move_flags as mf;
+        use crate::units::creature_anim::move_flags as mf;
         use benilla_movement::flags::{FALLING, SWIMMING};
         let (mut app, rx) = world_with_a_lake(LAKE, 0.0, 0.0);
         no_tiles(&mut app);
@@ -2234,7 +2300,7 @@ mod tests {
     /// tick's own drop (`0x721b90`) has not come to it.
     #[test]
     fn a_waiting_turn_start_is_dropped_unsent_behind_the_swim_start_on_a_path() {
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         // The same ride with nothing waiting: the frame of its swim start.
         let at = {
             let (mut app, rx) = turner_on_a_path_into_the_lake();
@@ -2288,7 +2354,7 @@ mod tests {
     /// start never goes out, on the path or after it.
     #[test]
     fn a_waiting_turn_start_past_its_wait_is_dropped_unsent_on_a_path() {
-        use crate::net::MoveKind;
+        use benilla_session::net::MoveKind;
         let (mut app, rx) = turner_on_a_path_into_the_lake();
         // The clock ahead of each frame, which is the one the frame before it ran on.
         let mut clocks = Vec::new();
@@ -2365,8 +2431,8 @@ mod tests {
     /// the walk's word stays its own.
     #[test]
     fn a_swimming_body_on_a_seat_s_path_stops_at_once_and_drops_a_waiting_start() {
-        use crate::creature_anim::move_flags as mf;
-        use crate::net::MoveKind;
+        use crate::units::creature_anim::move_flags as mf;
+        use benilla_session::net::MoveKind;
         let (mut app, rx) = world_with_a_lake(LAKE, 4.0, 0.0);
         no_tiles(&mut app);
         frames(&mut app, 3);
@@ -2409,6 +2475,7 @@ mod tests {
                     },
                     orientation: 0.0,
                     seat: 0,
+                    time: Default::default(),
                 },
                 yaw: 0.0,
                 fixed: false,
@@ -2421,12 +2488,12 @@ mod tests {
         for i in 0..13 {
             if i == 1 {
                 // Behind the stop, which drops any start then waiting (`0x741557` -> `0x721c20`).
-                stored = crate::async_clock::now(app.world());
+                stored = crate::host::async_clock::now(app.world());
                 app.world_mut().resource_mut::<Player>().deferred_turn =
                     movement_net::DeferredStart::waiting(MoveKind::StartTurnLeft, stored);
             }
             frames(&mut app, 1);
-            let now_ms = crate::async_clock::now(app.world());
+            let now_ms = crate::host::async_clock::now(app.world());
             sent.extend(path_sent(&rx).into_iter().map(|m| (i, m)));
             let p = app.world().resource::<Player>();
             assert!(
@@ -2488,7 +2555,7 @@ mod tests {
     /// frame after it, at once on the path, and nothing else goes out while it rides.
     #[test]
     fn a_server_path_out_of_deep_water_sends_its_stop_on_the_path() {
-        use crate::creature_anim::move_flags as mf;
+        use crate::units::creature_anim::move_flags as mf;
         use benilla_movement::flags::FALLING;
         let (mut app, rx) = world_with_a_lake(LAKE, 4.0, 0.0);
         no_tiles(&mut app);
@@ -2556,6 +2623,9 @@ mod tests {
 
     /// A swimmer's status bit stays up through the decision that stops it, since the block it
     /// read still swam, and falls at the next one, on the stopped block (`0x730eb2`-`0x730ef5`).
+    /// The swimmer is still, off the movers list: the pose put on its block lists it again, as a
+    /// teleport's apply does (`0x6ed08b`), and the update after that ends in the stopping decision
+    /// (`0x6f0bba`).
     #[test]
     fn a_swimmer_s_status_falls_the_decision_after_its_stop() {
         let (mut app, _rx) = world_with_a_lake(LAKE, 1.65, 0.0);
@@ -2563,10 +2633,16 @@ mod tests {
         {
             let player = app.world().resource::<Player>();
             assert!(player.swimming && player.swim_status, "swims");
+            assert!(player.driven.passed_over, "still, off the list");
         }
         // Out of the water, by a pose put from outside the move.
         app.world_mut().resource_mut::<Player>().pos =
             benilla_assets::coords::wow_to_bevy([LAND, 0.0, SURFACE - 1.65]);
+        frames(&mut app, 1);
+        assert!(
+            app.world().resource::<Player>().swimming,
+            "no update ran yet to decide it"
+        );
         frames(&mut app, 1);
         {
             let player = app.world().resource::<Player>();
@@ -2575,6 +2651,255 @@ mod tests {
         }
         frames(&mut app, 1);
         assert!(!app.world().resource::<Player>().swim_status, "cleared");
+    }
+
+    /// A still swimmer leaves the movers list (`0x6f0b78` -> `0x6eaf50`), and the swim decision
+    /// ends only a listed body's update (`0x6f147f` -> `0x6f0bba`): a height (`+0x854`) changed
+    /// under it with no event leaves it swimming until an event lists it again; that event's
+    /// update ends in the decision that stops it.
+    #[test]
+    fn a_still_swimmer_is_decided_again_only_once_an_event_lists_it() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let (mut app, _rx) = world_with_a_lake(LAKE, 5.0, 0.0);
+        frames(&mut app, 10);
+        {
+            let p = app.world().resource::<Player>();
+            assert!(p.swimming, "it swims");
+            assert!(
+                p.driven.unlisted && p.driven.passed_over,
+                "still, off the list"
+            );
+        }
+        // A model so tall that the stay line, `0.75·h − 1/36`, lies 2.47 yd over the depth.
+        app.world_mut().resource_mut::<Player>().collision_height =
+            crate::units::entities::CollisionHeight(10.0);
+        frames(&mut app, 10);
+        assert!(
+            app.world().resource::<Player>().swimming,
+            "no decision while off the list"
+        );
+        // The walk toggle's event (`0x6ecf10`) lists the body (`0x6ecf68`).
+        {
+            let mut player = app.world_mut().resource_mut::<Player>();
+            let time = player.driven.last_ms.expect("updated");
+            player.driven.queue.enqueue(Queued {
+                time,
+                event: MoveEvent::RunMode { run: true },
+            });
+        }
+        frames(&mut app, 1);
+        {
+            let p = app.world().resource::<Player>();
+            assert!(
+                p.swimming,
+                "its update ran in this frame; the decision ends it"
+            );
+            assert!(!p.driven.passed_over, "walked");
+        }
+        frames(&mut app, 1);
+        assert!(
+            !app.world().resource::<Player>().swimming,
+            "the decision at that update's end stops it"
+        );
+    }
+
+    /// The realm's time sync request is queued on our player's movement as an event (`0x6dc010`
+    /// -> `0x6ef370`, event `0x31`), which lists the body like any other (`0x7b5020` at
+    /// `0x6ef3be`). AzerothCore sends one every 10 s, so a still swimmer whose swim was changed
+    /// under it is decided again at the latest by the next sync: its update ends in the decision.
+    #[test]
+    fn a_time_sync_lists_a_still_swimmer_for_the_decision() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        use super::super::movement_net::OwedAck;
+        let (mut app, _rx) = world_with_a_lake(LAKE, 5.0, 0.0);
+        frames(&mut app, 10);
+        {
+            let p = app.world().resource::<Player>();
+            assert!(p.swimming, "it swims");
+            assert!(p.driven.passed_over, "still, off the list");
+        }
+        app.world_mut().resource_mut::<Player>().collision_height =
+            crate::units::entities::CollisionHeight(10.0);
+        frames(&mut app, 10);
+        assert!(
+            app.world().resource::<Player>().swimming,
+            "no decision while off the list"
+        );
+        // What the request's handler queues on our active player (`0x6ef370` at `0x6dc059`).
+        {
+            let mut player = app.world_mut().resource_mut::<Player>();
+            let time = player.driven.last_ms.expect("updated");
+            player.driven.queue.enqueue(Queued {
+                time,
+                event: MoveEvent::Server(OwedAck::TimeSync {
+                    counter: 3,
+                    client_ms: time,
+                    arrival: 0,
+                }),
+            });
+        }
+        frames(&mut app, 1);
+        {
+            let p = app.world().resource::<Player>();
+            assert!(!p.driven.passed_over, "the sync's event listed it");
+            assert!(p.driven.queue.is_empty(), "the sync was answered");
+        }
+        frames(&mut app, 1);
+        assert!(
+            !app.world().resource::<Player>().swimming,
+            "the decision at that update's end stops it"
+        );
+    }
+
+    /// A still body in shallow water starts no swim when its height shrinks under it, until an
+    /// event lists it (`0x6f0b78`, `0x6f0bba`): the start leg is the listed body's too.
+    #[test]
+    fn a_still_wader_starts_to_swim_only_once_an_event_lists_it() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        // 1.3 yd deep: under a human's 1.52 yd line, over a gnome's.
+        let (mut app, _rx) = world_with_a_lake(LAKE, 1.3, 0.0);
+        frames(&mut app, 10);
+        {
+            let p = app.world().resource::<Player>();
+            assert!(!p.swimming, "it wades");
+            assert!(p.driven.passed_over, "still, off the list");
+        }
+        app.world_mut().resource_mut::<Player>().collision_height =
+            crate::units::entities::CollisionHeight(1.15);
+        frames(&mut app, 10);
+        assert!(
+            !app.world().resource::<Player>().swimming,
+            "no decision while off the list"
+        );
+        {
+            let mut player = app.world_mut().resource_mut::<Player>();
+            let time = player.driven.last_ms.expect("updated");
+            player.driven.queue.enqueue(Queued {
+                time,
+                event: MoveEvent::RunMode { run: true },
+            });
+        }
+        frames(&mut app, 2);
+        assert!(
+            app.world().resource::<Player>().swimming,
+            "the decision at that update's end starts it"
+        );
+    }
+
+    /// A create decides the body at once, still or not (`0x6e8397`), and lists it (`0x6f1658`):
+    /// a still wader off the movers list, its height shrunk under it, swims in the frame its
+    /// create arrives.
+    #[test]
+    fn a_create_decides_a_still_body_at_once() {
+        let (mut app, _rx) = world_with_a_lake(LAKE, 1.3, 0.0);
+        frames(&mut app, 10);
+        assert!(
+            app.world().resource::<Player>().driven.passed_over,
+            "still, off the list"
+        );
+        app.world_mut().resource_mut::<Player>().collision_height =
+            crate::units::entities::CollisionHeight(1.15);
+        frames(&mut app, 2);
+        assert!(
+            !app.world().resource::<Player>().swimming,
+            "no decision while off the list"
+        );
+        app.world_mut()
+            .write_message(benilla_session::net::SelfCreateMover {
+                flags: MoveFlags::empty(),
+                transport: None,
+                flags2: 0,
+                pitch: 0.0,
+            });
+        frames(&mut app, 1);
+        assert!(
+            app.world().resource::<Player>().swimming,
+            "the create's own decision starts it"
+        );
+    }
+
+    /// A path put on a still body off the movers list lists it (`0x6eb650`, `0x6eb674`), so every
+    /// update while it rides ends in the swim decision (`0x6f147f` -> `0x6f0bba`) with no event
+    /// queued. A 10 ms path takes a wader from 1.3 yd down to 2 yd, past its 1.5 yd swim line:
+    /// listed in each frame it rides, it starts to swim by the path's end.
+    #[test]
+    fn a_path_on_a_still_body_lists_it_for_the_decision_at_its_end() {
+        let (mut app, _rx) = world_with_a_lake(LAKE, 1.3, 0.0);
+        frames(&mut app, 10);
+        {
+            let p = app.world().resource::<Player>();
+            assert!(!p.swimming, "it wades");
+            assert!(p.driven.passed_over, "still, off the list");
+        }
+        drive_to(&mut app, [LAKE, 0.0, SURFACE - 2.0], 10);
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            frames(&mut app, 1);
+            let p = app.world().resource::<Player>();
+            seen.push((p.server_riding, p.swimming, p.driven.passed_over));
+            if !p.server_riding {
+                break;
+            }
+        }
+        let (&(riding, swimming, _), rode) = seen.split_last().expect("a frame ran");
+        assert!(!riding, "the path ends: {seen:?}");
+        assert!(
+            !rode.is_empty() && rode.iter().all(|&(r, _, over)| r && !over),
+            "while it rides, listed: {seen:?}"
+        );
+        assert!(
+            swimming,
+            "a decision while it rides or at its end starts it: {seen:?}"
+        );
+    }
+
+    /// The flight status check ends a listed body's update alone, beside the swim decision
+    /// (`0x6f147f` -> `0x6f0bba` -> `0x73ab20` -> `0x73a890`): a still flyer off the movers list
+    /// (FLYING is not in `0xc010ff`), over ground within its clearance, does not land when its
+    /// landing hold runs out, only at the end of the update that the next event lists it for.
+    /// The lake's world has no ground, where the probe reads 2 yd, over the clearance: a floor is
+    /// laid at the feet, so that the probe reads 1 yd.
+    #[test]
+    fn a_still_flyer_lands_only_once_an_event_lists_it() {
+        use super::super::move_queue::{MoveEvent, Queued};
+        let (mut app, _rx) = world_with_a_lake(LAND, 0.0, 0.0);
+        let feet = benilla_assets::coords::wow_to_bevy([LAND, 0.0, SURFACE]);
+        app.world_mut()
+            .resource_mut::<benilla_world::terrain_stream::FacetMap>()
+            .add_floor(feet, 10.0);
+        frames(&mut app, 10);
+        {
+            let mut p = app.world_mut().resource_mut::<Player>();
+            assert!(p.driven.passed_over, "still, off the list");
+            p.modes.can_fly = true;
+            let time = p.driven.last_ms.expect("updated");
+            flight::queue_edge(&mut p, true, time);
+        }
+        frames(&mut app, 3);
+        {
+            let p = app.world().resource::<Player>();
+            assert!(p.flying, "it takes off");
+            assert!(p.driven.passed_over, "still, off the list again");
+        }
+        // Past the 2 s landing hold, on the ground: the check would land it.
+        frames(&mut app, 150);
+        assert!(
+            app.world().resource::<Player>().flying,
+            "no landing check while off the list"
+        );
+        {
+            let mut player = app.world_mut().resource_mut::<Player>();
+            let time = player.driven.last_ms.expect("updated");
+            player.driven.queue.enqueue(Queued {
+                time,
+                event: MoveEvent::RunMode { run: true },
+            });
+        }
+        frames(&mut app, 3);
+        assert!(
+            !app.world().resource::<Player>().flying,
+            "the check at the end of that update lands it"
+        );
     }
 
     /// A flyer's jump over open air takes off by itself on the first status check whose block, as

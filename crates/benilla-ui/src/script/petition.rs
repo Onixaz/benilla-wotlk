@@ -615,12 +615,13 @@ fn click_petition_button(model: &mut crate::script::ModelGuard<'_>, vendor_open:
         .map(|s| CursorItem {
             bag: prev.bag,
             slot: prev.slot,
+            guid: s.guid,
             item_id: s.item_id,
             texture: s.texture.clone(),
             link: s.link.clone(),
             count: None,
             quality: s.quality,
-            equip_slots: s.equip_slots.clone(),
+            equip: s.equip,
             bar_placeable: s.bar_placeable,
         });
     if let Some(item) = back {

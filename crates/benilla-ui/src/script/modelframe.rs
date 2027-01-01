@@ -647,6 +647,17 @@ impl crate::script::UiScript {
             })
     }
 
+    /// A model pane's stored unit guid by its handle bits (`+0x368`, set by `SetUnit`), `None` before one is stored.
+    pub fn model_pane_unit(&self, pane: u64) -> Option<u64> {
+        self.model_ref()
+            .arena
+            .iter_frames()
+            .find_map(|(h, f)| match &f.kind_state {
+                KindState::Model(m) if h.bits() == pane => m.unit_guid,
+                _ => None,
+            })
+    }
+
     /// A named model pane's kind, `None` before the pane exists: its vtable, which picks the
     /// `SetModel` a creature's build hands its model to (`0x597794`).
     pub fn model_pane_kind(&self, name: &str) -> Option<crate::widget::FrameKind> {

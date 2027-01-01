@@ -57,6 +57,8 @@ struct Held {
     /// The def's unique id in the map's list.
     uid: u32,
     root: Arc<wmo::Model>,
+    /// Whether a group of it holds liquid.
+    wet: bool,
     props: Vec<Prop>,
     /// Its doodads by MODD index while it is re-placed, kept for its room.
     doodads: Vec<Placing>,
@@ -77,6 +79,13 @@ pub(super) struct ObjectWmos {
     /// The next def's unique id: a def created without one takes the next of a count down
     /// (`0xce04a4`), clear of the map's own.
     next_uid: u32,
+}
+
+impl ObjectWmos {
+    /// The unique id of each def held, and whether its model holds liquid.
+    pub(super) fn held(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
+        self.held.values().map(|h| (h.uid, h.wet))
+    }
 }
 
 /// Where the count down starts, below the map-global WMO's id.
@@ -223,6 +232,7 @@ impl FacetMap {
                 Held {
                     input: o.clone(),
                     uid,
+                    wet: root.groups.iter().flatten().any(|g| g.liquid.is_some()),
                     root,
                     props,
                     doodads: Vec::new(),
@@ -288,6 +298,13 @@ impl FacetMap {
         if turned {
             self.relink_on(uid);
         }
+    }
+
+    /// The WMO game objects the map holds but `guid`, for a test to list again.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn wmo_objects_without(&self, guid: u64) -> Vec<FacetWmoObject> {
+        let held = self.object_wmos.held.values().map(|h| h.input.clone());
+        held.filter(|o| o.guid != guid).collect()
     }
 
     /// Whether the map holds a def for the WMO game object `guid`.

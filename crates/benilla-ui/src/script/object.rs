@@ -362,15 +362,6 @@ fn frame_type(s: &str) -> Option<FrameType> {
     Some(FrameType { kind, factory })
 }
 
-/// A Lua number-ish → f32 (nil/other → 0.0), for offset/color args.
-pub(super) fn as_f32(v: &Value) -> f32 {
-    match v {
-        Value::Number(n) => *n as f32,
-        Value::Integer(i) => *i as f32,
-        _ => 0.0,
-    }
-}
-
 /// [`as_f32`] in `f64`, for `ColorSelect:SetColorRGB`, whose quantizer an `f32` detour could push
 /// across a rounding boundary.
 pub(super) fn as_f64(v: &Value) -> f64 {

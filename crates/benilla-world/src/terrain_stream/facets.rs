@@ -21,6 +21,9 @@ use bevy::prelude::*;
 
 use super::TerrainStreamer;
 
+mod decal;
+#[cfg(any(test, feature = "test-support"))]
+mod for_tests;
 mod object_wmos;
 mod objects;
 #[cfg(test)]
@@ -33,10 +36,10 @@ pub use objects::{FacetObject, FacetObjects};
 /// One chunk's stored terrain-only box (`chunk+0x8c`, `0x7c5220`) and sphere (`+0x3c`/`+0x48`),
 /// built once with the chunk before any listed doodad raises the chunk box (`0x7b4fb5`).
 #[derive(Clone, Copy)]
-pub(crate) struct ChunkTerrain {
-    pub(crate) bounds: benilla_movement::math::Bounds,
-    pub(crate) center: benilla_movement::math::Vec3,
-    pub(crate) radius: f32,
+pub struct ChunkTerrain {
+    pub bounds: benilla_movement::math::Bounds,
+    pub center: benilla_movement::math::Vec3,
+    pub radius: f32,
 }
 
 impl ChunkTerrain {
@@ -190,7 +193,7 @@ fn block_bounds(
 /// One tile's chunks, loaded or pending, for a walk that reads many of them: the per-chunk
 /// answers of [`FacetMap::chunk_box`] and its siblings from one lookup of the tile.
 #[derive(Clone, Copy)]
-pub(crate) struct TileChunks<'a> {
+pub struct TileChunks<'a> {
     chunks: &'a [Option<Chunk>],
     boxes: &'a [Option<benilla_movement::math::Bounds>],
     terrain: &'a [Option<ChunkTerrain>],
@@ -203,31 +206,23 @@ impl<'a> TileChunks<'a> {
     }
 
     /// The bounds of everything in the 4x4 block holding the chunk; `None` for a block with none.
-    pub(crate) fn block(
-        &self,
-        chunk_x: u32,
-        chunk_y: u32,
-    ) -> Option<benilla_movement::math::Bounds> {
+    pub fn block(&self, chunk_x: u32, chunk_y: u32) -> Option<benilla_movement::math::Bounds> {
         self.blocks[(((chunk_y & 0xf) >> 2) * 4 + ((chunk_x & 0xf) >> 2)) as usize]
     }
 
     /// As [`FacetMap::chunk_box`].
-    pub(crate) fn chunk_box(
-        &self,
-        chunk_x: u32,
-        chunk_y: u32,
-    ) -> Option<benilla_movement::math::Bounds> {
+    pub fn chunk_box(&self, chunk_x: u32, chunk_y: u32) -> Option<benilla_movement::math::Bounds> {
         self.boxes[Self::slot(chunk_x, chunk_y)]
     }
 
     /// The chunk's stored terrain box and sphere, as [`FacetMap::chunk_terrain_box`] and
     /// [`FacetMap::chunk_sphere`].
-    pub(crate) fn terrain(&self, chunk_x: u32, chunk_y: u32) -> Option<&'a ChunkTerrain> {
+    pub fn terrain(&self, chunk_x: u32, chunk_y: u32) -> Option<&'a ChunkTerrain> {
         self.terrain[Self::slot(chunk_x, chunk_y)].as_ref()
     }
 
     /// As [`FacetMap::chunk_geometry`].
-    pub(crate) fn geometry(&self, chunk_x: u32, chunk_y: u32) -> Option<&'a Chunk> {
+    pub fn geometry(&self, chunk_x: u32, chunk_y: u32) -> Option<&'a Chunk> {
         self.chunks[Self::slot(chunk_x, chunk_y)].as_ref()
     }
 }
@@ -273,6 +268,8 @@ pub struct FacetMap {
     /// Which chunk lists these are: a new number whenever a tile changes them, never one another
     /// map had.
     list_revision: u64,
+    /// Which ground the map's files put here ([`Self::ground_revision`]).
+    ground_revision: u64,
     /// The placed WMOs in the order they were created, and the tiles holding each.
     defs: Defs,
     /// Each def's place in [`Self::defs`], by unique id.
@@ -298,6 +295,7 @@ impl Default for FacetMap {
             doodads: HashMap::new(),
             pending_refs: HashMap::new(),
             list_revision: next_list_revision(),
+            ground_revision: next_list_revision(),
             defs: Defs::default(),
             def_slots: HashMap::new(),
             def_refs: HashMap::new(),
@@ -354,7 +352,7 @@ impl Defs {
 }
 
 fn next_list_revision() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -621,6 +619,7 @@ impl FacetMap {
         tile.blocks = block_bounds(&tile.chunks, &tile.boxes, &tile.terrain);
         self.tiles[(tile_y * 64 + tile_x) as usize] = Some(Box::new(tile));
         self.list_revision = next_list_revision();
+        self.ground_revision = next_list_revision();
     }
 
     /// Lets go of tile `(tile_x, tile_y)` and of every doodad and WMO no other tile holds.
@@ -632,6 +631,7 @@ impl FacetMap {
         };
         self.objects.mark_stale();
         self.list_revision = next_list_revision();
+        self.ground_revision = next_list_revision();
         for uid in tile.doodads {
             let Some(e) = self.doodads.get_mut(&uid) else {
                 continue;
@@ -665,6 +665,7 @@ impl FacetMap {
             ..w.clone()
         };
         self.hold_wmo(&w, Vec3::default(), models);
+        self.ground_revision = next_list_revision();
         self.building_pending = false;
         self.objects.mark_stale();
     }
@@ -716,6 +717,7 @@ impl FacetMap {
         for def in defs {
             self.push_def(def);
         }
+        self.ground_revision = next_list_revision();
     }
 
     /// Links a def at the list's tail (`0x7bf1a5`).
@@ -897,7 +899,7 @@ impl FacetMap {
     }
 
     /// Tile `(tile_x, tile_y)`'s chunks, loaded or still settling.
-    pub(crate) fn tile_chunks(&self, tile_x: u32, tile_y: u32) -> Option<TileChunks<'_>> {
+    pub fn tile_chunks(&self, tile_x: u32, tile_y: u32) -> Option<TileChunks<'_>> {
         if tile_x >= 64 || tile_y >= 64 {
             return None;
         }
@@ -923,8 +925,8 @@ impl FacetMap {
     }
 
     /// Widens every block's bounds past any frustum, so a walk tests each chunk on its own.
-    #[cfg(test)]
-    pub(crate) fn open_blocks(&mut self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_blocks(&mut self) {
         let all = benilla_movement::math::Vec3::new(1e9, 1e9, 1e9);
         let none = benilla_movement::math::Vec3::new(-1e9, -1e9, -1e9);
         for tile in self.tiles.iter_mut().flatten() {

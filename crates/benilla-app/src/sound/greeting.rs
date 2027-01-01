@@ -30,12 +30,12 @@ use bevy::prelude::*;
 use benilla_formats::{NpcGreetingCatalog, Reaction};
 use benilla_protocol::EntityKind;
 
-use crate::net::{ActiveMover, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use crate::target::{reaction_from_player, ring_reaction, ReactionInputs};
-use crate::ui_session::InteractCue;
+use crate::windows::session::InteractCue;
 use benilla_assets::{AssetSet, LockRecover, WorldAssets};
 use benilla_protocol::field::UNIT_DYNFLAG_DEAD;
 use benilla_protocol::ObjectFields;
+use benilla_session::net::{ActiveMover, Guid, GuidIndex, NetEntity, ObjectStore, SelfPlayer};
 use benilla_world::model_fade::DespawnFade;
 use benilla_world::schedule::WorldStage;
 use benilla_world::view::WorldCamera;
@@ -480,7 +480,7 @@ mod tests {
     #[test]
     fn a_gone_areas_loop_fades_from_the_packet() {
         use super::super::test_rig::{kit as row, Rig};
-        use crate::creature_anim::LoopHold;
+        use crate::units::creature_anim::LoopHold;
         use benilla_protocol::SessionEvent;
         for packet in [
             SessionEvent::ObjectDestroyed(9),

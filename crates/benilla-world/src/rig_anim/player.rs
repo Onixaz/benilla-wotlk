@@ -586,6 +586,29 @@ impl AnimPlayer {
         }
     }
 
+    /// Arm `anim_id` on bone 0 with variation -1 (`0x832ab0`): a variation by frequency (`0x826e60`)
+    /// and its replay count. Returns the clip armed, `None` when the model has no such sequence.
+    pub fn arm_sequence(
+        &mut self,
+        anims: &ModelAnimations,
+        anim_id: u16,
+        blend: bool,
+        rng: &mut benilla_assets::AnimRng,
+        clock: &AnimClock,
+    ) -> Option<u16> {
+        let clip_idx = anims.pick_variation_index(anim_id, rng.draw())?;
+        let clip = &anims.clips[usize::from(clip_idx)];
+        let params = ArmParams {
+            requested_id: Some(anim_id),
+            blend,
+            auto_vary: true,
+            replay: rng.replay_count(clip.replay),
+            ..ArmParams::default()
+        };
+        self.arm_bone(0, clip_idx, clip, params, clock);
+        Some(clip_idx)
+    }
+
     /// Arm the outgoing slot alone on `bone` (`0x826dd0`): amplitude `0.75` over the sequence's
     /// own length (`duration_ms`). Used by the wound flinch.
     pub fn arm_outgoing(

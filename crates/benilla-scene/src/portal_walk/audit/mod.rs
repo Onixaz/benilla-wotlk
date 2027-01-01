@@ -1,0 +1,1156 @@
+//! The WMO portal-cull audit harness (test-only): a real building at its real placement, over its
+//! ADT terrain, swept for the invariants the reference upholds; a violation prints as a repro with
+//! a per-portal hop trace. [`wmo_pvs_audit`]: from reachable standing points, an orbiting
+//! third-person camera that sees the player draws the player's group. [`wmo_outside_audit`]: a
+//! camera in the open air above the terrain is outside, and the exterior shell draws.
+//!
+//! The reference itself reads "outside" over a floorless pocket (under an open staircase), so a
+//! violation whose camera seeds no group is faithful-cull residue; one that seeds a group fails.
+//! The asserting audits are data-gated and the instruments are `#[ignore]`d; all of them:
+//! `cargo test -p benilla-scene --lib portal_walk::audit -- --include-ignored --nocapture`
+
+use benilla_assets::coords::{bevy_to_wow, placement_rotation, wow_to_bevy};
+use benilla_assets::WmoGroupNav;
+use benilla_formats::{
+    accumulate_wmo_group_camera_collision, accumulate_wmo_group_collision, load_tile_mesh,
+    open_chain, parse_wmo_root, terrain_height_at, wmo_group_footprint_tris, wmo_group_header,
+    wmo_root_id, ChunkMesh,
+};
+use bevy::math::{Affine3A, Mat4, Vec3};
+
+use super::{compute_pvs, down_ray_seeds, floor_z_at, terrain_z_local, WmoModel, EXTERIOR};
+
+mod light_probe;
+mod pin;
+
+/// A building at its real spot: the model, and the MODF placement to find by `uniqueId` in `tile`,
+/// whose 3×3 tile block supplies the terrain the down-ray races.
+#[derive(Clone, Copy)]
+struct Site {
+    wmo: &'static str,
+    map: &'static str,
+    tile: (u32, u32),
+    uid: u32,
+}
+
+/// Azjol-Nerub's upper city (map 601), its one WMO placed in tile 31_30 over a flat ground plane at
+/// z 0; the Brood Pit is group 1.
+const AZJOL: Site = Site {
+    wmo: r"world\wmo\dungeon\azjol_uppercity\azjol_uppercity.wmo",
+    map: "Azjol_Uppercity",
+    tile: (31, 30),
+    uid: 2249282,
+};
+
+/// The Goldshire inn, a building standing on the terrain.
+const GOLDSHIRE: Site = Site {
+    wmo: r"World\wmo\Azeroth\Buildings\GoldshireInn\GoldshireInn.wmo",
+    map: "Azeroth",
+    tile: (31, 49),
+    uid: 71414,
+};
+
+/// Fargodeep Mine, an interior buried under the terrain.
+const FARGODEEP: Site = Site {
+    wmo: r"world\wmo\dungeon\md_goldmine\md_goldmine_varianta.wmo",
+    map: "Azeroth",
+    tile: (31, 50),
+    uid: 210351,
+};
+
+/// The Deadmines shell: the zone-in tunnel (g35) opens through the swirl-portal doorway into a
+/// sealed pocket (g39) floored only with DETAIL faces, where the faithful down-ray legs miss.
+const DEADMINES: Site = Site {
+    wmo: r"world\wmo\dungeon\az_deadmines\az_deadmines_b.wmo",
+    map: "DeadminesInstance",
+    tile: (32, 32),
+    uid: 170633,
+};
+
+/// The Goldshire blacksmith and its fire-lit forge floor.
+const BLACKSMITH: Site = Site {
+    wmo: r"world\wmo\azeroth\buildings\goldshireblacksmith\goldshireblacksmith.wmo",
+    map: "Azeroth",
+    tile: (31, 49),
+    uid: 96048,
+};
+
+/// Undercity: 200+ groups under Tirisfal, and the pin probe's default subject, a doorway at
+/// `.go xyz 1558.66 415.39 -62.16 0`.
+const UNDERCITY: Site = Site {
+    wmo: r"world\wmo\lorderon\undercity\undercity.wmo",
+    map: "Azeroth",
+    tile: (31, 28),
+    uid: 239598,
+};
+
+/// Ironforge's lava chasm under the Great Forge. The grates at lava level (world z≈421,
+/// `.go xyz -4845 -995 421 0`) are cavern group g89 (one portal, p114 to g91); a camera over a
+/// column with nothing walkable below reads outside and blanks the interior, as the reference does:
+/// its down-ray's liquid cast is a dead edge here and a miss retries nothing.
+/// `WOW_PIN_EYE=-4990,-960,470` is such a column; `WOW_PIN_EYE=-4830,-1090,480` seeds g91 and
+/// draws.
+#[allow(dead_code)] // aimed at by `WOW_PIN_*` runs
+const IRONFORGE: Site = Site {
+    wmo: r"world\wmo\khazmodan\cities\ironforge\ironforge.wmo",
+    map: "Azeroth",
+    tile: (34, 41),
+    uid: 7706,
+};
+
+/// Shadowfang Keep: two EXTERIOR_LIT (`0x40`) courtyard groups (g38, g72) with true interiors
+/// behind their arches (g61, g60), the shape the interior-fog chain gate turns on.
+/// `.go xyz -214.30 2211.84 79.78 33` looks at the arches; `-213.90 2236.15 79.78` is inside g61.
+const SHADOWFANG: Site = Site {
+    wmo: r"world\wmo\dungeon\ld_shadowfang\ld_shadowfanginterior.wmo",
+    map: "Shadowfang",
+    tile: (27, 32),
+    uid: 218202,
+};
+
+/// Darnassus: one placement, 104 groups, 50 of them exterior, its outdoor areas portal-linked to
+/// each other and to every shop, so from a shop most of the city is reached only by Pass 2 walking
+/// on past the doorway's outdoor group. `.go xyz 10188.36 2348.35 1328.96 1` is the pin.
+const DARNASSUS: Site = Site {
+    wmo: r"world\wmo\kalimdor\darnassis\darnassis.wmo",
+    map: "Kalimdor",
+    tile: (27, 12),
+    uid: 352798,
+};
+
+/// Eye height above a floor point, for the player and the camera samples.
+const EYE_HEIGHT: f32 = 1.7;
+
+/// The subject model, its camera and flattened walking collision meshes, and its placement.
+struct Subject {
+    model: WmoModel,
+    cam_pos: Vec<[f32; 3]>,
+    cam_idx: Vec<u32>,
+    walk_pos: Vec<[f32; 3]>,
+    walk_idx: Vec<u32>,
+    names: Vec<String>,
+    /// `None` for a `WOW_AUDIT_WMO` override, whose down-ray has no terrain leg.
+    placed: Option<Placed>,
+}
+
+/// A subject's placement and the ADT terrain around it, in the frames the runtime uses.
+struct Placed {
+    world_from_local: Affine3A,
+    local_from_world: Affine3A,
+    chunks: Vec<ChunkMesh>,
+}
+
+impl Subject {
+    /// The terrain under a model-space eye as model-space `z`, as the runtime hands it to
+    /// [`down_ray_seeds`]; `None` with no placement, off-tile or over an MCNK hole.
+    fn terrain_z(&self, eye_local: [f32; 3]) -> Option<f32> {
+        let p = self.placed.as_ref()?;
+        let eye_world = p.world_from_local.transform_point3(wow_to_bevy(eye_local));
+        let wow = bevy_to_wow(eye_world);
+        let tz = terrain_height_at(&p.chunks, wow)?;
+        Some(terrain_z_local(&p.local_from_world, eye_world, tz))
+    }
+
+    /// [`down_ray_seeds`] with this subject's terrain leg supplied.
+    fn seeds(&self, eye_local: [f32; 3]) -> super::DownRaySeeds {
+        down_ray_seeds(&self.model, eye_local, self.terrain_z(eye_local))
+    }
+}
+
+/// Load `internal` from the install as the asset loader builds a WMO's nav and collision
+/// (`benilla-assets::wmo`); with a [`Site`], also its placement and the terrain the down-ray races.
+fn load_subject(internal: &str, site: Option<&Site>) -> Subject {
+    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
+    let mut chain = open_chain(&data).expect("open MPQ chain");
+    let placed = site.map(|s| load_placement(&mut chain, s));
+    let root_bytes = chain.read(internal).expect("read root wmo");
+    let root = parse_wmo_root(&root_bytes).expect("parse root");
+    let liquid_rule = benilla_formats::WmoLiquidRule::for_root(&root);
+    // MODF names come uppercase (`…\WYRMREST.WMO`); the group names derive from the stem.
+    let internal = internal.to_ascii_lowercase();
+    let stem = internal.strip_suffix(".wmo").unwrap_or(&internal);
+
+    let n = root.group_count() as usize;
+    let mut group_nav: Vec<WmoGroupNav> = (0..n)
+        .map(|gi| {
+            let (bbox_min, bbox_max) = root
+                .group_infos()
+                .get(gi)
+                .map_or(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]), |g| {
+                    (g.bbox_min, g.bbox_max)
+                });
+            WmoGroupNav {
+                flags: 0,
+                bbox_min,
+                bbox_max,
+                ref_start: 0,
+                ref_count: 0,
+                area_table_id: 0,
+                fog_indices: [0; 4],
+                group_liquid: benilla_formats::NO_GROUP_LIQUID,
+            }
+        })
+        .collect();
+    let mut group_collision_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); n];
+    let mut group_detail_tris: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); n];
+    let mut link_interior: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); n];
+    let mut link_ground: Vec<Vec<[[f32; 3]; 3]>> = vec![Vec::new(); n];
+    let mut group_footprints: Vec<Option<benilla_formats::FootprintTris>> =
+        (0..n).map(|_| None).collect();
+    let mut cam_pos = Vec::new();
+    let mut cam_idx = Vec::new();
+    let mut walk_pos = Vec::new();
+    let mut walk_idx = Vec::new();
+    let mut names = vec![String::new(); n];
+    let mut group_liquids: Vec<Option<benilla_formats::LiquidMesh>> = vec![None; n];
+    let mut group_movement = vec![None; n];
+    for gi in 0..n {
+        let Ok(gbytes) = chain.read(&format!("{stem}_{gi:03}.wmo")) else {
+            continue;
+        };
+        // The query's own read of the group, as the asset loader keeps it.
+        group_movement[gi] = benilla_assets::movement::wmo_group(&gbytes, u32::from(root.flags()))
+            .map(std::sync::Arc::new);
+        // The MLIQ surface as the asset loader stores it, for the down-ray's liquid leg.
+        group_liquids[gi] = benilla_formats::wmo_group_liquid_mesh(&gbytes, liquid_rule);
+        group_footprints[gi] = wmo_group_footprint_tris(&gbytes, &root);
+        if let (Some(h), Some(nav)) = (wmo_group_header(&gbytes), group_nav.get_mut(gi)) {
+            nav.flags = h.flags;
+            nav.ref_start = h.portal_ref_start;
+            nav.ref_count = h.portal_ref_count;
+            nav.area_table_id = h.area_table_id;
+            nav.fog_indices = h.fog_indices;
+        }
+        accumulate_wmo_group_camera_collision(&gbytes, &mut cam_pos, &mut cam_idx);
+        (link_interior[gi], link_ground[gi]) = benilla_assets::WmoLinkFaces::group_faces(&gbytes);
+        // Leg A's face set, as the asset loader stores it: every non-DETAIL face, no orientation
+        // filter. The flat walk mesh is fed from the same buffers.
+        let mut cp: Vec<[f32; 3]> = Vec::new();
+        let mut ci: Vec<u32> = Vec::new();
+        accumulate_wmo_group_collision(&gbytes, &mut cp, &mut ci);
+        for t in ci.as_chunks::<3>().0 {
+            if let (Some(&a), Some(&b), Some(&c)) = (
+                cp.get(t[0] as usize),
+                cp.get(t[1] as usize),
+                cp.get(t[2] as usize),
+            ) {
+                group_collision_tris[gi].push([a, b, c]);
+            }
+        }
+        let base = walk_pos.len() as u32;
+        walk_pos.extend_from_slice(&cp);
+        walk_idx.extend(ci.iter().map(|i| i + base));
+        // The DETAIL set, the rest of the faces Leg A casts on, as the asset loader stores it.
+        let (mut dp, mut di): (Vec<[f32; 3]>, Vec<u32>) = (Vec::new(), Vec::new());
+        benilla_formats::accumulate_wmo_group_detail_faces(&gbytes, &mut dp, &mut di);
+        for t in di.as_chunks::<3>().0 {
+            if let (Some(&a), Some(&b), Some(&c)) = (
+                dp.get(t[0] as usize),
+                dp.get(t[1] as usize),
+                dp.get(t[2] as usize),
+            ) {
+                group_detail_tris[gi].push([a, b, c]);
+            }
+        }
+        names[gi] = root
+            .group_infos()
+            .get(gi)
+            .map(|_| format!("g{gi:02}"))
+            .unwrap_or_default();
+    }
+    let portals = root.portals();
+    let (group_collision_bounds, collision_bounds) =
+        benilla_assets::collision_tri_bounds(&group_collision_tris);
+    let model = WmoModel {
+        wmo_id: wmo_root_id(&root_bytes),
+        hash: 0,
+        root_bbox: None,
+        convex_volume: Vec::new(),
+        submeshes: Vec::new(),
+        submesh_group: Vec::new(),
+        portal_vertices: portals.vertices.clone(),
+        portal_infos: portals.infos.clone(),
+        portal_refs: portals.refs.clone(),
+        group_nav,
+        group_occluder_segments: Vec::new(),
+        group_loaded: Vec::new(),
+        fogs: root.fogs().to_vec(),
+        skybox: root.skybox().map(str::to_owned),
+        group_collision_grids: benilla_assets::collision_tri_grids(&group_collision_tris),
+        group_collision_tris,
+        group_detail_grids: benilla_assets::collision_tri_grids(&group_detail_tris),
+        group_detail_tris,
+        group_collision_bounds,
+        collision_bounds,
+        link_faces: benilla_assets::WmoLinkFaces::new(link_interior, link_ground),
+        doodads: Vec::new(),
+        doodad_sets: Vec::new(),
+        group_bounds: root.group_infos().to_vec(),
+        group_footprint_bounds: benilla_assets::footprint_tri_bounds(&group_footprints),
+        group_footprint_grids: benilla_assets::footprint_tri_grids(&group_footprints),
+        group_footprints,
+        material_diff_color: Vec::new(),
+        group_liquids,
+        group_doodad_refs: Vec::new(),
+        movement: Some(std::sync::Arc::new(benilla_assets::movement::wmo_model(
+            &root_bytes,
+            root.group_infos(),
+            root.material_ground_types(),
+            root.material_blended(),
+            root.portals(),
+            group_movement,
+        ))),
+        doodad_base: Vec::new(),
+        doodad_owner: Vec::new(),
+        doodad_groups: Vec::new(),
+        doodad_modr: Vec::new(),
+    };
+    Subject {
+        model,
+        cam_pos,
+        cam_idx,
+        walk_pos,
+        walk_idx,
+        names,
+        placed,
+    }
+}
+
+/// Resolve a [`Site`]'s MODF placement and gather its 3×3 tile block's terrain, with the transform
+/// built as the streamer builds it (`wow_to_bevy` position, MODF Euler rotation).
+fn load_placement(chain: &mut benilla_formats::Chain, site: &Site) -> Placed {
+    let (cx, cy) = site.tile;
+    let mut chunks = Vec::new();
+    let mut found = None;
+    for ty in cy.saturating_sub(1)..=cy + 1 {
+        for tx in cx.saturating_sub(1)..=cx + 1 {
+            let Ok(tile) = load_tile_mesh(chain, site.map, tx, ty) else {
+                continue;
+            };
+            if let Some(w) = tile.wmos.iter().find(|w| w.unique_id == site.uid) {
+                found = Some((w.position, w.rotation));
+            }
+            chunks.extend(tile.chunks);
+        }
+    }
+    let (position, rotation) = found.unwrap_or_else(|| {
+        panic!(
+            "MODF uid {} not found in {} tile {:?}",
+            site.uid, site.map, site.tile
+        )
+    });
+    let world_from_local = Affine3A::from_scale_rotation_translation(
+        Vec3::ONE,
+        placement_rotation(rotation),
+        wow_to_bevy(position),
+    );
+    Placed {
+        local_from_world: world_from_local.inverse(),
+        world_from_local,
+        chunks,
+    }
+}
+
+/// The cell size of the reachability flood's walk grid (yd).
+const WALK_STEP: f32 = 0.5;
+/// Max step-up per cell: stairs are ~0.4 yd risers.
+const MAX_CLIMB: f32 = 1.05;
+/// Max step-down per cell; a fall is not walking.
+const MAX_DROP: f32 = 2.5;
+/// Clearance above a standing point (yd), the player capsule.
+const HEADROOM: f32 = 1.8;
+
+/// The standing points a player can walk to from `start`: a flood over a [`WALK_STEP`] grid of
+/// walking-collision faces, at most [`MAX_CLIMB`] up or [`MAX_DROP`] down per cell with
+/// [`HEADROOM`] clear, so beam tops and lintels never count.
+fn reachable_spots(subject: &Subject, start: [f32; 3]) -> Vec<[f32; 3]> {
+    let model = &subject.model;
+    let key = |x: f32, y: f32, z: f32| {
+        (
+            (x / WALK_STEP).round() as i32,
+            (y / WALK_STEP).round() as i32,
+            (z / WALK_STEP).round() as i32,
+        )
+    };
+    // The highest face between `below` and `above`.
+    let ground = |x: f32, y: f32, below: f32, above: f32| -> Option<f32> {
+        model
+            .group_collision_tris
+            .iter()
+            .flatten()
+            .filter_map(|t| floor_z_at(t, x, y))
+            .filter(|&z| z >= below && z <= above)
+            .fold(None, |acc: Option<f32>, z| {
+                Some(acc.map_or(z, |a: f32| a.max(z)))
+            })
+    };
+    let clear_above = |x: f32, y: f32, z: f32| {
+        nearest_hit_mesh(
+            &subject.walk_pos,
+            &subject.walk_idx,
+            [x, y, z + 0.1],
+            [0.0, 0.0, 1.0],
+            HEADROOM,
+        )
+        .is_none()
+    };
+    // No walking through walls: the chest-height segment between two cells must miss the walking
+    // mesh (risers sit below it, lintels above), or the flood leaks into sealed voids.
+    let clear_between = |x: f32, y: f32, z: f32, nx: f32, ny: f32, nz: f32| {
+        let h = z.max(nz) + 0.6;
+        let (dx, dy) = (nx - x, ny - y);
+        let len = (dx * dx + dy * dy).sqrt();
+        nearest_hit_mesh(
+            &subject.walk_pos,
+            &subject.walk_idx,
+            [x, y, h],
+            [dx / len, dy / len, 0.0],
+            len,
+        )
+        .is_none()
+    };
+    let Some(z0) = ground(start[0], start[1], start[2] - 3.0, start[2] + 1.0) else {
+        panic!("reachability seed has no floor under it");
+    };
+    let mut spots: Vec<[f32; 3]> = Vec::new();
+    let mut queue: Vec<[f32; 3]> = vec![[start[0], start[1], z0]];
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(key(start[0], start[1], z0));
+    while let Some([x, y, z]) = queue.pop() {
+        spots.push([x, y, z]);
+        for (dx, dy) in [
+            (WALK_STEP, 0.0),
+            (-WALK_STEP, 0.0),
+            (0.0, WALK_STEP),
+            (0.0, -WALK_STEP),
+        ] {
+            let (nx, ny) = (x + dx, y + dy);
+            let Some(nz) = ground(nx, ny, z - MAX_DROP, z + MAX_CLIMB) else {
+                continue;
+            };
+            if !clear_above(nx, ny, nz) || !clear_between(x, y, z, nx, ny, nz) {
+                continue;
+            }
+            let k = key(nx, ny, nz);
+            if seen.insert(k) {
+                queue.push([nx, ny, nz]);
+            }
+        }
+    }
+    spots
+}
+
+/// Möller–Trumbore in WoW model space: the nearest hit `t` along unit `dir` within `max_t`.
+fn nearest_hit_mesh(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+    orig: [f32; 3],
+    dir: [f32; 3],
+    max_t: f32,
+) -> Option<f32> {
+    let mut best: Option<f32> = None;
+    for t in indices.as_chunks::<3>().0 {
+        let (Some(&a), Some(&b), Some(&c)) = (
+            positions.get(t[0] as usize),
+            positions.get(t[1] as usize),
+            positions.get(t[2] as usize),
+        ) else {
+            continue;
+        };
+        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let p = [
+            dir[1] * e2[2] - dir[2] * e2[1],
+            dir[2] * e2[0] - dir[0] * e2[2],
+            dir[0] * e2[1] - dir[1] * e2[0],
+        ];
+        let det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+        if det.abs() < 1.0e-8 {
+            continue;
+        }
+        let inv = 1.0 / det;
+        let s = [orig[0] - a[0], orig[1] - a[1], orig[2] - a[2]];
+        let u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) * inv;
+        if !(0.0..=1.0).contains(&u) {
+            continue;
+        }
+        let q = [
+            s[1] * e1[2] - s[2] * e1[1],
+            s[2] * e1[0] - s[0] * e1[2],
+            s[0] * e1[1] - s[1] * e1[0],
+        ];
+        let v = (dir[0] * q[0] + dir[1] * q[1] + dir[2] * q[2]) * inv;
+        if v < 0.0 || u + v > 1.0 {
+            continue;
+        }
+        let t_hit = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inv;
+        if t_hit > 1.0e-3 && t_hit < max_t && best.is_none_or(|bt| t_hit < bt) {
+            best = Some(t_hit);
+        }
+    }
+    best
+}
+
+/// [`nearest_hit_mesh`] against the camera-collision mesh (the LOS pull-in surface).
+fn nearest_hit(subject: &Subject, orig: [f32; 3], dir: [f32; 3], max_t: f32) -> Option<f32> {
+    nearest_hit_mesh(&subject.cam_pos, &subject.cam_idx, orig, dir, max_t)
+}
+
+/// The audit's camera, in Bevy axes with an identity placement, as `compute_pvs` projects.
+fn clip_from_world(eye_local: [f32; 3], target_local: [f32; 3]) -> Mat4 {
+    let eye = wow_to_bevy(eye_local);
+    let target = wow_to_bevy(target_local);
+    let proj = Mat4::perspective_rh(0.9, 16.0 / 9.0, 0.1, 1000.0);
+    let view = Mat4::look_at_rh(eye, target, Vec3::Y);
+    proj * view
+}
+
+/// A flood re-run with the [`TraceLog`] recorder, printed with a violation.
+fn trace_flood(subject: &Subject, eye_local: [f32; 3], clip: &Mat4) {
+    let terrain = subject.terrain_z(eye_local);
+    let mut log = super::probe::TraceLog::new(&subject.model, eye_local, terrain);
+    super::compute_pvs_traced(
+        &subject.model,
+        eye_local,
+        terrain,
+        clip,
+        &Affine3A::IDENTITY,
+        &mut log,
+    );
+    print!("{}", log.text);
+}
+
+/// The outside audit's column step (yd), and its camera heights above the ground.
+const OUTSIDE_STEP: f32 = 3.0;
+const OUTSIDE_HEIGHTS: [f32; 4] = [0.5, 1.7, 4.0, 9.0];
+
+/// Over a column where the whole building lies below the ground, a camera anywhere above the
+/// ground is outside, so the exterior shell draws; Fargodeep Mine's 150 yd of tunnels lie under a
+/// hillside, its one exterior group over the entrance mound. Where a WMO surface stands above the
+/// ground, an eye over it reads inside in the reference too, so there only an exterior group's
+/// column is asserted. A standing point on a tunnel floor, under the hill, still reads inside.
+#[test]
+fn wmo_outside_audit() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let subject = load_subject(FARGODEEP.wmo, Some(&FARGODEEP));
+    let model = &subject.model;
+    let placed = subject.placed.as_ref().expect("placed");
+    let exteriors: Vec<usize> = (0..model.group_nav.len())
+        .filter(|&gi| model.group_nav[gi].flags & EXTERIOR != 0)
+        .collect();
+    assert!(!exteriors.is_empty(), "subject has no exterior group");
+
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for g in &model.group_bounds {
+        for a in 0..2 {
+            lo[a] = lo[a].min(g.bbox_min[a]);
+            hi[a] = hi[a].max(g.bbox_max[a]);
+        }
+    }
+    let origin = bevy_to_wow(placed.world_from_local.translation.into());
+    let reach = (hi[0] - lo[0]).max(hi[1] - lo[1]) * 0.5 + 10.0;
+
+    let mut violations: Vec<([f32; 3], usize)> = Vec::new();
+    let mut shell_culled = 0u32;
+    let (mut buried, mut proud, mut bare, mut samples) = (0u32, 0u32, 0u32, 0u32);
+    let steps = (reach / OUTSIDE_STEP) as i32;
+    for i in -steps..=steps {
+        for j in -steps..=steps {
+            let (wx, wy) = (
+                origin[0] + i as f32 * OUTSIDE_STEP,
+                origin[1] + j as f32 * OUTSIDE_STEP,
+            );
+            // The ground here, if the column has terrain (a hole hands it to the WMO).
+            let Some(tz) = terrain_height_at(&placed.chunks, [wx, wy, 0.0]) else {
+                continue;
+            };
+            let eye_at = |h: f32| {
+                let eye_world = wow_to_bevy([wx, wy, tz + h]);
+                bevy_to_wow(placed.local_from_world.transform_point3(eye_world))
+            };
+            // The building's topmost collision face in this column, in the eye's own frame.
+            let probe = eye_at(0.0);
+            let Some((top_g, top_z)) = column_top(model, probe[0], probe[1]) else {
+                bare += 1; // no building under this column at all
+                continue;
+            };
+            if top_z >= probe[2] {
+                // A WMO surface above the ground (the entrance mound): asserted only when it is an
+                // exterior group's, since over an indoor one the reference reads inside too.
+                proud += 1;
+                if model.group_nav[top_g].flags & EXTERIOR == 0 {
+                    continue;
+                }
+            } else {
+                buried += 1;
+            }
+            for h in OUTSIDE_HEIGHTS {
+                let eye = eye_at(top_z.max(probe[2]) - probe[2] + h);
+                samples += 1;
+                let seed = subject.seeds(eye).in_group;
+                let pvs = compute_pvs(
+                    model,
+                    eye,
+                    subject.terrain_z(eye),
+                    &clip_from_world(eye, [eye[0], eye[1], eye[2] - 10.0]),
+                    &Affine3A::IDENTITY,
+                );
+                let culled = exteriors.iter().any(|&e| !pvs[e]);
+                if culled {
+                    shell_culled += 1;
+                }
+                if let Some(g) = seed {
+                    violations.push((eye, g));
+                }
+            }
+        }
+    }
+    println!(
+        "== outside audit: {samples} open-air camera samples ==\n\
+         columns: {buried} buried, {proud} with a WMO surface above ground, {bare} bare terrain\n\
+         cameras that seeded INSIDE: {}   ·   cameras whose exterior shell culled: {shell_culled}",
+        violations.len()
+    );
+    for (eye, g) in violations.iter().take(3) {
+        println!(
+            "\n-- open-air camera at model ({:.2},{:.2},{:.2}) seeded g{g:02} --",
+            eye[0], eye[1], eye[2]
+        );
+        trace_flood(&subject, *eye, &clip_from_world(*eye, [0.0, 0.0, 0.0]));
+    }
+    let inside_violations = violations;
+
+    // The race must not seal the mine: an eye standing on each interior group's own floor, under
+    // the hill's surface, still reads inside.
+    let mut sealed: Vec<usize> = Vec::new();
+    let mut probed = 0u32;
+    for gi in 0..model.group_nav.len() {
+        if model.group_nav[gi].flags & EXTERIOR != 0 {
+            continue;
+        }
+        let Some(eye) = interior_standing_eye(model, gi) else {
+            continue;
+        };
+        probed += 1;
+        if subject.seeds(eye).in_group.is_none() {
+            sealed.push(gi);
+            println!(
+                "  SEALED g{gi:02}: standing at model ({:.2},{:.2},{:.2}) reads OUTSIDE  (terrain z {:?})",
+                eye[0], eye[1], eye[2], subject.terrain_z(eye)
+            );
+        }
+    }
+    println!(
+        "interior standing points probed: {probed}, sealed: {}",
+        sealed.len()
+    );
+
+    assert_eq!(
+        shell_culled, 0,
+        "{shell_culled} open-air cameras culled the building's exterior shell, so it is \
+         wrongly not visible from the outside"
+    );
+    assert!(
+        inside_violations.is_empty(),
+        "{} open-air cameras seeded inside a buried interior — the terrain race is not winning \
+         the column",
+        inside_violations.len()
+    );
+    assert!(
+        sealed.is_empty(),
+        "the terrain race over-fired: {} interior group(s) {sealed:?} read OUTSIDE from a standing \
+         point on their own floor",
+        sealed.len()
+    );
+}
+
+/// The highest collision face over model column `(x, y)`, as `(group, z)`.
+fn column_top(model: &WmoModel, x: f32, y: f32) -> Option<(usize, f32)> {
+    let mut best: Option<(usize, f32)> = None;
+    for (gi, tris) in model.group_collision_tris.iter().enumerate() {
+        for t in tris {
+            if let Some(z) = floor_z_at(t, x, y) {
+                if best.is_none_or(|(_, bz)| z > bz) {
+                    best = Some((gi, z));
+                }
+            }
+        }
+    }
+    best
+}
+
+/// A standing eye in group `gi`: [`EYE_HEIGHT`] above the highest of its own faces under its
+/// vertex centroid; `None` when no face is there (a ring-shaped room).
+fn interior_standing_eye(model: &WmoModel, gi: usize) -> Option<[f32; 3]> {
+    let tris = model.group_collision_tris.get(gi)?;
+    if tris.is_empty() {
+        return None;
+    }
+    let n = (tris.len() * 3) as f32;
+    let (mut cx, mut cy) = (0.0f32, 0.0f32);
+    for t in tris {
+        for v in t {
+            cx += v[0];
+            cy += v[1];
+        }
+    }
+    let (cx, cy) = (cx / n, cy / n);
+    let ceiling = model.group_nav.get(gi)?.bbox_max[2];
+    let floor = tris
+        .iter()
+        .filter_map(|t| floor_z_at(t, cx, cy))
+        .filter(|&z| z <= ceiling - EYE_HEIGHT)
+        .fold(f32::NEG_INFINITY, f32::max);
+    (floor > f32::NEG_INFINITY).then_some([cx, cy, floor + EYE_HEIGHT])
+}
+
+#[test]
+fn wmo_pvs_audit() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    // An override subject has no known placement, so no terrain leg.
+    let over = std::env::var("WOW_AUDIT_WMO").ok();
+    let internal = over.clone().unwrap_or_else(|| GOLDSHIRE.wmo.to_string());
+    let subject = load_subject(&internal, over.is_none().then_some(&GOLDSHIRE));
+    let model = &subject.model;
+    let nav = &model.group_nav;
+
+    // --- the graph, for reading the traces ---
+    println!("== {internal} — {} groups ==", nav.len());
+    for (gi, g) in nav.iter().enumerate() {
+        println!(
+            "  g{gi:02} flags {:#07x}{} z[{:7.2},{:7.2}]  refs [{}..+{}]  floors {}",
+            g.flags,
+            if g.flags & 0x8 != 0 { " EXT" } else { "    " },
+            g.bbox_min[2],
+            g.bbox_max[2],
+            g.ref_start,
+            g.ref_count,
+            model.group_collision_tris.get(gi).map_or(0, Vec::len),
+        );
+    }
+    for (pi, p) in model.portal_infos.iter().enumerate() {
+        let verts: Vec<String> = (p.start_vertex..p.start_vertex + p.count)
+            .filter_map(|i| model.portal_vertices.get(i as usize))
+            .map(|v| format!("({:.1},{:.1},{:.1})", v[0], v[1], v[2]))
+            .collect();
+        println!(
+            "  p{pi:02} plane [{:+.2},{:+.2},{:+.2},{:+.2}]  {}",
+            p.plane[0],
+            p.plane[1],
+            p.plane[2],
+            p.plane[3],
+            verts.join(" ")
+        );
+    }
+    for (ri, r) in model.portal_refs.iter().enumerate() {
+        println!(
+            "  ref{ri:02} p{} -> g{:02} side {:+}",
+            r.portal, r.group, r.side
+        );
+    }
+
+    // --- the sweep ---
+    // Standing spots flood from the porch doorway, or from `WOW_AUDIT_START=x,y,z`.
+    let start: [f32; 3] = std::env::var("WOW_AUDIT_START")
+        .ok()
+        .and_then(|s| {
+            let v: Vec<f32> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+            (v.len() == 3).then(|| [v[0], v[1], v[2]])
+        })
+        .unwrap_or([17.0, -2.6, 1.5]);
+    let spots = reachable_spots(&subject, start);
+    println!("\nreachable spots: {} (from {start:?})", spots.len());
+
+    // (player eye, camera eye, player group, camera seed)
+    type Violation = ([f32; 3], [f32; 3], usize, Option<usize>);
+    let mut violations: Vec<Violation> = Vec::new();
+    let mut samples = 0u32;
+    {
+        for c in spots.iter().step_by(5) {
+            let player = [c[0], c[1], c[2] + EYE_HEIGHT];
+            let Some(gp) = subject.seeds(player).in_group else {
+                continue; // an outdoor standing spot: no interior invariant to hold
+            };
+            for az_i in 0..8 {
+                let az = az_i as f32 * std::f32::consts::TAU / 8.0;
+                for elev_deg in [-25.0f32, 0.0, 25.0, 55.0] {
+                    let el = elev_deg.to_radians();
+                    let dir = [az.cos() * el.cos(), az.sin() * el.cos(), el.sin()];
+                    for radius in [2.0f32, 4.5, 8.0] {
+                        // LOS pull-in: the camera never ends up behind a wall.
+                        let reach = nearest_hit(&subject, player, dir, radius)
+                            .map_or(radius, |t| (t - 0.3).max(t * 0.5));
+                        let eye = [
+                            player[0] + dir[0] * reach,
+                            player[1] + dir[1] * reach,
+                            player[2] + dir[2] * reach,
+                        ];
+                        let clip = clip_from_world(eye, player);
+                        let pvs = compute_pvs(
+                            model,
+                            eye,
+                            subject.terrain_z(eye),
+                            &clip,
+                            &Affine3A::IDENTITY,
+                        );
+                        samples += 1;
+                        if !pvs.get(gp).copied().unwrap_or(false) {
+                            violations.push((player, eye, gp, subject.seeds(eye).in_group));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    println!(
+        "\n== sweep: {samples} samples, {} violations ==",
+        violations.len()
+    );
+    // Group by (player group, camera seed) so one mechanism prints once, with a trace for the first.
+    let mut seen: Vec<(usize, Option<usize>)> = Vec::new();
+    for (player, eye, gp, gc) in &violations {
+        if seen.contains(&(*gp, *gc)) {
+            continue;
+        }
+        seen.push((*gp, *gc));
+        let class: Vec<_> = violations
+            .iter()
+            .filter(|(_, _, vgp, vgc)| vgp == gp && vgc == gc)
+            .collect();
+        let count = class.len();
+        let (mut pz_min, mut pz_max, mut ez_min, mut ez_max) = (
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        );
+        for (vp, ve, _, _) in &class {
+            pz_min = pz_min.min(vp[2]);
+            pz_max = pz_max.max(vp[2]);
+            ez_min = ez_min.min(ve[2]);
+            ez_max = ez_max.max(ve[2]);
+        }
+        println!(
+            "\n-- player g{gp:02} not in PVS, camera seed {gc:?}  ({count} cases, player z [{pz_min:.1},{pz_max:.1}], eye z [{ez_min:.1},{ez_max:.1}]) --\n   player ({:.2},{:.2},{:.2})  eye ({:.2},{:.2},{:.2})",
+            player[0], player[1], player[2], eye[0], eye[1], eye[2]
+        );
+        trace_flood(&subject, *eye, &clip_from_world(*eye, *player));
+    }
+    println!("\ngroup names: {:?}", subject.names);
+    // A camera that seeds no group culls in the reference too; only a seeded one is ours.
+    let hard: Vec<_> = violations
+        .iter()
+        .filter(|(_, _, _, gc)| gc.is_some())
+        .collect();
+    let residue = violations.len() - hard.len();
+    println!(
+        "hard violations: {} · faithful-cull residue: {residue}",
+        hard.len()
+    );
+    assert!(
+        hard.is_empty(),
+        "{} hard PVS violations (camera seeded a group but the flood missed the player's — see trace)",
+        hard.len()
+    );
+}
+
+/// A camera pulled back from the Deadmines zone-in crosses the swirl-portal doorway into the sealed
+/// g35/g39 pocket, floored only with DETAIL faces, which the walking set lacks. The room search
+/// tests every face (`0x7d59b0`), so the pocket's floor names its room; the terrain race must still
+/// own the columns above the hilltop lid, ~272 yd up.
+#[test]
+fn wmo_camera_void_audit() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let subject = load_subject(DEADMINES.wmo, Some(&DEADMINES));
+    // The zone-in head: areatrigger 78's destination (-14.5732, -385.475, 62.4561) + head height,
+    // mapped through the MODF placement (uid 170633) into B-local space.
+    let head = [268.56, -137.17, 34.61];
+    assert_eq!(
+        subject.seeds(head).in_group,
+        Some(35),
+        "the entrance tunnel stands in g35"
+    );
+    // Eyes on the camera path behind the head, level at 8/12/13.2 yd and on the raised zoom arc,
+    // all past the last walking-gather floor.
+    for eye in [
+        [260.6, -137.3, 34.6],
+        [256.6, -137.4, 34.6],
+        [255.4, -137.4, 34.6],
+        [256.0, -137.4, 41.9],
+    ] {
+        let s = subject.seeds(eye);
+        let g = s.in_group.unwrap_or_else(|| {
+            panic!("camera-void eye {eye:?} read OUTSIDE — the building blanks around the camera")
+        });
+        assert!(
+            g == 35 || g == 39,
+            "camera-void eye {eye:?} named g{g}, not the entrance pocket (g35/g39)"
+        );
+        assert!(s.across.is_none(), "a floor hit seeds a single root");
+    }
+    // Above the hilltop lid the terrain is the nearest crossing, so the eye is outside.
+    assert_eq!(
+        subject.seeds([255.4, -137.4, 280.0]).in_group,
+        None,
+        "an eye above the terrain lid must remain OUTSIDE"
+    );
+}
+
+/// The Deeprun Tram (map 369) has no `Light.dbc` sphere, not even a global one, so its undersea
+/// atmosphere is the root's MFOG record 2 (colour 30,53,100, end 236.1 yd), named by the tunnel
+/// group `Subway_002` (flags `0x2805`, `fogIds = (2,0,0,0)`). Pins the down-ray claiming that group
+/// and the selector resolving record 2, on a global (WDT `MODF`) WMO.
+#[test]
+fn deeprun_tram_undersea_claims_its_own_mfog() {
+    let _data = benilla_formats::wow_data_or_skip!();
+    let subject = load_subject(r"World\wmo\Dungeon\AZ_Subway\Subway.wmo", None);
+    let model = &subject.model;
+    // The undersea tunnel group; the asserts below check its fog list and flags.
+    let gi = 2usize;
+    let nav = &model.group_nav[gi];
+    assert_eq!(
+        nav.fog_indices,
+        [2, 0, 0, 0],
+        "g02 should name MFOG record 2"
+    );
+    assert_eq!(nav.flags & EXTERIOR, 0, "g02 should be an INTERIOR group");
+    assert!(model.fogs.len() >= 2, "4 MFOG records; no count==1 bail");
+
+    let eye = interior_standing_eye(model, gi).expect("a standing eye inside g02");
+    println!("eye_local = {eye:?}");
+    let seeds = subject.seeds(eye);
+    println!("down-ray seeds = {seeds:?}");
+    assert_eq!(
+        seeds.in_group,
+        Some(gi),
+        "the down-ray must claim the tunnel group — otherwise no MFOG ever engages"
+    );
+
+    let target = benilla_world::wmo_portal::select_wmo_fog(&model.fogs, nav.fog_indices, eye)
+        .expect("record 2 covers this eye, so a target must resolve");
+    println!("resolved MFOG target = {target:?}");
+    let rgb = target.color.map(|c| (c * 255.0).round() as i32);
+    assert_eq!(rgb, [30, 53, 100], "the undersea record's authored colour");
+    assert!(
+        (target.end - 236.1).abs() < 0.5,
+        "end {} should be the record's 236.1 yd",
+        target.end
+    );
+}
+
+/// Utgarde Keep (map 574): the dungeon's one placement.
+const UTGARDE_KEEP: Site = Site {
+    wmo: r"WORLD\WMO\DUNGEON\VALGARDE\VALGARDE_70GW.WMO",
+    map: "Valgarde70",
+    tile: (32, 31),
+    uid: 1327546,
+};
+
+/// The Furnace of Hate's three forge fires (GameObjects 186691-186693, AzerothCore spawns 65411-65413)
+/// each sit on a render-only `DETAIL` coal face (MOPY `0x24`) of interior group 16 with no face
+/// below. The link cast (`0x7c6600`, ignore mask `0x82`) hits the coals and links the fire into
+/// the room, where the walking set has no face.
+#[test]
+fn utgarde_forge_fires_link_into_the_furnace_room() {
+    use benilla_movement::floor::{self, Link, Pose};
+    use benilla_movement::math::Vec3 as MVec3;
+    use benilla_movement::wmo::PlacedWmo;
+    let _data = benilla_formats::wow_data_or_skip!();
+    let subject = load_subject(UTGARDE_KEEP.wmo, Some(&UTGARDE_KEEP));
+    let placed = subject.placed.as_ref().expect("a placed site");
+    let matrix = benilla_world::wmo_portal::matrix_of(&placed.world_from_local);
+    let mut def = PlacedWmo {
+        unique_id: UTGARDE_KEEP.uid,
+        matrix,
+        inverse: benilla_movement::matrix::affine_inverse(&matrix),
+        ..PlacedWmo::default()
+    };
+    def.prepare(subject.model.movement.clone().expect("the query's model"));
+    let defs = [std::sync::Arc::new(def)];
+    for (spawn, [x, y, z]) in [
+        (65411, [362.374, -16.842, 24.6786]),
+        (65412, [359.877, -14.4443, 24.6786]),
+        (65413, [359.866, -18.2358, 24.6835]),
+    ] {
+        let ground = terrain_height_at(&placed.chunks, [x, y, 0.0]);
+        let links = floor::links(&defs, Pose::unit(MVec3::new(x, y, z)), ground);
+        assert_eq!(
+            links.placed,
+            Some(Link {
+                def: UTGARDE_KEEP.uid,
+                group: 16
+            }),
+            "fire {spawn} links into the furnace room"
+        );
+    }
+}
+
+/// The link cast's stock census: of the faces each group's cast meets (MOPY `0x2c` set, `0x02`
+/// clear), the edges no other such face of the group shares, where 12340's slack of 0.002
+/// (`0xa32f78`) lets the ray in past the face's outline; the faces whose file sets `0x80`, which
+/// 12340's mask `0x82` passes and movement's `0x02` does not; the faces in no BSP leaf, which 12340
+/// never meets; and the groups whose MOGI flags (the cast's, `0x7ae7b0`) and MOGP flags (the
+/// claim's exterior bit) disagree in `0x8` or `0x410080`.
+#[test]
+#[ignore = "instrument: run by hand — cargo test -p benilla-scene --lib portal_walk::audit::link_cast_census -- --ignored --nocapture"]
+fn link_cast_census() {
+    use benilla_movement::math::Vec3 as MVec3;
+    use std::collections::HashMap;
+    let data = benilla_formats::wow_data_or_skip!();
+    let chain = open_chain(&data).expect("open the patch chain");
+    let (mut roots, mut groups, mut faces, mut edges) = (0u32, 0u32, 0u64, 0u64);
+    let (mut open_edges, mut open_groups, mut file_80, mut leafless) = (0u64, 0u32, 0u64, 0u64);
+    let (mut exterior_differs, mut passed_differs) = (0u32, 0u32);
+    let mut examples = Vec::new();
+    for entry in chain.list().expect("list the chain") {
+        let Some(stem) = entry
+            .name
+            .to_ascii_lowercase()
+            .strip_suffix(".wmo")
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let Some(root) = chain
+            .read(&entry.name)
+            .ok()
+            .and_then(|bytes| parse_wmo_root(&bytes).ok())
+        else {
+            continue; // a group file
+        };
+        roots += 1;
+        for (gi, info) in root.group_infos().iter().enumerate() {
+            let Ok(bytes) = chain.read(&format!("{stem}_{gi:03}.wmo")) else {
+                continue;
+            };
+            let Some(header) = wmo_group_header(&bytes) else {
+                continue;
+            };
+            let Some(group) = benilla_assets::movement::wmo_group(&bytes, u32::from(root.flags()))
+            else {
+                continue;
+            };
+            groups += 1;
+            let differs = info.flags ^ header.flags;
+            for (mask, count) in [
+                (EXTERIOR, &mut exterior_differs),
+                (0x41_0080, &mut passed_differs),
+            ] {
+                if differs & mask != 0 {
+                    *count += 1;
+                    if examples.len() < 20 {
+                        examples.push(format!(
+                            "{stem}_{gi:03} MOGI {:#x} MOGP {:#x}",
+                            info.flags, header.flags
+                        ));
+                    }
+                }
+            }
+            let mut in_leaf = vec![false; group.face_flags.len()];
+            for n in group
+                .nodes
+                .iter()
+                .filter(|n| n.flags & benilla_movement::wmo::LEAF != 0)
+            {
+                let refs = group.refs.iter().skip(n.start as usize);
+                for &f in refs.take(usize::from(n.count)) {
+                    if let Some(seen) = in_leaf.get_mut(usize::from(f)) {
+                        *seen = true;
+                    }
+                }
+            }
+            let mut shared: HashMap<[u32; 6], u32> = HashMap::new();
+            let key = |v: MVec3| [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+            for (f, &flags) in group.face_flags.iter().enumerate() {
+                if flags & 0x80 != 0 {
+                    file_80 += 1;
+                }
+                if !in_leaf[f] {
+                    leafless += 1;
+                }
+                if flags & 0x02 != 0 || flags & 0x2c == 0 {
+                    continue;
+                }
+                let corner = |i: usize| {
+                    let v = group.indices.get(f * 3 + i)?;
+                    group.vertices.get(usize::from(*v)).copied()
+                };
+                let (Some(a), Some(b), Some(c)) = (corner(0), corner(1), corner(2)) else {
+                    continue;
+                };
+                faces += 1;
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    let (p, q) = (key(p), key(q));
+                    let (lo, hi) = if p <= q { (p, q) } else { (q, p) };
+                    *shared
+                        .entry([lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]])
+                        .or_default() += 1;
+                }
+            }
+            let open = shared.values().filter(|&&n| n == 1).count() as u64;
+            edges += shared.len() as u64;
+            open_edges += open;
+            open_groups += u32::from(open > 0);
+        }
+    }
+    println!(
+        "CENSUS roots {roots} groups {groups} cast faces {faces} edges {edges} open edges \
+         {open_edges} in {open_groups} groups; file 0x80 faces {file_80}; faces in no leaf \
+         {leafless}; MOGI/MOGP differ in 0x8 {exterior_differs}, in 0x410080 {passed_differs}"
+    );
+    for e in &examples {
+        println!("CENSUS   {e}");
+    }
+    assert!(roots > 1000, "only {roots} roots");
+}
+
+/// Counts the install's props that an exterior or callback group (`0x10008`) and an interior one
+/// both name, the ones the room walk can set where the sort table leaves them.
+#[test]
+#[ignore = "instrument: run by hand — cargo test -p benilla-scene --lib portal_walk::audit::shared_doodad_census -- --ignored --nocapture"]
+fn shared_doodad_census() {
+    let data = benilla_formats::wow_data_or_skip!();
+    let chain = open_chain(&data).expect("open the patch chain");
+    let (mut buildings, mut with, mut props, mut shared) = (0u32, 0u32, 0u32, 0u32);
+    for entry in chain.list().expect("list the chain") {
+        let Some(stem) = entry
+            .name
+            .to_ascii_lowercase()
+            .strip_suffix(".wmo")
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let Some(root) = chain
+            .read(&entry.name)
+            .ok()
+            .and_then(|bytes| parse_wmo_root(&bytes).ok())
+        else {
+            continue; // a group file
+        };
+        let mut sides = std::collections::HashMap::<u16, u8>::new();
+        for gi in 0..root.group_count() {
+            let Ok(group) = chain.read(&format!("{stem}_{gi:03}.wmo")) else {
+                continue;
+            };
+            let Some(header) = wmo_group_header(&group) else {
+                continue;
+            };
+            let side = if header.flags & 0x10008 != 0 { 1 } else { 2 };
+            for prop in benilla_formats::wmo_group_doodad_refs(&group) {
+                *sides.entry(prop).or_default() |= side;
+            }
+        }
+        let here = sides.values().filter(|&&s| s == 3).count() as u32;
+        buildings += 1;
+        with += u32::from(here > 0);
+        props += sides.len() as u32;
+        shared += here;
+    }
+    println!(
+        "{shared} of {props} named props are named by both kinds of group, in {with} of \
+         {buildings} buildings"
+    );
+    assert!(props > 0, "no prop named over {buildings} buildings");
+}

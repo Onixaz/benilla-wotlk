@@ -1360,6 +1360,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 rank,
                 type_flags,
                 display_id,
+                other_display_ids,
                 civilian,
                 racial_leader,
                 modifiers,
@@ -1378,6 +1379,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     i.rank,
                     i.type_flags,
                     i.display_id,
+                    i.other_display_ids,
                     i.civilian,
                     i.racial_leader,
                     (i.health_modifier, i.power_modifier),
@@ -1394,6 +1396,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                     0,
                     0,
                     0,
+                    [0; 3],
                     false,
                     false,
                     (0.0, 0.0),
@@ -1412,6 +1415,7 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
                 rank,
                 type_flags,
                 display_id,
+                other_display_ids,
                 civilian,
                 racial_leader,
                 modifiers,
@@ -1687,7 +1691,8 @@ pub fn decode(packet: ServerPacket) -> Vec<SessionEvent> {
 
 /// Fan an object-update list out into create/move/remove/values events, moving each mask, closed
 /// by the update's end.
-fn decode_objects(objects: Vec<Object>) -> Vec<SessionEvent> {
+fn decode_objects(mut objects: Vec<Object>) -> Vec<SessionEvent> {
+    after_its_far_sight_subject(&mut objects);
     let mut out = Vec::new();
     for object in objects {
         match object {
@@ -1761,6 +1766,25 @@ fn decode_objects(objects: Vec<Object>) -> Vec<SessionEvent> {
     }
     out.push(SessionEvent::ObjectUpdateEnd);
     out
+}
+
+/// 12340 creates every object of an update before it runs a field watch (`0x4d73f8`, then
+/// `0x4d7412`), so values naming a later create as `PLAYER_FARSIGHT` go after it, for the watch to
+/// find the subject held (`0x6e5020`).
+fn after_its_far_sight_subject(objects: &mut [Object]) {
+    let named = objects.iter().enumerate().find_map(|(at, o)| match o {
+        Object::Values { mask, .. } => mask.player_farsight().map(|subject| (at, subject)),
+        _ => None,
+    });
+    let Some((at, subject)) = named else {
+        return;
+    };
+    let created = objects[at..]
+        .iter()
+        .position(|o| matches!(o, Object::Create { guid, .. } if *guid == subject));
+    if let Some(past) = created {
+        objects[at..=at + past].rotate_left(1);
+    }
 }
 
 fn entity_kind(t: ObjectType) -> EntityKind {
@@ -1842,5 +1866,66 @@ mod tests {
         assert_eq!(target_of(start(0x800, None, Some(CHEST))), Some(CHEST));
         assert_eq!(target_of(start(0x2, Some(0x20), None)), Some(0x20));
         assert_eq!(target_of(start(0, None, None)), None);
+    }
+
+    /// The far-sight watch must find a subject the same update creates, in either block order; an
+    /// update that creates none keeps its order.
+    #[test]
+    fn far_sight_values_go_after_the_create_of_their_subject() {
+        use crate::messages::MovementBlock;
+        const ME: u64 = 0x7;
+        const EYE: u64 = 0xF130_0000_0000_0001;
+        let farsight = crate::messages::field::FIELD_PLAYER_FARSIGHT;
+        let values = || Object::Values {
+            guid: ME,
+            mask: ObjectFields::from_pairs(&[
+                (farsight, EYE as u32),
+                (farsight + 1, (EYE >> 32) as u32),
+            ]),
+        };
+        let create = |guid| Object::Create {
+            guid,
+            object_type: ObjectType::Unit,
+            movement: MovementBlock {
+                position: Some((
+                    Vector3d {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                    },
+                    0.0,
+                )),
+                mover: None,
+                speeds: None,
+                transport_progress: None,
+                transport: None,
+                spline: None,
+                vehicle: None,
+                attack_target: None,
+            },
+            mask: ObjectFields::from_pairs(&[]),
+            spawned: false,
+        };
+        let order = |objects| -> Vec<u64> {
+            decode_objects(objects)
+                .iter()
+                .filter_map(|e| match e {
+                    SessionEvent::ObjectCreate { guid, .. }
+                    | SessionEvent::ObjectValues { guid, .. } => Some(*guid),
+                    _ => None,
+                })
+                .collect()
+        };
+        let other = EYE + 1;
+        assert_eq!(
+            order(vec![values(), create(EYE), create(other)]),
+            [EYE, ME, other]
+        );
+        assert_eq!(
+            order(vec![values(), create(other), create(EYE)]),
+            [other, EYE, ME]
+        );
+        assert_eq!(order(vec![create(EYE), values()]), [EYE, ME]);
+        assert_eq!(order(vec![values(), create(other)]), [ME, other]);
     }
 }

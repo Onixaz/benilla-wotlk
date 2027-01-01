@@ -151,7 +151,7 @@ fn ctx<'a>(
         radii,
         ranges: None,
         variables: None,
-        skill: &|_| 0,
+        level: &|_| 0,
         lookup,
         mods: None,
         unmodified_points: false,
@@ -584,7 +584,7 @@ fn a_base_level_at_or_below_zero_is_not_subtracted() {
         ..points(10)
     };
     let c = TokenContext {
-        skill: &|_| 50,
+        level: &|_| 10,
         ..ctx(&durations, &radii, &none_lookup)
     };
     assert_eq!(substitute("$s1", &d, &c), "20");
@@ -619,14 +619,14 @@ fn a_cross_spell_token_caps_the_outer_level() {
         ..Default::default()
     };
     let c = TokenContext {
-        skill: &|id| if id == 1 { 150 } else { 0 },
+        level: &|d| d.skill_level(if d.id == 1 { 150 } else { 0 }),
         ..ctx(&durations, &radii, &lookup)
     };
     assert_eq!(substitute("$2s1 $3s1", &outer, &c), "19 39");
     // `AttributesExB` `0x1000000`: the player's level, 80.
     assert_eq!(substitute("$4s1", &outer, &c), "89");
     let c = TokenContext {
-        skill: &|id| if id == 1 { 0 } else { 100 },
+        level: &|d| d.skill_level(if d.id == 1 { 0 } else { 100 }),
         ..ctx(&durations, &radii, &lookup)
     };
     assert_eq!(substitute("$2s1 $3s1", &outer, &c), "19 29");
@@ -651,9 +651,9 @@ fn the_duration_level_term_is_not_floored() {
         ..Default::default()
     };
     let skill = std::cell::Cell::new(0);
-    let skill_of = |_| skill.get();
+    let level_of = |d: &SpellDisplay| d.skill_level(skill.get());
     let c = TokenContext {
-        skill: &skill_of,
+        level: &level_of,
         ..ctx(&durations, &radii, &none_lookup)
     };
     skill.set(25);

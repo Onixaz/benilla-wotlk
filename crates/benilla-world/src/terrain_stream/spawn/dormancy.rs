@@ -40,7 +40,7 @@ pub(super) fn enabled() -> bool {
 /// distance along the camera's facing: the doodad can stand a chunk's diagonal past it, and twice
 /// as far off at the edge of a 120-degree view.
 fn reach(fade: &EmitterFade) -> Option<f32> {
-    const CHUNK_DIAGONAL: f32 = crate::occlusion::BUCKET_YARDS * std::f32::consts::SQRT_2;
+    const CHUNK_DIAGONAL: f32 = benilla_formats::CHUNK_SIZE * std::f32::consts::SQRT_2;
     let (_, far) = crate::model_fade::fade_band(fade.size)?;
     Some(if fade.no_fade {
         2.0 * (far + CHUNK_DIAGONAL)
@@ -212,9 +212,7 @@ pub(super) fn entity_tail(
     for &e in ents.iter().filter(|e| Some(**e) != anim_root) {
         match tag {
             SceneTag::Exterior => {
-                commands
-                    .entity(e)
-                    .insert(crate::exterior_cull::ExteriorScene);
+                commands.entity(e).insert(crate::wmo_portal::ExteriorScene);
             }
             SceneTag::Room(instance, groups) => {
                 commands.entity(e).insert((
@@ -222,7 +220,7 @@ pub(super) fn entity_tail(
                         instance: *instance,
                         groups: Arc::clone(groups),
                     },
-                    crate::exterior_cull::ExteriorScene,
+                    crate::wmo_portal::ExteriorScene,
                 ));
             }
             SceneTag::None => {}

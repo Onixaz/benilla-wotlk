@@ -7,7 +7,6 @@ use crate::script::region_map::{set_shared, Side};
 
 use crate::order::Strata;
 use crate::script::{event, Backdrop, Insets};
-use crate::widget::FrameKind;
 
 use super::{decode_id, draw_layer_from_str, frame_handle_of, frame_wrapper, strata_from_str};
 
@@ -101,36 +100,6 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
     )?;
     // ── GetObjectType / IsObjectType, frame side ──
     //
-    // Each class's chain is a fixed list in the reference, so a table here. `ScrollingMessageFrame`
-    // derives from `Frame`, not `MessageFrame`; `SimpleHTML` keeps its capitals, unlike the
-    // `SimpleHtml` variant; `Cooldown` is its own frame class (`0x5ebe70`).
-    fn type_chain(kind: FrameKind) -> &'static [&'static str] {
-        match kind {
-            FrameKind::Frame => &["Frame", "Region"],
-            FrameKind::WorldFrame => &["Frame", "Region"],
-            FrameKind::Button => &["Button", "Frame", "Region"],
-            FrameKind::CheckButton => &["CheckButton", "Button", "Frame", "Region"],
-            FrameKind::EditBox => &["EditBox", "Frame", "Region"],
-            FrameKind::StatusBar => &["StatusBar", "Frame", "Region"],
-            FrameKind::Slider => &["Slider", "Frame", "Region"],
-            FrameKind::ScrollFrame => &["ScrollFrame", "Frame", "Region"],
-            FrameKind::Model => &["Model", "Frame", "Region"],
-            FrameKind::PlayerModel => &["PlayerModel", "Model", "Frame", "Region"],
-            FrameKind::DressUpModel => &["DressUpModel", "PlayerModel", "Model", "Frame", "Region"],
-            FrameKind::TabardModel => &["TabardModel", "PlayerModel", "Model", "Frame", "Region"],
-            FrameKind::MessageFrame => &["MessageFrame", "Frame", "Region"],
-            FrameKind::ScrollingMessageFrame => &["ScrollingMessageFrame", "Frame", "Region"],
-            FrameKind::ColorSelect => &["ColorSelect", "Frame", "Region"],
-            FrameKind::SimpleHtml => &["SimpleHTML", "Frame", "Region"],
-            FrameKind::MovieFrame => &["MovieFrame", "Frame", "Region"],
-            FrameKind::GameTooltip => &["GameTooltip", "Frame", "Region"],
-            FrameKind::Minimap => &["Minimap", "Frame", "Region"],
-            // `IsObjectType` (`0x5ebe70`) answers its own id, then the frame chain's.
-            FrameKind::Cooldown => &["Cooldown", "Frame", "Region"],
-            // `IsObjectType` (`0x58fb00`) answers its own name, then the frame chain's.
-            FrameKind::QuestPoiFrame => &["QuestPOIFrame", "Frame", "Region"],
-        }
-    }
     fn chain_of(lua: &Lua, this: &Table) -> mlua::Result<&'static [&'static str]> {
         let h = frame_handle_of(lua, this)?;
         let model = lua
@@ -139,7 +108,7 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         Ok(model
             .arena
             .frame(h)
-            .map_or(&["Frame", "Region"][..], |f| type_chain(f.kind)))
+            .map_or(&["Frame", "Region"][..], |f| f.kind.type_chain()))
     }
 
     set_shared(lua, m, Side::Frame, "GetObjectType", |lua, this: Table| {

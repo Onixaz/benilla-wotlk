@@ -13,7 +13,7 @@
 
 use bevy::prelude::*;
 
-use crate::cvars::{CvarChanged, Cvars};
+use crate::host::cvars::{CvarChanged, Cvars};
 
 use super::{output, SoundOutput};
 
@@ -109,7 +109,7 @@ fn settings_from(drivers: &OutputDrivers, get: impl Fn(&str) -> Option<String>) 
 /// the plugin's build.
 pub(super) fn boot_settings() -> (OutputDrivers, EngineSettings) {
     let drivers = OutputDrivers(output::device_names());
-    let settings = settings_from(&drivers, crate::cvars::boot_cvar);
+    let settings = settings_from(&drivers, crate::host::cvars::boot_cvar);
     (drivers, settings)
 }
 
@@ -151,7 +151,7 @@ pub(crate) fn restart_on_lost_device(world: &mut World) {
     }
     restart_now(world);
     if game_ui_up(world) {
-        crate::ui_script::safe_world::lend(world, |script| {
+        crate::ui_host::script::safe_world::lend(world, |script| {
             script.fire_event("SOUND_DEVICE_UPDATE", Vec::new());
         });
     }

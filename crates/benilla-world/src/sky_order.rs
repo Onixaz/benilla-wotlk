@@ -33,9 +33,9 @@ pub(crate) fn sky_pipeline_state(descriptor: &mut RenderPipelineDescriptor) {
     }
 }
 
-/// The portal lists ([`crate::portal_paint`]), drawn ahead of the sky they cover (`0x79ac78`
+/// The portal lists (`benilla-scene`'s `portal_paint`), drawn ahead of the sky they cover (`0x79ac78`
 /// before `0x79acbc`): the ladder's lowest rung.
-pub(crate) const PORTAL_PAINT_BIAS: f32 = -1.2e6;
+pub const PORTAL_PAINT_BIAS: f32 = -1.2e6;
 /// Stars, the sky pass's first draw.
 pub(crate) const STARS_BIAS: f32 = -1.0e6;
 /// The WMO skybox ([`crate::skybox`]), which replaces this ladder while it draws: an ordinary
@@ -109,7 +109,7 @@ impl Rung {
     pub const FOOTPRINT: f32 = -5.0e4;
     /// The pre-water band, rung 4: the ground-target reticle's solid-receiver pass (flags
     /// `0x200122`), the last decal before the water. Its liquid pass (flags `0xf0000`) is not
-    /// built: liquid is not a `GroundDecalSurface`, and it would need a rung above [`WATER_BIAS`].
+    /// built: the reticle's projector asks for no liquid, and it would need a rung above [`WATER_BIAS`].
     pub const RETICLE: f32 = -4.8e4;
     /// The wade-foam decal's rasterizer constant. The reference's foam draw takes `D3DRS_DEPTHBIAS`
     /// = `−f32(footstepBias(0.125) × )`, −2048 ULPs of its 24-bit depth; its OpenGL arm's `−4.0`
