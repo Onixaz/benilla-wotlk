@@ -7,7 +7,7 @@ use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
 use bevy::prelude::*;
 
 use super::lock::LockOutcome;
-use crate::net::ObjectStore;
+use benilla_session::net::ObjectStore;
 
 const GO_TYPE_DOOR: i32 = 0;
 const GO_TYPE_QUESTGIVER: i32 = 2;
@@ -74,17 +74,17 @@ fn seat_within(seats: u32, scale: f32, reach: f32, placement: &Transform, player
 /// a harness without the `GameObjectDisplayInfo` catalog measures from the object's origin.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct GoUseRange<'w, 's> {
-    templates: Option<Res<'w, crate::go_templates::GameObjectTemplates>>,
-    locks: Option<Res<'w, crate::go_templates::Locks>>,
-    spells: Option<Res<'w, crate::ui_action::Spells>>,
-    skill_lines: Option<Res<'w, crate::ui_spellbook::SkillLines>>,
+    templates: Option<Res<'w, crate::game_world::go_templates::GameObjectTemplates>>,
+    locks: Option<Res<'w, crate::game_world::go_templates::Locks>>,
+    spells: Option<Res<'w, crate::windows::action::Spells>>,
+    skill_lines: Option<Res<'w, crate::windows::spellbook::SkillLines>>,
     items: Option<Res<'w, crate::items::Items>>,
     objects: crate::net::Objects<'w, 's>,
-    known: Option<Res<'w, crate::ui_action::PlayerActions>>,
+    known: Option<Res<'w, crate::windows::action::PlayerActions>>,
     spell_mods: Option<Res<'w, crate::spell::SpellModifiers>>,
     range_units: crate::spell::RangeUnits<'w, 's>,
-    gameobjects: Option<Res<'w, crate::entities::GameObjects>>,
-    anims: Query<'w, 's, &'static crate::go_anim::GoAnim>,
+    gameobjects: Option<Res<'w, crate::units::entities::GameObjects>>,
+    anims: Query<'w, 's, &'static crate::game_world::go_anim::GoAnim>,
     playing: Query<
         'w,
         's,
@@ -107,7 +107,7 @@ impl GoUseRange<'_, '_> {
         player: Vec3,
     ) -> bool {
         let go_type = store.0.gameobject_type_id();
-        let state = crate::go_anim::go_state(self.anims.get(entity).ok(), store);
+        let state = crate::game_world::go_anim::go_state(self.anims.get(entity).ok(), store);
         let template = guid.and_then(|g| self.templates.as_deref()?.get(g));
         let lock_id = template.map_or(0, |t| t.lock_id);
         let opener = self.opener_spell(lock_id, store, state, me);
@@ -163,7 +163,7 @@ impl GoUseRange<'_, '_> {
     /// the model has not loaded (`0x70fbd7`). Without the catalog, an empty box.
     fn object_box(
         &self,
-        template: Option<&crate::go_templates::GoTemplate>,
+        template: Option<&crate::game_world::go_templates::GoTemplate>,
         store: &ObjectStore,
     ) -> Option<[[f32; 3]; 2]> {
         let Some(gameobjects) = self.gameobjects.as_deref() else {
@@ -187,7 +187,7 @@ impl GoUseRange<'_, '_> {
             .playing
             .get(entity)
             .ok()
-            .and_then(|(player, anims)| crate::go_anim::newest_clip(player, anims))
+            .and_then(|(player, anims)| crate::game_world::go_anim::newest_clip(player, anims))
         else {
             return Default::default();
         };

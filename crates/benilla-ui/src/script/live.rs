@@ -97,6 +97,12 @@ pub trait LiveState {
         None
     }
 
+    /// `UnitCanAttack` (`0x60d730`) or, with `assist`, `UnitCanAssist` (`0x60d690`) of the units
+    /// `actor` and `target` name, 0 for none; `None` where the view holds no units.
+    fn unit_pair_can(&self, _actor: u64, _target: u64, _assist: bool) -> Option<bool> {
+        None
+    }
+
     /// The unit `guid` names as the `Unit*` getters read its object at the call (`0x60c1f0`), else
     /// its group record: `Some(None)` for nobody, `None` where the view holds no units.
     fn unit_state(&self, _guid: u64) -> Option<Option<super::UnitState>> {

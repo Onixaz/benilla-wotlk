@@ -201,7 +201,7 @@ enum Row {
 }
 
 /// The client's `stricmp`, approximated: case-insensitive, raw bytes as the tie-break.
-fn collate(a: &str, b: &str) -> std::cmp::Ordering {
+pub(super) fn collate(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase()
         .cmp(&b.to_lowercase())
         .then_with(|| a.cmp(b))

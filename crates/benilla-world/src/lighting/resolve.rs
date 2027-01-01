@@ -142,7 +142,7 @@ pub(super) fn setup_lighting(
                 1440,
                 false,
                 benilla_formats::Submersion::Dry,
-                false,
+                None,
                 view.farclip,
             )
         })
@@ -253,8 +253,6 @@ pub(super) fn update_time_lighting(
     // Submerged, the liquid's `LightID` row or the underwater `LightParams` slot replaces the
     // atmosphere for every consumer; the reference draws no overlay.
     let submerged = eye_liquid.submersion();
-    // A ghost's atmosphere is `LightParams` slot 4, the death profile, at once.
-    let ghost = viewer.ghost;
     // The storm blend: `bcc = min(1, density·4)` lerps the storm `LightParams` over the clear one,
     // every band at once; a zone without one falls back to its clear param.
     let storm = weather
@@ -275,7 +273,7 @@ pub(super) fn update_time_lighting(
                     minute * 2,
                     stormy,
                     submerged,
-                    ghost,
+                    viewer.light_slot,
                     view.farclip,
                     &live,
                     eye_liquid.light(),
@@ -308,7 +306,7 @@ pub(super) fn update_time_lighting(
     // and slime inside an MFOG interior; the reference's MFOG underwater block (`+0x24`, flags
     // 0x100/0x10) is not applied. 12340's camera fog query (`0x77fb90`) returns "not inside" while
     // `PLAYER_FLAGS` has 0x10 (ghost), so a ghost never enters the interior MFOG.
-    let wmo_target = if ghost { None } else { wmo_fog.0 };
+    let wmo_target = if viewer.ghost { None } else { wmo_fog.0 };
     let mut room = if submerged.any() {
         scene
     } else {
@@ -613,6 +611,47 @@ mod tests {
         }
     }
 
+    /// The world is lit by the screen effect's slot, not by the ghost flag (`0x7f345a`): a ghost in
+    /// an arena has no row, and a row's slot needs no ghost.
+    #[test]
+    fn the_light_follows_the_slot_and_not_the_ghost_flag() {
+        let data = benilla_formats::wow_data_or_skip!();
+        let mut chain = benilla_formats::Chain::open(&data).expect("open the patch chain");
+        let mut app = App::new();
+        app.init_resource::<super::super::WorldTime>()
+            .init_resource::<DebugState>()
+            .init_resource::<crate::liquid::Underwater>()
+            .init_resource::<crate::view::Viewer>()
+            .init_resource::<crate::view::ViewDistance>()
+            .init_resource::<Time>()
+            .init_resource::<crate::wmo_portal::CameraWmoFog>()
+            .init_resource::<WmoCrossfade>()
+            .init_resource::<GameClock>()
+            .init_resource::<WowLighting>()
+            .init_resource::<super::super::LightOverrides>()
+            .insert_resource(LightSampler(
+                benilla_formats::LightCatalog::load(&mut chain).expect("load the lights"),
+            ))
+            .add_systems(Update, update_time_lighting);
+        let mut lit = |ghost, light_slot| {
+            app.insert_resource(crate::view::Viewer {
+                ghost,
+                light_slot,
+                ..default()
+            });
+            app.update();
+            let l = app.world().resource::<WowLighting>();
+            (l.ambient, l.fog_color, l.sky, l.glow)
+        };
+        let plain = lit(false, None);
+        assert_eq!(lit(true, None), plain, "the ghost flag alone");
+        let death = lit(false, Some(4));
+        assert_ne!((death.0, death.1, death.2), (plain.0, plain.1, plain.2));
+        assert_eq!(death.3, plain.3, "the blend's glow stands");
+        assert_eq!(lit(true, Some(4)), death);
+        assert_eq!(lit(false, None), plain, "off at once");
+    }
+
     /// Under a lake, an ocean or a `LightID` liquid, in a storm, the resolved light is that liquid's
     /// own sample at the eye: no darkening with depth (`0x7f3350`), no storm blend over a `LightID`
     /// row (`0x7f3331`).
@@ -691,7 +730,7 @@ mod tests {
                     // A `LightID` row is the same clear or storm; plain water is the full storm.
                     true,
                     submersion,
-                    false,
+                    None,
                     farclip,
                     &[],
                     light_id,
