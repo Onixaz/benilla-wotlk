@@ -1169,9 +1169,13 @@ impl TradeSkillLive<'_, '_> {
                     self.commands.as_deref(),
                     self.objects.as_ref(),
                 ) {
-                    (Some(items), Some(commands), Some(objects)) => {
-                        tool_categories(&store.0, objects, items, commands, InventoryScope::DEFAULT)
-                    }
+                    (Some(items), Some(commands), Some(objects)) => tool_categories(
+                        &store.0,
+                        objects,
+                        items,
+                        commands,
+                        InventoryScope::TOOLS_HELD,
+                    ),
                     _ => Vec::new(),
                 };
                 for c in wanted {

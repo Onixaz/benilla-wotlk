@@ -184,7 +184,7 @@ impl ObjectLookup for WorldObjects<'_> {
 
 /// The carried-count check (`0x754dd0`) on `count` more of `item_id`, whose record is `record`:
 /// with a `MaxCount`, the stacks of `item_id` held (mask `0x4f`: worn, bags, backpack, bank,
-/// keyring) plus `count` may not pass it (`0x754e1d`); with a limit category, the stacks of every
+/// keyring, no currency tokens) plus `count` may not pass it (`0x754e1d`); with a limit category, the stacks of every
 /// held item whose cached record names that category plus `count` may not pass the row's quantity
 /// (`0x754e49`, `0x754e93`). The row's flags are not read. Both sums skip what the walk's state
 /// filter passes over. A category with no row (no client data) refuses nothing.
@@ -201,14 +201,19 @@ pub(crate) fn carry_refusal(
     // The sum over the 0x4f walk of the stacks `pick` takes (`0x754560`, `0x754590`: `[+0x20]`).
     let held = |pick: &dyn Fn(&ObjectFields) -> bool| {
         let mut total = 0i64;
-        walk_inventory::<(), _>(store, objects, InventoryScope::QUEST_ITEMS, |_, _, guid| {
-            if let Some(fields) = objects.object(guid) {
-                if walk_takes(fields) && pick(fields) {
-                    total += i64::from(fields.item_stack_count().unwrap_or(1));
+        walk_inventory::<(), _>(
+            store,
+            objects,
+            InventoryScope::CARRY_LIMITS,
+            |_, _, guid| {
+                if let Some(fields) = objects.object(guid) {
+                    if walk_takes(fields) && pick(fields) {
+                        total += i64::from(fields.item_stack_count().unwrap_or(1));
+                    }
                 }
-            }
-            None
-        });
+                None
+            },
+        );
         total
     };
     let count = i64::from(count);
@@ -1256,7 +1261,7 @@ mod find_item_tests {
             &commands
         ));
 
-        // The bank: mode `0x4f` reaches it, `find_item`'s `0x47` does not.
+        // The bank: mode `0x4f` reaches it, `find_item`'s `0x247` does not.
         let mut banked = std::collections::HashMap::new();
         banked.insert(39u16, 0xF1u64);
         let store = bank_player(&banked);
@@ -1284,8 +1289,8 @@ mod find_item_tests {
     }
 }
 
-/// [`count_of`]'s scope: the quest surfaces pass mask `8`, rewritten to `0x4F`, and count banked
-/// copies; mask `0` becomes `0x47`, which does not.
+/// [`count_of`]'s scope: the quest surfaces pass mask `8`, rewritten to `0x24F`, and count banked
+/// copies; mask `0` becomes `0x247`, which does not.
 #[cfg(test)]
 mod count_of_tests {
     use super::TestObjects;
@@ -1302,6 +1307,7 @@ mod count_of_tests {
     const BANK_SLOT_1: u16 = benilla_protocol::field::FIELD_PLAYER_BANK_SLOT_1; // player slots 39..66
     const BANK_BAG_SLOT_1: u16 = benilla_protocol::field::FIELD_PLAYER_BANK_BAG_SLOT_1; // player slots 67..73
     const KEYRING_SLOT_1: u16 = benilla_protocol::field::FIELD_PLAYER_KEYRING_SLOT_1; // player slots 86..117
+    const TOKEN_SLOT_1: u16 = benilla_protocol::field::FIELD_PLAYER_CURRENCY_TOKEN_SLOT_1; // player slots 118..149
 
     const AMMO: u32 = 3_030; // the collect-quest item under test
 
@@ -1315,6 +1321,7 @@ mod count_of_tests {
                 39..=66 => BANK_SLOT_1 + 2 * (slot - 39),
                 67..=73 => BANK_BAG_SLOT_1 + 2 * (slot - 67),
                 86..=117 => KEYRING_SLOT_1 + 2 * (slot - 86),
+                118..=149 => TOKEN_SLOT_1 + 2 * (slot - 118),
                 _ => panic!("slot {slot} is buyback or out of range"),
             };
             pairs.push((base, guid as u32));
@@ -1351,7 +1358,7 @@ mod count_of_tests {
         assert_eq!(
             count_of(&store, &objs.get(), AMMO, InventoryScope::QUEST_ITEMS),
             8,
-            "mask 0x4F sees the bank"
+            "mask 0x24F sees the bank"
         );
         assert_eq!(
             count_of(&store, &objs.get(), AMMO, InventoryScope::CARRIED),
@@ -1378,7 +1385,7 @@ mod count_of_tests {
         );
     }
 
-    /// Worn gear and the keyring: in `0x47` and the quest scope, not [`InventoryScope::CARRIED`].
+    /// Worn gear and the keyring: in `0x247` and the quest scope, not [`InventoryScope::CARRIED`].
     #[test]
     fn the_quest_scope_also_reaches_worn_gear_and_the_keyring() {
         let store = player(&[(5, 0xE1), (86, 0xF1)]); // a worn copy and one in the keyring
@@ -1410,6 +1417,101 @@ mod count_of_tests {
         assert_eq!(
             count_of(&store, &objs.get(), AMMO, InventoryScope::CARRIED),
             5
+        );
+    }
+
+    /// `0x7546f7`-`0x754709`: a mask with none of `0x247`'s bits takes all of them, the currency
+    /// tokens' `0x200` (slots 118-149, `0x753aa1`-`0x753aa9`) among them, so mask 0 and the quest
+    /// surfaces' mask 8 count the tokens. A mask with some of them stays as it is: the carried-count
+    /// check's `0x4F`, the tool walk's `0x0F` and the equipment-only `0x01` do not, nor does our own
+    /// carried scope.
+    #[test]
+    fn mask_0_and_mask_8_count_the_currency_tokens() {
+        // A stack in the first token slot, one in the last, one in the backpack.
+        let store = player(&[(118, 0xD1), (149, 0xD2), (23, 0xA1)]);
+        let mut objs = TestObjects::new();
+        stack(&mut objs, 0xD1, AMMO, 7);
+        stack(&mut objs, 0xD2, AMMO, 2);
+        stack(&mut objs, 0xA1, AMMO, 1);
+        let mut count = |scope| count_of(&store, &objs.get(), AMMO, scope);
+        assert_eq!(count(InventoryScope::DEFAULT), 10, "mask 0 becomes 0x247");
+        assert_eq!(
+            count(InventoryScope::QUEST_ITEMS),
+            10,
+            "mask 8 becomes 0x24F"
+        );
+        assert_eq!(
+            count(InventoryScope::DEFAULT.with_broken()),
+            10,
+            "mask 0x80 becomes 0x2C7"
+        );
+        assert_eq!(count(InventoryScope::CARRY_LIMITS), 1, "0x4F stays 0x4F");
+        assert_eq!(count(InventoryScope::TOOLS), 1, "0x0F stays 0x0F");
+        assert_eq!(count(InventoryScope::TOOLS_HELD), 1, "the tool walk's 0x07");
+        assert_eq!(count(InventoryScope::EQUIPMENT_ONLY), 0, "0x01 stays 0x01");
+        assert_eq!(count(InventoryScope::CARRIED), 1, "bags and backpack only");
+    }
+
+    /// A token is found at its own player slot, `118 + i` under the player's bag, by the walk, a
+    /// search with mask 0 and the held items' list.
+    #[test]
+    fn a_token_is_found_at_its_own_slot() {
+        let store = player(&[(120, 0xD3)]);
+        let mut objs = TestObjects::new();
+        stack(&mut objs, 0xD3, AMMO, 4);
+        assert_eq!(
+            super::collect_inventory(&store, &objs.get(), InventoryScope::DEFAULT),
+            [(benilla_protocol::messages::BAG_PLAYER_INVENTORY, 120, 0xD3)]
+        );
+        assert_eq!(
+            super::find_item(&store, &objs.get(), AMMO, super::ItemSearch::default()),
+            Some((benilla_protocol::messages::BAG_PLAYER_INVENTORY, 120, 0xD3)),
+            "a search with mask 0"
+        );
+        assert_eq!(
+            benilla_ui::frames::items::held_guids(&store, &objs.get()),
+            [0xD3]
+        );
+        assert!(super::collect_inventory(&store, &objs.get(), InventoryScope::CARRIED).is_empty());
+    }
+
+    /// The tool walk is a walker of its own (`0x7548f0` -> `0x7541f0`) that widens only to `0x07`
+    /// (`0x7541f6`-`0x7541ff`): `GetTradeSkillTools`' mask 0 reads worn gear, bags and backpack, and
+    /// a tool in the keyring, a token slot or the bank is not carried; mask 8 adds the bank. A worn
+    /// tool (slot 15, bit `0x1`) is read under both.
+    #[test]
+    fn the_tool_walk_reads_no_keyring_and_no_tokens() {
+        let store = player(&[(23, 0xA1), (86, 0xF1), (118, 0xD1), (39, 0xB1), (15, 0xE1)]);
+        let mut objs = TestObjects::new();
+        let mut items = crate::items::Items::default();
+        for (guid, entry, category) in [
+            (0xA1, 7_005, 1),
+            (0xF1, 7_006, 2),
+            (0xD1, 7_007, 3),
+            (0xB1, 7_008, 4),
+            (0xE1, 7_009, 5),
+        ] {
+            stack(&mut objs, guid, entry, 1);
+            let mut t = crate::items::test_template("Tool");
+            t.totem_category = category;
+            items.insert_template(entry, Some(t));
+        }
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let commands = benilla_session::net::NetCommands(tx);
+        let mut held = |scope| {
+            let mut c = super::tool_categories(&store, &objs.get(), &items, &commands, scope);
+            c.sort_unstable();
+            c
+        };
+        assert_eq!(
+            held(InventoryScope::TOOLS_HELD),
+            [1, 5],
+            "mask 0 becomes 0x07"
+        );
+        assert_eq!(
+            held(InventoryScope::TOOLS),
+            [1, 4, 5],
+            "mask 8 becomes 0x0F"
         );
     }
 
@@ -1512,6 +1614,7 @@ mod carry_tests {
                 0..=22 => FIELD_PLAYER_INV_SLOT_HEAD + 2 * slot,
                 23..=38 => FIELD_PLAYER_PACK_SLOT_1 + 2 * (slot - 23),
                 39..=66 => FIELD_PLAYER_BANK_SLOT_1 + 2 * (slot - 39),
+                118..=149 => FIELD_PLAYER_CURRENCY_TOKEN_SLOT_1 + 2 * (slot - 118),
                 _ => FIELD_PLAYER_KEYRING_SLOT_1 + 2 * (slot - 86),
             };
             pairs.push((base, guid as u32));
@@ -1691,6 +1794,43 @@ mod carry_tests {
             ),
             Some(CarryRefusal::MaxCount),
             "a banked copy counts (mask 0x4f)"
+        );
+    }
+
+    /// The check passes `0x4F` as it is (`0x754df6`, `0x754e6c`): with bits of `0x247` it is not
+    /// widened, so copies in the currency-token slots count toward neither limit.
+    #[test]
+    fn the_carry_check_leaves_the_currency_tokens_out() {
+        let mut objs = TestObjects::new();
+        let (items, limits) = (items(), limits());
+        item(&mut objs, 0xD1, UNIQUE, 1, &[]);
+        item(&mut objs, 0xD2, STONE, 3, &[]);
+        let tokens = player(&[(118, 0xD1), (119, 0xD2)]);
+        assert_eq!(
+            carry_refusal(
+                &tokens,
+                &objs.get(),
+                &items,
+                Some(&limits),
+                UNIQUE,
+                &unique(),
+                1
+            ),
+            None,
+            "a copy in a token slot is not held for MaxCount"
+        );
+        assert_eq!(
+            carry_refusal(
+                &tokens,
+                &objs.get(),
+                &items,
+                Some(&limits),
+                STONE,
+                &stone(),
+                3
+            ),
+            None,
+            "nor for the category's quantity"
         );
     }
 
