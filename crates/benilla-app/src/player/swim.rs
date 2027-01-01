@@ -119,6 +119,14 @@ fn update_swimming_as(
     // No liquid reads as depth 0 (`0x730d42`), which enters nothing.
     let depth = surface_y.map(|level| depth_over_feet(level, player.pos.y));
     let h = player.collision_height.0;
+    if !was {
+        player.dry_decisions.push(DryDecision {
+            unit: Decided::Mover,
+            depth: depth.unwrap_or(0.0),
+            h,
+            create: false,
+        });
+    }
     let swims = if was {
         player.flying || (deep_enough_to_stay(depth, h) && can_swim)
     } else {
@@ -154,6 +162,62 @@ fn update_swimming_as(
 /// clears it). No liquid reads as depth 0 (`0x730d42`).
 pub(crate) fn swim_status(swimming: bool, depth: Option<f32>, h: f32, can_swim: bool) -> bool {
     swimming || (can_swim && (swim_enter_depth(h) as f32) < depth.unwrap_or(0.0))
+}
+
+/// The splash line as a fraction of the unit's collision height (`0x9f98d8`, `0.4f`).
+const SPLASH_DEPTH_FRAC: f32 = 0.4;
+
+/// The splash line of a decision that finds its unit not swimming (`0x730ded`-`0x730e4a`), which
+/// every such decision runs after the start test, whatever that test said: `0.4·h` kept unrounded
+/// on the x87 (`0.4f · h` is exact in an `f64`), compared strictly with the depth and with `last`,
+/// the depth the unit's last such decision stored (`[unit+0x784]`); a NaN is never under the line.
+/// Stores `depth` into `last` and returns whether the two sides differ, a crossing either way,
+/// which makes the splash (`0x730e36`) and the ring (`0x730e42`).
+pub(crate) fn splash_line(last: &mut f32, depth: f32, h: f32) -> bool {
+    let line = f64::from(SPLASH_DEPTH_FRAC) * f64::from(h);
+    let before = std::mem::replace(last, depth);
+    (line < f64::from(depth)) != (line < f64::from(before))
+}
+
+/// Whose decision a [`DryDecision`] was.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Decided {
+    /// The unit we drive, our body or the one we drive in its place.
+    Mover,
+    Unit(Entity),
+}
+
+/// A swim decision (`0x730d10`) that found its unit not swimming (`0x730db9`), whose splash line
+/// the splash runs ([`splash_line`], in `sound::water`): the depth it read, 0 over no liquid
+/// (`0x730d42`), and the height it read (`[unit+0x854]`). `create` marks a unit's create
+/// decision (`0x73fd0b`), which runs before the unit has its splash sound (`0x73fef2`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct DryDecision {
+    pub(crate) unit: Decided,
+    pub(crate) depth: f32,
+    pub(crate) h: f32,
+    pub(crate) create: bool,
+}
+
+/// The frame's dry decisions of the units the network moves, in the order they ran; the player's
+/// are in [`Player::dry_decisions`]. The splash takes both each frame.
+#[derive(Resource, Default)]
+pub(crate) struct DryDecisions(pub(crate) Vec<DryDecision>);
+
+/// The dry branch of a decision 12340 makes on our body and Benilla does not: while the server
+/// moves it out of our control (a fear), 12340's walk decides it after each update (`0x6f0bba`).
+/// Benilla leaves that body's swim to the server's word, so only the splash line is handed on, in
+/// each frame that moves the body, from the word's SWIMMING (`swims`) and the depth at `feet_z`.
+pub(super) fn splash_only(player: &mut Player, surface_y: Option<f32>, feet_z: f32, swims: bool) {
+    if player.modes.flags2 & SKIPS_SWIM_DECISION != 0 || swims {
+        return;
+    }
+    player.dry_decisions.push(DryDecision {
+        unit: Decided::Mover,
+        depth: surface_y.map_or(0.0, |level| depth_over_feet(level, feet_z)),
+        h: player.collision_height.0,
+        create: false,
+    });
 }
 
 /// The swim decision (`0x730d10`): the latch, and from `was` dry (`0x730db9`) the active mover's swim
@@ -776,5 +840,56 @@ mod tests {
             !seen.contains("SPELL_UPDATE_USABLE"),
             "a unit in our body's place runs no update of our bit: {seen}"
         );
+    }
+
+    /// The depths and heights of the dry decisions the player handed on, emptied.
+    fn handed(p: &mut Player) -> Vec<(f32, f32)> {
+        assert!(p
+            .dry_decisions
+            .iter()
+            .all(|d| d.unit == Decided::Mover && !d.create));
+        std::mem::take(&mut p.dry_decisions)
+            .into_iter()
+            .map(|d| (d.depth, d.h))
+            .collect()
+    }
+
+    /// Every decision that finds the mover not swimming hands its dry branch to the splash
+    /// (`0x730db9` -> `0x730ded`): the one that starts the swim too, with the depth it read, 0 over
+    /// no liquid (`0x730d42`), and the mover's height. One that finds it swimming hands nothing
+    /// on, the one that ends the swim included, and the second word's `0x4` skips all (`0x730d1f`).
+    #[test]
+    fn each_dry_decision_is_handed_to_the_splash() {
+        let mut p = player_at(0.0);
+        update_swimming(&mut p, None, PLAYER);
+        assert_eq!(handed(&mut p), [(0.0, HUMAN_MALE)], "no liquid");
+        update_swimming(&mut p, Some(0.5), PLAYER);
+        assert_eq!(handed(&mut p), [(0.5, HUMAN_MALE)], "wading");
+        assert!(update_swimming(&mut p, Some(3.0), PLAYER), "starts");
+        assert_eq!(handed(&mut p), [(3.0, HUMAN_MALE)], "the start's own");
+        update_swimming(&mut p, Some(3.0), PLAYER);
+        assert!(!update_swimming(&mut p, Some(0.5), PLAYER), "stops");
+        assert!(handed(&mut p).is_empty(), "swimming, and the stop");
+        update_swimming(&mut p, Some(0.5), PLAYER);
+        assert_eq!(handed(&mut p), [(0.5, HUMAN_MALE)], "on foot again");
+        p.modes.flags2 = SKIPS_SWIM_DECISION;
+        update_swimming(&mut p, Some(0.5), PLAYER);
+        assert!(handed(&mut p).is_empty(), "skipped");
+    }
+
+    /// While the server moves our body out of our control, only the splash line of the decision
+    /// 12340 makes is handed on, from the word's SWIMMING.
+    #[test]
+    fn a_body_out_of_control_hands_on_its_splash_line() {
+        let mut p = player_at(0.0);
+        splash_only(&mut p, Some(1.0), 0.0, false);
+        assert_eq!(handed(&mut p), [(1.0, HUMAN_MALE)]);
+        splash_only(&mut p, None, 0.0, false);
+        assert_eq!(handed(&mut p), [(0.0, HUMAN_MALE)], "no liquid");
+        splash_only(&mut p, Some(1.0), 0.0, true);
+        assert!(handed(&mut p).is_empty(), "swimming");
+        p.modes.flags2 = SKIPS_SWIM_DECISION;
+        splash_only(&mut p, Some(1.0), 0.0, false);
+        assert!(handed(&mut p).is_empty(), "skipped");
     }
 }

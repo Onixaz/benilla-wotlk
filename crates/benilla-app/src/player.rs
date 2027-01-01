@@ -120,6 +120,8 @@ pub(crate) use state::{
 /// The swim decision's depth tests against `0.75·h` and its stay line, for the creature swim
 /// marker, which has no `Player`.
 pub(crate) use swim::{deep_enough_to_start, deep_enough_to_stay, may_swim, SKIPS_SWIM_DECISION};
+/// The splash line every dry decision runs, and the decisions handed to the splash.
+pub(crate) use swim::{splash_line, Decided, DryDecision, DryDecisions};
 /// The two lines themselves, for the creature marker's tests.
 #[cfg(test)]
 pub(crate) use swim::{swim_enter_depth, swim_exit_depth};

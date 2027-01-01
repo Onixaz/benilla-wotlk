@@ -436,6 +436,9 @@ pub(crate) struct Player {
     /// ([`super::swim::update_swimming`]).
     /// Written only while we drive our own body; its change runs the usable update (`0x730f1e`).
     pub(crate) swim_status: bool,
+    /// The swim decisions on the unit we drive that found it not swimming, since the splash last
+    /// took them ([`super::swim::DryDecision`]).
+    pub(crate) dry_decisions: Vec<super::swim::DryDecision>,
     /// Flying (3.3.5a `MOVEFLAG_FLYING`): taken off under [`MoveModes::can_fly`], ended by the
     /// landing check, a revoke or the water ([`super::flight`]).
     pub(crate) flying: bool,

@@ -186,7 +186,15 @@ impl Plugin for NetPlugin {
             .add_systems(
                 Startup,
                 motion::load_chase_rates.after(benilla_assets::AssetSet::Open),
-            );
+            )
+            // The swim decisions hand their dry branches to the splash; a frame begins with none,
+            // so they never pile up where no splash takes them.
+            .init_resource::<crate::player::DryDecisions>()
+            .add_systems(First, |mut dry: ResMut<crate::player::DryDecisions>| {
+                if !dry.0.is_empty() {
+                    dry.0.clear();
+                }
+            });
     }
 }
 

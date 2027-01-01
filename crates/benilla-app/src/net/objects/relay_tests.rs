@@ -746,6 +746,34 @@ fn a_relayed_walker_is_decided_in_the_frame_it_walks_into_deep_water() {
     assert_ne!(flags & SWIMMING, 0, "deep: it swims as it walks");
 }
 
+/// A relayed player's swim decisions hand their dry branch to the splash (`0x730ded`), with the
+/// depth at its block, 0 over no liquid (`0x730d42`), the frame that starts its swim included;
+/// one that finds it swimming hands nothing on (`0x730db9`).
+#[test]
+fn a_relayed_players_dry_decisions_are_handed_to_the_splash() {
+    use crate::player::{Decided, DryDecisions};
+    use benilla_movement::flags::SWIMMING;
+    let (mut app, e) = relayed_player([15.0, 0.0, 3.0], MoveFlags::empty(), 6.0);
+    let world = app.world_mut();
+    world.init_resource::<DryDecisions>();
+    let took = |world: &mut World| std::mem::take(&mut world.resource_mut::<DryDecisions>().0);
+    assert_eq!(relayed_frame(world, e, 0) & SWIMMING, 0, "dry");
+    let dry = took(world);
+    assert!(!dry.is_empty(), "its first move is decided");
+    assert!(dry
+        .iter()
+        .all(|d| d.unit == Decided::Unit(e) && !d.create && d.depth == 0.0));
+    status_now(world, e, [0.0, 0.0, 3.0], move_flags::FORWARD);
+    assert_ne!(relayed_frame(world, e, 50) & SWIMMING, 0, "it swims");
+    let dry = took(world);
+    assert!(
+        dry.last().is_some_and(|d| d.depth > 2.5),
+        "the start's own: {dry:?}"
+    );
+    relayed_frame(world, e, 50);
+    assert!(took(world).is_empty(), "swimming");
+}
+
 /// A relayed swimmer aboard a transport may not swim (`0x730d75`): its still status there stops
 /// it, deep under water or not.
 #[test]

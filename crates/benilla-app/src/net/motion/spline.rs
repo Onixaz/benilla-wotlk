@@ -947,6 +947,8 @@ pub(in crate::net) fn mark_swimming_creatures(
     mut units: Query<SwimMarkQuery>,
     world: benilla_world::world_point::WorldPoint,
     facets: benilla_world::terrain_stream::WorldFacets,
+    // The dry decisions, for the splash line (`sound::water`); absent where nothing splashes.
+    mut dry: Option<ResMut<crate::player::DryDecisions>>,
 ) {
     // Another set of surfaces drops every stamp held before this run; one set in this run stands.
     let liquids_changed = world.liquids_changed();
@@ -976,6 +978,27 @@ pub(in crate::net) fn mark_swimming_creatures(
                 if b.swim_owed != SwimOwed::Status {
                     b.swim_owed = SwimOwed::Status;
                 }
+                // The walk still decides a rider it moves (`0x6f0bba`): a transport only refuses
+                // the swim (`0x730d75`), and the dry branch runs the splash line whatever that
+                // refused. Here only that line is run; the swim stays off.
+                let swims = b.block.flags & benilla_movement::flags::SWIMMING != 0;
+                if let Some(dry) = dry.as_mut().filter(|_| b.listed && !swims) {
+                    let wow = bevy_to_wow(t.translation);
+                    let claim = world.claim_at(benilla_world::world_point::Subject::Unit(e), wow);
+                    if claim != benilla_world::liquid::LiquidClaim::Unknown
+                        && facets.map().loaded_at(wow[0], wow[1])
+                    {
+                        let depth = world
+                            .liquid_at_claimed(claim, wow)
+                            .map_or(0.0, |hit| hit.surface_z - wow[2]);
+                        dry.0.push(crate::player::DryDecision {
+                            unit: crate::player::Decided::Unit(e),
+                            depth,
+                            h: collision.copied().unwrap_or_default().0,
+                            create: false,
+                        });
+                    }
+                }
             } else if b.swim_owed != SwimOwed::None || b.listed {
                 let own = collision.copied().unwrap_or_default();
                 // The heights the decisions owed read, in order; one decision past them.
@@ -997,6 +1020,9 @@ pub(in crate::net) fn mark_swimming_creatures(
                         let depth = world
                             .liquid_at_claimed(claim, wow)
                             .map(|hit| hit.surface_z - wow[2]);
+                        // A unit's own create decision runs before it has its splash sound
+                        // (`0x73fd0b` before `0x73fef2`).
+                        let create = b.swim_owed == SwimOwed::Create;
                         // The walk's verdict is queued (`0x6f0bba`); one as its movement arrives
                         // runs at once (`0x6eb9a6`), with no event.
                         let queued = match b.swim_owed {
@@ -1011,6 +1037,14 @@ pub(in crate::net) fn mark_swimming_creatures(
                         }
                         for height in heights.into_iter().flatten() {
                             let was = b.block.flags & benilla_movement::flags::SWIMMING != 0;
+                            if let Some(dry) = dry.as_mut().filter(|_| !was) {
+                                dry.0.push(crate::player::DryDecision {
+                                    unit: crate::player::Decided::Unit(e),
+                                    depth: depth.unwrap_or(0.0),
+                                    h: height.0,
+                                    create,
+                                });
+                            }
                             let swims =
                                 block_swims(&b.block, depth, height.0, store.0.unit_flags());
                             if swims != was {
@@ -1078,6 +1112,16 @@ pub(in crate::net) fn mark_swimming_creatures(
                     // re-asks then.
                     let flags = store.as_ref().map_or(0, |s| s.0.unit_flags());
                     decided = Some(creature_swim_state(marked, depth, h, flags));
+                    // A unit with no movement block, which the reference never has: its
+                    // decisions are these, and none is known for a create's.
+                    if let Some(dry) = dry.as_mut().filter(|_| !marked) {
+                        dry.0.push(crate::player::DryDecision {
+                            unit: crate::player::Decided::Unit(e),
+                            depth: depth.unwrap_or(0.0),
+                            h,
+                            create: false,
+                        });
+                    }
                 }
             }
         }
@@ -2380,6 +2424,104 @@ mod server_moved_players {
         assert_eq!(word(&app, unit), FALLING);
         assert!(swims_after(&mut app, unit, mark), "its own, a frame on");
         assert_eq!(word(&app, unit), SWIMMING);
+    }
+
+    /// The dry decisions the mark handed to the splash in one run, emptied.
+    fn dried(app: &mut App, mark: bevy::ecs::system::SystemId) -> Vec<crate::player::DryDecision> {
+        app.world_mut().run_system(mark).expect("run the swim mark");
+        std::mem::take(
+            &mut app
+                .world_mut()
+                .resource_mut::<crate::player::DryDecisions>()
+                .0,
+        )
+    }
+
+    /// The splash line runs in the unit's swim decisions and in no other frame (`0x730ded`, in
+    /// `0x730d10` alone): a create's on the constructor's height and without a sound
+    /// (`0x73fd0b` before `0x73febf` and `0x73fef2`), a listed body's on its own height in each
+    /// frame (`0x6f0bba`), none for a still body that is moved, and none for a decision that finds
+    /// the body swimming (`0x730db9`).
+    #[test]
+    fn the_splash_line_runs_in_a_creature_s_decisions_alone() {
+        use crate::player::{Decided, DryDecision, DEFAULT_COLLISION_HEIGHT};
+        use benilla_movement::flags::SWIMMING;
+        let near = |got: &[DryDecision], want: &[(f32, f32, bool)], case: &str| {
+            assert_eq!(got.len(), want.len(), "{case}: {got:?}");
+            for (g, &(depth, h, create)) in got.iter().zip(want) {
+                assert!((g.depth - depth).abs() < 1e-4, "{case}: {got:?}");
+                assert_eq!((g.h, g.create), (h, create), "{case}");
+            }
+        };
+        let (mut app, unit, mark) = submerged(0, 0);
+        app.init_resource::<crate::player::DryDecisions>();
+        // 0.5 yd tall: its own splash line is at 0.2 yd, the constructor's at 0.81.
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(CollisionHeight(0.5));
+        app.world_mut()
+            .get_mut::<crate::net::UnitBody>(unit)
+            .unwrap()
+            .swim_owed = SwimOwed::Create;
+        at_depth(&mut app, unit, 0.5);
+        let got = dried(&mut app, mark);
+        assert!(got.iter().all(|d| d.unit == Decided::Unit(unit)));
+        near(&got, &[(0.5, DEFAULT_COLLISION_HEIGHT, true)], "the create");
+        // Still and off the list, a move makes no decision.
+        at_depth(&mut app, unit, 0.1);
+        near(&dried(&mut app, mark), &[], "moved, unlisted");
+        // Listed, each frame is decided, moved or not.
+        app.world_mut()
+            .get_mut::<crate::net::UnitBody>(unit)
+            .unwrap()
+            .listed = true;
+        near(&dried(&mut app, mark), &[(0.1, 0.5, false)], "listed");
+        near(
+            &dried(&mut app, mark),
+            &[(0.1, 0.5, false)],
+            "listed, unmoved",
+        );
+        // A status's decision on a swimmer has no dry branch.
+        {
+            let mut e = app.world_mut().entity_mut(unit);
+            let mut body = e.get_mut::<crate::net::UnitBody>().unwrap();
+            body.block.flags |= SWIMMING;
+            body.swim_owed = SwimOwed::Status;
+        }
+        near(&dried(&mut app, mark), &[], "swimming");
+    }
+
+    /// A rider may not swim (`0x730d75`), but the walk still decides one it moves, and its dry
+    /// branch runs the splash line (`0x730ded`) whatever the start test refused: on its own height,
+    /// only while it is listed.
+    #[test]
+    fn a_listed_rider_s_decision_runs_the_splash_line() {
+        let (mut app, unit, mark) = submerged(0, 0);
+        app.init_resource::<crate::player::DryDecisions>();
+        app.world_mut()
+            .entity_mut(unit)
+            .insert(crate::transport::TransportRider {
+                transport_guid: 9,
+                local_pos: [0.0; 3],
+                local_orientation: 0.0,
+                seat: -1,
+            });
+        at_depth(&mut app, unit, 1.0);
+        assert!(dried(&mut app, mark).is_empty(), "a still rider");
+        app.world_mut()
+            .get_mut::<crate::net::UnitBody>(unit)
+            .unwrap()
+            .listed = true;
+        let got = dried(&mut app, mark);
+        assert_eq!(got.len(), 1, "a moving rider: {got:?}");
+        assert!(
+            (got[0].depth - 1.0).abs() < 1e-4 && !got[0].create,
+            "{got:?}"
+        );
+        assert!(
+            app.world().get::<CreatureSwimming>(unit).is_none(),
+            "and it does not swim"
+        );
     }
 
     /// While the tile under it is still being read, a unit's decision waits: with no liquid there

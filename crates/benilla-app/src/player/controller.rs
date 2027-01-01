@@ -558,6 +558,10 @@ fn control_body(
         return None;
     };
     let (mut window, mut cursor_opts) = window.into_inner();
+    // The splash takes the last frame's decisions; with no splash to take them they go here.
+    if !player.dry_decisions.is_empty() {
+        player.dry_decisions.clear();
+    }
     let (zoom_bounds, zoom_floor) = (pointer.0.bounds(&pointer.3), pointer.0.barber_floor);
     let vehicle_zoom = pointer.3.ask;
     let (move_speed, ui_capture) = (&speed_ui.0, &speed_ui.1);
@@ -813,6 +817,13 @@ fn control_body(
             if player.control_lost && !player.reseat {
                 if let Ok((_, t, ..)) = body.single() {
                     let yaw = server_ride::yaw_of(t.rotation);
+                    if t.translation != player.pos {
+                        let swims = player
+                            .move_flags()
+                            .intersects(crate::creature_anim::move_flags::SWIMMING);
+                        let surface_y = swim::surface_over_feet(world, t.translation);
+                        swim::splash_only(&mut player, surface_y, t.translation.y, swims);
+                    }
                     player.pos = t.translation;
                     player.model_yaw = yaw;
                     // Standing, it only shows the turn to its facing (`0x735f60`), which is its block's.
