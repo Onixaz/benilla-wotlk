@@ -1,0 +1,2341 @@
+//! A model frame's stage model (the character screens' background, the `WOW_PORTRAIT_TEST`
+//! bake) and the passes every frame's batches, cards, emitters and ribbons take. A unit in a frame
+//! is a frame unit built by the world's dressing code ([`crate::units::entities::frame_scene`]); only a
+//! plain model, which no unit wears, is spawned here. The skeleton is one
+//! [`RigPose`](benilla_world::rig_anim::RigPose) buffer on the stage root; cards and effect hosts
+//! seat on demand-spawned anchors ([`BoothRig::anchor`]).
+
+use benilla_formats::BillboardKind;
+use benilla_world::model_render::SortOrigin;
+use benilla_world::rig_anim::{AnimClock, AnimPlayer, ArmParams};
+use bevy::camera::visibility::RenderLayers;
+use bevy::prelude::*;
+
+use benilla_assets::materials::WowModelMaterial;
+use benilla_world::model_fade::FadeMaterials;
+
+/// One batch of a stage model: its meshes, its material and that material's twins.
+pub(super) struct BoothPart {
+    pub(super) skinned: Option<Handle<Mesh>>,
+    pub(super) static_mesh: Handle<Mesh>,
+    pub(super) material: Handle<WowModelMaterial>,
+    /// The batch's animated material alpha, often an authored dimming constant (UI_Tauren's 0.55
+    /// `LENSALPHA` vignette); `None` for an opaque batch.
+    pub(super) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    /// The blend and depth-prime twins a batch draws through when its model frame's alpha is below
+    /// 1; `None` for a batch the reference's twin gate says cannot feather.
+    pub(super) twins: BoothTwins,
+    /// Whether the builder registered this batch's material on the UV and tint lane. It records the
+    /// registration, never re-tests the asset: the marker and the registration must be one fact.
+    /// True for the glue scenes and the body panes, which animate texture transforms per frame (over
+    /// `md+0x74`); a round portrait is a still.
+    pub(super) mat_anim: bool,
+    /// The batch's transparent sort key, ranked inside its booth model.
+    pub(super) sort: Option<benilla_formats::BatchSort>,
+}
+
+/// Marks a booth child for the draw gate when its material is on the UV and tint lane; an
+/// unmarked registered batch stays frozen at its seed.
+fn mark_mat_anim(child: &mut bevy::ecs::system::EntityCommands<'_>, p: &BoothPart) {
+    if p.mat_anim {
+        child.insert(benilla_world::doodad_anim::AnimMatPart);
+    }
+}
+
+/// A booth batch's transparent key: the booth model is the group (`0x82e371`).
+fn insert_sort(
+    child: &mut bevy::ecs::system::EntityCommands<'_>,
+    sort: Option<benilla_formats::BatchSort>,
+    root: Entity,
+    origin: SortOrigin,
+) {
+    if let Some(key) = sort {
+        child.insert(benilla_world::model_render::M2BatchSort {
+            key,
+            group: root.to_bits(),
+            model: root.to_bits(),
+            origin,
+        });
+    }
+}
+
+/// A batch's translucency twins; the default, both `None`, cannot feather.
+#[derive(Clone, Default)]
+pub(crate) struct BoothTwins {
+    pub(crate) blend: Option<Handle<WowModelMaterial>>,
+    pub(crate) zfill: Option<Handle<WowModelMaterial>>,
+}
+
+/// The [`FadeMaterials`] record a batch with a blend twin carries, though it spawns opaque: the
+/// model frame's effective alpha (`0x95fb40` -> model `+0x178` -> instance `+0x19c` at `0x82f288`)
+/// can drop the part below 1 later, swapping it to the blend twin and arming
+/// [`benilla_world::zfill`]'s depth prime.
+fn fade_materials(steady: &Handle<WowModelMaterial>, twins: &BoothTwins) -> Option<FadeMaterials> {
+    let blend = twins.blend.clone()?;
+    Some(FadeMaterials {
+        cutout: steady.clone(),
+        blend,
+        // A booth is never interior-classified: its light is the scene's own rig.
+        bake_blend: None,
+        zfill: twins.zfill.clone(),
+        always_transparent: false,
+        instance_alpha: 1.0,
+    })
+}
+
+/// Marks a booth part whose render-alpha `MeshTag` and `Visibility` [`push_booth_mat_alpha`]
+/// drives: the batch's material alpha, the booth instance alpha and its model frame's pane alpha
+/// (`0x95fb40` -> model `+0x178`). The world's visibility writer culls against the world camera, so
+/// a booth part stays out of it and this marker claims sole `Visibility` authority, including the
+/// reference's `A < 0.0001` cull, which fires before the blend mode is read.
+#[derive(Component)]
+pub(super) struct BoothMatAlpha {
+    /// The batch's static instance alpha before its material and pane factors.
+    pub(super) base: f32,
+    /// The model frame whose effective alpha multiplies this part; `None` for a round portrait.
+    pub(super) slot: Option<crate::ui_host::pass::ModelSlot>,
+}
+
+/// Marks an emitter or ribbon a booth spawned, with the model frame whose pane alpha scales it
+/// ([`push_booth_pane_emitters`], 12340's `emitter+0x130` clamped from the model's `+0x198` at
+/// `0x830c05`, which `0x82f26e` folds the frame fade `+0x178` into).
+#[derive(Component)]
+pub(super) struct BoothEmitter {
+    pub(super) slot: Option<crate::ui_host::pass::ModelSlot>,
+}
+
+/// One camera-facing batch of a stage model (the snow sheets on a billboard bone). The booth seats
+/// the centred quad under its bone's joint and faces it to the booth camera
+/// ([`face_booth_billboards`]).
+pub(super) struct BoothBillboardSpec {
+    pub(super) mesh: Handle<Mesh>,
+    pub(super) material: Handle<WowModelMaterial>,
+    /// The bone whose joint holds the card's pivot.
+    pub(super) bone: u16,
+    pub(super) kind: BillboardKind,
+    /// A card takes the model frame's alpha like every other batch of the model.
+    pub(super) twins: BoothTwins,
+    /// The batch's animated material alpha, on the model's own sequence.
+    pub(super) alpha_anim: Option<std::sync::Arc<benilla_formats::AlphaAnim>>,
+    /// As [`BoothPart::mat_anim`]: the material is on the UV and tint lane.
+    pub(super) mat_anim: bool,
+    /// As [`BoothPart::sort`].
+    pub(super) sort: Option<benilla_formats::BatchSort>,
+}
+
+/// A spawned booth billboard card, faced to its own booth's camera every frame by
+/// [`face_booth_billboards`].
+#[derive(Component)]
+pub(crate) struct BoothBillboard {
+    kind: BillboardKind,
+}
+
+impl BoothBillboard {
+    /// A mesh-less billboard frame: its world rotation is the billboard bone's replaced basis about
+    /// the booth camera, for an emitter under that bone to ride; the reference folds the emitter's
+    /// position through this matrix. The caller owns the translation; [`face_booth_billboards`]
+    /// writes only the rotation.
+    pub(super) fn frame(kind: BillboardKind) -> Self {
+        Self { kind }
+    }
+}
+
+/// The in-flight bake's rig: the booth root and its pending [`RigPose`] buffer (`None` for a
+/// boneless bake). The caller must [`Self::finish`] once every consumer is seated: the anchors
+/// live in the buffer, which reaches the ECS only then.
+#[must_use = "call finish(): the pose buffer reaches the booth root only then"]
+pub(super) struct BoothRig {
+    root: Entity,
+    rig: Option<benilla_world::rig_anim::RigPose>,
+}
+
+impl BoothRig {
+    /// The anchor entity for `bone`, spawned on first demand and re-seated by the compose pass
+    /// every animated frame; `None` for a boneless bake or a bone outside the skeleton.
+    pub(super) fn anchor(&mut self, commands: &mut Commands, bone: u16) -> Option<Entity> {
+        let root = self.root;
+        self.rig.as_mut()?.anchor_for(commands, root, bone)
+    }
+
+    /// Commits the pose buffer onto the booth root with `StageRig`, together, so the world-view
+    /// parker never sees a booth `RigPose` without the marker that exempts it.
+    /// The bake draws in this paint (`0x4a8720`), after Bevy's passes: its subtree takes its
+    /// transforms and bounds at the sync point that lands it.
+    pub(super) fn finish(self, commands: &mut Commands) {
+        if let Some(rig) = self.rig {
+            commands.entity(self.root).insert((rig, super::StageRig));
+        }
+        commands
+            .entity(self.root)
+            .queue(crate::ui_host::model_frame::pose_scene);
+    }
+}
+
+/// Strips a booth root's rig state. Every empty or re-bake arm must run it: the child despawn
+/// reaps meshes and anchors, but the pose buffer, player, palette slot and park marker live on the
+/// root and would keep evaluating and writing palette rows.
+pub(super) fn clear_booth_rig(commands: &mut Commands, root: Entity) {
+    commands.entity(root).remove::<(
+        AnimPlayer,
+        crate::units::entities::ItemIdleRoll,
+        benilla_assets::ModelAnimations,
+        benilla_world::rig_anim::GlobalSeqDrive,
+        benilla_world::rig_anim::RigPose,
+        benilla_world::rig_anim::AnimParked,
+        super::StageRig,
+        benilla_world::rig_palette::RigSkin,
+    )>();
+}
+
+/// Spawns a booth model's own emitters, on its own joints (a scene's braziers, a pet's flames),
+/// and returns `(emitters, billboard frames)`. `root` is the fallback owner, the cloud's anchor
+/// and every emitter's parent, so a re-bake reaps them.
+///
+/// A booth pose drops the camera billboards
+/// ([`benilla_world::rig_anim::RigPose::without_camera_billboards`]), so an emitter under a
+/// billboard bone rides a [`BoothBillboard`] frame on that bone's joint at `ZERO`, or at the
+/// pivot under `root` when the bone has no anchor.
+pub(super) fn spawn_booth_own_emitters<'a>(
+    commands: &mut Commands,
+    rig: &mut BoothRig,
+    root: Entity,
+    layer: &RenderLayers,
+    light: Option<&bevy::render::render_resource::Buffer>,
+    // The sequence clock the emitters' tracks read.
+    clock: benilla_world::particles::EmitClock,
+    emitters: impl IntoIterator<Item = &'a benilla_assets::ModelEmitter>,
+) -> (usize, usize) {
+    let slot = super::booth_slot_of_layer(layer);
+    let mut spawned = 0usize;
+    let mut frames = 0usize;
+    for em in emitters {
+        let owner = match em.billboard {
+            Some(bb) => {
+                // The joint holds the pivot, so the frame sits at ZERO; with no joint, the
+                // rest-pose placement at the pivot under the root.
+                let (seat, at) = match rig.anchor(commands, bb.bone) {
+                    Some(joint) => (joint, Vec3::ZERO),
+                    None => (root, benilla_assets::coords::wow_to_bevy(bb.pivot)),
+                };
+                let frame = commands
+                    .spawn((
+                        Transform::from_translation(at),
+                        layer.clone(),
+                        ChildOf(seat),
+                        BoothBillboard::frame(bb.kind),
+                    ))
+                    .id();
+                frames += 1;
+                (frame, bb.pivot)
+            }
+            // The emitter rides its own bone's joint, in that bone's frame.
+            None => rig
+                .anchor(commands, em.def.bone)
+                .map_or((root, [0.0; 3]), |joint| (joint, em.bone_pivot)),
+        };
+        let Some(e) = benilla_world::particles::spawn_emitter(
+            commands,
+            em,
+            Transform::IDENTITY,
+            benilla_world::particles::EmitterFrames {
+                owner: Some(owner),
+                anchor: Some(root),
+                // The booth's own light buffer is bound below, never a world light node.
+                light_node: None,
+                // The bake root is torn down and rebuilt as a whole.
+                on_owner_loss: benilla_world::particles::OwnerLoss::Free,
+                // A booth bake has no appear or despawn ramp and no self-avatar feather.
+                alpha: None,
+                sort_group: Some(root.to_bits()),
+                sort_host: None,
+                // A booth model is not in the world's scene animate list.
+                link_root: None,
+            },
+            clock,
+        ) else {
+            continue;
+        };
+        commands
+            .entity(e)
+            .insert((layer.clone(), ChildOf(root), BoothEmitter { slot }));
+        if let Some(buf) = light {
+            commands
+                .entity(e)
+                .insert(benilla_world::particles::buffer::EffectLightOverride(
+                    buf.clone(),
+                ));
+        }
+        spawned += 1;
+    }
+    (spawned, frames)
+}
+
+/// How the bake's Stand runs: `Frozen` at t = 0 for a portrait still (the reference's bake is a
+/// still; its sampling time is untraced), `Loop` for the live glue scenes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BoothMotion {
+    Frozen,
+    Loop,
+}
+
+/// A live stage under `root` with a node hung on its second bone, by the bake's own steps.
+#[cfg(test)]
+pub(crate) fn stand_stage(
+    world: &mut World,
+    root: Entity,
+    skeleton: &benilla_assets::ModelSkeleton,
+) -> Entity {
+    let hung = world.resource_scope(
+        |world, mut palettes: Mut<benilla_world::rig_palette::RigPalettes>| {
+            let mut commands = world.commands();
+            let mut rig = spawn_booth_model(
+                &mut commands,
+                &mut palettes,
+                root,
+                RenderLayers::layer(super::WARM_BOOTH_LAYER),
+                &[],
+                Some((skeleton, &Handle::default(), None)),
+                None,
+                BoothMotion::Loop,
+                &[],
+            );
+            let bone = rig.anchor(&mut commands, 1).unwrap();
+            rig.finish(&mut commands);
+            commands
+                .spawn((Transform::from_xyz(0.0, 0.0, 0.5), ChildOf(bone)))
+                .id()
+        },
+    );
+    world.flush();
+    hung
+}
+
+/// Arms `anim_id` on the rig `root` with variation −1, and leaves its loop ends to
+/// [`crate::units::entities::ItemIdleRoll`].
+fn roll_idle(commands: &mut Commands, root: Entity, anim_id: u16) {
+    commands
+        .entity(root)
+        .queue(move |mut item: EntityWorldMut| {
+            let clock = item
+                .world()
+                .get_resource::<Time>()
+                .map_or_else(AnimClock::default, AnimClock::from_time);
+            let mut roll = crate::units::entities::ItemIdleRoll::new(anim_id, clock);
+            let id = item.id();
+            item.world_scope(|world| {
+                world.try_resource_scope(|world, mut rng: Mut<benilla_assets::AnimRng>| {
+                    let mut q =
+                        world.query::<(&benilla_assets::ModelAnimations, &mut AnimPlayer)>();
+                    if let Ok((anims, mut player)) = q.get_mut(world, id) {
+                        roll.arm_due(&mut rng, anims, &mut player);
+                    }
+                });
+            });
+            item.insert(roll);
+        });
+}
+
+/// Spawns a stage model under `root`, posed at Stand: a plain model in the frame's scene, which
+/// no unit wears and no dressing code reaches.
+///
+/// With a rig, skinned parts draw against a palette slot, cards seat on bone anchors and Stand
+/// (anim 0) is armed frozen or looping per `motion`; t = 0 is a valid Stand frame. Without a rig,
+/// parts draw at bind pose. Seat any remaining consumers on the returned [`BoothRig`], then
+/// `finish()` it.
+pub(super) fn spawn_booth_model(
+    commands: &mut Commands,
+    palettes: &mut benilla_world::rig_palette::RigPalettes,
+    root: Entity,
+    layer: RenderLayers,
+    parts: &[BoothPart],
+    rig: Option<(
+        &benilla_assets::ModelSkeleton,
+        &Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
+        Option<&benilla_assets::ModelAnimations>,
+    )>,
+    catalog: Option<&benilla_formats::AnimDataCatalog>,
+    motion: BoothMotion,
+    // The model's camera-facing batches; the boneless model drops them.
+    billboards: &[BoothBillboardSpec],
+) -> BoothRig {
+    // A re-bake must not inherit the previous model's animation state, pose buffer or palette slot.
+    clear_booth_rig(commands, root);
+    let pane_slot = super::booth_slot_of_layer(&layer);
+    let Some((skeleton, ibp, anims)) = rig.filter(|(s, _, _)| !s.joints.is_empty()) else {
+        for p in parts {
+            let mut child = commands.spawn((
+                Mesh3d(p.static_mesh.clone()),
+                MeshMaterial3d(p.material.clone()),
+                Transform::IDENTITY,
+                layer.clone(),
+                ChildOf(root),
+            ));
+            mark_mat_anim(&mut child, p);
+            insert_sort(&mut child, p.sort, root, SortOrigin::Part);
+            // The batch's material alpha; the pane alpha multiplies in per frame.
+            let mut tag_alpha = 1.0;
+            let mat_anim = p.alpha_anim.as_ref().map(|anim| {
+                let mat_anim =
+                    benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None);
+                tag_alpha = mat_anim.factor;
+                mat_anim
+            });
+            child.insert((
+                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, tag_alpha)),
+                BoothMatAlpha {
+                    base: 1.0,
+                    slot: pane_slot,
+                },
+            ));
+            if let Some(mat_anim) = mat_anim {
+                child.insert(mat_anim);
+            }
+            if let Some(fm) = fade_materials(&p.material, &p.twins) {
+                child.insert(fm);
+            }
+        }
+        return BoothRig { root, rig: None };
+    };
+    // The pose buffer, bind-pose composed; its camera billboards are dropped because the booth's
+    // cards face their own camera.
+    let mut pose =
+        benilla_world::rig_anim::RigPose::new(root, skeleton).without_camera_billboards();
+    // The palette rig the skinned parts tag; the booth's studio light buffer mirrors its rows
+    // (`rig_palette::RigPaletteMirrors`), so the booth camera sees the pose.
+    let rig_slot = benilla_world::rig_palette::RigSkin::allocate_bones(
+        palettes,
+        skeleton.joints.len() as u32,
+        ibp.clone(),
+    )
+    .map_or(0, |rig| {
+        let slot = rig.slot;
+        commands.entity(root).insert(rig);
+        // Booth materials bind a studio light buffer, so route this rig's rows to the mirrors.
+        palettes.mark_mirrored(slot);
+        slot
+    });
+    // Global-sequence bones: `Loop` runs them on the world's clock (fires flicker, the windmill
+    // turns, the character blinks); `Frozen` samples t = 0, where the eyelid's scale is 0 and the
+    // eye open. Stand keys none of them, so the paused player never overwrites the freeze.
+    if let Some(anims) = anims {
+        match motion {
+            BoothMotion::Loop => {
+                if let Some(drive) = benilla_world::rig_anim::GlobalSeqDrive::new_rig(
+                    &anims.global_bones,
+                    pose.locals.len(),
+                ) {
+                    commands.entity(root).insert(drive);
+                }
+            }
+            BoothMotion::Frozen => {
+                crate::units::entities::frame_scene::freeze_global_bones(&mut pose, anims)
+            }
+        }
+    }
+    for p in parts {
+        let use_rig = p.skinned.is_some() && rig_slot != 0;
+        let mesh = if use_rig {
+            p.skinned.clone().expect("use_rig ⇒ skinned twin present")
+        } else {
+            p.static_mesh.clone()
+        };
+        let mut child = commands.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(p.material.clone()),
+            Transform::IDENTITY,
+            layer.clone(),
+            ChildOf(root),
+        ));
+        mark_mat_anim(&mut child, p);
+        insert_sort(&mut child, p.sort, root, SortOrigin::Part);
+        // The material alpha drives the tag's alpha field itself beside the rig slot; the pane
+        // alpha multiplies in per frame ([`push_booth_mat_alpha`]). `alpha_bits` floors a true
+        // zero just above 0, so the shader's all-zero "untagged, opaque" sentinel cannot fire on
+        // an invisible batch.
+        let tag_slot = if use_rig { rig_slot } else { 0 };
+        let mut tag_alpha = 1.0;
+        let mat_anim = p.alpha_anim.as_ref().map(|anim| {
+            // On the root's sequence and seek time, so the batch fades in phase with the pose.
+            let mat_anim =
+                benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None)
+                    .following_host(Some(root));
+            tag_alpha = mat_anim.factor;
+            mat_anim
+        });
+        child.insert((
+            bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(tag_slot, tag_alpha)),
+            BoothMatAlpha {
+                base: 1.0,
+                slot: pane_slot,
+            },
+        ));
+        if let Some(mat_anim) = mat_anim {
+            child.insert(mat_anim);
+        }
+        // While translucent, `benilla_world::zfill` keeps a colour-masked z-writing child on it, so
+        // overlapping limbs blend as one layer (the reference's `M2UseZFill`).
+        if let Some(fm) = fade_materials(&p.material, &p.twins) {
+            child.insert(fm);
+        }
+        if use_rig {
+            child.insert(benilla_world::rig_palette::RigPart(root));
+            // A skinned booth part is never frustum-culled: Bevy's bound is the bind-pose box, the
+            // camera frames the Stand pose, and on a model whose rest pose is far from Stand
+            // (`Creature\CarrionBird`, bind z to 1.19, Stand z 0.54 to 6.23) every batch culls.
+            child.insert(bevy::camera::visibility::NoFrustumCulling);
+        }
+    }
+    let mut booth_rig = BoothRig {
+        root,
+        rig: Some(pose),
+    };
+    // Camera-facing batches seat under their bone's anchor for `face_booth_billboards` to face;
+    // a bone the rig lacks drops the card.
+    for bb in billboards {
+        let Some(anchor) = booth_rig.anchor(commands, bb.bone) else {
+            continue;
+        };
+        let mut card = commands.spawn((
+            Mesh3d(bb.mesh.clone()),
+            MeshMaterial3d(bb.material.clone()),
+            Transform::IDENTITY,
+            layer.clone(),
+            ChildOf(anchor),
+            BoothBillboard { kind: bb.kind },
+        ));
+        insert_sort(&mut card, bb.sort, root, SortOrigin::Entity(root));
+        if bb.mat_anim {
+            card.insert(benilla_world::doodad_anim::AnimMatPart);
+        }
+        // A card fades with its model's pose.
+        let mat_anim = bb.alpha_anim.as_ref().map(|anim| {
+            benilla_world::doodad_anim::MatAnim::driving_tag(anim.clone(), 0.0, None)
+                .following_host(Some(root))
+        });
+        let tag_alpha = mat_anim.as_ref().map_or(1.0, |m| m.factor);
+        card.insert((
+            bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, tag_alpha)),
+            BoothMatAlpha {
+                base: 1.0,
+                slot: pane_slot,
+            },
+        ));
+        if let Some(mat_anim) = mat_anim {
+            card.insert(mat_anim);
+        }
+        if let Some(fm) = fade_materials(&bb.material, &bb.twins) {
+            card.insert(fm);
+        }
+    }
+    // The player is configured before insertion, so the pose lands with the first animation pass;
+    // `ModelAnimations` goes beside it because the rig evaluator reads the player through it.
+    if let Some(anims) = anims {
+        let stand = catalog.map_or(
+            benilla_assets::ResolvedAnim {
+                id: 0,
+                dir_flags: 0,
+            },
+            |c| anims.resolve(0, c),
+        );
+        if let Some(clip_idx) = anims.find_index(stand.id) {
+            let clip = &anims.clips[clip_idx as usize];
+            let mut player = AnimPlayer::default();
+            let clock = AnimClock::default();
+            match motion {
+                BoothMotion::Frozen => {
+                    let hold_ms = if stand.dir_flags == 3 {
+                        clip.duration_ms() as i32
+                    } else {
+                        0
+                    };
+                    player.arm_held(0, clip_idx, clip, hold_ms, &clock);
+                }
+                BoothMotion::Loop => {
+                    player.arm_bone(
+                        0,
+                        clip_idx,
+                        clip,
+                        ArmParams {
+                            requested_id: Some(0),
+                            dir_flags: stand.dir_flags,
+                            blend: false,
+                            ..ArmParams::default()
+                        },
+                        &clock,
+                    );
+                }
+            }
+            commands.entity(root).insert((player, anims.clone()));
+            // A pane's doll is armed with variation −1 (`0x59768f`, `0x4e3ee3`, `0x4eac70`), so its idle
+            // rolls again at each loop's end. A glue scene is armed with 0 (`0x4e1460`) and has one.
+            // A variation that clamps (the imp's and the cat's rare one) holds its last frame until the
+            // pane shows or turns the doll again: the roll passes it by (`0x832098`), the pane's answer
+            // is a script no stock pane has (`0x95f370`), and its paint still finds Stand (`0x5971d8`).
+            if matches!(motion, BoothMotion::Loop)
+                && stand.dir_flags == 0
+                && anims.variation_count(stand.id) > 1
+            {
+                roll_idle(commands, root, stand.id);
+            }
+        }
+    }
+    booth_rig
+}
+
+/// The ids `PlayerModel:SetRotation` chooses between, from the reference's name table: 0 `Stand`,
+/// 11 `ShuffleLeft`, 12 `ShuffleRight`.
+const STAND: u16 = 0;
+const SHUFFLE_LEFT: u16 = 11;
+const SHUFFLE_RIGHT: u16 = 12;
+
+/// The sequence a facing change arms: current facing below the angle arms ShuffleRight, above it
+/// ShuffleLeft; equal or NaN arms Stand, an active play, which is why `Model:SetSequence` cannot
+/// stick on these panes. Compared on the Lua-facing scalar `SetRotation` takes, so no sign
+/// conversion is involved.
+pub(super) fn turn_shuffle(faced: f32, angle: f32) -> u16 {
+    if faced < angle {
+        SHUFFLE_RIGHT
+    } else if faced > angle {
+        SHUFFLE_LEFT
+    } else {
+        STAND
+    }
+}
+
+/// How long one rotation keeps its shuffle stepping: the reference's `[+0x3ec] = clock() + 100`
+/// (milliseconds), drained per paint. Every path through the reference's rotation sets it, so a
+/// held arrow pushes it out each frame. Taking `spun` before the expiry check matches the
+/// `[+0x3e8]` latch: a paint after a `SetRotation` never expires.
+const SHUFFLE_HOLD_SECS: f64 = 0.100;
+
+/// Arms one `AnimationData` id as the reference's turn does, with arguments
+/// `(bone -1, id, variation -1, offset 0, rate 1.0, blend 1, primary 1)`:
+///
+/// - variation -1: a frequency-weighted roll on every arm, expiry included (HumanMale authors
+///   four Stands).
+/// - offset 0: from the top of the clip.
+/// - blend 1: a cross-fade over the incoming clip's `M2Sequence.blendTime` (`0x826c40`), on
+///   HumanMale 0.25 s into a shuffle and 0.5 s back to Stand, with the `> 0.5` outgoing refusal
+///   handled by [`AnimPlayer::arm_bone`].
+///
+/// Returns false, scheduling nothing, when the display does not author the id (most pets for the
+/// shuffles): the doll stays standing.
+///
+/// The arm meets what the pane's own Stand left in the slots (variation -1, `0x826e60`, rolled
+/// again at each loop's end, `0x8320a2`): it fades out of the variation that roll plays, and a fade
+/// of the roll's in flight is the secondary one it may be refused by (`0x826c40`). The return to
+/// Stand, variation -1 too, rolls on.
+fn arm_turn(
+    player: &mut AnimPlayer,
+    anims: &benilla_assets::ModelAnimations,
+    catalog: &benilla_formats::AnimDataCatalog,
+    rng: &mut benilla_assets::AnimRng,
+    id: u16,
+    now_ms: i64,
+) -> bool {
+    let res = anims.resolve(id, catalog);
+    if res.id != id {
+        return false;
+    }
+    let Some(clip_idx) = anims.pick_variation_index(res.id, rng.draw()) else {
+        return false;
+    };
+    let clip = &anims.clips[clip_idx as usize];
+    let clock = AnimClock::in_walk(now_ms, now_ms);
+    player.arm_bone(
+        0,
+        clip_idx,
+        clip,
+        ArmParams {
+            requested_id: Some(id),
+            dir_flags: res.dir_flags,
+            blend: true,
+            auto_vary: true,
+            ..ArmParams::default()
+        },
+        &clock,
+    );
+    true
+}
+
+/// Steps a pane doll's feet when it turns: `Model:SetRotation` arms a turn-in-place shuffle by
+/// direction and then writes the facing. Both the shuffle and the return to Stand after the
+/// 100 ms expiry are blended arms ([`arm_turn`]); the client's `rep movsd` copies the outgoing
+/// track's clock, so the shuffle keeps stepping under the whole fade. Body panes only
+/// ([`Booth::live`]); a booth root has no `AnimDriver`, so it fires no footstep sounds.
+pub(super) fn drive_booth_turn(
+    clock: Res<AnimClock>,
+    mut booths: ResMut<super::Booths>,
+    anim_data: Option<Res<crate::units::creature_anim::AnimData>>,
+    mut rigs: ParamSet<(
+        Query<(&mut AnimPlayer, &benilla_assets::ModelAnimations)>,
+        benilla_world::rig_anim::PaneAnimate,
+    )>,
+    // Variation -1 is a frequency-weighted roll off the CRT LCG, the same generator the world's
+    // picks use.
+    mut rng: ResMut<benilla_assets::AnimRng>,
+) {
+    let Some(anim_data) = anim_data.as_deref() else {
+        return;
+    };
+    let now = clock.now_ms as f64 / 1000.0;
+    // The turns that write their player pose their doll again in this paint (`0x95ff39`).
+    let mut turned = Vec::new();
+    for booth in booths.0.values_mut() {
+        if !booth.live {
+            continue;
+        }
+        // The frame's copy plays the turn (`SetRotation` arms the frame's model), a stand-in's
+        // mirror on the stage's root.
+        let model = booth.copy.unwrap_or(booth.root);
+        let mut players = rigs.p0();
+        let Ok((mut player, anims)) = players.get_mut(model) else {
+            // No rig: a turn in flight names a player that is gone.
+            booth.turn.rebaked();
+            continue;
+        };
+        let turn = &booth.turn;
+        let blending = player.bone(0).is_some_and(|b| b.outgoing.clip.is_some());
+        if turn.spun.is_some() || turn.shuffle.is_some() || blending {
+            turned.push(model);
+        }
+        step_turn(
+            &mut player,
+            anims,
+            &anim_data.0,
+            &mut rng,
+            &mut booth.turn,
+            now,
+        );
+    }
+    if !turned.is_empty() {
+        rigs.p1().trees(&turned);
+    }
+}
+
+/// One booth's turn for one frame, apart from the ECS so a test can step it at chosen times.
+fn step_turn(
+    player: &mut AnimPlayer,
+    anims: &benilla_assets::ModelAnimations,
+    catalog: &benilla_formats::AnimDataCatalog,
+    rng: &mut benilla_assets::AnimRng,
+    turn: &mut super::Turn,
+    now: f64,
+) {
+    let now_ms = (now * 1000.0).round() as i64;
+    // Arm: the reference compares the id against the root bone's, so a held direction arms once and
+    // loops while a reversal restarts from t = 0.
+    if let Some(want) = turn.spun.take() {
+        let armed = turn.shuffle.map_or(STAND, |(id, _)| id);
+        if want == armed {
+            // Same direction held, or Stand sent to a standing doll: only the deadline moves.
+            if let Some((_, until)) = turn.shuffle.as_mut() {
+                *until = now + SHUFFLE_HOLD_SECS;
+            }
+        } else if arm_turn(player, anims, catalog, rng, want, now_ms) {
+            // Equal facings and NaN arm Stand, which schedules no expiry.
+            turn.shuffle = (want != STAND).then_some((want, now + SHUFFLE_HOLD_SECS));
+        }
+    }
+    // Expire: the arrow came up, so back to Stand, re-rolled and blended.
+    if let Some((_, until)) = turn.shuffle {
+        if now > until {
+            arm_turn(player, anims, catalog, rng, STAND, now_ms);
+            turn.shuffle = None;
+        }
+    }
+    // Expire finished outgoing blends on the player.
+    player.step_clocks(now_ms);
+}
+
+/// A node under a billboard: its pose and its children.
+type UnderCard = (
+    &'static Transform,
+    &'static mut GlobalTransform,
+    Option<&'static Children>,
+);
+
+/// Faces each [`BoothBillboard`] to the booth camera sharing its render layer: the local rotation
+/// cancels the joint's world rotation. The cards draw with their model frame in this paint
+/// (`0x4a8720`), so a turned card and what hangs under it are placed here. A model frame view draws
+/// unculled (`scene_seen` reads flags and layers, not the pose), so a turn changes no view
+/// membership.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+pub(super) fn face_booth_billboards(
+    cams: Query<(&GlobalTransform, &RenderLayers, &Camera), With<super::BoothCam>>,
+    mut nodes: ParamSet<(
+        Query<&GlobalTransform, (Without<BoothBillboard>, Without<super::BoothCam>)>,
+        Query<UnderCard, (Without<BoothBillboard>, Without<super::BoothCam>)>,
+    )>,
+    mut cards: Query<
+        (
+            &BoothBillboard,
+            &ChildOf,
+            &RenderLayers,
+            &mut Transform,
+            &mut GlobalTransform,
+            Option<&Children>,
+        ),
+        Without<super::BoothCam>,
+    >,
+) {
+    let mut under: Vec<(Entity, GlobalTransform)> = Vec::new();
+    for (card, child_of, layers, mut tf, mut global, children) in &mut cards {
+        let Some((cam, _, _)) = cams
+            .iter()
+            // A parked camera's cards re-face on its first awake frame.
+            .find(|(_, l, c)| c.is_active && l.intersects(layers))
+        else {
+            continue; // or the booth is torn down
+        };
+        let Ok(joint) = nodes.p0().get(child_of.parent()).copied() else {
+            continue;
+        };
+        let basis = benilla_world::billboard::billboard_basis(
+            card.kind,
+            Quat::IDENTITY,
+            *cam.forward(),
+            *cam.right(),
+            *cam.up(),
+        );
+        let rotation = joint.rotation().inverse() * basis;
+        if tf.rotation == rotation {
+            continue;
+        }
+        tf.rotation = rotation;
+        *global = benilla_world::rig_anim::world_of(Some(&joint), &tf);
+        under.extend(
+            children
+                .into_iter()
+                .flat_map(|c| c.iter())
+                .map(|c| (c, *global)),
+        );
+    }
+    // What hangs under a turned card follows it.
+    let mut below = nodes.p1();
+    while let Some((e, parent)) = under.pop() {
+        let Ok((local, mut global, children)) = below.get_mut(e) else {
+            continue;
+        };
+        *global = benilla_world::rig_anim::world_of(Some(&parent), local);
+        under.extend(
+            children
+                .into_iter()
+                .flat_map(|c| c.iter())
+                .map(|c| (c, *global)),
+        );
+    }
+}
+
+/// Spends each [`BoothMatAlpha`] part's alpha, as the world's visibility pass does: the sampled
+/// material alpha, the instance alpha and the model frame's pane alpha (`0x95fb40` -> model
+/// `+0x178`, folded into the model's `+0x19c` at `0x82f1ad`/`0x82f288` and `+0x198` at
+/// `0x82f26e`). `A < 0.0001` hides it, since the reference culls before reading the blend mode; while
+/// `A < 0.99999` (`0x821a20`) the part draws through its blend twin (and its z-fill twin), and at
+/// 1 its steady material. A frame's effect batch with an alpha of its own picks from its
+/// [`benilla_world::model_fade::AlphaTwin`] the same way, as the world's walk picks it, and a base
+/// material blending above AlphaKey takes the blend twin at every alpha (`0x821f32`-`0x821f4c`).
+/// The alpha field is written alone, keeping the rig slot. Writes on change only. A frame's batch
+/// is left alone until its frame's light reaches it ([`super::frame_units::FrameRelit`]).
+/// `Visibility` is required, not optional: every marked part has a `Mesh3d`, which requires it.
+#[allow(clippy::type_complexity)] // one Bevy system's full input set
+pub(super) fn push_booth_mat_alpha(
+    alphas: Res<crate::ui_host::model_frame::ModelFrameAlphas>,
+    mut parts: Query<
+        (
+            &BoothMatAlpha,
+            Option<&benilla_world::doodad_anim::MatAnim>,
+            &mut bevy::mesh::MeshTag,
+            &mut Visibility,
+            Option<&FadeMaterials>,
+            Option<&mut bevy::prelude::MeshMaterial3d<WowModelMaterial>>,
+            Option<&benilla_world::model_fade::AlphaTwin>,
+            Option<&super::frame_units::FrameRelit>,
+            Option<&benilla_world::billboard::BillboardCard>,
+        ),
+        With<BoothMatAlpha>,
+    >,
+    models: Query<(Option<&Visibility>, Option<&ChildOf>), Without<BoothMatAlpha>>,
+) {
+    for (marker, anim, mut tag, mut vis, fm, mat, own, relit, card) in &mut parts {
+        if relit.is_some_and(|r| !r.0) {
+            continue; // a frame's batch its frame's light has not reached: `frame_lights` holds it
+        }
+        let (anim_alpha, anim_factor) = anim.map_or((1.0, 1.0), |a| (a.current, a.factor));
+        let pane_alpha = marker
+            .slot
+            .and_then(|s| alphas.0.get(&s).copied())
+            .unwrap_or(1.0);
+        let alpha = marker.base * anim_alpha * pane_alpha;
+        // A card is a root, so its model's hide does not reach it: a detached model's batches go
+        // with it (`0x827560` at `0x4e3d1c`).
+        let model_shown = card.and_then(|c| c.follows()).is_none_or(|model| {
+            benilla_world::scene_list::frame_reached(model, |e| {
+                let (vis, parent) = models.get(e).ok()?;
+                Some(benilla_world::scene_list::FrameNode {
+                    vis: vis.copied(),
+                    unloaded: false,
+                    parent: parent.map(ChildOf::parent),
+                })
+            })
+        });
+        // `Inherited`, so a hidden bake root still hides its parts.
+        let want = if model_shown && benilla_formats::batch_draws(alpha) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        // The part draws with its model frame in this paint (`0x4a8720`), which lists it after.
+        if *vis != want {
+            *vis = want;
+        }
+        let bits =
+            benilla_world::mesh_tag::with_alpha(tag.0, marker.base * anim_factor * pane_alpha);
+        if tag.0 != bits {
+            tag.0 = bits;
+        }
+        let partial = benilla_world::model_render::is_partial_alpha(alpha);
+        match (fm, own, mat) {
+            (Some(fm), _, Some(mut mat)) => fm.apply(&mut mat, partial),
+            (None, Some(own), Some(mut mat)) => {
+                let want = if own.always_transparent || partial {
+                    &own.blend
+                } else {
+                    &own.steady
+                };
+                if mat.0 != *want {
+                    mat.0 = want.clone();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Scales each booth emitter's particles by its model frame's pane alpha: 12340 folds the frame
+/// fade `+0x178` into the model's `+0x198` (`0x82f26e`) and clamps that into the emitter's `+0x130`
+/// (`0x830c05`, stored `0x830c29`).
+pub(super) fn push_booth_pane_emitters(
+    alphas: Res<crate::ui_host::model_frame::ModelFrameAlphas>,
+    mut emitters: Query<(
+        &BoothEmitter,
+        &mut benilla_world::particles::ParticleEmitter,
+    )>,
+) {
+    for (marker, mut em) in &mut emitters {
+        let alpha = marker
+            .slot
+            .and_then(|s| alphas.0.get(&s).copied())
+            .unwrap_or(1.0);
+        em.set_alpha(alpha);
+    }
+}
+
+/// As [`push_booth_pane_emitters`], for the ribbons: 12340 multiplies the model's `+0x198` into
+/// each ribbon's sampled alpha (`0x828d71`).
+pub(super) fn push_booth_pane_ribbons(
+    alphas: Res<crate::ui_host::model_frame::ModelFrameAlphas>,
+    mut ribbons: Query<(&BoothEmitter, &mut benilla_world::ribbons::RibbonTrail)>,
+) {
+    for (marker, mut trail) in &mut ribbons {
+        let alpha = marker
+            .slot
+            .and_then(|s| alphas.0.get(&s).copied())
+            .unwrap_or(1.0);
+        trail.set_alpha(alpha);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use benilla_world::doodad_anim::MatAnim;
+
+    /// A constant authored alpha, the shape the glue scenes use (UI_Tauren's vignette is 0.55).
+    fn constant_alpha(v: f32) -> std::sync::Arc<benilla_formats::AlphaAnim> {
+        std::sync::Arc::new(
+            benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+                color: None,
+                weight: Some(benilla_formats::ScalarAnim {
+                    period: 0.0,
+                    step: true,
+                    wrap: true, // period 0: a constant has no clock
+                    gseq: false,
+                    keys: vec![(0.0, v)],
+                }),
+            }])
+            .expect("a dimming constant is worth carrying"),
+        )
+    }
+
+    fn booth_marker(slot: Option<crate::ui_host::pass::ModelSlot>) -> BoothMatAlpha {
+        BoothMatAlpha { base: 1.0, slot }
+    }
+
+    /// A writer that clobbered bits 19..=29 would unbind the skinned part's palette.
+    #[test]
+    fn the_booth_alpha_writer_preserves_the_rig_slot() {
+        let mut app = App::new();
+        app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
+        app.add_systems(Update, push_booth_mat_alpha);
+        let rig_slot = 7u16;
+        let anim = MatAnim::driving_tag(constant_alpha(0.55), 0.0, None);
+        let part = app
+            .world_mut()
+            .spawn((
+                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(rig_slot, 1.0)),
+                anim,
+                booth_marker(None),
+                // A real booth part's `Mesh3d` requires `Visibility` and `Transform`, which the
+                // writer takes with what the passes derive from them.
+                Visibility::Inherited,
+                Transform::IDENTITY,
+            ))
+            .id();
+        app.update();
+
+        let tag = app
+            .world()
+            .entity(part)
+            .get::<bevy::mesh::MeshTag>()
+            .unwrap();
+        assert_eq!(
+            benilla_world::mesh_tag::rig_of(tag.0),
+            rig_slot,
+            "the palette slot must survive an alpha write"
+        );
+        let alpha = benilla_world::mesh_tag::alpha_of(tag.0);
+        assert!(
+            (alpha - 0.55).abs() <= 1.0 / 63.0,
+            "authored 0.55 reached the tag (got {alpha})"
+        );
+    }
+
+    /// The reference culls the batch before reading the blend mode.
+    #[test]
+    fn a_batch_the_artist_zeroed_in_this_sequence_is_culled_not_merely_dimmed() {
+        let mut app = App::new();
+        app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
+        app.add_systems(Update, push_booth_mat_alpha);
+        let spawn = |app: &mut App, v: f32| {
+            app.world_mut()
+                .spawn((
+                    bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0)),
+                    MatAnim::driving_tag(constant_alpha(v), 0.0, None),
+                    booth_marker(None),
+                    Visibility::Inherited,
+                    Transform::IDENTITY,
+                ))
+                .id()
+        };
+        // The Voidwalker's Stand: the shoulder shackles keyed to 0, the wrist pair left at 1.
+        let shoulder = spawn(&mut app, 0.0);
+        let wrist = spawn(&mut app, 1.0);
+        app.update();
+
+        let vis = |app: &App, e: Entity| *app.world().entity(e).get::<Visibility>().unwrap();
+        assert_eq!(
+            vis(&app, shoulder),
+            Visibility::Hidden,
+            "A <= 0 is a disappearance, not a fade to nothing — an Opaque draw ignores the tag"
+        );
+        assert_eq!(
+            vis(&app, wrist),
+            Visibility::Inherited,
+            "and a live batch stays drawable — Inherited, so a hidden bake root still wins"
+        );
+
+        // A batch keyed back on comes back.
+        app.world_mut()
+            .entity_mut(shoulder)
+            .insert(MatAnim::driving_tag(constant_alpha(1.0), 0.0, None));
+        app.update();
+        assert_eq!(
+            vis(&app, shoulder),
+            Visibility::Inherited,
+            "the cull tracks the sample; it does not latch"
+        );
+    }
+
+    /// A card follows a joint of its model and is no child of it (a night elf's eye glow): with the
+    /// model hidden, as a select record another one replaced (`0x827560` at `0x4e3d1c`), its alpha
+    /// write leaves it hidden, and it shows again with the model.
+    #[test]
+    fn a_hidden_models_card_is_not_shown_by_its_alpha() {
+        let mut app = App::new();
+        app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
+        app.add_systems(Update, push_booth_mat_alpha);
+        let unit = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let joint = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, ChildOf(unit)))
+            .id();
+        let card = app
+            .world_mut()
+            .spawn((
+                benilla_world::billboard::BillboardCard::frame_following(
+                    BillboardKind::Spherical,
+                    Vec3::ZERO,
+                    joint,
+                ),
+                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0)),
+                booth_marker(None),
+            ))
+            .id();
+        for shown in [
+            Visibility::Inherited,
+            Visibility::Hidden,
+            Visibility::Inherited,
+        ] {
+            app.world_mut().entity_mut(unit).insert(shown);
+            app.update();
+            assert_eq!(*app.world().get::<Visibility>(card).unwrap(), shown);
+        }
+    }
+
+    /// `LShoulder_Mail_PVPAlliance_C_01`'s billboard bone 1 pivot and sparkle emitter (raw WoW
+    /// model space), under a posed joint whose rotation the frame must cancel: the emitter lands
+    /// 0.24 yd behind the pivot along the booth camera's view axis and follows the camera.
+    #[test]
+    fn a_booth_billboard_frame_puts_an_item_emitter_behind_its_pivot() {
+        use benilla_assets::coords::wow_to_bevy;
+        const PIVOT: [f32; 3] = [-0.012, 0.162, -0.060];
+        const EMITTER: [f32; 3] = [-0.252, 0.178, -0.046];
+        // What `spawn_emitter`'s pivot rebase stores: the chain offset, raw WoW axes.
+        let local = wow_to_bevy([
+            EMITTER[0] - PIVOT[0],
+            EMITTER[1] - PIVOT[1],
+            EMITTER[2] - PIVOT[2],
+        ]);
+
+        let mut app = App::new();
+        app.add_systems(Update, face_booth_billboards);
+        let layer = RenderLayers::layer(9);
+        // The booth camera, aimed off every world axis so nothing can pass by coincidence.
+        let mut cam_tf = Transform::from_translation(Vec3::new(1.1, 1.6, 2.4))
+            .looking_at(Vec3::new(0.0, 1.1, 0.0), Vec3::Y);
+        let cam = app
+            .world_mut()
+            .spawn((
+                crate::ui_host::portrait::BoothCam("glue".to_string()),
+                // The facer skips an inactive camera; the default is active.
+                Camera::default(),
+                GlobalTransform::from(cam_tf),
+                layer.clone(),
+            ))
+            .id();
+        // The item's host: the shoulder attach point under a joint holding a Stand-pose rotation.
+        let host_tf = Transform {
+            translation: Vec3::new(0.21, 1.42, 0.06),
+            rotation: Quat::from_euler(EulerRot::YXZ, 0.7, -0.3, 0.2),
+            scale: Vec3::ONE,
+        };
+        let host_gt = GlobalTransform::from(host_tf);
+        let host = app.world_mut().spawn(host_gt).id();
+        let frame = app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(wow_to_bevy(PIVOT)),
+                layer.clone(),
+                ChildOf(host),
+                BoothBillboard::frame(BillboardKind::Spherical),
+            ))
+            .id();
+        let pivot_world = host_gt.transform_point(wow_to_bevy(PIVOT));
+
+        // The system writes the frame's local transform; this composes it as the animate would.
+        let sparkle_offset = |app: &App| {
+            let local_tf = *app.world().entity(frame).get::<Transform>().unwrap();
+            let world = host_gt.mul_transform(local_tf).compute_transform();
+            assert!(
+                (world.translation - pivot_world).length() < 1e-5,
+                "the frame sits AT the billboard pivot — only the rotation is replaced"
+            );
+            world.transform_point(local) - pivot_world
+        };
+
+        app.update();
+        let fwd = *cam_tf.forward();
+        let sparkle = sparkle_offset(&app);
+        assert!(
+            (sparkle.dot(fwd) - 0.240).abs() < 2e-3,
+            "0.24 yd along the BOOTH camera's view axis, away from the eye: {sparkle:?}"
+        );
+        assert!(
+            (sparkle - fwd * sparkle.dot(fwd)).length() < 0.025,
+            "…and all but ~2 cm of the offset is in that one axis: {sparkle:?}"
+        );
+
+        // Move the booth camera, as the preview's yaw drag does relative to the model.
+        cam_tf = Transform::from_translation(Vec3::new(-2.6, 1.0, 0.4))
+            .looking_at(Vec3::new(0.0, 1.1, 0.0), Vec3::Y);
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(GlobalTransform::from(cam_tf));
+        app.update();
+        let turned = sparkle_offset(&app);
+        let fwd2 = *cam_tf.forward();
+        assert!(
+            (turned.dot(fwd2) - 0.240).abs() < 2e-3
+                && (turned - fwd2 * turned.dot(fwd2)).length() < 0.025,
+            "the same 0.24 yd, now along the new view axis: {turned:?}"
+        );
+        assert!(
+            (turned - sparkle).length() > 0.2,
+            "…which means it MOVED — a rest-pose placement would not have"
+        );
+    }
+
+    /// A static part draws at bind pose, so it keeps the ordinary test as the control.
+    #[test]
+    fn a_skinned_booth_part_is_never_frustum_culled() {
+        let mut app = App::new();
+        benilla_world::rig_anim::place_plugin(&mut app);
+
+        // A two-bone rest skeleton, enough for `RigPose::new` and a real palette slot.
+        let skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![
+                benilla_assets::ModelJoint {
+                    parent: -1,
+                    local_translation: Vec3::ZERO,
+                    billboard: None,
+                    parent_arm: None,
+                },
+                benilla_assets::ModelJoint {
+                    parent: 0,
+                    local_translation: Vec3::Y,
+                    billboard: None,
+                    parent_arm: None,
+                },
+            ],
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        let ibp = Handle::default();
+        // One skinned batch and one static one, through the same call.
+        let parts = vec![
+            BoothPart {
+                sort: None,
+                skinned: Some(Handle::default()),
+                static_mesh: Handle::default(),
+                material: Handle::default(),
+                alpha_anim: None,
+                twins: BoothTwins::default(),
+                mat_anim: false,
+            },
+            BoothPart {
+                sort: None,
+                skinned: None,
+                static_mesh: Handle::default(),
+                material: Handle::default(),
+                alpha_anim: None,
+                twins: BoothTwins::default(),
+                mat_anim: false,
+            },
+        ];
+
+        let root = app.world_mut().spawn(Transform::IDENTITY).id();
+        let mut palettes = app
+            .world_mut()
+            .remove_resource::<benilla_world::rig_palette::RigPalettes>()
+            .expect("just inserted");
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        {
+            let mut commands = Commands::new(&mut queue, app.world());
+            spawn_booth_model(
+                &mut commands,
+                &mut palettes,
+                root,
+                RenderLayers::layer(9),
+                &parts,
+                Some((&skeleton, &ibp, None)),
+                None,
+                BoothMotion::Frozen,
+                &[],
+            )
+            .finish(&mut commands);
+        }
+        app.world_mut().insert_resource(palettes);
+        queue.apply(app.world_mut());
+
+        let children: Vec<Entity> = app
+            .world()
+            .entity(root)
+            .get::<Children>()
+            .expect("the bake spawned its parts")
+            .iter()
+            .collect();
+        let rigged: Vec<Entity> = children
+            .iter()
+            .copied()
+            .filter(|e| {
+                app.world()
+                    .entity(*e)
+                    .contains::<benilla_world::rig_palette::RigPart>()
+            })
+            .collect();
+        assert_eq!(rigged.len(), 1, "one of the two batches skins");
+        assert!(
+            app.world()
+                .entity(rigged[0])
+                .contains::<bevy::camera::visibility::NoFrustumCulling>(),
+            "a palette-skinned booth part must not be tested against its bind-pose bound"
+        );
+        let statics: Vec<Entity> = children
+            .iter()
+            .copied()
+            .filter(|e| !rigged.contains(e))
+            .collect();
+        assert!(
+            statics.iter().all(|e| !app
+                .world()
+                .entity(*e)
+                .contains::<bevy::camera::visibility::NoFrustumCulling>()),
+            "…and the static twin keeps the ordinary test — its own box IS where it draws"
+        );
+    }
+
+    /// Every see-through batch of a stage model reaches the sort with its key (`0x81ef30`): its
+    /// meshes and cards alike by the booth root (`0x82e371`).
+    #[test]
+    fn a_booth_batch_ranks_at_its_top_models_origin() {
+        use benilla_world::model_render::M2BatchSort;
+        let mut app = App::new();
+        benilla_world::rig_anim::place_plugin(&mut app);
+        let skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        let key = |priority_plane| benilla_formats::BatchSort {
+            model_depth: true,
+            priority_plane,
+            ..Default::default()
+        };
+        let part = BoothPart {
+            skinned: None,
+            static_mesh: Handle::default(),
+            material: Handle::default(),
+            alpha_anim: None,
+            twins: BoothTwins::default(),
+            mat_anim: false,
+            sort: Some(key(1)),
+        };
+        let card = |plane| BoothBillboardSpec {
+            mesh: Handle::default(),
+            material: Handle::default(),
+            bone: 0,
+            kind: BillboardKind::Spherical,
+            twins: BoothTwins::default(),
+            alpha_anim: None,
+            mat_anim: false,
+            sort: Some(key(plane)),
+        };
+        let root = app.world_mut().spawn(Transform::IDENTITY).id();
+        let mut palettes = app
+            .world_mut()
+            .remove_resource::<benilla_world::rig_palette::RigPalettes>()
+            .expect("just inserted");
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        {
+            let mut commands = Commands::new(&mut queue, app.world());
+            let rig = spawn_booth_model(
+                &mut commands,
+                &mut palettes,
+                root,
+                RenderLayers::layer(9),
+                &[part],
+                Some((&skeleton, &Handle::default(), None)),
+                None,
+                BoothMotion::Loop,
+                &[card(3), card(4)],
+            );
+            rig.finish(&mut commands);
+        }
+        app.world_mut().insert_resource(palettes);
+        queue.apply(app.world_mut());
+        let mut sorts = app.world_mut().query::<(&M2BatchSort, &Transform)>();
+        let mut found: Vec<_> = sorts
+            .iter(app.world())
+            .map(|(s, at)| {
+                assert_eq!(s.group, root.to_bits());
+                let origin = match s.origin {
+                    SortOrigin::Part => at.translation,
+                    SortOrigin::Entity(e) | SortOrigin::Host(e) => {
+                        app.world().get::<Transform>(e).unwrap().translation
+                    }
+                    SortOrigin::Fixed(p) => p,
+                };
+                (s.key.priority_plane, origin)
+            })
+            .collect();
+        found.sort_by_key(|(plane, _)| *plane);
+        assert_eq!(found, [1, 3, 4].map(|plane| (plane, Vec3::ZERO)));
+    }
+
+    /// A scene spawned late (a return to the login screen) fades its batches on its own Stand clock,
+    /// or the login wyrm's body hides mid-perch and leaves its glow.
+    #[test]
+    fn a_booth_batch_fades_on_its_bakes_clock_not_the_apps() {
+        let mut app = App::new();
+        benilla_world::rig_anim::place_plugin(&mut app);
+        app.init_resource::<Time>();
+        app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
+        app.add_systems(
+            Update,
+            (
+                benilla_world::doodad_anim::sample_mat_anim,
+                push_booth_mat_alpha,
+            )
+                .chain(),
+        );
+        let skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        let anims = benilla_assets::ModelAnimations {
+            clips: vec![benilla_assets::AnimClip {
+                anim_id: 0,
+                seq_index: 0,
+                looping: true,
+                duration: 4.0,
+                move_speed: 0.0,
+                blend_time: 0.15,
+                bounds_center: Vec3::ZERO,
+                bounds_radius: 0.0,
+                bounds_min: Vec3::ZERO,
+                bounds_max: Vec3::ZERO,
+                events: Vec::new().into(),
+                frequency: 0,
+                replay: (0, 0),
+                poses_bones: true,
+                outgoing_clamps: false,
+            }],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        };
+        // Hidden for the first 2 s of the 4 s sequence, shown after.
+        let alpha = std::sync::Arc::new(
+            benilla_formats::AlphaAnim::new(vec![benilla_formats::AlphaSeq {
+                color: None,
+                weight: Some(benilla_formats::ScalarAnim {
+                    period: 4.0,
+                    step: true,
+                    wrap: true,
+                    gseq: false,
+                    keys: vec![(0.0, 0.0), (2.0, 1.0)],
+                }),
+            }])
+            .expect("a keyed fade is worth carrying"),
+        );
+        let parts = vec![BoothPart {
+            sort: None,
+            skinned: Some(Handle::default()),
+            static_mesh: Handle::default(),
+            material: Handle::default(),
+            alpha_anim: Some(alpha),
+            twins: BoothTwins::default(),
+            mat_anim: false,
+        }];
+        let root = app.world_mut().spawn(Transform::IDENTITY).id();
+        let mut palettes = app
+            .world_mut()
+            .remove_resource::<benilla_world::rig_palette::RigPalettes>()
+            .expect("just inserted");
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        {
+            let mut commands = Commands::new(&mut queue, app.world());
+            spawn_booth_model(
+                &mut commands,
+                &mut palettes,
+                root,
+                RenderLayers::layer(9),
+                &parts,
+                Some((&skeleton, &Handle::default(), Some(&anims))),
+                None,
+                BoothMotion::Loop,
+                &[],
+            )
+            .finish(&mut commands);
+        }
+        app.world_mut().insert_resource(palettes);
+        queue.apply(app.world_mut());
+        // The app has run 0.5 s; the scene's Stand stands at 3 s.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(500));
+        app.world_mut()
+            .entity_mut(root)
+            .get_mut::<AnimPlayer>()
+            .expect("the bake armed Stand")
+            .seek_bone_ms(0, 3000, 500);
+        let part = app
+            .world()
+            .entity(root)
+            .get::<Children>()
+            .unwrap()
+            .iter()
+            .find(|e| app.world().entity(*e).contains::<BoothMatAlpha>())
+            .expect("the faded batch");
+        // `Mesh3d` brings `Visibility` in the app; this bare one seats it as the spawn's t = 0 left it.
+        app.world_mut().entity_mut(part).insert(Visibility::Hidden);
+        app.update();
+
+        let part = app.world().entity(part);
+        assert_eq!(
+            *part.get::<Visibility>().unwrap(),
+            Visibility::Inherited,
+            "Stand's 3 s is past the fade-in"
+        );
+        assert_eq!(
+            benilla_world::mesh_tag::alpha_of(part.get::<bevy::mesh::MeshTag>().unwrap().0),
+            1.0
+        );
+    }
+
+    /// World parts carry `MatAnim` too; their alpha belongs to the world's visibility pass.
+    #[test]
+    fn the_booth_alpha_writer_ignores_unmarked_parts() {
+        let mut app = App::new();
+        app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
+        app.add_systems(Update, push_booth_mat_alpha);
+        let part = app
+            .world_mut()
+            .spawn((
+                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0)),
+                MatAnim::driving_tag(constant_alpha(0.1), 0.0, None),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            benilla_world::mesh_tag::alpha_of(
+                app.world()
+                    .entity(part)
+                    .get::<bevy::mesh::MeshTag>()
+                    .unwrap()
+                    .0
+            ),
+            1.0,
+            "no BoothMatAlpha marker ⇒ untouched"
+        );
+    }
+
+    /// The stock Lua turns opposite ways in its two callers: a held left arrow adds
+    /// (`Model_OnUpdate`, `UIParent.lua:1449`), a left click subtracts (`Model_RotateLeft`,
+    /// `UIParent.lua:1429`).
+    #[test]
+    fn a_turn_arms_the_shuffle_for_the_way_it_turned() {
+        assert_eq!(turn_shuffle(0.9, 1.0), SHUFFLE_RIGHT, "facing rose");
+        assert_eq!(turn_shuffle(1.0, 0.9), SHUFFLE_LEFT, "facing fell");
+        assert_eq!(turn_shuffle(0.61, 0.61), STAND, "a re-pose arms Stand");
+        assert_eq!(
+            turn_shuffle(0.61, f32::NAN),
+            STAND,
+            "unordered falls to Stand"
+        );
+        let facing = 0.61;
+        // Held: left adds, so a held left arrow steps ShuffleRight.
+        assert_eq!(
+            turn_shuffle(facing, facing + 0.05),
+            SHUFFLE_RIGHT,
+            "held left"
+        );
+        assert_eq!(
+            turn_shuffle(facing, facing - 0.05),
+            SHUFFLE_LEFT,
+            "held right"
+        );
+        // Clicked: left subtracts, so the same arrow lands on the other shuffle.
+        assert_eq!(
+            turn_shuffle(facing, facing - 0.03),
+            SHUFFLE_LEFT,
+            "clicked left"
+        );
+        assert_eq!(
+            turn_shuffle(facing, facing + 0.03),
+            SHUFFLE_RIGHT,
+            "clicked right"
+        );
+    }
+
+    // ── The turn's cross-fades ────────────────────────────────────────────
+
+    /// The three ids a turn arms, with HumanMale's authored blend times (shuffles 0.25 s, Stand
+    /// 0.5 s). Two Stands, weighted so a roll never lands on the head, which `find` would return.
+    fn turning_model() -> benilla_assets::ModelAnimations {
+        let clip = |anim_id, blend_time, frequency| benilla_assets::AnimClip {
+            anim_id,
+            seq_index: 0,
+            looping: true,
+            duration: 0.5,
+            move_speed: 0.0,
+            blend_time,
+            bounds_center: Vec3::ZERO,
+            bounds_radius: 0.0,
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+            events: Vec::new().into(),
+            frequency,
+            replay: (0, 0),
+            poses_bones: true,
+            outgoing_clamps: false,
+        };
+        benilla_assets::ModelAnimations {
+            clips: vec![
+                clip(STAND, 0.5, 1),          // clip 0: the head, all but unreachable by the roll
+                clip(STAND, 0.5, 32766),      // clip 1: where a roll lands
+                clip(SHUFFLE_LEFT, 0.25, 0),  // clip 2: the only variation
+                clip(SHUFFLE_RIGHT, 0.25, 0), // clip 3
+            ],
+            playable_animation_lookup: Vec::new(),
+            animation_lookup: Vec::new(),
+            global_bones: Vec::new(),
+            first_seq: None,
+            pose: Default::default(),
+        }
+    }
+
+    /// The bake's own arm, Stand's head variation looping, which the first turn fades out of.
+    fn baked(anims: &benilla_assets::ModelAnimations) -> AnimPlayer {
+        let mut player = AnimPlayer::default();
+        player.arm_bone(
+            0,
+            0,
+            &anims.clips[0],
+            ArmParams::default(),
+            &AnimClock::default(),
+        );
+        player
+    }
+
+    fn weight(player: &AnimPlayer, clip_idx: u16, now: f64) -> Option<f32> {
+        let now_ms = (now * 1000.0).round() as i64;
+        let b = player.bone(0)?;
+        let w_out = b.raw_blend_weight(now_ms);
+        if b.outgoing.clip == Some(clip_idx) && w_out > 0.0 {
+            return Some(w_out);
+        }
+        if b.current.clip == Some(clip_idx) {
+            return Some(1.0 - w_out);
+        }
+        None
+    }
+
+    /// A live pane's doll takes its Stand with variation −1 (`0x59768f`): one rolled by frequency at the
+    /// arm, and another at each loop's end. A variation that clamps holds its last frame (`0x832098`), a
+    /// still holds the head, a Stand of one variation loops on, and an emptied booth rolls no more.
+    #[test]
+    fn a_live_dolls_idle_rolls_at_the_bake_and_at_each_loops_end() {
+        use bevy::ecs::system::RunSystemOnce;
+        let skeleton = benilla_assets::ModelSkeleton {
+            joints: vec![benilla_assets::ModelJoint {
+                parent: -1,
+                local_translation: Vec3::ZERO,
+                billboard: None,
+                parent_arm: None,
+            }],
+            spine_bone: None,
+            head_bone: None,
+            wheel_bones: [None; 8],
+        };
+        let bake = |motion, stands: usize, clamps: bool| {
+            let mut anims = turning_model();
+            anims.clips[1].looping = !clamps;
+            anims.clips.drain(stands..2);
+            let mut app = App::new();
+            benilla_world::rig_anim::place_plugin(&mut app);
+            app.init_resource::<benilla_assets::AnimRng>()
+                .init_resource::<Time>();
+            let root = app.world_mut().spawn(Transform::IDENTITY).id();
+            let mut palettes = app
+                .world_mut()
+                .remove_resource::<benilla_world::rig_palette::RigPalettes>()
+                .expect("just inserted");
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            spawn_booth_model(
+                &mut Commands::new(&mut queue, app.world()),
+                &mut palettes,
+                root,
+                RenderLayers::layer(9),
+                &[],
+                Some((&skeleton, &Handle::default(), Some(&anims))),
+                Some(&benilla_formats::AnimDataCatalog::from_rows([])),
+                motion,
+                &[],
+            )
+            .finish(&mut Commands::new(&mut queue, app.world()));
+            app.world_mut().insert_resource(palettes);
+            queue.apply(app.world_mut());
+            (app, root)
+        };
+        let stand = |app: &App, root| {
+            let player = app.world().get::<AnimPlayer>(root).unwrap();
+            let slot = player.root().unwrap().current;
+            (slot.clip, slot.start_ms)
+        };
+        let loop_ends = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(505));
+            app.world_mut()
+                .run_system_once(crate::units::entities::roll_item_idle)
+                .expect("the roll runs");
+        };
+
+        let (mut app, root) = bake(BoothMotion::Loop, 2, false);
+        assert_eq!(stand(&app, root), (Some(1), 1), "the roll, not the head");
+        loop_ends(&mut app);
+        assert_eq!(stand(&app, root), (Some(1), 500), "from the pass's end");
+        clear_booth_rig(&mut app.world_mut().commands(), root);
+        app.world_mut().flush();
+        assert!(!app
+            .world()
+            .entity(root)
+            .contains::<crate::units::entities::ItemIdleRoll>());
+
+        for (motion, stands, clamps, holds) in [
+            (BoothMotion::Loop, 1, false, 0),
+            (BoothMotion::Frozen, 2, false, 0),
+            (BoothMotion::Loop, 2, true, 1),
+        ] {
+            let (mut app, root) = bake(motion, stands, clamps);
+            let was = stand(&app, root);
+            assert_eq!(was.0, Some(holds));
+            loop_ends(&mut app);
+            assert_eq!(stand(&app, root), was);
+        }
+    }
+
+    /// A pane's first turn fades out of the Stand variation its own roll plays (`0x826e60`), not the
+    /// head one; the shuffle, of one variation, loops on past its own end (`0x8320a2`-`0x8320b9`),
+    /// and the turn's return to Stand (variation -1) rolls again at its loop's end (`0x8320f6`).
+    #[test]
+    fn a_copys_first_turn_fades_out_of_the_stand_its_roll_plays() {
+        use bevy::ecs::system::RunSystemOnce;
+        let anims = turning_model();
+        let catalog = benilla_formats::AnimDataCatalog::from_rows([]);
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<benilla_assets::AnimRng>();
+        let copy = world
+            .spawn((
+                crate::units::entities::ItemIdleRoll::new(STAND, AnimClock::at(0)),
+                anims.clone(),
+                AnimPlayer::default(),
+            ))
+            .id();
+        let roll_at = |world: &mut World, ms: u64| {
+            world
+                .resource_mut::<Time>()
+                .advance_to(std::time::Duration::from_millis(ms));
+            world
+                .run_system_once(crate::units::entities::roll_item_idle)
+                .expect("the roll runs");
+        };
+        let mut turn = super::super::Turn::default();
+        let mut turn_at = |world: &mut World, spun: Option<u16>, ms: u64| {
+            turn.spun = spun;
+            world.resource_scope(|world, mut rng: Mut<benilla_assets::AnimRng>| {
+                let mut player = world.get_mut::<AnimPlayer>(copy).expect("the copy's");
+                let now = ms as f64 / 1000.0;
+                step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, now);
+            });
+        };
+        // The clip in the current slot, its start, and the clip in the outgoing one.
+        let slots = |world: &World| {
+            let root = world.get::<AnimPlayer>(copy).unwrap().root().unwrap();
+            (root.current.clip, root.current.start_ms, root.outgoing.clip)
+        };
+        roll_at(&mut world, 100);
+        assert_eq!(
+            slots(&world).0,
+            Some(1),
+            "the roll lands on the frequent one"
+        );
+        turn_at(&mut world, Some(SHUFFLE_LEFT), 200);
+        assert_eq!(
+            slots(&world),
+            (Some(2), 200, Some(1)),
+            "the shuffle fades out of the rolled Stand"
+        );
+        roll_at(&mut world, 750);
+        assert_eq!(slots(&world).0, Some(2), "past its end the shuffle loops");
+        // The arrow came up: back to Stand, whose loop's end rolls again.
+        turn_at(&mut world, None, 760);
+        assert_eq!(slots(&world), (Some(1), 760, Some(2)));
+        roll_at(&mut world, 1300);
+        let (clip, start, _) = slots(&world);
+        // A pass ends on its last millisecond, `start + length - 1` (`0x832364`-`0x8323a0`).
+        assert_eq!((clip, start), (Some(1), 1259), "rolled from the loop's end");
+    }
+
+    /// The turn plays on the frame's copy of its unit, the frame's model (`SetRotation`), and not
+    /// on the stage under it: a pane whose copy stands on the stage steps the copy's feet.
+    #[test]
+    fn a_panes_turn_plays_on_its_frames_copy() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins);
+        benilla_world::rig_anim::place_plugin(&mut app);
+        app.init_resource::<benilla_assets::AnimRng>()
+            .init_resource::<AnimClock>()
+            .insert_resource(crate::units::creature_anim::AnimData(
+                benilla_formats::AnimDataCatalog::from_rows([]),
+            ));
+        let root = app.world_mut().spawn(Transform::IDENTITY).id();
+        let copy = app
+            .world_mut()
+            .spawn((
+                Transform::IDENTITY,
+                ChildOf(root),
+                baked(&turning_model()),
+                turning_model(),
+            ))
+            .id();
+        let mut booth = super::super::Booth::new(
+            RenderLayers::layer(9),
+            root,
+            super::super::BoothTarget::Frame,
+        );
+        booth.live = true;
+        booth.copy = Some(copy);
+        booth.turn.spun = Some(SHUFFLE_LEFT);
+        let mut booths = super::super::Booths::default();
+        booths.0.insert("turn".to_string(), booth);
+        app.insert_resource(booths)
+            .add_systems(Update, drive_booth_turn);
+        app.update();
+        let player = app.world().get::<AnimPlayer>(copy).unwrap();
+        assert_eq!(player.root_clip(), Some(2), "the copy steps");
+        assert!(!app.world().entity(root).contains::<AnimPlayer>());
+        let booths = app.world().resource::<super::super::Booths>();
+        assert_eq!(
+            booths.0["turn"].turn.shuffle.map(|(id, _)| id),
+            Some(SHUFFLE_LEFT)
+        );
+    }
+
+    /// Every arm the turn makes carries `blendFlag = 1`, each over the incoming clip's `blendTime`;
+    /// the weights sum to 1 throughout.
+    #[test]
+    fn a_turn_blends_both_ways_over_the_incoming_clips_own_time() {
+        let (anims, catalog) = (
+            turning_model(),
+            benilla_formats::AnimDataCatalog::from_rows([]),
+        );
+        let (mut player, mut rng) = (baked(&anims), benilla_assets::AnimRng::default());
+        let mut turn = super::super::Turn {
+            // Arrow down: the shuffle is armed but contributes nothing yet.
+            spun: Some(SHUFFLE_LEFT),
+            ..Default::default()
+        };
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.0);
+        assert_eq!(player.bone_clip(0), Some(2), "the shuffle is the primary");
+        assert_eq!(
+            weight(&player, 2, 1.0),
+            Some(0.0),
+            "and it starts at nothing"
+        );
+        assert_eq!(
+            weight(&player, 0, 1.0),
+            Some(1.0),
+            "the bake's Stand still holds"
+        );
+
+        // Mid-blend, on the shuffle's 0.25 s.
+        turn.spun = Some(SHUFFLE_LEFT);
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.2);
+        let (out, inc) = (
+            weight(&player, 0, 1.2).unwrap(),
+            weight(&player, 2, 1.2).unwrap(),
+        );
+        assert!((out + inc - 1.0).abs() < 1e-5, "{out} + {inc}");
+        assert!(inc > 0.8, "four fifths in, the shuffle dominates: {inc}");
+
+        // Past 0.25 s the fade is done and the pose it faded out of is gone from the player.
+        turn.spun = Some(SHUFFLE_LEFT);
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.3);
+        assert_eq!(weight(&player, 2, 1.3), Some(1.0));
+        assert_eq!(
+            weight(&player, 0, 1.3),
+            None,
+            "the outgoing Stand is stopped"
+        );
+        assert!(player.bone(0).unwrap().outgoing.clip.is_none());
+
+        // Arrow up: 100 ms later the expiry arms Stand, and this frame must not move the doll.
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.41);
+        let stand = player.bone_clip(0).expect("Stand armed");
+        assert_ne!(stand, 0, "a fresh frequency roll, not `find`'s head");
+        assert_eq!(stand, 1);
+        assert_eq!(
+            weight(&player, 1, 1.41),
+            Some(0.0),
+            "the release frame does not jump"
+        );
+        assert_eq!(
+            weight(&player, 2, 1.41),
+            Some(1.0),
+            "the shuffle still holds the pose"
+        );
+        assert!(turn.shuffle.is_none());
+
+        // It runs for Stand's 0.5 s, so it is still blending 0.3 s in.
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.71);
+        let (out, inc) = (
+            weight(&player, 2, 1.71).unwrap(),
+            weight(&player, 1, 1.71).unwrap(),
+        );
+        assert!((out + inc - 1.0).abs() < 1e-5, "{out} + {inc}");
+        assert!(
+            out > 0.0 && inc > 0.0,
+            "both still contribute: {out} / {inc}"
+        );
+
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.92);
+        assert_eq!(weight(&player, 1, 1.92), Some(1.0), "settled on Stand");
+        assert_eq!(
+            weight(&player, 2, 1.92),
+            None,
+            "the shuffle is stopped, not muted"
+        );
+    }
+
+    /// Inside a blend's first half the reference refuses the arm; at or past halfway the arm takes
+    /// the one secondary slot.
+    #[test]
+    fn a_reversal_is_refused_inside_the_half_blend_and_displaces_it_after() {
+        let (anims, catalog) = (
+            turning_model(),
+            benilla_formats::AnimDataCatalog::from_rows([]),
+        );
+
+        // Reverse at 0.1 s of a 0.25 s blend: 60% still to run, λ = 0.648, refused.
+        let (mut player, mut rng) = (baked(&anims), benilla_assets::AnimRng::default());
+        let mut turn = super::super::Turn {
+            spun: Some(SHUFFLE_LEFT),
+            ..Default::default()
+        };
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.0);
+        turn.spun = Some(SHUFFLE_RIGHT);
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.1);
+
+        let b = player.bone(0).unwrap();
+        assert_eq!(b.current.clip, Some(3), "the opposite shuffle took over");
+        assert_eq!(
+            (b.outgoing.clip, b.blend_end_ms),
+            (Some(0), 1250),
+            "the ORIGINAL fade is untouched — same pose, same window"
+        );
+        assert_eq!(
+            weight(&player, 2, 1.1),
+            None,
+            "the first shuffle is dropped, not faded"
+        );
+        assert_eq!(turn.shuffle.map(|(id, _)| id), Some(SHUFFLE_RIGHT));
+
+        // Reverse at 0.2 s instead: 20% still to run, λ = 0.104, the slot is taken.
+        let (mut player, mut rng) = (baked(&anims), benilla_assets::AnimRng::default());
+        let mut turn = super::super::Turn {
+            spun: Some(SHUFFLE_LEFT),
+            ..Default::default()
+        };
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.0);
+        turn.spun = Some(SHUFFLE_RIGHT);
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.2);
+
+        let b = player.bone(0).unwrap();
+        assert_eq!(b.outgoing.clip, Some(2), "…fading out of the first");
+        assert_eq!(weight(&player, 0, 1.2), None, "the displaced Stand is gone");
+    }
+
+    /// Stand blends in over 0.5 s, so a nudge within 250 ms of a release meets a blend more than
+    /// half to run.
+    #[test]
+    fn a_second_nudge_inside_stands_own_blend_is_refused() {
+        let (anims, catalog) = (
+            turning_model(),
+            benilla_formats::AnimDataCatalog::from_rows([]),
+        );
+        let (mut player, mut rng) = (baked(&anims), benilla_assets::AnimRng::default());
+        let mut turn = super::super::Turn {
+            spun: Some(SHUFFLE_LEFT),
+            ..Default::default()
+        };
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.0);
+        turn.spun = Some(SHUFFLE_LEFT);
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.1);
+        // Released: the expiry arms Stand, fading out of the shuffle over Stand's own 0.5 s.
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.3);
+        let settling = player.bone_clip(0).expect("Stand armed");
+        let b = player.bone(0).unwrap();
+        assert_eq!((b.outgoing.clip, b.blend_end_ms), (Some(2), 1800));
+
+        // Nudged again 100 ms later: 80% of Stand's blend still to run, λ = 0.896, refused.
+        turn.spun = Some(SHUFFLE_RIGHT);
+        step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, 1.4);
+
+        let b = player.bone(0).unwrap();
+        assert_eq!(b.current.clip, Some(3), "the new shuffle is the primary");
+        assert_eq!(
+            (b.outgoing.clip, b.blend_end_ms),
+            (Some(2), 1800),
+            "still fading the shuffle it was already fading, on the same window"
+        );
+        assert_eq!(
+            weight(&player, settling, 1.4),
+            None,
+            "the half-faded Stand is dropped, not layered on"
+        );
+    }
+
+    #[test]
+    fn a_display_with_no_shuffle_never_leaves_stand() {
+        let mut anims = turning_model();
+        anims.clips.retain(|c| c.anim_id == STAND);
+        // The model's own baked resolution: both shuffles fall back to Stand.
+        anims.playable_animation_lookup = vec![
+            benilla_formats::PlayableAnim {
+                resolved_id: STAND,
+                dir_flags: 0,
+            };
+            usize::from(SHUFFLE_RIGHT) + 1
+        ];
+        let catalog = benilla_formats::AnimDataCatalog::from_rows([]);
+        let (mut player, mut rng) = (baked(&anims), benilla_assets::AnimRng::default());
+        let mut turn = super::super::Turn::default();
+        for t in [1.0, 1.1, 1.2, 2.0] {
+            turn.spun = Some(SHUFFLE_LEFT);
+            step_turn(&mut player, &anims, &catalog, &mut rng, &mut turn, t);
+        }
+        assert!(turn.shuffle.is_none(), "no expiry was ever scheduled");
+        assert!(
+            player.bone(0).unwrap().outgoing.clip.is_none(),
+            "and nothing was cross-faded"
+        );
+        assert_eq!(
+            weight(&player, 0, 2.0),
+            Some(1.0),
+            "the bake's Stand, untouched"
+        );
+    }
+
+    /// A pane at alpha 0.5 draws its parts at half their animated alpha, and the glue scene's
+    /// ModelFFX does the same (`0x95fb40` -> model `+0x178` -> `0x82f1ad`).
+    #[test]
+    fn a_pane_alpha_halves_its_parts_material_alpha_and_the_model_ffx() {
+        use crate::ui_host::pass::ModelSlot;
+        let mut app = App::new();
+        app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
+        app.add_systems(Update, push_booth_mat_alpha);
+        {
+            let mut alphas = app
+                .world_mut()
+                .resource_mut::<crate::ui_host::model_frame::ModelFrameAlphas>();
+            alphas.0.insert(ModelSlot::Booth("paperdoll"), 0.5);
+            alphas.0.insert(ModelSlot::GlueScene, 0.5);
+        }
+        let spawn = |app: &mut App, slot: ModelSlot| {
+            app.world_mut()
+                .spawn((
+                    bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0)),
+                    MatAnim::driving_tag(constant_alpha(0.8), 0.0, None),
+                    booth_marker(Some(slot)),
+                    Visibility::Inherited,
+                    Transform::IDENTITY,
+                ))
+                .id()
+        };
+        let pane = spawn(&mut app, ModelSlot::Booth("paperdoll"));
+        let ffx = spawn(&mut app, ModelSlot::GlueScene);
+        app.update();
+        let alpha_of = |app: &App, e: Entity| {
+            benilla_world::mesh_tag::alpha_of(
+                app.world()
+                    .entity(e)
+                    .get::<bevy::mesh::MeshTag>()
+                    .unwrap()
+                    .0,
+            )
+        };
+        for (name, entity) in [("pane", pane), ("ModelFFX", ffx)] {
+            let got = alpha_of(&app, entity);
+            assert!(
+                (got - 0.4).abs() <= 1.0 / 63.0,
+                "{name}: 0.8 animated × 0.5 pane = 0.4, got {got}"
+            );
+        }
+    }
+
+    /// An opaque bake's part draws its blend twin once its model frame's pane alpha drops below 1,
+    /// and returns to the steady material at 1 (`0x95fb40` -> model `+0x178`, folded into `+0x19c`
+    /// at `0x82f288`).
+    #[test]
+    fn an_opaque_bake_part_carries_the_blend_material_at_pane_alpha_half() {
+        use crate::ui_host::pass::ModelSlot;
+        let assets = Assets::<WowModelMaterial>::default();
+        let cutout = assets.reserve_handle();
+        let blend = assets.reserve_handle();
+        let zfill = assets.reserve_handle();
+        let mut app = App::new();
+        app.insert_resource(assets);
+        benilla_world::rig_anim::place_plugin(&mut app);
+        app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
+        app.add_systems(Update, push_booth_mat_alpha);
+        let root = app.world_mut().spawn(Transform::IDENTITY).id();
+        let layer = RenderLayers::layer(super::super::PAPERDOLL_LAYER);
+        let parts = vec![BoothPart {
+            sort: None,
+            skinned: None,
+            static_mesh: Handle::default(),
+            material: cutout.clone(),
+            alpha_anim: None,
+            twins: BoothTwins {
+                blend: Some(blend.clone()),
+                zfill: Some(zfill.clone()),
+            },
+            mat_anim: false,
+        }];
+        let mut palettes = benilla_world::rig_palette::RigPalettes::default();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        {
+            let mut commands = Commands::new(&mut queue, app.world());
+            spawn_booth_model(
+                &mut commands,
+                &mut palettes,
+                root,
+                layer,
+                &parts,
+                None,
+                None,
+                BoothMotion::Frozen,
+                &[],
+            )
+            .finish(&mut commands);
+        }
+        app.world_mut().insert_resource(palettes);
+        queue.apply(app.world_mut());
+        let part = app
+            .world()
+            .entity(root)
+            .get::<Children>()
+            .expect("the bake spawned its part")
+            .iter()
+            .next()
+            .expect("one part");
+        let material = |app: &App| {
+            app.world()
+                .entity(part)
+                .get::<MeshMaterial3d<WowModelMaterial>>()
+                .expect("the part draws a material")
+                .0
+                .clone()
+        };
+        assert_eq!(material(&app), cutout, "an opaque bake starts steady");
+        assert!(
+            app.world().entity(part).contains::<FadeMaterials>(),
+            "the fade record rides even at alpha 1"
+        );
+        // `VisibilityPlugin` gives a `Mesh3d` its `Visibility` in the game app; this bare one
+        // seats it as the spawn leaves it.
+        app.world_mut()
+            .entity_mut(part)
+            .insert(Visibility::Inherited);
+        let slot = ModelSlot::Booth(super::super::PAPERDOLL_SLOT);
+        assert_eq!(
+            app.world()
+                .entity(part)
+                .get::<BoothMatAlpha>()
+                .unwrap()
+                .slot,
+            Some(slot),
+            "the bake's layer names the pane slot"
+        );
+        app.world_mut()
+            .resource_mut::<crate::ui_host::model_frame::ModelFrameAlphas>()
+            .0
+            .insert(slot, 0.5);
+        app.update();
+        let alpha = benilla_world::mesh_tag::alpha_of(
+            app.world()
+                .entity(part)
+                .get::<bevy::mesh::MeshTag>()
+                .unwrap()
+                .0,
+        );
+        assert!(
+            (alpha - 0.5).abs() <= 1.0 / 63.0,
+            "tag alpha 0.5, got {alpha}"
+        );
+        assert_eq!(
+            material(&app),
+            blend,
+            "a pane alpha below 1 draws the blend twin"
+        );
+
+        app.world_mut()
+            .resource_mut::<crate::ui_host::model_frame::ModelFrameAlphas>()
+            .0
+            .insert(slot, 0.999_995);
+        app.update();
+        assert_eq!(
+            material(&app),
+            cutout,
+            "a hair under 1 stays opaque, the 0x821a20 alpha < 0.99999 threshold"
+        );
+
+        app.world_mut()
+            .resource_mut::<crate::ui_host::model_frame::ModelFrameAlphas>()
+            .0
+            .insert(slot, 1.0);
+        app.update();
+        assert_eq!(
+            material(&app),
+            cutout,
+            "alpha 1 settles back to the steady material"
+        );
+    }
+
+    /// A part whose combined alpha rises above or falls to zero enters or leaves the booth
+    /// camera's visible list in the same frame.
+    #[test]
+    fn a_booth_part_visibility_toggle_updates_the_visible_list_in_the_same_frame() {
+        use crate::ui_host::pass::ModelSlot;
+        let mut app = App::new();
+        app.init_resource::<crate::ui_host::model_frame::ModelFrameAlphas>();
+        app.world_mut()
+            .resource_mut::<crate::ui_host::model_frame::ModelFrameAlphas>()
+            .0
+            .insert(ModelSlot::Booth("paperdoll"), 1.0);
+        app.add_systems(
+            Update,
+            (
+                push_booth_mat_alpha,
+                benilla_scene::scene_draw::fill_layer_views,
+            )
+                .chain(),
+        );
+        let layer = RenderLayers::layer(9);
+        let cam = app
+            .world_mut()
+            .spawn((
+                super::super::BoothCam("paperdoll".to_string()),
+                Camera {
+                    is_active: true,
+                    ..default()
+                },
+                layer.clone(),
+                bevy::camera::visibility::VisibleEntities::default(),
+            ))
+            .id();
+        let mesh_class = std::any::TypeId::of::<bevy::mesh::Mesh3d>();
+        let mut class = bevy::camera::visibility::VisibilityClass::default();
+        class.0.push(mesh_class);
+        let part = app
+            .world_mut()
+            .spawn((
+                bevy::mesh::MeshTag(benilla_world::mesh_tag::spawn_tag(0, 1.0)),
+                MatAnim::driving_tag(constant_alpha(0.0), 0.0, None),
+                booth_marker(Some(ModelSlot::Booth("paperdoll"))),
+                Visibility::Inherited,
+                Transform::IDENTITY,
+                layer,
+                class,
+            ))
+            .id();
+        let seen = |app: &App| {
+            app.world()
+                .get::<bevy::camera::visibility::VisibleEntities>(cam)
+                .unwrap()
+                .get(mesh_class)
+                .contains(&part)
+        };
+        let shown = |app: &App| {
+            app.world()
+                .get::<bevy::camera::visibility::ViewVisibility>(part)
+                .unwrap()
+                .get()
+        };
+        app.update();
+        assert!(!shown(&app) && !seen(&app), "alpha 0 is hidden");
+
+        app.world_mut()
+            .entity_mut(part)
+            .insert(MatAnim::driving_tag(constant_alpha(1.0), 0.0, None));
+        app.update();
+        assert!(
+            shown(&app) && seen(&app),
+            "rising above 0 enters the view set in the same update"
+        );
+
+        app.world_mut()
+            .entity_mut(part)
+            .insert(MatAnim::driving_tag(constant_alpha(0.0), 0.0, None));
+        app.update();
+        assert!(
+            !shown(&app) && !seen(&app),
+            "falling to 0 leaves it in the same update"
+        );
+    }
+}
+
+#[cfg(test)]
+mod instance_tests {
+    use super::*;
+
+    /// Three unequal handles.
+    fn handles() -> (
+        Handle<WowModelMaterial>,
+        Handle<WowModelMaterial>,
+        Handle<WowModelMaterial>,
+    ) {
+        let assets = Assets::<WowModelMaterial>::default();
+        let one = || assets.reserve_handle();
+        (one(), one(), one())
+    }
+
+    /// A stage batch spawns steady; the record still rides so a model frame alpha below 1 can
+    /// swap to the blend twin (`0x95fb8a` -> model `+0x178`, folded into `+0x19c` at `0x82f288`).
+    #[test]
+    fn a_stage_batch_carries_the_fade_record_of_its_twins() {
+        let (steady, blend, zfill) = handles();
+        let twins = BoothTwins {
+            blend: Some(blend.clone()),
+            zfill: Some(zfill.clone()),
+        };
+        let fm = fade_materials(&steady, &twins).expect("the record rides at alpha 1");
+        assert_eq!(fm.cutout, steady, "the steady material it settles back to");
+        assert_eq!(fm.blend, blend);
+        assert_eq!(fm.zfill, Some(zfill));
+        assert!(
+            fm.bake_blend.is_none(),
+            "a booth is never interior-classified"
+        );
+    }
+
+    /// A Mod/Mod2x blend reads no alpha, so no swap can feather it.
+    #[test]
+    fn a_twinless_batch_carries_no_fade_record() {
+        let (steady, _, _) = handles();
+        assert!(fade_materials(&steady, &BoothTwins::default()).is_none());
+    }
+}
