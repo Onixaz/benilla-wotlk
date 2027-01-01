@@ -14,7 +14,7 @@ use benilla_movement::math::{Matrix, Vec2 as MVec2, Vec3 as MVec3};
 use benilla_movement::query::Mover;
 use benilla_movement::resolve::{Executed, Resolve, StepEvents, Unit};
 use benilla_movement::world::FacetSource;
-use benilla_protocol::{JumpInfo, RelayVerb};
+use benilla_protocol::{JumpInfo, RelayVerb, SplineMode};
 use bevy::prelude::*;
 use bevy::time::Real;
 use std::collections::VecDeque;
@@ -23,7 +23,7 @@ use crate::creature_anim::{move_flags, FallStart};
 use crate::player::{GRAVITY, TERMINAL_VELOCITY};
 
 use super::super::{ActiveMover, UnitSpeeds};
-use super::body::hover_keeps_listed;
+use super::body::{hover_keeps_listed, spline_verb, UnitBody};
 use super::relay::{PendingMove, RelayChain, RelayMove};
 use super::{yaw_of, MoveEventCue, Spline};
 
@@ -891,6 +891,74 @@ pub(crate) fn flush_relay(world: &mut World, e: Entity, mut cue: bool) -> bool {
     cue
 }
 
+/// `SMSG_SPLINE_MOVE_*` on a relayed unit (`0x740ba0`): its queue flushes (`0x740bb4`), then the
+/// mode's verb runs on the block its relays move. What it re-picks, or `None` with no relay state.
+pub(crate) fn relayed_spline_mode(
+    world: &mut World,
+    e: Entity,
+    mode: SplineMode,
+    apply: bool,
+) -> Option<Repicks> {
+    world.get::<RemoteMotion>(e)?;
+    world.get::<RemoteBody>(e)?;
+    // `0x740ba8`: no seat cue.
+    flush_relay(world, e, false);
+    let told = world
+        .run_system_cached_with(relayed_mode_verb, (e, mode, apply))
+        .ok()??;
+    // One on a path is where that has it.
+    if world.get::<Spline>(e).is_none() {
+        stand(world, e);
+    }
+    Some(told)
+}
+
+/// A relayed unit's standing word goes to its kept one as we take it over: the mover setter leaves
+/// the unit's one word as its relays and `SMSG_SPLINE_MOVE_*` left it (`0x729010`).
+pub(crate) fn keep_relayed_word(world: &mut World, e: Entity) {
+    let Some(rm) = world.get::<RemoteMotion>(e) else {
+        return;
+    };
+    let standing = super::standing_bits(rm.flags);
+    let mut word = world
+        .get::<super::UnitMoveModes>(e)
+        .copied()
+        .unwrap_or_default();
+    word.0 |= standing;
+    world.entity_mut(e).insert(word);
+}
+
+/// [`spline_verb`] on a relayed body, whose block is the unit's one word.
+fn relayed_mode_verb(
+    In((e, mode, apply)): In<(Entity, SplineMode, bool)>,
+    facets: benilla_world::terrain_stream::WorldFacets,
+    mut units: Query<(
+        &mut RemoteMotion,
+        &mut RemoteBody,
+        Option<&mut super::UnitMoveModes>,
+    )>,
+) -> Option<Repicks> {
+    let (mut rm, mut body, modes) = units.get_mut(e).ok()?;
+    let mut unit = UnitBody {
+        block: body.block,
+        lists: std::mem::take(&mut body.lists),
+        listed: body.listed,
+        ..Default::default()
+    };
+    let before = unit.block.flags;
+    spline_verb(&mut unit, mode, apply, &mut facets.source());
+    // A unit on a path is not stood from its block, so the bits the verb changed go over here.
+    let changed = before ^ unit.block.flags;
+    rm.flags = rm.flags.difference(MoveFlags::from_bits(changed))
+        | MoveFlags::from_bits(unit.block.flags & changed);
+    (body.block, body.lists, body.listed) = (unit.block, unit.lists, unit.listed);
+    // A copy in the kept word would outlive the block's.
+    if let Some(mut word) = modes {
+        word.set(mode, false);
+    }
+    Some(unit.repick)
+}
+
 /// The head of `e`'s queue written (`0x6ed0f0`): whether it teleports, or `None` with none queued.
 #[allow(clippy::type_complexity)]
 fn flush_status(
@@ -1480,6 +1548,95 @@ pub(in crate::net) fn fall_arc_step(
         (true, true) => (fall_start_z, None),    // still airborne
         (true, false) => (None, fall_start_z.map(|start| start - packet_z)), // landing edge
         (false, false) => (None, None),          // grounded
+    }
+}
+
+/// A watched unit's body on a floor at height zero as far as `edge` along x, and another 30 yd
+/// under it everywhere, moved as a frame of [`move_remote_units`] moves it.
+#[cfg(test)]
+pub(crate) struct WatchedBody {
+    pub(crate) block: MoveBlock,
+    lists: FacetLists,
+    listed: bool,
+    edge: f32,
+}
+
+#[cfg(test)]
+impl WatchedBody {
+    pub(crate) fn standing(edge: f32) -> Self {
+        Self {
+            block: MoveBlock {
+                run_speed: 7.0,
+                walk_speed: 2.5,
+                run_back_speed: 4.5,
+                collision_radius: 0.3,
+                collision_height: 2.0,
+                step_height: 1.0,
+                ..MoveBlock::default()
+            },
+            lists: FacetLists::default(),
+            listed: true,
+            edge,
+        }
+    }
+
+    /// Queues `mv` to run at `fire` ms, taken as it arrives when that is past.
+    pub(crate) fn queue(rm: &mut RemoteMotion, fire: u32, mv: RelayMove) {
+        rm.pending.push_back(PendingMove {
+            fire_ms: f64::from(fire),
+            mv,
+            armed: false,
+        });
+    }
+
+    /// The update from `last` to `now` ms, into `rm`; what it tells the unit's animation.
+    pub(crate) fn update(
+        &mut self,
+        rm: &mut RemoteMotion,
+        last: u32,
+        now: u32,
+    ) -> Option<super::MoveEventCue> {
+        use benilla_movement::math::{Bounds, Facet, Plane};
+        let edge = self.edge;
+        let mut world =
+            move |_: &Bounds, _: &Bounds, _: u32, f: &mut Vec<Facet>, ids: &mut Vec<u64>| {
+                for (z, to) in [(0.0, edge), (-30.0, 1000.0)] {
+                    let at = |x, y| MVec3::new(x, y, z);
+                    for v in [
+                        [at(-1000.0, -1000.0), at(to, -1000.0), at(to, 1000.0)],
+                        [at(-1000.0, -1000.0), at(to, 1000.0), at(-1000.0, 1000.0)],
+                    ] {
+                        f.push(Facet {
+                            plane: Plane::new(MVec3::new(0.0, 0.0, 1.0), -z),
+                            v,
+                        });
+                        ids.push(ids.len() as u64 + 1);
+                    }
+                }
+                true
+            };
+        let (_, _, mut repick) = move_body(
+            &mut self.block,
+            &mut self.lists,
+            &mut rm.pending,
+            &mut rm.fall,
+            &mut RelaySwim {
+                listed: &mut self.listed,
+                owed: &mut false,
+                decide: &mut |_: &mut MoveBlock| Some(false),
+            },
+            last,
+            now,
+            &[],
+            &mut Boarding {
+                held: &|_| true,
+                refused: None,
+            },
+            &mut world,
+            None,
+        );
+        rm.mirror(&self.block, None);
+        repick.take()
     }
 }
 

@@ -14,6 +14,7 @@ use crate::ui_action::Spells;
 use crate::ui_script::live::UiEvents;
 
 pub(crate) mod net;
+pub(crate) mod screen_effect;
 pub(crate) use net::resurrect_name_callback;
 
 /// Where our corpse is, the `MSG_CORPSE_QUERY` answer, in raw WoW coordinates.
@@ -693,8 +694,8 @@ pub(crate) fn update_corpse_location(ghost: bool, cx: &mut DeathCx) {
 }
 
 /// The world-enter cascade's death part, after `PLAYER_ENTERING_WORLD` (`0x528010`): the corpse
-/// location, the release point, the entry's tutorials and, dead, the automatic release request
-/// (`0x6d2950` with 1);
+/// location, the release point, the entry's tutorials, the threat warning's signals and, dead, the
+/// automatic release request (`0x6d2950` with 1);
 /// then our own create's init refreshes the dead or alive signal (`0x6e818b`).
 pub(crate) fn enter_world_cascade(
     mut init: ResMut<ActivePlayerInit>,
@@ -724,6 +725,8 @@ pub(crate) fn enter_world_cascade(
     cx.death_net.release = None;
     // The entry's four tutorials (`0x52837d`-`0x528393`), ahead of the battleground event and the release request.
     crate::tutorial::queue_world_enter(cx.ui);
+    // The threat warning's signals (`0x5283a2` -> `0x519df0`), behind the tutorials and ahead of the battleground event.
+    crate::ui_threat::fire_warning_events(cx.ui);
     // The UI's map a battleground or an arena (`InstanceType` 3 or 4): `PLAYER_ENTERING_BATTLEGROUND` (`0x5283cf`-`0x528408`), queued behind the corpse step's events (`0x528362`).
     if instance
         .current_map_record()
@@ -1216,32 +1219,6 @@ fn res_sickness_ms(
     (ms > 999).then_some(ms as u32)
 }
 
-/// Drive the FFXDeath screen pass off `PLAYER_FLAGS_GHOST`, instant both ways; in the reference the
-/// flag's watcher also drives the death light and ambience.
-fn drive_death_look(
-    self_q: Query<&ObjectStore, With<SelfPlayer>>,
-    mut ffx: ResMut<benilla_world::ffx_glow::FfxDeathFade>,
-) {
-    let ghost = ghost_probe()
-        .unwrap_or_else(|| self_q.single().is_ok_and(|store| store.0.player_is_ghost()));
-    let target = if ghost { 1.0 } else { 0.0 };
-    if ffx.0 != target {
-        ffx.0 = target;
-    }
-}
-
-/// `WOW_GHOST_PROBE=1|0`: pin the ghost-world look on or off without dying: the screen pass,
-/// the death light (`LightParams` slot 4) and the DeathClouds sky. The death events still follow
-/// the wire.
-pub(crate) fn ghost_probe() -> Option<bool> {
-    static PROBE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    *PROBE.get_or_init(|| match std::env::var("WOW_GHOST_PROBE").ok()?.trim() {
-        "1" | "true" => Some(true),
-        "0" | "false" => Some(false),
-        _ => None,
-    })
-}
-
 /// One death verb inside its call, each press its own step whose raises fire before the verb returns.
 pub(crate) fn run_verb(world: &mut World, action: DeathAction) {
     match action {
@@ -1418,17 +1395,12 @@ pub(crate) struct DeathPlugin;
 impl Plugin for DeathPlugin {
     fn build(&self, app: &mut App) {
         net::register(app);
+        screen_effect::plugin(app);
         app.init_resource::<DeathNet>()
             .init_resource::<DeathGlobals>()
             .init_resource::<ActivePlayerInit>()
             .init_resource::<ReleasePoi>()
             .init_resource::<CorpsePoi>()
-            .add_systems(
-                PostUpdate,
-                // The ghost's screen effect, a parameter of the render's screen pass (`0x4f8f3d` ->
-                // `0x4f8770`).
-                drive_death_look.in_set(crate::game_loop::RenderStep::World),
-            )
             // The world frame's update, after the interact target (`0x4fa34a`): the corpse
             // distance (`0x4fa34f` -> `0x51f5c0`) places the corpse first (`0x51f606` ->
             // `0x51f430`), on the deck pose this frame's movement idle set.

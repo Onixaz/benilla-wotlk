@@ -127,7 +127,7 @@ impl BillboardCard {
 
     /// The entity this card follows. A card is a world root, so a walk over its model's tree (the
     /// self fade, the shade push) recognises it through this, and the visibility authority
-    /// (`model_render::visibility`) draws it only while this entity is visible.
+    /// (`benilla-scene`'s `model_visibility`) draws it only while this entity is visible.
     pub fn follows(&self) -> Option<Entity> {
         self.follow
     }
@@ -251,7 +251,7 @@ pub struct BillboardPlace;
 /// Faces each card to the camera about its pivot and applies its scale pulse, first re-seating a
 /// following card from its owner, or despawning it with the owner. Cards are world roots, so the
 /// direct `GlobalTransform` write is exact. A `Visibility` write here would be lost: this set is
-/// not ordered before visibility propagation, and [`crate::model_render::visibility`] owns it.
+/// not ordered before visibility propagation, and `benilla-scene`'s `model_visibility` owns it.
 /// Then each model frame's cards, to that frame's camera ([`face_frame_cards`]).
 #[allow(clippy::type_complexity)] // the card tuple, commented inline
 pub(crate) fn face_billboards(
@@ -1065,7 +1065,7 @@ mod tests {
                 Transform::IDENTITY,
                 // The cull has already hidden it: no window admits this model.
                 Visibility::Hidden,
-                crate::exterior_cull::ExteriorScene,
+                crate::wmo_portal::ExteriorScene,
             ))
             .id();
         app.update();

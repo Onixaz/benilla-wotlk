@@ -52,7 +52,10 @@ pub(crate) fn set_region_alpha_direct(
 ) {
     let alpha = alpha.clamp(0.0, 1.0);
     let set = model.region_data.contains_key(&rh);
-    if set && region_alpha(model, rh) == alpha {
+    // A gradient reads as alpha 1 and is still replaced by writing it (`0x487a10`).
+    let gradient = |d: &RegionData| d.live_gradient().is_some();
+    if set && !model.region_data.get(&rh).is_some_and(gradient) && region_alpha(model, rh) == alpha
+    {
         return;
     }
     let target = crate::order::ZTarget::Region(rh);
@@ -87,19 +90,28 @@ pub(crate) fn set_region_vertex_color_direct(
 }
 
 /// Direct `Texture:SetGradient` / `SetGradientAlpha` on a region handle, shared by the XML loader.
+/// It writes the vertex colour's slots (`0x487b00`), so it replaces a colour set before it.
 pub(crate) fn set_region_gradient_direct(
-    model: &mut crate::script::Model,
+    model: &mut crate::script::ModelGuard<'_>,
     rh: crate::widget::RegionHandle,
     vertical: bool,
     start: [f32; 4],
     end: [f32; 4],
 ) {
-    let d = model.region_data.entry(rh).or_default();
+    let target = crate::order::ZTarget::Region(rh);
+    let d = model
+        .paint_mut(&[target])
+        .region_data
+        .entry(rh)
+        .or_default();
+    // Packed to bytes by the client, so a stop stays inside 0..1.
+    let clamp = |c: [f32; 4]| c.map(|v| v.clamp(0.0, 1.0));
     d.gradient = Some(crate::script::Gradient {
         vertical,
-        start,
-        end,
+        start: clamp(start),
+        end: clamp(end),
     });
+    d.vertex_color = None;
 }
 
 /// Direct `Texture:SetTexture(path)` + XML wrap on a region handle (`0x4859e0`); `false` when the
@@ -314,11 +326,17 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
-    // SetGradientAlpha(orientation, r1, g1, b1, a1, r2, g2, b2, a2) and SetGradient without the
-    // alphas: a two-stop gradient the client generates into the texture slot (`+0xcc`); here it is
-    // stored whole and drawn as its midpoint. Any orientation but "VERTICAL", in any case, is
-    // horizontal.
-    for (name, with_alpha) in [("SetGradientAlpha", true), ("SetGradient", false)] {
+    // SetGradientAlpha(orientation, r1, g1, b1, a1, r2, g2, b2, a2) (`0x48c310`) and SetGradient
+    // without the alphas (`0x48c240`): the four vertex colours. The orientation is `HORIZONTAL` or
+    // `VERTICAL` in any case (`0x815110`); anything else raises the usage error.
+    for (name, with_alpha, args_usage) in [
+        (
+            "SetGradientAlpha",
+            true,
+            "minR, minG, minB, minA, maxR, maxG, maxB, maxA",
+        ),
+        ("SetGradient", false, "minR, minG, minB, maxR, maxG, maxB"),
+    ] {
         m.set(
             name,
             lua.create_function(move |lua, args: mlua::MultiValue| {
@@ -327,10 +345,26 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     Some(Value::Table(t)) => t,
                     _ => return Err(mlua::Error::runtime("expected a region")),
                 };
-                let orientation = match it.next() {
-                    Some(Value::String(s)) => s.to_str()?.to_string(),
-                    // A missing or non-string orientation is horizontal.
-                    _ => String::new(),
+                let rh = region_handle_of(lua, &this)?;
+                let vertical = match it.next() {
+                    Some(Value::String(s)) if s.to_str()?.eq_ignore_ascii_case("VERTICAL") => true,
+                    Some(Value::String(s)) if s.to_str()?.eq_ignore_ascii_case("HORIZONTAL") => {
+                        false
+                    }
+                    _ => {
+                        let region = {
+                            let model = lua
+                                .app_data_ref::<crate::script::ModelCell>()
+                                .expect("model");
+                            crate::script::object::decode_id(&this)
+                                .ok()
+                                .and_then(|id| super::region_name_of(&model, id))
+                        };
+                        return Err(mlua::Error::runtime(format!(
+                            "Usage: {}:{name}(\"orientation\", {args_usage})",
+                            region.as_deref().unwrap_or("<unnamed>")
+                        )));
+                    }
                 };
                 let n = if with_alpha { 8 } else { 6 };
                 let mut c = [0.0f32; 8];
@@ -343,14 +377,8 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     // SetGradient has no alpha stops: both ends are opaque.
                     ([c[0], c[1], c[2], 1.0], [c[3], c[4], c[5], 1.0])
                 };
-                let rh = region_handle_of(lua, &this)?;
                 let mut model = crate::script::model_mut_of(lua);
-                let d = model.region_data.entry(rh).or_default();
-                d.gradient = Some(crate::script::Gradient {
-                    vertical: orientation.eq_ignore_ascii_case("VERTICAL"),
-                    start,
-                    end,
-                });
+                set_region_gradient_direct(&mut model, rh, vertical, start, end);
                 Ok(())
             })?,
         )?;
@@ -388,9 +416,9 @@ pub(super) fn install(lua: &Lua, m: &Table) -> mlua::Result<()> {
                     // is only a paint.
                     let derived = !data.anchors.is_empty()
                         && data.size.is_none_or(|(w, h)| w == 0.0 || h == 0.0);
-                    // Both forms write the one texture slot (`+0xcc`), a file or an 8×8 solid, so
-                    // each clears the other; neither touches the vertex colour (`+0xb8`), so a
-                    // tint outlives its art.
+                    // Both forms write the one texture slot (`+0xd4`), a file or an 8×8 solid, so
+                    // each clears the other; neither touches the vertex colours (`+0xac`), so a
+                    // tint or a gradient outlives its art.
                     let loaded = match &arg {
                         // "" clears, as nil does (stock `QuestLogFrame.lua:166`), and answers nil
                         // like a failed load; the reference's answer for "" is untraced.

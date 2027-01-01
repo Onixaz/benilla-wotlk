@@ -546,8 +546,8 @@ pub(crate) fn on_cvar(
         "componenttexturelevel" => fx.component_level.level = int,
         "componentthread" => fx.component_level.thread = int != 0,
         "componentcompress" => fx.component_level.compress = int != 0,
-        // Weather Intensity 0..3 (the reference's weather handler), the precipitation spawn rate.
-        "weatherdensity" => fx.weather.weather_density = v.trunc().clamp(0.0, 3.0) as u8,
+        // Weather Intensity 0..3 (`0x784040`), the precipitation spawn rate.
+        "weatherdensity" => fx.weather.weather_density = int.clamp(0, 3) as u8,
         // No callback (`0x78e400`): the record's integer, read at each shard emitter's spawn.
         "spelleffectlevel" => fx.spell_effect_level.0 = int,
         _ => {}

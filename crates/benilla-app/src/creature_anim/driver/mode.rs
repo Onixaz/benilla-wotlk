@@ -78,6 +78,9 @@ pub(super) struct Frame<'a> {
     pub(super) lands_silent: bool,
     /// Whether the move event's own play of the arc's Special is due (`0x73ed7f`, `0x73edab`).
     pub(super) arc_start: bool,
+    /// Whether the fall under way has a Fall 40 play of its own this pass: a knockback's
+    /// (`0x73eda7`) or a far fall's latch (`0x73ad00`).
+    pub(super) fall_plays: bool,
     /// Whether a rebuilt model took its old torso anim again this pass (`0x73e765`), which is no
     /// re-pick.
     pub(super) replayed: bool,
@@ -486,6 +489,7 @@ pub(super) fn run(
         touchdown,
         lands_silent,
         arc_start,
+        fall_plays,
         replayed,
         past_landing,
         landing,
@@ -896,8 +900,13 @@ pub(super) fn run(
             }
         }
         Mode::Land { id } => {
-            // The jump landing (39/187), a freely overwritten pick.
-            if let Some(sp) = special {
+            // The jump landing (39/187), a freely overwritten pick. A status that writes a far fall
+            // back over it plays nothing: a heartbeat sends no event (`0x73ef11`).
+            let relapsed = special == Some(select::Special::Fall) && !moved && !fall_plays;
+            // The same landing again plays on (`0x738000`).
+            let again =
+                touchdown && !past_landing && select::jump_land_pick(&landing, walk) == Some(id);
+            if let Some(sp) = special.filter(|_| !relapsed) {
                 drv.mode = enter_special(
                     drv,
                     sp,
@@ -910,7 +919,7 @@ pub(super) fn run(
                     override_raw,
                     clock,
                 );
-            } else if event {
+            } else if event && !relapsed && !again {
                 // A re-pick (`0x73ac30`). Over JumpLandRun, which holds no bit, any pick lands;
                 // over JumpEnd its `0x4` refuses the shuffle and the default one.
                 drv.mode = Mode::Gait;

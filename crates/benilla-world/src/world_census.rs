@@ -10,10 +10,10 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
 use crate::doodad_anim::{TintAnimMaterials, UvAnimMaterials};
-use crate::exterior_cull::ExteriorScene;
 use crate::interact::WorldObject;
 use crate::model_render::{ModelKind, ModelPart};
 use crate::particles::ParticleEmitter;
+use crate::wmo_portal::ExteriorScene;
 use crate::wmo_portal::{CameraInteriorClaim, ExteriorWindows, WmoGroupVis};
 use benilla_assets::materials::WowModelMaterial;
 

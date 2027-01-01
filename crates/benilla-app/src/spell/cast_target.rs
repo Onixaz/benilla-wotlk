@@ -4,9 +4,7 @@
 //!
 //! - word 0: commit at once with mask 0 and no guid, never the selection; the server fills the
 //!   target from the spell's implicit targeting.
-//! - `Attributes & 0x200`: the candidate is the hand the reference's pick chooses from slots 15
-//!   and 16 (else slot 15's raw guid), bound as an item with no cursor; an empty slot 15 refuses
-//!   with "Your weapon hand is empty".
+//! - `Attributes & 0x200`: the candidate is the worn hand of the pick (`0x80c990`), bound as an item with no cursor; an empty slot 15 refuses.
 //! - otherwise the selection meets the target bind's gates ([`bind_gates`]), then each bit is
 //!   cleared by its relation check; then the player behind `autoSelfCast` does the same. Only a
 //!   fully cleared word commits, as a unit guid.
@@ -64,7 +62,7 @@ pub(crate) const ERR_MAINHAND_EMPTY: u8 = 0x2d;
 
 /// `SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY` (54), the effect the equipped-item pick walks (`0x80c993`).
 const SPELL_EFFECT_ENCHANT_ITEM_TEMPORARY: u32 = 54;
-/// Temporary enchant slot the pick reads (`0x80ca1c`, `0x80ca67`).
+/// Temporary enchant slot the pick reads (`0x80ca1c`, `0x80ca65`).
 const TEMP_ENCHANT_SLOT: u8 = 1;
 
 /// The dest-location bit, the ground-cast wire mask (the location bind).
@@ -896,14 +894,12 @@ pub(crate) fn resolve_cast_target(
         // DEST bit carries it (shipped arm-16 rows already have it in `Targets`).
         return CastWireTarget::Targeting(word | TF_DEST_LOCATION);
     }
-    // `Attributes & 0x200` picks a hand from slots 15 and 16, else slot 15's raw guid. This must
-    // precede the non-unit cursor defer below: an item candidate clears bit 4.
+    // `Attributes & 0x200` takes a worn hand; before the cursor defer below, as an item candidate clears bit 4.
     if def.targets_equipped_item() {
         let (item, picked) = match cand.hands {
             Some(hands) => match pick_equipped_item(def, &hands) {
                 EquippedPick::Picked(guid) => (Some(guid), true),
-                // `0x80cb54`-`0x80cbbb`: a slot-15 item with no streamed object has nothing to
-                // bind, and the tail (`0x80d78b`-`0x80d7a6`) enters the item cursor instead.
+                // No object for slot 15 binds nothing (`0x80cb54`-`0x80cb74`), and the tail raises the item cursor (`0x80d78b`-`0x80d7a6`).
                 EquippedPick::Fallback(guid) if !hands.streamed(guid) => {
                     return CastWireTarget::Targeting(word)
                 }
@@ -912,8 +908,7 @@ pub(crate) fn resolve_cast_target(
             },
             None => (None, false),
         };
-        // Empty slot 15: not a cursor. The cast tail re-tests the attribute, clears the word and
-        // raises 0x2d, jumping over the cursor arm (`0x80d771`-`0x80d7a2`).
+        // Empty slot 15: the refusal, never the cursor (`0x80d771`-`0x80d7a2`).
         let Some(item) = item else {
             return CastWireTarget::Refused(ERR_MAINHAND_EMPTY);
         };
@@ -921,8 +916,7 @@ pub(crate) fn resolve_cast_target(
         if word & ITEM_ARM_BITS != 0 && word & !ITEM_ARM_BITS == 0 {
             return CastWireTarget::Item { guid: item, picked };
         }
-        // A residual the item arm cannot clear waits at the cursor in the reference; no shipped
-        // effect-54 row carries a bit beyond `Targets == 0x10`.
+        // A bit the item arm cannot clear waits at the cursor; no shipped effect-54 row has one beside `0x10`.
     }
     // A non-unit bit enters the cursor with the whole word. The reference only reaches the cursor
     // after the unit walk fails, so deferring first matches it only because no unit candidate
@@ -1282,9 +1276,7 @@ mod tests {
         }
     }
 
-    /// Rockbiter Weapon 8017 (`Targets 0x10`, `Attributes 0x50200`, implicit 0) binds the picked
-    /// hand whatever the selection; the fallback carries its unpicked flag; an empty slot 15
-    /// refuses; the same word without the attribute raises the item cursor.
+    /// Rockbiter Weapon 8017 binds the picked hand whatever the selection, an empty slot 15 refuses, and without the attribute the item cursor comes up.
     #[test]
     fn the_imbue_attribute_binds_the_picked_hand_without_a_cursor() {
         let rockbiter = SpellDisplay {
@@ -1347,8 +1339,7 @@ mod tests {
             },
             "the fallback is slot 15's raw guid, marked not picked"
         );
-        // A slot-15 guid with no streamed object: the cast begin cannot bind it and the tail
-        // (`0x80d78b`-`0x80d7a6`) brings up the item cursor instead of refusing.
+        // A slot-15 guid with no streamed object raises the item cursor (`0x80d78b`-`0x80d7a6`).
         let unseen_fallback = CastCandidates {
             hands: Some(EquippedHands {
                 main: None,
@@ -1401,8 +1392,7 @@ mod tests {
         );
     }
 
-    /// The pick's branches (`0x80c990`-`0x80cadc`): the mask, the bare or matching enchant, the
-    /// signed duration compare, the effect order and the slot-15 fallback.
+    /// The pick's mask, bare and matching enchants, signed duration compare, effect order and fallback (`0x80c990`-`0x80cadc`).
     #[test]
     fn the_pick_walks_each_effect_54_and_keeps_slot_15_for_the_fallback() {
         const M: u64 = 15;
@@ -1460,8 +1450,7 @@ mod tests {
             EquippedPick::Picked(O),
             "this enchant on off alone"
         );
-        // A mask filters both hands by class and subclass bit; mask 0 keeps whatever the class.
-        // The main is enchanted, so a kept bare off hand would win the pick.
+        // The mask drops by class and subclass bit, mask 0 drops none; the main is enchanted, so a kept bare off hand wins.
         let filtered = def([temp, 0, 0], [5, 0, 0], 1 << 0);
         for (class, subclass) in [(4u32, 6u32), (4, 0), (2, 15)] {
             let off_hand = PickHand {
@@ -1484,8 +1473,7 @@ mod tests {
             EquippedPick::Picked(M),
             "mask 0 drops nothing, whatever the class"
         );
-        // Effect 54 in the second slot reads that slot's misc value; a non-54 first slot that
-        // would match the main hand is passed over.
+        // Effect 54 in the second slot reads that slot's misc value and passes over the first.
         let second = def([1, temp, 0], [6, 5, 0], 0);
         assert_eq!(
             pick_equipped_item(&second, &hands(Some(hand(M, 6, 0)), Some(hand(O, 5, 0)))),
@@ -1522,8 +1510,7 @@ mod tests {
         );
     }
 
-    /// The pick runs for a player caster only (`0x80c966`): a unit's store yields no hands, and
-    /// a player's raw slot-15 guid is read with no streamed item (`0x80cae2`-`0x80cb40`).
+    /// Only a player caster has hands (`0x80c966`); slot 15's raw guid is read with no streamed item (`0x80cae2`-`0x80cb40`).
     #[test]
     fn a_non_player_caster_has_no_equipped_hands() {
         use bevy::ecs::system::RunSystemOnce;

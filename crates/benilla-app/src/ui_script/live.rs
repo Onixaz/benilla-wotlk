@@ -428,6 +428,19 @@ impl LiveView<'_, '_> {
         }
     }
 
+    /// The power cost's live inputs at the call (`0x8012f0`).
+    pub(crate) fn cost_ctx(&self) -> crate::spell::usable::PowerCostCtx<'_> {
+        crate::spell::usable::PowerCostCtx {
+            player: self.me().map(|(_, s)| s),
+            slots: self.slots.as_deref(),
+            bound: self.bound.as_deref(),
+            pet_bar: self.pet_bar.as_deref(),
+            catalog: self.spells.as_deref().map(|s| &s.catalog),
+            skill_lines: self.skill_lines.as_deref().map(|l| &*l.catalog),
+            items: self.items.as_deref(),
+        }
+    }
+
     /// A held player's PvP side (`0x54d074`).
     fn player_side(&self, guid: u64) -> Option<i8> {
         let entity = self.player_entity(guid)?;
@@ -456,7 +469,6 @@ impl crate::ui_spell_info::CallReads for LiveView<'_, '_> {
             guid: store.0.object_guid()?,
             pos,
             store,
-            level: store.0.unit_level().unwrap_or(0),
             unit,
         })
     }
@@ -523,6 +535,10 @@ impl crate::ui_spell_info::CallReads for LiveView<'_, '_> {
 
     fn items(&self) -> Option<&crate::items::Items> {
         self.items.as_deref()
+    }
+
+    fn cost_ctx(&self) -> crate::spell::usable::PowerCostCtx<'_> {
+        LiveView::cost_ctx(self)
     }
 }
 
@@ -618,6 +634,10 @@ impl LiveState for LiveView<'_, '_> {
             self.active_fields()?
                 .map(|f| f.player_action_bar_toggles().unwrap_or(0)),
         )
+    }
+
+    fn unit_pair_can(&self, actor: u64, target: u64, assist: bool) -> Option<bool> {
+        self.unit_live.pair_can(actor, target, assist)
     }
 
     fn unit_state(&self, guid: u64) -> Option<Option<benilla_ui::script::UnitState>> {
@@ -2095,6 +2115,7 @@ impl LiveState for LiveView<'_, '_> {
         let lent = crate::ui_pet::WalkLent {
             selection: self.selection.as_deref(),
             place: self.place.as_deref(),
+            cost: self.cost_ctx(),
         };
         crate::ui_pet::action_live(
             self.pet_bar.as_deref()?,
@@ -2372,6 +2393,9 @@ impl LiveState for LiveView<'_, '_> {
             item_dbc: self.tooltip.item_dbc(),
             skill_lines: self.skill_lines.as_deref().map(|l| &*l.catalog),
             spell_mods: self.spell_mods.as_deref().unwrap_or(&no_mods),
+            slots: self.slots.as_deref(),
+            bound: self.bound.as_deref(),
+            pet_bar: self.pet_bar.as_deref(),
             get,
             known: self
                 .actions
@@ -2990,12 +3014,14 @@ impl LiveState for LiveView<'_, '_> {
         });
         let known = self.actions.as_deref().map(|a| &a.spells);
         static NONE: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        let cost = self.cost_ctx();
         self.item_sets.as_ref()?.view(
             set_id,
             me,
             self.spells.as_deref(),
             known.unwrap_or(&NONE),
             global,
+            &cost,
         )
     }
 
@@ -3011,12 +3037,14 @@ impl LiveState for LiveView<'_, '_> {
         });
         let known = self.actions.as_deref().map(|a| &a.spells);
         static NONE: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+        let cost = self.cost_ctx();
         Some(records.view(
             id,
             me,
             self.spells.as_deref(),
             known.unwrap_or(&NONE),
             tooltip,
+            &cost,
         ))
     }
 
@@ -4253,11 +4281,20 @@ impl LiveState for LiveView<'_, '_> {
     ) -> Option<Option<String>> {
         let empty = std::collections::BTreeSet::new();
         let known = self.actions.as_deref().map_or(&empty, |a| &a.spells);
+        let cost = crate::spell::usable::PowerCostCtx {
+            player: None,
+            slots: self.slots.as_deref(),
+            bound: self.bound.as_deref(),
+            pet_bar: self.pet_bar.as_deref(),
+            catalog: self.spells.as_deref().map(|s| &s.catalog),
+            skill_lines: self.skill_lines.as_deref().map(|l| &*l.catalog),
+            items: self.items.as_deref(),
+        };
         let waits = self.record_waits.as_deref_mut();
         Some(
             self.trainer
                 .as_ref()?
-                .description(position, known, waits, global),
+                .description(position, known, waits, global, &cost),
         )
     }
 
@@ -4339,7 +4376,8 @@ impl LiveState for LiveView<'_, '_> {
     ) -> Option<String> {
         let empty = std::collections::BTreeSet::new();
         let known = self.actions.as_deref().map_or(&empty, |a| &a.spells);
-        self.trade_live.description(spell_id, known, global)
+        let cost = self.cost_ctx();
+        self.trade_live.description(spell_id, known, global, &cost)
     }
 
     fn trade_skill_list_link(&self) -> Option<String> {
@@ -4371,8 +4409,9 @@ impl LiveState for LiveView<'_, '_> {
     ) -> bool {
         let empty = std::collections::BTreeSet::new();
         let known = self.actions.as_deref().map_or(&empty, |a| &a.spells);
+        let cost = self.cost_ctx();
         self.trade_live
-            .filter_spell(spell_id, min, max, name, known, global)
+            .filter_spell(spell_id, min, max, name, known, global, &cost)
     }
 
     fn close_gossip(&mut self) -> u32 {

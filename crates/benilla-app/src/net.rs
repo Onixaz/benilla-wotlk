@@ -29,7 +29,7 @@ mod parked;
 pub(crate) mod wire_audit;
 pub(crate) use motion::{flush_relay, leave_transport, store_queued_speeds};
 #[cfg(test)]
-pub(crate) use motion::{PendingMove, RelayMove};
+pub(crate) use motion::{PendingMove, RelayMove, WatchedBody};
 pub(crate) use objects::{run_monster_move, tear_down, STAND_STATE_DEAD, UNIT_FLAG2_FEIGN_DEATH};
 pub(crate) use parked::ParkedObjects;
 pub(crate) use world::clear_world_state;
@@ -54,8 +54,8 @@ pub(crate) use motion::{
     body_monster_move, created_path, gravity_state_changed, path_gait, PathGait, UnitBody,
 };
 pub(crate) use motion::{
-    jump_seed, CreatureSwimming, FacingStep, MonsterMoveCue, MoveEventCue, RemoteBody,
-    RemoteMotion, Spline, SplineStopped, SwimFlyTransition, UnitMoveModes,
+    jump_seed, keep_relayed_word, CreatureSwimming, FacingStep, MonsterMoveCue, MoveEventCue,
+    RemoteBody, RemoteMotion, Spline, SplineStopped, SwimFlyTransition, UnitMoveModes,
 };
 
 /// The net subsystem: spawns the background IO threads and drives the per-frame event drain.

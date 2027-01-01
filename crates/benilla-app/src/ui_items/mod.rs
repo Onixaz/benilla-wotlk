@@ -792,6 +792,24 @@ pub(crate) fn worn_use_copy<'o>(
     find(true).or_else(|| find(false))
 }
 
+/// The use spell of an item an action slot names (`0x5a89b0`): the cached template's first on-use
+/// block's (`0x706b90`), else the use enchant's on the worn copy [`worn_use_copy`] picks; 0 with
+/// neither.
+pub(crate) fn slot_use_spell(
+    me: Option<&ObjectFields>,
+    objects: &Objects,
+    items: &Items,
+    enchants: Option<&crate::items::Enchants>,
+    entry: u32,
+) -> u32 {
+    let template = items.template_cached(entry);
+    if let Some(u) = template.and_then(|t| t.use_spell) {
+        return u.spell_id;
+    }
+    me.and_then(|me| worn_use_copy(me, objects, items, enchants, entry))
+        .map_or(0, |f| crate::items::object_use_spell(f, template, enchants))
+}
+
 /// Every occupied slot `scope` reaches, in the walker's order, for a predicate judged afterwards
 /// against the template cache.
 pub(crate) fn collect_inventory(
@@ -986,13 +1004,16 @@ pub(crate) struct ArenaMap<'w> {
 }
 
 impl ArenaMap<'_> {
+    /// The current map row's `InstanceType`, `None` without a row.
+    pub(crate) fn instance_type(&self) -> Option<u32> {
+        let (map, maps) = (self.map.as_deref()?, self.maps.as_deref()?);
+        maps.0.instance_type(map.0)
+    }
+
     /// Whether the current map's row exists with `InstanceType` 4, an arena.
     pub(crate) fn in_arena(&self) -> bool {
         const INSTANCE_TYPE_ARENA: u32 = 4;
-        let (Some(map), Some(maps)) = (self.map.as_deref(), self.maps.as_deref()) else {
-            return false;
-        };
-        maps.0.instance_type(map.0) == Some(INSTANCE_TYPE_ARENA)
+        self.instance_type() == Some(INSTANCE_TYPE_ARENA)
     }
 }
 

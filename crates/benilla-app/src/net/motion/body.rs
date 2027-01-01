@@ -564,9 +564,9 @@ fn snap(body: &mut UnitBody, id: u32, end: MVec3, flags: u32, world: &mut dyn Fa
     p.snap(&mut body.block, end, id, flags);
 }
 
-/// `SMSG_SPLINE_MOVE_*` on a body (`0x740ba0`): the move queue flushes, clearing the blend bits
-/// (`0x6ed7f3`) and halting a body with no live path (`0x740bb4`), then the mode's verb runs on
-/// the block and the movers list.
+/// `SMSG_SPLINE_MOVE_*` on a server-moved body (`0x740ba0`): the move queue flushes, clearing the
+/// blend bits (`0x6ed7f3`) and halting a body with no live path (`0x740bb4`), then
+/// [`spline_verb`].
 pub(crate) fn spline_mode(
     body: &mut UnitBody,
     mode: SplineMode,
@@ -577,6 +577,16 @@ pub(crate) fn spline_mode(
     if body.path.as_ref().is_none_or(|p| !p.live()) {
         body.block.halt();
     }
+    spline_verb(body, mode, apply, world);
+}
+
+/// The mode's verb on the block and the movers list, behind the flush (`0x740bdd`).
+pub(super) fn spline_verb(
+    body: &mut UnitBody,
+    mode: SplineMode,
+    apply: bool,
+    world: &mut dyn FacetSource,
+) {
     let b = &mut body.block;
     match mode {
         SplineMode::Root if apply => {

@@ -5,7 +5,8 @@
 //! at draw time. The body panes run the same pipeline, square at 512², framed through the model's
 //! `<PlayerModel>` camera ([`framing::body_frame`]) and spun to a yaw.
 //!
-//! A booth mirrors the unit's live dressed look ([`PortraitPart`]), so a gear change re-bakes;
+//! A booth holds a copy of the unit in its frame's scene, built by the world's dressing code, and
+//! takes it again when the unit's dressed look changes ([`PortraitPart`] is that look's key);
 //! until the model loads the slot shows a 2D stand-in, where the reference leaves it blank and
 //! loads a stand-in only for a unit it holds no object for. Framing is the model's authored
 //! portrait camera, the one `cameraLookup[0]` selects, through the diagonal-FOV projection
@@ -47,8 +48,8 @@ pub(crate) use booth::stand_stage;
 /// Translucency twins, one type for the preview and booth halves of a batch so they agree.
 pub(crate) use booth::BoothTwins;
 use booth::{
-    clear_booth_rig, spawn_booth_model, spawn_booth_own_emitters, BoothBillboardSpec,
-    BoothInstance, BoothMotion, BoothPart,
+    clear_booth_rig, spawn_booth_model, spawn_booth_own_emitters, BoothBillboardSpec, BoothMotion,
+    BoothPart,
 };
 mod dressup;
 pub(crate) use dressup::DressUpPreview;
@@ -308,88 +309,63 @@ const _: () = assert!(
 /// The round portraits' bake size, square (the reference bakes 64²); `ui_quad.wgsl`'s `circular`
 /// cuts the circle at draw time.
 const PORTRAIT_SIZE: u32 = 256;
-/// Stamped by the attach path on every unit-model part child: the part's static bind-pose mesh
-/// and its steady exterior material, which a booth's look key reads.
+/// What a frame's copy of a unit is re-taken on: the world's dressing code stamps these on the
+/// world unit's parts, riders, cards and effect hosts, and [`LookKey`] and [`SnapKey`] read them to
+/// see the unit's dressed look change. Nothing is built from them: the copy is dressed by the
+/// world's own code ([`crate::entities::frame_scene`]). A frame's unit carries none.
+///
+/// On every unit-model part child: the part's static bind-pose mesh and its steady exterior
+/// material.
 #[derive(Component)]
 pub(crate) struct PortraitPart {
     pub(crate) static_mesh: Handle<Mesh>,
     pub(crate) material: Handle<WowModelMaterial>,
-    /// The batch's fade and depth-prime twins, so a model frame alpha below 1 draws it blended.
-    pub(crate) twins: BoothTwins,
 }
 
-/// Stamped on every bone-rider mesh child (helm, shoulder, held item). A booth seats it under its
-/// own skeleton's joint, as the reference resets the attach sockets.
+/// On every bone-rider mesh child (helm, shoulder, held item), with its attachment id.
 #[derive(Component)]
 pub(crate) struct PortraitRider {
     pub(crate) static_mesh: Handle<Mesh>,
     pub(crate) material: Handle<WowModelMaterial>,
-    /// The body-skeleton bone the rider hangs on.
-    pub(crate) bone: u16,
-    /// The attach point's Bevy-space offset under that bone ([`crate::entities::BoneAttach`]).
-    pub(crate) offset: Vec3,
-    /// The M2 attachment id the rider hangs from, for [`attach_reset`]; `None` for the host
-    /// model's own geometry, which sits in no attachment node.
+    /// The M2 attachment id the rider hangs from, for [`attach_reset`] and [`sheath_lane`];
+    /// `None` for the host model's own geometry, which sits in no attachment node.
     pub(crate) attach: Option<u16>,
 }
 
-/// The rig of a worn item whose own bones move under its idle or a global sequence, shared by its
-/// parts. A model frame animates its scene's models, the items attached to its unit included,
-/// each on its own sequence and the frame's scene clock: the frame's update advances its own
-/// scene (`0x960280`: `0x81c9c0` at `0x960313`), and its animate walks that scene (`0x960190`:
-/// `0x821a20` at `0x9601b8`), whose attachment pass animates each child (`0x82e550`).
-pub(crate) struct RiderPose {
-    pub(crate) skeleton: benilla_assets::ModelSkeleton,
-    pub(crate) inverse_bindposes: Handle<bevy::mesh::skinning::SkinnedMeshInverseBindposes>,
-    pub(crate) animations: benilla_assets::ModelAnimations,
-}
-
-/// One part of a posed item: its skinned twin and its model's [`RiderPose`], one `Arc` for all
-/// the model's parts, so a booth gives the model one rig.
-#[derive(Clone)]
-pub(crate) struct PosedRider {
-    pub(crate) skinned: Handle<Mesh>,
-    pub(crate) rig: std::sync::Arc<RiderPose>,
-}
-
-/// Stamped on an anchor child for each camera-facing batch a unit wears (the eye-glow, an item's
-/// gem or halo, an item glow), so a booth can rebuild it: the world card is root-spawned.
+/// On an anchor child for each camera-facing batch a unit wears (the eye-glow, an item's gem or
+/// halo, an item glow): the world card is root-spawned, outside the unit's tree.
 #[derive(Component)]
 pub(crate) struct PortraitBillboard {
     pub(crate) mesh: Handle<Mesh>,
     pub(crate) material: Handle<WowModelMaterial>,
-    /// The body bone whose booth joint the card seats on: the eye bone, or the item's attach bone.
-    pub(crate) bone: u16,
     pub(crate) seat: PortraitSeat,
     /// The M2 attachment id, for [`attach_reset`]; `None` for the host model's own batch (the
     /// eye-glow), which the reset's attachment walk never reaches.
     pub(crate) attach: Option<u16>,
 }
 
-/// Whose model a mirrored camera-facing batch belongs to, which decides its pivot and whether a
-/// mounted unit's booth keeps it.
+/// Whose model a camera-facing batch belongs to, which decides whether a mounted unit's key keeps
+/// it.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum PortraitSeat {
-    /// A batch of the rigged host model (the eye-glow): its joint frame already bakes the pivot,
-    /// and a mount's own card prunes with the mount.
+    /// A batch of the rigged host model (the eye-glow): a mount's own card prunes with the mount.
     Body,
-    /// A batch of a rig-less rider (an item, an item glow), its model at the attach point and the
-    /// card at its own pivot from there. Kept whatever the mount state: mounted, the character's
-    /// joints re-root inside the mount.
-    Rider { origin: Vec3, pivot: Vec3 },
+    /// A batch of a rider (an item, an item glow): kept whatever the mount state.
+    Rider,
 }
 
-/// Stamped on an effect-bearing model riding a unit (an item's emitters, a weapon's `ItemVisuals`
-/// glow), carrying the emitter records for a body booth to spawn its own copies.
+/// On an effect-bearing model riding a unit (an item's emitters, a weapon's `ItemVisuals` glow):
+/// where its emitters hang and how many there are, since they are not unit descendants.
 #[derive(Component)]
 pub(crate) struct PortraitEffects {
-    /// The body bone whose booth joint the effect model's host seats on.
+    /// The body bone the effect model's host hangs on.
     pub(crate) bone: u16,
     /// The M2 attachment id, for [`attach_reset`]; always `Some`, as every publisher is an item.
     pub(crate) attach: Option<u16>,
     /// The host's offset in the bone's joint frame: the attach point, plus the glow slot's offset.
     pub(crate) offset: Vec3,
-    pub(crate) emitters: Vec<benilla_assets::ModelEmitter>,
+    /// The effect model's emitter count.
+    pub(crate) emitters: usize,
 }
 
 /// What a portrait slot shows: the booth's bake, or a 2D stand-in file, for a unit with no object
@@ -562,13 +538,7 @@ impl LookKey {
                 .collect(),
             effects: effects
                 .iter()
-                .map(|e| {
-                    (
-                        e.bone,
-                        e.offset.to_array().map(f32::to_bits),
-                        e.emitters.len(),
-                    )
-                })
+                .map(|e| (e.bone, e.offset.to_array().map(f32::to_bits), e.emitters))
                 .collect(),
         }
     }
@@ -939,7 +909,7 @@ fn log_bake(
             riders.len(),
             billboards.len(),
             effects.len(),
-            effects.iter().map(|e| e.emitters.len()).sum::<usize>(),
+            effects.iter().map(|e| e.emitters).sum::<usize>(),
             hand_grip(riders, billboards, effects),
         );
     }
@@ -1655,13 +1625,7 @@ impl SnapKey {
         let mut stable_fx: Vec<(u16, [u32; 3], usize)> = effects
             .iter()
             .filter(|f| !sheath_lane(f.attach))
-            .map(|e| {
-                (
-                    e.bone,
-                    e.offset.to_array().map(f32::to_bits),
-                    e.emitters.len(),
-                )
-            })
+            .map(|e| (e.bone, e.offset.to_array().map(f32::to_bits), e.emitters))
             .collect();
         stable_fx.sort_unstable();
         SnapKey {
@@ -2652,8 +2616,6 @@ fn gate_booth_cameras(
     mut cams: BoothCams,
     // `WOW_BOOTH_LOG` only: the marker's real state beside `booth.parked`.
     markers: Query<(), With<benilla_world::rig_anim::AnimParked>>,
-    // The posed items' rigs, parked with their stage's.
-    stage_items: Query<&booth::StageItems>,
     // A frame copy's rigs, parked with its scene.
     copy_rigs: CopyRigs,
     mut env_cache: Local<Option<bool>>,
@@ -2783,14 +2745,7 @@ fn gate_booth_cameras(
             // A frame's copy is parked whole: its rig and each posed item's, as a frame's scene
             // runs on the frame's update alone (`0x960280`), which a hidden frame does not get.
             let copied = booth.copy.map(|copy| copy_rigs.of(copy));
-            // A posed item is a rig of its own under the stage's anchors; the stage's pose wakes it
-            // through its tree.
-            let items = match &copied {
-                Some(rigs) => rigs.as_slice(),
-                None => stage_items
-                    .get(booth.root)
-                    .map_or(&[][..], |items| items.0.as_slice()),
-            };
+            let items = copied.as_deref().unwrap_or_default();
             if active {
                 for &item in items {
                     commands
@@ -2999,21 +2954,16 @@ mod tests {
     use super::*;
     use crate::entities::ItemModelKind;
 
-    /// A posed item is a rig of its own under its stage's anchors ([`booth::StageItems`]): the
-    /// camera gate parks it with the stage when the booth stops drawing, and wakes it with the
-    /// stage, so a view that is not drawn evaluates neither the body's pose nor its items'.
+    /// The camera gate parks a booth's stage rig when the booth stops drawing, and wakes it with
+    /// the camera, so a view that is not drawn evaluates no pose.
     #[test]
-    fn a_booth_parks_and_wakes_its_posed_items_with_its_stage() {
+    fn a_booth_parks_and_wakes_its_stage_with_its_camera() {
         use benilla_world::rig_anim::AnimParked;
         const TOKEN: &str = "item-park";
         let mut app = App::new();
         app.add_plugins(MinimalPlugins);
         benilla_world::rig_anim::place_plugin(&mut app);
         let root = app.world_mut().spawn(Transform::IDENTITY).id();
-        let item = app.world_mut().spawn(Transform::IDENTITY).id();
-        app.world_mut()
-            .entity_mut(root)
-            .insert(booth::StageItems(vec![item]));
         let mut booth = Booth::new(
             RenderLayers::layer(9),
             root,
@@ -3049,10 +2999,9 @@ mod tests {
         ));
         let parked = |app: &App, e: Entity| app.world().entity(e).contains::<AnimParked>();
 
-        // Nothing to draw: the stage parks, and its item with it.
+        // Nothing to draw: the stage parks.
         app.update();
         assert!(parked(&app, root), "the idle booth parks its stage");
-        assert!(parked(&app, item), "…and the posed item on it");
 
         // A content edge wakes the camera, and both rigs with it.
         app.world_mut()
@@ -3063,7 +3012,6 @@ mod tests {
             .wake = 2;
         app.update();
         assert!(!parked(&app, root), "the woken booth unparks its stage");
-        assert!(!parked(&app, item), "…and the posed item on it");
     }
 
     /// A frame's copy is parked whole with its scene, its rig and each posed item's under it: a
@@ -3195,7 +3143,6 @@ mod tests {
                 PortraitPart {
                     static_mesh: Handle::default(),
                     material: Handle::default(),
-                    twins: BoothTwins::default(),
                 },
                 ChildOf(unit),
             ));
@@ -3410,7 +3357,6 @@ mod tests {
         PortraitPart {
             static_mesh: Handle::default(),
             material: Handle::default(),
-            twins: BoothTwins::default(),
         }
     }
 
@@ -3422,7 +3368,6 @@ mod tests {
         PortraitBillboard {
             mesh: Handle::default(),
             material: Handle::default(),
-            bone: 4,
             seat,
             attach,
         }
@@ -3439,8 +3384,6 @@ mod tests {
         PortraitRider {
             static_mesh: Handle::default(),
             material: Handle::default(),
-            bone: 4,
-            offset: Vec3::new(0.21, 1.42, 0.06),
             attach: Some(attach),
         }
     }
@@ -3454,19 +3397,7 @@ mod tests {
             bone,
             offset,
             attach: Some(attach),
-            emitters: (0..count)
-                .map(|_| benilla_assets::ModelEmitter {
-                    def: benilla_world::testing::plain_particle_def(),
-                    texture: None,
-                    bone_pivot: [0.0; 3],
-                    billboard: None,
-                    recursion: None,
-                    geometry: None,
-                    owner_reach: 0.0,
-                    water_bound: (Vec3::ZERO, 0.0),
-                    idle_seq: 0,
-                })
-                .collect(),
+            emitters: count,
         }
     }
 
@@ -3490,7 +3421,7 @@ mod tests {
                     parts: parts.len(),
                     riders: riders.len(),
                     billboards: billboards.iter().map(|b| b.seat).collect(),
-                    effects: effects.iter().map(|e| (e.bone, e.emitters.len())).collect(),
+                    effects: effects.iter().map(|e| (e.bone, e.emitters)).collect(),
                     grip: hand_grip(&riders, &billboards, &effects),
                 };
             },
@@ -3522,13 +3453,8 @@ mod tests {
         // The seated rider's gear, re-rooted under the mount.
         let seat = app.world_mut().spawn(ChildOf(mount)).id();
         app.world_mut().spawn((rider(), ChildOf(seat)));
-        app.world_mut().spawn((
-            card(PortraitSeat::Rider {
-                origin: Vec3::new(0.15, 1.58, 0.05),
-                pivot: Vec3::ZERO,
-            }),
-            ChildOf(seat),
-        ));
+        app.world_mut()
+            .spawn((card(PortraitSeat::Rider), ChildOf(seat)));
         app.world_mut()
             .spawn((effects(4, Vec3::new(0.21, 1.42, 0.06), 2), ChildOf(seat)));
 
@@ -3549,10 +3475,7 @@ mod tests {
         );
         assert_eq!(
             rider,
-            vec![PortraitSeat::Rider {
-                origin: Vec3::new(0.15, 1.58, 0.05),
-                pivot: Vec3::ZERO
-            }],
+            vec![PortraitSeat::Rider],
             "the item's card survives the mount subtree, like the rider it belongs to",
         );
         assert_eq!(
@@ -3579,8 +3502,6 @@ mod tests {
         PortraitRider {
             static_mesh: mesh(n),
             material: mat(n),
-            bone: 4,
-            offset: Vec3::ZERO,
             attach: Some(attach),
         }
     }
@@ -3757,10 +3678,7 @@ mod tests {
         for at in [0xc, 0x26, 0x1a, HAND_RIGHT] {
             app.world_mut().spawn((rider_at(at), ChildOf(unit)));
         }
-        let rider_card = PortraitSeat::Rider {
-            origin: Vec3::ZERO,
-            pivot: Vec3::ZERO,
-        };
+        let rider_card = PortraitSeat::Rider;
         app.world_mut()
             .spawn((card_at(rider_card, Some(0x26)), ChildOf(unit)));
         app.world_mut()
@@ -3801,13 +3719,7 @@ mod tests {
         app.add_plugins(MinimalPlugins);
         let unit = app.world_mut().spawn(body_part()).id();
         app.world_mut().spawn((
-            card_at(
-                PortraitSeat::Rider {
-                    origin: Vec3::ZERO,
-                    pivot: Vec3::ZERO,
-                },
-                Some(HAND_RIGHT),
-            ),
+            card_at(PortraitSeat::Rider, Some(HAND_RIGHT)),
             ChildOf(unit),
         ));
         app.world_mut()
@@ -4065,7 +3977,6 @@ mod tests {
             PortraitPart {
                 static_mesh: Handle::default(),
                 material: Handle::default(),
-                twins: BoothTwins::default(),
             },
             ChildOf(unit),
         ));

@@ -492,8 +492,7 @@ fn an_imbue_passes_over_an_item_not_streamed_yet() {
     assert_eq!(h.cast(Some(unseen), Some(with(OTHER, 1))), at(OFF));
 }
 
-/// Slot 15 holds a guid with no streamed item object: the cast begin cannot bind it (`0x80cb54`)
-/// and the attempt tail brings up the item cursor instead of refusing (`0x80d78b`-`0x80d7a6`).
+/// A slot-15 guid with no streamed item raises the item cursor instead of refusing (`0x80d78b`-`0x80d7a6`).
 #[test]
 fn an_imbue_over_a_main_hand_not_streamed_yet_waits_at_the_cursor() {
     let mut h = hands_or_skip!();

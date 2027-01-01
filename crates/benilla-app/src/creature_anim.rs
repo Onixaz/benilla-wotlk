@@ -421,8 +421,14 @@ pub(crate) fn start_attack_local(
     }
     // Idempotent, matching the reference's unconditional call.
     sheath.write(SheathRequest { entity, state: 1 });
-    // The auto-ranged spell's clear (`0x6e283a`), then the auto-repeat cancel (`0x6e285a`).
+    // The auto-ranged spell's clear (`0x6e283a`), our running cast's interrupt (`0x6e2853`), then
+    // the auto-repeat cancel (`0x6e285a`).
     auto_repeat.set_ranged(None, sink);
+    commands.queue(move |world: &mut World| {
+        if world.get::<Casting>(entity).is_some() {
+            crate::script_calls::in_call_step(world, crate::player::cast_track::interrupted);
+        }
+    });
     cancel_auto_repeat_local(Some(entity), auto_repeat, commands, net, sink);
     // The auto-ranged reason's clear (`0x6e2862` -> `0x7fe190`).
     commands.queue(|world: &mut World| {
@@ -1597,10 +1603,20 @@ impl UnitAnimRng {
     }
 }
 
+fn drop_keyed_unit(
+    mut world: bevy::ecs::world::DeferredWorld,
+    ctx: bevy::ecs::lifecycle::HookContext,
+) {
+    world
+        .commands()
+        .entity(ctx.entity)
+        .try_remove::<benilla_scene::scene_cull::SceneKeyedUnit>();
+}
+
 /// The per-unit animation state machine; `Transform` is required, its scale divides the rate.
 #[derive(Component)]
-#[require(Transform, UnitAnimRng)]
-#[component(storage = "SparseSet")]
+#[require(Transform, UnitAnimRng, benilla_scene::scene_cull::SceneKeyedUnit)]
+#[component(storage = "SparseSet", on_remove = drop_keyed_unit)]
 pub(crate) struct AnimDriver {
     mode: Mode,
     /// The targeted gait id, to cross-fade only on a change; `None` forces a fresh pick.
@@ -1692,6 +1708,8 @@ pub(crate) struct AnimDriver {
     /// This pass is not the scene walk's, which alone hears a loop's pass end (`0x8323dc`): a model
     /// off the animate list loops on, and its next end back on the list is answered.
     unwalked: bool,
+    /// Whether the last pass saw a fall not yet far.
+    near_fall: bool,
     /// The directions the last pass travelled in.
     travelled: select::move_flags::MoveFlags,
     /// The [`RepickCue`] last seen.
@@ -1950,6 +1968,7 @@ impl Default for AnimDriver {
             repicked: None,
             base_ended: false,
             unwalked: false,
+            near_fall: false,
             travelled: select::move_flags::MoveFlags::empty(),
             repick_cue: RepickCue::default(),
             kit_clears: 0,

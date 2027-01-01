@@ -1045,11 +1045,7 @@ fn the_tooltip_gates_read_effect_and_mask() {
     assert!(!tradeskill_only.tooltip_omits_cast_line());
 }
 
-/// The equipped-item auto-pick family (`Attributes & 0x200`): for a player caster the cast walks
-/// effect 54s and binds a worn hand instead of arming the item cursor (`0x80c95a`). On 12340 it is
-/// the weapon imbues and the fishing lures, each with `Targets == 0x10` and a temporary enchant
-/// (54), most gated on a weapon or a fishing pole, but for Windfury Weapon 32911, a 54-less
-/// creature row. Rockbiter's four ranks carry their enchant in effect slot 1.
+/// The `Attributes & 0x200` family (`0x80c95a`): weapon imbues and lures, each `Targets == 0x10` with effect 54 but creature row 32911.
 #[test]
 fn real_equipped_item_autopick_family() {
     let data = crate::wow_data_or_skip!();
@@ -1924,6 +1920,23 @@ fn real_weapon_proficiency_spells_fill_the_weapon_skill_table() {
             d.equipped_item_subclass_mask,
             1 << sub,
             "{id} names subclass {sub} alone"
+        );
+    }
+}
+
+/// `MinFactionID` and `MinReputation` are columns 219 and 220: 42636 needs rank 2 with faction
+/// 570, 51186 rank 3 with 1104.
+#[test]
+fn real_reputation_columns_name_their_faction_and_rank() {
+    let data = crate::wow_data_or_skip!();
+    let mut chain = crate::open_chain(&data).expect("open chain");
+    let spells = load_spell_catalog(&mut chain).expect("load Spell/SpellIcon");
+    for (id, faction, rank) in [(42636u32, 570u32, 2u32), (51186, 1104, 3)] {
+        let d = spells.get(id).expect("the spell");
+        assert_eq!(
+            (d.min_faction_id, d.min_reputation),
+            (faction, rank),
+            "{id}"
         );
     }
 }

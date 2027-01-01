@@ -77,7 +77,7 @@ pub(crate) use price_discount::vendor_price_discount;
 pub(crate) use price_discount::{human_warrior_fields, stormwind_fixture, HUMAN_WARRIOR};
 pub(crate) use relations::{
     can_assist, can_assist_dir, can_attack, can_interact, corpse_friendly, highlight_variant,
-    is_friendly, is_possessed_by, selection_color, selection_color_unheld, Assist,
+    is_friendly, is_possessed_by, pair_can, selection_color, selection_color_unheld, Assist,
     UNIT_FLAG_POSSESSED,
 };
 // The attack validator's target half, run in the call that asks, for the player's Attack and the
