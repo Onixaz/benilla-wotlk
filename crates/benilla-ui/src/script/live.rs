@@ -1504,6 +1504,12 @@ pub trait LiveState {
         None
     }
 
+    /// The pet bar's word under the 0-based bar `slot`, index `slot - 0x78` (`0x5a81b5`): 0 with
+    /// no pet or an index past the ten; `None` without a view.
+    fn action_pet_word(&self, _slot: u32) -> Option<u32> {
+        None
+    }
+
     /// A pet-action slot's spell (`0x5a80e0`): `Some(None)` for a mode, an order or an empty word.
     fn action_pet_spell(&self, _slot: u32) -> Option<Option<u32>> {
         None

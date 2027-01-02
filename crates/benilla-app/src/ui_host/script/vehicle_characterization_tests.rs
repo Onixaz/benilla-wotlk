@@ -2575,3 +2575,94 @@ fn a_possession_held_at_our_create_is_ours_to_control() {
         "1 8 number true string true Drive 0.000 true true"
     );
 }
+
+/// `HasAction` reads a pet word through to the pet bar (`0x5a8160`): on a vehicle's bar only the
+/// slots its bar fills are actions, and the stock buttons of the rest hide.
+#[test]
+fn a_temporary_bar_slot_has_an_action_only_where_the_pet_bar_does() {
+    use benilla_protocol::messages::{
+        ActionButton, PetActionEntry, PetSpells, ACTION_KIND_ITEM, ACTION_KIND_MACRO,
+        ACTION_KIND_SPELL, PET_STATE_VEHICLE,
+    };
+    const HAS: &str =
+        "local t = {} for i = 121, 132 do t[#t + 1] = HasAction(i) and '1' or '-' end \
+                       return table.concat(t)";
+    let Some(mut rig) = demolisher_rig() else {
+        return;
+    };
+    let bar_of = |words: &[u32]| {
+        let mut bar = [PetActionEntry::from(0); 10];
+        for (slot, &w) in bar.iter_mut().zip(words) {
+            *slot = PetActionEntry::from(w);
+        }
+        SessionEvent::PetSpells(Box::new(PetSpells {
+            pet_guid: DEMOLISHER,
+            state: PET_STATE_VEHICLE,
+            bar,
+            ..Default::default()
+        }))
+    };
+    // Three spells.
+    rig.packets(
+        vec![
+            charm(DEMOLISHER),
+            control(DEMOLISHER),
+            farsight(DEMOLISHER),
+            bar_of(&[0x8100_0085, 0x8800_0085, 0x9100_0085]),
+        ],
+        3,
+    );
+    assert_eq!(call(&mut rig, HAS), "111---------");
+    assert_eq!(
+        call(
+            &mut rig,
+            "return tostring(BonusActionButton1:IsShown()) .. tostring(BonusActionButton4:IsShown())"
+        ),
+        "1nil",
+        "the stock bar looked again"
+    );
+    // Attack and a stance are actions; a spell kind with no spell is none, nor is another kind.
+    rig.packets(
+        vec![bar_of(&[
+            0x0700_0002,
+            0x0600_0000,
+            0x8100_0000,
+            0x8100_0085,
+            0x0200_0085,
+        ])],
+        3,
+    );
+    assert_eq!(call(&mut rig, HAS), "11-1--------");
+
+    // Ordinary words, a macro's while the macro exists, and a pet word off the temporary bar,
+    // whose index is the slot less 120, not the word's.
+    call(&mut rig, "CreateMacro('m', 1, '/dance', nil) return ''");
+    let words = [
+        (0, 133, ACTION_KIND_SPELL),
+        (1, 6948, ACTION_KIND_ITEM),
+        (2, 1, ACTION_KIND_MACRO),
+        (3, 2, ACTION_KIND_MACRO),
+        (4, 0, crate::frames::action::ACTION_KIND_PET),
+    ];
+    let mut actions = rig
+        .app
+        .world_mut()
+        .resource_mut::<crate::frames::action::ActionSlots>();
+    for (slot, action, kind) in words {
+        actions
+            .buttons
+            .insert(slot, ActionButton { slot, action, kind });
+    }
+    assert_eq!(
+        call(
+            &mut rig,
+            "local t = {} for i = 1, 6 do t[#t + 1] = HasAction(i) and '1' or '-' end \
+             return table.concat(t)"
+        ),
+        "111---"
+    );
+
+    // No pet: the words stay, and none is an action.
+    rig.packets(vec![pet_bar(0)], 3);
+    assert_eq!(call(&mut rig, HAS), "------------");
+}

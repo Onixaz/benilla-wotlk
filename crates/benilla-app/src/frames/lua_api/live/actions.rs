@@ -750,6 +750,17 @@ impl<'w, 's> LiveView<'w, 's> {
                 .is_some_and(|t| t.stackable > 1)
     }
 
+    /// The pet bar's word under a 0-based bar slot, 0 with no pet or past the ten.
+    pub(super) fn slot_pet_word(&self, slot: u32) -> u32 {
+        // `0x5a81b5`: the index is the slot's, not the word's; `0x5a81c6`-`0x5a81d0`: a pet, under ten.
+        let index = slot.wrapping_sub(u32::from(crate::frames::action::TEMP_BAR_FIRST_SLOT));
+        self.pet_bar
+            .as_deref()
+            .filter(|b| b.spells.pet_guid != 0)
+            .and_then(|b| b.spells.bar.get(index as usize))
+            .map_or(0, |w| w.packed)
+    }
+
     /// A pet-action slot's spell (`0x5a80e0`), `None` for a mode, an order or an empty action.
     pub(super) fn slot_pet_spell(&self, r: Resolved) -> Option<u32> {
         r.pet_word

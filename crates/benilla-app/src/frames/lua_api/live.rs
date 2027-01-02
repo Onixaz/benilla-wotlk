@@ -2766,6 +2766,10 @@ impl LiveState for LiveView<'_, '_> {
         Some(self.slot_stackable(r))
     }
 
+    fn action_pet_word(&self, slot: u32) -> Option<u32> {
+        Some(self.slot_pet_word(slot))
+    }
+
     fn action_pet_spell(&self, slot: u32) -> Option<Option<u32>> {
         let r = self.resolve_slot(slot)?;
         Some(self.slot_pet_spell(r))
