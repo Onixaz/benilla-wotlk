@@ -31,8 +31,9 @@
 //! `<name>` and reads them as a compressed file or a one-file archive (`0x4243b7`-`0x4243cd`);
 //! here they answer nothing, so `<name>` comes from the next folder or the archives. In both, the
 //! name with its extension finds nothing. A folder linked into itself is walked once. A lookup takes
-//! `/` for `\`, where 12340's index does not (see [`key_of`] and `docs/DEVIATIONS.md`, "File
-//! names"). An absolute name with a `..` part finds nothing on disk (see [`find_absolute`]).
+//! `/` for `\`, where 12340's index does not (see [`key_of`] and
+//! `docs/deviations/files.md`). An absolute name with a `..` part finds nothing on disk (see
+//! [`find_absolute`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -169,7 +170,7 @@ fn is_packed(name: &str) -> bool {
 /// Deviation: `/` is taken for `\`. 12340's index keeps a `/` as it is (`0x430600` ->
 /// `0x425da0` -> `0x88b68d` upper-case a-z only), so a name written with `/` misses the disk copy
 /// and only the archives, whose hash folds `/` (`0x42c28b`-`0x42c28f`), answer it. Benilla runs
-/// on several platforms and takes both everywhere (`docs/DEVIATIONS.md`, "File names").
+/// on several platforms and takes both everywhere (`docs/deviations/files.md`).
 fn key_of(rel: &str) -> String {
     rel.replace('/', "\\").to_ascii_lowercase()
 }
@@ -572,8 +573,8 @@ enum Disk {
 /// Then the archives answer (`0x421efa`-`0x421f10`). The name is never opened as it is, so on every
 /// platform it finds a file inside the install or none.
 ///
-/// Deviations: the part after the last `\` or `/`, as both are taken (`docs/DEVIATIONS.md`, "File
-/// names"); 12340 looks for the last `\` only (`0x42e5d0` with `0x5c`). A name with a `..` part
+/// Deviations: the part after the last `\` or `/`, as both are taken (`docs/deviations/files.md`);
+/// 12340 looks for the last `\` only (`0x42e5d0` with `0x5c`). A name with a `..` part
 /// ([`climbs`]) finds nothing on disk: 12340 glues it on unchecked
 /// (`0x421cc0` -> `0x433650` -> `GetFileAttributesExA`), so Windows folds `<install>\C:\..\..\x`
 /// to a file outside the install; here no name from Lua leaves it, on any host (the same
@@ -716,8 +717,8 @@ mod tests {
         assert_eq!(read(r"wtf\defaultbindings.WTF").unwrap(), b"bind");
     }
 
-    /// A lookup takes `/` and `\` alike, mixed too: a deviation (`docs/DEVIATIONS.md`, "File
-    /// names"); 12340's index answers only `\`.
+    /// A lookup takes `/` and `\` alike, mixed too: a deviation (`docs/deviations/files.md`);
+    /// 12340's index answers only `\`.
     #[test]
     fn a_lookup_takes_either_separator() {
         let i = Install::new("sep");

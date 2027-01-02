@@ -720,7 +720,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
          `2 × idx + cpu` (`0xadbf00`) of the matched `VideoHardware.dbc` row, and the \
          fallback row a modern GPU reaches (693 on the reference install's `Logs/gx.log`, index 4) \
          gives 777 on a processor it reads as faster than 1.5 GHz and 450 on any other; benilla \
-         takes 777 on all (`docs/DEVIATIONS.md`, \"First-run view distance\")",
+         takes 777 on all (`docs/deviations/settings.md`, \"First-run view distance\")",
     ),
     // `nearclip` (`0x78e53f`, flags 1) changes nothing: its callback (`0x78d7a0`) hands the value to
     // `0x77f490`, which stores 0.2 whatever it is given ([`benilla_world::view::NEAR_CLIP`]).

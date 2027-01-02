@@ -99,6 +99,14 @@ The stock interface, its Lua functions, text, and what the interface draws.
 | A cast failure with nothing to fill in (`crates/benilla-ui/src/frames/action/cast_fail.rs`) | shows the bare `%s` | leaves the `%s` out |
 | An error line with no text (`crates/benilla-app/src/frames/action/errors.rs`) | shows an empty line | shows nothing |
 
+## Model widgets
+
+- **12340:** A `<Model>` widget draws its model in the UI pass at its pane's rect, with no cap on
+  how many panes draw at once (`0x960240` queues `0x95fc30` for each).
+- **benilla:** at most 32 panes draw at once (`UI_MODEL_FRAMES` in
+  `crates/benilla-app/src/ui_host/portrait/mod.rs`); a pane past the pool draws nothing. Each pane's model
+  frame camera is spawned up front on a render layer of its own, so the pool is fixed.
+
 ## The login screens
 
 | What | 12340 | benilla |
