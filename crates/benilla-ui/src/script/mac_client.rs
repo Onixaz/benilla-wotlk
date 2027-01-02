@@ -5,7 +5,7 @@
 //!
 //! Every address in this file is the Mac 12340 build's (its i386 half), not the Windows one's.
 //!
-//! Deviation: benilla records no movie and drives no music player (`docs/DEVIATIONS.md`). The
+//! Deviation: benilla records no movie and drives no music player (`docs/deviations/os.md`). The
 //! recorder verbs answer as the Mac client does on a machine below the recorder's requirements,
 //! where its support test (`0x909f40`) is false; the music player verbs do nothing.
 
@@ -109,8 +109,9 @@ fn global_text(lua: &Lua, key: &str) -> mlua::Result<String> {
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let g = lua.globals();
 
-    // The music player's five (`0x51c100` on): secure-only, then one command to the player, no
-    // returns. The secure-only check is not asked yet (#1227), and there is no player to command.
+    // The music player's five (`0x51c100`, `0x51c150`, `0x51c1a0`, `0x51c1f0`, `0x51c240`):
+    // secure-only, then one command to the player, no returns. The secure-only check is not asked
+    // yet (#1227), and there is no player to command.
     for name in &VERBS[..5] {
         g.set(
             *name,

@@ -722,7 +722,7 @@ impl OcclusionVolumes {
     }
 }
 
-/// Vertex bounds alone; `0x7ccd20` min/maxes from the zero boxes at `0x00af0048`, keeping the origin (12340 bug, `docs/DEVIATIONS.md`).
+/// Vertex bounds alone; `0x7ccd20` min/maxes from the zero boxes at `0x00af0048`, keeping the origin (12340 bug, `docs/deviations/bugs.md`).
 fn bounds_of(verts: &[[f32; 3]]) -> (Vec3, Vec3) {
     let mut lo = Vec3::splat(f32::MAX);
     let mut hi = Vec3::splat(-f32::MAX);

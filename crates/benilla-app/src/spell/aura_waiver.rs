@@ -46,7 +46,7 @@ pub(crate) fn ignores_shapeshift(
     affected_by_aura(unit_auras, catalog, SPELL_AURA_MOD_IGNORE_SHAPESHIFT, spell)
 }
 
-/// `0x72aaf0`'s creator walk (`0x72aafc`-`0x72ab46`) up `UNIT_FIELD_CREATEDBY`, stopping at the first unit already walked (docs/DEVIATIONS.md).
+/// `0x72aaf0`'s creator walk (`0x72aafc`-`0x72ab46`) up `UNIT_FIELD_CREATEDBY`, stopping at the first unit already walked (docs/deviations/bugs.md).
 pub(crate) fn created_by_owner<'a>(
     start: (&'a ObjectStore, Option<&'a UnitAuras>),
     unit: impl Fn(u64) -> Option<(&'a ObjectStore, Option<&'a UnitAuras>)>,

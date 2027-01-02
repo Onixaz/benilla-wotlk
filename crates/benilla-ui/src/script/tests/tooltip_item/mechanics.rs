@@ -838,7 +838,7 @@ fn a_token_binds_only_for_the_loot_source_and_a_non_token_always() {
 }
 
 /// A chat link builds with a zero requester (`0x62dbbc`), and a token's link shows its bind line
-/// beside an open loot window too, where 12340 drops it (`0x627f02`, docs/DEVIATIONS.md).
+/// beside an open loot window too, where 12340 drops it (`0x627f02`, docs/deviations/bugs.md).
 #[test]
 fn a_linked_token_binds_whether_or_not_loot_is_open() {
     let mut s = script();

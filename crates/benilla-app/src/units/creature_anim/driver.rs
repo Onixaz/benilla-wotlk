@@ -1738,7 +1738,7 @@ fn drive_unit(
         let tier = anim_tier;
         let torso = drv.gait;
         let falling = mv.flags.intersects(move_flags::FALLING);
-        // A server path's drop reads as a fall here (docs/DEVIATIONS.md, "Falling path"), but the
+        // A server path's drop reads as a fall here (docs/deviations/bugs.md, "Falling path"), but the
         // word the fall bit is armed from has no FALLING on one (`0x98838a`).
         let on_fall_path = movement.is_none()
             && remote.is_none()

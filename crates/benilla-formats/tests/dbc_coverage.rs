@@ -25,11 +25,11 @@ const NOT_READ: &[(&str, &str)] = &[
     ("NamesReserved", "#242 character name checks"),
     (
         "VideoHardware",
-        "graphics defaults by video card: every card benilla runs on takes one row (docs/DEVIATIONS.md)",
+        "graphics defaults by video card: every card benilla runs on takes one row (docs/deviations/dbc.md)",
     ),
     (
         "WorldChunkSounds",
-        "per-chunk zone sounds: the 3.3.5a table has no rows (docs/DEVIATIONS.md)",
+        "per-chunk zone sounds: the 3.3.5a table has no rows (docs/deviations/dbc.md)",
     ),
     (
         "WorldSafeLocs",

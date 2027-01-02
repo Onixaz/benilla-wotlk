@@ -347,7 +347,7 @@ fn the_duel_countdown_arms_its_next_line_after_showing_this_one() {
     );
 }
 
-/// The two fixes to 12340's countdown (`docs/DEVIATIONS.md`): a zero shows and arms nothing, where
+/// The two fixes to 12340's countdown (`docs/deviations/bugs.md`): a zero shows and arms nothing, where
 /// 12340 shows 0, wraps the count (`0x5cf8cd`) and re-arms every second; a second packet drops the
 /// running timer, where 12340 only overwrites its handle (`0x5cf8e7`) and both run on one count.
 /// Each line's timer is due exactly one period, `0x3e8` ms (`0x5cf8dd`), from its arm.

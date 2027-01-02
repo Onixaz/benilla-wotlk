@@ -15,7 +15,7 @@ pub fn kind_of_type(chat_type: u8) -> ChatEventKind {
 
 /// The chat log's line for one added line, composed C-side after its event while logging is on
 /// (`0x50a975`): the channel list's prefix (`0x50a9fc`), a notice's `CHAT_<TOKEN>_NOTICE` filled
-/// as the window fills it (`0x50aa65`, see docs/DEVIATIONS.md), the IGNORED, FILTERED and
+/// as the window fills it (`0x50aa65`, see docs/deviations/bugs.md), the IGNORED, FILTERED and
 /// RESTRICTED texts (`0x50a998`, `0x50a9c1`, `0x50a9e9`), else the speech line (`0x50ab09`): a
 /// `[channel] ` prefix cut at its zone, `CHAT_<TYPE>_GET` filled with the sender, the language
 /// header, then the text with its links collapsed to their bracketed name and `%` doubled outside

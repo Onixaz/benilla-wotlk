@@ -1631,7 +1631,7 @@ fn chatlist_drops_a_member_whose_name_is_denied() {
     assert_eq!(seen(&world), ["1. General:Bob"]);
 }
 
-/// Two rosters waiting at once both print, the second after the first has (`docs/DEVIATIONS.md`,
+/// Two rosters waiting at once both print, the second after the first has (`docs/deviations/bugs.md`,
 /// "Chat: two channel lists at once").
 #[test]
 fn chatlist_prints_a_second_roster_still_waiting_when_the_first_prints() {

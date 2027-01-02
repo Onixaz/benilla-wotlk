@@ -42,8 +42,8 @@ pub(crate) struct Spline {
     /// (`0x98cbd8`), so a knockback flies backwards.
     pub(crate) facing_fixed: bool,
     /// `SPLINEFLAG_FALLING` (`0x200`), with the Z the drop starts from: the unit's own Z when the
-    /// path lands, where 12340 keeps an older fall start (`0x98838a`; `docs/DEVIATIONS.md`, "Bugs
-    /// in 12340"). Z drops from it by the fall curve from rest and stops at the end's
+    /// path lands, where 12340 keeps an older fall start (`0x98838a`; `docs/deviations/bugs.md`).
+    /// Z drops from it by the fall curve from rest and stops at the end's
     /// (`0x987d20`) and the facing stays (`0x98ca00`).
     pub(crate) fall_from: Option<f32>,
     /// Spline flag `0x8000000`: the walk runs the unit backward (`0x98c770`), faced half a turn

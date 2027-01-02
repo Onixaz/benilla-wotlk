@@ -413,7 +413,7 @@ fn apply(lua: &Lua, a: u32, progress: f32) {
 
 /// The undo of a full apply after a loop overran: the negative progress (`0x497700`), but for
 /// Scale its own (`0x498150`), which divides each corner's distance by the scale. Deviation:
-/// 12340 divides by `1 - scale` (`docs/DEVIATIONS.md`, "Bugs in 12340").
+/// 12340 divides by `1 - scale` (`docs/deviations/bugs.md`).
 fn undo(lua: &Lua, a: u32) {
     let scale = with_store(lua, |s| {
         let anim = s.anims.get(&a)?;

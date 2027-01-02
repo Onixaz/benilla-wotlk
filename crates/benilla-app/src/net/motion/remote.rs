@@ -337,7 +337,7 @@ fn boards_unheld(on: u64, to: u64, held: impl Fn(u64) -> bool) -> bool {
 
 /// The verb of a queued status that is not written, which runs all the same (`0x6efa73`,
 /// `0x6ed160`): a mode's own bit, then its side effect. A start's or stop's bit is not kept
-/// (docs/DEVIATIONS.md).
+/// (docs/deviations/bugs.md).
 fn refused_verb(b: &mut MoveBlock, mv: &RelayMove, repick: &mut Repicks) -> bool {
     // `0x6efe0b`, `0x6efe3f`: the run mode is set ahead of the refusal.
     if mv.verb == RelayVerb::RunMode {
@@ -356,7 +356,7 @@ fn refused_verb(b: &mut MoveBlock, mv: &RelayMove, repick: &mut Repicks) -> bool
 }
 
 /// A status that failed its change of transport takes its unit off the one it has, `on`
-/// (`0x6ea378`), and it stands where that carried it (docs/DEVIATIONS.md).
+/// (`0x6ea378`), and it stands where that carried it (docs/deviations/bugs.md).
 fn drop_transport(commands: &mut Commands, e: Entity, on: Option<u64>, cue: bool) {
     commands.queue(move |world: &mut World| {
         let on = on.and_then(|g| {
@@ -1090,7 +1090,7 @@ fn move_body(
         if boards {
             // The status is written ahead of its change of transport (`0x6eb8ef`, `0x6eb939`),
             // whose failure 12340 ignores; the new transport's local place and facing would read
-            // as the world's, so those stay (docs/DEVIATIONS.md).
+            // as the world's, so those stay (docs/deviations/bugs.md).
             (s.transport, s.position, s.facing) = (block.transport, block.position, block.facing);
         }
         if block.transport != s.transport {

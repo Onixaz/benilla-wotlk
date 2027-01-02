@@ -1,7 +1,7 @@
 //! The addon-only verbs still unbuilt (#399): engine globals 12340 registers that no stock
 //! FrameXML or GlueXML file calls, so no play session notices one missing. The list is exact and
 //! only shrinks: building one fails this gate until its name leaves the list. The ones left out on
-//! purpose are a second list, held to `docs/DEVIATIONS.md` and to staying unbuilt.
+//! purpose are a second list, held to `docs/deviations/verbs.md` and to staying unbuilt.
 
 use std::collections::HashSet;
 
@@ -11,7 +11,7 @@ use super::reference_surface::engine_globals;
 /// interface. Byte-sorted.
 const ADDON_ONLY_UNBUILT: &[&str] = &[];
 
-/// Addon-only engine globals benilla leaves out on purpose, each a row of `docs/DEVIATIONS.md`'s
+/// Addon-only engine globals benilla leaves out on purpose, each a row of `docs/deviations/verbs.md`'s
 /// engine-verb table: Battle.net, the knowledge base, voice chat, arena spectating, minigames and the
 /// dance studio. Byte-sorted.
 const ADDON_ONLY_DEVIATED: &[&str] = &[
@@ -140,14 +140,14 @@ fn the_list_names_reference_engine_globals_in_order() {
 }
 
 /// A deviated verb stays unbuilt, is a 3.3.5a engine global, and has its row in
-/// `docs/DEVIATIONS.md`; the two lists share no name.
+/// `docs/deviations/verbs.md`; the two lists share no name.
 #[test]
 fn the_deviated_verbs_are_written_down_and_unbuilt() {
     let doc = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/DEVIATIONS.md"
+        "/../../docs/deviations/verbs.md"
     ))
-    .expect("docs/DEVIATIONS.md");
+    .expect("docs/deviations/verbs.md");
     let rows: HashSet<&str> = doc
         .lines()
         .filter_map(|l| l.strip_prefix("| `"))
@@ -158,7 +158,7 @@ fn the_deviated_verbs_are_written_down_and_unbuilt() {
     let mut wrong: Vec<String> = Vec::new();
     for name in ADDON_ONLY_DEVIATED {
         if !rows.contains(name) {
-            wrong.push(format!("{name}: no row in docs/DEVIATIONS.md"));
+            wrong.push(format!("{name}: no row in docs/deviations/verbs.md"));
         }
         if !engine.contains(*name) {
             wrong.push(format!("{name}: not an engine global of 3.3.5a"));

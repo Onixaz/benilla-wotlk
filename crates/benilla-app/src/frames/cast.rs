@@ -101,7 +101,7 @@ pub(crate) enum CastBarEdge {
         caster: Option<u64>,
         /// The stopped record, which the VM's reads and verbs still find at the end's signal (`0x7fee2c`).
         record: crate::spell::targeting::CursorRecord,
-        /// `false` for a stop of the record whose end is signalling, whose nested end is not signalled again (docs/DEVIATIONS.md).
+        /// `false` for a stop of the record whose end is signalling, whose nested end is not signalled again (docs/deviations/bugs.md).
         signal: bool,
     },
     /// `SMSG_SPELL_DELAYED`: pushback moves the running cast's start and end out by `delay_ms`.
@@ -1329,7 +1329,7 @@ fn cursor_stop(
                 .is_some_and(|p| p != 0 && p == g)
     });
     let args = spell_args(world.get_resource::<Spells>(), spell_id, cast_count);
-    // Deviation: a stop of the record whose end is signalling runs its nested end unsignalled; 12340 signals it again (`0x7fee2c`), whose listener's stop recurses without bound (docs/DEVIATIONS.md).
+    // Deviation: a stop of the record whose end is signalling runs its nested end unsignalled; 12340 signals it again (`0x7fee2c`), whose listener's stop recurses without bound (docs/deviations/bugs.md).
     let signal = signal && resolved.is_some();
     if signal {
         if let Some(mut t) = world.get_resource_mut::<crate::spell::SpellTargeting>() {
@@ -1342,7 +1342,7 @@ fn cursor_stop(
         }
         return;
     };
-    // Deviation: with no caster 12340 skips the end (`0x806345` -> `0x80636e`), leaving the word up until a pick's send clears it (`0x80ad1f`-`0x80ad27`) or a press re-arms it (`0x80d7f1`); ours is gone at the stop (docs/DEVIATIONS.md).
+    // Deviation: with no caster 12340 skips the end (`0x806345` -> `0x80636e`), leaving the word up until a pick's send clears it (`0x80ad1f`-`0x80ad27`) or a press re-arms it (`0x80d7f1`); ours is gone at the stop (docs/deviations/bugs.md).
     if resolved.is_some() {
         // The end's `STOP` needs the unit's running cast (`0x7fee38`), which a cursor's cast never is.
         if let Some(guid) = resolved.filter(|_| signal) {

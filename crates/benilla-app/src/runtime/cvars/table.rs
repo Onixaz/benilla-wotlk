@@ -223,7 +223,7 @@ pub(crate) fn registered_rows() -> impl Iterator<Item = &'static Registered> {
 /// The rows only the Mac build of 12340 registers that its stock UI reads (`MacOptionsFrame.lua`),
 /// with the defaults of the Mac build's register sites (`0x98a498` on, the last two `0x65642b` and
 /// `0x65647c`), each with flags 0. benilla records no movie and drives no music player
-/// (`docs/DEVIATIONS.md`), so nothing but the stock window reads them.
+/// (`docs/deviations/os.md`), so nothing but the stock window reads them.
 pub(crate) const REGISTERED_MAC: &[Registered] = &[
     // "Movie width".
     same("MovieRecordingWidth", "640"),
@@ -720,7 +720,7 @@ pub(crate) const REGISTERED: &[Registered] = &[
          `2 × idx + cpu` (`0xadbf00`) of the matched `VideoHardware.dbc` row, and the \
          fallback row a modern GPU reaches (693 on the reference install's `Logs/gx.log`, index 4) \
          gives 777 on a processor it reads as faster than 1.5 GHz and 450 on any other; benilla \
-         takes 777 on all (`docs/DEVIATIONS.md`, \"First-run view distance\")",
+         takes 777 on all (`docs/deviations/settings.md`, \"First-run view distance\")",
     ),
     // `nearclip` (`0x78e53f`, flags 1) changes nothing: its callback (`0x78d7a0`) hands the value to
     // `0x77f490`, which stores 0.2 whatever it is given ([`benilla_world::view::NEAR_CLIP`]).

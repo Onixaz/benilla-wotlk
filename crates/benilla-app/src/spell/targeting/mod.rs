@@ -844,7 +844,7 @@ mod tests {
 
     const HEAL: u32 = 2050;
 
-    /// The stop's signal flag on each record it can find (docs/DEVIATIONS.md): a standing cursor's
+    /// The stop's signal flag on each record it can find (docs/deviations/bugs.md): a standing cursor's
     /// end is signalled; the record whose end is signalling, held or standing again for a verb, is
     /// stopped unsignalled and its word cleared; a record armed inside the end is signalled.
     #[test]

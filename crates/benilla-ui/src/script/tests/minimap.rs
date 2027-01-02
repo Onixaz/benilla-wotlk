@@ -757,7 +757,7 @@ fn ping_location_pings_at_the_player_when_an_offset_is_not_a_number() {
 }
 
 /// A minimap sized by its anchors alone has zero slots, where 12340 divides by zero; benilla takes
-/// the laid-out span instead (DEVIATIONS.md), so the ping stays finite.
+/// the laid-out span instead (docs/deviations/bugs.md), so the ping stays finite.
 #[test]
 fn ping_location_on_an_anchor_sized_minimap_takes_the_laid_out_span() {
     let mut s = script();

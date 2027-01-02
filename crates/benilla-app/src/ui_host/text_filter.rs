@@ -289,7 +289,7 @@ impl TextFilter {
             while let Some(m) = self.profanity.each[p].find_at(&subject, cursor) {
                 let (start, end) = (m.start(), m.end());
                 // A match inside a colour run ends this pattern's walk, so a link's payload and
-                // name stay whole (`0x509b23`-`0x509b2d`). Deviation (docs/DEVIATIONS.md): 12340
+                // name stay whole (`0x509b23`-`0x509b2d`). Deviation (docs/deviations/bugs.md): 12340
                 // looks for a later match's colour run at the wrong place in the line.
                 if in_colour_run(&text.as_bytes()[..start]) {
                     break;

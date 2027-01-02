@@ -45,7 +45,7 @@
         -- Deviation: hides Mac Options on the game menu so every platform shows the same menu.
         -- On macOS the stock OnLoad shows GameMenuButtonMacOptions, grows GameMenuFrame from 240
         -- to 266 and anchors GameMenuButtonUIOptions under it (GameMenuFrame.xml:109-118), but
-        -- benilla has neither the movie recorder nor the music player remote (docs/DEVIATIONS.md).
+        -- benilla has neither the movie recorder nor the music player remote (docs/deviations/os.md).
         if GameMenuButtonMacOptions and GameMenuButtonMacOptions:IsShown() then
             GameMenuButtonMacOptions:Hide()
             GameMenuFrame:SetHeight(GameMenuFrame:GetHeight() - 26)
