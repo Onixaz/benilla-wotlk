@@ -115,7 +115,7 @@ fn setup() -> UiScript {
     setup_counted(&[]).0
 }
 
-/// The resolved rolls' links as `windows::loot_roll` builds them: quality colour, four-field
+/// The resolved rolls' links as `frames::loot_roll` builds them: quality colour, four-field
 /// `|Hitem:`.
 const STAFF_LINK: &str = "|cffa335ee|Hitem:17182:0:0:0:0:0:0:0:0|h[Staff of Jordan]|h|r";
 const SWORD_LINK: &str = "|cffffffff|Hitem:25:0:0:0:0:0:0:0:0|h[Worn Shortsword]|h|r";
@@ -708,7 +708,7 @@ fn the_stock_group_loot_frame_survives_an_in_flight_roll() {
 #[test]
 fn the_3_3_5a_group_loot_frame_paints_the_vote_mask_and_sends_disenchant() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (mut s, _load_failures) =

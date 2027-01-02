@@ -176,7 +176,7 @@ pub(crate) fn set_vehicle_zoom(
     super::camera_saved::save_settings(world, pitch);
     let saved = |name: &str| {
         world
-            .get_resource::<crate::host::cvars::Cvars>()
+            .get_resource::<crate::runtime::cvars::Cvars>()
             .and_then(|cvars| cvars.num(name))
             .filter(|v| v.is_finite())
     };
@@ -253,7 +253,7 @@ pub(crate) fn zoom_in_call(world: &mut World, scroll: f32) {
         return;
     };
     let now = world
-        .get_resource::<crate::host::async_clock::InputEventTime>()
+        .get_resource::<crate::runtime::async_clock::InputEventTime>()
         .map_or(0, |t| t.0);
     if let Some(mut rig) = world.get_resource_mut::<CameraControl>() {
         // Nothing zooms over a vehicle seat's zoom (`0x5ff956`, `0x5ffa66`).
@@ -402,7 +402,7 @@ mod tests {
     fn zoom_world(rig: CameraControl) -> World {
         let mut world = World::new();
         world.insert_resource(rig);
-        world.init_resource::<crate::host::cvars::Cvars>();
+        world.init_resource::<crate::runtime::cvars::Cvars>();
         world
     }
 
@@ -411,7 +411,7 @@ mod tests {
     }
 
     fn saved(world: &World, name: &str) -> Option<f32> {
-        world.resource::<crate::host::cvars::Cvars>().num(name)
+        world.resource::<crate::runtime::cvars::Cvars>().num(name)
     }
 
     #[test]

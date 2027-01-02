@@ -147,7 +147,7 @@ fn the_verbs_send_and_fire_inside_their_call() {
 fn first_random_dungeon() -> Option<u32> {
     let data = benilla_formats::wow_data_or_skip!(None);
     let mut chain = benilla_formats::open_chain(&data).expect("open chain");
-    let catalog = crate::windows::lfg::read_catalog(&mut chain).expect("the dungeon tables");
+    let catalog = crate::frames::lfg::read_catalog(&mut chain).expect("the dungeon tables");
     catalog
         .dungeons
         .iter()

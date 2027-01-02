@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use benilla_ui::script::AchievementDb;
 
-use crate::windows::achievement::book_view::BookView;
+use crate::frames::achievement::book_view::BookView;
 
 fn alert_errors(errors: impl IntoIterator<Item = String>) -> Vec<String> {
     errors
@@ -19,7 +19,7 @@ fn alert_errors(errors: impl IntoIterator<Item = String>) -> Vec<String> {
 #[test]
 fn two_achievement_toasts_fade_in_hold_and_hide() {
     benilla_formats::wow_data_or_skip!();
-    let _l = crate::host::local_state::test_env::ENV_LOCK
+    let _l = crate::runtime::local_state::test_env::ENV_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let data = benilla_formats::wow_data().expect("install");
@@ -32,7 +32,7 @@ fn two_achievement_toasts_fade_in_hold_and_hide() {
         .take(2)
         .map(|a| a.id)
         .collect();
-    let db: Arc<AchievementDb> = Arc::new(crate::windows::achievement::db_of(catalog));
+    let db: Arc<AchievementDb> = Arc::new(crate::frames::achievement::db_of(catalog));
     let (mut s, _load_failures) =
         super::layer_tests::production_load_with("alerts", false, "", |_| {});
     let mut view = BookView::new(db);

@@ -7,8 +7,6 @@
 
 use bevy::prelude::*;
 
-use benilla_session::char_select::ClientState;
-
 #[cfg(test)]
 mod aura_state_waiver_tests;
 pub(crate) mod aura_visual;
@@ -26,7 +24,7 @@ pub(crate) mod group_relation;
 mod inflight;
 mod item_level;
 pub(crate) mod learn_place;
-mod mods;
+pub(crate) mod mods;
 pub(crate) mod multicast;
 pub(crate) mod net;
 #[cfg(test)]
@@ -84,7 +82,7 @@ pub(crate) struct ScriptCast<'w, 's> {
     pub(crate) targeting: cast_target::CastTargeting<'w, 's>,
     pub(crate) ladder: CastLadder<'w, 's>,
     /// Resolves a cast verb's unit token where the call takes effect.
-    pub(crate) tokens: crate::windows::unit::UnitTokens<'w, 's>,
+    pub(crate) tokens: crate::frames::unit::UnitTokens<'w, 's>,
 }
 
 pub(crate) struct SpellPlugin;
@@ -155,8 +153,6 @@ impl Plugin for SpellPlugin {
                         .in_set(crate::game_loop::NetStep::Handlers),
                 ),
             )
-            .add_systems(OnEnter(ClientState::InWorld), mods::clear_on_world_enter)
-            .add_systems(OnEnter(ClientState::InWorld), combo::clear_combo_points)
             .init_resource::<SummonSlots>()
             .init_resource::<multicast::MultiCastLists>()
             .add_systems(

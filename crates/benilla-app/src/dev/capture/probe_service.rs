@@ -27,14 +27,14 @@ use bevy::prelude::*;
 
 use benilla_protocol::EntityKind;
 
+use crate::frames::gossip::GossipState;
 use crate::player::Player;
 use crate::target::click::{service_action, service_arm, ServiceAction, ServiceArm};
 use crate::target::cursor_mode::npc_flags as f;
-use crate::windows::gossip::GossipState;
 use benilla_session::net::{ChatKind, ClientCommand, NetCommands, ObjectStore, SelfPlayer};
 use benilla_ui::script::UiScript;
 
-use crate::windows::quest::{QuestGiver, QuestStatuses};
+use crate::frames::quest::{QuestGiver, QuestStatuses};
 
 /// How wide to look around a `.go` landing: the reference's service reach,
 /// [`crate::target::SERVICE_RANGE_SQ`] (5.5556 yd). Past it the cursor goes gray, the click sends
@@ -261,7 +261,7 @@ fn flag_names(flags: u32) -> String {
 
 /// A stale trainer from the previous leg closes through the setter's zero leg.
 fn close_trainer(world: &mut World) {
-    crate::windows::trainer::set_none(world);
+    crate::frames::trainer::set_none(world);
     crate::ui_host::script::live::fire_handler_events(world);
 }
 
@@ -278,7 +278,7 @@ fn open_window(
         return Some(Window::Trainer);
     }
     // The gossip frame stays closed until the greeting's `CMSG_NPC_TEXT_QUERY` answers
-    // (`windows::gossip`), so the greeting is part of open.
+    // (`frames::gossip`), so the greeting is part of open.
     if gossip.npc == Some(guid) && !gossip.text_pending() {
         return Some(Window::Gossip);
     }
@@ -328,7 +328,7 @@ fn service_probe(world: &mut World) {
 /// The interact target (`0xbd07a8`), read off the lent `World`.
 fn interact_target() -> Option<u64> {
     super::probes::read(|w| {
-        w.get_resource::<crate::windows::session::InteractTarget>()
+        w.get_resource::<crate::frames::session::InteractTarget>()
             .and_then(|t| t.0)
     })
 }
@@ -349,7 +349,7 @@ fn service_step(
     let net = super::probes::read(|w| NetCommands(w.resource::<NetCommands>().0.clone()));
     // The gossip globals as the verbs read them.
     let gossip = super::probes::read(|w| {
-        w.get_resource::<crate::windows::gossip::GossipState>()
+        w.get_resource::<crate::frames::gossip::GossipState>()
             .cloned()
             .unwrap_or_default()
     });
@@ -469,7 +469,7 @@ fn service_step(
 
             // A stale window from the previous leg would answer this one's question. The
             // reference's own close sends no packet, so a local clear is the whole of it.
-            queue.queue(|w: &mut World| crate::windows::gossip::set_npc(w, 0));
+            queue.queue(|w: &mut World| crate::frames::gossip::set_npc(w, 0));
             super::probes::read(|w| {
                 if let Some(mut g) = w.get_non_send_resource_mut::<QuestGiver>() {
                     g.clear();
@@ -538,7 +538,7 @@ fn service_step(
         Phase::Await { i, since, guid } => {
             let leg = &LEGS[i];
             let trainer = super::probes::read(|w| {
-                w.get_resource::<crate::windows::trainer::TrainerOpen>()
+                w.get_resource::<crate::frames::trainer::TrainerOpen>()
                     .and_then(|o| o.trainer.map(|t| (t, o.services.len(), o.trainer_type)))
             });
             let Some((window, quest_view)) = super::probes::read(|w| {
@@ -659,7 +659,7 @@ fn service_step(
             };
             let guid = guid.0;
             let flags = store.0.unit_npc_flags();
-            queue.queue(|w: &mut World| crate::windows::gossip::set_npc(w, 0));
+            queue.queue(|w: &mut World| crate::frames::gossip::set_npc(w, 0));
             super::probes::read(|w| {
                 if let Some(mut g) = w.get_non_send_resource_mut::<QuestGiver>() {
                     g.clear();
@@ -667,7 +667,7 @@ fn service_step(
             });
             queue.queue(close_trainer);
             queue.queue(|w: &mut World| {
-                crate::windows::merchant::close_merchant(w);
+                crate::frames::merchant::close_merchant(w);
                 crate::ui_host::script::live::fire_handler_events(w);
             });
 
@@ -705,7 +705,7 @@ fn service_step(
         }
         Phase::VendorOpen { since, guid } => {
             if super::probes::read(|w| {
-                w.get_resource::<crate::windows::merchant::MerchantOpen>()
+                w.get_resource::<crate::frames::merchant::MerchantOpen>()
                     .and_then(|m| m.vendor)
             }) == Some(guid)
             {
@@ -717,7 +717,7 @@ fn service_step(
                 // The window would arm the re-click gate and eat the next click, so close it the
                 // way its own close button does (no packet) before the held-cursor leg.
                 queue.queue(|w: &mut World| {
-                    crate::windows::merchant::close_merchant(w);
+                    crate::frames::merchant::close_merchant(w);
                     crate::ui_host::script::live::fire_handler_events(w);
                 });
                 let _ = net.0.send(ClientCommand::Chat {
@@ -778,7 +778,7 @@ fn service_step(
                      me: Query<&ObjectStore, With<SelfPlayer>>,
                      objects: crate::net::Objects| {
                         me.single().ok().and_then(|s| {
-                            crate::windows::items::slot_guid(&s.0, bag, slot0, &objects)
+                            crate::frames::items::slot_guid(&s.0, bag, slot0, &objects)
                         })
                     },
                     (held.bag, slot0),
@@ -882,8 +882,8 @@ fn service_step(
 }
 
 /// The open quest panel's shape, for the PASS line.
-fn discr(view: &crate::windows::quest::QuestView) -> &'static str {
-    use crate::windows::quest::QuestView as V;
+fn discr(view: &crate::frames::quest::QuestView) -> &'static str {
+    use crate::frames::quest::QuestView as V;
     match view {
         V::Greeting(_) => "Greeting",
         V::Detail(_) => "Detail",

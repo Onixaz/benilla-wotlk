@@ -60,9 +60,9 @@ pub(super) fn save_settings(world: &mut World, pitch: Option<f32>) {
     } else {
         CVAR_DISTANCE
     };
-    crate::host::cvars::set(world, row, &format!("{distance:.6}"));
+    crate::runtime::cvars::set(world, row, &format!("{distance:.6}"));
     if let Some(p) = pitch {
-        crate::host::cvars::set(world, CVAR_PITCH, &format!("{:.6}", pitch_to_file(p)));
+        crate::runtime::cvars::set(world, CVAR_PITCH, &format!("{:.6}", pitch_to_file(p)));
     }
 }
 
@@ -72,7 +72,7 @@ pub(super) fn save_settings(world: &mut World, pitch: Option<f32>) {
 pub(crate) fn restore_from_cvars(world: &mut World) {
     let read = |world: &World, name: &str| {
         world
-            .get_resource::<crate::host::cvars::Cvars>()
+            .get_resource::<crate::runtime::cvars::Cvars>()
             .and_then(|c| c.num(name))
             .filter(|v| v.is_finite())
     };

@@ -117,9 +117,8 @@ fn spell_cooling(model: &Model, spell: u32, now: f64) -> bool {
     (spell != 0)
         .then(|| super::read_live(|l| l.spell_cooldown(spell, anchor, ui_now)).flatten())
         .flatten()
-        .is_some_and(|(start_ms, duration_ms, enabled)| {
-            !enabled || start_ms as f64 / 1000.0 + f64::from(duration_ms) / 1000.0 > now
-        })
+        .map(super::clock::ms_triple)
+        .is_some_and(|(start, duration, enabled)| !enabled || start + duration > now)
 }
 
 /// The player's summon-friend check (`0x6d7630`): 0 when the summon may go, else the refusal code.

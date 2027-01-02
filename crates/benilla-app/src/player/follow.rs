@@ -39,7 +39,7 @@ pub(crate) const LEASH_SQ: f32 = 900.0;
 
 /// Who we follow; the reference's followee guid (`0xca11f8`), set when follow arms and cleared
 /// when it ends. Every stop of an armed follow fires `AUTOFOLLOW_END` at its step
-/// ([`crate::windows::follow`]).
+/// ([`crate::frames::follow`]).
 #[derive(Resource, Default)]
 pub(crate) struct FollowState {
     pub(crate) guid: Option<u64>,
@@ -186,7 +186,7 @@ impl FollowInput<'_, '_> {
 pub(super) fn steer_follow(world: &mut World) {
     let ends = crate::ui_host::script_calls::step_ran(world.run_system_cached(steer_follow_body));
     if ends == Some(true) {
-        crate::windows::follow::end_follow(world);
+        crate::frames::follow::end_follow(world);
     }
 }
 
@@ -194,7 +194,7 @@ pub(super) fn steer_follow(world: &mut World) {
 /// (`0x731963`), which nothing of the walk runs after.
 fn steer_follow_body(
     mut commands: Commands,
-    clock: crate::host::async_clock::AsyncClock,
+    clock: crate::runtime::async_clock::AsyncClock,
     mut follow: ResMut<FollowState>,
     mut player: ResMut<Player>,
     approach: Res<Approach>,
@@ -251,7 +251,7 @@ fn steer_follow_body(
         commands.queue(|world: &mut World| {
             crate::ui_host::script_calls::in_call_step(
                 world,
-                crate::windows::loot::close_on_move_start_now,
+                crate::frames::loot::close_on_move_start_now,
             )
         });
     }
@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn a_lost_followee_ends_the_follow_inside_the_walk() {
         let mut rig =
-            crate::ui_host::script_calls::raise_step_tests::RaiseRig::new(&["AUTOFOLLOW_END"], "");
+            crate::frames::lua_api::calls::raise_step_tests::RaiseRig::new(&["AUTOFOLLOW_END"], "");
         rig.world().insert_resource(MoveSpeed {
             value: SPEED_NORM,
             env_override: false,

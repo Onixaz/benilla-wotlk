@@ -53,7 +53,7 @@ pub(crate) use script::ScriptSelect;
 pub(crate) struct ReactionInputs<'w> {
     pub(crate) factions: Option<Res<'w, Factions>>,
     pub(crate) reputations: Res<'w, benilla_session::net::Reputations>,
-    group: Option<Res<'w, crate::windows::party::GroupState>>,
+    group: Option<Res<'w, crate::frames::party::GroupState>>,
 }
 
 impl ReactionInputs<'_> {
@@ -421,7 +421,7 @@ impl Default for SelectionCircle {
 
 /// The targeting rows' change callback: five flags.
 pub(crate) fn on_cvar(
-    ev: On<crate::host::cvars::CvarChanged>,
+    ev: On<crate::runtime::cvars::CvarChanged>,
     mut click: ResMut<ClickConfig>,
     mut assist: ResMut<AssistAttack>,
     mut stop: ResMut<StopAttackOnTargetChange>,
@@ -442,7 +442,7 @@ pub(crate) fn on_cvar(
 pub(crate) fn attack_probe_systems(app: &mut App) {
     app.add_message::<AttackNearestRequest>().add_systems(
         Update,
-        crate::windows::action::attack_nearest_probe
+        crate::frames::action::attack_nearest_probe
             .after(script::assist_requests)
             .before(flash::drive_flash)
             .in_set(TargetUpdate),

@@ -5,7 +5,7 @@
 
 use bevy::prelude::*;
 
-use crate::windows::party::GroupState;
+use crate::frames::party::GroupState;
 use benilla_session::net::SelfPlayer;
 
 pub(crate) struct ProbePartnerPlugin;
@@ -21,7 +21,7 @@ impl Plugin for ProbePartnerPlugin {
 fn partner_probe(
     self_player: Query<(), With<SelfPlayer>>,
     mut group: ResMut<GroupState>,
-    mut duel: ResMut<crate::windows::duel::DuelState>,
+    mut duel: ResMut<crate::frames::duel::DuelState>,
     net: Res<benilla_session::net::NetCommands>,
 ) {
     if self_player.is_empty() {
