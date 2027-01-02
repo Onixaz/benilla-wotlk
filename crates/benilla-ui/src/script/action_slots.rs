@@ -3,7 +3,7 @@
 //! stand-in table a test or fixture pushed. A macro's and an equipment set's icon are the VM's own:
 //! it holds the macros and the sets.
 
-use super::action::{ACTION_KIND_EQUIPMENT_SET, ACTION_KIND_MACRO};
+use super::action::{ACTION_KIND_EQUIPMENT_SET, ACTION_KIND_MACRO, ACTION_KIND_PET};
 use super::live::{read_live, write_live};
 use super::model::Model;
 
@@ -54,6 +54,28 @@ pub(crate) fn word(model: &Model, action: u32) -> Option<Word> {
             kind: s.kind,
             action: s.action,
         }),
+    }
+}
+
+/// `HasAction`'s test (`0x5a8160`): a nonzero word, but a macro word only while its macro exists
+/// (`0x5a8182`), and a pet word by the pet bar's word at the slot less 120 (`0x5a81b5`): a mode or
+/// order (kinds 6 and 7), else a spell with a nonzero id (`0x5a80e0`).
+pub(crate) fn has(model: &Model, action: u32) -> bool {
+    let Some(w) = word(model, action) else {
+        return false;
+    };
+    match w.kind & 0xf0 {
+        ACTION_KIND_MACRO => model.macros.get(w.action as usize).is_some(),
+        ACTION_KIND_PET => match read_live(|l| l.action_pet_word(slot(action))).flatten() {
+            Some(0) => false,
+            Some(pet) => {
+                matches!((pet >> 24) & 0x3f, 6 | 7)
+                    || pet_spell(model, action).is_some_and(|spell| spell != 0)
+            }
+            // With no view there is no pet bar to read: the stand-in's word stands.
+            None => true,
+        },
+        _ => true,
     }
 }
 
